@@ -320,6 +320,119 @@ mod tests {
         }
     }
 
+    /// The handler modules `router.rs` merges in with their own `routes()`,
+    /// each with the decision that a relayed device reaches all of them: they
+    /// manage agents and read conversations, not who may reach this computer
+    /// (DESIGN §8A "Phone and relay").
+    const REACHABLE_ROUTE_MODULES: &[&str] = &[
+        "agent_instances",
+        "agent_readiness",
+        "agent_auth",
+        "agent_trust",
+        "conversation_move",
+        "history_transcript",
+        "onboarding",
+        "transcript",
+    ];
+
+    fn read_web_source(name: &str) -> String {
+        let path = format!("{}/src/web/{name}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {path}: {err}"))
+    }
+
+    /// Every module `router.rs` merges as `handlers::<module>::routes()`.
+    fn merged_route_modules() -> Vec<String> {
+        read_web_source("router.rs")
+            .split(".merge(handlers::")
+            .skip(1)
+            .filter_map(|rest| rest.split_once("::routes()"))
+            .map(|(module, _)| module.to_string())
+            .collect()
+    }
+
+    /// The paths a handler module's own `routes()` registers.
+    fn routes_of_module(module: &str) -> Vec<String> {
+        let source = read_web_source(&format!("handlers/{module}.rs"));
+        let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+        code.split(".route(")
+            .skip(1)
+            .map(|rest| {
+                let route = rest
+                    .trim_start()
+                    .strip_prefix('"')
+                    .and_then(|rest| rest.split('"').next())
+                    .unwrap_or_else(|| panic!("{module}: a route without a literal path"));
+                format!("/api{route}")
+            })
+            .collect()
+    }
+
+    /// A module merged into the router needs a decision above, and every
+    /// route it has, or gets later, then answers through the real relay
+    /// router. Asked with GET, which these POST routes refuse with 405: the
+    /// request got past the guard and the token to a route that exists, and
+    /// no handler ran.
+    #[tokio::test]
+    async fn every_agent_management_route_is_reachable_through_a_relay() {
+        let mut merged = merged_route_modules();
+        merged.sort();
+        let mut decided = REACHABLE_ROUTE_MODULES.to_vec();
+        decided.sort_unstable();
+        assert_eq!(
+            merged, decided,
+            "decide whether a relayed device may reach a module's routes: list it in \
+             REACHABLE_ROUTE_MODULES, or refuse it in RELAY_FORBIDDEN_ROUTES with a test"
+        );
+
+        let db = fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let static_dir = dir.path().join("static");
+        std::fs::create_dir_all(&static_dir).unwrap();
+        std::fs::write(static_dir.join("index.html"), "<html>index</html>").unwrap();
+        let runtime = SharedWebRuntime {
+            state: Arc::new(AppState::new_for_test(db, dir.path().join("app"))),
+            static_dir,
+        };
+        let router = build_relay_router(
+            &runtime,
+            "internal-relay-token".to_string(),
+            Arc::new(ShutdownSignal::new()),
+        );
+        let server = TestServer::new(router).unwrap();
+
+        let mut routes = Vec::new();
+        for module in REACHABLE_ROUTE_MODULES {
+            routes.extend(routes_of_module(module));
+        }
+        for expected in [
+            "/api/agent_instances_create",
+            "/api/agent_readiness_run_update",
+            "/api/agent_auth_start",
+            "/api/agent_trust_revoke",
+            "/api/conversation_history_transcript",
+            "/api/onboarding_state",
+            "/api/conversation_transcript_snapshot",
+            "/api/conversation_request_respond",
+        ] {
+            assert!(
+                routes.iter().any(|route| route == expected),
+                "{expected} is not among {routes:?}"
+            );
+        }
+        for route in &routes {
+            assert!(!is_relay_forbidden(route), "{route} is refused through a relay");
+            let answer = server
+                .get(route)
+                .authorization_bearer("internal-relay-token")
+                .await;
+            assert_eq!(
+                answer.status_code(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{route}"
+            );
+        }
+    }
+
     async fn guarded_server() -> TestServer {
         let app = Router::new()
             .route("/api/relay_get_status", post(|| async { "reached" }))

@@ -1,30 +1,210 @@
+/**
+ * What a request card shows, and what its buttons answer.
+ *
+ * An open request (`AgentRequest`, the contract's `Request`) already says
+ * everything a card needs: the agent's own options with their `intent`, the
+ * approval's `subject`, its `title`, `detail`, `path` and `entries`. The
+ * drivers and dialects read the vendor shapes; nothing here sniffs an agent's
+ * `_meta` or an ACP tool call any more. What is left is the mapping both ways:
+ * request → the view model a card renders, and a card's action → the
+ * `RequestAnswer` that goes to `respondToRequest`.
+ *
+ * The one thing a request points at instead of carrying is the tool call it
+ * is about (`item_id`): the card reads that item from the transcript for the
+ * command, the diff or the arguments it is asked to approve
+ * ({@link toolPreview}).
+ */
+
 import { liftShellWrapper } from "@/lib/activity/command"
-import { normalizeToolName } from "@/lib/tool-call-normalization"
+import type {
+  AgentRequest,
+  ApprovalSubject,
+  FileChange,
+  FormField,
+  Item,
+  OptionIntent,
+  QuestionReply,
+  RequestAnswer,
+  ToolCanonical,
+} from "@/lib/agent-contract"
 import {
   countUnifiedDiffLineChanges,
-  estimateChangedLineStats,
   splitNormalizedLines,
 } from "@/lib/line-change-stats"
+import type {
+  PendingQuestionState,
+  PermissionOptionInfo,
+  QuestionAnswer,
+} from "@/lib/types"
 
 type ObjectLike = Record<string, unknown>
 
-export interface PermissionFileChange {
-  path: string
-  oldText: string
-  newText: string
-  unifiedDiff?: string
-  startLine?: number
+// ── Request kinds ──
+
+export type ApprovalRequest = Extract<AgentRequest, { type: "approval" }>
+export type QuestionRequest = Extract<AgentRequest, { type: "question" }>
+export type FormRequest = Extract<AgentRequest, { type: "form" }>
+export type UrlRequest = Extract<AgentRequest, { type: "url" }>
+
+/**
+ * Which card a request renders as. A plan approval is an approval with
+ * `subject: plan` and gets the plan card; every other approval subject
+ * (tool, workspace trust, hooks, MCP servers, external imports, unknown) the
+ * permission card. An `unknown` request gets a card that can only decline.
+ */
+export type RequestCardKind =
+  | "approval"
+  | "plan"
+  | "question"
+  | "form"
+  | "url"
+  | "unknown"
+
+export function requestCardKind(request: AgentRequest): RequestCardKind {
+  switch (request.type) {
+    case "approval":
+      return request.subject === "plan" ? "plan" : "approval"
+    case "question":
+      return request.questions.length > 0 ? "question" : "unknown"
+    case "form":
+      return "form"
+    case "url":
+      return "url"
+    default:
+      return "unknown"
+  }
 }
 
-export interface PermissionPlanEntry {
-  text: string
-  status: string | null
+/**
+ * Whether a question request is the single free-text question the compact
+ * question card asks (one question, no options, nothing to mask); every
+ * other set renders as the multiple-choice card.
+ */
+export function isFreeTextQuestion(request: QuestionRequest): boolean {
+  if (request.questions.length !== 1) return false
+  const [q] = request.questions
+  return q.options.length === 0 && !q.is_secret
 }
 
-export interface PermissionAllowedPrompt {
-  prompt: string
-  tool: string
+// ── Approvals ──
+
+export interface ApprovalOptionView {
+  optionId: string
+  label: string
+  description: string | null
+  /** `null` when the agent didn't say what the option does. */
+  action: OptionIntent["action"] | null
+  scope: OptionIntent["scope"] | null
+  /** The mode a plan approval's option continues in. */
+  targetMode: string | null
+  /**
+   * The accented button: every option that isn't a rejection. An option
+   * with no intent is not read as a rejection.
+   */
+  emphasized: boolean
 }
+
+export interface ApprovalView {
+  requestId: string
+  subject: ApprovalSubject
+  title: string
+  /** Markdown: a plan, what a folder would run, the agent's reason. */
+  detail: string | null
+  path: string | null
+  /** What the card lists: hooks, MCP servers, imported files. */
+  entries: string[]
+  options: ApprovalOptionView[]
+}
+
+function nonEmpty(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null
+  return value.trim().length > 0 ? value : null
+}
+
+export function approvalView(request: ApprovalRequest): ApprovalView {
+  return {
+    requestId: request.request_id,
+    subject: request.subject,
+    title: request.title,
+    detail: nonEmpty(request.detail),
+    path: nonEmpty(request.path),
+    entries: (request.entries ?? []).filter((e) => e.trim().length > 0),
+    options: (request.options ?? []).map((option) => ({
+      optionId: option.option_id,
+      label: option.label,
+      description: nonEmpty(option.description),
+      action: option.intent?.action ?? null,
+      scope: option.intent?.scope ?? null,
+      targetMode: nonEmpty(option.target_mode),
+      emphasized: option.intent?.action !== "reject",
+    })),
+  }
+}
+
+/** Whether an approval offers a rejection of its own; a card adds a plain
+ *  decline when it doesn't, so every card can be declined. */
+export function hasRejectOption(view: ApprovalView): boolean {
+  return view.options.some((option) => option.action === "reject")
+}
+
+/**
+ * The options as the agent-label vocabulary takes them, so a label an agent
+ * hardcodes in one language (`deepseek-acp`) is localized as before. `kind`
+ * is the ACP spelling of the intent (`allow_once`, `reject_always`, …).
+ */
+export function vocabularyOptions(
+  options: readonly ApprovalOptionView[]
+): PermissionOptionInfo[] {
+  return options.map((option) => ({
+    option_id: option.optionId,
+    name: option.label,
+    kind:
+      option.action === null
+        ? ""
+        : `${option.action}_${option.scope === "once" ? "once" : "always"}`,
+  }))
+}
+
+/** The intent an ACP option `kind` names (`allow_once`, `reject_always`, …);
+ *  none for a kind it doesn't spell. */
+function intentOfKind(kind: string): OptionIntent | undefined {
+  const match = /^(allow|reject)_(once|always)$/.exec(kind)
+  if (!match) return undefined
+  return {
+    action: match[1] as OptionIntent["action"],
+    scope: match[2] as OptionIntent["scope"],
+  }
+}
+
+/**
+ * The approval a summary of one stands for — a request copied whole onto
+ * another surface (an assistant's mirror card) as its id, the call it asks
+ * about and the agent's options in the ACP spelling — so the same card
+ * renders it.
+ */
+export function approvalRequestOf(summary: {
+  requestId: string
+  toolCall: unknown
+  options: readonly PermissionOptionInfo[]
+}): ApprovalRequest {
+  return {
+    request_id: summary.requestId,
+    response_route: "live",
+    type: "approval",
+    subject: "tool",
+    title: toolCallSummary(summary.toolCall).title ?? "",
+    options: summary.options.map((option) => {
+      const intent = intentOfKind(option.kind)
+      return {
+        option_id: option.option_id,
+        label: option.name,
+        ...(intent ? { intent } : {}),
+      }
+    }),
+  }
+}
+
+// ── The tool call an approval is about ──
 
 /**
  * One parameter of the tool call being approved, for the card's generic view
@@ -40,277 +220,56 @@ export interface PermissionInputField {
   multiline: boolean
 }
 
-export interface ParsedPermissionToolCall {
-  title: string
-  /**
-   * Human-readable description from `_meta.claudeCode.title`
-   * (claude-agent-acp ≥0.63; for Bash it is the model-authored `description`
-   * input), else the hoisted `_meta.permission.title`. The permission path
-   * carries the RAW serde spelling `_meta` — unlike tool parts, whose
-   * `AcpEvent` field is named `meta`. Null when the agent supplied none; the
-   * dialog then falls back to `title`.
-   *
-   * A meta heading that merely restates {@link command} is not used — see
-   * {@link shellCommandLabel} for what replaces it and why.
-   */
-  description: string | null
-  /**
-   * The agent's stated REASON for asking, from `_meta.permission.description`
-   * (codex-acp ≥1.7.0, hoisted onto the tool call by the backend). Distinct
-   * from {@link description}, which names the ACTION; this says why it needs
-   * approval. Null for every agent that sends no such block.
-   */
-  reason: string | null
-  /**
-   * `_meta.permission.defaultToNo` (claude-agent-acp ≥0.77.0, from the CLI's
-   * SDK 0.3.268+ hint): this ask "must not be approvable by a stray
-   * keystroke". The adapter already orders the reject options first; the
-   * dialog additionally hands them the emphasis, so the one accent-coloured
-   * button on the card is the decline rather than an approve.
-   *
-   * False for every agent that sends no such hint — the absence of the flag
-   * must never read as "this ask is dangerous".
-   */
-  defaultToNo: boolean
-  /**
-   * The host a Claude Code sandbox asks to let a command reach —
-   * claude-agent-acp's `SandboxNetworkAccess {host}` request, the CLI's
-   * "Network request outside of sandbox". Read only when the request names
-   * that tool in `_meta.claudeCode.toolName`, which the adapter leaves off a
-   * request and the connection store copies over from the live call it is
-   * about (`mergePermissionToolCallWithLiveInfo`); an input that merely has a
-   * `host` is someone else's. Null for every other request.
-   */
-  networkHost: string | null
-  normalizedKind: string
+export interface ToolPreview {
+  name: string
+  canonical: ToolCanonical
+  title: string | null
   command: string | null
   cwd: string | null
-  fileChanges: PermissionFileChange[]
+  /** Every changed file as one unified diff. */
+  diff: string | null
   additions: number
   deletions: number
-  diffPreview: string | null
-  planEntries: PermissionPlanEntry[]
-  planExplanation: string | null
-  planMarkdown: string | null
-  allowedPrompts: PermissionAllowedPrompt[]
-  modeTarget: string | null
+  /**
+   * Every change it makes that has no diff to show — a delete, a move, a
+   * file sent without its text — with its operation, shown beside the diff
+   * of the others, so a destructive change never hides behind one that
+   * renders.
+   */
+  fileOps: FileOperation[]
+  /** The other files it touches, when there is no diff to show. */
+  paths: string[]
   url: string | null
   query: string | null
-  prompt: string | null
-  contentText: string | null
-  /**
-   * Every parameter of the input, for the card's view when nothing above
-   * applies — instead of the whole call as JSON, where a long text's line
-   * breaks and quotes read as escapes. Nothing is left out or unwrapped: a
-   * nested object's fields are listed under its key. Empty when the input is
-   * not an object, is empty, or has too many fields to list (the JSON then).
-   * The card keeps the whole request's JSON one click away beside it.
-   */
+  /** The input field by field, when nothing above applies. */
   inputFields: PermissionInputField[]
-  /** The agent's one-line account of the call (Antigravity's `_meta.prompt`). */
-  inputNote: string | null
-  jsonPreview: string
+  /** The input as JSON, one click away beside the fields. */
+  json: string | null
 }
-
-/** Claude Code's name for a sandbox's network request (see `networkHost`). */
-const SANDBOX_NETWORK_TOOL = "SandboxNetworkAccess"
 
 function asObject(value: unknown): ObjectLike | null {
-  if (!value) return null
-  if (typeof value === "object" && !Array.isArray(value)) {
-    return value as ObjectLike
-  }
-  if (typeof value !== "string") return null
-  try {
-    const parsed: unknown = JSON.parse(value)
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as ObjectLike)
-      : null
-  } catch {
-    return null
-  }
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as ObjectLike)
+    : null
 }
 
-function asArray(value: unknown): unknown[] | null {
-  return Array.isArray(value) ? value : null
-}
-
-function pickValue(record: ObjectLike | null, keys: string[]): unknown {
+function pickString(record: ObjectLike | null, keys: string[]): string | null {
   if (!record) return null
   for (const key of keys) {
-    if (!(key in record)) continue
     const value = record[key]
-    if (value !== undefined && value !== null) return value
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value.trim()
+    }
   }
   return null
 }
 
-function pickString(record: ObjectLike | null, keys: string[]): string | null {
-  const value = pickValue(record, keys)
-  if (typeof value !== "string") return null
-  const trimmed = value.trim()
-  return trimmed.length > 0 ? trimmed : null
-}
-
-/**
- * A file text as written: {@link pickString} trims, and a change that only
- * adds or removes leading or trailing whitespace (an indent, a tab column)
- * would then preview as no change at all.
- */
-function pickText(record: ObjectLike | null, keys: string[]): string | null {
-  const value = pickValue(record, keys)
-  return typeof value === "string" && value.length > 0 ? value : null
-}
-
-function joinStringArray(values: unknown): string | null {
-  if (!Array.isArray(values)) return null
-  const parts = values.filter(
-    (item): item is string => typeof item === "string" && item.trim().length > 0
-  )
-  return parts.length > 0 ? parts.join(" ") : null
-}
-
-function unescapeInlineEscapes(text: string): string {
-  return text
-    .replace(/\\r\\n/g, "\n")
-    .replace(/\\n/g, "\n")
-    .replace(/\\t/g, "\t")
-}
-
-function looksLikeDiffPayload(input: string): boolean {
-  const normalized = unescapeInlineEscapes(input)
-  return (
-    normalized.includes("*** Begin Patch") ||
-    normalized.includes("*** Update File:") ||
-    /^diff --git /m.test(normalized) ||
-    (/^--- .+/m.test(normalized) && /^\+\+\+ .+/m.test(normalized)) ||
-    /^@@ /m.test(normalized)
-  )
-}
-
-function buildCompactDiffFromTexts(
-  path: string,
-  oldText: string,
-  newText: string,
-  contextLines: number = 2,
-  startLine: number = 1
-): string | null {
-  const oldLines = splitNormalizedLines(oldText)
-  const newLines = splitNormalizedLines(newText)
-
-  let prefix = 0
-  while (
-    prefix < oldLines.length &&
-    prefix < newLines.length &&
-    oldLines[prefix] === newLines[prefix]
-  ) {
-    prefix += 1
+function stringifyJson(value: unknown): string {
+  try {
+    return JSON.stringify(value, null, 2)
+  } catch {
+    return String(value ?? "")
   }
-
-  let suffix = 0
-  while (
-    suffix < oldLines.length - prefix &&
-    suffix < newLines.length - prefix &&
-    oldLines[oldLines.length - 1 - suffix] ===
-      newLines[newLines.length - 1 - suffix]
-  ) {
-    suffix += 1
-  }
-
-  const removed = oldLines.slice(prefix, oldLines.length - suffix)
-  const added = newLines.slice(prefix, newLines.length - suffix)
-  if (removed.length === 0 && added.length === 0) return null
-
-  const before = oldLines.slice(Math.max(0, prefix - contextLines), prefix)
-  const after = oldLines.slice(
-    oldLines.length - suffix,
-    Math.min(oldLines.length, oldLines.length - suffix + contextLines)
-  )
-
-  const oldStart = Math.max(1, startLine + prefix - before.length)
-  const oldCount = before.length + removed.length + after.length
-  const newCount = before.length + added.length + after.length
-
-  const parts: string[] = [
-    `--- ${path}`,
-    `+++ ${path}`,
-    `@@ -${oldStart},${oldCount} +${oldStart},${newCount} @@`,
-  ]
-  for (const line of before) parts.push(` ${line}`)
-  for (const line of removed) parts.push(`-${line}`)
-  for (const line of added) parts.push(`+${line}`)
-  for (const line of after) parts.push(` ${line}`)
-
-  return parts.join("\n")
-}
-
-function buildDiffPreviewFromChanges(
-  changes: PermissionFileChange[],
-  maxFiles: number = 8,
-  maxLines: number = 1200
-): string | null {
-  const meaningful = changes.filter((change) => {
-    if (
-      typeof change.unifiedDiff === "string" &&
-      change.unifiedDiff.trim().length > 0
-    ) {
-      return true
-    }
-    return change.oldText.length > 0 || change.newText.length > 0
-  })
-  if (meaningful.length === 0) return null
-
-  const limited = meaningful.slice(0, maxFiles)
-  const lines: string[] = []
-  let lineCount = 0
-  let truncated = false
-
-  const pushLine = (line: string) => {
-    if (lineCount >= maxLines) {
-      truncated = true
-      return
-    }
-    lines.push(line)
-    lineCount += 1
-  }
-
-  for (const change of limited) {
-    const block =
-      typeof change.unifiedDiff === "string" &&
-      change.unifiedDiff.trim().length > 0
-        ? trimNewlines(change.unifiedDiff)
-        : buildCompactDiffFromTexts(
-            change.path,
-            change.oldText,
-            change.newText,
-            2,
-            change.startLine ?? 1
-          )
-    if (!block) continue
-
-    for (const line of block.split("\n")) {
-      pushLine(line)
-      if (truncated) break
-    }
-    if (truncated) break
-    pushLine("")
-  }
-
-  if (meaningful.length > limited.length) {
-    lines.push(`# ... ${meaningful.length - limited.length} more files omitted`)
-  }
-  if (truncated) {
-    lines.push("# ... diff preview truncated")
-  }
-
-  const preview = trimNewlines(lines.join("\n"))
-  return preview.trim().length > 0 ? preview : null
-}
-
-/** `text` without its leading and trailing line breaks — and nothing else: a
- *  diff line's own trailing whitespace is part of the change. */
-function trimNewlines(text: string): string {
-  return text.replace(/^[\r\n]+|[\r\n]+$/g, "")
 }
 
 /** Past this many fields the generic view gives way to the JSON. */
@@ -330,14 +289,13 @@ function collectInputFields(input: ObjectLike | null): PermissionInputField[] {
         return
       }
       const path = [...prefix, name]
+      const nested = asObject(value)
       if (
-        value !== null &&
-        typeof value === "object" &&
-        !Array.isArray(value) &&
+        nested &&
         depth < MAX_INPUT_FIELD_DEPTH &&
-        Object.keys(value).length > 0
+        Object.keys(nested).length > 0
       ) {
-        visit(value as ObjectLike, path, depth + 1)
+        visit(nested, path, depth + 1)
         continue
       }
       const text = typeof value === "string" ? value : stringifyJson(value)
@@ -352,899 +310,415 @@ function collectInputFields(input: ObjectLike | null): PermissionInputField[] {
   return overflow ? [] : out
 }
 
-function stringifyJson(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2)
-  } catch {
-    return String(value ?? "")
-  }
-}
-
-/**
- * The command a permission request is asking to run, dug out of whatever shape
- * the agent used.
- *
- * `verbatim` marks a string LEAF sitting directly under a key that names a
- * command (`command`, `cmd`, `script`, `args`, `argv`, `command_args`). Such a
- * string is the command, so two heuristics that otherwise discard it do not
- * apply. Both exist to stop the broad walk over an unknown outer value from
- * mistaking a stringified payload for a command, and on a command leaf they
- * only ever produce false negatives:
- *
- * - The `{` / `[` prefix is an envelope hint, and plenty of ordinary shell
- *   opens with it — `[ -f package.json ] && pnpm test`, `{ npm test; }`, and
- *   on PowerShell every `[System.Environment]::OSVersion`-style expression.
- *   Only a string that FAILS to parse is shell: one that parses is a real
- *   envelope and is unwrapped exactly as before, so an `argv` sent as
- *   `["bash","-lc","ls"]` keeps joining and a parse that finds no command
- *   still yields null.
- * - {@link looksLikeDiffPayload} matches any command that WRITES a patch, e.g.
- *   a `cat <<'EOF' > fix.patch` heredoc.
- *
- * Each of those left `command` null, and a null command means the approval card
- * renders no command block at all — the one thing a command approval must never
- * do, and exactly what claude-agent-acp 0.79.0 (#1070) set out to guarantee
- * from its own side.
- *
- * The mark is granted for ONE hop and never travels. `args` is a command key on
- * some agents and a generic MCP argument bag on others, so descending from it
- * into an object drops straight back to the conservative reading: with
- * `{args: {payload: '{"query":"hello"}'}}` the leaf is reached through
- * `payload`, a wrapper key, and stays null rather than becoming a "command"
- * that is really a tool argument — which would also suppress the card's
- * description block.
- */
-function extractCommandFromUnknownValue(
-  value: unknown,
-  depth: number = 0,
-  verbatim: boolean = false
-): string | null {
-  if (depth > 4 || value === null || value === undefined) return null
-  if (typeof value === "string") {
-    const trimmed = value.trim()
-    if (!trimmed) return null
-    if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
-      return !verbatim && looksLikeDiffPayload(trimmed) ? null : trimmed
+/** The command a shell call runs: one string as sent (a wrapping
+ *  `bash -lc '…'` lifted off), or an argv joined. */
+function shellCommand(input: ObjectLike | null): string | null {
+  if (!input) return null
+  for (const key of ["command", "cmd", "argv", "args"]) {
+    const value = input[key]
+    if (typeof value === "string" && value.trim().length > 0) {
+      return liftShellWrapper(value.trim())
     }
-    try {
-      // A real envelope: read it exactly as before. The unwrapped value is
-      // structured data again, so it re-earns the mark through its own keys.
-      return extractCommandFromUnknownValue(JSON.parse(trimmed), depth + 1)
-    } catch {
-      // Not JSON at all. On a command leaf that makes it shell syntax; in the
-      // open it stays an unreadable payload.
-      return verbatim ? trimmed : null
+    if (Array.isArray(value)) {
+      const parts = value.filter(
+        (part): part is string =>
+          typeof part === "string" && part.trim().length > 0
+      )
+      if (parts.length > 0) return parts.join(" ")
     }
   }
-
-  if (Array.isArray(value)) {
-    const joined = joinStringArray(value)
-    return joined && joined.trim().length > 0 ? joined.trim() : null
-  }
-
-  if (typeof value !== "object") return null
-  const obj = value as ObjectLike
-
-  const directKeys = [
-    "command",
-    "cmd",
-    "script",
-    "args",
-    "argv",
-    "command_args",
-  ]
-  for (const key of directKeys) {
-    const direct = extractCommandFromUnknownValue(obj[key], depth + 1, true)
-    if (direct) return direct
-  }
-
-  const nestedKeys = [
-    "rawInput",
-    "raw_input",
-    "input",
-    "arguments",
-    "params",
-    "payload",
-  ]
-  for (const key of nestedKeys) {
-    // A wrapper, not a command field. Never carry the caller's mark in here:
-    // that is what would let an `args` bag's generic `payload` leaf be read as
-    // a command. Unmarked descent is exactly the pre-existing behaviour.
-    const nested = extractCommandFromUnknownValue(obj[key], depth + 1)
-    if (nested) return nested
-  }
-
   return null
 }
 
-function extractDiffPreview(
-  rawInput: unknown,
-  rawInputObj: ObjectLike | null
-): string | null {
-  const candidates: unknown[] = [rawInput]
-  if (rawInputObj) {
-    candidates.push(
-      rawInputObj.patch,
-      rawInputObj.diff,
-      rawInputObj.unified_diff,
-      rawInputObj.unifiedDiff
-    )
-  }
-
-  for (const candidate of candidates) {
-    if (typeof candidate !== "string") continue
-    const normalized = unescapeInlineEscapes(candidate).trim()
-    if (!normalized) continue
-    if (looksLikeDiffPayload(normalized)) return normalized
-  }
-
-  return null
+/** `text` without its leading and trailing line breaks — and nothing else: a
+ *  diff line's own trailing whitespace is part of the change. */
+function trimNewlines(text: string): string {
+  return text.replace(/^[\r\n]+|[\r\n]+$/g, "")
 }
 
-function parseChangeRecord(
+function compactDiffFromTexts(
   path: string,
-  value: unknown
-): PermissionFileChange | null {
-  const normalizedPath = path.trim()
-  if (!normalizedPath) return null
-
-  if (typeof value === "string") {
-    return {
-      path: normalizedPath,
-      oldText: "",
-      newText: value,
-      unifiedDiff: undefined,
-    }
-  }
-
-  const record = asObject(value)
-  if (!record) {
-    return {
-      path: normalizedPath,
-      oldText: "",
-      newText: "",
-    }
-  }
-
-  const oldText =
-    pickText(record, [
-      "old_string",
-      "oldString",
-      "old_text",
-      "oldText",
-      "old",
-      "before",
-    ]) ?? ""
-  const newText =
-    pickText(record, [
-      "new_string",
-      "newString",
-      "new_text",
-      "newText",
-      "new",
-      "after",
-      "content",
-      "text",
-      "new_source",
-      "newSource",
-    ]) ?? ""
-  const unifiedDiff =
-    pickString(record, ["unifiedDiff", "unified_diff", "diff", "patch"]) ??
-    undefined
-
-  const rawStartLine = record._start_line ?? record.start_line
-  const startLine =
-    typeof rawStartLine === "number" && rawStartLine > 0
-      ? rawStartLine
-      : undefined
-
-  return {
-    path: normalizedPath,
-    oldText,
-    newText,
-    unifiedDiff,
-    startLine,
-  }
-}
-
-function extractRawInputFileChanges(
-  rawInputObj: ObjectLike | null
-): PermissionFileChange[] {
-  if (!rawInputObj) return []
-
-  const changes: PermissionFileChange[] = []
-  const byChangesObject = asObject(rawInputObj.changes)
-  if (byChangesObject) {
-    for (const [path, value] of Object.entries(byChangesObject)) {
-      const parsed = parseChangeRecord(path, value)
-      if (parsed) changes.push(parsed)
-    }
-  }
-
-  const directPath =
-    pickString(rawInputObj, [
-      "file_path",
-      "filePath",
-      "path",
-      "notebook_path",
-      "target_file",
-      "targetFile",
-    ]) ?? null
-
-  if (directPath) {
-    const oldText =
-      pickText(rawInputObj, [
-        "old_string",
-        "oldString",
-        "old_text",
-        "oldText",
-      ]) ?? ""
-    const newText =
-      pickText(rawInputObj, [
-        "new_string",
-        "newString",
-        "new_text",
-        "newText",
-        "content",
-        "text",
-        "new_source",
-      ]) ?? ""
-
-    if (oldText || newText || changes.length === 0) {
-      const rawSl = rawInputObj._start_line ?? rawInputObj.start_line
-      changes.push({
-        path: directPath,
-        oldText,
-        newText,
-        unifiedDiff: undefined,
-        startLine: typeof rawSl === "number" && rawSl > 0 ? rawSl : undefined,
-      })
-    }
-  }
-
-  return changes
-}
-
-/** The line between two hunks of one file (`HUNK_SEPARATOR` in Rust). */
-const HUNK_SEPARATOR = "⋯"
-
-function extractContentDiffChanges(
-  toolCallObj: ObjectLike | null
-): PermissionFileChange[] {
-  if (!toolCallObj) return []
-  const content = asArray(toolCallObj.content)
-  if (!content) return []
-
-  const changes: PermissionFileChange[] = []
-  const byPath = new Map<string, PermissionFileChange>()
-  const hunksByPath = new Map<string, { oldText: string; newText: string }[]>()
-  for (const item of content) {
-    const record = asObject(item)
-    if (!record) continue
-    const type = pickString(record, ["type"])?.toLowerCase()
-    if (type !== "diff") continue
-
-    const path = pickString(record, ["path"])
-    if (!path) continue
-    const oldText = pickText(record, ["old_text", "oldText"]) ?? ""
-    const newText = pickText(record, ["new_text", "newText"]) ?? ""
-    // Several blocks for one path are hunks of ONE edit (agy 1.5.22 previews
-    // a multi-site `edit_file` one block per edit). Keep them together, or the
-    // merge keeps only the first: the texts joined as the backend joins live
-    // diffs (`HUNK_SEPARATOR`), and the preview one hunk per block, so no hunk
-    // is diffed against another.
-    const prev = byPath.get(path)
-    if (prev) {
-      prev.oldText = `${prev.oldText}\n${HUNK_SEPARATOR}\n${oldText}`
-      prev.newText = `${prev.newText}\n${HUNK_SEPARATOR}\n${newText}`
-      hunksByPath.get(path)?.push({ oldText, newText })
-      continue
-    }
-    const change: PermissionFileChange = {
-      path,
-      oldText,
-      newText,
-      unifiedDiff: undefined,
-    }
-    byPath.set(path, change)
-    hunksByPath.set(path, [{ oldText, newText }])
-    changes.push(change)
-  }
-  for (const change of changes) {
-    const hunks = hunksByPath.get(change.path) ?? []
-    if (hunks.length < 2) continue
-    const parts: string[] = []
-    for (const hunk of hunks) {
-      const diff = buildCompactDiffFromTexts(
-        change.path,
-        hunk.oldText,
-        hunk.newText
-      )
-      if (!diff) continue
-      // Every hunk carries the same `---` / `+++` header; keep the first.
-      parts.push(
-        parts.length === 0 ? diff : diff.split("\n").slice(2).join("\n")
-      )
-    }
-    if (parts.length > 0) change.unifiedDiff = parts.join("\n")
-  }
-  return changes
-}
-
-/**
- * Pull the agent's human-readable description out of the ACP `content` array.
- *
- * Some agents (e.g. Kimi Code) populate nothing in `rawInput` and instead carry
- * the request description as a `ToolCallContent::Content` item — shaped
- * `{ type: "content", content: { type: "text", text: "..." } }`. Without this,
- * `parsePermissionToolCall` finds no structured fields and the dialog falls back
- * to dumping raw JSON. ACP says clients SHOULD render this text as Markdown.
- *
- * Defensive about shape: also accepts a flattened `{ type: "text", text }` item
- * and a directly-stringified `content`. Diff-like payloads are skipped here —
- * they are handled by `extractContentDiffChanges`.
- */
-function extractContentText(toolCallObj: ObjectLike | null): string | null {
-  if (!toolCallObj) return null
-  const content = asArray(toolCallObj.content)
-  if (!content) return null
-
-  const parts: string[] = []
-  for (const item of content) {
-    const record = asObject(item)
-    if (!record) continue
-    const type = pickString(record, ["type"])?.toLowerCase()
-    // Only consider text-bearing items; skip diff / terminal / image / audio.
-    if (type && type !== "content" && type !== "text") continue
-
-    let text: string | null = null
-    const inner = asObject(record.content)
-    if (inner) {
-      const innerType = pickString(inner, ["type"])?.toLowerCase()
-      if (!innerType || innerType === "text") {
-        text = pickString(inner, ["text"])
-      }
-    } else if (typeof record.content === "string") {
-      const trimmed = record.content.trim()
-      text = trimmed.length > 0 ? trimmed : null
-    }
-    if (!text) text = pickString(record, ["text"])
-    if (!text || looksLikeDiffPayload(text)) continue
-    parts.push(text)
-  }
-
-  if (parts.length === 0) return null
-  const joined = parts.join("\n\n").trim()
-  return joined.length > 0 ? joined : null
-}
-
-function collectLocationPaths(toolCallObj: ObjectLike | null): string[] {
-  if (!toolCallObj) return []
-  const locations = asArray(toolCallObj.locations)
-  if (!locations) return []
-
-  const paths: string[] = []
-  for (const item of locations) {
-    const record = asObject(item)
-    if (!record) continue
-    const path = pickString(record, ["path"])
-    if (path) paths.push(path)
-  }
-  return paths
-}
-
-function collectDiffPaths(diffText: string | null): string[] {
-  if (!diffText) return []
-  const paths = new Set<string>()
-  for (const line of diffText.split("\n")) {
-    if (line.startsWith("*** Add File: ")) {
-      paths.add(line.slice(14).trim())
-      continue
-    }
-    if (line.startsWith("*** Update File: ")) {
-      paths.add(line.slice(17).trim())
-      continue
-    }
-    if (line.startsWith("*** Delete File: ")) {
-      paths.add(line.slice(17).trim())
-      continue
-    }
-    if (line.startsWith("+++ ")) {
-      const path = line.slice(4).replace(/^b\//, "").trim()
-      if (path && path !== "/dev/null") paths.add(path)
-    }
-  }
-  return Array.from(paths)
-}
-
-function mergeFileChanges(
-  changes: PermissionFileChange[]
-): PermissionFileChange[] {
-  const merged = new Map<string, PermissionFileChange>()
-  for (const change of changes) {
-    const path = change.path.trim()
-    if (!path) continue
-    const prev = merged.get(path)
-    if (!prev) {
-      merged.set(path, { ...change, path })
-      continue
-    }
-
-    const oldText = prev.oldText || change.oldText
-    const newText = prev.newText || change.newText
-    const unifiedDiff = prev.unifiedDiff || change.unifiedDiff
-    const startLine = prev.startLine ?? change.startLine
-    merged.set(path, { path, oldText, newText, unifiedDiff, startLine })
-  }
-  return Array.from(merged.values())
-}
-
-function parsePlanEntries(
-  rawInputObj: ObjectLike | null
-): PermissionPlanEntry[] {
-  if (!rawInputObj) return []
-
-  const candidates = [
-    pickValue(rawInputObj, ["plan"]),
-    pickValue(rawInputObj, ["entries"]),
-    pickValue(rawInputObj, ["steps"]),
-    pickValue(rawInputObj, ["todos"]),
-  ]
-
-  for (const candidate of candidates) {
-    const list = asArray(candidate)
-    if (!list || list.length === 0) continue
-    const entries: PermissionPlanEntry[] = []
-    for (const item of list) {
-      const record = asObject(item)
-      if (!record) continue
-      const text =
-        pickString(record, [
-          "step",
-          "content",
-          "title",
-          "task",
-          "description",
-        ]) ?? null
-      if (!text) continue
-      entries.push({
-        text,
-        status: pickString(record, ["status", "state"]),
-      })
-    }
-    if (entries.length > 0) return entries
-  }
-
-  return []
-}
-
-function parseAllowedPrompts(
-  rawInputObj: ObjectLike | null
-): PermissionAllowedPrompt[] {
-  if (!rawInputObj) return []
-  const list = asArray(
-    pickValue(rawInputObj, ["allowedPrompts", "allowed_prompts"])
-  )
-  if (!list || list.length === 0) return []
-
-  const prompts: PermissionAllowedPrompt[] = []
-  for (const item of list) {
-    const record = asObject(item)
-    if (!record) continue
-    const prompt = pickString(record, ["prompt", "description", "text"])
-    const tool = pickString(record, ["tool", "toolName", "tool_name"])
-    if (prompt) {
-      prompts.push({ prompt, tool: tool ?? "" })
-    }
-  }
-  return prompts
-}
-
-/**
- * Longest agent-authored label promoted to the card's heading. The heading is a
- * single truncated line on both surfaces, so this is not what keeps it on one
- * line — it keeps a pathological `description` (the field is agent-authored and
- * unbounded on the wire) from riding the broadcast event and the snapshot as a
- * heading. Same reasoning, and the same number, as
- * {@link MAX_PERMISSION_CHANGE_CHARS}.
- */
-const MAX_HEADING_CHARS = 200
-
-/**
- * The model's own one-line label for a shell command, read straight off the
- * tool input — the field claude-agent-acp itself used as the approval heading
- * through 0.78.0 (`compactText(input.description)`) before #1070 replaced it
- * with the command.
- *
- * Returns null when the label is missing or merely restates the command, so the
- * caller keeps whatever heading it already had rather than printing the command
- * a third time.
- */
-function shellCommandLabel(
-  rawInputObj: ObjectLike | null,
-  command: string
+  oldText: string,
+  newText: string,
+  contextLines = 2
 ): string | null {
-  const label = pickString(rawInputObj, ["description"])
-  if (!label || label === command) return null
-  return label.slice(0, MAX_HEADING_CHARS)
-}
+  const oldLines = splitNormalizedLines(oldText)
+  const newLines = splitNormalizedLines(newText)
 
-function formatFallbackTitle(kind: string): string {
-  const normalized = kind.replace(/_/g, " ").trim()
-  if (!normalized) return "Permission Request"
-  return normalized
-    .split(/\s+/)
-    .map((part) => part[0].toUpperCase() + part.slice(1))
-    .join(" ")
-}
-
-export function parsePermissionToolCall(
-  toolCall: unknown
-): ParsedPermissionToolCall {
-  const toolCallObj = asObject(toolCall)
-  const rawKind =
-    pickString(toolCallObj, [
-      "kind",
-      "tool_name",
-      "toolName",
-      "name",
-      "type",
-    ]) ?? "tool"
-  const normalizedKind = normalizeToolName(rawKind)
-
-  const rawInputValue =
-    pickValue(toolCallObj, [
-      "rawInput",
-      "raw_input",
-      "input",
-      "arguments",
-      "params",
-      "payload",
-    ]) ?? null
-  const rawInputObj = asObject(rawInputValue)
-
-  const found =
-    extractCommandFromUnknownValue(rawInputValue) ??
-    extractCommandFromUnknownValue(toolCallObj)
-  // Only a command sent as one string carries its quoting; one joined from an
-  // argv has lost it, and lifting that would misread the script.
-  const command =
-    found !== null &&
-    typeof rawInputObj?.command === "string" &&
-    rawInputObj.command.trim() === found
-      ? liftShellWrapper(found)
-      : found
-
-  const cwd =
-    pickString(rawInputObj, [
-      "cwd",
-      "workdir",
-      "working_directory",
-      "workingDirectory",
-    ]) ??
-    pickString(toolCallObj, [
-      "cwd",
-      "workdir",
-      "working_directory",
-      "workingDirectory",
-    ])
-
-  const explicitDiffPreview = extractDiffPreview(rawInputValue, rawInputObj)
-  const rawInputFileChanges = extractRawInputFileChanges(rawInputObj)
-  const contentDiffChanges = extractContentDiffChanges(toolCallObj)
-  const locationPaths = collectLocationPaths(toolCallObj)
-  const diffPaths = collectDiffPaths(explicitDiffPreview)
-
-  const combinedChanges = mergeFileChanges([
-    ...rawInputFileChanges,
-    ...contentDiffChanges,
-    ...locationPaths.map((path) => ({
-      path,
-      oldText: "",
-      newText: "",
-      unifiedDiff: undefined,
-    })),
-    ...diffPaths.map((path) => ({
-      path,
-      oldText: "",
-      newText: "",
-      unifiedDiff: undefined,
-    })),
-  ])
-  const diffPreview =
-    explicitDiffPreview ?? buildDiffPreviewFromChanges(combinedChanges)
-
-  let additions = 0
-  let deletions = 0
-  if (diffPreview) {
-    const stats = countUnifiedDiffLineChanges(diffPreview)
-    additions = stats.additions
-    deletions = stats.deletions
-  } else {
-    for (const change of combinedChanges) {
-      if (
-        typeof change.unifiedDiff === "string" &&
-        change.unifiedDiff.trim().length > 0
-      ) {
-        const stats = countUnifiedDiffLineChanges(change.unifiedDiff)
-        additions += stats.additions
-        deletions += stats.deletions
-        continue
-      }
-      const stats = estimateChangedLineStats(change.oldText, change.newText)
-      additions += stats.additions
-      deletions += stats.deletions
-    }
+  let prefix = 0
+  while (
+    prefix < oldLines.length &&
+    prefix < newLines.length &&
+    oldLines[prefix] === newLines[prefix]
+  ) {
+    prefix += 1
+  }
+  let suffix = 0
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] ===
+      newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix += 1
   }
 
-  const planEntries = parsePlanEntries(rawInputObj)
-  const planExplanation = pickString(rawInputObj, ["explanation"])
+  const removed = oldLines.slice(prefix, oldLines.length - suffix)
+  const added = newLines.slice(prefix, newLines.length - suffix)
+  if (removed.length === 0 && added.length === 0) return null
 
-  const rawPlan = rawInputObj ? pickValue(rawInputObj, ["plan"]) : null
-  const planMarkdown =
-    typeof rawPlan === "string" && rawPlan.trim().length > 0 ? rawPlan : null
+  const before = oldLines.slice(Math.max(0, prefix - contextLines), prefix)
+  const after = oldLines.slice(
+    oldLines.length - suffix,
+    Math.min(oldLines.length, oldLines.length - suffix + contextLines)
+  )
+  const start = Math.max(1, 1 + prefix - before.length)
+  const oldCount = before.length + removed.length + after.length
+  const newCount = before.length + added.length + after.length
 
-  const allowedPrompts = parseAllowedPrompts(rawInputObj)
+  return [
+    `--- ${path}`,
+    `+++ ${path}`,
+    `@@ -${start},${oldCount} +${start},${newCount} @@`,
+    ...before.map((line) => ` ${line}`),
+    ...removed.map((line) => `-${line}`),
+    ...added.map((line) => `+${line}`),
+    ...after.map((line) => ` ${line}`),
+  ].join("\n")
+}
 
-  const modeTarget =
-    pickString(rawInputObj, [
-      "mode_id",
-      "modeId",
-      "target_mode",
-      "targetMode",
-    ]) ?? null
+function changeDiff(change: FileChange): string | null {
+  if (change.unified && change.unified.trim().length > 0) {
+    return trimNewlines(change.unified)
+  }
+  if (change.hunks && change.hunks.length > 0) {
+    const lines = [
+      `--- ${change.from_path ?? change.path}`,
+      `+++ ${change.path}`,
+    ]
+    for (const hunk of change.hunks) {
+      const range = `-${hunk.old_start},${hunk.old_lines} +${hunk.new_start},${hunk.new_lines}`
+      lines.push(`@@ ${range} @@`, ...hunk.lines)
+    }
+    return lines.join("\n")
+  }
+  if (change.old !== undefined || change.new !== undefined) {
+    return compactDiffFromTexts(change.path, change.old ?? "", change.new ?? "")
+  }
+  return null
+}
 
-  const url =
-    pickString(rawInputObj, ["url"]) ?? pickString(toolCallObj, ["url"])
+/** Files past this many are counted, not shown. */
+const MAX_DIFF_FILES = 8
+
+/** One change a card names by its operation instead of diffing it. */
+export interface FileOperation {
+  op: FileChange["op"]
+  path: string
+  /** Where a move takes the file from. */
+  fromPath: string | null
+}
+
+function diffOfChanges(changes: readonly FileChange[]): string | null {
+  const blocks: string[] = []
+  let shown = 0
+  let omitted = 0
+  for (const change of changes) {
+    const block = changeDiff(change)
+    if (!block) continue
+    if (shown >= MAX_DIFF_FILES) {
+      omitted += 1
+      continue
+    }
+    blocks.push(block)
+    shown += 1
+  }
+  if (blocks.length === 0) return null
+  if (omitted > 0) blocks.push(`# ... ${omitted} more files omitted`)
+  return blocks.join("\n\n")
+}
+
+/**
+ * What an approval's card shows of the tool call it is about, from that
+ * call's transcript item; `null` when there is no such item (yet) or it
+ * isn't a tool call.
+ */
+export function toolPreview(item: Item | null | undefined): ToolPreview | null {
+  if (!item || item.type !== "tool_call") return null
+  const input = asObject(item.input)
+  const canonical = item.canonical
+  const command =
+    canonical === "shell" ||
+    canonical === "background" ||
+    item.kind === "execute"
+      ? shellCommand(input)
+      : null
+  const cwd = pickString(input, ["cwd", "workdir", "working_directory"])
+
+  const changes = item.changes ?? []
+  const diff = diffOfChanges(changes)
+  const stats = diff
+    ? countUnifiedDiffLineChanges(diff)
+    : { additions: 0, deletions: 0 }
+  const fileOps: FileOperation[] = changes
+    .filter((change) => change.path.length > 0 && changeDiff(change) === null)
+    .map((change) => ({
+      op: change.op,
+      path: change.path,
+      fromPath: nonEmpty(change.from_path),
+    }))
+  const changed = new Set(changes.map((change) => change.path))
+  const paths = diff
+    ? []
+    : (item.locations ?? [])
+        .map((location) => location.path)
+        .filter(
+          (path, index, all) =>
+            path.length > 0 && !changed.has(path) && all.indexOf(path) === index
+        )
+
+  const url = canonical === "web_fetch" ? pickString(input, ["url"]) : null
   const query =
-    pickString(rawInputObj, ["query"]) ?? pickString(toolCallObj, ["query"])
-  const prompt =
-    pickString(rawInputObj, ["prompt"]) ?? pickString(toolCallObj, ["prompt"])
-
-  const contentText = extractContentText(toolCallObj)
-
-  const title =
-    pickString(toolCallObj, ["title", "tool_name", "toolName", "name"]) ??
-    formatFallbackTitle(normalizedKind)
-
-  // NOTE the underscore key: the permission request forwards the raw ACP
-  // ToolCallUpdate serialization (serde renames `meta` → `_meta`), unlike tool
-  // parts whose event field is plain `meta`.
-  const metaObj = asObject(pickValue(toolCallObj, ["_meta"]))
-
-  // `_meta.claudeCode.title` (claude-agent-acp ≥0.63), else `_meta.permission
-  // .title` — the backend hoists the latter off the REQUEST for codex-acp
-  // ≥1.7.0, whose four fixed titles ("Run command?", "Make edits?", …) read
-  // better as a heading than the generic `toolCall.title` beside them
-  // ("Run command", "Edit files").
-  const metaHeading =
-    pickString(asObject(pickValue(metaObj, ["claudeCode"])), ["title"]) ??
-    pickString(asObject(pickValue(metaObj, ["permission"])), ["title"]) ??
-    null
-
-  // …unless that heading IS the command the card already renders in its own
-  // block, in which case it is not a heading at all. claude-agent-acp 0.79.0
-  // (#1070) made a `Bash`/`PowerShell` approval's `_meta.permission.title` the
-  // raw command — byte-identical to `toolCall.title` — so that a client with no
-  // command view cannot approve a command it was never shown. codeg has that
-  // view, so taking the string as its heading would print the command twice and
-  // push the model's own one-line label off the card entirely: the adapter
-  // still ships it (as `toolCall.content`, since codeg advertises no
-  // `terminal_output` capability), but the dialog surfaces `contentText` only
-  // when NO structured view exists, and a command card always has one.
-  //
-  // Keyed on the SHAPE, not on an adapter version — the pinned version only
-  // governs what codeg INSTALLS, while `resolve_npx_command` launches whatever
-  // is on PATH, so "this is claude_code" never implies "this is ≥0.79.0". An
-  // equal-to-the-command heading reads the same on every agent and every
-  // version, including 0.78.0, whose `shellTitle` fell back to the bare tool
-  // name once a description passed its 160-char compaction limit.
-  const description =
-    metaHeading !== null &&
-    command !== null &&
-    (metaHeading === command || metaHeading === found)
-      ? (shellCommandLabel(rawInputObj, command) ?? metaHeading)
-      : metaHeading
-
-  // Why the agent needs this approval, in its own words. codex-acp ≥1.7.0 puts
-  // Codex's `reason` here; before 1.7.0 the same sentence WAS `toolCall.title`,
-  // so leaving it unread would quietly drop the most decision-relevant line on
-  // the card. Only `version: 1` is honoured — a reshaped revision is better
-  // shown as nothing than half-understood.
-  const reason = parsePermissionMetaDescription(
-    pickValue(metaObj, ["permission"])
-  )
-
-  // Same block, same `version: 1` gate as `reason` above. Strictly `true`: the
-  // extension documents the field as the literal `true` when present, and a
-  // truthy-coerced string or number would be a reshaped block this build does
-  // not understand.
-  const defaultToNo = parsePermissionMetaFlag(
-    pickValue(metaObj, ["permission"]),
-    "defaultToNo"
-  )
-
-  const networkHost =
-    pickString(asObject(pickValue(metaObj, ["claudeCode"])), ["toolName"]) ===
-    SANDBOX_NETWORK_TOOL
-      ? pickString(rawInputObj, ["host"])
+    canonical === "web_search" || canonical === "search"
+      ? pickString(input, ["query", "pattern"])
       : null
 
+  // A path-only change (listed in `fileOps`) still shows the call's
+  // arguments: they may be the only place the new text is.
+  const structured = Boolean(command || diff || url || query)
+  const inputFields = structured ? [] : collectInputFields(input)
+  const json =
+    structured || item.input === undefined ? null : stringifyJson(item.input)
+
   return {
-    title,
-    description,
-    reason,
-    defaultToNo,
-    networkHost,
-    normalizedKind,
+    name: item.name,
+    canonical,
+    title: nonEmpty(item.title),
     command,
     cwd,
-    fileChanges: combinedChanges,
-    additions,
-    deletions,
-    diffPreview,
-    planEntries,
-    planExplanation,
-    planMarkdown,
-    allowedPrompts,
-    modeTarget,
+    diff,
+    additions: stats.additions,
+    deletions: stats.deletions,
+    fileOps,
+    paths,
     url,
     query,
-    prompt,
-    contentText,
-    inputFields: collectInputFields(rawInputObj),
-    inputNote: pickString(metaObj, ["prompt"]),
-    jsonPreview: stringifyJson(toolCallObj ?? toolCall),
+    inputFields,
+    json,
+  }
+}
+
+/** `toolCall` as the transcript's tool-call item, when it is one. */
+export function toolCallItemOf(toolCall: unknown): Item | null {
+  const call = asObject(toolCall)
+  return call?.type === "tool_call" && typeof call.name === "string"
+    ? (call as unknown as Item)
+    : null
+}
+
+/** What a compact surface shows of the call an approval is about: a line
+ *  to read, the command, or the size of the change. */
+export interface ToolCallSummary {
+  title: string | null
+  command: string | null
+  additions: number
+  deletions: number
+}
+
+/**
+ * The summary of a tool call handed over whole rather than through an open
+ * request — the pet panel's session list and the assistant's activity rows
+ * carry the call itself. The call is read as the transcript's tool-call item
+ * ({@link toolPreview}); of anything else only a `title` is shown.
+ */
+export function toolCallSummary(toolCall: unknown): ToolCallSummary {
+  const preview = toolPreview(toolCallItemOf(toolCall))
+  return {
+    title: preview?.title ?? pickString(asObject(toolCall), ["title"]),
+    command: preview?.command ?? null,
+    additions: preview?.additions ?? 0,
+    deletions: preview?.deletions ?? 0,
+  }
+}
+
+// ── Questions ──
+
+/** A question request as the multiple-choice card takes a question set. */
+export function questionStateOf(
+  request: QuestionRequest
+): PendingQuestionState {
+  return {
+    question_id: request.request_id,
+    questions: request.questions,
+    created_at: "",
   }
 }
 
 /**
- * Maximum permission-change descriptions rendered for one option, and the
- * per-description character cap. The wire list is agent-authored and rides the
- * broadcast event + snapshot, so a bound keeps a pathological (or simply very
- * broad) grant from turning the permission card into a wall of text. Anything
- * past the cap is dropped rather than summarized — the option's own name still
- * states what it does.
+ * The multiple-choice card's submission as an answer: skipped → `decline`;
+ * otherwise every question's chosen labels, a typed "Other" among them.
  */
-const MAX_PERMISSION_CHANGES = 6
-const MAX_PERMISSION_CHANGE_CHARS = 200
-
-/**
- * How long a permission change lasts, and where it is written — normalized from
- * the wire's `lifetime: {scope, storage?}` pair into one flat token the card can
- * label directly.
- *
- * `persistent` is the deliberate catch-all for a `scope: "persistent"` whose
- * `storage` we do not recognize: the destination is unknown but the fact that it
- * OUTLIVES the session is the part the user must not miss, so it degrades to a
- * weaker warning rather than to silence.
- */
-export type PermissionChangeScope =
-  | "session"
-  | "process"
-  | "user"
-  | "project"
-  | "project_local"
-  | "persistent"
-
-export interface PermissionOptionChange {
-  /** The agent's own rendered sentence for this change. */
-  description: string
-  /**
-   * `null` when the change carries no lifetime, reports `scope: "unknown"`, or
-   * uses a scope this build does not know — the card then says nothing about
-   * duration rather than guessing at one.
-   */
-  scope: PermissionChangeScope | null
+export function questionRequestAnswer(answer: QuestionAnswer): RequestAnswer {
+  if (answer.declined) return declineAnswer()
+  const answers: QuestionReply[] = answer.answers.map((a) => ({
+    question_id: a.questionId,
+    labels: a.labels,
+  }))
+  return { type: "answers", answers }
 }
 
-/** Wire `lifetime` → {@link PermissionChangeScope}; see the type's doc. */
-function parseChangeScope(lifetime: unknown): PermissionChangeScope | null {
-  const record = asObject(lifetime)
-  const scope = pickString(record, ["scope"])
-  if (scope === "session") return "session"
-  if (scope === "process") return "process"
-  if (scope !== "persistent") return null
-  switch (pickString(record, ["storage"])) {
-    case "user":
-      return "user"
-    case "project":
-      return "project"
-    case "project_local":
-      return "project_local"
-    default:
-      return "persistent"
+/** The free-text card's answer: the typed text for its one question. */
+export function freeTextAnswer(
+  request: QuestionRequest,
+  text: string
+): RequestAnswer {
+  const [question] = request.questions
+  return {
+    type: "answers",
+    answers: question ? [{ question_id: question.id, labels: [text] }] : [],
+  }
+}
+
+// ── Forms ──
+
+/** What a form's inputs hold while it is being filled in. */
+export type FormDraftValue = string | boolean | string[]
+export type FormDraft = Record<string, FormDraftValue>
+
+/** Why a field's value can't be sent. */
+export type FormFieldError =
+  | "required"
+  | "number"
+  | "integer"
+  | "tooSmall"
+  | "tooLarge"
+  | "tooShort"
+  | "tooLong"
+  | "tooFew"
+  | "tooMany"
+
+/** The draft a form opens with: each field's default, else empty. */
+export function formDraftOf(fields: readonly FormField[]): FormDraft {
+  const draft: FormDraft = {}
+  for (const field of fields) {
+    switch (field.type) {
+      case "text":
+        draft[field.key] = field.default ?? ""
+        break
+      case "number":
+        draft[field.key] =
+          field.default !== undefined ? String(field.default) : ""
+        break
+      case "boolean":
+        draft[field.key] = field.default ?? false
+        break
+      case "choice":
+        draft[field.key] = field.default ?? ""
+        break
+      case "choices":
+        draft[field.key] = field.default ?? []
+        break
+    }
+  }
+  return draft
+}
+
+function fieldValue(
+  field: FormField,
+  raw: FormDraftValue | undefined
+): { value?: unknown; error?: FormFieldError } {
+  switch (field.type) {
+    case "text": {
+      const text = typeof raw === "string" ? raw : ""
+      if (text.length === 0) return field.required ? { error: "required" } : {}
+      if (field.min_length !== undefined && text.length < field.min_length) {
+        return { error: "tooShort" }
+      }
+      if (field.max_length !== undefined && text.length > field.max_length) {
+        return { error: "tooLong" }
+      }
+      return { value: text }
+    }
+    case "number": {
+      const text = typeof raw === "string" ? raw.trim() : ""
+      if (text.length === 0) return field.required ? { error: "required" } : {}
+      const value = Number(text)
+      if (!Number.isFinite(value)) return { error: "number" }
+      if (field.integer && !Number.isInteger(value)) return { error: "integer" }
+      if (field.minimum !== undefined && value < field.minimum) {
+        return { error: "tooSmall" }
+      }
+      if (field.maximum !== undefined && value > field.maximum) {
+        return { error: "tooLarge" }
+      }
+      return { value }
+    }
+    case "boolean":
+      return { value: raw === true }
+    case "choice": {
+      const value = typeof raw === "string" ? raw : ""
+      if (value.length === 0) return field.required ? { error: "required" } : {}
+      return { value }
+    }
+    case "choices": {
+      const values = (Array.isArray(raw) ? raw : []).filter(
+        (value) => value.length > 0
+      )
+      // Left empty, an optional field is left out — its `min_items` bounds
+      // an answer, not the lack of one.
+      if (values.length === 0) {
+        return field.required ? { error: "required" } : {}
+      }
+      if (field.min_items !== undefined && values.length < field.min_items) {
+        return { error: "tooFew" }
+      }
+      if (field.max_items !== undefined && values.length > field.max_items) {
+        return { error: "tooMany" }
+      }
+      return { value: values }
+    }
   }
 }
 
 /**
- * The plain `description` of a version-1 `_meta.permission` block, trimmed to the
- * card's budget. Shared by the request level and the flat option form; the
- * `changes[]` form is parsed by {@link parsePermissionOptionChanges} instead.
- *
- * Only `version: 1` is honoured — a future revision may reshape the block, and
- * showing it half-understood is worse than showing nothing.
+ * A filled-in form as its answer, or what keeps it from going: the error of
+ * each field that has one. An empty optional field is left out of the values.
  */
-function parsePermissionMetaDescription(permission: unknown): string | null {
-  const record = asObject(permission)
-  if (!record || record.version !== 1) return null
-  const description = pickString(record, ["description"])
-  return description ? description.slice(0, MAX_PERMISSION_CHANGE_CHARS) : null
+export function formAnswer(
+  fields: readonly FormField[],
+  draft: FormDraft
+):
+  | { answer: RequestAnswer; errors: null }
+  | { answer: null; errors: Record<string, FormFieldError> } {
+  const values: Record<string, unknown> = {}
+  const errors: Record<string, FormFieldError> = {}
+  for (const field of fields) {
+    const result = fieldValue(field, draft[field.key])
+    if (result.error) errors[field.key] = result.error
+    else if (result.value !== undefined) values[field.key] = result.value
+  }
+  if (Object.keys(errors).length > 0) return { answer: null, errors }
+  return { answer: { type: "form", values }, errors: null }
 }
 
-/**
- * Read a boolean flag out of the same request-level `_meta.permission` block
- * {@link parsePermissionMetaDescription} reads, under the same `version: 1`
- * gate.
- *
- * Only a real `true` counts. These flags gate a SAFER presentation, so the
- * failure direction matters: an unrecognised shape has to fall back to the
- * ordinary card, never to a card that claims a hint it did not understand.
- */
-function parsePermissionMetaFlag(permission: unknown, key: string): boolean {
-  const record = asObject(permission)
-  if (!record || record.version !== 1) return false
-  return record[key] === true
+// ── Answers ──
+
+export function optionAnswer(
+  optionId: string,
+  feedback?: string
+): RequestAnswer {
+  const text = feedback?.trim()
+  return text
+    ? { type: "option", option_id: optionId, feedback: text }
+    : { type: "option", option_id: optionId }
 }
 
-/**
- * What picking a permission option would change: the agent's own sentence for
- * each change, plus how long it lasts.
- *
- * Two shapes, both under `_meta.permission` on a `PermissionOption`:
- *
- * - `{version: 1, changes: [...]}` — claude-agent-acp 0.64.1–0.72.0 (#930) and
- *   codex-acp 1.1.8–1.6.2 (#342). Every change carries a rendered English
- *   sentence ("Allow access to api.example.com for this session", "Allow all
- *   Bash calls").
- * - `{version: 1, description}` — codex-acp ≥1.7.0, which dropped `changes[]`
- *   entirely. It sends this only on MCP elicitation approvals ("Run the tool and
- *   remember this choice for this session."); command and file-change options
- *   now spell the grant out in the option NAME instead, which the button already
- *   renders. Read as a single scope-less change so those cards keep their
- *   per-option explanation.
- *
- * BOTH producers are now historical: claude-agent-acp 0.73.0 rebuilt its
- * permission layer the way codex 1.7.0 did and its options carry NO `_meta` at
- * all, so on the pinned versions this returns `[]` every time. It is kept
- * because the adapter version is user-selectable (`supports_custom_version()`
- * is true for every npx agent), so a pin anywhere in the ranges above still
- * feeds it.
- *
- * `lifetime` is read (in the `changes[]` form) because `description` alone does
- * NOT always answer "for how long": codex wrote the duration into its sentences,
- * claude (through 0.72.0) did not — it reported `{scope: "session"}` vs
- * `{scope: "persistent", storage: "project"}` structurally instead. Left unread,
- * claude's most common card would pair an "Always Allow" button with "Allow all
- * Bash calls" and never reveal that the grant expires with the session (or,
- * worse, that it is about to be written into settings the repo commits). 0.73.0
- * closes that gap on its own by naming the grant AND its duration in the button
- * ("Yes, and always allow access to <paths> from this project", "Yes, during
- * this session"), which is why losing the scope chip there is acceptable rather
- * than a regression to repair. The remaining structural fields (`targets`,
- * `ruleBehavior`) stay ignored: those `description` really does summarize.
- * codex's flat form carries no lifetime at all, hence `scope: null`.
- */
-export function parsePermissionOptionChanges(
-  meta: Record<string, unknown> | null | undefined
-): PermissionOptionChange[] {
-  const permission = asObject(pickValue(asObject(meta), ["permission"]))
-  if (!permission || permission.version !== 1) return []
-  const changes = permission.changes
-  if (!Array.isArray(changes)) {
-    const description = parsePermissionMetaDescription(permission)
-    return description ? [{ description, scope: null }] : []
-  }
-  const out: PermissionOptionChange[] = []
-  for (const change of changes) {
-    if (out.length >= MAX_PERMISSION_CHANGES) break
-    const record = asObject(change)
-    const description = pickString(record, ["description"])
-    if (!description) continue
-    out.push({
-      description: description.slice(0, MAX_PERMISSION_CHANGE_CHARS),
-      scope: parseChangeScope(pickValue(record, ["lifetime"])),
-    })
-  }
-  return out
+export function declineAnswer(feedback?: string): RequestAnswer {
+  const text = feedback?.trim()
+  return text ? { type: "decline", feedback: text } : { type: "decline" }
+}
+
+/** A URL card's "Done": the user did what the page asked. */
+export function acceptAnswer(): RequestAnswer {
+  return { type: "accept" }
 }

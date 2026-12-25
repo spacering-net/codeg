@@ -90,7 +90,7 @@ const TONE_STEPS: Record<Exclude<SoundToneId, "none">, ToneStep[]> = {
 //   - `previewTone` runs INSIDE a gesture (the Settings buttons). It may wait
 //     on `resume()`, because the surrounding click is exactly what allows the
 //     context to start.
-//   - `playEventSound` never does. It must refuse to schedule while output is
+//   - `playSoundEvent` never does. It must refuse to schedule while output is
 //     closed: a blocked `resume()` does not fail fast, it stays pending until
 //     the user's next click — and `currentTime` is frozen meanwhile, so
 //     anything scheduled would fire *then*, minutes late and attached to an
@@ -333,16 +333,14 @@ export function previewTone(tone: SoundToneId, volume: number): boolean {
  * Which sound event (if any) an ACP envelope stands for. Mirrors the
  * backend's `parse_acp_event` so the Settings rows mean the same thing here
  * as they do for channel pushes — including the `end_turn` gate, which keeps
- * intermediate turn completions (cancelled, refusal, …) silent.
+ * intermediate turn completions (cancelled, refusal, …) silent. A request the
+ * agent opens isn't an envelope: its cue plays where it is announced
+ * (`notifyRequestOpened`).
  */
 export function soundEventIdForEnvelope(e: EventEnvelope): SoundEventId | null {
   switch (e.type) {
     case "turn_complete":
       return e.stop_reason === "end_turn" ? "turn_complete" : null
-    case "permission_request":
-      return "permission_request"
-    case "question_request":
-      return "question_request"
     case "error":
       return "error"
     case "user_prompt_sent":
@@ -384,9 +382,13 @@ function windowFocused(): boolean {
  * false without touching the audio device.
  */
 export function playEventSound(envelope: EventEnvelope): boolean {
-  if (suppressDepth > 0) return false
   const eventId = soundEventIdForEnvelope(envelope)
-  if (!eventId) return false
+  return eventId !== null && playSoundEvent(eventId)
+}
+
+/** Play the cue configured for `eventId`, under the same gates. */
+export function playSoundEvent(eventId: SoundEventId): boolean {
+  if (suppressDepth > 0) return false
 
   // Memoized in the prefs module and invalidated on write, so this stays a
   // map lookup on the hot ACP event path rather than a JSON parse per event.

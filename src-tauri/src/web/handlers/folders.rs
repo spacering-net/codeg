@@ -307,6 +307,9 @@ pub async fn update_folder_alias(
 pub struct UpdateFolderDefaultAgentParams {
     pub folder_id: i32,
     pub default_agent_type: Option<AgentType>,
+    /// An instance (`kind@slug`) of the agent; absent: its default one.
+    #[serde(default)]
+    pub default_agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 }
 
 pub async fn update_folder_default_agent(
@@ -319,6 +322,7 @@ pub async fn update_folder_default_agent(
             &state.db,
             params.folder_id,
             params.default_agent_type,
+            params.default_agent_instance,
         )
         .await?,
     ))

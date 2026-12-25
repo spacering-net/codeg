@@ -12,9 +12,8 @@
  * shape (independent of the title) and route them to a dedicated timeline row
  * (`CollabAgentRow`).
  *
- * The op (title) is otherwise dropped downstream (only ACP `meta` is forwarded),
- * so the live input shaper merges it back in under `COLLAB_OP_KEY` — see
- * `mergeCollabOp` and `resolveLiveToolInput`.
+ * The history parser puts an op that has no `rawInput` of its own (a rollout's
+ * `wait_agent`, `list_agents`) in the input under `COLLAB_OP_KEY`.
  *
  * #304 also adds top-level `model` / `reasoningEffort` to this collab
  * `rawInput`, surfaced here. The richest live signal on this path is
@@ -26,17 +25,15 @@
  * NOT this path: codex 0.147's native team-of-agents. It raises no
  * `collabAgentToolCall` for a spawn — its only ACP-visible signal is
  * `subAgentActivity` (`_meta.codex.subagent`), which the Rust side reshapes into
- * an Agent capsule (see `classify_codex_subagent_activity`). This module stays
- * for the collab surface codex still emits.
+ * an Agent capsule. This module stays for the collab surface codex still emits.
  */
 
-/** Canonical tool name the live collab path collapses to (see `inferLiveToolName`). */
+/** The row name a collab-agent call draws as (`toolRenderName`). */
 export const COLLAB_AGENT_TOOL_NAME = "collab_agent"
 
 /**
- * Synthetic rawInput key the live input shaper uses to smuggle the collab op
- * (the ACP `title`, e.g. `spawnAgent`/`wait`/`closeAgent`) through to the row,
- * since the title is otherwise dropped. Not a codex field.
+ * Synthetic rawInput key carrying the collab op (e.g. `wait`) through to the
+ * row, written by the history parser. Not a codex field.
  */
 export const COLLAB_OP_KEY = "__codegCollabOp"
 
@@ -178,35 +175,6 @@ export function shortAgentId(id: string): string {
   return dash > 0 ? id.slice(0, dash) : id
 }
 
-/**
- * Aggregate ONE sub-agent's status across all collab ops that referenced it
- * (spawn → wait(s) → close), for the live execution capsule. Returns a canonical
- * raw status string that {@link classifyCollabStatus} maps correctly, chosen by
- * display-kind priority: error > completed > closed > running > pending, else the
- * last non-empty raw status, else null.
- *
- * This is what stops the execution (spawn) capsule from being frozen at the
- * spawn-time `pendingInit` ("初始化中"): once a later `wait` reports the agent
- * running/completed, the execution capsule reflects it. The full result text is
- * deliberately NOT aggregated here — it stays in the wait capsule.
- */
-export function mergeCollabAgentStatus(
-  statuses: (string | null | undefined)[]
-): string | null {
-  const kinds = statuses.map((s) => classifyCollabStatus(s ?? null))
-  if (kinds.includes("failed")) return "errored"
-  if (kinds.includes("notFound")) return "notFound"
-  if (kinds.includes("completed")) return "completed"
-  if (kinds.includes("closed")) return "shutdown"
-  if (kinds.includes("running")) return "running"
-  if (kinds.includes("pending")) return "pendingInit"
-  for (let i = statuses.length - 1; i >= 0; i--) {
-    const s = statuses[i]
-    if (s && s.trim().length > 0) return s
-  }
-  return null
-}
-
 function tryParseObject(
   rawInput: string | null | undefined
 ): Record<string, unknown> | null {
@@ -245,23 +213,6 @@ export function isCodexCollabInput(
     "receiverThreadIds" in parsed &&
     "agentsStates" in parsed
   )
-}
-
-/**
- * Merge the collab op (the ACP `title`) into a collab `rawInput` JSON string
- * under `COLLAB_OP_KEY`, so the card can render an op-aware title. Returns null
- * when there's no op or the input isn't a JSON object (caller falls back to the
- * original rawInput). Live-only; history never goes through this path.
- */
-export function mergeCollabOp(
-  rawInput: string | null | undefined,
-  op: string | null | undefined
-): string | null {
-  const cleanOp = asText(op)
-  if (!cleanOp) return null
-  const parsed = tryParseObject(rawInput)
-  if (!parsed) return null
-  return JSON.stringify({ ...parsed, [COLLAB_OP_KEY]: cleanOp })
 }
 
 /** Parse the displayable fields out of a collab tool call's `rawInput`. */

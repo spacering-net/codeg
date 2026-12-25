@@ -1,0 +1,3224 @@
+//! Codex `app-server` driver (DESIGN §3.1, §16.3).
+//!
+//! Codeg speaks Codex's own app-server protocol (JSON-RPC over JSONL stdio,
+//! no `jsonrpc` field), not ACP:
+//!
+//! - [`types`]: the wire types, hand-written from the 0.177.4-exp schema and
+//!   checked against the 0.179.0 recordings. Open enums and unions keep
+//!   what this build doesn't know as `Unknown`.
+//! - [`transport`]: one process, its resident reader, request correlation,
+//!   per-thread routing and child buffering.
+//! - [`pool`]: one process per key, generations and drain, the `-c`
+//!   whitelist.
+//! - [`session`], [`turn`], [`items`]: threads, turns and items (task D2).
+//! - [`goal`]: the thread's goal, as the items history shows for it.
+//! - [`commands`]: the slash commands, which the app-server leaves to its
+//!   client (task G1).
+//! - [`requests`], [`options`], [`limits`], [`auth`], [`trust`]: approvals,
+//!   options, failures, sign-in and folder trust (task D3).
+//!
+//! # The driver
+//!
+//! [`CodexDriver`] holds a pool lease for its launch and one Codex thread,
+//! the session's root: `thread/start` (new) or `thread/resume` (resume,
+//! load). It claims the root thread's frames on the lease's transport, and
+//! each sub-agent thread's as the root announces it; a task per thread reads
+//! them in order. Under the session lock a frame becomes what to deliver
+//! (item events, turn facts, requests to open); that is delivered after the
+//! lock is released, in order, one delivery at a time, and never once
+//! `close` returned.
+//!
+//! `close` refuses what is still pending natively (the broker withdraws it
+//! on Codeg's side), unsubscribes the root thread and waits for its
+//! `thread/closed` (bounded), releases the lease and closes the pool's idle
+//! servers. A child's `thread/closed` only means Codex unloaded it.
+//!
+//! **Stop.** `turn/interrupt` ends the turn but not the command it waits on:
+//! Codex 0.179.0 keeps a started process as a background terminal. So the
+//! processes of the stopped turn's commands are terminated right after it,
+//! and end `cancelled`. A command already in the background runs on
+//! ([`items`]). Codex leaves the sub-agents of an interrupted turn working
+//! too, so each one's running turn is stopped the same way, and one that
+//! starts for a stopped turn (`rootTurnId`) as it starts. A command whose
+//! start left its process out is looked up in the thread's running ones.
+//!
+//! **Fork.** On success the root thread is the fork, opened with what the
+//! parent ran with; items, turns and requests start over, as on a resume.
+//! The parent's tasks end before the switch, so nothing of it is read as the
+//! fork's, and it is unsubscribed. Until the fork is there, and when it
+//! fails, the parent stays as it is. A fork or rewind may name any item
+//! history has of the thread, a fork's inherited ones included: Codex keeps
+//! their turn ids.
+//!
+//! **Exit** ([`AgentDriver::exited`]). The app-server process ending by
+//! itself (pooled: every session on it) settles the root's open turns and
+//! requests, delivers that, then reports the transport's close as the
+//! session's failure. A process that ends before a thread is open is
+//! reported from a watch on the transport. Only the transport ending counts:
+//! never a `thread/closed`, which may be the late echo of the driver's own
+//! unsubscribe (Codex unloads a thread Codeg subscribed to only when asked).
+
+pub mod auth;
+pub mod commands;
+pub mod goal;
+pub mod items;
+pub mod limits;
+pub mod options;
+pub mod pool;
+pub mod requests;
+pub mod session;
+pub mod transport;
+pub mod trust;
+pub mod turn;
+pub mod types;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use chrono::{TimeZone, Utc};
+use codeg_protocol::agent::{
+    AgentEvent, CancelCause, ConfigOption, ContextUsage, DispatchOutcome, Failure, FailureClass,
+    GoalAction, InitialOptionOutcome, InitialOptionResult, ItemId, NoticeSeverity, OptionValue,
+    Request, RequestAnswer, RequestId, ResolvedLaunch, RetryStatus, RewindSupport,
+    SessionCapabilities, SessionPatch, SetterOutcome, SteerOutcome, StopReason, TurnId,
+    UserMessageSource,
+};
+use codeg_protocol::models::agent::AgentType;
+use futures::future::join_all;
+use serde_json::{json, Value};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use self::goal::GoalCards;
+use self::items::{ItemCx, Items, StoppedCommands};
+use self::limits::LimitCx;
+use self::options::{Effective, OptionApply as NativeApply, OptionSources, Overrides, ProfileReport};
+use self::pool::{CodexPool, PoolConfig, ServerLease};
+use self::requests::{Opened, Refusal, RequestCx};
+use self::session::{Settings, SplitLaunch, ThreadDefaults};
+use self::transport::{
+    CodexTransport, EventKind, InboundRequest, RequestError, ThreadSubscription, TransportClosed,
+};
+use self::turn::{Dispatching, Echo, Owner, Turns};
+use self::types::{
+    AgentMessageItem, CollabAgentTool, CollaborationModeList, ConfigOverrides, ConfigRead,
+    ConfigReadParams, ConfigRequirementsRead, Empty, McpServerStartupState, Model, ModelList,
+    ModelListParams, PlanItem, RequestId as RpcId, ServerNotification, ThreadCompactStart,
+    ThreadFork, ThreadForkParams, ThreadGoal, ThreadGoalClear, ThreadGoalClearParams, ThreadGoalGet,
+    ThreadGoalSet, ThreadGoalSetParams, ThreadGoalStatus, ThreadIdParams, ThreadItem, ThreadRead,
+    ThreadReadParams, ThreadResume, ThreadResumeParams, ThreadRevert, ThreadRevertParams,
+    ThreadSetName, ThreadSetNameParams, ThreadSettingsUpdate, ThreadSettingsUpdateParams,
+    ThreadStart, ThreadStartParams, ThreadStatus, ThreadTokenUsage, ThreadUnsubscribe,
+    ThreadUnsubscribeStatus, TurnError, TurnInterrupt, TurnInterruptParams, TurnStart,
+    TurnStartParams, TurnStatus, TurnSteer, TurnSteerParams, UserInput, UserMessageItem,
+};
+use crate::agents::catalog;
+use crate::driver::{
+    AgentDriver, Compacting, Dispatch, DispatchUpdate, DriverContext, DriverError, DriverFactory,
+    Fence, Forked, Forking, Goals, Initialized, OpenSession, ResumeSession, Rewinding,
+    SessionOpened, Steering, TaskControl, TrustDecision, TurnEnd,
+};
+
+/// How long `close` waits for `thread/unsubscribe`'s answer, then for the
+/// root's `thread/closed`. Both are bounded: close must return promptly.
+const UNSUBSCRIBE_WAIT: Duration = Duration::from_secs(2);
+const THREAD_CLOSED_WAIT: Duration = Duration::from_secs(2);
+/// How long each option source (`model/list`, `config/read`, …) may take.
+const QUERY_WAIT: Duration = Duration::from_secs(10);
+/// `thread/backgroundTerminals/list` pages read at most.
+const TERMINAL_PAGES: usize = 20;
+/// `model/list` pages read at most.
+const MODEL_PAGES: usize = 20;
+/// Stops a running command by its process, a turn's or a background one (no
+/// typed marker in D1's types).
+pub const TERMINATE_BACKGROUND: &str = "thread/backgroundTerminals/terminate";
+/// The thread's running commands, with their processes.
+pub const LIST_BACKGROUND: &str = "thread/backgroundTerminals/list";
+
+/// The capabilities this driver declares: the catalog's, with `rewind`
+/// narrowed to the conversation (`thread/revert` restores no files).
+pub fn declared_caps() -> SessionCapabilities {
+    let mut caps = catalog::static_caps(AgentType::Codex);
+    if caps.rewind == RewindSupport::Files {
+        caps.rewind = RewindSupport::Conversation;
+    }
+    caps
+}
+
+/// The Codex driver kind, over one shared [`CodexPool`].
+#[derive(Debug, Clone)]
+pub struct CodexFactory {
+    pool: CodexPool,
+}
+
+impl CodexFactory {
+    pub fn new(pool: CodexPool) -> Self {
+        Self { pool }
+    }
+
+    /// The pool its drivers lease servers from.
+    pub fn pool(&self) -> &CodexPool {
+        &self.pool
+    }
+}
+
+#[async_trait]
+impl DriverFactory for CodexFactory {
+    fn declared(&self) -> SessionCapabilities {
+        declared_caps()
+    }
+
+    async fn create(
+        &self,
+        fence: Fence,
+        launch: ResolvedLaunch,
+        ctx: DriverContext,
+    ) -> Result<Arc<dyn AgentDriver>, DriverError> {
+        let split = session::split_launch(&launch);
+        let lease = self
+            .pool
+            .acquire(&split.launch)
+            .await
+            .map_err(|error| DriverError::failed(limits::pool_failure(&error)))?;
+        Ok(Arc::new(CodexDriver::new(
+            fence,
+            ctx,
+            self.pool.clone(),
+            lease,
+            split,
+        )))
+    }
+}
+
+/// The Codex driver factory, with a shared pool ([`PoolConfig::default`]).
+pub fn factory() -> Arc<dyn DriverFactory> {
+    Arc::new(CodexFactory::new(CodexPool::new(PoolConfig::default())))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// ---------------------------------------------------------------------------
+// State.
+// ---------------------------------------------------------------------------
+
+/// Something to deliver once the session lock is released.
+#[derive(Debug)]
+enum Out {
+    Emit(AgentEvent),
+    /// Whether the root's goal runs.
+    GoalRuns(bool),
+    Ended(TurnEnd),
+    Update(DispatchUpdate),
+    SteerConsumed(String),
+    Open(Request),
+    Withdraw(RequestId, CancelCause),
+}
+
+/// The root thread, once open.
+#[derive(Debug, Clone)]
+struct ThreadInfo {
+    id: String,
+    cwd: String,
+    /// The per-thread `config` it was opened with (forks send it again).
+    config: ConfigOverrides,
+    /// Codeg's additions to its system prompt (forks send them again).
+    instructions: Option<String>,
+}
+
+/// A sub-agent thread: the card its items hang under.
+#[derive(Debug, Clone)]
+struct Child {
+    parent_item: ItemId,
+    turn_id: Option<TurnId>,
+    /// Its native turn that runs now: what a stop interrupts.
+    running: Option<String>,
+    /// Its turns whose failure is told, and whether with Codex's reason; one
+    /// can end again in a resync, which may be the first to have it.
+    failed: HashMap<String, bool>,
+}
+
+/// A request open in the broker.
+struct OpenRequest {
+    pending: requests::Pending,
+    thread: String,
+    turn_id: Option<TurnId>,
+    outlives_turn: bool,
+}
+
+struct State {
+    /// `close` returned (or is returning): nothing more is delivered.
+    closed: bool,
+    /// `close` began: new server requests are refused.
+    closing: bool,
+    /// The root thread's id, from the moment it is claimed.
+    root: Option<String>,
+    thread: Option<ThreadInfo>,
+    items: Items,
+    goal: GoalCards,
+    turns: Turns,
+    children: HashMap<String, Child>,
+    requests: HashMap<RequestId, OpenRequest>,
+    overrides: Overrides,
+    sources: OptionSources,
+    context_window: Option<u64>,
+    /// The thread's tokens as Codex last reported them (`/status`).
+    usage: Option<ThreadTokenUsage>,
+    /// The plan the native turn (the first) proposed, reviewed once it ends.
+    plan: Option<(String, PlanItem)>,
+    /// A resume is in flight: renames wait for it.
+    resuming: bool,
+    deferred_name: Option<String>,
+    /// Async questions opened, by native message id.
+    asked: HashSet<String>,
+    /// Turns being listed for their provisional message ids.
+    listing: HashSet<(String, String)>,
+    /// The session ended by itself: reported once what is in `out` was
+    /// delivered ([`Inner::on_event`]).
+    exit: Option<Failure>,
+    out: Vec<Out>,
+}
+
+impl State {
+    fn emit(&mut self, event: AgentEvent) {
+        self.out.push(Out::Emit(event));
+    }
+
+    fn emit_all(&mut self, events: Vec<AgentEvent>) {
+        self.out.extend(events.into_iter().map(Out::Emit));
+    }
+
+    fn patch(&mut self, patch: SessionPatch) {
+        self.emit(AgentEvent::SessionPatch {
+            patch: Box::new(patch),
+        });
+    }
+
+    fn is_root(&self, thread: &str) -> bool {
+        self.root.as_deref() == Some(thread)
+    }
+
+    /// Whether `thread` is the session's: its root or a sub-agent's. Not a
+    /// fork's parent, once the fork took its place.
+    fn follows(&self, thread: &str) -> bool {
+        self.is_root(thread) || self.children.contains_key(thread)
+    }
+
+    /// The fork `thread` takes the root's place: what the parent left is
+    /// forgotten. Returns the requests it had open.
+    fn replace_root(&mut self, thread: ThreadInfo, effective: Effective) -> Vec<OpenRequest> {
+        self.items = Items::new(self.items.segment());
+        self.items.set_cwd(thread.cwd.clone());
+        self.goal = GoalCards::default();
+        self.turns = Turns::default();
+        self.children.clear();
+        self.asked.clear();
+        self.listing.clear();
+        self.context_window = None;
+        self.usage = None;
+        self.plan = None;
+        self.out.clear();
+        self.root = Some(thread.id.clone());
+        self.thread = Some(thread);
+        self.sources.effective = Some(effective);
+        // It was opened with the chosen mode.
+        self.overrides.settings_sent();
+        self.reconcile();
+        self.requests.drain().map(|(_, open)| open).collect()
+    }
+
+    /// The turn of `thread` that holds `item`, sent by the driver or only in
+    /// history.
+    fn native_turn(&self, thread: &str, item: &ItemId) -> Result<String, DriverError> {
+        let Some(turn) = self.items.native_turn_of(thread, item) else {
+            return Err(requests::invalid_input(format!(
+                "no turn of this Codex thread holds {item}"
+            )));
+        };
+        if items::is_counted_turn(&turn) {
+            return Err(requests::invalid_input(
+                "this turn was saved by an old Codex version without an id, so Codex can't go \
+                 back to it",
+            ));
+        }
+        Ok(turn)
+    }
+
+    fn settings(&self) -> Settings {
+        Settings::of(&self.overrides, &self.sources)
+    }
+
+    fn options(&self) -> Vec<ConfigOption> {
+        options::catalog(&self.sources, &self.overrides)
+    }
+
+    /// Drop stored choices the sources no longer allow (D3's
+    /// `Overrides::reconcile`).
+    fn reconcile(&mut self) {
+        let _ = self.overrides.reconcile(&self.sources);
+    }
+
+    /// The model a native turn runs (a model-scoped limit names it).
+    fn model_of(&self, native: Option<&str>) -> Option<String> {
+        native
+            .and_then(|native| self.turns.get(native))
+            .and_then(|turn| turn.settings.model.clone())
+            .or_else(|| {
+                self.sources
+                    .effective
+                    .as_ref()
+                    .and_then(|effective| effective.model.clone())
+            })
+    }
+
+    /// The model the thread runs now: the one chosen for the next turn,
+    /// else the newest turn's, else what Codex reported when it opened.
+    fn current_model(&self) -> Option<String> {
+        self.settings()
+            .model
+            .or_else(|| self.turns.latest_model())
+            .or_else(|| self.model_of(None))
+    }
+
+    /// The root's turn `native` runs in a context of `window` tokens: its
+    /// model's choice says so. A turn that didn't run here (a resume repeats
+    /// the last usage) may have had another model.
+    fn window_reported(&mut self, native: Option<&str>, window: u64) {
+        let Some(native) = native.filter(|native| self.turns.get(native).is_some()) else {
+            return;
+        };
+        let Some(model) = self.model_of(Some(native)) else {
+            return;
+        };
+        if window == 0 || self.sources.windows.get(&model) == Some(&window) {
+            return;
+        }
+        let shown = self.options();
+        self.sources.windows.insert(model, window);
+        let options = self.options();
+        if options != shown {
+            self.patch(SessionPatch {
+                options: Some(options),
+                ..SessionPatch::default()
+            });
+        }
+    }
+
+    /// The root's goal is `goal` now, as its turn `native` (else the one
+    /// that runs) goes.
+    fn goal_told(&mut self, native: Option<&str>, goal: Option<&ThreadGoal>) {
+        let Some(thread) = self.root.clone() else {
+            return;
+        };
+        let turn = match native {
+            Some(native) => self.turns.turn_ref(native),
+            None => self.turns.active().and_then(|turn| turn.turn.clone()),
+        };
+        let turn_id = turn.map(|turn| turn.turn_id);
+        let segment = self.items.segment();
+        let told = self.goal.told(segment, &thread, turn_id, goal);
+        self.emit_all(told.into_iter().collect());
+        self.out.extend(self.goal.news().map(Out::GoalRuns));
+    }
+
+    /// Where a frame of `thread`'s turn `native` belongs.
+    fn cx<'a>(&self, thread: &'a str, native: &'a str) -> ItemCx<'a> {
+        let mut cx = ItemCx::new(thread, native, None);
+        if self.is_root(thread) {
+            cx.turn_id = self.turns.turn_ref(native).map(|turn| turn.turn_id);
+        } else if let Some(child) = self.children.get(thread) {
+            cx.turn_id = child.turn_id.clone();
+            cx.parent_id = Some(child.parent_item.clone());
+        }
+        cx
+    }
+
+    /// End the root's native turn `native` with `stop`: settle its items,
+    /// clear a retry status, and report the end once.
+    fn finish_turn(&mut self, native: &str, stop: StopReason, failure: Option<Failure>) {
+        let Some(thread) = self.root.clone() else {
+            return;
+        };
+        let settled = self
+            .items
+            .settle_turn(&thread, native, turn::settle_status(stop));
+        self.emit_all(settled);
+        let retrying = self.turns.get(native).is_some_and(|turn| turn.retrying);
+        let Some(ended) = self.turns.end(native) else {
+            return;
+        };
+        if retrying {
+            self.patch(SessionPatch {
+                retry: Some(None),
+                ..SessionPatch::default()
+            });
+        }
+        if let Some(turn) = ended {
+            // The broker withdraws the turn's turn-scoped requests itself.
+            self.requests.retain(|_, open| {
+                open.outlives_turn || open.turn_id.as_ref() != Some(&turn.turn_id)
+            });
+            self.out.push(Out::Ended(TurnEnd {
+                turn,
+                stop_reason: stop,
+                failure,
+            }));
+        }
+    }
+
+    /// A `turn/completed` (or a listed terminal turn) of the root; `error`
+    /// is its error, classified.
+    fn complete_turn(&mut self, native: &str, status: &TurnStatus, error: Option<Failure>) {
+        let (stop, failure) = turn::stop_of(status, error, self.turns.get(native));
+        // Its reply shows no trace of the failure (one cut off at the output
+        // token limit just stops), so the transcript says it.
+        let open = self.turns.get(native).is_some_and(|turn| !turn.ended);
+        if let (TurnStatus::Failed, true, Some(failure)) = (status, open, &failure) {
+            if let Some(thread) = self.root.clone() {
+                let event = self.items.turn_failed(&self.cx(&thread, native), failure.clone());
+                self.emit(event);
+            }
+        }
+        self.finish_turn(native, stop, failure);
+    }
+
+    /// A sub-agent's turn began. Whether the user already stopped the root's
+    /// turn it works for, so that it has to stop too.
+    fn child_turn_started(&mut self, thread: &str, turn: &types::Turn) -> bool {
+        if let Some(child) = self.children.get_mut(thread) {
+            child.running = Some(turn.id.clone());
+        }
+        match (&self.root, &turn.root_turn_id) {
+            (Some(root), Some(root_turn)) => self.items.is_stopped(root, root_turn),
+            _ => false,
+        }
+    }
+
+    /// The sub-agents at work: thread and native turn.
+    fn running_children(&self) -> Vec<(String, String)> {
+        self.children
+            .iter()
+            .filter_map(|(thread, child)| Some((thread.clone(), child.running.clone()?)))
+            .collect()
+    }
+
+    /// A `turn/completed` (or a listed terminal turn) of a sub-agent, which
+    /// has no contract turn; `error` is its error, classified.
+    fn complete_child_turn(
+        &mut self,
+        thread: &str,
+        native: &str,
+        status: &TurnStatus,
+        error: Option<Failure>,
+    ) {
+        let explained = error.is_some();
+        let (stop, failure) = turn::stop_of(status, error, None);
+        let untold = failure.is_some()
+            && self.children.get_mut(thread).is_some_and(|child| {
+                let told = child.failed.get(native).copied();
+                let news = told.is_none() || (explained && told == Some(false));
+                if news {
+                    child.failed.insert(native.to_owned(), explained);
+                }
+                news
+            });
+        if let (true, Some(failure)) = (untold, failure) {
+            let event = self.items.turn_failed(&self.cx(thread, native), failure);
+            self.emit(event);
+        }
+        self.settle_child_turn(thread, native, stop);
+    }
+
+    /// Settle the items of a sub-agent's turn that ended with `stop`.
+    fn settle_child_turn(&mut self, thread: &str, native: &str, stop: StopReason) {
+        if let Some(child) = self.children.get_mut(thread) {
+            if child.running.as_deref() == Some(native) {
+                child.running = None;
+            }
+        }
+        let settled = self
+            .items
+            .settle_turn(thread, native, turn::settle_status(stop));
+        self.emit_all(settled);
+    }
+
+    /// End every open turn of the root (the process went, the thread was
+    /// unloaded).
+    fn finish_open_turns(&mut self, stop: StopReason, failure: Option<Failure>) {
+        for native in self.turns.open() {
+            self.finish_turn(&native, stop, failure.clone());
+        }
+    }
+
+    /// The user goes on without answering a plan review: it goes.
+    fn withdraw_plan_review(&mut self) {
+        let reviews: Vec<RequestId> = self
+            .requests
+            .iter()
+            .filter(|(_, open)| open.pending.is_plan_review())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in reviews {
+            self.requests.remove(&id);
+            self.out
+                .push(Out::Withdraw(id, CancelCause::AgentWithdrew));
+        }
+    }
+
+    /// Whether a server request of the contract turn `turn_id` waits on the
+    /// user.
+    fn turn_has_request(&self, turn_id: &TurnId) -> bool {
+        self.requests.values().any(|open| {
+            open.pending.rpc_id().is_some() && open.turn_id.as_ref() == Some(turn_id)
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The driver.
+// ---------------------------------------------------------------------------
+
+/// One Codex session (see the module docs).
+pub struct CodexDriver {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    fence: Fence,
+    ctx: DriverContext,
+    pool: CodexPool,
+    lease: Mutex<Option<ServerLease>>,
+    transport: CodexTransport,
+    /// The lease's app-server generation (request ids are keyed by it).
+    generation: u64,
+    version: Option<String>,
+    /// Whether `thread/start` sends `disableImplicitProjectTrust` (the
+    /// server takes it): Codeg's trust card decides the folder (§16.9).
+    disable_implicit_trust: bool,
+    /// The launch as the pool got it, and the thread-level `-c` pairs.
+    split: SplitLaunch,
+    /// The launch's provider (D3's `limits::provider_of`).
+    provider: String,
+    connection_env: BTreeMap<String, String>,
+    state: Mutex<State>,
+    /// Held while delivering, so deliveries keep their order and `close`
+    /// can wait for the last one.
+    delivery: Mutex<()>,
+    /// Cancelled by `close`: releases calls in flight and ends the thread
+    /// tasks.
+    shutdown: CancellationToken,
+    /// Bumped on every prompt echo and turn bound to a dispatch, so `prompt`
+    /// can wait for its own.
+    echoes: watch::Sender<u64>,
+    /// Set when the root thread's `thread/closed` came.
+    root_closed: watch::Sender<bool>,
+    /// The failure the session ended with by itself ([`AgentDriver::exited`]).
+    exited: watch::Sender<Option<Failure>>,
+    loops: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl CodexDriver {
+    fn new(
+        fence: Fence,
+        ctx: DriverContext,
+        pool: CodexPool,
+        lease: ServerLease,
+        split: SplitLaunch,
+    ) -> Self {
+        let transport = lease.transport().clone();
+        let generation = lease.generation().id;
+        let version = lease.handshake().version.as_ref().map(ToString::to_string);
+        let disable_implicit_trust =
+            trust::disable_implicit_trust(lease.handshake().version.as_ref());
+        let connection_env = lease.connection_env().clone();
+        let provider = limits::provider_of(&split.launch).to_owned();
+        let state = State {
+            closed: false,
+            closing: false,
+            root: None,
+            thread: None,
+            items: Items::new("s0"),
+            goal: GoalCards::default(),
+            turns: Turns::default(),
+            children: HashMap::new(),
+            requests: HashMap::new(),
+            overrides: Overrides::default(),
+            sources: OptionSources::default(),
+            context_window: None,
+            usage: None,
+            plan: None,
+            resuming: false,
+            deferred_name: None,
+            asked: HashSet::new(),
+            listing: HashSet::new(),
+            exit: None,
+            out: Vec::new(),
+        };
+        let driver = Self {
+            inner: Arc::new(Inner {
+                fence,
+                ctx,
+                pool,
+                lease: Mutex::new(Some(lease)),
+                transport,
+                generation,
+                version,
+                disable_implicit_trust,
+                split,
+                provider,
+                connection_env,
+                state: Mutex::new(state),
+                delivery: Mutex::new(()),
+                shutdown: CancellationToken::new(),
+                echoes: watch::channel(0).0,
+                root_closed: watch::channel(false).0,
+                exited: watch::channel(None).0,
+                loops: Mutex::new(Vec::new()),
+            }),
+        };
+        driver.inner.watch_process();
+        driver
+    }
+
+    /// Rename the thread (`thread/name/set`); held back while a resume is
+    /// in flight (or before a thread is open) and sent once it is done.
+    pub async fn set_thread_name(&self, fence: Fence, name: &str) -> Result<(), DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        let thread = {
+            let mut state = inner.state();
+            match (&state.thread, state.resuming) {
+                (Some(thread), false) => thread.id.clone(),
+                _ => {
+                    state.deferred_name = Some(name.to_owned());
+                    return Ok(());
+                }
+            }
+        };
+        inner.set_name(&thread, name).await
+    }
+}
+
+impl Inner {
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    fn check(&self, fence: Fence) -> Result<(), DriverError> {
+        if fence != self.fence {
+            return Err(DriverError::StaleFence {
+                current: self.fence,
+                got: fence,
+            });
+        }
+        if self.state().closed {
+            return Err(DriverError::Closed);
+        }
+        Ok(())
+    }
+
+    fn root_thread(&self) -> Result<ThreadInfo, DriverError> {
+        self.state()
+            .thread
+            .clone()
+            .ok_or_else(|| requests::invalid_input("no Codex thread is open"))
+    }
+
+    /// What D3's `limits` classify a failure against.
+    fn limit_cx<'a>(&'a self, model: Option<&'a str>) -> LimitCx<'a> {
+        LimitCx {
+            binding: &self.split.launch.credential_binding,
+            provider: &self.provider,
+            model,
+            rate_limits: None,
+            now: Utc::now(),
+        }
+    }
+
+    /// A turn's error, classified.
+    fn classify_turn(
+        &self,
+        state: &State,
+        native: &str,
+        error: Option<&TurnError>,
+    ) -> Option<Failure> {
+        let error = error?;
+        let model = state.model_of(Some(native));
+        Some(limits::classify_turn_error(
+            &self.limit_cx(model.as_deref()),
+            error,
+        ))
+    }
+
+    /// Run `future` unless `close` comes first (`None`).
+    async fn guarded<F: Future>(&self, future: F) -> Option<F::Output> {
+        tokio::select! {
+            output = future => Some(output),
+            () = self.shutdown.cancelled() => None,
+        }
+    }
+
+    /// A call's result, a refusal as D3's `limits::request_failure` reads
+    /// it.
+    async fn call_ok<T, F>(&self, call: F) -> Result<T, DriverError>
+    where
+        F: Future<Output = Result<T, RequestError>>,
+    {
+        match self.guarded(call).await {
+            None => Err(DriverError::Closed),
+            Some(Ok(value)) => Ok(value),
+            Some(Err(error)) => Err(DriverError::failed(limits::request_failure(&error))),
+        }
+    }
+
+    // -- delivery -------------------------------------------------------
+
+    /// Deliver what the frames produced, in order. Never called with the
+    /// session lock held.
+    fn flush(&self) {
+        let _delivery = lock(&self.delivery);
+        loop {
+            let batch = {
+                let mut state = self.state();
+                if state.closed {
+                    state.out.clear();
+                    return;
+                }
+                std::mem::take(&mut state.out)
+            };
+            if batch.is_empty() {
+                return;
+            }
+            for out in batch {
+                self.deliver(out);
+            }
+        }
+    }
+
+    fn deliver(&self, out: Out) {
+        let fence = self.fence;
+        match out {
+            Out::Emit(event) => {
+                self.ctx.events.emit(fence, event);
+            }
+            Out::GoalRuns(runs) => self.ctx.events.goal_runs(fence, runs),
+            Out::Ended(end) => self.ctx.turns.turn_ended(fence, end),
+            Out::Update(update) => self.ctx.turns.dispatch_update(fence, update),
+            Out::SteerConsumed(op_id) => self.ctx.turns.steer_consumed(fence, &op_id),
+            Out::Open(request) => {
+                let request_id = request.request_id.clone();
+                if !self.ctx.requests.open(fence, request) {
+                    // Refused (stale, or open already): answer Codex now.
+                    let open = self.state().requests.remove(&request_id);
+                    if let Some(open) = open {
+                        self.refuse(&open.pending);
+                    }
+                }
+            }
+            Out::Withdraw(request_id, cause) => {
+                self.ctx.requests.withdraw(fence, &request_id, cause)
+            }
+        }
+    }
+
+    /// The native decline of a request nobody will answer.
+    fn refuse(&self, pending: &requests::Pending) {
+        let Some(rpc) = pending.rpc_id() else {
+            return;
+        };
+        self.send_refusal(rpc, requests::refusal(pending));
+    }
+
+    /// Send `refusal` as the answer to the server request `rpc`.
+    fn send_refusal(&self, rpc: &RpcId, refusal: Refusal) {
+        let sent = match &refusal {
+            Refusal::Respond(result) => self.transport.respond(rpc, result),
+            Refusal::Error(error) => self.transport.respond_error(rpc, error),
+            Refusal::Nothing => return,
+        };
+        if let Err(error) = sent {
+            tracing::debug!(
+                target: "codeg_lib::drivers::codex",
+                "[codex] could not decline request {rpc}: {error}"
+            );
+        }
+    }
+
+    // -- threads --------------------------------------------------------
+
+    /// Read `thread`'s frames on a task of its own.
+    fn claim(self: &Arc<Self>, thread: &str) -> Result<(), DriverError> {
+        let subscription = self.subscribe(thread)?;
+        self.read_frames(subscription);
+        Ok(())
+    }
+
+    fn subscribe(&self, thread: &str) -> Result<ThreadSubscription, DriverError> {
+        self.transport
+            .claim_thread(thread)
+            .map_err(|error| requests::invalid_input(error.to_string()))
+    }
+
+    fn read_frames(self: &Arc<Self>, subscription: ThreadSubscription) {
+        let task = tokio::spawn(run_thread(
+            Arc::downgrade(self),
+            subscription,
+            self.shutdown.clone(),
+        ));
+        lock(&self.loops).push(task);
+    }
+
+    /// End the tasks that read the session's threads, and wait until they
+    /// did: each lets its thread go, and handles no frame any more.
+    async fn stop_reading(&self) {
+        loop {
+            // Again: one of them may have been about to follow a sub-agent.
+            let tasks: Vec<JoinHandle<()>> = lock(&self.loops).drain(..).collect();
+            if tasks.is_empty() {
+                return;
+            }
+            for task in &tasks {
+                task.abort();
+            }
+            join_all(tasks).await;
+        }
+    }
+
+    /// Let a thread go; Codex unloads it by itself. Bounded, and best effort.
+    async fn unsubscribe(&self, thread: &str) {
+        let params = ThreadIdParams::new(thread);
+        let unsubscribe = self.transport.call::<ThreadUnsubscribe>(&params);
+        let _ = tokio::time::timeout(UNSUBSCRIBE_WAIT, unsubscribe).await;
+    }
+
+    /// Follow a sub-agent thread the root announced.
+    fn claim_child(self: &Arc<Self>, thread: &str, parent_item: ItemId, turn_id: Option<TurnId>) {
+        {
+            let mut state = self.state();
+            if state.closed || state.is_root(thread) || state.children.contains_key(thread) {
+                return;
+            }
+            state.children.insert(
+                thread.to_owned(),
+                Child {
+                    parent_item,
+                    turn_id,
+                    running: None,
+                    failed: HashMap::new(),
+                },
+            );
+        }
+        if let Err(error) = self.claim(thread) {
+            tracing::debug!(
+                target: "codeg_lib::drivers::codex",
+                "[codex] sub-agent thread {thread}: {error}"
+            );
+        }
+    }
+
+    async fn on_event(self: &Arc<Self>, thread: &str, kind: EventKind) {
+        match kind {
+            EventKind::Notification(notification) => self.on_notification(thread, notification),
+            EventKind::Request(request) => self.on_request(thread, request),
+            EventKind::EventsLost(_) => self.resync(thread).await,
+            EventKind::Closed(closed) => self.on_closed(thread, &closed),
+        }
+        self.flush();
+        // Settled and delivered: now the session may say it is gone.
+        let exit = self.state().exit.take();
+        if let Some(failure) = exit {
+            self.report_exit(failure);
+        }
+    }
+
+    /// The session can say nothing more ([`AgentDriver::exited`]); never
+    /// during or after `close`, and only the first time.
+    fn report_exit(&self, failure: Failure) {
+        {
+            let state = self.state();
+            if state.closing || state.closed {
+                return;
+            }
+        }
+        self.exited.send_if_modified(|exited| {
+            if exited.is_some() {
+                return false;
+            }
+            *exited = Some(failure);
+            true
+        });
+    }
+
+    /// Report a process that ends while no thread is open: with a root, its
+    /// thread's loop reports it, after settling the turns.
+    fn watch_process(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let transport = self.transport.clone();
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            let closed = tokio::select! {
+                () = shutdown.cancelled() => return,
+                closed = transport.closed() => closed,
+            };
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            if inner.state().root.is_none() {
+                inner.report_exit(exit_failure(&closed));
+            }
+        });
+    }
+
+    /// Make sure the root knows the native turn `native`: bind it to the
+    /// dispatch in flight, or, when it `starts` work nobody dispatched, ask
+    /// the controller for an agent turn.
+    fn own_turn(self: &Arc<Self>, native: &str, starts: bool) {
+        let (owner, interrupt) = {
+            let mut state = self.state();
+            if state.closed {
+                return;
+            }
+            let unknown = state.turns.get(native).is_none();
+            if unknown && !starts && state.turns.dispatching.is_none() {
+                return;
+            }
+            let owner = state.turns.owner(native);
+            // A `cancel` waited for the dispatch's turn to be named.
+            let interrupt = match owner {
+                Owner::Bound => state.turns.take_cancel().zip(state.root.clone()),
+                _ => None,
+            };
+            (owner, interrupt)
+        };
+        if let Some((native, thread)) = interrupt {
+            self.spawn_interrupt(thread, native);
+        }
+        if owner == Owner::Bound {
+            self.echoes.send_modify(|seq| *seq += 1);
+        }
+        if owner != Owner::Agent {
+            return;
+        }
+        // What came before goes first; the controller is called unlocked.
+        self.flush();
+        let turn = self.ctx.turns.agent_turn_started(self.fence);
+        let mut state = self.state();
+        let settings = state.settings();
+        state.turns.agent_turn(native, turn, settings);
+    }
+
+    fn on_notification(self: &Arc<Self>, thread: &str, notification: ServerNotification) {
+        use ServerNotification as N;
+        let root = self.state().is_root(thread);
+        if root {
+            if let Some((native, starts)) = turn_of(&notification) {
+                self.own_turn(&native, starts);
+            }
+        }
+        match notification {
+            N::Error(error) if root => {
+                let mut state = self.state();
+                let native = error
+                    .turn_id
+                    .clone()
+                    .or_else(|| state.turns.active().map(|turn| turn.id.clone()));
+                let Some(native) = native else {
+                    return;
+                };
+                if error.will_retry {
+                    // The attempt's half-streamed drafts go; the retry
+                    // shows as progress.
+                    let retracted = state.items.retract_drafts(thread, &native);
+                    state.emit_all(retracted);
+                    if let Some(turn) = state.turns.get_mut(&native) {
+                        turn.retrying = true;
+                    }
+                    state.patch(SessionPatch {
+                        retry: Some(Some(RetryStatus {
+                            attempt: None,
+                            max_attempts: None,
+                            next_at: None,
+                            message: Some(error.error.message.clone()),
+                            limit: None,
+                        })),
+                        ..SessionPatch::default()
+                    });
+                    return;
+                }
+                let model = state.model_of(Some(&native));
+                let cx = self.limit_cx(model.as_deref());
+                if let Some(failure) = limits::classify_error_notification(&cx, &error) {
+                    if let Some(turn) = state.turns.get_mut(&native) {
+                        turn.failure = Some(failure.clone());
+                    }
+                    if state.turns.fail_review(&native, &error.error.message) {
+                        state.finish_turn(&native, StopReason::Error, Some(failure));
+                    }
+                }
+            }
+            N::ThreadStatusChanged(changed) if root => self.on_status(changed.status),
+            N::ThreadClosed(_) if root => {
+                self.root_closed.send_replace(true);
+                let mut state = self.state();
+                if !state.closing {
+                    // Unloaded under the session: its turns are over.
+                    let failure = Failure::new(
+                        FailureClass::Transport,
+                        "codex app-server closed the thread",
+                    );
+                    state.finish_open_turns(StopReason::Error, Some(failure));
+                }
+            }
+            N::ThreadNameUpdated(named) if root => {
+                if let Some(title) = named.thread_name {
+                    self.state().patch(SessionPatch {
+                        title: Some(title),
+                        ..SessionPatch::default()
+                    });
+                }
+            }
+            N::ThreadSettingsUpdated(updated) if root => {
+                let mut state = self.state();
+                state
+                    .sources
+                    .effective
+                    .get_or_insert_with(Effective::default)
+                    .update(&updated.thread_settings);
+                let options = state.options();
+                state.patch(SessionPatch {
+                    options: Some(options),
+                    ..SessionPatch::default()
+                });
+            }
+            N::ThreadTokenUsageUpdated(usage) => {
+                let mut state = self.state();
+                if let Some(native) = &usage.turn_id {
+                    state.items.commands_returned(thread, native);
+                }
+                // A sub-agent's tokens aren't in the session's context.
+                if !root {
+                    return;
+                }
+                if let Some(window) = usage
+                    .token_usage
+                    .model_context_window
+                    .and_then(|window| u64::try_from(window).ok())
+                {
+                    state.context_window = Some(window);
+                    state.window_reported(usage.turn_id.as_deref(), window);
+                }
+                let used = u64::try_from(usage.token_usage.last.total_tokens).unwrap_or(0);
+                if let Some(size) = state.context_window {
+                    state.patch(SessionPatch {
+                        context_usage: Some(ContextUsage { used, size }),
+                        ..SessionPatch::default()
+                    });
+                }
+                state.usage = Some(usage.token_usage);
+            }
+            N::ThreadGoalUpdated(updated) if root => {
+                let native = updated.turn_id.as_deref();
+                self.state().goal_told(native, Some(&updated.goal));
+            }
+            N::ThreadGoalCleared(_) if root => self.state().goal_told(None, None),
+            N::TurnStarted(started) => {
+                let native = &started.turn.id;
+                let stopped = {
+                    let mut state = self.state();
+                    state.items.turn_started(thread, native);
+                    !root && state.child_turn_started(thread, &started.turn)
+                };
+                if stopped {
+                    self.spawn_interrupt(thread.to_owned(), native.clone());
+                }
+            }
+            N::TurnCompleted(completed) => {
+                let mut state = self.state();
+                let native = &completed.turn.id;
+                let status = &completed.turn.status;
+                let failure = self.classify_turn(&state, native, completed.turn.error.as_ref());
+                if root {
+                    let message = completed.turn.error.as_ref().map(|error| error.message.as_str());
+                    if state.turns.take_review_error(native, message) {
+                        state.complete_turn(native, &TurnStatus::Completed, None);
+                    } else {
+                        if *status == TurnStatus::Completed {
+                            self.review_plan(&mut state, thread, native);
+                        }
+                        state.complete_turn(native, status, failure);
+                    }
+                } else {
+                    state.complete_child_turn(thread, native, status, failure);
+                }
+            }
+            N::TurnPlanUpdated(plan) => self.with_items(thread, &plan.turn_id, |items, cx| {
+                items.plan_updated(cx, &plan.plan)
+            }),
+            N::ItemStarted(started) => self.on_item(
+                thread,
+                &started.turn_id,
+                &started.item,
+                false,
+                started.started_at_ms,
+            ),
+            N::ItemCompleted(completed) => self.on_item(
+                thread,
+                &completed.turn_id,
+                &completed.item,
+                true,
+                completed.completed_at_ms,
+            ),
+            N::AgentMessageDelta(delta) => self.with_items(thread, &delta.turn_id, |items, cx| {
+                items.text_delta(cx, "agentMessage", &delta.item_id, &delta.delta)
+            }),
+            N::PlanDelta(delta) => self.with_items(thread, &delta.turn_id, |items, cx| {
+                items.text_delta(cx, "plan", &delta.item_id, &delta.delta)
+            }),
+            N::ReasoningSummaryTextDelta(delta) => {
+                self.with_items(thread, &delta.turn_id, |items, cx| {
+                    items.summary_delta(cx, &delta.item_id, delta.summary_index, &delta.delta)
+                })
+            }
+            N::ReasoningSummaryPartAdded(part) => {
+                self.with_items(thread, &part.turn_id, |items, cx| {
+                    items.summary_part(cx, &part.item_id, part.summary_index)
+                })
+            }
+            N::ReasoningTextDelta(delta) => self.with_items(thread, &delta.turn_id, |items, cx| {
+                items.reasoning_text_delta(cx, &delta.item_id, &delta.delta)
+            }),
+            N::CommandExecutionOutputDelta(delta) => {
+                self.with_items(thread, &delta.turn_id, |items, cx| {
+                    items.output_delta(cx, "commandExecution", &delta.item_id, &delta.delta)
+                })
+            }
+            N::FileChangeOutputDelta(delta) => {
+                self.with_items(thread, &delta.turn_id, |items, cx| {
+                    items.output_delta(cx, "fileChange", &delta.item_id, &delta.delta)
+                })
+            }
+            N::FileChangePatchUpdated(patch) => {
+                self.with_items(thread, &patch.turn_id, |items, cx| {
+                    items.patch_updated(cx, &patch.item_id, &patch.changes)
+                })
+            }
+            N::McpToolCallProgress(progress) => {
+                self.with_items(thread, &progress.turn_id, |items, cx| {
+                    let line = format!("{}\n", progress.message);
+                    items.output_delta(cx, "mcpToolCall", &progress.item_id, &line)
+                })
+            }
+            N::ServerRequestResolved(resolved) => {
+                let mut state = self.state();
+                let found = state
+                    .requests
+                    .iter()
+                    .find(|(_, open)| {
+                        open.thread == thread
+                            && open.pending.rpc_id() == Some(&resolved.request_id)
+                    })
+                    .map(|(id, _)| id.clone());
+                if let Some(request_id) = found {
+                    state.requests.remove(&request_id);
+                    state
+                        .out
+                        .push(Out::Withdraw(request_id, CancelCause::AgentWithdrew));
+                }
+            }
+            N::McpServerStartupStatusUpdated(status) if root => {
+                if status.status == McpServerStartupState::Failed {
+                    self.notice(
+                        thread,
+                        NoticeSeverity::Warning,
+                        format!("MCP server {} failed to start", status.name),
+                        status.error,
+                    );
+                }
+            }
+            N::ModelRerouted(rerouted) if root => self.notice(
+                thread,
+                NoticeSeverity::Info,
+                format!(
+                    "Codex switched the model from {} to {}",
+                    rerouted.from_model, rerouted.to_model
+                ),
+                rerouted.reason.as_str().map(str::to_owned),
+            ),
+            N::HookCompleted(hook) if root => {
+                if let Some((text, detail)) = commands::hook_notice(&hook.run) {
+                    self.notice(thread, NoticeSeverity::Warning, text, detail);
+                }
+            }
+            N::Warning(warning) if root => {
+                self.notice(thread, NoticeSeverity::Warning, warning.message, None)
+            }
+            N::Unknown { method, params } if root && method == commands::REVIEW_COMPLETED => {
+                if let Some((severity, text, detail)) = commands::review_notice(&params) {
+                    self.notice(thread, severity, text, detail);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn notice(&self, thread: &str, severity: NoticeSeverity, text: String, detail: Option<String>) {
+        let mut state = self.state();
+        let turn_id = state
+            .turns
+            .active()
+            .and_then(|turn| turn.turn.as_ref())
+            .map(|turn| turn.turn_id.clone());
+        let event = state.items.notice(thread, turn_id, severity, text, detail);
+        state.emit(event);
+    }
+
+    /// Run an item-tracker step for a frame of `thread`'s turn `native`.
+    fn with_items(
+        &self,
+        thread: &str,
+        native: &str,
+        step: impl FnOnce(&mut Items, &ItemCx<'_>) -> Vec<AgentEvent>,
+    ) {
+        let mut state = self.state();
+        if state.closed {
+            return;
+        }
+        let cx = state.cx(thread, native);
+        let events = step(&mut state.items, &cx);
+        state.emit_all(events);
+    }
+
+    /// `item/started` / `item/completed`.
+    fn on_item(
+        self: &Arc<Self>,
+        thread: &str,
+        native: &str,
+        item: &ThreadItem,
+        completed: bool,
+        at_ms: Option<i64>,
+    ) {
+        let at = at_ms.and_then(|ms| Utc.timestamp_millis_opt(ms).single());
+        let (children, turn_id, list, stopped) = {
+            let mut guard = self.state();
+            let state = &mut *guard;
+            if state.closed {
+                return;
+            }
+            let mut cx = state.cx(thread, native);
+            if let ThreadItem::UserMessage(message) = item {
+                let (source, op_id) = self.user_message(state, thread, native, message);
+                cx.user_source = source;
+                cx.op_id = op_id;
+            }
+            let events = state.items.observe(&cx, item, completed, at);
+            state.emit_all(events);
+
+            if state.is_root(thread) {
+                match item {
+                    ThreadItem::EnteredReviewMode(_) => {
+                        if let Some(turn) = state.turns.get_mut(native) {
+                            turn.review = false;
+                        }
+                    }
+                    ThreadItem::Plan(plan) if completed => {
+                        state.plan = Some((native.to_owned(), plan.clone()));
+                    }
+                    _ => {}
+                }
+            }
+
+            // A command that began while its turn was being stopped.
+            let command = matches!(item, ThreadItem::CommandExecution(_));
+            let stopped = if command && !completed && state.items.is_stopped(thread, native) {
+                state.items.stop_turn(thread, native)
+            } else {
+                StoppedCommands::default()
+            };
+
+            // Sub-agent threads hang under this item's card.
+            let mut children = Vec::new();
+            match item {
+                ThreadItem::SubAgentActivity(activity) => {
+                    children.push(activity.agent_thread_id.clone())
+                }
+                ThreadItem::CollabAgentToolCall(call)
+                    if call.tool == CollabAgentTool::SpawnAgent =>
+                {
+                    children.extend(call.receiver_thread_ids.iter().cloned())
+                }
+                ThreadItem::AgentMessage(message) if completed => {
+                    self.open_async_question(state, thread, &cx, message)
+                }
+                _ => {}
+            }
+            let children: Vec<(String, ItemId)> = match (item.tag(), item.id()) {
+                (Some(tag), Some(id)) if !children.is_empty() => {
+                    let card = state.items.live_id(thread, native, tag, id);
+                    children
+                        .into_iter()
+                        .map(|child| (child, card.clone()))
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            let key = (thread.to_owned(), native.to_owned());
+            let list = state.items.awaits_list(thread, native) && state.listing.insert(key);
+            (children, cx.turn_id.clone(), list, stopped)
+        };
+        if !stopped.is_empty() {
+            let inner = Arc::clone(self);
+            let thread = thread.to_owned();
+            tokio::spawn(async move { inner.terminate(&thread, stopped).await });
+        }
+        for (child, card) in children {
+            self.claim_child(&child, card, turn_id.clone());
+        }
+        if list {
+            self.spawn_listing(thread, native);
+        }
+    }
+
+    /// Who sent a user message of `thread`'s turn `native`, and the op it
+    /// echoes: the prompt (`Accepted`), a steer (consumed), or the agent.
+    fn user_message(
+        &self,
+        state: &mut State,
+        thread: &str,
+        native: &str,
+        message: &UserMessageItem,
+    ) -> (UserMessageSource, Option<String>) {
+        if !state.is_root(thread) {
+            return (UserMessageSource::Agent, None);
+        }
+        let echo = state
+            .turns
+            .user_message(native, &message.id, message.client_id.as_deref());
+        match echo {
+            Some(Echo::Prompt { op_id, turn, late }) => {
+                if late {
+                    state.out.push(Out::Update(DispatchUpdate {
+                        op_id: op_id.clone(),
+                        turn,
+                        outcome: DispatchOutcome::Accepted,
+                    }));
+                }
+                self.echoes.send_modify(|seq| *seq += 1);
+                (UserMessageSource::Prompt, Some(op_id))
+            }
+            Some(Echo::Steer(op_id)) => {
+                state.out.push(Out::SteerConsumed(op_id.clone()));
+                (UserMessageSource::Steer, Some(op_id))
+            }
+            Some(Echo::None) => {
+                let prompted = state
+                    .turns
+                    .get(native)
+                    .is_some_and(|turn| turn.op_id.is_some());
+                let source = if prompted {
+                    UserMessageSource::Steer
+                } else {
+                    UserMessageSource::Agent
+                };
+                (source, None)
+            }
+            // Seen before (its started frame): what it was then stays.
+            None => (UserMessageSource::Unknown, None),
+        }
+    }
+
+    /// An async `agentMessage.questions[]` (D3's
+    /// `requests::open_async_questions`): a question that outlives the turn,
+    /// on the message's card.
+    fn open_async_question(
+        &self,
+        state: &mut State,
+        thread: &str,
+        cx: &ItemCx<'_>,
+        message: &AgentMessageItem,
+    ) {
+        if state.asked.contains(&message.id) {
+            return;
+        }
+        let card = state
+            .items
+            .live_id(thread, cx.native_turn, "agentMessage", &message.id);
+        let segment = state.items.segment().to_owned();
+        let request_cx = RequestCx {
+            rpc_id: None,
+            generation: self.generation,
+            segment: &segment,
+            thread_id: thread,
+            turn_id: cx.turn_id.clone(),
+        };
+        let Some(Opened { request, pending }) =
+            requests::open_async_questions(&request_cx, card, message)
+        else {
+            return;
+        };
+        state.asked.insert(message.id.clone());
+        state.requests.insert(
+            request.request_id.clone(),
+            OpenRequest {
+                pending,
+                thread: thread.to_owned(),
+                turn_id: request.turn_id.clone(),
+                outlives_turn: true,
+            },
+        );
+        state.out.push(Out::Open(request));
+    }
+
+    /// The root's turn `native` completed: if it proposed a plan in plan
+    /// mode, ask whether to carry it out.
+    fn review_plan(&self, state: &mut State, thread: &str, native: &str) {
+        let Some((_, plan)) = state.plan.take().filter(|(turn, _)| turn == native) else {
+            return;
+        };
+        let ending = state
+            .turns
+            .get(native)
+            .is_some_and(|turn| !turn.ended && !turn.system_error);
+        if !ending || !state.plans() || plan.text.trim().is_empty() {
+            return;
+        }
+        let card = state.items.live_id(thread, native, "plan", &plan.id);
+        let segment = state.items.segment().to_owned();
+        let request_cx = RequestCx {
+            rpc_id: None,
+            generation: self.generation,
+            segment: &segment,
+            thread_id: thread,
+            turn_id: state.turns.turn_ref(native).map(|turn| turn.turn_id),
+        };
+        let Opened { request, pending } =
+            requests::open_plan_review(&request_cx, card, &plan.id, &plan.text);
+        state.requests.insert(
+            request.request_id.clone(),
+            OpenRequest {
+                pending,
+                thread: thread.to_owned(),
+                turn_id: request.turn_id.clone(),
+                outlives_turn: true,
+            },
+        );
+        state.out.push(Out::Open(request));
+    }
+
+    /// List a joined turn in full, so its provisional message ids rebind.
+    fn spawn_listing(self: &Arc<Self>, thread: &str, native: &str) {
+        let weak = Arc::downgrade(self);
+        let thread = thread.to_owned();
+        let native = native.to_owned();
+        tokio::spawn(async move {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let listed = inner
+                .guarded(session::list_turn_items(&inner.transport, &thread, &native))
+                .await;
+            {
+                let mut state = inner.state();
+                state.listing.remove(&(thread.clone(), native.clone()));
+                let followed = state.follows(&thread);
+                if let Some(Ok(items)) = listed.filter(|_| followed) {
+                    let rebinds = state.items.turn_listed(&thread, &native, &items);
+                    state.emit_all(rebinds);
+                }
+            }
+            inner.flush();
+        });
+    }
+
+    fn on_status(self: &Arc<Self>, status: ThreadStatus) {
+        let mut state = self.state();
+        match status {
+            ThreadStatus::SystemError => {
+                let Some(native) = state.turns.active().map(|turn| turn.id.clone()) else {
+                    return;
+                };
+                if let Some(turn) = state.turns.get_mut(&native) {
+                    turn.system_error = true;
+                }
+                drop(state);
+                // Stopped: the turn ends even if no `turn/completed` comes.
+                let weak = Arc::downgrade(self);
+                tokio::spawn(async move {
+                    tokio::time::sleep(turn::SYSTEM_ERROR_GRACE).await;
+                    let Some(inner) = weak.upgrade() else {
+                        return;
+                    };
+                    {
+                        let mut state = inner.state();
+                        let failure = state
+                            .turns
+                            .get(&native)
+                            .and_then(|turn| turn.failure.clone())
+                            .unwrap_or_else(turn::system_error_failure);
+                        state.finish_turn(&native, StopReason::Error, Some(failure));
+                    }
+                    inner.flush();
+                });
+            }
+            ThreadStatus::NotLoaded if !state.closing => {
+                let failure = Failure::new(
+                    FailureClass::Transport,
+                    "codex app-server unloaded the thread",
+                );
+                state.finish_open_turns(StopReason::Error, Some(failure));
+            }
+            _ => {}
+        }
+    }
+
+    fn on_request(self: &Arc<Self>, thread: &str, inbound: InboundRequest) {
+        let method = inbound.request.method().to_owned();
+        let params = inbound.request.params().unwrap_or(Value::Null);
+        let native = params
+            .get("turnId")
+            .and_then(Value::as_str)
+            .filter(|native| !native.is_empty())
+            .map(str::to_owned);
+        if let Some(native) = native.as_deref() {
+            if self.state().is_root(thread) {
+                self.own_turn(native, true);
+            }
+        }
+        let mut state = self.state();
+        let turn_id = match native.as_deref() {
+            Some(native) => state.cx(thread, native).turn_id,
+            None => None,
+        };
+        let segment = state.items.segment().to_owned();
+        let request_cx = RequestCx {
+            rpc_id: Some(&inbound.id),
+            generation: self.generation,
+            segment: &segment,
+            thread_id: thread,
+            turn_id,
+        };
+        let Some(Opened {
+            mut request,
+            pending,
+        }) = requests::open(&request_cx, &method, &params)
+        else {
+            drop(state);
+            // Not one Codeg shows: the method's own decline, else an error.
+            self.send_refusal(&inbound.id, requests::refusal_for(&method, &params));
+            return;
+        };
+        // A request outside any turn can't end with one.
+        if request.turn_id.is_none() {
+            request.outlives_turn = true;
+        }
+        if state.closing || state.closed {
+            drop(state);
+            self.refuse(&pending);
+            return;
+        }
+        state.requests.insert(
+            request.request_id.clone(),
+            OpenRequest {
+                pending,
+                thread: thread.to_owned(),
+                turn_id: request.turn_id.clone(),
+                outlives_turn: request.outlives_turn,
+            },
+        );
+        state.out.push(Out::Open(request));
+    }
+
+    fn on_closed(&self, thread: &str, closed: &TransportClosed) {
+        let mut state = self.state();
+        if !state.is_root(thread) || state.closing {
+            return;
+        }
+        let failure = exit_failure(closed);
+        state.finish_open_turns(StopReason::Error, Some(failure.clone()));
+        // The process is gone; the broker withdraws what was open.
+        state.requests.clear();
+        state.exit = Some(failure);
+    }
+
+    /// Frames of `thread` were lost: read it again and say what changed.
+    async fn resync(self: &Arc<Self>, thread: &str) {
+        let read_params = ThreadReadParams {
+            thread_id: thread.to_owned(),
+            include_turns: Some(false),
+        };
+        let read = self
+            .guarded(self.transport.call::<ThreadRead>(&read_params))
+            .await;
+        let status = match read {
+            Some(Ok(read)) => read.thread.status,
+            Some(Err(_)) => None,
+            None => return,
+        };
+        let listed = self
+            .guarded(session::list_turns(&self.transport, thread))
+            .await;
+        let turns = match listed {
+            Some(Ok(turns)) => turns,
+            Some(Err(error)) => {
+                tracing::debug!(
+                    target: "codeg_lib::drivers::codex",
+                    "[codex] resync of {thread}: {error}"
+                );
+                Vec::new()
+            }
+            None => return,
+        };
+        let root = self.state().is_root(thread);
+        if root {
+            // A running turn whose start was lost is still the agent's.
+            let running = turns
+                .iter()
+                .filter(|turn| turn.status == TurnStatus::InProgress);
+            for turn in running {
+                self.own_turn(&turn.id, true);
+            }
+        }
+        // Its end may be among what was lost, and is never repeated.
+        let goal = if root {
+            let params = ThreadIdParams::new(thread);
+            let read = self
+                .guarded(self.transport.call::<ThreadGoalGet>(&params))
+                .await;
+            match read {
+                Some(Ok(read)) => Some(read.goal),
+                Some(Err(_)) => None,
+                None => return,
+            }
+        } else {
+            None
+        };
+        let mut state = self.state();
+        if state.closed {
+            return;
+        }
+        if let Some(goal) = goal {
+            state.goal_told(None, goal.as_ref());
+        }
+        // Sub-agent turns at work for a turn the user stopped.
+        let mut stopped = Vec::new();
+        for listed in &turns {
+            let running = listed.status == TurnStatus::InProgress;
+            let ended = state.turns.get(&listed.id).is_some_and(|turn| turn.ended);
+            if ended || !running && !state.items.knows_turn(thread, &listed.id) {
+                continue;
+            }
+            let rebinds = state.items.turn_listed(thread, &listed.id, &listed.items);
+            state.emit_all(rebinds);
+            for item in &listed.items {
+                let cx = state.cx(thread, &listed.id);
+                let events = state.items.observe(&cx, item, !running, None);
+                state.emit_all(events);
+            }
+            if running {
+                if !root && state.child_turn_started(thread, listed) {
+                    stopped.push(listed.id.clone());
+                }
+                continue;
+            }
+            let failure = self.classify_turn(&state, &listed.id, listed.error.as_ref());
+            if root {
+                state.complete_turn(&listed.id, &listed.status, failure);
+            } else {
+                state.complete_child_turn(thread, &listed.id, &listed.status, failure);
+            }
+        }
+        if !stopped.is_empty() {
+            drop(state);
+            for native in stopped {
+                self.spawn_interrupt(thread.to_owned(), native);
+            }
+            return;
+        }
+        if matches!(status, Some(ThreadStatus::Active { .. })) {
+            return;
+        }
+        // Nothing runs: no turn may stay open.
+        if root {
+            let (stop, failure) = if status == Some(ThreadStatus::SystemError) {
+                (StopReason::Error, Some(turn::system_error_failure()))
+            } else {
+                (StopReason::Other, None)
+            };
+            state.finish_open_turns(stop, failure);
+        } else {
+            // How they ended isn't known, so no failure is told, as for the root.
+            for native in state.items.open_turns(thread) {
+                state.settle_child_turn(thread, &native, StopReason::Other);
+            }
+            if let Some(child) = state.children.get_mut(thread) {
+                child.running = None;
+            }
+        }
+    }
+
+    // -- calls ------------------------------------------------------------
+
+    async fn set_name(&self, thread: &str, name: &str) -> Result<(), DriverError> {
+        let params = ThreadSetNameParams {
+            thread_id: thread.to_owned(),
+            name: name.to_owned(),
+        };
+        self.call_ok(self.transport.call::<ThreadSetName>(&params))
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Self::interrupt`] on a task of its own; the turn counts as stopped
+    /// at once.
+    fn spawn_interrupt(self: &Arc<Self>, thread: String, native: String) {
+        let stopped = self.state().items.stop_turn(&thread, &native);
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            if let Some(inner) = weak.upgrade() {
+                inner.interrupt(thread, native, stopped).await;
+            }
+        });
+    }
+
+    /// Stop `thread`'s turn `native` and `stopped`, its commands
+    /// ([`Items::stop_turn`]). The interrupt is written first, so the model
+    /// never goes on with a killed command's result; Codex answers it only
+    /// once the turn ended, so the rest doesn't wait for that.
+    async fn interrupt(&self, thread: String, native: String, stopped: StoppedCommands) {
+        let params = TurnInterruptParams {
+            thread_id: thread.clone(),
+            turn_id: native,
+        };
+        let (interrupted, ()) = tokio::join!(
+            self.guarded(self.transport.call::<TurnInterrupt>(&params)),
+            self.terminate(&thread, stopped),
+        );
+        if let Some(Err(error)) = interrupted {
+            tracing::debug!(
+                target: "codeg_lib::drivers::codex",
+                "[codex] turn/interrupt: {error}"
+            );
+        }
+    }
+
+    /// End `stopped`, commands of `thread`. One that ended by itself
+    /// meanwhile is no error.
+    async fn terminate(&self, thread: &str, stopped: StoppedCommands) {
+        let StoppedCommands { processes, unnamed } = stopped;
+        let look_up = async {
+            if !unnamed.is_empty() {
+                let found = self.processes_of(thread, &unnamed).await;
+                self.terminate_processes(thread, found).await;
+            }
+        };
+        tokio::join!(self.terminate_processes(thread, processes), look_up);
+    }
+
+    /// The processes of `thread`'s running commands `items` (native ids), as
+    /// Codex lists them.
+    async fn processes_of(&self, thread: &str, items: &[String]) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut cursor = Value::Null;
+        for _ in 0..TERMINAL_PAGES {
+            let params = json!({ "threadId": thread, "cursor": cursor });
+            let page = match self
+                .guarded(self.transport.request(LIST_BACKGROUND, params))
+                .await
+            {
+                Some(Ok(answer)) => answer.value,
+                Some(Err(error)) => {
+                    tracing::debug!(
+                        target: "codeg_lib::drivers::codex",
+                        "[codex] could not list the running commands of {thread}: {error}"
+                    );
+                    break;
+                }
+                None => break,
+            };
+            for terminal in page["data"].as_array().into_iter().flatten() {
+                let item = terminal["itemId"].as_str();
+                if item.is_some_and(|item| items.iter().any(|known| known == item)) {
+                    found.extend(terminal["processId"].as_str().map(str::to_owned));
+                }
+            }
+            cursor = page["nextCursor"].clone();
+            if !cursor.is_string() {
+                break;
+            }
+        }
+        found
+    }
+
+    async fn terminate_processes(&self, thread: &str, processes: Vec<String>) {
+        let calls = processes.into_iter().map(|process| async move {
+            let params = json!({ "threadId": thread, "processId": process });
+            let stopped = self
+                .guarded(self.transport.request(TERMINATE_BACKGROUND, params))
+                .await;
+            if let Some(Err(error)) = stopped {
+                tracing::debug!(
+                    target: "codeg_lib::drivers::codex",
+                    "[codex] could not stop process {process}: {error}"
+                );
+            }
+        });
+        join_all(calls).await;
+    }
+
+    /// The option sources (D3's `options::catalog` input); each one that
+    /// fails or takes too long is left out.
+    async fn option_sources(&self) -> OptionSources {
+        let models = self.list_models();
+        let config_params = ConfigReadParams::default();
+        let config =
+            tokio::time::timeout(QUERY_WAIT, self.transport.call::<ConfigRead>(&config_params));
+        let requirements = tokio::time::timeout(
+            QUERY_WAIT,
+            self.transport.call::<ConfigRequirementsRead>(&()),
+        );
+        let modes = tokio::time::timeout(
+            QUERY_WAIT,
+            self.transport.call::<CollaborationModeList>(&Empty),
+        );
+        let (models, config, requirements, modes) =
+            tokio::join!(models, config, requirements, modes);
+        let config = config.ok().and_then(Result::ok);
+        let catalog = match &config {
+            Some(config) => options::read_catalog(config).await,
+            None => Vec::new(),
+        };
+        OptionSources {
+            models,
+            config,
+            requirements: requirements
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|read| read.requirements),
+            collaboration_modes: modes
+                .ok()
+                .and_then(Result::ok)
+                .map(|list| list.data)
+                .unwrap_or_default(),
+            effective: None,
+            catalog,
+            windows: BTreeMap::new(),
+        }
+    }
+
+    /// `model/list`, every page, hidden models included; `None` when the
+    /// first page couldn't be read.
+    async fn list_models(&self) -> Option<Vec<Model>> {
+        let mut models: Option<Vec<Model>> = None;
+        let mut cursor = None;
+        for _ in 0..MODEL_PAGES {
+            let params = ModelListParams {
+                cursor: cursor.clone(),
+                include_hidden: Some(true),
+                ..ModelListParams::default()
+            };
+            let page =
+                tokio::time::timeout(QUERY_WAIT, self.transport.call::<ModelList>(&params)).await;
+            let Ok(Ok(page)) = page else {
+                break;
+            };
+            models.get_or_insert_with(Vec::new).extend(page.data);
+            match page.next_cursor {
+                Some(next) if !next.is_empty() => cursor = Some(next),
+                _ => break,
+            }
+        }
+        models
+    }
+
+    /// Set a session up for `open`: its segment and initial options; the
+    /// thread config and what the overrides put on a thread.
+    fn prepare(
+        &self,
+        open: &OpenSession,
+    ) -> (Vec<InitialOptionResult>, ConfigOverrides, ThreadDefaults) {
+        let mut guard = self.state();
+        let state = &mut *guard;
+        state.items = Items::new(open.segment.clone());
+        state.items.set_cwd(open.cwd.to_string_lossy());
+        let initial = open
+            .initial_options
+            .iter()
+            .map(|option| {
+                let applied = options::apply(&mut state.overrides, &option.id, &option.value);
+                let outcome = match applied {
+                    Ok(_) => InitialOptionOutcome::Confirmed,
+                    Err(_) => InitialOptionOutcome::NotExecuted,
+                };
+                InitialOptionResult {
+                    id: option.id.clone(),
+                    outcome,
+                }
+            })
+            .collect();
+        let trust = trust::thread_trust_config(&open.trust, &open.cwd);
+        let config = session::thread_config(
+            &self.split.config,
+            &self.connection_env,
+            &open.mcp_servers,
+            trust,
+        );
+        let defaults = ThreadDefaults::of(&state.overrides, &state.sources);
+        (initial, config, defaults)
+    }
+
+    /// The thread is open: record it and what Codex says it runs with.
+    fn opened(
+        &self,
+        thread: ThreadInfo,
+        effective: Effective,
+        initial: Vec<InitialOptionResult>,
+    ) -> SessionOpened {
+        let mut state = self.state();
+        let session_id = thread.id.clone();
+        state.thread = Some(thread);
+        state.sources.effective = Some(effective);
+        // The thread was opened with the chosen mode.
+        state.overrides.settings_sent();
+        state.reconcile();
+        SessionOpened {
+            session_id,
+            capabilities: declared_caps(),
+            options: state.options(),
+            initial_options: initial,
+        }
+    }
+
+    async fn open_existing(
+        self: &Arc<Self>,
+        fence: Fence,
+        resume: ResumeSession,
+        replay: bool,
+    ) -> Result<SessionOpened, DriverError> {
+        self.check(fence)?;
+        let ResumeSession {
+            session_id,
+            store,
+            open,
+        } = resume;
+        let (initial, config, defaults) = self.prepare(&open);
+        {
+            let mut state = self.state();
+            state.resuming = true;
+            if !replay {
+                state.goal.resumed();
+            }
+        }
+        if open.instructions.is_some() {
+            // A loaded thread keeps the instructions it was loaded with:
+            // unload it first (the resume below waits out "is closing").
+            self.unsubscribe(&session_id).await;
+        }
+        self.state().root = Some(session_id.clone());
+        if let Err(error) = self.claim(&session_id) {
+            self.abandon_resume();
+            return Err(error);
+        }
+        let cwd = open.cwd.to_string_lossy().into_owned();
+        // Never a per-thread `modelProvider`: the launch defines providers
+        // (`config` repeats the definitions), and the one a thread was saved
+        // with may be gone.
+        let params = ThreadResumeParams {
+            thread_id: session_id.clone(),
+            path: store.map(|path| path.to_string_lossy().into_owned()),
+            model: defaults.model.clone(),
+            cwd: Some(cwd.clone()),
+            approval_policy: defaults.approval_policy.clone(),
+            approvals_reviewer: defaults.approvals_reviewer.clone(),
+            sandbox: defaults.sandbox.clone(),
+            permissions: defaults.permissions.clone(),
+            config: (!config.is_empty()).then(|| config.clone()),
+            developer_instructions: open.instructions.clone(),
+            exclude_turns: Some(true),
+            ..ThreadResumeParams::default()
+        };
+        let resumed = self
+            .call_ok(session::with_unarchive(&self.transport, &session_id, || {
+                self.transport.call::<ThreadResume>(&params)
+            }))
+            .await;
+        let resumed = match resumed {
+            Ok(resumed) => resumed,
+            Err(error) => {
+                self.abandon_resume();
+                return Err(error);
+            }
+        };
+        let thread = ThreadInfo {
+            id: session_id.clone(),
+            cwd: cwd.clone(),
+            config,
+            instructions: open.instructions,
+        };
+        let opened = self.opened(thread, Effective::from_resume(&resumed), initial);
+        let deferred = {
+            let mut state = self.state();
+            state.resuming = false;
+            state.deferred_name.take()
+        };
+        if let Some(name) = deferred {
+            if let Err(error) = self.set_name(&session_id, &name).await {
+                tracing::debug!(
+                    target: "codeg_lib::drivers::codex",
+                    "[codex] deferred rename of {session_id}: {error}"
+                );
+            }
+        }
+        if replay {
+            let turns = self
+                .call_ok(session::list_turns(&self.transport, &session_id))
+                .await?;
+            {
+                let mut state = self.state();
+                let events = state.items.replay_turns(&session_id, &turns, |turn| {
+                    Some(TurnId::new(turn.id.clone()))
+                });
+                state.emit_all(events);
+            }
+            self.flush();
+        }
+        self.watch_commands(cwd);
+        Ok(opened)
+    }
+
+    /// A resume that failed: release the thread it claimed.
+    fn abandon_resume(&self) {
+        {
+            let mut state = self.state();
+            state.resuming = false;
+            state.root = None;
+            state.goal = GoalCards::default();
+        }
+        for task in lock(&self.loops).drain(..) {
+            task.abort();
+        }
+    }
+
+    /// Codex named the turn `native` it runs the dispatch in flight in.
+    fn bind_turn(self: &Arc<Self>, thread: &str, native: &str) {
+        let cancel = {
+            let mut state = self.state();
+            state.turns.bind_response(native);
+            state.items.turn_started(thread, native);
+            // A frame may have named it first, and interrupted it then.
+            state.turns.take_cancel()
+        };
+        if let Some(bound) = cancel {
+            self.spawn_interrupt(thread.to_owned(), bound);
+        }
+        self.flush();
+    }
+
+    async fn pause_goal(&self, thread: &str) -> Result<(), DriverError> {
+        let params = ThreadGoalSetParams {
+            thread_id: thread.to_owned(),
+            status: Some(ThreadGoalStatus::Paused),
+            ..ThreadGoalSetParams::default()
+        };
+        self.call_ok(self.transport.call::<ThreadGoalSet>(&params))
+            .await
+            .map(|_| ())
+    }
+
+    async fn clear_goal(&self, thread: &str) -> Result<(), DriverError> {
+        let params = ThreadGoalClearParams {
+            thread_id: thread.to_owned(),
+            origin: None,
+        };
+        self.call_ok(self.transport.call::<ThreadGoalClear>(&params))
+            .await
+            .map(|_| ())
+    }
+
+    fn end_dispatch(&self, op_id: &str) {
+        let mut state = self.state();
+        if state
+            .turns
+            .dispatching
+            .as_ref()
+            .is_some_and(|dispatching| dispatching.op_id == op_id)
+        {
+            state.turns.dispatching = None;
+        }
+    }
+
+    /// A mode change not sent yet (D3's `Overrides::settings_update`):
+    /// send it now.
+    async fn send_settings(&self, thread: &str) -> Result<(), DriverError> {
+        let update = {
+            let state = self.state();
+            state.overrides.settings_update(&state.sources, thread)
+        };
+        let Some(update) = update else {
+            return Ok(());
+        };
+        self.call_ok(self.transport.call::<ThreadSettingsUpdate>(&update))
+            .await?;
+        self.state().overrides.settings_sent();
+        Ok(())
+    }
+
+    /// The answer to an async question or a plan review, as the user's next
+    /// message: a steer while a turn runs, a turn of its own otherwise.
+    fn send_answer(self: &Arc<Self>, thread: &str, text: String) {
+        let thread = thread.to_owned();
+        let (active, settings) = {
+            let state = self.state();
+            let active = state.turns.active().map(|turn| turn.id.clone());
+            (active, state.settings())
+        };
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            if let Some(inner) = weak.upgrade() {
+                inner.deliver_answer(thread, text, active, settings).await;
+            }
+        });
+    }
+
+    async fn deliver_answer(
+        &self,
+        thread: String,
+        text: String,
+        active: Option<String>,
+        settings: Settings,
+    ) {
+        let input = vec![UserInput::text(text)];
+        if let Some(native) = active {
+            let params = TurnSteerParams {
+                thread_id: thread.clone(),
+                input: input.clone(),
+                expected_turn_id: native,
+                ..TurnSteerParams::default()
+            };
+            let steered = self
+                .guarded(self.transport.call::<TurnSteer>(&params))
+                .await;
+            match steered {
+                Some(Ok(_)) | None => return,
+                // The turn settled first, or won't take a steer: a turn of
+                // its own then.
+                Some(Err(RequestError::Rpc { .. })) => {}
+                Some(Err(error)) => {
+                    self.answer_lost(&thread, &error);
+                    return;
+                }
+            }
+        }
+        let mut params = TurnStartParams {
+            thread_id: thread.clone(),
+            input,
+            ..TurnStartParams::default()
+        };
+        settings.turn_start(&mut params);
+        let started = self
+            .guarded(self.transport.call::<TurnStart>(&params))
+            .await;
+        if let Some(Err(error)) = started {
+            self.answer_lost(&thread, &error);
+        }
+    }
+
+    /// An answer Codex didn't take: its card is gone, so say so.
+    fn answer_lost(&self, thread: &str, error: &RequestError) {
+        // The process went: the session's end says it, and is its last word.
+        if matches!(error, RequestError::Closed { .. }) {
+            return;
+        }
+        self.notice(
+            thread,
+            NoticeSeverity::Error,
+            "Codex did not take your answer".to_owned(),
+            Some(error.to_string()),
+        );
+        self.flush();
+    }
+}
+
+/// The root turn a notification names, and whether it is work in that turn
+/// (so an unknown one is a turn the agent started).
+fn turn_of(notification: &ServerNotification) -> Option<(String, bool)> {
+    use ServerNotification as N;
+    let (turn, starts) = match notification {
+        N::TurnStarted(started) => (&started.turn.id, true),
+        N::TurnCompleted(completed) => (&completed.turn.id, false),
+        N::TurnPlanUpdated(plan) => (&plan.turn_id, true),
+        N::ItemStarted(started) => (&started.turn_id, true),
+        N::ItemCompleted(completed) => (&completed.turn_id, true),
+        N::AgentMessageDelta(delta)
+        | N::PlanDelta(delta)
+        | N::CommandExecutionOutputDelta(delta)
+        | N::FileChangeOutputDelta(delta) => (&delta.turn_id, true),
+        N::ReasoningSummaryTextDelta(delta) => (&delta.turn_id, true),
+        N::ReasoningSummaryPartAdded(part) => (&part.turn_id, true),
+        N::ReasoningTextDelta(delta) => (&delta.turn_id, true),
+        N::FileChangePatchUpdated(patch) => (&patch.turn_id, true),
+        N::McpToolCallProgress(progress) => (&progress.turn_id, true),
+        N::Error(error) => (error.turn_id.as_ref()?, false),
+        _ => return None,
+    };
+    (!turn.is_empty()).then(|| (turn.clone(), starts))
+}
+
+/// What a session reports when its app-server is gone: the transport's
+/// close (cause, exit status, last stderr line, sanitized), retryable.
+fn exit_failure(closed: &TransportClosed) -> Failure {
+    let mut failure = Failure::new(FailureClass::Transport, closed.to_string());
+    failure.retryable = true;
+    failure
+}
+
+/// One thread's frames, in order, until the transport closes or `close`.
+async fn run_thread(
+    weak: Weak<Inner>,
+    mut subscription: ThreadSubscription,
+    shutdown: CancellationToken,
+) {
+    let thread = subscription.thread_id().to_owned();
+    loop {
+        let event = tokio::select! {
+            biased;
+            () = shutdown.cancelled() => break,
+            event = subscription.next() => event,
+        };
+        let Some(event) = event else {
+            break;
+        };
+        let Some(inner) = weak.upgrade() else {
+            break;
+        };
+        let last = matches!(event.kind, EventKind::Closed(_));
+        inner.on_event(&thread, event.kind).await;
+        if last {
+            break;
+        }
+    }
+}
+
+/// `thread/settings/update` carrying the session's per-turn settings too,
+/// so a compaction runs with them.
+fn compact_settings(
+    overrides: &Overrides,
+    sources: &OptionSources,
+    thread: &str,
+) -> ThreadSettingsUpdateParams {
+    let mut update = overrides
+        .settings_update(sources, thread)
+        .unwrap_or_else(|| ThreadSettingsUpdateParams {
+            thread_id: thread.to_owned(),
+            ..ThreadSettingsUpdateParams::default()
+        });
+    let settings = Settings::of(overrides, sources);
+    update.model = settings.model;
+    update.effort = settings.effort;
+    update.service_tier = settings.service_tier;
+    update.collaboration_mode = settings.collaboration_mode;
+    update
+}
+
+// ---------------------------------------------------------------------------
+// AgentDriver.
+// ---------------------------------------------------------------------------
+
+#[async_trait]
+impl AgentDriver for CodexDriver {
+    async fn initialize(&self, fence: Fence) -> Result<Initialized, DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        let sources = inner
+            .guarded(inner.option_sources())
+            .await
+            .ok_or(DriverError::Closed)?;
+        let options = {
+            let mut state = inner.state();
+            state.sources = sources;
+            state.reconcile();
+            state.options()
+        };
+        Ok(Initialized {
+            capabilities: declared_caps(),
+            options,
+            version: inner.version.clone(),
+        })
+    }
+
+    async fn new_session(
+        &self,
+        fence: Fence,
+        mut open: OpenSession,
+    ) -> Result<SessionOpened, DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        let one_shot = open.one_shot.is_some();
+        if one_shot {
+            // Its folder is Codeg's own: named untrusted for the thread, so
+            // Codex never saves a trust for it in the user's config.
+            open.trust = TrustDecision::Unattended;
+        }
+        let (initial, mut config, _) = inner.prepare(&open);
+        if one_shot {
+            let state = inner.state();
+            let user = state.sources.config.as_ref().map(|read| &read.config);
+            session::without_mcp_servers(&mut config, user);
+        }
+        let cwd = open.cwd.to_string_lossy().into_owned();
+        let mut params = ThreadStartParams {
+            cwd: Some(cwd.clone()),
+            config: (!config.is_empty()).then(|| config.clone()),
+            developer_instructions: open.instructions.clone(),
+            // No rollout, and no environment for the shell and file tools
+            // (README, "Isolated dynamic tools"). The app-server never writes
+            // a title itself, so there is none to turn off.
+            ephemeral: one_shot.then_some(true),
+            environments: one_shot.then(Vec::new),
+            disable_implicit_project_trust: inner.disable_implicit_trust.then_some(true),
+            ..ThreadStartParams::default()
+        };
+        {
+            let state = inner.state();
+            state.overrides.thread_start(&state.sources, &mut params);
+        }
+        let started = inner
+            .call_ok(inner.transport.call::<ThreadStart>(&params))
+            .await?;
+        let thread_id = started.thread.id.clone();
+        inner.state().root = Some(thread_id.clone());
+        inner.claim(&thread_id)?;
+        let thread = ThreadInfo {
+            id: thread_id,
+            cwd: cwd.clone(),
+            config,
+            instructions: open.instructions,
+        };
+        let opened = inner.opened(thread, Effective::from_start(&started), initial);
+        if !one_shot {
+            inner.watch_commands(cwd);
+        }
+        Ok(opened)
+    }
+
+    async fn load_session(
+        &self,
+        fence: Fence,
+        resume: ResumeSession,
+    ) -> Result<SessionOpened, DriverError> {
+        self.inner.open_existing(fence, resume, true).await
+    }
+
+    async fn resume_session(
+        &self,
+        fence: Fence,
+        resume: ResumeSession,
+    ) -> Result<SessionOpened, DriverError> {
+        self.inner.open_existing(fence, resume, false).await
+    }
+
+    async fn prompt(&self, fence: Fence, dispatch: Dispatch) -> DispatchOutcome {
+        let inner = &self.inner;
+        if let Err(error) = inner.check(fence) {
+            return DispatchOutcome::Rejected {
+                failure: Failure::new(FailureClass::Transport, error.to_string()),
+            };
+        }
+        let opened = {
+            let mut state = inner.state();
+            if state.closing {
+                return DispatchOutcome::Rejected {
+                    failure: Failure::new(FailureClass::Transport, "the session is closing"),
+                };
+            }
+            let Some(opened) = state.thread.clone() else {
+                return DispatchOutcome::Rejected {
+                    failure: Failure::new(FailureClass::Request, "no Codex thread is open"),
+                };
+            };
+            state.withdraw_plan_review();
+            opened
+        };
+        inner.flush();
+        if let Some(command) = commands::parse(&dispatch.input) {
+            return inner.run_command(&dispatch, &opened, command).await;
+        }
+        let thread = opened.id;
+        let (params, model) = {
+            let mut state = inner.state();
+            let settings = state.settings();
+            let input = turn::prompt_input(&dispatch.input);
+            let image = input.iter().any(|part| matches!(part, UserInput::Image(_)));
+            if image && !options::takes_images(&state.sources, &state.overrides) {
+                return DispatchOutcome::Rejected {
+                    failure: Failure::new(
+                        FailureClass::Request,
+                        "The current model does not support image input",
+                    ),
+                };
+            }
+            let mut params = TurnStartParams {
+                thread_id: thread.clone(),
+                input,
+                client_user_message_id: Some(dispatch.op_id.clone()),
+                ..TurnStartParams::default()
+            };
+            settings.turn_start(&mut params);
+            let model = settings.model.clone().or_else(|| state.model_of(None));
+            state.turns.dispatching = Some(Dispatching {
+                op_id: dispatch.op_id.clone(),
+                turn: dispatch.turn.clone(),
+                settings,
+                review: false,
+                native: None,
+                cancel: false,
+            });
+            (params, model)
+        };
+        // A mode change that didn't reach Codex yet goes first.
+        if let Err(error) = inner.send_settings(&thread).await {
+            inner.end_dispatch(&dispatch.op_id);
+            return match error {
+                DriverError::Failed(failure) => DispatchOutcome::Rejected { failure: *failure },
+                _ => DispatchOutcome::Unknown,
+            };
+        }
+        let mut echoes = inner.echoes.subscribe();
+        let started = inner
+            .guarded(inner.transport.call::<TurnStart>(&params))
+            .await;
+        let native = match started {
+            Some(Ok(started)) => started.turn.id,
+            Some(Err(error)) => {
+                inner.end_dispatch(&dispatch.op_id);
+                return match &error {
+                    RequestError::Rpc { error, .. } => DispatchOutcome::Rejected {
+                        failure: limits::classify_rpc_error(
+                            &inner.limit_cx(model.as_deref()),
+                            error,
+                        ),
+                    },
+                    RequestError::Encode { .. } => DispatchOutcome::Rejected {
+                        failure: Failure::new(FailureClass::Request, error.to_string()),
+                    },
+                    // Sent, or maybe sent: whether it runs is unknown.
+                    _ => DispatchOutcome::Unknown,
+                };
+            }
+            None => {
+                inner.end_dispatch(&dispatch.op_id);
+                return DispatchOutcome::Unknown;
+            }
+        };
+        inner.bind_turn(&thread, &native);
+        // Wait (briefly) for the prompt's echo.
+        let wait = tokio::time::sleep(turn::ECHO_WAIT);
+        tokio::pin!(wait);
+        loop {
+            let echoed = inner
+                .state()
+                .turns
+                .get(&native)
+                .is_some_and(|turn| turn.echoed);
+            if echoed {
+                break;
+            }
+            tokio::select! {
+                changed = echoes.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+                () = &mut wait => break,
+                () = inner.shutdown.cancelled() => break,
+            }
+        }
+        // Decided under the lock: an echo after this goes as an update.
+        let outcome = {
+            let mut state = inner.state();
+            match state.turns.get_mut(&native) {
+                Some(turn) if turn.echoed => DispatchOutcome::Accepted,
+                Some(turn) => {
+                    turn.admitted = true;
+                    DispatchOutcome::Admitted
+                }
+                None => DispatchOutcome::Admitted,
+            }
+        };
+        inner.end_dispatch(&dispatch.op_id);
+        inner.flush();
+        outcome
+    }
+
+    async fn cancel(&self, fence: Fence) -> Result<(), DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        // Stop stops everything running: every open native turn, the
+        // agent's own included, and a prompt whose `turn/start` hasn't named
+        // its turn yet, interrupted once it is. Codex leaves the sub-agents
+        // of an interrupted turn working, so theirs are stopped as well,
+        // after the root's: one that starts in between finds it stopped.
+        let (thread, natives) = {
+            let mut state = inner.state();
+            let thread = state.thread.as_ref().map(|thread| thread.id.clone());
+            state.turns.cancel_unbound();
+            (thread, state.turns.open())
+        };
+        if let Some(thread) = thread {
+            for native in natives {
+                inner.spawn_interrupt(thread.clone(), native);
+            }
+        }
+        let children = inner.state().running_children();
+        for (child, native) in children {
+            inner.spawn_interrupt(child, native);
+        }
+        Ok(())
+    }
+
+    async fn set_option(
+        &self,
+        fence: Fence,
+        id: &str,
+        value: OptionValue,
+    ) -> Result<SetterOutcome, DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        let (applied, thread) = {
+            let mut state = inner.state();
+            let applied = options::apply(&mut state.overrides, id, &value);
+            let thread = state.thread.as_ref().map(|thread| thread.id.clone());
+            (applied, thread)
+        };
+        let applied = match applied {
+            Ok(applied) => applied,
+            Err(error) => {
+                return Ok(SetterOutcome::Refused {
+                    message: error.to_string(),
+                })
+            }
+        };
+        match (applied, thread) {
+            (NativeApply::ImmediateSettings, Some(thread)) => {
+                match inner.send_settings(&thread).await {
+                    Ok(()) => Ok(SetterOutcome::Confirmed { current: value }),
+                    Err(DriverError::Closed) => Err(DriverError::Closed),
+                    Err(error) => Ok(SetterOutcome::Refused {
+                        message: error.to_string(),
+                    }),
+                }
+            }
+            // No thread yet: `thread/start` carries it.
+            (NativeApply::ImmediateSettings, None) | (NativeApply::NextTurn, _) => {
+                Ok(SetterOutcome::Accepted)
+            }
+            (NativeApply::NewSession, _) => Ok(SetterOutcome::NotExecuted),
+        }
+    }
+
+    async fn respond(
+        &self,
+        fence: Fence,
+        request_id: &RequestId,
+        answer: RequestAnswer,
+    ) -> Result<(), DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        let open = inner
+            .state()
+            .requests
+            .remove(request_id)
+            .ok_or_else(|| DriverError::UnknownRequest(request_id.clone()))?;
+        let result = match requests::answer(&open.pending, &answer) {
+            Ok(result) => result,
+            Err(error) => {
+                // Nothing was sent: the request stays open.
+                inner.state().requests.insert(request_id.clone(), open);
+                return Err(error);
+            }
+        };
+        if open.pending.is_message() {
+            if open.pending.implements_plan(&answer) {
+                inner.state().set_plan(false);
+                inner.flush();
+            }
+            // The answer goes in as the user's words.
+            if let Some(text) = result.as_str().filter(|text| !text.trim().is_empty()) {
+                inner.send_answer(&open.thread, text.to_owned());
+            }
+            return Ok(());
+        }
+        let Some(rpc) = open.pending.rpc_id() else {
+            return Ok(());
+        };
+        inner.transport.respond(rpc, &result).map_err(|error| {
+            DriverError::failed(Failure::new(FailureClass::Transport, error.to_string()))
+        })
+    }
+
+    async fn close(&self, fence: Fence) -> Result<(), DriverError> {
+        let inner = &self.inner;
+        if fence != inner.fence {
+            return Err(DriverError::StaleFence {
+                current: inner.fence,
+                got: fence,
+            });
+        }
+        let (pending, root) = {
+            let mut state = inner.state();
+            if state.closed {
+                return Ok(());
+            }
+            state.closing = true;
+            let pending: Vec<OpenRequest> = state.requests.drain().map(|(_, open)| open).collect();
+            (pending, state.root.clone())
+        };
+        // Codex is told no; the broker withdraws them on Codeg's side.
+        for open in &pending {
+            inner.refuse(&open.pending);
+        }
+        if let (Some(root), false) = (root, inner.transport.is_closed()) {
+            let mut closed = inner.root_closed.subscribe();
+            let params = ThreadIdParams::new(&root);
+            let unsubscribe = inner.transport.call::<ThreadUnsubscribe>(&params);
+            let answer = tokio::time::timeout(UNSUBSCRIBE_WAIT, unsubscribe).await;
+            if let Ok(Ok(answer)) = answer {
+                if answer.status == ThreadUnsubscribeStatus::Unsubscribed {
+                    let closed = closed.wait_for(|closed| *closed);
+                    let _ = tokio::time::timeout(THREAD_CLOSED_WAIT, closed).await;
+                }
+            }
+        }
+        {
+            let mut state = inner.state();
+            state.closed = true;
+            state.out.clear();
+        }
+        // A delivery in progress finishes before close returns.
+        drop(lock(&inner.delivery));
+        inner.shutdown.cancel();
+        for task in lock(&inner.loops).drain(..) {
+            task.abort();
+        }
+        let lease = lock(&inner.lease).take();
+        drop(lease);
+        inner.pool.close_idle();
+        Ok(())
+    }
+
+    async fn exited(&self, fence: Fence) -> Failure {
+        let inner = &self.inner;
+        if fence == inner.fence {
+            let mut exited = inner.exited.subscribe();
+            let failure = exited.wait_for(Option::is_some).await.ok().and_then(|f| f.clone());
+            if let Some(failure) = failure {
+                return failure;
+            }
+        }
+        std::future::pending().await
+    }
+
+    async fn set_title(&self, fence: Fence, title: &str) -> Result<(), DriverError> {
+        self.set_thread_name(fence, title).await
+    }
+
+    fn steering(&self) -> Option<&dyn Steering> {
+        Some(self)
+    }
+
+    fn forking(&self) -> Option<&dyn Forking> {
+        Some(self)
+    }
+
+    fn rewinding(&self) -> Option<&dyn Rewinding> {
+        Some(self)
+    }
+
+    fn compacting(&self) -> Option<&dyn Compacting> {
+        Some(self)
+    }
+
+    fn task_control(&self) -> Option<&dyn TaskControl> {
+        Some(self)
+    }
+
+    fn goals(&self) -> Option<&dyn Goals> {
+        Some(self)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Optional capabilities.
+// ---------------------------------------------------------------------------
+
+#[async_trait]
+impl Steering for CodexDriver {
+    async fn steer(&self, fence: Fence, dispatch: Dispatch) -> Result<SteerOutcome, DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        // A command waits for its turn to be one.
+        if commands::parse(&dispatch.input).is_some() {
+            return Ok(SteerOutcome::PromptRequired);
+        }
+        let params = {
+            let mut state = inner.state();
+            let Some(thread) = state.thread.as_ref().map(|thread| thread.id.clone()) else {
+                return Ok(SteerOutcome::PromptRequired);
+            };
+            let settings = state.settings();
+            let Some(active) = state.turns.active() else {
+                return Ok(SteerOutcome::PromptRequired);
+            };
+            let native = active.id.clone();
+            let waits = active
+                .turn
+                .as_ref()
+                .is_some_and(|turn| state.turn_has_request(&turn.turn_id));
+            // Settings of its own, or an approval open: the shell queues it.
+            if waits || !settings.steers_into(&active.settings) {
+                return Ok(SteerOutcome::PromptRequired);
+            }
+            if let Some(turn) = state.turns.get_mut(&native) {
+                turn.steers.push_back(dispatch.op_id.clone());
+            }
+            TurnSteerParams {
+                thread_id: thread,
+                input: turn::prompt_input(&dispatch.input),
+                expected_turn_id: native,
+                client_user_message_id: Some(dispatch.op_id.clone()),
+                additional_context: None,
+            }
+        };
+        let steered = inner
+            .guarded(inner.transport.call::<TurnSteer>(&params))
+            .await;
+        if !matches!(steered, Some(Ok(_))) {
+            // Not taken: no echo will consume it.
+            if let Some(turn) = inner.state().turns.get_mut(&params.expected_turn_id) {
+                turn.steers.retain(|op_id| *op_id != dispatch.op_id);
+            }
+        }
+        match steered {
+            Some(Ok(_)) => Ok(SteerOutcome::Injected),
+            // The turn settled first, or won't take a steer.
+            Some(Err(RequestError::Rpc { .. })) => Ok(SteerOutcome::PromptRequired),
+            Some(Err(error)) => Err(DriverError::failed(limits::request_failure(&error))),
+            None => Err(DriverError::Closed),
+        }
+    }
+}
+
+#[async_trait]
+impl Forking for CodexDriver {
+    async fn fork(&self, fence: Fence, at: Option<ItemId>) -> Result<Forked, DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        let parent = inner.root_thread()?;
+        let (last_turn_id, defaults) = {
+            let state = inner.state();
+            if state.turns.active().is_some() || state.turns.dispatching.is_some() {
+                return Err(requests::invalid_input(
+                    "a turn is running; fork the conversation once it ends",
+                ));
+            }
+            let last_turn_id = match &at {
+                Some(item) => Some(state.native_turn(&parent.id, item)?),
+                None => None,
+            };
+            // What the parent runs with now, not what it was opened with.
+            // Always a model: a fork without one takes the config's default.
+            let mut defaults = ThreadDefaults::of(&state.overrides, &state.sources);
+            defaults.model = state.current_model();
+            (last_turn_id, defaults)
+        };
+        let params = ThreadForkParams {
+            thread_id: parent.id.clone(),
+            last_turn_id,
+            model: defaults.model.clone(),
+            cwd: Some(parent.cwd.clone()),
+            approval_policy: defaults.approval_policy.clone(),
+            approvals_reviewer: defaults.approvals_reviewer.clone(),
+            sandbox: defaults.sandbox.clone(),
+            permissions: defaults.permissions.clone(),
+            config: (!parent.config.is_empty()).then(|| parent.config.clone()),
+            developer_instructions: parent.instructions.clone(),
+            exclude_turns: Some(true),
+            ..ThreadForkParams::default()
+        };
+        let forked = inner
+            .call_ok(session::with_unarchive(&inner.transport, &parent.id, || {
+                inner.transport.call::<ThreadFork>(&params)
+            }))
+            .await?;
+        let mut effective = Effective::from_start(&forked);
+        // Like a resumed thread, it gets the parent's saved profile back.
+        effective.profile = ProfileReport::Unknown;
+        let session_id = forked.thread.id;
+        // The last step that can fail comes before the parent is let go.
+        let subscription = match inner.subscribe(&session_id) {
+            Ok(subscription) => subscription,
+            Err(error) => {
+                inner.unsubscribe(&session_id).await;
+                return Err(error);
+            }
+        };
+        inner.stop_reading().await;
+        let fork = ThreadInfo {
+            id: session_id.clone(),
+            ..parent.clone()
+        };
+        let pending = {
+            let mut state = inner.state();
+            let open = !state.closing && !state.closed;
+            open.then(|| state.replace_root(fork, effective))
+        };
+        let Some(pending) = pending else {
+            // `close` came first: it let the parent go.
+            drop(subscription);
+            inner.unsubscribe(&session_id).await;
+            return Err(DriverError::Closed);
+        };
+        // A delivery of the parent's in progress finishes first.
+        drop(lock(&inner.delivery));
+        inner.root_closed.send_replace(false);
+        inner.read_frames(subscription);
+        for open in &pending {
+            inner.refuse(&open.pending);
+        }
+        inner.unsubscribe(&parent.id).await;
+        Ok(Forked { session_id })
+    }
+}
+
+#[async_trait]
+impl Rewinding for CodexDriver {
+    async fn rewind(
+        &self,
+        fence: Fence,
+        before: ItemId,
+        restore_files: bool,
+    ) -> Result<(), DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        if restore_files {
+            return Err(DriverError::Unsupported {
+                op: "rewinding files",
+            });
+        }
+        let thread = inner.root_thread()?;
+        let native = inner.state().native_turn(&thread.id, &before)?;
+        let params = ThreadRevertParams {
+            thread_id: thread.id.clone(),
+            before_turn_id: native.clone(),
+        };
+        inner
+            .call_ok(inner.transport.call::<ThreadRevert>(&params))
+            .await?;
+        {
+            let mut state = inner.state();
+            let reverted = state.items.turns_from(&thread.id, &native);
+            // The whole turn goes. `before` may be a later message of it (a
+            // steer), or one history shows without its first.
+            let first = state.items.first_message_id(&thread.id, &native);
+            if first != before {
+                state.emit(AgentEvent::ThreadTruncate { item_id: before });
+            }
+            state.emit(AgentEvent::ThreadTruncate { item_id: first });
+            state.items.forget_turns(&thread.id, &reverted);
+            state.turns.forget(&reverted);
+        }
+        inner.flush();
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Compacting for CodexDriver {
+    async fn compact(&self, fence: Fence) -> Result<(), DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        let thread = inner.root_thread()?;
+        // The compaction runs with the session's current settings.
+        let update = {
+            let state = inner.state();
+            compact_settings(&state.overrides, &state.sources, &thread.id)
+        };
+        inner
+            .call_ok(inner.transport.call::<ThreadSettingsUpdate>(&update))
+            .await?;
+        inner.state().overrides.settings_sent();
+        let params = ThreadIdParams::new(&thread.id);
+        inner
+            .call_ok(inner.transport.call::<ThreadCompactStart>(&params))
+            .await?;
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl TaskControl for CodexDriver {
+    async fn stop_task(&self, fence: Fence, task_id: &str) -> Result<bool, DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        let thread = inner.root_thread()?;
+        inner.state().items.stop_process(&thread.id, task_id);
+        let params = json!({ "threadId": thread.id, "processId": task_id });
+        let stopped = inner
+            .guarded(inner.transport.request(TERMINATE_BACKGROUND, params))
+            .await;
+        match stopped {
+            None | Some(Err(RequestError::Closed { .. })) => Err(DriverError::Closed),
+            Some(Ok(answer)) => Ok(answer
+                .value
+                .get("terminated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)),
+            // Not a running task (or no such method): nothing was stopped.
+            Some(Err(_)) => Ok(false),
+        }
+    }
+}
+
+#[async_trait]
+impl Goals for CodexDriver {
+    async fn goal(&self, fence: Fence, action: GoalAction) -> Result<(), DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        let thread = inner.root_thread()?;
+        // Goal control stops the turn working on the goal first.
+        let active = inner.state().turns.active().map(|turn| turn.id.clone());
+        if let Some(native) = active {
+            let stopped = inner.state().items.stop_turn(&thread.id, &native);
+            inner.interrupt(thread.id.clone(), native, stopped).await;
+        }
+        match action {
+            GoalAction::Pause => inner.pause_goal(&thread.id).await,
+            GoalAction::Clear => inner.clear_goal(&thread.id).await,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A scripted app-server for tests.
+// ---------------------------------------------------------------------------
+
+/// App-servers in memory, for this crate's tests and the driver contract
+/// suite: each spawn gets a [`testing::FakeCodex`] over in-memory pipes.
+#[cfg(any(test, feature = "test-utils"))]
+pub mod testing {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::SystemTime;
+
+    use serde_json::{json, Value};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::sync::mpsc;
+
+    use super::lock;
+    use super::pool::ServerSpawner;
+    use super::transport::{CodexTransport, TransportConfig};
+    use crate::driver::process::LaunchSpec;
+
+    /// The `userAgent` a fake app-server reports (Codex 0.179.0).
+    pub const USER_AGENT: &str = "codex_cli_rs/0.179.0 (Mac OS 27.2.1; arm64) xterm-256color";
+
+    enum Line {
+        Frame(String),
+        Exit,
+    }
+
+    struct Shared {
+        spec: LaunchSpec,
+        out: mpsc::UnboundedSender<Line>,
+        frames: Mutex<Option<mpsc::UnboundedReceiver<Value>>>,
+        seen: Mutex<Vec<Value>>,
+    }
+
+    /// One app-server's side of the pipes. Cheap to clone.
+    #[derive(Clone)]
+    pub struct FakeCodex {
+        shared: Arc<Shared>,
+    }
+
+    impl FakeCodex {
+        /// How the pool started it.
+        pub fn spec(&self) -> &LaunchSpec {
+            &self.shared.spec
+        }
+
+        /// Write one frame to Codeg.
+        pub fn send(&self, frame: &Value) {
+            let _ = self.shared.out.send(Line::Frame(frame.to_string()));
+        }
+
+        /// Write one line as is (key order kept, unlike [`Self::send`]).
+        pub fn send_line(&self, line: String) {
+            let _ = self.shared.out.send(Line::Frame(line));
+        }
+
+        /// A notification.
+        pub fn notify(&self, method: &str, params: Value) {
+            self.send(&json!({ "method": method, "params": params }));
+        }
+
+        /// A server request with id `id`.
+        pub fn request(&self, id: i64, method: &str, params: Value) {
+            self.send(&json!({ "id": id, "method": method, "params": params }));
+        }
+
+        /// Answer the request `frame` with `result`.
+        pub fn respond(&self, frame: &Value, result: Value) {
+            self.send(&json!({ "id": frame["id"], "result": result }));
+        }
+
+        /// Refuse the request `frame`.
+        pub fn respond_error(&self, frame: &Value, code: i64, message: &str) {
+            self.send(&json!({
+                "id": frame["id"],
+                "error": { "code": code, "message": message },
+            }));
+        }
+
+        /// Answer `initialize` the way Codex 0.179.0 does; `true` when
+        /// `frame` was the handshake (`initialize` or `initialized`).
+        pub fn handshake(&self, frame: &Value) -> bool {
+            match frame["method"].as_str() {
+                Some("initialize") => {
+                    self.respond(
+                        frame,
+                        json!({
+                            "userAgent": USER_AGENT,
+                            "codexHome": "fake-codex-home",
+                            "platformFamily": "unix",
+                            "platformOs": "macos",
+                        }),
+                    );
+                    true
+                }
+                Some("initialized") => true,
+                _ => false,
+            }
+        }
+
+        /// The process exits: its stdout closes.
+        pub fn exit(&self) {
+            let _ = self.shared.out.send(Line::Exit);
+        }
+
+        /// The frames Codeg writes, as they come. Taken once.
+        pub fn frames(&self) -> mpsc::UnboundedReceiver<Value> {
+            lock(&self.shared.frames)
+                .take()
+                .expect("the frame stream is taken once")
+        }
+
+        /// Every frame Codeg wrote so far.
+        pub fn seen(&self) -> Vec<Value> {
+            lock(&self.shared.seen).clone()
+        }
+
+        /// Every request with `method` Codeg wrote so far.
+        pub fn requests(&self, method: &str) -> Vec<Value> {
+            self.seen()
+                .into_iter()
+                .filter(|frame| frame["method"] == method && frame.get("id").is_some())
+                .collect()
+        }
+    }
+
+    type OnSpawn = Box<dyn Fn(FakeCodex) + Send + Sync>;
+
+    /// A [`ServerSpawner`] whose app-servers are [`FakeCodex`]es; `on_spawn`
+    /// sets each one up (answers its requests, plays its frames).
+    pub struct ScriptedSpawner {
+        on_spawn: OnSpawn,
+        config: TransportConfig,
+        spawned: Mutex<Vec<FakeCodex>>,
+    }
+
+    impl ScriptedSpawner {
+        pub fn new(on_spawn: impl Fn(FakeCodex) + Send + Sync + 'static) -> Arc<Self> {
+            Self::with_config(TransportConfig::default(), on_spawn)
+        }
+
+        /// Codeg's side of each transport runs with `config` (a small line
+        /// limit makes a long frame an `EventsLost`).
+        pub fn with_config(
+            config: TransportConfig,
+            on_spawn: impl Fn(FakeCodex) + Send + Sync + 'static,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                on_spawn: Box::new(on_spawn),
+                config,
+                spawned: Mutex::new(Vec::new()),
+            })
+        }
+
+        /// Every app-server started so far, in order.
+        pub fn spawned(&self) -> Vec<FakeCodex> {
+            lock(&self.spawned).clone()
+        }
+    }
+
+    impl ServerSpawner for ScriptedSpawner {
+        fn spawn(&self, spec: &LaunchSpec) -> std::io::Result<CodexTransport> {
+            let (codex_out, codeg_in) = tokio::io::duplex(1 << 20);
+            let (codeg_out, codex_in) = tokio::io::duplex(1 << 20);
+            let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Line>();
+            let (frame_tx, frame_rx) = mpsc::unbounded_channel::<Value>();
+            let fake = FakeCodex {
+                shared: Arc::new(Shared {
+                    spec: spec.clone(),
+                    out: out_tx,
+                    frames: Mutex::new(Some(frame_rx)),
+                    seen: Mutex::new(Vec::new()),
+                }),
+            };
+            tokio::spawn(async move {
+                let mut stdout = codex_out;
+                while let Some(line) = out_rx.recv().await {
+                    match line {
+                        Line::Frame(frame) => {
+                            let line = format!("{frame}\n");
+                            if stdout.write_all(line.as_bytes()).await.is_err() {
+                                break;
+                            }
+                        }
+                        // Dropping stdout closes Codeg's reader.
+                        Line::Exit => break,
+                    }
+                }
+            });
+            let reader = fake.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(codex_in).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    lock(&reader.shared.seen).push(frame.clone());
+                    let _ = frame_tx.send(frame);
+                }
+                // Codex exits when its stdin closes.
+                reader.exit();
+            });
+            lock(&self.spawned).push(fake.clone());
+            (self.on_spawn)(fake);
+            Ok(CodexTransport::start(
+                codeg_in,
+                codeg_out,
+                self.config.clone(),
+            ))
+        }
+
+        fn program_mtime(&self, _program: &Path) -> Option<SystemTime> {
+            None
+        }
+    }
+}

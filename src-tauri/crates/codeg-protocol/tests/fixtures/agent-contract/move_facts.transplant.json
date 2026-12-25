@@ -1,0 +1,16 @@
+{
+  "provider_matches": true,
+  "session_written_by": "0.178.0",
+  "target_version": "0.179.0",
+  "destination_files": [
+    {
+      "path": "/home/u/.codex-backup/sessions/2026/12/21/rollout-019a.jsonl",
+      "state": "absent"
+    },
+    {
+      "path": "/home/u/.codex-backup/sessions/2026/12/20/rollout-0199.jsonl.zst",
+      "state": "identical"
+    }
+  ],
+  "target_ready": true
+}

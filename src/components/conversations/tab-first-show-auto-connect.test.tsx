@@ -24,20 +24,19 @@ import { resolve } from "node:path"
 import { act, cleanup, render } from "@testing-library/react"
 import { useEffect, useState } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { LiveMessage } from "@/contexts/acp-connections-context"
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
 import type { DbConversationDetail } from "@/lib/types"
 import {
   claimRuntimeSession,
   resetConversationRuntimeStore,
+  transcriptFromSnapshot,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
 
 vi.mock("@/lib/api", () => ({
   getFolderConversation: vi.fn(),
-  getFolderConversationTurns: vi.fn(),
 }))
 
 // Stable across renders: the lifecycle hook's unmount-cleanup effect depends
@@ -55,7 +54,6 @@ const stubs = vi.hoisted(() => {
       setMode: vi.fn(),
       setConfigOption: vi.fn(),
       cancel: vi.fn(),
-      respondPermission: vi.fn(),
       modes: null,
       configOptions: null,
       hasCachedSelectors: false,
@@ -97,12 +95,26 @@ const storedDetail = (): DbConversationDetail =>
     turns: [],
   }) as unknown as DbConversationDetail
 
-const liveMsg: LiveMessage = {
-  id: "live-1",
-  role: "assistant",
-  content: [],
-  startedAt: 0,
-}
+/** The connection's transcript mid-turn: a running turn with a reply on its
+ *  way, as the live binding writes it. */
+const liveTranscript = () =>
+  transcriptFromSnapshot(
+    {
+      seq: 1,
+      turns: [{ turn_id: "t-1", attempt: 1 }],
+      items: [
+        {
+          id: "a-1",
+          turn_id: "t-1",
+          status: "in_progress",
+          type: "assistant_text",
+          text: "",
+        },
+      ],
+      session: {},
+    },
+    "conn-1"
+  )
 
 function TabViewGate({
   visible,
@@ -225,8 +237,8 @@ describe("a hidden tab's first show", () => {
 
 // Closing the sub-agent viewer drops the runtime session it shares with an
 // open tab. If that tab is hidden and holds a live connection, the
-// connection's next streamed batch recreates the session with live data and no
-// detail, and `fetchDetail` never fetches a session holding a turn in progress.
+// connection's next streamed event recreates the session with a live
+// transcript and no detail.
 describe("a hidden tab whose session is dropped", () => {
   afterEach(resetAll)
 
@@ -253,7 +265,7 @@ describe("a hidden tab whose session is dropped", () => {
     act(() => {
       useConversationRuntimeStore
         .getState()
-        .actions.setLiveMessage(CID, liveMsg, true)
+        .actions.setTranscript(CID, liveTranscript())
     })
     expect(mockGet).toHaveBeenCalledTimes(2)
 
@@ -307,6 +319,8 @@ describe("TabViewGate mirrors ConversationTabView", () => {
       /const awaitingHistoricalSessionId =\s+hasPersistedConversation && selectedAgent !== "cline" && detailLoading/
     )
     expect(panel).toContain("!awaitingHistoricalSessionId &&")
-    expect(panel).toContain("isActive: isActive && canAutoConnect,")
+    expect(panel).toContain(
+      "isActive: isActive && canAutoConnect && accountHold === null,"
+    )
   })
 })

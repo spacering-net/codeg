@@ -63,7 +63,6 @@ vi.mock("@/hooks/use-connection", () => ({
     setMode: vi.fn().mockResolvedValue(undefined),
     setConfigOption: vi.fn().mockResolvedValue(undefined),
     cancel: vi.fn().mockResolvedValue(undefined),
-    respondPermission: vi.fn().mockResolvedValue(undefined),
     modes: null,
     configOptions: null,
     hasCachedSelectors: true,
@@ -162,6 +161,26 @@ describe("useConnectionLifecycle send-failure surfacing", () => {
     // Toast first, then the state rollback — the rollback must not hide the
     // failure from the user.
     expect(calls).toEqual(["toast", "onSendFailed"])
+    consoleError.mockRestore()
+  })
+
+  it("raises no toast for a caller that shows the failure itself", async () => {
+    const error = { code: "http_error", message: "HTTP 413" }
+    sendPrompt.mockRejectedValue(error)
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    const onSendFailed = vi.fn()
+
+    const { result } = renderLifecycle()
+    await act(async () => {
+      result.current.handleSend(draft(), null, {
+        onSendFailed,
+        showsSendFailure: true,
+      })
+      await flush()
+    })
+
+    expect(toastError).not.toHaveBeenCalled()
+    expect(onSendFailed).toHaveBeenCalledExactlyOnceWith(error)
     consoleError.mockRestore()
   })
 

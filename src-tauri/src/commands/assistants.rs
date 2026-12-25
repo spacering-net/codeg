@@ -152,6 +152,7 @@ mod tests {
             },
             agent_config: AssistantAgentConfig {
                 agent_type: AgentType::ClaudeCode,
+                agent_instance: None,
                 agent_options: selection(None, &[("model", "opus")]),
                 label_snapshot: AssistantLabelSnapshot {
                     agent: "Claude Code".to_string(),

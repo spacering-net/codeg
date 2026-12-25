@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::acp::registry::{self, AgentDistribution};
+use crate::acp::native_cli;
 use crate::harness::mcp::model::Reason;
 use crate::harness::skills::package::safe_path;
 use crate::models::agent::AgentType;
@@ -385,25 +385,27 @@ impl Marketplace {
     }
 }
 
-/// The ACP wrapper Codeg's sessions of `agent` run, found the way a
-/// session's launch finds it; without one, the user's own CLI of the host.
-pub async fn system_programs(agent: AgentType) -> (Option<PathBuf>, Option<PathBuf>) {
-    let wrapper = match registry::get_agent_meta(agent).distribution {
-        AgentDistribution::Npx { cmd, .. } => {
-            crate::commands::acp::resolve_npx_command_for(agent, cmd).await
-        }
-        _ => None,
-    };
-    if wrapper.is_some() {
-        return (wrapper, None);
+/// Where a host's CLI is found.
+#[derive(Debug, Clone)]
+pub enum Locate {
+    /// The copy a session of this agent's default account runs. A plugin is
+    /// installed once per agent: a Codex account in the shared home has it
+    /// from there.
+    Session(AgentType),
+    /// Here, or nowhere: for tests.
+    #[cfg(all(test, unix))]
+    Fixed(Option<PathBuf>),
+}
+
+impl Locate {
+    pub async fn cli(&self) -> Option<HostCli> {
+        let program = match self {
+            Locate::Session(agent) => native_cli::default_program(*agent).await,
+            #[cfg(all(test, unix))]
+            Locate::Fixed(program) => program.clone(),
+        };
+        program.map(|program| HostCli { program })
     }
-    let native = match registry::acp_adapter_relation(agent) {
-        Some(relation) => {
-            crate::commands::acp::resolve_vendor_cli(relation.native_cmd, relation.extra_dirs).await
-        }
-        None => None,
-    };
-    (None, native)
 }
 
 pub fn cli_of<'a>(cx: &HostCx<'a>) -> Result<&'a HostCli, Reason> {

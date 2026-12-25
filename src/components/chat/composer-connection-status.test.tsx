@@ -132,8 +132,8 @@ describe("ComposerConnectionStatus", () => {
     // Present on every real entry, so a change to them is a change of value.
     const base = connected({
       status: "prompting",
-      liveMessage: null,
       lastAppliedSeq: 0,
+      hasPrompted: false,
     } as never)
     fake.state.conn = base
     render(
@@ -149,8 +149,8 @@ describe("ComposerConnectionStatus", () => {
         fake.state.conn = conn
         for (const cb of fake.state.listeners) cb()
       })
-    emit({ ...base, liveMessage: { id: "m", content: [] } } as never)
-    emit({ ...base, lastAppliedSeq: 42 } as never)
+    emit({ ...base, lastAppliedSeq: 41 } as never)
+    emit({ ...base, lastAppliedSeq: 42, hasPrompted: true } as never)
     expect(draws).toBe(settled)
 
     // What it shows still reaches it.

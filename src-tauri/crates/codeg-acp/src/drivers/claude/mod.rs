@@ -1,0 +1,2314 @@
+//! Claude Code stream-json driver (DESIGN §3.3, §16.2).
+//! `mod.rs` is task D6's, wired up by D7.
+//!
+//! One `claude` process per session, spoken to over stdio in stream-json:
+//!
+//! - [`launch`] builds the process's argv, environment and private files
+//!   from the instance's [`ResolvedLaunch`] and the session plan (new,
+//!   resume, fork, resume at a message; permission mode, deny rules,
+//!   instructions, MCP servers).
+//! - [`transport`] starts it, frames its stdio as JSONL, classifies stdout
+//!   and ends it (stdin → 2 s → `SIGTERM` → 5 s → `SIGKILL`).
+//! - [`control`] is the control protocol both ways (`initialize`,
+//!   `interrupt`, `set_*`, …; the CLI's `can_use_tool`, `hook_callback`, …).
+//! - [`turn`] (D7) runs prompts, steers and turns over the stream
+//!   messages, [`items`] maps them to items and [`limits`] classifies how
+//!   they fail; [`requests`] and [`options`] (D8) answer the CLI's requests
+//!   and follow and set options; [`trust`] (D9) keeps servers nobody
+//!   approved from starting, [`rewind`] (D9) forks and rewinds, [`auth`]
+//!   (D9) reads and starts sign-ins; [`mcp_command`] runs `/mcp` and
+//!   [`notices`] words what the user is told beside the reply (G2); the rest
+//!   (D8) are the kind's extras.
+//!
+//! [`ClaudeDriver::initialize`] starts nothing: the CLI's argv depends on the
+//! session, so the process starts in `new_session` / `resume_session` /
+//! `load_session`, which send the control `initialize` and check the CLI's
+//! version against the catalog floor. A run that fails to start (a resume
+//! target that isn't there) reports its `result` before any `initialize`
+//! answer and exits; that result is the failure reported (§16.9).
+//!
+//! A fork (and a rewind on a CLI without the native request) replaces the
+//! process: the driver goes on, on the same generation, with the new one.
+//!
+//! What this driver declares is the catalog's static capabilities narrowed
+//! to what it implements: steering by injection, background task control,
+//! fork at any turn and rewind with files; no goal; no `compact` (the
+//! controller's `Compacting::compact` names no turn, and the CLI's
+//! `/compact` runs as one, which only a prompt may open).
+
+pub mod auth;
+mod compaction;
+pub mod control;
+pub mod items;
+pub mod launch;
+pub mod limits;
+pub mod mcp_command;
+pub mod notices;
+pub mod options;
+pub mod remote_control;
+pub mod requests;
+pub mod rewind;
+pub mod suggestions;
+pub mod transport;
+pub mod trust;
+pub mod turn;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+
+use async_trait::async_trait;
+use codeg_protocol::agent::{
+    ConfigOption, DispatchOutcome, Failure, FailureClass, ForkSupport, InitialOption,
+    InitialOptionResult, ItemId, OptionValue, RequestAnswer, RequestId, ResolvedLaunch,
+    RewindSupport, SessionCapabilities, SetterOutcome, SteerOutcome, SteeringMode,
+};
+use codeg_protocol::models::agent::AgentType;
+use futures::future::{self, BoxFuture, FutureExt, Shared};
+use serde_json::json;
+use tokio::runtime::Handle;
+use tokio::sync::{oneshot, watch};
+
+use self::control::{check_version, ControlChannel, InitializeRequest, InitializeResponse};
+use self::launch::{
+    codeg_mcp_allowed_tools, ClaudeLaunch, ClaudeSessionPlan, ConfigDirTranscripts, LaunchFiles,
+    SessionStart, StartArgs, CONFIG_DIR_VAR, ENTRYPOINT_VAR,
+};
+use self::limits::LimitContext;
+use self::options::Options;
+use self::requests::Requests;
+use self::transport::{
+    ClaudeSpawner, FrameRouter, MessageKind, Outbox, ProcessExit, ProcessSpawner, ResultMessage,
+    StdoutFrame, Transport,
+};
+use self::turn::{TurnSetup, TurnState};
+use crate::acp::claude_model_picker;
+use crate::acp::stderr_tail::StderrTail;
+use crate::driver::{
+    AgentDriver, Dispatch, DriverContext, DriverError, DriverFactory, Fence, Forked, Forking,
+    Initialized, McpServer, OneShot, OpenSession, OptionProbe, ResumeSession, Rewinding,
+    SessionOpened, Steering, TaskControl,
+};
+use crate::trust::claude::ClaudeTrustStore;
+
+/// The id of the permission-mode option, as an initial option
+/// (`--permission-mode`).
+pub const MODE_OPTION_ID: &str = "mode";
+
+/// How much stderr a failure to start quotes.
+const STDERR_LINES: usize = 20;
+const STDERR_BYTES: usize = 4 * 1024;
+
+/// The mutexes here guard plain data; a poisoned one is used as is.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What this driver declares: the catalog's static capabilities, narrowed
+/// to what is implemented.
+pub fn declared() -> SessionCapabilities {
+    let mut capabilities = crate::agents::catalog::static_caps(AgentType::ClaudeCode);
+    capabilities.fork = ForkSupport::Checkpoint;
+    capabilities.rewind = RewindSupport::Files;
+    capabilities.compact = false;
+    capabilities.steering = SteeringMode::Inject;
+    capabilities.goal = false;
+    capabilities.async_tasks = true;
+    capabilities
+}
+
+/// Where each launch's private files go by default: a directory of its own
+/// under Codeg's data dir, next to the ACP transcripts.
+pub fn default_files_root() -> PathBuf {
+    crate::paths::codeg_acp_transcripts_root().with_file_name("claude-launch")
+}
+
+/// The Claude driver factory, as registered.
+pub fn factory() -> Arc<dyn DriverFactory> {
+    let files_root = default_files_root();
+    // The files root sits right in Codeg's data dir, where the trust store
+    // keeps its index of answered folders.
+    let data_dir = files_root.parent().unwrap_or(&files_root).to_path_buf();
+    Arc::new(ClaudeFactory::new(
+        Arc::new(ProcessSpawner),
+        files_root,
+        std::env::var(ENTRYPOINT_VAR).ok(),
+        trust::process_store(&data_dir),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Factory.
+// ---------------------------------------------------------------------------
+
+struct ClaudeHost {
+    spawner: Arc<dyn ClaudeSpawner>,
+    files_root: PathBuf,
+    /// The `CLAUDE_CODE_ENTRYPOINT` Codeg runs with, if any.
+    inherited_entrypoint: Option<String>,
+    /// Which of a folder's `.mcp.json` servers were approved.
+    trust: ClaudeTrustStore,
+}
+
+pub struct ClaudeFactory {
+    host: Arc<ClaudeHost>,
+}
+
+impl ClaudeFactory {
+    /// A factory starting Claude through `spawner`, writing each launch's
+    /// files in a directory of its own under `files_root`, with the
+    /// folder's servers `trust` says are approved.
+    pub fn new(
+        spawner: Arc<dyn ClaudeSpawner>,
+        files_root: PathBuf,
+        inherited_entrypoint: Option<String>,
+        trust: ClaudeTrustStore,
+    ) -> Self {
+        Self {
+            host: Arc::new(ClaudeHost {
+                spawner,
+                files_root,
+                inherited_entrypoint,
+                trust,
+            }),
+        }
+    }
+}
+
+#[async_trait]
+impl DriverFactory for ClaudeFactory {
+    fn declared(&self) -> SessionCapabilities {
+        declared()
+    }
+
+    async fn create(
+        &self,
+        fence: Fence,
+        launch: ResolvedLaunch,
+        ctx: DriverContext,
+    ) -> Result<Arc<dyn AgentDriver>, DriverError> {
+        Ok(Arc::new(ClaudeDriver::new(
+            fence,
+            launch,
+            ctx,
+            Arc::clone(&self.host),
+        )))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Session.
+// ---------------------------------------------------------------------------
+
+/// One running Claude session: its process, control channel and turn state.
+pub struct ClaudeSession {
+    session_id: String,
+    /// The transcript segment live item ids are keyed under (`s0`, or
+    /// `s<move seq>` after a move): `OpenSession::segment`.
+    segment: String,
+    /// What it was opened with, for a process that takes it over.
+    open: OpenSession,
+    /// The runtime its process was started on; its shutdown runs there.
+    runtime: Handle,
+    launch: ClaudeLaunch,
+    transport: Transport,
+    control: Arc<ControlChannel>,
+    turn: Arc<TurnState>,
+    requests: Arc<Requests>,
+    options: Arc<Options>,
+    files: Mutex<Option<LaunchFiles>>,
+    initialize: OnceLock<InitializeResponse>,
+}
+
+impl std::fmt::Debug for ClaudeSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaudeSession")
+            .field("session_id", &self.session_id)
+            .field("transport", &self.transport)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ClaudeSession {
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// The segment label the session's item ids are keyed under.
+    pub fn segment(&self) -> &str {
+        &self.segment
+    }
+
+    /// What it was started with.
+    pub fn launch(&self) -> &ClaudeLaunch {
+        &self.launch
+    }
+
+    pub fn transport(&self) -> &Transport {
+        &self.transport
+    }
+
+    pub fn control(&self) -> &Arc<ControlChannel> {
+        &self.control
+    }
+
+    pub fn turn(&self) -> &Arc<TurnState> {
+        &self.turn
+    }
+
+    pub fn requests(&self) -> &Arc<Requests> {
+        &self.requests
+    }
+
+    /// The session's options, as the CLI reports them (D8).
+    pub fn options(&self) -> &Arc<Options> {
+        &self.options
+    }
+
+    /// The CLI's `initialize` answer (models, commands, capabilities, …).
+    pub fn initialize_response(&self) -> Option<&InitializeResponse> {
+        self.initialize.get()
+    }
+
+    /// End the process ([`transport::CLAUDE_SHUTDOWN`]) and remove the
+    /// launch's files. How the process ended; a second call returns at once.
+    pub async fn shutdown(&self) -> Option<ProcessExit> {
+        let exit = self.transport.close().await;
+        let files = lock(&self.files).take();
+        if let Some(files) = files {
+            files.remove();
+        }
+        exit
+    }
+}
+
+/// Routes each stdout frame: control frames to the channel, everything else
+/// to the options and then the turn state; the startup `result` is kept for
+/// the open path.
+struct SessionRouter {
+    control: Arc<ControlChannel>,
+    options: Arc<Options>,
+    turn: Arc<TurnState>,
+    startup: Mutex<Option<ResultMessage>>,
+}
+
+impl SessionRouter {
+    fn startup_failure(&self) -> Option<Failure> {
+        lock(&self.startup).as_ref().map(limits::startup_failure)
+    }
+}
+
+impl FrameRouter for SessionRouter {
+    fn on_frame(&self, frame: StdoutFrame) {
+        let Some(message) = self.control.route(frame) else {
+            return;
+        };
+        if let MessageKind::Result(result) = &message.kind {
+            if result.startup_failure_reason.is_some() {
+                *lock(&self.startup) = Some((**result).clone());
+            }
+        }
+        let Some(notice) = self.options.observe(&message) else {
+            self.turn.on_message(message);
+            return;
+        };
+        // In the turn it is about: a result ends one, an `init` may start one.
+        if matches!(message.kind, MessageKind::Result(_)) {
+            self.turn.announce(notice);
+            self.turn.on_message(message);
+        } else {
+            self.turn.on_message(message);
+            self.turn.announce(notice);
+        }
+    }
+
+    fn on_exit(&self, exit: &ProcessExit) {
+        self.control.on_exit(exit);
+        self.turn.on_exit(exit);
+    }
+}
+
+/// `failure` with the last of the process's stderr (redacted) appended.
+fn with_stderr(mut failure: Failure, stderr: &StderrTail) -> Failure {
+    let tail = stderr.tail_since(0, STDERR_LINES, STDERR_BYTES);
+    if !tail.lines.is_empty() {
+        failure.message = format!("{}\n{}", failure.message, tail.lines.join("\n"));
+    }
+    failure
+}
+
+/// The permission mode asked for as an initial option.
+fn requested_mode(options: &[InitialOption]) -> Option<String> {
+    options.iter().find_map(|option| match &option.value {
+        OptionValue::String(mode) if option.id == MODE_OPTION_ID => Some(mode.clone()),
+        _ => None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Driver.
+// ---------------------------------------------------------------------------
+
+/// The end of a session's shutdown, shared by everyone who waits for it.
+type Stopped = Shared<BoxFuture<'static, ()>>;
+
+fn already_stopped() -> Stopped {
+    future::ready(()).boxed().shared()
+}
+
+/// A completion signal: the shared end is done once the sender is dropped.
+fn completion() -> (oneshot::Sender<()>, Stopped) {
+    let (sender, receiver) = oneshot::channel::<()>();
+    let end = async move {
+        let _ = receiver.await;
+    };
+    (sender, end.boxed().shared())
+}
+
+/// Shut `session` down on a task of its own on the runtime it was started
+/// on, so a caller that stops waiting doesn't stop it half-way; the end
+/// every closer waits for.
+fn stop(session: Arc<ClaudeSession>) -> Stopped {
+    let runtime = session.runtime.clone();
+    let task = runtime.spawn(async move {
+        session.shutdown().await;
+    });
+    async move {
+        let _ = task.await;
+    }
+    .boxed()
+    .shared()
+}
+
+enum DriverState {
+    Idle,
+    /// Open attempt `attempt` is starting a session. `cancel` asks it to
+    /// stop (a close); `done` is the attempt's end: its session published,
+    /// or its process (if it started one) shut down and its files removed.
+    /// `current` is the live session a fork or a rewind works on; `None`
+    /// when a session is opened.
+    Opening {
+        attempt: u64,
+        cancel: oneshot::Sender<()>,
+        done: Stopped,
+        current: Option<Arc<ClaudeSession>>,
+    },
+    Open(Arc<ClaudeSession>),
+    /// An open given up half-way (its future dropped) is shutting its
+    /// session down; the next open waits for it.
+    Stopping(Stopped),
+    /// A rewind ended the session's process and none came up in its place:
+    /// what `exited` reports.
+    Lost(Box<Failure>),
+    /// Closed for good; done once the process is gone.
+    Closed(Stopped),
+}
+
+impl DriverState {
+    /// The live session, a fork or a rewind working on it included.
+    fn live(&self) -> Option<Arc<ClaudeSession>> {
+        match self {
+            Self::Open(session) => Some(Arc::clone(session)),
+            Self::Opening { current, .. } => current.clone(),
+            Self::Idle | Self::Stopping(_) | Self::Lost(_) | Self::Closed(_) => None,
+        }
+    }
+
+    /// The session a call may use, or why there is none.
+    fn usable(&self) -> Result<Arc<ClaudeSession>, DriverError> {
+        let message = match self {
+            Self::Open(session) => return Ok(Arc::clone(session)),
+            Self::Lost(_) | Self::Closed(_) => return Err(DriverError::Closed),
+            Self::Opening {
+                current: Some(_), ..
+            } => "Claude Code is forking or rewinding this session; try again in a moment.",
+            Self::Idle | Self::Opening { .. } | Self::Stopping(_) => {
+                "Claude Code has no session open yet."
+            }
+        };
+        Err(DriverError::failed(Failure::new(
+            FailureClass::Request,
+            message,
+        )))
+    }
+}
+
+/// One open attempt while it runs, from claiming the driver to its end. It
+/// owns the attempt's cleanup: whatever it started and doesn't publish, it
+/// shuts down before [`Self::finish`] completes the attempt's `done`.
+/// Dropped before that (the open's future was dropped), it shuts the
+/// session down on the runtime the open started on and completes `done`
+/// after.
+///
+/// A fork or a rewind is an attempt over the live session ([`Self::keep`]),
+/// which the driver goes back to when the attempt fails or is dropped.
+struct OpenAttempt<'a> {
+    driver: &'a ClaudeDriver,
+    attempt: u64,
+    /// The runtime the open runs on, where its process runs.
+    runtime: Handle,
+    /// The session it started last, once its process runs.
+    session: Mutex<Option<Arc<ClaudeSession>>>,
+    /// The live session to go back to; `None` when there was none, or once
+    /// its process is being ended.
+    keep: Mutex<Option<Arc<ClaudeSession>>>,
+    /// Dropped once the attempt has ended; `None` after [`Self::finish`].
+    done: Option<oneshot::Sender<()>>,
+}
+
+impl OpenAttempt<'_> {
+    /// Whether this attempt still holds the driver (no close took over).
+    fn current(&self) -> bool {
+        matches!(
+            &*lock(&self.driver.state),
+            DriverState::Opening { attempt, .. } if *attempt == self.attempt
+        )
+    }
+
+    /// Hand the driver on: to `session` once open, or back to idle after a
+    /// failure. False if a close took over.
+    fn settle(&self, session: Option<&Arc<ClaudeSession>>) -> bool {
+        self.hand_on(match session {
+            Some(session) => DriverState::Open(Arc::clone(session)),
+            None => DriverState::Idle,
+        })
+    }
+
+    /// The live session's process was ended and nothing replaced it: the
+    /// session is gone, `failure` says why. False if a close took over.
+    fn lose(&self, failure: Box<Failure>) -> bool {
+        self.hand_on(DriverState::Lost(failure))
+    }
+
+    fn hand_on(&self, next: DriverState) -> bool {
+        let mut state = lock(&self.driver.state);
+        let current = matches!(
+            &*state,
+            DriverState::Opening { attempt, .. } if *attempt == self.attempt
+        );
+        if current {
+            *state = next;
+        }
+        drop(state);
+        if current {
+            // `exited` watches the session the driver has now.
+            self.driver.swaps.send_modify(|swaps| *swaps += 1);
+        }
+        current
+    }
+
+    /// The attempt is over and cleaned up: complete its `done`.
+    fn finish(mut self) {
+        self.done = None;
+    }
+}
+
+impl Drop for OpenAttempt<'_> {
+    fn drop(&mut self) {
+        let Some(done) = self.done.take() else {
+            return;
+        };
+        let session = lock(&self.session).take();
+        let keep = lock(&self.keep).take();
+        {
+            let mut state = lock(&self.driver.state);
+            let end = match &*state {
+                DriverState::Opening {
+                    attempt, done: end, ..
+                } if *attempt == self.attempt => Some(end.clone()),
+                _ => None,
+            };
+            if let Some(end) = end {
+                *state = match keep {
+                    Some(live) => DriverState::Open(live),
+                    None => DriverState::Stopping(end),
+                };
+            }
+        }
+        match session {
+            Some(session) => {
+                self.runtime.spawn(async move {
+                    session.shutdown().await;
+                    drop(done);
+                });
+            }
+            None => drop(done),
+        }
+    }
+}
+
+/// One connection generation of a Claude session.
+pub struct ClaudeDriver {
+    fence: Fence,
+    launch: ResolvedLaunch,
+    ctx: DriverContext,
+    host: Arc<ClaudeHost>,
+    state: Mutex<DriverState>,
+    attempts: AtomicU64,
+    /// Counts the times the driver's session changed.
+    swaps: watch::Sender<u64>,
+}
+
+/// The runtime the calling future runs on.
+fn current_runtime() -> Result<Handle, DriverError> {
+    Handle::try_current().map_err(|error| {
+        DriverError::failed(Failure::new(
+            FailureClass::Other,
+            format!("Claude Code sessions need a Tokio runtime: {error}"),
+        ))
+    })
+}
+
+impl ClaudeDriver {
+    fn new(
+        fence: Fence,
+        launch: ResolvedLaunch,
+        ctx: DriverContext,
+        host: Arc<ClaudeHost>,
+    ) -> Self {
+        Self {
+            fence,
+            launch: launch::with_started_home(launch),
+            ctx,
+            host,
+            state: Mutex::new(DriverState::Idle),
+            attempts: AtomicU64::new(0),
+            swaps: watch::channel(0).0,
+        }
+    }
+
+    fn check(&self, fence: Fence) -> Result<(), DriverError> {
+        if fence == self.fence {
+            Ok(())
+        } else {
+            Err(DriverError::StaleFence {
+                current: self.fence,
+                got: fence,
+            })
+        }
+    }
+
+    /// The open session, for calls that need one.
+    fn session(&self) -> Result<Arc<ClaudeSession>, DriverError> {
+        lock(&self.state).usable()
+    }
+
+    /// Claim the open session for a fork or a rewind: until the attempt is
+    /// settled, no prompt and no other fork or rewind gets in. The receiver
+    /// hears of a close.
+    fn begin_swap(
+        &self,
+    ) -> Result<(OpenAttempt<'_>, Arc<ClaudeSession>, oneshot::Receiver<()>), DriverError> {
+        let runtime = current_runtime()?;
+        let attempt = self.attempts.fetch_add(1, Ordering::Relaxed) + 1;
+        let (cancel, cancelled) = oneshot::channel();
+        let (finished, done) = completion();
+        let session = {
+            let mut state = lock(&self.state);
+            let session = state.usable()?;
+            *state = DriverState::Opening {
+                attempt,
+                cancel,
+                done,
+                current: Some(Arc::clone(&session)),
+            };
+            session
+        };
+        let guard = OpenAttempt {
+            driver: self,
+            attempt,
+            runtime,
+            session: Mutex::default(),
+            keep: Mutex::new(Some(Arc::clone(&session))),
+            done: Some(finished),
+        };
+        Ok((guard, session, cancelled))
+    }
+
+    /// Claim the driver for open attempt `attempt`, once an open given up
+    /// before has finished stopping. The receiver hears of a close; the
+    /// sender, dropped, completes the attempt's end a close waits for.
+    async fn begin_open(
+        &self,
+        attempt: u64,
+    ) -> Result<(oneshot::Receiver<()>, oneshot::Sender<()>), DriverError> {
+        loop {
+            let stopping = {
+                let mut state = lock(&self.state);
+                match &*state {
+                    DriverState::Idle | DriverState::Lost(_) => {
+                        let (cancel, cancelled) = oneshot::channel();
+                        let (finished, done) = completion();
+                        *state = DriverState::Opening {
+                            attempt,
+                            cancel,
+                            done,
+                            current: None,
+                        };
+                        return Ok((cancelled, finished));
+                    }
+                    DriverState::Stopping(stopped) => stopped.clone(),
+                    DriverState::Closed(_) => return Err(DriverError::Closed),
+                    DriverState::Opening { .. } | DriverState::Open(_) => {
+                        return Err(DriverError::failed(Failure::new(
+                            FailureClass::Request,
+                            "This Claude Code connection has a session already.",
+                        )))
+                    }
+                }
+            };
+            stopping.clone().await;
+            let mut state = lock(&self.state);
+            let unchanged =
+                matches!(&*state, DriverState::Stopping(stopped) if stopped.ptr_eq(&stopping));
+            if unchanged {
+                *state = DriverState::Idle;
+            }
+        }
+    }
+
+    async fn open(
+        &self,
+        fence: Fence,
+        start: SessionStart,
+        open: OpenSession,
+        replay: bool,
+    ) -> Result<SessionOpened, DriverError> {
+        self.check(fence)?;
+        // The process and its shutdown run on the runtime the open runs on.
+        let runtime = current_runtime()?;
+        let attempt = self.attempts.fetch_add(1, Ordering::Relaxed) + 1;
+        let (mut cancel, finished) = self.begin_open(attempt).await?;
+        let guard = OpenAttempt {
+            driver: self,
+            attempt,
+            runtime,
+            session: Mutex::default(),
+            keep: Mutex::default(),
+            done: Some(finished),
+        };
+        let outcome = match self.start_session(&guard, start, &open, &mut cancel).await {
+            Ok((session, results)) => match replay_if(&session, replay).await {
+                Ok(()) => Ok((session, results)),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        };
+        let result = match outcome {
+            Ok((session, initial_options)) => {
+                if guard.settle(Some(&session)) {
+                    Ok(SessionOpened {
+                        session_id: session.session_id.clone(),
+                        capabilities: declared(),
+                        options: session.options.catalog(),
+                        initial_options,
+                    })
+                } else {
+                    // A close took over once the session was up.
+                    session.shutdown().await;
+                    Err(DriverError::Closed)
+                }
+            }
+            // The session (if any) was shut down on the way.
+            Err(error) => {
+                if guard.settle(None) {
+                    Err(error)
+                } else {
+                    Err(DriverError::Closed)
+                }
+            }
+        };
+        guard.finish();
+        result
+    }
+
+    /// Start the process and run `initialize`. Every failure, a close
+    /// (`cancel`) included, shuts the process down before it returns.
+    async fn start_session(
+        &self,
+        attempt: &OpenAttempt<'_>,
+        start: SessionStart,
+        open: &OpenSession,
+        cancel: &mut oneshot::Receiver<()>,
+    ) -> Result<(Arc<ClaudeSession>, Vec<InitialOptionResult>), DriverError> {
+        // A close before anything starts: nothing to stop.
+        if !attempt.current() {
+            return Err(DriverError::Closed);
+        }
+        let host = &self.host;
+        let unanswered =
+            trust::servers_to_disable(&host.trust, &self.launch, &open.cwd, &open.trust).await?;
+        let plan = ClaudeSessionPlan {
+            cwd: open.cwd.clone(),
+            start,
+            permission_mode: requested_mode(&open.initial_options),
+            // The user's own rules reach the CLI through its settings
+            // (`--setting-sources`); Codeg has none to add.
+            deny_rules: Vec::new(),
+            append_system_prompt: open.instructions.clone(),
+            mcp_servers: open.mcp_servers.clone(),
+            allowed_tools: codeg_mcp_allowed_tools(&open.mcp_servers),
+            unanswered_mcpjson_servers: unanswered,
+            model_picker: claude_model_picker::launch_settings(
+                &self.launch.env_set,
+                self.launch.home.get(CONFIG_DIR_VAR).map(PathBuf::as_path),
+            ),
+            one_shot: open.one_shot.is_some(),
+        };
+        let args = plan
+            .start
+            .resolve(&ConfigDirTranscripts::for_launch(&self.launch));
+        let files_dir = host.files_root.join(uuid::Uuid::new_v4().to_string());
+        let launch = ClaudeLaunch::session(
+            &self.launch,
+            &plan,
+            &args,
+            &files_dir,
+            host.inherited_entrypoint.as_deref(),
+        );
+        let files = LaunchFiles::write(&launch).map_err(|error| {
+            DriverError::failed(Failure::new(
+                FailureClass::Other,
+                format!(
+                    "Could not write Claude Code's launch files in {}: {error}",
+                    files_dir.display()
+                ),
+            ))
+        })?;
+        let io = match host.spawner.spawn(&launch) {
+            Ok(io) => io,
+            Err(error) => {
+                files.remove();
+                return Err(DriverError::failed(Failure::new(
+                    FailureClass::Transport,
+                    format!(
+                        "Could not start Claude Code ({}): {error}",
+                        launch.spec.program.display()
+                    ),
+                )));
+            }
+        };
+        let session_id = args.session_id().to_string();
+        let turn = Arc::new(TurnState::new(
+            self.fence,
+            self.ctx.clone(),
+            TurnSetup {
+                session_id: session_id.clone(),
+                segment: open.segment.clone(),
+                limits: LimitContext::new(
+                    self.launch.credential_binding.clone(),
+                    self.launch
+                        .provider_binding
+                        .as_ref()
+                        .map(|binding| binding.provider.as_str()),
+                ),
+                config_dir: self.launch.home.get(CONFIG_DIR_VAR).cloned(),
+                mcp_servers: open
+                    .mcp_servers
+                    .iter()
+                    .map(|server| match server {
+                        McpServer::Stdio { name, .. } | McpServer::Http { name, .. } => {
+                            name.clone()
+                        }
+                    })
+                    .collect(),
+            },
+        ));
+        let requests = Arc::new(Requests::new(self.fence, self.ctx.clone(), Arc::clone(&turn)));
+        let options = Arc::new(Options::new(self.fence, self.ctx.clone(), &launch));
+        requests.bind(&open.segment, &session_id, Some(Arc::clone(&options)));
+        let (outbox, pipe) = Outbox::new();
+        let control = Arc::new(ControlChannel::new(outbox, requests.clone()));
+        let router = Arc::new(SessionRouter {
+            control: Arc::clone(&control),
+            options: Arc::clone(&options),
+            turn: Arc::clone(&turn),
+            startup: Mutex::default(),
+        });
+        let transport = Transport::start(io, pipe, router.clone());
+        let session = Arc::new(ClaudeSession {
+            session_id,
+            segment: open.segment.clone(),
+            open: open.clone(),
+            runtime: attempt.runtime.clone(),
+            launch,
+            transport,
+            control,
+            turn,
+            requests,
+            options,
+            files: Mutex::new(Some(files)),
+            initialize: OnceLock::new(),
+        });
+        // From here a dropped open finds the session to stop. A close that
+        // came while the process started has sent `cancel` already.
+        *lock(&attempt.session) = Some(Arc::clone(&session));
+
+        let request = initialize_request(open.one_shot.as_ref());
+        let answered = tokio::select! {
+            answered = session.control.initialize(&request) => Some(answered),
+            _ = &mut *cancel => None,
+        };
+        let failure = match answered {
+            // A close: it waits for this shutdown.
+            None => {
+                session.shutdown().await;
+                return Err(DriverError::Closed);
+            }
+            Some(Ok(response)) => match check_version(response.claude_code_version.as_deref()) {
+                Some(failure) => failure,
+                None => {
+                    let mode = response.current_permission_mode.clone();
+                    session.options.on_initialize(&response);
+                    let _ = session.initialize.set(response);
+                    let applied = tokio::select! {
+                        applied = session.options.apply_initial(
+                            &session.control,
+                            &open.initial_options,
+                            mode.as_deref(),
+                        ) => Some(applied),
+                        _ = &mut *cancel => None,
+                    };
+                    let Some(results) = applied else {
+                        session.shutdown().await;
+                        return Err(DriverError::Closed);
+                    };
+                    // Nobody goes on with a one-shot session elsewhere.
+                    if open.one_shot.is_none() {
+                        start_remote_control(&session);
+                    }
+                    if matches!(args, StartArgs::Resume { .. } | StartArgs::ForkFrom { .. }) {
+                        turn::follow_resumed_context(&session);
+                    }
+                    return Ok((session, results));
+                }
+            },
+            Some(Err(error)) => router
+                .startup_failure()
+                .unwrap_or_else(|| with_stderr(error.into_failure(), session.transport.stderr())),
+        };
+        session.shutdown().await;
+        Err(DriverError::failed(failure))
+    }
+}
+
+/// What a session's `initialize` asks for. A one-shot session's fields are
+/// the ones the Agent SDK sends for `systemPrompt`, `title` and
+/// `promptSuggestions` (0.3.353's `sdk.mjs`): with a title of its own the
+/// session asks the model for none, a whole second request that would carry
+/// the prompt again, and suggesting a next prompt would cost another.
+fn initialize_request(one_shot: Option<&OneShot>) -> InitializeRequest {
+    let Some(one_shot) = one_shot else {
+        return InitializeRequest {
+            prompt_suggestions: true,
+            forward_subagent_text: true,
+            ..InitializeRequest::default()
+        };
+    };
+    let extra = [
+        ("systemPrompt", json!([one_shot.system_prompt])),
+        ("title", json!(one_shot.title)),
+        ("promptSuggestions", json!(false)),
+    ];
+    InitializeRequest {
+        extra: extra
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect(),
+        ..InitializeRequest::default()
+    }
+}
+
+/// Connect Remote Control on a task of its own when `initialize` asks for it
+/// (the open doesn't wait for claude.ai).
+fn start_remote_control(session: &Arc<ClaudeSession>) {
+    let session = Arc::clone(session);
+    let runtime = session.runtime.clone();
+    runtime.spawn(async move {
+        if let Some(Err(error)) = remote_control::start_at_startup(&session).await {
+            tracing::warn!(
+                target: "codeg_lib::drivers::claude",
+                "[claude] Remote Control did not start with the session: {error}"
+            );
+        }
+    });
+}
+
+/// How `session`'s process went by itself; pending while it runs and after a
+/// close.
+async fn process_failure(session: &ClaudeSession) -> Failure {
+    let mut exit = session.turn.watch_exit();
+    let failure = match exit.wait_for(Option::is_some).await {
+        Ok(failure) => (*failure).clone(),
+        // The session outlives its sender: never.
+        Err(_) => None,
+    };
+    match failure {
+        Some(failure) => failure,
+        None => std::future::pending().await,
+    }
+}
+
+/// `load_session`: replay the history; a failure shuts the session down.
+async fn replay_if(session: &Arc<ClaudeSession>, replay: bool) -> Result<(), DriverError> {
+    if !replay {
+        return Ok(());
+    }
+    if let Err(error) = turn::replay_history(session).await {
+        session.shutdown().await;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[async_trait]
+impl AgentDriver for ClaudeDriver {
+    /// Nothing to start yet (see the module docs): the declared
+    /// capabilities; options and the version come with the session.
+    async fn initialize(&self, fence: Fence) -> Result<Initialized, DriverError> {
+        self.check(fence)?;
+        let live = {
+            let state = lock(&self.state);
+            if matches!(&*state, DriverState::Closed(_)) {
+                return Err(DriverError::Closed);
+            }
+            state.live()
+        };
+        // Nothing runs yet: the catalog comes with the session (or the
+        // probe).
+        let options = live.map_or_else(Vec::new, |session| session.options.catalog());
+        Ok(Initialized {
+            capabilities: declared(),
+            options,
+            version: None,
+        })
+    }
+
+    async fn new_session(
+        &self,
+        fence: Fence,
+        open: OpenSession,
+    ) -> Result<SessionOpened, DriverError> {
+        let start = SessionStart::New {
+            session_id: uuid::Uuid::new_v4().to_string(),
+        };
+        self.open(fence, start, open, false).await
+    }
+
+    async fn load_session(
+        &self,
+        fence: Fence,
+        resume: ResumeSession,
+    ) -> Result<SessionOpened, DriverError> {
+        let start = SessionStart::Resume {
+            session_id: resume.session_id,
+            at: None,
+        };
+        self.open(fence, start, resume.open, true).await
+    }
+
+    async fn resume_session(
+        &self,
+        fence: Fence,
+        resume: ResumeSession,
+    ) -> Result<SessionOpened, DriverError> {
+        let start = SessionStart::Resume {
+            session_id: resume.session_id,
+            at: None,
+        };
+        self.open(fence, start, resume.open, false).await
+    }
+
+    async fn prompt(&self, fence: Fence, dispatch: Dispatch) -> DispatchOutcome {
+        let session = self.check(fence).and_then(|()| self.session());
+        match session {
+            Ok(session) => turn::prompt(&session, dispatch).await,
+            // Nothing was written: a stale or closed connection is the
+            // transport's failure.
+            Err(error) => DispatchOutcome::Rejected {
+                failure: Failure::new(FailureClass::Transport, error.to_string()),
+            },
+        }
+    }
+
+    async fn cancel(&self, fence: Fence) -> Result<(), DriverError> {
+        self.check(fence)?;
+        let session = match &*lock(&self.state) {
+            DriverState::Open(session) => Arc::clone(session),
+            DriverState::Closed(_) => return Err(DriverError::Closed),
+            // No turn can be running.
+            DriverState::Idle
+            | DriverState::Opening { .. }
+            | DriverState::Stopping(_)
+            | DriverState::Lost(_) => return Ok(()),
+        };
+        turn::cancel(&session).await
+    }
+
+    async fn set_option(
+        &self,
+        fence: Fence,
+        id: &str,
+        value: OptionValue,
+    ) -> Result<SetterOutcome, DriverError> {
+        self.check(fence)?;
+        let session = self.session()?;
+        options::set_option(&session, id, value).await
+    }
+
+    async fn respond(
+        &self,
+        fence: Fence,
+        request_id: &RequestId,
+        answer: RequestAnswer,
+    ) -> Result<(), DriverError> {
+        self.check(fence)?;
+        let session = self.session()?;
+        requests::respond(&session, request_id, answer).await
+    }
+
+    /// End the process and remove its files; returns once it is gone, for
+    /// every caller (a second close waits for the same end). Also stops a
+    /// session still starting, and waits for that open to end.
+    async fn close(&self, fence: Fence) -> Result<(), DriverError> {
+        self.check(fence)?;
+        let stopped = {
+            let mut state = lock(&self.state);
+            let previous = std::mem::replace(&mut *state, DriverState::Closed(already_stopped()));
+            let stopped = match previous {
+                DriverState::Idle | DriverState::Lost(_) => already_stopped(),
+                DriverState::Opening {
+                    cancel,
+                    done,
+                    current,
+                    ..
+                } => {
+                    let _ = cancel.send(());
+                    match current {
+                        // The attempt ends what it started; the session it
+                        // works on ends here.
+                        Some(session) => {
+                            let live = stop(session);
+                            async move {
+                                live.await;
+                                done.await;
+                            }
+                            .boxed()
+                            .shared()
+                        }
+                        None => done,
+                    }
+                }
+                DriverState::Open(session) => stop(session),
+                DriverState::Stopping(stopped) | DriverState::Closed(stopped) => stopped,
+            };
+            *state = DriverState::Closed(stopped.clone());
+            stopped
+        };
+        stopped.await;
+        Ok(())
+    }
+
+    /// The open session's process gone by itself, once `TurnState::on_exit`
+    /// has settled its turns and items, with the last of its stderr. Follows
+    /// the session a fork or a rewind puts in its place, and reports a rewind
+    /// that left none. Pending for a stale fence, while no session is open
+    /// and after a close.
+    async fn exited(&self, fence: Fence) -> Failure {
+        let mut swaps = self.swaps.subscribe();
+        loop {
+            let session = if fence == self.fence {
+                let state = lock(&self.state);
+                if let DriverState::Lost(failure) = &*state {
+                    return (**failure).clone();
+                }
+                state.live()
+            } else {
+                None
+            };
+            let Some(session) = session else {
+                return std::future::pending().await;
+            };
+            tokio::select! {
+                biased;
+                failure = process_failure(&session) => {
+                    // Both may be ready: the end of a process that was
+                    // replaced meanwhile is not the driver's.
+                    let current = lock(&self.state)
+                        .live()
+                        .is_some_and(|live| Arc::ptr_eq(&live, &session));
+                    if current {
+                        return with_stderr(failure, session.transport.stderr());
+                    }
+                }
+                // The driver outlives its sender: always `Ok`.
+                _ = swaps.changed() => {}
+            }
+        }
+    }
+
+    fn forking(&self) -> Option<&dyn Forking> {
+        Some(self)
+    }
+
+    fn rewinding(&self) -> Option<&dyn Rewinding> {
+        Some(self)
+    }
+
+    fn steering(&self) -> Option<&dyn Steering> {
+        Some(self)
+    }
+
+    fn task_control(&self) -> Option<&dyn TaskControl> {
+        Some(self)
+    }
+
+    fn option_probe(&self) -> Option<&dyn OptionProbe> {
+        Some(self)
+    }
+}
+
+#[async_trait]
+impl Steering for ClaudeDriver {
+    async fn steer(&self, fence: Fence, dispatch: Dispatch) -> Result<SteerOutcome, DriverError> {
+        self.check(fence)?;
+        let session = self.session()?;
+        turn::steer(&session, dispatch).await
+    }
+}
+
+#[async_trait]
+impl Forking for ClaudeDriver {
+    async fn fork(&self, fence: Fence, at: Option<ItemId>) -> Result<Forked, DriverError> {
+        self.check(fence)?;
+        rewind::fork(self, at).await
+    }
+}
+
+#[async_trait]
+impl Rewinding for ClaudeDriver {
+    async fn rewind(
+        &self,
+        fence: Fence,
+        before: ItemId,
+        restore_files: bool,
+    ) -> Result<(), DriverError> {
+        self.check(fence)?;
+        rewind::rewind(self, before, restore_files).await
+    }
+}
+
+#[async_trait]
+impl TaskControl for ClaudeDriver {
+    async fn stop_task(&self, fence: Fence, task_id: &str) -> Result<bool, DriverError> {
+        self.check(fence)?;
+        let session = self.session()?;
+        turn::stop_task(&session, task_id).await
+    }
+}
+
+#[async_trait]
+impl OptionProbe for ClaudeDriver {
+    /// The catalog from a CLI started in an empty folder of Codeg's with the
+    /// user's settings only (`ClaudeLaunch::probe`), so no folder's settings
+    /// take part; `cwd` is not used for that reason.
+    async fn probe_options(
+        &self,
+        fence: Fence,
+        _cwd: &Path,
+    ) -> Result<Vec<ConfigOption>, DriverError> {
+        self.check(fence)?;
+        if matches!(*lock(&self.state), DriverState::Closed(_)) {
+            return Err(DriverError::Closed);
+        }
+        let neutral_dir = self
+            .host
+            .files_root
+            .join(format!("probe-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&neutral_dir).map_err(|error| {
+            DriverError::failed(Failure::new(
+                FailureClass::Other,
+                format!(
+                    "Could not create Claude Code's probe folder {}: {error}",
+                    neutral_dir.display()
+                ),
+            ))
+        })?;
+        let probed = options::probe_options(
+            self.host.spawner.as_ref(),
+            &self.launch,
+            &neutral_dir,
+            self.host.inherited_entrypoint.as_deref(),
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&neutral_dir);
+        probed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use codeg_protocol::agent::{
+        AgentEvent, AgentInstanceId, CredentialBinding, InitialOptionOutcome, ItemBody,
+    };
+    use serde_json::{json, Value};
+
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Barrier;
+    use std::time::Duration;
+
+    use super::transport::memory::{
+        answering_initialize, control_success, silent, MemorySpawner, PeerEvent, Responder,
+    };
+    use super::transport::ClaudeIo;
+    use super::*;
+    use crate::driver::fake::FakeHost;
+    use crate::driver::TrustDecision;
+
+    const FENCE: Fence = Fence(1);
+
+    fn resolved(config_dir: &Path) -> ResolvedLaunch {
+        ResolvedLaunch {
+            instance: AgentInstanceId::default_for(AgentType::ClaudeCode),
+            program: PathBuf::from("claude-fixture"),
+            args: Vec::new(),
+            env_set: BTreeMap::new(),
+            env_remove: Vec::new(),
+            home: BTreeMap::from([(
+                launch::CONFIG_DIR_VAR.to_string(),
+                config_dir.to_path_buf(),
+            )]),
+            credential_binding: CredentialBinding::new("claude_code:fixture"),
+            provider_binding: None,
+        }
+    }
+
+    fn open_session(mcp_servers: Vec<crate::driver::McpServer>) -> OpenSession {
+        OpenSession {
+            cwd: PathBuf::from("/work/repo"),
+            segment: "s0".to_string(),
+            mcp_servers,
+            initial_options: vec![
+                InitialOption {
+                    id: MODE_OPTION_ID.to_string(),
+                    value: OptionValue::String("plan".to_string()),
+                },
+                InitialOption {
+                    id: "model".to_string(),
+                    value: OptionValue::String("opus".to_string()),
+                },
+            ],
+            instructions: Some("Be brief.".to_string()),
+            trust: TrustDecision::NotAsked,
+            one_shot: None,
+        }
+    }
+
+    fn init_answer(version: &str) -> Value {
+        json!({
+            "claude_code_version": version,
+            "current_permission_mode": "plan",
+            "capabilities": [],
+            "pid": 1,
+        })
+    }
+
+    struct Rig {
+        driver: Arc<dyn AgentDriver>,
+        spawner: Arc<MemorySpawner>,
+        host: Arc<FakeHost>,
+        dirs: tempfile::TempDir,
+        files_root: PathBuf,
+    }
+
+    async fn rig(spawner: MemorySpawner) -> Rig {
+        let dirs = tempfile::tempdir().unwrap();
+        let files_root = dirs.path().join("launch");
+        let spawner = Arc::new(spawner);
+        let factory = ClaudeFactory::new(
+            spawner.clone(),
+            files_root.clone(),
+            Some("my-wrapper".to_string()),
+            trust::fixture_store(dirs.path()),
+        );
+        let host = FakeHost::new(FENCE);
+        let driver = crate::driver::create_driver(
+            &factory,
+            FENCE,
+            resolved(&dirs.path().join("config")),
+            host.context(),
+        )
+        .await
+        .unwrap();
+        Rig {
+            driver,
+            spawner,
+            host,
+            dirs,
+            files_root,
+        }
+    }
+
+    /// A rig with a session open, and the session's process.
+    async fn open_rig() -> (Rig, Arc<transport::memory::MemoryPeer>) {
+        let rig = rig(MemorySpawner::new(answering_initialize(init_answer(
+            "2.1.352",
+        ))))
+        .await;
+        rig.driver
+            .new_session(FENCE, open_session(Vec::new()))
+            .await
+            .unwrap();
+        let peer = rig.spawner.peers().pop().unwrap();
+        (rig, peer)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clear_is_refused_and_mcp_is_answered_here() {
+        let (rig, peer) = open_rig().await;
+        let typed = |text: &str| Dispatch {
+            input: vec![codeg_history::acp::types::PromptInputBlock::Text {
+                text: text.to_string(),
+            }],
+            ..dispatch()
+        };
+        let refused = rig.driver.prompt(FENCE, typed("/clear")).await;
+        assert!(
+            matches!(&refused, DispatchOutcome::Rejected { failure }
+                if failure.class == FailureClass::Request && failure.message.contains("`/clear`")),
+            "{refused:?}"
+        );
+        assert_eq!(
+            rig.driver.prompt(FENCE, typed("/mcp")).await,
+            DispatchOutcome::Handled
+        );
+        // Neither reached the CLI as a prompt; `/mcp` shows with its answer.
+        assert!(!peer.received().iter().any(|frame| frame["type"] == "user"));
+        let shown: Vec<ItemBody> = rig
+            .host
+            .log()
+            .events
+            .into_iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item.body),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(&shown[..], [
+                ItemBody::UserMessage { op_id: Some(op_id), .. },
+                ItemBody::AssistantText { text },
+            ] if op_id == "op-1" && text == "No MCP servers are configured."),
+            "{shown:?}"
+        );
+
+        // An MCP server's prompt goes out under the CLI's name for it.
+        rig.driver
+            .prompt(FENCE, typed("/mcp:db:query all rows"))
+            .await;
+        let sent = peer.received().pop().unwrap();
+        assert_eq!(
+            sent["message"]["content"][0]["text"],
+            "/db:query (MCP) all rows"
+        );
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_a_result_says_of_fast_mode_is_told_in_the_turn_it_ends() {
+        let mut answer = init_answer("2.1.352");
+        answer["models"] = json!([
+            { "value": "default", "displayName": "Default", "supportsFastMode": true },
+        ]);
+        answer["fast_mode_state"] = json!("on");
+        let rig = rig(MemorySpawner::new(answering_initialize(answer))).await;
+        let open = OpenSession {
+            initial_options: Vec::new(),
+            ..open_session(Vec::new())
+        };
+        rig.driver.new_session(FENCE, open).await.unwrap();
+        let peer = rig.spawner.peers().pop().unwrap();
+        // The next prompt waits in the CLI's queue while the first runs.
+        let next = Dispatch {
+            op_id: "op-2".to_string(),
+            turn: crate::driver::TurnRef {
+                turn_id: codeg_protocol::agent::TurnId::new("t2"),
+                attempt: 1,
+            },
+            ..dispatch()
+        };
+        rig.driver.prompt(FENCE, dispatch()).await;
+        rig.driver.prompt(FENCE, next).await;
+        peer.send(json!({
+            "type": "result", "subtype": "success", "is_error": false, "session_id": "sess",
+            "uuid": "r1", "user_message_uuids": [turn::prompt_uuid("op-1")],
+            "fast_mode_state": "off", "fast_mode_disabled_reason": "extra_usage_disabled",
+        }));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        let log = rig.host.log();
+        let ended: Vec<&str> = log
+            .turns
+            .iter()
+            .filter_map(|call| match call {
+                crate::driver::fake::FakeTurnCall::TurnEnded(end) => {
+                    Some(end.turn.turn_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ended, ["t1"]);
+        let told: Vec<(Option<&str>, &str)> = log
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => match &item.body {
+                    ItemBody::Notice { text, .. } => {
+                        Some((item.turn_id.as_ref().map(|id| id.as_str()), text.as_str()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, [(Some("t1"), "Fast mode turned off")]);
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_process_that_exits_while_idle_is_reported_and_stays_reported() {
+        let (rig, peer) = open_rig().await;
+        peer.stderr_line("Error: out of memory");
+        peer.exit(Some(3));
+        let failure = tokio::time::timeout(Duration::from_secs(5), rig.driver.exited(FENCE))
+            .await
+            .expect("the exit is reported");
+        assert_eq!(failure.class, FailureClass::Transport);
+        assert!(
+            failure.message.starts_with("Claude Code exited with code 3"),
+            "{}",
+            failure.message
+        );
+        assert!(failure.message.contains("out of memory"), "{}", failure.message);
+        // Asked again after the exit: at once.
+        let again = rig.driver.exited(FENCE).now_or_never();
+        assert_eq!(again, Some(failure));
+        // A stale generation hears nothing.
+        assert!(rig.driver.exited(Fence(0)).now_or_never().is_none());
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_process_that_exits_in_a_turn_ends_the_turn_first() {
+        let (rig, peer) = open_rig().await;
+        // Nothing echoes it: admitted, and the turn stays open.
+        assert_eq!(
+            rig.driver.prompt(FENCE, dispatch()).await,
+            DispatchOutcome::Admitted
+        );
+        let waiting = tokio::spawn({
+            let driver = Arc::clone(&rig.driver);
+            async move { driver.exited(FENCE).await }
+        });
+        peer.exit(Some(1));
+        let failure = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the exit is reported")
+            .unwrap();
+        assert_eq!(failure.class, FailureClass::Transport);
+        // By then the turn has ended, once, with that failure.
+        let ends: Vec<crate::driver::TurnEnd> = rig
+            .host
+            .log()
+            .turns
+            .into_iter()
+            .filter_map(|call| match call {
+                crate::driver::fake::FakeTurnCall::TurnEnded(end) => Some(end),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        assert_eq!(ends[0].turn, dispatch().turn);
+        assert_eq!(ends[0].stop_reason, codeg_protocol::agent::StopReason::Error);
+        assert_eq!(
+            ends[0].failure.as_ref().map(|failure| failure.message.as_str()),
+            Some("Claude Code exited with code 1")
+        );
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_close_is_never_reported_as_an_exit() {
+        let (rig, _peer) = open_rig().await;
+        let mut waiting = tokio::spawn({
+            let driver = Arc::clone(&rig.driver);
+            async move { driver.exited(FENCE).await }
+        });
+        tokio::task::yield_now().await;
+        rig.driver.close(FENCE).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), &mut waiting)
+                .await
+                .is_err(),
+            "a close resolved exited"
+        );
+        waiting.abort();
+        // Asked after the close: nothing either.
+        assert!(rig.driver.exited(FENCE).now_or_never().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_exit_of_a_replaced_process_is_not_the_drivers() {
+        let dirs = tempfile::tempdir().unwrap();
+        let spawner = Arc::new(MemorySpawner::new(answering_initialize(init_answer(
+            "2.1.352",
+        ))));
+        let factory = ClaudeFactory::new(
+            spawner.clone(),
+            dirs.path().join("launch"),
+            None,
+            trust::fixture_store(dirs.path()),
+        );
+        let driver = ClaudeDriver::new(
+            FENCE,
+            resolved(&dirs.path().join("config")),
+            FakeHost::new(FENCE).context(),
+            Arc::clone(&factory.host),
+        );
+        driver
+            .new_session(FENCE, open_session(Vec::new()))
+            .await
+            .unwrap();
+        let mut exited = driver.exited(FENCE);
+        assert!(futures::poll!(exited.as_mut()).is_pending());
+
+        // Another process takes over, and the first one goes by itself before
+        // it is ended: `exited` finds both at once.
+        let (attempt, first, mut cancel) = driver.begin_swap().unwrap();
+        let start = SessionStart::New {
+            session_id: uuid::Uuid::new_v4().to_string(),
+        };
+        let (second, _) = driver
+            .start_session(&attempt, start, &open_session(Vec::new()), &mut cancel)
+            .await
+            .unwrap();
+        assert!(attempt.settle(Some(&second)));
+        attempt.finish();
+        let peers = spawner.peers();
+        let mut gone = first.turn.watch_exit();
+        peers[0].exit(Some(3));
+        assert!(gone.wait_for(Option::is_some).await.is_ok());
+        assert!(futures::poll!(exited.as_mut()).is_pending());
+
+        // The process the driver has now is the one that counts.
+        peers[1].exit(Some(7));
+        let failure = tokio::time::timeout(Duration::from_secs(5), exited)
+            .await
+            .expect("the exit is reported");
+        assert!(failure.message.contains("code 7"), "{}", failure.message);
+        first.shutdown().await;
+        driver.close(FENCE).await.unwrap();
+    }
+
+    fn mcp_server() -> crate::driver::McpServer {
+        crate::driver::McpServer::Stdio {
+            name: launch::CODEG_MCP_SERVER.to_string(),
+            command: PathBuf::from("/opt/codeg/codeg-mcp"),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn the_declared_capabilities_are_the_catalogs_narrowed_to_what_exists() {
+        let caps = declared();
+        let catalog = crate::agents::catalog::static_caps(AgentType::ClaudeCode);
+        assert_eq!(caps.fork, ForkSupport::Checkpoint);
+        assert_eq!(caps.rewind, RewindSupport::Files);
+        assert!(!caps.compact && !caps.goal);
+        assert!(caps.async_tasks);
+        assert_eq!(caps.steering, SteeringMode::Inject);
+        assert_eq!(caps.mcp_delivery, catalog.mcp_delivery);
+        assert_eq!(caps.prompt, catalog.prompt);
+    }
+
+    #[tokio::test]
+    async fn a_new_session_starts_claude_and_initializes_it() {
+        let rig = rig(MemorySpawner::new(answering_initialize(init_answer(
+            "2.1.352",
+        ))))
+        .await;
+        let initialized = rig.driver.initialize(FENCE).await.unwrap();
+        assert_eq!(initialized.capabilities, declared());
+        assert!(rig.spawner.launches().is_empty(), "initialize starts nothing");
+
+        let opened = rig
+            .driver
+            .new_session(FENCE, open_session(vec![mcp_server()]))
+            .await
+            .unwrap();
+        let launches = rig.spawner.launches();
+        assert_eq!(launches.len(), 1);
+        let launch = &launches[0];
+        assert_eq!(launch.session_id.as_deref(), Some(opened.session_id.as_str()));
+        let args = &launch.spec.args;
+        let flag = |name: &str| {
+            args.iter()
+                .position(|arg| arg == name)
+                .map(|at| args[at + 1].clone())
+        };
+        assert_eq!(flag("--session-id"), Some(opened.session_id.clone()));
+        assert_eq!(flag("--permission-mode").as_deref(), Some("plan"));
+        assert_eq!(flag("--append-system-prompt").as_deref(), Some("Be brief."));
+        assert!(flag("--allowedTools")
+            .unwrap()
+            .contains("mcp__codeg-mcp__ask_user_question"));
+        assert_eq!(launch.spec.current_dir, Some(PathBuf::from("/work/repo")));
+        // The user's own entrypoint (inherited) is left as it is.
+        assert!(!launch.spec.env.iter().any(|(name, _)| name == ENTRYPOINT_VAR));
+        // The MCP config is on disk while the session runs.
+        let files_dir = launch.files_dir.clone().unwrap();
+        assert!(files_dir.starts_with(&rig.files_root));
+        assert!(files_dir.join("mcp.json").is_file());
+
+        assert_eq!(
+            opened.initial_options,
+            [
+                InitialOptionResult {
+                    id: MODE_OPTION_ID.to_string(),
+                    outcome: InitialOptionOutcome::Confirmed,
+                },
+                InitialOptionResult {
+                    id: "model".to_string(),
+                    outcome: InitialOptionOutcome::NotExecuted,
+                },
+            ]
+        );
+        let peer = rig.spawner.peers().pop().unwrap();
+        let received = peer.received();
+        assert_eq!(received[0]["request"]["subtype"], "initialize");
+        assert_eq!(received[0]["request"]["promptSuggestions"], true);
+
+        rig.driver.close(FENCE).await.unwrap();
+        assert!(!files_dir.exists(), "close removes the launch's files");
+        assert!(peer
+            .events()
+            .contains(&PeerEvent::ShutdownStarted { stdin_closed: true }));
+        // Closed for good; closing again is fine.
+        assert!(matches!(
+            rig.driver.new_session(FENCE, open_session(Vec::new())).await,
+            Err(DriverError::Closed)
+        ));
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_saved_mode_the_cli_doesnt_know_opens_in_the_default_one() {
+        let mut answer = init_answer("2.1.352");
+        answer["current_permission_mode"] = json!("default");
+        let rig = rig(MemorySpawner::new(answering_initialize(answer))).await;
+        let open = OpenSession {
+            initial_options: vec![InitialOption {
+                id: MODE_OPTION_ID.to_string(),
+                value: OptionValue::String("yolo".to_string()),
+            }],
+            ..open_session(Vec::new())
+        };
+        let opened = rig.driver.new_session(FENCE, open).await.unwrap();
+        let args = rig.spawner.launches()[0].spec.args.clone();
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--permission-mode", "default"]));
+        assert!(!args.iter().any(|arg| arg == "yolo"));
+        assert_eq!(
+            opened.initial_options,
+            [InitialOptionResult {
+                id: MODE_OPTION_ID.to_string(),
+                outcome: InitialOptionOutcome::NotExecuted,
+            }]
+        );
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_one_shot_session_has_no_tools_no_transcript_and_its_own_prompt() {
+        // A user who connects Remote Control in every session.
+        let mut answer = init_answer("2.1.352");
+        answer["remote_control_auto_enable"] = json!(true);
+        let rig = rig(MemorySpawner::new(answering_initialize(answer))).await;
+        let open = OpenSession {
+            instructions: None,
+            trust: TrustDecision::Unattended,
+            one_shot: Some(OneShot {
+                system_prompt: "You write text.".to_string(),
+                title: "Text".to_string(),
+            }),
+            ..open_session(Vec::new())
+        };
+        let opened = rig.driver.new_session(FENCE, open).await.unwrap();
+        // It would connect on a task of its own.
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+
+        let args = rig.spawner.launches()[0].spec.args.clone();
+        for flag in [
+            "--tools=",
+            "--strict-mcp-config",
+            "--no-session-persistence",
+        ] {
+            assert_eq!(args.iter().filter(|arg| *arg == flag).count(), 1, "{args:?}");
+        }
+        assert!(!args.iter().any(|arg| arg == "--mcp-config"));
+        assert!(!args.iter().any(|arg| arg == "--append-system-prompt"));
+        // The user's settings and the picked options are a conversation's.
+        let sources = ["--setting-sources", launch::SESSION_SETTING_SOURCES];
+        assert!(args.windows(2).any(|pair| pair == sources));
+        assert!(args.windows(2).any(|pair| pair == ["--permission-mode", "plan"]));
+        assert_eq!(opened.initial_options.len(), 2);
+
+        let peer = rig.spawner.peers().pop().unwrap();
+        let received = peer.received();
+        let request = &received[0]["request"];
+        assert_eq!(request["subtype"], "initialize");
+        assert_eq!(request["systemPrompt"], json!(["You write text."]));
+        assert_eq!(request["title"], "Text");
+        assert_eq!(request["promptSuggestions"], false);
+        assert!(!received
+            .iter()
+            .any(|sent| sent["request"]["subtype"] == "remote_control"));
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_session_offers_the_models_codeg_adds() {
+        let dirs = tempfile::tempdir().unwrap();
+        let spawner = Arc::new(MemorySpawner::new(answering_initialize(init_answer(
+            "2.1.352",
+        ))));
+        let factory = ClaudeFactory::new(
+            spawner.clone(),
+            dirs.path().join("launch"),
+            None,
+            trust::fixture_store(dirs.path()),
+        );
+        let mut launch = resolved(&dirs.path().join("config"));
+        launch.env_set.insert(
+            claude_model_picker::LAUNCH_KEY.to_string(),
+            r#"["glm-5.2"]"#.to_string(),
+        );
+        let ctx = FakeHost::new(FENCE).context();
+        let driver = crate::driver::create_driver(&factory, FENCE, launch, ctx)
+            .await
+            .unwrap();
+        driver
+            .new_session(FENCE, open_session(Vec::new()))
+            .await
+            .unwrap();
+        let launched = spawner.launches().pop().unwrap();
+        let settings: Value = serde_json::from_str(&launched.files[0].contents).unwrap();
+        assert_eq!(
+            settings["modelPicker"],
+            json!({"options": [{"model": "glm-5.2"}]})
+        );
+        driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_server_nobody_approved_starts_disabled() {
+        let rig = rig(MemorySpawner::new(answering_initialize(init_answer(
+            "2.1.352",
+        ))))
+        .await;
+        let folder = rig.dirs.path().join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(".mcp.json"), r#"{"mcpServers":{"team-db":{}}}"#).unwrap();
+        // Nobody is there to ask.
+        let open = OpenSession {
+            cwd: folder.clone(),
+            trust: TrustDecision::Unattended,
+            ..open_session(Vec::new())
+        };
+        rig.driver.new_session(FENCE, open).await.unwrap();
+        let launch = rig.spawner.launches().pop().unwrap();
+        let flag = launch.spec.args.iter().position(|arg| arg == "--settings");
+        let settings = PathBuf::from(&launch.spec.args[flag.unwrap() + 1]);
+        let settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(settings).unwrap()).unwrap();
+        assert_eq!(settings["disabledMcpjsonServers"], json!(["team-db"]));
+        // Nothing was approved on the user's behalf either.
+        assert!(!folder.join(".claude").exists());
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_saved_model_is_set_under_the_name_the_list_has_now() {
+        let mut answer = init_answer("2.1.352");
+        answer["models"] = json!([
+            {"value": "default", "displayName": "Default (recommended)"},
+            {"value": "opus", "displayName": "Opus",
+                "description": "Opus 5.6 \u{b7} For complex work",
+                "resolvedModel": "claude-opus-5-6"},
+        ]);
+        let rig = rig(MemorySpawner::new(answering_initialize(answer))).await;
+        let mut open = open_session(Vec::new());
+        open.initial_options[1].value = OptionValue::String("claude-opus-5-5".to_string());
+        let opened = rig.driver.new_session(FENCE, open).await.unwrap();
+        assert_eq!(
+            opened.initial_options[1].outcome,
+            InitialOptionOutcome::Confirmed
+        );
+        let sent = rig.spawner.peers()[0].received().pop().unwrap();
+        assert_eq!(sent["request"]["subtype"], "set_model");
+        assert_eq!(sent["request"]["model"], "opus");
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_resume_without_a_transcript_starts_the_session_under_its_id() {
+        let rig = rig(MemorySpawner::new(answering_initialize(init_answer(
+            "2.1.352",
+        ))))
+        .await;
+        let id = "2b23fda0-279c-4a1a-beb3-1dce35f8dca4";
+        let opened = rig
+            .driver
+            .resume_session(
+                FENCE,
+                ResumeSession {
+                    session_id: id.to_string(),
+                    store: None,
+                    open: open_session(Vec::new()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(opened.session_id, id);
+        let args = &rig.spawner.launches()[0].spec.args;
+        assert!(args.windows(2).any(|pair| pair == ["--session-id", id]));
+        assert!(!args.iter().any(|arg| arg == "--resume"));
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_resume_reports_the_startup_result() {
+        // The recorded run: the result, then exit 1, no initialize answer.
+        let recording = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/recordings/claude/2.1.352/resume-failed/wire.ndjson");
+        let text = std::fs::read_to_string(recording).unwrap();
+        let result = text
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|record| record["dir"] == "a2c")
+            .map(|record| record["line"].clone())
+            .unwrap();
+        let rig = rig(MemorySpawner::new(silent())).await;
+        let driver = Arc::clone(&rig.driver);
+        let opening = tokio::spawn(async move {
+            driver
+                .resume_session(
+                    FENCE,
+                    ResumeSession {
+                        session_id: "2b23fda0-279c-4a1a-beb3-1dce35f8dca4".to_string(),
+                        store: None,
+                        open: open_session(Vec::new()),
+                    },
+                )
+                .await
+        });
+        let peer = loop {
+            if let Some(peer) = rig.spawner.peers().pop() {
+                break peer;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert!(peer.until_received(1).await);
+        peer.send(result);
+        peer.exit(Some(1));
+        let error = opening.await.unwrap().unwrap_err();
+        let failure = match error {
+            DriverError::Failed(failure) => failure,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(failure.class, FailureClass::Request);
+        assert_eq!(
+            failure.native_code.as_deref(),
+            Some("resume_target_not_found")
+        );
+        assert_eq!(
+            failure.message,
+            "No conversation found with session ID: 2b23fda0-279c-4a1a-beb3-1dce35f8dca4"
+        );
+        // The driver may try again.
+        assert!(matches!(
+            rig.driver.prompt(FENCE, dispatch()).await,
+            DispatchOutcome::Rejected { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_process_that_dies_unannounced_reports_its_stderr() {
+        let rig = rig(MemorySpawner::new(silent())).await;
+        let driver = Arc::clone(&rig.driver);
+        let opening =
+            tokio::spawn(async move { driver.new_session(FENCE, open_session(Vec::new())).await });
+        let peer = loop {
+            if let Some(peer) = rig.spawner.peers().pop() {
+                break peer;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert!(peer.until_received(1).await);
+        peer.stderr_line("Error: something broke");
+        peer.exit(Some(2));
+        let error = opening.await.unwrap().unwrap_err();
+        let failure = match error {
+            DriverError::Failed(failure) => failure,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(failure.class, FailureClass::Transport);
+        assert!(
+            failure.message.starts_with("Claude Code exited with code 2\n"),
+            "{}",
+            failure.message
+        );
+        assert!(failure.message.contains("something broke"));
+    }
+
+    #[tokio::test]
+    async fn a_cli_below_the_floor_is_refused() {
+        let rig = rig(MemorySpawner::new(answering_initialize(init_answer(
+            "2.1.100",
+        ))))
+        .await;
+        let error = rig
+            .driver
+            .new_session(FENCE, open_session(Vec::new()))
+            .await
+            .unwrap_err();
+        let failure = match error {
+            DriverError::Failed(failure) => failure,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            failure.native_code.as_deref(),
+            Some(control::VERSION_BELOW_FLOOR)
+        );
+        let peer = rig.spawner.peers().pop().unwrap();
+        assert!(peer.events().contains(&PeerEvent::Exited(Some(0))));
+    }
+
+    #[tokio::test]
+    async fn a_close_while_starting_stops_the_start() {
+        let rig = rig(MemorySpawner::new(silent())).await;
+        let driver = Arc::clone(&rig.driver);
+        let opening = tokio::spawn(async move {
+            driver
+                .new_session(FENCE, open_session(vec![mcp_server()]))
+                .await
+        });
+        let peer = loop {
+            if let Some(peer) = rig.spawner.peers().pop() {
+                break peer;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert!(peer.until_received(1).await);
+        let files = rig.spawner.launches()[0].files_dir.clone().unwrap();
+        assert!(files.is_dir());
+        rig.driver.close(FENCE).await.unwrap();
+        // The close returns once the open has stopped what it started.
+        assert!(peer.events().contains(&PeerEvent::Exited(Some(0))));
+        assert!(!files.exists());
+        assert!(matches!(
+            opening.await.unwrap(),
+            Err(DriverError::Closed)
+        ));
+    }
+
+    /// Holds each start until the test lets it go.
+    struct GatedSpawner {
+        inner: Arc<MemorySpawner>,
+        entered: Arc<Barrier>,
+        release: Arc<Barrier>,
+    }
+
+    impl ClaudeSpawner for GatedSpawner {
+        fn spawn(&self, launch: &ClaudeLaunch) -> std::io::Result<ClaudeIo> {
+            self.entered.wait();
+            self.release.wait();
+            self.inner.spawn(launch)
+        }
+    }
+
+    async fn pass(barrier: &Arc<Barrier>) {
+        let barrier = Arc::clone(barrier);
+        tokio::task::spawn_blocking(move || {
+            barrier.wait();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_close_before_the_process_starts_waits_for_the_open_to_end() {
+        let dirs = tempfile::tempdir().unwrap();
+        let inner = Arc::new(MemorySpawner::new(silent()));
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let spawner = Arc::new(GatedSpawner {
+            inner: Arc::clone(&inner),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+        let factory = ClaudeFactory::new(
+            spawner,
+            dirs.path().join("launch"),
+            None,
+            trust::fixture_store(dirs.path()),
+        );
+        let driver = crate::driver::create_driver(
+            &factory,
+            FENCE,
+            resolved(&dirs.path().join("config")),
+            FakeHost::new(FENCE).context(),
+        )
+        .await
+        .unwrap();
+        let opening = tokio::spawn({
+            let driver = Arc::clone(&driver);
+            async move {
+                driver
+                    .new_session(FENCE, open_session(vec![mcp_server()]))
+                    .await
+            }
+        });
+        // The open is starting the process: no session yet.
+        pass(&entered).await;
+        let closing = tokio::spawn({
+            let driver = Arc::clone(&driver);
+            async move { driver.close(FENCE).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!closing.is_finished(), "the close waits for the open");
+
+        pass(&release).await;
+        closing.await.unwrap().unwrap();
+        let peer = inner.peers().pop().expect("the open started its process");
+        assert!(
+            peer.events().contains(&PeerEvent::Exited(Some(0))),
+            "{:?}",
+            peer.events()
+        );
+        assert!(!inner.launches()[0].files_dir.clone().unwrap().exists());
+        assert!(matches!(
+            opening.await.unwrap(),
+            Err(DriverError::Closed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_stale_fence_is_refused_without_a_write() {
+        let rig = rig(MemorySpawner::new(answering_initialize(init_answer(
+            "2.1.352",
+        ))))
+        .await;
+        rig.driver
+            .new_session(FENCE, open_session(Vec::new()))
+            .await
+            .unwrap();
+        let stale = Fence(0);
+        assert!(matches!(
+            rig.driver.prompt(stale, dispatch()).await,
+            DispatchOutcome::Rejected { failure } if failure.class == FailureClass::Transport
+        ));
+        assert!(matches!(
+            rig.driver.close(stale).await,
+            Err(DriverError::StaleFence { .. })
+        ));
+        let peer = rig.spawner.peers().pop().unwrap();
+        assert_eq!(peer.received().len(), 1, "only initialize was written");
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    async fn until(mut done: impl FnMut() -> bool) -> bool {
+        for _ in 0..1_000 {
+            if done() {
+                return true;
+            }
+            tokio::task::yield_now().await;
+        }
+        done()
+    }
+
+    #[tokio::test]
+    async fn the_session_keeps_the_segment_its_item_ids_use() {
+        let dirs = tempfile::tempdir().unwrap();
+        let spawner = Arc::new(MemorySpawner::new(answering_initialize(init_answer(
+            "2.1.352",
+        ))));
+        let factory = ClaudeFactory::new(
+            spawner,
+            dirs.path().join("launch"),
+            None,
+            trust::fixture_store(dirs.path()),
+        );
+        let driver = ClaudeDriver::new(
+            FENCE,
+            resolved(&dirs.path().join("config")),
+            FakeHost::new(FENCE).context(),
+            Arc::clone(&factory.host),
+        );
+        let mut open = open_session(Vec::new());
+        open.segment = "s3".to_string();
+        driver.new_session(FENCE, open).await.unwrap();
+        assert_eq!(driver.session().unwrap().segment(), "s3");
+        driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_close_waits_for_the_same_end() {
+        let spawner =
+            MemorySpawner::new(answering_initialize(init_answer("2.1.352"))).ignoring_stdin_close();
+        let rig = rig(spawner).await;
+        rig.driver
+            .new_session(FENCE, open_session(Vec::new()))
+            .await
+            .unwrap();
+        let peer = rig.spawner.peers().pop().unwrap();
+        let first = tokio::spawn({
+            let driver = Arc::clone(&rig.driver);
+            async move { driver.close(FENCE).await }
+        });
+        let shutting_down = || {
+            peer.events()
+                .iter()
+                .any(|event| matches!(event, PeerEvent::ShutdownStarted { .. }))
+        };
+        assert!(until(shutting_down).await);
+        // The first close is in the policy's grace: the process still runs.
+        assert!(!peer
+            .events()
+            .iter()
+            .any(|event| matches!(event, PeerEvent::Exited(_))));
+
+        rig.driver.close(FENCE).await.unwrap();
+        assert!(
+            peer.events().contains(&PeerEvent::Exited(None)),
+            "{:?}",
+            peer.events()
+        );
+        first.await.unwrap().unwrap();
+    }
+
+    /// Answers every `initialize` but the first.
+    fn first_initialize_unanswered() -> Responder {
+        let initializes = Arc::new(AtomicUsize::new(0));
+        let answer = init_answer("2.1.352");
+        Arc::new(move |frame: &Value| {
+            if frame["request"]["subtype"] != "initialize" {
+                return Vec::new();
+            }
+            if initializes.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Vec::new();
+            }
+            let id = frame["request_id"].as_str().unwrap_or_default();
+            vec![control_success(id, answer.clone())]
+        })
+    }
+
+    #[tokio::test]
+    async fn an_open_dropped_half_way_stops_its_process_and_frees_the_driver() {
+        let rig = rig(MemorySpawner::new(first_initialize_unanswered())).await;
+        let driver = Arc::clone(&rig.driver);
+        let opening = tokio::spawn(async move {
+            driver
+                .new_session(FENCE, open_session(vec![mcp_server()]))
+                .await
+        });
+        let first = loop {
+            if let Some(peer) = rig.spawner.peers().pop() {
+                break peer;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert!(first.until_received(1).await);
+        let first_files = rig.spawner.launches()[0].files_dir.clone().unwrap();
+        assert!(first_files.is_dir());
+        opening.abort();
+        assert!(opening.await.unwrap_err().is_cancelled());
+
+        // The next open waits for the first process to stop, then starts.
+        let opened = rig
+            .driver
+            .new_session(FENCE, open_session(Vec::new()))
+            .await
+            .unwrap();
+        assert!(
+            first.events().contains(&PeerEvent::Exited(Some(0))),
+            "{:?}",
+            first.events()
+        );
+        assert!(!first_files.exists());
+        assert_eq!(rig.spawner.peers().len(), 2);
+        assert!(!opened.session_id.is_empty());
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[test]
+    fn an_open_dropped_off_its_runtime_is_stopped_on_it() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let rig = runtime.block_on(rig(MemorySpawner::new(first_initialize_unanswered())));
+        let mut opening = rig
+            .driver
+            .new_session(FENCE, open_session(vec![mcp_server()]));
+        let first = runtime.block_on(async {
+            loop {
+                assert!(futures::poll!(opening.as_mut()).is_pending());
+                if let Some(peer) = rig.spawner.peers().pop() {
+                    if !peer.received().is_empty() {
+                        break peer;
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        let first_files = rig.spawner.launches()[0].files_dir.clone().unwrap();
+        // Dropped on a thread outside any runtime.
+        assert!(Handle::try_current().is_err());
+        drop(opening);
+
+        runtime.block_on(async {
+            // The next open waits for the shutdown run on the open's runtime.
+            rig.driver
+                .new_session(FENCE, open_session(Vec::new()))
+                .await
+                .unwrap();
+            assert!(
+                first.events().contains(&PeerEvent::Exited(Some(0))),
+                "{:?}",
+                first.events()
+            );
+            assert!(!first_files.exists());
+            rig.driver.close(FENCE).await.unwrap();
+        });
+    }
+
+    fn dispatch() -> Dispatch {
+        Dispatch {
+            op_id: "op-1".to_string(),
+            turn: crate::driver::TurnRef {
+                turn_id: codeg_protocol::agent::TurnId::new("t1"),
+                attempt: 1,
+            },
+            input: Vec::new(),
+        }
+    }
+}

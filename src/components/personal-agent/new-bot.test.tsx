@@ -6,10 +6,14 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
+import type { InstanceSummary } from "@/lib/agent-contract"
 import type { BotImpact, PersonalAgentBotSummary } from "@/lib/types"
 import { reloadRoster } from "@/stores/personal-agent-roster-store"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
@@ -21,6 +25,11 @@ const api = vi.hoisted(() => ({
   personalAgentBotDelete: vi.fn(async () => {}),
 }))
 vi.mock("@/lib/api", () => api)
+// The agents' accounts: the default one alone unless a test says.
+const accounts = vi.hoisted(() => ({
+  listAgentInstances: vi.fn(),
+}))
+vi.mock("@/lib/api/agent-instances", () => accounts)
 vi.mock("@/lib/platform", () => ({
   subscribe: () => Promise.resolve(() => {}),
   onTransportReconnect: () => () => {},
@@ -93,13 +102,28 @@ const bot = (id: number, kind: "primary" | "worker", name: string) =>
     created_at: "2026-11-10T10:00:00Z",
   }) as PersonalAgentBotSummary
 
+const CLAUDE_DEFAULT: InstanceSummary = {
+  id: "claude_code",
+  name: "Claude Code",
+  enabled: true,
+}
+const CLAUDE_WORK: InstanceSummary = {
+  id: "claude_code@work",
+  name: "Work",
+  enabled: true,
+  account_mode: "separate_folder",
+}
+
 beforeEach(() => {
   usePersonalAgentUi.setState({ viewBot: null, settings: null, botPage: null })
+  resetAgentInstancesForTest()
+  accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT])
 })
 
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  resetAgentInstancesForTest()
 })
 
 describe("a new work assistant", () => {
@@ -257,6 +281,63 @@ describe("a new work assistant", () => {
       work: { kind: "config", config: { agent_type: "claude_code" } },
     })
     await waitFor(() => expect(usePersonalAgentUi.getState().viewBot).toBe(10))
+  })
+
+  it("offers no account while the agent picked has one", async () => {
+    wrap(<NewBotDialog open onOpenChange={() => {}} />)
+    fireEvent.click(
+      document.querySelector('[data-pa-new-bot-work-mode="other"]')!
+    )
+    fireEvent.click(screen.getByTestId("agent-select"))
+    await waitFor(() => expect(accounts.listAgentInstances).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.queryByRole("combobox", { name: "Account" })).toBeNull()
+  })
+
+  it("runs its work on the account picked of the agent picked", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT, CLAUDE_WORK])
+    api.personalAgentBotCreate.mockResolvedValue({
+      bot: bot(10, "worker", "Researcher"),
+      options_unavailable: null,
+    })
+    wrap(<NewBotDialog open onOpenChange={() => {}} />)
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Researcher" },
+    })
+    fireEvent.click(
+      document.querySelector('[data-pa-new-bot-work-mode="other"]')!
+    )
+    fireEvent.click(screen.getByTestId("agent-select"))
+    const account = await screen.findByRole("combobox", { name: "Account" })
+    // A new agent starts on its default account.
+    expect(account).toHaveTextContent("Claude Code")
+    await user.click(account)
+    await user.click(await screen.findByRole("option", { name: "Work" }))
+    fireEvent.click(screen.getByRole("button", { name: "Create" }))
+    await waitFor(() => expect(api.personalAgentBotCreate).toHaveBeenCalled())
+    expect(api.personalAgentBotCreate.mock.calls[0][0].work).toMatchObject({
+      kind: "config",
+      config: { agent_type: "claude_code", agent_instance: "claude_code@work" },
+    })
+  })
+
+  it("is the same box on the phone, its account picker with it", async () => {
+    accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT, CLAUDE_WORK])
+    wrap(
+      <MobileUiProvider>
+        <NewBotDialog open onOpenChange={() => {}} />
+      </MobileUiProvider>
+    )
+    expect(screen.getByLabelText("Name")).toBeInTheDocument()
+    fireEvent.click(
+      document.querySelector('[data-pa-new-bot-work-mode="other"]')!
+    )
+    fireEvent.click(screen.getByTestId("agent-select"))
+    expect(
+      await screen.findByRole("combobox", { name: "Account" })
+    ).toHaveTextContent("Claude Code")
+    expect(screen.getByRole("button", { name: "Create" })).toBeInTheDocument()
   })
 })
 

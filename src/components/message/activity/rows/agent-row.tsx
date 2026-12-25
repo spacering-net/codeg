@@ -87,8 +87,8 @@ export const AgentRow = memo(function AgentRow({ step }: { step: ToolStep }) {
     if (m.hasTimeline) {
       m.transcript.forEach((entry, at) => {
         if (entry.type === "tool_call") {
-          const call = m.adaptedToolCalls[entry.childIndex]
-          if (call) parts.push(call)
+          const call = m.childCallParts[entry.childIndex]
+          if (call) parts.push(...call)
         } else if (entry.type === "thinking") {
           if (entry.text.trim()) {
             parts.push({
@@ -102,12 +102,12 @@ export const AgentRow = memo(function AgentRow({ step }: { step: ToolStep }) {
         }
       })
     } else {
-      parts.push(...m.adaptedToolCalls)
+      for (const call of m.childCallParts) parts.push(...call)
     }
     return parts.length > 0
       ? buildActivity(parts, { isStreaming: m.isRunning, keepAnswer: true })
       : null
-  }, [m.hasTimeline, m.transcript, m.adaptedToolCalls, m.isRunning])
+  }, [m.hasTimeline, m.transcript, m.childCallParts, m.isRunning])
 
   // Its finished steps, one segment each, from the calls it recorded.
   const progress = useMemo(

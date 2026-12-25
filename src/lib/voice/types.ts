@@ -38,7 +38,8 @@ export interface VoicePolishSettings {
   agent: AssistantAgentConfig | null
   /** The user's own additions to the rules. */
   instructions: string
-  /** The agent (`agent_type`) the user agreed to send their words through. */
+  /** The agent the user agreed to send their words through, by account: the
+   *  bare `agent_type` for its default one, else `agent_type@slug`. */
   consentedAgent: string | null
 }
 

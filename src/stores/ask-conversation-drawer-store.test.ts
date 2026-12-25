@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it } from "vitest"
 
 import { getSavedPrefsForConnect } from "@/lib/selector-prefs-storage"
 import { useAskConversationDrawerStore } from "./ask-conversation-drawer-store"
+import {
+  resetDraftAccountsForTest,
+  useDraftAccountsStore,
+} from "./draft-accounts-store"
 
 const draft = {
   blocks: [{ type: "text" as const, text: "why?" }],
@@ -30,6 +34,7 @@ function openExisting(conversationId: number) {
 }
 
 beforeEach(() => {
+  resetDraftAccountsForTest()
   useAskConversationDrawerStore.setState({
     target: null,
     discardArmed: false,
@@ -134,5 +139,31 @@ describe("ask conversation drawer store", () => {
     expect(useAskConversationDrawerStore.getState().target?.agentType).toBe(
       "claude_code"
     )
+  })
+
+  it("starts a new ask on the account it was asked with", () => {
+    openNew()
+    expect(useDraftAccountsStore.getState().picks).toEqual({})
+    useAskConversationDrawerStore.getState().close()
+    const opened = useAskConversationDrawerStore.getState().openNew({
+      parentConversationId: 1,
+      agentType: "codex",
+      agentInstance: "codex@work",
+      folderId: 3,
+      workingDir: "/repo",
+      initialSend: { draft, modeId: null },
+    })
+    expect(opened).toBe(true)
+    const target = useAskConversationDrawerStore.getState().target!
+    expect(useDraftAccountsStore.getState().picks).toEqual({
+      [target.contextKey]: "codex@work",
+    })
+    // It lives with the drafts' accounts, not in the drawer's target.
+    expect(target).not.toHaveProperty("agentInstance")
+
+    // Closed (twice: its message is unsent), the pick goes with it.
+    useAskConversationDrawerStore.getState().close()
+    expect(useAskConversationDrawerStore.getState().close()).toBe(true)
+    expect(useDraftAccountsStore.getState().picks).toEqual({})
   })
 })

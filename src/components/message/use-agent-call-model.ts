@@ -26,9 +26,12 @@ import {
 } from "@/lib/background-agent"
 import { useRunningBackgroundAgents } from "./running-background-agents-context"
 import { useSessionViewerHost } from "./session-viewer-host-context"
+import { useTurnAgent } from "./turn-agent-context"
 
 /** Convert AgentToolCall[] to tool-call parts: the sub-agent's own steps, as
- *  its nested timeline draws them. */
+ *  its nested timeline draws them, for a card built without items (which
+ *  carries no `agentChildParts`). A recorded call has no state beyond
+ *  failed-or-not, so this reads every other one as settled. */
 function adaptToolCalls(
   calls: AgentToolCall[],
   parentId: string
@@ -150,55 +153,28 @@ function parseGrokSubagentProgress(
 
 /**
  * The child's own session, when the sub-agent ran as a standalone session on
- * disk. Three agents do this, and for the same reason: the child is a full
- * session that streams its transcript to disk while none of it is forwarded
- * over ACP, so opening that session is the ONLY way to see the child's work.
+ * disk. Three agents do this (Grok's `spawn_subagent`, Codex's collab
+ * threads, Antigravity's `invoke_subagent`), and for the same reason: the
+ * child is a full session that writes its transcript to disk while none of it
+ * reaches the parent's stream, so opening that session is the ONLY way to see
+ * the child's work.
  *
- * Grok, live, arrives as `meta.grokSubagentSession.childSessionId`
- * (`connection.rs::grok_subagent_meta`, re-sent on every progress tick because
- * meta is replaced wholesale); in history it comes off the parsed
- * `agent_stats.child_session_id` (`parsers/grok.rs::subagent_stats`).
- *
- * Codex needs neither, because its child's thread id IS its rollout's id and
- * the card already carries it as `agent_id` — the badge and the session key are
- * the same string. Both of its paths already write it
- * (`connection.rs::classify_codex_subagent_activity` live,
- * `parsers/codex.rs::inject_agent_id_into_input` on reload), alongside the
- * launch marker that identifies the producer.
- *
- * Google Antigravity is the third: each `invoke_subagent` child is a
- * conversation of its own beside the parent's trajectory. It names the child
- * in `meta.antigravitySubagent.childSessionId` on BOTH paths — the history
- * parser stamps the launch's `ToolUse` (`parsers/antigravity.rs`), the live
- * path the launch's completion frame (`connection.rs::antigravity_live_stamps`)
- * — rather than in `agent_stats.child_session_id`, which is read as grok's.
- *
- * The agent type is pinned per branch rather than read from the conversation:
- * the card has no conversation-level agent type of its own, and a parent's
- * child is a session of the parent's own kind in every case. A fourth producer
- * of `child_session_id` is the line to revisit.
+ * The transcript names the child on its `subagent` item
+ * (`child_session_id`, carried here as `agentStats.child_session_id`); a
+ * Codex child's thread id is also its `agent_id`, which the card already
+ * carries. A parent's child is a session of the parent's own kind in every
+ * case, so the agent type is the thread's (`useTurnAgent`).
  */
-function parseChildSessionId(
-  meta: Record<string, unknown> | null | undefined,
+function childSessionOf(
   statsChildSessionId: string | null | undefined,
-  codexSubagentId: string | null
+  codexSubagentId: string | null,
+  threadAgentType: AgentType | null
 ): { sessionId: string; agentType: AgentType } | null {
-  const childOf = (key: string): string | null => {
-    const raw = meta?.[key]
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
-    const id = (raw as Record<string, unknown>).childSessionId
-    return typeof id === "string" && id.length > 0 ? id : null
+  if (codexSubagentId) {
+    return { sessionId: codexSubagentId, agentType: "codex" }
   }
-  const antigravity = childOf("antigravitySubagent")
-  if (antigravity) return { sessionId: antigravity, agentType: "antigravity" }
-  const grok = childOf("grokSubagentSession")
-  if (grok) return { sessionId: grok, agentType: "grok" }
-  if (statsChildSessionId && statsChildSessionId.length > 0) {
-    return { sessionId: statsChildSessionId, agentType: "grok" }
-  }
-  return codexSubagentId
-    ? { sessionId: codexSubagentId, agentType: "codex" }
-    : null
+  if (!statsChildSessionId || !threadAgentType) return null
+  return { sessionId: statsChildSessionId, agentType: threadAgentType }
 }
 
 export function useAgentCallModel(
@@ -415,23 +391,39 @@ export function useAgentCallModel(
                 : tTool("status.outputError")
 
   const agentStats = part.agentStats ?? null
+  // The sub-agent's steps, by the index the timeline's markers use: the
+  // parts its items adapted to (each with its own id and state, its edits,
+  // approval, exit code and notices), else rebuilt from the recorded calls.
+  const childCallParts = useMemo<AdaptedContentPart[][]>(
+    () =>
+      part.agentChildParts ??
+      adaptToolCalls(agentStats?.tool_calls ?? [], part.toolCallId).map(
+        (call) => [call]
+      ),
+    [part.agentChildParts, agentStats?.tool_calls, part.toolCallId]
+  )
   const adaptedToolCalls = useMemo(
-    () => adaptToolCalls(agentStats?.tool_calls ?? [], part.toolCallId),
-    [agentStats?.tool_calls, part.toolCallId]
+    () =>
+      childCallParts.flatMap((parts) =>
+        parts.filter(
+          (child): child is AdaptedToolCallPart => child.type === "tool-call"
+        )
+      ),
+    [childCallParts]
   )
 
-  // The child's own session, when it has one (grok, codex). Available live —
-  // from the spawn notification's meta / id — as well as in history, so a
-  // running child can be watched while it works instead of only after it
-  // reports back.
+  // The child's own session, when it has one (grok, codex, antigravity).
+  // Available live as well as in history, so a running child can be watched
+  // while it works instead of only after it reports back.
+  const { agentType: threadAgentType } = useTurnAgent()
   const childSession = useMemo(
     () =>
-      parseChildSessionId(
-        part.meta,
+      childSessionOf(
         agentStats?.child_session_id,
-        isCodexSubagent ? agentId : null
+        isCodexSubagent ? agentId : null,
+        threadAgentType
       ),
-    [part.meta, agentStats?.child_session_id, isCodexSubagent, agentId]
+    [agentStats?.child_session_id, isCodexSubagent, agentId, threadAgentType]
   )
   const viewerHost = useSessionViewerHost()
   const [sessionOpen, setSessionOpen] = useState(false)
@@ -519,6 +511,7 @@ export function useAgentCallModel(
     title,
     statusLabel,
     agentStats,
+    childCallParts,
     adaptedToolCalls,
     grokProgress,
     childSession,

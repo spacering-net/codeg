@@ -3,11 +3,12 @@
  * activity row is drawn from (kind, target, metric, status, exit, files, MCP
  * identity…).
  *
- * This is the single place a tool name is mapped to what the call was. The
- * switch reads the NORMALIZED name (`normalizeToolName`) — the same one the
- * row components dispatch on — so a tool can no longer get its icon from one
- * spelling and its body from another. The raw name is consulted only to
- * recognise a third-party MCP server.
+ * This is the single place a call is mapped to the row it gets. The switch
+ * reads the call's family (`ToolCall.canonical`, which the backend computes)
+ * and narrows it by the render name the row components dispatch on
+ * (`toolRenderName`), so a tool can no longer get its icon from one spelling
+ * and its body from another. Payload fields come from the item: its input and
+ * output, `changes`, `exit_code`, `approval`.
  */
 
 import type { AdaptedToolCallPart } from "@/lib/adapters/ai-elements-adapter"
@@ -26,21 +27,17 @@ import {
   parseShellSessionInput,
   WAIT_TOOL_NAME,
 } from "@/lib/shell-session-tool"
-import { isUnsettledToolCall } from "@/lib/tool-call-lifecycle"
 import {
   aliasToolInputKeys,
   CODEX_SLEEP_TOOL_NAME,
-  extractClaudeCodeMetaTitle,
-  extractClaudeCodeSkillName,
   isCodexMcpInput,
   normalizeToolName,
-  toolCallMovedToBackground,
+  toolCallFamily,
 } from "@/lib/tool-call-normalization"
-import { approvalFromMeta } from "./approval"
+import { approvalFromItem } from "./approval"
 import { isCodeModeScriptCall, parseScriptCard } from "./code-mode"
 import {
   detectHeredoc,
-  exitFromMeta,
   extractAgentReportedExit,
   extractCommandExit,
   type CommandExit,
@@ -82,20 +79,6 @@ import type {
   ToolTarget,
 } from "./types"
 
-const PLAN_MODE_TOOLS = new Set([
-  "enterplanmode",
-  "exitplanmode",
-  "switch_mode",
-  "plan_review",
-])
-
-const TODO_TOOLS = new Set([
-  "todowrite",
-  "taskcreate",
-  "taskupdate",
-  "tasklist",
-])
-
 /** How long Codex's `sleep` was asked to last: `duration_ms` in the rollout,
  *  `durationMs` on codex-acp's live call. */
 function sleepDurationMs(input: string | null | undefined): number | null {
@@ -108,104 +91,103 @@ function sleepDurationMs(input: string | null | undefined): number | null {
 export function toolStepKind(part: AdaptedToolCallPart): ToolStepKind {
   if (isContextCompactionMeta(part.meta)) return "compaction"
   const name = normalizeToolName(part.toolName).toLowerCase()
-  // opencode 2.x code-mode routes MCP calls through the built-in `execute`
-  // tool, which normalizes to `bash` — so the name alone would call this a
-  // command. The delegation call lives inside the `code` source string, and
-  // on that tool the input shape outranks the name (the same order the old
-  // ToolCallPart checked in, before its command card).
+  // A code-mode script (`{code}` input, drawn under the `bash` name) runs
+  // tools rather than a command: one whose code delegates is a delegation,
+  // any other a script — its input is the script, which a command row would
+  // show as an empty command line. On such a call the input shape outranks
+  // the family.
   if (isCodeModeDelegationCall(name, part.input ?? null)) {
     return part.toolCallId ? "delegation" : "generic"
   }
-  // Any other code-mode script — an MCP call, or several — is a script, not a
-  // command: its input is the script, which a command row would show as an
-  // empty command line.
   if (isCodeModeScriptCall(name, part.input ?? null)) return "script"
+  switch (toolCallFamily(part)) {
+    case "shell":
+      return "command"
+    case "background":
+      return isShellSessionToolName(name) ? "shell-session" : "generic"
+    case "read":
+    case "image_view":
+      return "read"
+    case "write":
+    case "edit":
+      return "edit"
+    case "search":
+      return "search"
+    case "glob":
+      return name === "ls" ? "list" : "glob"
+    case "web_fetch":
+      return "fetch"
+    case "web_search":
+      return "web-search"
+    case "todo":
+      return "todo"
+    case "subagent":
+      return name === COLLAB_AGENT_TOOL_NAME ? "collab-agent" : "agent"
+    case "plan_mode":
+      return "plan-mode"
+    case "question":
+      return "question"
+    case "skill":
+      return "skill"
+    case "monitor":
+      return "monitor"
+    case "goal":
+      return name === "create_goal" || name === "update_goal"
+        ? "goal"
+        : "generic"
+    case "codeg":
+      return codegStepKind(part, name)
+    case "mcp":
+      return mcpIdentityOf(part) ? "mcp" : "generic"
+    case "lsp":
+      return "generic"
+    case "other":
+      return otherStepKind(part, name)
+  }
+}
+
+/** Codeg's own tools, by which one the call is. */
+function codegStepKind(part: AdaptedToolCallPart, name: string): ToolStepKind {
   switch (name) {
-    case "agent":
-      return "agent"
-    case "create_goal":
-    case "update_goal":
-      return "goal"
-    case COLLAB_AGENT_TOOL_NAME:
-      return "collab-agent"
     case "get_delegation_status":
       return "delegation-status"
     case "cancel_delegation":
       return "delegation-cancel"
-    case "question":
-      return "question"
     case "check_user_feedback":
       return "feedback"
-    case "attempt_completion":
-      return "completion"
-    case "bash":
-    case "exec_command":
-      return "command"
-    case "monitor":
-      return "monitor"
-    case "sandboxnetworkaccess":
-      return "network"
-    case CODEX_SLEEP_TOOL_NAME:
-      return sleepDurationMs(part.input) === null ? "generic" : "sleep"
-    case CODEX_SCRIPT_TOOL_NAME:
-      return "script"
-    case "read":
-    case "read file":
-      return "read"
-    case "grep":
-      return "search"
-    case "glob":
-    case "find":
-      return "glob"
-    case "ls":
-      return "list"
-    case "webfetch":
-      return "fetch"
-    case "websearch":
-      return "web-search"
-    case "memory_recall":
-      return "memory"
-    case "edit":
-    case "write":
-    case "apply_patch":
-    case "notebookedit":
-    case "delete":
-    case "move":
-      return "edit"
-    case "skill":
-      return "skill"
+    case "question":
+      return "question"
+    case "create_goal":
+    case "update_goal":
+      return "goal"
+    case "resume_delegation":
+      return part.toolCallId ? "delegation-resume" : "workbench"
   }
   if (isDelegateToAgentToolName(name)) {
     return part.toolCallId ? "delegation" : "generic"
   }
-  if (name === "resume_delegation") {
-    return part.toolCallId ? "delegation-resume" : "workbench"
-  }
   if (isCodegMcpWorkbenchTool(name)) return "workbench"
-  if (PLAN_MODE_TOOLS.has(name)) return "plan-mode"
-  if (TODO_TOOLS.has(name)) return "todo"
-  if (isShellSessionToolName(name)) return "shell-session"
-  if (mcpIdentityOf(part)) return "mcp"
   return "generic"
 }
 
-/** Cline routes every MCP call through `use_mcp_tool {server_name, tool_name}`. */
-function clineMcpIdentity(input: string | null): McpIdentity | null {
-  const parsed = input ? tryParseJson(input) : null
-  const server = parsed?.server_name
-  const tool = parsed?.tool_name
-  return typeof server === "string" &&
-    server &&
-    typeof tool === "string" &&
-    tool
-    ? { server, tool }
-    : null
+/** The `other` family's rows of their own, by the tool's name. */
+function otherStepKind(part: AdaptedToolCallPart, name: string): ToolStepKind {
+  switch (name) {
+    case "attempt_completion":
+      return "completion"
+    case "sandboxnetworkaccess":
+      return "network"
+    case "memory_recall":
+      return "memory"
+    case CODEX_SLEEP_TOOL_NAME:
+      return sleepDurationMs(part.input) === null ? "generic" : "sleep"
+    case CODEX_SCRIPT_TOOL_NAME:
+      return "script"
+  }
+  return mcpIdentityOf(part) ? "mcp" : "generic"
 }
 
 function mcpIdentityOf(part: AdaptedToolCallPart): McpIdentity | null {
-  if (normalizeToolName(part.toolName) === "tool") {
-    return clineMcpIdentity(part.input)
-  }
   return parseMcpToolName(part.toolName)
 }
 
@@ -340,13 +322,12 @@ function readNotes(parsed: Record<string, unknown> | null): ToolNote[] {
   return notes
 }
 
-/** The exit code the transcript kept as a field — or the live call's
- *  `_meta` carries (OpenCode 2's `metadata.exit`) — ahead of any read from
- *  the output text. */
+/** The exit code the transcript kept as a field (`ToolCall.exit_code`),
+ *  ahead of any read from the output text. */
 function structuredExit(part: AdaptedToolCallPart): CommandExit | null {
   return typeof part.exitCode === "number"
     ? { code: part.exitCode, signal: null }
-    : exitFromMeta(part.meta)
+    : null
 }
 
 function describeCommand(
@@ -359,8 +340,7 @@ function describeCommand(
     extractDisplayCommandFromToolInput(part.output) ??
     extractDisplayCommandFromToolInput(part.errorText) ??
     ""
-  const metaTitle = extractClaudeCodeMetaTitle(part.meta)
-  const described = payload.field("description") ?? metaTitle
+  const described = payload.field("description") ?? part.displayTitle ?? null
   const description =
     described && described.trim() && described.trim() !== display.trim()
       ? described.trim()
@@ -380,22 +360,21 @@ function describeCommand(
   const launch = parseBackgroundLaunch(payload.output)
   const background = launch
     ? { taskId: launch.taskId }
-    : toolCallMovedToBackground(part.meta) && isUnsettledToolCall(part)
-      ? { taskId: null }
+    : part.backgroundTaskId
+      ? { taskId: part.backgroundTaskId }
       : null
   // A non-zero exit on a call that still reports success is, as a rule, the
   // program's own text, not its status; only a failure gets an exit badge.
   // The exception is an agent that reports a command's non-zero exit as a
-  // SUCCESSFUL call and says so in its own framing — OpenCode 2's closing
-  // `Exited with code N` notice, or the same code as a field on the live
-  // call's `_meta`: that is the agent's status for the command, so the call
-  // reads as the failure it is (unless the exit answers the command's
-  // question, below).
+  // SUCCESSFUL call and says so — OpenCode 2's closing `Exited with code N`
+  // notice, or the same code as the call's `exit_code` field: that is the
+  // agent's status for the command, so the call reads as the failure it is
+  // (unless the exit answers the command's question, below).
   const reported =
     base.status === "failed"
       ? (structuredExit(part) ?? extractCommandExit(payload.output))
       : base.status === "succeeded"
-        ? (exitFromMeta(part.meta) ?? extractAgentReportedExit(payload.output))
+        ? (structuredExit(part) ?? extractAgentReportedExit(payload.output))
         : null
   const exit =
     reported && (reported.code !== 0 || reported.signal)
@@ -541,7 +520,8 @@ function describeEdit(
   const files = describeEditFiles(
     base.toolName.toLowerCase(),
     part.input,
-    part.output ?? null
+    part.output ?? null,
+    part.changes
   )
   let additions = 0
   let deletions = 0
@@ -574,10 +554,11 @@ function describeMcp(
   base: ToolDescriptor
 ): ToolDescriptor {
   const identity = mcpIdentityOf(part)
-  // Cline's `use_mcp_tool` and codex-acp's live `{server, tool, arguments}`
-  // both wrap the call's own arguments; history keeps codex's bare. codex's
-  // envelope names the very server and tool the row is for — another tool
-  // taking those keys as its own arguments names someone else.
+  // Cline's `use_mcp_tool {server_name, tool_name, arguments}` and codex's
+  // `{server, tool, arguments}` both wrap the call's own arguments; history
+  // keeps codex's bare. An envelope counts only when it names the very server
+  // and tool the row is for — another tool taking those keys as its own
+  // arguments names someone else.
   const parsed = payload.parsed
   const codexEnvelope =
     parsed !== null &&
@@ -585,8 +566,15 @@ function describeMcp(
     identity !== null &&
     String(parsed.server).trim() === identity.server &&
     String(parsed.tool).trim() === identity.tool
+  const clineEnvelope =
+    parsed !== null &&
+    identity !== null &&
+    typeof parsed.server_name === "string" &&
+    typeof parsed.tool_name === "string" &&
+    parsed.server_name.trim() === identity.server &&
+    parsed.tool_name.trim() === identity.tool
   const clineArgs =
-    parsed && (normalizeToolName(part.toolName) === "tool" || codexEnvelope)
+    parsed && (clineEnvelope || codexEnvelope)
       ? (parsed.arguments ?? (codexEnvelope ? {} : null))
       : null
   const argsSource =
@@ -611,9 +599,9 @@ function describeMcp(
 
 function genericName(part: AdaptedToolCallPart, normalized: string): string {
   const lower = normalized.toLowerCase()
-  // `tool` / `task` are catch-all normalizations; the raw name says more.
+  // `tool` / `task` / `lsp` are catch-all names; the native name says more.
   if (lower === "tool" || lower === "task" || lower === "lsp") {
-    return part.toolName.trim() || normalized
+    return part.nativeName?.trim() || part.toolName.trim() || normalized
   }
   return normalized
 }
@@ -657,7 +645,7 @@ function describeUncached(part: AdaptedToolCallPart): ToolDescriptor {
   const status = toolCallStatus(part)
   const base = {
     ...emptyDescriptor(kind, toolName, status),
-    approval: approvalFromMeta(part.meta),
+    approval: approvalFromItem(part.approval),
   }
   const payload = payloadOf(part)
 
@@ -679,7 +667,9 @@ function describeUncached(part: AdaptedToolCallPart): ToolDescriptor {
       return { ...base, detail: ms === null ? null : formatSpan(ms) }
     }
     case "read": {
-      const path = filePathOf(payload)
+      // A read whose input names no path (some agents only send the
+      // structured locations) still points at the file it read.
+      const path = filePathOf(payload) ?? part.locations?.[0]?.path ?? null
       return {
         ...base,
         target: path ? pathTarget(path) : null,
@@ -739,10 +729,8 @@ function describeUncached(part: AdaptedToolCallPart): ToolDescriptor {
       const query = payload.field("query")
       return { ...base, target: query ? textTarget(query, 60) : null }
     }
-    case "memory": {
-      const title = extractClaudeCodeMetaTitle(part.meta)
-      return { ...base, detail: title }
-    }
+    case "memory":
+      return { ...base, detail: part.displayTitle ?? null }
     case "edit":
       return describeEdit(part, base)
     case "mcp":
@@ -751,10 +739,7 @@ function describeUncached(part: AdaptedToolCallPart): ToolDescriptor {
       // OpenCode 2's skill tool takes the skill as `id`
       // (packages/core/src/tool/plugin/skill.ts, 2.2.0).
       const name =
-        extractClaudeCodeSkillName(part.meta) ??
-        payload.field("skill") ??
-        payload.field("name") ??
-        payload.field("id")
+        payload.field("skill") ?? payload.field("name") ?? payload.field("id")
       return { ...base, target: name ? { text: name } : null }
     }
     case "todo":
@@ -770,8 +755,7 @@ function describeUncached(part: AdaptedToolCallPart): ToolDescriptor {
     case "generic": {
       const name = genericName(part, toolName)
       const detail =
-        firstMeaningfulArgument(payload.parsed) ??
-        extractClaudeCodeMetaTitle(part.meta)
+        firstMeaningfulArgument(payload.parsed) ?? part.displayTitle ?? null
       return {
         ...base,
         target: { text: name },

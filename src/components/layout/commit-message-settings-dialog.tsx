@@ -14,6 +14,11 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import {
+  AgentInstanceRow,
+  instanceOf,
+  reconcileInstancePick,
+} from "@/components/agents/instance-picker"
+import {
   AgentSelect,
   OptionBlock,
   RequiredOptionRow,
@@ -58,6 +63,7 @@ import {
   setCommitMessageSettings,
   setPrTextSettings,
 } from "@/lib/api"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import type {
@@ -345,9 +351,15 @@ function CommitMessageSettingsBody({
   // Folder scope only: whether the folder follows the global settings or has
   // its own — seeded from what is saved.
   const [source, setSource] = useState<"global" | "custom">("custom")
+  // The form of a folder with no settings of its own, seeded from the global
+  // ones: nothing is saved for it that a save could leave as it is.
+  const [seededFromGlobal, setSeededFromGlobal] = useState(false)
   // Whether a specific agent writes the messages; off follows the session.
   const [pinned, setPinned] = useState(false)
   const [agentType, setAgentType] = useState<AgentType | null>(null)
+  // The account picked here — another agent's default once the agent is
+  // changed — or `null` for the one saved, which a save then leaves out.
+  const [instancePick, setInstancePick] = useState<AgentInstanceId | null>(null)
   const [selection, setSelection] =
     useState<AssistantSelection>(EMPTY_SELECTION)
   /** The user changed the agent or any option. */
@@ -379,6 +391,7 @@ function CommitMessageSettingsBody({
         }
         setLoaded(settings)
         setSource(isGlobal || own != null ? "custom" : "global")
+        setSeededFromGlobal(!isGlobal && own == null)
         setPinned(settings.agent != null)
         setAgentType(settings.agent?.agent_type ?? null)
         setSelection(selectionFromOptions(settings.agent?.agent_options))
@@ -403,6 +416,8 @@ function CommitMessageSettingsBody({
   // agent's options cannot be read.
   const savedAgent: AssistantAgentConfig | null =
     loaded?.agent && loaded.agent.agent_type === agentType ? loaded.agent : null
+  const pendingInstance =
+    agentType === null ? null : reconcileInstancePick(agentType, instancePick)
   const agentInfo = agents.find((a) => a.agent_type === agentType) ?? null
   // The saved agent can no longer run here: keep it, show what was saved.
   const agentUnavailable =
@@ -461,6 +476,8 @@ function CommitMessageSettingsBody({
   const pickAgent = (next: AgentType) => {
     if (next === agentType) return
     setAgentType(next)
+    // Another agent starts on its default account: the bare kind says so.
+    setInstancePick(next)
     setAgentTouched(true)
     // Every option is the new agent's to pick from scratch.
     setSelection(EMPTY_SELECTION)
@@ -485,6 +502,14 @@ function CommitMessageSettingsBody({
     </OptionBlock>
   )
 
+  /** `agent` on the account to save it with: named once picked here, or when
+   *  the folder has no account saved to keep; else left as it is. */
+  const onAccount = (agent: AssistantAgentConfig): AssistantAgentConfig => {
+    const account =
+      pendingInstance ?? (seededFromGlobal ? savedAgent?.agent_instance : null)
+    return account ? { ...agent, agent_instance: account } : agent
+  }
+
   /** The agent the save stores, or a reason it can't be saved yet. */
   const agentToSave = ():
     | { ok: true; agent: AssistantAgentConfig | null }
@@ -504,14 +529,16 @@ function CommitMessageSettingsBody({
       }
       return {
         ok: true,
-        agent: buildAgentConfig({
-          agentType,
-          agentLabel: getAgentLabel(agentType) ?? agentType,
-          rows: gate.rows,
-          selection,
-          modeLabel: tm("modeLabel"),
-          booleanLabels,
-        }),
+        agent: onAccount(
+          buildAgentConfig({
+            agentType,
+            agentLabel: getAgentLabel(agentType) ?? agentType,
+            rows: gate.rows,
+            selection,
+            modeLabel: tm("modeLabel"),
+            booleanLabels,
+          })
+        ),
       }
     }
     if (
@@ -523,7 +550,7 @@ function CommitMessageSettingsBody({
     ) {
       // The options cannot be checked right now and were not touched: the
       // rest saves, the saved selection stays as it was.
-      return { ok: true, agent: savedAgent }
+      return { ok: true, agent: onAccount(savedAgent) }
     }
     setSubmitError(
       gate.kind === "error"
@@ -704,6 +731,17 @@ function CommitMessageSettingsBody({
                         />
                       }
                     />
+                    {agentType !== null ? (
+                      <AgentInstanceRow
+                        kind={agentType}
+                        value={instanceOf(
+                          agentType,
+                          pendingInstance ?? savedAgent?.agent_instance
+                        )}
+                        onChange={setInstancePick}
+                        disabled={saving}
+                      />
+                    ) : null}
                     {agentType !== null ? (
                       <RequiredOptionsSection
                         gate={gate}

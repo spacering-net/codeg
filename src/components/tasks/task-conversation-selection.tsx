@@ -3,6 +3,11 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { MessageSquareShare } from "lucide-react"
+import {
+  AgentInstanceLabel,
+  isDefaultInstance,
+  useAgentInstanceChoices,
+} from "@/components/agents/instance-picker"
 import { Button } from "@/components/ui/button"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { toErrorMessage } from "@/lib/app-error"
@@ -77,6 +82,16 @@ export function TaskConversationSelection({
     }
   }
 
+  // The account it runs on, named only when it is not the agent's default.
+  const accounts = useAgentInstanceChoices(
+    selection?.agent_type ?? null,
+    selection?.agent_instance
+  )
+  const account =
+    accounts.shown && !isDefaultInstance(accounts.selected)
+      ? accounts.options.find((choice) => choice.id === accounts.selected)
+      : undefined
+
   const entries = selection ? Object.entries(selection.config_values) : []
 
   return (
@@ -113,6 +128,9 @@ export function TaskConversationSelection({
           <span className="font-medium">
             {getAgentLabel(selection.agent_type) ?? selection.agent_type}
           </span>
+          {account ? (
+            <AgentInstanceLabel choice={account} className="text-xs" />
+          ) : null}
           {entries.length === 0 ? (
             <span className="text-xs text-muted-foreground">
               {t("conversationSelectionEmpty")}

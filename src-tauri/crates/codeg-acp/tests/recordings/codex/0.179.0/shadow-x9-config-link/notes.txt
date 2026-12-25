@@ -1,0 +1,4 @@
+write without filePath ok {"status": "ok", "version": "sha256:6c49938691f545b68cef7ed18908c919a24afd88f48763777ed4f309dd7bf284", "filePath": "/NDLIVE/home-shadow/shadow-S/config.toml", "overriddenMetadata": null} S/config.toml islink True base has key True
+write with filePath=realpath(base) ok {"status": "ok", "version": "sha256:ecbfa0dff34cf934bed844958caa758940a23f62979b8f35365eccfafd679d5f", "filePath": "/NDLIVE/home-shadow/codex-home/config.toml", "overriddenMetadata": null} S/config.toml islink True base has key True
+implicit trust write from S ok S/config.toml islink True base has ws-x9 trust True
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-42-21-01a29868-e6ba-7cc2-95cc-fbf05faa6ab8.jsonl']

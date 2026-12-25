@@ -8,7 +8,13 @@
  * through that round trip and pin where it lands: the user's own last pick,
  * then the binding saved on the agent, and only then the head.
  */
-import { render, screen, waitFor, within } from "@testing-library/react"
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -40,6 +46,20 @@ vi.mock("next/navigation", () => {
   const params = new URLSearchParams()
   return { useSearchParams: () => params }
 })
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 
 function claudeAgent(overrides: Partial<AcpAgentInfo> = {}): AcpAgentInfo {
   return {
@@ -51,8 +71,8 @@ function claudeAgent(overrides: Partial<AcpAgentInfo> = {}): AcpAgentInfo {
     name: "Claude Code",
     description: "",
     available: true,
-    distribution_type: "npx",
-    is_acp_adapter: true,
+    distribution_type: "native",
+    is_acp_adapter: false,
     custom_source: null,
     enabled: true,
     sort_order: 0,
@@ -153,6 +173,10 @@ async function expectBoundTo(letter: string) {
 async function openPanel(agent: AcpAgentInfo) {
   vi.mocked(acpListAgents).mockResolvedValue([agent])
   renderPanel()
+  // The native config lives in Advanced, folded until opened.
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Advanced", expanded: false })
+  )
   await screen.findByText("Native JSON Config", { selector: "label" })
 }
 
@@ -178,7 +202,9 @@ describe("AcpAgentSettings — provider rebind across an auth-mode round trip", 
     await expectBoundTo("B")
 
     await user.click(
-      screen.getByRole("button", { name: "Save Config Management" })
+      screen.getByRole("button", {
+        name: enMessages.AcpAgentSettings.saveBar.save,
+      })
     )
     await waitFor(() => expect(acpUpdateAgentConfig).toHaveBeenCalledTimes(1))
     expect(acpUpdateAgentEnv).toHaveBeenCalledTimes(1)
@@ -237,7 +263,9 @@ describe("AcpAgentSettings — provider rebind across an auth-mode round trip", 
     expect(JSON.parse(config.value).env.ANTHROPIC_MODEL).toBe("glm-5.2")
 
     await user.click(
-      screen.getByRole("button", { name: "Save Config Management" })
+      screen.getByRole("button", {
+        name: enMessages.AcpAgentSettings.saveBar.save,
+      })
     )
     await waitFor(() => expect(acpUpdateAgentEnv).toHaveBeenCalledTimes(1))
     expect(acpUpdateAgentEnv).toHaveBeenCalledWith(

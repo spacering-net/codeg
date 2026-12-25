@@ -1,6 +1,7 @@
 //! Codex's limits through its own app-server — `account/read`, then
-//! `account/rateLimits/read` — run from the codex codeg's sessions use, which
-//! reads (and itself refreshes) its login wherever it keeps it (t3code
+//! `account/rateLimits/read` — run from the codex the account's sessions use,
+//! started as they are (its home, env and provider arguments), which reads
+//! (and itself refreshes) its login wherever it keeps it (t3code
 //! `codexUsageLimits.ts`, orca `codex-rpc-rate-limit-probe.ts`).
 //!
 //! When the app-server cannot even be asked — it does not start, or fails
@@ -10,16 +11,18 @@
 //! only spend the same budget twice.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::AgentInstanceId;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::Instant;
 
+use crate::acp::native_cli;
 use crate::models::agent::AgentType;
 use crate::usage_limits::http;
 use crate::usage_limits::model::{
@@ -44,23 +47,40 @@ const MONTH_MINS: f64 = 43_200.0;
 /// `codex-rate-limit-window-classification.ts`).
 const DURATION_TOLERANCE_MINS: f64 = 1.0;
 
-/// One `CODEX_HOME`.
+/// One `CODEX_HOME`, and how to start the codex that reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexLocation {
+    /// The account whose `codex` is started.
+    pub instance: AgentInstanceId,
     pub home: PathBuf,
-    /// The agent's env overrides, for the app-server it starts.
+    /// The account's env overrides, for the app-server it starts.
     pub overrides: BTreeMap<String, String>,
+    /// The arguments the account adds: a shadow home keeps its login in a
+    /// file and picks its provider with them.
+    pub args: Vec<String>,
 }
 
 impl CodexLocation {
+    /// The default account's location under `env`.
     pub fn from_env(env: &EffectiveEnv) -> Option<Self> {
         Some(Self {
+            instance: AgentInstanceId::default_for(AgentType::Codex),
             home: crate::acp::file_system_runtime::agent_home_dir(
                 AgentType::Codex,
                 env.overrides(),
             )?,
             overrides: env.overrides().clone(),
+            args: Vec::new(),
         })
+    }
+
+    /// Read by `instance`'s codex, started with `args`.
+    pub fn launched_as(self, instance: &AgentInstanceId, args: &[String]) -> Self {
+        Self {
+            instance: instance.clone(),
+            args: args.to_vec(),
+            ..self
+        }
     }
 
     pub fn report_id(&self) -> String {
@@ -140,7 +160,7 @@ pub async fn current_fingerprint(location: &CodexLocation) -> Option<String> {
         .map(|auth| auth.fingerprint())
 }
 
-async fn read_auth_file(home: &std::path::Path) -> Option<AuthFile> {
+async fn read_auth_file(home: &Path) -> Option<AuthFile> {
     let raw = tokio::fs::read_to_string(home.join("auth.json"))
         .await
         .ok()?;
@@ -148,11 +168,21 @@ async fn read_auth_file(home: &std::path::Path) -> Option<AuthFile> {
 }
 
 pub async fn fetch(location: &CodexLocation, now: DateTime<Utc>) -> Attempt {
+    let program = native_cli::program_of(&location.instance).await;
+    fetch_with(program.as_deref(), location, now).await
+}
+
+/// [`fetch`] through the codex at `program`; `None` when none is installed.
+async fn fetch_with(
+    program: Option<&Path>,
+    location: &CodexLocation,
+    now: DateTime<Utc>,
+) -> Attempt {
     let auth = read_auth_file(&location.home).await;
     // In the keyring the login cannot be seen, so nothing ties old figures to
     // it: `None` keeps none on a failure (plan §5.3).
     let fingerprint = auth.as_ref().map(AuthFile::fingerprint);
-    let result = match app_server(location).await {
+    let result = match app_server(program, location).await {
         Ok(fetched) => Ok(fetched),
         Err(RpcOutcome::Answered(failure)) => Err(failure),
         Err(RpcOutcome::NotAsked(reason)) => {
@@ -246,31 +276,10 @@ fn rpc_error(message: &Value) -> Option<String> {
     )
 }
 
-/// The codex-acp wrapper Codeg's sessions run, found the way a session's
-/// launch finds it; without one, the user's own `codex`.
-async fn codex_program() -> Option<(PathBuf, &'static [&'static str])> {
-    use crate::acp::registry::{self, AgentDistribution};
-    use crate::commands::acp::{resolve_npx_command_for, resolve_vendor_cli};
-
-    if let AgentDistribution::Npx { cmd, .. } =
-        registry::get_agent_meta(AgentType::Codex).distribution
-    {
-        if let Some(wrapper) = resolve_npx_command_for(AgentType::Codex, cmd).await {
-            // codex-acp runs the codex it bundles behind `cli`.
-            return Some((wrapper, &["cli"]));
-        }
-    }
-    let relation = registry::acp_adapter_relation(AgentType::Codex)?;
-    let native = resolve_vendor_cli(relation.native_cmd, relation.extra_dirs).await?;
-    Some((native, &[]))
-}
-
-async fn spawn(location: &CodexLocation) -> Result<Rpc, String> {
-    let (program, prefix) = codex_program()
-        .await
-        .ok_or_else(|| "Codex is not installed".to_string())?;
-    let mut command = crate::process::tokio_command(&program);
-    command.args(prefix).arg("app-server");
+async fn spawn(program: Option<&Path>, location: &CodexLocation) -> Result<Rpc, String> {
+    let program = program.ok_or("Codex is not installed")?;
+    let mut command = crate::process::tokio_command(program);
+    command.arg("app-server").args(&location.args);
     for (key, value) in &location.overrides {
         if value.is_empty() {
             command.env_remove(key);
@@ -324,8 +333,11 @@ async fn spawn(location: &CodexLocation) -> Result<Rpc, String> {
     })
 }
 
-async fn app_server(location: &CodexLocation) -> Result<Fetched, RpcOutcome> {
-    let mut rpc = spawn(location).await.map_err(RpcOutcome::NotAsked)?;
+async fn app_server(
+    program: Option<&Path>,
+    location: &CodexLocation,
+) -> Result<Fetched, RpcOutcome> {
+    let mut rpc = spawn(program, location).await.map_err(RpcOutcome::NotAsked)?;
     let outcome = converse(&mut rpc).await;
     let _ = rpc.child.kill().await;
     outcome
@@ -532,103 +544,6 @@ pub fn parse_rate_limits(result: &Value) -> UsageFigures {
     }
 }
 
-/// The windows of an ACP `quota/status_update` from codex-acp 2.14.0 (#865):
-/// `{pools: [{poolId, label?, state?, meters: [{meterId, usedPercent?,
-/// window?, resetsAt?, status?, used?, limit?, …}]}]}`, the shape
-/// claude-agent-acp sends (see `claude::quota_windows`).
-///
-/// The adapter builds it from codex's rate-limit snapshots
-/// (`src/AccountQuota.ts`): a pool per rate-limit bucket, named by the
-/// bucket's `limitId`, with the meters `primary` and `secondary` (window as an
-/// ISO 8601 duration, `PT5H` / `P7D`, reset as an RFC 3339 time), and a
-/// `credits` pool whose `spend_cap` meter is the monthly spend limit
-/// (`used` / `limit`). As in [`parse_rate_limits`], only the `codex` bucket is
-/// the account's allowance — another is a model's own — and the windows go by
-/// their length; a meter without one is left to the read. The credit balance
-/// has no window and is left to the read too.
-pub fn quota_windows(status: &Value) -> Vec<UsageWindow> {
-    let mut windows = Vec::new();
-    let pools = status
-        .get("pools")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let pool = |id: &str| {
-        pools
-            .iter()
-            .find(|pool| pool.get("poolId").and_then(Value::as_str) == Some(id))
-    };
-    let meters = |pool: &Value| {
-        pool.get("meters")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
-    if let Some(codex) = pool("codex") {
-        let meters = meters(codex);
-        for slot in ["primary", "secondary"] {
-            let Some(meter) = meters
-                .iter()
-                .find(|meter| meter.get("meterId").and_then(Value::as_str) == Some(slot))
-            else {
-                continue;
-            };
-            let Some(used) = number(meter.get("usedPercent")) else {
-                continue;
-            };
-            // Without a length the slot alone does not say the period: a
-            // Free / Go plan's primary is monthly, and the push names no plan.
-            // The read, which knows the plan, fills that one in.
-            let Some(mins) = meter
-                .get("window")
-                .and_then(Value::as_str)
-                .and_then(iso_duration_mins)
-            else {
-                continue;
-            };
-            let window =
-                window_from_slot(slot, used, Some(mins), time(meter.get("resetsAt")), None);
-            push_unique(&mut windows, window, slot);
-        }
-    }
-    if let Some(credits) = pool("credits") {
-        let cap = meters(credits)
-            .into_iter()
-            .find(|meter| meter.get("meterId").and_then(Value::as_str) == Some("spend_cap"));
-        if let Some(cap) = cap {
-            let used = match (number(cap.get("used")), number(cap.get("limit"))) {
-                (Some(used), Some(limit)) if limit > 0.0 => Some(used / limit * 100.0),
-                _ => None,
-            };
-            let used = match (used, cap.get("status").and_then(Value::as_str)) {
-                (Some(used), Some("exceeded")) => Some(used.max(100.0)),
-                (None, Some("exceeded")) => Some(100.0),
-                (used, _) => used,
-            };
-            if let Some(used) = used {
-                windows.push(spend_window(used, time(cap.get("resetsAt"))));
-            }
-        }
-    }
-    windows
-}
-
-/// Minutes in the ISO 8601 durations the adapter writes for a window length:
-/// whole days (`P7D`), hours (`PT5H`) or minutes (`PT90M`).
-fn iso_duration_mins(text: &str) -> Option<f64> {
-    let (unit_mins, digits) = if let Some(rest) = text.strip_prefix("PT") {
-        if let Some(hours) = rest.strip_suffix('H') {
-            (60.0, hours)
-        } else {
-            (1.0, rest.strip_suffix('M')?)
-        }
-    } else {
-        (1440.0, text.strip_prefix('P')?.strip_suffix('D')?)
-    };
-    let count: u32 = digits.parse().ok()?;
-    (count > 0).then(|| f64::from(count) * unit_mins)
-}
-
 fn spend_window(used: f64, resets_at: Option<DateTime<Utc>>) -> UsageWindow {
     UsageWindow {
         id: "monthly_spend".into(),
@@ -757,73 +672,6 @@ mod tests {
         serde_json::from_str(raw).unwrap()
     }
 
-    /// A `quota/status_update` as codex-acp 2.14.1 builds it for a Plus plan
-    /// with a monthly spend limit: the `codex` pool's two windows by their
-    /// length, a model's bucket left out, the spend cap as a share.
-    #[test]
-    fn a_quota_update_maps_onto_the_reads_windows() {
-        let status = json!({"pools": [
-            {"poolId": "codex", "state": "available", "meters": [
-                {"meterId": "primary", "usedPercent": 42, "window": "PT5H",
-                 "resetsAt": "2026-12-14T18:00:00.000Z"},
-                {"meterId": "secondary", "usedPercent": 7, "window": "P7D",
-                 "resetsAt": "2026-12-20T00:00:00.000Z"}
-            ]},
-            {"poolId": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "meters": [
-                {"meterId": "primary", "usedPercent": 99, "window": "PT5H"}
-            ]},
-            {"poolId": "credits", "label": "Credits", "state": "available", "meters": [
-                {"meterId": "balance", "unit": "credits", "remaining": 12.5},
-                {"meterId": "spend_cap", "label": "Monthly spend limit", "window": "P1M",
-                 "unit": "USD", "used": 25, "limit": 100,
-                 "resetsAt": "2027-01-01T00:00:00.000Z"}
-            ]}
-        ]});
-        let windows = quota_windows(&status);
-        let seen: Vec<(&str, f64, Option<u32>)> = windows
-            .iter()
-            .map(|w| (w.id.as_str(), w.used_percent, w.duration_mins))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("five_hour", 42.0, Some(300)),
-                ("weekly", 7.0, Some(10_080)),
-                ("monthly_spend", 25.0, None)
-            ]
-        );
-        assert_eq!(
-            windows[0].resets_at,
-            DateTime::parse_from_rfc3339("2026-12-14T18:00:00Z")
-                .ok()
-                .map(|t| t.with_timezone(&Utc))
-        );
-        // A spent cap is spent whatever the figures say.
-        let spent = json!({"pools": [{"poolId": "credits", "meters": [
-            {"meterId": "spend_cap", "status": "exceeded", "unit": "USD"}
-        ]}]});
-        assert_eq!(quota_windows(&spent)[0].used_percent, 100.0);
-        // A meter with no length is left to the read, which knows the plan.
-        let unlengthed = json!({"pools": [{"poolId": "codex", "meters": [
-            {"meterId": "primary", "usedPercent": 10}
-        ]}]});
-        assert!(quota_windows(&unlengthed).is_empty());
-        // A provider with no rate limits pushes an empty `codex` pool.
-        let empty = json!({"pools": [{"poolId": "codex", "meters": []}]});
-        assert!(quota_windows(&empty).is_empty());
-        assert!(quota_windows(&json!({})).is_empty());
-    }
-
-    #[test]
-    fn iso_durations_read_as_minutes() {
-        assert_eq!(iso_duration_mins("PT5H"), Some(300.0));
-        assert_eq!(iso_duration_mins("P7D"), Some(10_080.0));
-        assert_eq!(iso_duration_mins("PT90M"), Some(90.0));
-        assert_eq!(iso_duration_mins("P1M"), None);
-        assert_eq!(iso_duration_mins("PT0H"), None);
-        assert_eq!(iso_duration_mins("5h"), None);
-    }
-
     #[test]
     fn the_codex_bucket_is_read_and_windows_go_by_length() {
         let figures = parse_rate_limits(&fixture("rate_limits"));
@@ -926,15 +774,76 @@ mod tests {
         assert_eq!(api_key.access_token, None);
     }
 
+    fn location_at(home: &Path) -> CodexLocation {
+        CodexLocation {
+            instance: AgentInstanceId::default_for(AgentType::Codex),
+            home: home.to_path_buf(),
+            overrides: BTreeMap::from([("CODEX_HOME".to_string(), home.display().to_string())]),
+            args: Vec::new(),
+        }
+    }
+
+    /// The account's own codex is started as its sessions are: `app-server`,
+    /// its provider arguments, its home.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_limits_are_read_through_the_accounts_native_codex() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let program = dir.path().join("codex");
+        crate::process::write_test_script(
+            &program,
+            r#"#!/bin/sh
+printf '%s|%s\n' "$*" "$CODEX_HOME" > "${0%/*}/started"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}';;
+    *'"method":"account/read"'*)
+      echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"a@example.com","planType":"plus"}}}';;
+    *'"method":"account/rateLimits/read"'*)
+      echo '{"id":3,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":42,"windowDurationMins":300,"resetsAt":1800000000}}}}';;
+  esac
+done
+"#,
+        );
+        let store = "cli_auth_credentials_store=\"file\"";
+        let location = location_at(&home).launched_as(
+            &"codex@work".parse().unwrap(),
+            &["-c".to_string(), store.to_string()],
+        );
+        assert_eq!(location.instance.to_string(), "codex@work");
+
+        let attempt = fetch_with(Some(&program), &location, Utc::now()).await;
+        let fetched = attempt.result.expect("the fake codex answers");
+        assert_eq!(fetched.account_label.as_deref(), Some("a@example.com"));
+        assert_eq!(fetched.figures.windows.len(), 1);
+        assert_eq!(fetched.figures.windows[0].used_percent, 42.0);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("started")).unwrap(),
+            format!("app-server -c {store}|{}\n", home.display())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_codex_that_is_not_installed_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        // No token in a file either, so nothing else can be asked.
+        let attempt = fetch_with(None, &location_at(dir.path()), Utc::now()).await;
+        assert_eq!(attempt.fingerprint, None);
+        let failure = attempt.result.unwrap_err();
+        assert!(
+            format!("{failure:?}").contains("Codex is not installed"),
+            "{failure:?}"
+        );
+    }
+
     /// What a quota push is checked against: the login in `auth.json` now,
     /// so a session whose account was switched under it stops matching.
     #[tokio::test]
     async fn the_current_fingerprint_follows_the_auth_file() {
         let dir = tempfile::tempdir().unwrap();
-        let location = CodexLocation {
-            home: dir.path().to_path_buf(),
-            overrides: BTreeMap::new(),
-        };
+        let location = location_at(dir.path());
         // Kept in the keyring (or signed out): no login to tie figures to.
         assert_eq!(current_fingerprint(&location).await, None);
         let a = r#"{"tokens":{"access_token":"a","account_id":"ws-a"}}"#;

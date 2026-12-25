@@ -136,9 +136,6 @@ function snapshot(eventSeq: number): LiveSessionSnapshot {
     folder_id: 2,
     status: "prompting",
     external_id: null,
-    live_message: null,
-    active_tool_calls: [],
-    pending_permission: null,
     modes: null,
     current_mode: null,
     config_options: null,
@@ -153,10 +150,11 @@ function snapshot(eventSeq: number): LiveSessionSnapshot {
 
 function envelope(seq: number): EventEnvelope {
   return {
-    type: "content_delta",
+    type: "usage_update",
     connection_id: "agent-connection",
     seq,
-    text: `chunk ${seq}`,
+    used: seq,
+    size: 100,
   }
 }
 

@@ -1,0 +1,181 @@
+import {
+  type SessionCapabilities,
+  parseSessionCapabilities,
+} from "./capabilities"
+import { STOP_REASONS, type StopReason, type TurnOrigin } from "./event"
+import { type Failure, normalizeFailure } from "./failure"
+import { type JsonObject, isRecord, oneOf } from "./guards"
+import type { CredentialBinding, ItemId, TurnId } from "./ids"
+import type { AgentInstanceId } from "./instance"
+import { type Item, parseItem } from "./item"
+import { type ConfigOption, parseConfigOption } from "./option"
+import { type AgentRequest, parseRequest } from "./request"
+import type {
+  ContextUsage,
+  RelayStatus,
+  RemoteControl,
+  RetryStatus,
+  SlashCommand,
+} from "./session"
+
+/** The most recent turns a `TranscriptSnapshot` carries. */
+export const TRANSCRIPT_TAIL_TURNS = 120
+
+/** The turns a client asks for per older page. */
+export const TRANSCRIPT_PAGE_TURNS = 120
+
+/**
+ * A session's transcript as a client first loads it: the most recent logical
+ * turns and their items (items from before the first turn count with it),
+ * every open request, and the session state. Live events after `seq` apply on
+ * top; `older` pages back through `TranscriptPage`s.
+ */
+export interface TranscriptSnapshot {
+  /** The `seq` of the last event applied. */
+  seq: number
+  /** The window's turns, oldest first. */
+  turns?: TurnSummary[]
+  /** The window's items in transcript order. */
+  items?: Item[]
+  /**
+   * Finished tool calls among `items` whose bulky payload (input, streamed
+   * input, output, file changes, locations, `extra`) was left out to keep the
+   * message within the wire budget.
+   */
+  trimmed?: ItemId[]
+  /** Every open request, oldest first (not windowed). */
+  open_requests?: AgentRequest[]
+  session: SessionView
+  /** Where the page before the window ends; absent at the first turn. */
+  older?: OlderCursor
+}
+
+/** A page of turns before a window or an earlier page. */
+export interface TranscriptPage {
+  /** The `seq` of the last event applied when the page was cut. */
+  seq: number
+  turns?: TurnSummary[]
+  items?: Item[]
+  /** As `TranscriptSnapshot.trimmed`, for this page. */
+  trimmed?: ItemId[]
+  /** Where the page before this one ends; absent at the first turn. */
+  older?: OlderCursor
+}
+
+/** One logical turn and how it ended. */
+export interface TurnSummary {
+  turn_id: TurnId
+  /** The latest attempt (a usage-limit relay starts the next one). */
+  attempt: number
+  /** Absent means `prompt`. */
+  origin?: TurnOrigin
+  /** How the turn ended; absent while it runs. */
+  stop_reason?: StopReason
+  failure?: Failure
+}
+
+/**
+ * Session state outside the transcript: every `session.patch` applied in
+ * order. A field never reported, or cleared, is absent.
+ */
+export interface SessionView {
+  session_id?: string
+  title?: string
+  /** The option catalog; an empty list differs from never reported. */
+  options?: ConfigOption[]
+  /** The slash commands; an empty list differs from never reported. */
+  commands?: SlashCommand[]
+  capabilities?: SessionCapabilities
+  context_usage?: ContextUsage
+  credential_binding?: CredentialBinding
+  instance?: AgentInstanceId
+  relay?: RelayStatus
+  retry?: RetryStatus
+  prompt_suggestion?: string
+  remote_control?: RemoteControl
+  config_stale?: boolean
+}
+
+/**
+ * The turns before a window or page: how many, and a fingerprint of their
+ * ids. Clients pass it back as it came; a server that answers it as stale has
+ * changed those turns, and the client reloads the snapshot.
+ */
+export interface OlderCursor {
+  before: number
+  prefix_hash: string
+  /** How many of the user's messages those turns show, which the message
+   *  navigator counts without loading them; absent for none. */
+  user_messages?: number
+}
+
+/**
+ * A snapshot with its turns, items, requests and session normalized; `null`
+ * when `value` isn't one.
+ */
+export function parseTranscriptSnapshot(
+  value: unknown
+): TranscriptSnapshot | null {
+  if (!isRecord(value) || typeof value.seq !== "number") return null
+  const snapshot: TranscriptSnapshot = {
+    ...(value as unknown as TranscriptSnapshot),
+    ...parseWindow(value),
+    session: parseSessionView(value.session),
+  }
+  if (Array.isArray(value.open_requests)) {
+    snapshot.open_requests = value.open_requests
+      .map(parseRequest)
+      .filter((request): request is AgentRequest => request !== null)
+  }
+  return snapshot
+}
+
+/**
+ * A page with its turns and items normalized; `null` when `value` isn't one.
+ */
+export function parseTranscriptPage(value: unknown): TranscriptPage | null {
+  if (!isRecord(value) || typeof value.seq !== "number") return null
+  return { ...(value as unknown as TranscriptPage), ...parseWindow(value) }
+}
+
+/** The turns and items of a snapshot or a page. */
+type TurnWindow = Pick<TranscriptPage, "turns" | "items">
+
+/** `value`'s turns and items, normalized when present. */
+function parseWindow(value: JsonObject): TurnWindow {
+  const parts: TurnWindow = {}
+  if (Array.isArray(value.turns)) {
+    parts.turns = value.turns.map(parseTurnSummary)
+  }
+  if (Array.isArray(value.items)) {
+    parts.items = value.items
+      .map(parseItem)
+      .filter((item): item is Item => item !== null)
+  }
+  return parts
+}
+
+function parseTurnSummary(value: unknown): TurnSummary {
+  const turn = value as TurnSummary
+  const next: TurnSummary = { ...turn }
+  if (turn.stop_reason !== undefined) {
+    next.stop_reason = oneOf(turn.stop_reason, STOP_REASONS, "other")
+  }
+  if (turn.failure) next.failure = normalizeFailure(turn.failure)
+  return next
+}
+
+/** A session view with its options and capabilities normalized. */
+function parseSessionView(value: unknown): SessionView {
+  if (!isRecord(value)) return {}
+  const view = { ...(value as unknown as SessionView) }
+  if (Array.isArray(value.options)) {
+    view.options = value.options
+      .map(parseConfigOption)
+      .filter((option): option is ConfigOption => option !== null)
+  }
+  if (value.capabilities !== undefined) {
+    view.capabilities = parseSessionCapabilities(value.capabilities)
+  }
+  return view
+}

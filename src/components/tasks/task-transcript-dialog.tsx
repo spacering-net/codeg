@@ -49,6 +49,7 @@ import {
 } from "@/components/ui/drawer"
 import { useAcpActions } from "@/contexts/acp-connections-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { agentPickKind } from "@/lib/agent-pick"
 import { getFolderConversation, workTaskEvents } from "@/lib/api"
 import { FOLLOW_UP_SCENARIOS } from "@/lib/task-follow-up"
 import {
@@ -138,7 +139,10 @@ function TaskAgentResolver({
   headerActions?: ReactNode
 }) {
   const folders = useAppWorkspaceStore((s) => s.folders)
-  const override = task.config?.agent_type ?? null
+  // The agent alone: its account chooses no renderer.
+  const override = task.config?.agent_type
+    ? agentPickKind(task.config.agent_type)
+    : null
   const folderDefault =
     folders.find((f) => f.id === task.folder_id)?.default_agent_type ?? null
   const conversationId = task.conversation_id as number // gated by the host
@@ -350,7 +354,6 @@ function TaskTranscriptBody({
         conversationId={task.conversation_id as number}
         connectionId={attachId}
         agentType={agentType}
-        kickoffText={task.config?.display_text ?? null}
         userTurnHeader={userTurnHeader}
       />
       {/* Unfolded on demand rather than always there: the composer probes the

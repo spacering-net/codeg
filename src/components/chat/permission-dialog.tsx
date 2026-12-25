@@ -1,224 +1,305 @@
 "use client"
 
-import { useMemo } from "react"
+import { useCallback, useMemo, useRef } from "react"
 import { useTranslations } from "next-intl"
 import {
-  ShieldAlert,
-  Terminal,
-  ListTodo,
-  Compass,
+  ArrowRightLeft,
+  FilePlus,
   FileText,
+  FolderOpen,
   Globe,
-  GlobeLock,
+  ListChecks,
   Search,
-  KeyRound,
+  ShieldAlert,
+  ShieldQuestion,
+  Terminal,
+  Trash2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { CodeBlock } from "@/components/ai-elements/code-block"
 import { UnifiedDiffPreview } from "@/components/diff/unified-diff-preview"
 import { MessageResponse } from "@/components/ai-elements/message"
-import type { PendingPermission } from "@/contexts/acp-connections-context"
 import {
   BlockingCardCollapseButton,
   isPromiseLike,
   useBlockingCardCollapse,
   useBlockingCardResponse,
+  type BlockingCardResponseState,
 } from "@/components/chat/blocking-card-collapse"
+import type {
+  AgentRequest,
+  Item,
+  ItemId,
+  RequestAnswer,
+} from "@/lib/agent-contract"
 import { PermissionAnswerRefusedError } from "@/lib/extensions/acp-compat"
 import {
-  parsePermissionOptionChanges,
-  parsePermissionToolCall,
-  type PermissionChangeScope,
-  type PermissionOptionChange,
+  approvalView,
+  declineAnswer,
+  hasRejectOption,
+  optionAnswer,
+  toolPreview,
+  vocabularyOptions,
+  type ToolPreview,
 } from "@/lib/permission-request"
 import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
 import type { AgentType } from "@/lib/types"
-import { cn } from "@/lib/utils"
+import { selectTranscriptItem } from "@/stores/conversation-runtime/selectors"
+import { useConversationRuntimeStore } from "@/stores/conversation-runtime/store"
+
+/** How a card hands its answer to the host: a promise keeps the card's
+ *  buttons disabled until it settles (and for good once it resolves — the
+ *  card goes when the request is resolved or withdrawn); a rejection shows
+ *  inline with the buttons usable again, save a
+ *  `PermissionAnswerRefusedError`, which the host has already told the person
+ *  about. */
+export type RequestResponder = (
+  answer: RequestAnswer
+) => void | Promise<unknown>
+
+export interface RequestAnswerState {
+  state: BlockingCardResponseState
+  /** An answer is out, or went through: every control is disabled. */
+  sending: boolean
+  send: (answer: RequestAnswer) => void
+}
+
+/**
+ * Answering one request from a card. Never optimistic: a resolved answer
+ * leaves the card disabled until the store drops the request on
+ * `request.resolved` / `request.withdrawn` — the same for an
+ * `already_resolved` or `gone` outcome, which raises no error: someone else
+ * answered, or the request went away, and the card just goes.
+ */
+export function useRequestAnswer(
+  requestId: string | null,
+  onRespond: RequestResponder
+): RequestAnswerState {
+  const response = useBlockingCardResponse(requestId)
+  const { record } = response
+  // Synchronous guard against a double click before `sending` re-renders.
+  const inFlight = useRef<string | null>(null)
+  const sending = response.state === "sending"
+  const send = useCallback(
+    (answer: RequestAnswer) => {
+      if (!requestId || sending || inFlight.current === requestId) return
+      const result = onRespond(answer)
+      if (!isPromiseLike(result)) return
+      inFlight.current = requestId
+      record(requestId, "sending")
+      // A refusal (an extension still deciding) was already explained in a
+      // toast by the host, and the request is still open: the controls come
+      // back without a second, vaguer error under them.
+      result.then(undefined, (e: unknown) => {
+        if (inFlight.current === requestId) inFlight.current = null
+        record(
+          requestId,
+          e instanceof PermissionAnswerRefusedError ? "idle" : "failed"
+        )
+      })
+    },
+    [onRespond, record, requestId, sending]
+  )
+  return { state: response.state, sending, send }
+}
+
+/** The transcript item a request is about, read live from the store. */
+export function useRequestItem(
+  conversationId: number | null | undefined,
+  itemId: ItemId | undefined
+): Item | null {
+  return useConversationRuntimeStore((state) =>
+    conversationId != null && itemId
+      ? selectTranscriptItem(state, conversationId, itemId)
+      : null
+  )
+}
 
 interface PermissionDialogProps {
-  permission: PendingPermission | null
-  /**
-   * Answer the request. A host that returns a promise gets the in-flight
-   * state: the card stays open and its options wait until the promise
-   * settles, and a rejection shows inline with the options usable again —
-   * save a `PermissionAnswerRefusedError`, which the host has already told
-   * the person about: the options come back, with no inline error. A host
-   * that returns nothing keeps the card as it was: fire and forget.
-   */
-  onRespond: (requestId: string, optionId: string) => void | Promise<void>
+  /** An approval (any subject but `plan`, which has its own card) or an
+   *  `unknown` request; `null` renders nothing. */
+  request: AgentRequest | null
+  /** The conversation it is open in — where the tool call an approval is
+   *  about is read for the command, diff or arguments it shows. */
+  conversationId?: number | null
+  /** The tool call it is about, for a host that holds the call itself rather
+   *  than a conversation to read it from (an assistant's mirror card). */
+  item?: Item | null
+  onRespond: RequestResponder
+  /** Approvals waiting behind this one (only one shows at a time). */
+  queued?: number
   /**
    * Which agent asked. Only used to localise option labels an agent hardcodes
    * in one language (`deepseek-acp` ships Simplified Chinese with no locale
-   * switch); optional so a caller with no agent in scope keeps today's verbatim
-   * rendering.
+   * switch); optional so a caller with no agent in scope keeps the agent's
+   * own labels.
    */
   agentType?: AgentType | null
 }
 
-function formatKindLabel(kind: string, fallbackLabel: string): string {
-  const normalized = kind.replace(/_/g, " ").trim()
-  return normalized.length > 0 ? normalized : fallbackLabel
-}
-
-/**
- * i18n key naming how long a change lasts (see `PermissionChangeScope`).
- * `as const` keeps the literal key types `t()` requires; `satisfies` keeps the
- * map exhaustive as scopes are added.
- */
-const CHANGE_SCOPE_LABEL_KEYS = {
-  session: "changeScopeSession",
-  process: "changeScopeProcess",
-  user: "changeScopeUser",
-  project: "changeScopeProject",
-  project_local: "changeScopeProjectLocal",
-  persistent: "changeScopePersistent",
-} as const satisfies Record<PermissionChangeScope, string>
-
 export function PermissionDialog({
-  permission,
+  request,
+  conversationId,
+  item: givenItem,
   onRespond,
+  queued = 0,
   agentType,
 }: PermissionDialogProps) {
+  const requestId = request?.request_id ?? null
+  const answer = useRequestAnswer(requestId, onRespond)
+  const collapse = useBlockingCardCollapse(requestId, {
+    locked: answer.sending,
+  })
+  const storedItem = useRequestItem(conversationId, request?.item_id)
+  const item = givenItem ?? storedItem
+  if (!request) return null
+  if (request.type !== "approval") {
+    return <UnknownRequestCard answer={answer} queued={queued} />
+  }
+  return (
+    <ApprovalCard
+      request={request}
+      item={item}
+      answer={answer}
+      collapse={collapse}
+      queued={queued}
+      agentType={agentType}
+    />
+  )
+}
+
+function QueuedBadge({ queued }: { queued: number }) {
   const t = useTranslations("Folder.chat.permissionDialog")
+  // Only one card shows at a time, so without this the remaining approvals
+  // look like the agent has stopped responding.
+  if (queued <= 0) return null
+  return (
+    <Badge variant="secondary" className="text-3xs tabular-nums">
+      {t("queuedCount", { count: queued })}
+    </Badge>
+  )
+}
+
+function RespondFailed({ state }: { state: BlockingCardResponseState }) {
+  const t = useTranslations("Folder.chat.permissionDialog")
+  if (state !== "failed") return null
+  return (
+    <p role="alert" className="mt-2 text-xs text-destructive">
+      {t("respondFailed")}
+    </p>
+  )
+}
+
+/** A request this build can't show: what it is isn't known, so all it offers
+ *  is the decline every card has. */
+function UnknownRequestCard({
+  answer,
+  queued,
+}: {
+  answer: RequestAnswerState
+  queued: number
+}) {
+  const t = useTranslations("AgentRequests")
+  return (
+    <div
+      role="group"
+      aria-label={t("unknown.title")}
+      className="mx-4 mb-3 rounded-xl border border-border/70 bg-card/95 p-3 shadow-sm"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 space-y-1">
+          <div className="flex items-center gap-1.5 text-sm font-medium">
+            <ShieldQuestion className="h-4 w-4 shrink-0 text-amber-500" />
+            <span className="truncate">{t("unknown.title")}</span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t("unknown.description")}
+          </p>
+        </div>
+        <QueuedBadge queued={queued} />
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button
+          variant="outline"
+          disabled={answer.sending}
+          onClick={() => answer.send(declineAnswer())}
+        >
+          {t("decline")}
+        </Button>
+      </div>
+      <RespondFailed state={answer.state} />
+    </div>
+  )
+}
+
+function ApprovalCard({
+  request,
+  item,
+  answer,
+  collapse,
+  queued,
+  agentType,
+}: {
+  request: Extract<AgentRequest, { type: "approval" }>
+  item: Item | null
+  answer: RequestAnswerState
+  collapse: ReturnType<typeof useBlockingCardCollapse>
+  queued: number
+  agentType?: AgentType | null
+}) {
+  const t = useTranslations("Folder.chat.permissionDialog")
+  const tRequests = useTranslations("AgentRequests")
   const vocabulary = useAgentVocabulary(agentType)
-  const parsed = useMemo(
-    () => parsePermissionToolCall(permission?.tool_call),
-    [permission?.tool_call]
+  const view = useMemo(() => approvalView(request), [request])
+  const preview = useMemo(
+    () => (view.subject === "tool" ? toolPreview(item) : null),
+    [item, view.subject]
   )
-  // Both the grant list and the buttons below read this, so the two never
-  // disagree about what an option is called.
-  const options = useMemo(
-    () => vocabulary.permissionOptions(permission?.options ?? []),
-    [permission?.options, vocabulary]
-  )
-  // What each option would actually grant, keyed by option id. Empty for every
-  // agent that ships no option-level `_meta.permission` — which, on the pinned
-  // adapter versions, is ALL of them: codex dropped `changes[]` in 1.7.0 and
-  // claude in 0.73.0, both moving the grant text into the option name and the
-  // reason into a request-level block (hoisted onto the tool call by the
-  // backend, and read as `_meta.permission.title` below). Non-empty only for a
-  // user-pinned codex 1.1.8–1.6.2 or claude 0.64.1–0.72.0.
-  const optionChanges = useMemo(() => {
-    const out: Record<string, PermissionOptionChange[]> = {}
-    for (const opt of permission?.options ?? []) {
-      const changes = parsePermissionOptionChanges(opt.meta)
-      if (changes.length > 0) out[opt.option_id] = changes
+  // The agent's own labels, localized where the vocabulary knows them.
+  const labels = useMemo(() => {
+    const out = new Map<string, string>()
+    for (const option of vocabulary.permissionOptions(
+      vocabularyOptions(view.options)
+    )) {
+      out.set(option.option_id, option.name)
     }
     return out
-  }, [permission?.options])
-
-  // The outcome of answering, for the request it was sent for only.
-  const requestId = permission?.request_id ?? null
-  const response = useBlockingCardResponse(requestId)
-  const responseState = response.state
-  const sending = responseState === "sending"
-  const collapse = useBlockingCardCollapse(requestId, { locked: sending })
-  if (!permission) return null
-
-  const respond = (optionId: string) => {
-    if (sending) return
-    const id = permission.request_id
-    const result = onRespond(id, optionId)
-    if (!isPromiseLike(result)) return
-    response.record(id, "sending")
-    // Settled: nothing to do — the resolved request leaves the card. A refusal
-    // (an extension still deciding) was already explained in a toast by the
-    // host, and the request is still open: the options come back without a
-    // second, vaguer error under them.
-    result.then(undefined, (e: unknown) =>
-      response.record(
-        id,
-        e instanceof PermissionAnswerRefusedError ? "idle" : "failed"
-      )
-    )
-  }
-
-  // Approvals are surfaced one at a time (backend FIFO), so the count of the
-  // ones still behind this card has to be visible or they read as a hang.
-  const queued = permission.queued ?? 0
-  const hasOptionChanges = Object.keys(optionChanges).length > 0
-
-  const hasFileChanges = parsed.fileChanges.length > 0
-  const hasPlan =
-    parsed.planEntries.length > 0 || Boolean(parsed.planExplanation)
-  const hasPlanMarkdown = Boolean(parsed.planMarkdown)
-  const hasAllowedPrompts = parsed.allowedPrompts.length > 0
-  const hasWeb = Boolean(parsed.url) || Boolean(parsed.query)
-  // A Claude Code sandbox asking to let a command reach a host. The request
-  // is only that host, so it gets the CLI's own framing rather than a dump of
-  // the request: what is being asked, and of which host.
-  const networkHost = parsed.networkHost
-  const hasOtherStructured =
-    Boolean(networkHost) ||
-    Boolean(parsed.command) ||
-    hasFileChanges ||
-    hasPlan ||
-    hasPlanMarkdown ||
-    hasAllowedPrompts ||
-    Boolean(parsed.modeTarget) ||
-    hasWeb
-  // Agent-provided description (ACP `content` text). Shown only when no richer
-  // structured view exists, so it replaces the raw-JSON fallback for agents
-  // like Kimi Code that carry the request text in `content` rather than
-  // `rawInput`, while leaving command/diff/plan dialogs untouched.
-  const hasContentText = Boolean(parsed.contentText)
-  const hasStructured = hasOtherStructured || hasContentText
+  }, [view.options, vocabulary])
+  const offerDecline = !hasRejectOption(view)
+  const isTool = view.subject === "tool"
 
   return (
     <div
       role="group"
-      aria-label={
-        networkHost ? t("networkRequest") : (parsed.description ?? parsed.title)
-      }
+      aria-label={view.title}
       className="mx-4 mb-3 rounded-xl border border-border/70 bg-card/95 p-3 shadow-sm"
     >
       <div
-        className={cn(
-          "flex justify-between gap-2",
-          collapse.collapsed ? "items-center" : "items-start"
-        )}
+        className={
+          collapse.collapsed
+            ? "flex items-center justify-between gap-2"
+            : "flex items-start justify-between gap-2"
+        }
       >
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-1.5 text-sm font-medium">
             <ShieldAlert className="h-4 w-4 shrink-0 text-amber-500" />
-            {/* Prefer the human-readable description (claude-agent-acp
-                0.63–0.72 `_meta.claudeCode.title`, else `_meta.permission.title`
-                — codex ≥1.7.0 and claude ≥0.73.0, whose permission tool calls
-                carry no `claudeCode` block at all) over the raw title (the
-                shell command, which the command block below already shows).
-                `parsePermissionToolCall` also drops a description that IS that
-                command, which is what claude-agent-acp ≥0.79.0 puts there. */}
-            <span className="truncate">
-              {networkHost
-                ? t("networkRequest")
-                : (parsed.description ?? parsed.title)}
-            </span>
+            <span className="truncate">{view.title}</span>
           </div>
-          {/* The agent's own reason for asking, when it gave one — strictly
-              more informative than the boilerplate subtitle it replaces, and
-              the only place codex-acp ≥1.7.0 still carries it. Wraps rather
-              than truncating: this is the sentence the decision rests on. */}
-          {!collapse.collapsed && (
-            <p className="text-xs text-muted-foreground">
-              {parsed.reason ??
-                (networkHost ? t("networkQuestion") : t("subtitle"))}
-            </p>
+          {!collapse.collapsed && isTool && (
+            <p className="text-xs text-muted-foreground">{t("subtitle")}</p>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          {/* Only one card shows at a time, so without this the remaining
-              approvals look like the agent has stopped responding. */}
-          {queued > 0 ? (
-            <Badge variant="secondary" className="text-3xs tabular-nums">
-              {t("queuedCount", { count: queued })}
+          <QueuedBadge queued={queued} />
+          {preview && (
+            <Badge variant="outline" className="text-3xs">
+              {preview.canonical === "other"
+                ? preview.name || t("kindFallbackTool")
+                : preview.canonical.replace(/_/g, " ")}
             </Badge>
-          ) : null}
-          <Badge variant="outline" className="text-3xs">
-            {networkHost
-              ? t("kindNetwork")
-              : formatKindLabel(parsed.normalizedKind, t("kindFallbackTool"))}
-          </Badge>
+          )}
           <BlockingCardCollapseButton collapse={collapse} />
         </div>
       </div>
@@ -229,289 +310,243 @@ export function PermissionDialog({
           easy to hit by accident. */}
       <div id={collapse.bodyId} hidden={collapse.collapsed}>
         <div className="mt-3 max-h-[min(36vh,18rem)] space-y-2 overflow-y-auto pr-1">
-          {networkHost && (
+          {view.detail && (
+            <div className="rounded-md border border-border/60 bg-muted/20 p-2 text-xs text-foreground/90">
+              <MessageResponse>{view.detail}</MessageResponse>
+            </div>
+          )}
+
+          {view.path && (
             <div className="flex items-center gap-2 rounded-md border border-border/60 bg-muted/20 p-2 text-xs">
-              <GlobeLock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              <span className="text-muted-foreground">{t("networkHost")}</span>
+              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
               <span
                 className="break-all font-mono text-foreground/90"
                 dir="ltr"
               >
-                {networkHost}
+                {view.path}
               </span>
             </div>
           )}
 
-          {parsed.command && (
-            <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
-              <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                <Terminal className="h-3.5 w-3.5" />
-                <span>{t("command")}</span>
-              </div>
-              <CodeBlock code={parsed.command} language="bash" />
-              {parsed.cwd && (
-                <div className="break-all text-xs text-muted-foreground">
-                  {t("cwd", { cwd: parsed.cwd })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {hasFileChanges && parsed.diffPreview && (
-            <UnifiedDiffPreview diffText={parsed.diffPreview} />
-          )}
-
-          {hasPlan && (
-            <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
-              <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                <ListTodo className="h-3.5 w-3.5" />
-                <span>{t("plan")}</span>
-              </div>
-              {parsed.planExplanation && (
-                <p className="text-xs text-foreground/90">
-                  {parsed.planExplanation}
-                </p>
-              )}
-              {parsed.planEntries.length > 0 && (
-                <div className="space-y-1 rounded-md bg-muted/40 p-2">
-                  {parsed.planEntries.map((entry, index) => (
-                    <div key={`${entry.text}-${index}`} className="text-xs">
-                      <span className="text-foreground/90">{entry.text}</span>
-                      {entry.status && (
-                        <span className="ml-2 text-muted-foreground">
-                          ({entry.status})
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {hasPlanMarkdown && (
-            <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
-              <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                <FileText className="h-3.5 w-3.5" />
-                <span>{t("plan")}</span>
-              </div>
-              <div className="text-sm prose prose-sm dark:prose-invert max-w-none [&_ul]:list-inside [&_ol]:list-inside">
-                <MessageResponse>{parsed.planMarkdown!}</MessageResponse>
-              </div>
-            </div>
-          )}
-
-          {hasAllowedPrompts && (
-            <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
-              <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                <Terminal className="h-3.5 w-3.5" />
-                <span>{t("allowedActions")}</span>
-              </div>
-              <div className="space-y-1 rounded-md bg-muted/40 p-2">
-                {parsed.allowedPrompts.map((item, index) => (
-                  <div
-                    key={`${item.prompt}-${index}`}
-                    className="flex items-center gap-2 text-xs"
+          {view.entries.length > 0 && (
+            <ul className="space-y-1 rounded-md border border-border/60 bg-muted/20 p-2">
+              {view.entries.map((entry, index) => (
+                <li
+                  key={`${entry}-${index}`}
+                  className="flex items-start gap-2 text-xs"
+                >
+                  <ListChecks className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <span
+                    className="break-all font-mono text-foreground/90"
+                    dir="ltr"
                   >
-                    {item.tool && (
-                      <Badge variant="outline" className="shrink-0 text-3xs">
-                        {item.tool}
-                      </Badge>
-                    )}
-                    <span className="text-foreground/90">{item.prompt}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {parsed.modeTarget && (
-            <div className="rounded-md border border-border/60 bg-muted/20 p-2 text-xs">
-              <div className="flex items-center gap-1 text-muted-foreground">
-                <Compass className="h-3.5 w-3.5" />
-                <span>{t("targetMode", { mode: parsed.modeTarget })}</span>
-              </div>
-            </div>
-          )}
-
-          {hasWeb && (
-            <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
-              {parsed.url && (
-                <div className="flex items-center gap-2 text-xs">
-                  <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                  <span className="break-all font-mono text-foreground/90">
-                    {parsed.url}
+                    {entry}
                   </span>
-                </div>
-              )}
-              {parsed.query && (
-                <div className="flex items-center gap-2 text-xs">
-                  <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                  <span className="break-all text-foreground/90">
-                    {parsed.query}
-                  </span>
-                </div>
-              )}
-              {parsed.prompt && (
-                <div className="mt-1 text-xs text-muted-foreground">
-                  <MessageResponse>{parsed.prompt}</MessageResponse>
-                </div>
-              )}
-            </div>
+                </li>
+              ))}
+            </ul>
           )}
 
-          {/* What the buttons below would actually grant (codex-acp ≥1.1.8 /
-            claude-agent-acp ≥0.64.1 `_meta.permission.changes`). Kept OUT of the
-            buttons: a grant list inside a filled button turns every option into
-            a full-width block of small text on the accent colour, and claude
-            attaches one to every request. As the last body section it sits
-            directly above the options it describes, and a pathological list
-            scrolls with the rest instead of pushing the buttons off screen. */}
-          {hasOptionChanges && (
-            <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
-              <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                <KeyRound className="h-3.5 w-3.5" />
-                <span>{t("optionGrants")}</span>
-              </div>
-              <div className="space-y-2 rounded-md bg-muted/40 p-2">
-                {options.map((opt) => {
-                  const changes = optionChanges[opt.option_id] ?? []
-                  if (changes.length === 0) return null
-                  return (
-                    <div key={opt.option_id} className="space-y-1">
-                      {/* Names the button, since only some options carry a list
-                        (claude tags the always-allow one alone). */}
-                      <div className="text-xs font-medium text-foreground/90">
-                        {opt.name}
-                      </div>
-                      {changes.map((change, index) => (
-                        <div
-                          key={index}
-                          className="flex items-start gap-2 text-xs"
-                        >
-                          {/* Duration first, so it reads as a scannable column —
-                            only codex states it in its own sentences, and
-                            "Always Allow" alone never says whether the rule
-                            dies with the session or lands in committed
-                            settings. */}
-                          {change.scope && (
-                            <Badge
-                              variant="outline"
-                              className="shrink-0 text-3xs"
-                            >
-                              {t(CHANGE_SCOPE_LABEL_KEYS[change.scope])}
-                            </Badge>
-                          )}
-                          <span className="min-w-0 break-words text-foreground/90">
-                            {change.description}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-
-          {!hasOtherStructured && parsed.contentText && (
-            <div className="rounded-md border border-border/60 bg-muted/20 p-2 text-xs text-foreground/90">
-              <MessageResponse>{parsed.contentText}</MessageResponse>
-            </div>
-          )}
-
-          {/* Nothing above applies (an MCP tool's call, say): its parameters
-            one by one, a long text with its line breaks — not the whole call
-            as escaped JSON. Every input field is listed, a nested one under
-            its parent's name; the whole request's JSON (what lies outside the
-            input too) stays one click away below. */}
-          {!hasStructured && parsed.inputFields.length > 0 && (
-            <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2 text-xs">
-              {parsed.inputNote && (
-                <p className="text-muted-foreground">{parsed.inputNote}</p>
-              )}
-              <dl className="space-y-1.5">
-                {parsed.inputFields.map((field) => (
-                  <div
-                    key={JSON.stringify(field.path)}
-                    className={
-                      field.multiline ? "space-y-0.5" : "flex items-start gap-2"
-                    }
-                  >
-                    <dt
-                      className="shrink-0 font-mono text-muted-foreground"
-                      dir="ltr"
-                    >
-                      {field.path.map((name, index) => (
-                        <span key={index}>
-                          {index > 0 && (
-                            <span aria-hidden className="px-0.5 opacity-60">
-                              ›
-                            </span>
-                          )}
-                          {name}
-                        </span>
-                      ))}
-                    </dt>
-                    <dd
-                      className={
-                        field.multiline
-                          ? "whitespace-pre-wrap break-words rounded bg-muted/40 p-1.5 text-foreground/90"
-                          : "min-w-0 whitespace-pre-wrap break-words text-foreground/90"
-                      }
-                    >
-                      {field.value}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-              <details>
-                <summary className="cursor-pointer text-muted-foreground">
-                  JSON
-                </summary>
-                <pre className="mt-1 whitespace-pre-wrap break-all text-foreground/90">
-                  {parsed.jsonPreview}
-                </pre>
-              </details>
-            </div>
-          )}
-
-          {!hasStructured && parsed.inputFields.length === 0 && (
-            <pre className="rounded-md border border-border/60 bg-muted/20 p-2 text-xs whitespace-pre-wrap break-all text-foreground/90">
-              {parsed.jsonPreview}
-            </pre>
-          )}
+          {preview && <ToolPreviewBody preview={preview} />}
         </div>
 
-        {/* `_meta.permission.defaultToNo` (claude-agent-acp ≥0.77.0) marks an ask
-          that "must not be approvable by a stray keystroke". codeg pre-selects
-          nothing and binds no key, and the adapter already sends the reject
-          options first — so all that is left is the emphasis, which today puts
-          the single filled button on "Allow". Inverting it keeps every option
-          one click away while making the decline the one the eye lands on. */}
         <div className="mt-3 flex flex-wrap gap-2">
-          {options.map((opt) => {
-            const isReject = opt.kind.startsWith("reject")
-            const emphasized = parsed.defaultToNo ? isReject : !isReject
-            return (
-              <Button
-                key={opt.option_id}
-                variant={emphasized ? "default" : "outline"}
-                className="h-auto min-h-9 whitespace-normal break-words text-left"
-                disabled={sending}
-                onClick={() => respond(opt.option_id)}
-              >
-                {opt.name}
-              </Button>
-            )
-          })}
+          {view.options.map((option) => (
+            <Button
+              key={option.optionId}
+              variant={option.emphasized ? "default" : "outline"}
+              className="h-auto min-h-9 whitespace-normal break-words text-left"
+              title={option.description ?? undefined}
+              disabled={answer.sending}
+              onClick={() => answer.send(optionAnswer(option.optionId))}
+            >
+              {labels.get(option.optionId) ?? option.label}
+            </Button>
+          ))}
+          {/* Every card can be declined: when the agent offers no rejection
+              of its own, the card adds one. */}
+          {offerDecline && (
+            <Button
+              variant="outline"
+              className="h-auto min-h-9"
+              disabled={answer.sending}
+              onClick={() => answer.send(declineAnswer())}
+            >
+              {tRequests("decline")}
+            </Button>
+          )}
         </div>
-        {responseState === "failed" && (
-          <p role="alert" className="mt-2 text-xs text-destructive">
-            {t("respondFailed")}
-          </p>
-        )}
+        <RespondFailed state={answer.state} />
       </div>
     </div>
+  )
+}
+
+/** The tool call the approval is about: its command, its diff, the page or
+ *  search it reaches — else its arguments one by one. */
+function ToolPreviewBody({ preview }: { preview: ToolPreview }) {
+  const t = useTranslations("Folder.chat.permissionDialog")
+  const tRequests = useTranslations("AgentRequests")
+  return (
+    <>
+      {preview.command && (
+        <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
+          <div className="flex items-center gap-1 text-xs text-muted-foreground">
+            <Terminal className="h-3.5 w-3.5" />
+            <span>{t("command")}</span>
+          </div>
+          <CodeBlock code={preview.command} language="bash" />
+          {preview.cwd && (
+            <div className="break-all text-xs text-muted-foreground">
+              {t("cwd", { cwd: preview.cwd })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {preview.diff && <UnifiedDiffPreview diffText={preview.diff} />}
+
+      {/* What it changes with no diff to show — a delete or a move most of
+          all — named with its operation, beside the diff of the rest. */}
+      {preview.fileOps.length > 0 && (
+        <ul
+          className="space-y-1 rounded-md border border-border/60 bg-muted/20 p-2"
+          data-file-ops
+        >
+          {preview.fileOps.map((change) => (
+            <li
+              key={`${change.op}:${change.path}`}
+              className="flex items-start gap-2 text-xs"
+              data-file-op={change.op}
+            >
+              {change.op === "delete" ? (
+                <Trash2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" />
+              ) : change.op === "move" ? (
+                <ArrowRightLeft className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              ) : change.op === "add" ? (
+                <FilePlus className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              ) : (
+                <FileText className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              )}
+              <span className="min-w-0 space-y-0.5">
+                <span
+                  className={
+                    change.op === "delete"
+                      ? "block font-medium text-destructive"
+                      : "block font-medium text-foreground/90"
+                  }
+                >
+                  {change.op === "move" && change.fromPath
+                    ? tRequests("fileOp.moveFrom", { from: change.fromPath })
+                    : tRequests(`fileOp.${change.op}`)}
+                </span>
+                <span
+                  className="block break-all font-mono text-foreground/90"
+                  dir="ltr"
+                >
+                  {change.path}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {preview.paths.length > 0 && (
+        <div className="space-y-1 rounded-md border border-border/60 bg-muted/20 p-2">
+          {preview.paths.map((path) => (
+            <div key={path} className="flex items-center gap-2 text-xs">
+              <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <span
+                className="break-all font-mono text-foreground/90"
+                dir="ltr"
+              >
+                {path}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {(preview.url || preview.query) && (
+        <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
+          {preview.url && (
+            <div className="flex items-center gap-2 text-xs">
+              <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <span className="break-all font-mono text-foreground/90">
+                {preview.url}
+              </span>
+            </div>
+          )}
+          {preview.query && (
+            <div className="flex items-center gap-2 text-xs">
+              <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <span className="break-all text-foreground/90">
+                {preview.query}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Nothing above applies (an MCP tool's call, say): its parameters one
+          by one, a long text with its line breaks — not the whole call as
+          escaped JSON, which stays one click away below. */}
+      {preview.inputFields.length > 0 && (
+        <div className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2 text-xs">
+          <dl className="space-y-1.5">
+            {preview.inputFields.map((field) => (
+              <div
+                key={JSON.stringify(field.path)}
+                className={
+                  field.multiline ? "space-y-0.5" : "flex items-start gap-2"
+                }
+              >
+                <dt
+                  className="shrink-0 font-mono text-muted-foreground"
+                  dir="ltr"
+                >
+                  {field.path.map((name, index) => (
+                    <span key={index}>
+                      {index > 0 && (
+                        <span aria-hidden className="px-0.5 opacity-60">
+                          ›
+                        </span>
+                      )}
+                      {name}
+                    </span>
+                  ))}
+                </dt>
+                <dd
+                  className={
+                    field.multiline
+                      ? "whitespace-pre-wrap break-words rounded bg-muted/40 p-1.5 text-foreground/90"
+                      : "min-w-0 whitespace-pre-wrap break-words text-foreground/90"
+                  }
+                >
+                  {field.value}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          {preview.json && (
+            <details>
+              <summary className="cursor-pointer text-muted-foreground">
+                JSON
+              </summary>
+              <pre className="mt-1 whitespace-pre-wrap break-all text-foreground/90">
+                {preview.json}
+              </pre>
+            </details>
+          )}
+        </div>
+      )}
+
+      {preview.inputFields.length === 0 && preview.json && (
+        <pre className="rounded-md border border-border/60 bg-muted/20 p-2 text-xs whitespace-pre-wrap break-all text-foreground/90">
+          {preview.json}
+        </pre>
+      )}
+    </>
   )
 }

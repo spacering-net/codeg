@@ -1,0 +1,5 @@
+{
+  "conversation_id": 812,
+  "instance_id": "codex@backup",
+  "action": { "type": "continue_failed_turn", "turn_id": "turn-4", "attempt": 1 }
+}

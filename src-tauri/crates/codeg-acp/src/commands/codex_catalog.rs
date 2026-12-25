@@ -1,5 +1,5 @@
 //! Codex's model list, from the settings page's side: every user change to
-//! codex's files funnels through [`commit_user_change`], and the commands
+//! codex's files funnels through [`commit_user_change_at`], and the commands
 //! here fetch, refresh and describe the provider list.
 //!
 //! A user's change takes the intent, the endpoint and the key from whoever
@@ -7,9 +7,13 @@
 //! (the sidecar, auth.json) — and re-reads that owner under the `CODEX_HOME`
 //! lock before it commits, so a bind or a provider edit that landed while it
 //! was fetching sends it round once more instead of being overwritten.
+//!
+//! Whether the home is the base of a live Codex shadow group comes from the
+//! accounts ([`shadow_group_base`]): there the save writes neither the bound
+//! provider's endpoint nor its key (`codex_catalog_commit`'s module docs).
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -29,7 +33,8 @@ use crate::acp::codex_runtime::{self, JudgeError};
 use crate::acp::error::AcpError;
 use crate::acp::types::CodexSandboxStructuredConfig;
 use crate::app_error::AppCommandError;
-use crate::db::service::{agent_setting_service, model_provider_service};
+use crate::agents::history_group;
+use crate::db::service::{agent_instance_service, agent_setting_service, model_provider_service};
 use crate::db::AppDatabase;
 use crate::models::AgentType;
 use crate::web::event_bridge::EventEmitter;
@@ -143,7 +148,25 @@ struct Resolved {
     release_model: ReleaseModel,
 }
 
-fn resolve(owner: &Owner, change: &CodexUserChange, published: &Published) -> Resolved {
+/// Whether the home these commands manage, the default Codex account's, is
+/// the base of a live shadow group: some Codex `share_history` account not
+/// deleted shares it (`history_group::is_codex_group_base`).
+async fn shadow_group_base(db: &AppDatabase) -> Result<bool, CatalogError> {
+    let rows = agent_instance_service::list_rows(&db.conn, Some(AgentType::Codex), true)
+        .await
+        .map_err(db_error)?;
+    Ok(history_group::is_codex_group_base(
+        &rows,
+        &codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+    ))
+}
+
+fn resolve(
+    owner: &Owner,
+    change: &CodexUserChange,
+    published: &Published,
+    group_base: bool,
+) -> Resolved {
     let mut edits = Vec::new();
     if let Some(sandbox) = &change.sandbox {
         edits.push(TomlEdit::Sandbox(sandbox.clone()));
@@ -152,6 +175,7 @@ fn resolve(owner: &Owner, change: &CodexUserChange, published: &Published) -> Re
         base: change.toml_base.clone(),
         baseline: change.toml_baseline.clone(),
         edits,
+        shadow_group_base: group_base,
     };
     match owner {
         Owner::Panel => Resolved {
@@ -185,13 +209,20 @@ fn resolve(owner: &Owner, change: &CodexUserChange, published: &Published) -> Re
                 crate::commands::acp::CodexModelAction::Clear => ReleaseModel::Clear,
                 crate::commands::acp::CodexModelAction::NoOp => ReleaseModel::Keep,
             };
+            let auth = AuthInput::SetKey {
+                base: change.auth_text.clone(),
+                key: api_key.clone(),
+            };
             Resolved {
                 binding: Binding::Provider(*id),
                 intent_raw: model.clone(),
                 toml: toml(edits),
-                auth: AuthInput::SetKey {
-                    base: change.auth_text.clone(),
-                    key: api_key.clone(),
+                // Endpoint and key come together or not at all: a group's
+                // base gets neither (the launch routes each member).
+                auth: if group_base {
+                    commit::auth_for_group_base(&auth)
+                } else {
+                    auth
                 },
                 release_model,
             }
@@ -228,17 +259,16 @@ pub struct UserCommit {
     pub fetch_error: Option<CatalogError>,
 }
 
+/// The home the page's commands work on: the default account's.
+async fn page_home(db: &AppDatabase) -> Result<PathBuf, CatalogError> {
+    crate::commands::acp::default_codex_home(db)
+        .await
+        .map_err(|e| err("codex_home", e.to_string()))
+}
+
 /// Prepare and commit a user's change. A result built on something that
 /// changed before the commit (a bind, a provider edit, another codeg
 /// publishing) is prepared once more; a second miss is reported.
-pub async fn commit_user_change(
-    db: &AppDatabase,
-    change: &CodexUserChange,
-) -> Result<UserCommit, CatalogError> {
-    let home = crate::commands::acp::codex_home_dir();
-    commit_user_change_at(db, &home, &EndpointCache::default(), change).await
-}
-
 pub async fn commit_user_change_at(
     db: &AppDatabase,
     home: &Path,
@@ -248,9 +278,13 @@ pub async fn commit_user_change_at(
     let mut fetch = change.fetch;
     for _ in 0..2 {
         let owner = current_owner(db).await?;
-        refuse_keyless_provider_source(&owner)?;
+        let group_base = shadow_group_base(db).await?;
+        if !group_base {
+            // A group's base fetches nothing: no endpoint is written there.
+            refuse_keyless_provider_source(&owner)?;
+        }
         let published = Published::read(home)?;
-        let plan = resolve(&owner, change, &published);
+        let plan = resolve(&owner, change, &published, group_base);
         let config = commit::compose_toml(&plan.toml, published.config_text())?;
         let auth = commit::compose_auth(&plan.auth, published.auth_text())?;
         let prepared = commit::prepare(PrepareInput {
@@ -269,7 +303,12 @@ pub async fn commit_user_change_at(
         }
 
         let locked = commit::lock_home(home).await?;
-        let now = resolve(&current_owner(db).await?, change, locked.published());
+        let now = resolve(
+            &current_owner(db).await?,
+            change,
+            locked.published(),
+            shadow_group_base(db).await?,
+        );
         let current = CurrentIntent {
             binding: now.binding.clone(),
             intent_raw: now.intent_raw.clone(),
@@ -505,7 +544,7 @@ pub async fn codex_fetch_endpoint_catalog_core(
     db: &AppDatabase,
     params: CodexCatalogRequestParams,
 ) -> Result<CodexEndpointCatalogView, AppCommandError> {
-    let home = crate::commands::acp::codex_home_dir();
+    let home = page_home(db).await?;
     Ok(fetch_at(db, &home, &EndpointCache::default(), &params).await?)
 }
 
@@ -544,10 +583,10 @@ pub async fn fetch_at(
     if snapshot.format == CatalogFormat::Native {
         let models = endpoint::normalize_native(snapshot.models.as_deref().unwrap_or_default());
         endpoint::validate_native(&models)?;
-        if let Some(js) = runtime.codex_js.as_deref() {
+        if let Some(program) = runtime.program.as_deref() {
             let bytes = serde_json::to_vec(&serde_json::json!({ "models": models }))
                 .map_err(|e| err("io", format!("serialize catalog: {e}")))?;
-            match codex_runtime::judge(js, &bytes).await {
+            match codex_runtime::judge(program, &bytes).await {
                 Ok(_) | Err(JudgeError::NotInstalled) => {}
                 Err(e) => return Err(commit::judge_error(e)),
             }
@@ -587,7 +626,7 @@ pub async fn codex_endpoint_catalog_published_core(
     db: &AppDatabase,
     params: CodexCatalogRequestParams,
 ) -> Result<CatalogLookup, AppCommandError> {
-    let home = crate::commands::acp::codex_home_dir();
+    let home = page_home(db).await?;
     Ok(published_at(db, &home, &params).await?)
 }
 
@@ -620,7 +659,7 @@ pub async fn codex_endpoint_catalog_cached_core(
     db: &AppDatabase,
     params: CodexCatalogRequestParams,
 ) -> Result<CatalogLookup, AppCommandError> {
-    let home = crate::commands::acp::codex_home_dir();
+    let home = page_home(db).await?;
     Ok(cached_at(db, &home, &EndpointCache::default(), &params).await?)
 }
 
@@ -662,9 +701,10 @@ pub struct CodexPlanPreviewParams {
 /// fetches, judges or writes.
 #[codeg_macros::boxed_async]
 pub async fn codex_catalog_plan_preview_core(
+    db: &AppDatabase,
     params: CodexPlanPreviewParams,
 ) -> Result<commit::PlanPreview, AppCommandError> {
-    let home = crate::commands::acp::codex_home_dir();
+    let home = page_home(db).await?;
     Ok(plan_preview_at(&home, &EndpointCache::default(), &params).await?)
 }
 
@@ -695,7 +735,6 @@ pub async fn plan_preview_at(
 pub struct RuntimeView {
     pub version: String,
     pub confirmed: bool,
-    pub adapter_version: Option<String>,
 }
 
 /// The configuration published under codeg's `CODEX_HOME`, for the status
@@ -752,8 +791,9 @@ fn active_base_url(toml_text: &str) -> Option<String> {
 }
 
 /// Whether the published configuration lags behind the bound provider's
-/// row (config-sync changed it, or applying it failed).
-fn lags_behind(owner: &Owner, published: &Published) -> bool {
+/// row (config-sync changed it, or applying it failed). A shadow group's
+/// base holds no endpoint or key of the provider's, so those never lag there.
+fn lags_behind(owner: &Owner, published: &Published, group_base: bool) -> bool {
     let Owner::Provider {
         id, api_key, model, ..
     } = owner
@@ -764,6 +804,7 @@ fn lags_behind(owner: &Owner, published: &Published) -> bool {
         owner,
         &CodexUserChange::reapply(FetchPolicy::Never),
         published,
+        group_base,
     );
     let (Ok(config), Ok(auth)) = (
         commit::compose_toml(&plan.toml, published.config_text()),
@@ -772,7 +813,8 @@ fn lags_behind(owner: &Owner, published: &Published) -> bool {
         return true;
     };
     let endpoint_moved = active_base_url(published.config_text()) != active_base_url(&config);
-    let key_moved = !api_key.trim().is_empty()
+    let key_moved = !group_base
+        && !api_key.trim().is_empty()
         && commit::auth_api_key(published.auth_text()).as_deref() != Some(api_key.trim());
     let mut intent = catalog::parse_model_config(model.as_deref());
     if intent.catalog.is_some() && commit::codeg_provider_parts(&config).is_none() {
@@ -802,7 +844,7 @@ fn lags_behind(owner: &Owner, published: &Published) -> bool {
 pub async fn codex_endpoint_catalog_status_core(
     db: &AppDatabase,
 ) -> Result<CodexCatalogStatus, AppCommandError> {
-    let home = crate::commands::acp::codex_home_dir();
+    let home = page_home(db).await?;
     Ok(status_at(db, &home).await?)
 }
 
@@ -839,7 +881,7 @@ pub async fn status_at(
         _ => (Vec::new(), Vec::new()),
     };
     Ok(CodexCatalogStatus {
-        pending_local_changes: lags_behind(&owner, &published),
+        pending_local_changes: lags_behind(&owner, &published, shadow_group_base(db).await?),
         publishes_catalog: published.references_codeg_catalog(),
         catalog_url_hint: commit::active_provider_has_catalog_url(config),
         foreign_provider,
@@ -852,7 +894,6 @@ pub async fn status_at(
         runtime: RuntimeView {
             version: runtime.version,
             confirmed: runtime.confirmed,
-            adapter_version: runtime.adapter_version,
         },
         fetch_error: None,
     })
@@ -865,7 +906,7 @@ pub async fn codex_refresh_endpoint_catalog_core(
     db: &AppDatabase,
     emitter: &EventEmitter,
 ) -> Result<CodexCatalogStatus, AppCommandError> {
-    let home = crate::commands::acp::codex_home_dir();
+    let home = page_home(db).await?;
     let done = commit_user_change_at(
         db,
         &home,
@@ -891,8 +932,9 @@ pub async fn codex_refresh_endpoint_catalog_core(
 #[tauri::command]
 pub async fn codex_catalog_plan_preview(
     params: CodexPlanPreviewParams,
+    db: tauri::State<'_, AppDatabase>,
 ) -> Result<commit::PlanPreview, AppCommandError> {
-    codex_catalog_plan_preview_core(params).await
+    codex_catalog_plan_preview_core(&db, params).await
 }
 
 #[cfg(feature = "tauri-runtime")]

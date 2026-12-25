@@ -48,6 +48,32 @@ vi.mock("sonner", () => ({
     warning: vi.fn(),
   },
 }))
+// The rows read readiness (B7); the Accounts section has its phone levels in
+// `mobile-agent-accounts.test.tsx`, the Trust records section its own tests:
+// both stay quiet here.
+const readiness = vi.hoisted(() => ({
+  snapshots: [] as unknown[],
+  /** The instances "Refresh check" detected again. */
+  refreshed: [] as unknown[],
+}))
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => readiness.snapshots),
+  refreshAgentReadiness: vi.fn(async (instance?: unknown) => {
+    readiness.refreshed.push(instance)
+    return readiness.snapshots
+  }),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/settings/agents/accounts")
+  >()),
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 
 // jsdom does no layout, so motion never sees a dragged row pass another and a
 // real drag cannot be driven here. The real Reorder components still render
@@ -202,6 +228,8 @@ beforeEach(() => {
   // not reach the next one — resetting puts every stubbed api function back
   // on its never-settling stub.
   vi.resetAllMocks()
+  readiness.snapshots = []
+  readiness.refreshed = []
   drag.values = []
   drag.reorder = null
   drag.drop.clear()
@@ -239,14 +267,35 @@ describe("MobileSettingsAgents", () => {
       installed_version: null,
       is_acp_adapter: false,
     }))
+    readiness.snapshots = [
+      {
+        instance: "gemini",
+        launch: { type: "ready" },
+        auth: "unknown",
+        install: { type: "idle" },
+      },
+      {
+        instance: "grok",
+        launch: { type: "blocked", reason: "needs_sign_in" },
+        auth: "signed_out",
+        install: { type: "idle" },
+        fix: "sign_in",
+      },
+    ]
     const user = userEvent.setup()
     renderPage()
 
-    // The list: a row per agent, its checks' summary on its badge.
+    // The list: a row per agent, its readiness on its badge. A sign-in
+    // Codeg can't tell (`unknown`) still reads as ready.
     await screen.findByRole("button", { name: "Gemini CLI" })
     expect(screen.getByRole("heading", { name: "Agents" })).toBeTruthy()
-    await waitFor(() => expect(screen.getAllByText("WARN")).toHaveLength(2))
-    expect(acpPreflight).toHaveBeenCalledTimes(2)
+    expect(await screen.findByText("Ready")).toBeTruthy()
+    expect(screen.getByText("Needs sign-in")).toBeTruthy()
+    // With the one fix that asks for, and none where nothing is wrong.
+    expect(screen.getByRole("button", { name: "Sign in: Grok" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /: Gemini CLI$/ })).toBeNull()
+    // The checks run for an agent once it is opened, not for the list.
+    expect(acpPreflight).not.toHaveBeenCalled()
     // No handles outside "Edit order".
     expect(
       screen.queryByRole("button", { name: "Drag to reorder Gemini CLI" })
@@ -258,7 +307,12 @@ describe("MobileSettingsAgents", () => {
     expect(
       screen.getByRole("heading", { level: 3, name: "Gemini CLI" })
     ).toBeTruthy()
-    expect(screen.getByText("Probe check")).toBeTruthy()
+    expect(await screen.findByText("Probe check")).toBeTruthy()
+    expect(acpPreflight).toHaveBeenCalledTimes(1)
+    // The env vars live in Advanced, folded until opened.
+    await user.click(
+      screen.getByRole("button", { name: "Advanced", expanded: false })
+    )
     fireEvent.change(screen.getByPlaceholderText(ENV_PLACEHOLDER), {
       target: { value: "FOO=bar" },
     })
@@ -270,8 +324,11 @@ describe("MobileSettingsAgents", () => {
     await user.click(screen.getByRole("button", { name: "Gemini CLI" }))
     const env = screen.getByPlaceholderText(ENV_PLACEHOLDER)
     expect(env).toHaveProperty("value", "FOO=bar")
+    expect(
+      screen.getByText(enMessages.AcpAgentSettings.saveBar.unsaved)
+    ).toBeTruthy()
     expect(screen.getByText("Probe check")).toBeTruthy()
-    expect(acpPreflight).toHaveBeenCalledTimes(2)
+    expect(acpPreflight).toHaveBeenCalledTimes(1)
     expect(acpListAgents).toHaveBeenCalledTimes(1)
   })
 
@@ -295,12 +352,13 @@ describe("MobileSettingsAgents", () => {
     renderPage()
     await screen.findByRole("button", { name: "Grok" })
     const recheck = screen.getByRole("button", { name: "Refresh check Grok" })
-    // Its button waits for the round under way.
     await waitFor(() => expect(recheck).toHaveProperty("disabled", false))
-    expect(acpPreflight).toHaveBeenCalledTimes(2)
+    expect(acpPreflight).not.toHaveBeenCalled()
 
     await user.click(recheck)
-    expect(acpPreflight).toHaveBeenCalledTimes(3)
+    // Detected again, and its checks run from scratch.
+    expect(readiness.refreshed).toEqual(["grok"])
+    expect(acpPreflight).toHaveBeenCalledTimes(1)
     expect(acpPreflight).toHaveBeenLastCalledWith("grok", true)
     // Checking an agent is not opening it.
     expect(entries()).toEqual([null])
@@ -365,6 +423,18 @@ describe("MobileSettingsAgents", () => {
     expect(
       screen.getByText(enMessages.MobileAgentSettings.chooseAgent)
     ).toBeTruthy()
+    // The desktop's toolbar, but the way to the onboarding page: the phone
+    // UI has none.
+    expect(
+      screen.getByRole("button", {
+        name: enMessages.AcpAgentSettings.addCustomAgent,
+      })
+    ).toBeTruthy()
+    expect(
+      screen.queryByRole("button", {
+        name: enMessages.AcpAgentSettings.setUpAgents,
+      })
+    ).toBeNull()
 
     const row = (agentType: AgentType) => {
       const element = document.querySelector<HTMLElement>(

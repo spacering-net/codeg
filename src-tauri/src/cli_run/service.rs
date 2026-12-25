@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use codeg_protocol::agent::{AgentInstanceId, ResolvedLaunch};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, watch, Mutex, Notify, RwLock};
 
@@ -118,18 +119,17 @@ pub trait SessionOpener: Send + Sync {
 /// ([`ManagerLauncher`]); tests stand in a scripted connection.
 #[async_trait::async_trait]
 pub trait AgentLauncher: Send + Sync {
-    /// The agent's launch environment. Fails when the agent is disabled or
-    /// not installed — never installs it.
-    async fn environment(&self, agent: AgentType) -> Result<BTreeMap<String, String>, CliError>;
+    /// How the agent runs on `instance` (its account). Fails when the agent
+    /// or the account is turned off, or the agent is not installed — never
+    /// installs it.
+    async fn environment(&self, instance: &AgentInstanceId) -> Result<ResolvedLaunch, CliError>;
 
-    /// The run's root connection, marked with `seed` from the moment it
-    /// exists.
-    #[allow(clippy::too_many_arguments)]
+    /// The run's root connection, on `seed.instance` and marked with `seed`
+    /// from the moment it exists.
     async fn spawn(
         &self,
-        agent: AgentType,
+        launch: ResolvedLaunch,
         working_dir: String,
-        env: BTreeMap<String, String>,
         emitter: EventEmitter,
         mode: Option<String>,
         config: BTreeMap<String, String>,
@@ -146,9 +146,10 @@ pub struct ManagerLauncher {
 
 #[async_trait::async_trait]
 impl AgentLauncher for ManagerLauncher {
-    async fn environment(&self, agent: AgentType) -> Result<BTreeMap<String, String>, CliError> {
-        let env =
-            crate::commands::acp::build_session_runtime_env(&self.db, agent, None, &self.data_dir)
+    async fn environment(&self, instance: &AgentInstanceId) -> Result<ResolvedLaunch, CliError> {
+        let agent = instance.kind();
+        let launch =
+            crate::commands::acp::resolve_for_spawn(&self.db, instance, None, &self.data_dir)
                 .await
                 .map_err(|e| CliError::execution("agent_unavailable", e.to_string()))?;
         // The same check, and the same "no install" rule, as a UI connect.
@@ -162,14 +163,13 @@ impl AgentLauncher for ManagerLauncher {
                     ),
                 ])
             })?;
-        Ok(env)
+        Ok(launch)
     }
 
     async fn spawn(
         &self,
-        agent: AgentType,
+        launch: ResolvedLaunch,
         working_dir: String,
-        env: BTreeMap<String, String>,
         emitter: EventEmitter,
         mode: Option<String>,
         config: BTreeMap<String, String>,
@@ -178,9 +178,9 @@ impl AgentLauncher for ManagerLauncher {
         self.manager
             .spawn_cli_root(
                 crate::acp::ext_launch::LaunchPurpose::Session,
-                agent,
+                seed.instance.clone(),
                 Some(working_dir),
-                env,
+                launch,
                 CLI_OWNER_LABEL.to_string(),
                 emitter,
                 mode,
@@ -778,11 +778,17 @@ impl CliRunService {
             Some(key) => Some(self.resolve_assistant(key).await?),
             None => None,
         };
-        let agent_type = match (&assistant, req.agent.as_deref()) {
-            (Some(a), _) => a.agent_type,
-            (None, Some(slug)) => self.resolve_agent_slug(slug).await?,
+        // The account it runs on: the assistant's, else the workspace
+        // default's for its default agent; `--agent` names an agent, run on
+        // its default account.
+        let instance = match (&assistant, req.agent.as_deref()) {
+            (Some(a), _) => assistant_instance(a.agent_type, &a.agent_instance),
+            (None, Some(slug)) => {
+                AgentInstanceId::default_for(self.resolve_agent_slug(slug).await?)
+            }
             (None, None) => self.folder_default_agent(folder.id).await?,
         };
+        let agent_type = instance.kind();
         let assistant_ref = assistant.as_ref().map(|a| AssistantRef {
             id: a.id,
             name: a.name.clone(),
@@ -828,7 +834,7 @@ impl CliRunService {
         }
         let assistant_selects = !config_prefs.is_empty() || mode_pref.is_some();
 
-        let runtime_env = self.launcher.environment(agent_type).await?;
+        let launch = self.launcher.environment(&instance).await?;
         self.check_stopped(run).await?;
 
         // `--worktree`: made once the agent is known to be there to work in
@@ -861,13 +867,13 @@ impl CliRunService {
                 depth,
             },
             output_schema: output_schema.clone(),
+            instance: instance.clone(),
         };
         let connection_id = self
             .launcher
             .spawn(
-                agent_type,
+                launch,
                 working_dir.clone(),
-                runtime_env,
                 self.emitter.clone(),
                 mode_pref,
                 config_prefs,
@@ -882,7 +888,7 @@ impl CliRunService {
         };
 
         // Subscribe and register before anything is sent.
-        let rx = state.read().await.event_stream().subscribe();
+        let rx = state.read().await.in_process_stream().subscribe();
         {
             let mut inner = run.inner.lock().await;
             inner.connection_id = Some(connection_id.clone());
@@ -924,11 +930,13 @@ impl CliRunService {
             None => folder.id,
         };
         // Created by `codeg-cli`: said with the extensions' `conversation.created`
-        // (the `source` written below may come after the event is read).
-        let conversation_id = crate::commands::conversations::create_conversation_core_from(
+        // (the `source` written below may come after the event is read). On
+        // the account the run's agent runs on: its prompt goes out there.
+        let conversation_id = crate::commands::conversations::create_conversation_core_on(
             &self.db.conn,
             folder_id,
             agent_type,
+            Some(&instance),
             title,
             Some(codeg_extension::hooks::Origin::Cli),
         )
@@ -1274,12 +1282,16 @@ impl CliRunService {
         )
     }
 
-    async fn folder_default_agent(&self, folder_id: i32) -> Result<AgentType, CliError> {
+    /// The workspace's default agent, on the instance it picked for it.
+    async fn folder_default_agent(&self, folder_id: i32) -> Result<AgentInstanceId, CliError> {
         let detail = crate::commands::folders::get_folder_core(&self.db, folder_id)
             .await
             .map_err(|e| CliError::execution("workspace_unavailable", e.to_string()))?;
         if let Some(agent) = detail.default_agent_type {
-            return Ok(agent);
+            return Ok(detail
+                .default_agent_instance
+                .filter(|instance| instance.kind() == agent)
+                .unwrap_or_else(|| AgentInstanceId::default_for(agent)));
         }
         let enabled: Vec<String> = self
             .agents()
@@ -1647,10 +1659,10 @@ impl CliRunService {
             let (envelopes, lost) = match rx.recv().await {
                 Ok(env) => (vec![env], false),
                 // Fell behind: what was skipped is still in the connection's
-                // ring buffer (`recent_events_after`), so a TurnComplete is
+                // ring buffer (`in_process_events_after`), so a TurnComplete is
                 // never lost to lag.
                 Err(RecvError::Lagged(_)) => {
-                    let replay = state.read().await.recent_events_after(last_seq);
+                    let replay = state.read().await.in_process_events_after(last_seq);
                     match replay {
                         Some(events) => (events, false),
                         None => {
@@ -1664,7 +1676,7 @@ impl CliRunService {
                             // the turn's end, if lost too, is read off the
                             // state once these are handled.
                             let retained =
-                                state.read().await.recent_events_retained_after(last_seq);
+                                state.read().await.in_process_events_retained_after(last_seq);
                             (retained, true)
                         }
                     }
@@ -2289,7 +2301,7 @@ impl CliRunService {
             for (conn, state) in self.manager.connections_of_cli_run(&run.id).await {
                 live.insert(conn.clone());
                 let after = seen.get(&conn).copied().unwrap_or(0);
-                let replay = state.read().await.recent_events_retained_after(after);
+                let replay = state.read().await.in_process_events_retained_after(after);
                 for env in replay {
                     // The root connection's are its pump's; skipped inside.
                     self.on_child_envelope(&env, seen).await;
@@ -3069,6 +3081,16 @@ fn prompt_blocks(blocks: &[PromptBlock]) -> Result<Vec<PromptInputBlock>, CliErr
 
 /// The workspace exactly as given, checked by THIS machine's rules — it may
 /// come from a client on another OS.
+/// The instance an assistant's run starts on: its own (`picked`), when that
+/// is one of its agent (`agent_type`); else its agent's default instance.
+fn assistant_instance(agent_type: AgentType, picked: &AgentInstanceId) -> AgentInstanceId {
+    if picked.kind() == agent_type {
+        picked.clone()
+    } else {
+        AgentInstanceId::default_for(agent_type)
+    }
+}
+
 fn validate_workspace(raw: &str) -> Result<String, CliError> {
     let path = Path::new(raw);
     if raw.is_empty() || !path.is_absolute() {
@@ -3215,7 +3237,8 @@ async fn assistant_selection(
 }
 
 /// How to install an agent that is not: for an npm package, the command
-/// itself (`package` is the registry's pinned spec, version included).
+/// itself (`package` is the registry's pinned spec, version included); for a
+/// native CLI, the command that installs Codeg's copy.
 fn install_hint(agent: AgentType, available: bool, install_url: Option<&str>) -> String {
     if !available {
         return "not available for this platform".to_string();
@@ -3223,6 +3246,9 @@ fn install_hint(agent: AgentType, available: bool, install_url: Option<&str>) ->
     match crate::acp::registry::get_agent_meta(agent).distribution {
         crate::acp::registry::AgentDistribution::Npx { package, .. } => {
             format!("npm install -g {package}")
+        }
+        crate::acp::registry::AgentDistribution::Native { .. } => {
+            format!("codeg-cli agents install {}", agent.as_wire())
         }
         _ => match install_url {
             Some(url) => format!("see {url}, or install it in Codeg → Settings → Agents"),
@@ -3274,6 +3300,8 @@ mod tests {
         /// Whether the agent "was given" `submit_result` when its run has an
         /// `--output-schema` — as codeg-mcp's injection decides.
         result_tool: bool,
+        /// The instance each spawn ran on, in order.
+        instances: StdMutex<Vec<String>>,
     }
 
     fn describe(cmd: &ConnectionCommand) -> String {
@@ -3315,16 +3343,24 @@ mod tests {
     impl AgentLauncher for ScriptedLauncher {
         async fn environment(
             &self,
-            _agent: AgentType,
-        ) -> Result<BTreeMap<String, String>, CliError> {
-            Ok(BTreeMap::new())
+            instance: &AgentInstanceId,
+        ) -> Result<ResolvedLaunch, CliError> {
+            Ok(ResolvedLaunch {
+                instance: instance.clone(),
+                program: PathBuf::from("scripted-agent"),
+                args: Vec::new(),
+                env_set: BTreeMap::new(),
+                env_remove: Vec::new(),
+                home: BTreeMap::new(),
+                credential_binding: codeg_protocol::agent::CredentialBinding::new("scripted"),
+                provider_binding: None,
+            })
         }
 
         async fn spawn(
             &self,
-            agent: AgentType,
+            launch: ResolvedLaunch,
             working_dir: String,
-            _env: BTreeMap<String, String>,
             emitter: EventEmitter,
             _mode: Option<String>,
             _config: BTreeMap<String, String>,
@@ -3333,10 +3369,17 @@ mod tests {
             if let Some(gate) = &self.gate {
                 let _ = gate.acquire().await.expect("gate").forget();
             }
+            assert_eq!(launch.instance, seed.instance, "launched on the run's instance");
+            self.instances.lock().unwrap().push(seed.instance.to_string());
             let id = format!("conn-{}", self.spawned.lock().unwrap().len() + 1);
             let mut rx = self
                 .manager
-                .insert_test_connection_live(&id, agent, Some(PathBuf::from(working_dir)), emitter)
+                .insert_test_connection_on(
+                    &id,
+                    seed.instance.clone(),
+                    Some(PathBuf::from(working_dir)),
+                    emitter,
+                )
                 .await;
             {
                 // An agent whose session came up and published its selectors,
@@ -3429,6 +3472,7 @@ mod tests {
                 gate: script.gate,
                 dead_on_arrival: script.dead_on_arrival,
                 result_tool: script.result_tool,
+                instances: StdMutex::new(Vec::new()),
             });
             let svc = CliRunService::with_launcher(
                 &db,
@@ -3599,6 +3643,7 @@ mod tests {
         AcpEvent::ContentDelta {
             text: text.into(),
             parent_tool_use_id: None,
+            message_id: None,
         }
     }
 
@@ -4219,6 +4264,7 @@ mod tests {
             },
             agent_config: AssistantAgentConfig {
                 agent_type,
+                agent_instance: None,
                 agent_options: Default::default(),
                 label_snapshot: AssistantLabelSnapshot {
                     agent: "agent".into(),
@@ -4621,6 +4667,61 @@ mod tests {
         assert!(h.launcher.spawned.lock().unwrap().is_empty());
     }
 
+    /// A run with no `--agent` runs the workspace's default agent on the
+    /// instance the workspace picked for it; `--agent` runs on the agent's
+    /// default instance.
+    #[tokio::test]
+    async fn a_run_launches_on_the_workspace_default_instance() {
+        let h = Harness::new().await;
+        let workspace =
+            validate_workspace(&h.workspace.path().to_string_lossy()).expect("a workspace");
+        let folder = folder_service::ensure_folder_for_path(&h.db.conn, &workspace)
+            .await
+            .unwrap();
+        folder_service::update_folder_default_agent_instance(
+            &h.db.conn,
+            folder.id,
+            Some("claude_code@work".parse().unwrap()),
+        )
+        .await
+        .unwrap();
+
+        let run_id = h.svc.reserve().unwrap().run_id;
+        let mut req = h.request(&run_id, PermissionPolicy::Deny);
+        req.agent = None;
+        let on_work = h.svc.start(req).await.expect("the run starts");
+        let run_id = h.svc.reserve().unwrap().run_id;
+        let on_default = h
+            .svc
+            .start(h.request(&run_id, PermissionPolicy::Deny))
+            .await
+            .expect("the run starts");
+        assert_eq!(
+            *h.launcher.instances.lock().unwrap(),
+            vec!["claude_code@work".to_owned(), "claude_code".to_owned()]
+        );
+        // Each run's conversation was written on the account it ran on.
+        use sea_orm::EntityTrait;
+        for (started, instance) in [(on_work, Some("claude_code@work")), (on_default, None)] {
+            let row = conversation::Entity::find_by_id(started.conversation_id)
+                .one(&h.db.conn)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.agent_instance.as_deref(), instance);
+        }
+    }
+
+    #[test]
+    fn an_assistant_runs_on_its_own_instance() {
+        let work: AgentInstanceId = "codex@work".parse().unwrap();
+        assert_eq!(assistant_instance(AgentType::Codex, &work), work);
+        assert_eq!(
+            assistant_instance(AgentType::ClaudeCode, &work),
+            AgentInstanceId::default_for(AgentType::ClaudeCode)
+        );
+    }
+
     #[tokio::test]
     async fn a_repeated_start_returns_the_same_run() {
         let h = Harness::new().await;
@@ -4826,6 +4927,7 @@ mod tests {
                 },
                 agent_config: AssistantAgentConfig {
                     agent_type: AgentType::Codex,
+                    agent_instance: None,
                     agent_options: Default::default(),
                     label_snapshot: AssistantLabelSnapshot {
                         agent: "Codex CLI".into(),
@@ -5016,13 +5118,17 @@ mod tests {
     /// registry's spec carries its version, so the command names it once.
     #[test]
     fn an_npm_hint_names_the_pinned_version_once() {
-        let hint = install_hint(AgentType::ClaudeCode, true, None);
+        let hint = install_hint(AgentType::Gemini, true, None);
         assert!(
-            hint.starts_with("npm install -g @agentclientprotocol/claude-agent-acp@"),
+            hint.starts_with("npm install -g @google/gemini-cli@"),
             "{hint}"
         );
         assert_eq!(hint.matches('@').count(), 2, "scope and version: {hint}");
         assert!(!hint.ends_with('@'), "{hint}");
+        assert_eq!(
+            install_hint(AgentType::ClaudeCode, true, None),
+            "codeg-cli agents install claude_code"
+        );
         assert_eq!(
             install_hint(AgentType::ClaudeCode, false, None),
             "not available for this platform"

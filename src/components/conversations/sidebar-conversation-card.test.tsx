@@ -4,6 +4,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { afterEach, describe, expect, it, vi, beforeEach } from "vitest"
 
 import { SidebarConversationCard } from "./sidebar-conversation-card"
+import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
 import { formatRelative } from "./sidebar-conversation-grouping"
 import {
   resetAppWorkspaceStore,
@@ -36,6 +37,26 @@ vi.mock("@/components/agent-icon", () => ({
     probe.agentIconRenders++
     return null
   },
+}))
+
+// The agents' accounts, for "Move to account…": none unless a test says.
+const accounts = vi.hoisted(() => ({
+  listAgentInstances: vi.fn(async (): Promise<unknown[]> => []),
+  getConversationMoveFacts: vi.fn(() => new Promise(() => {})),
+}))
+vi.mock("@/lib/api/agent-instances", () => ({
+  listAgentInstances: accounts.listAgentInstances,
+}))
+vi.mock("@/lib/api/conversation-move", () => ({
+  conversationStaysOnAccount: async () => false,
+  getConversationMoveFacts: accounts.getConversationMoveFacts,
+  setConversationStayOnAccount: vi.fn(),
+  switchConversationInstance: vi.fn(),
+}))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  subscribe: () => Promise.resolve(() => {}),
+  onTransportReconnect: () => null,
 }))
 
 const MINUTE = 60_000
@@ -340,6 +361,88 @@ describe("SidebarConversationCard move to folder", () => {
     const { getByText } = renderCard({ ...conv(5), kind: "chat" })
     fireEvent.contextMenu(getByText("conv-5"))
     expect(screen.queryByText("Manage conversations…")).toBeNull()
+  })
+})
+
+describe("SidebarConversationCard move to account", () => {
+  const twoAccounts = [
+    { id: "claude_code", name: "Claude Code", enabled: true },
+    { id: "claude_code@work", name: "Work", enabled: true },
+  ]
+  beforeEach(() => {
+    resetAgentInstancesForTest()
+    accounts.getConversationMoveFacts.mockClear()
+    accounts.listAgentInstances.mockResolvedValue(twoAccounts)
+  })
+  afterEach(() => {
+    cleanup()
+    resetAgentInstancesForTest()
+    accounts.listAgentInstances.mockResolvedValue([])
+  })
+
+  function openMenu(c: DbConversationSummary) {
+    renderWithIntl(<CardList conversations={[c]} now={NOW} />)
+    fireEvent.contextMenu(screen.getByText(`conv-${c.id}`))
+  }
+
+  it("opens the dialog with two accounts to choose from", async () => {
+    openMenu(conv(1))
+    // Nothing is checked before the dialog is open.
+    const entry = await screen.findByText("Move to account…")
+    expect(accounts.getConversationMoveFacts).not.toHaveBeenCalled()
+    fireEvent.click(entry)
+    expect(
+      await screen.findByRole("dialog", { name: "Move to another account" })
+    ).toBeInTheDocument()
+    expect(accounts.getConversationMoveFacts).toHaveBeenCalledWith(
+      1,
+      "claude_code@work"
+    )
+  })
+
+  it("keeps the dialog on the conversation it was opened for", async () => {
+    // The same card showing another conversation, as a reused row would.
+    const card = (c: DbConversationSummary) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <SidebarConversationCard
+          conversation={c}
+          isSelected={false}
+          timeLabel=""
+          onSelect={onSelect}
+          onRename={onRename}
+          onDelete={onDelete}
+          onStatusChange={onStatusChange}
+        />
+      </NextIntlClientProvider>
+    )
+    const { rerender } = render(card(conv(1)))
+    fireEvent.contextMenu(screen.getByText("conv-1"))
+    fireEvent.click(await screen.findByText("Move to account…"))
+    const dialog = await screen.findByRole("dialog", {
+      name: "Move to another account",
+    })
+    rerender(card(conv(2)))
+    expect(dialog).toBeInTheDocument()
+    expect(dialog).toHaveTextContent("conv-1")
+    expect(accounts.getConversationMoveFacts).not.toHaveBeenCalledWith(
+      2,
+      expect.anything()
+    )
+  })
+
+  it("is not offered with one account", async () => {
+    accounts.listAgentInstances.mockResolvedValue(twoAccounts.slice(0, 1))
+    openMenu(conv(1))
+    await act(async () => {})
+    expect(accounts.listAgentInstances).toHaveBeenCalled()
+    expect(screen.queryByText("Move to account…")).toBeNull()
+  })
+
+  it("is not offered on a delegated child", async () => {
+    openMenu({ ...conv(3), kind: "delegate", parent_id: 1 })
+    await act(async () => {})
+    expect(accounts.listAgentInstances).toHaveBeenCalled()
+    expect(screen.queryByText("Move to account…")).toBeNull()
   })
 })
 

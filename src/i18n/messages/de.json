@@ -814,8 +814,53 @@
     "selectLeftMcp": "Wähle links ein MCP aus."
   },
   "AcpAgentSettings": {
-    "title": "Agent SDK-Verwaltung",
-    "description": "Agent-SDK-Verbindung, Status, Umgebungsvariablen, Konfiguration und Versions-Preflight je Agent verwalten.",
+    "title": "Agenten",
+    "description": "Richte jeden Agenten ein: Status, Konten, Modellanbieter, Standardwerte und Konfiguration.",
+    "setUpAgents": "Agenten einrichten",
+    "sections": {
+      "overview": "Übersicht",
+      "accounts": "Konten",
+      "provider": "Modellanbieter",
+      "defaults": "Standardwerte für neue Sitzungen",
+      "instructions": "Anweisungen",
+      "tools": "MCP & Tools",
+      "trust": "Vertrauensentscheidungen",
+      "advanced": "Erweitert"
+    },
+    "providerSection": {
+      "cannotBind": "{name} kann die in Codeg eingerichteten Modellanbieter nicht verwenden."
+    },
+    "defaultsSection": {
+      "hint": "Damit startet eine neue Sitzung. Bereits laufende Sitzungen behalten ihre Werte."
+    },
+    "saveBar": {
+      "save": "Änderungen speichern",
+      "discard": "Änderungen verwerfen",
+      "unsaved": "Ungespeicherte Änderungen",
+      "unsavedAgent": "{name} hat ungespeicherte Änderungen",
+      "leaveTitle": "Änderungen an {name} speichern?",
+      "leaveDescription": "Sie sind noch nicht gespeichert. Speichere oder verwirf sie, oder bleib bei diesem Agenten.",
+      "leaveCancel": "Bleiben",
+      "leaveDiscard": "Verwerfen",
+      "leaveSave": "Speichern und weiter"
+    },
+    "readiness": {
+      "status": {
+        "ready": "Bereit",
+        "checking": "Wird geprüft",
+        "installing": "Wird installiert",
+        "installFailed": "Installation fehlgeschlagen",
+        "needsSignIn": "Anmeldung nötig",
+        "tooOld": "Zu alt",
+        "needsRuntime": "Benötigt Node.js",
+        "notInstalled": "Nicht installiert",
+        "disabled": "Aus",
+        "broken": "Defekt",
+        "unknown": "Startet nicht",
+        "unchecked": "Nicht geprüft"
+      },
+      "fixAria": "{fix}: {name}"
+    },
     "loadingAgents": "Agentenliste wird geladen...",
     "agentList": "Agentenliste",
     "emptyNoAgent": "Keine verfügbaren Agenten.",
@@ -826,19 +871,16 @@
       "hint": "Globale Anweisungen für diesen Agenten, gespeichert in seiner globalen Anweisungsdatei.",
       "placeholder": "Globale Systemanweisungen im Markdown-Format eingeben, z. B. Rollendefinitionen, Richtlinien und Programmierstandards...",
       "filePath": "Dateipfad",
-      "unsaved": "Ungespeicherte Änderungen",
-      "discard": "Änderungen verwerfen",
       "copyPath": "Dateipfad kopieren",
       "pathCopied": "Dateipfad kopiert"
     },
     "hostTools": {
       "label": "Dateien und Befehle vom Agenten selbst ausführen lassen",
-      "description": "Datei- und Terminalvorgänge nutzen die eigenen Berechtigungen des Agenten. codeg fügt keine Sandbox hinzu und deaktiviert das Delegieren. Nur aktivieren, wenn für den Agenten eine Sandbox eingerichtet ist."
+      "description": "Datei- und Terminalvorgänge nutzen die eigenen Berechtigungen des Agenten. codeg fügt keine Sandbox hinzu und deaktiviert das Delegieren. Nur aktivieren, wenn für den Agenten eine Sandbox eingerichtet ist.",
+      "nativeDescription": "{agent} führt Dateivorgänge und Befehle immer selbst aus. Ist dies aktiv, gibt Codeg dem Agenten auch keine Delegations- und Erweiterungswerkzeuge, denn sie liefen außerhalb seiner Sandbox."
     },
     "nativeJsonConfig": "Natives JSON-Config",
     "modelHintDefault": "Leer lassen, um das System-Standardmodell zu verwenden.",
-    "generalConfigDescriptionClaude": "API-URL, API-Key und Claude-Modelle festlegen; synchron mit der nativen JSON-Konfiguration.",
-    "generalConfigDescriptionDefault": "API URL, API Key und Model festlegen und die native JSON-Konfiguration verwalten.",
     "multiAgent": {
       "title": "Multi-Agent-Zusammenarbeit",
       "description": "Erlaubt aktiven Agenten, Teilaufgaben an andere Agenten zu delegieren.",
@@ -958,7 +1000,6 @@
       "assistantsMovedOpen": "Öffnen"
     },
     "actions": {
-      "saveSystemInstructions": "Systemanweisungen speichern",
       "dragSort": "Zum Neuordnen ziehen",
       "dragSortAgent": "{name} zum Neuordnen ziehen",
       "refreshCheck": "Prüfung aktualisieren",
@@ -970,15 +1011,7 @@
       "uninstall": "Deinstallieren",
       "installGuide": "Installationsanleitung",
       "uninstalling": "Wird deinstalliert...",
-      "saveEnvVars": "Umgebungsvariablen speichern",
       "saving": "Speichern...",
-      "saveGrokConfig": "Grok-Konfiguration speichern",
-      "saveCodexConfig": "Codex-Konfiguration speichern",
-      "saveGeminiConfig": "Gemini-Konfiguration speichern",
-      "saveOpenCodeConfig": "OpenCode-Konfiguration speichern",
-      "saveOpenClawConfig": "OpenClaw-Konfiguration speichern",
-      "saveConfigManagement": "Konfigurationsverwaltung speichern",
-      "saveCurrentProvider": "Aktuellen Provider speichern",
       "showApiKey": "API-Key anzeigen",
       "hideApiKey": "API-Key ausblenden",
       "showKey": "Schlüssel anzeigen",
@@ -990,8 +1023,6 @@
       "deleting": "Löschen...",
       "confirmDelete": "Löschen bestätigen",
       "confirmUninstall": "Deinstallation bestätigen",
-      "saveClineConfig": "Cline-Konfiguration speichern",
-      "saveHermesConfig": "Hermes-Konfiguration speichern",
       "saveCodeBuddyConfig": "CodeBuddy-Konfiguration speichern",
       "saveKimiCodeConfig": "Kimi-Code-Konfiguration speichern",
       "customInstall": "Benutzerdefinierte Installation",
@@ -1003,7 +1034,6 @@
     "status": {
       "enabled": "Aktiviert",
       "disabled": "Deaktiviert",
-      "unchecked": "Nicht geprüft",
       "agentEnabledAria": "{name} aktiviert",
       "agentEnabledSwitch": "{name} Aktivierungsschalter"
     },
@@ -1012,7 +1042,6 @@
       "notRun": "Prüfungen wurden noch nicht ausgeführt."
     },
     "grok": {
-      "configDescription": "Wird in ~/.grok/config.toml zusammengeführt; andere Schlüssel und Kommentare bleiben erhalten. Anmeldung per XAI_API_KEY oder `grok login`.",
       "permissionModeLabel": "Berechtigungsmodus",
       "permissionDefault": "Jedes Mal fragen",
       "permissionAcceptEdits": "Bearbeitungen automatisch genehmigen",
@@ -1258,7 +1287,6 @@
       "sourceLabel": "Verbindung"
     },
     "codex": {
-      "configDescription": "Schnelle Einrichtung von API-URL, API-Schlüssel und Modell, synchron mit `auth.json` / `config.toml`.",
       "authMode": "Authentifizierungsmodus",
       "chatgptSubscription": "Offizielles Abonnement",
       "chatgptSubscriptionHint": "Mit offiziellem ChatGPT-Abonnement anmelden, kein API Key erforderlich",
@@ -1275,7 +1303,7 @@
       "suppressUnstableFeaturesWarningAria": "Codex-Warnung zu Funktionen in Entwicklung ausblenden",
       "suppressUnstableFeaturesWarningHint": "Blendet den codex-Hinweis „Under-development features enabled“ aus.",
       "sandboxGroupTitle": "Sandbox und Freigaben",
-      "sandboxGroupHint": "Thread-Standardwerte in der globalen ~/.codex/config.toml, geteilt mit codex CLI und IDE. Gewöhnliche Anfragen, ab codex-acp 2.17.0 auch /goal, nutzen die Voreinstellung im Eingabefeld; ab 2.16.1 übernehmen deren „Workspace access“ und „Auto review“ die hier gesetzten zusätzlichen beschreibbaren Ordner und den Netzwerkzugriff. Sitzung neu starten, um sie zu übernehmen.",
+      "sandboxGroupHint": "Thread-Standardwerte in der globalen ~/.codex/config.toml, geteilt mit codex CLI und IDE. Der Modus im Eingabefeld hat Vorrang; „Default“ und „Auto-review“ übernehmen die hier gesetzten zusätzlichen beschreibbaren Ordner und den Netzwerkzugriff. Sitzung neu starten, um sie zu übernehmen.",
       "sandboxShadowedWarning": "config.toml setzt default_permissions, daher nutzt codex dieses Berechtigungsprofil und ignoriert sandbox_mode. Entferne default_permissions, um die Optionen unten zu nutzen.",
       "sandboxPermissionsTableWarning": "config.toml hat [permissions]-Profile, aber kein default_permissions, daher startet codex nicht. Setze default_permissions im Rohtext-Editor unten.",
       "approvalPolicyLabel": "Freigaberichtlinie",
@@ -1296,9 +1324,8 @@
       "sandboxMode_read-only": "Nur lesen",
       "sandboxMode_workspace-write": "Workspace-Schreibzugriff",
       "sandboxMode_danger-full-access": "Vollzugriff (keine Sandbox)",
-      "sandboxModeReadOnlyAcpWarning": "codex-acp 1.7–1.13 haben keine schreibgeschützte Sandbox: codeg-Sitzungen laufen mit Schreibrecht im Arbeitsbereich, jede Rechteausweitung kommt weiter zu dir. Aktualisiere auf codex-acp 2.0+. codex CLI und IDE halten Schreibschutz immer ein.",
       "sandboxModeHint": "Unter Windows wird Workspace-Schreibzugriff auf Nur-Lesen herabgestuft, sofern die experimentelle Windows-Sandbox von codex nicht aktiviert ist.",
-      "sandboxModeSeedsPresetHint": "Legt auch die Start-Freigabe-Voreinstellung der Sitzung fest und wirkt daher auch auf gewöhnliche Anfragen: Schreibgeschützt → „Read-only“. Mit der Richtlinie never: Vollzugriff → „Full access“, Schreibrecht im Arbeitsbereich → „Auto review“ (ein Modell leitet nur Rechteausweitungen weiter, die es für unsicher hält). Sonst beide → „Workspace access“ (jede Rechteausweitung kommt zu dir; „Auto review“ vor codex-acp 2.0). sandbox_mode nicht gesetzt → „Auto review“; ab codex-acp 2.16.1, was codex für den Arbeitsbereich ermittelt (die .codex/config.toml eines Projekts kann es setzen), sonst „Auto review“. Die Voreinstellung im Eingabefeld hat immer Vorrang.",
+      "sandboxModeSeedsPresetHint": "Legt auch den Startmodus der Sitzung fest und wirkt daher auch auf gewöhnliche Anfragen: Schreibgeschützt → „Read Only“, Schreibrecht im Arbeitsbereich → „Default“ („Auto-review“, wenn approvals_reviewer auf auto_review steht), Vollzugriff → „Full Access“. Nicht gesetzt → was codex für den Arbeitsbereich ermittelt. Der Modus im Eingabefeld hat immer Vorrang.",
       "writableRootsLabel": "Zusätzliche beschreibbare Ordner",
       "writableRootsHint": "Ein absoluter Pfad pro Zeile, zusätzlich zum Arbeitsverzeichnis.",
       "sandboxRootsRelativeError": "Muss ein absoluter Pfad sein – codex löst relative Angaben unter ~/.codex auf: {path}",
@@ -1346,8 +1373,6 @@
       }
     },
     "openCode": {
-      "configManagement": "OpenCode-Konfigurationsverwaltung",
-      "configDescription": "Verwaltet Konfiguration und Zugangsdatenspeicher von OpenCode 2, synchron mit dem nativen JSON unten.",
       "providerManagement": "Provider-Verwaltung",
       "providerCount": "{count} Provider",
       "emptyProvider": "Noch keine benutzerdefinierten Provider. Klicke auf Benutzerdefinierten Provider hinzufügen, um einen zu erstellen.",
@@ -1513,8 +1538,6 @@
       "sessionKeyHint": "Optional. Gateway-Session-Key angeben; leer lassen für automatische Zuweisung einer isolierten Session."
     },
     "hermes": {
-      "configManagement": "Hermes-Konfiguration",
-      "configDescription": "Wähle einen Anbieter, dann API-Schlüssel und Modell; codeg schreibt ~/.hermes/.env und config.yaml.",
       "providerLabel": "Anbieter",
       "providerHint": "Legt Hermes' API-Schlüssel-Variable und model.provider fest. OAuth-Anbieter über die Terminal-Einrichtung unten.",
       "groupApiKey": "Anbieter mit API-Schlüssel",
@@ -1533,8 +1556,7 @@
       "copyCommand": "Befehl kopieren",
       "commandCopied": "Befehl in die Zwischenablage kopiert",
       "advancedTitle": "Erweitert: config.yaml bearbeiten",
-      "rawConfigHint": "Bearbeite ~/.hermes/config.yaml direkt. Das Speichern hier überschreibt die Datei wortwörtlich.",
-      "saveRawConfig": "config.yaml speichern"
+      "rawConfigHint": "Bearbeite ~/.hermes/config.yaml direkt. Das Speichern hier überschreibt die Datei wortwörtlich."
     },
     "codebuddy": {
       "configManagement": "CodeBuddy-Konfiguration",
@@ -1664,7 +1686,7 @@
       "gatewayDiscoveryAria": "Claude Code die Claude-Modelle des Gateways auflisten lassen",
       "gatewayDiscoveryHint": "Claude fragt die API-URL ab und behält Modell-IDs mit „claude“ oder „anthropic“.",
       "thinkingSummaries": "Zusammenfassungen von Claudes Denken anzeigen",
-      "thinkingSummariesHint": "Kostet keine zusätzlichen Tokens. Erfordert claude-agent-acp 0.99.0 oder neuer."
+      "thinkingSummariesHint": "Kostet keine zusätzlichen Tokens."
     },
     "dialogs": {
       "confirmDeleteProvider": "Provider {providerId} löschen?",
@@ -1719,8 +1741,6 @@
       "saveGeminiFailed": "Speichern der Gemini-Konfiguration fehlgeschlagen",
       "providerDeleted": "Provider {providerId} gelöscht",
       "providerDeleteFailed": "Löschen von Provider {providerId} fehlgeschlagen",
-      "providerSaved": "Provider {providerId} gespeichert",
-      "saveProviderFailed": "Speichern von Provider {providerId} fehlgeschlagen",
       "openCodeConfigSynced": "OpenCode-Konfiguration und auth JSON wurden synchronisiert.",
       "openCodeSaved": "OpenCode-Konfiguration gespeichert",
       "saveOpenCodeFailed": "Speichern der OpenCode-Konfiguration fehlgeschlagen",
@@ -1751,11 +1771,6 @@
       "savePiFailed": "Pi-Konfiguration konnte nicht gespeichert werden",
       "piRuntimeSaved": "Pi-Laufzeit gespeichert",
       "savePiRuntimeFailed": "Pi-Laufzeit konnte nicht gespeichert werden",
-      "piBinaryInstalled": "pi installiert",
-      "piBinaryInstallFailed": "pi-Installation fehlgeschlagen",
-      "piBinaryUninstalled": "pi deinstalliert",
-      "piBinaryUninstallFailed": "pi-Deinstallation fehlgeschlagen",
-      "savePiTrustFailed": "Speichern des Arbeitsbereich-Vertrauens fehlgeschlagen",
       "qoderSaved": "Qoder-Konfiguration gespeichert",
       "saveQoderConfigFailed": "Qoder-Konfiguration konnte nicht gespeichert werden",
       "antigravitySaved": "Antigravity config saved",
@@ -1768,9 +1783,6 @@
       "saveCommandCodeFailed": "Command Code-Konfiguration konnte nicht gespeichert werden",
       "systemAgentAlreadyLatest": "{name} ist bereits aktuell ({version})"
     },
-    "distribution": {
-      "system": "offizieller Installer"
-    },
     "version": {
       "statusLabel": "Versionsstatus",
       "notInstalled": "Nicht installiert",
@@ -1780,6 +1792,7 @@
       "localInstalled": "{versionText}. Installiert.",
       "systemInstalled": "{versionText}. Vom eigenen Installer verwaltet; Codeg startet es unverändert.",
       "systemInstalledUpdatable": "{versionText}. Offizielle Installation; Aktualisieren führt dessen eigenen Updater aus.",
+      "ownInstall": "{versionText}. Deine eigene Installation unter {path}; Codeg startet sie unverändert.",
       "systemMissing": "Auf diesem Rechner nicht gefunden. Mit dem offiziellen Installer installieren und dann aktualisieren.",
       "platformUnsupported": "{versionText}. Aktuelle Plattform unterstützt diesen Agenten nicht.",
       "uvxNotReady": "{versionText}. uv ist nicht installiert – über die uv-Prüfung unten installieren.",
@@ -1792,14 +1805,8 @@
       "unreviewedAvailable": "{versionText}. Eine neuere, ungeprüfte Version ist verfügbar."
     },
     "adapter": {
-      "label": "ACP-Adapter",
-      "badge": "ACP-Adapter",
-      "badgeHint": "Codeg installiert einen ACP-Adapter, nicht die Hersteller-CLI. Beide sind unabhängig und teilen die Konfiguration.",
-      "learnMore": "Mehr erfahren",
-      "missingWithNative": "{nativeLabel} unter {nativePath} gefunden, beherrscht aber kein ACP — Codeg braucht den Adapter {adapterPackage}. Er lässt {nativeCmd} unverändert und teilt Anmeldung und Einstellungen in {configDir}. Unten installieren.",
-      "missing": "Die {nativeLabel} beherrscht kein ACP — Codeg braucht den Adapter {adapterPackage}. Er bringt seine eigene Laufzeit mit, {nativeCmd} ist nicht nötig; ist es vorhanden, nutzen beide dieselbe Anmeldung und dieselben Einstellungen in {configDir}. Unten installieren.",
-      "readyWithNative": "Adapter {adapterCmd} installiert; Codeg startet ihn, nicht dein {nativeCmd} unter {nativePath}. Beide nutzen dieselbe Anmeldung und dieselben Einstellungen in {configDir}.",
-      "ready": "Adapter {adapterCmd} installiert; Codeg startet ihn. Die {nativeLabel} wird nicht benötigt; installiert, teilen beide {configDir}."
+      "label": "Adapter",
+      "learnMore": "Mehr erfahren"
     },
     "cline": {
       "configDescription": "Cline API-Anbieter und Anmeldedaten, gespeichert in ~/.cline/data/.",
@@ -1835,7 +1842,7 @@
     },
     "pi": {
       "configManagement": "Pi-Konfiguration",
-      "configDescription": "Pi authentifiziert sich mit dem API-Schlüssel deines Modellanbieters, gespeichert in ~/.pi/agent/auth.json.",
+      "configDescription": "Melde dich im Terminal mit pi auth login an oder speichere hier den API-Schlüssel deines Modellanbieters. Beides liegt in ~/.pi/agent/auth.json.",
       "providerLabel": "Anbieter",
       "modelLabel": "Modell",
       "thinkingLabel": "Denken",
@@ -1854,22 +1861,10 @@
       "saveConfig": "Pi-Konfiguration speichern",
       "providerModelRequired": "Anbieter und Modell sind erforderlich",
       "runtimeTitle": "Laufzeit",
-      "runtimeDescription": "Wähle, welches pi-Binary läuft. Standard verwenden oder auf deinen eigenen pi-Build verweisen.",
-      "modeDefault": "Standard-pi",
-      "modeDefaultHint": "Integrierter pi-acp mit pi aus deinem PATH. Installieren: npm install -g @earendil-works/pi-coding-agent",
-      "modeCustom": "Eigenes pi",
-      "modeCustomHint": "Führe deinen eigenen pi-Build, deine Installation oder einen Wrapper aus.",
-      "commandLabel": "pi-Befehl oder -Pfad",
-      "commandHint": "Verwende einen absoluten Pfad oder einen Befehlsnamen aus PATH.",
-      "relativeCommandPath": "Verwende einen absoluten Pi-Befehlspfad oder einen Befehlsnamen aus PATH.",
+      "runtimeDescription": "Wo pi seine Konfiguration und Sitzungen ablegt. Leer lassen, um die eigenen Ordner von pi zu verwenden.",
       "relativeAgentDir": "Verwende ein absolutes Pi-Agent-Verzeichnis oder ~/...; relative Pfade hängen vom Arbeitsverzeichnis ab.",
-      "commandNotFound": "Befehl nicht gefunden",
-      "validate": "Prüfen",
-      "advanced": "Erweitert",
       "configDirLabel": "Konfigurationsverzeichnis (PI_CODING_AGENT_DIR)",
       "sessionDirLabel": "Sitzungsverzeichnis (PI_CODING_AGENT_SESSION_DIR)",
-      "flagsHint": "pi-acp leitet eigene pi-Flags (--approve, -e, …) nicht weiter – verweise den Befehl auf ein Wrapper-Skript.",
-      "customIncomplete": "Gib einen pi-Befehl zum Speichern ein",
       "saveRuntime": "Laufzeit speichern",
       "providerPlaceholder": "Anbieter auswählen",
       "customProvider": "Eigener Anbieter…",
@@ -1878,23 +1873,8 @@
       "baseUrlLabel": "API-Endpunkt (Base URL)",
       "customProviderHint": "Fügt deinen Endpunkt als Anbieter in models.json hinzu. Die meisten selbst gehosteten oder Proxy-Server nutzen openai-completions.",
       "baseUrlRequired": "API-Endpunkt (Base URL) ist erforderlich",
-      "binaryTitle": "pi-Binärdatei (pi-coding-agent)",
-      "binaryDescription": "Die pi-Binärdatei, die pi-acp ausführt. Hier installieren oder unten einen eigenen Build nutzen.",
-      "binaryInstalled": "Installiert",
-      "binaryMissing": "Nicht installiert",
-      "binaryChecking": "Wird geprüft…",
-      "installBinary": "pi installieren",
-      "installing": "Wird installiert…",
-      "recheck": "Erneut prüfen",
       "configDirSkillsNote": "Mit eigenem Konfigurationsverzeichnis gelten Skills, Experten und Office-Tools aus Harness Engineering nicht — verwalte Skills dort.",
       "dirHistoryNote": "Nur pi nutzt diese Verzeichnisse; Sitzungen in einem eigenen Verzeichnis erscheinen nicht im Verlauf von codeg.",
-      "projectTrustTitle": "Projektvertrauen",
-      "projectTrustDescription": "Ordner, aus denen pi Projektdateien laden darf. Vertrauen lässt deren .pi/extensions beim Start von pi Code ausführen – inklusive Unterordnern und Terminal.",
-      "projectTrustLoading": "Wird geladen…",
-      "projectTrustEmpty": "Noch keine Ordner entschieden.",
-      "projectTrustTrusted": "Vertraut",
-      "projectTrustDenied": "Nicht vertraut",
-      "projectTrustRevoke": "Widerrufen",
       "reasoningTitle": "Reasoning",
       "reasoningEnableLabel": "Aktivieren",
       "reasoningDescription": "pi sendet Reasoning-Aufwand nur für Modelle, die ihn deklarieren; sonst wird jede Stufe auf Off begrenzt.",
@@ -1909,8 +1889,7 @@
       "levelClamped": "{model} bietet {level} nicht an, daher führt Pi es mit {effective} aus. Modelle, die {level} anbieten, nutzen es weiterhin.",
       "modelNotListed": "Pi listet dieses Modell für diesen Anbieter nicht auf. Prüfe die Modell-ID — Pi listet nur Anbieter, für die ein API-Schlüssel oder eine Anmeldung vorliegt.",
       "catalogUnavailable": "Pi konnte nicht gefragt werden, welche Denkstufen dieses Modell anbietet.",
-      "configLoadFailed": "Die Pi-Einstellungen konnten nicht gelesen werden: {message}",
-      "runtimeTooOld": "Dieses Pi ist zu alt: Codeg benötigt Pi {min} oder neuer. Aktualisiere es zuerst."
+      "configLoadFailed": "Die Pi-Einstellungen konnten nicht gelesen werden: {message}"
     },
     "addCustomAgent": "Eigenen Agenten hinzufügen",
     "addCustomAgentHint": "Registriere einen ACP-kompatiblen Agenten aus der öffentlichen ACP-Registry oder füge seinen Registry-Eintrag ein.",
@@ -1927,17 +1906,17 @@
     "customAgentIdLabel": "Registry-ID",
     "customAgentNameLabel": "Anzeigename",
     "customAgentVersionLabel": "Version",
-    "customAgentSpecLabel": "Distribution (JSON)",
-    "customAgentSpecHint": "distribution-Format der ACP-Registry (npx, uvx, binary) oder ein kompletter Registry-Eintrag. Bei npx/uvx cmd setzen, wenn die ausführbare Datei vom aus dem Paket abgeleiteten Standard abweicht; binary ist nach Plattformschlüssel gegliedert ({platform}), cmd ist der Pfad im Archiv, sha256 optional.",
+    "customAgentSpecLabel": "Starteinstellungen (JSON)",
+    "customAgentSpecHint": "Wie Codeg den Agenten startet: npx, uvx oder binary im Format der ACP-Registry – oder füge einen kompletten Registry-Eintrag ein. Bei npx/uvx cmd setzen, wenn die ausführbare Datei vom aus dem Paket abgeleiteten Standard abweicht; binary ist nach Plattformschlüssel gegliedert ({platform}), cmd ist der Pfad im Archiv, sha256 optional.",
     "customAgentTemplateLabel": "Vorlagen",
     "customAgentKindLabel": "Starten über",
     "customAgentInvalidJson": "Kein gültiges JSON",
-    "customAgentNoDistribution": "Keine npx-, uvx- oder binary-Distribution gefunden",
+    "customAgentNoDistribution": "Keine Startmethode npx, uvx oder binary gefunden",
     "customAgentCancel": "Abbrechen",
     "customAgentSave": "Agent hinzufügen",
     "customAgentSaveChanges": "Änderungen speichern",
     "customAgentEdit": "Agent bearbeiten",
-    "customAgentEditHint": "Name, Icon, Distribution und Skills ändern. Die Agent-ID ist fest.",
+    "customAgentEditHint": "Name, Icon, Starteinstellungen und Skills ändern. Die Agent-ID lässt sich nicht ändern.",
     "customAgentEditNotFound": "Benutzerdefinierter Agent {id} wurde nicht gefunden",
     "customAgentSaved": "{name} gespeichert",
     "customAgentVersionProbeLabel": "Versionsabfrage-Befehl (optional)",
@@ -2704,7 +2683,8 @@
         "title": "Schnellaktionen",
         "openProject": "Projekt öffnen",
         "browserTab": "Browser-Tab öffnen",
-        "showPet": "Pet anzeigen"
+        "showPet": "Pet anzeigen",
+        "welcome": "Willkommen und Einrichtung"
       },
       "mcp": {
         "title": "codeg-mcp-Dienst",
@@ -3642,7 +3622,7 @@
           "missingConfig": "Aktuelle Agenten-Konfiguration kann nicht gelesen werden.",
           "disabled": "{agent} ist in den Agenten-Einstellungen deaktiviert. Aktivieren Sie ihn vor dem Verbinden.",
           "unavailable": "{agent} ist auf der aktuellen Plattform nicht verfügbar.",
-          "sdkMissing": "{agent} SDK ist nicht installiert",
+          "sdkMissing": "{agent} ist nicht installiert",
           "adapterMissing": "Der ACP-Adapter von {agent} ist nicht installiert"
         },
         "backendErrors": {
@@ -3665,6 +3645,7 @@
           "turnFailedAuthRequired": "{agent} benötigt eine erneute Anmeldung, bevor diese Runde ausgeführt werden kann. Melde dich in den Einstellungen an und sende die Nachricht erneut.",
           "agentAuthRequired": "{agent} konnte keine Sitzung starten: Es sind keine verwendbaren Anmeldedaten vorhanden. Melde dich unter Einstellungen → Agenten → {agent} erneut an und öffne diese Unterhaltung neu.",
           "agentRuntimeOutdated": "{agent} ist für diese Version von Codeg zu alt. Aktualisiere es und öffne diese Unterhaltung dann erneut.",
+          "workspaceTrustDeclined": "{agent} wurde nicht gestartet: Du hast diesem Ordner nicht vertraut ({path}).",
           "cursorWorkspaceTrustRequired": "{agent} öffnet diesen Ordner erst, wenn du ihm vertraust: {path}",
           "cursorWorkspaceTrustRequiredDetail": "Wenn du dem Ordner vertraust, lädt {agent} seine eigene .cursor-Konfiguration (Regeln, MCP-Server, CLI-Einstellungen). Vertraue also nur Ordnern, deren Inhalt du vertraust. Im Modus Run Everything überspringt {agent} diese Prüfung.",
           "grokModelSwitchIncompatibleAgent": "{agent} kann in einer bestehenden Unterhaltung nicht zu diesem Modell wechseln. Starte eine neue Sitzung, um es zu verwenden.",
@@ -3675,8 +3656,7 @@
           "sessionLoadFallback": "{agent} konnte die vorherige Sitzung nicht wiederherstellen und hat eine neue gestartet – der frühere Kontext ist nicht mehr vorhanden.",
           "turnFailedEmpty": "{agent} hat die Runde ohne jegliche Antwort beendet.",
           "turnFailedEmptyProtocol": "{agent} hat eine Ausgabe erzeugt, die codeg nicht auswerten konnte — die Agent-Version passt möglicherweise nicht zum Protokoll.",
-          "turnFailedEmptyMetadata": "{agent} hat in dieser Runde nur Statusaktualisierungen gesendet (Plan / Modus / Verbrauch) und keine Antwort.",
-          "turnFailedEmptyHook": "Ein Hook hat {agent} vor einer Antwort gestoppt."
+          "turnFailedEmptyMetadata": "{agent} hat in dieser Runde nur Statusaktualisierungen gesendet (Plan / Modus / Verbrauch) und keine Antwort."
         },
         "cursorTrust": {
           "trusted": "{agent} vertraut jetzt {path}",
@@ -3686,7 +3666,6 @@
         },
         "unableReadAgentConfig": "Agenten-Konfiguration kann nicht gelesen werden: {message}",
         "connectFailedTitle": "{agent} Verbindung fehlgeschlagen",
-        "toolFallbackTitle": "Werkzeug",
         "notificationTurnComplete": "{agent} hat die Antwort abgeschlossen",
         "notificationError": "{agent} Fehler: {message}",
         "notificationQuestion": "{agent} wartet auf deine Antwort",
@@ -3705,8 +3684,7 @@
           "httpStatus": " (HTTP {status})"
         },
         "configOptionAdjusted": "{agent} hat {option} auf {actual} statt {requested} gesetzt",
-        "noticeTitle": "{agent}: {title}",
-        "pluginLoadFailedTitle": "{agent} konnte {count, plural, one {# Plugin} other {# Plugins}} nicht laden"
+        "noticeTitle": "{agent}: {title}"
       },
       "connectionLifecycle": {
         "tasks": {
@@ -3815,6 +3793,26 @@
         "mentionManageAssistants": "Assistenten verwalten…",
         "promptSuggestionHint": "Leertaste zum Übernehmen",
         "writeWhileOffline": "Jetzt schreiben, nach dem Verbinden senden"
+      },
+      "composerNotices": {
+        "agentStatus": "{agent}: {status}",
+        "setUp": "Einrichten",
+        "trustAskAgain": "Erneut fragen",
+        "signInForModels": "Melde dich an, um die Modelle zu sehen",
+        "accountOff": "Dieses Konto ist deaktiviert. Aktiviere es oder wähle ein anderes, um zu senden.",
+        "accountRemoved": "Das gewählte Konto wurde entfernt. Wähle ein anderes, um zu senden.",
+        "lock": {
+          "afterTurn": "Änderbar, sobald diese Runde beendet ist",
+          "modelsLoading": "Modelle werden geladen…",
+          "sessionStart": "Wird beim Start der Unterhaltung festgelegt",
+          "other": "Kann gerade nicht geändert werden"
+        },
+        "notSentList": "Nicht gesendete Nachrichten",
+        "notSent": "Nicht gesendet",
+        "maybeNotArrived": "Diese Nachricht ist möglicherweise nicht angekommen. Sieh in der Unterhaltung nach, bevor du sie erneut sendest.",
+        "sendAgain": "Erneut senden",
+        "sendAgainLater": "Verfügbar, sobald der Agent bereit ist",
+        "dismiss": "Verwerfen"
       },
       "messageQueue": {
         "addToQueue": "Zur Warteschlange",
@@ -3930,26 +3928,13 @@
       },
       "permissionDialog": {
         "subtitle": "Agent fordert Berechtigung an, um diesen Zug fortzusetzen.",
-        "networkRequest": "Netzwerkanfrage außerhalb der Sandbox",
-        "networkQuestion": "Diese Verbindung zulassen?",
-        "networkHost": "Host",
         "queuedCount": "+{count} wartend",
         "kindFallbackTool": "Tool",
-        "kindNetwork": "Netzwerk",
         "command": "Befehl",
         "cwd": "Arbeitsverzeichnis: {cwd}",
         "filesSummary": "Dateien: {count}",
         "moreFiles": "+{count} weitere Dateien",
         "plan": "Arbeitsplan",
-        "allowedActions": "Erlaubte Aktionen",
-        "targetMode": "Zielmodus: {mode}",
-        "optionGrants": "Was jede Option gewährt",
-        "changeScopeSession": "Diese Sitzung",
-        "changeScopeProcess": "Dieser Lauf",
-        "changeScopeUser": "In Benutzereinstellungen gespeichert",
-        "changeScopeProject": "In Projekteinstellungen gespeichert",
-        "changeScopeProjectLocal": "In lokalen Projekteinstellungen gespeichert",
-        "changeScopePersistent": "Dauerhaft gespeichert",
         "respondFailed": "Die Antwort ist nicht angekommen. Bitte erneut versuchen."
       },
       "questionDialog": {
@@ -4007,7 +3992,6 @@
       },
       "messageList": {
         "loading": "Lädt...",
-        "loadBackgroundActivity": "Hintergrundaktivität laden",
         "loadEarlier": "Frühere Nachrichten laden",
         "loadingEarlier": "Frühere Nachrichten werden geladen…",
         "errorTitle": "Sitzung konnte nicht geladen werden",
@@ -4206,10 +4190,6 @@
       },
       "activity": {
         "oauth": {
-          "waiting": "Warten auf Autorisierung für {server}",
-          "reconnecting": "Verbindung zu {server} wird wiederhergestellt…",
-          "open": "Autorisierung im Systembrowser öffnen",
-          "verify": "Prüfe den Zugriff nach dem Neuverbinden mit einem echten MCP-Werkzeugaufruf. Das Öffnen des Browsers bestätigt keine Autorisierung.",
           "openFailed": "Der Browser konnte nicht geöffnet werden. Versuche es über den Autorisierungslink erneut."
         },
         "header": {
@@ -4467,35 +4447,6 @@
         "reconnectDisabledDuringTurn": "Verfügbar, sobald die aktuelle Runde abgeschlossen ist",
         "dismiss": "Schließen",
         "applied": "Neue Konfiguration angewendet"
-      },
-      "piProjectTrust": {
-        "title": "Dieses Projekt enthält pi-Ressourcen",
-        "description": "pi lädt die .pi-Dateien des Repositorys nicht. Prüfe sie, um zu entscheiden.",
-        "descriptionExecutable": "Das Repository enthält pi-Erweiterungen, die beim Start Code ausführen. pi lädt sie nicht. Prüfe sie, bevor du entscheidest.",
-        "review": "Prüfen…",
-        "dismiss": "Ausblenden",
-        "dialogTitle": "Den pi-Ressourcen dieses Projekts vertrauen?",
-        "dialogDescription": "pi lädt die .pi-Dateien eines Repositorys nur, wenn du dem Ordner vertraust. Vertraue nur, wenn du dem Inhalt dieses Repositorys vertraust.",
-        "executionWarning": "Erweiterungen sind Code. Wenn du diesem Ordner vertraust, führt das Repository sie beim Start von pi mit deinen Rechten aus – noch bevor du eine Nachricht sendest.",
-        "scopeNote": "Die Entscheidung wird in der trust.json von pi für diesen Ordner gespeichert, gilt für alle darin enthaltenen Ordner und wird auch verwendet, wenn du pi selbst im Terminal startest. Du kannst sie später unter Einstellungen → Agenten → Pi ändern.",
-        "trust": "Projekt vertrauen",
-        "decline": "Nicht laden",
-        "disabledDuringTurn": "Verfügbar, sobald der aktuelle Zug beendet ist",
-        "trustedToast": "Projekt vertraut – neu verbunden, damit pi seine Ressourcen lädt",
-        "declinedToast": "Projektressourcen bleiben ungeladen",
-        "saveFailed": "Die Vertrauensentscheidung für das Projekt konnte nicht gespeichert werden",
-        "grantTitle": "Diesem Projekt wird bereits vertraut",
-        "grantDescription": "pi lädt die .pi-Dateien dieses Repositorys. Sieh dir an, was das erlaubt.",
-        "grantInheritedDescription": "Einem übergeordneten Ordner wird vertraut, daher lädt pi die .pi-Dateien dieses Repositorys. Sieh dir an, was das erlaubt.",
-        "grantDialogTitle": "Den pi-Ressourcen dieses Projekts wird vertraut",
-        "grantDialogDescription": "pi darf die .pi-Dateien dieses Repositorys laden. Frühere codeg-Versionen haben das beim Öffnen eines Ordners automatisch erteilt, du wurdest also womöglich nie gefragt.",
-        "grantExecutionWarning": "Erweiterungen sind Code. Das Repository führt sie beim Start von pi mit deinen Rechten aus, bevor du eine Nachricht sendest.",
-        "inheritedFrom": "Vertraut über",
-        "revoke": "Vertrauen widerrufen",
-        "keepTrusted": "Vertrauen behalten",
-        "revokedToast": "Vertrauen widerrufen – neu verbunden, damit pi die Projektressourcen nicht mehr lädt",
-        "trustedNoReconnect": "Projekt vertraut – gilt ab dem nächsten Start von pi",
-        "revokedNoReconnect": "Vertrauen widerrufen – gilt ab dem nächsten Start von pi"
       },
       "collabAgent": {
         "title": "Subagent",
@@ -5951,7 +5902,7 @@
     "export": {
       "description": "Packt die codeg-Daten dieses Geräts – Datenbank und hochgeladene Dateien – in ein Archiv.",
       "includeExternal": "Gesprächsinhalte einschließen",
-      "includeExternalHint": "Archiviert auch die CLI-Transkripte (Claude, Codex, Gemini, …). Erhöht die Größe.",
+      "includeExternalHint": "Archiviert auch die CLI-Transkripte (Claude, Codex, Gemini, …). Konten mit separatem Ordner sind nicht enthalten. Erhöht die Größe.",
       "passphrase": "Passphrase (optional)",
       "passphrasePlaceholder": "Leer lassen für ein unverschlüsseltes Archiv",
       "passphraseConfirm": "Passphrase bestätigen",
@@ -7542,7 +7493,7 @@
       "degradedReason": {
         "no_provider_list": "der Anbieter hat noch nicht geantwortet"
       },
-      "conflict": "~/.codex wird von inkompatiblen Codex-Versionen geteilt ({versions}). Verwende überall dieselbe codex-acp-Version; die automatische Aktualisierung ist pausiert.",
+      "conflict": "~/.codex wird von inkompatiblen Codex-Versionen geteilt ({versions}). Verwende überall dieselbe Codex-Version; die automatische Aktualisierung ist pausiert.",
       "refreshFailed": "Aktualisierung fehlgeschlagen: {reason}",
       "refreshFailedAt": "Automatische Aktualisierung fehlgeschlagen ({time}): {reason}",
       "stillUsing": "Weiterhin wird die {time} geprüfte Liste verwendet.",
@@ -7566,7 +7517,7 @@
         "duplicate_slugs": "Der Katalog des Anbieters wiederholt {slugs}.",
         "no_usable_models": "Keine nutzbaren Modelle: Alle Einträge sind ausgeblendet oder nur für die ChatGPT-Anmeldung. Behalte mindestens einen.",
         "codex_rejected": "Codex hat diese Liste abgelehnt: {reason}",
-        "codex_not_installed": "Codex ist nicht installiert, daher kann die Liste nicht geprüft werden. Installiere zuerst codex-acp.",
+        "codex_not_installed": "Codex ist nicht installiert, daher kann die Liste nicht geprüft werden. Installiere zuerst Codex.",
         "lock_busy": "Ein anderes codeg schreibt gerade die Codex-Konfiguration; versuche es erneut.",
         "lock_held": "Die Codex-Konfiguration ist gesperrt ({path}). Wenn kein anderes codeg läuft, lösche diese Datei.",
         "repair_needed": "Die Codex-Konfiguration muss repariert werden: Ein abgebrochenes Speichern ließ sich bei {path} weder abschließen noch rückgängig machen. {fix, select, copy_back {Ihre Fassung von vor diesem Speichern liegt unter {backup}; kopiere sie über diese Datei und versuche es erneut.} remove {Dieses Speichern hat die Datei erst angelegt: lösche sie und versuche es erneut.} other {codeg kann dieses Speichern nicht selbst abschließen oder rückgängig machen: prüfe die Codex-Dateien, lösche {journal} und speichere die Codex-Einstellungen erneut.}}",
@@ -14350,9 +14301,6 @@
         },
         "saveFailed": "Die Einstellung konnte nicht gespeichert werden"
       },
-      "permission": {
-        "answerRefused": "Die Antwort wurde nicht angenommen"
-      },
       "panel": {
         "unavailable": "Dieses Panel ist gerade nicht verfügbar.",
         "needsNewerCodeg": "Dieses Panel benötigt eine neuere Version von Codeg."
@@ -15274,6 +15222,607 @@
     "editOrder": "Reihenfolge bearbeiten",
     "done": "Fertig",
     "chooseAgent": "Wähle einen Agenten, um seine Details zu sehen."
+  },
+  "Onboarding": {
+    "pageTitle": "Willkommen",
+    "loading": "Wird geladen…",
+    "loadFailed": "Dein Einrichtungsstand konnte nicht gelesen werden: {message}",
+    "saveFailed": "Dein Fortschritt konnte nicht gespeichert werden: {message}",
+    "footerHint": "Das alles kannst du später in den Einstellungen ändern.",
+    "startWithoutAgent": "Ohne Agent starten",
+    "welcome": {
+      "title": "Willkommen bei Codeg",
+      "tagline": "Ein Arbeitsbereich für alle deine Coding-Agenten.",
+      "languageLabel": "Sprache",
+      "languageSaveFailed": "Die Sprache konnte nicht geändert werden: {message}",
+      "getStarted": "Loslegen"
+    },
+    "agents": {
+      "headingNoneReady": "Richte deine Agenten ein",
+      "headingReady": "{count, plural, one {# Agent bereit} other {# Agenten bereit}}",
+      "description": "Bei jedem Agenten siehst du, was noch fehlt, bevor du ihn nutzen kannst.",
+      "locked": "Schließe zuerst den Schritt oben ab.",
+      "setUpAll": "Alle einrichten",
+      "stop": "Stoppen",
+      "settingUp": "Deine Agenten werden eingerichtet…",
+      "redetect": "Erneut suchen",
+      "loading": "Agenten werden gesucht…",
+      "loadFailed": "Deine Agenten konnten nicht geprüft werden: {message}",
+      "featuredLabel": "Empfohlene Agenten",
+      "detectedLabel": "Weitere gefundene Agenten",
+      "moreLabel": "Weitere Agenten",
+      "moreAgents": "Weitere Agenten ({count})",
+      "addAgent": "Agent hinzufügen…",
+      "continueHint": "Weiter geht es, sobald ein Agent bereit ist.",
+      "continue": "Weiter"
+    },
+    "history": {
+      "heading": "Verlauf übernehmen (optional)",
+      "description": "Codeg kann den Verlauf von {sources} lesen und die Ordner und Unterhaltungen übernehmen, in denen du gearbeitet hast.",
+      "descriptionNoSources": "Codeg kann den Verlauf deiner Agenten lesen und die Ordner und Unterhaltungen übernehmen, in denen du gearbeitet hast.",
+      "locked": "Schließe zuerst den Schritt oben ab.",
+      "lockedNoAgent": "Verfügbar, sobald ein Agent bereit ist.",
+      "findProjects": "Meine Projekte suchen",
+      "skip": "Überspringen"
+    },
+    "done": {
+      "heading": "Alles bereit",
+      "locked": "Schließe zuerst den Schritt oben ab.",
+      "defaultAgent": "Neue Unterhaltungen starten mit {agent}.",
+      "changeDefault": "In den Einstellungen ändern",
+      "noAgent": "Noch ist kein Agent bereit. Du kannst jederzeit unter Einstellungen → Agenten einen einrichten.",
+      "folderLabel": "Projektordner (optional)",
+      "folderPlaceholder": "Pfad zu einem Projektordner",
+      "browseFolder": "Ordner wählen",
+      "recentLabel": "Letzte Ordner",
+      "folderHint": "„Starten“ öffnet eine neue Unterhaltung in diesem Ordner. Lass das Feld leer, um direkt zum Arbeitsbereich zu gehen.",
+      "openFailed": "{path} konnte nicht geöffnet werden: {message}",
+      "start": "Starten"
+    }
+  },
+  "AgentAccounts": {
+    "title": "Konten",
+    "description": "Nutze {agent} mit mehr als einem Konto. Jedes Konto wird separat angemeldet, und eine Unterhaltung bleibt auf dem Konto, auf dem sie begonnen hat.",
+    "addAccount": "Konto hinzufügen",
+    "listLabel": "Konten",
+    "loading": "Konten werden geladen…",
+    "loadFailed": "Die Konten konnten nicht geladen werden: {error}",
+    "modesFailed": "Die Möglichkeiten zum Hinzufügen eines Kontos konnten nicht geladen werden: {error}",
+    "badge": {
+      "default": "Standard",
+      "off": "Aus"
+    },
+    "mode": {
+      "default": "Eigener Ordner des Agenten",
+      "separateFolder": "Separater Ordner",
+      "shareHistory": "Gemeinsamer Verlauf",
+      "preset": "Voreinstellung"
+    },
+    "status": {
+      "checking": "Wird geprüft…",
+      "signedIn": "Angemeldet",
+      "signedOut": "Nicht angemeldet",
+      "signInUnknown": "Anmeldestatus unbekannt",
+      "disabled": "Deaktiviert",
+      "needsRepair": "Der gemeinsame Ordner muss repariert werden",
+      "broken": "Startet nicht",
+      "unavailable": "{agent} ist noch nicht bereit",
+      "unknown": "Status unbekannt"
+    },
+    "color": {
+      "none": "Keine Farbe"
+    },
+    "fields": {
+      "name": "Name",
+      "slug": "ID",
+      "color": "Farbe",
+      "enabled": "Aktiv",
+      "enabledHint": "Ein deaktiviertes Konto wird weder für neue Unterhaltungen angeboten noch als Ersatzkonto genutzt.",
+      "backup": "Als Ersatzkonto verwenden",
+      "backupHint": "Wenn ein anderes Konto sein Nutzungslimit erreicht, kann die Unterhaltung auf diesem weiterlaufen.",
+      "env": "Umgebungsvariablen",
+      "envHint": "Pro Zeile ein KEY=VALUE, zusätzlich zu den Variablen des Agenten. Beim Speichern werden die Variablen dieses Kontos ersetzt.",
+      "envBadLines": "Diese Zeilen haben nicht die Form KEY=VALUE: {lines}",
+      "envLoading": "Variablen werden gelesen…",
+      "envLoadFailed": "Die Variablen dieses Kontos konnten nicht gelesen werden: {error}"
+    },
+    "detail": {
+      "defaultNote": "Das ist das eigene Konto von {agent}. Ordner, Variablen und ob es aktiv ist, legst du in den Einstellungen des Agenten auf dieser Seite fest; hier wählst du nur, ob es als Ersatzkonto dient."
+    },
+    "actions": {
+      "save": "Speichern",
+      "saveEnv": "Variablen speichern",
+      "signIn": "Anmelden",
+      "signInAgain": "Erneut anmelden",
+      "repair": "Gemeinsamen Ordner reparieren",
+      "delete": "Konto löschen",
+      "cancel": "Abbrechen"
+    },
+    "add": {
+      "title": "{agent}-Konto hinzufügen",
+      "description": "Gib ihm einen Namen, wähle, wie es Anmeldung und Verlauf speichert, und melde dich dann an.",
+      "namePlaceholder": "Arbeit",
+      "slugHint": "Die ID lautet {id}. Sie kann später nicht geändert werden.",
+      "slugEmpty": "Gib eine ID ein: Kleinbuchstaben, Ziffern und -.",
+      "slugInvalid": "Nur Kleinbuchstaben, Ziffern und - (nicht am Anfang), höchstens 40 Zeichen.",
+      "slugTaken": "Diese ID ist schon vergeben. IDs werden nie wiederverwendet, auch nicht nach dem Löschen eines Kontos.",
+      "mode": "Anmeldung und Verlauf",
+      "modeHint": {
+        "separateFolder": "Eigene Anmeldung, eigene Einstellungen und eigener Verlauf in einem eigenen Ordner.",
+        "shareHistory": "Eigene Anmeldung. Verlauf und Einstellungen werden mit einem anderen {agent}-Konto geteilt, sodass Unterhaltungen zwischen beiden verschoben werden können.",
+        "preset": "Derselbe Ordner und dieselbe Anmeldung wie bei einem anderen Konto, aber mit anderen Variablen (zum Beispiel einem anderen Modellanbieter)."
+      },
+      "shareWith": "Teilen mit",
+      "presetOf": "Gleicher Ordner wie",
+      "folder": "Ordner (optional)",
+      "folderPlaceholder": "Leer lassen für einen neuen Ordner",
+      "folderHint": "Ein absoluter Pfad auf dem Computer, auf dem Codeg läuft; er wird genau so verwendet. Der Inhalt eines vorhandenen Ordners bleibt erhalten.",
+      "envHint": "Optional. Pro Zeile ein KEY=VALUE, zusätzlich zu den Variablen von {agent}.",
+      "saveAndSignIn": "Speichern und anmelden",
+      "save": "Speichern"
+    },
+    "autoSwitch": {
+      "title": "Bei Nutzungslimit automatisch das Konto wechseln",
+      "description": "Für alle Agenten: Erreicht ein Konto sein Nutzungslimit, läuft die Unterhaltung auf dem nächsten Ersatzkonto desselben Agenten weiter."
+    },
+    "backups": {
+      "title": "Reihenfolge der Ersatzkonten",
+      "description": "Ersatzkonten werden in dieser Reihenfolge probiert. Zum Ändern ziehen.",
+      "drag": "Zum Neuordnen ziehen",
+      "dragAccount": "{name} zum Neuordnen ziehen"
+    },
+    "delete": {
+      "title": "{name} löschen?",
+      "body": "Die Unterhaltungen wechseln auf das Standardkonto; solche, die sich nicht verschieben lassen, kannst du weiterhin öffnen. Aus einem von Codeg angelegten Ordner wird die Anmeldung entfernt, und er kommt in Codegs Papierkorb, wenn keine Unterhaltung ihn genutzt hat. Ein selbst gewählter Ordner bleibt, wie er ist.",
+      "confirm": "Löschen"
+    },
+    "toasts": {
+      "added": "{name} hinzugefügt",
+      "deleted": "Konto gelöscht",
+      "saveFailed": "Die Änderung konnte nicht gespeichert werden",
+      "repairFailed": "Der gemeinsame Ordner konnte nicht repariert werden",
+      "repaired": "Gemeinsamer Ordner repariert. Was im Weg war, wurde behalten und mit .codeg-conflict umbenannt.",
+      "orderFailed": "Die Reihenfolge der Ersatzkonten konnte nicht gespeichert werden"
+    }
+  },
+  "AgentReadiness": {
+    "status": {
+      "ready": "Bereit",
+      "checking": "Wird geprüft…",
+      "installing": "Wird installiert…",
+      "installingProgress": "Wird installiert… {progress} %",
+      "installFailed": "Installation fehlgeschlagen",
+      "needsSignIn": "Anmeldung nötig",
+      "tooOldNeeds": "Version {version} ist zu alt (benötigt {min} oder neuer)",
+      "tooOld": "Version {version} ist zu alt",
+      "tooOldNoVersion": "Diese Version ist zu alt",
+      "needsRuntime": "Benötigt Node.js",
+      "notInstalled": "Nicht installiert",
+      "disabled": "Deaktiviert",
+      "broken": "Diese Version funktioniert bekanntermaßen nicht",
+      "unknown": "Startet nicht"
+    },
+    "auth": {
+      "signedIn": "Angemeldet",
+      "signedOut": "Nicht angemeldet",
+      "unknown": "Anmeldestatus unbekannt"
+    },
+    "source": {
+      "mine": "Eigene Installation",
+      "codeg": "Von Codeg installiert"
+    },
+    "fix": {
+      "enable": "Aktivieren",
+      "install": "Installieren",
+      "installRuntime": "Node.js installieren",
+      "useManaged": "Codegs Kopie verwenden",
+      "updateMine": "Eigene Version aktualisieren",
+      "signIn": "Anmelden",
+      "repairSharedFolder": "Gemeinsamen Ordner reparieren",
+      "chooseBinary": "Installiertes Programm wählen…",
+      "useAutomatic": "Automatisch erkennen"
+    },
+    "advisory": {
+      "updateAvailable": "Update verfügbar: {version}",
+      "heldBack": "Update auf {version} zurückgehalten",
+      "rolledBack": "Von {from} auf {to} zurückgesetzt",
+      "credentialExpiring": "Anmeldung läuft ab: {at}"
+    },
+    "retry": "Erneut versuchen",
+    "copyLog": "Protokoll kopieren",
+    "copyCommand": "Befehl kopieren",
+    "copied": "Kopiert",
+    "guide": {
+      "title": "Richte zuerst einen Agenten ein",
+      "description": "Noch ist kein Agent bereit. Wähle unten einen aus, um ihn einzurichten.",
+      "loading": "Agenten werden gesucht…",
+      "loadFailed": "Deine Agenten konnten nicht geprüft werden: {message}",
+      "listLabel": "Agenten",
+      "redetect": "Erneut suchen",
+      "addAgent": "Agent hinzufügen…"
+    },
+    "attention": {
+      "text": "Einige Agenten brauchen Aufmerksamkeit",
+      "view": "Ansehen",
+      "dismiss": "Schließen"
+    }
+  },
+  "AgentAuth": {
+    "title": "Bei {agent} anmelden",
+    "description": "Melde dich an, damit Codeg {agent} mit deinem Konto ausführen kann.",
+    "starting": "Anmeldung wird gestartet…",
+    "waiting": "Warten auf die Anmeldung…",
+    "verifying": "Deine Anmeldung wird geprüft…",
+    "browser": {
+      "title": "Weiter im Browser",
+      "body": "Codeg hat deinen Browser geöffnet. Schließe die Anmeldung dort ab; dieses Fenster aktualisiert sich von selbst.",
+      "fallback": "Browser nicht geöffnet? Verwende diesen Link:"
+    },
+    "deviceCode": {
+      "title": "Gib diesen Code ein",
+      "body": "Öffne die Seite unten auf einem beliebigen Gerät, melde dich an und gib diesen Code ein, wenn du dazu aufgefordert wirst.",
+      "copy": "Code kopieren",
+      "copied": "Code kopiert"
+    },
+    "pasteCode": {
+      "title": "Code einfügen",
+      "body": "Öffne die Seite unten auf einem beliebigen Gerät und melde dich an. Füge dann den angezeigten Code hier ein.",
+      "label": "Anmeldecode",
+      "placeholder": "Code einfügen",
+      "submit": "Weiter"
+    },
+    "terminal": {
+      "title": "Im Terminal anmelden",
+      "body": "Folge den Schritten im Terminal unten. Danach prüft Codeg deine Anmeldung.",
+      "done": "Ich bin fertig",
+      "checking": "Deine Anmeldung wird geprüft…",
+      "notYet": "Codeg erkennt noch keine Anmeldung. Schließe die Schritte im Terminal ab und versuche es dann erneut.",
+      "cantTell": "Codeg kann die Anmeldung dieses Agenten nicht prüfen. Wenn du die Schritte abgeschlossen hast, kannst du dieses Fenster schließen.",
+      "checkFailed": "Die Anmeldung konnte nicht geprüft werden: {error}"
+    },
+    "unknown": {
+      "title": "Diese Anmeldung kann hier nicht angezeigt werden",
+      "body": "Diese Version von Codeg kennt diese Anmeldemethode nicht. Du kannst dieses Fenster schließen und dich mit den eigenen Werkzeugen des Agenten anmelden."
+    },
+    "useTerminal": "Stattdessen ein Terminal verwenden",
+    "succeeded": {
+      "title": "Angemeldet",
+      "body": "{agent} ist angemeldet. Du kannst dieses Fenster schließen."
+    },
+    "failed": {
+      "title": "Anmeldung nicht abgeschlossen",
+      "noDetail": "Der Agent hat keinen Grund genannt. Versuche es erneut."
+    },
+    "cancelled": {
+      "title": "Anmeldung abgebrochen",
+      "body": "Die Anmeldung wurde vor dem Abschluss beendet."
+    },
+    "done": "Fertig",
+    "close": "Schließen",
+    "cancel": "Abbrechen",
+    "tryAgain": "Erneut versuchen"
+  },
+  "WorkspaceTrust": {
+    "card": {
+      "kept": "Wenn sich der Agent deine Antwort merkt, steht sie in den eigenen Einstellungen von {agent}, die auch im Terminal gelten.",
+      "keptUnnamed": "Wenn sich der Agent deine Antwort merkt, steht sie in seinen eigenen Einstellungen, die auch im Terminal gelten.",
+      "title": {
+        "workspace_trust": "Diesem Ordner vertrauen?",
+        "hooks": "Diesen Hooks vertrauen?",
+        "mcp_servers": "Diesen MCP-Servern vertrauen?",
+        "external_imports": "Diese Dateien von außerhalb des Ordners zulassen?"
+      },
+      "entries": {
+        "workspace_trust": "Was dieser Ordner ausführen oder ändern würde:",
+        "hooks": "Hooks, die ausgeführt würden:",
+        "mcp_servers": "MCP-Server, die gestartet würden:",
+        "external_imports": "Dateien, die gelesen würden:"
+      }
+    },
+    "records": {
+      "loading": "Gespeicherte Vertrauensentscheidungen werden gelesen…",
+      "loadFailed": "Die Konten konnten nicht gelesen werden: {message}",
+      "accountLoadFailed": "Die Vertrauensentscheidungen dieses Kontos konnten nicht gelesen werden: {message}",
+      "retry": "Erneut versuchen",
+      "empty": "Noch keine gespeicherten Vertrauensentscheidungen. {agent} fragt, sobald ein Ordner zum ersten Mal Vertrauen erfordert, und speichert deine Antwort in den eigenen Einstellungen.",
+      "noNativeStore": "{agent} speichert selbst keine Vertrauensentscheidungen.",
+      "accountEmpty": "Keine gespeicherten Vertrauensentscheidungen.",
+      "subjects": {
+        "workspace_trust": "Ordner",
+        "hooks": "Hooks",
+        "mcp_servers": "MCP-Server",
+        "external_imports": "Externe Importe",
+        "tool": "Tool",
+        "plan": "Plan",
+        "unknown": "Sonstiges"
+      },
+      "revoke": "Widerrufen",
+      "revokeLabel": "Vertrauen für {path} widerrufen ({subject})",
+      "confirm": {
+        "title": "Diese Vertrauensentscheidung widerrufen?",
+        "description": "{agent} vergisst deine Antwort für {path} und fragt erneut, sobald wieder eine nötig ist.",
+        "cancel": "Abbrechen",
+        "confirm": "Widerrufen",
+        "failed": "Widerrufen fehlgeschlagen: {message}"
+      }
+    }
+  },
+  "ConversationMove": {
+    "menuLabel": "Auf anderes Konto verschieben…",
+    "title": "Auf ein anderes Konto verschieben",
+    "intro": "Wähle das Konto, auf dem „{title}“ weiterläuft.",
+    "untitled": "Unbenannte Unterhaltung",
+    "current": "Jetzt auf {account}.",
+    "accounts": "Konten",
+    "noAccounts": "Kein anderes Konto ist aktiviert.",
+    "checkAgain": "Erneut prüfen",
+    "cancel": "Abbrechen",
+    "move": "Verschieben",
+    "stopAndMove": "Hintergrundarbeit beenden und verschieben",
+    "withdraws": "{count, plural, one {Beim Verschieben wird # noch offene Anfrage zurückgezogen.} other {Beim Verschieben werden # noch offene Anfragen zurückgezogen.}}",
+    "pickAgain": "{account} kann diese Unterhaltung nicht mehr übernehmen. Wähle ein anderes Konto.",
+    "background": {
+      "stops": "Noch laufende Hintergrundarbeit wird beendet: {tasks}"
+    },
+    "plan": {
+      "gone": "Dieses Konto ist nicht mehr verfügbar.",
+      "checking": "Wird geprüft…",
+      "resume_in_group": "Der gesamte Verlauf wird übernommen.",
+      "transplant": "Der gesamte Verlauf wird als Kopie übernommen.",
+      "unknown": "Es konnte nicht geprüft werden, wie viel vom Verlauf übernommen wird."
+    },
+    "handoff": {
+      "provider_mismatch": "Startet eine neue Sitzung mit einer Zusammenfassung dieser Unterhaltung: Dieses Konto nutzt einen anderen Anbieter.",
+      "destination_differs": "Startet eine neue Sitzung mit einer Zusammenfassung dieser Unterhaltung: Dieses Konto hat bereits eine abweichende Kopie des Verlaufs.",
+      "history_unreadable": "Startet eine neue Sitzung mit einer Zusammenfassung dieser Unterhaltung: Dieses Konto kann den Verlauf nicht lesen.",
+      "other": "Startet eine neue Sitzung mit einer Zusammenfassung dieser Unterhaltung."
+    },
+    "refusal": {
+      "target_not_ready": "Dieses Konto ist noch nicht bereit. Prüfe es in den Einstellungen des Agenten.",
+      "different_kind": "Dieses Konto gehört zu einem anderen Agenten.",
+      "codeg_transcript": "Unterhaltungen dieses Agenten können nicht zwischen Konten verschoben werden.",
+      "same_instance": "Die Unterhaltung ist bereits auf diesem Konto.",
+      "other": "Die Unterhaltung kann nicht auf dieses Konto verschoben werden."
+    },
+    "ineligible": {
+      "turn_running": "Der Agent arbeitet noch. Stoppe ihn oder warte, bis er fertig ist.",
+      "pending_requests": "Der Agent wartet auf deine Antwort. Beantworte sie zuerst.",
+      "background_work": "Im Hintergrund läuft noch Arbeit: {tasks}",
+      "delegated_child": "Diese Unterhaltung wurde von einer anderen gestartet und bleibt daher auf ihrem Konto.",
+      "pinned": "Für diese Unterhaltung ist festgelegt, dass sie auf ihrem Konto bleibt.",
+      "archived": "Diese Unterhaltung wurde gelöscht.",
+      "other": "Diese Unterhaltung kann gerade nicht verschoben werden."
+    },
+    "stay": {
+      "hint": "Wenn {account} das Nutzungslimit erreicht, wechselt diese Unterhaltung nicht auf ein anderes Konto. Verschiebst du sie selbst, wird diese Einstellung ausgeschaltet.",
+      "failed": "Diese Einstellung konnte nicht gelesen oder geändert werden: {message}"
+    },
+    "error": {
+      "stale": "Die Unterhaltung ist inzwischen weitergegangen. Versuche es erneut.",
+      "failed": "Verschieben fehlgeschlagen: {message}"
+    },
+    "toast": {
+      "moved": "Die Unterhaltung ist jetzt auf {account}",
+      "pending": "Deine nächste Nachricht läuft auf {account} weiter",
+      "stopped": "Beendet: {tasks}",
+      "withdrawn": "{count, plural, one {# Anfrage zurückgezogen} other {# Anfragen zurückgezogen}}"
+    }
+  },
+  "UsageLimitRelay": {
+    "cardLabel": "Nutzungslimit",
+    "hit": {
+      "five_hour": "{account} hat das 5-Stunden-Limit erreicht",
+      "weekly": "{account} hat das Wochenlimit erreicht",
+      "monthly": "{account} hat das Monatslimit erreicht",
+      "other": "{account} hat das Nutzungslimit erreicht",
+      "credits": "{account} hat kein Guthaben mehr",
+      "not_entitled": "Der Tarif von {account} deckt das nicht ab"
+    },
+    "hitModel": {
+      "five_hour": "{account} hat das 5-Stunden-Limit für {model} erreicht",
+      "weekly": "{account} hat das Wochenlimit für {model} erreicht",
+      "monthly": "{account} hat das Monatslimit für {model} erreicht",
+      "other": "{account} hat das Nutzungslimit für {model} erreicht",
+      "credits": "{account} hat kein Guthaben mehr für {model}",
+      "not_entitled": "Der Tarif von {account} deckt {model} nicht ab"
+    },
+    "hitResets": "{hit} (Zurücksetzung: {time})",
+    "switchAndContinue": "Zu {account} wechseln und fortfahren",
+    "continuing": "Konto wird gewechselt…",
+    "otherAccounts": "Andere Konten…",
+    "stay": "Auf diesem Konto bleiben",
+    "noneReady": "Keines der anderen Konten kann diese Unterhaltung gerade übernehmen.",
+    "gone": "Die Unterhaltung ist inzwischen weitergegangen, daher kann diese Runde von hier aus nicht mehr fortgesetzt werden.",
+    "pending": "Deine nächste Nachricht läuft auf {account} weiter, mit einer Zusammenfassung dieser Unterhaltung.",
+    "switched": "{hit}. Diese Unterhaltung läuft auf {to} weiter.",
+    "switchedModel": "{hit}. Diese Unterhaltung läuft auf {to} mit {model} weiter.",
+    "notSwitched": {
+      "allExhaustedReset": "Konto nicht gewechselt: Alle Konten haben ihr Nutzungslimit erreicht. Früheste Zurücksetzung: {time}.",
+      "noModelNamed": "Konto nicht gewechselt: Kein anderes Konto bietet {model} an.",
+      "maxTriesCount": "Konto nicht erneut gewechselt: nach {tries} Versuchen gestoppt.",
+      "moveFailedError": "Konto nicht gewechselt: Das Verschieben ist fehlgeschlagen: {error}",
+      "reason": {
+        "no_backup": "Konto nicht gewechselt: Kein anderes Konto ist als Ersatzkonto eingerichtet.",
+        "all_exhausted": "Konto nicht gewechselt: Alle Konten haben ihr Nutzungslimit erreicht.",
+        "sign_in_needed": "Konto nicht gewechselt: Das andere Konto muss angemeldet werden.",
+        "no_model": "Konto nicht gewechselt: Kein anderes Konto bietet dieses Modell an.",
+        "max_tries": "Konto nicht erneut gewechselt: Es waren zu viele Versuche nötig.",
+        "move_failed": "Konto nicht gewechselt: Das Verschieben auf das andere Konto ist fehlgeschlagen.",
+        "pinned": "Konto nicht gewechselt: Für diese Unterhaltung ist festgelegt, dass sie auf ihrem Konto bleibt.",
+        "archived": "Konto nicht gewechselt: Diese Unterhaltung wurde gelöscht.",
+        "unconfirmed": "Konto nicht gewechselt: Es ist nicht sicher, ob der Agent deine letzte Nachricht erhalten hat, und sie wird nie doppelt gesendet.",
+        "other": "Konto nicht gewechselt: Etwas ist schiefgelaufen."
+      }
+    },
+    "moving": "Diese Unterhaltung wird auf {to} verschoben…",
+    "parked": "{hit}. Wartet auf die Zurücksetzung.",
+    "parkedUntil": "{hit}. Wartet auf die Zurücksetzung: {time}.",
+    "historyUnreadable": {
+      "text": "{account} kann den Verlauf dieser Unterhaltung nicht lesen. Starte dort eine neue Sitzung mit einer Zusammenfassung oder verschiebe die Unterhaltung auf ein anderes Konto.",
+      "freshReady": "{account} kann den Verlauf dieser Unterhaltung nicht lesen. Dort ist eine neue Sitzung vorbereitet: Sende deine Nachricht erneut, um sie mit einer Zusammenfassung dieser Unterhaltung zu starten.",
+      "startFresh": "Neue Sitzung hier starten",
+      "starting": "Neue Sitzung wird gestartet…",
+      "ready": "Hier ist eine neue Sitzung vorbereitet. Sie startet mit deiner nächsten Nachricht und einer Zusammenfassung dieser Unterhaltung.",
+      "gone": "Die Unterhaltung ist inzwischen weitergegangen, daher kann von hier aus keine neue Sitzung mehr gestartet werden."
+    }
+  },
+  "AgentRequests": {
+    "decline": "Ablehnen",
+    "submitFailed": "Die Antwort ist nicht angekommen. Versuche es erneut.",
+    "unknown": {
+      "title": "Der Agent fragt nach etwas, das Codeg nicht anzeigen kann",
+      "description": "Diese Version von Codeg kennt diese Art von Anfrage nicht. Du kannst sie ablehnen, damit der Agent weitermachen kann."
+    },
+    "form": {
+      "title": "Der Agent benötigt einige Angaben",
+      "titleServer": "{server} benötigt einige Angaben",
+      "submit": "Absenden",
+      "errors": {
+        "required": "Erforderlich",
+        "number": "Gib eine Zahl ein",
+        "integer": "Gib eine ganze Zahl ein",
+        "tooSmall": "Mindestens {min}",
+        "tooLarge": "Höchstens {max}",
+        "tooShort": "Mindestens {min} Zeichen",
+        "tooLong": "Höchstens {max} Zeichen",
+        "tooFew": "Wähle mindestens {min}",
+        "tooMany": "Wähle höchstens {max}"
+      }
+    },
+    "fileOp": {
+      "add": "Erstellen",
+      "update": "Ändern",
+      "delete": "Löschen",
+      "move": "Verschieben",
+      "moveFrom": "Verschieben von {from}"
+    },
+    "url": {
+      "title": "Der Agent bittet dich, einen Link zu öffnen",
+      "titleServer": "{server} bittet dich, einen Link zu öffnen",
+      "open": "Link öffnen",
+      "done": "Fertig",
+      "cancel": "Abbrechen",
+      "unsafe": "Dieser Link kann von hier aus nicht geöffnet werden."
+    }
+  },
+  "AgentInstall": {
+    "copied": "Kopiert",
+    "copyCommand": "Befehl kopieren",
+    "copyLog": "Protokoll kopieren",
+    "install": {
+      "title": "{agent} installieren",
+      "description": "Codeg installiert eine eigene Kopie von {agent}. Eine Kopie, die du selbst installiert hast, wird nie verändert.",
+      "loading": "Es wird ermittelt, was installiert werden muss…",
+      "loadFailed": "Es konnte nicht ermittelt werden, was installiert werden muss: {message}",
+      "reload": "Erneut versuchen",
+      "detailsLabel": "Was installiert wird",
+      "route": "Methode",
+      "routes": {
+        "managed_download": "Download vom Hersteller",
+        "npm": "npm-Paket",
+        "binary_release": "Release-Binärdatei",
+        "unknown": "Sonstige"
+      },
+      "version": "Version",
+      "source": "Quelle",
+      "directory": "Installationsordner",
+      "size": "Größe",
+      "prerequisites": "Voraussetzungen",
+      "prerequisiteMet": "{name}: vorhanden",
+      "prerequisiteMissing": "{name}: fehlt",
+      "installYourself": "Installiere {name} und prüfe dann erneut.",
+      "blocked": "Die Installation kann starten, sobald nichts mehr fehlt.",
+      "checkAgain": "Erneut prüfen",
+      "fixFailed": "Das Problem konnte nicht behoben werden: {message}",
+      "command": "Oder führe es selbst aus:",
+      "cancel": "Abbrechen",
+      "start": "Installieren",
+      "installing": "Wird installiert…",
+      "installingProgress": "Wird installiert… {progress} %",
+      "continuesInBackground": "Du kannst dieses Fenster schließen: Die Installation läuft weiter, und die Zeile des Agenten zeigt den Fortschritt.",
+      "close": "Schließen",
+      "succeeded": "{agent} ist installiert.",
+      "done": "Fertig",
+      "failed": "Die Installation wurde nicht abgeschlossen",
+      "requestFailed": "Die Installation konnte nicht gestartet werden: {message}",
+      "chooseBinary": "Installiertes Programm wählen…",
+      "retry": "Erneut versuchen"
+    },
+    "choose": {
+      "title": "Installiertes Programm wählen",
+      "description": "Zeige Codeg, wo {agent} bereits installiert ist. Codeg verwendet dann diese Kopie, statt eine eigene zu installieren.",
+      "label": "Pfad zum Programm von {agent}",
+      "placeholder": "Vollständiger Pfad zum Programm",
+      "browse": "Datei wählen",
+      "use": "Dieses Programm verwenden",
+      "cancel": "Abbrechen",
+      "done": "Fertig",
+      "used": "Codeg wird dieses Programm verwenden.",
+      "usedVersion": "Codeg wird {agent} {version} unter diesem Pfad verwenden.",
+      "tooOldNeeds": "Das ist Version {version} und damit zu alt: Codeg benötigt {min} oder neuer.",
+      "tooOld": "Diese Version ist zu alt für Codeg.",
+      "broken": "Diese Version funktioniert bekanntermaßen nicht mit Codeg. Wähle eine andere.",
+      "notFound": "Codeg konnte {agent} unter diesem Pfad nicht ausführen.",
+      "refused": "Codeg hat diesen Pfad nicht akzeptiert."
+    },
+    "diagnostics": {
+      "title": "Gefundene Installationen von {agent}",
+      "description": "In der Reihenfolge, in der Codeg sucht, mit dem Grund, warum die jeweilige Installation verwendet oder übersprungen wurde.",
+      "loading": "Installationen werden gesucht…",
+      "loadFailed": "Die Installationen konnten nicht aufgelistet werden: {message}",
+      "empty": "Codeg hat {agent} an keinem der durchsuchten Orte gefunden.",
+      "listLabel": "Gefundene Installationen",
+      "noVersion": "Version unbekannt",
+      "origin": {
+        "explicit": "Von dir festgelegter Pfad",
+        "path": "PATH",
+        "login_shell": "PATH der Login-Shell",
+        "vendor_dir": "Installationsordner des Herstellers",
+        "version_manager": "Versionsmanager",
+        "managed": "Codegs Kopie",
+        "unknown": "Anderer Ort"
+      },
+      "verdict": {
+        "used": "In Verwendung",
+        "superseded": "Übersprungen: Eine weiter oben stehende wird verwendet",
+        "duplicate": "Übersprungen: dasselbe Programm wie weiter oben",
+        "too_old": "Übersprungen: zu alt",
+        "broken": "Übersprungen: Diese Version funktioniert bekanntermaßen nicht",
+        "unreadable_version": "Übersprungen: Version konnte nicht gelesen werden",
+        "not_executable": "Übersprungen: nicht ausführbar",
+        "excluded_by_source": "Übersprungen: durch die Quelleneinstellung ausgeschlossen",
+        "unknown": "Übersprungen"
+      },
+      "updateMine": {
+        "title": "Eigene Version aktualisieren",
+        "description": "Codeg verändert nie eine Kopie, die du selbst installiert hast. Dieser Befehl aktualisiert sie auf dem Weg, auf dem sie installiert wurde:",
+        "run": "Im Terminal ausführen",
+        "rechecking": "Das Update ist abgeschlossen. {agent} wird erneut geprüft…",
+        "startFailed": "Es konnte kein Terminal geöffnet werden: {message}"
+      },
+      "lastInstallLog": "Letztes Installationsprotokoll"
+    }
+  },
+  "AgentInstancePicker": {
+    "label": "Konto",
+    "hint": "Mit welchem Konto des Agenten gearbeitet wird.",
+    "removed": "Entferntes Konto"
+  },
+  "ChatTranscript": {
+    "instance": "{agent} ({slug})",
+    "segmentBoundary": {
+      "manual": "Von {from} zu {to} verschoben",
+      "usageLimit": "{from} hat sein Nutzungslimit erreicht. Weiter auf {to}",
+      "instanceRemoved": "{from} wurde entfernt. Weiter auf {to}",
+      "fresh": "Neue Sitzung auf {to}, mit einer Zusammenfassung der bisherigen Unterhaltung"
+    },
+    "continuation": "Fortsetzung an der unterbrochenen Stelle",
+    "notice": {
+      "requests_withdrawn": "{count, plural, one {# Anfrage wurde zurückgezogen} other {# Anfragen wurden zurückgezogen}}",
+      "background_work_stopped": "Hintergrundarbeit beendet: {tasks}",
+      "folder_config_skipped": "Ordnerkonfiguration unter {path} übersprungen",
+      "shared_folder_repaired": "Gemeinsamen Ordner repariert: {moved}"
+    }
   },
   "Voice": {
     "button": {

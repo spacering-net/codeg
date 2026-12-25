@@ -25,6 +25,20 @@ export type SessionSettingTarget =
   | { type: "config"; configId: string }
   | { type: "mode" }
 
+/** Why a setting can't be changed now: only between turns, its list still
+ *  loading, a sign-in away, tied to a session's start, or the agent's own. */
+export type OptionLock =
+  | "after_turn"
+  | "models_loading"
+  | "sign_in"
+  | "session_start"
+  | "other"
+
+/** A config option with what the session's state says of it. */
+export interface ComposerConfigOption extends SessionConfigOptionInfo {
+  lock?: OptionLock
+}
+
 interface SessionSettingBase {
   /** Stable React key, unique across the list. */
   key: string
@@ -45,6 +59,8 @@ interface SessionSettingBase {
    * in display order. Absent: last.
    */
   fitPriority?: number
+  /** Shown, but not changeable now. */
+  lock?: OptionLock
 }
 
 /** A select, rendered as a list (`list`) or a segmented control. */
@@ -159,7 +175,7 @@ export function isBriefSetting(setting: SessionSetting): boolean {
 }
 
 function configOptionSetting(
-  option: SessionConfigOptionInfo,
+  option: ComposerConfigOption,
   effortOption: SessionConfigOptionInfo | null
 ): SessionSetting | null {
   const base = {
@@ -167,6 +183,7 @@ function configOptionSetting(
     target: { type: "config", configId: option.id } as const,
     title: option.name,
     description: option.description ?? null,
+    ...(option.lock ? { lock: option.lock } : {}),
   }
   if (option.kind.type === "boolean") {
     const checked = option.kind.current_value
@@ -254,7 +271,7 @@ function legacyModeSetting(
 }
 
 export interface BuildSessionSettingsInput {
-  configOptions: SessionConfigOptionInfo[]
+  configOptions: ComposerConfigOption[]
   /** The legacy mode list — pass it only when it is the agent's selector
    *  (no config options), with the mode it is on. */
   modes: SessionModeInfo[]

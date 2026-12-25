@@ -28,6 +28,20 @@ vi.mock("@/lib/api", async (importOriginal) => {
 vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }))
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 
 function makeAgent(overrides: Partial<AcpAgentInfo> = {}): AcpAgentInfo {
   return {
@@ -67,8 +81,8 @@ function makeAgent(overrides: Partial<AcpAgentInfo> = {}): AcpAgentInfo {
   }
 }
 
-// Claude Code's panel is the one whose shared save also carries the
-// instructions; the other panels save them with the card's own button.
+// Claude Code's config save also carries the instructions; for the other
+// agents the page's Save stores them on their own, after the agent's config.
 function claudeAgent(): AcpAgentInfo {
   return makeAgent({
     agent_type: "claude_code",
@@ -92,10 +106,11 @@ describe("System Instructions in ACP agent settings", () => {
     vi.mocked(acpUpdateAgentConfig).mockReset()
   })
 
-  it("renders system instructions with path and content, and allows saving", async () => {
+  it("renders system instructions with path and content, and the page's Save stores them", async () => {
     const agent = makeAgent()
     vi.mocked(acpListAgents).mockResolvedValue([agent])
     vi.mocked(listModelProviders).mockResolvedValue([])
+    vi.mocked(acpUpdateAgentEnv).mockResolvedValue(0)
     vi.mocked(acpUpdateAgentConfig).mockResolvedValue(0)
 
     render(
@@ -107,6 +122,9 @@ describe("System Instructions in ACP agent settings", () => {
     await screen.findByRole("heading", { name: "Gemini" })
 
     // Check system instructions section
+    expect(
+      screen.getByRole("heading", { name: "Instructions" })
+    ).toBeInTheDocument()
     expect(screen.getByText("System Instructions")).toBeInTheDocument()
     // The file name stays in view; the full path is the tooltip.
     expect(screen.getByText("GEMINI.md")).toBeInTheDocument()
@@ -125,22 +143,29 @@ describe("System Instructions in ACP agent settings", () => {
       target: { value: "# Updated guidelines\nAlways write tests." },
     })
 
-    // Click save system instructions
+    // The page's one Save: Gemini's config, then the instructions.
     const saveButton = screen.getByRole("button", {
-      name: enMessages.AcpAgentSettings.actions.saveSystemInstructions,
+      name: enMessages.AcpAgentSettings.saveBar.save,
     })
     expect(saveButton).toBeEnabled()
     fireEvent.click(saveButton)
 
-    await waitFor(() => expect(acpUpdateAgentConfig).toHaveBeenCalledTimes(1))
-    expect(acpUpdateAgentConfig).toHaveBeenCalledWith("gemini", {
-      system_instructions_content: "# Updated guidelines\nAlways write tests.",
-      // Bound to the file the editor showed, not a fresh resolution.
-      system_instructions_file_path: "C:/Users/test/.gemini/GEMINI.md",
-    })
+    await waitFor(() =>
+      expect(acpUpdateAgentConfig).toHaveBeenCalledWith("gemini", {
+        system_instructions_content:
+          "# Updated guidelines\nAlways write tests.",
+        // Bound to the file the editor showed, not a fresh resolution.
+        system_instructions_file_path: "C:/Users/test/.gemini/GEMINI.md",
+      })
+    )
+    await waitFor(() =>
+      expect(
+        screen.queryByText(enMessages.AcpAgentSettings.saveBar.unsaved)
+      ).toBeNull()
+    )
   })
 
-  it("saves only an edit, and discarding restores the loaded text", async () => {
+  it("marks only an edit as unsaved, and discarding restores the loaded text", async () => {
     vi.mocked(acpListAgents).mockResolvedValue([makeAgent()])
     vi.mocked(listModelProviders).mockResolvedValue([])
 
@@ -149,25 +174,15 @@ describe("System Instructions in ACP agent settings", () => {
 
     const m = enMessages.AcpAgentSettings
     const input = screen.getByLabelText(m.systemInstructions.label)
-    const save = screen.getByRole("button", {
-      name: m.actions.saveSystemInstructions,
-    })
-    expect(save).toBeDisabled()
-    expect(screen.queryByText(m.systemInstructions.unsaved)).toBeNull()
-    expect(
-      screen.queryByRole("button", { name: m.systemInstructions.discard })
-    ).toBeNull()
+    expect(screen.queryByText(m.saveBar.unsaved)).toBeNull()
+    expect(screen.queryByRole("button", { name: m.saveBar.discard })).toBeNull()
 
     fireEvent.change(input, { target: { value: "# Draft" } })
-    expect(save).toBeEnabled()
-    expect(screen.getByText(m.systemInstructions.unsaved)).toBeInTheDocument()
+    expect(screen.getByText(m.saveBar.unsaved)).toBeInTheDocument()
 
-    fireEvent.click(
-      screen.getByRole("button", { name: m.systemInstructions.discard })
-    )
+    fireEvent.click(screen.getByRole("button", { name: m.saveBar.discard }))
     expect(input).toHaveValue("# You are a helpful assistant")
-    expect(save).toBeDisabled()
-    expect(screen.queryByText(m.systemInstructions.unsaved)).toBeNull()
+    expect(screen.queryByText(m.saveBar.unsaved)).toBeNull()
     expect(acpUpdateAgentConfig).not.toHaveBeenCalled()
   })
 
@@ -189,7 +204,7 @@ describe("System Instructions in ACP agent settings", () => {
     expect(screen.queryByText("System Instructions")).not.toBeInTheDocument()
   })
 
-  it("the shared config save leaves untouched instructions alone", async () => {
+  it("the page's Save leaves untouched instructions alone", async () => {
     vi.mocked(acpListAgents).mockResolvedValue([claudeAgent()])
     vi.mocked(listModelProviders).mockResolvedValue([])
     vi.mocked(acpUpdateAgentEnv).mockResolvedValue(0)
@@ -200,7 +215,7 @@ describe("System Instructions in ACP agent settings", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: enMessages.AcpAgentSettings.actions.saveConfigManagement,
+        name: enMessages.AcpAgentSettings.saveBar.save,
       })
     )
 
@@ -210,7 +225,7 @@ describe("System Instructions in ACP agent settings", () => {
     })
   })
 
-  it("the shared config save sends edited instructions once", async () => {
+  it("the page's Save sends edited instructions once", async () => {
     vi.mocked(acpListAgents).mockResolvedValue([claudeAgent()])
     vi.mocked(listModelProviders).mockResolvedValue([])
     vi.mocked(acpUpdateAgentEnv).mockResolvedValue(0)
@@ -226,7 +241,7 @@ describe("System Instructions in ACP agent settings", () => {
       { target: { value: "# Edited" } }
     )
     const save = screen.getByRole("button", {
-      name: enMessages.AcpAgentSettings.actions.saveConfigManagement,
+      name: enMessages.AcpAgentSettings.saveBar.save,
     })
     fireEvent.click(save)
 
@@ -236,7 +251,7 @@ describe("System Instructions in ACP agent settings", () => {
       system_instructions_file_path: "/home/test/.claude/CLAUDE.md",
     })
 
-    // Saved: the next shared save no longer carries it.
+    // Saved: the next save no longer carries it.
     await waitFor(() => expect(save).toBeEnabled())
     fireEvent.click(save)
     await waitFor(() => expect(acpUpdateAgentConfig).toHaveBeenCalledTimes(2))

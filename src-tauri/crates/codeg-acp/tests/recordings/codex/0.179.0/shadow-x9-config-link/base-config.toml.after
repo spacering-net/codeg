@@ -1,0 +1,14 @@
+model_provider = "codeg"
+model = "gpt-6.3-astra"
+model_catalog_json = "codeg-model-catalog.json"
+model_reasoning_effort = "low"
+model_verbosity = "low"
+
+[model_providers.codeg]
+base_url = "https://gateway.invalid"
+name = "codeg"
+requires_openai_auth = true
+wire_api = "responses"
+
+[projects."/NDLIVE/home-shadow/ws-x9"]
+trust_level = "trusted"

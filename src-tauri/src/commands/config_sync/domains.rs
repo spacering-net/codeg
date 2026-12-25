@@ -34,11 +34,16 @@ use serde_json::{Map, Value};
 use super::portable_keys::{is_portable_key, PORTABLE_PREFERENCE_KEYS};
 use crate::acp::delegation::types::AgentDelegationDefaults;
 use crate::app_error::AppCommandError;
+use crate::commands::delegation::{
+    agent_defaults_on_local_accounts, agent_defaults_without_accounts,
+    KEY_DELEGATION_AGENT_DEFAULTS,
+};
 use crate::db::entities::{
     agent_setting, app_metadata, custom_agent, model_provider, quick_message, work_task_template,
 };
 use crate::db::service::agent_setting_service;
 use crate::db::service::personal_agent_service as pa_service;
+use crate::db::service::work_task_service::agent_pick_kind;
 use crate::db::service::{app_metadata_service, assistant_service};
 use crate::models::model_provider::{
     legacy, parse_endpoints, parse_models, ProviderEndpoint, ProviderModelEntry, ProviderProtocol,
@@ -816,6 +821,8 @@ fn apply_agent_settings<'a>(
                         model_provider_model: Set(binding.model),
                         created_at: Set(now),
                         updated_at: Set(now),
+                        use_as_backup: Set(true),
+                        backup_order: Set(0),
                     }
                     .insert(tx)
                     .await
@@ -1038,6 +1045,7 @@ fn assistant_row(
         avatar: dto.avatar.clone(),
         agent_config: AssistantAgentConfig {
             agent_type,
+            agent_instance: None,
             agent_options: dto.agent_options.clone(),
             label_snapshot: dto.label_snapshot.clone(),
         },
@@ -1051,6 +1059,7 @@ fn assistant_row(
         persona: row.description,
         work: pa_service::AgentColumns {
             agent_type: row.agent_type,
+            agent_instance: None,
             agent_options_json: row.agent_options_json,
             label_snapshot_json: row.label_snapshot_json,
         },
@@ -1298,6 +1307,37 @@ pub struct TaskTemplateDto {
     pub config: String,
 }
 
+/// A template's `config` with its agent on the account `local` — the config it
+/// replaces here, if any — picked for that agent, else on the default one: a
+/// template travels without its account, which exists on one computer only.
+fn template_on_local_account(config: String, local: Option<&str>) -> String {
+    let pick_of = |raw: &str| {
+        serde_json::from_str::<Value>(raw)
+            .ok()?
+            .get("agent_type")?
+            .as_str()
+            .map(str::to_owned)
+    };
+    let Some(pick) = pick_of(&config) else {
+        return config;
+    };
+    let kind = agent_pick_kind(&pick);
+    let here = local
+        .and_then(pick_of)
+        .filter(|local| agent_pick_kind(local) == kind)
+        .unwrap_or_else(|| kind.to_owned());
+    if here == pick {
+        return config;
+    }
+    match serde_json::from_str::<Value>(&config) {
+        Ok(mut value) => {
+            value["agent_type"] = Value::from(here);
+            value.to_string()
+        }
+        Err(_) => config,
+    }
+}
+
 fn collect_task_templates(
     conn: &DatabaseConnection,
 ) -> BoxFuture<'_, Result<Value, AppCommandError>> {
@@ -1312,7 +1352,7 @@ fn collect_task_templates(
                 .map(|m| TaskTemplateDto {
                     name: m.name,
                     title: m.title,
-                    config: m.config,
+                    config: template_on_local_account(m.config, None),
                 })
                 .collect::<Vec<_>>(),
         )
@@ -1336,9 +1376,10 @@ fn apply_task_templates<'a>(
                 .map_err(db_err)?;
             match existing {
                 Some(existing) => {
+                    let config = template_on_local_account(dto.config, Some(&existing.config));
                     let mut active = existing.into_active_model();
                     active.title = Set(dto.title);
-                    active.config = Set(dto.config);
+                    active.config = Set(config);
                     active.updated_at = Set(now);
                     active.update(tx).await.map_err(db_err)?;
                 }
@@ -1347,7 +1388,7 @@ fn apply_task_templates<'a>(
                         id: NotSet,
                         name: Set(dto.name),
                         title: Set(dto.title),
-                        config: Set(dto.config),
+                        config: Set(template_on_local_account(dto.config, None)),
                         created_at: Set(now),
                         updated_at: Set(now),
                     }
@@ -1375,7 +1416,13 @@ fn collect_preferences(conn: &DatabaseConnection) -> BoxFuture<'_, Result<Value,
             .map_err(db_err)?;
         let mut map = Map::new();
         for row in rows {
-            map.insert(row.key, Value::String(row.value));
+            // Accounts exist on this computer only (as the assistants' do).
+            let value = if row.key == KEY_DELEGATION_AGENT_DEFAULTS {
+                agent_defaults_without_accounts(&row.value)
+            } else {
+                row.value
+            };
+            map.insert(row.key, Value::String(value));
         }
         Ok(Value::Object(map))
     })
@@ -1402,7 +1449,15 @@ fn apply_preferences<'a>(
             let Some(text) = entry.as_str() else {
                 continue;
             };
-            app_metadata_service::upsert_value(tx, key, text)
+            let text = if key == KEY_DELEGATION_AGENT_DEFAULTS {
+                let local = app_metadata_service::get_value_conn(tx, key)
+                    .await
+                    .map_err(AppCommandError::db)?;
+                agent_defaults_on_local_accounts(text, local.as_deref())
+            } else {
+                text.to_owned()
+            };
+            app_metadata_service::upsert_value(tx, key, &text)
                 .await
                 .map_err(AppCommandError::db)?;
             applied += 1;
@@ -1422,6 +1477,72 @@ mod tests {
             assert!(!domain.id.is_empty());
             assert!(seen.insert(domain.id), "duplicate domain id: {}", domain.id);
         }
+    }
+
+    /// Templates and delegation defaults travel without their accounts, and
+    /// one applied here stays on the account picked here for the same agent.
+    #[tokio::test]
+    async fn no_account_travels_with_templates_or_delegation_defaults() {
+        use sea_orm::TransactionTrait;
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let template = |name: &str, agent: &str| crate::models::WorkTaskTemplateDraft {
+            name: name.to_string(),
+            title: "t".to_string(),
+            config: serde_json::json!({ "display_text": "do it", "agent_type": agent }),
+        };
+        let save = |draft: crate::models::WorkTaskTemplateDraft| {
+            let conn = db.conn.clone();
+            async move {
+                crate::db::service::work_task_service::template_save(&conn, &draft)
+                    .await
+                    .expect("saved")
+            }
+        };
+        save(template("Release", "codex@work")).await;
+        let defaults = r#"{"codex":{"agent_instance":"codex@work","mode_id":"auto"}}"#;
+        app_metadata_service::upsert_value(&db.conn, KEY_DELEGATION_AGENT_DEFAULTS, defaults)
+            .await
+            .expect("saved");
+
+        let templates = collect_task_templates(&db.conn).await.expect("collect");
+        let preferences = collect_preferences(&db.conn).await.expect("collect");
+        for collected in [&templates, &preferences] {
+            assert!(!collected.to_string().contains("codex@work"), "{collected}");
+        }
+
+        let agent_of = |name: &'static str| {
+            let conn = db.conn.clone();
+            async move {
+                crate::db::service::work_task_service::template_list(&conn)
+                    .await
+                    .expect("templates")
+                    .into_iter()
+                    .find(|t| t.name == name)
+                    .map(|t| t.config["agent_type"].clone())
+            }
+        };
+        let mut incoming = templates.clone();
+        incoming
+            .as_array_mut()
+            .expect("a list")
+            .push(serde_json::json!({
+                "name": "Audit",
+                "title": "t",
+                "config": r#"{"agent_type":"codex@theirs"}"#,
+            }));
+        let tx = db.conn.begin().await.expect("begin");
+        apply_task_templates(&tx, &incoming).await.expect("apply");
+        apply_preferences(&tx, &preferences).await.expect("apply");
+        tx.commit().await.expect("commit");
+
+        assert_eq!(agent_of("Release").await, Some(Value::from("codex@work")));
+        assert_eq!(agent_of("Audit").await, Some(Value::from("codex")));
+        let stored = app_metadata_service::get_value(&db.conn, KEY_DELEGATION_AGENT_DEFAULTS)
+            .await
+            .expect("read")
+            .expect("still there");
+        assert!(stored.contains("codex@work"), "{stored}");
     }
 
     /// `agentSettings` resolves its provider reference against rows the
@@ -1615,6 +1736,7 @@ mod tests {
     fn columns(agent_type: &str) -> pa_service::AgentColumns {
         pa_service::AgentColumns {
             agent_type: agent_type.to_string(),
+            agent_instance: None,
             agent_options_json: "{}".to_string(),
             label_snapshot_json: format!(r#"{{"agent":"{agent_type}","mode":null,"options":[]}}"#),
         }
@@ -1756,6 +1878,51 @@ mod tests {
         assert_eq!(made.agent_options, primary.agent_options);
         assert_eq!(made.label_snapshot, primary.label_snapshot);
         assert_eq!(made.work_agent_type, "codex", "its work is the package's");
+    }
+
+    /// A package carries no account: exported and imported back, a worker
+    /// still on the agent keeps the account its work runs on here; one the
+    /// package moves to another agent is on that agent's default.
+    #[tokio::test]
+    async fn an_export_imported_back_keeps_the_works_account_on_the_same_agent() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let mine = pa_service::create_worker(
+            &db.conn,
+            pa_service::NewWorker::made(
+                "Reviewer".to_string(),
+                "{}".to_string(),
+                columns("claude_code"),
+                pa_service::AgentColumns {
+                    agent_instance: Some("codex@work".to_string()),
+                    ..columns("codex")
+                },
+                "{}".to_string(),
+            ),
+        )
+        .await
+        .expect("worker");
+
+        let collected = collect_assistants_in(&db.conn, None).await.expect("collect");
+        let rows = collected.as_array().expect("a list");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["agentType"], "codex");
+        assert!(
+            !collected.to_string().contains("codex@work"),
+            "no account travels: {collected}"
+        );
+        apply_assistants_committed(&db, &collected).await;
+        let back = &workers_in(&db).await[0];
+        assert_eq!(back.id, mine.id, "matched by its own uid");
+        assert_eq!(back.work_agent_type, "codex");
+        assert_eq!(back.work_agent_instance.as_deref(), Some("codex@work"));
+
+        let mut moved = collected.clone();
+        moved[0]["agentType"] = Value::from("claude_code");
+        apply_assistants_committed(&db, &moved).await;
+        let moved = &workers_in(&db).await[0];
+        assert_eq!(moved.id, mine.id);
+        assert_eq!(moved.work_agent_type, "claude_code");
+        assert_eq!(moved.work_agent_instance, None, "the other agent's default");
     }
 
     /// The primary is not one a package carries, nor one it writes.

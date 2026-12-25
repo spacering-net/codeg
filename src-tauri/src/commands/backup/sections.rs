@@ -17,6 +17,15 @@
 //! (diagnostics), `cache/` (refetchable), `npm-global/` (machine-bound
 //! toolchain), `agents/` (no reader/writer in the current code) and the
 //! `.codeg-*` scaffolding dirs.
+//!
+//! The added agent accounts (DESIGN §9): their rows and their conversations'
+//! moves travel in the database. What stays with the computer is
+//! `agent-homes/` (each account's sign-in: a restored account asks to sign
+//! in), `agent-runtimes/` (the CLIs Codeg installed, with their receipts and
+//! start records), `agent-compat-manifest.json` (refetchable) and
+//! `claude-mcp-answer-folders.json` (an index of answers written into this
+//! disk's folders). The `app_metadata` keys of this computer are
+//! `restore::COMPUTER_METADATA_KEYS`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -356,6 +365,36 @@ mod tests {
                 assert!(
                     !path.starts_with(&live),
                     "backup section `{}` ({}) would pack {}",
+                    section.id,
+                    live.display(),
+                    path.display()
+                );
+            }
+        }
+    }
+
+    /// The accounts' homes hold their sign-ins; the CLIs Codeg installed,
+    /// the compatibility manifest and the index of answered folders are this
+    /// computer's. None is packed, and a restore replaces nothing in them.
+    #[test]
+    fn account_homes_and_agent_runtimes_are_outside_the_backup() {
+        // the root the sections themselves resolve against in this process
+        let data_dir = crate::paths::codeg_uploads_root()
+            .parent()
+            .expect("uploads has a parent")
+            .to_path_buf();
+        let private = [
+            data_dir.join(crate::agents::resolver::AGENT_HOMES_DIR),
+            data_dir.join(crate::readiness::COMPAT_MANIFEST_FILE),
+            data_dir.join(crate::trust::claude::ANSWER_FOLDERS_FILE),
+            crate::runtime_store::RuntimeStore::default_root().expect("the runtimes' root"),
+        ];
+        for section in MANAGED_SECTIONS {
+            let live = (section.live_path)(&data_dir);
+            for path in &private {
+                assert!(
+                    !path.starts_with(&live) && !live.starts_with(path),
+                    "backup section `{}` ({}) overlaps {}",
                     section.id,
                     live.display(),
                     path.display()

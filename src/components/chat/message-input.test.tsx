@@ -3507,7 +3507,7 @@ describe("MessageInput voice input", () => {
     act(() => composerHandle.current!.insertTextAtCursor("typed"))
     expect(shape()).toBe("line")
     expect(parts()).toEqual(all)
-    expect(areas()).toContain("capsule mic send")
+    expect(areas()).toContain("capsule account mic send")
     expect(
       frame.querySelector("[style*='grid-area: mic'] button")
     ).not.toBeNull()
@@ -3522,7 +3522,7 @@ describe("MessageInput voice input", () => {
     })
     expect(open.shape()).toBe("open")
     expect(open.parts()).toEqual(all)
-    expect(open.areas()).toContain("capsule mic send")
+    expect(open.areas()).toContain("capsule account mic send")
   })
 
   it("has the microphone in send's place while there is nothing to send", async () => {
@@ -3558,7 +3558,7 @@ describe("MessageInput voice input", () => {
       show(fakeVoice({ phase }))
       expect(shape()).toBe("open")
       expect(parts()).toEqual(["editor", "voice", "send"])
-      expect(areas()).toContain('"voice voice voice voice send"')
+      expect(areas()).toContain('"voice voice voice voice voice send"')
       const bar = frame.querySelector("[data-voice-phase]")!
       expect(bar).toHaveAttribute("data-voice-phase", phase)
       // What Escape is the bar's in.

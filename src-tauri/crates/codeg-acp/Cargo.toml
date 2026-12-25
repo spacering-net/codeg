@@ -61,6 +61,8 @@ urlencoding = { workspace = true }
 uuid = { workspace = true }
 which = { workspace = true }
 zip = { workspace = true }
+# Reads and writes Codex `.jsonl.zst` rollouts when moving a conversation (B5).
+zstd = { workspace = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = { workspace = true, optional = true }

@@ -4,8 +4,6 @@ import {
   extendPrefixFingerprint,
   FNV_SEED_HEX,
   isWindowedDetail,
-  turnsOffsetOf,
-  turnsTotalOf,
 } from "./turn-window"
 import type { DbConversationDetail, MessageTurn } from "./types"
 
@@ -73,20 +71,18 @@ describe("extendPrefixFingerprint", () => {
   })
 })
 
-describe("window coordinate derivation", () => {
+describe("isWindowedDetail", () => {
   const base = {
     summary: { message_count: 9 } as DbConversationDetail["summary"],
     turns: [turn("user", 1), turn("assistant", 2)],
   }
 
-  it("legacy full response → offset 0, total = length, not windowed", () => {
+  it("a legacy full response is not windowed", () => {
     const detail = base as DbConversationDetail
-    expect(turnsOffsetOf(detail)).toBe(0)
-    expect(turnsTotalOf(detail)).toBe(2)
     expect(isWindowedDetail(detail)).toBe(false)
   })
 
-  it("windowed response exposes its coordinates", () => {
+  it("a response with every window field is", () => {
     const detail = {
       ...base,
       turns_offset: 7,
@@ -94,14 +90,10 @@ describe("window coordinate derivation", () => {
       assistant_turns_before_offset: 3,
       prefix_hash: "00000000000000aa",
     } as DbConversationDetail
-    expect(turnsOffsetOf(detail)).toBe(7)
-    expect(turnsTotalOf(detail)).toBe(9)
     expect(isWindowedDetail(detail)).toBe(true)
   })
 
-  it("null detail → zeros, not windowed", () => {
-    expect(turnsOffsetOf(null)).toBe(0)
-    expect(turnsTotalOf(null)).toBe(0)
+  it("no detail is not", () => {
     expect(isWindowedDetail(null)).toBe(false)
   })
 })

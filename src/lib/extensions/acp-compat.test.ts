@@ -332,7 +332,7 @@ describe("prompt handles (X3)", () => {
     expect(held.options.rewind).toBeNull()
 
     // An edit and resend is new content: admitted afresh, with its blocks.
-    const rewind = { agentMessageId: "msg-7", text: "old text" }
+    const rewind = { itemId: "msg-7", text: "old text" }
     const edited = promptSendArgs(blocks, {
       conversationId: 12,
       clientMessageId: "optimistic-3",

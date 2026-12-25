@@ -40,12 +40,31 @@
 //! as a prompt marked [`TranscriptEntry::steer`]. It splits the turn like a
 //! prompt does, into the reply before it, the message, and the reply to it,
 //! but the turn goes on to the same turn end.
+//!
+//! ## Items
+//!
+//! [`AgentParser::read_events`] hands the same projection to the shared
+//! converter, one message per turn. The records carry ACP's own references,
+//! and the item IDs use them: a tool call is `tool:<toolCallId>`, a text,
+//! thought or image block is `m:<messageId>:<n>` when the agent sent a
+//! `messageId` (`n` counts that message's blocks), a turn's plan card is
+//! `plan:<turn>`, and anything else is keyed by its turn and position
+//! (`p:acp-<n>:<block>`), each under the ACP session of the chain that
+//! recorded it. See [`events_from_chain`].
+//!
+//! The end of this file also holds the small pieces the other parsers that
+//! build turns rather than messages (`deepseek`, `antigravity`) or know how
+//! their turns ended (`qoder`, `openclaw`) share with this one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, TimeZone, Utc};
 use agent_client_protocol::schema::v1::{SessionUpdate, ToolCallContent};
+use codeg_protocol::agent::{
+    AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, StopReason, TodoEntry, TodoStatus,
+    TurnId,
+};
 use serde::Deserialize as _;
 
 use crate::acp::connection::{
@@ -54,9 +73,12 @@ use crate::acp::connection::{
 };
 use crate::acp::types::PromptInputBlock;
 use crate::acp_transcript::{self, EntryKind, Transcript, TranscriptEntry};
+use crate::history_events::{self, BlockCtx, ConvertHooks, ItemIdScheme, NativeIds, TurnCtx};
 use codeg_protocol::models::agent::AgentType;
 use crate::models::conversation::{ConversationDetail, ConversationSummary, SessionStats};
-use crate::models::message::{ContentBlock, ImageData, MessageTurn, TurnRole, TurnUsage};
+use crate::models::message::{
+    ContentBlock, ImageData, MessageRole, MessageTurn, TurnRole, TurnUsage, UnifiedMessage,
+};
 use crate::parsers::{
     user_turn_block, user_turn_block_from_wire, AgentEnv, AgentParser, ParseError,
 };
@@ -181,6 +203,27 @@ impl AgentParser for AcpNativeParser {
             // hand-off this field drives is Claude-only.
             transcript_watermark: None,
         })
+    }
+
+    /// The same chain [`Self::get_conversation`] reads, as items: one
+    /// conversation, each item keyed by the ACP session that recorded it.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let chain = read_chain_sessions(&self.root, self.agent_dir(), conversation_id);
+        if chain
+            .iter()
+            .all(|(_, transcript)| transcript.header.is_none() && transcript.is_empty())
+        {
+            return Err(ParseError::ConversationNotFound(conversation_id.to_string()));
+        }
+        let chain = chain
+            .into_iter()
+            .map(|(session, transcript)| (session, transcript.entries))
+            .collect();
+        Ok(events_from_chain(self.agent_type, segment, chain))
     }
 }
 
@@ -347,6 +390,12 @@ struct PendingTurn {
     duration_ms: Option<u64>,
     model: Option<String>,
     has_content: bool,
+    /// The ACP `messageId` of the chunk that opened each block, by block
+    /// index, where the agent sent one ([`TurnFacts::message_ids`]).
+    message_ids: HashMap<usize, String>,
+    /// Opened between a turn end and the next prompt: work the agent did on
+    /// its own ([`TurnFacts::unprompted`]).
+    unprompted: bool,
 }
 
 impl PendingTurn {
@@ -355,6 +404,15 @@ impl PendingTurn {
             started_at_ms: at_ms,
             last_at_ms: at_ms,
             ..Default::default()
+        }
+    }
+
+    /// Note `message_id` as the message that opened the block at `index`, if
+    /// the chunk just applied opened one there rather than running on into the
+    /// block before it.
+    fn note_message_id(&mut self, index: usize, message_id: Option<String>) {
+        if let Some(id) = message_id.filter(|_| self.blocks.len() > index) {
+            self.message_ids.insert(index, id);
         }
     }
 
@@ -457,9 +515,47 @@ fn latest_context_window(entries: &[TranscriptEntry]) -> (Option<u64>, Option<u6
     }
 }
 
+/// What [`project`] knows about one of its turns beyond the turn itself, for
+/// [`events_from_chain`].
+#[derive(Default)]
+struct TurnFacts {
+    /// The ACP `messageId` of the chunk that opened a text, thought or image
+    /// block, by the block's index in the turn. Chunks that run on into the
+    /// block before them add nothing: the block keeps its first message's id.
+    message_ids: HashMap<usize, String>,
+    /// An assistant turn the agent ran on its own, between a turn end and the
+    /// next prompt.
+    unprompted: bool,
+    /// On the last user turn of a prompted turn (its prompt, or the last steer
+    /// delivered into it), or on the first part of a turn with no recorded
+    /// prompt: the `stopReason` the turn's end recorded.
+    stop_reason: Option<String>,
+    /// A recorded turn end came right after this turn: what follows it was not
+    /// a reply to it.
+    closed: bool,
+}
+
+/// Recorded entries projected: the turns, and what the projection knows about
+/// them, by index in `turns`.
+struct Projection {
+    turns: Vec<MessageTurn>,
+    facts: HashMap<usize, TurnFacts>,
+    /// On the items path: the index in `turns` where each session of the
+    /// chain begins, oldest first.
+    session_turns: Vec<usize>,
+}
+
 /// Project recorded transcript entries into turns.
 pub fn project_turns(entries: &[TranscriptEntry]) -> Vec<MessageTurn> {
+    project(entries, None).turns
+}
+
+/// [`project_turns`], with what it knows about each turn. `session_starts`
+/// is `Some` on the items path ([`events_from_chain`]): the index in `entries`
+/// where each session of the chain after the first begins (see [`ItemsPath`]).
+fn project(entries: &[TranscriptEntry], session_starts: Option<&[usize]>) -> Projection {
     let mut turns: Vec<MessageTurn> = Vec::new();
+    let mut facts: HashMap<usize, TurnFacts> = HashMap::new();
     let mut pending: Option<PendingTurn> = None;
     // True between a recorded outgoing prompt and the first agent output: the
     // agent's `user_message_chunk` echo of that same prompt must not become a
@@ -489,13 +585,30 @@ pub fn project_turns(entries: &[TranscriptEntry]) -> Vec<MessageTurn> {
     // True from a steer to the end of the turn it was delivered into: the part
     // under construction started at the steer, not at the turn's prompt.
     let mut steered = false;
+    // `turns.len()` at the last recorded turn end: where the turn a turn end
+    // with no recorded prompt closes begins.
+    let mut last_end = 0usize;
+    // Items path: where the current session's turns begin, and where each
+    // session's do.
+    let mut session_first_turn = 0usize;
+    let mut session_turns = vec![0usize];
+    let mut next_session = 0usize;
     let mut seq = 0usize;
 
-    for entry in entries {
+    for (entry_index, entry) in entries.iter().enumerate() {
+        if let Some(starts) = session_starts {
+            // A session of its own: what the one before left open ends here.
+            while starts.get(next_session) == Some(&entry_index) {
+                next_session += 1;
+                flush(&mut pending, &mut turns, &mut seq, &mut facts);
+                session_first_turn = turns.len();
+                session_turns.push(session_first_turn);
+            }
+        }
         match entry.k {
             EntryKind::Prompt => {
                 between_turns = false;
-                flush(&mut pending, &mut turns, &mut seq);
+                flush(&mut pending, &mut turns, &mut seq, &mut facts);
                 // A steer is a user message of its own, so it splits the turn
                 // like a prompt — the shape Claude Code's history draws, and
                 // the live view's — but the turn goes on: same prompt, same
@@ -571,9 +684,10 @@ pub fn project_turns(entries: &[TranscriptEntry]) -> Vec<MessageTurn> {
                     turn.last_at_ms = entry.t;
                     pending = Some(turn);
                 }
-                flush(&mut pending, &mut turns, &mut seq);
+                let stop_reason = entry.p.get("stopReason").and_then(|v| v.as_str());
+                flush(&mut pending, &mut turns, &mut seq, &mut facts);
                 // The line the live view closed this turn with.
-                if entry.p.get("stopReason").and_then(|v| v.as_str()) == Some("max_tokens") {
+                if stop_reason == Some("max_tokens") {
                     let id = format!("acp-{seq}");
                     if let Some(line) =
                         super::truncated_reply_message(id.clone(), None, epoch_ms_to_utc(entry.t))
@@ -582,6 +696,22 @@ pub fn project_turns(entries: &[TranscriptEntry]) -> Vec<MessageTurn> {
                         seq += 1;
                     }
                 }
+                // How the turn ended goes on the user turn that opened its last
+                // part: the converter closes each turn a user message opens.
+                // With no recorded prompt (a chain whose prompt an earlier
+                // session holds), on the turn's first part instead.
+                let start = prompt_start.unwrap_or(last_end);
+                let closes = (start..turns.len())
+                    .rev()
+                    .find(|index| matches!(turns[*index].role, TurnRole::User))
+                    .or_else(|| (start < turns.len()).then_some(start));
+                if let (Some(index), Some(reason)) = (closes, stop_reason) {
+                    facts.entry(index).or_default().stop_reason = Some(reason.to_string());
+                }
+                if let Some(last) = turns.len().checked_sub(1) {
+                    facts.entry(last).or_default().closed = true;
+                }
+                last_end = turns.len();
                 prompt_just_recorded = false;
                 turn_start_hint = None;
                 user_prose_open = false;
@@ -607,8 +737,13 @@ pub fn project_turns(entries: &[TranscriptEntry]) -> Vec<MessageTurn> {
                     entry.t,
                     between_turns,
                     prompt_start,
+                    session_starts.map(|_| ItemsPath {
+                        session_first_turn,
+                        closed_turns: last_end,
+                    }),
                     &mut pending,
                     &mut turns,
+                    &mut facts,
                     &mut seq,
                     &mut prompt_just_recorded,
                     &mut turn_start_hint,
@@ -617,14 +752,44 @@ pub fn project_turns(entries: &[TranscriptEntry]) -> Vec<MessageTurn> {
             }
         }
     }
-    flush(&mut pending, &mut turns, &mut seq);
-    turns
+    flush(&mut pending, &mut turns, &mut seq, &mut facts);
+    Projection {
+        turns,
+        facts,
+        session_turns,
+    }
 }
 
-fn flush(pending: &mut Option<PendingTurn>, turns: &mut Vec<MessageTurn>, seq: &mut usize) {
+/// How [`apply_update`] reads an update on the items path
+/// ([`events_from_chain`]), where one call is one item and one message one
+/// turn's opener.
+#[derive(Clone, Copy)]
+struct ItemsPath {
+    /// Where the current session's turns begin. An update goes back to the
+    /// card any closed turn of its session drew, also where the live view
+    /// draws a second card for it (inside a later turn, or in a replay); a
+    /// card of an earlier session is another session's call.
+    session_first_turn: usize,
+    /// Turns before this index are closed (a turn end came after them): a
+    /// user chunk never joins one, it is a message of its own (one relayed
+    /// from another client).
+    closed_turns: usize,
+}
+
+fn flush(
+    pending: &mut Option<PendingTurn>,
+    turns: &mut Vec<MessageTurn>,
+    seq: &mut usize,
+    facts: &mut HashMap<usize, TurnFacts>,
+) {
     let Some(p) = pending.take() else { return };
     if !p.has_content && p.usage.is_none() {
         return;
+    }
+    if p.unprompted || !p.message_ids.is_empty() {
+        let turn = facts.entry(turns.len()).or_default();
+        turn.unprompted = p.unprompted;
+        turn.message_ids = p.message_ids;
     }
     turns.push(MessageTurn {
         send_id: None,
@@ -714,8 +879,10 @@ fn apply_update(
     at_ms: u64,
     between_turns: bool,
     prompt_start: Option<usize>,
+    items: Option<ItemsPath>,
     pending: &mut Option<PendingTurn>,
     turns: &mut Vec<MessageTurn>,
+    facts: &mut HashMap<usize, TurnFacts>,
     seq: &mut usize,
     prompt_just_recorded: &mut bool,
     turn_start_hint: &mut Option<u64>,
@@ -725,7 +892,10 @@ fn apply_update(
     // time-to-first-token; without a recorded prompt (replay) it starts here.
     macro_rules! open_turn {
         () => {
-            pending.get_or_insert_with(|| PendingTurn::new(turn_start_hint.take().unwrap_or(at_ms)))
+            pending.get_or_insert_with(|| PendingTurn {
+                unprompted: between_turns,
+                ..PendingTurn::new(turn_start_hint.take().unwrap_or(at_ms))
+            })
         };
     }
     match update {
@@ -750,6 +920,7 @@ fn apply_update(
             if *prompt_just_recorded {
                 return;
             }
+            let message_id = chunk.message_id.as_ref().map(ToString::to_string);
             let Some(input) = prompt_block_from_content(chunk.content) else {
                 return;
             };
@@ -761,11 +932,13 @@ fn apply_update(
             let is_text = matches!(input, PromptInputBlock::Text { .. });
             let block = user_turn_block(&input);
             let coalesce = is_text && *user_prose_open;
-            flush(pending, turns, seq);
+            flush(pending, turns, seq, facts);
             *turn_start_hint = Some(at_ms);
+            let last_index = turns.len().saturating_sub(1);
+            let closed = items.is_some_and(|items| last_index < items.closed_turns);
             match turns.last_mut() {
                 // Consecutive replay chunks belong to one user message.
-                Some(last) if matches!(last.role, TurnRole::User) => {
+                Some(last) if matches!(last.role, TurnRole::User) && !closed => {
                     if let (
                         true,
                         Some(ContentBlock::Text { text: existing }),
@@ -774,10 +947,24 @@ fn apply_update(
                     {
                         existing.push_str(text);
                     } else {
+                        if let Some(id) = message_id {
+                            facts
+                                .entry(last_index)
+                                .or_default()
+                                .message_ids
+                                .insert(last.blocks.len(), id);
+                        }
                         last.blocks.push(block);
                     }
                 }
                 _ => {
+                    if let Some(id) = message_id {
+                        facts
+                            .entry(turns.len())
+                            .or_default()
+                            .message_ids
+                            .insert(0, id);
+                    }
                     turns.push(MessageTurn {
                         send_id: None,
                         extension_appended: Vec::new(),
@@ -800,6 +987,7 @@ fn apply_update(
             *prompt_just_recorded = false;
             let p = open_turn!();
             p.last_at_ms = at_ms;
+            let before = p.blocks.len();
             match &chunk.content {
                 agent_client_protocol::schema::v1::ContentBlock::Image(image) => {
                     p.has_content = true;
@@ -814,13 +1002,16 @@ fn apply_update(
                     p.push_text(&text, false);
                 }
             }
+            p.note_message_id(before, chunk.message_id.as_ref().map(ToString::to_string));
         }
         SessionUpdate::AgentThoughtChunk(chunk) => {
             *prompt_just_recorded = false;
             let p = open_turn!();
             p.last_at_ms = at_ms;
+            let before = p.blocks.len();
             let text = content_block_text(&chunk.content);
             p.push_text(&text, true);
+            p.note_message_id(before, chunk.message_id.as_ref().map(ToString::to_string));
         }
         SessionUpdate::ToolCall(tc) => {
             *prompt_just_recorded = false;
@@ -859,11 +1050,16 @@ fn apply_update(
             //
             // Inside a turn the search never reaches past the prompt that
             // opened it: the live view draws an update from an earlier turn's
-            // call as a card of the running turn, so there it stays one.
+            // call as a card of the running turn, so there it stays one. Items
+            // reach back to any closed turn of the session ([`ItemsPath`]).
             let held_by_open_turn = pending
                 .as_ref()
                 .is_some_and(|p| p.tool_use_index.contains_key(&id));
-            let reach = if between_turns { Some(0) } else { prompt_start };
+            let reach = match items {
+                Some(items) => Some(items.session_first_turn),
+                None if between_turns => Some(0),
+                None => prompt_start,
+            };
             if let Some(reach) = reach.filter(|_| !held_by_open_turn) {
                 let closed = turns
                     .iter_mut()
@@ -1070,6 +1266,9 @@ fn upsert_tool_call(
     }
 }
 
+/// The tool-call id of a turn's synthetic plan card ([`upsert_plan`]).
+const PLAN_ID: &str = "acp-plan";
+
 /// ACP plans are cumulative snapshots: each `plan` update replaces the previous
 /// one. Model that as a single synthetic `TodoWrite` tool call whose input the
 /// frontend already renders as a plan card.
@@ -1086,7 +1285,6 @@ fn upsert_plan(pending: &mut PendingTurn, plan: &agent_client_protocol::schema::
         })
         .collect();
     let input = serde_json::json!({ "todos": todos }).to_string();
-    const PLAN_ID: &str = "acp-plan";
     pending.has_content = true;
     match pending.tool_use_index.get(PLAN_ID).copied() {
         Some(idx) => {
@@ -1179,6 +1377,396 @@ fn session_stats_with_native_usage(
             context_window_usage_percent: None,
         }),
     }
+}
+
+/// Recorded entries as items: [`project`]'s turns, one message per turn,
+/// through the shared converter.
+///
+/// * IDs ([`AcpIds`]): a tool call is `tool:<toolCallId>`; a block an ACP
+///   `messageId` opened is `m:<messageId>:<n>`; a turn's plan card is
+///   `plan:<turn>`; anything else is positional in its turn
+///   (`p:acp-<n>:<block>`). An update for a call an earlier turn of its
+///   session drew goes back to that card ([`ItemsPath`]), so one call is one
+///   item, wherever the detail draws a second card for it.
+/// * Turns: work the agent did after a turn end, before the next prompt, opens
+///   a turn of its own with origin `Agent`, also right after a turn that drew
+///   no reply; the `stopReason` a turn end recorded says how its turn ended
+///   ([`acp_turn_end`]), also for a turn with no recorded prompt.
+/// * Sessions: `chain` is the conversation's ACP sessions, oldest first, each
+///   with its entries. An item's `<session>` is the session that recorded it,
+///   so two sessions' calls under one `toolCallId` stay two items.
+fn events_from_chain(
+    kind: AgentType,
+    segment: &str,
+    chain: Vec<(String, Vec<TranscriptEntry>)>,
+) -> Vec<AgentEvent> {
+    let mut sessions = Vec::with_capacity(chain.len());
+    let mut session_starts = Vec::new();
+    let mut entries = Vec::new();
+    for (session, mut part) in chain {
+        if !sessions.is_empty() {
+            session_starts.push(entries.len());
+        }
+        sessions.push(session);
+        entries.append(&mut part);
+    }
+    let Projection {
+        turns,
+        mut facts,
+        session_turns,
+    } = project(&entries, Some(session_starts.as_slice()));
+    // The session of each turn: the last one whose turns begin at or before it.
+    let session_of = |index: usize| session_turns.iter().rposition(|start| *start <= index);
+    let mut hooks = AcpHooks::default();
+    let mut message_sessions = Vec::with_capacity(turns.len());
+    let mut opened = Vec::new();
+    let mut messages = Vec::with_capacity(turns.len());
+    // The turn before is a user turn no turn end closed: what follows replies
+    // to it (a message relayed from another client between two prompts).
+    let mut replies_to_user = false;
+    for (index, turn) in turns.into_iter().enumerate() {
+        let turn_facts = facts.remove(&index).unwrap_or_default();
+        let is_user = matches!(turn.role, TurnRole::User);
+        let session = session_of(index).unwrap_or_default();
+        if turn_facts.unprompted && !is_user && !replies_to_user {
+            let opener = agent_turn_opener(format!("{}:agent-turn", turn.id), turn.timestamp);
+            hooks.turns.agent_openers.insert(opener.id.clone());
+            messages.push(opener);
+            message_sessions.push(session);
+        }
+        replies_to_user = is_user && !turn_facts.closed;
+        if let Some(ended) = turn_facts.stop_reason.as_deref().and_then(acp_turn_end) {
+            hooks.turns.ends.insert(turn.id.clone(), ended);
+        }
+        let message_index = messages.len();
+        opened.extend(
+            turn_facts
+                .message_ids
+                .into_iter()
+                .map(|(block_index, id)| ((message_index, block_index), id)),
+        );
+        messages.push(message_from_turn(turn));
+        message_sessions.push(session);
+    }
+    let session = sessions.last().cloned().unwrap_or_default();
+    let ids = AcpIds::new(kind, opened, sessions, message_sessions);
+    history_events::events_from_messages(kind, segment, &session, &messages, &ids, &hooks)
+}
+
+/// The conversation `session_id` names as [`acp_transcript::read_chain_in`]
+/// walks it (the same cycle and depth guards), oldest session first, each
+/// session's own transcript kept apart.
+fn read_chain_sessions(
+    root: &Path,
+    agent_dir: &str,
+    session_id: &str,
+) -> Vec<(String, Transcript)> {
+    let mut chain = Vec::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut cursor = Some(session_id.to_string());
+    while let Some(id) = cursor.take() {
+        let too_deep = chain.len() >= acp_transcript::MAX_CONTINUATION_DEPTH;
+        if !visited.insert(id.clone()) || too_deep {
+            break;
+        }
+        let transcript = acp_transcript::read_transcript_in(root, agent_dir, &id);
+        cursor = transcript
+            .header
+            .as_ref()
+            .and_then(|header| header.continues_from.clone());
+        chain.push((id, transcript));
+    }
+    chain.reverse();
+    chain
+}
+
+/// The IDs of [`events_from_chain`]: `<segment>:<kind>:<session>:<ref>`, as
+/// [`NativeIds`] lays them out, with ACP's own references and the session
+/// that recorded the block.
+struct AcpIds {
+    kind: AgentType,
+    /// `(message index, block index)` → the `messageId` that opened the block
+    /// and the block's place among that message's blocks, in reading order.
+    keyed: HashMap<(usize, usize), (String, usize)>,
+    /// The chain's sessions, and the one each message (by index) came from.
+    sessions: Vec<String>,
+    message_sessions: Vec<usize>,
+}
+
+impl AcpIds {
+    fn new(
+        kind: AgentType,
+        mut opened: Vec<((usize, usize), String)>,
+        sessions: Vec<String>,
+        message_sessions: Vec<usize>,
+    ) -> Self {
+        opened.sort();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let keyed = opened
+            .into_iter()
+            .map(|(at, message_id)| {
+                let count = counts.entry(message_id.clone()).or_insert(0);
+                let n = *count;
+                *count += 1;
+                (at, (message_id, n))
+            })
+            .collect();
+        Self {
+            kind,
+            keyed,
+            sessions,
+            message_sessions,
+        }
+    }
+}
+
+impl ItemIdScheme for AcpIds {
+    /// `tool:<toolCallId>`, `plan:<turn>` for a turn's plan card,
+    /// `m:<messageId>:<n>` for a block an ACP message opened, else
+    /// `p:<turn>:<block>`. The positional `p:` keeps a turn's own id (`acp-0`)
+    /// apart from an agent's `messageId` that happens to read the same.
+    fn block_id(&self, cx: &BlockCtx<'_>) -> Option<ItemId> {
+        let reference = match cx.block {
+            ContentBlock::ToolResult { .. } => return None,
+            ContentBlock::ToolUse {
+                tool_use_id: Some(id),
+                ..
+            } if id == PLAN_ID => format!("plan:{}", cx.message.id),
+            ContentBlock::ToolUse {
+                tool_use_id: Some(id),
+                ..
+            } if !id.trim().is_empty() => format!("tool:{id}"),
+            _ => match self.keyed.get(&(cx.message_index, cx.block_index)) {
+                Some((message_id, n)) => format!("m:{message_id}:{n}"),
+                None => format!("p:{}:{}", cx.message.id, cx.block_index),
+            },
+        };
+        let session = self
+            .message_sessions
+            .get(cx.message_index)
+            .and_then(|index| self.sessions.get(*index))
+            .map_or(cx.session, String::as_str);
+        Some(ItemId::new(format!(
+            "{}:{}:{session}:{reference}",
+            cx.segment,
+            self.kind.as_wire()
+        )))
+    }
+
+    fn turn_id(&self, cx: &TurnCtx<'_>) -> TurnId {
+        NativeIds { kind: self.kind }.turn_id(cx)
+    }
+}
+
+/// What [`events_from_chain`] knows beyond the shared mapping.
+#[derive(Default)]
+struct AcpHooks {
+    turns: KnownTurns,
+}
+
+impl ConvertHooks for AcpHooks {
+    /// A plan card ([`upsert_plan`]) is the agent's to-do list, not a call to a
+    /// tool.
+    fn refine(&self, cx: &BlockCtx<'_>, item: Item) -> Option<Item> {
+        let ContentBlock::ToolUse {
+            tool_use_id: Some(id),
+            input_preview,
+            ..
+        } = cx.block
+        else {
+            return Some(item);
+        };
+        if id != PLAN_ID {
+            return Some(item);
+        }
+        Some(Item {
+            body: ItemBody::Todo {
+                entries: plan_entries(input_preview.as_deref()),
+            },
+            ..item
+        })
+    }
+
+    fn turn_end(
+        &self,
+        cx: &TurnCtx<'_>,
+        messages: &[UnifiedMessage],
+    ) -> Option<(StopReason, Option<Failure>)> {
+        self.turns.turn_end(cx, messages)
+    }
+
+    fn agent_turn(&self, message: &UnifiedMessage) -> bool {
+        self.turns.agent_turn(message)
+    }
+}
+
+/// The entries of a plan card's input, as [`upsert_plan`] wrote it.
+fn plan_entries(input: Option<&str>) -> Vec<TodoEntry> {
+    let value = input.and_then(|input| serde_json::from_str::<serde_json::Value>(input).ok());
+    let Some(todos) = value
+        .as_ref()
+        .and_then(|value| value.get("todos"))
+        .and_then(|todos| todos.as_array())
+    else {
+        return Vec::new();
+    };
+    todos
+        .iter()
+        .map(|todo| TodoEntry {
+            content: todo
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            status: match todo.get("status").and_then(|v| v.as_str()) {
+                Some("completed") => TodoStatus::Completed,
+                Some("inprogress" | "in_progress") => TodoStatus::InProgress,
+                _ => TodoStatus::Pending,
+            },
+        })
+        .collect()
+}
+
+/// How a prompted turn ended, from the `stopReason` its recorded turn end
+/// holds (`acp::connection` writes ACP's stop reason, or one it synthesized:
+/// `rejected` for a prompt the agent refused, `auth_required`, and `empty` for
+/// an `end_turn` with no output, which the live view reports as a failure).
+/// `None` for a normal end, `end_turn`.
+fn acp_turn_end(stop_reason: &str) -> Option<(StopReason, Option<Failure>)> {
+    let failed = |class: FailureClass, message: &str| {
+        let failure = Failure {
+            native_code: Some(stop_reason.to_string()),
+            ..Failure::new(class, message)
+        };
+        Some((StopReason::Error, Some(failure)))
+    };
+    match stop_reason {
+        "cancelled" => Some((StopReason::Cancelled, None)),
+        "max_tokens" => Some((StopReason::MaxTokens, None)),
+        "max_turn_requests" => Some((StopReason::MaxTurnRequests, None)),
+        "refusal" => Some((StopReason::Refusal, None)),
+        "unknown" => Some((StopReason::Other, None)),
+        "rejected" => failed(FailureClass::Request, "The agent rejected the message."),
+        "auth_required" => failed(
+            FailureClass::Auth,
+            "The agent needs you to sign in again before it can run this turn.",
+        ),
+        "empty" => failed(
+            FailureClass::Other,
+            "The agent ended the turn without any output.",
+        ),
+        _ => None,
+    }
+}
+
+// Shared with the parsers that build turns rather than messages, or know how
+// their turns ended (`deepseek`, `antigravity`, `qoder`, `openclaw`).
+
+/// What a parser knows about its turns beyond their messages. A turn is
+/// whatever the converter hands [`ConvertHooks::turn_end`]: its messages, with
+/// or without an opener (the leading turn has none), so what is known is keyed
+/// by the id of any message in it. The rest end normally and were prompted.
+#[derive(Default)]
+pub(crate) struct KnownTurns {
+    /// How a turn ended, by the id of a message in it; the last such message
+    /// in the turn says.
+    pub(crate) ends: HashMap<String, (StopReason, Option<Failure>)>,
+    /// Empty user messages put in front of a turn the agent started itself
+    /// ([`agent_turn_opener`]).
+    pub(crate) agent_openers: HashSet<String>,
+    /// Also end a turn that [`ends`](Self::ends) says nothing about but whose
+    /// messages end on a failure ([`trailing_turn_error`]) as `Error`: with
+    /// the failure [`failures`](Self::failures) holds for the message, else
+    /// one of class `Other` in the message's words.
+    pub(crate) trailing_errors: bool,
+    pub(crate) failures: HashMap<String, Failure>,
+}
+
+impl ConvertHooks for KnownTurns {
+    fn turn_end(
+        &self,
+        _cx: &TurnCtx<'_>,
+        messages: &[UnifiedMessage],
+    ) -> Option<(StopReason, Option<Failure>)> {
+        if let Some(ended) = messages
+            .iter()
+            .rev()
+            .find_map(|message| self.ends.get(&message.id))
+        {
+            return Some(ended.clone());
+        }
+        if !self.trailing_errors {
+            return None;
+        }
+        let (line, text) = trailing_turn_error(messages)?;
+        let failure = self
+            .failures
+            .get(&line.id)
+            .cloned()
+            .unwrap_or_else(|| Failure::new(FailureClass::Other, text));
+        Some((StopReason::Error, Some(failure)))
+    }
+
+    fn agent_turn(&self, message: &UnifiedMessage) -> bool {
+        self.agent_openers.contains(&message.id)
+    }
+}
+
+/// A projected turn as the converter's message: the same id, role and blocks.
+pub(crate) fn message_from_turn(turn: MessageTurn) -> UnifiedMessage {
+    UnifiedMessage {
+        id: turn.id,
+        role: match turn.role {
+            TurnRole::User => MessageRole::User,
+            TurnRole::Assistant => MessageRole::Assistant,
+            TurnRole::System => MessageRole::System,
+        },
+        content: turn.blocks,
+        timestamp: turn.timestamp,
+        usage: turn.usage,
+        duration_ms: turn.duration_ms,
+        model: turn.model,
+        completed_at: turn.completed_at,
+        agent_message_id: turn.agent_message_id,
+    }
+}
+
+/// The message that opens a turn the agent started itself, put before the
+/// turn's first message and named in [`KnownTurns::agent_openers`]: a user
+/// message with no content, so it opens the turn and makes no item. An
+/// event-only marker: it keeps the boundary also when the turn drew nothing.
+pub(crate) fn agent_turn_opener(id: String, timestamp: DateTime<Utc>) -> UnifiedMessage {
+    UnifiedMessage {
+        id,
+        role: MessageRole::User,
+        content: Vec::new(),
+        timestamp,
+        usage: None,
+        duration_ms: None,
+        model: None,
+        completed_at: None,
+        agent_message_id: None,
+    }
+}
+
+/// The failure a turn's messages end on: its last
+/// [`ContentBlock::TurnError`] and the message holding it, unless an assistant
+/// message with content comes after it (the agent went on, so the turn did not
+/// end there).
+fn trailing_turn_error(messages: &[UnifiedMessage]) -> Option<(&UnifiedMessage, &str)> {
+    for message in messages.iter().rev() {
+        let error = message.content.iter().rev().find_map(|block| match block {
+            ContentBlock::TurnError { message: text } => Some(text.as_str()),
+            _ => None,
+        });
+        if let Some(error) = error {
+            return Some((message, error));
+        }
+        if matches!(message.role, MessageRole::Assistant) && !message.content.is_empty() {
+            return None;
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1699,7 +2287,7 @@ mod tests {
                 serde_json::json!({"stopReason": reason}),
             )
         };
-        let turns = project_turns(&[
+        let entries = [
             prompt(1000, "do a big task"),
             update(1010, text_chunk("agent_thought_chunk", "still thinking")),
             end(1030, "max_tokens"),
@@ -1708,15 +2296,23 @@ mod tests {
             prompt(3000, "continue"),
             update(3010, text_chunk("agent_message_chunk", "ok")),
             end(3030, "end_turn"),
-        ]);
+        ];
+        let turns = project_turns(&entries);
         let line = "Response was truncated: the model reached its output token limit.".to_string();
         assert_eq!(
             crate::parsers::turn_error_lines(&turns),
-            vec![(2, line.clone()), (4, line)]
+            vec![(2, line.clone()), (4, line.clone())]
         );
         assert_eq!(turns.len(), 7);
         let ids: std::collections::HashSet<&str> = turns.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids.len(), turns.len());
+        assert_eq!(
+            crate::parsers::error_items(&items_of(&entries)),
+            vec![
+                (line.clone(), StopReason::MaxTokens),
+                (line, StopReason::MaxTokens)
+            ]
+        );
     }
 
     #[test]
@@ -2937,6 +3533,554 @@ mod tests {
         let old = parser.get_conversation("sess-old").expect("still readable");
         assert_eq!(old.turns.len(), 2);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ---- items (`read_events`) ----
+
+    fn ended(t: u64, stop_reason: &str) -> TranscriptEntry {
+        entry(
+            t,
+            EntryKind::TurnEnd,
+            serde_json::json!({ "stopReason": stop_reason }),
+        )
+    }
+
+    fn message_chunk(kind: &str, message_id: &str, text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "sessionUpdate": kind,
+            "messageId": message_id,
+            "content": { "type": "text", "text": text }
+        })
+    }
+
+    fn items_of(entries: &[TranscriptEntry]) -> Vec<AgentEvent> {
+        events_from_chain(
+            AgentType::ZCode,
+            "seg",
+            vec![("sess".to_string(), entries.to_vec())],
+        )
+    }
+
+    fn upserted(events: &[AgentEvent]) -> Vec<&Item> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn turn_origins(events: &[AgentEvent]) -> Vec<codeg_protocol::agent::TurnOrigin> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnStarted { origin, .. } => Some(*origin),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn turn_ends(events: &[AgentEvent]) -> Vec<(StopReason, Option<FailureClass>)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnCompleted {
+                    stop_reason,
+                    failure,
+                    ..
+                } => Some((*stop_reason, failure.as_ref().map(|failure| failure.class))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn tool_call_ids(events: &[AgentEvent]) -> Vec<&str> {
+        upserted(events)
+            .into_iter()
+            .filter(|item| matches!(item.body, ItemBody::ToolCall(_)))
+            .map(|item| item.id.as_str())
+            .collect()
+    }
+
+    fn a_tool_round_trip() -> Vec<TranscriptEntry> {
+        vec![
+            prompt(1, "run it"),
+            update(
+                2,
+                serde_json::json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call-1",
+                    "title": "Bash",
+                    "kind": "execute",
+                    "status": "pending",
+                    "rawInput": { "command": "ls" }
+                }),
+            ),
+            update(
+                3,
+                serde_json::json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call-1",
+                    "status": "completed",
+                    "content": [
+                        { "type": "content", "content": { "type": "text", "text": "a.txt" } }
+                    ]
+                }),
+            ),
+            ended(4, "end_turn"),
+            prompt(5, "thanks"),
+            update(6, text_chunk("agent_message_chunk", "Welcome.")),
+            ended(7, "end_turn"),
+        ]
+    }
+
+    #[test]
+    fn items_bracket_each_turn_and_pair_a_tool_call_with_its_result() {
+        let events = items_of(&a_tool_round_trip());
+        assert!(matches!(events.first(), Some(AgentEvent::TurnStarted { .. })));
+        assert!(matches!(events.last(), Some(AgentEvent::TurnCompleted { .. })));
+        assert_eq!(turn_origins(&events).len(), 2, "one turn.started per turn");
+        assert_eq!(
+            turn_ends(&events),
+            [(StopReason::EndTurn, None), (StopReason::EndTurn, None)]
+        );
+        // Two prompts, the call and the reply: the result has no item.
+        let items = upserted(&events);
+        assert_eq!(items.len(), 4);
+        let calls: Vec<_> = items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::ToolCall(call) => Some((item.id.as_str(), call)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with(":tool:call-1"), "{}", calls[0].0);
+        assert_eq!(calls[0].1.output.as_deref(), Some("a.txt"));
+    }
+
+    #[test]
+    fn items_are_the_same_on_every_read() {
+        let entries = a_tool_round_trip();
+        assert_eq!(items_of(&entries), items_of(&entries));
+    }
+
+    #[test]
+    fn blocks_an_acp_message_opened_are_keyed_by_its_message_id() {
+        let events = items_of(&[
+            prompt(1, "think first"),
+            update(2, message_chunk("agent_thought_chunk", "msg-1", "Hmm, ")),
+            update(3, message_chunk("agent_thought_chunk", "msg-1", "let me see.")),
+            update(4, message_chunk("agent_message_chunk", "msg-1", "Done.")),
+            ended(5, "end_turn"),
+        ]);
+        let ids: Vec<&str> = upserted(&events)
+            .into_iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert!(ids[0].ends_with(":p:acp-0:0"), "a prompt is positional: {ids:?}");
+        assert!(ids[1].ends_with(":m:msg-1:0"), "{ids:?}");
+        assert!(ids[2].ends_with(":m:msg-1:1"), "{ids:?}");
+    }
+
+    /// The positional `p:` namespace never meets an agent's `messageId`, even
+    /// one that reads like a turn's own id.
+    #[test]
+    fn a_positional_id_never_collides_with_an_acp_message_id() {
+        let events = items_of(&[
+            prompt(1, "hi"),
+            update(2, message_chunk("agent_message_chunk", "acp-0", "Hello.")),
+            ended(3, "end_turn"),
+        ]);
+        let ids: Vec<&str> = upserted(&events)
+            .into_iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids[0].ends_with(":p:acp-0:0"), "{ids:?}");
+        assert!(ids[1].ends_with(":m:acp-0:0"), "{ids:?}");
+    }
+
+    /// The detail draws an update for an earlier turn's call as a card of the
+    /// running turn. As items it is the same call: the update completes the
+    /// first card's item, which keeps the input it started with.
+    #[test]
+    fn a_later_update_for_an_earlier_turns_call_completes_its_item() {
+        let entries = [
+            prompt(1_000, "run it in the background"),
+            started_job(1_100),
+            ended(1_300, "end_turn"),
+            prompt(2_000, "is it done?"),
+            job_done(2_200, "job-1"),
+            ended(2_300, "end_turn"),
+        ];
+        let events = items_of(&entries);
+        let calls: Vec<&Item> = upserted(&events)
+            .into_iter()
+            .filter(|item| matches!(item.body, ItemBody::ToolCall(_)))
+            .collect();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].id.as_str().ends_with(":tool:job-1"), "{calls:?}");
+        assert_eq!(calls[0].status, codeg_protocol::agent::ItemStatus::Completed);
+        let ItemBody::ToolCall(call) = &calls[0].body else {
+            unreachable!()
+        };
+        assert_eq!(call.name, "Bash");
+        assert_eq!(
+            call.input,
+            Some(serde_json::json!({ "command": "sleep 30 && echo done" }))
+        );
+        assert_eq!(call.output.as_deref(), Some("done"));
+        // The detail still draws the second card.
+        let turns = project_turns(&entries);
+        assert_eq!(
+            block_outline(&turns[3]),
+            [
+                ("call", "job-1".to_string(), "tool".to_string()),
+                ("result", "job-1".to_string(), "done".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_recorded_stop_reason_says_how_its_turn_ended() {
+        let events = items_of(&[
+            prompt(1, "go"),
+            update(2, text_chunk("agent_message_chunk", "Working")),
+            ended(3, "cancelled"),
+            prompt(4, "again"),
+            ended(5, "rejected"),
+            prompt(6, "once more"),
+            steer(7, "and faster"),
+            update(8, text_chunk("agent_message_chunk", "Done.")),
+            ended(9, "max_tokens"),
+        ]);
+        assert_eq!(
+            turn_ends(&events),
+            [
+                (StopReason::Cancelled, None),
+                (StopReason::Error, Some(FailureClass::Request)),
+                // The steer opens a turn of its own, and the end the prompt's
+                // turn recorded is the end of that last part.
+                (StopReason::EndTurn, None),
+                (StopReason::MaxTokens, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_turn_ends_in_its_failure() {
+        let events = items_of(&[prompt(1, "go"), ended(2, "empty")]);
+        let ends: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnCompleted {
+                    stop_reason,
+                    failure,
+                    ..
+                } => Some((*stop_reason, failure.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].0, StopReason::Error);
+        let failure = ends[0].1.as_ref().expect("a failure");
+        assert_eq!(failure.class, FailureClass::Other);
+        assert_eq!(failure.native_code.as_deref(), Some("empty"));
+    }
+
+    /// A chain whose prompt an earlier session holds starts on the reply: the
+    /// turn end still says how that leading turn ended.
+    #[test]
+    fn a_turn_end_with_no_recorded_prompt_ends_its_turn() {
+        let events = items_of(&[
+            update(1, text_chunk("agent_message_chunk", "Working")),
+            ended(2, "cancelled"),
+            prompt(3, "again"),
+            update(4, text_chunk("agent_message_chunk", "Done.")),
+            ended(5, "end_turn"),
+        ]);
+        assert_eq!(
+            turn_ends(&events),
+            [(StopReason::Cancelled, None), (StopReason::EndTurn, None)]
+        );
+    }
+
+    /// A turn end is a boundary whether or not its turn drew a reply: what the
+    /// agent does after a prompt it cancelled or rejected is its own turn.
+    #[test]
+    fn work_after_a_turn_that_drew_no_reply_is_an_agent_turn() {
+        use codeg_protocol::agent::TurnOrigin;
+
+        for stop_reason in ["cancelled", "rejected"] {
+            let events = items_of(&[
+                prompt(1_000, "go"),
+                ended(1_100, stop_reason),
+                update(5_000, text_chunk("agent_message_chunk", "The job finished.")),
+            ]);
+            assert_eq!(
+                turn_origins(&events),
+                [TurnOrigin::Prompt, TurnOrigin::Agent],
+                "{stop_reason}"
+            );
+            assert_eq!(turn_ends(&events)[1], (StopReason::EndTurn, None));
+        }
+    }
+
+    /// A user message relayed between two prompts (another client's) opens the
+    /// turn the agent's reply to it is in.
+    #[test]
+    fn a_reply_to_a_relayed_user_message_is_its_turn() {
+        use codeg_protocol::agent::TurnOrigin;
+
+        let events = items_of(&[
+            prompt(1_000, "hi"),
+            update(1_100, text_chunk("agent_message_chunk", "Hello.")),
+            ended(1_200, "end_turn"),
+            update(5_000, text_chunk("user_message_chunk", "from my phone")),
+            update(5_100, text_chunk("agent_message_chunk", "Got it.")),
+        ]);
+        assert_eq!(
+            turn_origins(&events),
+            [TurnOrigin::Prompt, TurnOrigin::Prompt]
+        );
+        assert_eq!(upserted(&events).len(), 4);
+    }
+
+    #[test]
+    fn work_the_agent_does_between_prompts_is_an_agent_turn() {
+        use codeg_protocol::agent::TurnOrigin;
+
+        let events = items_of(&[
+            prompt(1_000, "start the job"),
+            update(1_100, text_chunk("agent_message_chunk", "Started.")),
+            turn_end(1_200),
+            update(5_000, text_chunk("agent_message_chunk", "The job finished.")),
+            prompt(9_000, "thanks"),
+            update(9_100, text_chunk("agent_message_chunk", "Welcome.")),
+            turn_end(9_200),
+        ]);
+        assert_eq!(
+            turn_origins(&events),
+            [TurnOrigin::Prompt, TurnOrigin::Agent, TurnOrigin::Prompt]
+        );
+        assert_eq!(turn_ends(&events).len(), 3);
+        // Two prompts and three replies; what opens the agent's turn is no item.
+        assert_eq!(upserted(&events).len(), 5);
+    }
+
+    #[test]
+    fn a_plan_card_is_a_todo_item() {
+        let events = items_of(&[
+            prompt(1, "plan it"),
+            update(
+                2,
+                serde_json::json!({
+                    "sessionUpdate": "plan",
+                    "entries": [
+                        {"content": "step one", "priority": "high", "status": "completed"},
+                        {"content": "step two", "priority": "medium", "status": "in_progress"}
+                    ]
+                }),
+            ),
+            ended(3, "end_turn"),
+        ]);
+        let todos: Vec<&Vec<TodoEntry>> = upserted(&events)
+            .into_iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::Todo { entries } => Some(entries),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(todos.len(), 1);
+        assert_eq!(
+            *todos[0],
+            vec![
+                TodoEntry {
+                    content: "step one".to_string(),
+                    status: TodoStatus::Completed,
+                },
+                TodoEntry {
+                    content: "step two".to_string(),
+                    status: TodoStatus::InProgress,
+                },
+            ]
+        );
+        assert!(tool_call_ids(&events).is_empty());
+    }
+
+    /// Two sessions of one chain can each send a fresh call under the same
+    /// `toolCallId`: they are two calls, and an update reaches back only to
+    /// its own session's card.
+    #[test]
+    fn each_sessions_calls_are_its_own_items() {
+        let old = || {
+            (
+                "sess-old".to_string(),
+                vec![
+                    prompt(1_000, "run it"),
+                    started_job(1_100),
+                    ended(1_200, "end_turn"),
+                ],
+            )
+        };
+        let outputs = |events: &[AgentEvent]| -> Vec<(String, Option<String>)> {
+            upserted(events)
+                .into_iter()
+                .filter_map(|item| match &item.body {
+                    ItemBody::ToolCall(call) => {
+                        Some((item.id.as_str().to_string(), call.output.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let fresh = events_from_chain(
+            AgentType::ZCode,
+            "seg",
+            vec![
+                old(),
+                (
+                    "sess-new".to_string(),
+                    vec![
+                        prompt(2_000, "run it again"),
+                        started_job(2_100),
+                        job_done(2_200, "job-1"),
+                        ended(2_300, "end_turn"),
+                    ],
+                ),
+            ],
+        );
+        let calls = outputs(&fresh);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].0.ends_with(":sess-old:tool:job-1"), "{calls:?}");
+        assert_eq!(calls[0].1, None);
+        assert!(calls[1].0.ends_with(":sess-new:tool:job-1"), "{calls:?}");
+        assert_eq!(calls[1].1.as_deref(), Some("done"));
+
+        let update_only = events_from_chain(
+            AgentType::ZCode,
+            "seg",
+            vec![
+                old(),
+                (
+                    "sess-new".to_string(),
+                    vec![
+                        prompt(2_000, "done yet?"),
+                        job_done(2_100, "job-1"),
+                        ended(2_200, "end_turn"),
+                    ],
+                ),
+            ],
+        );
+        let calls = outputs(&update_only);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert_eq!(calls[0].1, None, "the old session's card is not reached");
+        assert!(calls[1].0.ends_with(":sess-new:tool:job-1"), "{calls:?}");
+        assert_eq!(calls[1].1.as_deref(), Some("done"));
+    }
+
+    /// After a turn end, a user message relayed from another client is a
+    /// message of its own: it opens the turn its reply is in, not the closed
+    /// prompt's.
+    #[test]
+    fn a_user_message_relayed_after_a_closed_prompt_opens_its_own_turn() {
+        use codeg_protocol::agent::TurnOrigin;
+
+        let entries = [
+            prompt(1_000, "go"),
+            ended(1_100, "cancelled"),
+            update(2_000, text_chunk("user_message_chunk", "from my phone")),
+            update(2_100, text_chunk("agent_message_chunk", "On it.")),
+        ];
+        let events = items_of(&entries);
+        assert_eq!(
+            turn_origins(&events),
+            [TurnOrigin::Prompt, TurnOrigin::Prompt]
+        );
+        assert_eq!(
+            turn_ends(&events),
+            [(StopReason::Cancelled, None), (StopReason::EndTurn, None)]
+        );
+        assert_eq!(upserted(&events).len(), 3);
+        // The detail still draws the chunk as part of the prompt.
+        assert_eq!(project_turns(&entries).len(), 2);
+    }
+
+    #[test]
+    fn read_events_keys_each_item_by_the_session_of_the_chain_it_came_from() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = AgentType::custom("acp-native-chain-items").unwrap();
+        let dir = "acp-native-chain-items";
+        let header = |session: &str| {
+            TranscriptHeader::new("custom:acp-native-chain-items", session, "/repo", 1)
+        };
+        let lines = [
+            (
+                "sess-old",
+                vec![
+                    serde_json::to_string(&header("sess-old")).unwrap(),
+                    serde_json::to_string(&prompt(10, "first")).unwrap(),
+                    serde_json::to_string(&update(
+                        20,
+                        text_chunk("agent_message_chunk", "one"),
+                    ))
+                    .unwrap(),
+                ],
+            ),
+            (
+                "sess-new",
+                vec![
+                    serde_json::to_string(&header("sess-new").continuing("sess-old")).unwrap(),
+                    serde_json::to_string(&prompt(30, "second")).unwrap(),
+                ],
+            ),
+        ];
+        for (session, session_lines) in &lines {
+            for line in session_lines {
+                crate::acp_transcript::append_line_in(temp.path(), dir, session, line);
+            }
+        }
+        let parser = AcpNativeParser::new_in(agent, temp.path().to_path_buf());
+        let events = parser.read_events("sess-new", "seg").expect("found");
+        let ids: Vec<&str> = upserted(&events)
+            .into_iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert!(ids[0].contains(":sess-old:"), "{ids:?}");
+        assert!(ids[1].contains(":sess-old:"), "{ids:?}");
+        assert!(ids[2].contains(":sess-new:"), "{ids:?}");
+    }
+
+    #[test]
+    fn read_events_reads_the_recorded_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = AgentType::custom("acp-native-items").unwrap();
+        for e in a_tool_round_trip() {
+            crate::acp_transcript::append_line_in(
+                temp.path(),
+                "acp-native-items",
+                "sess1",
+                &serde_json::to_string(&e).unwrap(),
+            );
+        }
+        let parser = AcpNativeParser::new_in(agent, temp.path().to_path_buf());
+        let events = parser.read_events("sess1", "seg").expect("found");
+        assert_eq!(turn_ends(&events).len(), 2);
+        let calls = tool_call_ids(&events);
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].starts_with("seg:") && calls[0].ends_with(":sess1:tool:call-1"),
+            "{calls:?}"
+        );
+        assert!(matches!(
+            parser.read_events("missing", "seg"),
+            Err(ParseError::ConversationNotFound(_))
+        ));
     }
 }
 

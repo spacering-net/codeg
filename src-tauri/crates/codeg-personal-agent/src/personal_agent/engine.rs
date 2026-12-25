@@ -1515,6 +1515,24 @@ impl PersonalAgentEngine {
                 }
                 self.emit(PersonalAgentChange::Status);
             }
+            // How a natively hosted turn tells why it failed; its end follows.
+            AcpEvent::SessionFailure { record }
+                if record.severity == "error" && !record.resolved =>
+            {
+                let Some(message) = crate::cli_run::events::error_text(&env.payload) else {
+                    return;
+                };
+                let overflow = compaction::looks_like_context_overflow(&message, None);
+                {
+                    let mut st = self.state.lock().await;
+                    if let Some(turn) = st.turn.as_mut() {
+                        turn.error = Some(message.clone());
+                        turn.overflow |= overflow;
+                    }
+                    st.last_error = Some(message);
+                }
+                self.emit(PersonalAgentChange::Status);
+            }
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected | ConnectionStatus::Error,
             } => {
@@ -1568,7 +1586,13 @@ impl PersonalAgentEngine {
                 options,
                 ..
             } => {
-                self.record_permission_request(request_id, tool_call, options).await;
+                self.record_permission_request(
+                    &env.connection_id,
+                    request_id,
+                    tool_call,
+                    options,
+                )
+                .await;
             }
             AcpEvent::PermissionResolved {
                 request_id,
@@ -1765,6 +1789,7 @@ impl PersonalAgentEngine {
 
     async fn record_permission_request(
         &self,
+        connection_id: &str,
         request_id: &str,
         tool_call: &serde_json::Value,
         options: &[crate::acp::types::PermissionOptionInfo],
@@ -1785,11 +1810,8 @@ impl PersonalAgentEngine {
         row.ref_id = Some(request_id.to_string());
         row.data = Some(serde_json::json!({
             "state": "pending",
-            "tool_call": {
-                "title": tool_call.get("title"),
-                "kind": tool_call.get("kind"),
-                "raw_input": tool_call.get("rawInput").or_else(|| tool_call.get("raw_input")),
-            },
+            "tool_call": codeg_acp::driver::shell::asked_call(connection_id, request_id)
+                .unwrap_or_else(|| serde_json::json!({ "title": tool_call.get("title") })),
             "options": options,
         }));
         self.place_in_turn(&mut row).await;
@@ -2801,7 +2823,7 @@ impl PersonalAgentEngine {
         let seg = svc::create_segment(
             &self.db.conn,
             self.bot().await,
-            &config.agent_type.as_wire(),
+            &config.instance().to_string(),
             snapshot,
             reason,
         )
@@ -2856,9 +2878,11 @@ impl PersonalAgentEngine {
             self.prefs().await.cards,
             &skill_switches(row),
         );
-        let env = crate::commands::acp::build_session_runtime_env(
+        // The brain's account.
+        let instance = config.instance();
+        let launch = crate::commands::acp::resolve_for_spawn(
             &self.db,
-            agent_type,
+            &instance,
             None,
             &self.data_dir,
         )
@@ -2871,10 +2895,10 @@ impl PersonalAgentEngine {
             .manager
             .spawn_personal_agent(
                 crate::acp::ext_launch::LaunchPurpose::Session,
-                agent_type,
+                instance.clone(),
                 Some(workdir.to_string_lossy().to_string()),
                 None,
-                env,
+                launch,
                 OWNER_LABEL.to_string(),
                 self.emitter.clone(),
                 config.agent_options.mode_id.clone(),
@@ -2885,11 +2909,13 @@ impl PersonalAgentEngine {
         let conn_id = outcome.connection_id;
         let title = format!("Personal agent · {}", seg.seq);
         // A new conversation for extensions too (`conversation.created`, from
-        // the assistant).
+        // the assistant), on the brain's account: its session is resumed
+        // there.
         let conversation = crate::commands::conversation_ops::create_personal_conversation_core(
             &self.db.conn,
             folder_id,
             agent_type,
+            Some(&instance),
             Some(title),
         )
         .await
@@ -2932,8 +2958,11 @@ impl PersonalAgentEngine {
         // settings stand now, under the lock their changes take.
         self.resync_skill().await;
         // The segment's own agent, with the brain's current options: a change
-        // that applies within a session is meant to survive a reconnect.
-        let (mode_id, values) = if agent_type == config.agent_type {
+        // that applies within a session is meant to survive a reconnect. A
+        // segment of another account (the brain switched since) runs on its
+        // own snapshot, as one of another agent does.
+        let same_instance = svc::segment_instance(seg).is_none_or(|i| i == config.instance());
+        let (mode_id, values) = if agent_type == config.agent_type && same_instance {
             (
                 config.agent_options.mode_id.clone(),
                 config.agent_options.config_values.clone(),
@@ -2945,9 +2974,11 @@ impl PersonalAgentEngine {
                 snap.map(|s| s.agent_options.config_values).unwrap_or_default(),
             )
         };
-        let env = crate::commands::acp::build_session_runtime_env(
+        // The session lives in the account the segment ran on.
+        let instance = resume_instance(seg, agent_type);
+        let launch = crate::commands::acp::resolve_for_spawn(
             &self.db,
-            agent_type,
+            &instance,
             Some(session_id),
             &self.data_dir,
         )
@@ -2960,10 +2991,10 @@ impl PersonalAgentEngine {
             .manager
             .spawn_personal_agent(
                 crate::acp::ext_launch::LaunchPurpose::Session,
-                agent_type,
+                instance,
                 Some(workdir.to_string_lossy().to_string()),
                 Some(session_id.to_string()),
-                env,
+                launch,
                 OWNER_LABEL.to_string(),
                 self.emitter.clone(),
                 mode_id,
@@ -5578,10 +5609,9 @@ impl PersonalAgentEngine {
     }
 
     /// Hand `row` to the turn in flight on `conn_id` as steered input, when
-    /// the agent takes it: its connection reports native steering, and it
-    /// is not a claude-agent-acp of 0.86.0 or earlier, which never answers a
-    /// folded prompt. Only into the connection's turn `turns_completed`
-    /// names (the one the claim is for): once that is over, it is refused.
+    /// the agent takes it: its connection reports native steering. Only into
+    /// the connection's turn `turns_completed` names (the one the claim is
+    /// for): once that is over, it is refused.
     async fn fold_into_turn(
         &self,
         row: &TimelineRow,
@@ -5594,20 +5624,16 @@ impl PersonalAgentEngine {
             .get_state(conn_id)
             .await
             .ok_or("the connection is gone")?;
-        let (native, in_flight, info) = {
+        let (native, in_flight) = {
             let s = state.read().await;
             (
                 s.native_steering
                     .is_some_and(crate::acp::feedback::NativeSteering::confirms_on_send),
                 s.turn_in_flight,
-                s.agent_info.clone(),
             )
         };
         if !native || !in_flight {
             return Err("the agent does not fold input into a running turn".into());
-        }
-        if !steering_answers_folded_input(info.as_ref()) {
-            return Err("this adapter never answers a folded prompt".into());
         }
         let quote = match row.reply_to {
             Some(id) => self.quote_excerpt(id).await.map(|text| (id, text)),
@@ -5859,7 +5885,13 @@ impl PersonalAgentEngine {
             .as_deref()
             .map(super::templates::template_locale)
             .or(remembered);
-        let new_config = draft.agent_config.clone();
+        // A selection that leaves the instance out keeps the account the
+        // brain is on while it stays on that agent (an option edit, or an
+        // editor that knows nothing of accounts).
+        let new_config = draft
+            .agent_config
+            .clone()
+            .map(|config| keep_instance(config, old_config.as_ref()));
         let mut compact_cleared = false;
         if let Some(config) = new_config.as_ref() {
             crate::db::service::assistant_service::validate_agent_config(config)
@@ -5915,6 +5947,8 @@ impl PersonalAgentEngine {
             Some(crate::models::personal_agent::WorkChoice::Config { config }) => {
                 crate::db::service::assistant_service::validate_agent_config(&config)
                     .map_err(|e| e.to_string())?;
+                let old_work = existing.as_ref().and_then(work_of_row);
+                let config = keep_instance(config, old_work.as_ref());
                 write.work = Some(svc::AgentColumns::of(&config));
             }
             None => {}
@@ -6068,7 +6102,10 @@ impl PersonalAgentEngine {
         let Ok(Some(seg)) = svc::open_segment(&self.db.conn, self.bot().await).await else {
             return;
         };
-        if old.agent_type != new.agent_type {
+        // Another agent, or another account of the same one: a new session
+        // (an account's sessions are its own). The open segment keeps its
+        // options snapshot — it ran, and resumes, on those.
+        if old.instance() != new.instance() {
             let _ = svc::set_pending_reason(&self.db.conn, seg.id, Some(SegmentReason::Switch)).await;
             self.marker(
                 Some(seg.id),
@@ -6080,6 +6117,7 @@ impl PersonalAgentEngine {
                 serde_json::json!({
                     "reason": "switch",
                     "agent_type": new.agent_type,
+                    "agent_instance": new.instance(),
                     "agent": new.label_snapshot.agent,
                 }),
             )
@@ -6087,6 +6125,13 @@ impl PersonalAgentEngine {
             return;
         }
         if old.agent_options == new.agent_options {
+            return;
+        }
+        // The open segment still on another account (a switch saved before,
+        // waiting for the next delivery): it is not this config's session —
+        // its snapshot and its live connection are left as they ran, and the
+        // pending switch stands.
+        if svc::segment_instance(&seg).as_ref() != Some(&new.instance()) {
             return;
         }
         // Same agent: options apply within the session.
@@ -6661,10 +6706,76 @@ pub fn skills_off(row: &agent_entity::Model) -> std::collections::BTreeSet<Strin
         .unwrap_or_default()
 }
 
-/// An agent with every option picked, out of the columns a row keeps one in.
-fn agent_config_of(agent_type: &str, options: &str, labels: &str) -> Option<AssistantAgentConfig> {
+/// `config` as saved over `old`, the one it replaces: one that leaves its
+/// instance out keeps `old`'s while it is on the same agent — an option edit
+/// rebuilds the selection without it, and an editor that knows nothing of
+/// accounts never moves it off one. Named outright (the bare kind for the
+/// default), or on another agent, it is as given.
+pub(super) fn keep_instance(
+    mut config: AssistantAgentConfig,
+    old: Option<&AssistantAgentConfig>,
+) -> AssistantAgentConfig {
+    if config.agent_instance.is_none() {
+        if let Some(old) = old.filter(|o| o.agent_type == config.agent_type) {
+            config.agent_instance = old.agent_instance.clone();
+        }
+    }
+    config
+}
+
+/// `config` with the instance it runs on named outright — the bare kind for
+/// the default one — as a settings plan records both sides of a change: a
+/// write of it is that instance (a reset to the default included, never a
+/// keep), and the default named and left out compare as one.
+pub(super) fn named_instance(mut config: AssistantAgentConfig) -> AssistantAgentConfig {
+    config.agent_instance = Some(config.instance());
+    config
+}
+
+/// A settings value as [`named_instance`] reads it, for comparing two: an
+/// agent selection (one recorded on a card from before instances, with none
+/// named, included) with its instance named — an absent one is the default;
+/// anything else as it is.
+pub(super) fn named_instance_value(value: &serde_json::Value) -> serde_json::Value {
+    if value.get("label_snapshot").is_none() {
+        return value.clone();
+    }
+    match serde_json::from_value::<AssistantAgentConfig>(value.clone()) {
+        Ok(config) => serde_json::to_value(named_instance(config)).unwrap_or_else(|_| value.clone()),
+        Err(_) => value.clone(),
+    }
+}
+
+/// The change as asked, for a card to replay on accept, when an agent
+/// selection was asked for with its instance left out: the planned
+/// selection with the instance left out again — accepted after the owner
+/// moved to another account of that agent, it lands on that one, not on the
+/// one it was planned on. `None` when the instance was named (or nothing was
+/// planned): the planned selection is what is applied.
+pub(super) fn instance_left_out_op(
+    asked: &serde_json::Value,
+    planned: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    if asked.get("agent_instance").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let mut op = planned.clone();
+    op.as_object_mut()?.remove("agent_instance");
+    Some(op)
+}
+
+/// An agent with every option picked, out of the columns a row keeps one in
+/// (`instance`: its nullable instance column, NULL for the default one).
+fn agent_config_of(
+    agent_type: &str,
+    instance: Option<&str>,
+    options: &str,
+    labels: &str,
+) -> Option<AssistantAgentConfig> {
+    let agent_instance = svc::stored_instance(agent_type, instance)?;
     Some(AssistantAgentConfig {
-        agent_type: AgentType::from_wire(agent_type)?,
+        agent_type: agent_instance.kind(),
+        agent_instance: (!agent_instance.is_default()).then_some(agent_instance),
         agent_options: serde_json::from_str(options).unwrap_or_default(),
         label_snapshot: serde_json::from_str::<AssistantLabelSnapshot>(labels).unwrap_or_else(|_| {
             AssistantLabelSnapshot {
@@ -6681,9 +6792,22 @@ fn agent_config_of(agent_type: &str, options: &str, labels: &str) -> Option<Assi
 pub(super) fn brain_of(row: &agent_entity::Model) -> Option<AssistantAgentConfig> {
     agent_config_of(
         row.agent_type.as_deref()?,
+        row.agent_instance.as_deref(),
         row.agent_options.as_deref().unwrap_or("{}"),
         row.label_snapshot.as_deref().unwrap_or("{}"),
     )
+}
+
+/// The instance a segment's session is resumed on: the one the segment ran
+/// on when that is one of `agent_type` (the agent it is resumed with), else
+/// `agent_type`'s default instance.
+pub(super) fn resume_instance(
+    seg: &segment_entity::Model,
+    agent_type: AgentType,
+) -> codeg_protocol::agent::AgentInstanceId {
+    svc::segment_instance(seg)
+        .filter(|instance| instance.kind() == agent_type)
+        .unwrap_or_else(|| codeg_protocol::agent::AgentInstanceId::default_for(agent_type))
 }
 
 /// The agent an assistant's work runs on, as it stores it; `None` when it
@@ -6691,6 +6815,7 @@ pub(super) fn brain_of(row: &agent_entity::Model) -> Option<AssistantAgentConfig
 pub fn work_of_row(row: &agent_entity::Model) -> Option<AssistantAgentConfig> {
     agent_config_of(
         &row.work_agent_type,
+        row.work_agent_instance.as_deref(),
         &row.work_agent_options,
         &row.work_label_snapshot,
     )
@@ -6706,6 +6831,7 @@ pub(super) fn to_info(row: &agent_entity::Model, workdir: &std::path::Path) -> O
             color: "violet".into(),
         }),
         agent_type: brain.as_ref().map(|b| b.agent_type),
+        agent_instance: brain.as_ref().map(AssistantAgentConfig::instance),
         agent_options: brain.as_ref().map(|b| b.agent_options.clone()),
         label_snapshot: brain.map(|b| b.label_snapshot),
         work: work_of_row(row),
@@ -6730,6 +6856,7 @@ pub(super) fn segment_info(seg: &segment_entity::Model) -> Option<SegmentInfo> {
         id: seg.id,
         seq: seg.seq,
         agent_type: AgentType::from_wire(&seg.agent_type)?,
+        agent_instance: svc::segment_instance(seg)?,
         label_snapshot: snapshot
             .map(|s| s.label_snapshot)
             .unwrap_or_else(|| AssistantLabelSnapshot {
@@ -6951,27 +7078,6 @@ async fn linked_answers<'a>(
             tracing::warn!(target: "codeg_lib::personal_agent::engine", "[personal_agent] answers' questions not read: {e}");
             Default::default()
         }
-    }
-}
-
-/// Whether the adapter `info` names (`(name, version)` from `agentInfo`)
-/// answers a prompt folded into a running turn. claude-agent-acp 0.86.0 and
-/// earlier never do (measured): a message folded in would wait for ever, so
-/// it queues instead. Any other adapter that reports native steering does;
-/// a claude-agent-acp whose version cannot be read is held to the queue.
-pub(super) fn steering_answers_folded_input(info: Option<&(String, String)>) -> bool {
-    const LAST_SILENT: &str = "0.86.0";
-    match info {
-        Some((name, version)) if name.ends_with("claude-agent-acp") => {
-            match semver::Version::parse(version.trim()) {
-                Ok(v) => {
-                    v.cmp_precedence(&semver::Version::parse(LAST_SILENT).expect("a version"))
-                        == std::cmp::Ordering::Greater
-                }
-                Err(_) => false,
-            }
-        }
-        _ => true,
     }
 }
 

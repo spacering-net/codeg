@@ -1,17 +1,28 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::{
+    AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, StopReason, TurnId,
+    UserMessageSource,
+};
 use regex::Regex;
 
+use crate::history_events::{
+    events_from_messages, BlockCtx, ConvertHooks, ItemIdScheme, NativeIds, TurnCtx,
+};
+use crate::item_ids::claude::{history_id, HistoryRef};
 use crate::models::*;
 use crate::parsers::{
     add_usage_to_turn_current_at, folder_name_from_path, is_safe_subagent_id,
     subagent_transcript_paths, title_from_user_text, truncate_str, AgentEnv, AgentParser,
     ParseError,
 };
+
+pub use super::claude_rewind::ForkPoint;
 
 /// Regex that matches Claude Code system-injected XML tags and their content.
 /// These tags are internal metadata and should not be displayed to users.
@@ -44,10 +55,7 @@ fn system_tag_regex() -> &'static Regex {
 pub const BACKGROUND_TASK_MARKER: &str = "[[codeg-background-task]]";
 
 /// Cap for the folded `<result>` markdown carried on the lifecycle marker —
-/// generous for a sub-agent summary, bounded against a pathological one. Also
-/// applied by `background_watch.rs` to the `<result>` it carries on a live
-/// `settled` event, so the live-flipped card matches the cold-parse cap and an
-/// oversized report can't blow the event-stream size budget.
+/// generous for a sub-agent summary, bounded against a pathological one.
 pub const BACKGROUND_RESULT_MAX_CHARS: usize = 16_000;
 
 /// Latest `<task-notification>` observed for a background task id.
@@ -193,17 +201,6 @@ pub fn task_notification_status_regex() -> &'static Regex {
 pub fn task_notification_summary_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?s)<summary>(.*?)</summary>").unwrap())
-}
-
-/// The `<tool-use-id>` of the launching tool call, carried by every async
-/// sub-agent `<task-notification>` and by a background shell's (the `Bash` call
-/// that started it). Lets the background watcher tie a settlement back to the
-/// exact launch card without a separate ack→id map (both ids are siblings in the
-/// notification record). An MCP call moved to the background notifies without
-/// one.
-pub fn task_notification_tool_use_id_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?s)<tool-use-id>(.*?)</tool-use-id>").unwrap())
 }
 
 pub fn task_notification_result_regex() -> &'static Regex {
@@ -360,9 +357,9 @@ fn is_same_submission_injection(value: &serde_json::Value, prompt_id: Option<&st
 }
 
 /// Whether a user record is an async sub-agent `<task-notification>` — an
-/// out-of-turn initiator in its own right (`background_watch` opens an episode
-/// on it), so whatever the model writes after it answers the notification, not
-/// a slash command that happened to precede it.
+/// out-of-turn initiator in its own right, so whatever the model writes after
+/// it answers the notification, not a slash command that happened to precede
+/// it.
 fn is_task_notification_record(value: &serde_json::Value) -> bool {
     value
         .pointer("/message/content")
@@ -791,9 +788,13 @@ pub fn is_interrupt_marker(value: &serde_json::Value) -> bool {
 /// session's message (`origin.kind: "peer"`, flagged `isMeta`) and a
 /// coordinator's note to a sub-agent (no `commandMode`). So the origin decides
 /// when there is one — only `human` counts, an unknown kind included — and
-/// `humanTurn` only when there is none. The text is `prompt`, a string or a
-/// block array shaped like a user record's `message.content`; never `rendered`,
-/// which is the system-reminder wrapper the model reads.
+/// `humanTurn` only when there is none. With neither, a `source_uuid` does:
+/// Claude Code 2.1.352 writes a steer sent at priority `next` with no origin
+/// and no `humanTurn` (only `rowSource: "local"`), and its `source_uuid` is
+/// the uuid of the `user` frame the steer was sent as
+/// ([`queued_source_uuid`]). The text is `prompt`, a string or a block array
+/// shaped like a user record's `message.content`; never `rendered`, which is
+/// the system-reminder wrapper the model reads.
 pub fn queued_human_prompt(value: &serde_json::Value) -> Option<&serde_json::Value> {
     if value.get("type").and_then(|t| t.as_str()) != Some("attachment") || is_meta_message(value) {
         return None;
@@ -807,12 +808,25 @@ pub fn queued_human_prompt(value: &serde_json::Value) -> Option<&serde_json::Val
     }
     let human = match attachment.get("origin").filter(|origin| !origin.is_null()) {
         Some(origin) => origin.get("kind").and_then(|k| k.as_str()) == Some("human"),
-        None => attachment.get("humanTurn").and_then(|h| h.as_bool()) == Some(true),
+        None => attachment
+            .get("humanTurn")
+            .and_then(|h| h.as_bool())
+            .unwrap_or_else(|| queued_source_uuid(attachment).is_some()),
     };
     if !human {
         return None;
     }
     attachment.get("prompt")
+}
+
+/// The `source_uuid` of a `queued_command` attachment: the uuid of the `user`
+/// frame a steer was sent as, which the steer's user item is keyed by
+/// ([`crate::item_ids::claude::HistoryRef::QueuedCommand`]).
+fn queued_source_uuid(attachment: &serde_json::Value) -> Option<&str> {
+    attachment
+        .get("source_uuid")
+        .and_then(|u| u.as_str())
+        .filter(|u| !u.is_empty())
 }
 
 /// Capture Claude Code's two dedicated title records into their slots.
@@ -1284,9 +1298,8 @@ impl ClaudeParser {
 
 /// Locate `<session_id>.jsonl` under any project directory of `base_dir` —
 /// the `projects` dir of the launch's Claude config dir
-/// ([`resolve_claude_projects_dir_for_env`]). Used by the background watcher
-/// (`crate::acp::background_watch`) to arm its transcript tail; mirrors
-/// `get_conversation`'s discovery scan (Claude offers no forward
+/// ([`resolve_claude_projects_dir_for_env`]). Mirrors `get_conversation`'s
+/// discovery scan (Claude offers no forward
 /// cwd→project-dir encoding, so discovery is by session-id filename).
 /// `session_id` is embedded in a filename, so path-traversal shapes are
 /// rejected outright (`is_safe_subagent_id`: separators, `..`, drive colon,
@@ -1767,6 +1780,60 @@ impl AgentParser for ClaudeParser {
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
+        let (resolved_id, resolved_path, fork_at) = self.session_source(conversation_id)?;
+        self.parse_detail(&resolved_path, &resolved_id, fork_at.as_deref())
+    }
+
+    /// The items of the transcript `get_conversation` reads, keyed by
+    /// [`crate::item_ids::claude`] (see [`ClaudeHistoryIds`]).
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let (resolved_id, resolved_path, fork_at) = self.session_source(conversation_id)?;
+        let history = load_item_history(&resolved_path, &resolved_id, fork_at.as_deref())?;
+        Ok(events_from_messages(
+            AgentType::ClaudeCode,
+            segment,
+            &history.session,
+            &history.messages,
+            &history.ids,
+            &history.ids,
+        ))
+    }
+}
+
+impl ClaudeParser {
+    /// Where `conversation_id` is read: its transcript ([`Self::session_file`]),
+    /// or, for a fork that has none yet, its parent's up to the entry returned
+    /// with it ([`ForkPoint`]).
+    fn session_source(
+        &self,
+        conversation_id: &str,
+    ) -> Result<(String, PathBuf, Option<String>), ParseError> {
+        let missing = match self.session_file(conversation_id) {
+            Ok((id, path)) => return Ok((id, path, None)),
+            Err(error @ ParseError::ConversationNotFound(_)) => error,
+            Err(error) => return Err(error),
+        };
+        let Some(point) = ForkPoint::find_in(&self.base_dir, conversation_id) else {
+            return Err(missing);
+        };
+        match find_session_file_in(&self.base_dir, &point.parent_session_id) {
+            Some(parent) => Ok((
+                conversation_id.to_string(),
+                parent,
+                Some(point.resume_session_at),
+            )),
+            None => Err(missing),
+        }
+    }
+
+    /// The transcript of `conversation_id`: its `<id>.jsonl` in any project
+    /// directory, followed through `/clear` rollovers. Returns the session id
+    /// and path of the file at the end of that chain.
+    fn session_file(&self, conversation_id: &str) -> Result<(String, PathBuf), ParseError> {
         // Find the conversation file by searching all directories
         if !self.base_dir.exists() {
             return Err(ParseError::ConversationNotFound(
@@ -1788,9 +1855,7 @@ impl AgentParser for ClaudeParser {
             if file_path.exists() {
                 // `/clear` leaves the old file in place and writes a sibling
                 // uuid. Follow that chain so reopen shows post-clear turns.
-                let (resolved_id, resolved_path) =
-                    follow_clear_rollover_chain(&file_path, conversation_id);
-                return self.parse_conversation_detail(&resolved_path, &resolved_id);
+                return Ok(follow_clear_rollover_chain(&file_path, conversation_id));
             }
         }
 
@@ -1802,11 +1867,9 @@ impl AgentParser for ClaudeParser {
 
 /// Streaming Stage-A accumulator: interprets raw session-JSONL records into
 /// flat `UnifiedMessage`s plus session metadata (cwd/title/model/timestamps).
-/// Extracted from the `parse_conversation_detail` line loop so the background
-/// watcher (`crate::acp::background_watch`) can run the SAME record
-/// interpretation over an incremental transcript tail; full-file behavior is
-/// unchanged (guarded by the parser snapshot tests and the whole-vs-chunked
-/// differential test in this file's test module).
+/// Feeding a transcript in pieces gives the same result as feeding it whole
+/// (guarded by the whole-vs-chunked differential test in this file's test
+/// module).
 pub struct ClaudeRecordAccumulator {
     /// Session transcript path — the subagent-stats lookup resolves
     /// `<session>/subagents/agent-<id>.jsonl` relative to it.
@@ -1899,6 +1962,71 @@ pub struct ClaudeRecordAccumulator {
     /// the divider, which is what made the reopened conversation disagree with
     /// the one that was just streaming.
     compaction_summary_slot: Option<usize>,
+    /// The records that render nothing but still say how the turns went,
+    /// where they fell in `messages`, in record order: a `<task-notification>`
+    /// opens a turn Claude Code started on its own, and an interrupt marker
+    /// ends the turn it falls in. Only `ClaudeParser::read_events` reads them
+    /// (`place_item_marks`).
+    item_marks: Vec<ItemMark>,
+    /// Read for `ClaudeParser::read_events` ([`Self::for_items`]):
+    /// - each thinking-only record stays a message of its own instead of
+    ///   joining the thinking before it (see `pending_assistant_message_id`):
+    ///   every record's block is an item of its own (`item_ids::claude`);
+    /// - an `Agent` call's stats don't list what its subagent did: the
+    ///   subagent's own records are read as items
+    ///   ([`nest_subagent_work`]), and the lists would show them again.
+    items: bool,
+}
+
+/// A record that makes no message but tells the items path about its turn
+/// (see `ClaudeRecordAccumulator::item_marks`).
+struct ItemMark {
+    kind: ItemMarkKind,
+    /// The index in `messages` it falls at.
+    at: usize,
+    /// The record's uuid.
+    uuid: String,
+    timestamp: DateTime<Utc>,
+    /// The record's text as written.
+    text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemMarkKind {
+    /// A `<task-notification>` user record: Claude Code answered it with a
+    /// turn of its own (see `ClaudeRecordAccumulator::turn_starts`).
+    AgentTurn,
+    /// A `[Request interrupted by user]` record ([`is_interrupt_marker`]):
+    /// the turn it falls in was cancelled.
+    Interrupt,
+}
+
+impl ItemMark {
+    fn new(kind: ItemMarkKind, value: &serde_json::Value, messages: &[UnifiedMessage]) -> Self {
+        let content = value.pointer("/message/content");
+        let text = match content {
+            Some(serde_json::Value::String(text)) => Some(text.as_str()),
+            Some(serde_json::Value::Array(blocks)) => blocks
+                .iter()
+                .find(|block| block.get("type").and_then(|t| t.as_str()) == Some("text"))
+                .and_then(|block| block.get("text"))
+                .and_then(|t| t.as_str()),
+            _ => None,
+        };
+        Self {
+            kind,
+            at: messages.len(),
+            uuid: value
+                .get("uuid")
+                .and_then(|u| u.as_str())
+                .unwrap_or("")
+                .to_string(),
+            timestamp: parse_timestamp(value)
+                .or_else(|| messages.last().map(|m| m.timestamp))
+                .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+            text: text.unwrap_or("").to_string(),
+        }
+    }
 }
 
 impl ClaudeRecordAccumulator {
@@ -1925,6 +2053,17 @@ impl ClaudeRecordAccumulator {
             seen_record_uuids: std::collections::HashSet::new(),
             compaction_prompt_slot: None,
             compaction_summary_slot: None,
+            item_marks: Vec::new(),
+            items: false,
+        }
+    }
+
+    /// The accumulator `ClaudeParser::read_events` reads with (see
+    /// `items`).
+    fn for_items(session_path: PathBuf) -> Self {
+        Self {
+            items: true,
+            ..Self::new(session_path)
         }
     }
 
@@ -2047,6 +2186,8 @@ impl ClaudeRecordAccumulator {
             seen_record_uuids,
             compaction_prompt_slot,
             compaction_summary_slot,
+            item_marks,
+            items,
         } = self;
 
         // A record already taken in is the history written out again by a
@@ -2094,8 +2235,13 @@ impl ClaudeRecordAccumulator {
         }
 
         // Skip system meta messages and interrupt bookkeeping (see the
-        // matching filter on the batch path).
-        if is_meta_message(&value) || is_interrupt_marker(&value) {
+        // matching filter on the batch path). An interrupt still ends the
+        // turn it falls in, which the items path reads off its mark.
+        let interrupt = is_interrupt_marker(&value);
+        if interrupt {
+            item_marks.push(ItemMark::new(ItemMarkKind::Interrupt, &value, messages));
+        }
+        if interrupt || is_meta_message(&value) {
             return;
         }
 
@@ -2177,20 +2323,16 @@ impl ClaudeRecordAccumulator {
                     // summary sit past it, and neither carries any), but the
                     // map is small and a stale index would silently move one
                     // API call's tokens onto another line.
-                    //
-                    // `background_watch` also keys its overlay turn ids by
-                    // position, so an insert inside an open episode re-emits
-                    // everything after it. A `/compact` codeg sent is a
-                    // foreground submission, which no episode sees. One it did
-                    // not send (claude-agent-acp 0.101.0 sends its own for an
-                    // idle session) opens an episode AT this echo, handed the
-                    // boundary and the summary the watcher held back for it,
-                    // so the insert lands before the episode's first emission.
-                    // Were that ever to change the cost is a duplicate overlay
-                    // turn, which the refetch watermark retires.
                     for owner in usage_owner_by_message_id.values_mut() {
                         if *owner >= at {
                             *owner += 1;
+                        }
+                    }
+                    // A mark taken in before the divider stays ahead of the
+                    // prompt that now sits at its place.
+                    for mark in item_marks.iter_mut() {
+                        if mark.at > at {
+                            mark.at += 1;
                         }
                     }
                     // The divider's summary is normally folded in long before
@@ -2247,6 +2389,7 @@ impl ClaudeRecordAccumulator {
                     if let Some(timestamp) = parse_timestamp(&value) {
                         turn_starts.push(timestamp);
                     }
+                    item_marks.push(ItemMark::new(ItemMarkKind::AgentTurn, &value, messages));
                 }
 
                 let mut content = extract_user_content(&value);
@@ -2351,11 +2494,16 @@ impl ClaudeRecordAccumulator {
                                 let subagent_dir = path.with_extension("").join("subagents");
                                 let subagent_path =
                                     subagent_dir.join(format!("agent-{}.jsonl", agent_id));
-                                if subagent_path.exists() {
+                                // For items, only a missing duration is
+                                // needed of it (see `items`).
+                                let needed = !*items || stats.total_duration_ms.is_none();
+                                if needed && subagent_path.exists() {
                                     let (calls, timeline, _, _, duration_ms) =
                                         parse_subagent_tool_calls(&subagent_path);
-                                    stats.tool_calls = calls;
-                                    stats.timeline = timeline;
+                                    if !*items {
+                                        stats.tool_calls = calls;
+                                        stats.timeline = timeline;
+                                    }
                                     // The transcript-derived span only fills
                                     // the gap: a task-reported duration is the
                                     // more direct measurement.
@@ -2435,7 +2583,8 @@ impl ClaudeRecordAccumulator {
                     .and_then(|m| m.get("id"))
                     .and_then(|id| id.as_str())
                     .filter(|id| !id.is_empty());
-                let merges_thinking_fragment = message_id.is_some()
+                let merges_thinking_fragment = !*items
+                    && message_id.is_some()
                     && pending_assistant_message_id.as_deref() == message_id
                     && matches!(
                         (messages.last(), content.as_slice()),
@@ -2905,38 +3054,30 @@ impl ClaudeRecordAccumulator {
 }
 
 impl ClaudeParser {
+    #[cfg(test)]
     fn parse_conversation_detail(
         &self,
-        path: &PathBuf,
+        path: &Path,
         conversation_id: &str,
     ) -> Result<ConversationDetail, ParseError> {
-        // Read the file fully up front: `transcript_watermark` must be EXACTLY
-        // the byte length this parse consumed. Stat-ing around a streaming read
-        // could over-claim (bytes appended mid-parse get counted but not read),
-        // and an over-claiming watermark makes the frontend retire background-
-        // overlay turns whose content this detail does NOT include — silent
-        // loss. An exact length risks at most a transient duplicate.
-        let bytes = fs::read(path)?;
-        let transcript_watermark = bytes.len() as u64;
+        self.parse_detail(path, conversation_id, None)
+    }
 
-        // Mirror `BufReader::lines()`: a line that isn't valid UTF-8 is
-        // skipped (the old loop's per-line `Err(_) => continue`).
-        let lines: Vec<&str> = bytes
-            .split(|b| *b == b'\n')
-            .filter_map(|chunk| std::str::from_utf8(chunk).ok())
-            .collect();
-        // A rewound branch is still in the file; Claude Code no longer reads
-        // it, and neither does this (see `claude_rewind`).
-        let pending_drop = super::claude_rewind::pending_rewind_drop(path);
-        let rewound = super::claude_rewind::rewound_lines(&lines, pending_drop.as_deref());
-        let mut acc = ClaudeRecordAccumulator::new(path.clone());
-        for (idx, line) in lines.iter().enumerate() {
-            if rewound.as_ref().is_some_and(|mask| mask[idx]) {
-                continue;
-            }
-            acc.feed_line(line);
-        }
-        acc.finalize_background_lifecycle();
+    /// The conversation `conversation_id` in the transcript at `path`: its
+    /// own, or, up to the entry `fork_at`, the one it was forked from
+    /// ([`Self::session_source`]).
+    fn parse_detail(
+        &self,
+        path: &Path,
+        conversation_id: &str,
+        fork_at: Option<&str>,
+    ) -> Result<ConversationDetail, ParseError> {
+        let (acc, transcript_watermark) = feed_transcript(
+            path,
+            fork_at.map(|at| (conversation_id, at)),
+            ClaudeRecordAccumulator::new(path.to_path_buf()),
+            |_, _| {},
+        )?;
         let turn_starts = acc.chronological_turn_starts();
 
         let ClaudeRecordAccumulator {
@@ -3006,6 +3147,512 @@ impl ClaudeParser {
             transcript_watermark: Some(transcript_watermark),
         })
     }
+}
+
+/// Read the transcript at `path` into `acc`: every line but those of a
+/// rewound branch, then the end-of-file fold. `observe` sees each record just
+/// before the accumulator takes it in. Returns the accumulator and the number
+/// of bytes read.
+///
+/// `fork`: read it as the session named, forked at the entry named and without
+/// a transcript of its own yet, so 0 bytes of that one are read.
+fn feed_transcript(
+    path: &Path,
+    fork: Option<(&str, &str)>,
+    mut acc: ClaudeRecordAccumulator,
+    mut observe: impl FnMut(&serde_json::Value, &ClaudeRecordAccumulator),
+) -> Result<(ClaudeRecordAccumulator, u64), ParseError> {
+    // Read the file fully up front: `transcript_watermark` must be EXACTLY
+    // the byte length this parse consumed. Stat-ing around a streaming read
+    // could over-claim (bytes appended mid-parse get counted but not read),
+    // and an over-claiming watermark makes the frontend retire background-
+    // overlay turns whose content this detail does NOT include — silent
+    // loss. An exact length risks at most a transient duplicate.
+    let bytes = fs::read(path)?;
+    let transcript_watermark = match fork {
+        Some(_) => 0,
+        None => bytes.len() as u64,
+    };
+
+    // Mirror `BufReader::lines()`: a line that isn't valid UTF-8 is
+    // skipped (the old loop's per-line `Err(_) => continue`).
+    let lines: Vec<&str> = bytes
+        .split(|b| *b == b'\n')
+        .filter_map(|chunk| std::str::from_utf8(chunk).ok())
+        .collect();
+    let left_out = match fork {
+        Some((session_id, at)) => {
+            let outside = super::claude_rewind::lines_outside_fork(&lines, at)
+                .ok_or_else(|| ParseError::ConversationNotFound(session_id.to_string()))?;
+            Some(outside)
+        }
+        // A rewound branch is still in the file; Claude Code no longer reads
+        // it, and neither does this (see `claude_rewind`).
+        None => {
+            let pending_drop = super::claude_rewind::pending_rewind_drop(path);
+            super::claude_rewind::rewound_lines(&lines, pending_drop.as_deref())
+        }
+    };
+    for (idx, line) in lines.iter().enumerate() {
+        if left_out.as_ref().is_some_and(|mask| mask[idx]) {
+            continue;
+        }
+        // `ClaudeRecordAccumulator::feed_line`, with the record shown to
+        // `observe` first.
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        observe(&value, &acc);
+        acc.feed_value(value);
+    }
+    acc.finalize_background_lifecycle();
+    Ok((acc, transcript_watermark))
+}
+
+/// What [`AgentParser::read_events`] converts for a Claude transcript.
+struct ItemHistory {
+    /// The records' `sessionId`.
+    session: String,
+    /// The messages `get_conversation` groups into turns, read one per record
+    /// (`ClaudeRecordAccumulator::for_items`), plus a message for each record
+    /// that renders nothing but says how a turn went ([`place_item_marks`])
+    /// and each subagent's work after the call that launched it
+    /// ([`nest_subagent_work`]).
+    messages: Vec<UnifiedMessage>,
+    ids: ClaudeHistoryIds,
+}
+
+/// The [`ItemIdScheme`] and [`ConvertHooks`] of a Claude transcript: what its
+/// records name each item by ([`crate::item_ids::claude`]) where the messages
+/// built from them don't say, and how its turns ended.
+#[derive(Default)]
+struct ClaudeHistoryIds {
+    /// The first conversation record's `sessionId`.
+    session: Option<String>,
+    /// Assistant record uuid → the index in its `message.content` of each
+    /// block the message built from it holds ([`assistant_blocks`]).
+    block_indices: HashMap<String, Vec<usize>>,
+    /// Steer attachment uuid → its `source_uuid` ([`queued_source_uuid`]).
+    steer_sources: HashMap<String, String>,
+    /// Subagent id → the `Agent` call whose result named it
+    /// (`toolUseResult.agentId`), for a subagent with no `.meta.json`.
+    agent_calls: HashMap<String, String>,
+    /// The openers [`place_item_marks`] put in for the turns Claude Code
+    /// started on its own.
+    agent_turns: HashSet<String>,
+    /// The interrupt markers [`place_item_marks`] put in: no item, and the
+    /// turn holding one was cancelled.
+    interrupts: HashSet<String>,
+    /// A subagent's message → the `Agent` call it nests under.
+    subagent_calls: HashMap<String, String>,
+}
+
+impl ClaudeHistoryIds {
+    /// Note what `record` names its items by. A resume can write records out
+    /// again; the first copy is the one taken in
+    /// (`ClaudeRecordAccumulator::seen_record_uuids`), so the first wins here.
+    fn observe(&mut self, record: &serde_json::Value) {
+        let Some(uuid) = record
+            .get("uuid")
+            .and_then(|u| u.as_str())
+            .filter(|u| !u.is_empty())
+        else {
+            return;
+        };
+        let kind = record.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        if self.session.is_none() && matches!(kind, "user" | "assistant") {
+            self.session = record
+                .get("sessionId")
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
+        match kind {
+            "assistant" => {
+                self.block_indices
+                    .entry(uuid.to_string())
+                    .or_insert_with(|| assistant_blocks(record).map(|(index, _)| index).collect());
+            }
+            "attachment" => {
+                if let Some(source_uuid) = queued_human_prompt(record)
+                    .and(record.get("attachment"))
+                    .and_then(queued_source_uuid)
+                {
+                    self.steer_sources
+                        .entry(uuid.to_string())
+                        .or_insert_with(|| source_uuid.to_string());
+                }
+            }
+            "user" => {
+                let agent_id = record
+                    .pointer("/toolUseResult/agentId")
+                    .and_then(|a| a.as_str())
+                    .filter(|a| !a.is_empty());
+                let call = record
+                    .pointer("/message/content")
+                    .and_then(|c| c.as_array())
+                    .and_then(|blocks| {
+                        blocks.iter().find(|block| {
+                            block.get("type").and_then(|t| t.as_str()) == Some("tool_result")
+                        })
+                    })
+                    .and_then(|block| block.get("tool_use_id"))
+                    .and_then(|id| id.as_str())
+                    .filter(|id| !id.is_empty());
+                if let (Some(agent_id), Some(call)) = (agent_id, call) {
+                    self.agent_calls
+                        .entry(agent_id.to_string())
+                        .or_insert_with(|| call.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The default scheme ([`NativeIds`]), for a block no record names.
+fn positional_id(cx: &BlockCtx<'_>) -> Option<ItemId> {
+    NativeIds {
+        kind: AgentType::ClaudeCode,
+    }
+    .block_id(cx)
+}
+
+impl ItemIdScheme for ClaudeHistoryIds {
+    fn block_id(&self, cx: &BlockCtx<'_>) -> Option<ItemId> {
+        let message = cx.message;
+        // Bookkeeping: it stays in the turn it ends.
+        if self.interrupts.contains(&message.id) {
+            return None;
+        }
+        let native = match cx.block {
+            // A result updates the call it names.
+            ContentBlock::ToolResult { .. } => return None,
+            ContentBlock::ToolUse {
+                tool_use_id: Some(id),
+                ..
+            } if !id.is_empty() => HistoryRef::ToolUse { id: id.as_str() },
+            _ if message.id.is_empty() => return positional_id(cx),
+            _ if matches!(message.role, MessageRole::User) => {
+                // The notification a turn Claude Code started answers.
+                if self.agent_turns.contains(&message.id) {
+                    return None;
+                }
+                match self.steer_sources.get(&message.id) {
+                    Some(source_uuid) => HistoryRef::QueuedCommand {
+                        source_uuid: source_uuid.as_str(),
+                    },
+                    None => HistoryRef::UserRecord {
+                        uuid: message.id.as_str(),
+                    },
+                }
+            }
+            _ => match self.block_indices.get(&message.id) {
+                Some(indices) => HistoryRef::Block {
+                    uuid: message.id.as_str(),
+                    index: indices
+                        .get(cx.block_index)
+                        .copied()
+                        .unwrap_or(cx.block_index),
+                },
+                // No assistant record holds it: a continuation summary drawn
+                // as a system turn of its own.
+                None => return positional_id(cx),
+            },
+        };
+        Some(history_id(cx.segment, cx.session, native))
+    }
+
+    /// The uuid of the record that opened the turn: the prompt's (a steer's
+    /// `source_uuid`), or the notification's for a turn Claude Code started.
+    fn turn_id(&self, cx: &TurnCtx<'_>) -> TurnId {
+        match cx.opener.filter(|opener| !opener.id.is_empty()) {
+            Some(opener) => TurnId::new(
+                self.steer_sources
+                    .get(&opener.id)
+                    .unwrap_or(&opener.id)
+                    .as_str(),
+            ),
+            None => TurnId::new(format!("t{}", cx.turn_ordinal)),
+        }
+    }
+}
+
+impl ConvertHooks for ClaudeHistoryIds {
+    /// A subagent's item nests under its `Agent` call; a steer is a steer.
+    fn refine(&self, cx: &BlockCtx<'_>, mut item: Item) -> Option<Item> {
+        // What is derived from a call has its own place, as live: a delegation
+        // is under the call, and a `subagent` item is named by it.
+        let derived = item.parent_id.is_some() || matches!(item.body, ItemBody::Subagent { .. });
+        let launch = self.subagent_calls.get(&cx.message.id);
+        if let Some(call) = launch.filter(|_| !derived) {
+            item.parent_id = Some(history_id(
+                cx.segment,
+                cx.session,
+                HistoryRef::ToolUse { id: call.as_str() },
+            ));
+        }
+        if self.steer_sources.contains_key(&cx.message.id) {
+            if let ItemBody::UserMessage { source, .. } = &mut item.body {
+                *source = UserMessageSource::Steer;
+            }
+        }
+        Some(item)
+    }
+
+    /// Cancelled when it holds an interrupt marker; failed when a request
+    /// failed for good (the `<synthetic>` API-error record, see
+    /// [`api_error_text`]). A subagent's failure is not its turn's.
+    fn turn_end(
+        &self,
+        _cx: &TurnCtx<'_>,
+        messages: &[UnifiedMessage],
+    ) -> Option<(StopReason, Option<Failure>)> {
+        let own: Vec<&UnifiedMessage> = messages
+            .iter()
+            .filter(|m| !self.subagent_calls.contains_key(&m.id))
+            .collect();
+        if own.iter().any(|m| self.interrupts.contains(&m.id)) {
+            return Some((StopReason::Cancelled, None));
+        }
+        own.iter()
+            .flat_map(|m| m.content.iter())
+            .find_map(|block| match block {
+                ContentBlock::TurnError { message } => Some(message.clone()),
+                _ => None,
+            })
+            .map(|message| {
+                (
+                    StopReason::Error,
+                    Some(Failure::new(FailureClass::Other, message)),
+                )
+            })
+    }
+
+    fn agent_turn(&self, message: &UnifiedMessage) -> bool {
+        self.agent_turns.contains(&message.id)
+    }
+}
+
+/// The transcript at `path` as [`ItemHistory`]. `conversation_id` names the
+/// session when no record does, and for a fork read from its parent's
+/// transcript up to the entry `fork_at`, whose records name the parent: the
+/// ids are the ones the fork's own records will have.
+fn load_item_history(
+    path: &Path,
+    conversation_id: &str,
+    fork_at: Option<&str>,
+) -> Result<ItemHistory, ParseError> {
+    let mut ids = ClaudeHistoryIds::default();
+    let (acc, _) = feed_transcript(
+        path,
+        fork_at.map(|at| (conversation_id, at)),
+        ClaudeRecordAccumulator::for_items(path.to_path_buf()),
+        |record, _| ids.observe(record),
+    )?;
+    let ClaudeRecordAccumulator {
+        messages,
+        item_marks,
+        ..
+    } = acc;
+    let messages = place_item_marks(messages, item_marks, &mut ids);
+
+    let mut work: HashMap<String, Vec<UnifiedMessage>> = HashMap::new();
+    let mut transcripts = subagent_transcript_paths(path);
+    loop {
+        let before = transcripts.len();
+        transcripts.retain(|transcript| {
+            // Without a `.meta.json`, a nested subagent's call is known only
+            // once the transcript of the one that made it was read.
+            let Some(call) = subagent_call(transcript, &ids.agent_calls) else {
+                return true;
+            };
+            let Ok(child) = subagent_work(transcript, &mut ids) else {
+                return false;
+            };
+            for message in &child {
+                if ids.block_indices.contains_key(&message.id) {
+                    ids.subagent_calls.insert(message.id.clone(), call.clone());
+                }
+            }
+            work.entry(call).or_default().extend(child);
+            false
+        });
+        if transcripts.is_empty() || transcripts.len() == before {
+            break;
+        }
+    }
+    let messages = nest_subagent_work(messages, work);
+
+    Ok(ItemHistory {
+        session: ids
+            .session
+            .clone()
+            .filter(|_| fork_at.is_none())
+            .unwrap_or_else(|| conversation_id.to_string()),
+        messages,
+        ids,
+    })
+}
+
+/// Put a user message where each [`ItemMark`] was taken in, holding the
+/// record's text, keyed by its uuid. Neither is an item:
+///
+/// - a `<task-notification>`'s opens the turn Claude Code started to answer
+///   it ([`ConvertHooks::agent_turn`]); when the record held text besides the
+///   notification, the message the accumulator made of it opens the turn;
+/// - an interrupt marker's stays in the turn it falls in, which it cancels
+///   ([`ConvertHooks::turn_end`]).
+fn place_item_marks(
+    messages: Vec<UnifiedMessage>,
+    mut marks: Vec<ItemMark>,
+    ids: &mut ClaudeHistoryIds,
+) -> Vec<UnifiedMessage> {
+    if marks.is_empty() {
+        return messages;
+    }
+    // Stable: marks at one place stay in record order.
+    marks.sort_by_key(|mark| mark.at);
+    let mut out = Vec::with_capacity(messages.len() + marks.len());
+    let mut marks = marks.into_iter().enumerate().peekable();
+    let mut messages = messages.into_iter().peekable();
+    let mut index = 0;
+    loop {
+        while let Some((ordinal, mark)) = marks.next_if(|(_, mark)| mark.at <= index) {
+            let id = match (mark.uuid.is_empty(), mark.kind) {
+                (false, _) => mark.uuid,
+                (true, ItemMarkKind::AgentTurn) => format!("claude-task-notification-{ordinal}"),
+                (true, ItemMarkKind::Interrupt) => format!("claude-interrupt-{ordinal}"),
+            };
+            match mark.kind {
+                ItemMarkKind::AgentTurn => {
+                    let made = messages.peek().is_some_and(|message| message.id == id);
+                    ids.agent_turns.insert(id.clone());
+                    if made {
+                        continue;
+                    }
+                }
+                ItemMarkKind::Interrupt => {
+                    ids.interrupts.insert(id.clone());
+                }
+            }
+            out.push(UnifiedMessage {
+                id,
+                role: MessageRole::User,
+                content: vec![ContentBlock::Text { text: mark.text }],
+                timestamp: mark.timestamp,
+                usage: None,
+                duration_ms: None,
+                model: None,
+                completed_at: Some(mark.timestamp),
+                agent_message_id: None,
+            });
+        }
+        let Some(message) = messages.next() else {
+            break;
+        };
+        out.push(message);
+        index += 1;
+    }
+    out
+}
+
+/// The `Agent` call a subagent transcript (`agent-<id>.jsonl`) nests under:
+/// the `toolUseId` in its `agent-<id>.meta.json`, else the call whose result
+/// named the subagent.
+fn subagent_call(transcript: &Path, agent_calls: &HashMap<String, String>) -> Option<String> {
+    let from_meta = fs::read(transcript.with_extension("meta.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+        .and_then(|meta| {
+            meta.get("toolUseId")?
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+        });
+    from_meta.or_else(|| {
+        let agent_id = transcript.file_stem()?.to_str()?.strip_prefix("agent-")?;
+        agent_calls.get(agent_id).cloned()
+    })
+}
+
+/// A subagent's own work: the messages its assistant records make, and the
+/// results of its calls. Its delegated prompt is the `Agent` call's
+/// `input.prompt`, not an item; a fork's inherited history (everything before
+/// its directive, see [`is_fork_directive_record`]) is the parent's; and
+/// what no record holds (a divider, a goal card) stays out.
+fn subagent_work(
+    transcript: &Path,
+    ids: &mut ClaudeHistoryIds,
+) -> Result<Vec<UnifiedMessage>, ParseError> {
+    let mut own_from = 0;
+    let (acc, _) = feed_transcript(
+        transcript,
+        None,
+        ClaudeRecordAccumulator::for_items(transcript.to_path_buf()),
+        |record, acc| {
+            ids.observe(record);
+            if record.get("type").and_then(|t| t.as_str()) == Some("user")
+                && is_fork_directive_record(record)
+            {
+                own_from = acc.messages.len();
+            }
+        },
+    )?;
+    let mut messages = acc.messages;
+    let own_from = own_from.min(messages.len());
+    messages.drain(..own_from);
+    messages.retain(|message| match message.role {
+        MessageRole::User => is_tool_result_only(message),
+        _ => ids.block_indices.contains_key(&message.id),
+    });
+    Ok(messages)
+}
+
+/// Put each subagent's work right after the message holding the call that
+/// launched it (a nested subagent's after its own call). Work whose call is
+/// not in the transcript, such as one on a rewound branch, is left out. A
+/// call's work is taken when it is placed, so none is placed twice and the
+/// nesting ends.
+fn nest_subagent_work(
+    messages: Vec<UnifiedMessage>,
+    mut work: HashMap<String, Vec<UnifiedMessage>>,
+) -> Vec<UnifiedMessage> {
+    fn place(
+        message: UnifiedMessage,
+        work: &mut HashMap<String, Vec<UnifiedMessage>>,
+        out: &mut Vec<UnifiedMessage>,
+    ) {
+        let calls: Vec<String> = message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolUse {
+                    tool_use_id: Some(id),
+                    ..
+                } if work.contains_key(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        out.push(message);
+        for call in calls {
+            for child in work.remove(&call).into_iter().flatten() {
+                place(child, work, out);
+            }
+        }
+    }
+
+    if work.is_empty() {
+        return messages;
+    }
+    let mut out = Vec::with_capacity(messages.len());
+    for message in messages {
+        place(message, &mut work, &mut out);
+    }
+    out
 }
 
 fn parse_timestamp(value: &serde_json::Value) -> Option<DateTime<Utc>> {
@@ -3552,76 +4199,74 @@ fn protobuf_bytes_field(message: &[u8], field: u64) -> Option<&[u8]> {
 /// `pub(crate)`: shared with `parsers::qoder` (same `text`/`thinking`/
 /// `tool_use`/`server_tool_use` block shapes).
 pub fn extract_assistant_content(value: &serde_json::Value) -> Vec<ContentBlock> {
-    let mut blocks = Vec::new();
-    let message = match value.get("message") {
-        Some(m) => m,
-        None => return blocks,
-    };
-    let content = match message.get("content") {
-        Some(c) => c,
-        None => return blocks,
-    };
+    assistant_blocks(value).map(|(_, block)| block).collect()
+}
 
-    if let Some(arr) = content.as_array() {
-        for item in arr {
-            let block_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
-            match block_type {
-                "text" => {
-                    if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
-                        blocks.push(ContentBlock::Text {
-                            text: text.to_string(),
-                        });
-                    }
-                }
-                "thinking" => {
-                    if let Some(text) = item.get("thinking").and_then(|t| t.as_str()) {
-                        let text = text.to_string();
-                        blocks.push(if is_narration(item) {
-                            ContentBlock::Text { text }
-                        } else {
-                            ContentBlock::Thinking { text }
-                        });
-                    }
-                }
-                "tool_use" | "server_tool_use" => {
-                    let tool_use_id = item
-                        .get("id")
-                        .and_then(|n| n.as_str())
-                        .map(|s| s.to_string());
-                    let tool_name = item
-                        .get("name")
-                        .and_then(|n| n.as_str())
-                        .unwrap_or("unknown")
-                        .to_string();
-                    let input_preview = item.get("input").map(|i| tool_input_json(&tool_name, i));
-                    blocks.push(ContentBlock::ToolUse {
-                        tool_use_id,
-                        tool_name,
-                        input_preview,
-                        status: None,
-                        meta: None,
-                    });
-                }
-                "advisor_tool_result" => {
-                    if let Some(result) = advisor_tool_result(item) {
-                        // Its own record, like the call's: `relocate_orphaned_tool_results`
-                        // moves it next to the call.
-                        blocks.push(ContentBlock::ToolResult {
-                            tool_use_id: Some(result.tool_use_id),
-                            output_preview: result.text,
-                            is_error: result.is_error,
-                            agent_stats: None,
-                            images: Vec::new(),
-                            exit_code: None,
-                        });
-                    }
-                }
-                _ => {}
+/// The blocks [`extract_assistant_content`] reads out of an assistant record,
+/// each with its index in the record's `message.content`: the index its item
+/// is keyed by ([`crate::item_ids::claude::HistoryRef::Block`]), which a
+/// skipped block makes differ from its position among the blocks read.
+fn assistant_blocks(
+    value: &serde_json::Value,
+) -> impl Iterator<Item = (usize, ContentBlock)> + '_ {
+    value
+        .get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(|content| content.as_array())
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, item)| assistant_block(item).map(|block| (index, block)))
+}
+
+fn assistant_block(item: &serde_json::Value) -> Option<ContentBlock> {
+    let block_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    match block_type {
+        "text" => item
+            .get("text")
+            .and_then(|t| t.as_str())
+            .map(|text| ContentBlock::Text {
+                text: text.to_string(),
+            }),
+        "thinking" => item.get("thinking").and_then(|t| t.as_str()).map(|text| {
+            let text = text.to_string();
+            if is_narration(item) {
+                ContentBlock::Text { text }
+            } else {
+                ContentBlock::Thinking { text }
             }
+        }),
+        "tool_use" | "server_tool_use" => {
+            let tool_use_id = item
+                .get("id")
+                .and_then(|n| n.as_str())
+                .map(|s| s.to_string());
+            let tool_name = item
+                .get("name")
+                .and_then(|n| n.as_str())
+                .unwrap_or("unknown")
+                .to_string();
+            let input_preview = item.get("input").map(|i| tool_input_json(&tool_name, i));
+            Some(ContentBlock::ToolUse {
+                tool_use_id,
+                tool_name,
+                input_preview,
+                status: None,
+                meta: None,
+            })
         }
+        // Its own record, like the call's: `relocate_orphaned_tool_results`
+        // moves it next to the call.
+        "advisor_tool_result" => advisor_tool_result(item).map(|result| ContentBlock::ToolResult {
+            tool_use_id: Some(result.tool_use_id),
+            output_preview: result.text,
+            is_error: result.is_error,
+            agent_stats: None,
+            images: Vec::new(),
+            exit_code: None,
+        }),
+        _ => None,
     }
-
-    blocks
 }
 
 /// The text claude-agent-acp shows for advice the API returned encrypted
@@ -4240,7 +4885,10 @@ fn is_partial_output_note(line: &str) -> bool {
 /// a result that is no such frame: a refusal, or a report from a CLI before the
 /// hand-back frame. An agent type that cannot be continued gets no trailer, so
 /// the maxTurns note is also taken by its own wording.
-fn unwrap_notes_without_report(text: &str) -> Option<String> {
+///
+/// `pub`: the native Claude driver cleans a live result with it, so the live
+/// card and the reopened one read the same.
+pub fn unwrap_notes_without_report(text: &str) -> Option<String> {
     let body = strip_agent_trailer(text);
     if !body.split('\n').all(|line| line.starts_with("  ")) {
         return None;
@@ -4383,10 +5031,6 @@ fn is_tool_result_only(msg: &UnifiedMessage) -> bool {
 /// Group flat messages into conversation turns.
 /// Claude Code rule: assistant msg + following tool-result-only user msgs
 /// merge into one Assistant turn.
-///
-/// `pub(crate)`: the background watcher (`crate::acp::background_watch`) runs
-/// this same Stage-B grouping over an incremental record suffix so overlay
-/// turns assemble exactly like a full detail parse would.
 pub fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
     let mut turns = Vec::new();
     let mut i = 0;
@@ -6000,6 +6644,105 @@ mod tests {
             turn_shapes(&detail),
             vec!["User:first questi", "Assistant:answer one"]
         );
+    }
+
+    /// A project directory holding the transcript of `s-parent`: two turns,
+    /// the second edited since, and the marker of `s-fork`, forked at `at`.
+    fn forked_project(at: &str) -> (tempfile::TempDir, PathBuf, ClaudeParser) {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("-Users-test-proj");
+        std::fs::create_dir_all(proj.join("s-fork")).unwrap();
+        let record = |kind: &str, uuid: &str, parent: Option<&str>, text: &str| {
+            json!({"type": kind, "uuid": uuid, "parentUuid": parent, "sessionId": "s-parent",
+                   "timestamp": "2026-12-24T10:00:00.000Z",
+                   "message": {"id": uuid, "role": kind,
+                               "content": [{"type": "text", "text": text}]}})
+            .to_string()
+        };
+        let lines = [
+            record("user", "u1", None, "first question"),
+            record("assistant", "a1", Some("u1"), "answer one"),
+            json!({"type": "ai-title", "aiTitle": "The parent", "sessionId": "s-parent"})
+                .to_string(),
+            record("user", "u2", Some("a1"), "second question"),
+            record("assistant", "a2", Some("u2"), "answer two"),
+            record("user", "u3", Some("a1"), "edited question"),
+            record("assistant", "a3", Some("u3"), "answer three"),
+        ];
+        std::fs::write(proj.join("s-parent.jsonl"), lines.join("\n") + "\n").unwrap();
+        let point = ForkPoint {
+            parent_session_id: "s-parent".to_string(),
+            resume_session_at: at.to_string(),
+        };
+        let marker = ForkPoint::marker_path(&proj.join("s-parent.jsonl"), "s-fork");
+        std::fs::write(&marker, serde_json::to_string(&point).unwrap()).unwrap();
+        let parser = ClaudeParser::with_base_dir(dir.path().to_path_buf());
+        (dir, proj, parser)
+    }
+
+    #[test]
+    fn a_fork_without_a_transcript_reads_its_parents_up_to_the_fork() {
+        // The parent edited the second prompt after the fork was taken.
+        let (_dir, proj, parser) = forked_project("a2");
+        let detail = parser.get_conversation("s-fork").unwrap();
+        assert_eq!(
+            turn_shapes(&detail),
+            vec![
+                "User:first questi",
+                "Assistant:answer one",
+                "User:second quest",
+                "Assistant:answer two",
+            ]
+        );
+        assert_eq!(detail.summary.id, "s-fork");
+        // The parent's title is not the fork's, nor is its file's length.
+        assert_ne!(detail.summary.title.as_deref(), Some("The parent"));
+        assert_eq!(detail.transcript_watermark, Some(0));
+
+        // A list of the sessions on disk knows the parent only.
+        let listed: Vec<String> = parser
+            .list_conversations()
+            .unwrap()
+            .into_iter()
+            .map(|summary| summary.id)
+            .collect();
+        assert_eq!(listed, ["s-parent"]);
+
+        // Its own transcript is the one that counts once it is there.
+        let own = json!({"type": "user", "uuid": "u9", "parentUuid": null,
+            "sessionId": "s-fork", "timestamp": "2026-12-24T11:00:00.000Z",
+            "message": {"role": "user", "content": "its own"}});
+        std::fs::write(proj.join("s-fork.jsonl"), format!("{own}\n")).unwrap();
+        let detail = parser.get_conversation("s-fork").unwrap();
+        assert_eq!(turn_shapes(&detail), vec!["User:its own"]);
+    }
+
+    #[test]
+    fn a_fork_whose_parent_is_gone_is_not_found() {
+        let missing = |parser: &ClaudeParser, session: &str| {
+            let detail = parser.get_conversation(session);
+            let events = parser.read_events(session, "s0");
+            for error in [detail.err(), events.err()] {
+                assert!(
+                    matches!(&error, Some(ParseError::ConversationNotFound(id)) if id == session),
+                    "{error:?}"
+                );
+            }
+        };
+        let (_dir, proj, parser) = forked_project("a2");
+        std::fs::remove_file(proj.join("s-parent.jsonl")).unwrap();
+        missing(&parser, "s-fork");
+        // Two forks that name each other, or one that names itself.
+        for (session, parent) in [("s-parent", "s-fork"), ("s-self", "s-self")] {
+            std::fs::create_dir_all(proj.join(session)).unwrap();
+            let point = json!({"parentSessionId": parent, "resumeSessionAt": "a2"});
+            std::fs::write(proj.join(session).join("fork.json"), point.to_string()).unwrap();
+            missing(&parser, session);
+        }
+        missing(&parser, "s-fork");
+        // The parent is there, the entry isn't.
+        let (_dir, _proj, parser) = forked_project("a9");
+        missing(&parser, "s-fork");
     }
 
     /// One line per turn: role plus either its text or the tool it carries.
@@ -10986,6 +11729,1003 @@ mod tests {
         assert_eq!(
             ClaudeParser::for_env(&env).base_dir,
             PathBuf::from("/relocated/claude").join("projects")
+        );
+    }
+}
+
+/// `read_events` against the Claude Code 2.1.352 recordings in
+/// `codeg-acp/tests/recordings/claude/2.1.352/<case>/transcript/[<label>/]`
+/// and a few hand-written transcripts.
+#[cfg(test)]
+mod item_event_tests {
+    use std::collections::BTreeSet;
+
+    use codeg_protocol::agent::{ItemStatus, TurnOrigin};
+    use serde_json::json;
+
+    use super::*;
+
+    const SEG: &str = "seg-1";
+
+    /// `(case, label, session, turns Claude Code started on its own)`.
+    const CASES: &[(&str, Option<&str>, &str, usize)] = &[
+        ("resume", None, "2b23fda0-279c-4a1a-beb3-1dce35f8dca4", 0),
+        ("fork", None, "e09271ac-12aa-4d93-b609-00a2894c2670", 0),
+        ("fork", None, "f2b33f9d-289f-4a70-b984-ffa27d35bdd1", 0),
+        ("repeated-prompt", None, "7aa7c59b-f135-45c7-a6b2-372f9102dacc", 0),
+        ("interrupted-stream", None, "b873b4d1-e7a2-4d8b-9150-0777f57f621c", 0),
+        ("steer", None, "e437d09b-89fd-4513-aa42-acaf80d89696", 0),
+        ("steer-now", None, "c6e8eb57-858d-41c0-acee-a200a09cdd0f", 0),
+        ("subagent", None, "a9266da2-eb74-432f-81bc-6a8eb95658a1", 1),
+        ("transplant-c1", Some("A"), "4d0139ea-fd6a-4c82-bd45-94a8073cc655", 0),
+        ("transplant-c1", Some("B"), "4d0139ea-fd6a-4c82-bd45-94a8073cc655", 0),
+        ("title", Some("nonessential-default"), "bbaf9d8d-1a03-455d-9986-6e35360bf323", 0),
+        ("title", Some("nonessential-off"), "f7974527-776c-4cab-b723-74d7acbf9fad", 0),
+        ("narration", None, "9d350297-eb16-4679-a827-1d979c286b1c", 0),
+        ("failure", None, "b693ac20-0e94-4fe5-a370-59eacc715243", 0),
+        ("permission", None, "04a6c164-9a2d-4a7f-86d4-8e8548191a67", 0),
+        ("todo-tools", Some("haiku-todo1"), "cb44144b-967d-4948-b9e4-2c2ec97d2204", 0),
+        ("todo-tools", Some("opus-default"), "120bc1ad-195d-4fcc-a5a4-0b1e230004f0", 0),
+    ];
+
+    /// The parser over a recording's `projects/` directory.
+    fn recording(case: &str, label: Option<&str>) -> ClaudeParser {
+        let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("codeg-acp")
+            .join("tests")
+            .join("recordings")
+            .join("claude")
+            .join("2.1.352")
+            .join(case)
+            .join("transcript");
+        if let Some(label) = label {
+            dir = dir.join(label);
+        }
+        ClaudeParser::with_base_dir(dir.join("projects"))
+    }
+
+    /// The `fork` recording before the fork's first prompt: the ids are the
+    /// ones its transcript, written with that prompt, has.
+    #[test]
+    fn a_fork_has_its_own_item_ids_before_its_transcript_is_written() {
+        const PARENT: &str = "e09271ac-12aa-4d93-b609-00a2894c2670";
+        const FORK: &str = "f2b33f9d-289f-4a70-b984-ffa27d35bdd1";
+        let recorded = recording("fork", None);
+        let (_, transcript) = recorded.session_file(PARENT).unwrap();
+        let text = std::fs::read_to_string(&transcript).unwrap();
+        let last = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|record| record["uuid"].as_str().map(str::to_string))
+            .next_back()
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("-NDLIVE-w-fork");
+        std::fs::create_dir_all(project.join(FORK)).unwrap();
+        let parent = project.join(format!("{PARENT}.jsonl"));
+        std::fs::write(&parent, text).unwrap();
+        let point = ForkPoint {
+            parent_session_id: PARENT.to_string(),
+            resume_session_at: last,
+        };
+        std::fs::write(
+            ForkPoint::marker_path(&parent, FORK),
+            serde_json::to_string(&point).unwrap(),
+        )
+        .unwrap();
+        let parser = ClaudeParser::with_base_dir(dir.path().to_path_buf());
+
+        let pending = read(&parser, FORK);
+        let written = read(&recorded, FORK);
+        let kept = turns(&pending);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(turns(&written)[..1], kept[..]);
+        let (pending, written) = (item_ids(&pending), item_ids(&written));
+        assert!(!pending.is_empty() && pending.is_subset(&written), "{pending:?}");
+        // The rest is the prompt that wrote the transcript, and its answer.
+        assert_eq!(written.len() - pending.len(), 2, "{written:?}");
+    }
+
+    /// A transcript of `records` in a project directory of its own.
+    fn fixture(session: &str, records: &[serde_json::Value]) -> (tempfile::TempDir, ClaudeParser) {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("-Users-test-proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let lines: Vec<String> = records.iter().map(|record| record.to_string()).collect();
+        std::fs::write(
+            project.join(format!("{session}.jsonl")),
+            lines.join("\n") + "\n",
+        )
+        .unwrap();
+        let parser = ClaudeParser::with_base_dir(dir.path().to_path_buf());
+        (dir, parser)
+    }
+
+    fn read(parser: &ClaudeParser, session: &str) -> Vec<AgentEvent> {
+        parser
+            .read_events(session, SEG)
+            .unwrap_or_else(|e| panic!("{session}: {e}"))
+    }
+
+    fn items(events: &[AgentEvent]) -> Vec<&Item> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every upserted item's id, each once.
+    fn item_ids(events: &[AgentEvent]) -> BTreeSet<String> {
+        let all: Vec<String> = items(events)
+            .iter()
+            .map(|item| item.id.as_str().to_string())
+            .collect();
+        let ids: BTreeSet<String> = all.iter().cloned().collect();
+        assert_eq!(ids.len(), all.len(), "an item was upserted twice: {all:?}");
+        ids
+    }
+
+    fn item<'e>(events: &'e [AgentEvent], id: &str) -> &'e Item {
+        items(events)
+            .into_iter()
+            .find(|item| item.id.as_str() == id)
+            .unwrap_or_else(|| panic!("no item {id}"))
+    }
+
+    fn id(session: &str, native: HistoryRef<'_>) -> String {
+        history_id(SEG, session, native).as_str().to_string()
+    }
+
+    /// Each turn as `(id, origin, stop reason)`, checking that it starts once
+    /// and completes once, and that turns don't overlap.
+    fn turns(events: &[AgentEvent]) -> Vec<(String, TurnOrigin, StopReason)> {
+        let mut turns = Vec::new();
+        let mut open: Option<(TurnId, TurnOrigin)> = None;
+        for event in events {
+            match event {
+                AgentEvent::TurnStarted {
+                    turn_id, origin, ..
+                } => {
+                    assert!(open.is_none(), "{turn_id} started inside another turn");
+                    open = Some((turn_id.clone(), *origin));
+                }
+                AgentEvent::TurnCompleted {
+                    turn_id,
+                    origin,
+                    stop_reason,
+                    ..
+                } => {
+                    let (started, started_origin) = open
+                        .take()
+                        .unwrap_or_else(|| panic!("{turn_id} completed but never started"));
+                    assert_eq!(&started, turn_id);
+                    assert_eq!(started_origin, *origin);
+                    turns.push((started.as_str().to_string(), *origin, *stop_reason));
+                }
+                AgentEvent::ItemUpsert { .. } => {}
+                other => panic!("history emits no {other:?}"),
+            }
+        }
+        assert!(open.is_none(), "a turn never completed");
+        turns
+    }
+
+    fn records(path: &Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    /// The items `item_ids::claude` says a transcript and its subagents
+    /// hold, read straight off the records by the module's rules (as its own
+    /// proofs read them). A text or thinking block of only whitespace (the
+    /// `thinking: ""` 2.1.352 writes) is no item, as `history_events` has
+    /// it.
+    fn expected_ids(path: &Path) -> BTreeSet<String> {
+        let mut ids = BTreeSet::new();
+        let mut transcripts = vec![path.to_path_buf()];
+        transcripts.extend(subagent_transcript_paths(path));
+        for transcript in transcripts {
+            for record in records(&transcript) {
+                let session = record["sessionId"].as_str().unwrap_or_default();
+                let content = &record["message"]["content"];
+                match record["type"].as_str() {
+                    Some("user") => {
+                        let only_results = content.as_array().is_some_and(|blocks| {
+                            !blocks.is_empty()
+                                && blocks.iter().all(|block| block["type"] == "tool_result")
+                        });
+                        let notification = content.as_str().is_some_and(|text| {
+                            text.trim_start().starts_with("<task-notification>")
+                        });
+                        if record["isMeta"] != true
+                            && record["isSidechain"] != true
+                            && !only_results
+                            && !is_interrupt_marker(&record)
+                            && !notification
+                        {
+                            let uuid = record["uuid"].as_str().expect("user uuid");
+                            ids.insert(id(session, HistoryRef::UserRecord { uuid }));
+                        }
+                    }
+                    Some("attachment") => {
+                        let attachment = &record["attachment"];
+                        if attachment["type"] == "queued_command"
+                            && attachment["commandMode"] == "prompt"
+                            && record["isMeta"] != true
+                        {
+                            let source_uuid =
+                                attachment["source_uuid"].as_str().expect("source_uuid");
+                            ids.insert(id(session, HistoryRef::QueuedCommand { source_uuid }));
+                        }
+                    }
+                    Some("assistant") => {
+                        let uuid = record["uuid"].as_str().expect("assistant uuid");
+                        for (index, block) in content.as_array().into_iter().flatten().enumerate()
+                        {
+                            let kind = block["type"].as_str().unwrap_or_default();
+                            if crate::item_ids::claude::is_tool_result_block(kind) {
+                                continue;
+                            }
+                            let blank = |key: &str| {
+                                block[key].as_str().is_some_and(|text| text.trim().is_empty())
+                            };
+                            if (kind == "thinking" && blank("thinking"))
+                                || (kind == "text" && blank("text"))
+                            {
+                                continue;
+                            }
+                            let native = if crate::item_ids::claude::is_tool_call_block(kind) {
+                                HistoryRef::ToolUse {
+                                    id: block["id"].as_str().expect("tool id"),
+                                }
+                            } else {
+                                HistoryRef::Block { uuid, index }
+                            };
+                            ids.insert(id(session, native));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ids
+    }
+
+    /// Every recording: the same events on every read, one `turn.started` and
+    /// one `turn.completed` per turn (each prompt, steer and turn Claude Code
+    /// started itself), and the items under exactly the ids
+    /// `item_ids::claude` defines for the records, besides the `subagent`
+    /// items `history_events` derives from a call's subagent stats (each the
+    /// one its call's `subagent_ref` names).
+    #[test]
+    fn every_recording_reads_back_under_the_item_ids_of_its_records() {
+        for &(case, label, session, agent_turns) in CASES {
+            let parser = recording(case, label);
+            let events = read(&parser, session);
+            assert_eq!(events, read(&parser, session), "{case}: a second read differs");
+
+            let detail = parser.get_conversation(session).unwrap();
+            let prompts = detail
+                .turns
+                .iter()
+                .filter(|turn| matches!(turn.role, TurnRole::User))
+                .count();
+            assert_eq!(turns(&events).len(), prompts + agent_turns, "{case} {label:?}");
+
+            let (_, path) = parser.session_file(session).unwrap();
+            let (derived, native): (BTreeSet<String>, BTreeSet<String>) = item_ids(&events)
+                .into_iter()
+                .partition(|id| id.ends_with(":subagent"));
+            assert_eq!(native, expected_ids(&path), "{case} {label:?}");
+            for id in &derived {
+                let call = item(&events, id.trim_end_matches(":subagent"));
+                assert_eq!(
+                    subagent_ref(call),
+                    Some(id.as_str()),
+                    "{case} {label:?}: {id}"
+                );
+            }
+        }
+    }
+
+    /// The `subagent` item a tool call names, if any.
+    fn subagent_ref(call: &Item) -> Option<&str> {
+        match &call.body {
+            ItemBody::ToolCall(call) => call.subagent_ref.as_ref().map(|id| id.as_str()),
+            _ => None,
+        }
+    }
+
+    /// A `next` steer has no `user` record in 2.1.352, only the
+    /// `queued_command` attachment; reopened, it is the user turn between the
+    /// command and the reply, as the live view drew it.
+    #[test]
+    fn the_2_1_352_next_steer_reopens_as_a_user_turn() {
+        let session = "e437d09b-89fd-4513-aa42-acaf80d89696";
+        let detail = recording("steer", None).get_conversation(session).unwrap();
+        let shape: Vec<(String, String)> = detail
+            .turns
+            .iter()
+            .map(|turn| {
+                let what = turn
+                    .blocks
+                    .iter()
+                    .find_map(|block| match block {
+                        ContentBlock::Text { text } => Some(text.clone()),
+                        ContentBlock::ToolUse { tool_name, .. } => Some(format!("<{tool_name}>")),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                (format!("{:?}", turn.role), what)
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (
+                    "User".to_string(),
+                    "Use the Bash tool to run exactly: sleep 8; echo first\nThen reply with just the command output.".to_string()
+                ),
+                ("Assistant".to_string(), "<Bash>".to_string()),
+                (
+                    "User".to_string(),
+                    "Also append the word SECOND on its own line at the end of your reply.".to_string()
+                ),
+                ("Assistant".to_string(), "first\nSECOND".to_string()),
+            ]
+        );
+        // The command's output stays on its call, ahead of the steer.
+        assert!(detail.turns[1].blocks.iter().any(|block| matches!(
+            block,
+            ContentBlock::ToolResult { tool_use_id: Some(id), .. }
+                if id == "toolu_01ELPpuLnTZjUvZwPLNLZFps"
+        )));
+    }
+
+    /// The attachment as 2.1.352 writes it: no `origin`, no `humanTurn`,
+    /// only `rowSource` and the `source_uuid` of the frame Codeg sent.
+    #[test]
+    fn queued_human_prompt_admits_a_2_1_352_steer_by_its_source_uuid() {
+        let record = |extra: serde_json::Value| {
+            let mut attachment = json!({
+                "type": "queued_command",
+                "prompt": [{"type": "text", "text": "also this"}],
+                "source_uuid": "96509baf",
+                "delivery_id": "31069482",
+                "commandMode": "prompt",
+                "rowSource": "local",
+                "timestamp": "2026-12-21T11:32:32.126Z",
+            });
+            for (key, value) in extra.as_object().expect("an object") {
+                attachment[key] = value.clone();
+            }
+            json!({
+                "type": "attachment",
+                "uuid": "q1",
+                "timestamp": "2026-12-21T11:32:32.126Z",
+                "attachment": attachment,
+            })
+        };
+        assert!(queued_human_prompt(&record(json!({}))).is_some());
+        // What says otherwise still decides: an origin, an explicit
+        // `humanTurn`.
+        for refused in [
+            json!({"origin": {"kind": "peer"}}),
+            json!({"humanTurn": false}),
+            json!({"source_uuid": ""}),
+            json!({"source_uuid": null}),
+        ] {
+            assert!(queued_human_prompt(&record(refused.clone())).is_none(), "{refused}");
+        }
+    }
+
+    /// The steer's item is keyed by the uuid Codeg sent it under, and opens
+    /// a turn of that id; the command and its output are one item.
+    #[test]
+    fn a_steer_and_a_tool_call_read_back_under_their_live_ids() {
+        let session = "e437d09b-89fd-4513-aa42-acaf80d89696";
+        let events = read(&recording("steer", None), session);
+        let prompt = "47945a8e-8e5f-477a-bc20-d37c1f72cb27";
+        let steer = "96509baf-6683-46ff-bb9e-7d87d91972f2";
+        let call = id(
+            session,
+            HistoryRef::ToolUse {
+                id: "toolu_01ELPpuLnTZjUvZwPLNLZFps",
+            },
+        );
+        assert_eq!(
+            item_ids(&events),
+            BTreeSet::from([
+                id(session, HistoryRef::UserRecord { uuid: prompt }),
+                call.clone(),
+                id(session, HistoryRef::QueuedCommand { source_uuid: steer }),
+                id(
+                    session,
+                    HistoryRef::Block {
+                        uuid: "bbd237c9-58be-4b40-9b2e-432f8e7226cb",
+                        index: 0,
+                    }
+                ),
+            ])
+        );
+        // The result is no item; the attachment's own uuid names nothing.
+        let ids = item_ids(&events);
+        for record in [
+            "25be071b-bc8b-4c8a-8349-aa72b6a8f25b",
+            "4087d963-3fbb-4cfd-9b93-3a01497fa615",
+        ] {
+            assert!(ids.iter().all(|id| !id.contains(record)), "{record}");
+        }
+        assert_eq!(item(&events, &call).status, ItemStatus::Completed);
+        let steer_item = item(
+            &events,
+            &id(session, HistoryRef::QueuedCommand { source_uuid: steer }),
+        );
+        assert!(matches!(
+            steer_item.body,
+            ItemBody::UserMessage {
+                source: UserMessageSource::Steer,
+                ..
+            }
+        ));
+        assert_eq!(
+            turns(&events),
+            vec![
+                (prompt.to_string(), TurnOrigin::Prompt, StopReason::EndTurn),
+                (steer.to_string(), TurnOrigin::Prompt, StopReason::EndTurn),
+            ]
+        );
+    }
+
+    /// The interrupt marker is no item; the turn it cut is cancelled.
+    #[test]
+    fn an_interrupted_turn_is_cancelled_and_its_marker_is_no_item() {
+        let session = "b873b4d1-e7a2-4d8b-9150-0777f57f621c";
+        let events = read(&recording("interrupted-stream", None), session);
+        let marker = "c21559ca-962d-40df-8a00-12315bd196d5";
+        assert!(item_ids(&events).iter().all(|id| !id.contains(marker)));
+        assert_eq!(
+            turns(&events),
+            vec![
+                (
+                    "3c52a59f-9eed-44de-ac5c-b4ec1f49123d".to_string(),
+                    TurnOrigin::Prompt,
+                    StopReason::Cancelled
+                ),
+                (
+                    "09bdc46b-d804-4c34-8249-cb2c68cf3712".to_string(),
+                    TurnOrigin::Prompt,
+                    StopReason::EndTurn
+                ),
+            ]
+        );
+    }
+
+    /// A request that failed for good: its error text is the item the
+    /// `<synthetic>` record names, and the turn ends in that failure.
+    #[test]
+    fn a_failed_request_fails_its_turn() {
+        let session = "b693ac20-0e94-4fe5-a370-59eacc715243";
+        let events = read(&recording("failure", None), session);
+        assert!(item_ids(&events).contains(&id(
+            session,
+            HistoryRef::Block {
+                uuid: "8d912b48-7549-457a-b0a9-70a466af906b",
+                index: 0,
+            }
+        )));
+        let failures: Vec<(StopReason, Option<&Failure>)> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnCompleted {
+                    stop_reason,
+                    failure,
+                    ..
+                } => Some((*stop_reason, failure.as_ref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].0, StopReason::Error);
+        let failure = failures[0].1.expect("the turn's failure");
+        assert!(failure.message.starts_with("API Error: 503"), "{}", failure.message);
+    }
+
+    /// A background subagent: its items nest under the `Agent` call by the
+    /// `toolUseId` of its `.meta.json`, its delegated prompt and its empty
+    /// thinking are no item, and the notification it settled with opens the
+    /// turn Claude Code started to answer it.
+    #[test]
+    fn subagent_items_nest_under_the_agent_call_and_its_notification_opens_a_turn() {
+        let session = "a9266da2-eb74-432f-81bc-6a8eb95658a1";
+        let events = read(&recording("subagent", None), session);
+        let call = id(
+            session,
+            HistoryRef::ToolUse {
+                id: "toolu_01Fom5299eYRS9pm8o6DNUrc",
+            },
+        );
+        let block = |uuid| id(session, HistoryRef::Block { uuid, index: 0 });
+        let children = BTreeSet::from([block("84abb3b7-3242-48dc-814a-80a5bcbeec2c")]);
+        for item in items(&events) {
+            let nested = children.contains(item.id.as_str());
+            assert_eq!(
+                item.parent_id.as_ref().map(|parent| parent.as_str()),
+                nested.then_some(call.as_str()),
+                "{}",
+                item.id
+            );
+        }
+        let ids = item_ids(&events);
+        assert!(children.is_subset(&ids));
+        for no_item in [
+            // The delegated prompt, the notification, and the subagent's
+            // `thinking: ""` block.
+            "7dc4ef6e-b85b-49cb-a065-42800a1d6874",
+            "a566703a-55e4-4bed-bab4-3f2354695d8d",
+            "2f10b9c5-ba90-4c30-8425-0dbf38087151",
+        ] {
+            assert!(ids.iter().all(|id| !id.contains(no_item)), "{no_item}");
+        }
+        assert_eq!(
+            turns(&events),
+            vec![
+                (
+                    "8808c7b0-11e0-401d-9dd1-413e6c1aa298".to_string(),
+                    TurnOrigin::Prompt,
+                    StopReason::EndTurn
+                ),
+                (
+                    "a566703a-55e4-4bed-bab4-3f2354695d8d".to_string(),
+                    TurnOrigin::Agent,
+                    StopReason::EndTurn
+                ),
+            ]
+        );
+        // The reply to the notification is in the turn it opened.
+        let reply = block("254ea06d-e9be-40df-a2b9-9a96a2b5b168");
+        let opened = events
+            .iter()
+            .position(|event| {
+                matches!(event, AgentEvent::TurnStarted { origin: TurnOrigin::Agent, .. })
+            })
+            .expect("the turn Claude Code started");
+        let upserted = events
+            .iter()
+            .position(|event| {
+                matches!(event, AgentEvent::ItemUpsert { item } if item.id.as_str() == reply)
+            })
+            .expect("the reply");
+        assert!(opened < upserted);
+    }
+
+    /// A foreground subagent's reply never reached the wire; read back, it
+    /// nests under the call that launched it. The call's result carries the
+    /// subagent's stats (`toolUseResult.agentType`), so the call also names
+    /// the `subagent` item derived from them.
+    #[test]
+    fn a_foreground_subagents_reply_nests_under_its_call() {
+        let session = "4d0139ea-fd6a-4c82-bd45-94a8073cc655";
+        for label in ["A", "B"] {
+            let events = read(&recording("transplant-c1", Some(label)), session);
+            let reply = id(
+                session,
+                HistoryRef::Block {
+                    uuid: "47d92760-d251-420b-b3a1-f281eb03f720",
+                    index: 0,
+                },
+            );
+            let call = id(
+                session,
+                HistoryRef::ToolUse {
+                    id: "toolu_014KHUUNiCw9YwUrZtopHfBC",
+                },
+            );
+            assert_eq!(
+                item(&events, &reply)
+                    .parent_id
+                    .as_ref()
+                    .map(|parent| parent.as_str()),
+                Some(call.as_str()),
+                "{label}"
+            );
+
+            let derived = format!("{call}:subagent");
+            assert_eq!(
+                subagent_ref(item(&events, &call)),
+                Some(derived.as_str()),
+                "{label}"
+            );
+            let subagent = item(&events, &derived);
+            assert_eq!(subagent.status, ItemStatus::Completed, "{label}");
+            assert!(
+                matches!(
+                    &subagent.body,
+                    ItemBody::Subagent { agent: Some(agent), .. } if agent == "general-purpose"
+                ),
+                "{label}: {:?}",
+                subagent.body
+            );
+            // The empty thinking ahead of the call is no item.
+            let ids = item_ids(&events);
+            for no_item in [
+                "81fc00c4-3e1c-49d2-9097-4551a51a330e",
+                "8bf9a95d-145d-461a-8b20-30ff1ef9ed39",
+            ] {
+                assert!(ids.iter().all(|id| !id.contains(no_item)), "{label}: {no_item}");
+            }
+        }
+    }
+
+    /// A subagent that ran a tool and a subagent of its own, with no
+    /// `.meta.json` and the inner one's file first: each step is an item once,
+    /// under its record's id and the call that launched it, though the results
+    /// also carry stats and the main transcript has one of the records too.
+    /// `get_conversation` keeps those stats' lists.
+    #[test]
+    fn a_subagents_steps_are_its_records_not_its_stats() {
+        let session = "s-steps";
+        let record = |kind: &str, uuid: &str, content: serde_json::Value| {
+            json!({"type": kind, "uuid": uuid, "sessionId": session,
+                   "timestamp": "2026-12-21T10:00:00.000Z",
+                   "message": {"role": kind, "id": format!("msg_{uuid}"), "content": content}})
+        };
+        let call = |uuid: &str, id: &str, name: &str| {
+            record(
+                "assistant",
+                uuid,
+                json!([{"type": "tool_use", "id": id, "name": name, "input": {}}]),
+            )
+        };
+        let result = |uuid: &str, id: &str, agent: Option<&str>| {
+            let mut result = record(
+                "user",
+                uuid,
+                json!([{"type": "tool_result", "tool_use_id": id, "content": "done"}]),
+            );
+            if let Some(agent) = agent {
+                result["toolUseResult"] = json!({
+                    "status": "completed", "agentType": "Explore", "agentId": agent,
+                });
+            }
+            result
+        };
+        let text = |uuid: &str| record("assistant", uuid, json!([{"type": "text", "text": uuid}]));
+        let (dir, parser) = fixture(
+            session,
+            &[
+                record("user", "u1", json!("go")),
+                call("a1", "toolu_outer", "Agent"),
+                result("r1", "toolu_outer", Some("outer")),
+                text("o6"),
+                text("a2"),
+            ],
+        );
+        let subagents = dir.path().join("-Users-test-proj").join(session).join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let write = |agent: &str, records: &[serde_json::Value]| {
+            let lines: Vec<String> = records.iter().map(|record| record.to_string()).collect();
+            std::fs::write(subagents.join(format!("agent-{agent}.jsonl")), lines.join("\n"))
+                .unwrap();
+        };
+        write(
+            "outer",
+            &[
+                record("user", "o1", json!("look")),
+                call("o2", "toolu_read", "Read"),
+                result("o3", "toolu_read", None),
+                call("o4", "toolu_inner", "Agent"),
+                result("o5", "toolu_inner", Some("inner")),
+                text("o6"),
+            ],
+        );
+        write("inner", &[record("user", "i1", json!("look closer")), text("i2")]);
+
+        let events = read(&parser, session);
+        let tool = |native: &str| id(session, HistoryRef::ToolUse { id: native });
+        let block = |uuid: &str| id(session, HistoryRef::Block { uuid, index: 0 });
+        let nested: BTreeSet<(String, String)> = items(&events)
+            .into_iter()
+            .filter_map(|item| {
+                let parent = item.parent_id.as_ref()?;
+                Some((item.id.as_str().to_string(), parent.as_str().to_string()))
+            })
+            .collect();
+        assert_eq!(
+            nested,
+            BTreeSet::from([
+                (tool("toolu_read"), tool("toolu_outer")),
+                (tool("toolu_inner"), tool("toolu_outer")),
+                (block("o6"), tool("toolu_outer")),
+                (block("i2"), tool("toolu_inner")),
+            ])
+        );
+        // The inner card is its call's, as live.
+        let card = format!("{}:subagent", tool("toolu_inner"));
+        let inner = item(&events, &tool("toolu_inner"));
+        assert_eq!(subagent_ref(inner), Some(card.as_str()));
+        assert_eq!(item(&events, &card).parent_id, None);
+        // Each once: `item_ids` checks it.
+        assert!(item_ids(&events).iter().all(|id| !id.contains(":child:")));
+
+        let detail = parser.get_conversation(session).unwrap();
+        let stats = detail
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.blocks)
+            .find_map(|block| match block {
+                ContentBlock::ToolResult { agent_stats, .. } => agent_stats.as_ref(),
+                _ => None,
+            })
+            .expect("the call's stats");
+        let names: Vec<&str> = stats
+            .tool_calls
+            .iter()
+            .map(|call| call.tool_name.as_str())
+            .collect();
+        assert_eq!(names, ["Read", "Agent"]);
+        assert_eq!(stats.timeline.len(), 3);
+    }
+
+    /// A fork's file holds the parent's records with their uuids; each file's
+    /// items are keyed by its own records' `sessionId`, so the two never share
+    /// an id.
+    #[test]
+    fn a_forks_copies_are_keyed_by_the_forks_session() {
+        let parser = recording("fork", None);
+        let parent = "e09271ac-12aa-4d93-b609-00a2894c2670";
+        let fork = "f2b33f9d-289f-4a70-b984-ffa27d35bdd1";
+        let parent_ids = item_ids(&read(&parser, parent));
+        let fork_ids = item_ids(&read(&parser, fork));
+        let copied = HistoryRef::UserRecord {
+            uuid: "93672d7f-6a8c-4ef1-bcdd-df1131c575bd",
+        };
+        assert!(parent_ids.contains(&id(parent, copied)));
+        assert!(fork_ids.contains(&id(fork, copied)));
+        assert!(parent_ids.is_disjoint(&fork_ids));
+        assert_eq!(fork_ids.len(), 4, "two copied items and the fork's own two");
+    }
+
+    /// A block the parser skips (`redacted_thinking`) still counts for the
+    /// index of the blocks after it: an item is keyed by its block's index in
+    /// the record.
+    #[test]
+    fn a_block_is_keyed_by_its_index_in_the_record() {
+        let session = "s-index";
+        let at = |s: u32| format!("2026-12-21T10:00:0{s}.000Z");
+        let (_dir, parser) = fixture(
+            session,
+            &[
+                json!({"type": "user", "uuid": "u1", "sessionId": session, "timestamp": at(0),
+                       "message": {"role": "user", "content": "list the files"}}),
+                json!({"type": "assistant", "uuid": "a1", "sessionId": session, "timestamp": at(1),
+                       "message": {"id": "msg_1", "role": "assistant", "model": "claude-opus-5-5",
+                                   "content": [
+                                       {"type": "redacted_thinking", "data": "opaque"},
+                                       {"type": "text", "text": "Listing."},
+                                       {"type": "tool_use", "id": "toolu_1", "name": "Bash",
+                                        "input": {"command": "ls"}},
+                                   ]}}),
+                json!({"type": "user", "uuid": "r1", "sessionId": session, "timestamp": at(2),
+                       "message": {"role": "user", "content": [
+                           {"type": "tool_result", "tool_use_id": "toolu_1", "content": "a.txt",
+                            "is_error": false}]}}),
+                json!({"type": "assistant", "uuid": "a2", "sessionId": session, "timestamp": at(3),
+                       "message": {"id": "msg_2", "role": "assistant", "model": "claude-opus-5-5",
+                                   "content": [{"type": "text", "text": "a.txt"}]}}),
+            ],
+        );
+        let events = read(&parser, session);
+        let call = id(session, HistoryRef::ToolUse { id: "toolu_1" });
+        assert_eq!(
+            item_ids(&events),
+            BTreeSet::from([
+                id(session, HistoryRef::UserRecord { uuid: "u1" }),
+                id(session, HistoryRef::Block { uuid: "a1", index: 1 }),
+                call.clone(),
+                id(session, HistoryRef::Block { uuid: "a2", index: 0 }),
+            ])
+        );
+        assert_eq!(item(&events, &call).status, ItemStatus::Completed);
+        assert_eq!(
+            turns(&events),
+            vec![("u1".to_string(), TurnOrigin::Prompt, StopReason::EndTurn)]
+        );
+    }
+
+    /// One API message's thinking written over several records: the
+    /// conversation joins it into one block, but each record's block is an
+    /// item of its own, as it was live.
+    #[test]
+    fn each_thinking_record_of_one_message_is_an_item() {
+        let session = "s-think";
+        let thinking = |uuid: &str, text: &str| {
+            json!({"type": "assistant", "uuid": uuid, "sessionId": session,
+                   "timestamp": "2026-12-21T10:00:01.000Z",
+                   "message": {"id": "msg_1", "role": "assistant", "model": "claude-opus-5-5",
+                               "content": [{"type": "thinking", "thinking": text,
+                                            "signature": "sig"}]}})
+        };
+        let (_dir, parser) = fixture(
+            session,
+            &[
+                json!({"type": "user", "uuid": "u1", "sessionId": session,
+                       "timestamp": "2026-12-21T10:00:00.000Z",
+                       "message": {"role": "user", "content": "think first"}}),
+                thinking("t1", "Let me "),
+                thinking("t2", "think."),
+                json!({"type": "assistant", "uuid": "a1", "sessionId": session,
+                       "timestamp": "2026-12-21T10:00:02.000Z",
+                       "message": {"id": "msg_1", "role": "assistant", "model": "claude-opus-5-5",
+                                   "content": [{"type": "text", "text": "Done."}]}}),
+            ],
+        );
+        let detail = parser.get_conversation(session).unwrap();
+        let thoughts: Vec<&str> = detail
+            .turns
+            .iter()
+            .flat_map(|turn| turn.blocks.iter())
+            .filter_map(|block| match block {
+                ContentBlock::Thinking { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(thoughts, vec!["Let me think."]);
+
+        let events = read(&parser, session);
+        assert_eq!(
+            item_ids(&events),
+            BTreeSet::from([
+                id(session, HistoryRef::UserRecord { uuid: "u1" }),
+                id(session, HistoryRef::Block { uuid: "t1", index: 0 }),
+                id(session, HistoryRef::Block { uuid: "t2", index: 0 }),
+                id(session, HistoryRef::Block { uuid: "a1", index: 0 }),
+            ])
+        );
+        assert_eq!(turns(&events).len(), 1);
+    }
+
+    /// History a resume wrote into the file again makes no second item.
+    #[test]
+    fn records_written_out_again_make_no_second_item() {
+        let session = "s-copy";
+        let user = |uuid: &str, text: &str| {
+            json!({"type": "user", "uuid": uuid, "sessionId": session,
+                   "timestamp": "2026-12-21T10:00:00.000Z",
+                   "message": {"role": "user", "content": text}})
+        };
+        let assistant = |uuid: &str, message_id: &str, text: &str| {
+            json!({"type": "assistant", "uuid": uuid, "sessionId": session,
+                   "timestamp": "2026-12-21T10:00:01.000Z",
+                   "message": {"id": message_id, "role": "assistant", "model": "claude-opus-5-5",
+                               "content": [{"type": "text", "text": text}]}})
+        };
+        let (_dir, parser) = fixture(
+            session,
+            &[
+                user("u1", "first"),
+                assistant("a1", "msg_1", "one"),
+                user("u1", "first"),
+                assistant("a1", "msg_1", "one"),
+                user("u2", "second"),
+                assistant("a2", "msg_2", "two"),
+            ],
+        );
+        let events = read(&parser, session);
+        assert_eq!(item_ids(&events).len(), 4);
+        assert_eq!(turns(&events).len(), 2);
+    }
+
+    /// An interrupt that caught a running tool follows the call's result:
+    /// that turn is cancelled, the next one is not.
+    #[test]
+    fn an_interrupt_for_tool_use_cancels_the_turn_it_follows() {
+        let session = "s-int";
+        let (_dir, parser) = fixture(
+            session,
+            &[
+                json!({"type": "user", "uuid": "u1", "sessionId": session,
+                       "timestamp": "2026-12-21T10:00:00.000Z",
+                       "message": {"role": "user", "content": "run it"}}),
+                json!({"type": "assistant", "uuid": "a1", "sessionId": session,
+                       "timestamp": "2026-12-21T10:00:01.000Z",
+                       "message": {"id": "msg_1", "role": "assistant", "model": "claude-opus-5-5",
+                                   "content": [{"type": "tool_use", "id": "toolu_s", "name": "Bash",
+                                                "input": {"command": "sleep 60"}}]}}),
+                json!({"type": "user", "uuid": "r1", "sessionId": session,
+                       "timestamp": "2026-12-21T10:00:02.000Z",
+                       "message": {"role": "user", "content": [
+                           {"type": "tool_result", "tool_use_id": "toolu_s", "is_error": true,
+                            "content": "The user doesn't want to proceed with this tool use."}]}}),
+                json!({"type": "user", "uuid": "m1", "sessionId": session,
+                       "timestamp": "2026-12-21T10:00:02.100Z",
+                       "message": {"role": "user", "content": [
+                           {"type": "text", "text": "[Request interrupted by user for tool use]"}]}}),
+                json!({"type": "user", "uuid": "u2", "sessionId": session,
+                       "timestamp": "2026-12-21T10:00:05.000Z",
+                       "message": {"role": "user", "content": "never mind"}}),
+                json!({"type": "assistant", "uuid": "a2", "sessionId": session,
+                       "timestamp": "2026-12-21T10:00:06.000Z",
+                       "message": {"id": "msg_2", "role": "assistant", "model": "claude-opus-5-5",
+                                   "content": [{"type": "text", "text": "ok"}]}}),
+            ],
+        );
+        let events = read(&parser, session);
+        assert!(item_ids(&events).iter().all(|id| !id.ends_with(":u:m1")));
+        assert_eq!(
+            turns(&events),
+            vec![
+                ("u1".to_string(), TurnOrigin::Prompt, StopReason::Cancelled),
+                ("u2".to_string(), TurnOrigin::Prompt, StopReason::EndTurn),
+            ]
+        );
+    }
+
+    /// An interrupt that lands before the first reply of a turn Claude Code
+    /// started on a `<task-notification>` cancels that turn, not the
+    /// finished turn before it.
+    #[test]
+    fn an_interrupt_before_an_agent_turns_first_reply_cancels_that_turn() {
+        let session = "s-agent-int";
+        let user = |uuid: &str, second: u32, content: serde_json::Value| {
+            json!({"type": "user", "uuid": uuid, "sessionId": session,
+                   "timestamp": format!("2026-12-21T10:00:{second:02}.000Z"),
+                   "message": {"role": "user", "content": content}})
+        };
+        let assistant = |uuid: &str, second: u32, text: &str| {
+            json!({"type": "assistant", "uuid": uuid, "sessionId": session,
+                   "timestamp": format!("2026-12-21T10:00:{second:02}.000Z"),
+                   "message": {"id": format!("msg_{uuid}"), "role": "assistant",
+                               "model": "claude-opus-5-5",
+                               "content": [{"type": "text", "text": text}]}})
+        };
+        let (_dir, parser) = fixture(
+            session,
+            &[
+                user("u1", 0, json!("start the review in the background")),
+                assistant("a1", 1, "Started."),
+                user(
+                    "n1",
+                    5,
+                    json!(
+                        "<task-notification>\n<task-id>bg1</task-id>\n\
+                         <status>completed</status>\n</task-notification>"
+                    ),
+                ),
+                user(
+                    "m1",
+                    6,
+                    json!([{"type": "text", "text": "[Request interrupted by user]"}]),
+                ),
+                user("u2", 9, json!("next")),
+                assistant("a2", 10, "ok"),
+            ],
+        );
+        let events = read(&parser, session);
+        assert_eq!(
+            item_ids(&events),
+            BTreeSet::from([
+                id(session, HistoryRef::UserRecord { uuid: "u1" }),
+                id(session, HistoryRef::Block { uuid: "a1", index: 0 }),
+                id(session, HistoryRef::UserRecord { uuid: "u2" }),
+                id(session, HistoryRef::Block { uuid: "a2", index: 0 }),
+            ])
+        );
+        assert_eq!(
+            turns(&events),
+            vec![
+                ("u1".to_string(), TurnOrigin::Prompt, StopReason::EndTurn),
+                ("n1".to_string(), TurnOrigin::Agent, StopReason::Cancelled),
+                ("u2".to_string(), TurnOrigin::Prompt, StopReason::EndTurn),
+            ]
         );
     }
 }

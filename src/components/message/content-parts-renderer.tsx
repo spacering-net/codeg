@@ -34,6 +34,11 @@ import { HtmlFilePreviews } from "./html-file-previews"
 import { PlainTextWithBadges } from "./plain-text-with-badges"
 import { PlanMarkdownCard } from "./plan-mode-card"
 import { TurnErrorPart } from "./turn-error-part"
+import {
+  ContinuationPart,
+  NoticePart,
+  SegmentBoundaryPart,
+} from "./transcript-line-parts"
 
 /**
  * Draws a turn's parts. An agent's reply goes to the activity timeline
@@ -228,8 +233,8 @@ const ProposedPlanPart = memo(function ProposedPlanPart({
 type ToolCallPart = Extract<AdaptedContentPart, { type: "tool-call" }>
 
 /**
- * The tool call whose own card the timeline hosts on its rail: codex-acp's
- * context compaction (tagged by `_meta.contextCompaction`, not by name).
+ * The tool call whose own card the timeline hosts on its rail: a context
+ * compaction (known by its `contextCompaction` meta, not by name).
  */
 const HostedToolCall = memo(function HostedToolCall({
   part,
@@ -306,6 +311,12 @@ function renderPart(
       return (
         <TurnErrorPart key={`turn-error-${keyId}`} message={part.message} />
       )
+    case "notice":
+      return <NoticePart key={`notice-${keyId}`} part={part} />
+    case "segment-boundary":
+      return <SegmentBoundaryPart key={`segment-${keyId}`} part={part} />
+    case "continuation":
+      return <ContinuationPart key={`continuation-${keyId}`} />
     default:
       return null
   }

@@ -927,7 +927,7 @@ mod tests {
             "main".into(),
             None,
         )));
-        let mut events = state.read().await.event_stream().subscribe();
+        let mut events = state.read().await.in_process_stream().subscribe();
         let mut refresh = async |foreground: bool| {
             assert!(watch.refresh(&state, &EventEmitter::Noop, foreground).await);
             let mut tries = Vec::new();

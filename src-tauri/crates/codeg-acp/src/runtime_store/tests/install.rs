@@ -1,0 +1,1156 @@
+//! Installs against fixture release data: stage → verify → `--version` →
+//! rename → switch, and what is left when a step fails. The "builds" are
+//! shell scripts, so the tests that run them are Unix-only.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, Once};
+
+use codeg_protocol::agent::ReadinessFix;
+use serde_json::json;
+
+use super::*;
+use crate::runtime_store::install::sha256_bytes;
+
+const CLAUDE_BASE: &str = "https://downloads.claude.ai/claude-code-releases";
+const CODEX_BASE: &str = "https://releases.openai.com/codex";
+const CODEX_API: &str = "https://api.github.com/repos/openai/codex/releases";
+const CODEX_GITHUB: &str = "https://github.com/openai/codex/releases";
+const CODEX_ASSET: &str = "codex-package-x86_64-unknown-linux-musl.tar.gz";
+const PI_RELEASES: &str = "https://github.com/earendil-works/pi/releases";
+const OLD_RELEASE: &str = "2020-01-01T00:00:00Z";
+
+fn claude_manifest(version: &str, binary: &[u8], build_date: &str) -> Vec<u8> {
+    let mut platforms = serde_json::Map::new();
+    platforms.insert(
+        "linux-x64".to_owned(),
+        json!({"binary": "claude", "checksum": sha256_bytes(binary), "size": binary.len()}),
+    );
+    serde_json::to_vec(&json!({
+        "version": version,
+        "buildDate": build_date,
+        "platforms": platforms,
+    }))
+    .unwrap()
+}
+
+fn claude_binary(version: &str) -> String {
+    script_body(&version_line(Cli::Claude, version))
+}
+
+fn claude_fetch(version: &str, manifest_for: &str, binary: &str) -> FakeFetch {
+    FakeFetch::new()
+        .with(
+            format!("{CLAUDE_BASE}/{version}/manifest.json"),
+            claude_manifest(version, manifest_for.as_bytes(), OLD_RELEASE),
+        )
+        .with(
+            format!("{CLAUDE_BASE}/{version}/linux-x64/claude"),
+            binary.to_owned(),
+        )
+}
+
+fn codex_package(version: &str, with_rg: bool) -> Vec<u8> {
+    let codex = script_body(&version_line(Cli::Codex, version));
+    let helper = script_body("helper");
+    let mut files: Vec<(&str, &[u8], u32)> = vec![
+        ("bin/codex", codex.as_bytes(), 0o755),
+        ("bin/codex-code-mode-host", helper.as_bytes(), 0o755),
+        ("codex-resources/bwrap", helper.as_bytes(), 0o755),
+        ("codex-package.json", &b"{}"[..], 0o644),
+    ];
+    if with_rg {
+        files.push(("codex-path/rg", helper.as_bytes(), 0o755));
+    }
+    tar_gz(&files)
+}
+
+fn codex_release(version: &str, download_url: &str, package: &[u8]) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "tag_name": format!("rust-v{version}"),
+        "assets": [{
+            "name": CODEX_ASSET,
+            "digest": format!("sha256:{}", sha256_bytes(package)),
+            "browser_download_url": download_url,
+        }],
+    }))
+    .unwrap()
+}
+
+fn new_store() -> (tempfile::TempDir, RuntimeStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = RuntimeStore::new(dir.path().join("agent-runtimes"));
+    (dir, store)
+}
+
+struct Verifier {
+    accept: bool,
+}
+
+impl SignatureVerifier for Verifier {
+    fn verify(&self, _data: &[u8], signature: &[u8], fingerprint: &str) -> Result<(), String> {
+        assert_eq!(signature, b"sig");
+        assert_eq!(fingerprint, "31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE");
+        if self.accept {
+            Ok(())
+        } else {
+            Err("bad signature".to_owned())
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_installs_and_switches_the_pointer() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    fake_install(&store, cli, "2.1.300");
+    store.activate(cli, "2.1.300").unwrap();
+    let binary = claude_binary("2.1.400");
+    let fetch = claude_fetch("2.1.400", &binary, &binary);
+    let compat = TestCompat::tested("2.1.400");
+    let phases = Mutex::new(Vec::new());
+    let progress = |phase: InstallPhase| phases.lock().unwrap().push(phase);
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+
+    let installed = store.install(cli, None, &ctx).await.unwrap();
+    assert_eq!(installed.version, "2.1.400");
+    assert!(!installed.already_present);
+    assert_eq!(installed.signature, SignatureState::Unchecked);
+    assert_eq!(
+        installed.executable,
+        store.cli_dir(cli).join("2.1.400").join("claude")
+    );
+    assert_eq!(
+        store.active(cli).unwrap(),
+        ActivePointer {
+            version: "2.1.400".to_owned(),
+            previous: Some("2.1.300".to_owned()),
+        }
+    );
+    let receipt = store.receipt(cli, "2.1.400").unwrap();
+    assert_eq!(receipt.sha256, sha256_bytes(binary.as_bytes()));
+    assert_eq!(receipt.source, format!("{CLAUDE_BASE}/2.1.400/linux-x64/claude"));
+    assert_eq!(receipt.platform, "linux-x64");
+    assert!(leftovers(&store, cli).is_empty());
+    assert_eq!(store.last_install_log(cli), None);
+    let phases = phases.into_inner().unwrap();
+    assert_eq!(phases.first(), Some(&InstallPhase::Resolving));
+    assert_eq!(phases.last(), Some(&InstallPhase::Activating));
+    assert!(phases.contains(&InstallPhase::Verifying));
+    assert!(phases.contains(&InstallPhase::Validating));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_checksum_mismatch_switches_nothing() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    fake_install(&store, cli, "2.1.300");
+    store.activate(cli, "2.1.300").unwrap();
+    // Same length, other bytes: the size check passes, the sha256 doesn't.
+    let published = claude_binary("2.1.400");
+    let served = claude_binary("2.1.500");
+    assert_eq!(published.len(), served.len());
+    let fetch = claude_fetch("2.1.400", &published, &served);
+    let compat = TestCompat::tested("2.1.400");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+
+    let err = store.install(cli, None, &ctx).await.unwrap_err();
+    assert!(matches!(err, StoreError::Checksum { .. }), "{err}");
+    assert_eq!(store.active(cli).unwrap().version, "2.1.300");
+    assert!(store.executable(cli, "2.1.400").is_none());
+    assert!(!store.cli_dir(cli).join("2.1.400").exists());
+    assert!(leftovers(&store, cli).is_empty());
+    let log = store.last_install_log(cli).unwrap();
+    assert!(log.contains("failed:"), "{log}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_build_that_says_another_version_switches_nothing() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    let wrong = claude_binary("2.1.401");
+    let fetch = claude_fetch("2.1.400", &wrong, &wrong);
+    let compat = TestCompat::tested("2.1.400");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let err = store.install(cli, None, &ctx).await.unwrap_err();
+    assert!(matches!(err, StoreError::Validate { .. }), "{err}");
+    assert!(store.active(cli).is_none());
+    assert!(store.installed_versions(cli).is_empty());
+    assert!(leftovers(&store, cli).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_verified_signature_is_recorded_and_a_bad_one_stops_the_install() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    let binary = claude_binary("2.1.400");
+    let fetch = claude_fetch("2.1.400", &binary, &binary)
+        .with(format!("{CLAUDE_BASE}/2.1.400/manifest.json.sig"), &b"sig"[..]);
+    let compat = TestCompat::tested("2.1.400");
+    let progress = no_progress();
+
+    let rejecting = Verifier { accept: false };
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: Some(&rejecting),
+        progress: &progress,
+    };
+    let err = store.install(cli, None, &ctx).await.unwrap_err();
+    assert!(matches!(err, StoreError::Signature(_)), "{err}");
+    assert!(store.active(cli).is_none());
+    // The build itself was never downloaded.
+    let binary_url = format!("{CLAUDE_BASE}/2.1.400/linux-x64/claude");
+    assert!(!fetch.requests().contains(&binary_url));
+
+    let accepting = Verifier { accept: true };
+    let ctx = InstallContext {
+        signature: Some(&accepting),
+        ..ctx
+    };
+    let installed = store.install(cli, None, &ctx).await.unwrap();
+    assert_eq!(installed.signature, SignatureState::Verified);
+    assert_eq!(
+        store.receipt(cli, "2.1.400").unwrap().signature,
+        SignatureState::Verified
+    );
+}
+
+#[tokio::test]
+async fn an_installed_version_is_only_activated() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    fake_install(&store, cli, "2.1.400");
+    let fetch = FakeFetch::new();
+    let compat = TestCompat::tested("2.1.400");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let installed = store.install(cli, None, &ctx).await.unwrap();
+    assert!(installed.already_present);
+    assert!(fetch.requests().is_empty());
+    assert_eq!(store.active(cli).unwrap().version, "2.1.400");
+}
+
+#[tokio::test]
+async fn a_broken_or_malformed_version_is_refused_before_any_download() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    let fetch = FakeFetch::new();
+    let compat = TestCompat {
+        broken: vec![(cli, "2.1.400".to_owned())],
+        tested: Some("2.1.400".to_owned()),
+        ..TestCompat::default()
+    };
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let err = store.install(cli, None, &ctx).await.unwrap_err();
+    assert!(matches!(err, StoreError::Broken { .. }), "{err}");
+    let err = store.install(cli, Some("../2.1.400"), &ctx).await.unwrap_err();
+    assert!(matches!(err, StoreError::BadVersion(_)), "{err}");
+    assert!(fetch.requests().is_empty());
+    assert!(store.active(cli).is_none());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_installs_from_its_own_channel() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Codex;
+    let package = codex_package("0.180.0", true);
+    let download = format!("{CODEX_BASE}/releases/0.180.0/{CODEX_ASSET}");
+    let fetch = FakeFetch::new()
+        .with(
+            format!("{CODEX_BASE}/releases/0.180.0/release.json"),
+            codex_release("0.180.0", &download, &package),
+        )
+        .with(download.clone(), package);
+    let compat = TestCompat::tested("0.180.0");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let installed = store.install(cli, None, &ctx).await.unwrap();
+    let dir = store.cli_dir(cli).join("0.180.0");
+    assert_eq!(installed.executable, dir.join("bin").join("codex"));
+    assert!(dir.join("codex-path").join("rg").is_file());
+    assert_eq!(store.receipt(cli, "0.180.0").unwrap().source, download);
+    assert_eq!(store.active(cli).unwrap().version, "0.180.0");
+    assert!(leftovers(&store, cli).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_falls_back_to_github() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Codex;
+    let package = codex_package("0.180.0", true);
+    let github_download = format!("{CODEX_GITHUB}/download/rust-v0.180.0/{CODEX_ASSET}");
+    // Codex's own channel is down; GitHub's API has the release.
+    let fetch = FakeFetch::new()
+        .with(
+            format!("{CODEX_API}/tags/rust-v0.180.0"),
+            codex_release("0.180.0", &github_download, &package),
+        )
+        .with(github_download.clone(), package.clone());
+    let compat = TestCompat::tested("0.180.0");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    store.install(cli, None, &ctx).await.unwrap();
+    assert_eq!(store.receipt(cli, "0.180.0").unwrap().source, github_download);
+
+    // The channel answers but its download fails: GitHub's copy is used.
+    let (_dir, store) = new_store();
+    let own_download = format!("{CODEX_BASE}/releases/0.180.0/{CODEX_ASSET}");
+    let fetch = FakeFetch::new()
+        .with(
+            format!("{CODEX_BASE}/releases/0.180.0/release.json"),
+            codex_release("0.180.0", &own_download, &package),
+        )
+        .with(github_download.clone(), package);
+    let ctx = InstallContext {
+        fetch: &fetch,
+        ..ctx
+    };
+    let installed = store.install(cli, None, &ctx).await.unwrap();
+    assert_eq!(installed.version, "0.180.0");
+    let requests = fetch.requests();
+    assert!(requests.contains(&own_download));
+    assert!(requests.contains(&github_download));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_codex_package_missing_a_helper_switches_nothing() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Codex;
+    let package = codex_package("0.180.0", false);
+    let download = format!("{CODEX_BASE}/releases/0.180.0/{CODEX_ASSET}");
+    let fetch = FakeFetch::new()
+        .with(
+            format!("{CODEX_BASE}/releases/0.180.0/release.json"),
+            codex_release("0.180.0", &download, &package),
+        )
+        .with(download, package);
+    let compat = TestCompat::tested("0.180.0");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let err = store.install(cli, None, &ctx).await.unwrap_err();
+    assert!(
+        matches!(&err, StoreError::Unpack(reason) if reason.contains("codex-path/rg")),
+        "{err}"
+    );
+    assert!(store.installed_versions(cli).is_empty());
+    assert!(leftovers(&store, cli).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pi_unwraps_its_archive_folder() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Pi;
+    let pi = script_body(&version_line(cli, "1.11.0"));
+    let package = tar_gz(&[("pi/pi", pi.as_bytes(), 0o755)]);
+    let sums = format!(
+        "{}  pi-linux-x64.tar.gz\n{}  pi-darwin-arm64.tar.gz\n",
+        sha256_bytes(&package),
+        "0".repeat(64)
+    );
+    let fetch = FakeFetch::new()
+        .with(format!("{PI_RELEASES}/download/v1.11.0/SHA256SUMS"), sums)
+        .with(
+            format!("{PI_RELEASES}/download/v1.11.0/pi-linux-x64.tar.gz"),
+            package,
+        );
+    let compat = TestCompat::tested("1.11.0");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let installed = store.install(cli, None, &ctx).await.unwrap();
+    assert_eq!(
+        installed.executable,
+        store.cli_dir(cli).join("1.11.0").join("pi")
+    );
+    assert!(leftovers(&store, cli).is_empty());
+}
+
+#[tokio::test]
+async fn the_plan_says_what_an_install_will_do_without_downloading() {
+    let (_dir, store) = new_store();
+    let binary = claude_binary("2.1.400");
+    let fetch = claude_fetch("2.1.400", &binary, &binary);
+    let compat = TestCompat::tested("2.1.400");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let plan = store.install_plan(Cli::Claude, None, &ctx, None).await.unwrap();
+    assert_eq!(plan.route, InstallPlanRoute::ManagedDownload);
+    assert_eq!(plan.version, "2.1.400");
+    assert_eq!(plan.source, format!("{CLAUDE_BASE}/2.1.400/linux-x64/claude"));
+    assert_eq!(plan.size_bytes, Some(binary.len() as u64));
+    assert_eq!(
+        plan.directory,
+        store
+            .cli_dir(Cli::Claude)
+            .join("2.1.400")
+            .to_string_lossy()
+    );
+    assert!(plan.prerequisites.is_empty());
+    assert_eq!(
+        fetch.requests(),
+        vec![format!("{CLAUDE_BASE}/2.1.400/manifest.json")]
+    );
+    assert!(store.active(Cli::Claude).is_none());
+}
+
+#[tokio::test]
+async fn pi_on_musl_plans_the_npm_route_and_needs_node() {
+    let (_dir, store) = new_store();
+    let sums = format!(
+        "{}  pi-coding-agent-install-package.json\n{}  pi-coding-agent-install-package-lock.json\n",
+        "1".repeat(64),
+        "2".repeat(64)
+    );
+    let fetch =
+        FakeFetch::new().with(format!("{PI_RELEASES}/download/v1.11.0/SHA256SUMS"), sums);
+    let compat = TestCompat::tested("1.11.0");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64_musl(),
+        signature: None,
+        progress: &progress,
+    };
+    let plan = store.install_plan(Cli::Pi, None, &ctx, None).await.unwrap();
+    assert_eq!(plan.route, InstallPlanRoute::Npm);
+    assert_eq!(plan.source, "@earendil-works/pi-coding-agent@1.11.0");
+    // `npm install -g` isn't the same thing (it replaces the user's own Pi
+    // and skips the lockfile): no command is offered.
+    assert_eq!(plan.command, None);
+    assert_eq!(
+        plan.prerequisites,
+        vec![InstallPrerequisite {
+            name: "Node.js 22.19.0 or newer".to_owned(),
+            met: false,
+            fix: Some(ReadinessFix::InstallRuntime),
+        }]
+    );
+    let plan = store
+        .install_plan(Cli::Pi, None, &ctx, Some("v22.19.0"))
+        .await
+        .unwrap();
+    assert!(plan.prerequisites[0].met);
+    assert_eq!(plan.prerequisites[0].fix, None);
+    let plan = store
+        .install_plan(Cli::Pi, None, &ctx, Some("v20.11.1"))
+        .await
+        .unwrap();
+    assert!(!plan.prerequisites[0].met);
+}
+
+/// An old claude-agent-acp install under `prefix`, carrying `binary` as
+/// the SDK's Claude `version`.
+#[cfg(unix)]
+fn adapter_install(prefix: &Path, version: &str, binary: &str) -> PathBuf {
+    let adapter = prefix
+        .join("lib")
+        .join("node_modules")
+        .join("@agentclientprotocol")
+        .join("claude-agent-acp");
+    write_package(
+        &adapter,
+        json!({"name": "@agentclientprotocol/claude-agent-acp", "version": "0.117.1"}),
+    );
+    let modules = adapter.join("node_modules").join("@anthropic-ai");
+    write_package(
+        &modules.join("claude-agent-sdk"),
+        json!({
+            "name": "@anthropic-ai/claude-agent-sdk",
+            "version": "0.3.400",
+            "claudeCodeVersion": version,
+        }),
+    );
+    let platform_package = modules.join("claude-agent-sdk-linux-x64");
+    write_package(
+        &platform_package,
+        json!({"name": "@anthropic-ai/claude-agent-sdk-linux-x64", "version": "0.3.400"}),
+    );
+    let path = platform_package.join("claude");
+    crate::process::write_test_script(&path, binary);
+    path
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_old_adapter_s_claude_is_adopted_when_its_checksum_matches() {
+    let (dir, store) = new_store();
+    let binary = claude_binary("2.1.400");
+    let path = adapter_install(&dir.path().join("npm"), "2.1.400", &binary);
+    let found = claude_adapter_binaries(&[dir.path().join("npm")], linux_x64());
+    assert_eq!(
+        found,
+        vec![AdapterBinary {
+            path,
+            version: "2.1.400".to_owned(),
+        }]
+    );
+    // Only the manifest is fetched; the build is never downloaded.
+    let fetch = FakeFetch::new().with(
+        format!("{CLAUDE_BASE}/2.1.400/manifest.json"),
+        claude_manifest("2.1.400", binary.as_bytes(), OLD_RELEASE),
+    );
+    let compat = TestCompat::tested("2.1.400");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let installed = store.adopt_claude(&found[0], &ctx).await.unwrap();
+    assert_eq!(installed.version, "2.1.400");
+    assert_eq!(store.active(Cli::Claude).unwrap().version, "2.1.400");
+    assert_eq!(fetch.requests().len(), 1);
+    assert!(leftovers(&store, Cli::Claude).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_adapter_binary_that_differs_from_the_release_is_not_adopted() {
+    let (dir, store) = new_store();
+    let carried = claude_binary("2.1.400");
+    let published = claude_binary("2.1.500");
+    adapter_install(&dir.path().join("npm"), "2.1.400", &carried);
+    let found = claude_adapter_binaries(&[dir.path().join("npm")], linux_x64());
+    let fetch = FakeFetch::new().with(
+        format!("{CLAUDE_BASE}/2.1.400/manifest.json"),
+        claude_manifest("2.1.400", published.as_bytes(), OLD_RELEASE),
+    );
+    let compat = TestCompat::tested("2.1.400");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let err = store.adopt_claude(&found[0], &ctx).await.unwrap_err();
+    assert!(matches!(err, StoreError::Checksum { .. }), "{err}");
+    assert!(store.installed_versions(Cli::Claude).is_empty());
+    assert!(store.active(Cli::Claude).is_none());
+    assert!(leftovers(&store, Cli::Claude).is_empty());
+}
+
+/// Going back to an older version isn't undone by the next check.
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_upgrade_leaves_a_version_the_user_went_back_to() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    fake_install(&store, cli, "2.1.300");
+    fake_install(&store, cli, "2.1.400");
+    store.activate(cli, "2.1.400").unwrap();
+    let compat = TestCompat::default();
+    let progress = no_progress();
+    let binary = claude_binary("2.1.400");
+    let fetch = claude_fetch("2.1.400", &binary, &binary)
+        .with(format!("{CLAUDE_BASE}/latest"), "2.1.400\n");
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+
+    store.install(cli, Some("2.1.300"), &ctx).await.unwrap();
+    assert_eq!(store.active(cli).unwrap().version, "2.1.300");
+    assert!(matches!(
+        store.auto_upgrade(cli, &ctx, ClaudeChannel::Latest).await,
+        Ok(UpgradeDecision::HeldBack { version, .. }) if version == "2.1.400"
+    ));
+
+    // Chosen again, it is the active one as before.
+    store.install(cli, Some("2.1.400"), &ctx).await.unwrap();
+    assert_eq!(store.active(cli).unwrap().version, "2.1.400");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_upgrade_moves_to_a_released_version_and_remembers_a_failed_one() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    fake_install(&store, cli, "2.1.300");
+    store.activate(cli, "2.1.300").unwrap();
+    let compat = TestCompat::default();
+    let progress = no_progress();
+
+    // Released today: still waiting.
+    let fresh = FakeFetch::new()
+        .with(format!("{CLAUDE_BASE}/latest"), "2.1.400\n")
+        .with(
+            format!("{CLAUDE_BASE}/2.1.400/manifest.json"),
+            claude_manifest(
+                "2.1.400",
+                claude_binary("2.1.400").as_bytes(),
+                &Utc::now().to_rfc3339(),
+            ),
+        );
+    let decision = store
+        .check_auto_upgrade(cli, &fresh, &compat, ClaudeChannel::Latest)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&decision, UpgradeDecision::Soaking { version, .. } if version == "2.1.400"),
+        "{decision:?}"
+    );
+
+    // Out for long enough, but the build says another version: the install
+    // fails, nothing switches, and the version is held back from then on.
+    let wrong = claude_binary("2.1.401");
+    let broken_build = claude_fetch("2.1.400", &wrong, &wrong)
+        .with(format!("{CLAUDE_BASE}/latest"), "2.1.400\n");
+    let ctx = InstallContext {
+        fetch: &broken_build,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    assert!(store
+        .auto_upgrade(cli, &ctx, ClaudeChannel::Latest)
+        .await
+        .is_err());
+    assert_eq!(store.active(cli).unwrap().version, "2.1.300");
+    assert_eq!(store.failed_versions(cli), vec!["2.1.400"]);
+    assert_eq!(
+        store
+            .check_auto_upgrade(cli, &broken_build, &compat, ClaudeChannel::Latest)
+            .await
+            .unwrap(),
+        UpgradeDecision::HeldBack {
+            version: "2.1.400".to_owned(),
+            reason: HeldBackReason::FailedBefore,
+        }
+    );
+
+    // The next release installs and becomes active.
+    let binary = claude_binary("2.1.402");
+    let good = claude_fetch("2.1.402", &binary, &binary)
+        .with(format!("{CLAUDE_BASE}/latest"), "2.1.402\n");
+    let ctx = InstallContext {
+        fetch: &good,
+        ..ctx
+    };
+    assert_eq!(
+        store
+            .auto_upgrade(cli, &ctx, ClaudeChannel::Latest)
+            .await
+            .unwrap(),
+        UpgradeDecision::Upgrade {
+            from: "2.1.300".to_owned(),
+            to: "2.1.402".to_owned(),
+        }
+    );
+    assert_eq!(
+        store.active(cli).unwrap(),
+        ActivePointer {
+            version: "2.1.402".to_owned(),
+            previous: Some("2.1.300".to_owned()),
+        }
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_archive_link_out_of_the_package_is_refused_and_nothing_outside_changes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, store) = new_store();
+    let cli = Cli::Pi;
+    let victim = dir.path().join("outside").join("victim");
+    std::fs::create_dir_all(victim.parent().unwrap()).unwrap();
+    std::fs::write(&victim, "keep me").unwrap();
+    std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let absolute = victim.to_string_lossy().into_owned();
+    let real_pi = script_body(&version_line(cli, "1.11.0"));
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        // `pi/pi`, the entry, links to a file outside the store.
+        (
+            tar_gz_with_links(&[], &[("pi/pi", absolute.as_str())]),
+            "links outside",
+        ),
+        (
+            tar_gz_with_links(&[], &[("pi/pi", "../../../../../outside/victim")]),
+            "links outside",
+        ),
+        // Each link looks inside on its own; followed, they climb out to
+        // the victim.
+        (
+            tar_gz_with_links(
+                &[],
+                &[
+                    ("pi/u", ".."),
+                    ("pi/v", "u/.."),
+                    ("pi/w", "v/.."),
+                    ("pi/x", "w/.."),
+                    ("pi/y", "x/.."),
+                    ("pi/pi", "y/outside/victim"),
+                ],
+            ),
+            "links outside",
+        ),
+        // Inside, but the entry itself must not be a link.
+        (
+            tar_gz_with_links(
+                &[("pi/pi-real", real_pi.as_bytes(), 0o755)],
+                &[("pi/pi", "pi-real")],
+            ),
+            "is a link",
+        ),
+    ];
+    for (package, expected) in cases {
+        let sums = format!("{}  pi-linux-x64.tar.gz\n", sha256_bytes(&package));
+        let fetch = FakeFetch::new()
+            .with(format!("{PI_RELEASES}/download/v1.11.0/SHA256SUMS"), sums)
+            .with(
+                format!("{PI_RELEASES}/download/v1.11.0/pi-linux-x64.tar.gz"),
+                package,
+            );
+        let compat = TestCompat::tested("1.11.0");
+        let progress = no_progress();
+        let ctx = InstallContext {
+            fetch: &fetch,
+            compat: &compat,
+            platform: linux_x64(),
+            signature: None,
+            progress: &progress,
+        };
+        let err = store.install(cli, None, &ctx).await.unwrap_err();
+        assert!(
+            matches!(&err, StoreError::Unpack(reason) if reason.contains(expected)),
+            "{expected}: {err}"
+        );
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+        let mode = std::fs::metadata(&victim).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+        assert!(store.installed_versions(cli).is_empty());
+        assert!(store.active(cli).is_none());
+        assert!(leftovers(&store, cli).is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_installed_copy_that_changed_is_installed_again() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    let binary = claude_binary("2.1.400");
+    let fetch = claude_fetch("2.1.400", &binary, &binary);
+    let compat = TestCompat::tested("2.1.400");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let installed = store.install(cli, None, &ctx).await.unwrap();
+    let program = installed.executable;
+
+    // Changed in place (same size, other bytes).
+    std::fs::write(&program, claude_binary("2.1.401")).unwrap();
+    let downloads = fetch.requests().len();
+    let again = store.install(cli, None, &ctx).await.unwrap();
+    assert!(!again.already_present);
+    assert_eq!(std::fs::read_to_string(&program).unwrap(), binary);
+    assert!(fetch.requests().len() > downloads);
+
+    // No longer executable.
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let again = store.install(cli, None, &ctx).await.unwrap();
+    assert!(!again.already_present);
+    let mode = std::fs::metadata(&program).unwrap().permissions().mode();
+    assert_ne!(mode & 0o111, 0);
+
+    // Intact: used as it is, nothing fetched.
+    let requests = fetch.requests().len();
+    let again = store.install(cli, None, &ctx).await.unwrap();
+    assert!(again.already_present);
+    assert_eq!(fetch.requests().len(), requests);
+    assert_eq!(store.active(cli).unwrap().version, "2.1.400");
+    assert!(leftovers(&store, cli).is_empty());
+    assert_eq!(store.last_install_log(cli), None);
+}
+
+/// Auto-upgrade from 2.1.300 to 2.1.400 (out long enough), with `meanwhile`
+/// run while the build downloads.
+#[cfg(unix)]
+async fn upgrade_with(
+    store: &RuntimeStore,
+    meanwhile: &(dyn Fn() + Send + Sync),
+) -> UpgradeDecision {
+    let cli = Cli::Claude;
+    let binary = claude_binary("2.1.400");
+    let fetch = claude_fetch("2.1.400", &binary, &binary)
+        .with(format!("{CLAUDE_BASE}/latest"), "2.1.400\n");
+    let compat = TestCompat::default();
+    let once = Once::new();
+    let progress = |phase: InstallPhase| {
+        if matches!(phase, InstallPhase::Downloading { .. }) {
+            once.call_once(meanwhile);
+        }
+    };
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    store
+        .auto_upgrade(cli, &ctx, ClaudeChannel::Latest)
+        .await
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_upgrade_doesn_t_undo_an_activation_made_while_it_downloaded() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    fake_install(&store, cli, "2.1.300");
+    fake_install(&store, cli, "2.1.500");
+    store.activate(cli, "2.1.300").unwrap();
+    // Another upgrade (or the user) moves to a newer version meanwhile.
+    let decision = upgrade_with(&store, &|| {
+        store.activate(cli, "2.1.500").unwrap();
+    })
+    .await;
+    assert_eq!(
+        decision,
+        UpgradeDecision::HeldBack {
+            version: "2.1.400".to_owned(),
+            reason: HeldBackReason::ActiveChanged,
+        }
+    );
+    assert_eq!(store.active(cli).unwrap().version, "2.1.500");
+    assert!(store.receipt(cli, "2.1.400").is_none());
+    // Not a failure of 2.1.400: it stays eligible.
+    assert!(store.failed_versions(cli).is_empty());
+    assert!(leftovers(&store, cli).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_upgrade_doesn_t_undo_a_rollback_made_while_it_downloaded() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    fake_install(&store, cli, "2.1.300");
+    store.activate(cli, "2.1.300").unwrap();
+    // A concurrent upgrade to the same version lands, fails its first start
+    // and is rolled back, all before this one finishes.
+    let decision = upgrade_with(&store, &|| {
+        fake_install(&store, cli, "2.1.400");
+        store.activate(cli, "2.1.400").unwrap();
+        assert!(matches!(
+            store.report_start_failure(cli, "2.1.400").unwrap(),
+            StartFailure::RolledBack { .. }
+        ));
+    })
+    .await;
+    assert_eq!(
+        decision,
+        UpgradeDecision::HeldBack {
+            version: "2.1.400".to_owned(),
+            reason: HeldBackReason::FailedBefore,
+        }
+    );
+    assert_eq!(store.active(cli).unwrap().version, "2.1.300");
+    assert!(store.last_rollback(cli).is_some());
+    // The download wasn't committed over the failed copy.
+    assert_eq!(store.receipt(cli, "2.1.400").unwrap().source, "fixture");
+    assert!(leftovers(&store, cli).is_empty());
+}
+
+#[tokio::test]
+async fn versions_below_the_floor_are_refused_before_any_download() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    let fetch = FakeFetch::new();
+    let compat = TestCompat::tested("2.1.100");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let below = |err: &StoreError| {
+        matches!(err, StoreError::BelowFloor { floor, .. } if floor == "2.1.280")
+    };
+    let err = store.install(cli, None, &ctx).await.unwrap_err();
+    assert!(below(&err), "{err}");
+    let err = store.install(cli, Some("2.1.200"), &ctx).await.unwrap_err();
+    assert!(below(&err), "{err}");
+    let err = store
+        .install_plan(cli, Some("2.1.200"), &ctx, None)
+        .await
+        .unwrap_err();
+    assert!(below(&err), "{err}");
+    let old_adapter = AdapterBinary {
+        path: PathBuf::from("/nowhere/claude"),
+        version: "2.1.100".to_owned(),
+    };
+    let err = store.adopt_claude(&old_adapter, &ctx).await.unwrap_err();
+    assert!(below(&err), "{err}");
+    assert!(fetch.requests().is_empty());
+    assert!(store.installed_versions(cli).is_empty());
+}
+
+#[tokio::test]
+async fn the_newest_release_is_offered_when_an_install_would_take_it() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    let newest = |version: &str| {
+        FakeFetch::new()
+            .with(format!("{CLAUDE_BASE}/latest"), format!("{version}\n"))
+            .with(
+                format!("{CLAUDE_BASE}/{version}/manifest.json"),
+                claude_manifest(version, b"build", &Utc::now().to_rfc3339()),
+            )
+    };
+    let compat = TestCompat {
+        broken: vec![(cli, "2.1.402".to_owned())],
+        ..TestCompat::default()
+    };
+    // Just out, or outside auto-upgrade's range: the user may still take it.
+    // Broken or a pre-release: not offered.
+    for (version, offered) in [
+        ("2.1.400", true),
+        ("2.2.0", true),
+        ("2.1.402", false),
+        ("2.1.403-beta.1", false),
+    ] {
+        let latest = store
+            .latest_installable(cli, &newest(version), &compat, ClaudeChannel::Latest)
+            .await
+            .unwrap();
+        assert_eq!(latest.as_deref(), offered.then_some(version), "{version}");
+    }
+    assert!(store
+        .latest_installable(cli, &FakeFetch::new(), &compat, ClaudeChannel::Latest)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn an_update_for_the_user_s_own_copy_follows_the_upgrade_policy() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    let released = |version: &str, date: &str| {
+        FakeFetch::new()
+            .with(format!("{CLAUDE_BASE}/latest"), format!("{version}\n"))
+            .with(
+                format!("{CLAUDE_BASE}/{version}/manifest.json"),
+                claude_manifest(version, b"build", date),
+            )
+    };
+    let compat = TestCompat::default();
+    let channel = ClaudeChannel::Latest;
+    let out = released("2.1.400", OLD_RELEASE);
+    assert_eq!(
+        store
+            .available_update(cli, "2.1.300", &out, &compat, channel)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2.1.400")
+    );
+    // Up to date.
+    assert_eq!(
+        store
+            .available_update(cli, "2.1.400", &out, &compat, channel)
+            .await
+            .unwrap(),
+        None
+    );
+    // Out for less than 24 h.
+    let fresh = released("2.1.410", &Utc::now().to_rfc3339());
+    assert_eq!(
+        store
+            .available_update(cli, "2.1.300", &fresh, &compat, channel)
+            .await
+            .unwrap(),
+        None
+    );
+    // Marked broken.
+    let broken = TestCompat {
+        broken: vec![(cli, "2.1.400".to_owned())],
+        ..TestCompat::default()
+    };
+    assert_eq!(
+        store
+            .available_update(cli, "2.1.300", &out, &broken, channel)
+            .await
+            .unwrap(),
+        None
+    );
+    // Outside the range (Claude 2.1.x).
+    let next_minor = released("2.2.0", OLD_RELEASE);
+    assert_eq!(
+        store
+            .available_update(cli, "2.1.300", &next_minor, &compat, channel)
+            .await
+            .unwrap(),
+        None
+    );
+    // No managed copy was needed, none was made.
+    assert!(store.active(cli).is_none());
+    assert!(store.installed_versions(cli).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cached_copy_that_vanishes_while_it_is_checked_is_installed_normally() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    fake_install(&store, cli, "2.1.300");
+    store.activate(cli, "2.1.300").unwrap();
+    // Installed before but not active: the upgrade would reuse it.
+    fake_install(&store, cli, "2.1.400");
+    let binary = claude_binary("2.1.400");
+    let fetch = claude_fetch("2.1.400", &binary, &binary)
+        .with(format!("{CLAUDE_BASE}/latest"), "2.1.400\n");
+    let compat = TestCompat::default();
+    let once = Once::new();
+    // Hashed, but GC removes it before it is activated.
+    let progress = |phase: InstallPhase| {
+        if phase == InstallPhase::Activating {
+            once.call_once(|| {
+                store.gc(cli, &[]).unwrap();
+                let later = Utc::now() + chrono::TimeDelta::days(8);
+                let report = store.gc_at(cli, &[], later).unwrap();
+                assert_eq!(report.removed, vec!["2.1.400"]);
+            });
+        }
+    };
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let decision = store
+        .auto_upgrade(cli, &ctx, ClaudeChannel::Latest)
+        .await
+        .unwrap();
+    assert_eq!(
+        decision,
+        UpgradeDecision::Upgrade {
+            from: "2.1.300".to_owned(),
+            to: "2.1.400".to_owned(),
+        }
+    );
+    // Installed the normal way, from the release.
+    assert_eq!(store.active(cli).unwrap().version, "2.1.400");
+    assert_eq!(
+        store.receipt(cli, "2.1.400").unwrap().source,
+        format!("{CLAUDE_BASE}/2.1.400/linux-x64/claude")
+    );
+    assert!(store.failed_versions(cli).is_empty());
+    assert!(leftovers(&store, cli).is_empty());
+}
+
+#[tokio::test]
+async fn a_damaged_copy_in_use_is_reported_before_any_download() {
+    let (_dir, store) = new_store();
+    let cli = Cli::Claude;
+    let program = fake_install(&store, cli, "2.1.400");
+    store.activate(cli, "2.1.400").unwrap();
+    std::fs::write(&program, "changed").unwrap();
+    store.set_in_use(cli, &["2.1.400".to_owned()]);
+    let fetch = FakeFetch::new();
+    let compat = TestCompat::tested("2.1.400");
+    let progress = no_progress();
+    let ctx = InstallContext {
+        fetch: &fetch,
+        compat: &compat,
+        platform: linux_x64(),
+        signature: None,
+        progress: &progress,
+    };
+    let err = store.install(cli, None, &ctx).await.unwrap_err();
+    assert!(matches!(err, StoreError::InUse { .. }), "{err}");
+    assert!(fetch.requests().is_empty());
+    assert_eq!(std::fs::read_to_string(&program).unwrap(), "changed");
+}

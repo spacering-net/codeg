@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use super::claude::{ClaudeAdapter, MARKETPLACE};
 use super::{
-    codes, trimmed, CliVia, Detect, HostAdapter, HostCx, HostEnv, HostId, HostPlugin, HostRunner,
+    codes, trimmed, Detect, HostAdapter, HostCx, HostEnv, HostId, HostPlugin, HostRunner,
     ProcessRunner, RunError, SandboxRunner,
 };
 use crate::acp::opencode_config;
@@ -28,19 +28,18 @@ use crate::process::write_test_script;
 /// `$CLAUDE_CONFIG_DIR` (else `$HOME/.claude`). Its own state is in
 /// `<config>/.fake`; the files Codeg reads are written from it after every
 /// change. `FAKE_FAIL` (a `case` pattern over the arguments) makes a
-/// command fail; `FAKE_SLEEP` makes every command slow; `FAKE_VERSION` is
-/// what `--version` prints.
+/// command fail; `FAKE_SLEEP` makes every command slow but `--version`, which
+/// is asked before each operation; `FAKE_VERSION` is what `--version` prints.
 pub const FAKE_CLAUDE: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_LOG"
-[ "$1" = "--cli" ] && shift
 if [ -n "$FAKE_FAIL" ]; then
   case "$*" in $FAKE_FAIL) printf 'boom: %s\n' "$*" >&2; exit 3;; esac
 fi
-[ -n "$FAKE_SLEEP" ] && /bin/sleep "$FAKE_SLEEP"
 if [ "$1" = "--version" ]; then
   printf '%s (Claude Code)\n' "${FAKE_VERSION:-2.1.326}"
   exit 0
 fi
+[ -n "$FAKE_SLEEP" ] && /bin/sleep "$FAKE_SLEEP"
 die() { printf '\033[31m✘ %s\033[0m\n' "$1" >&2; exit 1; }
 [ "$1" = "plugin" ] || die "unknown command: $*"
 C="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
@@ -105,41 +104,15 @@ case "$2" in
 esac
 "#;
 
-const WRAPPER_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp";
 const NAME: &str = "superpowers";
 
-/// The wrapper as npm installs it under `<root>/npm` — Claude Code's SDK
-/// beside it (2.1.326) and [`FAKE_CLAUDE`] as its program. Returns
-/// `npm/bin/claude-agent-acp`, a link into the package.
-pub fn fake_claude_wrapper(root: &Path) -> PathBuf {
-    // The wrapper as npm installs it, with the SDK beside it.
-    let package = root.join("npm/lib/node_modules").join(WRAPPER_PACKAGE);
-    fs::create_dir_all(package.join("dist")).unwrap();
-    fs::write(
-        package.join("package.json"),
-        json!({ "name": WRAPPER_PACKAGE, "version": "0.109.0", "bin": { "claude-agent-acp": "dist/index.js" } })
-            .to_string(),
-    )
-    .unwrap();
-    write_test_script(&package.join("dist/index.js"), FAKE_CLAUDE);
-    let sdk = package.join("node_modules/@anthropic-ai/claude-agent-sdk");
-    fs::create_dir_all(&sdk).unwrap();
-    fs::write(
-        sdk.join("package.json"),
-        json!({ "name": "@anthropic-ai/claude-agent-sdk", "version": "0.3.326", "claudeCodeVersion": "2.1.326" })
-            .to_string(),
-    )
-    .unwrap();
-    let bin = root.join("npm/bin");
+/// [`FAKE_CLAUDE`] as `<root>/bin/claude`.
+pub fn fake_claude(root: &Path) -> PathBuf {
+    let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    let wrapper = bin.join("claude-agent-acp");
-    std::os::unix::fs::symlink(
-        "../lib/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
-        &wrapper,
-    )
-    .unwrap();
-
-    wrapper
+    let program = bin.join("claude");
+    write_test_script(&program, FAKE_CLAUDE);
+    program
 }
 
 struct Sandbox {
@@ -150,10 +123,8 @@ struct Sandbox {
     home: PathBuf,
     config: PathBuf,
     log: PathBuf,
-    /// `npm/bin/claude-agent-acp`, a link into the wrapper's package.
-    wrapper: PathBuf,
     /// `bin/claude`.
-    native: PathBuf,
+    claude: PathBuf,
     mcp_lock: PathBuf,
 }
 
@@ -166,19 +137,14 @@ fn sandbox() -> Sandbox {
     let config = home.join("claude-config");
     fs::create_dir_all(&config).unwrap();
 
-    let wrapper = fake_claude_wrapper(&root);
-
-    fs::create_dir_all(root.join("bin")).unwrap();
-    let native = root.join("bin/claude");
-    write_test_script(&native, FAKE_CLAUDE);
+    let claude = fake_claude(&root);
 
     Sandbox {
         ctx,
         home,
         config,
         log: root.join("argv.log"),
-        wrapper,
-        native,
+        claude,
         mcp_lock: root.join("locks/mcp.lock"),
         root,
         _dir: dir,
@@ -199,11 +165,14 @@ impl Sandbox {
         HostEnv::sandboxed(&self.home, &pairs)
     }
 
-    fn adapter(&self, wrapper: bool, native: bool) -> ClaudeAdapter {
+    fn adapter(&self) -> ClaudeAdapter {
+        self.adapter_with(Some(self.claude.clone()))
+    }
+
+    fn adapter_with(&self, program: Option<PathBuf>) -> ClaudeAdapter {
         ClaudeAdapter::sandboxed(
             Arc::new(SandboxRunner::new(&self.root)),
-            wrapper.then(|| self.wrapper.clone()),
-            native.then(|| self.native.clone()),
+            program,
             self.mcp_lock.clone(),
         )
     }
@@ -310,19 +279,14 @@ async fn detect(sandbox: &Sandbox, adapter: &ClaudeAdapter, env: &HostEnv) -> De
 #[tokio::test]
 async fn install_writes_the_marketplace_and_runs_the_two_commands() {
     let s = sandbox();
-    let adapter = s.adapter(true, true);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = adapter.detect(&env, &website_switches()).await;
     assert_eq!(adapter.host(), HostId::Claude);
     assert!(found.supported, "{found:?}");
     assert_eq!(found.version.as_ref().unwrap().to_string(), "2.1.326");
-    let cli = found.cli.clone().unwrap();
-    assert_eq!(cli.via, CliVia::Wrapper);
-    assert_eq!(cli.program, s.wrapper);
-    assert!(
-        s.take_log().is_empty(),
-        "the version came from the SDK package"
-    );
+    assert_eq!(found.cli.clone().unwrap().program, s.claude);
+    assert_eq!(s.take_log(), vec!["--version"]);
 
     s.stage(NAME, 4, Some(NAME));
     let n = name(NAME);
@@ -331,8 +295,8 @@ async fn install_writes_the_marketplace_and_runs_the_two_commands() {
         assert_eq!(
             s.take_log(),
             vec![
-                format!("--cli plugin marketplace add {}", s.root_text()),
-                "--cli plugin install superpowers@codeg-harness --scope user".to_string(),
+                format!("plugin marketplace add {}", s.root_text()),
+                "plugin install superpowers@codeg-harness --scope user".to_string(),
             ]
         );
         assert_eq!(
@@ -358,7 +322,7 @@ async fn install_writes_the_marketplace_and_runs_the_two_commands() {
 #[tokio::test]
 async fn installing_again_adds_the_marketplace_again_and_changes_nothing() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, Some(NAME));
@@ -372,8 +336,8 @@ async fn installing_again_adds_the_marketplace_again_and_changes_nothing() {
         assert_eq!(
             s.take_log(),
             vec![
-                format!("--cli plugin marketplace add {}", s.root_text()),
-                "--cli plugin install superpowers@codeg-harness --scope user".to_string(),
+                format!("plugin marketplace add {}", s.root_text()),
+                "plugin install superpowers@codeg-harness --scope user".to_string(),
             ]
         );
         assert_eq!(s.settings(), settings);
@@ -385,7 +349,7 @@ async fn installing_again_adds_the_marketplace_again_and_changes_nothing() {
 #[tokio::test]
 async fn an_update_only_rewrites_the_source() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, Some(NAME));
@@ -439,7 +403,7 @@ async fn an_update_only_rewrites_the_source() {
 #[tokio::test]
 async fn disable_and_enable_go_through_the_cli_and_may_be_repeated() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, Some(NAME));
@@ -450,7 +414,7 @@ async fn disable_and_enable_go_through_the_cli_and_may_be_repeated() {
         adapter.disable(&cx, &plugin(&n, 4)).await.unwrap();
         assert_eq!(
             s.take_log(),
-            vec!["--cli plugin disable superpowers@codeg-harness --scope user"]
+            vec!["plugin disable superpowers@codeg-harness --scope user"]
         );
         assert_eq!(
             s.settings()["enabledPlugins"]["superpowers@codeg-harness"],
@@ -490,7 +454,7 @@ async fn disable_and_enable_go_through_the_cli_and_may_be_repeated() {
 #[tokio::test]
 async fn uninstalling_the_last_plugin_removes_the_marketplace_and_the_cache() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, Some(NAME));
@@ -503,8 +467,8 @@ async fn uninstalling_the_last_plugin_removes_the_marketplace_and_the_cache() {
         assert_eq!(
             s.take_log(),
             vec![
-                "--cli plugin uninstall superpowers@codeg-harness --scope user".to_string(),
-                "--cli plugin marketplace remove codeg-harness".to_string(),
+                "plugin uninstall superpowers@codeg-harness --scope user".to_string(),
+                "plugin marketplace remove codeg-harness".to_string(),
             ]
         );
         assert!(!s.marketplace_path().exists());
@@ -537,7 +501,7 @@ async fn uninstalling_the_last_plugin_removes_the_marketplace_and_the_cache() {
 #[tokio::test]
 async fn uninstalling_one_of_two_keeps_the_marketplace() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage("alpha", 1, Some("alpha"));
@@ -551,7 +515,7 @@ async fn uninstalling_one_of_two_keeps_the_marketplace() {
         adapter.uninstall(&cx, &plugin(&alpha, 1)).await.unwrap();
         assert_eq!(
             s.take_log(),
-            vec!["--cli plugin uninstall alpha@codeg-harness --scope user"]
+            vec!["plugin uninstall alpha@codeg-harness --scope user"]
         );
         assert_eq!(
             s.marketplace()["plugins"],
@@ -566,7 +530,7 @@ async fn uninstalling_one_of_two_keeps_the_marketplace() {
 #[tokio::test]
 async fn a_failing_or_slow_command_is_a_reason() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[("FAKE_FAIL", "plugin install*")]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, Some(NAME));
@@ -610,9 +574,7 @@ async fn a_failing_or_slow_command_is_a_reason() {
     });
 
     // Past its time: stopped.
-    let slow = s
-        .adapter(true, false)
-        .with_timeout(Duration::from_millis(300));
+    let slow = s.adapter().with_timeout(Duration::from_millis(300));
     let env = s.env(&[("FAKE_SLEEP", "5")]);
     with_cx!(s, env, found, |cx| {
         let started = std::time::Instant::now();
@@ -628,18 +590,19 @@ async fn the_version_gate() {
     let s = sandbox();
     let switches = website_switches();
 
-    // The wrapper's SDK: read, nothing run.
-    let wrapper = s.adapter(true, true);
-    let found = wrapper.detect(&s.env(&[]), &switches).await;
+    // The version `claude` prints.
+    let claude = s.adapter();
+    let found = claude.detect(&s.env(&[]), &switches).await;
     assert!(found.supported);
-    assert!(s.take_log().is_empty());
+    assert_eq!(found.version.unwrap().to_string(), "2.1.326");
+    assert_eq!(s.take_log(), vec!["--version"]);
 
     // The switch off, or no switch at all.
     for config in [
         json!({}),
         json!({ "plugins": { "adapters": { "claude": { "enabled": false, "minVersion": null, "maxVersion": null } } } }),
     ] {
-        let found = wrapper
+        let found = claude
             .detect(&s.env(&[]), &AdapterSwitches::from_config(&config))
             .await;
         assert!(!found.supported);
@@ -654,32 +617,15 @@ async fn the_version_gate() {
     let capped = AdapterSwitches::from_config(&json!({
         "plugins": { "adapters": { "claude": { "enabled": true, "minVersion": null, "maxVersion": "2.1.300" } } }
     }));
-    let found = wrapper.detect(&s.env(&[]), &capped).await;
+    let found = claude.detect(&s.env(&[]), &capped).await;
     let why = found.why_not.unwrap();
     assert_eq!(why.code, codes::HOST_VERSION_UNSUPPORTED);
     assert_eq!(why.params["version"], "2.1.326");
 
-    // Another CLI named for the wrapper to run: asked through the wrapper.
-    let found = wrapper
-        .detect(
-            &s.env(&[
-                ("CLAUDE_CODE_EXECUTABLE", "/elsewhere/claude"),
-                ("FAKE_VERSION", "2.1.200"),
-            ]),
-            &switches,
-        )
-        .await;
-    assert_eq!(s.take_log(), vec!["--cli --version"]);
-    assert_eq!(found.version.unwrap().to_string(), "2.1.200");
-    assert!(found.supported);
-
-    // No wrapper: the native CLI, below the minimum.
-    let native = s.adapter(false, true);
-    let found = native
+    // Below the minimum.
+    let found = claude
         .detect(&s.env(&[("FAKE_VERSION", "2.1.100")]), &switches)
         .await;
-    assert_eq!(s.take_log(), vec!["--version"]);
-    assert_eq!(found.cli.as_ref().unwrap().via, CliVia::Native);
     assert!(!found.supported);
     assert_eq!(found.why_not.unwrap().code, codes::HOST_VERSION_UNSUPPORTED);
 
@@ -687,7 +633,7 @@ async fn the_version_gate() {
     let fresh = s.root.join("not-yet");
     let log = s.log.to_str().unwrap().to_string();
     let fresh_text = fresh.to_str().unwrap().to_string();
-    let found = native
+    let found = claude
         .detect(
             &HostEnv::sandboxed(
                 &fresh,
@@ -701,34 +647,21 @@ async fn the_version_gate() {
     s.take_log();
 
     // A version that cannot be read.
-    let found = native
+    let found = claude
         .detect(&s.env(&[("FAKE_VERSION", "nightly")]), &switches)
         .await;
     assert!(!found.supported);
     assert!(found.version.is_none());
     assert_eq!(found.why_not.unwrap().code, codes::HOST_VERSION_UNKNOWN);
-    let found = native
+    let found = claude
         .detect(&s.env(&[("FAKE_FAIL", "--version")]), &switches)
         .await;
     assert_eq!(found.why_not.unwrap().code, codes::HOST_VERSION_UNKNOWN);
     s.take_log();
 
-    // A wrapper whose SDK cannot be found: asked.
-    fs::remove_dir_all(
-        s.root
-            .join("npm/lib/node_modules")
-            .join(WRAPPER_PACKAGE)
-            .join("node_modules"),
-    )
-    .unwrap();
-    let found = wrapper
-        .detect(&s.env(&[("FAKE_VERSION", "2.1.190")]), &switches)
-        .await;
-    assert_eq!(s.take_log(), vec!["--cli --version"]);
-    assert_eq!(found.version.unwrap().to_string(), "2.1.190");
-
-    // Neither.
-    let found = s.adapter(false, false).detect(&s.env(&[]), &switches).await;
+    // Not installed: said so, nothing run.
+    let found = s.adapter_with(None).detect(&s.env(&[]), &switches).await;
+    assert!(s.take_log().is_empty());
     assert!(found.cli.is_none());
     assert!(!found.supported);
     assert_eq!(found.why_not.unwrap().code, codes::HOST_NOT_FOUND);
@@ -737,7 +670,7 @@ async fn the_version_gate() {
 #[tokio::test]
 async fn the_entry_is_named_by_the_plugin_s_claude_manifest() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     let n = name(NAME);
@@ -751,7 +684,7 @@ async fn the_entry_is_named_by_the_plugin_s_claude_manifest() {
         assert_eq!(adapter.install(&cx, &at_path).await.unwrap(), "sp-claude");
         assert_eq!(
             s.take_log()[1],
-            "--cli plugin install sp-claude@codeg-harness --scope user"
+            "plugin install sp-claude@codeg-harness --scope user"
         );
         assert_eq!(
             s.marketplace()["plugins"],
@@ -821,7 +754,7 @@ async fn the_entry_is_named_by_the_plugin_s_claude_manifest() {
 #[tokio::test]
 async fn the_default_config_folder_is_under_the_home() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let log = s.log.to_str().unwrap().to_string();
     // No CLAUDE_CONFIG_DIR: `.claude` in the home the host sees — the
     // agent's own HOME here, not Codeg's.
@@ -850,7 +783,7 @@ async fn the_default_config_folder_is_under_the_home() {
 #[tokio::test]
 async fn a_relative_config_folder_is_refused() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     s.stage(NAME, 4, Some(NAME));
     let n = name(NAME);
     let found = detect(&s, &adapter, &s.env(&[])).await;
@@ -888,7 +821,7 @@ async fn a_relative_config_folder_is_refused() {
 #[tokio::test]
 async fn a_lost_marketplace_file_never_takes_another_plugin_with_it() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage("alpha", 1, Some("alpha"));
@@ -907,7 +840,7 @@ async fn a_lost_marketplace_file_never_takes_another_plugin_with_it() {
         adapter.uninstall(&cx, &recorded).await.unwrap();
         assert_eq!(
             s.take_log(),
-            vec!["--cli plugin uninstall alpha@codeg-harness --scope user"]
+            vec!["plugin uninstall alpha@codeg-harness --scope user"]
         );
         assert!(!s.cache().join("alpha").exists());
         assert!(s.cache().join("beta/fake").is_dir());
@@ -920,7 +853,7 @@ async fn a_lost_marketplace_file_never_takes_another_plugin_with_it() {
 #[tokio::test]
 async fn verify_reports_a_marketplace_elsewhere_and_an_unreadable_one() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, Some(NAME));
@@ -966,7 +899,7 @@ async fn verify_reports_a_marketplace_elsewhere_and_an_unreadable_one() {
 #[tokio::test]
 async fn a_marketplace_folder_that_is_a_link_is_never_used() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, Some(NAME));

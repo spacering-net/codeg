@@ -44,11 +44,9 @@ const cachedSelectors = vi.hoisted(
 )
 vi.mock("@/contexts/acp-connections-context", () => {
   // One identity for the card's whole life, like the real provider's actions:
-  // the live-message sink effect depends on it.
+  // the transcript-view binding effect depends on it.
   const actions = {
-    registerLiveMessageSink: () => () => {},
-    answerQuestion: vi.fn(),
-    answerPlanApproval: vi.fn(),
+    bindTranscriptView: () => () => {},
     dismissSessionFailures: vi.fn(),
   }
   return {
@@ -60,22 +58,26 @@ vi.mock("@/contexts/acp-connections-context", () => {
 
 const lifecycle = vi.hoisted(() => ({
   conn: {} as Record<string, unknown>,
+  /** What the card last asked of its connection. */
+  options: null as { isActive: boolean } | null,
   handleSend: vi.fn(),
   handleSetConfigOption: vi.fn(),
 }))
 vi.mock("@/hooks/use-connection-lifecycle", () => ({
-  useConnectionLifecycle: () => ({
-    conn: lifecycle.conn,
-    modeLoading: false,
-    configOptionsLoading: false,
-    selectorsLoading: false,
-    autoConnectError: null,
-    handleFocus: vi.fn(),
-    handleSend: lifecycle.handleSend,
-    handleSetConfigOption: lifecycle.handleSetConfigOption,
-    handleCancel: vi.fn(),
-    handleRespondPermission: vi.fn(),
-  }),
+  useConnectionLifecycle: (options: { isActive: boolean }) => {
+    lifecycle.options = options
+    return {
+      conn: lifecycle.conn,
+      modeLoading: false,
+      configOptionsLoading: false,
+      selectorsLoading: false,
+      autoConnectError: null,
+      handleFocus: vi.fn(),
+      handleSend: lifecycle.handleSend,
+      handleSetConfigOption: lifecycle.handleSetConfigOption,
+      handleCancel: vi.fn(),
+    }
+  },
 }))
 
 vi.mock("@/hooks/use-conversation-detail", () => ({
@@ -104,6 +106,36 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/api", () => api)
 
+const accounts = vi.hoisted(() => ({ codexWork: "on" as "on" | "off" }))
+vi.mock("@/lib/api/agent-instances", () => ({
+  listAgentInstances: vi.fn(async () => [
+    { id: "codex", name: "", enabled: true },
+    {
+      id: "codex@work",
+      name: "Work",
+      enabled: accounts.codexWork === "on",
+    },
+  ]),
+}))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  subscribe: vi.fn(() => Promise.resolve(() => {})),
+  onTransportReconnect: () => null,
+}))
+
+// Tested on its own (composer-readiness.test.tsx): what it says is all the
+// card needs from it.
+const readiness = vi.hoisted(() => ({ blocked: false }))
+vi.mock("@/components/chat/composer/composer-readiness", () => ({
+  useComposerReadiness: () => ({
+    notice: null,
+    dialogs: null,
+    blocked: readiness.blocked,
+    signInForModels: undefined,
+  }),
+  useComposerTrustNotice: () => null,
+}))
+
 vi.mock("@/lib/notify", () => ({ notify: vi.fn() }))
 
 const prefs = vi.hoisted(() => ({
@@ -112,13 +144,26 @@ const prefs = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/selector-prefs-storage", () => prefs)
 
+import { refreshAgentInstances } from "@/components/agents/instance-picker"
 import { CanvasConversationSurface } from "@/components/canvas/canvas-conversation-surface"
 import { notify } from "@/lib/notify"
 import {
-  getTimelineTurns,
   resetConversationRuntimeStore,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
+import { selectTimelineView } from "@/stores/conversation-runtime/selectors"
+import {
+  resetDraftAccountsForTest,
+  setDraftAccount,
+} from "@/stores/draft-accounts-store"
+import {
+  resetUnsentPrompts,
+  selectUnsent,
+  useUnsentPromptsStore,
+} from "@/stores/unsent-prompts-store"
+
+const timelineOf = (conversationId: number) =>
+  selectTimelineView(useConversationRuntimeStore.getState(), conversationId)
 
 const CLAUDE_MODES = {
   current_mode_id: "default",
@@ -206,6 +251,12 @@ const draft: PromptDraft = {
   blocks: [{ type: "text", text: "hello" }],
   displayText: "hello",
 }
+
+beforeEach(() => {
+  readiness.blocked = false
+  resetDraftAccountsForTest()
+  resetUnsentPrompts()
+})
 
 describe("a draft card whose connection still belongs to the previous agent", () => {
   beforeEach(() => {
@@ -341,8 +392,131 @@ describe("a draft card whose connection still belongs to the previous agent", ()
       onSend(draft)
     })
 
-    expect(api.createConversation).toHaveBeenCalledWith(7, "codex", "hello")
+    expect(api.createConversation).toHaveBeenCalledWith(
+      7,
+      "codex",
+      "hello",
+      undefined
+    )
     expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("a draft card on an added account", () => {
+  beforeEach(() => {
+    shell.props = null
+    cachedSelectors.clear()
+    registry.agents = [agent("codex", "2.0.0")]
+    lifecycle.handleSend.mockReset()
+    api.createConversation.mockReset().mockResolvedValue(42)
+    api.createChatConversation
+      .mockReset()
+      .mockResolvedValue({ conversationId: 42, folderId: 9 })
+    api.createChatDir.mockReset().mockResolvedValue({ path: "/tmp/chat" })
+    resetConversationRuntimeStore()
+    setDraftAccount("canvas-draft-1", "codex@work")
+    lifecycle.conn = {
+      ...connection("codex", "connected"),
+      agentInstance: "codex@work",
+    }
+  })
+  afterEach(() => cleanup())
+
+  async function send() {
+    const onSend = shell.props?.onSend as (draft: PromptDraft) => void
+    await act(async () => {
+      onSend(draft)
+    })
+  }
+
+  it("names it on the row its first message creates", async () => {
+    renderDraftCard()
+    await send()
+    expect(api.createConversation).toHaveBeenCalledWith(
+      7,
+      "codex",
+      "hello",
+      "codex@work"
+    )
+  })
+
+  it("hands it to a host that creates the row itself", async () => {
+    const createDraftConversation = vi
+      .fn()
+      .mockResolvedValue({ conversationId: 42, folderId: 7 })
+    render(
+      <CanvasConversationSurface
+        contextKey="canvas-draft-1"
+        conversationId={null}
+        agentType="codex"
+        draftTarget={{ kind: "folder", folderId: 7, workingDir: "/tmp/proj" }}
+        createDraftConversation={createDraftConversation}
+        isActive
+      />
+    )
+    await send()
+    expect(createDraftConversation).toHaveBeenCalledWith(
+      "codex",
+      "hello",
+      "codex@work"
+    )
+    expect(api.createConversation).not.toHaveBeenCalled()
+  })
+
+  it("names it on a chat's row too", async () => {
+    render(
+      <CanvasConversationSurface
+        contextKey="canvas-draft-1"
+        conversationId={null}
+        agentType="codex"
+        draftTarget={{ kind: "chat" }}
+        isActive
+      />
+    )
+    await act(async () => {})
+    await send()
+    expect(api.createChatConversation).toHaveBeenCalledTimes(1)
+    expect(api.createChatConversation.mock.calls[0]?.[3]).toBe("codex@work")
+  })
+
+  it("waits for a connection on that account before it sends", async () => {
+    // Still the default account's, until the switch completes.
+    lifecycle.conn = connection("codex", "connected")
+    renderDraftCard()
+    expect(shell.props?.status).toBe("connecting")
+    await send()
+    expect(api.createConversation).not.toHaveBeenCalled()
+    expect(lifecycle.handleSend).not.toHaveBeenCalled()
+  })
+
+  it("holds the message when that account is turned off meanwhile", async () => {
+    renderDraftCard()
+    await act(async () => {})
+    expect(shell.props?.status).toBe("connected")
+
+    accounts.codexWork = "off"
+    try {
+      await act(() => refreshAgentInstances())
+      // Still its account, though the connection up is on it.
+      expect(agentPicker()?.account?.value).toBe("codex@work")
+      expect(shell.props?.status).toBe("disconnected")
+      expect(lifecycle.options?.isActive).toBe(false)
+      await send()
+      expect(api.createConversation).not.toHaveBeenCalled()
+      expect(lifecycle.handleSend).not.toHaveBeenCalled()
+    } finally {
+      accounts.codexWork = "on"
+      await act(() => refreshAgentInstances())
+    }
+    expect(shell.props?.status).toBe("connected")
+    expect(lifecycle.options?.isActive).toBe(true)
+  })
+
+  it("reads as disconnected when that account can't start", () => {
+    readiness.blocked = true
+    lifecycle.conn = connection("codex", "connected")
+    renderDraftCard()
+    expect(shell.props?.status).toBe("disconnected")
   })
 })
 
@@ -409,7 +583,7 @@ describe("a send the running turn turns away", () => {
 
     // Out of the transcript, since it was never delivered, without leaving the
     // session pinned to a persist that will never come...
-    expect(getTimelineTurns(5)).toHaveLength(0)
+    expect(timelineOf(5)).toHaveLength(0)
     expect(
       useConversationRuntimeStore.getState().byConversationId.get(5)?.syncState
     ).toBe("idle")
@@ -461,14 +635,26 @@ describe("a send the running turn turns away", () => {
     expect(shell.props?.injectContent).toEqual({ handBack: draft.blocks })
   })
 
-  it("leaves any other failed send to the error already raised for it", async () => {
+  it("keeps any other failed message over the composer, not in it", async () => {
     sendEndsIn("error")
     renderPinnedCard()
 
     await send(draft)
 
-    expect(getTimelineTurns(5)).toHaveLength(0)
+    expect(timelineOf(5)).toHaveLength(0)
     expect(shell.props?.injectContent).toBeNull()
     expect(notify).not.toHaveBeenCalled()
+    expect(selectUnsent(useUnsentPromptsStore.getState(), 5)).toEqual([
+      expect.objectContaining({
+        draft,
+        delivery: "not_sent",
+        reason: "payload too large",
+      }),
+    ])
+    // Its own notice says so: no toast on top.
+    expect(lifecycle.handleSend.mock.calls[0]?.[2]).toMatchObject({
+      showsSendFailure: true,
+    })
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
   })
 })

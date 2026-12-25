@@ -1538,19 +1538,25 @@ impl DelegationListener {
                 );
             }
         };
-        let (agent_type, assistant) = match &asked {
-            DelegationTarget::Agent(agent_type) => (*agent_type, None),
+        // A target runs on an agent instance: an agent target names it
+        // (`kind` or `kind@slug`), an assistant's is the one its work runs
+        // on. The broker refuses one that cannot run before it spawns
+        // anything.
+        let (instance, assistant) = match &asked {
+            DelegationTarget::Agent(instance) => (instance.clone(), None),
             DelegationTarget::Bot(uid) => match self.broker.resolve_bot(uid).await {
-                Some((agent_type, assistant)) => (agent_type, Some(assistant)),
+                Some((instance, assistant)) => (instance, Some(assistant)),
                 None => return self.assistant_not_found(uid).await,
             },
             DelegationTarget::Assistant(id) => {
                 match self.broker.resolve_legacy_assistant(*id).await {
-                    Some((agent_type, assistant)) => (agent_type, Some(assistant)),
+                    Some((instance, assistant)) => (instance, Some(assistant)),
                     None => return self.assistant_not_found(&id.to_string()).await,
                 }
             }
         };
+        let agent_type = instance.kind();
+        let agent_instance = (!instance.is_default()).then_some(instance);
         let task = match req.input.get("task").and_then(|v| v.as_str()) {
             Some(s) if !s.trim().is_empty() => s.to_string(),
             _ => {
@@ -1574,6 +1580,7 @@ impl DelegationListener {
             parent_conversation_id,
             parent_tool_use_id: req.parent_tool_use_id,
             agent_type,
+            agent_instance,
             task,
             working_dir,
             requested_working_dir,
@@ -2607,6 +2614,41 @@ mod tests {
         assert_eq!(report.error_code.as_deref(), Some("invalid_agent_type"));
     }
 
+    /// `agent_type` may name an added instance (`kind@slug`): the child runs
+    /// on it; a malformed one is refused like an unknown agent.
+    #[tokio::test]
+    async fn an_agent_type_naming_an_instance_runs_on_it() {
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        let mock = Arc::new(MockSpawner::new());
+        mock.queue_spawn(Ok("child-conn".into())).await;
+        mock.queue_send(Ok(42)).await;
+        let listener = make_listener(make_broker(mock.clone()).await, tokens, Some(1));
+        let report = listener
+            .process(make_request(json!({"agent_type": "codex@work", "task": "x"})).await)
+            .await;
+        assert_eq!(report.status, TaskStatus::Running);
+        assert_eq!(report.agent_type, Some(AgentType::Codex));
+        let spawn = mock.spawn_args.lock().await[0].clone();
+        assert_eq!(spawn.agent_type, AgentType::Codex);
+        assert_eq!(spawn.agent_instance.to_string(), "codex@work");
+
+        let report = listener
+            .process(make_request(json!({"agent_type": "codex@Work", "task": "x"})).await)
+            .await;
+        assert_eq!(report.error_code.as_deref(), Some("invalid_agent_type"));
+        assert!(report.message.unwrap().contains("codex@Work"));
+    }
+
     /// Full async round-trip through the listener: `delegate_to_agent` returns a
     /// Running ack, the lifecycle resolves the child via `complete_call`, and a
     /// follow-up `get_delegation_status` collects the Completed result.
@@ -2708,6 +2750,7 @@ mod tests {
                 parent_conversation_id: 1,
                 parent_tool_use_id: "pt-1".into(),
                 agent_type: AgentType::Codex,
+                agent_instance: None,
                 task: "do x".into(),
                 working_dir: None,
                 requested_working_dir: None,
@@ -2864,6 +2907,7 @@ mod tests {
                         parent_conversation_id: 1,
                         parent_tool_use_id: tool_use.into(),
                         agent_type: AgentType::Codex,
+                        agent_instance: None,
                         task: "do x".into(),
                         working_dir: None,
                         requested_working_dir: None,
@@ -2969,6 +3013,7 @@ mod tests {
                 parent_conversation_id: 1,
                 parent_tool_use_id: "pt-1".into(),
                 agent_type: AgentType::Codex,
+                agent_instance: None,
                 task: "do x".into(),
                 working_dir: None,
                 requested_working_dir: None,
@@ -3024,6 +3069,7 @@ mod tests {
                 parent_conversation_id: 1,
                 parent_tool_use_id: "pt-1".into(),
                 agent_type: AgentType::Codex,
+                agent_instance: None,
                 task: "do x".into(),
                 working_dir: None,
                 requested_working_dir: None,
@@ -3179,6 +3225,7 @@ mod tests {
                     parent_conversation_id: 1,
                     parent_tool_use_id: "pt-cancel".into(),
                     agent_type: AgentType::Codex,
+                    agent_instance: None,
                     task: "do x".into(),
                     working_dir: None,
                     requested_working_dir: None,
@@ -3245,6 +3292,7 @@ mod tests {
                     child_conversation_id: 42,
                     status: Ts::Canceled,
                     agent_type: AgentType::Codex,
+                    agent_instance: None,
                     parent_id: Some(1),
                     parent_tool_use_id: Some("pt-orig".into()),
                     external_id: Some("ext-1".into()),
@@ -4824,6 +4872,7 @@ mod tests {
             name: name.into(),
             persona: format!("{name} description"),
             agent_type: AgentType::Codex,
+            agent_instance: None,
             agent_options: crate::acp::delegation::types::AgentDelegationDefaults {
                 mode_id: None,
                 config_values: [("model".to_string(), "gpt-5.5".to_string())].into(),
@@ -4933,6 +4982,121 @@ mod tests {
         assert_eq!(ack["bot"], "u-8");
         assert_eq!(ack["assistant_name"], "Writer");
         assert_eq!(mock.spawn_args.lock().await[0].agent_type, AgentType::Codex);
+    }
+
+    /// Refuses the listed agent instances, the way the database lookup does
+    /// one switched off in settings.
+    struct RefusedInstances(Vec<&'static str>);
+
+    #[async_trait]
+    impl crate::acp::delegation::broker::ChildStatusLookup for RefusedInstances {
+        async fn find_by_call_id(
+            &self,
+            _call_id: &str,
+        ) -> Option<crate::acp::delegation::broker::ChildStatusRecord> {
+            None
+        }
+        async fn instance_refusal(
+            &self,
+            instance: &codeg_protocol::agent::AgentInstanceId,
+        ) -> Option<String> {
+            let raw = instance.to_string();
+            self.0
+                .contains(&raw.as_str())
+                .then(|| format!("the account {raw} is disabled in settings"))
+        }
+    }
+
+    /// [`assistant_listener`]'s two assistants, their work on the added
+    /// account `codex@x`, with the `refused` instances switched off.
+    async fn instance_assistant_listener(
+        mock: Arc<MockSpawner>,
+        refused: Vec<&'static str>,
+    ) -> Arc<DelegationListener> {
+        let on_x = |mut a: crate::acp::delegation::assistants::DelegatableAssistant| {
+            a.agent_instance = Some("codex@x".parse().expect("a valid id"));
+            a
+        };
+        let broker = Arc::new(
+            DelegationBroker::new(
+                mock as Arc<dyn ConnectionSpawner>,
+                Arc::new(AlwaysRootLookup) as Arc<dyn ConversationDepthLookup>,
+            )
+            .with_assistants(Arc::new(StubAssistants(vec![
+                on_x(assistant_info(7, "Reviewer", Some(3))),
+                on_x(assistant_info(8, "Writer", None)),
+            ])))
+            .with_status_lookup(Arc::new(RefusedInstances(refused))
+                as Arc<dyn crate::acp::delegation::broker::ChildStatusLookup>),
+        );
+        broker
+            .set_config(DelegationConfig {
+                enabled: true,
+                ..DelegationConfig::default()
+            })
+            .await;
+        let tokens = Arc::new(TokenRegistry::default());
+        tokens
+            .register(
+                "tok".into(),
+                TokenEntry {
+                    agent_hosts_tools: false,
+                    parent_connection_id: "parent-conn".into(),
+                    working_dir: PathBuf::from("/tmp"),
+                },
+            )
+            .await;
+        make_listener(broker, tokens, Some(1))
+    }
+
+    /// By uid and by an old link's `assistant_id` alike, an assistant's child
+    /// runs on the account its work runs on, and its row is written there.
+    #[tokio::test]
+    async fn an_assistant_call_runs_on_the_instance_its_work_runs_on() {
+        for input in [
+            json!({"bot": "u-8", "task": "write"}),
+            json!({"assistant_id": 3, "task": "review"}),
+        ] {
+            let mock = Arc::new(MockSpawner::new());
+            mock.queue_spawn(Ok("child-1".into())).await;
+            mock.queue_send(Ok(42)).await;
+            let listener = instance_assistant_listener(mock.clone(), Vec::new()).await;
+            let ack = serve(listener, call(input.clone())).await;
+            assert_eq!(ack["status"], "running", "{input}: {ack}");
+            let spawn = mock.spawn_args.lock().await[0].clone();
+            assert_eq!(spawn.agent_type, AgentType::Codex, "{input}");
+            assert_eq!(spawn.agent_instance.to_string(), "codex@x", "{input}");
+            let send = mock.send_args.lock().await[0].clone();
+            assert_eq!(
+                send.link.agent_instance.map(|id| id.to_string()).as_deref(),
+                Some("codex@x"),
+                "{input}"
+            );
+        }
+    }
+
+    /// An assistant whose work's account is switched off is refused — by
+    /// uid and by an old link alike — before anything spawns, never run on
+    /// the agent's default account instead.
+    #[tokio::test]
+    async fn an_assistant_on_a_switched_off_account_is_refused_in_both_forms() {
+        for input in [
+            json!({"bot": "u-8", "task": "write"}),
+            json!({"assistant_id": 3, "task": "review"}),
+        ] {
+            let mock = Arc::new(MockSpawner::new());
+            let listener = instance_assistant_listener(mock.clone(), vec!["codex@x"]).await;
+            let refusal = serve(listener, call(input.clone())).await;
+            assert_eq!(refusal["status"], "failed", "{input}: {refusal}");
+            assert_eq!(refusal["error_code"], "spawn_failed", "{input}");
+            let message = refusal["message"].as_str().unwrap();
+            assert!(
+                message.contains("codex@x") && message.contains("disabled"),
+                "{input}: {message}"
+            );
+            assert!(mock.spawn_args.lock().await.is_empty(), "{input}: nothing spawned");
+            assert!(mock.send_args.lock().await.is_empty(), "{input}: no child row");
+        }
     }
 
     #[tokio::test]

@@ -53,6 +53,10 @@ pub struct Model {
     /// concurrently) is tolerated: the sidebar falls the folder back to top
     /// level. See `super::folder_group`.
     pub group_id: Option<i32>,
+    /// The instance of `default_agent_type` new conversations here start on
+    /// (`<agent_type>@<slug>`); `None` = its default instance. See
+    /// `m20261222_000001_agent_instances`.
+    pub default_agent_instance: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

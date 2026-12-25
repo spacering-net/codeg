@@ -1118,6 +1118,17 @@ const ACCESS_TABLES: &[&str] = &[
 /// and region (`relay_srn_*`).
 const ACCESS_METADATA_PREFIXES: &[&str] = &["web_service_", "relay_srn_"];
 
+/// `app_metadata` keys about this computer itself, carried with the access
+/// settings: where its onboarding stands, and which program each agent runs
+/// (paths on this disk). A key this computer has no value for is dropped from
+/// the restored database, so what the backup's computer decided never applies
+/// here: onboarding classifies the database again, and the programs are
+/// detected.
+const COMPUTER_METADATA_KEYS: &[&str] = &[
+    crate::db::service::onboarding_service::ONBOARDING_STATE_KEY,
+    crate::readiness::BINARY_SETTINGS_KEY,
+];
+
 /// `tokens.json` entries carried the same way (codeg-server; the desktop keeps
 /// them in the OS keychain, which a restore leaves alone): the relay identity
 /// the paired devices know, the push key their subscriptions are bound to,
@@ -1127,12 +1138,12 @@ const ACCESS_SECRET_PREFIX: &str = "secret:relay-";
 /// The first bytes of every SQLite database file.
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
-/// This computer's access state, as read before the restore replaced the
-/// database and the secret store.
+/// This computer's access state and [`COMPUTER_METADATA_KEYS`], as read
+/// before the restore replaced the database and the secret store.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct AccessState {
-    /// The rows of each access table the database had, and its access keys
-    /// of `app_metadata` under that name.
+    /// The rows of each access table the database had, and its keys of
+    /// `app_metadata` that are kept, under that name.
     tables: std::collections::BTreeMap<String, AccessRows>,
     /// The access entries of the secret store; empty without one.
     secrets: std::collections::BTreeMap<String, String>,
@@ -1356,13 +1367,28 @@ fn table_columns(conn: &rusqlite::Connection, table: &str) -> rusqlite::Result<V
     names.collect()
 }
 
-/// `WHERE` condition matching the access keys of `app_metadata`, over the
-/// parameters [`ACCESS_METADATA_PREFIXES`].
-fn access_metadata_filter() -> String {
-    (1..=ACCESS_METADATA_PREFIXES.len())
-        .map(|n| format!("substr(key, 1, length(?{n})) = ?{n}"))
+/// `WHERE` condition matching the `app_metadata` keys a restore keeps this
+/// computer's values of, over the parameters [`kept_metadata_params`].
+fn kept_metadata_filter() -> String {
+    let prefixes = ACCESS_METADATA_PREFIXES.len();
+    let all = prefixes + COMPUTER_METADATA_KEYS.len();
+    (1..=all)
+        .map(|n| {
+            if n <= prefixes {
+                format!("substr(key, 1, length(?{n})) = ?{n}")
+            } else {
+                format!("key = ?{n}")
+            }
+        })
         .collect::<Vec<_>>()
         .join(" OR ")
+}
+
+fn kept_metadata_params() -> impl Iterator<Item = &'static str> {
+    ACCESS_METADATA_PREFIXES
+        .iter()
+        .chain(COMPUTER_METADATA_KEYS)
+        .copied()
 }
 
 fn select_rows<P: rusqlite::Params>(
@@ -1416,14 +1442,11 @@ fn read_access_tables(db: &Path, state: &mut AccessState) -> rusqlite::Result<()
         }
     }
     if table_exists(&conn, "app_metadata")? {
-        let sql = format!(
-            "SELECT * FROM app_metadata WHERE {}",
-            access_metadata_filter()
-        );
+        let sql = format!("SELECT * FROM app_metadata WHERE {}", kept_metadata_filter());
         let rows = select_rows(
             &conn,
             &sql,
-            rusqlite::params_from_iter(ACCESS_METADATA_PREFIXES),
+            rusqlite::params_from_iter(kept_metadata_params()),
         )?;
         state.tables.insert("app_metadata".to_string(), rows);
     }
@@ -1447,8 +1470,8 @@ fn write_access_rows(db: &Path, state: &AccessState) -> rusqlite::Result<()> {
     let has_metadata = table_exists(&tx, "app_metadata")?;
     if has_metadata {
         tx.execute(
-            &format!("DELETE FROM app_metadata WHERE {}", access_metadata_filter()),
-            rusqlite::params_from_iter(ACCESS_METADATA_PREFIXES),
+            &format!("DELETE FROM app_metadata WHERE {}", kept_metadata_filter()),
+            rusqlite::params_from_iter(kept_metadata_params()),
         )?;
     }
     // This computer's, parents first.
@@ -2484,6 +2507,53 @@ mod tests {
         );
         // Nothing left to do at the next start.
         finish_restored_access(data_dir).unwrap();
+    }
+
+    /// Onboarding and the agents' programs are this computer's: its values
+    /// stay, and a value only the backup has is dropped, not taken over.
+    #[test]
+    fn a_restore_takes_no_onboarding_or_agent_programs_from_the_backup() {
+        for (live, expected) in [
+            (
+                &[
+                    ("onboarding_state", "here"),
+                    ("agent_binary_settings", "here"),
+                    ("agents.auto_switch_on_limit", "false"),
+                ][..],
+                &[
+                    "agent_binary_settings=here",
+                    "agents.auto_switch_on_limit=true",
+                    "onboarding_state=here",
+                ][..],
+            ),
+            (&[][..], &["agents.auto_switch_on_limit=true"][..]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let data_dir = dir.path();
+            let live_db = data_dir.join(crate::db::database_file_name());
+            access_db(&live_db, "kept", live);
+            let staging = data_dir.join(STAGING_DIR).join("op1");
+            access_db(
+                &staging.join(DB_STAGING_DIR).join(DB_STAGING_NAME),
+                "removed-since",
+                &[
+                    ("onboarding_state", "there"),
+                    ("agent_binary_settings", "there"),
+                    ("agents.auto_switch_on_limit", "true"),
+                ],
+            );
+            write_marker(data_dir, &staging, &[]);
+            let roots = LiveRoots::rooted_at(&dir.path().join("live"));
+            apply_pending_restore_with_paths(data_dir, &roots).unwrap();
+            finish_restored_access(data_dir).unwrap();
+            assert_eq!(
+                strings(
+                    &live_db,
+                    "SELECT key || '=' || value FROM app_metadata ORDER BY key"
+                ),
+                expected
+            );
+        }
     }
 
     /// A backup from before relay access existed has none of its tables. The

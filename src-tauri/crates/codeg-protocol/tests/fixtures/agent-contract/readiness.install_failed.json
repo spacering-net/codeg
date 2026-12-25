@@ -1,0 +1,7 @@
+{
+  "instance": "gemini",
+  "launch": { "type": "blocked", "reason": "needs_runtime" },
+  "auth": "unknown",
+  "install": { "type": "failed", "log": "npm ERR! node: not found" },
+  "fix": "install_runtime"
+}

@@ -1,0 +1,211 @@
+import { act, cleanup, render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { NextIntlClientProvider } from "next-intl"
+import type { ReactNode } from "react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
+import enMessages from "@/i18n/messages/en.json"
+import type { TranscriptSnapshot } from "@/lib/agent-contract"
+import type { MessageTurn, PromptDraft } from "@/lib/types"
+import {
+  resetConversationRuntimeStore,
+  transcriptFromSnapshot,
+  useConversationRuntimeStore,
+} from "@/stores/conversation-runtime-store"
+import {
+  addUnsentPrompt,
+  resetUnsentPrompts,
+  selectSent,
+  selectUnsent,
+  useUnsentPromptsStore,
+} from "@/stores/unsent-prompts-store"
+
+import {
+  trackPromptSend,
+  UnsentPromptList,
+  useUnsentPrompts,
+} from "./unsent-prompts"
+
+const ROW = 5
+const RUNTIME = -1
+const OP = "op-1"
+const draft: PromptDraft = {
+  blocks: [{ type: "text", text: "fix it" }],
+  displayText: "fix it",
+}
+const onSend = vi.fn()
+
+const runtime = () => useConversationRuntimeStore.getState()
+const optimistic = () =>
+  runtime().byConversationId.get(RUNTIME)?.optimisticTurns ?? []
+const unsent = () => selectUnsent(useUnsentPromptsStore.getState(), ROW)
+
+function Surface({ canSend = true }: { canSend?: boolean }) {
+  const prompts = useUnsentPrompts(ROW, RUNTIME)
+  return (
+    <UnsentPromptList
+      conversationId={ROW}
+      prompts={prompts}
+      canSend={canSend}
+      onSend={onSend}
+    />
+  )
+}
+
+function wrap(node: ReactNode) {
+  return (
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      {node}
+    </NextIntlClientProvider>
+  )
+}
+
+function show(snapshot: Partial<TranscriptSnapshot>) {
+  act(() => {
+    runtime().actions.setTranscript(
+      RUNTIME,
+      transcriptFromSnapshot({ seq: 1, session: {}, ...snapshot }, "conn-1")
+    )
+  })
+}
+
+/** Puts the message in the conversation, as a surface does before a send. */
+function track() {
+  const turn: MessageTurn = {
+    id: OP,
+    role: "user",
+    blocks: [{ type: "text", text: "fix it" }],
+    timestamp: "2026-12-24T10:00:00Z",
+  }
+  act(() => runtime().actions.appendOptimisticTurn(RUNTIME, turn, OP))
+  return trackPromptSend(
+    { conversationId: ROW, runtimeConversationId: RUNTIME },
+    { opId: OP, draft, modeId: "plan" }
+  )
+}
+
+const FAILED_TURN = {
+  turn_id: "t1",
+  attempt: 1,
+  stop_reason: "error",
+  failure: { class: "transport", message: "the agent went away" },
+} as const
+
+beforeEach(() => {
+  onSend.mockReset()
+  resetUnsentPrompts()
+  resetConversationRuntimeStore()
+})
+afterEach(() => cleanup())
+
+describe("a message that didn't reach the agent", () => {
+  it.each([
+    ["on the desktop", (node: ReactNode) => node],
+    [
+      "on the phone",
+      (node: ReactNode) => <MobileUiProvider>{node}</MobileUiProvider>,
+    ],
+  ])("stays, and goes again only when asked, %s", async (_where, around) => {
+    const user = userEvent.setup()
+    render(wrap(around(<Surface />)))
+    expect(screen.queryByRole("list")).toBeNull()
+    const send = track()
+    act(() => {
+      send.onDispatch()
+      send.failed({ code: "task_execution_failed", message: "refused" })
+    })
+    const item = screen.getByRole("listitem")
+    expect(item).toHaveAttribute("data-delivery", "not_sent")
+    expect(item).toHaveTextContent("Not sent")
+    expect(item).toHaveTextContent("fix it")
+    expect(item).toHaveTextContent("refused")
+    expect(onSend).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole("button", { name: "Send again" }))
+    expect(onSend).toHaveBeenCalledExactlyOnceWith(draft, "plan")
+    expect(screen.queryByRole("list")).toBeNull()
+  })
+
+  it("can be dropped", async () => {
+    const user = userEvent.setup()
+    render(wrap(<Surface />))
+    act(() => track().failed(new Error("no connection")))
+    await user.click(screen.getByRole("button", { name: "Dismiss" }))
+    expect(unsent()).toHaveLength(0)
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it("waits for the agent before it can go again", () => {
+    render(wrap(<Surface canSend={false} />))
+    act(() => track().failed(new Error("no connection")))
+    expect(screen.getByRole("button", { name: "Send again" })).toBeDisabled()
+  })
+})
+
+describe("a message whose fate is unknown", () => {
+  it("is said to maybe not have arrived when its answer was lost", () => {
+    render(wrap(<Surface />))
+    const send = track()
+    act(() => {
+      send.onDispatch()
+      send.failed(new TypeError("Failed to fetch"))
+    })
+    const item = screen.getByRole("listitem")
+    expect(item).toHaveAttribute("data-delivery", "unconfirmed")
+    expect(item).toHaveTextContent("This message may not have arrived")
+  })
+
+  it("is listed when its turn failed without it, never sent by itself", () => {
+    render(wrap(<Surface />))
+    act(() => track().onDispatch())
+    expect(screen.queryByRole("list")).toBeNull()
+    show({ turns: [FAILED_TURN] })
+    const item = screen.getByRole("listitem")
+    expect(item).toHaveAttribute("data-delivery", "unconfirmed")
+    expect(item).toHaveTextContent("the agent went away")
+    // One place only: it no longer reads as sent in the conversation.
+    expect(optimistic()).toHaveLength(0)
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it("leaves the list when it turns up after all", () => {
+    act(() =>
+      addUnsentPrompt(ROW, {
+        opId: OP,
+        draft,
+        modeId: null,
+        delivery: "unconfirmed",
+        reason: null,
+      })
+    )
+    render(wrap(<Surface />))
+    expect(screen.getByRole("listitem")).toBeInTheDocument()
+    show({
+      turns: [{ turn_id: "t1", attempt: 1 }],
+      items: [
+        {
+          id: "u1",
+          turn_id: "t1",
+          status: "completed",
+          type: "user_message",
+          source: "prompt",
+          content: [{ type: "text", text: "fix it" }],
+          op_id: OP,
+        },
+      ],
+    })
+    expect(screen.queryByRole("list")).toBeNull()
+  })
+})
+
+it("stops watching a message that arrived", () => {
+  render(wrap(<Surface />))
+  act(() => track().onDispatch())
+  const watched = () => selectSent(useUnsentPromptsStore.getState(), ROW)
+  expect(watched()).toHaveLength(1)
+  // What the runtime store does on delivery, and a surface on a bounce.
+  act(() => runtime().actions.removeOptimisticTurn(RUNTIME, OP))
+  expect(watched()).toHaveLength(0)
+  expect(unsent()).toHaveLength(0)
+})

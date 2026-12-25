@@ -1,0 +1,13 @@
+source resume F model gpt-6.3-astra provider codeg
+source thread/read F includeTurns 2
+read-only thread/read F includeTurns (before resume) 0
+read-only resume F ok model gpt-6.3-astra
+read-only F turns/list ['01a29863-eb35-7f63-ab25-98a314f07a1b']
+read-only thread/read F includeTurns (after resume) 1
+parent-first resume P ok
+parent-first P turns 1
+parent-first thread/read F includeTurns (before resume) 1
+parent-first resume F ok model gpt-6.3-astra
+parent-first F turns/list ['01a29863-eb35-7f63-ab25-98a314f07a1b', '01a29863-d7bd-7160-a6ad-332defea178d']
+parent-first thread/read F includeTurns (after resume) 2
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-36-49-01a29863-d733-7eb2-8df5-e2cb0054e462.jsonl', 'sessions/2026/12/21/rollout-2026-12-21T19-36-54-01a29863-eb18-73d1-afae-1a1087c41339.jsonl']

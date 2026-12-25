@@ -3,6 +3,7 @@
 import { useCallback, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { AgentIcon } from "@/components/agent-icon"
+import type { ComposerAccountPicker } from "@/components/chat/composer/composer-account"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { useRovingFocus } from "@/hooks/use-roving-focus"
@@ -26,6 +27,11 @@ export interface ComposerAgentPicker {
   onOpenAgentsSettings?: () => void
   /** Offered beside the error when there is something to diagnose. */
   onDiagnose?: () => void
+  /** Which of the agent's accounts it runs on: the chip beside the settings,
+   *  there once the agent has two. */
+  account?: ComposerAccountPicker
+  /** The agent is signed out, so it lists no models: opens its sign-in. */
+  signInForModels?: () => void
 }
 
 /**

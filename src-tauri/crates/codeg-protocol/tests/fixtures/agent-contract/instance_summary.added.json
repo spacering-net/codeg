@@ -1,0 +1,8 @@
+{
+  "id": "codex@work",
+  "name": "Work",
+  "color": "#3b82f6",
+  "enabled": true,
+  "use_as_backup": true,
+  "account_mode": "share_history"
+}

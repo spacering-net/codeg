@@ -72,6 +72,7 @@ impl Agent {
                 AcpEvent::ContentDelta {
                     text: answer,
                     parent_tool_use_id: None,
+                    message_id: None,
                 },
                 AcpEvent::TurnComplete {
                     origin: TurnCompletionOrigin::Prompt,
@@ -336,6 +337,7 @@ fn polish_settings(consented: Option<&str>) -> PolishSettings {
         enabled: true,
         agent: Some(AssistantAgentConfig {
             agent_type: AgentType::ClaudeCode,
+            agent_instance: None,
             agent_options: AgentDelegationDefaults::default(),
             label_snapshot: AssistantLabelSnapshot {
                 agent: "Claude Code".to_string(),
@@ -358,6 +360,7 @@ fn only_the_agent_the_user_agreed_to_is_used() {
     for settings in [
         polish_settings(None),
         polish_settings(Some("codex")),
+        polish_settings(Some("claude_code@work")),
         PolishSettings {
             enabled: false,
             ..agreed.clone()

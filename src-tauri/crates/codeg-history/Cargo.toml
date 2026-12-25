@@ -14,6 +14,8 @@ test-utils = []
 
 [dependencies]
 codeg-base = { workspace = true }
+# Move rows (`conversation_instance_move`) folded into history segments.
+codeg-db-schema = { workspace = true }
 codeg-protocol = { workspace = true }
 # Tool-call content and prompt blocks on the ACP wire (`acp::connection`).
 agent-client-protocol = { workspace = true }

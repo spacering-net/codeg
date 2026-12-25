@@ -1,0 +1,7 @@
+{
+  "id": "seg0:msg:1:think",
+  "turn_id": "turn-1",
+  "status": "completed",
+  "type": "reasoning",
+  "text": "Check the loader first."
+}

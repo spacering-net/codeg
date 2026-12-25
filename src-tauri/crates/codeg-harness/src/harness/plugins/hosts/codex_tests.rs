@@ -15,35 +15,30 @@ use serde_json::{json, Value};
 
 use super::codex::{CodexAdapter, MARKETPLACE};
 use super::{
-    codes, CliVia, Detect, HookTrustState, HostAdapter, HostCx, HostEnv, HostId, HostPlugin,
-    SandboxRunner,
+    codes, Detect, HookTrustState, HostAdapter, HostCx, HostEnv, HostId, HostPlugin, SandboxRunner,
 };
 use crate::harness::plugins::ctx::{InstallName, PluginsCtx};
 use crate::harness::plugins::switches::AdapterSwitches;
 use crate::process::write_test_script;
 
 /// Codex's plugin commands as 0.166.0 answers them, on `$CODEX_HOME` (else
-/// `$HOME/.codex`). Run as the wrapper (`cli …`, whose `--version` is the
-/// wrapper's own) or as a native `codex`. `FAKE_FAIL` (a `case` pattern over
-/// the arguments) makes a command fail; `FAKE_SLEEP` makes every command
-/// slow; `FAKE_VERSION` is what `-V` prints; `FAKE_KEEP_OLD` keeps the cache
-/// folder of a version `plugin add` replaced (as 0.149 does).
+/// `$HOME/.codex`). `FAKE_FAIL` (a `case` pattern over the arguments) makes a
+/// command fail; `FAKE_SLEEP` makes every command slow but `--version`, which
+/// is asked before each operation; `FAKE_VERSION` is what `--version` prints;
+/// `FAKE_KEEP_OLD` keeps the cache folder of a version `plugin add` replaced
+/// (as 0.149 does).
 /// `app-server`: `FAKE_HOOKS` is the hooks `hooks/list` answers;
 /// `FAKE_SERVER` `error` answers an error, `exit` quits at once, `silent`
 /// never answers (and starts a process of its own, whose pid goes to
 /// `$FAKE_PID.child`); `FAKE_PID` gets its pid.
 const FAKE_CODEX: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_LOG"
-if [ "$1" = "cli" ]; then
-  shift
-  case " $* " in *" --version "*) echo "@agentclientprotocol/codex-acp 2.7.0"; exit 0;; esac
-fi
 die() { printf 'Error: %s\n' "$1" >&2; exit 1; }
 if [ -n "$FAKE_FAIL" ]; then
   case "$*" in $FAKE_FAIL) printf 'boom: %s\n' "$*" >&2; exit 3;; esac
 fi
+if [ "$1" = "--version" ]; then printf 'codex-cli %s\n' "${FAKE_VERSION:-0.166.0}"; exit 0; fi
 [ -n "$FAKE_SLEEP" ] && /bin/sleep "$FAKE_SLEEP"
-case "$1" in -V|--version) printf 'codex-cli %s\n' "${FAKE_VERSION:-0.166.0}"; exit 0;; esac
 if [ -n "$CODEX_HOME" ]; then
   [ -d "$CODEX_HOME" ] || die "CODEX_HOME points to \"$CODEX_HOME\", but that path does not exist"
   C="$CODEX_HOME"
@@ -133,42 +128,16 @@ case "$2" in
 esac
 "#;
 
-const WRAPPER_PACKAGE: &str = "@agentclientprotocol/codex-acp";
-const CODEX_PACKAGE: &str = "@openai/codex";
 const NAME: &str = "superpowers";
 const KEY: &str = "superpowers@codeg-harness";
 
-/// The wrapper as npm installs it under `<root>/npm`, with the codex it
-/// bundles (0.166.0) and [`FAKE_CODEX`] as its program. Returns
-/// `npm/bin/codex-acp`, a link into the package.
-pub fn fake_codex_wrapper(root: &Path) -> PathBuf {
-    // The wrapper as npm installs it, with the codex it bundles.
-    let package = root.join("npm/lib/node_modules").join(WRAPPER_PACKAGE);
-    fs::create_dir_all(package.join("dist")).unwrap();
-    fs::write(
-        package.join("package.json"),
-        json!({ "name": WRAPPER_PACKAGE, "version": "2.7.0", "bin": { "codex-acp": "dist/index.js" } })
-            .to_string(),
-    )
-    .unwrap();
-    write_test_script(&package.join("dist/index.js"), FAKE_CODEX);
-    let codex = package.join("node_modules").join(CODEX_PACKAGE);
-    fs::create_dir_all(&codex).unwrap();
-    fs::write(
-        codex.join("package.json"),
-        json!({ "name": CODEX_PACKAGE, "version": "0.166.0" }).to_string(),
-    )
-    .unwrap();
-    let bin = root.join("npm/bin");
+/// [`FAKE_CODEX`] as `<root>/bin/codex`.
+pub fn fake_codex(root: &Path) -> PathBuf {
+    let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    let wrapper = bin.join("codex-acp");
-    std::os::unix::fs::symlink(
-        "../lib/node_modules/@agentclientprotocol/codex-acp/dist/index.js",
-        &wrapper,
-    )
-    .unwrap();
-
-    wrapper
+    let program = bin.join("codex");
+    write_test_script(&program, FAKE_CODEX);
+    program
 }
 
 struct Sandbox {
@@ -180,10 +149,8 @@ struct Sandbox {
     /// The agent's `CODEX_HOME`.
     codex_home: PathBuf,
     log: PathBuf,
-    /// `npm/bin/codex-acp`, a link into the wrapper's package.
-    wrapper: PathBuf,
     /// `bin/codex`.
-    native: PathBuf,
+    codex: PathBuf,
 }
 
 fn sandbox() -> Sandbox {
@@ -200,19 +167,14 @@ fn sandbox() -> Sandbox {
     )
     .unwrap();
 
-    let wrapper = fake_codex_wrapper(&root);
-
-    fs::create_dir_all(root.join("bin")).unwrap();
-    let native = root.join("bin/codex");
-    write_test_script(&native, FAKE_CODEX);
+    let codex = fake_codex(&root);
 
     Sandbox {
         ctx,
         home,
         codex_home,
         log: root.join("argv.log"),
-        wrapper,
-        native,
+        codex,
         root,
         _dir: dir,
     }
@@ -232,12 +194,12 @@ impl Sandbox {
         HostEnv::sandboxed(&self.home, &pairs)
     }
 
-    fn adapter(&self, wrapper: bool, native: bool) -> CodexAdapter {
-        CodexAdapter::sandboxed(
-            Arc::new(SandboxRunner::new(&self.root)),
-            wrapper.then(|| self.wrapper.clone()),
-            native.then(|| self.native.clone()),
-        )
+    fn adapter(&self) -> CodexAdapter {
+        self.adapter_with(Some(self.codex.clone()))
+    }
+
+    fn adapter_with(&self, program: Option<PathBuf>) -> CodexAdapter {
+        CodexAdapter::sandboxed(Arc::new(SandboxRunner::new(&self.root)), program)
     }
 
     /// Revision `revision` of `name` in the store, its Codex manifest giving
@@ -374,19 +336,14 @@ fn codes_of(problems: &[crate::harness::mcp::model::Reason]) -> Vec<&str> {
 #[tokio::test]
 async fn install_adds_the_marketplace_then_the_plugin() {
     let s = sandbox();
-    let adapter = s.adapter(true, true);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = adapter.detect(&env, &website_switches()).await;
     assert_eq!(adapter.host(), HostId::Codex);
     assert!(found.supported, "{found:?}");
     assert_eq!(found.version.as_ref().unwrap().to_string(), "0.166.0");
-    let cli = found.cli.clone().unwrap();
-    assert_eq!(cli.via, CliVia::Wrapper);
-    assert_eq!(cli.program, s.wrapper);
-    assert!(
-        s.take_log().is_empty(),
-        "the version came from the bundled codex package"
-    );
+    assert_eq!(found.cli.clone().unwrap().program, s.codex);
+    assert_eq!(s.take_log(), vec!["--version"]);
 
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
     let n = name(NAME);
@@ -395,8 +352,8 @@ async fn install_adds_the_marketplace_then_the_plugin() {
         assert_eq!(
             s.take_log(),
             vec![
-                format!("cli plugin marketplace add {}", s.root_text()),
-                format!("cli plugin add {KEY}"),
+                format!("plugin marketplace add {}", s.root_text()),
+                format!("plugin add {KEY}"),
             ]
         );
         assert_eq!(
@@ -429,7 +386,7 @@ async fn install_adds_the_marketplace_then_the_plugin() {
 #[tokio::test]
 async fn installing_again_runs_the_same_commands_and_changes_nothing() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -443,8 +400,8 @@ async fn installing_again_runs_the_same_commands_and_changes_nothing() {
         assert_eq!(
             s.take_log(),
             vec![
-                format!("cli plugin marketplace add {}", s.root_text()),
-                format!("cli plugin add {KEY}"),
+                format!("plugin marketplace add {}", s.root_text()),
+                format!("plugin add {KEY}"),
             ]
         );
         assert_eq!(s.config_text(), config);
@@ -456,7 +413,7 @@ async fn installing_again_runs_the_same_commands_and_changes_nothing() {
 #[tokio::test]
 async fn an_update_repoints_the_entry_and_adds_the_plugin_again() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     // As codex 0.149 does it: the old version's folder stays.
     let env = s.env(&[("FAKE_KEEP_OLD", "1")]);
     let found = detect(&s, &adapter, &env).await;
@@ -473,7 +430,7 @@ async fn an_update_repoints_the_entry_and_adds_the_plugin_again() {
             .update(&cx, &plugin(&n, 4), &plugin(&n, 5))
             .await
             .unwrap();
-        assert_eq!(s.take_log(), vec![format!("cli plugin add {KEY}")]);
+        assert_eq!(s.take_log(), vec![format!("plugin add {KEY}")]);
         assert_eq!(
             s.marketplace()["plugins"][0]["source"]["path"],
             "./superpowers/5"
@@ -538,7 +495,7 @@ async fn an_update_repoints_the_entry_and_adds_the_plugin_again() {
 #[tokio::test]
 async fn disable_and_enable_edit_config_toml_and_keep_the_rest_of_it() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -621,7 +578,7 @@ async fn disable_and_enable_edit_config_toml_and_keep_the_rest_of_it() {
 #[tokio::test]
 async fn uninstalling_the_last_plugin_takes_everything_of_codeg_s_away() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -634,8 +591,8 @@ async fn uninstalling_the_last_plugin_takes_everything_of_codeg_s_away() {
         assert_eq!(
             s.take_log(),
             vec![
-                format!("cli plugin remove {KEY}"),
-                "cli plugin marketplace remove codeg-harness".to_string(),
+                format!("plugin remove {KEY}"),
+                "plugin marketplace remove codeg-harness".to_string(),
             ]
         );
         assert!(!s.marketplace_path().exists());
@@ -668,7 +625,7 @@ async fn uninstalling_the_last_plugin_takes_everything_of_codeg_s_away() {
 #[tokio::test]
 async fn uninstalling_one_of_two_keeps_the_marketplace_and_the_other_s_trust() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage("alpha", 1, manifest("alpha", "1.0.0"));
@@ -682,7 +639,7 @@ async fn uninstalling_one_of_two_keeps_the_marketplace_and_the_other_s_trust() {
         s.trust("beta@codeg-harness", &["session_start"]);
         s.take_log();
         adapter.uninstall(&cx, &plugin(&alpha, 1)).await.unwrap();
-        assert_eq!(s.take_log(), vec!["cli plugin remove alpha@codeg-harness"]);
+        assert_eq!(s.take_log(), vec!["plugin remove alpha@codeg-harness"]);
         assert_eq!(
             s.marketplace()["plugins"],
             json!([{ "name": "beta", "source": { "source": "local", "path": "./beta/3" } }])
@@ -707,7 +664,7 @@ async fn uninstalling_one_of_two_keeps_the_marketplace_and_the_other_s_trust() {
 #[tokio::test]
 async fn a_lost_marketplace_file_never_takes_another_plugin_with_it() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage("alpha", 1, manifest("alpha", "1.0.0"));
@@ -725,7 +682,7 @@ async fn a_lost_marketplace_file_never_takes_another_plugin_with_it() {
         let recorded = plugin(&alpha, 1).with_host_name(Some("alpha"));
         adapter.uninstall(&cx, &recorded).await.unwrap();
         // beta is still in Codex's config: the marketplace stays.
-        assert_eq!(s.take_log(), vec!["cli plugin remove alpha@codeg-harness"]);
+        assert_eq!(s.take_log(), vec!["plugin remove alpha@codeg-harness"]);
         assert!(!s.cache().join("alpha").exists());
         assert!(s.cache().join("beta/2.0.0").is_dir());
         assert_eq!(s.enabled("beta@codeg-harness"), Some(true));
@@ -736,7 +693,7 @@ async fn a_lost_marketplace_file_never_takes_another_plugin_with_it() {
 #[tokio::test]
 async fn a_failing_or_slow_command_is_a_reason_and_a_retry_finishes_it() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[("FAKE_FAIL", "plugin add*")]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -803,7 +760,7 @@ async fn a_failing_or_slow_command_is_a_reason_and_a_retry_finishes_it() {
 
     // Past its time: stopped.
     let slow = s
-        .adapter(true, false)
+        .adapter()
         .with_timeouts(Duration::from_millis(300), Duration::from_secs(5));
     let env = s.env(&[("FAKE_SLEEP", "5")]);
     with_cx!(s, env, found, |cx| {
@@ -818,7 +775,7 @@ async fn a_failing_or_slow_command_is_a_reason_and_a_retry_finishes_it() {
 #[tokio::test]
 async fn a_marketplace_of_codeg_s_name_from_elsewhere_or_a_broken_config_is_refused() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -866,12 +823,12 @@ async fn the_version_gate() {
     let s = sandbox();
     let switches = website_switches();
 
-    // The bundled codex package: read, nothing run.
-    let wrapper = s.adapter(true, true);
-    let found = wrapper.detect(&s.env(&[]), &switches).await;
+    // The version `codex` prints.
+    let codex = s.adapter();
+    let found = codex.detect(&s.env(&[]), &switches).await;
     assert!(found.supported);
     assert_eq!(found.version.unwrap().to_string(), "0.166.0");
-    assert!(s.take_log().is_empty());
+    assert_eq!(s.take_log(), vec!["--version"]);
 
     // The switch off, or no switch at all (the Claude one says nothing of
     // Codex).
@@ -880,7 +837,7 @@ async fn the_version_gate() {
         json!({ "plugins": { "adapters": { "codex": { "enabled": false, "minVersion": null, "maxVersion": null } } } }),
         json!({ "plugins": { "adapters": { "claude": { "enabled": true, "minVersion": null, "maxVersion": null } } } }),
     ] {
-        let found = wrapper
+        let found = codex
             .detect(&s.env(&[]), &AdapterSwitches::from_config(&config))
             .await;
         assert!(!found.supported);
@@ -895,64 +852,32 @@ async fn the_version_gate() {
     let capped = AdapterSwitches::from_config(&json!({
         "plugins": { "adapters": { "codex": { "enabled": true, "minVersion": null, "maxVersion": "0.160.0" } } }
     }));
-    let why = wrapper.detect(&s.env(&[]), &capped).await.why_not.unwrap();
+    let why = codex.detect(&s.env(&[]), &capped).await.why_not.unwrap();
     assert_eq!(why.code, codes::HOST_VERSION_UNSUPPORTED);
     assert_eq!(why.params["version"], "0.166.0");
 
-    // Another codex named for the wrapper to run: asked through the
-    // wrapper with `-V` (its `--version` is the wrapper's own).
-    let found = wrapper
-        .detect(
-            &s.env(&[
-                ("CODEX_PATH", "/elsewhere/codex"),
-                ("FAKE_VERSION", "0.150.0"),
-            ]),
-            &switches,
-        )
-        .await;
-    assert_eq!(s.take_log(), vec!["cli -V"]);
-    assert_eq!(found.version.unwrap().to_string(), "0.150.0");
-    assert!(found.supported);
-
-    // No wrapper: the native CLI, below the minimum.
-    let native = s.adapter(false, true);
-    let found = native
+    // Below the minimum.
+    let found = codex
         .detect(&s.env(&[("FAKE_VERSION", "0.140.0")]), &switches)
         .await;
-    assert_eq!(s.take_log(), vec!["--version"]);
-    assert_eq!(found.cli.as_ref().unwrap().via, CliVia::Native);
-    assert!(found.cli.as_ref().unwrap().prefix.is_empty());
     assert!(!found.supported);
     assert_eq!(found.why_not.unwrap().code, codes::HOST_VERSION_UNSUPPORTED);
 
     // A version that cannot be read.
-    let found = native
+    let found = codex
         .detect(&s.env(&[("FAKE_VERSION", "nightly")]), &switches)
         .await;
     assert!(found.version.is_none());
     assert_eq!(found.why_not.unwrap().code, codes::HOST_VERSION_UNKNOWN);
-    let found = native
+    let found = codex
         .detect(&s.env(&[("FAKE_FAIL", "--version")]), &switches)
         .await;
     assert_eq!(found.why_not.unwrap().code, codes::HOST_VERSION_UNKNOWN);
     s.take_log();
 
-    // A wrapper whose codex package cannot be found: asked.
-    fs::remove_dir_all(
-        s.root
-            .join("npm/lib/node_modules")
-            .join(WRAPPER_PACKAGE)
-            .join("node_modules"),
-    )
-    .unwrap();
-    let found = wrapper
-        .detect(&s.env(&[("FAKE_VERSION", "0.160.0")]), &switches)
-        .await;
-    assert_eq!(s.take_log(), vec!["cli -V"]);
-    assert_eq!(found.version.unwrap().to_string(), "0.160.0");
-
-    // Neither.
-    let found = s.adapter(false, false).detect(&s.env(&[]), &switches).await;
+    // Not installed: said so, nothing run.
+    let found = s.adapter_with(None).detect(&s.env(&[]), &switches).await;
+    assert!(s.take_log().is_empty());
     assert!(found.cli.is_none());
     assert!(!found.supported);
     assert_eq!(found.why_not.unwrap().code, codes::HOST_NOT_FOUND);
@@ -961,7 +886,7 @@ async fn the_version_gate() {
 #[tokio::test]
 async fn the_entry_is_named_by_the_plugin_s_codex_manifest() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     let n = name(NAME);
@@ -978,7 +903,7 @@ async fn the_entry_is_named_by_the_plugin_s_codex_manifest() {
             ..plugin(&n, 4)
         };
         assert_eq!(adapter.install(&cx, &at_path).await.unwrap(), "sp-codex");
-        assert_eq!(s.take_log()[1], "cli plugin add sp-codex@codeg-harness");
+        assert_eq!(s.take_log()[1], "plugin add sp-codex@codeg-harness");
         assert_eq!(s.marketplace()["plugins"][0]["name"], "sp-codex");
         // The entry's name is what later operations use, manifest or not.
         adapter.disable(&cx, &plugin(&n, 4)).await.unwrap();
@@ -1023,7 +948,7 @@ async fn the_entry_is_named_by_the_plugin_s_codex_manifest() {
 #[tokio::test]
 async fn codex_home_is_the_agent_s() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let log = s.log.to_str().unwrap().to_string();
     // No CODEX_HOME: `.codex` in the home the host sees — the agent's own
     // HOME here, not Codeg's.
@@ -1083,7 +1008,7 @@ async fn codex_home_is_the_agent_s() {
 async fn a_marketplace_folder_that_is_a_link_is_never_used() {
     for linked in [".agents", ".agents/plugins"] {
         let s = sandbox();
-        let adapter = s.adapter(true, false);
+        let adapter = s.adapter();
         let env = s.env(&[]);
         let found = detect(&s, &adapter, &env).await;
         s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -1136,7 +1061,7 @@ fn hooks_file() -> Value {
 #[tokio::test]
 async fn hook_trust_is_read_from_the_app_server_and_never_written() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -1216,7 +1141,7 @@ async fn hook_trust_is_read_from_the_app_server_and_never_written() {
         // The codex the sessions run, asked about the store's folder; the
         // config untouched.
         let log = s.take_log();
-        assert_eq!(log[0], "cli app-server");
+        assert_eq!(log[0], "app-server");
         assert!(log[1].contains("\"method\":\"initialize\""));
         assert!(log[3].contains("\"method\":\"hooks/list\""));
         assert!(log[3].contains(&s.root_text()));
@@ -1238,7 +1163,7 @@ async fn hook_trust_is_read_from_the_app_server_and_never_written() {
 async fn hook_trust_that_cannot_be_read_is_unknown() {
     let s = sandbox();
     let adapter = s
-        .adapter(true, false)
+        .adapter()
         .with_timeouts(Duration::from_secs(20), Duration::from_millis(500));
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
@@ -1316,7 +1241,7 @@ async fn hook_trust_that_cannot_be_read_is_unknown() {
 #[tokio::test]
 async fn the_hooks_a_package_gives_codex() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     with_cx!(s, env, found, |cx| {
@@ -1425,7 +1350,7 @@ async fn the_hooks_a_package_gives_codex() {
 #[tokio::test]
 async fn a_marketplace_of_codeg_s_name_from_elsewhere_is_never_touched() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -1463,7 +1388,7 @@ async fn a_marketplace_of_codeg_s_name_from_elsewhere_is_never_touched() {
 #[tokio::test]
 async fn versions_that_differ_in_case_alone_keep_their_one_folder() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[("FAKE_KEEP_OLD", "1")]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, manifest(NAME, "1.0.0-BETA"));
@@ -1488,7 +1413,7 @@ async fn a_linked_cache_folder_is_never_removed_through() {
         "plugins/cache/codeg-harness/superpowers",
     ] {
         let s = sandbox();
-        let adapter = s.adapter(true, false);
+        let adapter = s.adapter();
         let env = s.env(&[("FAKE_KEEP_OLD", "1")]);
         let found = detect(&s, &adapter, &env).await;
         s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -1532,7 +1457,7 @@ async fn a_linked_cache_folder_is_never_removed_through() {
 #[tokio::test]
 async fn an_update_cut_short_still_leaves_a_plugin_that_was_off_off() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -1577,7 +1502,7 @@ async fn an_update_cut_short_still_leaves_a_plugin_that_was_off_off() {
 #[tokio::test]
 async fn a_hook_trust_read_given_up_on_stops_the_app_server() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -1618,7 +1543,7 @@ async fn gone(pid: i32) -> bool {
 #[tokio::test]
 async fn a_marketplace_of_codeg_s_name_in_another_case_is_not_codeg_s() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -1644,7 +1569,7 @@ async fn a_marketplace_of_codeg_s_name_in_another_case_is_not_codeg_s() {
 #[tokio::test]
 async fn an_install_over_a_linked_plugin_cache_folder_is_refused() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -1665,7 +1590,7 @@ async fn an_install_over_a_linked_plugin_cache_folder_is_refused() {
 #[tokio::test]
 async fn an_update_cut_short_in_one_codex_home_leaves_another_alone() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let first = s.env(&[]);
     let found = detect(&s, &adapter, &first).await;
     s.stage(NAME, 4, manifest(NAME, "7.0.2"));
@@ -1709,7 +1634,7 @@ async fn an_update_cut_short_in_one_codex_home_leaves_another_alone() {
 #[tokio::test]
 async fn hooks_codex_would_not_read_are_not_the_package_s() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     with_cx!(s, env, found, |cx| {
@@ -1757,7 +1682,7 @@ async fn hooks_codex_would_not_read_are_not_the_package_s() {
 #[tokio::test]
 async fn an_inline_hooks_file_codex_refuses_falls_back_like_codex() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     with_cx!(s, env, found, |cx| {
@@ -1816,7 +1741,7 @@ async fn an_inline_hooks_file_codex_refuses_falls_back_like_codex() {
 #[tokio::test]
 async fn a_key_given_twice_is_read_as_codex_reads_it() {
     let s = sandbox();
-    let adapter = s.adapter(true, false);
+    let adapter = s.adapter();
     let env = s.env(&[]);
     let found = detect(&s, &adapter, &env).await;
     with_cx!(s, env, found, |cx| {

@@ -4,11 +4,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
+use codeg_protocol::agent::{
+    AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, StopReason, TurnId, UserBlock,
+};
 use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, QueryResult,
     Statement,
 };
 
+use crate::history_events::{self, BlockCtx, ConvertHooks, ItemIdScheme, TurnCtx};
+use crate::item_ids::opencode::{assistant_refs, history_id, output_limit_error, HistoryRef};
 use crate::models::*;
 use crate::parsers::opencode_context_window::{database_catalog, ModelLimitSources, ModelRef};
 use crate::parsers::{folder_name_from_path, truncate_str, AgentEnv, AgentParser, ParseError};
@@ -214,23 +219,49 @@ impl OpenCodeParser {
             .map(|copy| (copy.summary, copy.store)))
     }
 
+    /// The copy of `conversation_id` to read (see [`Self::sqlite_summary_by_id`])
+    /// and its messages, as both `get_conversation` and `read_events` read it.
+    async fn load_session(
+        &self,
+        conn: &DatabaseConnection,
+        conversation_id: &str,
+    ) -> Result<(ConversationSummary, SessionStore, LoadedMessages), ParseError> {
+        let (summary, store) = self
+            .sqlite_summary_by_id(conn, conversation_id)
+            .await?
+            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
+
+        let loaded = match store {
+            SessionStore::Legacy => self.load_sqlite_messages(conn, conversation_id).await?,
+            SessionStore::V2 => self.load_v2_messages(conn, conversation_id).await?,
+        };
+        Ok((summary, store, loaded))
+    }
+
+    /// The messages of `conversation_id` before they are grouped into turns.
+    async fn session_messages_from_sqlite(
+        &self,
+        conversation_id: &str,
+    ) -> Result<LoadedMessages, ParseError> {
+        let conn = self.open_sqlite_connection().await?;
+        let (_, _, loaded) = self.load_session(&conn, conversation_id).await?;
+        Ok(loaded)
+    }
+
     async fn get_conversation_from_sqlite(
         &self,
         conversation_id: &str,
     ) -> Result<ConversationDetail, ParseError> {
         let conn = self.open_sqlite_connection().await?;
-        let (summary, store) = self
-            .sqlite_summary_by_id(&conn, conversation_id)
-            .await?
-            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
-
-        let LoadedMessages {
-            messages,
-            latest_model,
-        } = match store {
-            SessionStore::Legacy => self.load_sqlite_messages(&conn, conversation_id).await?,
-            SessionStore::V2 => self.load_v2_messages(&conn, conversation_id).await?,
-        };
+        let (
+            summary,
+            store,
+            LoadedMessages {
+                messages,
+                latest_model,
+                ..
+            },
+        ) = self.load_session(&conn, conversation_id).await?;
         let mut turns = group_into_turns(messages);
         super::relocate_orphaned_tool_results(&mut turns);
         super::structurize_read_tool_output(&mut turns);
@@ -374,6 +405,7 @@ impl OpenCodeParser {
 
         let mut messages = Vec::with_capacity(rows.len());
         let mut latest_model = None;
+        let mut assistant_rows = HashMap::new();
 
         for row in rows {
             let msg_id: String = row.try_get("", "id")?;
@@ -418,7 +450,11 @@ impl OpenCodeParser {
                 }
             }
 
-            let (mut content_blocks, usage_from_step_finish) = self
+            let LegacyParts {
+                blocks: mut content_blocks,
+                usage_from_step_finish,
+                reasoning,
+            } = self
                 .load_sqlite_parts(conn, &msg_id, &subagent_tools)
                 .await?;
 
@@ -487,6 +523,9 @@ impl OpenCodeParser {
                 _ => Some(timestamp),
             };
 
+            if is_assistant {
+                assistant_rows.insert(msg_id.clone(), AssistantRow::new(&value, reasoning));
+            }
             messages.push(UnifiedMessage {
                 id: msg_id,
                 role,
@@ -503,6 +542,8 @@ impl OpenCodeParser {
         Ok(LoadedMessages {
             messages,
             latest_model,
+            assistant_rows,
+            turn_ends: HashMap::new(),
         })
     }
 
@@ -543,7 +584,7 @@ impl OpenCodeParser {
         conn: &DatabaseConnection,
         message_id: &str,
         subagent_tools: &HashMap<String, Vec<AgentToolCall>>,
-    ) -> Result<(Vec<ContentBlock>, Option<TurnUsage>), ParseError> {
+    ) -> Result<LegacyParts, ParseError> {
         let rows = conn
             .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
@@ -559,6 +600,8 @@ impl OpenCodeParser {
 
         let mut blocks = Vec::new();
         let mut usage_from_step_finish: Option<TurnUsage> = None;
+        let mut reasoning_parts = 0;
+        let mut reasoning = Vec::new();
 
         for row in rows {
             let part_id: String = row.try_get("", "id")?;
@@ -635,6 +678,8 @@ impl OpenCodeParser {
                     }
                 }
                 "reasoning" => {
+                    let ordinal = reasoning_parts;
+                    reasoning_parts += 1;
                     if let Some(text) = value
                         .get("text")
                         .and_then(|t| t.as_str())
@@ -644,6 +689,7 @@ impl OpenCodeParser {
                         blocks.push(ContentBlock::Thinking {
                             text: text.to_string(),
                         });
+                        reasoning.push(ordinal);
                     }
                 }
                 "tool" => {
@@ -834,7 +880,11 @@ impl OpenCodeParser {
             }
         }
 
-        Ok((blocks, usage_from_step_finish))
+        Ok(LegacyParts {
+            blocks,
+            usage_from_step_finish,
+            reasoning,
+        })
     }
 
     /// Messages of a session in OpenCode 2's store: one `session_message` row
@@ -850,13 +900,14 @@ impl OpenCodeParser {
     /// background work, which arrive as one: a sub-agent's
     /// ([`background_subagent_child`]), and a command's or an image job's
     /// ([`background_job_notice_key`]), and for the goal cards that the
-    /// `/goal` plugin's notices mark ([`V2GoalRuns`]).
+    /// `/goal` plugin's notices mark ([`V2GoalRuns`]). `idle` rows are
+    /// read only for how the turn before them ended, and for the line of a run
+    /// the output token limit ended ([`output_limit_error`]).
     /// The rest are text for the model too (`system`, such as the "the
     /// available tools have changed" notice its 1.x migration appends to a
     /// session that called a renamed tool, or a code-mode catalog update;
     /// `skill`) or bookkeeping (`agent-switched`, `model-switched`,
-    /// `location-switched`). `idle` closes a run; it is read only for a run the
-    /// output token limit ended ([`v2_output_limit_error`]).
+    /// `location-switched`).
     ///
     /// Ordered by `seq`, the order OpenCode itself reads a session in; message
     /// times are not unique within a session.
@@ -942,6 +993,8 @@ impl OpenCodeParser {
 
         let mut messages = Vec::with_capacity(entries.len());
         let mut latest_model = None;
+        let mut assistant_rows = HashMap::new();
+        let mut turn_ends = HashMap::new();
         for (msg_id, msg_type, row_time_created, value) in entries {
             let created_ms = value
                 .get("time")
@@ -957,8 +1010,12 @@ impl OpenCodeParser {
                 continue;
             }
             if msg_type == "idle" {
+                // Bookkeeping: `read_events` reads how the turn ended from it.
+                if let (Some(end), Some(last)) = (RowEnd::of_idle(&value), messages.last()) {
+                    turn_ends.insert(last.id.clone(), end);
+                }
                 messages.extend(
-                    v2_output_limit_error(&value)
+                    output_limit_error(&value)
                         .and_then(|error| super::turn_error_message(msg_id, error, timestamp)),
                 );
                 continue;
@@ -983,6 +1040,10 @@ impl OpenCodeParser {
                     if let Some(error) = assistant_error_text(&value) {
                         blocks.push(ContentBlock::Text { text: error });
                     }
+                    assistant_rows.insert(
+                        msg_id.clone(),
+                        AssistantRow::new(&value, v2_kept_reasoning(&value)),
+                    );
                     let model = value
                         .get("model")
                         .and_then(|m| m.get("id"))
@@ -1082,19 +1143,10 @@ impl OpenCodeParser {
         Ok(LoadedMessages {
             messages,
             latest_model,
+            assistant_rows,
+            turn_ends,
         })
     }
-}
-
-/// OpenCode's own words for a run it gave up because the replies kept hitting the
-/// model's output token limit: `idle` rows are the only record of it, since each
-/// cut-off reply is stored as a finished one.
-fn v2_output_limit_error(idle: &serde_json::Value) -> Option<&str> {
-    let error = idle.get("error")?;
-    if error.get("type").and_then(|t| t.as_str()) != Some("output-limit") {
-        return None;
-    }
-    error.get("message").and_then(|m| m.as_str())
 }
 
 /// A session's messages, read from either store.
@@ -1104,6 +1156,383 @@ struct LoadedMessages {
     /// the model OpenCode sizes its context gauge by (`latestAssistantMessage`),
     /// and the one the session would carry on with.
     latest_model: Option<ModelRef>,
+    /// What [`OpenCodeItems`] reads of each assistant message's row, by id.
+    assistant_rows: HashMap<String, AssistantRow>,
+    /// How a 2.x turn ended other than normally, as the `idle` row OpenCode
+    /// writes when the session goes idle records it, by the id of the
+    /// message before that row.
+    turn_ends: HashMap<String, RowEnd>,
+}
+
+/// A 1.x message's parts, as [`OpenCodeParser::load_sqlite_parts`] reads them.
+struct LegacyParts {
+    blocks: Vec<ContentBlock>,
+    /// The usage of the message's last `step-finish` part.
+    usage_from_step_finish: Option<TurnUsage>,
+    /// See [`AssistantRow::reasoning`].
+    reasoning: Vec<usize>,
+}
+
+/// What the item scheme ([`OpenCodeItems`]) needs of an assistant row beyond
+/// the blocks it became.
+struct AssistantRow {
+    /// The reasoning ordinal of each of the message's `Thinking` blocks, in
+    /// order: the part's index among the row's reasoning parts, counting the
+    /// empty ones the blocks leave out (`item_ids::opencode`, `Reasoning`).
+    reasoning: Vec<usize>,
+    /// Whether the message's last block is the notice
+    /// [`assistant_error_text`] adds for the row's `error`.
+    notice: bool,
+    end: RowEnd,
+}
+
+impl AssistantRow {
+    fn new(message: &serde_json::Value, reasoning: Vec<usize>) -> Self {
+        Self {
+            reasoning,
+            notice: assistant_error_text(message).is_some(),
+            end: RowEnd::of(message),
+        }
+    }
+}
+
+/// How an assistant row ended.
+enum RowEnd {
+    /// It finished, with OpenCode's `finish` reason when it wrote one.
+    Finished(Option<String>),
+    /// It was interrupted (`error.type: aborted`): the turn was cancelled,
+    /// and the notice is no item.
+    Aborted,
+    /// It failed: the row's error item, and its turn's failure.
+    Failed(Failure),
+}
+
+impl RowEnd {
+    fn of(message: &serde_json::Value) -> Self {
+        // A failure is what `item_ids::opencode` gives an error item.
+        let failed = assistant_refs("", message)
+            .iter()
+            .any(|reference| matches!(reference, HistoryRef::Error { .. }));
+        match message.get("error").filter(|error| error.is_object()) {
+            Some(error) if failed => Self::Failed(row_failure(error)),
+            Some(_) => Self::Aborted,
+            None => Self::Finished(pick_str(Some(message), &["finish"]).map(str::to_string)),
+        }
+    }
+
+    /// How an `idle` row says the turn before it ended (its `outcome`:
+    /// `succeeded`, `interrupted`, or `failed` with the turn's `error`, as
+    /// OpenCode 2.6.6 writes it), when not normally. A failure no assistant
+    /// row holds, such as a failed compaction's, is only recorded here.
+    fn of_idle(idle: &serde_json::Value) -> Option<Self> {
+        match pick_str(Some(idle), &["outcome"])? {
+            "failed" => Some(Self::Failed(match idle.get("error").filter(|e| e.is_object()) {
+                Some(error) => row_failure(error),
+                None => Failure::new(FailureClass::Other, "The turn failed"),
+            })),
+            "interrupted" => Some(Self::Aborted),
+            _ => None,
+        }
+    }
+
+    /// The turn's stop reason when a row that ended this way is its last;
+    /// `None` for a plain end of turn.
+    fn stop(&self) -> Option<(StopReason, Option<Failure>)> {
+        match self {
+            Self::Finished(finish) => match finish.as_deref() {
+                Some("length") => Some((StopReason::MaxTokens, None)),
+                Some("content-filter") => Some((StopReason::Refusal, None)),
+                _ => None,
+            },
+            Self::Aborted => Some((StopReason::Cancelled, None)),
+            Self::Failed(failure) => Some((StopReason::Error, Some(failure.clone()))),
+        }
+    }
+}
+
+/// The failure an assistant row's `error` records, in either of its shapes
+/// (see [`assistant_error_text`]).
+fn row_failure(error: &serde_json::Value) -> Failure {
+    let kind = pick_str(Some(error), &["type", "name"]).unwrap_or("unknown");
+    let message = pick_str(error.get("data"), &["message"])
+        .or_else(|| pick_str(Some(error), &["message"]))
+        .unwrap_or(kind);
+    let mut failure = Failure::new(failure_class(kind), truncate_str(message, 2000));
+    failure.native_code = Some(kind.to_string());
+    failure
+}
+
+/// The class of an OpenCode error by its 2.x `type` (`Session.StructuredError`)
+/// or 1.x `name`, where one says it plainly.
+fn failure_class(kind: &str) -> FailureClass {
+    match kind {
+        "provider.auth" | "ProviderAuthError" => FailureClass::Auth,
+        "provider.rate-limit" => FailureClass::RateLimited,
+        "provider.invalid-request" => FailureClass::Request,
+        "provider.transport" | "provider.timeout" => FailureClass::Transport,
+        "ContextOverflowError" => FailureClass::Context,
+        _ => FailureClass::Other,
+    }
+}
+
+/// The reasoning ordinal of each reasoning part of a 2.x assistant message
+/// that [`v2_assistant_blocks`] makes a `Thinking` block of.
+fn v2_kept_reasoning(message: &serde_json::Value) -> Vec<usize> {
+    v2_content(message)
+        .filter(|part| part.get("type").and_then(|t| t.as_str()) == Some("reasoning"))
+        .enumerate()
+        .filter(|(_, part)| pick_str(Some(*part), &["text"]).is_some())
+        .map(|(ordinal, _)| ordinal)
+        .collect()
+}
+
+/// The items of an OpenCode session read from its store, with the ids
+/// [`crate::item_ids::opencode`] gives the rows they come from, and how each
+/// turn ended.
+///
+/// - A user message (a `user` row, a 1.x user message) is one item on its
+///   first text or image, holding all of them; a `shell` row, the command the
+///   user ran, is one on its call. Both are `<msg>`, and each opens a turn
+///   keyed by its row id.
+/// - A compaction (a `compaction` row, a 1.x message holding only the
+///   compaction part) is `<msg>`.
+/// - An assistant row: each kept reasoning part by its ordinal; one text item
+///   holding all its text, on the first; each tool call, its result folded
+///   in; and the error item when it failed other than by an interrupt. An
+///   interrupt's notice is no item: it is the turn's `cancelled`.
+/// - Goal cards (from `synthetic` rows) are tool calls under their own call
+///   id. Bookkeeping rows make nothing; an `idle` row only says how the turn
+///   before it ended.
+struct OpenCodeItems<'a> {
+    rows: &'a HashMap<String, AssistantRow>,
+    /// See [`LoadedMessages::turn_ends`].
+    turn_ends: &'a HashMap<String, RowEnd>,
+}
+
+/// What a block is an item of.
+enum BlockRef<'m> {
+    /// A reference [`crate::item_ids::opencode`] defines.
+    Row(HistoryRef<'m>),
+    /// A block no row reference names (a tool call without an id, an image in
+    /// a reply): its place in its message.
+    Position { message_id: &'m str, block: usize },
+}
+
+impl OpenCodeItems<'_> {
+    /// The item `cx.block` is, `None` when it makes none: a tool result, the
+    /// blocks a user message's or a reply's text item already holds, an
+    /// interrupt's notice.
+    fn block_ref<'m>(&self, cx: &BlockCtx<'m>) -> Option<BlockRef<'m>> {
+        let message: &'m UnifiedMessage = cx.message;
+        let block: &'m ContentBlock = cx.block;
+        let message_id = message.id.as_str();
+        let before = &message.content[..cx.block_index];
+        let whole_row = BlockRef::Row(HistoryRef::Message { message_id });
+
+        if matches!(message.role, MessageRole::User) {
+            let carrier = if message.content.iter().any(is_prose) {
+                is_prose(block) && !before.iter().any(is_prose)
+            } else {
+                cx.block_index == 0
+            };
+            return match block {
+                _ if carrier => Some(whole_row),
+                ContentBlock::ToolUse { tool_use_id, .. } => Some(tool_ref(
+                    tool_use_id.as_deref(),
+                    message_id,
+                    cx.block_index,
+                )),
+                _ => None,
+            };
+        }
+
+        match block {
+            ContentBlock::Thinking { .. } => {
+                let nth = before
+                    .iter()
+                    .filter(|earlier| matches!(earlier, ContentBlock::Thinking { .. }))
+                    .count();
+                let ordinal = self
+                    .rows
+                    .get(message_id)
+                    .and_then(|row| row.reasoning.get(nth))
+                    .copied()
+                    .unwrap_or(nth);
+                Some(BlockRef::Row(HistoryRef::Reasoning {
+                    message_id,
+                    ordinal,
+                }))
+            }
+            ContentBlock::Text { .. } if self.is_notice(message, cx.block_index) => {
+                let failed = matches!(self.end_of(message_id), Some(RowEnd::Failed(_)));
+                failed.then_some(BlockRef::Row(HistoryRef::Error { message_id }))
+            }
+            ContentBlock::Text { .. } => {
+                let first = !before
+                    .iter()
+                    .any(|earlier| matches!(earlier, ContentBlock::Text { .. }));
+                first.then_some(BlockRef::Row(HistoryRef::AssistantText { message_id }))
+            }
+            ContentBlock::ToolUse { .. } if is_compaction_only(&message.content) => {
+                Some(whole_row)
+            }
+            ContentBlock::ToolUse { tool_use_id, .. } => Some(tool_ref(
+                tool_use_id.as_deref(),
+                message_id,
+                cx.block_index,
+            )),
+            ContentBlock::ToolResult { .. } => None,
+            // The failure an `idle` row holds (`output_limit_error`).
+            ContentBlock::TurnError { .. } => {
+                Some(BlockRef::Row(HistoryRef::Error { message_id }))
+            }
+            _ => Some(BlockRef::Position {
+                message_id,
+                block: cx.block_index,
+            }),
+        }
+    }
+
+    fn end_of(&self, message_id: &str) -> Option<&RowEnd> {
+        self.rows.get(message_id).map(|row| &row.end)
+    }
+
+    /// Whether block `index` of `message` is its row's failure notice.
+    fn is_notice(&self, message: &UnifiedMessage, index: usize) -> bool {
+        index + 1 == message.content.len()
+            && self.rows.get(&message.id).is_some_and(|row| row.notice)
+    }
+
+    /// All the text of a reply, its failure notice aside.
+    fn reply_text(&self, message: &UnifiedMessage) -> String {
+        message
+            .content
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !self.is_notice(message, *index))
+            .filter_map(|(_, block)| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+fn is_prose(block: &ContentBlock) -> bool {
+    matches!(block, ContentBlock::Text { .. } | ContentBlock::Image { .. })
+}
+
+/// A tool call's item: `tool:<call>`, or its place when it has no id.
+fn tool_ref<'m>(tool_use_id: Option<&'m str>, message_id: &'m str, block: usize) -> BlockRef<'m> {
+    match tool_use_id.filter(|id| !id.is_empty()) {
+        Some(call_id) => BlockRef::Row(HistoryRef::ToolCall { call_id }),
+        None => BlockRef::Position { message_id, block },
+    }
+}
+
+/// A user message's text and images, as its item's blocks.
+fn user_item_blocks(message: &UnifiedMessage) -> Vec<UserBlock> {
+    message
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(UserBlock::Text { text: text.clone() }),
+            ContentBlock::Image {
+                data,
+                mime_type,
+                uri,
+            } => Some(UserBlock::Image {
+                data: data.clone(),
+                mime_type: mime_type.clone(),
+                uri: uri.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+impl ItemIdScheme for OpenCodeItems<'_> {
+    fn block_id(&self, cx: &BlockCtx<'_>) -> Option<ItemId> {
+        let (segment, session) = (cx.segment, cx.session);
+        Some(match self.block_ref(cx)? {
+            BlockRef::Row(reference) => history_id(segment, session, reference),
+            // `item_ids::opencode`'s format, for a reference it does not define.
+            BlockRef::Position { message_id, block } => ItemId::new(format!(
+                "{segment}:opencode:{session}:{message_id}:block:{block}"
+            )),
+        })
+    }
+
+    /// The row id of the prompt (or command) that opened the turn: the
+    /// durable id OpenCode gives a turn's start.
+    fn turn_id(&self, cx: &TurnCtx<'_>) -> TurnId {
+        match cx.opener {
+            Some(opener) if !opener.id.is_empty() => TurnId::new(opener.id.clone()),
+            _ => TurnId::new(format!("t{}", cx.turn_ordinal)),
+        }
+    }
+}
+
+impl ConvertHooks for OpenCodeItems<'_> {
+    fn refine(&self, cx: &BlockCtx<'_>, mut item: Item) -> Option<Item> {
+        match self.block_ref(cx) {
+            Some(BlockRef::Row(HistoryRef::Message { .. })) => {
+                if let ItemBody::UserMessage { content, .. } = &mut item.body {
+                    *content = user_item_blocks(cx.message);
+                }
+            }
+            Some(BlockRef::Row(HistoryRef::AssistantText { .. })) => {
+                if let ItemBody::AssistantText { text } = &mut item.body {
+                    *text = self.reply_text(cx.message);
+                }
+            }
+            Some(BlockRef::Row(HistoryRef::Error { message_id })) => {
+                if let Some(RowEnd::Failed(failure)) = self.end_of(message_id) {
+                    item.body = ItemBody::Error {
+                        failure: failure.clone(),
+                    };
+                }
+            }
+            _ => {}
+        }
+        Some(item)
+    }
+
+    /// How the turn ended: as its `idle` row says when it failed or was
+    /// interrupted (a failure the turn's last assistant row holds is taken
+    /// from that row, its error item's), else as its last assistant row
+    /// ended: interrupted, failed, or cut short by the model's `finish`.
+    fn turn_end(
+        &self,
+        _cx: &TurnCtx<'_>,
+        messages: &[UnifiedMessage],
+    ) -> Option<(StopReason, Option<Failure>)> {
+        let last_row = messages
+            .iter()
+            .rev()
+            .find_map(|message| self.rows.get(&message.id))
+            .map(|row| &row.end);
+        let idle = messages
+            .iter()
+            .rev()
+            .find_map(|message| self.turn_ends.get(&message.id));
+        match (idle, last_row) {
+            (Some(RowEnd::Failed(_)), Some(row @ RowEnd::Failed(_))) => row.stop(),
+            (Some(idle), _) => idle.stop(),
+            (None, row) => row?.stop(),
+        }
+    }
+
+    /// A `shell` row, the command the user ran: a user message holding its
+    /// call and no text.
+    fn prompt_turn(&self, message: &UnifiedMessage) -> bool {
+        !message.content.iter().any(is_prose)
+            && message
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
+    }
 }
 
 impl AgentParser for OpenCodeParser {
@@ -1123,6 +1552,35 @@ impl AgentParser for OpenCodeParser {
         }
 
         self.block_on(self.get_conversation_from_sqlite(conversation_id))
+    }
+
+    /// The session's items under [`crate::item_ids::opencode`]'s history ids
+    /// (see [`OpenCodeItems`]). The session is the conversation itself: a
+    /// sub-agent's calls come nested under its launch, from its stats.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        if self.existing_db().is_none() {
+            return Err(ParseError::ConversationNotFound(
+                conversation_id.to_string(),
+            ));
+        }
+
+        let loaded = self.block_on(self.session_messages_from_sqlite(conversation_id))?;
+        let items = OpenCodeItems {
+            rows: &loaded.assistant_rows,
+            turn_ends: &loaded.turn_ends,
+        };
+        Ok(history_events::events_from_messages(
+            AgentType::OpenCode,
+            segment,
+            conversation_id,
+            &loaded.messages,
+            &items,
+            &items,
+        ))
     }
 }
 
@@ -3988,7 +4446,9 @@ async fn batch_load_v2_subagent_tool_calls(
 #[cfg(test)]
 mod tests {
     use super::{extract_opencode_file_image, resolve_xdg_data_home};
+    use crate::item_ids::opencode::{history_id, HistoryRef};
     use crate::models::ContentBlock;
+    use codeg_protocol::agent::AgentEvent;
     use sea_orm::{ConnectionTrait, DbBackend, Statement};
     use std::path::PathBuf;
 
@@ -5167,6 +5627,19 @@ mod tests {
             vec![(3, gave_up.to_string())]
         );
         assert_eq!(detail.turns.len(), 7);
+
+        let events = parser.read_events("ses_cut", "seg").expect("events");
+        assert_eq!(
+            crate::parsers::error_items(&events),
+            vec![(
+                gave_up.to_string(),
+                codeg_protocol::agent::StopReason::Error
+            )]
+        );
+        let id = history_id("seg", "ses_cut", HistoryRef::Error { message_id: "m4" });
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::ItemUpsert { item } if item.id == id)));
     }
 
     /// OpenCode 2.4.6 keeps no `/goal` transition in the conversation, only the
@@ -8754,5 +9227,802 @@ mod tests {
         // does not have.
         parser.model_limits.models_url = None;
         assert_eq!(window(&parser), None);
+    }
+
+    /// `read_events`: the history as items, under `item_ids::opencode`'s ids.
+    mod read_events {
+        use super::{DbFixture, LEGACY_TABLES, SESSION_PART_TABLE, V2_TABLES};
+        use crate::item_ids::opencode::{history_id, row_refs, HistoryRef, StoredRow};
+        use crate::parsers::opencode::OpenCodeParser;
+        use crate::parsers::{AgentParser, ParseError};
+        use codeg_protocol::agent::{
+            AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, StopReason, UserBlock,
+        };
+        use serde_json::{json, Value};
+        use std::path::PathBuf;
+
+        const SEG: &str = "seg-1";
+
+        fn items(events: &[AgentEvent]) -> Vec<&Item> {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    AgentEvent::ItemUpsert { item } => Some(item),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// The items' ids, in the order they were upserted.
+        fn upserted_ids(events: &[AgentEvent]) -> Vec<ItemId> {
+            items(events).iter().map(|item| item.id.clone()).collect()
+        }
+
+        fn item<'e>(events: &'e [AgentEvent], id: &ItemId) -> &'e Item {
+            items(events)
+                .into_iter()
+                .find(|item| item.id == *id)
+                .unwrap_or_else(|| panic!("no item {id}"))
+        }
+
+        /// One turn as read back.
+        struct ReadTurn {
+            id: String,
+            items: Vec<ItemId>,
+            stop: StopReason,
+            failure: Option<Failure>,
+        }
+
+        /// The turns, checking that each starts once and completes once, and
+        /// that every item is upserted inside one.
+        fn read_turns(events: &[AgentEvent]) -> Vec<ReadTurn> {
+            let mut turns = Vec::new();
+            let mut open: Option<(String, Vec<ItemId>)> = None;
+            for event in events {
+                match event {
+                    AgentEvent::TurnStarted { turn_id, .. } => {
+                        assert!(open.is_none(), "{turn_id} started inside another turn");
+                        open = Some((turn_id.to_string(), Vec::new()));
+                    }
+                    AgentEvent::ItemUpsert { item } => {
+                        let (_, items) = open.as_mut().expect("an item outside a turn");
+                        items.push(item.id.clone());
+                    }
+                    AgentEvent::TurnCompleted {
+                        turn_id,
+                        stop_reason,
+                        failure,
+                        ..
+                    } => {
+                        let (id, items) = open.take().expect("a turn completed twice");
+                        assert_eq!(id, turn_id.as_str());
+                        turns.push(ReadTurn {
+                            id,
+                            items,
+                            stop: *stop_reason,
+                            failure: failure.clone(),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            assert!(open.is_none(), "a turn never completed");
+            turns
+        }
+
+        /// A 2.6.6 recording's `opencode.db` rows
+        /// (`codeg-acp/tests/recordings/opencode/2.6.6/<case>/transcript`).
+        fn recording(case: &str) -> Value {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../codeg-acp/tests/recordings/opencode/2.6.6")
+                .join(case)
+                .join("transcript/opencode-db.json");
+            let raw = std::fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+            serde_json::from_str(&raw).expect("opencode-db.json")
+        }
+
+        fn table<'d>(dump: &'d Value, name: &str) -> &'d [Value] {
+            dump[name]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| panic!("no {name}"))
+        }
+
+        /// The parser over a scratch `opencode.db` holding a recording's rows.
+        fn recorded_parser(dump: &Value) -> (tempfile::TempDir, OpenCodeParser) {
+            let mut fx = DbFixture::new(&[V2_TABLES[0], V2_TABLES[1], SESSION_PART_TABLE]);
+            for session in table(dump, "session_v2") {
+                fx.v2_session(
+                    session["id"].as_str().expect("id"),
+                    session["parent_id"].as_str(),
+                    session["title"].as_str(),
+                    session["time_created"].as_i64().expect("time_created"),
+                    session["time_updated"].as_i64().expect("time_updated"),
+                );
+            }
+            for row in table(dump, "session_message") {
+                fx.v2_message(
+                    row["session_id"].as_str().expect("session_id"),
+                    row["id"].as_str().expect("id"),
+                    row["seq"].as_i64().expect("seq"),
+                    row["type"].as_str().expect("type"),
+                    row["time_created"].as_i64().expect("time_created"),
+                    row["data"].clone(),
+                );
+            }
+            for part in table(dump, "session_part") {
+                fx.v2_part(
+                    part["session_id"].as_str().expect("session_id"),
+                    part["message_id"].as_str().expect("message_id"),
+                    part["ordinal"].as_i64().expect("ordinal"),
+                    part["type"].as_str().expect("type"),
+                    part["data"].clone(),
+                );
+            }
+            fx.build()
+        }
+
+        /// A recorded session's rows in `seq` order, each assistant row's
+        /// `session_part` rows spliced into its `data.content` the way the
+        /// parser reads them.
+        fn recorded_rows(dump: &Value, session: &str) -> Vec<Value> {
+            let parts = table(dump, "session_part");
+            let mut rows: Vec<Value> = table(dump, "session_message")
+                .iter()
+                .filter(|row| row["session_id"] == session)
+                .cloned()
+                .collect();
+            rows.sort_by_key(|row| row["seq"].as_i64());
+            for row in &mut rows {
+                if row["type"] != "assistant" {
+                    continue;
+                }
+                let mut own: Vec<&Value> = parts
+                    .iter()
+                    .filter(|part| part["message_id"] == row["id"])
+                    .collect();
+                own.sort_by_key(|part| part["ordinal"].as_i64());
+                let mut content: Vec<Value> = own
+                    .iter()
+                    .map(|part| {
+                        let mut data = part["data"].clone();
+                        if data.get("type").is_none() {
+                            data["type"] = part["type"].clone();
+                        }
+                        data
+                    })
+                    .collect();
+                content.extend(
+                    row["data"]["content"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+                row["data"]["content"] = Value::Array(content);
+            }
+            rows
+        }
+
+        /// The ids `item_ids::opencode` gives a recorded session's rows.
+        fn recorded_history_ids(dump: &Value, session: &str) -> Vec<ItemId> {
+            let rows = recorded_rows(dump, session);
+            let stored: Vec<StoredRow<'_>> = rows
+                .iter()
+                .map(|row| StoredRow {
+                    id: row["id"].as_str().expect("id"),
+                    seq: row["seq"].as_i64().expect("seq"),
+                    kind: row["type"].as_str().expect("type"),
+                    data: &row["data"],
+                })
+                .collect();
+            stored
+                .iter()
+                .flat_map(row_refs)
+                .map(|reference| history_id(SEG, session, reference))
+                .collect()
+        }
+
+        /// The ids of a recorded session's rows of one type, in `seq` order.
+        fn recorded_ids_of(dump: &Value, session: &str, kind: &str) -> Vec<String> {
+            recorded_rows(dump, session)
+                .iter()
+                .filter(|row| row["type"] == kind)
+                .filter_map(|row| row["id"].as_str().map(str::to_string))
+                .collect()
+        }
+
+        /// Every recorded session reads back as exactly the items
+        /// `item_ids::opencode` names for its rows, in their order: one per
+        /// user row, the non-empty reasoning by its ordinal, one text item per
+        /// reply, each tool call once with its result in it, the failed row's
+        /// error item, and nothing for the `model-switched`, `idle` and
+        /// `synthetic` (fork notice) rows. Each user row opens a turn keyed by
+        /// its id, and two reads give the same events.
+        #[test]
+        fn recorded_sessions_read_back_under_their_item_ids() {
+            for case in [
+                "resume",
+                "fork",
+                "repeated-prompt",
+                "interrupted-stream",
+                "failure",
+            ] {
+                let dump = recording(case);
+                let (_dir, parser) = recorded_parser(&dump);
+                for session in table(&dump, "session_v2") {
+                    let session = session["id"].as_str().expect("session id");
+                    let events = parser.read_events(session, SEG).expect("read_events");
+                    assert_eq!(
+                        events,
+                        parser.read_events(session, SEG).expect("read again"),
+                        "{case}: two reads differ"
+                    );
+                    assert_eq!(
+                        upserted_ids(&events),
+                        recorded_history_ids(&dump, session),
+                        "{case}: {session}"
+                    );
+
+                    let opened: Vec<String> =
+                        read_turns(&events).into_iter().map(|turn| turn.id).collect();
+                    assert_eq!(opened, recorded_ids_of(&dump, session, "user"), "{case}");
+
+                    let tool_items: Vec<&Item> = items(&events)
+                        .into_iter()
+                        .filter(|item| item.id.as_str().contains(":tool:"))
+                        .collect();
+                    let tool_parts = table(&dump, "session_part")
+                        .iter()
+                        .filter(|part| part["session_id"] == session && part["type"] == "tool")
+                        .count();
+                    assert_eq!(tool_items.len(), tool_parts, "{case}: {session}");
+                    assert!(
+                        tool_items
+                            .iter()
+                            .all(|item| matches!(item.body, ItemBody::ToolCall(_))),
+                        "{case}: {session}"
+                    );
+                }
+            }
+        }
+
+        /// The interrupted turns end `cancelled` (their abort notice is no
+        /// item), the failed one `error` with its row's failure, which the
+        /// row's error item carries too; the rest end normally.
+        #[test]
+        fn recorded_turns_end_the_way_they_ended() {
+            let read = |case: &str| {
+                let dump = recording(case);
+                let (_dir, parser) = recorded_parser(&dump);
+                let session = table(&dump, "session_v2")[0]["id"]
+                    .as_str()
+                    .expect("session id")
+                    .to_string();
+                let events = parser.read_events(&session, SEG).expect("read_events");
+                (dump, session, events)
+            };
+
+            let (_, _, events) = read("interrupted-stream");
+            let ended = read_turns(&events);
+            let stops: Vec<StopReason> = ended.iter().map(|turn| turn.stop).collect();
+            assert_eq!(
+                stops,
+                [
+                    StopReason::Cancelled,
+                    StopReason::Cancelled,
+                    StopReason::EndTurn
+                ]
+            );
+            assert!(ended.iter().all(|turn| turn.failure.is_none()));
+
+            let (_, _, events) = read("resume");
+            assert!(read_turns(&events)
+                .iter()
+                .all(|turn| turn.stop == StopReason::EndTurn && turn.failure.is_none()));
+
+            let (dump, session, events) = read("failure");
+            let ended = read_turns(&events);
+            assert_eq!(ended.len(), 2);
+            assert_eq!(ended[0].stop, StopReason::Error);
+            let failure = ended[0].failure.as_ref().expect("the turn's failure");
+            assert_eq!(failure.class, FailureClass::Request);
+            assert_eq!(
+                failure.native_code.as_deref(),
+                Some("provider.invalid-request")
+            );
+            assert!(
+                failure.message.contains("gpt-ndlive-missing"),
+                "{}",
+                failure.message
+            );
+            assert_eq!(ended[1].stop, StopReason::EndTurn);
+            assert!(ended[1].failure.is_none());
+
+            // The failed row has no parts: its error item follows the prompt.
+            let failed = recorded_rows(&dump, &session)
+                .into_iter()
+                .find(|row| row["type"] == "assistant" && row["data"]["error"].is_object())
+                .expect("the failed row");
+            let error_id = history_id(
+                SEG,
+                &session,
+                HistoryRef::Error {
+                    message_id: failed["id"].as_str().expect("id"),
+                },
+            );
+            assert_eq!(ended[0].items.len(), 2);
+            assert_eq!(ended[0].items.last(), Some(&error_id));
+            match &item(&events, &error_id).body {
+                ItemBody::Error { failure: carried } => assert_eq!(carried, failure),
+                other => panic!("the error item is {other:?}"),
+            }
+        }
+
+        /// What the recordings do not hold: a prompt with an image, an empty
+        /// reasoning part before a kept one, two text parts in one reply, a
+        /// rate-limited row, a compaction, an interrupted reply that had
+        /// streamed some text, a command the user ran, a reply cut off at its
+        /// length with nothing but blank text, and the `synthetic` and `idle`
+        /// rows around them, which make nothing.
+        #[test]
+        fn each_kind_of_row_reads_back_as_its_item() {
+            fn id(reference: HistoryRef<'_>) -> ItemId {
+                history_id(SEG, "ses_items", reference)
+            }
+
+            let t0: i64 = 1_797_900_000_000;
+            let mut fx = DbFixture::new(&V2_TABLES);
+            fx.v2_session("ses_items", None, Some("Items"), t0, t0 + 100);
+            fx.v2_rows(
+                "ses_items",
+                &[
+                    (1, "user", "msg_u1", json!({
+                        "time": { "created": t0 + 1 },
+                        "text": "look at this",
+                        "files": [{
+                            "data": "iVBORw0KGgo=",
+                            "mime": "image/png",
+                            "source": { "type": "inline" },
+                            "name": "shot.png"
+                        }]
+                    })),
+                    (2, "synthetic", "msg_s1", json!({
+                        "time": { "created": t0 + 2 },
+                        "text": "Written for the model."
+                    })),
+                    (3, "assistant", "msg_a1", json!({
+                        "time": { "created": t0 + 3, "completed": t0 + 9 },
+                        "finish": "stop",
+                        "content": [
+                            { "type": "reasoning", "text": "" },
+                            { "type": "reasoning", "text": "Look first." },
+                            { "type": "text", "text": "first" },
+                            {
+                                "type": "tool",
+                                "id": "call_1",
+                                "name": "read",
+                                "state": {
+                                    "status": "completed",
+                                    "input": { "filePath": "/work/app/a.txt" },
+                                    "content": [{ "type": "text", "text": "hello" }]
+                                }
+                            },
+                            { "type": "text", "text": "second" }
+                        ]
+                    })),
+                    (4, "idle", "msg_i1", json!({
+                        "time": { "created": t0 + 10 },
+                        "outcome": "succeeded"
+                    })),
+                    (5, "user", "msg_u2", json!({
+                        "time": { "created": t0 + 11 },
+                        "text": "again"
+                    })),
+                    (6, "assistant", "msg_a2", json!({
+                        "time": { "created": t0 + 12, "completed": t0 + 13 },
+                        "finish": "error",
+                        "content": [],
+                        "error": { "type": "provider.rate-limit", "message": "slow down" }
+                    })),
+                    (7, "compaction", "msg_c1", json!({
+                        "time": { "created": t0 + 14 },
+                        "status": "completed",
+                        "reason": "auto",
+                        "summary": "What came before."
+                    })),
+                    (8, "user", "msg_u3", json!({
+                        "time": { "created": t0 + 15 },
+                        "text": "stop that"
+                    })),
+                    (9, "assistant", "msg_a3", json!({
+                        "time": { "created": t0 + 16, "completed": t0 + 17 },
+                        "finish": "error",
+                        "content": [{ "type": "text", "text": "partial" }],
+                        "error": { "type": "aborted", "message": "Step interrupted" }
+                    })),
+                    (10, "shell", "msg_sh1", json!({
+                        "time": { "created": t0 + 18 },
+                        "shellID": "sh_1",
+                        "command": "ls",
+                        "status": "exited",
+                        "exit": 0,
+                        "output": { "output": "a.txt\n" }
+                    })),
+                    (11, "assistant", "msg_a4", json!({
+                        "time": { "created": t0 + 19, "completed": t0 + 20 },
+                        "finish": "length",
+                        "content": [{ "type": "text", "text": "  " }]
+                    })),
+                ],
+            );
+            let (_dir, parser) = fx.build();
+            let events = parser.read_events("ses_items", SEG).expect("read_events");
+            assert_eq!(
+                events,
+                parser.read_events("ses_items", SEG).expect("read again")
+            );
+
+            let ids = [
+                id(HistoryRef::Message {
+                    message_id: "msg_u1",
+                }),
+                id(HistoryRef::Reasoning {
+                    message_id: "msg_a1",
+                    ordinal: 1,
+                }),
+                id(HistoryRef::AssistantText {
+                    message_id: "msg_a1",
+                }),
+                id(HistoryRef::ToolCall { call_id: "call_1" }),
+                id(HistoryRef::Message {
+                    message_id: "msg_u2",
+                }),
+                id(HistoryRef::Error {
+                    message_id: "msg_a2",
+                }),
+                id(HistoryRef::Message {
+                    message_id: "msg_c1",
+                }),
+                id(HistoryRef::Message {
+                    message_id: "msg_u3",
+                }),
+                id(HistoryRef::AssistantText {
+                    message_id: "msg_a3",
+                }),
+                id(HistoryRef::Message {
+                    message_id: "msg_sh1",
+                }),
+            ];
+            assert_eq!(upserted_ids(&events), ids);
+            let ended = read_turns(&events);
+            let shape: Vec<(&str, &[ItemId], StopReason)> = ended
+                .iter()
+                .map(|turn| (turn.id.as_str(), turn.items.as_slice(), turn.stop))
+                .collect();
+            assert_eq!(
+                shape,
+                [
+                    ("msg_u1", &ids[..4], StopReason::EndTurn),
+                    ("msg_u2", &ids[4..7], StopReason::Error),
+                    ("msg_u3", &ids[7..9], StopReason::Cancelled),
+                    ("msg_sh1", &ids[9..], StopReason::MaxTokens),
+                ]
+            );
+
+            // The prompt holds its image; the reply holds both its texts.
+            match &item(&events, &ids[0]).body {
+                ItemBody::UserMessage { content, .. } => assert_eq!(
+                    *content,
+                    vec![
+                        UserBlock::Text {
+                            text: "look at this".into()
+                        },
+                        UserBlock::Image {
+                            data: "iVBORw0KGgo=".into(),
+                            mime_type: "image/png".into(),
+                            uri: Some("shot.png".into()),
+                        },
+                    ]
+                ),
+                other => panic!("the prompt is {other:?}"),
+            }
+            assert_eq!(
+                item(&events, &ids[2]).body,
+                ItemBody::AssistantText {
+                    text: "first\n\nsecond".into()
+                }
+            );
+            assert!(matches!(
+                item(&events, &ids[3]).body,
+                ItemBody::ToolCall(_)
+            ));
+            // The user's own command is a call too.
+            assert!(matches!(
+                item(&events, &ids[9]).body,
+                ItemBody::ToolCall(_)
+            ));
+
+            // The failed row's error item, and its turn's failure.
+            let failure = match &item(&events, &ids[5]).body {
+                ItemBody::Error { failure } => failure.clone(),
+                other => panic!("the error item is {other:?}"),
+            };
+            assert_eq!(failure.class, FailureClass::RateLimited);
+            assert_eq!(failure.native_code.as_deref(), Some("provider.rate-limit"));
+            assert_eq!(failure.message, "slow down");
+            assert_eq!(ended[1].failure.as_ref(), Some(&failure));
+
+            // What streamed before the interrupt stays; the abort notice goes.
+            assert_eq!(
+                item(&events, &ids[8]).body,
+                ItemBody::AssistantText {
+                    text: "partial".into()
+                }
+            );
+        }
+
+        /// The goal cards the parser derives from the `/goal` plugin's
+        /// `synthetic` notices are tool calls under their card's call id; the
+        /// notice itself makes nothing. Items before the first prompt make a
+        /// turn of their own, keyed by its ordinal.
+        #[test]
+        fn goal_cards_are_tool_calls_under_their_card_ids() {
+            fn id(reference: HistoryRef<'_>) -> ItemId {
+                history_id(SEG, "ses_goal", reference)
+            }
+
+            let t0: i64 = 1_797_910_000_000;
+            let reply = |created: i64, text: &str| {
+                json!({
+                    "time": { "created": created, "completed": created + 1 },
+                    "content": [{ "type": "text", "text": text }]
+                })
+            };
+            let mut fx = DbFixture::new(&V2_TABLES);
+            fx.v2_session("ses_goal", None, Some("ship it"), t0, t0 + 100);
+            fx.v2_rows(
+                "ses_goal",
+                &[
+                    (0, "synthetic", "m0", json!({
+                        "metadata": { "source": "goal", "goalID": "g1" },
+                        "time": { "created": t0 + 1 },
+                        "text": "A goal is now active for this session.\n\n<untrusted_objective>\nship it\n</untrusted_objective>\n\nStart now."
+                    })),
+                    (1, "assistant", "m1", reply(t0 + 2, "round 0")),
+                    (2, "user", "m2", json!({ "time": { "created": t0 + 3 }, "text": "say hi" })),
+                    (3, "assistant", "m3", reply(t0 + 4, "hi")),
+                ],
+            );
+            let (_dir, parser) = fx.build();
+            let events = parser.read_events("ses_goal", SEG).expect("read_events");
+
+            let opened = id(HistoryRef::ToolCall {
+                call_id: "opencode-goal-g1-1",
+            });
+            let closed = id(HistoryRef::ToolCall {
+                call_id: "opencode-goal-g1-1-end",
+            });
+            let ids = [
+                opened.clone(),
+                id(HistoryRef::AssistantText { message_id: "m1" }),
+                closed.clone(),
+                id(HistoryRef::Message { message_id: "m2" }),
+                id(HistoryRef::AssistantText { message_id: "m3" }),
+            ];
+            assert_eq!(upserted_ids(&events), ids);
+            for card in [&opened, &closed] {
+                assert!(matches!(item(&events, card).body, ItemBody::ToolCall(_)));
+            }
+            let ended: Vec<(String, Vec<ItemId>)> = read_turns(&events)
+                .into_iter()
+                .map(|turn| (turn.id, turn.items))
+                .collect();
+            assert_eq!(
+                ended,
+                [
+                    ("t0".to_string(), ids[..3].to_vec()),
+                    ("m2".to_string(), ids[3..].to_vec()),
+                ]
+            );
+        }
+
+        /// A turn whose auto compaction failed has no assistant row: its
+        /// `idle` row says how it ended, `error` with the compaction's
+        /// failure, and makes no item itself (as in the 2.2.0 run
+        /// `compaction_rows_render_as_the_shared_divider_carrying_their_own_spend`
+        /// is taken from).
+        #[test]
+        fn a_failed_compaction_fails_its_turn_as_its_idle_row_says() {
+            fn id(reference: HistoryRef<'_>) -> ItemId {
+                history_id(SEG, "ses_cmp", reference)
+            }
+
+            let t0: i64 = 1_797_920_000_000;
+            let error = json!({
+                "type": "compaction.failed",
+                "message": "Compaction summary did not match the required template"
+            });
+            let mut fx = DbFixture::new(&V2_TABLES);
+            fx.v2_session("ses_cmp", None, Some("Compaction"), t0, t0 + 100);
+            fx.v2_rows(
+                "ses_cmp",
+                &[
+                    (1, "user", "msg_u1", json!({ "time": { "created": t0 + 1 }, "text": "go on" })),
+                    (2, "compaction", "msg_c1", json!({
+                        "time": { "created": t0 + 2 },
+                        "status": "failed",
+                        "reason": "auto",
+                        "error": error
+                    })),
+                    (3, "idle", "msg_i1", json!({
+                        "time": { "created": t0 + 3 },
+                        "outcome": "failed",
+                        "error": error
+                    })),
+                    (4, "user", "msg_u2", json!({ "time": { "created": t0 + 4 }, "text": "go on" })),
+                    (5, "compaction", "msg_c2", json!({
+                        "time": { "created": t0 + 5 },
+                        "status": "completed",
+                        "reason": "auto",
+                        "summary": "What came before."
+                    })),
+                    (6, "assistant", "msg_a2", json!({
+                        "time": { "created": t0 + 6, "completed": t0 + 7 },
+                        "finish": "stop",
+                        "content": [{ "type": "text", "text": "done" }]
+                    })),
+                    (7, "idle", "msg_i2", json!({
+                        "time": { "created": t0 + 8 },
+                        "outcome": "succeeded"
+                    })),
+                ],
+            );
+            let (_dir, parser) = fx.build();
+            let events = parser.read_events("ses_cmp", SEG).expect("read_events");
+
+            let ids = [
+                id(HistoryRef::Message {
+                    message_id: "msg_u1",
+                }),
+                id(HistoryRef::Message {
+                    message_id: "msg_c1",
+                }),
+                id(HistoryRef::Message {
+                    message_id: "msg_u2",
+                }),
+                id(HistoryRef::Message {
+                    message_id: "msg_c2",
+                }),
+                id(HistoryRef::AssistantText {
+                    message_id: "msg_a2",
+                }),
+            ];
+            assert_eq!(upserted_ids(&events), ids);
+            let ended = read_turns(&events);
+            assert_eq!(ended.len(), 2);
+            assert_eq!(
+                (ended[0].id.as_str(), ended[0].items.as_slice()),
+                ("msg_u1", &ids[..2])
+            );
+            assert_eq!(ended[0].stop, StopReason::Error);
+            let mut failure = Failure::new(
+                FailureClass::Other,
+                "Compaction summary did not match the required template",
+            );
+            failure.native_code = Some("compaction.failed".into());
+            assert_eq!(ended[0].failure, Some(failure));
+            assert_eq!(ended[1].id, "msg_u2");
+            assert_eq!(ended[1].stop, StopReason::EndTurn);
+            assert!(ended[1].failure.is_none());
+        }
+
+        /// A 1.x session (`message` / `part`) reads under the same references:
+        /// message ids, the reasoning ordinal among the message's reasoning
+        /// parts, the tool part's `callID`.
+        #[test]
+        fn a_1x_session_reads_back_under_the_same_references() {
+            fn message(fx: &mut DbFixture, id: &str, created: i64, data: Value, parts: &[Value]) {
+                fx.exec(
+                    "INSERT INTO message (id, session_id, time_created, data) VALUES (?, ?, ?, ?)",
+                    [
+                        id.into(),
+                        "ses_old".into(),
+                        created.into(),
+                        data.to_string().into(),
+                    ],
+                );
+                for (at, part) in parts.iter().enumerate() {
+                    fx.exec(
+                        "INSERT INTO part (id, message_id, time_created, data) VALUES (?, ?, ?, ?)",
+                        [
+                            format!("prt_{id}_{at}").into(),
+                            id.into(),
+                            (created + at as i64).into(),
+                            part.to_string().into(),
+                        ],
+                    );
+                }
+            }
+            fn id(reference: HistoryRef<'_>) -> ItemId {
+                history_id(SEG, "ses_old", reference)
+            }
+
+            let t0: i64 = 1_760_000_000_000;
+            let mut fx = DbFixture::new(&LEGACY_TABLES);
+            fx.legacy_session("ses_old", "Old session", t0, t0 + 100);
+            fx.legacy_text("ses_old", "msg_1", "user", t0 + 1, "hello");
+            message(
+                &mut fx,
+                "msg_2",
+                t0 + 2,
+                json!({
+                    "role": "assistant",
+                    "time": { "created": t0 + 2, "completed": t0 + 9 },
+                    "finish": "stop"
+                }),
+                &[
+                    json!({ "type": "reasoning", "text": "" }),
+                    json!({ "type": "reasoning", "text": "Why not." }),
+                    json!({ "type": "text", "text": "answer" }),
+                    json!({
+                        "type": "tool",
+                        "tool": "bash",
+                        "callID": "call_x",
+                        "state": {
+                            "status": "completed",
+                            "input": { "command": "ls" },
+                            "output": "a.txt"
+                        }
+                    }),
+                ],
+            );
+            fx.legacy_text("ses_old", "msg_3", "user", t0 + 20, "and now");
+            message(
+                &mut fx,
+                "msg_4",
+                t0 + 21,
+                json!({
+                    "role": "assistant",
+                    "time": { "created": t0 + 21 },
+                    "error": {
+                        "name": "MessageAbortedError",
+                        "data": { "message": "The operation was aborted." }
+                    }
+                }),
+                &[json!({ "type": "text", "text": "partial" })],
+            );
+            let (_dir, parser) = fx.build();
+
+            let events = parser.read_events("ses_old", SEG).expect("read_events");
+            let ids = [
+                id(HistoryRef::Message { message_id: "msg_1" }),
+                id(HistoryRef::Reasoning {
+                    message_id: "msg_2",
+                    ordinal: 1,
+                }),
+                id(HistoryRef::AssistantText { message_id: "msg_2" }),
+                id(HistoryRef::ToolCall { call_id: "call_x" }),
+                id(HistoryRef::Message { message_id: "msg_3" }),
+                id(HistoryRef::AssistantText { message_id: "msg_4" }),
+            ];
+            assert_eq!(upserted_ids(&events), ids);
+            let ended: Vec<(String, StopReason)> = read_turns(&events)
+                .into_iter()
+                .map(|turn| (turn.id, turn.stop))
+                .collect();
+            assert_eq!(
+                ended,
+                [
+                    ("msg_1".to_string(), StopReason::EndTurn),
+                    ("msg_3".to_string(), StopReason::Cancelled),
+                ]
+            );
+
+            assert!(matches!(
+                parser.read_events("ses_missing", SEG),
+                Err(ParseError::ConversationNotFound(_))
+            ));
+        }
     }
 }

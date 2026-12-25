@@ -1,16 +1,13 @@
 import type { ConversationFolderPickerOverride } from "@/components/chat/conversation-context-bar"
 import type { ReactNode } from "react"
+import { useMemo } from "react"
 import type {
   AgentType,
   ConnectionStatus,
-  PendingPlanApprovalState,
-  PendingQuestionState,
-  PlanApprovalAnswer,
   PromptCapabilitiesInfo,
   PromptDraft,
   PromptHandle,
   PromptInputBlock,
-  QuestionAnswer,
   SessionConfigOptionInfo,
   SessionFailureRecord,
   SessionModeInfo,
@@ -19,11 +16,7 @@ import type {
 } from "@/lib/types"
 import { ComposerStatusStrips } from "@/components/chat/composer-status-strips"
 import { RemoteControlStrip } from "@/components/chat/remote-control-strip"
-import type {
-  PendingPermission,
-  PendingQuestion,
-  ClaudeApiRetryState,
-} from "@/contexts/acp-connections-context"
+import type { ClaudeApiRetryState } from "@/contexts/acp-connections-context"
 import type { QueuedMessage } from "@/hooks/use-message-queue"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { ChatInput } from "@/components/chat/chat-input"
@@ -31,11 +24,14 @@ import { ChatWidthHandles } from "@/components/chat/chat-width-handles"
 import { CHAT_DOCK_PX, chatGutterStyle } from "@/lib/chat-content-width"
 import { cn } from "@/lib/utils"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
-import { PermissionDialog } from "@/components/chat/permission-dialog"
-import { QuestionDialog } from "@/components/chat/question-dialog"
-import { AskQuestionCard } from "@/components/chat/ask-question-card"
-import { PlanApprovalCard } from "@/components/chat/plan-approval-card"
+import {
+  RequestCard,
+  type RequestAnswerer,
+} from "@/components/chat/connection-blocking-prompts"
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
+import type { AgentRequest } from "@/lib/agent-contract"
+import { blockingPrompts } from "@/lib/blocking-prompts"
+import { isFreeTextQuestion } from "@/lib/permission-request"
 
 interface ConversationShellProps {
   status: ConnectionStatus | null
@@ -60,32 +56,22 @@ interface ConversationShellProps {
   /** Turns Remote Control off (sends `/remote-control off`). Omitted for
    *  surfaces without a connection of their own — the button is then hidden. */
   onRemoteControlOff?: () => void
-  pendingPermission: PendingPermission | null
-  pendingQuestion: PendingQuestion | null
-  /** Awaiting-answer multiple-choice `ask_user_question`. */
-  pendingAskQuestion: PendingQuestionState | null
-  /** Awaiting-decision Grok `exit_plan_mode` approval. */
-  pendingPlanApproval: PendingPlanApprovalState | null
+  /** The conversation's open requests, oldest first (`selectOpenRequests`):
+   *  the approval, question, plan, form and link cards above the composer.
+   *  A card goes when its request is resolved or withdrawn, never on its own
+   *  click. */
+  requests?: readonly AgentRequest[]
+  /** The runtime conversation they are open in — where an approval's card
+   *  reads the tool call it is about. */
+  requestConversationId?: number | null
+  /** Answer one (`respondToRequest` on the conversation's connection). A
+   *  returned promise gives the card its in-flight state and inline failure. */
+  onRespondRequest?: RequestAnswerer
   onFocus: () => void
   onSend: (draft: PromptDraft, modeId?: string | null) => void
   onCancel: () => void
   /** Pass-through: see `MessageInput.isAdmitting`. */
   admitting?: boolean
-  /** A returned promise gives the card its in-flight state and inline
-   *  failure (see `PermissionDialog` / `QuestionDialog`). */
-  onRespondPermission: (
-    requestId: string,
-    optionId: string
-  ) => void | Promise<void>
-  onAnswerQuestion: (answer: string) => void | Promise<void>
-  onAnswerAskQuestion: (
-    questionId: string,
-    answer: QuestionAnswer
-  ) => void | Promise<void>
-  onAnswerPlanApproval: (
-    approvalId: string,
-    answer: PlanApprovalAnswer
-  ) => void | Promise<void>
   children: ReactNode
   modes?: SessionModeInfo[]
   configOptions?: SessionConfigOptionInfo[]
@@ -98,6 +84,8 @@ interface ConversationShellProps {
   agentType?: AgentType | null
   /** Pass-through: see `MessageInput.agentPicker`. */
   agentPicker?: ComposerAgentPicker | null
+  /** Pass-through: see `ChatInput.notices`. */
+  notices?: ReactNode
   availableCommands?: AvailableCommandInfo[] | null
   /** The prompt the agent predicts the user will send next; the empty
    *  composer offers it (see `MessageInput.promptSuggestion`). */
@@ -179,6 +167,11 @@ interface ConversationShellProps {
   resizableWidth?: boolean
 }
 
+/** A shell with no way to answer (no connection): the card shows the
+ *  failure inline. */
+const noAnswerer: RequestAnswerer = () =>
+  Promise.reject(new Error("no connection to answer the request on"))
+
 export function ConversationShell({
   status,
   promptCapabilities,
@@ -189,18 +182,13 @@ export function ConversationShell({
   onSessionFailureDismiss,
   remoteControl,
   onRemoteControlOff,
-  pendingPermission,
-  pendingQuestion,
-  pendingAskQuestion,
-  pendingPlanApproval,
+  requests,
+  requestConversationId = null,
+  onRespondRequest,
   onFocus,
   onSend,
   onCancel,
   admitting = false,
-  onRespondPermission,
-  onAnswerQuestion,
-  onAnswerAskQuestion,
-  onAnswerPlanApproval,
   children,
   modes,
   configOptions,
@@ -212,6 +200,7 @@ export function ConversationShell({
   onConfigOptionChange,
   agentType,
   agentPicker,
+  notices,
   availableCommands,
   promptSuggestion,
   attachmentTabId,
@@ -245,6 +234,25 @@ export function ConversationShell({
   conversationId,
   resizableWidth = false,
 }: ConversationShellProps) {
+  const prompts = useMemo(
+    () => blockingPrompts(requests, requestConversationId),
+    [requests, requestConversationId]
+  )
+  const respond = onRespondRequest ?? noAnswerer
+  const freeTextQuestion =
+    prompts?.question?.type === "question" &&
+    isFreeTextQuestion(prompts.question)
+  const card = (request: AgentRequest, queued = 0) => (
+    <RequestCard
+      key={request.request_id}
+      request={request}
+      conversationId={requestConversationId}
+      onRespond={respond}
+      agentType={agentType}
+      queued={queued}
+    />
+  )
+
   return (
     // The gutter keeps the chat column (transcript and composer alike) off
     // the window edge, so its width handles stay grabbable at any width. It
@@ -283,39 +291,36 @@ export function ConversationShell({
       {/* Below the transcript, so outside its image scope: a request or a
           plan names local images the way a reply does, against the same
           folder. */}
-      <MarkdownImageProvider rootPath={defaultPath ?? null}>
-        <PermissionDialog
-          permission={pendingPermission}
-          onRespond={onRespondPermission}
-          agentType={agentType}
-        />
-      </MarkdownImageProvider>
+      {prompts?.permission && (
+        <MarkdownImageProvider rootPath={defaultPath ?? null}>
+          {card(prompts.permission, prompts.queued)}
+        </MarkdownImageProvider>
+      )}
 
-      <QuestionDialog question={pendingQuestion} onAnswer={onAnswerQuestion} />
+      {prompts?.question && freeTextQuestion && card(prompts.question)}
 
-      {/* Composer dock. The ask-question card sits in normal flow just above the
-          feedback list and input — like the permission/question dialogs — so it
-          shrinks the message list instead of covering it, while staying aligned
-          to the input width. */}
+      {/* Composer dock. The question, plan and form cards sit in normal flow
+          just above the feedback list and input — like the approval card — so
+          they shrink the message list instead of covering it, while staying
+          aligned to the input width. Each is keyed on its request, so a new
+          request always mounts a fresh card (in-flight state, feedback). */}
       <div>
-        {pendingAskQuestion && pendingAskQuestion.questions.length > 0 && (
+        {prompts?.question && !freeTextQuestion && (
           <div className={cn("mx-auto w-full chat-content-w", CHAT_DOCK_PX)}>
-            <AskQuestionCard
-              question={pendingAskQuestion}
-              onAnswer={onAnswerAskQuestion}
-            />
+            {card(prompts.question)}
           </div>
         )}
-        {pendingPlanApproval && (
+        {prompts?.plan && (
           <div className={cn("mx-auto w-full chat-content-w", CHAT_DOCK_PX)}>
-            {/* key on approval_id so the card always remounts (fresh in-flight /
-                feedback state) if the slot is ever reused for a new approval. */}
             <MarkdownImageProvider rootPath={defaultPath ?? null}>
-              <PlanApprovalCard
-                key={pendingPlanApproval.approval_id}
-                approval={pendingPlanApproval}
-                onAnswer={onAnswerPlanApproval}
-              />
+              {card(prompts.plan)}
+            </MarkdownImageProvider>
+          </div>
+        )}
+        {prompts?.form && (
+          <div className={cn("mx-auto w-full chat-content-w", CHAT_DOCK_PX)}>
+            <MarkdownImageProvider rootPath={defaultPath ?? null}>
+              {card(prompts.form)}
             </MarkdownImageProvider>
           </div>
         )}
@@ -355,6 +360,7 @@ export function ConversationShell({
               onConfigOptionChange={onConfigOptionChange}
               agentType={agentType}
               agentPicker={agentPicker}
+              notices={notices}
               availableCommands={availableCommands}
               promptSuggestion={promptSuggestion}
               attachmentTabId={attachmentTabId}

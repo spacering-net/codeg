@@ -2959,6 +2959,7 @@ mod tests {
                 cron: None,
                 timezone: "UTC".to_owned(),
                 agent_type: "claude_code".to_owned(),
+                agent_instance: None,
                 root_folder_id: None,
                 isolation: crate::models::IsolationMode::WorktreePerRun,
                 branch: None,

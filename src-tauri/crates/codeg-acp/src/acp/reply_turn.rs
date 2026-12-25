@@ -727,10 +727,12 @@ impl ReplyTurns {
             AcpEvent::ContentDelta {
                 text,
                 parent_tool_use_id: None,
+                ..
             } => turn.text(text),
             AcpEvent::Thinking {
                 text,
                 parent_tool_use_id: None,
+                ..
             } => turn.think(text),
             AcpEvent::ToolCall {
                 tool_call_id,
@@ -997,6 +999,7 @@ mod tests {
         AcpEvent::ContentDelta {
             text: t.into(),
             parent_tool_use_id: None,
+            message_id: None,
         }
     }
 
@@ -1004,6 +1007,7 @@ mod tests {
         AcpEvent::ContentDelta {
             text: t.into(),
             parent_tool_use_id: Some("task-1".into()),
+            message_id: None,
         }
     }
 
@@ -1011,6 +1015,7 @@ mod tests {
         AcpEvent::Thinking {
             text: t.into(),
             parent_tool_use_id: None,
+            message_id: None,
         }
     }
 
@@ -1327,6 +1332,7 @@ mod tests {
             AcpEvent::Thinking {
                 text: "child thought".into(),
                 parent_tool_use_id: Some("task-1".into()),
+                message_id: None,
             },
         ]);
         assert_eq!(current_step(&s).map(|s| (s.0, s.2)), Some((1, "Task: research")));

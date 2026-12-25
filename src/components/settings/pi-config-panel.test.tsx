@@ -12,7 +12,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { PiModelCatalog } from "@/lib/api"
-import { piRuntimeIsTooOld } from "@/lib/pi-config"
 import type { AcpAgentInfo } from "@/lib/types"
 import { PiConfigPanel } from "./pi-config-panel"
 
@@ -20,8 +19,6 @@ const api = vi.hoisted(() => ({
   loadPiConfig: vi.fn(),
   listPiModelCapabilities: vi.fn(),
   acpUpdatePiConfig: vi.fn(),
-  acpValidatePiCommand: vi.fn(),
-  acpPiListTrustEntries: vi.fn(),
   listProviderModels: vi.fn(),
   onSaveEnv: vi.fn(),
 }))
@@ -30,12 +27,7 @@ vi.mock("@/lib/api", () => ({
   loadPiConfig: api.loadPiConfig,
   listPiModelCapabilities: api.listPiModelCapabilities,
   acpUpdatePiConfig: api.acpUpdatePiConfig,
-  acpValidatePiCommand: api.acpValidatePiCommand,
-  acpPiListTrustEntries: api.acpPiListTrustEntries,
   listProviderModels: api.listProviderModels,
-  acpPiSetProjectTrust: vi.fn(),
-  acpInstallPiBinary: vi.fn(),
-  acpUninstallPiBinary: vi.fn(),
 }))
 
 const MODELS: PiModelCatalog["models"] = [
@@ -72,11 +64,17 @@ function config(model = "gpt-5.6-sol", thinking = "max") {
   }
 }
 
-function panel(env: Record<string, string> = {}) {
+function panel(env: Record<string, string> = {}, version = "0.99.0") {
   return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <PiConfigPanel
-        agent={{ env, enabled: true } as unknown as AcpAgentInfo}
+        agent={
+          {
+            env,
+            enabled: true,
+            installed_version: version,
+          } as unknown as AcpAgentInfo
+        }
         saving={false}
         onSaveEnv={api.onSaveEnv}
         onSaved={async () => {}}
@@ -128,12 +126,6 @@ beforeEach(() => {
   api.loadPiConfig.mockResolvedValue(config())
   api.listPiModelCapabilities.mockResolvedValue(ANSWERED)
   api.acpUpdatePiConfig.mockResolvedValue(undefined)
-  api.acpValidatePiCommand.mockResolvedValue({
-    found: false,
-    resolvedPath: null,
-    version: null,
-  })
-  api.acpPiListTrustEntries.mockResolvedValue([])
   api.onSaveEnv.mockResolvedValue(undefined)
 })
 
@@ -306,15 +298,16 @@ describe("Pi default thinking level", () => {
     expect(await screen.findByText(/gpt-5.6-sol offers:/)).toBeInTheDocument()
   })
 
-  it("re-asks Pi when the default pi is rechecked", async () => {
-    await renderPanel()
+  it("re-asks Pi once another version of it is installed", async () => {
+    const view = await renderPanel()
     await waitFor(() =>
       expect(api.listPiModelCapabilities).toHaveBeenCalledTimes(1)
     )
-    await userEvent.click(screen.getByTitle("Recheck"))
+    view.rerender(panel({}, "0.99.1"))
     await waitFor(() =>
       expect(api.listPiModelCapabilities).toHaveBeenCalledTimes(2)
     )
+    expect(api.loadPiConfig).toHaveBeenCalledTimes(1)
   })
 
   it("never shows another runtime's answer", async () => {
@@ -323,7 +316,7 @@ describe("Pi default thinking level", () => {
       .mockReturnValueOnce(oldRuntime.promise)
       .mockReturnValueOnce(pending<PiModelCatalog>().promise)
     const view = await renderPanel()
-    view.rerender(panel({ PI_ACP_PI_COMMAND: "/tmp/other-pi" }))
+    view.rerender(panel({ PI_CODING_AGENT_DIR: "/tmp/another-agent" }))
     await waitFor(() =>
       expect(api.listPiModelCapabilities).toHaveBeenCalledTimes(2)
     )
@@ -469,10 +462,7 @@ describe("Pi native config source", () => {
       target: { value: "gpt-5.6-sol-edited" },
     })
     view.rerender(
-      panel({
-        PI_ACP_PI_COMMAND: "/tmp/other-pi",
-        PI_CODING_AGENT_SESSION_DIR: "/tmp/sessions",
-      })
+      panel({ PI_CODING_AGENT_SESSION_DIR: "/tmp/sessions" }, "0.99.1")
     )
     await waitFor(() =>
       expect(api.listPiModelCapabilities).toHaveBeenCalledTimes(2)
@@ -510,37 +500,17 @@ describe("Pi native config source", () => {
   })
 })
 
-describe("Pi runtime minimum", () => {
-  it("warns when a saved custom runtime predates the minimum", async () => {
-    api.acpValidatePiCommand.mockImplementation(async (command: string) =>
-      command === "/tmp/old-pi"
-        ? { found: true, resolvedPath: command, version: "0.80.9" }
-        : { found: false, resolvedPath: null, version: null }
-    )
-    await renderPanel({ PI_ACP_PI_COMMAND: "/tmp/old-pi" })
-    expect(api.acpValidatePiCommand).toHaveBeenCalledWith("/tmp/old-pi")
+describe("Pi directories", () => {
+  it("leaves which pi runs to the agent page", async () => {
+    await renderPanel()
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument()
     expect(
-      await screen.findByText(/Codeg needs Pi 0\.84\.4 or newer/)
-    ).toBeInTheDocument()
+      screen.queryByRole("button", { name: /^(Install|Uninstall)/ })
+    ).not.toBeInTheDocument()
   })
 
-  it("flags only versions known to predate the minimum", () => {
-    expect(piRuntimeIsTooOld("0.80.9")).toBe(true)
-    expect(piRuntimeIsTooOld("pi 0.84.3")).toBe(true)
-    expect(piRuntimeIsTooOld("pi 0.84.4")).toBe(false)
-    expect(piRuntimeIsTooOld("0.87.1")).toBe(false)
-    expect(piRuntimeIsTooOld("1.0.0")).toBe(false)
-    // A prerelease counts as the release it leads up to.
-    expect(piRuntimeIsTooOld("0.84.4-rc.1")).toBe(false)
-    // What pi prints without a package version (a source build): unknown.
-    expect(piRuntimeIsTooOld("0.0.0")).toBe(false)
-    expect(piRuntimeIsTooOld(null)).toBe(false)
-  })
-})
-
-describe("Pi runtime path identity", () => {
   it("blocks a newly entered relative Pi agent directory", async () => {
-    await renderPanel({ PI_ACP_PI_COMMAND: "/tmp/pi" })
+    await renderPanel()
     fireEvent.change(screen.getByPlaceholderText("~/.pi/agent"), {
       target: { value: "./agent" },
     })
@@ -552,46 +522,47 @@ describe("Pi runtime path identity", () => {
   })
 
   it("does not read or write native config under a saved relative agent directory", async () => {
-    await renderPanel(
-      {
-        PI_ACP_PI_COMMAND: "/tmp/pi",
-        PI_CODING_AGENT_DIR: "./agent",
-      },
-      null
-    )
+    await renderPanel({ PI_CODING_AGENT_DIR: "./agent" }, null)
     expect(
       await screen.findAllByText(/absolute Pi agent directory/)
     ).toHaveLength(2)
     expect(api.loadPiConfig).not.toHaveBeenCalled()
     expect(api.listPiModelCapabilities).not.toHaveBeenCalled()
-    expect(api.acpPiListTrustEntries).not.toHaveBeenCalled()
     await saveConfig()
     expect(api.acpUpdatePiConfig).not.toHaveBeenCalled()
   })
 
-  it("keeps bare PATH commands and home-relative agent directories valid", async () => {
-    await renderPanel({ PI_ACP_PI_COMMAND: "pi" })
+  it("saves home-relative directories beside the rest of the env", async () => {
+    await renderPanel({ HTTPS_PROXY: "http://127.0.0.1:1" })
     fireEvent.change(screen.getByPlaceholderText("~/.pi/agent"), {
       target: { value: "~/pi-agent" },
     })
+    fireEvent.change(screen.getByPlaceholderText("~/.pi/agent/sessions"), {
+      target: { value: "~/pi-sessions" },
+    })
     await userEvent.click(screen.getByRole("button", { name: "Save Runtime" }))
     expect(api.onSaveEnv).toHaveBeenCalledWith(
-      expect.objectContaining({
-        PI_ACP_PI_COMMAND: "pi",
+      {
+        HTTPS_PROXY: "http://127.0.0.1:1",
         PI_CODING_AGENT_DIR: "~/pi-agent",
-      }),
+        PI_CODING_AGENT_SESSION_DIR: "~/pi-sessions",
+      },
       true
     )
   })
 
-  it("neither runs nor queries a saved relative Pi command, nor saves a new one", async () => {
-    await renderPanel({ PI_ACP_PI_COMMAND: "./pi-test.sh" })
-    expect(
-      await screen.findByText(/absolute Pi command path/)
-    ).toBeInTheDocument()
-    expect(api.listPiModelCapabilities).not.toHaveBeenCalled()
-    expect(api.acpValidatePiCommand).not.toHaveBeenCalledWith("./pi-test.sh")
+  it("goes back to Pi's own directories when they are cleared", async () => {
+    await renderPanel({
+      PI_CODING_AGENT_DIR: "/tmp/agent",
+      PI_CODING_AGENT_SESSION_DIR: "/tmp/sessions",
+    })
+    fireEvent.change(screen.getByPlaceholderText("~/.pi/agent"), {
+      target: { value: "" },
+    })
+    fireEvent.change(screen.getByPlaceholderText("~/.pi/agent/sessions"), {
+      target: { value: " " },
+    })
     await userEvent.click(screen.getByRole("button", { name: "Save Runtime" }))
-    expect(api.onSaveEnv).not.toHaveBeenCalled()
+    expect(api.onSaveEnv).toHaveBeenCalledWith({}, true)
   })
 })

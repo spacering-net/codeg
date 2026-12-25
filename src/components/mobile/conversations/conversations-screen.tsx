@@ -17,6 +17,7 @@ import {
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import { AgentGuide } from "@/components/agents/agent-guide"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -409,6 +410,12 @@ export function ConversationsScreen() {
               </div>
             ) : null}
           </section>
+        ) : null}
+        {/* Nothing yet, and no agent to start with: how to get one, as on a
+            new conversation's screen. Beside a list it is in the screen next
+            to it (`MobileEmptyDetail`). */}
+        {compact && !anything && !filtered && !sections.hiddenCompleted ? (
+          <AgentGuide className="mx-4 mt-3 w-auto" />
         ) : null}
         {anything ? null : (
           <div className="flex flex-col items-center gap-2 px-10 py-16 text-center text-sm text-muted-foreground">

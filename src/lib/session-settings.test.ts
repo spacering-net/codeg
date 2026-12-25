@@ -399,6 +399,22 @@ it("shows a filtered current model without offering it again", () => {
   ).toEqual(["relay/allowed"])
 })
 
+it("passes on why an option can't be changed now", () => {
+  const settings = buildSessionSettings({
+    configOptions: [
+      { ...select("model", "Model", "model", "a", ["a"]), lock: "after_turn" },
+      { ...boolean("fast", "Fast", true), lock: "other" },
+      select("effort", "Effort", "thought_level", "low", ["low"]),
+    ],
+    modes: [],
+    currentModeId: null,
+    modeTitle: "Mode",
+  })
+  expect(
+    Object.fromEntries(settings.map((setting) => [setting.title, setting.lock]))
+  ).toEqual({ Model: "after_turn", Fast: "other", Effort: undefined })
+})
+
 describe("buildSessionSettings — model effort ranges", () => {
   it("puts each model's effort range on the model selector only", () => {
     const settings = build([

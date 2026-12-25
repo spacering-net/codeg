@@ -136,6 +136,15 @@ pub struct Model {
     /// mark_read`). Unread ⟺ `turn_ended_at` is set and this is unset or
     /// behind it.
     pub read_through_at: Option<i64>,
+    /// The instance it runs on (`AgentInstanceId`, `<agent_type>@<slug>`);
+    /// `None` = the default instance of `agent_type`, as every conversation
+    /// from before instances. Changes only when the conversation is moved
+    /// (`conversation_instance_move`). See
+    /// `m20261222_000001_agent_instances`.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub agent_instance: Option<String>,
+    /// "Stay on this account": a usage limit never moves it on its own.
+    pub instance_pinned: bool,
 }
 
 /// [`Model::source`] of a conversation a `codeg-cli` run started.

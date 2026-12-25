@@ -52,21 +52,19 @@ pub struct CheckItem {
 /// `None` on [`PreflightResult`] for every non-adapter agent.
 #[derive(Debug, Clone, Serialize)]
 pub struct AdapterInfo {
-    /// npm spec codeg installs, e.g. "@agentclientprotocol/claude-agent-acp@0.81.1".
+    /// npm spec codeg installs, e.g. "zcode-acp-server@0.72.0".
     pub adapter_package: String,
-    /// Command the launch gate resolves, e.g. "claude-agent-acp".
+    /// Command the launch gate resolves, e.g. "zcode-acp-server".
     pub adapter_cmd: String,
     /// Whether that command currently resolves.
     pub adapter_installed: bool,
-    /// The vendor CLI, e.g. "claude".
+    /// The vendor CLI, e.g. "zcode".
     pub native_cmd: String,
-    /// Display name for the vendor CLI, e.g. "Claude Code CLI".
+    /// Display name for the vendor CLI, e.g. "ZCode CLI".
     pub native_label: String,
-    /// Where the user's own vendor CLI was found, if at all. Required runtimes
-    /// such as ZCode use this installation; other adapters ship their runtime.
+    /// Where the user's own vendor CLI was found, if at all. The adapter runs
+    /// this installation.
     pub native_path: Option<String>,
-    /// This adapter needs the separately installed official runtime.
-    pub native_required: bool,
     /// Config dir both read, so no second login is needed.
     pub shared_config_dir: String,
     pub docs_url: String,
@@ -112,6 +110,12 @@ pub async fn run_preflight_with_env(
             cmd,
             install_url,
             crate::commands::acp::resolve_system_agent_binary_for(agent_type, cmd).as_deref(),
+        )],
+        AgentDistribution::Native { cmd } => vec![build_native_cli_check(
+            cmd,
+            crate::commands::acp::located_native(agent_type)
+                .await
+                .as_ref(),
         )],
     };
 
@@ -235,7 +239,7 @@ async fn probe_adapter(meta: &AcpAgentMeta) -> Option<AdapterInfo> {
     let relation = registry::acp_adapter_relation(meta.agent_type)?;
     let adapter_cmd = match &meta.distribution {
         AgentDistribution::Npx { cmd, .. } => *cmd,
-        // Both adapters are npx-distributed; a future non-npx one would need a
+        // The adapter is npx-distributed; a future non-npx one would need a
         // launchability probe of its own rather than a silently wrong answer.
         _ => return None,
     };
@@ -268,7 +272,6 @@ fn build_adapter_info(
         adapter_package,
         adapter_cmd,
         adapter_installed,
-        native_required: meta.agent_type == AgentType::ZCode,
         native_cmd: relation.native_cmd.to_string(),
         native_label: relation.native_label.to_string(),
         native_path,
@@ -582,6 +585,38 @@ fn build_system_cli_check(
                 payload: install_url.to_string(),
             }],
         },
+    }
+}
+
+/// Preflight for a [`AgentDistribution::Native`] agent: the copy of its CLI a
+/// launch runs, the user's own or Codeg's. Pure over the detection's answer.
+fn build_native_cli_check(
+    cmd: &str,
+    used: Option<&crate::readiness::UsedCopy>,
+) -> CheckItem {
+    let (status, message) = match used {
+        Some(used) => (
+            CheckStatus::Pass,
+            format!(
+                "Using {cmd}{} at {}",
+                used.version
+                    .as_deref()
+                    .map(|version| format!(" {version}"))
+                    .unwrap_or_default(),
+                used.program.display()
+            ),
+        ),
+        None => (
+            CheckStatus::Fail,
+            format!("No usable {cmd} was found. Install it from Agent Settings before connecting."),
+        ),
+    };
+    CheckItem {
+        check_id: "native_cli".into(),
+        label: cmd.to_string(),
+        status,
+        message,
+        fixes: vec![],
     }
 }
 
@@ -972,37 +1007,22 @@ mod adapter_tests {
     // package we install, the command we look for, the vendor CLI we did NOT
     // find under that name, and the config dir both share.
     #[test]
-    fn claude_adapter_info_names_package_command_and_shared_config() {
-        let info = info_for(
-            AgentType::ClaudeCode,
-            Some("/opt/homebrew/bin/claude"),
-            false,
-        );
-        assert_eq!(
-            info.adapter_package,
-            "@agentclientprotocol/claude-agent-acp@0.119.2"
-        );
-        assert_eq!(info.adapter_cmd, "claude-agent-acp");
+    fn adapter_info_names_package_command_and_shared_config() {
+        let info = info_for(AgentType::ZCode, Some("/opt/homebrew/bin/zcode"), false);
+        let AgentDistribution::Npx { package, cmd, .. } =
+            registry::get_agent_meta(AgentType::ZCode).distribution
+        else {
+            panic!("ZCode's bridge comes from npm");
+        };
+        assert_eq!(info.adapter_package, package);
+        assert_eq!(info.adapter_cmd, cmd);
         assert!(!info.adapter_installed);
-        assert_eq!(info.native_cmd, "claude");
-        assert_eq!(info.native_label, "Claude Code CLI");
-        assert_eq!(info.native_path.as_deref(), Some("/opt/homebrew/bin/claude"));
-        assert_eq!(info.shared_config_dir, "~/.claude");
-        assert!(info.docs_url.ends_with("#acp-adapters"));
-    }
-
-    #[test]
-    fn codex_adapter_info_uses_codex_home() {
-        let info = info_for(AgentType::Codex, None, true);
-        assert_eq!(
-            info.adapter_package,
-            "@agentclientprotocol/codex-acp@2.18.0"
-        );
-        assert_eq!(info.adapter_cmd, "codex-acp");
-        assert!(info.adapter_installed);
-        assert_eq!(info.native_cmd, "codex");
-        assert!(info.native_path.is_none());
-        assert_eq!(info.shared_config_dir, "~/.codex");
+        assert_eq!(info.native_cmd, "zcode");
+        assert_eq!(info.native_label, "ZCode CLI");
+        assert_eq!(info.native_path.as_deref(), Some("/opt/homebrew/bin/zcode"));
+        assert_eq!(info.shared_config_dir, "~/.zcode");
+        assert_eq!(info.docs_url, "https://github.com/william0wang/zcode-acp");
+        assert!(info_for(AgentType::ZCode, None, true).native_path.is_none());
     }
 
     // Non-adapter agents must produce nothing: `probe_adapter` short-circuits
@@ -1011,6 +1031,9 @@ mod adapter_tests {
     #[tokio::test]
     async fn non_adapter_agents_have_no_adapter_info() {
         for agent_type in [
+            AgentType::ClaudeCode,
+            AgentType::Codex,
+            AgentType::Pi,
             AgentType::Gemini,
             AgentType::Cline,
             AgentType::OpenCode,
@@ -1085,6 +1108,30 @@ mod system_cli_tests {
     // There is no codeg-side install for a system agent, so a miss must FAIL
     // (a warn would let the user connect into a spawn error) and hand over the
     // vendor's own install page as the one fix.
+    #[test]
+    fn a_native_cli_check_names_the_copy_a_launch_runs() {
+        let used = crate::readiness::UsedCopy {
+            program: std::path::PathBuf::from("/opt/homebrew/bin/codex"),
+            version: Some("0.160.1".to_string()),
+            source: codeg_protocol::agent::BinarySource {
+                origin: codeg_protocol::agent::BinaryOrigin::Mine,
+                path: None,
+            },
+            extra_env: Vec::new(),
+        };
+        let check = build_native_cli_check("codex", Some(&used));
+        assert_eq!(check.check_id, "native_cli");
+        assert!(matches!(check.status, CheckStatus::Pass));
+        assert_eq!(
+            check.message,
+            "Using codex 0.160.1 at /opt/homebrew/bin/codex"
+        );
+
+        let check = build_native_cli_check("codex", None);
+        assert!(matches!(check.status, CheckStatus::Fail));
+        assert!(check.message.contains("codex"));
+    }
+
     #[test]
     fn a_missing_system_cli_fails_with_the_install_guide() {
         let url = "https://kiro.dev/docs/getting-started/installation/";

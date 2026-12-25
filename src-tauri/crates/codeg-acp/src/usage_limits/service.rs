@@ -13,15 +13,25 @@ use std::sync::{LazyLock, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use codeg_extension::mounts::ExtensionUsageSourceRef;
+use codeg_protocol::agent::{
+    AgentInstanceId, CredentialBinding, Failure as AgentFailure, FailureClass,
+    LimitHit as AgentLimitHit,
+};
 use serde_json::Value;
 
-use crate::acp::provider_binding::{accepts_provider, ResolvedBinding};
-use crate::db::service::{agent_setting_service, model_provider_service};
+use crate::acp::provider_binding::accepts_provider;
+use crate::agents::resolver::CODEX_BUILT_IN_PROVIDER;
+use crate::db::service::{agent_instance_service, agent_setting_service};
 use crate::db::AppDatabase;
+use crate::driver::AccountIdentity;
 use crate::models::agent::AgentType;
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
 use super::backoff::Gate;
+use super::evidence::{
+    self, Allowance, Confirmations, EvidenceBook, EvidenceKey, Exhaustion, Observation,
+    CONFIRM_TIMEOUT,
+};
 use super::model::{
     AgentUsageRow, AgentUsageStatus, ExtensionUsageOrigin, LimitHit, NotApplicable, RefreshMode,
     UsageFigures, UsageLimitsSettings, UsageLimitsSnapshot, UsageProblem, UsageReport, UsageSource,
@@ -83,14 +93,24 @@ impl Target {
     }
 }
 
+/// The account a launch draws on ([`account_of`]), with where its figures are
+/// read.
 #[derive(Debug, Clone)]
-pub(in crate::usage_limits) struct Discovered {
+pub(crate) struct Discovered {
     id: String,
     source: UsageSource,
     target: Target,
     refresh: RefreshMode,
     provider_name: Option<String>,
     agents: Vec<AgentType>,
+}
+
+impl Discovered {
+    /// The report its figures are kept under, which is also what its launches
+    /// are bound to (`CredentialBinding`).
+    pub(crate) fn report_id(&self) -> &str {
+        &self.id
+    }
 }
 
 #[derive(Debug)]
@@ -111,8 +131,12 @@ pub(in crate::usage_limits) struct Entry {
     /// only those (`apply_attempt`), not every window it would otherwise
     /// replace.
     passive_windows: HashMap<String, DateTime<Utc>>,
-    /// Rises each time the location comes back from Off: a read started
-    /// before that is not applied after it.
+    /// When the read whose figures are on show started: what the limit
+    /// evidence weighs a reading against (a success or a hit after it).
+    read_started_at: Option<DateTime<Utc>>,
+    /// Rises each time the location comes back from Off, or `AuthProbe`
+    /// finds another account signed in there: a read started before that is
+    /// not applied after it.
     listing: u64,
     /// An extension's source: the accounts of its last successful answer,
     /// each shown as its own report (`snapshot_of`). Empty for every
@@ -154,6 +178,7 @@ impl Entry {
             listed: true,
             fetch_started: None,
             passive_windows: HashMap::new(),
+            read_started_at: None,
             listing: 0,
             extension_accounts: Vec::new(),
         }
@@ -169,6 +194,7 @@ impl Entry {
         self.report.plan_label = None;
         self.report.rejections.clear();
         self.passive_windows.clear();
+        self.read_started_at = None;
         self.fingerprint = None;
         self.extension_accounts.clear();
     }
@@ -180,6 +206,20 @@ impl Entry {
             return vec![self.report.clone()];
         }
         sources::extensions::account_reports(&self.report, &self.extension_accounts)
+    }
+
+    /// The figures on show as the exhaustion predicate reads them; `None`
+    /// for a location not listed or without figures.
+    fn observation(&self) -> Option<Observation<'_>> {
+        if !self.listed {
+            return None;
+        }
+        Some(Observation {
+            source: self.report.source,
+            figures: self.report.state.figures()?,
+            read_at: self.read_started_at,
+            reported: &self.passive_windows,
+        })
     }
 }
 
@@ -195,6 +235,10 @@ pub(in crate::usage_limits) struct State {
     settings: Option<UsageLimitsSettings>,
     /// Rejections sessions reported for locations not listed yet.
     stash: HashMap<String, Vec<LimitHit>>,
+    /// Usage limits turns hit, successes, the providers' own word and the
+    /// accounts bindings are signed into (DESIGN §5C); see
+    /// [`is_exhausted`].
+    evidence: EvidenceBook,
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
@@ -248,7 +292,8 @@ fn emit(emitter: &EventEmitter) {
 
 // ─── Discovery ──────────────────────────────────────────────────────────
 
-/// Every enabled built-in agent, with the report it draws on or why none.
+/// Every enabled built-in agent, with the report it draws on or why none,
+/// and the reports of its added accounts.
 async fn discover(
     db: &AppDatabase,
     data_dir: &Path,
@@ -285,21 +330,7 @@ async fn discover(
         ) || accepts_provider(agent)
             || is_official_claude_adapter(agent);
         let status = if relevant {
-            match discover_agent(db, data_dir, agent, setting.as_ref()).await {
-                Ok(item) => {
-                    let id = item.id.clone();
-                    match found.iter_mut().find(|known| known.id == id) {
-                        Some(known) => {
-                            if !known.agents.contains(&agent) {
-                                known.agents.push(agent);
-                            }
-                        }
-                        None => found.push(item),
-                    }
-                    AgentUsageStatus::Report { report_id: id }
-                }
-                Err(reason) => AgentUsageStatus::NotApplicable { reason },
-            }
+            discover_accounts(db, data_dir, agent, &mut found).await
         } else {
             AgentUsageStatus::NotApplicable {
                 reason: NotApplicable::NoSource,
@@ -311,6 +342,59 @@ async fn discover(
         });
     }
     (found, rows)
+}
+
+/// Adds the accounts of `agent` to `found`: its default one, then the added
+/// ones that are turned on, two that draw on one login or provider as one
+/// report. Answers with what the agent's row shows: the default account's
+/// report, else the first added account's, else why the default has none.
+async fn discover_accounts(
+    db: &AppDatabase,
+    data_dir: &Path,
+    agent: AgentType,
+    found: &mut Vec<Discovered>,
+) -> AgentUsageStatus {
+    let mut accounts = vec![AgentInstanceId::default_for(agent)];
+    match agent_instance_service::list_rows(&db.conn, Some(agent), false).await {
+        Ok(rows) => accounts.extend(
+            rows.iter()
+                .filter(|row| row.enabled)
+                .filter_map(|row| row.id.parse::<AgentInstanceId>().ok()),
+        ),
+        Err(error) => {
+            tracing::warn!(target: "codeg_lib::usage_limits::service",
+                %agent,
+                %error,
+                "usage limits: the added accounts could not be read; only the default one is shown"
+            );
+        }
+    }
+    let mut report_id = None;
+    let mut why_none = None;
+    for account in &accounts {
+        match crate::commands::acp::usage_account_of(db, account, data_dir).await {
+            Ok(item) => {
+                report_id.get_or_insert_with(|| item.id.clone());
+                match found.iter_mut().find(|known| known.id == item.id) {
+                    Some(known) => {
+                        if !known.agents.contains(&agent) {
+                            known.agents.push(agent);
+                        }
+                    }
+                    None => found.push(item),
+                }
+            }
+            Err(reason) => {
+                why_none.get_or_insert(reason);
+            }
+        }
+    }
+    match report_id {
+        Some(report_id) => AgentUsageStatus::Report { report_id },
+        None => AgentUsageStatus::NotApplicable {
+            reason: why_none.unwrap_or(NotApplicable::NoSource),
+        },
+    }
 }
 
 /// One location per usage source of the active extensions (extensions plan
@@ -334,50 +418,45 @@ pub(in crate::usage_limits) fn extension_discovered(
 }
 
 /// A custom agent that is the official claude-agent-acp
-/// (`reported_usage::PromptUsageMode`): its sessions report Claude limits.
+/// (`reported_usage::is_official_claude_adapter`): its sessions report Claude
+/// limits.
 fn is_official_claude_adapter(agent: AgentType) -> bool {
     matches!(agent, AgentType::Custom(_))
-        && crate::acp::reported_usage::PromptUsageMode::for_distribution(
+        && crate::acp::reported_usage::is_official_claude_adapter(
             agent,
             &crate::acp::registry::get_agent_meta(agent).distribution,
-        ) != crate::acp::reported_usage::PromptUsageMode::Unsupported
+        )
 }
 
-async fn binding_view(
-    db: &AppDatabase,
-    agent: AgentType,
-    setting: Option<&crate::db::entities::agent_setting::Model>,
-) -> Option<BindingView> {
-    if !accepts_provider(agent) {
-        return None;
-    }
-    let setting = setting?;
-    let id = setting.model_provider_id?;
-    let provider = model_provider_service::get_by_id(&db.conn, id)
-        .await
-        .ok()??;
-    let resolved = ResolvedBinding::of(agent, setting, &provider)?;
-    Some(BindingView {
-        provider_id: provider.id,
-        provider_name: provider.name.clone(),
-        base_url: resolved.base_url,
-        api_key: resolved.api_key,
-    })
+/// A launch as `commands::acp`'s resolver makes it, seen for whose limits its
+/// turns use.
+pub(crate) struct LaunchAccount<'a> {
+    pub instance: &'a AgentInstanceId,
+    /// The env the child gets over Codeg's own; an empty value removes.
+    pub env: BTreeMap<String, String>,
+    /// The arguments the account adds to its CLI's.
+    pub args: &'a [String],
+    /// The model provider it is bound to.
+    pub bound: Option<&'a BindingView>,
+    /// A member of a Codex shadow group: it picks its provider on argv,
+    /// whatever the shared `config.toml` names.
+    pub codex_group: bool,
 }
 
-async fn discover_agent(
-    db: &AppDatabase,
-    data_dir: &Path,
-    agent: AgentType,
-    setting: Option<&crate::db::entities::agent_setting::Model>,
-) -> Result<Discovered, NotApplicable> {
-    let runtime_env =
-        crate::commands::acp::build_runtime_env_for_agent(db, agent, None, data_dir, true)
-            .await
-            .map_err(|_| NotApplicable::NoSource)?;
-    let env = EffectiveEnv::new(runtime_env);
-    let binding = binding_view(db, agent, setting).await;
-    let disk = disk_facts(agent, &env).await;
+/// The subscription login or model provider `launch`'s turns draw on, or why
+/// Codeg can read no limits of it. Decided once, here: what a launch is bound
+/// to and what the page reads are the same account by the same rules.
+pub(crate) async fn account_of(launch: LaunchAccount<'_>) -> Result<Discovered, NotApplicable> {
+    let LaunchAccount {
+        instance,
+        env,
+        args,
+        bound,
+        codex_group,
+    } = launch;
+    let agent = instance.kind();
+    let env = EffectiveEnv::new(env);
+    let disk = disk_facts(agent, &env, codex_group).await;
     // The official claude-agent-acp as a custom agent is Claude Code by
     // another name: the same login rules and location.
     let as_agent = if is_official_claude_adapter(agent) {
@@ -385,7 +464,7 @@ async fn discover_agent(
     } else {
         agent
     };
-    match ownership::decide(as_agent, &env, binding.as_ref(), &disk) {
+    match ownership::decide(as_agent, &env, bound, &disk) {
         Ownership::NotApplicable(reason) => Err(reason),
         Ownership::Provider(target) => Ok(Discovered {
             id: sources::providers::provider_report_id(&target),
@@ -406,7 +485,9 @@ async fn discover_agent(
                     )
                 }
                 UsageSource::Codex => {
-                    let location = CodexLocation::from_env(&env).ok_or(NotApplicable::NoSource)?;
+                    let location = CodexLocation::from_env(&env)
+                        .ok_or(NotApplicable::NoSource)?
+                        .launched_as(instance, args);
                     (
                         location.report_id(),
                         Target::Codex(location),
@@ -507,7 +588,9 @@ async fn discover_agent(
     }
 }
 
-async fn disk_facts(agent: AgentType, env: &EffectiveEnv) -> DiskFacts {
+/// What [`ownership::decide`] needs from disk. `codex_group`: see
+/// [`LaunchAccount`].
+async fn disk_facts(agent: AgentType, env: &EffectiveEnv, codex_group: bool) -> DiskFacts {
     let mut facts = DiskFacts::default();
     match agent {
         AgentType::Codex => {
@@ -516,7 +599,14 @@ async fn disk_facts(agent: AgentType, env: &EffectiveEnv) -> DiskFacts {
             {
                 facts.codex_config_toml = tokio::fs::read_to_string(home.join("config.toml"))
                     .await
-                    .ok();
+                    .ok()
+                    .map(|raw| {
+                        if codex_group {
+                            with_built_in_provider(&raw)
+                        } else {
+                            raw
+                        }
+                    });
             }
         }
         AgentType::Antigravity => {
@@ -529,6 +619,23 @@ async fn disk_facts(agent: AgentType, env: &EffectiveEnv) -> DiskFacts {
         _ => {}
     }
     facts
+}
+
+/// `config.toml` as an unbound Codex shadow group member runs it: on OpenAI's
+/// own provider, which it picks on argv over the shared file's
+/// (`resolver::route_codex_launch`), and which the file's `openai_base_url`
+/// doesn't move (its `chatgpt_base_url` still applies). A file that doesn't
+/// parse stays as it is: Codex can't load it either.
+fn with_built_in_provider(raw: &str) -> String {
+    let Ok(mut table) = raw.parse::<toml::Table>() else {
+        return raw.to_owned();
+    };
+    table.remove("openai_base_url");
+    table.insert(
+        "model_provider".to_owned(),
+        toml::Value::String(CODEX_BUILT_IN_PROVIDER.to_owned()),
+    );
+    toml::to_string(&table).unwrap_or_else(|_| raw.to_owned())
 }
 
 // ─── State changes (pure, so the tests can drive them) ──────────────────
@@ -564,9 +671,11 @@ pub(in crate::usage_limits) fn sync_entries(state: &mut State, found: Vec<Discov
             Some(entry) => {
                 // Same location, another way of reaching it — another
                 // provider key, another keychain account, other env: the
-                // figures may be another credential's.
+                // figures may be another credential's, and so may the
+                // limits its turns hit.
                 if entry.target != item.target {
                     entry.forget_figures();
+                    state.evidence.forget(&item.id);
                 }
                 // Back after being switched off: who is signed in there may
                 // have changed meanwhile, unseen.
@@ -675,6 +784,7 @@ fn apply_attempt(
             entry.gate.succeeded();
             entry.report.retry_at = None;
             entry.report.succeeded_at = Some(now);
+            entry.read_started_at = Some(started.unwrap_or(now));
             entry.report.state = UsageState::Available(fetched.figures);
             if fetched.account_label.is_some() {
                 entry.report.account_label = fetched.account_label;
@@ -961,10 +1071,28 @@ fn fold_read(
     outcome: ReadOutcome,
     settings: &UsageLimitsSettings,
 ) {
-    let mut state = lock();
-    if let Some(entry) = state.entries.get_mut(id) {
-        let current = entry.target == *target && entry.listed && entry.listing == listing;
-        finish_read(entry, outcome, current, settings, Utc::now());
+    fold_into(&mut lock(), id, target, listing, outcome, settings, Utc::now());
+}
+
+/// [`fold_read`] on `state` at `now`. A read that finds another login there
+/// than the one before drops what was known of the old one's limits.
+fn fold_into(
+    state: &mut State,
+    id: &str,
+    target: &Target,
+    listing: u64,
+    outcome: ReadOutcome,
+    settings: &UsageLimitsSettings,
+    now: DateTime<Utc>,
+) {
+    let Some(entry) = state.entries.get_mut(id) else {
+        return;
+    };
+    let current = entry.target == *target && entry.listed && entry.listing == listing;
+    let login = entry.fingerprint.clone();
+    finish_read(entry, outcome, current, settings, now);
+    if login.is_some() && entry.fingerprint != login {
+        state.evidence.forget(id);
     }
 }
 
@@ -1096,7 +1224,7 @@ pub async fn codex_binding(
         }
     }
     let env = EffectiveEnv::new(runtime_env.clone());
-    let facts = disk_facts(AgentType::Codex, &env).await;
+    let facts = disk_facts(AgentType::Codex, &env, false).await;
     let decided = ownership::decide(AgentType::Codex, &env, None, &facts);
     if decided != Ownership::Subscription(UsageSource::Codex) {
         return None;
@@ -1146,37 +1274,6 @@ pub fn observe_claude(
 /// failed prompt reports on its own.
 pub fn observe_claude_quota(binding: &PassiveBinding, status: &Value, emitter: &EventEmitter) {
     observe_quota(binding, sources::claude::quota_windows(status), emitter);
-}
-
-/// A Codex session's `quota/status_update` (codex-acp 2.14.0+, #865): the
-/// `codex` bucket's windows and the monthly spend cap from codex's own
-/// rate-limit snapshots, pushed whenever they change (each turn's
-/// `account/rateLimits/updated`), folded in like Claude's. A session on
-/// another provider has no binding, so its pools never reach here.
-///
-/// The snapshot is the account the adapter runs on *now*: a login or logout
-/// while the connection is open (which rewrites `auth.json`) switches it, the
-/// adapter clears its snapshot (`{pools: []}`, which changes nothing) and the
-/// next push is the new account's. So the login is read again for each push
-/// and must still be the one the session started on — else another account's
-/// figures would land on the card of the first until its next read.
-pub async fn observe_codex_quota(binding: &PassiveBinding, status: &Value, emitter: &EventEmitter) {
-    let windows = sources::codex::quota_windows(status);
-    if windows.is_empty() {
-        return;
-    }
-    let location = {
-        let state = lock();
-        match state.entries.get(&binding.report_id).map(|e| &e.target) {
-            Some(Target::Codex(location)) => location.clone(),
-            // Not listed: nothing would take the figures anyway.
-            _ => return,
-        }
-    };
-    if sources::codex::current_fingerprint(&location).await != binding.fingerprint {
-        return;
-    }
-    observe_quota(binding, windows, emitter);
 }
 
 fn observe_quota(
@@ -1278,6 +1375,393 @@ fn undated_reading_sets_back(
         && known.resets_at.is_none_or(|reset| reset > now)
 }
 
+// ─── Limit evidence (DESIGN §5C) ────────────────────────────────────────
+//
+// What LimitRelay and readiness decide on, keyed by `(credential_binding,
+// provider)`. A binding is a report id, so the evidence of a credential and
+// the figures of its report meet here: one source of truth for the page, the
+// reset line under a failed turn and the latch.
+
+/// A repeat of a rejection already kept is one within this many seconds.
+const SAME_REJECTION_SECS: i64 = 60;
+/// How often a confirmation looks whether a read someone else started is in.
+const CONFIRM_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
+static CONFIRMATIONS: LazyLock<Confirmations> = LazyLock::new(Confirmations::default);
+
+/// A usage limit a turn hit: latched for `(binding, provider)` until
+/// `reset_at` (5 h when unknown), a successful turn in its scope or a later
+/// reading of its window with room; and kept with the report's rejections,
+/// under `conversation_id`, for the page and the reset line under the failed
+/// turn. Two accounts never share it, whatever their kind or provider.
+pub fn record_hit(
+    binding: &CredentialBinding,
+    provider: &str,
+    hit: AgentLimitHit,
+    reset_at: Option<DateTime<Utc>>,
+    conversation_id: Option<i32>,
+    emitter: &EventEmitter,
+) {
+    let changed = hit_into(
+        &mut lock(),
+        binding,
+        provider,
+        hit,
+        reset_at,
+        conversation_id,
+        Utc::now(),
+    );
+    if changed {
+        emit(emitter);
+    }
+}
+
+/// [`record_hit`] for a classified failure: a [`FailureClass::UsageLimit`]
+/// with its hit, reset at `failure.reset_at`. Any other failure records
+/// nothing. Returns whether it recorded.
+pub fn record_failure(
+    failure: &AgentFailure,
+    conversation_id: Option<i32>,
+    emitter: &EventEmitter,
+) -> bool {
+    let Some((hit, reset_at)) = usage_limit_of(failure) else {
+        return false;
+    };
+    let binding = hit.credential_binding.clone();
+    let provider = hit.provider.clone();
+    record_hit(&binding, &provider, hit, reset_at, conversation_id, emitter);
+    true
+}
+
+/// The hit a failure carries, with its reset: a usage limit's only.
+fn usage_limit_of(failure: &AgentFailure) -> Option<(AgentLimitHit, Option<DateTime<Utc>>)> {
+    if failure.class != FailureClass::UsageLimit {
+        return None;
+    }
+    failure.limit.clone().map(|hit| (hit, failure.reset_at))
+}
+
+/// What the provider says outright about the credential (Codex
+/// `ordinaryUsageAllowed`, Claude's overage status); the latest replaces the
+/// last.
+pub fn record_allowance(binding: &CredentialBinding, provider: &str, allowance: Allowance) {
+    lock()
+        .evidence
+        .record_allowance(binding, provider, allowance, Utc::now());
+}
+
+/// A turn on `model` (`None`: not known) succeeded on `binding`: the latch
+/// of every account-wide limit and of that model's own is over, and
+/// readings taken before now no longer exhaust what the success covers.
+pub fn clear_on_success(binding: &CredentialBinding, provider: &str, model: Option<&str>) {
+    lock()
+        .evidence
+        .clear_on_success(binding, provider, model, Utc::now());
+}
+
+/// The account `binding` is signed into, as the kind's `AuthProbe` tells
+/// (`None`: it could not); [`same_account`] compares them. Another account
+/// than the last one it told drops what was known of the old one
+/// ([`account_into`]), and nobody waits on a confirmation begun for it.
+pub fn note_account(binding: &CredentialBinding, account: Option<AccountIdentity>) {
+    let changed_hands = account_into(&mut lock(), binding, account);
+    if changed_hands {
+        CONFIRMATIONS.forget(binding);
+    }
+}
+
+/// [`note_account`] on `state`; returns whether the binding changed hands.
+/// Then nothing of the old login holds for the new one: its evidence goes,
+/// the figures on show go (as when a read finds another login there), and
+/// the listing rises so a read still out for the old login — a confirmation
+/// or the page's — only ends when it is back ([`fold_into`]).
+fn account_into(
+    state: &mut State,
+    binding: &CredentialBinding,
+    account: Option<AccountIdentity>,
+) -> bool {
+    if !state.evidence.note_account(binding, account) {
+        return false;
+    }
+    if let Some(entry) = state.entries.get_mut(binding.as_str()) {
+        entry.forget_figures();
+        entry.listing += 1;
+    }
+    true
+}
+
+/// The exhaustion predicate (§5C, §16.8): whether `binding` can serve
+/// `model` (`None`: the account as a whole) for `provider` right now.
+/// Confirmation, candidate filtering and the pre-flight check all ask this.
+pub fn is_exhausted(
+    binding: &CredentialBinding,
+    provider: &str,
+    model: Option<&str>,
+) -> Exhaustion {
+    exhaustion_in(&lock(), binding, provider, model, Utc::now())
+}
+
+/// The room `binding` has left for `model`, in percent, when its figures
+/// say; candidates with known room sort first.
+pub fn headroom(binding: &CredentialBinding, provider: &str, model: Option<&str>) -> Option<f64> {
+    let state = lock();
+    let observed = observation_of(&state, binding);
+    evidence::headroom(
+        state.evidence.get(binding, provider),
+        observed.as_ref(),
+        provider,
+        model,
+        Utc::now(),
+    )
+}
+
+/// Whether two bindings are one account (§5C, §16.8): the same credential,
+/// two homes `AuthProbe` found signed into the same account, or — when it
+/// could not tell — two homes whose usage reads named the same login.
+pub fn same_account(a: &CredentialBinding, b: &CredentialBinding) -> bool {
+    same_account_in(&lock(), a, b)
+}
+
+/// Confirm an ambiguous failure (§5C: Codex `rateLimitExceeded`, a Pi 429
+/// after its retries, a Claude `rate_limit` with no rejected event): one
+/// usage read of `binding`'s report, waited for at most [`CONFIRM_TIMEOUT`]
+/// and shared by everyone asking about the same `(binding, provider)`
+/// meanwhile, then the predicate for `model`. A read the location may not
+/// make now (its minimum interval, an endpoint's wait, a source read only by
+/// hand) is not forced and the figures on hand decide; a failed or late read
+/// changes nothing.
+pub async fn confirm(
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+    data_dir: &Path,
+    binding: &CredentialBinding,
+    provider: &str,
+    model: Option<&str>,
+) -> Exhaustion {
+    CONFIRMATIONS
+        .run(EvidenceKey::new(binding, provider), || {
+            confirmation_read(db, emitter, data_dir, binding)
+        })
+        .await;
+    is_exhausted(binding, provider, model)
+}
+
+async fn confirmation_read(
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+    data_dir: &Path,
+    binding: &CredentialBinding,
+) {
+    let deadline = tokio::time::Instant::now() + CONFIRM_TIMEOUT;
+    let id = binding.as_str();
+    let listed = lock().entries.get(id).is_some_and(|entry| entry.listed);
+    // Not listed since the start (nobody has opened the page): find the
+    // locations as the page would.
+    if !listed
+        && tokio::time::timeout_at(deadline, snapshot(db, data_dir))
+            .await
+            .is_err()
+    {
+        return;
+    }
+    loop {
+        match start_confirmation_read(id, emitter, Utc::now()) {
+            ConfirmationRead::Started(task) => {
+                // Late: the read goes on and folds in when it is back.
+                let _ = tokio::time::timeout_at(deadline, task).await;
+                return;
+            }
+            ConfirmationRead::Running
+                if tokio::time::Instant::now() + CONFIRM_POLL < deadline =>
+            {
+                tokio::time::sleep(CONFIRM_POLL).await;
+            }
+            ConfirmationRead::Running | ConfirmationRead::Skipped => return,
+        }
+    }
+}
+
+enum ConfirmationRead {
+    Started(tokio::task::JoinHandle<()>),
+    /// A read someone else started is out: wait for it.
+    Running,
+    Skipped,
+}
+
+/// Start a confirmation read of the location `id`, as [`refresh`] starts
+/// one, unless the location may not be read now.
+fn start_confirmation_read(
+    id: &str,
+    emitter: &EventEmitter,
+    now: DateTime<Utc>,
+) -> ConfirmationRead {
+    let (target, listing, settings) = match begin_confirmation_read(&mut lock(), id, now) {
+        Ok(read) => read,
+        Err(not_started) => return not_started,
+    };
+    let id = id.to_string();
+    let task_emitter = emitter.clone();
+    let task = tokio::spawn(async move {
+        let outcome = read(&target).await;
+        fold_read(&id, &target, listing, outcome, &settings);
+        emit(&task_emitter);
+    });
+    emit(emitter);
+    ConfirmationRead::Started(task)
+}
+
+/// The bookkeeping of [`start_confirmation_read`] on `state`: what to read
+/// and the listing it is for — an answer folds in only while that holds
+/// ([`fold_into`]) — or why no read starts.
+fn begin_confirmation_read(
+    state: &mut State,
+    id: &str,
+    now: DateTime<Utc>,
+) -> Result<(Target, u64, UsageLimitsSettings), ConfirmationRead> {
+    let settings = state.settings.clone().unwrap_or_default();
+    let Some(entry) = state.entries.get_mut(id) else {
+        return Err(ConfirmationRead::Skipped);
+    };
+    // Switched off, read only when the user asks (Antigravity), or no
+    // agent's credential.
+    if !settings.enabled
+        || !entry.listed
+        || all_off(&entry.report.agents, &settings)
+        || entry.report.refresh == RefreshMode::Manual
+        || matches!(entry.target, Target::Extension(_))
+    {
+        return Err(ConfirmationRead::Skipped);
+    }
+    if entry.report.fetching {
+        return Err(ConfirmationRead::Running);
+    }
+    if !entry.gate.may_attempt(now, min_interval(&entry.target)) {
+        return Err(ConfirmationRead::Skipped);
+    }
+    entry.gate.started(now);
+    entry.fetch_started = Some(now);
+    entry.report.fetching = true;
+    Ok((entry.target.clone(), entry.listing, settings))
+}
+
+/// [`record_hit`] on `state` at `now`; returns whether the page changed.
+fn hit_into(
+    state: &mut State,
+    binding: &CredentialBinding,
+    provider: &str,
+    hit: AgentLimitHit,
+    reset_at: Option<DateTime<Utc>>,
+    conversation_id: Option<i32>,
+    now: DateTime<Utc>,
+) -> bool {
+    let rejection = LimitHit {
+        conversation_id,
+        window_id: evidence::page_window_id(&hit),
+        resets_at: reset_at,
+        at: now,
+    };
+    state
+        .evidence
+        .record_hit(binding, provider, hit, reset_at, now);
+    // The page's part follows its switches, as a session's own report does.
+    let Some(settings) = state.settings.as_ref().filter(|settings| settings.enabled) else {
+        return false;
+    };
+    let id = binding.as_str();
+    match state.entries.get_mut(id) {
+        Some(entry) => {
+            !all_off(&entry.report.agents, settings)
+                && keep_rejection(&mut entry.report.rejections, rejection)
+        }
+        // Not listed yet: it waits for the page, as a session's does.
+        None => {
+            if state.stash.len() >= STASH_LIMIT && !state.stash.contains_key(id) {
+                return false;
+            }
+            keep_rejection(state.stash.entry(id.to_string()).or_default(), rejection)
+        }
+    }
+}
+
+/// Keep a rejection unless it is one already kept — the same window and
+/// reset reported again within a minute (a session's own report and the
+/// turn's classified failure; another conversation's report of the same
+/// moment lacking its id) — filling in the conversation a first report
+/// lacked. Returns whether anything changed.
+fn keep_rejection(rejections: &mut Vec<LimitHit>, hit: LimitHit) -> bool {
+    let near = |a: DateTime<Utc>, b: DateTime<Utc>| {
+        (a - b).num_seconds().abs() <= SAME_REJECTION_SECS
+    };
+    let same = rejections.iter_mut().rev().find(|known| {
+        let same_reset = match (known.resets_at, hit.resets_at) {
+            (Some(a), Some(b)) => near(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        known.window_id == hit.window_id
+            && same_reset
+            && near(known.at, hit.at)
+            && (known.conversation_id.is_none()
+                || hit.conversation_id.is_none()
+                || known.conversation_id == hit.conversation_id)
+    });
+    if let Some(known) = same {
+        if known.conversation_id.is_none() && hit.conversation_id.is_some() {
+            known.conversation_id = hit.conversation_id;
+            return true;
+        }
+        return false;
+    }
+    rejections.push(hit);
+    let over = rejections.len().saturating_sub(REJECTIONS_KEPT);
+    rejections.drain(..over);
+    true
+}
+
+fn observation_of<'a>(state: &'a State, binding: &CredentialBinding) -> Option<Observation<'a>> {
+    state
+        .entries
+        .get(binding.as_str())
+        .and_then(|entry| entry.observation())
+}
+
+/// [`is_exhausted`] on `state` at `now`.
+fn exhaustion_in(
+    state: &State,
+    binding: &CredentialBinding,
+    provider: &str,
+    model: Option<&str>,
+    now: DateTime<Utc>,
+) -> Exhaustion {
+    let observed = observation_of(state, binding);
+    evidence::exhaustion(
+        state.evidence.get(binding, provider),
+        observed.as_ref(),
+        provider,
+        model,
+        now,
+    )
+}
+
+/// [`same_account`] on `state`. `AuthProbe`'s identities decide when both
+/// are known; otherwise the logins the usage reads named (a fingerprint of
+/// the account, or of the credential itself).
+fn same_account_in(state: &State, a: &CredentialBinding, b: &CredentialBinding) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Some(x), Some(y)) = (state.evidence.account(a), state.evidence.account(b)) {
+        return x == y;
+    }
+    let login = |binding: &CredentialBinding| {
+        state
+            .entries
+            .get(binding.as_str())
+            .and_then(|entry| entry.fingerprint.clone())
+    };
+    matches!((login(a), login(b)), (Some(x), Some(y)) if x == y)
+}
+
 /// A Codex location as discovery finds it, for the tests of other modules
 /// (`sources::extensions`) that put a built-in report beside theirs.
 #[cfg(test)]
@@ -1286,8 +1770,10 @@ pub(in crate::usage_limits) fn test_codex_found() -> Discovered {
         id: "codex:1".into(),
         source: UsageSource::Codex,
         target: Target::Codex(CodexLocation {
+            instance: AgentInstanceId::default_for(AgentType::Codex),
             home: std::path::PathBuf::from("/h/.codex"),
             overrides: BTreeMap::new(),
+            args: Vec::new(),
         }),
         refresh: RefreshMode::Auto,
         provider_name: None,
@@ -1300,6 +1786,7 @@ mod tests {
     use super::*;
     use crate::usage_limits::model::{UsageWindow, WindowKind};
     use crate::usage_limits::sources::{Failure, Fetched};
+    use codeg_protocol::agent::AccountMode;
     use std::path::PathBuf;
 
     fn at(secs: i64) -> DateTime<Utc> {
@@ -1311,8 +1798,10 @@ mod tests {
             id: "codex:1".into(),
             source: UsageSource::Codex,
             target: Target::Codex(CodexLocation {
+                instance: AgentInstanceId::default_for(AgentType::Codex),
                 home: PathBuf::from("/h/.codex"),
                 overrides: BTreeMap::new(),
+                args: Vec::new(),
             }),
             refresh: RefreshMode::Auto,
             provider_name: None,
@@ -1334,6 +1823,181 @@ mod tests {
             provider_name: None,
             agents: vec![AgentType::ClaudeCode],
         })
+    }
+
+    /// The kind's row, enabled, with `env` for its default account.
+    async fn add_kind(db: &AppDatabase, kind: AgentType, env: &[(&str, &str)]) {
+        agent_setting_service::ensure_defaults(
+            &db.conn,
+            &[agent_setting_service::AgentDefaultInput {
+                agent_type: kind,
+                registry_id: kind.as_wire().into_owned(),
+                default_sort_order: 0,
+            }],
+        )
+        .await
+        .unwrap();
+        let env: BTreeMap<&str, &str> = env.iter().copied().collect();
+        let env_json = serde_json::to_string(&env).unwrap();
+        agent_setting_service::update_preferences(&db.conn, kind, true, Some(env_json))
+            .await
+            .unwrap();
+    }
+
+    async fn add_account(
+        db: &AppDatabase,
+        kind: AgentType,
+        slug: &str,
+        account_mode: AccountMode,
+        home: Option<&Path>,
+    ) -> AgentInstanceId {
+        agent_instance_service::create(
+            &db.conn,
+            agent_instance_service::NewInstance {
+                kind,
+                slug: slug.to_owned(),
+                name: format!("Account {slug}"),
+                color: None,
+                account_mode,
+                home_dir: home.map(|home| home.display().to_string()),
+                share_with: None,
+                env: BTreeMap::new(),
+            },
+        )
+        .await
+        .unwrap();
+        AgentInstanceId::new(kind, slug).unwrap()
+    }
+
+    /// An added Codex account sharing the default one's history signs in on
+    /// its own: its report is its home's, read by its own codex with the
+    /// arguments its sessions get, whatever provider the shared `config.toml`
+    /// names.
+    #[tokio::test]
+    async fn an_added_codex_account_has_a_report_read_the_way_it_launches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let base = tmp.path().join("codex-base");
+        let shadow_home = data.join("agent-homes").join("codex@shadow");
+        for home in [&base, &shadow_home] {
+            std::fs::create_dir_all(home).unwrap();
+            // The shadow's is a link to the base's.
+            std::fs::write(
+                home.join("config.toml"),
+                "model_provider = \"codeg\"\nopenai_base_url = \"https://gw.example/v1\"\n",
+            )
+            .unwrap();
+        }
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let base_text = base.display().to_string();
+        add_kind(&db, AgentType::Codex, &[("CODEX_HOME", base_text.as_str())]).await;
+        let shadow = add_account(
+            &db,
+            AgentType::Codex,
+            "shadow",
+            AccountMode::ShareHistory,
+            None,
+        )
+        .await;
+        let off_home = tmp.path().join("codex-off");
+        let off = add_account(
+            &db,
+            AgentType::Codex,
+            "off",
+            AccountMode::SeparateFolder,
+            Some(&off_home),
+        )
+        .await;
+        agent_instance_service::update(
+            &db.conn,
+            &off,
+            agent_instance_service::InstancePatch {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut found = Vec::new();
+        let status = discover_accounts(&db, &data, AgentType::Codex, &mut found).await;
+        assert!(
+            matches!(status, AgentUsageStatus::Report { .. }),
+            "{status:?}"
+        );
+        let report = |home: &Path| sources::report_id("codex", &home.display().to_string());
+        let item = found
+            .iter()
+            .find(|item| item.id == report(&shadow_home))
+            .expect("the added account's report");
+        assert_eq!(item.agents, [AgentType::Codex]);
+        let Target::Codex(location) = &item.target else {
+            panic!("not a Codex login: {item:?}");
+        };
+        assert_eq!(location.instance, shadow);
+        assert_eq!(location.home, shadow_home);
+        assert!(location
+            .args
+            .windows(2)
+            .any(|pair| pair == ["-c", "cli_auth_credentials_store=\"file\""]));
+        assert_eq!(
+            location.overrides.get("CODEX_SQLITE_HOME"),
+            Some(&base_text)
+        );
+        // An account turned off isn't read.
+        assert!(!found.iter().any(|item| item.id == report(&off_home)));
+    }
+
+    /// The agent's row shows an added account's login when the default one
+    /// has none to show.
+    #[tokio::test]
+    async fn an_agents_row_falls_back_to_an_added_accounts_report() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let default_home = tmp.path().join("claude-default").display().to_string();
+        let work_home = tmp.path().join("claude-work");
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        add_kind(
+            &db,
+            AgentType::ClaudeCode,
+            &[
+                ("CLAUDE_CONFIG_DIR", default_home.as_str()),
+                ("ANTHROPIC_API_KEY", "sk-test"),
+            ],
+        )
+        .await;
+        let mut found = Vec::new();
+        let alone = discover_accounts(&db, &data, AgentType::ClaudeCode, &mut found).await;
+        assert_eq!(
+            alone,
+            AgentUsageStatus::NotApplicable {
+                reason: NotApplicable::ApiKey {
+                    var: "ANTHROPIC_API_KEY".into()
+                }
+            }
+        );
+        assert!(found.is_empty());
+
+        add_account(
+            &db,
+            AgentType::ClaudeCode,
+            "work",
+            AccountMode::SeparateFolder,
+            Some(&work_home),
+        )
+        .await;
+        let status = discover_accounts(&db, &data, AgentType::ClaudeCode, &mut found).await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            status,
+            AgentUsageStatus::Report {
+                report_id: found[0].id.clone()
+            }
+        );
+        let Target::Claude(location) = &found[0].target else {
+            panic!("not a Claude login: {:?}", found[0]);
+        };
+        assert_eq!(location.config_dir, work_home);
     }
 
     fn window(id: &str, used: f64) -> UsageWindow {
@@ -1721,70 +2385,6 @@ mod tests {
         assert_eq!(fable[0].used_percent, 35.5);
         // A model the report had no window for is added under its own id.
         assert!(windows.iter().any(|w| w.id == "weekly_model:haiku"));
-    }
-
-    /// A Codex session's `quota/status_update` (codex-acp 2.14.0+) moves the
-    /// windows its login's read put on the card and adds the spend cap; a
-    /// session of another ChatGPT login changes nothing.
-    #[test]
-    fn a_codex_quota_push_updates_its_logins_card() {
-        let settings = UsageLimitsSettings::default();
-        let mut state = State::default();
-        let mut entry = codex_entry();
-        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
-        state.entries.insert("codex:1".into(), entry);
-        let push = serde_json::json!({"pools": [
-            {"poolId": "codex", "state": "available", "meters": [
-                {"meterId": "primary", "usedPercent": 55, "window": "PT5H",
-                 "resetsAt": at(3600).to_rfc3339()},
-                {"meterId": "secondary", "usedPercent": 12, "window": "P7D",
-                 "resetsAt": at(86_400).to_rfc3339()}
-            ]},
-            {"poolId": "credits", "label": "Credits", "meters": [
-                {"meterId": "spend_cap", "window": "P1M", "unit": "USD",
-                 "used": 30, "limit": 120}
-            ]}
-        ]});
-        let fold = |state: &mut State, binding: &PassiveBinding| {
-            let mut changed = false;
-            for window in sources::codex::quota_windows(&push) {
-                if let Some(window) = quota_window_for_report(state, binding, window, at(100)) {
-                    changed |= apply_passive(state, binding, window, None, at(100));
-                }
-            }
-            changed
-        };
-        let other = PassiveBinding {
-            agent: AgentType::Codex,
-            report_id: "codex:1".into(),
-            fingerprint: Some("someone-else".into()),
-        };
-        assert!(!fold(&mut state, &other));
-        let binding = PassiveBinding {
-            fingerprint: Some("acc".into()),
-            ..other
-        };
-        assert!(fold(&mut state, &binding));
-        let entry = &state.entries["codex:1"];
-        assert!(entry.report.rejections.is_empty());
-        let mut seen: Vec<(String, f64)> = entry
-            .report
-            .state
-            .figures()
-            .unwrap()
-            .windows
-            .iter()
-            .map(|w| (w.id.clone(), w.used_percent))
-            .collect();
-        seen.sort_by(|a, b| a.0.cmp(&b.0));
-        assert_eq!(
-            seen,
-            [
-                ("five_hour".to_string(), 55.0),
-                ("monthly_spend".to_string(), 25.0),
-                ("weekly".to_string(), 12.0)
-            ]
-        );
     }
 
     /// The adapter re-sends its last good usage read with every changed
@@ -2264,5 +2864,278 @@ mod tests {
         finish_read(entry, answer(), true, &settings, at(20));
         assert!(matches!(entry.report.state, UsageState::Available(_)));
         assert_eq!(entry.report.succeeded_at, Some(at(20)));
+    }
+
+    // ─── Limit evidence ─────────────────────────────────────────────────
+
+    use codeg_protocol::agent::{LimitKind, LimitScope};
+
+    const ANTHROPIC: &str = "anthropic";
+    const OPUS: &str = "claude-opus-5-5";
+
+    fn limit(binding: &CredentialBinding, window: &str) -> AgentLimitHit {
+        AgentLimitHit {
+            kind: LimitKind::Window,
+            scope: LimitScope::Account,
+            window_id: Some(window.into()),
+            credential_binding: binding.clone(),
+            provider: ANTHROPIC.into(),
+        }
+    }
+
+    #[test]
+    fn a_usage_limit_latches_its_binding_and_joins_its_rejections() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State {
+            settings: Some(settings.clone()),
+            ..State::default()
+        };
+        let mut entry = claude_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
+        state.entries.insert("claude:1".into(), entry);
+        let ours = CredentialBinding::new("claude:1");
+        let theirs = CredentialBinding::new("claude:2");
+        assert_eq!(
+            exhaustion_in(&state, &ours, ANTHROPIC, Some(OPUS), at(10)),
+            Exhaustion::Available
+        );
+
+        let hit = limit(&ours, "five_hour");
+        assert!(hit_into(
+            &mut state,
+            &ours,
+            ANTHROPIC,
+            hit.clone(),
+            Some(at(3_600)),
+            Some(7),
+            at(20)
+        ));
+        // The same moment again, as another report without its conversation:
+        // still one rejection, and one latch.
+        assert!(!hit_into(
+            &mut state,
+            &ours,
+            ANTHROPIC,
+            hit,
+            Some(at(3_600)),
+            None,
+            at(25)
+        ));
+        let rejections = &state.entries["claude:1"].report.rejections;
+        assert_eq!(rejections.len(), 1);
+        assert_eq!(rejections[0].conversation_id, Some(7));
+        assert_eq!(rejections[0].window_id, "five_hour");
+        assert_eq!(rejections[0].resets_at, Some(at(3_600)));
+        assert_eq!(state.evidence.get(&ours, ANTHROPIC).unwrap().hits().len(), 1);
+
+        assert_eq!(
+            exhaustion_in(&state, &ours, ANTHROPIC, Some(OPUS), at(30)),
+            Exhaustion::Exhausted {
+                until: Some(at(3_600))
+            }
+        );
+        // Another account on the same provider is untouched.
+        assert_eq!(
+            exhaustion_in(&state, &theirs, ANTHROPIC, Some(OPUS), at(30)),
+            Exhaustion::Unknown
+        );
+        // Past the reset: the latch and the read's period are both over.
+        assert_eq!(
+            exhaustion_in(&state, &ours, ANTHROPIC, Some(OPUS), at(3_601)),
+            Exhaustion::Available
+        );
+    }
+
+    #[test]
+    fn a_hit_before_the_page_lists_its_location_waits_like_a_sessions() {
+        let mut state = State {
+            settings: Some(UsageLimitsSettings::default()),
+            ..State::default()
+        };
+        let ours = CredentialBinding::new("claude:1");
+        assert!(hit_into(
+            &mut state,
+            &ours,
+            ANTHROPIC,
+            limit(&ours, "weekly"),
+            None,
+            Some(3),
+            at(0)
+        ));
+        sync_entries(&mut state, vec![found_of(&claude_entry())]);
+        let rejections = &state.entries["claude:1"].report.rejections;
+        assert_eq!(rejections.len(), 1);
+        assert_eq!(rejections[0].window_id, "weekly");
+        // Switched off: the latch still holds, the page takes nothing.
+        let mut state = State {
+            settings: Some(UsageLimitsSettings {
+                enabled: false,
+                ..UsageLimitsSettings::default()
+            }),
+            ..State::default()
+        };
+        assert!(!hit_into(
+            &mut state,
+            &ours,
+            ANTHROPIC,
+            limit(&ours, "weekly"),
+            None,
+            None,
+            at(0)
+        ));
+        assert!(state.stash.is_empty());
+        assert!(exhaustion_in(&state, &ours, ANTHROPIC, None, at(10)).is_exhausted());
+    }
+
+    #[test]
+    fn only_a_usage_limit_failure_carries_a_hit_to_record() {
+        let ours = CredentialBinding::new("claude:1");
+        let mut failure = AgentFailure::new(FailureClass::UsageLimit, "You've hit your limit");
+        assert_eq!(usage_limit_of(&failure), None);
+        failure.limit = Some(limit(&ours, "five_hour"));
+        failure.reset_at = Some(at(3_600));
+        assert_eq!(
+            usage_limit_of(&failure),
+            Some((limit(&ours, "five_hour"), Some(at(3_600))))
+        );
+        // Throttled, or a gateway's 401 (`Auth`, §16.9): never a latch.
+        for class in [FailureClass::RateLimited, FailureClass::Auth] {
+            failure.class = class;
+            assert_eq!(usage_limit_of(&failure), None);
+        }
+    }
+
+    #[test]
+    fn another_login_at_the_location_drops_the_old_ones_evidence() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State::default();
+        let mut entry = claude_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 40.0), &settings, at(0));
+        let target = entry.target.clone();
+        state.entries.insert("claude:1".into(), entry);
+        let ours = CredentialBinding::new("claude:1");
+        state.evidence.record_hit(
+            &ours,
+            ANTHROPIC,
+            limit(&ours, "five_hour"),
+            Some(at(3_600)),
+            at(10),
+        );
+        state
+            .evidence
+            .note_account(&ours, Some(AccountIdentity("acct".into())));
+        // The same login read again, still full: kept.
+        let full = Some((ok(Some("acc"), 100.0), None));
+        fold_into(&mut state, "claude:1", &target, 0, full, &settings, at(20));
+        assert!(exhaustion_in(&state, &ours, ANTHROPIC, None, at(30)).is_exhausted());
+        // Someone else signed in there.
+        let other = Some((ok(Some("other"), 10.0), None));
+        fold_into(&mut state, "claude:1", &target, 0, other, &settings, at(40));
+        assert_eq!(
+            exhaustion_in(&state, &ours, ANTHROPIC, None, at(50)),
+            Exhaustion::Available
+        );
+        assert!(state.evidence.account(&ours).is_none());
+    }
+
+    #[test]
+    fn another_way_into_the_location_drops_its_evidence() {
+        let mut state = State::default();
+        let entry = claude_entry();
+        let mut found = found_of(&entry);
+        state.entries.insert("claude:1".into(), entry);
+        let ours = CredentialBinding::new("claude:1");
+        state
+            .evidence
+            .record_hit(&ours, ANTHROPIC, limit(&ours, "five_hour"), None, at(0));
+        // Found again as it was: kept.
+        sync_entries(&mut state, vec![found.clone()]);
+        assert!(state.evidence.get(&ours, ANTHROPIC).is_some());
+        if let Target::Claude(location) = &mut found.target {
+            location.keychain_account = "v".into();
+        }
+        sync_entries(&mut state, vec![found]);
+        assert!(state.evidence.get(&ours, ANTHROPIC).is_none());
+    }
+
+    #[test]
+    fn the_same_account_is_known_by_its_identity_or_its_login() {
+        let mut state = State::default();
+        let a = CredentialBinding::new("claude:a");
+        let b = CredentialBinding::new("claude:b");
+        let c = CredentialBinding::new("claude:c");
+        assert!(same_account_in(&state, &a, &a));
+        assert!(!same_account_in(&state, &a, &b));
+        // Two homes whose reads named one login.
+        for id in ["claude:a", "claude:b"] {
+            let mut entry = claude_entry();
+            entry.report.id = id.into();
+            entry.fingerprint = Some("acc".into());
+            state.entries.insert(id.into(), entry);
+        }
+        assert!(same_account_in(&state, &a, &b));
+        // `AuthProbe`'s identities decide when both are known.
+        state
+            .evidence
+            .note_account(&a, Some(AccountIdentity("one".into())));
+        state
+            .evidence
+            .note_account(&b, Some(AccountIdentity("two".into())));
+        assert!(!same_account_in(&state, &a, &b));
+        state
+            .evidence
+            .note_account(&c, Some(AccountIdentity("one".into())));
+        assert!(same_account_in(&state, &a, &c));
+    }
+
+    #[test]
+    fn a_read_begun_for_the_old_account_folds_nothing_into_the_new_ones() {
+        let settings = UsageLimitsSettings::default();
+        let mut state = State {
+            settings: Some(settings.clone()),
+            ..State::default()
+        };
+        let mut entry = claude_entry();
+        apply_attempt(&mut entry, ok(Some("acc"), 100.0), &settings, at(0));
+        state.entries.insert("claude:1".into(), entry);
+        let ours = CredentialBinding::new("claude:1");
+        let one = Some(AccountIdentity("one".into()));
+        // First sighting: what is known stays.
+        assert!(!account_into(&mut state, &ours, one));
+        assert!(exhaustion_in(&state, &ours, ANTHROPIC, None, at(10)).is_exhausted());
+
+        // A confirmation goes out for the account signed in now…
+        let Ok((target, listing, _)) = begin_confirmation_read(&mut state, "claude:1", at(20))
+        else {
+            panic!("a confirmation read should start");
+        };
+        assert!(state.entries["claude:1"].report.fetching);
+        // …and another account signs in there before it is back.
+        let two = Some(AccountIdentity("two".into()));
+        assert!(account_into(&mut state, &ours, two));
+        assert_eq!(state.entries["claude:1"].report.state, UsageState::NotFetched);
+        let old = Some((ok(Some("acc"), 100.0), None));
+        fold_into(&mut state, "claude:1", &target, listing, old, &settings, at(30));
+        // The old login's answer only ended the read.
+        let entry = &state.entries["claude:1"];
+        assert!(!entry.report.fetching);
+        assert_eq!(entry.report.state, UsageState::NotFetched);
+        assert_eq!(
+            exhaustion_in(&state, &ours, ANTHROPIC, None, at(40)),
+            Exhaustion::Unknown
+        );
+
+        // The next confirmation reads afresh, and its answer counts.
+        let later = CLAUDE_MIN_INTERVAL_MINS * 60 + 20;
+        let Ok((_, fresh, _)) = begin_confirmation_read(&mut state, "claude:1", at(later)) else {
+            panic!("a fresh confirmation read should start");
+        };
+        assert_eq!(fresh, listing + 1);
+        let new = Some((ok(Some("acc2"), 100.0), None));
+        fold_into(&mut state, "claude:1", &target, fresh, new, &settings, at(later));
+        assert!(matches!(
+            state.entries["claude:1"].report.state,
+            UsageState::Available(_)
+        ));
     }
 }

@@ -759,7 +759,7 @@ pub fn child_home_dir(runtime_env: &BTreeMap<String, String>) -> Option<PathBuf>
 /// them), while the rest take the raw `OsString` and only reject an empty one.
 /// Inherited values go through `var_os` so a non-UTF-8 path is not silently
 /// dropped.
-fn child_env_value(
+pub(crate) fn child_env_value(
     runtime_env: &BTreeMap<String, String>,
     key: &str,
     trims: bool,

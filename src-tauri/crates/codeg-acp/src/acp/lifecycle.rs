@@ -18,6 +18,7 @@ use std::time::Duration;
 use sea_orm::DatabaseConnection;
 use tokio::sync::{broadcast, mpsc};
 
+use crate::acp::connection::hosted;
 use crate::acp::delegation::broker::{DelegationBroker, DelegationMatchKey};
 use crate::acp::delegation_shape::{
     code_mode_call_site, find_delegation_args, is_js_word_at, matching_close, skip_js_string,
@@ -361,7 +362,10 @@ pub async fn handle_event(
                 let snap = state_arc.read().await;
                 (snap.conversation_id, snap.agent_type)
             };
-            if let Some(cid) = conversation_id {
+            // A session an account move opened afresh is the move's to write,
+            // once it commits.
+            let moving = hosted::moves_write(&envelope.connection_id, session_id);
+            if let Some(cid) = conversation_id.filter(|_| !moving) {
                 // Guarded bind: the row may already be bound to a DIFFERENT
                 // session. That is legitimate for a fork (which has already
                 // inserted the sibling holding the outgoing id, so this is a
@@ -627,8 +631,9 @@ fn child_turn_outcome(
 ) -> DelegationOutcome {
     // A turn that failed but ended `end_turn` anyway, its failure told as a
     // terminal AIR `sessionFailure` (`SessionState::last_turn_error`): the
-    // parent hears the agent's words, not an empty success.
-    if let ("end_turn", Some(error)) = (stop_reason, turn_error) {
+    // parent hears the agent's words, not an empty success. So it does when
+    // the agent went in the middle of the turn, having said why.
+    if let ("end_turn" | "rejected", Some(error)) = (stop_reason, turn_error) {
         return DelegationOutcome::from_err(
             DelegationError::SubagentRuntimeError(error),
             Some(conversation_id),
@@ -1489,7 +1494,9 @@ mod delegation_title_tests {
         let key = extract_delegation_match_key(Some(raw)).expect("key parses");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         assert_eq!(key.task, "smoke test");
         assert_eq!(key.working_dir.as_deref(), Some("/tmp"));
@@ -1548,7 +1555,9 @@ mod delegation_title_tests {
         let key = extract_delegation_match_key(Some(nested)).expect("nested key parses");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         assert_eq!(key.task, "t");
         assert_eq!(key.working_dir.as_deref(), Some("/w"));
@@ -1576,7 +1585,9 @@ mod delegation_title_tests {
         let key = extract_delegation_match_key(Some(&double)).expect("double-encoded parses");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         assert_eq!(key.task, "double");
     }
@@ -1613,7 +1624,9 @@ mod delegation_title_tests {
         let key = extract_delegation_match_key(Some(&raw)).expect("code-mode key parses");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         assert_eq!(key.task, "帮我 review\n第二行");
         assert_eq!(key.working_dir.as_deref(), Some("/tmp/w"));
@@ -1992,7 +2005,9 @@ mod delegation_title_tests {
         assert_eq!(key.task, "t");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
     }
 
@@ -2036,7 +2051,9 @@ mod delegation_title_tests {
         assert_eq!(key.task, "plain");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
 
         // A same-named key nested in a sub-object is invisible to the MCP
@@ -2052,7 +2069,9 @@ mod delegation_title_tests {
         assert_eq!(key.task, "real");
         assert_eq!(
             key.target,
-            crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex)
+            crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            )
         );
         let nested_rev = r#"tools["codeg-mcp"].delegate_to_agent({ agent_type: "codex", task: `real`, meta: { task: `decoy`, agent_type: "zzz" } })"#;
         let raw = serde_json::json!({ "code": nested_rev }).to_string();
@@ -2169,7 +2188,9 @@ mod delegation_registration_tests {
 
     fn codex_key(task: &str) -> DelegationMatchKey {
         DelegationMatchKey {
-            target: crate::acp::delegation::types::DelegationTarget::Agent(AgentType::Codex),
+            target: crate::acp::delegation::types::DelegationTarget::Agent(
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            ),
             task: task.to_string(),
             working_dir: None,
         }
@@ -2996,6 +3017,7 @@ mod tests {
         crate::acp::connection::AgentConnection {
             id: id.to_string(),
             agent_type: AgentType::ClaudeCode,
+            instance: codeg_protocol::agent::AgentInstanceId::default_for(AgentType::ClaudeCode),
             owner_window_label: "test-window".to_string(),
             cmd_tx: tx,
             handshake: tokio_util::sync::CancellationToken::new(),
@@ -3944,7 +3966,11 @@ mod tests {
         let env = EventEnvelope {
             seq: 1,
             connection_id: "c1".to_string(),
-            payload: AcpEvent::ContentDelta { text: "hi".into(), parent_tool_use_id: None },
+            payload: AcpEvent::ContentDelta {
+                text: "hi".into(),
+                parent_tool_use_id: None,
+                message_id: None,
+            },
         };
         handle_event(&db.conn, &mgr, &env, None, None)
             .await
@@ -4022,6 +4048,7 @@ mod tests {
         assert!(!is_lifecycle_relevant(&AcpEvent::ContentDelta {
             text: "x".into(),
             parent_tool_use_id: None,
+            message_id: None,
         }));
         assert!(!is_lifecycle_relevant(&AcpEvent::StatusChanged {
             status: ConnectionStatus::Connected,
@@ -4191,6 +4218,7 @@ mod tests {
                 payload: AcpEvent::ContentDelta {
                     text: format!("delta {i}"),
                     parent_tool_use_id: None,
+                    message_id: None,
                 },
             }));
         }
@@ -4397,6 +4425,7 @@ mod tests {
                 parent_tool_use_id: "toolu_1".into(),
                 delegation_call_id: "call-1".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -4619,6 +4648,7 @@ mod tests {
             parent_conversation_id: 1,
             parent_tool_use_id: format!("tu-{child_conn_id}"),
             agent_type: AgentType::ClaudeCode,
+            agent_instance: None,
             task: "do x".into(),
             working_dir: None,
             requested_working_dir: None,

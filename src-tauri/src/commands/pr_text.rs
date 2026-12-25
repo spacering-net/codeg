@@ -40,8 +40,12 @@ pub async fn get_pr_text_settings_core(
 pub async fn set_pr_text_settings_core(
     db: &AppDatabase,
     folder_id: Option<i32>,
-    settings: PrTextSettings,
+    mut settings: PrTextSettings,
 ) -> Result<PrTextSettings, AppCommandError> {
+    if let Some(agent) = settings.agent.as_mut() {
+        let saved = pr_text::load_settings(&db.conn, folder_id).await;
+        agent.settle_instance(saved.and_then(|saved| saved.agent).as_ref());
+    }
     pr_text::save_settings(&db.conn, folder_id, &settings).await?;
     Ok(settings)
 }
@@ -141,4 +145,42 @@ pub async fn delete_pr_text_settings(
     folder_id: i32,
 ) -> Result<(), AppCommandError> {
     delete_pr_text_settings_core(&db, folder_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_helpers::fresh_in_memory_db;
+
+    /// An editor that knows nothing of accounts keeps the one picked; the
+    /// bare kind resets it; one that does not exist is stored as named (it is
+    /// refused when it runs).
+    #[tokio::test]
+    async fn a_save_keeps_the_agents_account_until_it_is_reset() {
+        let db = fresh_in_memory_db().await;
+        let save = |account: Option<&str>| {
+            let mut agent = serde_json::json!({
+                "agent_type": "codex",
+                "label_snapshot": { "agent": "Codex CLI" },
+            });
+            if let Some(account) = account {
+                agent["agent_instance"] = account.into();
+            }
+            let settings: PrTextSettings =
+                serde_json::from_value(serde_json::json!({ "agent": agent })).unwrap();
+            set_pr_text_settings_core(&db, None, settings)
+        };
+        for (named, expected) in [
+            (Some("codex@gone"), "codex@gone"),
+            (None, "codex@gone"),
+            (Some("codex"), "codex"),
+            (None, "codex"),
+        ] {
+            let answered = save(named).await.unwrap();
+            let stored = pr_text::load_settings(&db.conn, None).await.unwrap();
+            for settings in [answered, stored] {
+                assert_eq!(settings.agent.unwrap().instance().to_string(), expected);
+            }
+        }
+    }
 }

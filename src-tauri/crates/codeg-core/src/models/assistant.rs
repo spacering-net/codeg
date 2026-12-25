@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::agent::AgentType;
 use codeg_protocol::acp::delegation::types::AgentDelegationDefaults;
+use codeg_protocol::agent::AgentInstanceId;
 
 pub use codeg_protocol::models::assistant::*;
 
@@ -92,12 +93,50 @@ pub struct AssistantLabelSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantAgentConfig {
     pub agent_type: AgentType,
+    /// The instance of `agent_type` it runs on (`<agent_type>@<slug>`, DESIGN
+    /// §5, or the bare `agent_type` for its default one); absent for the
+    /// default instance — every selection saved before instances. A save
+    /// that leaves it out over a selection of the same `agent_type` keeps
+    /// that one's instance (an option edit, or an editor that knows nothing
+    /// of accounts); naming the bare kind resets it to the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_instance: Option<AgentInstanceId>,
     #[serde(default)]
     pub agent_options: AgentDelegationDefaults,
     pub label_snapshot: AssistantLabelSnapshot,
 }
 
 impl AssistantAgentConfig {
+    /// The instance it runs on: `agent_instance` when that is one of
+    /// `agent_type`, else `agent_type`'s default instance.
+    pub fn instance(&self) -> AgentInstanceId {
+        self.agent_instance
+            .as_ref()
+            .filter(|id| id.kind() == self.agent_type)
+            .cloned()
+            .unwrap_or_else(|| AgentInstanceId::default_for(self.agent_type))
+    }
+
+    /// The instance as a row's nullable instance column keeps it: `None` for
+    /// the default instance.
+    pub fn instance_column(&self) -> Option<String> {
+        let id = self.instance();
+        (!id.is_default()).then(|| id.to_string())
+    }
+
+    /// Settle a save over the `saved` selection as `agent_instance` says:
+    /// left out, the saved account stays while the agent does; the bare kind
+    /// is the default one, stored absent.
+    pub fn settle_instance(&mut self, saved: Option<&Self>) {
+        if self.agent_instance.is_none() {
+            self.agent_instance = saved
+                .filter(|saved| saved.agent_type == self.agent_type)
+                .and_then(|saved| saved.agent_instance.clone());
+        }
+        let default = AgentInstanceId::default_for(self.agent_type);
+        self.agent_instance = self.agent_instance.take().filter(|id| *id != default);
+    }
+
     /// Whether the selection is complete against its own option list: every
     /// listed option has exactly one non-empty value, nothing outside the list
     /// has one, and a mode is picked exactly when the list names one.
@@ -110,6 +149,14 @@ impl AssistantAgentConfig {
         let snapshot = &self.label_snapshot;
         let values = &self.agent_options.config_values;
 
+        if let Some(id) = &self.agent_instance {
+            if id.kind() != self.agent_type {
+                return Err(format!(
+                    "the account {id} is not one of {}",
+                    self.agent_type.as_wire()
+                ));
+            }
+        }
         check_field_len("agent name", &snapshot.agent)?;
         match (&self.agent_options.mode_id, &snapshot.mode) {
             (Some(mode_id), Some(label)) => {
@@ -181,6 +228,9 @@ pub struct AssistantInfo {
     pub description: String,
     pub avatar: AssistantAvatar,
     pub agent_type: AgentType,
+    /// The instance of `agent_type` it runs on; `agent_type` itself (its
+    /// default instance) unless an added one was picked.
+    pub agent_instance: AgentInstanceId,
     pub agent_options: AgentDelegationDefaults,
     pub label_snapshot: AssistantLabelSnapshot,
     pub instructions: String,
@@ -280,6 +330,7 @@ mod tests {
     ) -> AssistantAgentConfig {
         AssistantAgentConfig {
             agent_type: AgentType::Codex,
+            agent_instance: None,
             agent_options: selection(mode.map(|(id, _)| id), values),
             label_snapshot: AssistantLabelSnapshot {
                 agent: "Codex CLI".to_string(),
@@ -444,6 +495,7 @@ mod tests {
                 color: "amber".to_string(),
             },
             agent_type: AgentType::Codex,
+            agent_instance: AgentInstanceId::default_for(AgentType::Codex),
             agent_options: selection(Some("read-only"), &[("model", "gpt-5.5")]),
             label_snapshot: AssistantLabelSnapshot {
                 agent: "Codex CLI".to_string(),
@@ -472,6 +524,7 @@ mod tests {
                 "description": "Reviews diffs",
                 "avatar": {"kind": "emoji", "emoji": "🦉", "color": "amber"},
                 "agent_type": "codex",
+                "agent_instance": "codex",
                 "agent_options": {"mode_id": "read-only", "config_values": {"model": "gpt-5.5"}},
                 "label_snapshot": {
                     "agent": "Codex CLI",
@@ -489,6 +542,78 @@ mod tests {
                 "deleted_at": null
             })
         );
+    }
+
+    #[test]
+    fn an_old_selection_runs_on_the_default_instance() {
+        let old: AssistantAgentConfig = serde_json::from_value(json!({
+            "agent_type": "codex",
+            "label_snapshot": {"agent": "Codex CLI"}
+        }))
+        .unwrap();
+        assert_eq!(old.agent_instance, None);
+        assert_eq!(old.instance(), AgentInstanceId::default_for(AgentType::Codex));
+        assert_eq!(old.instance_column(), None);
+        // Saved again, it is the same JSON: no instance field.
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("agent_instance")
+            .is_none());
+    }
+
+    #[test]
+    fn an_added_instance_round_trips_and_names_its_column() {
+        let mut cfg = config(None, &[], vec![]);
+        cfg.agent_instance = Some("codex@work".parse().unwrap());
+        assert_eq!(cfg.validate(), Ok(()));
+        assert_eq!(cfg.instance().to_string(), "codex@work");
+        assert_eq!(cfg.instance_column().as_deref(), Some("codex@work"));
+        let wire = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(wire["agent_instance"], json!("codex@work"));
+        assert_eq!(
+            serde_json::from_value::<AssistantAgentConfig>(wire).unwrap(),
+            cfg
+        );
+        // The default id, named outright, is still the NULL column.
+        cfg.agent_instance = Some(AgentInstanceId::default_for(AgentType::Codex));
+        assert_eq!(cfg.instance_column(), None);
+    }
+
+    #[test]
+    fn an_account_of_another_agent_is_refused() {
+        let mut cfg = config(None, &[], vec![]);
+        cfg.agent_instance = Some("claude_code@work".parse().unwrap());
+        assert!(cfg.validate().unwrap_err().contains("claude_code@work"));
+        // Read anyway (a hand-edited row), it falls back to the default.
+        assert_eq!(cfg.instance(), AgentInstanceId::default_for(AgentType::Codex));
+    }
+
+    #[test]
+    fn a_save_settles_its_account_over_the_saved_one() {
+        let on = |instance: Option<&str>| {
+            let mut config = config(None, &[], Vec::new());
+            config.agent_instance = instance.map(|id| id.parse().unwrap());
+            config
+        };
+        let settled = |new: Option<&str>, saved: Option<&AssistantAgentConfig>| {
+            let mut config = on(new);
+            config.settle_instance(saved);
+            config.agent_instance.map(|id| id.to_string())
+        };
+        let work = on(Some("codex@work"));
+        assert_eq!(settled(None, Some(&work)).as_deref(), Some("codex@work"));
+        assert_eq!(settled(Some("codex"), Some(&work)), None);
+        assert_eq!(
+            settled(Some("codex@home"), Some(&work)).as_deref(),
+            Some("codex@home")
+        );
+        assert_eq!(settled(None, None), None);
+        // Kept for `validate` to refuse, not quietly dropped.
+        assert_eq!(settled(Some("pi@two"), None).as_deref(), Some("pi@two"));
+
+        let mut other_agent = on(Some("pi@two"));
+        other_agent.agent_type = AgentType::Pi;
+        assert_eq!(settled(None, Some(&other_agent)), None);
     }
 
     #[test]

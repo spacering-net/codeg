@@ -629,6 +629,51 @@ pub async fn work_agent_on(db: &crate::db::AppDatabase, agent_type: AgentType) -
         .is_none_or(|s| s.enabled)
 }
 
+/// The instance a dispatch's work starts on: the work instance of the
+/// assistant it is with (`owner`) when that is one of `agent_type`, the agent
+/// the work was frozen with; else `agent_type`'s default instance (the
+/// snapshot freezes the agent, not the account).
+pub fn dispatch_work_instance(
+    owner: Option<&crate::db::entities::personal_agent::Model>,
+    agent_type: AgentType,
+) -> codeg_protocol::agent::AgentInstanceId {
+    owner
+        .and_then(svc::work_instance)
+        .filter(|instance| instance.kind() == agent_type)
+        .unwrap_or_else(|| codeg_protocol::agent::AgentInstanceId::default_for(agent_type))
+}
+
+/// The task a task dispatch files: its prompt, and the assistant's work
+/// tuple as it is now frozen as the task's own, on `instance` (its agent pick
+/// names the account: `kind@slug`, the default one as the bare kind).
+pub fn task_dispatch_config(
+    work: &DispatchWorkSnapshot,
+    instance: &codeg_protocol::agent::AgentInstanceId,
+    deliverable: Option<&str>,
+    prompt_blocks: Vec<serde_json::Value>,
+    display_text: String,
+) -> WorkTaskConfig {
+    WorkTaskConfig {
+        prompt_blocks,
+        display_text,
+        agent_type: Some(instance.to_string()),
+        mode_id: work.agent_options.mode_id.clone(),
+        config_values: work.agent_options.config_values.clone(),
+        label_snapshot: work
+            .label_snapshot
+            .as_ref()
+            .and_then(|l| serde_json::to_value(l).ok()),
+        deliverable: (deliverable == Some("report"))
+            .then(|| crate::models::DELIVERABLE_REPORT.to_string()),
+        base_branch: None,
+        executor_name: Some(work.name.clone()),
+        // The assistant's work tuple, as it is now, is the task's own.
+        agent_config_frozen: true,
+        branch_hint: None,
+        branch_suffix: None,
+    }
+}
+
 pub fn work_of(d: &dispatch_entity::Model) -> DispatchWorkSnapshot {
     serde_json::from_str(&d.work_snapshot).unwrap_or(DispatchWorkSnapshot {
         name: String::new(),
@@ -1331,6 +1376,23 @@ impl PersonalAgentEngine {
         }
     }
 
+    /// The instance dispatch `d`'s work runs on ([`dispatch_work_instance`]),
+    /// its assistant read now. A failed read is an error: the work never
+    /// falls back to another account.
+    async fn work_instance_of(
+        &self,
+        d: &dispatch_entity::Model,
+        agent_type: AgentType,
+    ) -> Result<codeg_protocol::agent::AgentInstanceId, String> {
+        let owner = match d.bot_id {
+            Some(b) => svc::get_bot_any(&self.db.conn, b)
+                .await
+                .map_err(|e| format!("the dispatch's assistant could not be read: {e}"))?,
+            None => None,
+        };
+        Ok(dispatch_work_instance(owner.as_ref(), agent_type))
+    }
+
     async fn start_task_dispatch(&self, d: &dispatch_entity::Model) -> Result<(), String> {
         let work = work_of(d);
         let folder_id = d.folder_id.ok_or("a task dispatch without a project")?;
@@ -1348,25 +1410,15 @@ impl PersonalAgentEngine {
         {
             blocks.push(serde_json::json!({ "type": "text", "text": brief }));
         }
-        let config = WorkTaskConfig {
-            prompt_blocks: blocks,
+        // The board runs it on the account the work runs on.
+        let instance = self.work_instance_of(d, work.agent_type).await?;
+        let config = task_dispatch_config(
+            &work,
+            &instance,
+            d.deliverable.as_deref(),
+            blocks,
             display_text,
-            agent_type: Some(work.agent_type.as_wire().into_owned()),
-            mode_id: work.agent_options.mode_id.clone(),
-            config_values: work.agent_options.config_values.clone(),
-            label_snapshot: work
-                .label_snapshot
-                .as_ref()
-                .and_then(|l| serde_json::to_value(l).ok()),
-            deliverable: (d.deliverable.as_deref() == Some("report"))
-                .then(|| crate::models::DELIVERABLE_REPORT.to_string()),
-            base_branch: None,
-            executor_name: Some(work.name.clone()),
-            // The assistant's work tuple, as it is now, is the task's own.
-            agent_config_frozen: true,
-            branch_hint: None,
-            branch_suffix: None,
-        };
+        );
         let draft = WorkTaskDraft {
             folder_id,
             title: d.title.clone(),
@@ -1770,6 +1822,8 @@ impl PersonalAgentEngine {
         };
         let work = work_of(&d);
         let agent_type = work.agent_type;
+        // The account the work runs on, read before anything is made.
+        let instance = self.work_instance_of(&d, agent_type).await?;
         // A check of a message ("is this right?") runs in a conversation
         // nested under the conversation the message is in, the way an ask is —
         // not a root row of the owner's list. Nested as it is created, so no
@@ -1784,6 +1838,8 @@ impl PersonalAgentEngine {
         } else {
             None
         };
+        // Written on the work's account in the insert: extensions hear of the
+        // row as it is created, and may prompt it before anything else runs.
         let (folder_id, cwd, conversation_id) = match d.mode {
             DispatchMode::Chat => {
                 let created = match checked {
@@ -1793,6 +1849,7 @@ impl PersonalAgentEngine {
                             &self.data_dir,
                             checked,
                             agent_type,
+                            Some(&instance),
                             Some(d.title.clone()),
                         )
                         .await
@@ -1802,6 +1859,7 @@ impl PersonalAgentEngine {
                             &self.db.conn,
                             &self.data_dir,
                             agent_type,
+                            Some(&instance),
                             Some(d.title.clone()),
                             None,
                         )
@@ -1825,17 +1883,20 @@ impl PersonalAgentEngine {
                             checked,
                             folder_id,
                             agent_type,
+                            Some(&instance),
                             Some(d.title.clone()),
                         )
                         .await
                         .map(|row| row.id)
                     }
                     None => {
-                        crate::commands::conversation_ops::create_conversation_core(
+                        crate::commands::conversation_ops::create_conversation_core_on(
                             &self.db.conn,
                             folder_id,
                             agent_type,
+                            Some(&instance),
                             Some(d.title.clone()),
+                            None,
                         )
                         .await
                     }
@@ -1895,9 +1956,10 @@ impl PersonalAgentEngine {
         )
         .await;
 
-        let env = crate::commands::acp::build_session_runtime_env(&self.db, agent_type, None, &self.data_dir)
-            .await
-            .map_err(|e| e.to_string())?;
+        let launch =
+            crate::commands::acp::resolve_for_spawn(&self.db, &instance, None, &self.data_dir)
+                .await
+                .map_err(|e| e.to_string())?;
         no_real_agent_in_tests()?;
         crate::commands::acp::verify_agent_installed(agent_type)
             .await
@@ -1906,10 +1968,10 @@ impl PersonalAgentEngine {
             .manager
             .spawn_agent(
                 crate::acp::ext_launch::LaunchPurpose::Session,
-                agent_type,
+                instance,
                 Some(cwd),
                 None,
-                env,
+                launch,
                 DISPATCH_OWNER_LABEL.to_string(),
                 self.emitter.clone(),
                 work.agent_options.mode_id.clone(),
@@ -4438,9 +4500,17 @@ impl PersonalAgentEngine {
                     .external_id
                     .clone()
                     .ok_or("the conversation has no session to resume")?;
-                let env = crate::commands::acp::build_session_runtime_env(
-                    &self.db,
+                // Its session lives in the account it ran on.
+                let instance = crate::commands::acp::instance_of_conversation(
+                    &self.db.conn,
+                    conversation_id,
                     work.agent_type,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                let launch = crate::commands::acp::resolve_for_spawn(
+                    &self.db,
+                    &instance,
                     Some(&session_id),
                     &self.data_dir,
                 )
@@ -4450,10 +4520,10 @@ impl PersonalAgentEngine {
                 self.manager
                     .spawn_agent(
                         crate::acp::ext_launch::LaunchPurpose::Session,
-                        work.agent_type,
+                        instance,
                         Some(folder.path.clone()),
                         Some(session_id),
-                        env,
+                        launch,
                         DISPATCH_OWNER_LABEL.to_string(),
                         self.emitter.clone(),
                         work.agent_options.mode_id.clone(),

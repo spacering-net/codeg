@@ -29,6 +29,7 @@ const h = vi.hoisted(() => {
     updateStatus: vi.fn(),
     toastError: vi.fn(),
     width: 0,
+    accounts: null as { id: string; name: string; enabled: boolean }[] | null,
     store,
     setConnection,
     resetConnections: () => {
@@ -86,6 +87,14 @@ vi.mock("./mobile-files-drawer", () => ({
 }))
 vi.mock("@/contexts/acp-connections-context", () => ({
   useConnectionStore: () => h.store,
+}))
+vi.mock("@/components/agents/instance-picker/use-agent-instances", () => ({
+  useAgentInstances: () => ({ instances: h.accounts, refresh: vi.fn() }),
+}))
+vi.mock("@/components/chat/move-dialog", () => ({
+  MoveDialog: ({ conversation }: { conversation: { id: number } }) => (
+    <div data-testid="move-dialog" data-conversation={conversation.id} />
+  ),
 }))
 vi.mock("@/components/conversations/use-conversation-export", () => ({
   useConversationExport: () => ({
@@ -172,6 +181,7 @@ beforeEach(() => {
   h.updateStatus.mockReset()
   h.toastError.mockReset()
   h.width = 0
+  h.accounts = null
   localStorage.removeItem("codeg:mobile-files-pinned")
   window.history.replaceState(null, "", "/mobile?tab=conversations")
 })
@@ -332,6 +342,28 @@ describe("MobileConversationHost", () => {
     expect(h.updateStatus).toHaveBeenLastCalledWith(5, "completed")
     await choose(C.reopen)
     expect(h.updateStatus).toHaveBeenLastCalledWith(5, "in_progress")
+  })
+
+  it("moves its conversation to another account from ⋯", async () => {
+    h.accounts = [
+      { id: "codex", name: "Codex", enabled: true },
+      { id: "codex@work", name: "Work", enabled: true },
+    ]
+    renderHost()
+    go("?tab=conversations&v=conv&id=5")
+    await flush()
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: enMessages.Mobile.conversation.more,
+      })
+    )
+    const action = await screen.findByRole("button", {
+      name: enMessages.ConversationMove.menuLabel,
+    })
+    await act(async () => {
+      fireEvent.click(action)
+    })
+    expect(screen.getByTestId("move-dialog").dataset.conversation).toBe("5")
   })
 
   it("shows nothing of the last one while the next is being found", async () => {

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it, vi } from "vitest"
 
@@ -18,6 +18,20 @@ vi.mock("@/lib/api", async (importOriginal) => {
 })
 vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
+}))
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
 }))
 
 describe("ZCode settings panel", () => {
@@ -65,6 +79,11 @@ describe("ZCode settings panel", () => {
       </NextIntlClientProvider>
     )
     await screen.findByRole("heading", { name: "ZCode" })
+    // The env vars live in Advanced, folded until opened.
+    expect(screen.queryByRole("textbox")).toBeNull()
+    fireEvent.click(
+      screen.getByRole("button", { name: "Advanced", expanded: false })
+    )
     expect(await screen.findByRole("textbox")).toHaveValue(
       "ZCODE_BIN=C:/My ZCode/zcode.cjs\nZCODE_NODE=C:/My Node/node.exe"
     )
@@ -80,5 +99,11 @@ describe("ZCode settings panel", () => {
     expect(
       screen.queryByRole("button", { name: "Save Config Management" })
     ).not.toBeInTheDocument()
+    // One save bar for the page, no per-panel save.
+    expect(
+      screen.getAllByRole("button", {
+        name: enMessages.AcpAgentSettings.saveBar.save,
+      })
+    ).toHaveLength(1)
   })
 })

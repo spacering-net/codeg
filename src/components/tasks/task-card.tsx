@@ -18,6 +18,7 @@ import { AgentIcon } from "@/components/agent-icon"
 import { BrowserLink } from "@/components/ui/browser-link"
 import { Button } from "@/components/ui/button"
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
+import { agentPickKind } from "@/lib/agent-pick"
 import { formatScheduleFull, formatScheduleShort } from "@/lib/task-schedule"
 import { cn } from "@/lib/utils"
 import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
@@ -370,7 +371,9 @@ export function TaskAgentMark({
   task: WorkTask
   className?: string
 }) {
-  const agentType = task.agent_type ?? task.config?.agent_type ?? null
+  const pick = task.agent_type ?? task.config?.agent_type ?? null
+  // The mark is the agent's, whichever of its accounts the pick names.
+  const agentType = pick ? agentPickKind(pick) : null
   if (!agentType) {
     return (
       <Bot

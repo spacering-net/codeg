@@ -1,11 +1,15 @@
 //! Subscription and provider usage limits (`.docs/usage-limits-plan.md`):
 //! how much of each account's windows and balances is left, read where the
-//! agents keep their logins, plus what running Claude sessions report.
+//! agents keep their logins, plus what running Claude sessions report — and
+//! the limit evidence per credential that LimitRelay and readiness decide on
+//! (`evidence`, DESIGN §5C).
 //!
-//! `model`, `sources`, `http`, `backoff` and `passive` reach no database,
-//! Tauri or Axum; `service` ties them to codeg's settings and events.
+//! `model`, `sources`, `http`, `backoff`, `passive` and `evidence` reach no
+//! database, Tauri or Axum; `service` ties them to codeg's settings and
+//! events.
 
 pub mod backoff;
+pub mod evidence;
 pub mod http;
 pub mod model;
 pub mod ownership;
@@ -16,10 +20,12 @@ pub mod sources;
 
 use serde_json::Value;
 
+pub use evidence::{Allowance, Exhaustion};
 pub use passive::PassiveBinding;
 pub use service::{
-    claude_binding, codex_binding, observe_claude, observe_claude_quota, observe_codex_quota,
-    UPDATED_EVENT,
+    claude_binding, clear_on_success, codex_binding, confirm, headroom, is_exhausted, note_account,
+    observe_claude, observe_claude_quota, record_allowance, record_failure, record_hit,
+    same_account, UPDATED_EVENT,
 };
 
 /// The `SDKRateLimitInfo` riding on a prompt claude-agent-acp failed with

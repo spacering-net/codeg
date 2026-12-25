@@ -39,6 +39,20 @@ vi.mock("@/lib/api", async (importOriginal) => {
 })
 const nav = vi.hoisted(() => ({ params: new URLSearchParams() }))
 vi.mock("next/navigation", () => ({ useSearchParams: () => nav.params }))
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
@@ -237,8 +251,9 @@ describe("AcpAgentSettings — renderLayout", () => {
       />,
       { wrapper: Providers }
     )
-    await screen.findByText("Gemini CLI: Checking")
-    expect(screen.getByText("Grok: Checking")).toBeTruthy()
+    // Readiness came back with no snapshot for either.
+    await screen.findByText("Gemini CLI: Unchecked")
+    expect(screen.getByText("Grok: Unchecked")).toBeTruthy()
     expect(screen.queryByText("Agent List")).toBeNull()
     expect(shownAgent()).toBe("Grok")
 

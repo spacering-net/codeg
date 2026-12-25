@@ -39,6 +39,19 @@
 //! **Plugins.** The Harness plugin adapter switches Codeg's plugins on and
 //! off and takes away their hooks' trust when they go: [`plugin_tables`],
 //! the same kind of commit for those entries alone.
+//!
+//! **The base of a Codex shadow group** (`TomlInput::shadow_group_base`, from
+//! the accounts in the database: `agents::history_group`). Every member reads
+//! the base's config.toml through a link and picks its own provider on argv
+//! (`agents::resolver::route_codex_launch`), so codeg writes neither its
+//! provider endpoint nor its key there: codeg's routing is taken out of
+//! config.toml, a bound provider's key never goes into auth.json, and with
+//! no endpoint left a provider source leaves the intent, so a background
+//! refresh has nothing to fetch for that home. The catalog reference is the
+//! file's absolute path, which every member resolves to the same file
+//! ([`settle_group_base`] brings a home that just became a base in line).
+//! A base bound to no provider keeps the endpoint its panel or its user wrote
+//! there: it launches by its own file, on the login that belongs with it.
 
 pub mod lock;
 pub mod mcp_servers;
@@ -69,7 +82,7 @@ pub const UPSTREAM_REL: &str = "codeg-model-catalog.upstream.json";
 pub const CONFIG_REL: &str = "config.toml";
 pub const AUTH_REL: &str = "auth.json";
 /// The only provider codeg configures.
-pub const CODEG_PROVIDER: &str = "codeg";
+pub const CODEG_PROVIDER: &str = crate::agents::resolver::CODEX_CONFIG_PROVIDER_ID;
 /// The keys codeg itself writes into `[model_providers.codeg]`. A table with
 /// anything else in it holds something the user wrote.
 const CODEG_PROVIDER_KEYS: &[&str] = &[
@@ -246,12 +259,15 @@ impl CatalogMeta {
             .collect()
     }
 
+    /// Whether this runtime loaded the published catalog. A check made by the
+    /// codex inside codex-acp doesn't count, even of the same version: the
+    /// next check records the codex that runs now.
     pub fn is_validated_by(&self, runtime: &CodexRuntime) -> bool {
         runtime.confirmed
             && self
                 .validated_by
                 .iter()
-                .any(|v| v.version == runtime.version)
+                .any(|v| v.version == runtime.version && !v.is_adapters())
     }
 
     /// Whether the published catalog was built from this runtime's official
@@ -443,7 +459,7 @@ fn set_root(doc: &mut toml_edit::Document, key: &str, value: Option<&str>) {
 
 /// Remove a root key without losing the comment lines above it — often the
 /// file's own header. They move to whatever is now written first after it:
-/// the next root value, else the first table header.
+/// the next root value, else the first table header, else the file's end.
 fn remove_root(doc: &mut toml_edit::Document, key: &str) {
     let root = doc.as_table_mut();
     let comment = root
@@ -481,7 +497,10 @@ fn remove_root(doc: &mut toml_edit::Document, key: &str) {
     }
     if let Some(first) = first_header_position(root) {
         with_header_at(root, first, &mut |t| prepend(t.decor_mut()));
+        return;
     }
+    let rest = doc.trailing().as_str().unwrap_or("").to_string();
+    doc.set_trailing(format!("{comment}{rest}"));
 }
 
 fn sub_tables(item: &toml_edit::Item) -> Vec<&toml_edit::Table> {
@@ -659,6 +678,12 @@ pub struct TomlInput {
     /// edits of a managed key from the disk changing underneath.
     pub baseline: Option<String>,
     pub edits: Vec<TomlEdit>,
+    /// The home is the base of a live Codex shadow group, as the caller that
+    /// reads the accounts knows it (`agents::history_group::is_codex_group_base`):
+    /// no bound provider's routing or key is written, the catalog reference is
+    /// absolute (module docs). A caller without the database (a background
+    /// refresh) leaves it `false` and writes no routing or key either.
+    pub shadow_group_base: bool,
 }
 
 impl TomlInput {
@@ -667,6 +692,7 @@ impl TomlInput {
             base: None,
             baseline: None,
             edits: Vec::new(),
+            shadow_group_base: false,
         }
     }
 }
@@ -747,9 +773,12 @@ fn apply_provider_endpoint(
 /// removing only codeg's keys would drop the required `name` and codex would
 /// refuse the entire config.
 fn prune_inactive_codeg_provider(doc: &mut toml_edit::Document) {
-    if doc_root_str(doc, "model_provider").as_deref() == Some(CODEG_PROVIDER) {
-        return;
+    if doc_root_str(doc, "model_provider").as_deref() != Some(CODEG_PROVIDER) {
+        remove_codeg_provider_table(doc);
     }
+}
+
+fn remove_codeg_provider_table(doc: &mut toml_edit::Document) {
     let only_codeg_keys = doc
         .get("model_providers")
         .and_then(|p| p.as_table_like())
@@ -773,7 +802,8 @@ fn prune_inactive_codeg_provider(doc: &mut toml_edit::Document) {
 }
 
 /// config.toml as the user's input and the structured edits make it, before
-/// the managed keys.
+/// the managed keys. For a shadow group's base bound to a provider (whose
+/// save carries the endpoint), without codeg's routing.
 pub fn compose_toml(input: &TomlInput, disk: &str) -> Result<String, CatalogError> {
     let mut text = input.base.clone().unwrap_or_else(|| disk.to_string());
     for edit in &input.edits {
@@ -783,6 +813,14 @@ pub fn compose_toml(input: &TomlInput, disk: &str) -> Result<String, CatalogErro
         }
     }
     let mut doc = parse_doc(&text)?;
+    let bound = input
+        .edits
+        .iter()
+        .any(|edit| matches!(edit, TomlEdit::ProviderEndpoint { .. }));
+    if input.shadow_group_base && bound {
+        strip_codeg_routing(&mut doc);
+        return Ok(doc.to_string());
+    }
     for edit in &input.edits {
         if let TomlEdit::ProviderEndpoint { base_url } = edit {
             apply_provider_endpoint(&mut doc, base_url)?;
@@ -792,6 +830,51 @@ pub fn compose_toml(input: &TomlInput, disk: &str) -> Result<String, CatalogErro
         prune_inactive_codeg_provider(&mut doc);
     }
     Ok(doc.to_string())
+}
+
+/// codeg's routing out of a shadow group's base: root `model_provider` when
+/// it names codeg's provider, then codeg's table as when codex stops using
+/// it (gone when only codeg's keys are in it). A provider of the user's own
+/// is left as it is.
+fn strip_codeg_routing(doc: &mut toml_edit::Document) {
+    // The table first: the comments above `model_provider` move to what comes
+    // after it, which must not be the table that goes too.
+    remove_codeg_provider_table(doc);
+    if doc_root_str(doc, "model_provider").as_deref() == Some(CODEG_PROVIDER) {
+        remove_root(doc, "model_provider");
+    }
+}
+
+/// What a shadow group's base gets of `auth`: a bound provider's key never
+/// goes in (each member's launch carries its own), the rest of the
+/// submitted text does.
+pub fn auth_for_group_base(auth: &AuthInput) -> AuthInput {
+    match auth {
+        AuthInput::SetKey { base: Some(text), .. } => AuthInput::Text(text.clone()),
+        AuthInput::SetKey { base: None, .. } => AuthInput::Keep,
+        other => other.clone(),
+    }
+}
+
+/// The value root `model_catalog_json` gets while codeg publishes a catalog:
+/// the file's name, relative to `CODEX_HOME`, or its absolute path in the
+/// base of a shadow group. Members read the base's config.toml through a link
+/// and Codex resolves a relative path against its own `CODEX_HOME` (0.179.0),
+/// where the file isn't. A reference already absolute stays so: a commit
+/// that doesn't know about the group (a background refresh) never makes it
+/// relative again.
+fn catalog_reference(home: &Path, group_base: bool, current: Option<&str>) -> String {
+    let absolute = group_base
+        || current.is_some_and(|value| {
+            Path::new(value.trim()).is_absolute() && is_codeg_catalog_ref(value, home)
+        });
+    if !absolute {
+        return catalog::CATALOG_REL.to_string();
+    }
+    let home = std::path::absolute(home).unwrap_or_else(|_| home.to_path_buf());
+    home.join(catalog::CATALOG_REL)
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub fn compose_auth(input: &AuthInput, disk: &str) -> Result<String, CatalogError> {
@@ -1091,8 +1174,8 @@ pub async fn validate_group(
     previous: &[ValidatedRuntime],
 ) -> Result<Validation, CatalogError> {
     let mut out = Validation::default();
-    if let Some(js) = current.codex_js.as_deref() {
-        match codex_runtime::judge(js, bytes).await {
+    if let Some(program) = current.program.as_deref() {
+        match codex_runtime::judge(program, bytes).await {
             Ok(_) => {
                 if let Some(entry) = current.validated_entry() {
                     out.validated_by.push(entry);
@@ -1103,7 +1186,7 @@ pub async fn validate_group(
         }
     }
     for entry in previous {
-        let Some(entry) = entry.refreshed() else {
+        let Some(entry) = entry.refreshed().await else {
             continue;
         };
         if out.validated_by.iter().any(|v| v.version == entry.version)
@@ -1112,7 +1195,7 @@ pub async fn validate_group(
         {
             continue;
         }
-        match codex_runtime::judge(Path::new(&entry.codex_js), bytes).await {
+        match codex_runtime::judge(Path::new(&entry.program), bytes).await {
             Ok(_) => out.validated_by.push(entry),
             Err(JudgeError::NotInstalled) => {}
             Err(_) => out.conflict.push(entry),
@@ -1129,7 +1212,7 @@ fn merged_validation(
 ) -> Vec<ValidatedRuntime> {
     let mut out = vec![current.clone()];
     for v in previous {
-        if v.version != current.version && out.len() < MAX_VALIDATED {
+        if v.version != current.version && !v.is_adapters() && out.len() < MAX_VALIDATED {
             out.push(v.clone());
         }
     }
@@ -1150,8 +1233,6 @@ pub enum Origin {
     Background,
     /// The check before a Codex session starts.
     Prelaunch,
-    /// After codex-acp was installed or upgraded in codeg.
-    Install,
 }
 
 impl Origin {
@@ -1472,8 +1553,8 @@ pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> 
         let loads = if meta.is_validated_by(&runtime) {
             true
         } else {
-            match (&published.catalog, runtime.codex_js.as_deref()) {
-                (Some(bytes), Some(js)) => codex_runtime::judge(js, bytes).await.is_ok(),
+            match (&published.catalog, runtime.program.as_deref()) {
+                (Some(bytes), Some(program)) => codex_runtime::judge(program, bytes).await.is_ok(),
                 _ => false,
             }
         };
@@ -1896,8 +1977,15 @@ impl LockedHome {
     ) -> Result<CommitOutcome, CommitError> {
         let published = &self.published;
         let home = self.guard.home();
+        // A shadow group's base gets no routing and no key (module docs),
+        // whatever the caller passed.
+        let auth = if toml.shadow_group_base {
+            auth_for_group_base(auth)
+        } else {
+            auth.clone()
+        };
         let config = compose_toml(toml, published.config_text())?;
-        let auth_text = compose_auth(auth, published.auth_text())?;
+        let auth_text = compose_auth(&auth, published.auth_text())?;
 
         // 1. Still what it was built on?
         if published.snapshot_id() != prepared.basis.snapshot_id {
@@ -1969,7 +2057,12 @@ impl LockedHome {
                 PlanKind::Keep { default_model } => default_model.clone(),
                 PlanKind::Release => None,
             };
-            set_root(&mut doc, "model_catalog_json", Some(catalog::CATALOG_REL));
+            let reference = catalog_reference(
+                home,
+                toml.shadow_group_base,
+                doc_root_str(&doc, "model_catalog_json").as_deref(),
+            );
+            set_root(&mut doc, "model_catalog_json", Some(&reference));
             set_root(&mut doc, "model", default_model.as_deref());
         } else {
             let owned = doc_root_str(&doc, "model_catalog_json")
@@ -2022,7 +2115,7 @@ impl LockedHome {
             Some(raw) => targets.push(Target::write(catalog::SOURCE_REL, raw.as_bytes().to_vec())),
             None => targets.push(Target::delete(catalog::SOURCE_REL)),
         }
-        let auth_changes = match auth {
+        let auth_changes = match &auth {
             AuthInput::Keep => false,
             AuthInput::Text(t) => !t.trim().is_empty(),
             AuthInput::SetKey { .. } => true,
@@ -2039,6 +2132,52 @@ impl LockedHome {
             meta: meta_out,
         })
     }
+}
+
+/// Bring a home that just became the base of a Codex shadow group in line
+/// without a full save (module docs): under the lock, a reference to codeg's
+/// catalog becomes its absolute path and, when the account is `bound` to a
+/// provider, codeg's routing leaves config.toml and a published intent loses
+/// its provider source (no endpoint is left to fetch it from), so a
+/// background refresh finds nothing to do there.
+/// auth.json is not touched. Returns the files that changed; a home with
+/// nothing of codeg's published is left uncreated.
+pub async fn settle_group_base(home: &Path, bound: bool) -> Result<Vec<String>, CatalogError> {
+    let unlocked = Published::read(home)?;
+    if unlocked.config_toml.is_none() && unlocked.sidecar.is_none() {
+        return Ok(Vec::new());
+    }
+    let locked = lock_home(home).await?;
+    let p = locked.published();
+    let mut targets = Vec::new();
+    if let Some(text) = p.config_toml.as_deref() {
+        let mut doc = parse_doc(text)?;
+        if bound {
+            strip_codeg_routing(&mut doc);
+        }
+        if let Some(current) = doc_root_str(&doc, "model_catalog_json") {
+            if is_codeg_catalog_ref(&current, home) {
+                let reference = catalog_reference(home, true, Some(&current));
+                set_root(&mut doc, "model_catalog_json", Some(&reference));
+            }
+        }
+        let out = doc.to_string();
+        if out != text {
+            targets.push(Target::write(CONFIG_REL, out.into_bytes()));
+        }
+    }
+    if let Some(raw) = p.sidecar.as_deref().filter(|_| bound) {
+        let mut intent = catalog::parse_model_config(Some(raw));
+        if intent.catalog.is_some() {
+            intent.catalog = None;
+            let raw = serde_json::to_vec(&intent).map_err(|e| io_err("serialize intent", e))?;
+            targets.push(Target::write(catalog::SOURCE_REL, raw));
+        }
+    }
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(txn::commit_files(locked.guard(), targets)?.changed)
 }
 
 /// Delete codeg's catalog file once config.toml no longer points at it. Run

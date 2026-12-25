@@ -1,0 +1,167 @@
+{
+  "seq": 412,
+  "turns": [
+    {
+      "turn_id": "turn-118",
+      "attempt": 2,
+      "stop_reason": "error",
+      "failure": {
+        "class": "usage_limit",
+        "message": "You've hit your limit",
+        "native_code": "usageLimitExceeded",
+        "reset_at": "2026-12-21T15:00:00Z",
+        "limit": {
+          "kind": "window",
+          "scope": { "type": "account" },
+          "window_id": "five_hour",
+          "credential_binding": "codex:3f9a",
+          "provider": "openai"
+        }
+      }
+    },
+    { "turn_id": "turn-119", "attempt": 1, "origin": "agent" }
+  ],
+  "items": [
+    {
+      "id": "seg0:msg:0",
+      "turn_id": "turn-118",
+      "status": "completed",
+      "at": "2026-12-21T09:59:58Z",
+      "type": "user_message",
+      "source": "prompt",
+      "content": [{ "type": "text", "text": "Why does this fail?" }],
+      "op_id": "op-1"
+    },
+    {
+      "id": "seg0:tool:toolu_01",
+      "turn_id": "turn-118",
+      "status": "completed",
+      "type": "tool_call",
+      "name": "Read",
+      "canonical": "read",
+      "title": "Read tests/fixtures/big.log",
+      "kind": "read",
+      "exit_code": 0
+    },
+    {
+      "id": "seg0:msg:1",
+      "turn_id": "turn-118",
+      "status": "completed",
+      "type": "assistant_text",
+      "text": "The fixture path is wrong."
+    },
+    {
+      "id": "seg0:tool:toolu_02",
+      "turn_id": "turn-119",
+      "status": "in_progress",
+      "type": "tool_call",
+      "name": "Bash",
+      "canonical": "shell",
+      "kind": "execute",
+      "input": { "command": "npm test -- --watch", "run_in_background": true },
+      "output": "Started bash_1"
+    },
+    {
+      "id": "seg0:task:bash_1",
+      "status": "in_progress",
+      "type": "background_task",
+      "task_id": "bash_1",
+      "kind": "shell",
+      "name": "npm test -- --watch",
+      "can_stop": true,
+      "output_path": "/tmp/claude/tasks/bash_1.out",
+      "tool_call": "seg0:tool:toolu_02"
+    }
+  ],
+  "trimmed": ["seg0:tool:toolu_01"],
+  "open_requests": [
+    {
+      "request_id": "ctrl:req_7",
+      "turn_id": "turn-119",
+      "item_id": "seg0:tool:toolu_02",
+      "response_route": "live",
+      "type": "approval",
+      "subject": "tool",
+      "title": "Allow Bash: rm -rf build?",
+      "options": [
+        {
+          "option_id": "allow",
+          "label": "Allow",
+          "intent": { "action": "allow", "scope": "once" }
+        },
+        {
+          "option_id": "deny",
+          "label": "Deny",
+          "intent": { "action": "reject", "scope": "once" }
+        }
+      ]
+    }
+  ],
+  "session": {
+    "session_id": "019a-native",
+    "title": "Fix flaky test",
+    "options": [
+      {
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        "value": "gpt-5.3-codex",
+        "choices": [
+          {
+            "value": "gpt-5.3-codex",
+            "name": "GPT-5.3 Codex",
+            "description": "Default",
+            "model_id": "gpt-5.3-codex-2026-11-01",
+            "context_window": 400000
+          },
+          { "value": "fast", "name": "Fast alias" }
+        ],
+        "apply": "idle_only",
+        "recommended": "gpt-5.3-codex",
+        "pending": { "value": "fast", "wait": "turn" },
+        "value_source": "applied"
+      }
+    ],
+    "commands": [
+      { "name": "compact", "description": "Summarize the conversation" },
+      { "name": "review", "input_hint": "<path>" }
+    ],
+    "capabilities": {
+      "fork": "checkpoint",
+      "rewind": "files",
+      "compact": true,
+      "steering": "inject",
+      "steering_accepts_attachments": true,
+      "goal": true,
+      "async_tasks": true,
+      "prompt": { "image": true, "audio": false, "embedded_context": true },
+      "mcp_delivery": "config_file",
+      "reads_own_mcp_config": true,
+      "own_titles": true,
+      "approval_enforcement": "agent",
+      "reports_rate_limits": true,
+      "context_usage": "report",
+      "resumes_after_background_work": true,
+      "out_of_turn_activity": false
+    },
+    "context_usage": { "used": 51200, "size": 200000 },
+    "credential_binding": "claude:9c1e",
+    "instance": "claude_code@work",
+    "relay": {
+      "state": "moving",
+      "to": "claude_code@backup",
+      "reason": "usage_limit_auto"
+    },
+    "retry": {
+      "attempt": 2,
+      "max_attempts": 10,
+      "next_at": "2026-12-21T10:00:30Z",
+      "message": "Overloaded"
+    },
+    "prompt_suggestion": "run the tests again",
+    "remote_control": { "session_url": "https://claude.ai/code/abc" },
+    "config_stale": true
+  },
+  "older": { "before": 118, "prefix_hash": "9f3c2a71d04be655" }
+}

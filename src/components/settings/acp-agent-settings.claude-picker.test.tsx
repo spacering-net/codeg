@@ -38,6 +38,20 @@ vi.mock("next/navigation", () => {
   const params = new URLSearchParams()
   return { useSearchParams: () => params }
 })
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 
 const DISCOVERY = "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"
 const GATEWAY_CONFIG = JSON.stringify({
@@ -58,8 +72,8 @@ function claudeAgent(overrides: Partial<AcpAgentInfo> = {}): AcpAgentInfo {
     name: "Claude Code",
     description: "",
     available: true,
-    distribution_type: "npx",
-    is_acp_adapter: true,
+    distribution_type: "native",
+    is_acp_adapter: false,
     custom_source: null,
     enabled: true,
     sort_order: 0,
@@ -102,18 +116,25 @@ function nativeConfigEnv(): Record<string, string> {
 
 async function openPanel(agent: AcpAgentInfo) {
   vi.mocked(acpListAgents).mockResolvedValue([agent])
+  const user = userEvent.setup()
   render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <AcpAgentSettings />
     </NextIntlClientProvider>
   )
+  // The native config lives in Advanced, folded until opened.
+  await user.click(
+    await screen.findByRole("button", { name: "Advanced", expanded: false })
+  )
   await screen.findByText("Native JSON Config", { selector: "label" })
 }
 
 async function save(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(
-    screen.getByRole("button", { name: "Save Config Management" })
-  )
+  const button = screen.getByRole("button", {
+    name: enMessages.AcpAgentSettings.saveBar.save,
+  })
+  await waitFor(() => expect(button).toBeEnabled())
+  await user.click(button)
   await waitFor(() => expect(acpUpdateAgentConfig).toHaveBeenCalled())
 }
 

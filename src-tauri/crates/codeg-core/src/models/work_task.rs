@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::AgentInstanceId;
 use serde::{Deserialize, Serialize};
 
 pub use crate::db::entities::work_task::WorkTaskStatus;
@@ -33,6 +34,11 @@ pub struct WorkTaskInfo {
     /// anywhere, which is also the one case the engine refuses to launch.
     #[serde(default)]
     pub agent_type: Option<String>,
+    /// The account of `agent_type` it runs — or ran — on, resolved with it:
+    /// `agent_type` itself for the default one. `None` with no agent, or one
+    /// codeg does not know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_instance: Option<AgentInstanceId>,
     pub conversation_id: Option<i32>,
     /// Live ACP connection of the current generation — the transcript viewer
     /// attaches by it. Only meaningful while the task is running/awaiting;
@@ -261,7 +267,9 @@ pub struct WorkTaskConfig {
     pub prompt_blocks: Vec<serde_json::Value>,
     #[serde(default)]
     pub display_text: String,
-    /// Per-task agent override. `None` = inherit folder settings.
+    /// Per-task agent override, naming the account it runs on: `kind@slug`,
+    /// or the bare kind for the agent's default one (every task from before
+    /// accounts). `None` = inherit folder settings.
     #[serde(default)]
     pub agent_type: Option<String>,
     #[serde(default)]
@@ -348,6 +356,10 @@ pub struct WorkTaskConversationSelection {
     pub folder_id: i32,
     /// The conversation's agent (a task with a conversation keeps it).
     pub agent_type: String,
+    /// The account it runs on, `agent_type` itself for the default one: the
+    /// task's reruns stay on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_instance: Option<AgentInstanceId>,
     /// Config option values (model, effort, …) by option id.
     pub config_values: std::collections::BTreeMap<String, String>,
     /// The conversation predates stored selections: these are what its next
@@ -364,7 +376,8 @@ pub const DELIVERABLE_REPORT: &str = "report";
 /// Per-folder defaults stored in `work_task_settings.config`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkTaskFolderSettings {
-    /// `None` → fall back to `folder.default_agent_type`.
+    /// The agent, on one of its accounts as [`WorkTaskConfig::agent_type`]
+    /// names one. `None` → fall back to the folder's default agent.
     #[serde(default)]
     pub default_agent_type: Option<String>,
     #[serde(default)]

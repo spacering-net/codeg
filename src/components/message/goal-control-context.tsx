@@ -31,9 +31,9 @@ export interface GoalControlValue {
   onGoalControl: ((action: GoalControlAction) => void) | null
   /**
    * The action vocabulary this connection's adapter actually offers — the
-   * advertised `_meta.goal.actions` for neutral-goal adapters (claude 0.66+
-   * offers ["set","clear"], NO pause; codex 1.2+ all four), else the legacy
-   * default (snapshot `goal_actions`). The card additionally gates each
+   * goal actions a neutral-goal adapter advertises (claude 0.66+ offers
+   * ["set","clear"], NO pause; codex 1.2+ all four), else the legacy default
+   * (snapshot `goal_actions`). The card additionally gates each
    * button on membership here, so a claude session never offers a pause the
    * adapter would reject.
    */

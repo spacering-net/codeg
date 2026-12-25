@@ -84,6 +84,11 @@ import {
   NewConversationTagDialog,
 } from "./conversation-tag-picker"
 import { MoveToFolderContextSubmenu } from "./move-to-folder-menu"
+import {
+  MoveDialog,
+  MoveToAccountMenuItem,
+  type AccountMovable,
+} from "@/components/chat/move-dialog"
 import { AgentIcon } from "@/components/agent-icon"
 import { useIdentityAssistant } from "@/components/message/delegation-identity"
 import { BotAvatar } from "@/components/personal-agent/bot-avatar"
@@ -309,6 +314,8 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   const [attachTabId, setAttachTabId] = useState<string | null>(null)
   const [hoverOpen, setHoverOpen] = useState(false)
   const [newTagOpen, setNewTagOpen] = useState(false)
+  // The row as it was when the dialog opened, not whatever it shows since.
+  const [moveTarget, setMoveTarget] = useState<AccountMovable | null>(null)
   // Subscribes to tag DEFINITIONS only (rare), and re-resolves only when this
   // row's own `tag_ids` array changes — a status event elsewhere never lands.
   const tags = useResolvedTags(conversation.tag_ids)
@@ -904,6 +911,11 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                   onPick={(folderId) => onMoveToFolder(conversation, folderId)}
                 />
               )}
+            <MoveToAccountMenuItem
+              variant="context"
+              conversation={conversation}
+              onSelect={() => setMoveTarget(conversation)}
+            />
             {onManageConversations &&
               !isSubsession &&
               conversation.kind !== "chat" && (
@@ -1006,6 +1018,14 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
           open
           onOpenChange={setDetailsOpen}
           summary={conversation}
+        />
+      )}
+
+      {moveTarget && (
+        <MoveDialog
+          key={moveTarget.id}
+          conversation={moveTarget}
+          onClose={() => setMoveTarget(null)}
         />
       )}
 

@@ -79,11 +79,9 @@ pub async fn prepare(
     data_dir: &Path,
 ) -> Result<PolishPrepared, VoiceError> {
     let settings = crate::voice::settings::load(&db.conn).await;
-    let AssistantAgentConfig {
-        agent_type,
-        agent_options,
-        ..
-    } = agreed_agent(&settings.polish)?.clone();
+    let agent = agreed_agent(&settings.polish)?.clone();
+    let instance = agent.instance();
+    let agent_options = agent.agent_options;
     let rules = Rules {
         terms: settings.terms.into_iter().map(|t| t.word).collect(),
         instructions: settings.polish.instructions,
@@ -98,7 +96,7 @@ pub async fn prepare(
             &manager,
             &db,
             &data_dir,
-            agent_type,
+            instance,
             agent_options.mode_id,
             agent_options.config_values,
             &cancel,
@@ -120,7 +118,7 @@ pub fn cancel(polish_id: &str) {
 }
 
 /// The agent to polish with, when the user turned polishing on and agreed to
-/// their words going through this very agent.
+/// their words going through this very agent, on this account.
 fn agreed_agent(polish: &PolishSettings) -> Result<&AssistantAgentConfig, VoiceError> {
     let not_configured =
         |message: &str| VoiceError::new(VoiceErrorCode::PolishNotConfigured, message);
@@ -130,7 +128,7 @@ fn agreed_agent(polish: &PolishSettings) -> Result<&AssistantAgentConfig, VoiceE
     let Some(agent) = &polish.agent else {
         return Err(not_configured("no agent is chosen for polishing"));
     };
-    if polish.consented_agent.as_deref() != Some(&*agent.agent_type.as_wire()) {
+    if polish.consented_agent.as_deref() != Some(agent.instance().to_string().as_str()) {
         return Err(not_configured(
             "the user has not agreed to this agent for polishing",
         ));

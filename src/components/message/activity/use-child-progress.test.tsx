@@ -1,70 +1,72 @@
-import type { ReactNode } from "react"
 import { act, renderHook } from "@testing-library/react"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 
+import type { Item, ItemStatus, TurnSummary } from "@/lib/agent-contract"
 import {
-  StaticConnectionStoreProvider,
-  type ConnectionState,
-  type ConnectionStoreApi,
-} from "@/contexts/acp-connections-context"
-import { EMPTY_ATTENTION_INDEX } from "@/lib/conversation-attention"
+  resetConversationRuntimeStore,
+  useConversationRuntimeStore,
+} from "@/stores/conversation-runtime/store"
+import { transcriptFromSnapshot } from "@/stores/conversation-runtime/transcript"
 import { useChildProgress } from "./use-child-progress"
 
-function call(id: string, status: string, title: string) {
-  return { type: "tool_call", info: { tool_call_id: id, status, title } }
+const CHILD_CONVERSATION = 41
+
+function call(id: string, status: ItemStatus, title: string): Item {
+  return {
+    id,
+    turn_id: "t1",
+    type: "tool_call",
+    status,
+    name: "Bash",
+    canonical: "shell",
+    title,
+  }
 }
 
-/** A store holding one child connection whose message the test rewrites. */
-function childStore() {
-  let content: unknown[] = []
-  const listeners = new Set<() => void>()
-  const store: ConnectionStoreApi = {
-    getConnection: (key) =>
-      key === "child"
-        ? ({ liveMessage: { content } } as unknown as ConnectionState)
-        : undefined,
-    getConnectPending: () => undefined,
-    getConnectError: () => undefined,
-    getActiveKey: () => null,
-    subscribeKey: (_key, listener) => {
-      listeners.add(listener)
-      return () => listeners.delete(listener)
-    },
-    subscribeActiveKey: () => () => {},
-    getAttention: () => EMPTY_ATTENTION_INDEX,
-    subscribeAttention: () => () => {},
+function text(id: string, value: string): Item {
+  return {
+    id,
+    turn_id: "t1",
+    type: "assistant_text",
+    status: "in_progress",
+    text: value,
   }
-  const set = (next: unknown[]) => {
-    content = next
-    for (const listener of listeners) listener()
-  }
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <StaticConnectionStoreProvider store={store}>
-      {children}
-    </StaticConnectionStoreProvider>
-  )
-  return { set, wrapper }
 }
+
+/** Show the child connection's transcript in its conversation, its turn
+ *  running unless `ended`. */
+function show(items: Item[], ended = false) {
+  const turn: TurnSummary = ended
+    ? { turn_id: "t1", attempt: 1, stop_reason: "end_turn" }
+    : { turn_id: "t1", attempt: 1 }
+  const transcript = transcriptFromSnapshot(
+    { seq: 1, turns: [turn], items, session: {} },
+    "child"
+  )
+  useConversationRuntimeStore
+    .getState()
+    .actions.setTranscript(CHILD_CONVERSATION, transcript)
+}
+
+afterEach(() => {
+  resetConversationRuntimeStore()
+})
 
 describe("useChildProgress", () => {
   it("follows the child's tool calls and ignores everything else", () => {
-    const { set, wrapper } = childStore()
-    const { result } = renderHook(() => useChildProgress("child"), {
-      wrapper,
-    })
+    show([])
+    const { result } = renderHook(() => useChildProgress("child"))
     expect(result.current).toBeNull()
 
-    act(() => set([call("a", "in_progress", "pnpm test")]))
+    act(() => show([call("a", "in_progress", "pnpm test")]))
     const running = result.current
     expect(running).toEqual({ steps: 0, marks: [], lastStep: "pnpm test" })
 
-    // Streamed text changes the message, not the tally: same object back.
-    act(() =>
-      set([call("a", "in_progress", "pnpm test"), { type: "text", text: "…" }])
-    )
+    // Streamed text changes the transcript, not the tally: same object back.
+    act(() => show([call("a", "in_progress", "pnpm test"), text("x", "…")]))
     expect(result.current).toBe(running)
 
-    act(() => set([call("a", "failed", "pnpm test")]))
+    act(() => show([call("a", "failed", "pnpm test")]))
     expect(result.current).toEqual({
       steps: 1,
       marks: ["failed"],
@@ -72,9 +74,17 @@ describe("useChildProgress", () => {
     })
   })
 
-  it("has nothing to say without a connection", () => {
-    const { wrapper } = childStore()
-    const { result } = renderHook(() => useChildProgress(null), { wrapper })
+  it("has nothing once the child's turn ended", () => {
+    show([call("a", "completed", "pnpm test")], true)
+    const { result } = renderHook(() => useChildProgress("child"))
     expect(result.current).toBeNull()
+  })
+
+  it("has nothing to say without a connection, or one no view shows", () => {
+    show([call("a", "in_progress", "pnpm test")])
+    expect(renderHook(() => useChildProgress(null)).result.current).toBeNull()
+    expect(
+      renderHook(() => useChildProgress("other")).result.current
+    ).toBeNull()
   })
 })

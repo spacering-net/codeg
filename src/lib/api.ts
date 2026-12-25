@@ -36,6 +36,7 @@ import {
   readPermissionSettlement,
   readPromptOutcome,
 } from "./extensions/acp-compat"
+import type { ItemId, TurnId } from "./agent-contract"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
 import type {
@@ -50,7 +51,7 @@ import type {
   AgentType,
   CliAccessStatus,
   CliToolStatus,
-  AgentDelegationDefaults,
+  DelegationAgentDefaults,
   AgentOptionsSnapshot,
   AssistantInfo,
   AskAnswerOutcome,
@@ -141,8 +142,6 @@ import type {
   WorkTaskUncommittedFile,
   ConversationSummary,
   ConversationDetail,
-  ConversationOutline,
-  ConversationTurnsPage,
   DbConversationDetail,
   FolderInfo,
   AgentStats,
@@ -352,7 +351,11 @@ export async function acpConnect(
   /** The existing conversation this connect opens (a real row id). Its own
    *  stored selection then wins over the preferences above, which are only
    *  the new-conversation default (codeg#1179). */
-  conversationId?: number | null
+  conversationId?: number | null,
+  /** The account (`kind` or `kind@slug`) a new conversation starts on. A
+   *  conversation that has a row runs on the one it recorded, and a
+   *  different one is refused; omitted, the agent's default account. */
+  agentInstance?: string | null
 ): Promise<string> {
   return getTransport().call("acp_connect", {
     agentType,
@@ -361,6 +364,7 @@ export async function acpConnect(
     preferredModeId: preferredModeId ?? null,
     preferredConfigValues: preferredConfigValues ?? null,
     conversationId: conversationId ?? null,
+    agentInstance: agentInstance ?? null,
   })
 }
 
@@ -430,11 +434,12 @@ export function stripUploadedImagePayloads(
 
 /** An edited message's rewind target, riding on its own prompt: the backend
  *  cuts the agent's session back to just before the message it replaces and
- *  admits the prompt in the same step ("edit and resend", claude-agent-acp
- *  0.112.0 / codex-acp 2.12.0; see `crate::acp::rewind`). The message is
- *  named by the agent's id for it and checked by its text. */
+ *  admits the prompt in the same step ("edit and resend"). The message is
+ *  named by its transcript item — the `user_message` being replaced, which
+ *  the backend maps to the agent's own rewind point — and checked by its
+ *  text. */
 export interface PromptRewindTarget {
-  agentMessageId: string
+  itemId: ItemId
   text: string
 }
 
@@ -551,10 +556,10 @@ export async function acpFork(
   // new-conversation-then-fork). See `ConnectionManager::fork_session`.
   conversationId?: number | null,
   folderId?: number | null,
-  // "Fork from here": the rendered turn to fork at. The UI always passes one;
-  // omitting it forks at the tail, which the backend also falls back to for a
-  // turn the agent cannot name — its call, see `resolve_fork_point`.
-  forkFromTurnId?: string | null
+  // "Fork from here": the transcript turn to fork at. The UI always passes
+  // one; omitting it forks at the tail, which the backend also falls back to
+  // for a turn the agent cannot name — its call, see `resolve_fork_point`.
+  forkFromTurnId?: TurnId | null
 ): Promise<ForkResult> {
   try {
     return await getTransport().call("acp_fork", {
@@ -624,8 +629,8 @@ export async function acpRespondPermission(
 
 /**
  * Submit the user's answer to a blocking `ask_user_question`. Resolves the
- * parked tool call on the backend (and clears the card on every client via the
- * `question_resolved` event). Idempotent: answering an already-resolved /
+ * parked tool call on the backend, and the card goes on every client with the
+ * transcript's `request.resolved`. Idempotent: answering an already-resolved /
  * unknown `questionId` is a no-op success.
  */
 export async function acpAnswerQuestion(
@@ -643,9 +648,9 @@ export async function acpAnswerQuestion(
 /**
  * Submit the user's decision on a blocking Grok `exit_plan_mode` approval
  * (approve / request-changes / abandon). Resolves the parked ext request on the
- * backend (and clears the card on every client via the `plan_approval_resolved`
- * event). Idempotent: answering an already-resolved / unknown `approvalId` is a
- * no-op success.
+ * backend, and the card goes on every client with the transcript's
+ * `request.resolved`. Idempotent: answering an already-resolved / unknown
+ * `approvalId` is a no-op success.
  */
 export async function acpAnswerPlanApproval(
   connectionId: string,
@@ -1171,48 +1176,6 @@ export async function updateDeepSeekProviderRoutes(
 }
 
 /**
- * Validate a user-supplied custom pi binary (BYO-pi): resolve it (path or
- * `PATH`) and best-effort read its `--version`. A not-found binary returns
- * `{ found: false, resolvedPath: null, version: null }` (not an error).
- */
-export async function acpValidatePiCommand(command: string): Promise<{
-  found: boolean
-  resolvedPath: string | null
-  version: string | null
-}> {
-  return getTransport().call("acp_validate_pi_command", { command })
-}
-
-/** One repo-shipped pi resource that only loads once the workspace is trusted. */
-export type PiProjectResource = {
-  path: string
-  /** Display kind, e.g. `.pi/extensions`, `.agents/skills`. */
-  kind: string
-  /**
-   * True when loading it means running repo-controlled code at pi startup
-   * (`.pi/extensions` modules, `.pi/settings.json` project packages) rather than
-   * just feeding pi repo-controlled text.
-   */
-  executesCode: boolean
-}
-
-export type PiProjectTrustState = {
-  workspace: string
-  resources: PiProjectResource[]
-  /** `null` ⇒ nobody has decided, so pi leaves the resources unloaded. */
-  decision: boolean | null
-  /** Deciding directory — may be an ancestor of `workspace`. */
-  decidedAt: string | null
-  trustFile: string
-  /**
-   * Whether the user has confirmed this folder's grant in codeg. A trusted but
-   * unacknowledged folder is one an older build auto-trusted without asking, so
-   * the backend refuses to launch pi there until it is answered.
-   */
-  acknowledged: boolean
-}
-
-/**
  * Step one of a browser-free Antigravity sign-in. Mirrors
  * `AntigravityLoginStart` in src-tauri/src/acp/antigravity_login.rs.
  * `agy acp --login` always asks for consent, so there is always a link.
@@ -1308,52 +1271,6 @@ export async function acpAntigravitySignOut(): Promise<void> {
 }
 
 /**
- * Which repo-shipped pi resources a workspace ships, and whether any trust
- * decision already covers it. Read-only.
- */
-export async function acpPiProjectTrustState(
-  workspace: string
-): Promise<PiProjectTrustState> {
-  return getTransport().call("acp_pi_project_trust_state", { workspace })
-}
-
-/**
- * Record (`true`/`false`) or clear (`null`) a project-trust decision in pi's
- * `trust.json`. The only path that writes trust — call it from an explicit user
- * action, never automatically: a `true` here lets the repo's `.pi/extensions`
- * execute at pi startup, is inherited by every subdirectory, and also applies to
- * the user's standalone `pi` CLI.
- */
-export async function acpPiSetProjectTrust(
-  workspace: string,
-  trusted: boolean | null
-): Promise<void> {
-  return getTransport().call("acp_pi_set_project_trust", { workspace, trusted })
-}
-
-/** One decision recorded in pi's `trust.json`. */
-export type PiTrustEntry = {
-  path: string
-  trusted: boolean
-}
-
-/**
- * Record that the user reviewed an existing grant and chose to keep it, which
- * clears the launch gate for that folder. Leaves pi's `trust.json` alone — the
- * grant itself isn't changing, only codeg's record that it was confirmed.
- */
-export async function acpPiAcknowledgeProjectTrust(
-  workspace: string
-): Promise<void> {
-  return getTransport().call("acp_pi_acknowledge_project_trust", { workspace })
-}
-
-/** Every decision in pi's `trust.json`, for review and revocation. */
-export async function acpPiListTrustEntries(): Promise<PiTrustEntry[]> {
-  return getTransport().call("acp_pi_list_trust_entries", {})
-}
-
-/**
  * Trust `path` for Cursor, which refuses to open a session in a folder it does
  * not trust (`cursor_workspace_trust_required`): writes the marker Cursor's own
  * interactive trust prompt writes. Pass the folder exactly as Cursor named it.
@@ -1363,26 +1280,6 @@ export async function acpPiListTrustEntries(): Promise<PiTrustEntry[]> {
  */
 export async function acpCursorTrustWorkspace(path: string): Promise<string> {
   return getTransport().call("acp_cursor_trust_workspace", { path })
-}
-
-/**
- * Install the `pi` binary (`@earendil-works/pi-coding-agent`) globally via npm.
- * This is the prerequisite pi-acp spawns as `pi --mode rpc` — distinct from the
- * `pi-acp` adapter that `acpPrepareNpxAgent` installs. Progress streams on the
- * shared `app://agent-install` topic; pass `taskId` to `useAgentInstallStream`
- * (or `acpInstallStream`) to receive the log lines.
- */
-export async function acpInstallPiBinary(taskId: string): Promise<void> {
-  return getTransport().call(
-    "acp_install_pi_binary",
-    { taskId },
-    { timeoutMs: 600_000 }
-  )
-}
-
-/** Uninstall the global `pi` binary. Streams on `app://agent-install` too. */
-export async function acpUninstallPiBinary(taskId: string): Promise<void> {
-  return getTransport().call("acp_uninstall_pi_binary", { taskId })
 }
 
 /**
@@ -3599,13 +3496,19 @@ export async function updateFolderAlias(
   return getTransport().call("update_folder_alias", { folderId, alias })
 }
 
+/** `defaultAgentInstance` picks an instance of the agent: an added one
+ *  (`<agent>@<slug>`), or the bare agent for its default one. Omitted, the
+ *  folder keeps the instance it has while the agent stays the same; another
+ *  agent runs on its default instance. */
 export async function updateFolderDefaultAgent(
   folderId: number,
-  defaultAgentType: AgentType | null
+  defaultAgentType: AgentType | null,
+  defaultAgentInstance?: string | null
 ): Promise<FolderDetail> {
   return getTransport().call("update_folder_default_agent", {
     folderId,
     defaultAgentType,
+    defaultAgentInstance: defaultAgentInstance ?? null,
   })
 }
 
@@ -3647,30 +3550,6 @@ export async function getFolderConversation(
     conversationId,
     ...(window?.tailTurns != null ? { tailTurns: window.tailTurns } : {}),
     ...(window?.fromIndex != null ? { fromIndex: window.fromIndex } : {}),
-  })
-}
-
-/** Fetch one page of older history ending just before `beforeIndex`. */
-export async function getFolderConversationTurns(
-  conversationId: number,
-  beforeIndex: number,
-  limit: number
-): Promise<ConversationTurnsPage> {
-  return getTransport().call("get_folder_conversation_turns", {
-    conversationId,
-    beforeIndex,
-    limit,
-  })
-}
-
-/** Fetch the message navigator's outline of the history before `beforeIndex`. */
-export async function getFolderConversationOutline(
-  conversationId: number,
-  beforeIndex: number
-): Promise<ConversationOutline> {
-  return getTransport().call("get_folder_conversation_outline", {
-    conversationId,
-    beforeIndex,
   })
 }
 
@@ -4273,6 +4152,8 @@ export async function gitGenerateCommitMessage(params: {
   folderId: number | null
   files: string[]
   draft: string | null
+  /** The session's agent, used when the settings name none: `<agent>`, or one
+   *  of its accounts (`<agent>@<slug>`). */
   fallbackAgent: AgentType | null
 }): Promise<GeneratedCommitMessage> {
   return getTransport().call(
@@ -4863,12 +4744,17 @@ export async function createHyperframesProject(params: {
 export async function createConversation(
   folderId: number,
   agentType: AgentType,
-  title?: string
+  title?: string,
+  /** The account (`kind` or `kind@slug`) the draft's connection runs on,
+   *  written with the row: its first prompt goes out only on that account.
+   *  Omitted, the agent's default account. */
+  agentInstance?: string | null
 ): Promise<number> {
   return getTransport().call("create_conversation", {
     folderId,
     agentType,
     title: title ?? null,
+    agentInstance: agentInstance ?? null,
   })
 }
 
@@ -4892,13 +4778,16 @@ export async function createAskConversation(
   parentConversationId: number,
   folderId: number,
   agentType: AgentType,
-  title?: string
+  title?: string,
+  /** The account the ask's connection runs on; omitted, the default one. */
+  agentInstance?: string | null
 ): Promise<CreateAskConversationResult> {
   return getTransport().call("create_ask_conversation", {
     parentConversationId,
     folderId,
     agentType,
     title: title ?? null,
+    agentInstance: agentInstance ?? null,
   })
 }
 
@@ -4940,12 +4829,15 @@ export async function createChatConversation(
   title?: string,
   // Reuse a scratch dir already minted by `createChatDir` (eager connect) so the
   // ACP cwd never moves across the first send; omit to let the backend mint one.
-  existingDir?: string
+  existingDir?: string,
+  /** The account the draft's connection runs on; omitted, the default one. */
+  agentInstance?: string | null
 ): Promise<CreateChatConversationResult> {
   return getTransport().call("create_chat_conversation", {
     agentType,
     title: title ?? null,
     existingDir: existingDir ?? null,
+    agentInstance: agentInstance ?? null,
   })
 }
 
@@ -7203,8 +7095,10 @@ export interface DelegationSettings {
    * completed sub-agent result text. `0` = unlimited. */
   completed_cache_max_mb: number
   /** Optional per-agent overrides applied when codeg-mcp spawns a subagent.
-   * Keyed by `agent_type`. Missing entries mean "use agent defaults." */
-  agent_defaults?: Partial<Record<AgentType, AgentDelegationDefaults>>
+   * Keyed by `agent_type`. Missing entries mean "use agent defaults."
+   * Leaving an entry out of a save removes it, its account included; an entry
+   * without `agent_instance` keeps the account saved for that agent. */
+  agent_defaults?: Partial<Record<AgentType, DelegationAgentDefaults>>
 }
 
 export async function getDelegationSettings(): Promise<DelegationSettings> {
@@ -7513,7 +7407,10 @@ export async function describeAgentOptions(
    *  applied option still reports the agent's own pick as its `current_value`
    *  (what it runs when left unset), so a "Default" label keeps naming the
    *  agent's model rather than the selection. */
-  configValues?: Record<string, string> | null
+  configValues?: Record<string, string> | null,
+  /** The account to probe as: accounts can offer different models. The
+   *  agent's default account without it. */
+  agentInstance?: string | null
 ): Promise<AgentOptionsSnapshot> {
   // The backend probe has its own 60s timeout (`ConnectionManager::
   // probe_agent_options`) plus 500ms grace + poll/serialization
@@ -7527,6 +7424,7 @@ export async function describeAgentOptions(
       agentType,
       workingDir: workingDir ?? null,
       configValues: configValues ?? null,
+      agentInstance: agentInstance ?? null,
     },
     { timeoutMs: 70_000 }
   )

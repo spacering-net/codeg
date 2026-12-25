@@ -57,7 +57,6 @@ vi.mock("@/hooks/use-connection", () => {
       setMode: noop,
       setConfigOption: noop,
       cancel: noop,
-      respondPermission: noop,
       modes: null,
       configOptions: null,
       isViewer: false,

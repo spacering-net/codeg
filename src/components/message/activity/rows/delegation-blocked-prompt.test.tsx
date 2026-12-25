@@ -7,6 +7,7 @@ import { ContentPartsRenderer } from "../../content-parts-renderer"
 import { DelegationStatusIndexProvider } from "../../delegation-status-index-context"
 import enMessages from "@/i18n/messages/en.json"
 import type { DelegationBinding } from "@/contexts/delegation-context"
+import type { AgentRequest, RequestAnswer } from "@/lib/agent-contract"
 import type {
   AdaptedContentPart,
   AdaptedToolCallPart,
@@ -15,6 +16,10 @@ import {
   buildDelegationStatusIndex,
   collectDelegationStatusTasks,
 } from "@/lib/delegation-status-index"
+import {
+  resetConversationRuntimeStore,
+  useConversationRuntimeStore,
+} from "@/stores/conversation-runtime/store"
 
 // A `get_delegation_status` row whose sub-agent is parked on the user must let
 // the user answer right there (#973): the row once badged "awaiting approval"
@@ -47,13 +52,10 @@ vi.mock("@/contexts/delegation-context", async () => {
   }
 })
 
-// The connections store: child connection states by id, plus a notifier so a
-// test can play a STATE update from the reducer (the prompt being answered).
+// The connections store: child connection states by id (whether this window
+// holds the sub-agent), plus a notifier so a test can play an update.
 const connections = new Map<string, unknown>()
 let storeCallbacks: Array<() => void> = []
-function notifyStore() {
-  for (const cb of storeCallbacks) cb()
-}
 const store = {
   subscribeKey: (_key: string, cb: () => void) => {
     storeCallbacks.push(cb)
@@ -67,9 +69,6 @@ const store = {
   getActiveKey: () => null,
   subscribeActiveKey: () => () => {},
 }
-const respondPermission = vi.fn()
-const answerQuestion = vi.fn()
-const answerPlanApproval = vi.fn()
 vi.mock("@/contexts/acp-connections-context", async () => {
   const actual = await vi.importActual<
     typeof import("@/contexts/acp-connections-context")
@@ -78,47 +77,75 @@ vi.mock("@/contexts/acp-connections-context", async () => {
     ...actual,
     useConnectionStore: () => store,
     useOptionalConnectionStore: () => store,
-    useAcpActions: () => ({
-      respondPermission,
-      answerQuestion,
-      answerPlanApproval,
-    }),
   }
 })
 
-// The three prompt cards have their own dependency graphs and suites; stub
-// each to a button that answers through the handler it was given.
+// What each child conversation has open, read through the runtime store's
+// selector; a test plays the store dropping or adding a request.
+const h = vi.hoisted(() => ({
+  respondToRequest: vi.fn<
+    (
+      connectionId: string,
+      requestId: string,
+      answer: unknown
+    ) => Promise<string>
+  >(async () => "applied"),
+  requests: new Map<number, unknown[]>(),
+  none: [] as unknown[],
+}))
+vi.mock("@/stores/conversation-runtime/selectors", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/stores/conversation-runtime/selectors")
+  >()),
+  selectOpenRequests: (_state: unknown, conversationId: number) =>
+    h.requests.get(conversationId) ?? h.none,
+}))
+vi.mock("@/lib/api/transcript", () => ({
+  respondToRequest: h.respondToRequest,
+}))
+const respondToRequest = h.respondToRequest
+
+function notifyStore() {
+  for (const cb of storeCallbacks) cb()
+  useConversationRuntimeStore.setState({})
+}
+
+const APPROVE: RequestAnswer = { type: "option", option_id: "approve" }
+
+// The prompt cards have their own dependency graphs and suites; stub each to
+// a button that answers through the handler it was given.
 vi.mock("@/components/chat/permission-dialog", () => ({
   PermissionDialog: ({
-    permission,
+    request,
     onRespond,
   }: {
-    permission: { request_id: string } | null
-    onRespond: (requestId: string, optionId: string) => void
+    request: { request_id: string } | null
+    onRespond: (answer: unknown) => void
   }) =>
-    permission ? (
+    request ? (
       <button
         data-testid="permission-dialog"
-        onClick={() => onRespond(permission.request_id, "approve")}
+        onClick={() => onRespond({ type: "option", option_id: "approve" })}
       >
-        permission {permission.request_id}
+        permission {request.request_id}
       </button>
     ) : null,
 }))
 vi.mock("@/components/chat/ask-question-card", () => ({
-  AskQuestionCard: ({
-    question,
-    onAnswer,
+  AskQuestionCard: () => null,
+  QuestionRequestCard: ({
+    request,
+    onRespond,
   }: {
-    question: { question_id: string }
-    onAnswer: (questionId: string, answer: unknown) => void
+    request: { request_id: string }
+    onRespond: (answer: unknown) => void
   }) => (
     <>
       <button
         data-testid="ask-question-card"
-        onClick={() => onAnswer(question.question_id, { answers: [] })}
+        onClick={() => onRespond({ type: "answers", answers: [] })}
       >
-        question {question.question_id}
+        question {request.request_id}
       </button>
       {/* Uncontrolled, like the real card's unsent answer: it survives only
           as long as this instance does. */}
@@ -126,36 +153,45 @@ vi.mock("@/components/chat/ask-question-card", () => ({
     </>
   ),
 }))
+vi.mock("@/components/chat/question-dialog", () => ({
+  QuestionDialog: () => null,
+}))
+vi.mock("@/components/chat/request-form-card", () => ({
+  RequestFormCard: () => null,
+}))
 vi.mock("@/components/chat/plan-approval-card", () => ({
-  PlanApprovalCard: ({
-    approval,
-    onAnswer,
+  PlanApprovalCard: () => null,
+  PlanRequestCard: ({
+    request,
+    onRespond,
   }: {
-    approval: { approval_id: string }
-    onAnswer: (approvalId: string, answer: unknown) => void
+    request: { request_id: string }
+    onRespond: (answer: unknown) => void
   }) => (
     <button
       data-testid="plan-approval-card"
-      onClick={() => onAnswer(approval.approval_id, { decision: "approve" })}
+      onClick={() => onRespond({ type: "option", option_id: "approve" })}
     >
-      plan {approval.approval_id}
+      plan {request.request_id}
     </button>
   ),
 }))
 
 const TASK = "7bd4d6ff-0000-4000-8000-000000000001"
 const CHILD = "child-conn-1"
+const CHILD_CONVERSATION = 42
 
 function bindingFor(
   taskId: string,
   childConnectionId: string,
-  status: DelegationBinding["status"] = "running"
+  status: DelegationBinding["status"] = "running",
+  childConversationId = CHILD_CONVERSATION
 ) {
   bindings.set(taskId, {
     parentConnectionId: "parent-conn",
     parentToolUseId: `delegate-${taskId}`,
     childConnectionId,
-    childConversationId: 42,
+    childConversationId,
     agentType: "codex",
     status,
     task: "run the migration",
@@ -166,29 +202,83 @@ function bindingFor(
   })
 }
 
-const PERMISSION = {
+const PERMISSION: AgentRequest = {
   request_id: "req-1",
-  tool_call: { title: "Run bash", kind: "execute" },
-  options: [{ option_id: "approve", name: "Allow", kind: "allow_once" }],
+  response_route: "live",
+  type: "approval",
+  subject: "tool",
+  title: "Run bash",
+  options: [
+    {
+      option_id: "approve",
+      label: "Allow",
+      intent: { action: "allow", scope: "once" },
+    },
+  ],
 }
 
-function childState(
-  pending: {
-    pendingPermission?: unknown
-    pendingAskQuestion?: unknown
-    pendingPlanApproval?: unknown
-  } = {}
+const QUESTION: AgentRequest = {
+  request_id: "q-1",
+  response_route: "live",
+  type: "question",
+  questions: [
+    {
+      id: "q",
+      question: "Which DB?",
+      header: "DB",
+      multi_select: false,
+      options: [
+        { label: "Postgres", description: "" },
+        { label: "SQLite", description: "" },
+      ],
+    },
+  ],
+}
+
+const PLAN: AgentRequest = {
+  request_id: "plan-1",
+  response_route: "live",
+  type: "approval",
+  subject: "plan",
+  title: "Plan",
+  detail: "1. migrate",
+  // The option the stubbed plan card answers with.
+  options: [
+    {
+      option_id: "approve",
+      label: "Approve",
+      intent: { action: "allow", scope: "once" },
+    },
+  ],
+}
+
+/** The permission request `PERMISSION` under another id. */
+function permission(requestId: string): AgentRequest {
+  return { ...PERMISSION, request_id: requestId }
+}
+
+/** This window holds the running sub-agent `connectionId`, whose
+ *  conversation's transcript is loaded with `requests` open. */
+function live(
+  requests: AgentRequest[],
+  connectionId = CHILD,
+  conversationId = CHILD_CONVERSATION
 ) {
-  return {
-    connectionId: CHILD,
-    contextKey: CHILD,
+  connections.set(connectionId, {
+    connectionId,
+    contextKey: connectionId,
     agentType: "codex",
     status: "prompting",
     isDelegationChild: true,
-    pendingPermission: pending.pendingPermission ?? null,
-    pendingAskQuestion: pending.pendingAskQuestion ?? null,
-    pendingPlanApproval: pending.pendingPlanApproval ?? null,
-  }
+  })
+  h.requests.set(conversationId, requests)
+  // Loaded: only then does "no open request" mean the sub-agent asks
+  // nothing (the requests themselves are read through the mocked selector).
+  useConversationRuntimeStore.setState((state) => ({
+    byConversationId: new Map(state.byConversationId).set(conversationId, {
+      transcript: { openRequests: requests },
+    } as never),
+  }))
 }
 
 const BLOCKED_TEXT =
@@ -241,29 +331,29 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
   beforeEach(() => {
     bindings.clear()
     connections.clear()
+    h.requests.clear()
+    resetConversationRuntimeStore()
     storeCallbacks = []
-    respondPermission.mockReset()
-    answerQuestion.mockReset()
-    answerPlanApproval.mockReset()
+    respondToRequest.mockClear()
   })
 
   it("shows the sub-agent's permission prompt in the row, open without a click, and answers through the child", () => {
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     renderCard([blockedPoll(TASK)])
 
     expect(screen.getByText("awaiting approval")).toBeInTheDocument()
     expect(screen.getByRole("button", { expanded: true })).toBeInTheDocument()
     const prompt = screen.getByTestId("permission-dialog")
     fireEvent.click(prompt)
-    expect(respondPermission).toHaveBeenCalledWith(CHILD, "req-1", "approve")
+    expect(respondToRequest).toHaveBeenCalledWith(CHILD, "req-1", APPROVE)
   })
 
   it("finds the sub-agent on a content-only host, which keeps the report as text", () => {
     // Claude Code keeps only `content[*].text` — no `structuredContent` — so
     // the `{tasks:[…]}` report survives as JSON text.
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     const report = {
       task_id: TASK,
       status: "running",
@@ -287,14 +377,14 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
     ])
 
     fireEvent.click(screen.getByTestId("permission-dialog"))
-    expect(respondPermission).toHaveBeenCalledWith(CHILD, "req-1", "approve")
+    expect(respondToRequest).toHaveBeenCalledWith(CHILD, "req-1", APPROVE)
   })
 
   it("finds the sub-agent from a historical poll that is bare text", () => {
     // Older transcripts keep just the backend's blocked note, and the task id
     // is the call's own argument.
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     renderCard([
       {
         type: "tool-call",
@@ -307,44 +397,22 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
     ])
 
     fireEvent.click(screen.getByTestId("permission-dialog"))
-    expect(respondPermission).toHaveBeenCalledWith(CHILD, "req-1", "approve")
+    expect(respondToRequest).toHaveBeenCalledWith(CHILD, "req-1", APPROVE)
   })
 
   it("carries a question or a plan approval the same way", () => {
     bindingFor(TASK, CHILD)
-    connections.set(
-      CHILD,
-      childState({
-        pendingAskQuestion: {
-          question_id: "q-1",
-          questions: [
-            {
-              id: "q",
-              question: "Which DB?",
-              header: "DB",
-              multi_select: false,
-              options: [],
-            },
-          ],
-          created_at: "2026-10-18T00:00:00Z",
-        },
-        pendingPlanApproval: {
-          approval_id: "plan-1",
-          tool_call_id: "tc-1",
-          plan_markdown: "1. migrate",
-          created_at: "2026-10-18T00:00:00Z",
-        },
-      })
-    )
+    live([QUESTION, PLAN])
     renderCard([blockedPoll(TASK)])
 
     expect(screen.getByText("awaiting approval")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("ask-question-card"))
-    expect(answerQuestion).toHaveBeenCalledWith(CHILD, "q-1", { answers: [] })
-    fireEvent.click(screen.getByTestId("plan-approval-card"))
-    expect(answerPlanApproval).toHaveBeenCalledWith(CHILD, "plan-1", {
-      decision: "approve",
+    expect(respondToRequest).toHaveBeenCalledWith(CHILD, "q-1", {
+      type: "answers",
+      answers: [],
     })
+    fireEvent.click(screen.getByTestId("plan-approval-card"))
+    expect(respondToRequest).toHaveBeenCalledWith(CHILD, "plan-1", APPROVE)
   })
 
   it("never reaches a sub-agent the backend did not vouch for", () => {
@@ -352,7 +420,7 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
     // exists in this workspace and is parked — but the backend answered
     // `unknown`. Nothing of that sub-agent may surface here.
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     const unknown = {
       task_id: TASK,
       status: "unknown",
@@ -381,7 +449,7 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
   it("does not trust an id the backend has not answered for yet", () => {
     // First poll, still in flight: the id is only the model's argument so far.
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     renderCard([
       {
         type: "tool-call",
@@ -401,7 +469,7 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
     // The re-poll is in flight (it would spin), but the sub-agent is still
     // parked: the row says so, and the prompt stays.
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     const { container } = renderCard([
       blockedPoll(TASK),
       {
@@ -421,13 +489,13 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
 
   it("drops the prompt and the stale 'awaiting approval' once it is answered", () => {
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     renderCard([blockedPoll(TASK)])
     expect(screen.getByTestId("permission-dialog")).toBeInTheDocument()
 
-    // Answered (here, or in the sub-agent's own drawer): the store clears it.
+    // Answered (here, or in the sub-agent's own drawer): the store drops it.
     act(() => {
-      connections.set(CHILD, childState())
+      live([])
       notifyStore()
     })
 
@@ -458,7 +526,7 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
     expect(screen.getByText("checked")).toBeInTheDocument()
     unmount()
 
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     renderCard([blockedPoll(TASK)])
     expect(screen.queryByTestId("permission-dialog")).not.toBeInTheDocument()
     expect(screen.getByText("checked")).toBeInTheDocument()
@@ -466,23 +534,14 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
 
   it("stays closed while the decisions it was closed on are still pending", () => {
     bindingFor(TASK, CHILD)
-    const plan = {
-      approval_id: "plan-1",
-      tool_call_id: "tc-1",
-      plan_markdown: "1. migrate",
-      created_at: "2026-10-18T00:00:00Z",
-    }
-    connections.set(
-      CHILD,
-      childState({ pendingPermission: PERMISSION, pendingPlanApproval: plan })
-    )
+    live([PERMISSION, PLAN])
     renderCard([blockedPoll(TASK)])
     fireEvent.click(screen.getByRole("button", { expanded: true }))
 
     // One of the two is answered elsewhere; the other was already in view
     // when the user closed the row.
     act(() => {
-      connections.set(CHILD, childState({ pendingPlanApproval: plan }))
+      live([PLAN])
       notifyStore()
     })
     expect(screen.getByRole("button", { expanded: false })).toBeInTheDocument()
@@ -490,13 +549,7 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
 
     // A decision the user has not seen yet opens it again.
     act(() => {
-      connections.set(
-        CHILD,
-        childState({
-          pendingPlanApproval: plan,
-          pendingPermission: { ...PERMISSION, request_id: "req-3" },
-        })
-      )
+      live([PLAN, permission("req-3")])
       notifyStore()
     })
     expect(screen.getByRole("button", { expanded: true })).toBeInTheDocument()
@@ -505,7 +558,7 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
 
   it("stays closed once the user closes it, and opens again for the next decision", () => {
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     renderCard([blockedPoll(TASK)])
 
     fireEvent.click(screen.getByRole("button", { expanded: true }))
@@ -513,23 +566,18 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
     expect(screen.getByText("awaiting approval")).toBeInTheDocument()
 
     act(() => {
-      connections.set(
-        CHILD,
-        childState({
-          pendingPermission: { ...PERMISSION, request_id: "req-2" },
-        })
-      )
+      live([permission("req-2")])
       notifyStore()
     })
     fireEvent.click(screen.getByTestId("permission-dialog"))
-    expect(respondPermission).toHaveBeenCalledWith(CHILD, "req-2", "approve")
+    expect(respondToRequest).toHaveBeenCalledWith(CHILD, "req-2", APPROVE)
   })
 
   it("leaves a finished wait alone", () => {
     // The task's latest poll is its result. A sub-agent bound to the same id
     // (a later resume) is that run's business, not this row's.
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     const done = {
       task_id: TASK,
       status: "completed",
@@ -631,17 +679,17 @@ describe("status checks of one transcript — one prompt per task", () => {
   beforeEach(() => {
     bindings.clear()
     connections.clear()
+    h.requests.clear()
+    resetConversationRuntimeStore()
     storeCallbacks = []
-    respondPermission.mockReset()
-    answerQuestion.mockReset()
-    answerPlanApproval.mockReset()
+    respondToRequest.mockClear()
   })
 
   it("carries the decision in the task's newest card only; the older ones read 'checked' and stay out of the live state", () => {
     // The agent told the user about the decision between polls, so each poll
     // is a card of its own.
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     renderTranscript([
       [blockedPoll(TASK, "p1")],
       [blockedPoll(TASK, "p2")],
@@ -663,7 +711,7 @@ describe("status checks of one transcript — one prompt per task", () => {
 
   it("moves an untouched decision to the card the agent polls in next", () => {
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     const { rerenderCards } = renderTranscript([[blockedPoll(TASK, "p1")]])
     expect(card("p1").getByTestId("permission-dialog")).toBeInTheDocument()
 
@@ -676,25 +724,12 @@ describe("status checks of one transcript — one prompt per task", () => {
     expect(card("p2").getByText("awaiting approval")).toBeInTheDocument()
     expect(card("p1").getByText("checked")).toBeInTheDocument()
     fireEvent.click(card("p2").getByTestId("permission-dialog"))
-    expect(respondPermission).toHaveBeenCalledWith(CHILD, "req-1", "approve")
+    expect(respondToRequest).toHaveBeenCalledWith(CHILD, "req-1", APPROVE)
   })
 
   it("keeps a decision the user has started answering where it is when the agent polls again", () => {
     bindingFor(TASK, CHILD)
-    const question = {
-      question_id: "q-1",
-      questions: [
-        {
-          id: "q",
-          question: "Which DB?",
-          header: "DB",
-          multi_select: false,
-          options: [],
-        },
-      ],
-      created_at: "2026-10-18T00:00:00Z",
-    }
-    connections.set(CHILD, childState({ pendingAskQuestion: question }))
+    live([QUESTION])
     const { rerenderCards } = renderTranscript([[blockedPoll(TASK, "p1")]])
     // The user starts on the answer…
     const draft = card("p1").getByTestId("ask-question-draft")
@@ -713,17 +748,12 @@ describe("status checks of one transcript — one prompt per task", () => {
     // Answered: the hold goes with it, and the next decision opens in the
     // newest card again.
     act(() => {
-      connections.set(CHILD, childState())
+      live([])
       notifyStore()
     })
     expect(screen.queryByTestId("ask-question-card")).not.toBeInTheDocument()
     act(() => {
-      connections.set(
-        CHILD,
-        childState({
-          pendingPermission: { ...PERMISSION, request_id: "req-2" },
-        })
-      )
+      live([permission("req-2")])
       notifyStore()
     })
     expect(screen.getAllByTestId("permission-dialog")).toHaveLength(1)
@@ -732,7 +762,7 @@ describe("status checks of one transcript — one prompt per task", () => {
 
   it("hands a held decision to the newest card once the holding card is gone", () => {
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     const { rerenderCards } = renderTranscript([[blockedPoll(TASK, "p1")]])
     fireEvent.focus(card("p1").getByTestId("permission-dialog"))
     rerenderCards([[blockedPoll(TASK, "p1")], [inflightPoll(TASK, "p2")]])
@@ -749,7 +779,7 @@ describe("status checks of one transcript — one prompt per task", () => {
 
   it("names a bare status call's row by its own call id", () => {
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     renderTranscript([[blockedPoll(TASK, "p1")], blockedPoll(TASK, "p2")])
 
     expect(screen.getAllByTestId("permission-dialog")).toHaveLength(1)
@@ -761,15 +791,9 @@ describe("status checks of one transcript — one prompt per task", () => {
     const OTHER = "7bd4d6ff-0000-4000-8000-000000000002"
     const OTHER_CHILD = "child-conn-2"
     bindingFor(TASK, CHILD)
-    bindingFor(OTHER, OTHER_CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
-    connections.set(OTHER_CHILD, {
-      ...childState({
-        pendingPermission: { ...PERMISSION, request_id: "req-other" },
-      }),
-      connectionId: OTHER_CHILD,
-      contextKey: OTHER_CHILD,
-    })
+    bindingFor(OTHER, OTHER_CHILD, "running", 43)
+    live([PERMISSION])
+    live([permission("req-other")], OTHER_CHILD, 43)
     const both: AdaptedToolCallPart = {
       ...blockedPoll(TASK, "p1"),
       input: JSON.stringify({ task_ids: [TASK, OTHER] }),
@@ -805,7 +829,7 @@ describe("status checks of one transcript — one prompt per task", () => {
     // The backend answered the id `unknown` (another conversation's task),
     // and the agent is polling it again: nothing in the transcript vouches.
     bindingFor(TASK, CHILD)
-    connections.set(CHILD, childState({ pendingPermission: PERMISSION }))
+    live([PERMISSION])
     const unknown = {
       task_id: TASK,
       status: "unknown",

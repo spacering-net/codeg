@@ -519,7 +519,9 @@ fn listed_only_agents_are_read_and_never_written() {
             Some(codes::MANAGED_BY_AGENT)
         );
         assert_eq!(agent.delivery, McpDelivery::AgentFile);
-        assert!(!agent.codeg_mcp);
+        // Pi's driver hands its session the companion, whatever its file says;
+        // OpenClaw takes no servers with a session.
+        assert_eq!(agent.codeg_mcp, app == McpAppType::Pi, "{app:?}");
         let entry = sandbox.entry(app, key);
         assert!(entry.read_only && entry.definition.is_some());
     }

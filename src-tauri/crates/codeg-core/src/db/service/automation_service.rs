@@ -17,10 +17,56 @@ use crate::db::entities::automation::{IsolationMode, TriggerKind};
 use crate::db::entities::{automation, automation_run};
 use crate::db::error::DbError;
 use crate::models::{
-    AutomationConfig, AutomationDraft, AutomationInfo, AutomationRunInfo, AutomationRunStatus,
+    AgentType, AutomationConfig, AutomationDraft, AutomationInfo, AutomationRunInfo,
+    AutomationRunStatus,
 };
+use codeg_protocol::agent::AgentInstanceId;
+
+/// The instance an automation runs on: its `agent_instance` column when that
+/// names an instance of `agent_type`, else `agent_type`'s default (NULL, and
+/// every row from before instances); `None` when `agent_type` is no agent
+/// codeg knows.
+fn stored_instance(agent_type: &str, column: Option<&str>) -> Option<AgentInstanceId> {
+    let kind = AgentType::from_wire(agent_type)?;
+    Some(
+        column
+            .and_then(|raw| raw.parse::<AgentInstanceId>().ok())
+            .filter(|id| id.kind() == kind)
+            .unwrap_or_else(|| AgentInstanceId::default_for(kind)),
+    )
+}
+
+/// The `(agent_type, agent_instance)` columns a draft writes over `current`
+/// (the row it updates; `None` for a new one): its instance's kind and the
+/// instance, NULL for a default one named outright. A draft that leaves the
+/// instance out keeps `current`'s while it stays on that agent — an editor
+/// that knows nothing of accounts never moves it off one — and is on the
+/// default (NULL) when new or moved to another agent. An instance of another
+/// agent than `agent_type` is refused.
+fn agent_columns(
+    draft: &AutomationDraft,
+    current: Option<&automation::Model>,
+) -> Result<(String, Option<String>), DbError> {
+    let Some(id) = &draft.agent_instance else {
+        let kept = current
+            .filter(|row| row.agent_type == draft.agent_type)
+            .and_then(|row| stored_instance(&row.agent_type, row.agent_instance.as_deref()))
+            .filter(|id| !id.is_default())
+            .map(|id| id.to_string());
+        return Ok((draft.agent_type.clone(), kept));
+    };
+    let kind = id.kind().as_wire().into_owned();
+    if kind != draft.agent_type {
+        return Err(DbError::Validation(format!(
+            "the account {id} is not one of {}",
+            draft.agent_type
+        )));
+    }
+    Ok((kind, (!id.is_default()).then(|| id.to_string())))
+}
 
 fn to_info(m: automation::Model) -> AutomationInfo {
+    let agent_instance = stored_instance(&m.agent_type, m.agent_instance.as_deref());
     AutomationInfo {
         id: m.id,
         name: m.name,
@@ -30,6 +76,7 @@ fn to_info(m: automation::Model) -> AutomationInfo {
         timezone: m.timezone,
         next_run_at: m.next_run_at,
         agent_type: m.agent_type,
+        agent_instance,
         root_folder_id: m.root_folder_id,
         isolation: m.isolation,
         branch: m.branch,
@@ -290,6 +337,7 @@ pub async fn create(
     draft: AutomationDraft,
 ) -> Result<AutomationInfo, DbError> {
     validate_draft(&draft)?;
+    let (agent_type, agent_instance) = agent_columns(&draft, None)?;
     let now = Utc::now();
     let next_run_at = next_run_for(&draft, now)?;
     let config_str = serde_json::to_string(&draft.config)
@@ -303,7 +351,7 @@ pub async fn create(
         cron: Set(draft.cron),
         timezone: Set(draft.timezone),
         next_run_at: Set(next_run_at),
-        agent_type: Set(draft.agent_type),
+        agent_type: Set(agent_type),
         root_folder_id: Set(draft.root_folder_id),
         isolation: Set(draft.isolation),
         branch: Set(draft.branch),
@@ -316,6 +364,7 @@ pub async fn create(
         created_at: Set(now),
         updated_at: Set(now),
         deleted_at: Set(None),
+        agent_instance: Set(agent_instance),
     };
     Ok(to_info(active.insert(conn).await?))
 }
@@ -327,6 +376,7 @@ pub async fn update(
 ) -> Result<AutomationInfo, DbError> {
     validate_draft(&draft)?;
     let row = find_active(conn, id).await?;
+    let (agent_type, agent_instance) = agent_columns(&draft, Some(&row))?;
     let now = Utc::now();
     let next_run_at = next_run_for(&draft, now)?;
     let config_str = serde_json::to_string(&draft.config)
@@ -339,7 +389,8 @@ pub async fn update(
     active.cron = Set(draft.cron);
     active.timezone = Set(draft.timezone);
     active.next_run_at = Set(next_run_at);
-    active.agent_type = Set(draft.agent_type);
+    active.agent_type = Set(agent_type);
+    active.agent_instance = Set(agent_instance);
     active.root_folder_id = Set(draft.root_folder_id);
     active.isolation = Set(draft.isolation);
     active.branch = Set(draft.branch);
@@ -761,6 +812,7 @@ mod tests {
             cron: cron.map(|c| c.to_string()),
             timezone: "UTC".to_string(),
             agent_type: "claude_code".to_string(),
+            agent_instance: None,
             root_folder_id: None,
             isolation: crate::models::IsolationMode::WorktreePerRun,
             branch: None,
@@ -1132,5 +1184,136 @@ mod tests {
         .unwrap();
         assert_eq!(prune_old_runs(&db.conn, 30).await.unwrap(), 1);
         assert!(list_runs(&db.conn, a.id, 10).await.unwrap().is_empty());
+    }
+
+    fn id(raw: &str) -> AgentInstanceId {
+        raw.parse().expect("a valid instance id")
+    }
+
+    fn on(instance: &str) -> AutomationDraft {
+        let instance = id(instance);
+        AutomationDraft {
+            agent_type: instance.kind().as_wire().into_owned(),
+            agent_instance: Some(instance),
+            ..draft("nightly", None)
+        }
+    }
+
+    async fn instance_column(conn: &DatabaseConnection, id: i32) -> Option<String> {
+        automation::Entity::find_by_id(id)
+            .one(conn)
+            .await
+            .unwrap()
+            .unwrap()
+            .agent_instance
+    }
+
+    #[tokio::test]
+    async fn an_old_row_reads_as_the_default_instance() {
+        let db = fresh_in_memory_db().await;
+        let a = create(&db.conn, draft("nightly", None)).await.unwrap();
+        assert_eq!(instance_column(&db.conn, a.id).await, None);
+        assert_eq!(a.agent_instance, Some(id("claude_code")));
+        // A slug that is no agent codeg knows has no instance.
+        let mut odd = draft("odd", None);
+        odd.agent_type = "no_such_agent".to_string();
+        let odd = create(&db.conn, odd).await.unwrap();
+        assert_eq!(odd.agent_instance, None);
+    }
+
+    #[tokio::test]
+    async fn an_added_instance_is_written_and_read_back() {
+        let db = fresh_in_memory_db().await;
+        let a = create(&db.conn, on("codex@work")).await.unwrap();
+        assert_eq!(a.agent_type, "codex");
+        assert_eq!(a.agent_instance, Some(id("codex@work")));
+        assert_eq!(
+            instance_column(&db.conn, a.id).await.as_deref(),
+            Some("codex@work")
+        );
+        let moved = update(&db.conn, a.id, on("claude_code@team")).await.unwrap();
+        assert_eq!(moved.agent_type, "claude_code");
+        assert_eq!(moved.agent_instance, Some(id("claude_code@team")));
+        assert_eq!(
+            get(&db.conn, a.id).await.unwrap().agent_instance,
+            Some(id("claude_code@team"))
+        );
+    }
+
+    /// The agent alone, no instance: what the editor sends when it knows
+    /// nothing of accounts.
+    fn bare(agent_type: &str) -> AutomationDraft {
+        AutomationDraft {
+            agent_type: agent_type.to_string(),
+            agent_instance: None,
+            ..draft("nightly", None)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_default_instance_is_written_as_null() {
+        let db = fresh_in_memory_db().await;
+        let a = create(&db.conn, on("codex@work")).await.unwrap();
+        // The bare kind named outright is a reset to the default.
+        let back = update(&db.conn, a.id, on("codex")).await.unwrap();
+        assert_eq!(back.agent_instance, Some(id("codex")));
+        assert_eq!(instance_column(&db.conn, a.id).await, None);
+        // Created with no instance: the default.
+        let fresh = create(&db.conn, bare("codex")).await.unwrap();
+        assert_eq!(fresh.agent_instance, Some(id("codex")));
+        assert_eq!(instance_column(&db.conn, fresh.id).await, None);
+        // An account of another agent than `agent_type` is refused.
+        let mut crossed = on("claude_code@team");
+        crossed.agent_type = "codex".to_string();
+        assert!(matches!(
+            update(&db.conn, a.id, crossed).await,
+            Err(DbError::Validation(_))
+        ));
+    }
+
+    /// An edit that leaves the instance out — the editor rebuilding the
+    /// draft for a new name — keeps the account while the agent stays, and
+    /// is told apart from a reset, which names the bare kind.
+    #[tokio::test]
+    async fn an_edit_leaving_the_instance_out_keeps_it_on_the_same_agent() {
+        let db = fresh_in_memory_db().await;
+        let a = create(&db.conn, on("codex@work")).await.unwrap();
+        let renamed = update(
+            &db.conn,
+            a.id,
+            AutomationDraft {
+                name: "renamed".to_string(),
+                ..bare("codex")
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(renamed.name, "renamed");
+        assert_eq!(renamed.agent_instance, Some(id("codex@work")));
+        assert_eq!(
+            instance_column(&db.conn, a.id).await.as_deref(),
+            Some("codex@work")
+        );
+        // Omitted again: still kept; the bare kind: reset.
+        update(&db.conn, a.id, bare("codex")).await.unwrap();
+        assert_eq!(
+            instance_column(&db.conn, a.id).await.as_deref(),
+            Some("codex@work")
+        );
+        update(&db.conn, a.id, on("codex")).await.unwrap();
+        assert_eq!(instance_column(&db.conn, a.id).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_move_to_another_agent_leaving_the_instance_out_is_on_its_default() {
+        let db = fresh_in_memory_db().await;
+        let a = create(&db.conn, on("codex@work")).await.unwrap();
+        let moved = update(&db.conn, a.id, bare("claude_code")).await.unwrap();
+        assert_eq!(moved.agent_type, "claude_code");
+        assert_eq!(moved.agent_instance, Some(id("claude_code")));
+        assert_eq!(instance_column(&db.conn, a.id).await, None);
+        // And back: the old account is not brought back.
+        update(&db.conn, a.id, bare("codex")).await.unwrap();
+        assert_eq!(instance_column(&db.conn, a.id).await, None);
     }
 }

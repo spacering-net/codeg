@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use codeg_protocol::agent::AgentInstanceId;
 use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{oneshot, Mutex, Notify};
@@ -35,9 +36,9 @@ use crate::acp::types::{
 };
 use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
 use crate::acp::InternalEventBus;
-use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
+use crate::commands::acp::{resolve_for_spawn, verify_agent_installed};
 use crate::commands::conversation_ops::{
-    create_conversation_core, discard_refused_conversation, emit_conversation_upsert,
+    create_conversation_core_on, discard_refused_conversation, emit_conversation_upsert,
     get_folder_conversation_core,
 };
 use crate::commands::folders::{
@@ -1582,7 +1583,8 @@ impl TaskEngine {
         let agent_str = agent_str.ok_or_else(|| {
             "no agent configured: set a task agent or a folder default".to_string()
         })?;
-        let agent_type = parse_agent_type(&agent_str)?;
+        let instance = parse_task_agent(&agent_str)?;
+        let agent_type = instance.kind();
 
         // Cheap validation before any side effects; the full prompt is composed
         // after the spawn, once we know whether the session actually resumed.
@@ -1648,19 +1650,6 @@ impl TaskEngine {
             wt
         };
 
-        let _ = work_task_service::record_event(
-            &self.db.conn,
-            task_id,
-            "config_effective",
-            "engine",
-            Some(serde_json::json!({
-                "agent": agent_str,
-                "mode": mode_id,
-                "model": config_values.get("model"),
-            })),
-        )
-        .await;
-
         // Announce the worktree folder before any conversation upsert so every
         // client can group the conversation (idempotent re-broadcast).
         if let Ok(detail) = get_folder_core(&self.db, wt.folder_id).await {
@@ -1690,9 +1679,21 @@ impl TaskEngine {
                 }
             }
         };
-        let agent_matches_previous = previous_conversation
-            .as_ref()
-            .is_some_and(|c| c.agent_type == agent_str);
+        let (instance, agent_matches_previous) =
+            launch_instance(instance, previous_conversation.as_ref());
+        let _ = work_task_service::record_event(
+            &self.db.conn,
+            task_id,
+            "config_effective",
+            "engine",
+            Some(serde_json::json!({
+                "agent": agent_type.as_wire(),
+                "account": (!instance.is_default()).then(|| instance.to_string()),
+                "mode": mode_id,
+                "model": config_values.get("model"),
+            })),
+        )
+        .await;
         if let Some(prev) = previous_conversation.as_ref().filter(|_| !agent_matches_previous) {
             // Replacing it: never under a turn the user can see running in a
             // tab. Retryable — the user stops it, then retries.
@@ -1719,7 +1720,7 @@ impl TaskEngine {
                 crate::commands::acp::resolve_connect_selection(
                     &self.db.conn,
                     &self.manager,
-                    agent_type,
+                    &instance,
                     Some(prev.id),
                     resume_session_id.as_deref(),
                     mode_id.clone(),
@@ -1734,8 +1735,8 @@ impl TaskEngine {
             None => (mode_id.clone(), config_values.clone()),
         };
 
-        let runtime_env =
-            build_session_runtime_env(&self.db, agent_type, resume_session_id.as_deref(), &self.data_dir)
+        let launch =
+            resolve_for_spawn(&self.db, &instance, resume_session_id.as_deref(), &self.data_dir)
                 .await
                 .map_err(|e| e.to_string())?;
         verify_agent_installed(agent_type)
@@ -1752,10 +1753,10 @@ impl TaskEngine {
             .manager
             .spawn_agent(
                 crate::acp::ext_launch::LaunchPurpose::Session,
-                agent_type,
+                instance.clone(),
                 Some(wt.path.clone()),
                 resume_session_id.clone(),
-                runtime_env.clone(),
+                launch.clone(),
                 "work_task".to_string(),
                 self.emitter.clone(),
                 spawn_mode_id.clone(),
@@ -1784,10 +1785,10 @@ impl TaskEngine {
                 self.manager
                     .spawn_agent(
                         crate::acp::ext_launch::LaunchPurpose::Session,
-                        agent_type,
+                        instance.clone(),
                         Some(wt.path.clone()),
                         None,
-                        runtime_env,
+                        launch,
                         "work_task".to_string(),
                         self.emitter.clone(),
                         spawn_mode_id.clone(),
@@ -1851,11 +1852,14 @@ impl TaskEngine {
             cid
         } else {
             let title = conversation_title_for_task(&task.title);
-            let id = match create_conversation_core(
+            // Written on the account it runs on: it is resumed there.
+            let id = match create_conversation_core_on(
                 &self.db.conn,
                 wt.folder_id,
                 agent_type,
+                Some(&instance),
                 Some(title),
+                None,
             )
             .await
             {
@@ -8861,11 +8865,14 @@ fn effective_agent_config(
             cfg.config_values.clone(),
         );
     }
-    let folder_default = root
-        .default_agent_type
-        .as_ref()
-        .and_then(|a| serde_json::to_value(a).ok())
-        .and_then(|v| v.as_str().map(String::from));
+    // On the account the folder picked for its default agent.
+    let folder_default = root.default_agent_type.map(|kind| {
+        root.default_agent_instance
+            .clone()
+            .filter(|instance| instance.kind() == kind)
+            .unwrap_or_else(|| AgentInstanceId::default_for(kind))
+            .to_string()
+    });
     work_task_service::layer_agent_config(cfg, settings, folder_default)
 }
 
@@ -9658,8 +9665,7 @@ fn outstanding_block(outstanding: &Outstanding) -> PromptInputBlock {
 struct LaunchSeq(std::sync::Mutex<Option<i32>>);
 
 impl LaunchSeq {
-    // Poison-tolerant, matching the locks in `office_watch` and
-    // `background_watch`. The guarded value is a plain `Option<i32>` that
+    // Poison-tolerant, matching the locks in `office_watch`. The guarded value is a plain `Option<i32>` that
     // cannot be left half-written, so a panic elsewhere in the launch has
     // nothing to corrupt here, while `expect` would turn that unrelated panic
     // into a permanent failure of every later launch. The schedule tick reaches
@@ -9899,9 +9905,32 @@ fn tail_chars(s: &str, n: usize) -> String {
     trimmed.chars().skip(count - n).collect()
 }
 
-fn parse_agent_type(s: &str) -> Result<AgentType, String> {
-    serde_json::from_value(serde_json::Value::String(s.to_string()))
+/// The instance a task's agent pick names: an agent (`codex`, its default
+/// instance) or one of its added accounts (`codex@work`).
+fn parse_task_agent(s: &str) -> Result<AgentInstanceId, String> {
+    s.parse::<AgentInstanceId>()
         .map_err(|_| format!("unknown agent type: {s}"))
+}
+
+/// The account a launch runs on, and whether it continues `previous`. A rerun
+/// of the task's agent stays on the account its conversation runs on — the
+/// session lives there, wherever the conversation was moved since — whatever
+/// the task's pick names; any other launch is a new conversation, on the pick.
+fn launch_instance(
+    picked: AgentInstanceId,
+    previous: Option<&conversation::Model>,
+) -> (AgentInstanceId, bool) {
+    let kind = picked.kind();
+    match previous.filter(|c| c.agent_type == kind.as_wire()) {
+        Some(c) => (
+            crate::acp::delegation::instances::conversation_instance(
+                kind,
+                c.agent_instance.as_deref(),
+            ),
+            true,
+        ),
+        None => (picked, false),
+    }
 }
 
 fn first_chars(s: &str, n: usize) -> String {
@@ -10044,6 +10073,51 @@ mod tests {
     const ABS_PREFIX: &str = "C:";
     #[cfg(not(windows))]
     const ABS_PREFIX: &str = "";
+
+    /// A task's agent pick runs on what it names: the agent's default account,
+    /// or one of its added ones.
+    #[test]
+    fn a_task_runs_on_the_instance_its_agent_pick_names() {
+        assert_eq!(
+            parse_task_agent("codex").unwrap(),
+            AgentInstanceId::default_for(AgentType::Codex)
+        );
+        let work = parse_task_agent("codex@work").unwrap();
+        assert_eq!(work.kind(), AgentType::Codex);
+        assert_eq!(work.slug(), Some("work"));
+        assert!(parse_task_agent("no_such_agent").is_err());
+    }
+
+    /// A rerun follows its conversation's account, moved or not; a new
+    /// conversation starts on the task's pick.
+    #[tokio::test]
+    async fn a_rerun_stays_on_its_conversations_account() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let folder = crate::db::test_helpers::seed_folder(&db, "/tmp/wt-rerun-account").await;
+        let id = crate::db::test_helpers::seed_conversation(&db, folder, AgentType::Codex).await;
+        let mut previous = conversation::Entity::find_by_id(id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        let launch = |picked: &str, previous: Option<&conversation::Model>| {
+            let (instance, continues) = launch_instance(parse_task_agent(picked).unwrap(), previous);
+            (instance.to_string(), continues)
+        };
+
+        assert_eq!(launch("codex@work", None), ("codex@work".to_string(), false));
+        assert_eq!(launch("codex@work", Some(&previous)), ("codex".to_string(), true));
+        previous.agent_instance = Some("codex@home".to_owned());
+        assert_eq!(
+            launch("codex@work", Some(&previous)),
+            ("codex@home".to_string(), true)
+        );
+        // Another agent's conversation is replaced, not continued.
+        assert_eq!(
+            launch("claude_code@work", Some(&previous)),
+            ("claude_code@work".to_string(), false)
+        );
+    }
 
     /// The stderr shapes below are what git and the forges actually print. A
     /// push-back refused for being out of date used to come back advising the
@@ -12539,6 +12613,72 @@ mod tests {
         );
     }
 
+    /// A round on a connection a native driver hosts settles as one on ACP
+    /// does: on its turn's one end, with what the agent said, or with how the
+    /// turn failed.
+    #[tokio::test]
+    async fn a_hosted_connections_turn_settles_its_run() {
+        use codeg_acp::driver::shell::on_fake::HostedOnFake;
+        use codeg_protocol::agent::{Failure, FailureClass, StopReason};
+
+        use crate::acp::prompt_admission::PromptSource;
+        use crate::acp::types::PromptInputBlock;
+
+        for failed in [false, true] {
+            let (engine, task_id) = running_task().await;
+            let commands = engine
+                .manager
+                .insert_test_connection_live(
+                    PARENT_CONN,
+                    AgentType::Codex,
+                    None,
+                    EventEmitter::Noop,
+                )
+                .await;
+            let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+            let hosted = HostedOnFake::start(commands, state, EventEmitter::Noop).await;
+            let blocks = vec![PromptInputBlock::Text {
+                text: "fix login".into(),
+            }];
+            engine
+                .manager
+                .send_prompt(PARENT_CONN, blocks, PromptSource::user())
+                .await
+                .expect("admitted");
+            if failed {
+                let failure = Failure::new(FailureClass::Request, "the model is gone");
+                hosted
+                    .finish_turn("", StopReason::Error, Some(failure))
+                    .await;
+            } else {
+                hosted
+                    .finish_turn("Fixed the login.", StopReason::EndTurn, None)
+                    .await;
+            }
+            let told = hosted.told().await;
+            for event in &told {
+                engine.on_event(event).await;
+            }
+
+            let want = if failed {
+                WorkTaskStatus::Failed
+            } else {
+                WorkTaskStatus::Review
+            };
+            settles_to(&engine, task_id, want).await;
+            let task = work_task_service::get_model(&engine.db.conn, task_id)
+                .await
+                .expect("task row");
+            if failed {
+                assert_eq!(task.failure_reason.as_deref(), Some("agent_error"));
+                let shown = task.last_error.as_deref().unwrap_or_default();
+                assert!(shown.contains("the model is gone"), "{shown:?}");
+            } else {
+                assert_eq!(task.result_summary.as_deref(), Some("Fixed the login."));
+            }
+        }
+    }
+
     /// A severity-`warning` record is the retry banner, and a resolved
     /// record is already over. Neither fails an otherwise empty `end_turn`.
     #[tokio::test]
@@ -13705,10 +13845,12 @@ mod tests {
         let answer = AcpEvent::ContentDelta {
             text: "The timeout is set in config.rs, line 12.".into(),
             parent_tool_use_id: None,
+            message_id: None,
         };
         let thinking = AcpEvent::Thinking {
             text: "That path does not exist; try the other one.".into(),
             parent_tool_use_id: None,
+            message_id: None,
         };
         let cases = [
             (
@@ -13752,6 +13894,7 @@ mod tests {
                     AcpEvent::ContentDelta {
                         text: "That directory is gone; nothing to change.".into(),
                         parent_tool_use_id: None,
+                        message_id: None,
                     },
                 ],
             ),
@@ -13797,6 +13940,7 @@ mod tests {
             AcpEvent::Thinking {
                 text: "Run the tests first.".into(),
                 parent_tool_use_id: None,
+                message_id: None,
             },
             tool_call("test-1", "execute", "completed", None),
             session_failure("error", UPSTREAM_400, false),

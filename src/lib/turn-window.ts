@@ -5,9 +5,8 @@ import type { DbConversationDetail, MessageTurn } from "@/lib/types"
  *
  * The backend parses transcripts in full but serializes only a requested
  * window (`turns_offset`/`turns_total`/`prefix_hash`/… on
- * `DbConversationDetail`). These helpers derive window coordinates from a
- * detail (falling back to legacy full-response semantics when the fields are
- * absent) and mirror the backend's structural prefix fingerprint so the
+ * `DbConversationDetail`). These helpers tell a windowed detail from
+ * a full one and mirror the backend's structural prefix fingerprint so the
  * client can chain-extend it locally.
  */
 
@@ -16,17 +15,6 @@ export const FNV_SEED_HEX = "cbf29ce484222325"
 
 const FNV_PRIME = 0x100000001b3n
 const U64_MASK = (1n << 64n) - 1n
-
-/** `detail.turns[0]`'s global index; 0 for legacy full responses. */
-export function turnsOffsetOf(detail: DbConversationDetail | null): number {
-  return detail?.turns_offset ?? 0
-}
-
-/** Full-transcript turn count; falls back to the loaded length for legacy. */
-export function turnsTotalOf(detail: DbConversationDetail | null): number {
-  if (!detail) return 0
-  return detail.turns_total ?? detail.turns.length
-}
 
 /** A detail response carrying the windowed protocol fields. */
 export type WindowedConversationDetail = DbConversationDetail & {

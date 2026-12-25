@@ -61,6 +61,7 @@ const { askComposerProps, ASK_DRAFT, ASK_PICK } = vi.hoisted(() => ({
   ASK_DRAFT: { blocks: [{ type: "text", text: "why?" }], displayText: "why?" },
   ASK_PICK: {
     agentType: "claude_code",
+    agentInstance: "claude_code@work",
     modeId: "plan",
     configValues: { model: "opus" },
   },
@@ -90,6 +91,10 @@ vi.mock("@/components/message/selection-ask-composer", () => ({
 }))
 
 import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
+import {
+  resetDraftAccountsForTest,
+  useDraftAccountsStore,
+} from "@/stores/draft-accounts-store"
 import { SessionDetailsInsights } from "./session-details-insights"
 
 const CONVERSATION = 7
@@ -306,6 +311,7 @@ describe("SessionDetailsInsights", () => {
     describe("asking about the conversation", () => {
       const TARGET = {
         agentType: "codex",
+        agentInstance: "codex@work",
         folderId: 3,
         workingDir: "/repo",
         title: "Fix the cache",
@@ -410,6 +416,22 @@ describe("SessionDetailsInsights", () => {
         // column the drawer lives in comes out from under a maximized file.
         expect(screen.queryByTestId("ask-composer")).not.toBeInTheDocument()
         expect(activateConversationPane).toHaveBeenCalledTimes(1)
+      })
+
+      it("starts on the conversation's account and keeps the one picked", () => {
+        resetDraftAccountsForTest()
+        renderAskable()
+        fireEvent.click(
+          screen.getByRole("button", { name: "Ask about this session…" })
+        )
+        expect(askComposerProps[askComposerProps.length - 1]).toMatchObject({
+          defaultAgentInstance: "codex@work",
+        })
+        fireEvent.click(screen.getByRole("button", { name: "send-ask" }))
+        const target = useAskConversationDrawerStore.getState().target!
+        expect(useDraftAccountsStore.getState().picks).toEqual({
+          [target.contextKey]: "claude_code@work",
+        })
       })
 
       it("keeps the question while the drawer holds another unsent one", () => {

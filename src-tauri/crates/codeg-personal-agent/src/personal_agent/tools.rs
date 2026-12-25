@@ -391,9 +391,11 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
         }
         "dispatch_stop" => engine.dispatch_stop_call(&args).await,
         "acceptance_decide" => engine.acceptance_decide_call(&args).await,
-        "prefs_update" => engine.prefs_update_call(&args).await,
-        "bot_create" => engine.bot_create_call(&args).await,
-        "bot_update" => engine.bot_update_call(&args).await,
+        // Boxed, as the routine tools are: a settings change carries whole
+        // agent selections down a deep future.
+        "prefs_update" => Box::pin(engine.prefs_update_call(&args)).await,
+        "bot_create" => Box::pin(engine.bot_create_call(&args)).await,
+        "bot_update" => Box::pin(engine.bot_update_call(&args)).await,
         "bot_list" => engine.bot_list_call().await,
         // Boxed, as the plan tools are: a routine's run hands out work, and
         // the futures down that way are deep (a test's 2 MB stack).

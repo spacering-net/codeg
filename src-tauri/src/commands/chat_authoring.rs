@@ -387,9 +387,18 @@ impl ChatAuthoringAccess for DbChatAuthoring {
         };
         // An automation always runs as a concrete agent (the fire path parses
         // this slug), so resolve a default rather than storing an empty string:
-        // the project's configured agent, else whatever the caller is running as.
-        let agent = match agent.or(folder.default_agent_type) {
-            Some(a) => a,
+        // the project's configured agent — on the account it is set to — else
+        // whatever the caller is running as.
+        let folder_default = folder.default_agent_type.map(|a| {
+            let instance = folder
+                .default_agent_instance
+                .clone()
+                .filter(|id| id.kind() == a && !id.is_default());
+            (a, instance)
+        });
+        let named = agent.map(|a| (a, None));
+        let (agent, agent_instance) = match named.or(folder_default) {
+            Some(picked) => picked,
             None => {
                 let from_caller = match ctx.conversation_id {
                     Some(id) => conversation_service::get_by_id(&self.db.conn, id)
@@ -399,7 +408,7 @@ impl ChatAuthoringAccess for DbChatAuthoring {
                     None => None,
                 };
                 match from_caller {
-                    Some(a) => a,
+                    Some(a) => (a, None),
                     None => {
                         return AuthoringOutcome::rejected(
                             KIND_AUTOMATION,
@@ -444,6 +453,7 @@ impl ChatAuthoringAccess for DbChatAuthoring {
             cron: cron.clone(),
             timezone: timezone.clone(),
             agent_type: agent.as_wire().into_owned(),
+            agent_instance,
             root_folder_id: Some(folder.id),
             // A fresh worktree per run is the safe default and the only shape
             // `enqueue_task` accepts; branch / shared-in-root stay an editor-only
@@ -758,6 +768,7 @@ mod tests {
             path: path.to_string(),
             git_branch: None,
             default_agent_type: None,
+            default_agent_instance: None,
             last_opened_at: Utc::now(),
             sort_order: 0,
             color: "blue".into(),
@@ -980,6 +991,58 @@ mod tests {
         assert_eq!(cfg.prompt_blocks.len(), 1);
         assert_eq!(cfg.prompt_blocks[0]["text"], "audit the dependencies");
         assert_eq!(cfg.display_text, "audit the dependencies");
+    }
+
+    /// With no agent named, an automation runs on the project's default agent
+    /// — on the account that default is set to; an agent named outright runs
+    /// on its default account.
+    #[tokio::test]
+    async fn create_automation_takes_the_projects_default_account() {
+        let (db, access, _cfg) = harness(true, false).await;
+        let folder = folder_service::add_folder(&db.conn, "/repo/app")
+            .await
+            .unwrap();
+        let codex_work: codeg_protocol::agent::AgentInstanceId =
+            "codex@work".parse().expect("a valid instance id");
+        folder_service::update_folder_default_agent_instance(
+            &db.conn,
+            folder.id,
+            Some(codex_work.clone()),
+        )
+        .await
+        .unwrap();
+
+        let out = access
+            .create_automation(
+                ctx_at("/repo/app"),
+                NewAutomationSpec {
+                    agent_type: None,
+                    ..automation_spec()
+                },
+            )
+            .await;
+        assert!(out.created, "note: {:?}", out.note);
+        let row = automation_service::get(&db.conn, out.id.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(row.agent_type, "codex");
+        assert_eq!(row.agent_instance, Some(codex_work));
+
+        let out = access
+            .create_automation(
+                ctx_at("/repo/app"),
+                NewAutomationSpec {
+                    name: "Named agent".into(),
+                    agent_type: Some("codex".into()),
+                    ..automation_spec()
+                },
+            )
+            .await;
+        assert!(out.created, "note: {:?}", out.note);
+        let row = automation_service::get(&db.conn, out.id.unwrap())
+            .await
+            .unwrap();
+        assert!(row.agent_instance.expect("a known agent").is_default());
     }
 
     /// A chat running inside a worktree targets the PROJECT, not the worktree —

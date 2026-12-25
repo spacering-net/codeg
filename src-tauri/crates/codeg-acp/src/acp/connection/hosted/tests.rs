@@ -1,0 +1,1224 @@
+//! Hosted connections through the manager, on FakeDriver (task W1).
+
+use codeg_protocol::agent::{
+    AgentInstanceId, ConfigChoice, CredentialBinding, GoalAction, OptionApply, RequestAnswer,
+    RequestId, StopReason, TurnId, UserBlock, ValueSource,
+};
+use sea_orm::ActiveModelTrait;
+use sea_orm::ActiveValue::Set;
+
+use super::*;
+use crate::acp::ext_launch::LaunchPurpose;
+use crate::acp::ext_permission::PermissionSettlement;
+use crate::acp::manager::{ConnectionManager, SpawnOutcome};
+use crate::acp::prompt_admission::PromptSource;
+use crate::acp::rewind::RewindTarget;
+use crate::acp::types::EventEnvelope;
+use crate::db::entities::conversation;
+use crate::db::entities::conversation_instance_move::{self, MoveStatus};
+use crate::db::service::conversation_service;
+use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+use crate::driver::fake::{FakeCommand, FakeDriver, FakeStep};
+use crate::driver::registry::install_trust_stores;
+use crate::driver::shell::testing::{
+    approval, eventually, every_capability, launch, trust_card, FakeFactory,
+};
+use crate::driver::{Dispatch, TrustAnswer, TrustStore, TurnEnd, TurnRef};
+use crate::drivers::codex::pool::{CodexPool, PoolConfig};
+
+const SESSION: &str = "3f1c9a52-7f0e-4c0e-9a55-0d2f6f2b8a10";
+
+/// A manager and the fake driver factory its connections are spawned with. A
+/// launch's home is a temporary folder: nothing reads the real one.
+struct Rig {
+    manager: ConnectionManager,
+    factory: Arc<FakeFactory>,
+    home: tempfile::TempDir,
+}
+
+struct Live {
+    connection_id: String,
+    hosted: Arc<Hosted>,
+    state: Arc<RwLock<SessionState>>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self {
+            manager: ConnectionManager::new(),
+            factory: FakeFactory::new(every_capability()),
+            home: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn launch(&self, kind: AgentType) -> ResolvedLaunch {
+        let var = match kind {
+            AgentType::ClaudeCode => "CLAUDE_CONFIG_DIR",
+            _ => "CODEX_HOME",
+        };
+        let home = self.home.path().to_path_buf();
+        let mut resolved = launch();
+        resolved.instance = AgentInstanceId::default_for(kind);
+        resolved
+            .env_set
+            .insert(var.to_string(), home.to_string_lossy().into_owned());
+        resolved.home.insert(var.to_string(), home);
+        resolved
+    }
+
+    fn folder(&self) -> String {
+        self.home.path().to_string_lossy().into_owned()
+    }
+
+    async fn spawn(&self, kind: AgentType, session_id: Option<&str>) -> (Live, bool) {
+        self.spawn_for(kind, session_id, None).await
+    }
+
+    async fn spawn_for(
+        &self,
+        kind: AgentType,
+        session_id: Option<&str>,
+        conversation_id: Option<i32>,
+    ) -> (Live, bool) {
+        let outcome = self.connect(kind, session_id, conversation_id).await;
+        let hosted = of(&outcome.connection_id).expect("a driver hosts it");
+        let live = Live {
+            state: self
+                .manager
+                .get_state(&outcome.connection_id)
+                .await
+                .expect("it is in the map"),
+            connection_id: outcome.connection_id,
+            hosted,
+        };
+        eventually("the session is open", || live.hosted.is_open()).await;
+        (live, outcome.reused)
+    }
+
+    /// The connect alone, whatever the session is at when it returns.
+    async fn connect(
+        &self,
+        kind: AgentType,
+        session_id: Option<&str>,
+        conversation_id: Option<i32>,
+    ) -> SpawnOutcome {
+        self.manager
+            .spawn_agent_seeded(
+                LaunchPurpose::Session,
+                AgentInstanceId::default_for(kind),
+                Some(self.folder()),
+                session_id.map(str::to_string),
+                self.launch(kind),
+                "main".to_string(),
+                EventEmitter::Noop,
+                Some("plan".to_string()),
+                BTreeMap::from([("model".to_string(), "fast".to_string())]),
+                SpawnSeed {
+                    driver: Some(self.factory.clone()),
+                    conversation_id,
+                    ..SpawnSeed::default()
+                },
+            )
+            .await
+            .expect("the connection starts")
+    }
+
+    async fn codex(&self) -> (Live, Arc<FakeDriver>) {
+        let (live, _) = self.spawn(AgentType::Codex, None).await;
+        (live, self.factory.driver(0).await)
+    }
+
+    async fn prompt(&self, live: &Live, text: &str) -> Result<(), AcpError> {
+        self.manager
+            .send_prompt(&live.connection_id, blocks(text), PromptSource::user())
+            .await
+            .map(|_| ())
+    }
+}
+
+fn blocks(text: &str) -> Vec<PromptInputBlock> {
+    vec![PromptInputBlock::Text {
+        text: text.to_string(),
+    }]
+}
+
+fn dispatches(driver: &FakeDriver) -> Vec<Dispatch> {
+    driver
+        .commands()
+        .into_iter()
+        .filter_map(|command| match command {
+            FakeCommand::Prompt(dispatch) => Some(dispatch),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The turn of the `count`th prompt, once the driver has it.
+async fn turn_of(driver: &FakeDriver, count: usize) -> TurnRef {
+    eventually("the prompt reaches the driver", || {
+        dispatches(driver).len() >= count
+    })
+    .await;
+    dispatches(driver)[count - 1].turn.clone()
+}
+
+async fn end(driver: &FakeDriver, turn: TurnRef) {
+    driver
+        .play(vec![FakeStep::TurnEnded(TurnEnd {
+            turn,
+            stop_reason: StopReason::EndTurn,
+            failure: None,
+        })])
+        .await;
+}
+
+/// The settled turn has reached the connection's own state.
+async fn settled(live: &Live, completed: u64) {
+    for _ in 0..1000 {
+        {
+            let state = live.state.read().await;
+            if turns_completed(&state) == completed
+                && state.turns_completed == completed
+                && !turn_in_flight(&state)
+            {
+                return;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("the turn never settled");
+}
+
+async fn ended_connection(connection_id: &str) {
+    eventually("the connection ends", || of(connection_id).is_none()).await;
+}
+
+fn payloads(
+    events: &mut tokio::sync::broadcast::Receiver<Arc<EventEnvelope>>,
+) -> Vec<AcpEvent> {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .map(|envelope| envelope.payload.clone())
+        .collect()
+}
+
+fn select(id: &str, category: OptionCategory, value: &str, choices: &[&str]) -> ConfigOption {
+    ConfigOption {
+        id: id.to_string(),
+        name: id.to_string(),
+        description: None,
+        category,
+        kind: OptionKind::Select {
+            value: Some(value.to_string()),
+            choices: choices
+                .iter()
+                .map(|choice| ConfigChoice {
+                    value: choice.to_string(),
+                    name: choice.to_string(),
+                    description: None,
+                    model_id: None,
+                    context_window: None,
+                })
+                .collect(),
+        },
+        apply: OptionApply::Live,
+        recommended: None,
+        pending: None,
+        value_source: ValueSource::Applied,
+        disabled_reason: None,
+        model_levels: BTreeMap::new(),
+    }
+}
+
+fn user_item(id: &str, turn: &TurnId, text: &str) -> AgentEvent {
+    AgentEvent::ItemUpsert {
+        item: Item {
+            id: ItemId::new(id),
+            turn_id: Some(turn.clone()),
+            parent_id: None,
+            status: ItemStatus::Completed,
+            at: None,
+            body: ItemBody::UserMessage {
+                source: UserMessageSource::Prompt,
+                content: vec![UserBlock::Text {
+                    text: text.to_string(),
+                }],
+                op_id: None,
+            },
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_prompt_runs_on_the_driver_and_one_turn_at_a_time() {
+    let rig = Rig::new();
+    let (live, driver) = rig.codex().await;
+    let Some(FakeCommand::NewSession(open)) = driver.commands().into_iter().nth(1) else {
+        panic!("a new session opens: {:?}", driver.commands());
+    };
+    let picked: Vec<_> = open
+        .initial_options
+        .iter()
+        .map(|option| (option.id.as_str(), option.value.clone()))
+        .collect();
+    assert_eq!(
+        picked,
+        vec![
+            ("mode", OptionValue::String("plan".to_string())),
+            ("model", OptionValue::String("fast".to_string())),
+        ]
+    );
+    assert_eq!(open.segment, ORIGINAL_SEGMENT);
+
+    rig.prompt(&live, "first").await.expect("admitted");
+    let turn = turn_of(&driver, 1).await;
+    assert!(turn_in_flight(&*live.state.read().await));
+    let shown = rig.manager.list_connections().await;
+    assert_eq!(shown[0].status, ConnectionStatus::Prompting);
+    assert!(
+        matches!(
+            rig.prompt(&live, "second").await,
+            Err(AcpError::TurnInProgress)
+        ),
+        "one turn at a time"
+    );
+
+    end(&driver, turn).await;
+    settled(&live, 1).await;
+    let shown = rig.manager.list_connections().await;
+    assert_eq!(shown[0].status, ConnectionStatus::Connected);
+    rig.prompt(&live, "third").await.expect("admitted again");
+    turn_of(&driver, 2).await;
+}
+
+/// The lifecycle worker keeps a hosted connection's row as an ACP one's: its
+/// session once it is open, its status at each turn's end.
+#[tokio::test]
+async fn the_lifecycle_worker_keeps_the_conversation_row() {
+    use crate::acp::lifecycle;
+    use crate::db::entities::conversation::ConversationStatus;
+
+    for (stop_reason, status) in [
+        (StopReason::EndTurn, "pending_review"),
+        (StopReason::MaxTokens, "cancelled"),
+    ] {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/nonexistent/codeg-hosted-row").await;
+        let rig = Rig::new();
+        let (live, driver) = rig.codex().await;
+        let row = seed_conversation(&db, folder_id, AgentType::Codex).await;
+        conversation_service::update_status(&db.conn, row, ConversationStatus::InProgress)
+            .await
+            .unwrap();
+        live.state.write().await.conversation_id = Some(row);
+        rig.prompt(&live, "work").await.expect("admitted");
+        let turn = turn_of(&driver, 1).await;
+        driver
+            .play(vec![FakeStep::TurnEnded(TurnEnd {
+                turn,
+                stop_reason,
+                failure: None,
+            })])
+            .await;
+        settled(&live, 1).await;
+
+        let told = live.state.read().await.in_process_events_retained_after(0);
+        for event in &told {
+            lifecycle::handle_event(&db.conn, &rig.manager, event, None, None)
+                .await
+                .unwrap();
+        }
+        let saved = conversation_service::get_by_id(&db.conn, row).await.unwrap();
+        assert_eq!(saved.status, status, "{stop_reason:?}");
+        let session = live.state.read().await.external_id.clone();
+        assert!(session.is_some());
+        assert_eq!(saved.external_id, session, "{stop_reason:?}");
+    }
+}
+
+#[tokio::test]
+async fn opening_a_live_session_again_hands_the_connection_back() {
+    let rig = Rig::new();
+    let (first, reused) = rig.spawn(AgentType::Codex, Some(SESSION)).await;
+    assert!(!reused);
+    let driver = rig.factory.driver(0).await;
+    assert!(
+        matches!(&driver.commands()[1], FakeCommand::ResumeSession(resume) if resume.session_id == SESSION),
+        "resumed, not replayed: {:?}",
+        driver.commands()
+    );
+    let (second, reused) = rig.spawn(AgentType::Codex, Some(SESSION)).await;
+    assert!(reused);
+    assert_eq!(first.connection_id, second.connection_id);
+    assert_eq!(rig.factory.created(), 1);
+}
+
+/// Asks to trust a folder that holds [`ASKS_TRUST`], once: the other tests'
+/// folders have nothing to ask.
+struct MarkedFolders;
+
+const ASKS_TRUST: &str = "asks-trust";
+
+#[async_trait::async_trait]
+impl TrustStore for MarkedFolders {
+    async fn pending_card(
+        &self,
+        _launch: &ResolvedLaunch,
+        cwd: &std::path::Path,
+        answered: &[TrustAnswer],
+    ) -> Result<Option<Request>, DriverError> {
+        let asks = answered.is_empty() && cwd.join(ASKS_TRUST).exists();
+        Ok(asks.then(|| trust_card("trust-1")))
+    }
+}
+
+/// The client can show a trust card only once it has the connection: neither
+/// the connect that brings it up nor one that opens the conversation again
+/// meanwhile waits for the answer, and both get the same connection.
+#[tokio::test]
+async fn a_trust_card_holds_no_connect_back_and_starts_no_second_connection() {
+    fn marked_folders(_kind: AgentType) -> Option<Arc<dyn TrustStore>> {
+        Some(Arc::new(MarkedFolders))
+    }
+    assert!(install_trust_stores(marked_folders), "nothing else did");
+    let rig = Rig::new();
+    std::fs::write(rig.home.path().join(ASKS_TRUST), "").unwrap();
+    let limit = std::time::Duration::from_secs(10);
+
+    let connect = rig.connect(AgentType::Codex, Some(SESSION), None);
+    let first = tokio::time::timeout(limit, connect)
+        .await
+        .expect("the connect doesn't wait for the answer");
+    let hosted = of(&first.connection_id).expect("a driver hosts it");
+    assert!(hosted.waits_on_answer() && !hosted.is_open());
+
+    let connect = rig.connect(AgentType::Codex, Some(SESSION), None);
+    let second = tokio::time::timeout(limit, connect)
+        .await
+        .expect("nor does the next one");
+    assert!(second.reused);
+    assert_eq!(second.connection_id, first.connection_id);
+    assert_eq!(rig.factory.created(), 1);
+
+    let card = hosted
+        .shell()
+        .read_transcript(|transcript| transcript.open_requests()[0].request_id.clone());
+    rig.manager
+        .respond_permission(&first.connection_id, card.as_str(), "trust")
+        .await
+        .expect("the card is answered");
+    eventually("the session is open", || hosted.is_open()).await;
+}
+
+#[tokio::test]
+async fn a_process_that_exits_ends_the_connection_with_its_error() {
+    let rig = Rig::new();
+    let (live, driver) = rig.codex().await;
+    let mut events = live.state.read().await.in_process_stream().subscribe();
+    driver.exit(Failure::new(FailureClass::Transport, "codex went away"));
+    ended_connection(&live.connection_id).await;
+
+    let payloads = payloads(&mut events);
+    assert!(
+        payloads.iter().any(|event| matches!(
+            event,
+            AcpEvent::Error { message, code: Some(code), terminal: true, .. }
+                if message.contains("codex went away") && code == "process_exited"
+        )),
+        "{payloads:?}"
+    );
+    assert!(matches!(
+        payloads.last(),
+        Some(AcpEvent::StatusChanged {
+            status: ConnectionStatus::Disconnected
+        })
+    ));
+    for _ in 0..1000 {
+        if rig.manager.get_state(&live.connection_id).await.is_none() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("the ended connection stayed in the map");
+}
+
+#[tokio::test]
+async fn the_idle_sweep_spares_a_working_session() {
+    let rig = Rig::new();
+    let (live, driver) = rig.codex().await;
+    rig.prompt(&live, "work").await.expect("admitted");
+    let turn = turn_of(&driver, 1).await;
+    assert_eq!(rig.manager.sweep_idle(std::time::Duration::ZERO).await, 0);
+
+    // The turn waits on a card: still not idle, and the lists show it.
+    let asking = {
+        let driver = Arc::clone(&driver);
+        let request = approval("ask-1", Some(turn.turn_id.clone()));
+        tokio::spawn(async move { driver.play(vec![FakeStep::OpenRequest(request)]).await })
+    };
+    eventually("the card is open", || live.hosted.waits_on_answer()).await;
+    assert_eq!(rig.manager.sweep_idle(std::time::Duration::ZERO).await, 0);
+    let glance = rig.manager.session_glances().await.remove(0);
+    assert!(glance.running);
+    assert_eq!(glance.wait.map(|wait| wait.kind), Some("permission"));
+
+    // Answered through the manager, by the published id.
+    let request_id = live
+        .hosted
+        .shell()
+        .read_transcript(|transcript| transcript.open_requests()[0].request_id.clone());
+    let settlement = rig
+        .manager
+        .respond_permission(&live.connection_id, request_id.as_str(), "allow")
+        .await
+        .expect("the answer goes to the driver");
+    assert_eq!(settlement, PermissionSettlement::Settled);
+    asking.await.unwrap();
+    assert!(driver.commands().contains(&FakeCommand::Respond {
+        request_id: RequestId::new("ask-1"),
+        answer: RequestAnswer::Option {
+            option_id: "allow".to_string(),
+            feedback: None,
+        },
+    }));
+
+    end(&driver, turn).await;
+    settled(&live, 1).await;
+    for _ in 0..1000 {
+        if rig.manager.sweep_idle(std::time::Duration::ZERO).await == 1 {
+            ended_connection(&live.connection_id).await;
+            assert!(driver.commands().contains(&FakeCommand::Close));
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("an idle session is swept");
+}
+
+#[tokio::test]
+async fn the_controls_reach_the_driver() {
+    let rig = Rig::new();
+    let (live, driver) = rig.codex().await;
+    let id = live.connection_id.as_str();
+    let manager = &rig.manager;
+
+    assert_eq!(
+        manager
+            .set_config_option_and_wait(id, "model".to_string(), "slow".to_string())
+            .await
+            .unwrap(),
+        SetterOutcome::Confirmed {
+            current: "slow".to_string()
+        }
+    );
+    manager
+        .set_mode_and_wait(id, "build".to_string())
+        .await
+        .unwrap();
+    manager
+        .goal_control(id, GoalControlAction::Pause)
+        .await
+        .unwrap();
+    assert!(manager.stop_async_task(id, "task-1").await.unwrap());
+
+    // A note steers the running turn; a stop is aimed at one turn.
+    rig.prompt(&live, "work").await.unwrap();
+    let turn = turn_of(&driver, 1).await;
+    manager
+        .submit_feedback(id, "also the tests".to_string(), None)
+        .await
+        .expect("steered");
+    manager.interrupt_turn_if(id, 7).await.unwrap();
+    manager.interrupt_turn_if(id, 0).await.unwrap();
+    eventually("the turn is stopped", || {
+        driver.commands().contains(&FakeCommand::Cancel)
+    })
+    .await;
+    end(&driver, turn).await;
+    settled(&live, 1).await;
+
+    let commands = driver.commands();
+    let count = |wanted: &FakeCommand| commands.iter().filter(|seen| *seen == wanted).count();
+    assert_eq!(count(&FakeCommand::Cancel), 1, "not the one aimed at turn 7");
+    assert_eq!(count(&FakeCommand::Goal(GoalAction::Pause)), 1);
+    assert_eq!(
+        count(&FakeCommand::StopTask {
+            task_id: "task-1".to_string()
+        }),
+        1
+    );
+    assert_eq!(
+        count(&FakeCommand::SetOption {
+            id: "model".to_string(),
+            value: OptionValue::String("slow".to_string()),
+        }),
+        1
+    );
+    assert!(commands
+        .iter()
+        .any(|command| matches!(command, FakeCommand::Steer(_))));
+
+    manager.disconnect(id).await.unwrap();
+    ended_connection(id).await;
+}
+
+#[tokio::test]
+async fn an_edited_message_and_a_fork_go_by_the_transcripts_ids() {
+    let rig = Rig::new();
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, &rig.folder()).await;
+    let (live, driver) = rig.codex().await;
+    let id = live.connection_id.as_str();
+    rig.manager
+        .send_prompt_linked(&db, id, blocks("first"), Some(folder), None, None)
+        .await
+        .expect("sent, and its conversation created");
+    let turn = turn_of(&driver, 1).await;
+    driver
+        .play(vec![FakeStep::Emit(user_item(
+            "u1",
+            &turn.turn_id,
+            "first",
+        ))])
+        .await;
+    end(&driver, turn.clone()).await;
+    settled(&live, 1).await;
+
+    let edit = |item_id: &str| RewindTarget {
+        item_id: item_id.to_string(),
+        text: "first".to_string(),
+    };
+    let unknown = rig
+        .manager
+        .send_prompt_linked_rewinding(&db, id, blocks("again"), None, None, None, edit("u9"))
+        .await;
+    assert!(unknown.is_err(), "a message the transcript doesn't hold");
+    rig.manager
+        .send_prompt_linked_rewinding(&db, id, blocks("again"), None, None, None, edit("u1"))
+        .await
+        .expect("cut and sent");
+    let edited = turn_of(&driver, 2).await;
+    assert!(driver
+        .commands()
+        .iter()
+        .any(|command| matches!(command, FakeCommand::Rewind { before, .. } if before.as_str() == "u1")));
+    driver
+        .play(vec![FakeStep::Emit(user_item(
+            "u2",
+            &edited.turn_id,
+            "again",
+        ))])
+        .await;
+    end(&driver, edited.clone()).await;
+    settled(&live, 2).await;
+
+    let forked = rig
+        .manager
+        .fork_session(&db, id, None, None, Some(edited.turn_id.to_string()))
+        .await
+        .expect("forked");
+    assert_eq!(forked.original_session_id, "fake-session");
+    assert_eq!(forked.forked_session_id, "fake-session-fork");
+    assert!(driver
+        .commands()
+        .iter()
+        .any(|command| matches!(command, FakeCommand::Fork { at: Some(_) })));
+}
+
+#[tokio::test]
+async fn the_conversations_selection_is_the_sessions_options() {
+    let rig = Rig::new();
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, &rig.folder()).await;
+    let row = seed_conversation(&db, folder, AgentType::Codex).await;
+    rig.manager.install_selection_db(db.conn.clone());
+    let (live, driver) = rig.codex().await;
+    let publish = |mode: &str, model: &str| {
+        FakeStep::Emit(AgentEvent::SessionPatch {
+            patch: Box::new(codeg_protocol::agent::SessionPatch {
+                options: Some(vec![
+                    select("mode", OptionCategory::Mode, mode, &["plan", "build"]),
+                    select("model", OptionCategory::Model, model, &["fast", "slow"]),
+                ]),
+                ..Default::default()
+            }),
+        })
+    };
+    driver.play(vec![publish("plan", "fast")]).await;
+    rig.manager
+        .bind_selection_conversation(&live.connection_id, row, None)
+        .await
+        .unwrap();
+    let stored = conversation_service::get_selector_state(&db.conn, row)
+        .await
+        .unwrap()
+        .expect("stored as it is bound");
+    assert_eq!(stored.mode_id.as_deref(), Some("plan"));
+    assert_eq!(
+        stored.config_values,
+        BTreeMap::from([("model".to_string(), "fast".to_string())])
+    );
+
+    driver.play(vec![publish("build", "slow")]).await;
+    rig.manager
+        .set_config_option_and_wait(&live.connection_id, "model".into(), "slow".into())
+        .await
+        .unwrap();
+    let stored = conversation_service::get_selector_state(&db.conn, row)
+        .await
+        .unwrap()
+        .expect("stored again after the change");
+    assert_eq!(stored.mode_id.as_deref(), Some("build"));
+    assert_eq!(stored.config_values["model"], "slow");
+}
+
+#[tokio::test]
+async fn an_old_clients_mode_and_effort_are_set_natively() {
+    let rig = Rig::new();
+    let (live, driver) = rig.codex().await;
+    rig.manager
+        .set_mode_and_wait(&live.connection_id, "agent".into())
+        .await
+        .unwrap();
+    rig.manager
+        .set_config_option_and_wait(
+            &live.connection_id,
+            "reasoning_effort".into(),
+            "high".into(),
+        )
+        .await
+        .unwrap();
+    let set: Vec<_> = driver
+        .commands()
+        .into_iter()
+        .filter_map(|command| match command {
+            FakeCommand::SetOption { id, value } => Some((id, value)),
+            _ => None,
+        })
+        .collect();
+    let string = |value: &str| OptionValue::String(value.to_string());
+    assert_eq!(
+        set,
+        vec![
+            ("mode".to_string(), string("auto-review")),
+            ("effort".to_string(), string("high")),
+        ]
+    );
+}
+
+/// A Claude session opened on a file in the rig's home that holds one message,
+/// "hello", with the history its connection starts from.
+struct OnFile {
+    rig: Rig,
+    db: crate::db::AppDatabase,
+    conversation_id: i32,
+    file: PathBuf,
+    live: Live,
+}
+
+impl OnFile {
+    async fn open() -> Self {
+        let rig = Rig::new();
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, &rig.folder()).await;
+        let conversation_id = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        rig.manager
+            .install_history(db.conn.clone(), rig.home.path().join("data"));
+        let project = rig.home.path().join("projects").join("-work");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join(format!("{SESSION}.jsonl"));
+        std::fs::write(&file, "").unwrap();
+        append(&file, &message("hello"));
+        let (live, _) = rig
+            .spawn_for(AgentType::ClaudeCode, Some(SESSION), Some(conversation_id))
+            .await;
+        eventually("the file is watched", || {
+            live.hosted.shell().native_file().is_some()
+        })
+        .await;
+        Self {
+            rig,
+            db,
+            conversation_id,
+            file,
+            live,
+        }
+    }
+
+    /// The user messages the connection shows.
+    fn shown(&self) -> Vec<String> {
+        self.live.hosted.shell().read_transcript(|transcript| {
+            transcript
+                .items()
+                .filter_map(|item| match &item.body {
+                    ItemBody::UserMessage { content, .. } => match content.first() {
+                        Some(UserBlock::Text { text }) => Some(text.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    async fn delete_conversation(&self, deleted: bool) {
+        conversation::ActiveModel {
+            id: Set(self.conversation_id),
+            deleted_at: Set(deleted.then(Utc::now)),
+            ..Default::default()
+        }
+        .update(&self.db.conn)
+        .await
+        .unwrap();
+    }
+}
+
+/// The record of a user message.
+fn message(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "user",
+        "uuid": uuid::Uuid::new_v4().to_string(),
+        "sessionId": SESSION,
+        "cwd": "/work",
+        "timestamp": "2026-12-24T08:00:00.000Z",
+        "message": { "role": "user", "content": text },
+    })
+}
+
+fn append(file: &std::path::Path, record: &serde_json::Value) {
+    let written = std::fs::read_to_string(file).unwrap();
+    std::fs::write(file, format!("{written}{record}\n")).unwrap();
+}
+
+#[tokio::test]
+async fn a_message_written_by_another_program_restarts_the_session() {
+    let on = OnFile::open().await;
+    assert_eq!(on.shown(), ["hello"], "it starts with its history");
+    on.live.hosted.reload_if_changed().await;
+    assert_eq!(on.rig.factory.created(), 1, "nothing wrote to it");
+    // A record of the CLI's own after the turn is nothing new.
+    let title = serde_json::json!({
+        "type": "ai-title",
+        "sessionId": SESSION,
+        "aiTitle": "a greeting",
+    });
+    append(&on.file, &title);
+    on.live.hosted.reload_if_changed().await;
+    assert_eq!(on.rig.factory.created(), 1, "no message is new");
+
+    append(&on.file, &message("from the terminal"));
+    on.live.hosted.reload_if_changed().await;
+    assert_eq!(on.rig.factory.created(), 2, "the session was opened again");
+    let driver = on.rig.factory.driver(1).await;
+    assert!(
+        matches!(&driver.commands()[1], FakeCommand::ResumeSession(resume) if resume.session_id == SESSION)
+    );
+    assert_eq!(on.shown(), ["hello", "from the terminal"]);
+    on.live.hosted.reload_if_changed().await;
+    assert_eq!(on.rig.factory.created(), 2, "and only once");
+}
+
+#[tokio::test]
+async fn an_admitted_prompt_is_not_ended_by_a_reload() {
+    let on = OnFile::open().await;
+    append(&on.file, &message("from the terminal"));
+    // As the send gate leaves it, before the loop started the turn.
+    on.live.state.write().await.turn_in_flight = true;
+    on.live.hosted.reload_if_changed().await;
+    assert_eq!(on.rig.factory.created(), 1);
+
+    on.live.state.write().await.turn_in_flight = false;
+    {
+        let _admitting = on.live.hosted.prompt_lock.lock().await;
+        on.live.hosted.reload_if_free().await;
+        assert_eq!(on.rig.factory.created(), 1, "nor one being admitted");
+    }
+    on.live.hosted.reload_if_free().await;
+    assert_eq!(on.rig.factory.created(), 2);
+}
+
+#[tokio::test]
+async fn what_was_written_outside_is_shown_once_it_can_be_read() {
+    let on = OnFile::open().await;
+    append(&on.file, &message("from the terminal"));
+    on.delete_conversation(true).await;
+    on.live.hosted.reload_if_changed().await;
+    assert_eq!(on.rig.factory.created(), 2, "the agent has it");
+    assert_eq!(on.shown(), ["hello"], "the history can't be read");
+
+    on.delete_conversation(false).await;
+    on.live.hosted.reload_if_changed().await;
+    assert_eq!(on.shown(), ["hello", "from the terminal"]);
+    assert_eq!(on.rig.factory.created(), 2, "without another restart");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_changed_file_that_could_not_be_read_is_read_again() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let on = OnFile::open().await;
+    append(&on.file, &message("from the terminal"));
+    let allow = |mode: u32| {
+        std::fs::set_permissions(&on.file, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    allow(0o000);
+    if std::fs::File::open(&on.file).is_ok() {
+        return; // root reads it all the same
+    }
+    on.live.hosted.reload_if_changed().await;
+    assert_eq!(on.rig.factory.created(), 1);
+
+    // The file itself is as it was noted then.
+    allow(0o600);
+    on.live.hosted.reload_if_changed().await;
+    assert_eq!(on.rig.factory.created(), 2);
+    assert_eq!(on.shown(), ["hello", "from the terminal"]);
+}
+
+#[tokio::test]
+async fn a_changed_credential_restarts_the_idle_sessions_on_it() {
+    let rig = Rig::new();
+    let (live, driver) = rig.codex().await;
+    rig.prompt(&live, "work").await.unwrap();
+    let turn = turn_of(&driver, 1).await;
+    let pool = CodexPool::new(PoolConfig::default());
+    let binding = live.hosted.launch().credential_binding.clone();
+
+    rig.manager
+        .credentials_changed(&CredentialBinding::new("codex:someone-else"), &pool);
+    rig.manager.credentials_changed(&binding, &pool);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(rig.factory.created(), 1, "not under a running turn");
+
+    end(&driver, turn).await;
+    settled(&live, 1).await;
+    eventually("the session starts again", || rig.factory.created() == 2).await;
+}
+
+#[tokio::test]
+async fn a_changed_credential_waits_for_a_prompt_being_admitted() {
+    let rig = Rig::new();
+    let (live, driver) = rig.codex().await;
+    let pool = CodexPool::new(PoolConfig::default());
+    let binding = live.hosted.launch().credential_binding.clone();
+    let soon = std::time::Duration::from_millis(50);
+
+    let admitting = live.hosted.prompt_lock.lock().await;
+    assert!(
+        tokio::time::timeout(soon, rig.prompt(&live, "too early"))
+            .await
+            .is_err(),
+        "the manager admits prompts under the same lock"
+    );
+    rig.manager.credentials_changed(&binding, &pool);
+    tokio::time::sleep(soon).await;
+    assert_eq!(rig.factory.created(), 1, "not while one is admitted");
+    // As the send gate leaves it, before the loop started the turn.
+    live.state.write().await.turn_in_flight = true;
+    drop(admitting);
+    tokio::time::sleep(soon).await;
+    assert_eq!(rig.factory.created(), 1, "nor before its turn starts");
+    assert!(dispatches(&driver).is_empty());
+
+    live.state.write().await.turn_in_flight = false;
+    eventually("the session starts again", || rig.factory.created() == 2).await;
+}
+
+#[tokio::test]
+async fn a_changed_credential_leaves_a_released_session_to_its_swap() {
+    let rig = Rig::new();
+    let (live, _driver) = rig.codex().await;
+    let shell = live.hosted.shell();
+    let released = shell
+        .release_session(
+            crate::driver::turn::SessionEnd::Continued,
+            codeg_protocol::agent::CancelCause::Moved,
+        )
+        .await
+        .expect("released");
+    let pool = CodexPool::new(PoolConfig::default());
+    let binding = live.hosted.launch().credential_binding.clone();
+    rig.manager.credentials_changed(&binding, &pool);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(rig.factory.created(), 1, "the swap opens the next session");
+
+    let previous = released.previous.expect("a session was open");
+    shell.open_session(previous).await.expect("opened again");
+    eventually("then it starts on the new credential", || {
+        rig.factory.created() == 3
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_session_is_its_own_accounts_conversation() {
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, "/nonexistent/hosted-session").await;
+    let default = AgentInstanceId::default_for(AgentType::Codex);
+    let work = AgentInstanceId::new(AgentType::Codex, "work").unwrap();
+    let on = |session: String, instance: Option<&AgentInstanceId>| {
+        let instance = instance.map(ToString::to_string);
+        let db = &db;
+        async move {
+            let id = seed_conversation(db, folder, AgentType::Codex).await;
+            conversation::ActiveModel {
+                id: Set(id),
+                external_id: Set(Some(session)),
+                agent_instance: Set(instance),
+                ..Default::default()
+            }
+            .update(&db.conn)
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let own = on(SESSION.to_string(), None).await;
+    let copy = on(SESSION.to_string(), Some(&work)).await;
+    // A session id that reads as another conversation's row id.
+    let numeric = on(own.to_string(), Some(&work)).await;
+
+    assert_eq!(conversation_of(&db.conn, &default, SESSION).await, Some(own));
+    assert_eq!(conversation_of(&db.conn, &work, SESSION).await, Some(copy));
+    let number = own.to_string();
+    assert_eq!(conversation_of(&db.conn, &default, &number).await, None);
+    assert_eq!(conversation_of(&db.conn, &work, &number).await, Some(numeric));
+    let claude = AgentInstanceId::default_for(AgentType::ClaudeCode);
+    assert_eq!(conversation_of(&db.conn, &claude, SESSION).await, None);
+
+    conversation::ActiveModel {
+        id: Set(own),
+        deleted_at: Set(Some(Utc::now())),
+        ..Default::default()
+    }
+    .update(&db.conn)
+    .await
+    .unwrap();
+    assert_eq!(conversation_of(&db.conn, &default, SESSION).await, None);
+}
+
+#[tokio::test]
+async fn the_segment_is_the_one_the_last_fresh_move_opened() {
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, "/nonexistent/hosted-segment").await;
+    let row = seed_conversation(&db, folder, AgentType::Codex).await;
+    let codex = AgentInstanceId::default_for(AgentType::Codex);
+    let current = || current_segment(Some(&db.conn), Some(row), &codex);
+    assert_eq!(current().await, "s0");
+    for (seq, method) in [(1, "fresh_with_handoff"), (2, "resume_in_group")] {
+        conversation_instance_move::ActiveModel {
+            conversation_id: Set(row),
+            seq: Set(seq),
+            from_instance: Set("codex".into()),
+            to_instance: Set("codex".into()),
+            method: Set(method.into()),
+            reason: Set("manual".into()),
+            actor: Set("interactive".into()),
+            status: Set(MoveStatus::Committed),
+            planned_files: Set("[]".into()),
+            created_at: Set(Utc::now()),
+            ..Default::default()
+        }
+        .insert(&db.conn)
+        .await
+        .unwrap();
+    }
+    assert_eq!(current().await, "s1");
+    assert_eq!(current_segment(None, Some(row), &codex).await, "s0");
+}
+
+#[test]
+fn nobody_is_asked_to_trust_a_folder_in_a_run_nobody_watches() {
+    let watched = SpawnSeed::default();
+    for owner in ["main", "web", "chat_channel:telegram:1"] {
+        assert_eq!(trust_policy(owner, &watched), TrustPolicy::Interactive);
+    }
+    for owner in [
+        "automation",
+        "work_task",
+        "personal_agent",
+        one_shot::OWNER_LABEL,
+    ] {
+        assert_eq!(
+            trust_policy(owner, &watched),
+            TrustPolicy::Unattended,
+            "{owner}"
+        );
+    }
+    let delegated = SpawnSeed {
+        unattended: true,
+        ..SpawnSeed::default()
+    };
+    assert_eq!(trust_policy("main", &delegated), TrustPolicy::Unattended);
+}
+
+#[test]
+fn a_mode_saved_only_among_the_options_is_kept() {
+    let options = |kind, mode: Option<&str>, saved: &[(&str, &str)]| -> Vec<(String, String)> {
+        let saved = saved
+            .iter()
+            .map(|(id, value)| (id.to_string(), value.to_string()))
+            .collect();
+        initial_options(kind, mode.map(str::to_string), saved)
+            .into_iter()
+            .map(|option| match option.value {
+                OptionValue::String(value) => (option.id, value),
+                other => panic!("a string: {other:?}"),
+            })
+            .collect()
+    };
+    let pair = |id: &str, value: &str| (id.to_string(), value.to_string());
+    let claude = AgentType::ClaudeCode;
+    let saved = [("mode", "auto"), ("model", "fast")];
+    for unnamed in [None, Some("")] {
+        assert_eq!(
+            options(claude, unnamed, &saved),
+            vec![pair("mode", "auto"), pair("model", "fast")],
+            "{unnamed:?}"
+        );
+    }
+    assert_eq!(
+        options(claude, Some("plan"), &saved),
+        vec![pair("mode", "plan"), pair("model", "fast")],
+        "a named mode wins"
+    );
+    assert_eq!(
+        options(claude, None, &[("model", "fast")]),
+        vec![pair("model", "fast")]
+    );
+
+    // What an old client sends, in the native drivers' ids.
+    assert_eq!(
+        options(AgentType::Codex, Some("agent"), &[("reasoning_effort", "high")]),
+        vec![pair("mode", "auto-review"), pair("effort", "high")]
+    );
+    assert_eq!(
+        options(AgentType::Pi, Some("high"), &[]),
+        vec![pair("thought_level", "high")]
+    );
+}
+
+#[tokio::test]
+async fn the_limits_shown_are_those_of_the_launchs_account() {
+    let rig = Rig::new();
+    let (live, _driver) = rig.codex().await;
+    let expected = rig.launch(AgentType::Codex).credential_binding;
+    let shown = live.state.read().await.to_snapshot().usage_report_id;
+    assert_eq!(shown.as_deref(), Some(expected.as_str()));
+}
+
+#[tokio::test]
+async fn a_session_that_is_gone_shows_the_reload_banner() {
+    let (state, emitter) = (
+        crate::driver::shell::testing::session_state("conn-gone"),
+        EventEmitter::Noop,
+    );
+    let mut events = state.read().await.in_process_stream().subscribe();
+    let failed = |code: Option<&str>, message: &str| {
+        let mut failure = Failure::new(FailureClass::Request, message);
+        failure.native_code = code.map(str::to_string);
+        HostError::Driver {
+            op: "open_session",
+            source: DriverError::failed(failure),
+        }
+    };
+    let told = told_open_failure(
+        failed(Some(SessionTarget::NOT_FOUND), "no rollout found"),
+        Some(SESSION.to_string()),
+        &state,
+        &emitter,
+    )
+    .await;
+    assert!(told.is_ok(), "told in the session's own banner");
+    let payloads = payloads(&mut events);
+    assert!(matches!(
+        &payloads[0],
+        AcpEvent::SessionLoadFailed { session_id, code, .. }
+            if session_id == SESSION && code == "resource_not_found"
+    ));
+    assert!(!payloads
+        .iter()
+        .any(|event| matches!(event, AcpEvent::Error { .. })));
+
+    // A failure that says nothing about the session is the connection's.
+    let other = told_open_failure(
+        failed(None, "something else"),
+        Some(SESSION.to_string()),
+        &state,
+        &emitter,
+    )
+    .await;
+    assert!(other.is_err());
+}
+
+#[test]
+fn a_probe_lists_the_mode_apart_and_the_levels_with_the_models() {
+    let mut effort = select("effort", OptionCategory::ThoughtLevel, "high", &["low", "high"]);
+    effort.model_levels =
+        BTreeMap::from([("fast".to_string(), vec!["low".to_string(), "high".to_string()])]);
+    let snapshot = probe_snapshot(
+        vec![
+            select("mode", OptionCategory::Mode, "plan", &["plan", "build"]),
+            select("model", OptionCategory::Model, "fast", &["fast", "slow"]),
+            effort,
+        ],
+        vec![SlashCommand {
+            name: "compact".to_string(),
+            description: None,
+            input_hint: None,
+        }],
+        &every_capability(),
+    );
+    assert_eq!(
+        snapshot.modes.map(|modes| modes.current_mode_id).as_deref(),
+        Some("plan")
+    );
+    let ids: Vec<_> = snapshot
+        .config_options
+        .iter()
+        .map(|option| option.id.as_str())
+        .collect();
+    assert_eq!(ids, ["model", "effort"]);
+    let SessionConfigKindInfo::Select(model) = &snapshot.config_options[0].kind else {
+        panic!("a select");
+    };
+    let levels = |index: usize| {
+        model.options[index]
+            .reasoning_efforts
+            .as_ref()
+            .map(|efforts| efforts.values.clone())
+    };
+    assert_eq!(levels(0), Some(vec!["low".to_string(), "high".to_string()]));
+    assert_eq!(levels(1), None);
+    assert_eq!(snapshot.available_commands[0].name, "compact");
+}
+
+#[test]
+fn the_launch_environment_keeps_what_is_unset_out() {
+    let mut resolved = launch();
+    resolved.env_set.insert("KEEP".to_string(), "1".to_string());
+    resolved.env_remove.push("GONE".to_string());
+    let env = acp_spawn_env(&resolved);
+    let process = process_launch(resolved, &env);
+    assert_eq!(process.env_set.get("KEEP").map(String::as_str), Some("1"));
+    assert!(!process.env_set.contains_key("GONE"));
+    assert!(process.env_remove.contains(&"GONE".to_string()));
+}
+
+#[test]
+fn a_claude_launch_given_another_credential_leaves_its_subscription() {
+    let mut resolved = launch();
+    resolved.instance = AgentInstanceId::default_for(AgentType::ClaudeCode);
+    resolved.credential_binding = CredentialBinding::new("claude:fixture");
+    let mut env = acp_spawn_env(&resolved);
+    let same = process_launch(resolved.clone(), &env);
+    assert_eq!(same.credential_binding, resolved.credential_binding);
+
+    env.insert(
+        "ANTHROPIC_CUSTOM_HEADERS".to_string(),
+        "Authorization: Bearer fixture".to_string(),
+    );
+    let moved = process_launch(resolved, &env);
+    let binding = moved.credential_binding.as_str();
+    assert!(binding.starts_with("claude_code:"), "{binding}");
+}

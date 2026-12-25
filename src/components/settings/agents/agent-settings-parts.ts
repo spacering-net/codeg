@@ -1,6 +1,11 @@
 import type { ReactNode } from "react"
 
-import type { AcpAgentInfo, AgentType, CheckStatus } from "@/lib/types"
+import {
+  readinessStatus,
+  type ReadinessStatus,
+} from "@/components/agents/readiness-row"
+import type { ReadinessFix, ReadinessSnapshot } from "@/lib/agent-contract"
+import type { AcpAgentInfo, AgentType } from "@/lib/types"
 
 /**
  * The seam between the agents page (`AcpAgentSettings`), which holds every
@@ -29,9 +34,11 @@ export interface AgentSettingsParts {
   select: (agentType: AgentType) => void
   /** Checks an agent again, from scratch. */
   recheck: (agentType: AgentType) => void
+  /** Runs the fix an agent's row offers (`AgentListItem.fix`). */
+  fix: (agentType: AgentType) => void
   reorder: AgentSettingsReorder
-  /** The selected agent's details — its header, scrolling body and save
-   *  bars — sized to fill a bounded host (`h-full`); `null` with none. */
+  /** The selected agent's details — its header, its sections and the one
+   *  save bar — sized to fill a bounded host (`h-full`); `null` with none. */
   detail: ReactNode | null
   /** Every dialog of the page; whichever layout is shown renders them. */
   dialogs: ReactNode
@@ -57,7 +64,14 @@ export interface AgentSettingsReorder {
   commit: () => void
 }
 
-export type AgentListStatus = CheckStatus | "unchecked" | "checking"
+/** A row's state: its default instance's readiness, or none yet. */
+export type AgentListStatus = ReadinessStatus | "unchecked"
+
+/** The one fix a row offers, as its button reads. */
+export interface AgentListFix {
+  fix: ReadinessFix
+  label: string
+}
 
 /** One agent's row in a list. */
 export interface AgentListItem {
@@ -65,51 +79,88 @@ export interface AgentListItem {
   agentType: AgentType
   name: string
   enabled: boolean
-  /** Its checks are running. */
+  /** It is being checked again (its readiness, or the overview's checks):
+   *  its "Refresh check" waits. */
   checking: boolean
-  /** Its checks' overall result, or that they run. */
+  /** Its readiness, or that it is being detected. */
   status: AgentListStatus
   /** `status` as its badge reads. */
   statusLabel: string
   /** The badge's colours: the status's, or muted while it is disabled. */
   toneClass: string
+  /** The default instance's snapshot, once one came. */
+  readiness: ReadinessSnapshot | null
+  /** The fix its status offers (`AgentSettingsParts.fix` runs it). */
+  fix: AgentListFix | null
+  /** That fix is running. */
+  fixBusy: boolean
+  /** Its settings hold changes not saved yet. */
+  dirty: boolean
 }
 
-/** An agent's row: its checks' summary as a badge, muted while the agent
- *  is disabled. */
+/** The badge colours of each state. */
+export function readinessToneClass(
+  status: AgentListStatus,
+  enabled: boolean
+): string {
+  if (!enabled || status === "disabled") {
+    return "border-muted-foreground/30 bg-muted/30 text-muted-foreground"
+  }
+  switch (status) {
+    case "ready":
+      return "border-green-500/40 bg-green-500/10 text-green-600 dark:text-green-400"
+    case "install_failed":
+    case "broken":
+      return "border-red-500/40 bg-red-500/10 text-red-500"
+    case "needs_sign_in":
+    case "too_old":
+    case "needs_runtime":
+      return "border-yellow-500/40 bg-yellow-500/10 text-yellow-600 dark:text-yellow-400"
+    case "checking":
+    case "installing":
+      return "border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-400"
+    default:
+      return "border-muted-foreground/30 bg-muted/30 text-muted-foreground"
+  }
+}
+
+/**
+ * An agent's row, from its default instance's readiness snapshot. The row
+ * reads the snapshot's launch and install state only, so a sign-in Codeg
+ * can't tell (`auth: "unknown"`) never reads as signed out.
+ */
 export function agentListItem({
   agent,
-  summary,
+  snapshot,
+  loaded,
   checking,
   enabled,
-  uncheckedLabel,
+  dirty,
+  fixBusy,
+  labels,
 }: {
   agent: AcpAgentInfo
-  /** Its checks summarized (`summarizeChecks`). */
-  summary: CheckStatus | "unchecked"
+  /** The default instance's snapshot, if one came. */
+  snapshot: ReadinessSnapshot | null
+  /** The readiness list came back: no snapshot now means none. */
+  loaded: boolean
+  /** It is being checked again; its status stays the snapshot's. */
   checking: boolean
   enabled: boolean
-  /** The "unchecked" badge's text. */
-  uncheckedLabel: string
+  dirty: boolean
+  fixBusy: boolean
+  labels: {
+    status: (status: AgentListStatus) => string
+    /** A fix's button text; `null` for a fix the row can't offer. */
+    fix: (fix: ReadinessFix) => string | null
+  }
 }): AgentListItem {
-  const status: AgentListStatus = checking ? "checking" : summary
-  const statusLabel =
-    status === "unchecked"
-      ? uncheckedLabel
-      : status === "checking"
-        ? "Checking"
-        : status.toUpperCase()
-  const toneClass = !enabled
-    ? "border-muted-foreground/30 bg-muted/30 text-muted-foreground"
-    : status === "pass"
-      ? "border-green-500/40 bg-green-500/10 text-green-600 dark:text-green-400"
-      : status === "fail"
-        ? "border-red-500/40 bg-red-500/10 text-red-500"
-        : status === "warn"
-          ? "border-yellow-500/40 bg-yellow-500/10 text-yellow-600 dark:text-yellow-400"
-          : status === "checking"
-            ? "border-blue-500/40 bg-blue-500/10 text-blue-600 dark:text-blue-400"
-            : "border-muted-foreground/30 bg-muted/30 text-muted-foreground"
+  const status: AgentListStatus = snapshot
+    ? readinessStatus(snapshot)
+    : loaded
+      ? "unchecked"
+      : "checking"
+  const fixLabel = snapshot?.fix ? labels.fix(snapshot.fix) : null
   return {
     agent,
     agentType: agent.agent_type,
@@ -117,8 +168,15 @@ export function agentListItem({
     enabled,
     checking,
     status,
-    statusLabel,
-    toneClass,
+    statusLabel: labels.status(status),
+    toneClass: readinessToneClass(status, enabled),
+    readiness: snapshot,
+    fix:
+      snapshot?.fix && fixLabel && status !== "ready" && status !== "checking"
+        ? { fix: snapshot.fix, label: fixLabel }
+        : null,
+    fixBusy,
+    dirty,
   }
 }
 

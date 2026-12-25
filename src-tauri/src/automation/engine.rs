@@ -17,6 +17,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chrono::Utc;
+use codeg_protocol::agent::AgentInstanceId;
 use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::Mutex;
@@ -28,8 +29,8 @@ use crate::acp::turn_end_hold;
 use crate::acp::types::TurnCompletionOrigin;
 use crate::acp::types::{AcpEvent, EventEnvelope, PromptInputBlock};
 use crate::acp::InternalEventBus;
-use crate::commands::acp::{build_session_runtime_env, verify_agent_installed};
-use crate::commands::conversations::{create_conversation_core_from, emit_conversation_upsert};
+use crate::commands::acp::{resolve_for_spawn, verify_agent_installed};
+use crate::commands::conversations::{create_conversation_core_on, emit_conversation_upsert};
 use crate::commands::folders::{
     emit_folder_upsert, get_folder_core, git_checkout, git_is_clean, git_list_branches,
     git_worktree_add_at, open_worktree_folder_core, resolve_worktree_folder_core,
@@ -410,24 +411,7 @@ impl AutomationEngine {
         let folder_id = auto
             .root_folder_id
             .ok_or_else(|| "automation has no target folder".to_string())?;
-        let task_cfg = crate::models::WorkTaskConfig {
-            prompt_blocks: cfg.prompt_blocks.clone(),
-            display_text: cfg.display_text.clone(),
-            agent_type: Some(auto.agent_type.clone()),
-            mode_id: cfg.mode_id.clone(),
-            config_values: cfg.config_values.clone(),
-            label_snapshot: cfg.label_snapshot.clone(),
-            deliverable: None,
-            // An automation's own branch never applies to an enqueued task
-            // (the editor blanks it for this mode), so the task branches from
-            // the project folder's checkout like any unspecified one.
-            base_branch: None,
-            executor_name: None,
-            // The automation's captured tuple is the task's own.
-            agent_config_frozen: true,
-            branch_hint: None,
-            branch_suffix: None,
-        };
+        let task_cfg = enqueued_task_config(&auto.agent_type, auto.agent_instance.as_ref(), cfg);
         let draft = crate::models::WorkTaskDraft {
             folder_id,
             title: first_chars(&auto.name, 80),
@@ -469,6 +453,7 @@ impl AutomationEngine {
             return self.enqueue_task(auto, &cfg, run_id).await;
         }
         let agent_type = parse_agent_type(&auto.agent_type)?;
+        let instance = automation_instance(auto.agent_instance.as_ref(), agent_type);
         let blocks = cfg
             .prompt_blocks
             .iter()
@@ -492,7 +477,7 @@ impl AutomationEngine {
 
         // Recompute env from current settings (never snapshotted); hard-fail
         // visibly if the agent is disabled or not installed.
-        let runtime_env = build_session_runtime_env(&self.db, agent_type, None, &self.data_dir)
+        let launch = resolve_for_spawn(&self.db, &instance, None, &self.data_dir)
             .await
             .map_err(|e| e.to_string())?;
         verify_agent_installed(agent_type)
@@ -527,10 +512,10 @@ impl AutomationEngine {
             .manager
             .spawn_agent(
                 crate::acp::ext_launch::LaunchPurpose::Session,
-                agent_type,
+                instance.clone(),
                 Some(cwd.working_dir.clone()),
                 None,
-                runtime_env,
+                launch,
                 "automation".to_string(),
                 self.emitter.clone(),
                 cfg.mode_id.clone(),
@@ -550,10 +535,12 @@ impl AutomationEngine {
         let title = first_chars(&auto.name, 80);
         let conversation_id =
             // An automation run's: said with the extensions' `conversation.created`.
-            match create_conversation_core_from(
+            // Written on the account it runs on: it is resumed there.
+            match create_conversation_core_on(
                 &self.db.conn,
                 cwd.folder_id,
                 agent_type,
+                Some(&instance),
                 Some(title),
                 Some(codeg_extension::hooks::Origin::Automation),
             )
@@ -1308,6 +1295,55 @@ fn parse_agent_type(s: &str) -> Result<AgentType, String> {
         .map_err(|_| format!("unknown agent type: {s}"))
 }
 
+/// The task an enqueue-task automation files: its captured prompt and
+/// tuple, frozen as the task's own, on the automation's agent and account.
+fn enqueued_task_config(
+    agent_type: &str,
+    agent_instance: Option<&AgentInstanceId>,
+    cfg: &AutomationConfig,
+) -> crate::models::WorkTaskConfig {
+    crate::models::WorkTaskConfig {
+        prompt_blocks: cfg.prompt_blocks.clone(),
+        display_text: cfg.display_text.clone(),
+        agent_type: Some(task_agent_pick(agent_type, agent_instance)),
+        mode_id: cfg.mode_id.clone(),
+        config_values: cfg.config_values.clone(),
+        label_snapshot: cfg.label_snapshot.clone(),
+        deliverable: None,
+        // An automation's own branch never applies to an enqueued task
+        // (the editor blanks it for this mode), so the task branches from
+        // the project folder's checkout like any unspecified one.
+        base_branch: None,
+        executor_name: None,
+        // The automation's captured tuple is the task's own.
+        agent_config_frozen: true,
+        branch_hint: None,
+        branch_suffix: None,
+    }
+}
+
+/// The agent pick an enqueued task freezes: the automation's account
+/// (`kind@slug`, its default one as the bare kind); an agent codeg does not
+/// know is kept as written, for the task to refuse when it starts.
+fn task_agent_pick(agent_type: &str, agent_instance: Option<&AgentInstanceId>) -> String {
+    match parse_agent_type(agent_type) {
+        Ok(kind) => automation_instance(agent_instance, kind).to_string(),
+        Err(_) => agent_type.to_owned(),
+    }
+}
+
+/// The instance an automation's run starts on: the one it `picked` when that
+/// is one of `agent_type`, else `agent_type`'s default instance.
+fn automation_instance(
+    picked: Option<&AgentInstanceId>,
+    agent_type: AgentType,
+) -> AgentInstanceId {
+    picked
+        .filter(|instance| instance.kind() == agent_type)
+        .cloned()
+        .unwrap_or_else(|| AgentInstanceId::default_for(agent_type))
+}
+
 /// `end_turn` → succeeded; explicit cancel → cancelled; everything else
 /// (refusal / max_tokens / max_turn_requests / empty / unknown) → failed.
 fn classify_stop_reason(stop_reason: &str) -> (AutomationRunStatus, &'static str) {
@@ -1406,6 +1442,44 @@ fn short_suffix(run_id: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run starts on the account its automation picked; one from before
+    /// instances, or a pick of another agent, on the agent's default.
+    #[test]
+    fn a_run_starts_on_its_automations_instance() {
+        let work: AgentInstanceId = "codex@work".parse().unwrap();
+        assert_eq!(automation_instance(Some(&work), AgentType::Codex), work);
+        assert_eq!(
+            automation_instance(None, AgentType::Codex),
+            AgentInstanceId::default_for(AgentType::Codex)
+        );
+        assert_eq!(
+            automation_instance(Some(&work), AgentType::ClaudeCode),
+            AgentInstanceId::default_for(AgentType::ClaudeCode)
+        );
+    }
+
+    /// An enqueued task is frozen on the automation's account, so the board
+    /// runs it there.
+    #[test]
+    fn an_enqueued_task_keeps_its_automations_account() {
+        let cfg = AutomationConfig {
+            display_text: "nightly".into(),
+            ..Default::default()
+        };
+        let work: AgentInstanceId = "codex@work".parse().unwrap();
+        let task = enqueued_task_config("codex", Some(&work), &cfg);
+        assert_eq!(task.agent_type.as_deref(), Some("codex@work"));
+        assert!(task.agent_config_frozen);
+        let stored = serde_json::to_value(&task).unwrap();
+        assert_eq!(stored["agent_type"], "codex@work");
+
+        let on_default = enqueued_task_config("codex", None, &cfg);
+        assert_eq!(on_default.agent_type.as_deref(), Some("codex"));
+        // A pick of another agent's account: the automation's agent.
+        let other = enqueued_task_config("claude_code", Some(&work), &cfg);
+        assert_eq!(other.agent_type.as_deref(), Some("claude_code"));
+    }
 
     #[test]
     fn classify_stop_reason_maps_outcomes() {

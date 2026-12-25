@@ -5,9 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use chrono::{DateTime, TimeZone, Utc};
+use codeg_protocol::agent::{AgentEvent, Failure, FailureClass, StopReason};
 use regex::Regex;
 use serde::Deserialize;
 
+use super::acp_native::KnownTurns;
+use crate::history_events::{self, NativeIds};
 use crate::models::*;
 use crate::parsers::{
     compute_session_stats, folder_name_from_path, infer_context_window_max_tokens,
@@ -512,6 +515,71 @@ impl OpenClawParser {
         leaf_id: Option<&str>,
         session_meta: Option<&SessionMeta>,
     ) -> Result<ConversationDetail, ParseError> {
+        let BranchMessages {
+            messages,
+            cwd,
+            mut model,
+            title,
+            first_timestamp,
+            last_timestamp,
+            ..
+        } = Self::read_branch(jsonl_path, conversation_id, leaf_id)?;
+
+        if let Some(meta) = session_meta {
+            if model.is_none() {
+                model = meta.model.clone();
+            }
+        }
+
+        let folder_path = cwd.clone();
+        let folder_name = folder_path.as_ref().map(|p| folder_name_from_path(p));
+        let mut turns = group_into_turns(messages);
+        super::relocate_orphaned_tool_results(&mut turns);
+        super::structurize_read_tool_output(&mut turns);
+        super::resolve_patch_line_numbers(&mut turns, cwd.as_deref());
+        super::backfill_turn_durations(&mut turns, &[]);
+
+        let context_window_used_tokens = latest_turn_total_usage_tokens(&turns);
+        let context_window_max_tokens = session_meta
+            .and_then(|m| m.context_tokens)
+            .or_else(|| infer_context_window_max_tokens(model.as_deref()));
+        let session_stats = merge_context_window_stats(
+            compute_session_stats(&turns),
+            context_window_used_tokens,
+            context_window_max_tokens,
+        );
+
+        let summary = ConversationSummary {
+            id: conversation_id.to_string(),
+            agent_type: AgentType::OpenClaw,
+            folder_path,
+            folder_name,
+            title,
+            started_at: first_timestamp.unwrap_or_else(Utc::now),
+            ended_at: last_timestamp,
+            message_count: super::message_turn_count(&turns),
+            model,
+            git_branch: None,
+            parent_id: None,
+            parent_tool_use_id: None,
+            delegation_call_id: None,
+        };
+
+        Ok(ConversationDetail {
+            summary,
+            turns,
+            session_stats,
+            transcript_watermark: None,
+        })
+    }
+
+    /// Read one branch of a JSONL file — `leaf_id`'s, else the most recently
+    /// updated one — into its messages, before they are grouped into turns.
+    fn read_branch(
+        jsonl_path: &Path,
+        conversation_id: &str,
+        leaf_id: Option<&str>,
+    ) -> Result<BranchMessages, ParseError> {
         let tree = JTree::parse(jsonl_path)?;
 
         // Determine which branch to display
@@ -563,6 +631,9 @@ impl OpenClawParser {
         let mut title: Option<String> = None;
         let mut first_timestamp: Option<DateTime<Utc>> = None;
         let mut last_timestamp: Option<DateTime<Utc>> = None;
+        let mut stops: HashMap<String, (String, Option<String>)> = HashMap::new();
+        let mut prompt_images: HashMap<String, Vec<ContentBlock>> = HashMap::new();
+        let mut image_prompts: Vec<(usize, UnifiedMessage)> = Vec::new();
         // The line for a reply cut off at the output token limit, held until the
         // run is known to end there, as for pi, whose agent core OpenClaw shares.
         let mut truncated: Option<UnifiedMessage> = None;
@@ -601,8 +672,29 @@ impl OpenClawParser {
                         }
                     }
                     let content = extract_user_content(&rec.value);
+                    let images = extract_user_images(&rec.value);
                     if content.is_empty() {
+                        if !images.is_empty() {
+                            messages.extend(truncated.take());
+                            image_prompts.push((
+                                messages.len(),
+                                UnifiedMessage {
+                                    id: msg_id,
+                                    role: MessageRole::User,
+                                    content: images,
+                                    timestamp,
+                                    usage: None,
+                                    duration_ms: None,
+                                    model: None,
+                                    completed_at: Some(timestamp),
+                                    agent_message_id: None,
+                                },
+                            ));
+                        }
                         continue;
+                    }
+                    if !images.is_empty() {
+                        prompt_images.insert(msg_id.clone(), images);
                     }
                     if title.is_none() {
                         if let Some(ContentBlock::Text { ref text }) = content.first() {
@@ -633,6 +725,17 @@ impl OpenClawParser {
                         .map(|s| s.to_string());
                     if model.is_none() {
                         model = msg_model.clone();
+                    }
+                    let message = rec.value.get("message");
+                    if let Some(reason) = message
+                        .and_then(|m| m.get("stopReason"))
+                        .and_then(|r| r.as_str())
+                    {
+                        let error = message
+                            .and_then(|m| m.get("errorMessage"))
+                            .and_then(|e| e.as_str())
+                            .map(|e| e.to_string());
+                        stops.insert(msg_id.clone(), (reason.to_string(), error));
                     }
                     truncated = (rec.value.pointer("/message/stopReason")
                         == Some(&serde_json::Value::from("length")))
@@ -676,51 +779,16 @@ impl OpenClawParser {
         }
         messages.extend(truncated);
 
-        if let Some(meta) = session_meta {
-            if model.is_none() {
-                model = meta.model.clone();
-            }
-        }
-
-        let folder_path = cwd.clone();
-        let folder_name = folder_path.as_ref().map(|p| folder_name_from_path(p));
-        let mut turns = group_into_turns(messages);
-        super::relocate_orphaned_tool_results(&mut turns);
-        super::structurize_read_tool_output(&mut turns);
-        super::resolve_patch_line_numbers(&mut turns, cwd.as_deref());
-        super::backfill_turn_durations(&mut turns, &[]);
-
-        let context_window_used_tokens = latest_turn_total_usage_tokens(&turns);
-        let context_window_max_tokens = session_meta
-            .and_then(|m| m.context_tokens)
-            .or_else(|| infer_context_window_max_tokens(model.as_deref()));
-        let session_stats = merge_context_window_stats(
-            compute_session_stats(&turns),
-            context_window_used_tokens,
-            context_window_max_tokens,
-        );
-
-        let summary = ConversationSummary {
-            id: conversation_id.to_string(),
-            agent_type: AgentType::OpenClaw,
-            folder_path,
-            folder_name,
-            title,
-            started_at: first_timestamp.unwrap_or_else(Utc::now),
-            ended_at: last_timestamp,
-            message_count: super::message_turn_count(&turns),
+        Ok(BranchMessages {
+            messages,
+            cwd,
             model,
-            git_branch: None,
-            parent_id: None,
-            parent_tool_use_id: None,
-            delegation_call_id: None,
-        };
-
-        Ok(ConversationDetail {
-            summary,
-            turns,
-            session_stats,
-            transcript_watermark: None,
+            title,
+            first_timestamp,
+            last_timestamp,
+            stops,
+            prompt_images,
+            image_prompts,
         })
     }
 
@@ -902,6 +970,107 @@ impl AgentParser for OpenClawParser {
             meta.as_ref(),
         )
     }
+
+    /// The branch's messages as items, as the detail reads them before
+    /// grouping them into turns ([`branch_events`]).
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let (jsonl_path, leaf_id, _) = self.resolve_session(conversation_id)?;
+        let branch = Self::read_branch(&jsonl_path, conversation_id, leaf_id.as_deref())?;
+        let session = jsonl_path
+            .file_name()
+            .and_then(|name| extract_session_id_from_filename(&name.to_string_lossy()))
+            .unwrap_or_else(|| conversation_id.to_string());
+        Ok(branch_events(&session, segment, branch))
+    }
+}
+
+/// One branch of a session file read into messages
+/// ([`OpenClawParser::read_branch`]).
+struct BranchMessages {
+    messages: Vec<UnifiedMessage>,
+    cwd: Option<String>,
+    model: Option<String>,
+    title: Option<String>,
+    first_timestamp: Option<DateTime<Utc>>,
+    last_timestamp: Option<DateTime<Utc>>,
+    /// Each reply's `stopReason` and `errorMessage`, by record id, where it
+    /// recorded one.
+    stops: HashMap<String, (String, Option<String>)>,
+    /// The images of the prompts that also have text, by record id: the
+    /// detail draws only the text.
+    prompt_images: HashMap<String, Vec<ContentBlock>>,
+    /// The prompts that are images only, which the detail leaves out, with the
+    /// place in `messages` each would take.
+    image_prompts: Vec<(usize, UnifiedMessage)>,
+}
+
+/// A branch as items. IDs are [`NativeIds`]: a tool call by its `toolCallId`,
+/// anything else by its record's `id` and position. A prompt keeps its images,
+/// also one that is images only. A turn ends as its last reply that recorded a
+/// `stopReason` says ([`openclaw_turn_end`]).
+fn branch_events(session: &str, segment: &str, branch: BranchMessages) -> Vec<AgentEvent> {
+    let BranchMessages {
+        messages: read,
+        stops,
+        mut prompt_images,
+        image_prompts,
+        ..
+    } = branch;
+    let mut hooks = KnownTurns::default();
+    for (id, (reason, error)) in &stops {
+        let ended =
+            openclaw_turn_end(reason, error.as_deref()).unwrap_or((StopReason::EndTurn, None));
+        hooks.ends.insert(id.clone(), ended);
+    }
+    let mut image_prompts = image_prompts.into_iter().peekable();
+    let mut messages = Vec::with_capacity(read.len() + image_prompts.len());
+    for (index, mut message) in read.into_iter().enumerate() {
+        while let Some((_, prompt)) = image_prompts.next_if(|(at, _)| *at == index) {
+            messages.push(prompt);
+        }
+        if let Some(images) = prompt_images.remove(&message.id) {
+            message.content.extend(images);
+        }
+        messages.push(message);
+    }
+    messages.extend(image_prompts.map(|(_, prompt)| prompt));
+    history_events::events_from_messages(
+        AgentType::OpenClaw,
+        segment,
+        session,
+        &messages,
+        &NativeIds {
+            kind: AgentType::OpenClaw,
+        },
+        &hooks,
+    )
+}
+
+/// How a turn ended, from its last reply's `stopReason` (pi-ai's `stop`,
+/// `length`, `toolUse`, `error`, `aborted`). `None` for a normal end.
+fn openclaw_turn_end(
+    stop_reason: &str,
+    error: Option<&str>,
+) -> Option<(StopReason, Option<Failure>)> {
+    match stop_reason {
+        "aborted" => Some((StopReason::Cancelled, None)),
+        "length" => Some((StopReason::MaxTokens, None)),
+        "error" => {
+            let message = error
+                .map(str::trim)
+                .filter(|error| !error.is_empty())
+                .unwrap_or("The turn failed.");
+            Some((
+                StopReason::Error,
+                Some(Failure::new(FailureClass::Other, message)),
+            ))
+        }
+        _ => None,
+    }
 }
 
 // ── Helper functions ───────────────────────────────────────────────────
@@ -970,6 +1139,37 @@ fn extract_user_content(value: &serde_json::Value) -> Vec<ContentBlock> {
     }
 
     blocks
+}
+
+/// A prompt's base64 `image` blocks (`{type:"image",data,mimeType}`, pi's
+/// shape for an attachment).
+fn extract_user_images(value: &serde_json::Value) -> Vec<ContentBlock> {
+    let Some(items) = value
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_array())
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|item| item.get("type").and_then(|t| t.as_str()) == Some("image"))
+        .filter_map(|item| {
+            let data = item
+                .get("data")
+                .and_then(|d| d.as_str())
+                .filter(|data| !data.is_empty())?;
+            Some(ContentBlock::Image {
+                data: data.to_string(),
+                mime_type: item
+                    .get("mimeType")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("image/png")
+                    .to_string(),
+                uri: None,
+            })
+        })
+        .collect()
 }
 
 fn extract_assistant_content(value: &serde_json::Value) -> Vec<ContentBlock> {
@@ -1424,6 +1624,212 @@ mod tests {
         assert_eq!(extract_session_id_from_filename("readme.txt"), None);
     }
 
+    // --- items (`read_events`) ----------------------------------------------
+
+    /// `<root>/agent/sessions/sess-1.jsonl` holding `records`, one per line
+    /// after the session header.
+    fn write_session(root: &Path, records: &[serde_json::Value]) {
+        let dir = root.join("agent").join("sessions");
+        fs::create_dir_all(&dir).unwrap();
+        let header = json!({"type":"session","version":3,"id":"sess-1","timestamp":"2026-03-17T01:00:00.000Z","cwd":"/tmp"});
+        let mut lines = vec![header.to_string()];
+        lines.extend(records.iter().map(|value| value.to_string()));
+        fs::write(dir.join("sess-1.jsonl"), lines.join("\n") + "\n").unwrap();
+    }
+
+    fn record(
+        id: &str,
+        parent: Option<&str>,
+        second: u32,
+        message: serde_json::Value,
+    ) -> serde_json::Value {
+        json!({
+            "type": "message",
+            "id": id,
+            "parentId": parent,
+            "timestamp": format!("2026-03-17T01:00:{second:02}.000Z"),
+            "message": message
+        })
+    }
+
+    fn events_of(records: &[serde_json::Value]) -> Vec<AgentEvent> {
+        let root = tempfile::tempdir().unwrap();
+        write_session(root.path(), records);
+        OpenClawParser::with_base_dir(root.path().to_path_buf())
+            .read_events("agent/sess-1", "seg")
+            .unwrap()
+    }
+
+    fn turn_ends(events: &[AgentEvent]) -> Vec<(StopReason, Option<Failure>)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnCompleted {
+                    stop_reason,
+                    failure,
+                    ..
+                } => Some((*stop_reason, failure.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn a_tool_round_trip_then_an_aborted_turn() -> Vec<serde_json::Value> {
+        vec![
+            record(
+                "u1",
+                None,
+                1,
+                json!({"role":"user","content":[{"type":"text","text":"read it"}]}),
+            ),
+            record(
+                "a1",
+                Some("u1"),
+                2,
+                json!({"role":"assistant","content":[{"type":"toolCall","id":"call_1","name":"read","arguments":{"file_path":"/tmp/x"}}],"stopReason":"toolUse"}),
+            ),
+            record(
+                "t1",
+                Some("a1"),
+                3,
+                json!({"role":"toolResult","toolCallId":"call_1","toolName":"read","content":[{"type":"text","text":"file contents here"}],"isError":false}),
+            ),
+            record(
+                "a2",
+                Some("t1"),
+                4,
+                json!({"role":"assistant","content":[{"type":"text","text":"Read."}],"stopReason":"stop"}),
+            ),
+            record(
+                "u2",
+                Some("a2"),
+                5,
+                json!({"role":"user","content":[{"type":"text","text":"and again"}]}),
+            ),
+            record(
+                "a3",
+                Some("u2"),
+                6,
+                json!({"role":"assistant","content":[{"type":"text","text":"Read"}],"stopReason":"aborted"}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_branch_reads_as_items_with_the_tool_call_whole() {
+        use codeg_protocol::agent::ItemBody;
+
+        let events = events_of(&a_tool_round_trip_then_an_aborted_turn());
+        assert_eq!(
+            turn_ends(&events),
+            [(StopReason::EndTurn, None), (StopReason::Cancelled, None)]
+        );
+        let started = events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::TurnStarted { .. }))
+            .count();
+        assert_eq!(started, 2, "a tool result opens no turn");
+        let items: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item),
+                _ => None,
+            })
+            .collect();
+        // Two prompts, the call and two replies: the result is the call's.
+        assert_eq!(items.len(), 5, "{items:?}");
+        let calls: Vec<_> = items
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::ToolCall(call) => Some((item.id.as_str(), call)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with(":sess-1:tool:call_1"), "{}", calls[0].0);
+        assert!(calls[0]
+            .1
+            .output
+            .as_deref()
+            .is_some_and(|output| output.contains("file contents here")));
+    }
+
+    #[test]
+    fn items_are_the_same_on_every_read() {
+        let records = a_tool_round_trip_then_an_aborted_turn();
+        assert_eq!(events_of(&records), events_of(&records));
+    }
+
+    #[test]
+    fn a_reply_that_failed_ends_its_turn_in_the_failure() {
+        let events = events_of(&[
+            record(
+                "u1",
+                None,
+                1,
+                json!({"role":"user","content":[{"type":"text","text":"hi"}]}),
+            ),
+            record(
+                "a1",
+                Some("u1"),
+                2,
+                json!({"role":"assistant","content":[],"stopReason":"error","errorMessage":"429 rate limited"}),
+            ),
+        ]);
+        let ends = turn_ends(&events);
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0].0, StopReason::Error);
+        let failure = ends[0].1.as_ref().expect("failure");
+        assert_eq!(failure.class, FailureClass::Other);
+        assert_eq!(failure.message, "429 rate limited");
+    }
+
+    /// A prompt that is an image only, which the detail leaves out, is still
+    /// the prompt of its turn, and the reply it got still ends that turn.
+    #[test]
+    fn an_image_only_prompt_opens_its_turn() {
+        use codeg_protocol::agent::{ItemBody, TurnOrigin, UserBlock};
+
+        let records = [
+            record(
+                "u1",
+                None,
+                1,
+                json!({"role":"user","content":[{"type":"image","data":"aGk=","mimeType":"image/png"}]}),
+            ),
+            record(
+                "a1",
+                Some("u1"),
+                2,
+                json!({"role":"assistant","content":[{"type":"text","text":"Looking"}],"stopReason":"aborted"}),
+            ),
+        ];
+        let events = events_of(&records);
+        let origins: Vec<TurnOrigin> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnStarted { origin, .. } => Some(*origin),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(origins, [TurnOrigin::Prompt]);
+        assert_eq!(turn_ends(&events), [(StopReason::Cancelled, None)]);
+        let prompt = events.iter().find_map(|event| match event {
+            AgentEvent::ItemUpsert { item } => match &item.body {
+                ItemBody::UserMessage { content, .. } => Some(content),
+                _ => None,
+            },
+            _ => None,
+        });
+        assert!(
+            matches!(
+                prompt.map(Vec::as_slice),
+                Some([UserBlock::Image { data, .. }]) if data == "aGk="
+            ),
+            "{prompt:?}"
+        );
+    }
+
     /// OpenClaw records pi's `stopReason: "length"`: the reply it ended the run on
     /// gets the line, one it went on from does not.
     #[test]
@@ -1467,6 +1873,7 @@ mod tests {
                 reply("stop", json!({"type":"text","text":"REPLY OK"})),
             ),
         ];
+        let events = events_of(&lines[1..]);
         fs::write(&path, lines.map(|line| line.to_string()).join("\n")).unwrap();
         let detail =
             OpenClawParser::parse_conversation_detail(&path, "test/test-session", None, None)
@@ -1482,5 +1889,14 @@ mod tests {
         );
         assert_eq!(detail.turns.len(), 6);
         assert_eq!(detail.summary.message_count, 5);
+        assert_eq!(
+            crate::parsers::error_items(&events),
+            vec![(
+                "Response was truncated: the model reached its output token limit \
+                 (4096 output tokens)."
+                    .to_string(),
+                StopReason::MaxTokens
+            )]
+        );
     }
 }

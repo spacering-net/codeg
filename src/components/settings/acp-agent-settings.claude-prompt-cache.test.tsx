@@ -45,6 +45,20 @@ vi.mock("next/navigation", () => {
   const params = new URLSearchParams()
   return { useSearchParams: () => params }
 })
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 
 const MAIN = "1-hour cache for the main agent"
 const SUB = "1-hour cache for subagents"
@@ -59,8 +73,8 @@ function claudeAgent(configJson: string | null): AcpAgentInfo {
     name: "Claude Code",
     description: "",
     available: true,
-    distribution_type: "npx",
-    is_acp_adapter: true,
+    distribution_type: "native",
+    is_acp_adapter: false,
     custom_source: null,
     enabled: true,
     sort_order: 0,
@@ -102,6 +116,10 @@ async function openPanel(configJson: string | null) {
       <AcpAgentSettings />
     </NextIntlClientProvider>
   )
+  // The native config lives in Advanced, folded until opened.
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Advanced", expanded: false })
+  )
   await screen.findByText("Native JSON Config", { selector: "label" })
 }
 
@@ -109,7 +127,9 @@ async function savedConfigPatch(
   user: ReturnType<typeof userEvent.setup>
 ): Promise<Record<string, unknown>> {
   await user.click(
-    screen.getByRole("button", { name: "Save Config Management" })
+    screen.getByRole("button", {
+      name: enMessages.AcpAgentSettings.saveBar.save,
+    })
   )
   await waitFor(() => expect(acpUpdateAgentConfig).toHaveBeenCalled())
   const [, payload] = vi.mocked(acpUpdateAgentConfig).mock.calls[0]

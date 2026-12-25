@@ -1,0 +1,37 @@
+{
+  "kind": "cline",
+  "protocol": "acp",
+  "command": "cline",
+  "install": [{ "type": "npm", "package": "cline", "min_node": "22.0.0" }],
+  "tested_version": "3.0.77",
+  "home_vars": [["CLINE_DATA_DIR", "CLINE_DIR"]],
+  "account_modes": ["separate_folder", "preset"],
+  "sign_in": ["terminal"],
+  "login": { "args": ["auth"] },
+  "static_caps": {
+    "fork": "tip",
+    "rewind": "none",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": true,
+    "async_tasks": true,
+    "prompt": { "image": true, "audio": true, "embedded_context": true },
+    "mcp_delivery": "none",
+    "reads_own_mcp_config": true,
+    "own_titles": true,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": true,
+    "context_usage": "report",
+    "resumes_after_background_work": false,
+    "out_of_turn_activity": false
+  },
+  "settings_sections": [
+    "overview",
+    "accounts",
+    "defaults",
+    "instructions",
+    "mcp",
+    "advanced"
+  ]
+}

@@ -12,6 +12,7 @@ import {
 import { useTabStore } from "@/contexts/tab-context"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { instanceOf } from "@/components/agents/instance-picker"
 import {
   projectRuntimeSessionDetails,
   resolveActiveSessionDetailsFromSnapshot,
@@ -78,6 +79,12 @@ export function SessionDetailsTab() {
       return { summary, stats: null, model }
     })
   )
+  const sessionAccount = useConversationRuntimeStore((s) =>
+    activeRuntimeId != null
+      ? (s.byConversationId.get(activeRuntimeId)?.transcript?.session
+          .instance ?? null)
+      : null
+  )
   const conversations = useAppWorkspaceStore((s) => s.conversations)
   // Where a question asked from the panel runs: the conversation's folder, as
   // a selection's ask does (the tab's own cwd first, as its connection uses).
@@ -91,18 +98,6 @@ export function SessionDetailsTab() {
   const askAgentType = activeConversationTab?.agentType ?? null
   const askFolderId = activeConversationTab?.folderId ?? null
   const askTitle = activeConversationTab?.title ?? null
-  const askTarget = useMemo<SessionDetailsAskTarget | null>(
-    () =>
-      askAgentType != null && askFolderId != null && askWorkingDir
-        ? {
-            agentType: askAgentType,
-            folderId: askFolderId,
-            workingDir: askWorkingDir,
-            title: askTitle,
-          }
-        : null,
-    [askAgentType, askFolderId, askTitle, askWorkingDir]
-  )
   // The tab scrolls as one, and the message navigator renders only the rows
   // in view of that scroll: it needs the real scroll container, which
   // OverlayScrollbars hands over once it has initialized.
@@ -115,6 +110,29 @@ export function SessionDetailsTab() {
     activeConversationTab,
     runtimeDetails,
     conversations
+  )
+  // The ask starts on the conversation's own account: what its session says,
+  // newer after a move, else its summary. Nothing is asked before either is
+  // read — a summary without one means the agent's default account.
+  const askAccount =
+    askAgentType != null && (sessionAccount != null || summary != null)
+      ? instanceOf(askAgentType, sessionAccount ?? summary?.agent_instance)
+      : null
+  const askTarget = useMemo<SessionDetailsAskTarget | null>(
+    () =>
+      askAgentType != null &&
+      askAccount != null &&
+      askFolderId != null &&
+      askWorkingDir
+        ? {
+            agentType: askAgentType,
+            agentInstance: askAccount,
+            folderId: askFolderId,
+            workingDir: askWorkingDir,
+            title: askTitle,
+          }
+        : null,
+    [askAccount, askAgentType, askFolderId, askTitle, askWorkingDir]
   )
 
   return (

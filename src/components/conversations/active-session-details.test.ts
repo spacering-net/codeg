@@ -152,6 +152,22 @@ describe("resolveActiveSessionDetails", () => {
     expect(result.summary?.created_at).toBe(loaded.created_at)
   })
 
+  it("takes the account from the live workspace row, else from the detail", () => {
+    const loaded = summary({ id: 5, agent_instance: "claude_code@old" })
+    const accountWith = (listed: DbConversationSummary[]) =>
+      resolveActiveSessionDetails(
+        { conversationId: 5 },
+        () => ({ detail: detail({ summary: loaded }), sessionStats: null }),
+        listed
+      ).summary?.agent_instance
+    expect(
+      accountWith([summary({ id: 5, agent_instance: "claude_code@work" })])
+    ).toBe("claude_code@work")
+    // Moved to the default account: its row names none.
+    expect(accountWith([summary({ id: 5 })])).toBeUndefined()
+    expect(accountWith([])).toBe("claude_code@old")
+  })
+
   // A sub-agent's conversation isn't in the workspace list; the tab's status
   // comes from the child-summary cache, which follows the same events.
   it("takes the status from the tab when the list doesn't hold the row", () => {
@@ -216,10 +232,12 @@ describe("resolveActiveSessionDetails", () => {
     expect(result.stats).toBeNull()
   })
 
-  it("resolves the model from the latest live turn", () => {
+  it("resolves the model from the latest loaded turn", () => {
     const getSession = vi.fn(() =>
       session({
-        localTurns: [turn({ model: "model-a" }), turn({ model: "model-b" })],
+        detail: detail({
+          turns: [turn({ model: "model-a" }), turn({ model: "model-b" })],
+        }),
       })
     )
     const result = resolveActiveSessionDetails(
@@ -230,11 +248,12 @@ describe("resolveActiveSessionDetails", () => {
     expect(result.model).toBe("model-b")
   })
 
-  it("falls back to detail.turns for the model when there are no live turns", () => {
+  it("skips loaded turns that record no model", () => {
     const getSession = vi.fn(() =>
       session({
-        detail: detail({ turns: [turn({ model: "hist-model" })] }),
-        localTurns: [],
+        detail: detail({
+          turns: [turn({ model: "hist-model" }), turn({ model: null })],
+        }),
       })
     )
     const result = resolveActiveSessionDetails(
@@ -247,7 +266,7 @@ describe("resolveActiveSessionDetails", () => {
 
   it("returns a null model when no turn records one", () => {
     const getSession = vi.fn(() =>
-      session({ localTurns: [turn({ model: null })] })
+      session({ detail: detail({ turns: [turn({ model: null })] }) })
     )
     const result = resolveActiveSessionDetails(
       { conversationId: 5 },
@@ -286,7 +305,6 @@ describe("projectRuntimeSessionDetails", () => {
     const current = session({
       detail: loaded,
       sessionStats: stats(),
-      localTurns: [turn({ model: "live-model" })],
     })
     const next = session({
       ...current,
@@ -297,12 +315,6 @@ describe("projectRuntimeSessionDetails", () => {
           turn({ blocks: [{ type: "text", text: "More history" }] }),
         ],
       },
-      localTurns: [
-        turn({
-          model: "live-model",
-          blocks: [{ type: "text", text: "A changed reply" }],
-        }),
-      ],
     })
     expect(
       shallow(
@@ -314,16 +326,15 @@ describe("projectRuntimeSessionDetails", () => {
 
   it("still changes when the displayed model or live usage changes", () => {
     const current = session({
-      detail: detail(),
+      detail: detail({ turns: [turn({ model: "model-a" })] }),
       sessionStats: stats({ total_tokens: 10 }),
-      localTurns: [turn({ model: "model-a" })],
     })
     const projected = projectRuntimeSessionDetails(current)
     const next = projectRuntimeSessionDetails(
       session({
         ...current,
+        detail: detail({ turns: [turn({ model: "model-b" })] }),
         sessionStats: stats({ total_tokens: 20 }),
-        localTurns: [turn({ model: "model-b" })],
       })
     )
     expect(shallow(projected, next)).toBe(false)

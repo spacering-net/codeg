@@ -3,8 +3,8 @@
  * handling of multi-line strings, and the guard that keeps the WebSocket
  * switch to providers config.toml can configure.
  *
- * Every claim below about codex itself was checked against codex 0.160.1 —
- * the build codeg's pinned codex-acp 2.2.2 runs — both in source and live:
+ * Every claim below about codex itself was checked against codex 0.160.1,
+ * both in source and live:
  * - `disable_response_storage` was removed in 0.30.0 (openai/codex#3212);
  *   requests are always sent with `store: false`, and 0.160.1 reports the
  *   key as "unrecognized" on every launch.

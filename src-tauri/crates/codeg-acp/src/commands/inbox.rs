@@ -305,6 +305,7 @@ mod tests {
             assistant_name: None,
             bot_uid: None,
             source: None,
+            agent_instance: None,
             tag_ids: vec![],
         }
     }

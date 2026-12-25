@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
+import { accountArgument } from "@/contexts/acp/connection"
 import { useAcpActions } from "@/contexts/acp-connections-context"
 import { useTaskContext } from "@/contexts/task-context"
 import { useConnection, type UseConnectionReturn } from "@/hooks/use-connection"
@@ -19,6 +20,7 @@ import {
   PromptDeniedError,
   type HeldPrompt,
 } from "@/lib/extensions/acp-compat"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { PromptRewindTarget } from "@/lib/api"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
@@ -31,6 +33,12 @@ import { getAgentLabel } from "@/lib/custom-agents"
 interface UseConnectionLifecycleOptions {
   contextKey: string
   agentType: AgentType
+  /**
+   * The added account a draft starts on; `undefined` for the agent's default
+   * one. A conversation with a row always runs on the account its row names,
+   * so it matters only until then.
+   */
+  agentInstance?: AgentInstanceId
   isActive: boolean
   workingDir?: string
   sessionId?: string
@@ -110,6 +118,12 @@ export interface UseConnectionLifecycleReturn {
        * deterministic failure would otherwise retry forever.
        */
       onSendFailed?: (error: unknown) => void
+      /** The caller shows such a failure itself (the composer's "not sent"
+       *  list), so no toast is raised for it. */
+      showsSendFailure?: boolean
+      /** Called right before the prompt goes to the backend: a failure before
+       *  that means it certainly never left. */
+      onDispatch?: () => void
       /** Send this held prompt's handle instead of `draft` (a queued row an
        *  extension already admitted; plan §7.3). */
       promptHandle?: PromptHandle | null
@@ -135,7 +149,6 @@ export interface UseConnectionLifecycleReturn {
     opts?: { saveAsDefault?: boolean }
   ) => void
   handleCancel: () => void
-  handleRespondPermission: (requestId: string, optionId: string) => void
   /**
    * A prompt this surface sent is still being admitted — the extensions'
    * `prompt.before` hooks run before the agent's turn starts, so the
@@ -188,6 +201,7 @@ function isExpectedConnectError(error: unknown): boolean {
 export function useConnectionLifecycle({
   contextKey,
   agentType,
+  agentInstance,
   isActive,
   workingDir,
   sessionId,
@@ -211,7 +225,6 @@ export function useConnectionLifecycle({
     setMode: connSetMode,
     setConfigOption: connSetConfigOption,
     cancel: connCancel,
-    respondPermission: connRespondPermission,
     modes,
     configOptions,
     hasCachedSelectors,
@@ -239,6 +252,7 @@ export function useConnectionLifecycle({
   const [lastAutoConnectError, setLastAutoConnectError] = useState<{
     contextKey: string
     agentType: AgentType
+    agentInstance: AgentInstanceId | undefined
     message: string
   } | null>(null)
 
@@ -307,11 +321,11 @@ export function useConnectionLifecycle({
   // Auto-connect when tab becomes active and workingDir is available.
   // Depends on isActive + workingDir + agentType so that connections wait
   // for folder info to load (workingDir transitions from undefined →
-  // folder.path), and so that changing folders or agents on an already-
-  // connected tab triggers a reconnect. The context's connect() dedups
-  // same-param calls and disconnects+reconnects when workingDir or
-  // agentType differs. Status changes must NOT re-trigger this to avoid
-  // infinite reconnect loops on transient errors.
+  // folder.path), and so that changing folders, agents or a draft's account
+  // on an already-connected tab triggers a reconnect. The context's connect()
+  // dedups same-param calls and disconnects+reconnects when workingDir,
+  // agentType or the account differs. Status changes must NOT re-trigger this
+  // to avoid infinite reconnect loops on transient errors.
   useEffect(() => {
     if (!isActive) return
     if (!workingDir) return
@@ -321,7 +335,8 @@ export function useConnectionLifecycle({
         agentType,
         workingDir,
         sessionIdRef.current,
-        conversationIdRef.current
+        conversationIdRef.current,
+        ...accountArgument(agentInstance)
       )
       .then(() => {
         if (!cancelled) {
@@ -333,6 +348,7 @@ export function useConnectionLifecycle({
           setLastAutoConnectError({
             contextKey: contextKeyRef.current,
             agentType,
+            agentInstance,
             message: normalizeErrorMessage(e),
           })
         }
@@ -343,7 +359,7 @@ export function useConnectionLifecycle({
     return () => {
       cancelled = true
     }
-  }, [isActive, workingDir, agentType])
+  }, [isActive, workingDir, agentType, agentInstance])
 
   // Status-bar task for the two legs that precede a usable session:
   //   "preparing"  — the caller is resolving what to connect to (see `preparing`)
@@ -520,17 +536,22 @@ export function useConnectionLifecycle({
     touchActivity(contextKey)
     if (!status || status === "disconnected" || status === "error") {
       setLastAutoConnectError(null)
-      connConnect(agentType, workingDir, sessionId, conversationId).catch(
-        (e: unknown) => {
-          if (!isExpectedConnectError(e)) {
-            console.error("[ConnLifecycle] connect:", e)
-          }
+      connConnect(
+        agentType,
+        workingDir,
+        sessionId,
+        conversationId,
+        ...accountArgument(agentInstance)
+      ).catch((e: unknown) => {
+        if (!isExpectedConnectError(e)) {
+          console.error("[ConnLifecycle] connect:", e)
         }
-      )
+      })
     }
   }, [
     isActive,
     agentType,
+    agentInstance,
     workingDir,
     sessionId,
     conversationId,
@@ -561,7 +582,8 @@ export function useConnectionLifecycle({
     status === "connected" || status === "prompting"
       ? null
       : lastAutoConnectError?.contextKey === contextKey &&
-          lastAutoConnectError.agentType === agentType
+          lastAutoConnectError.agentType === agentType &&
+          lastAutoConnectError.agentInstance === agentInstance
         ? lastAutoConnectError.message
         : publishedConnectError
           ? (publishedConnectError.detail ?? publishedConnectError.title)
@@ -574,8 +596,8 @@ export function useConnectionLifecycle({
   const [sendsInFlight, setSendsInFlight] = useState(0)
   const admitting = sendsInFlight > 0 && status === "connected"
 
-  // sendPrompt, connCancel, connRespondPermission are stable (depend
-  // only on actions + contextKey), so these callbacks are effectively stable.
+  // sendPrompt and connCancel are stable (depend only on actions +
+  // contextKey), so these callbacks are effectively stable.
   const handleSend = useCallback(
     (
       draft: PromptDraft,
@@ -589,6 +611,8 @@ export function useConnectionLifecycle({
         onNotSent?: () => void
         onTurnInProgress?: () => void
         onSendFailed?: (error: unknown) => void
+        showsSendFailure?: boolean
+        onDispatch?: () => void
         promptHandle?: PromptHandle | null
         onRerouted?: (held: HeldPrompt) => void
         onPromptDenied?: (error: PromptDeniedError) => void
@@ -602,6 +626,7 @@ export function useConnectionLifecycle({
       let dispatched = false
       const onDispatch = () => {
         dispatched = true
+        opts?.onDispatch?.()
         setSendsInFlight((count) => count + 1)
       }
       // Returned (handled: it never rejects) so a draft's first send can hold
@@ -674,15 +699,18 @@ export function useConnectionLifecycle({
         // server, a hydration failure, a network drop — looks like the message
         // simply vanished. Surface the failure; prefer the structured backend
         // message over a bare stringification.
-        const appError = extractAppCommandError(e)
-        const message =
-          appError?.message ??
-          (e instanceof Error ? e.message : String(e ?? "unknown error"))
-        notify({
-          level: "error",
-          key: `send-failed:${contextKey}`,
-          title: t("errors.sendPromptFailed", { error: message }),
-        })
+        // A caller that shows it itself, with the message, needs no toast.
+        if (!opts?.showsSendFailure) {
+          const appError = extractAppCommandError(e)
+          const message =
+            appError?.message ??
+            (e instanceof Error ? e.message : String(e ?? "unknown error"))
+          notify({
+            level: "error",
+            key: `send-failed:${contextKey}`,
+            title: t("errors.sendPromptFailed", { error: message }),
+          })
+        }
         // Let the caller settle its optimistic state (roll back the phantom
         // user turn, drop out of awaiting_persist so the queue keeps
         // flushing). Runs after the toast so the state rollback can't hide
@@ -716,19 +744,6 @@ export function useConnectionLifecycle({
     [agentType, connAgentType, connSetConfigOption, contextKey, touchActivity]
   )
 
-  // Handed back, so the card can hold the request in flight and show a
-  // failure on itself (it waits on the promise); still logged here.
-  const handleRespondPermission = useCallback(
-    (requestId: string, optionId: string): Promise<void> => {
-      touchActivity(contextKey)
-      return connRespondPermission(requestId, optionId).catch((e: unknown) => {
-        console.error("[ConnLifecycle] respondPermission:", e)
-        throw e
-      })
-    },
-    [connRespondPermission, contextKey, touchActivity]
-  )
-
   return {
     conn,
     modeLoading,
@@ -739,7 +754,6 @@ export function useConnectionLifecycle({
     handleSend,
     handleSetConfigOption,
     handleCancel,
-    handleRespondPermission,
     admitting,
   }
 }

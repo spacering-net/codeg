@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+use codeg_protocol::agent::AgentInstanceId;
+
 use crate::acp::types::ToolApprovalInfo;
 use crate::app_error::AppCommandError;
 use crate::db::entities::conversation;
@@ -13,8 +15,7 @@ use crate::db::service::{
     agent_setting_service, conversation_service, folder_service, tool_approval_service,
 };
 use crate::models::*;
-use crate::parsers::codex::CodexText;
-use crate::parsers::{path_eq_for_matching, ParseError};
+use crate::parsers::{path_eq_for_matching, AgentParser, ParseError};
 use crate::web::event_bridge::{
     emit_event, ConversationChange, EventEmitter, CONVERSATION_CHANGED_EVENT,
 };
@@ -105,7 +106,7 @@ fn build_historical_delegation_meta(child: &DbConversationSummary) -> serde_json
 /// get_delegation_status …`); other hosts return `{"task_id":"<id>"}` — both
 /// are covered by reading `task_id` followed by `=` or `:`. Mirrors the
 /// frontend's `parseDelegateTaskId` (`lib/delegation-card.ts`).
-fn parse_delegate_task_id(output: &str) -> Option<String> {
+pub fn parse_delegate_task_id(output: &str) -> Option<String> {
     let at = output.find("task_id")? + "task_id".len();
     let rest = output[at..].trim_start();
     // Closing quote of a JSON key, then the separator, then the value's quote.
@@ -176,7 +177,7 @@ fn find_task_id_in_value(value: &serde_json::Value, depth: u8) -> Option<String>
 /// scan `parse_delegate_task_id` already uses on this file's sibling path. A
 /// scan that guesses wrong is harmless — the id simply matches no child in
 /// `by_task_id` and nothing is injected.
-fn parse_resume_task_id(input: &str) -> Option<String> {
+pub fn parse_resume_task_id(input: &str) -> Option<String> {
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(input) {
         if let Some(id) = find_task_id_in_value(&value, 0) {
             return Some(id);
@@ -358,6 +359,129 @@ fn inject_tool_approvals(turns: &mut [MessageTurn], approvals: &[ToolApprovalInf
     }
 }
 
+/// Where to look for a conversation's session when its `external_id` matches
+/// no session in its agent's store: e.g. an ACP session UUID (OpenClaw,
+/// Cline) or a stale id after a `session/new` fallback overwrote the original
+/// (Gemini CLI). Those three kinds fall back to the session that ran in the
+/// conversation's folder and started closest to the row's creation, within
+/// 300 seconds. Shared by the conversation detail and the history transcript
+/// (`codeg_acp::commands::history_transcript`).
+#[derive(Debug, Clone)]
+pub struct SessionFallback {
+    agent_type: AgentType,
+    folder_path: Option<String>,
+    created_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl SessionFallback {
+    /// The fallback of `summary`'s row. Prefers the recorded origin cwd (set
+    /// when a removed task worktree's conversations were re-parented, or the
+    /// user moved the conversation to another project) over the current
+    /// folder's path — the session file still carries the ORIGINAL cwd, so
+    /// matching on the new parent folder would never find it.
+    pub async fn for_summary(
+        conn: &sea_orm::DatabaseConnection,
+        summary: &DbConversationSummary,
+    ) -> Self {
+        let folder_path = match summary.origin_cwd.clone() {
+            Some(cwd) => Some(cwd),
+            None => folder_service::get_folder_by_id(conn, summary.folder_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|f| f.path),
+        };
+        Self {
+            agent_type: summary.agent_type,
+            folder_path,
+            created_at: summary.created_at,
+        }
+    }
+
+    /// The session `parser` keeps this conversation under, for the kinds
+    /// that fall back (see the type docs); `None` for every other kind or
+    /// when nothing matches. Blocking: it lists the agent's store.
+    pub fn find(&self, parser: &dyn AgentParser) -> Option<String> {
+        if !matches!(
+            self.agent_type,
+            AgentType::OpenClaw | AgentType::Cline | AgentType::Gemini
+        ) {
+            return None;
+        }
+        let all = parser.list_conversations().ok()?;
+        // Filter by folder_path first, then find the closest started_at
+        // match within 300 seconds of the row's creation.
+        all.into_iter()
+            .filter(|c| {
+                c.folder_path
+                    .as_ref()
+                    .zip(self.folder_path.as_ref())
+                    .is_some_and(|(a, b)| path_eq_for_matching(a, b))
+            })
+            .min_by_key(|c| (c.started_at - self.created_at).num_seconds().unsigned_abs())
+            .filter(|c| (c.started_at - self.created_at).num_seconds().unsigned_abs() < 300)
+            .map(|c| c.id)
+    }
+}
+
+/// The parse found `summary`'s session under another id than the row's
+/// (e.g. ACP UUID → parser branch ID, or a Claude `/clear` transcript
+/// rollover): update the database so future lookups are direct, and patch
+/// `summary` so the caller reconnects with the id that actually has the
+/// turns.
+///
+/// Gemini/Cline is an ALIAS normalization — both ids denote the same
+/// session — so it uses the narrow CAS rather than `bind_external_id`,
+/// whose history-split would manufacture a phantom conversation for the
+/// old spelling. Claude `/clear` is a real new transcript file of the
+/// SAME conversation; passing the outgoing id as `continues` advances
+/// in place instead of splitting a sidebar clone.
+pub async fn adopt_resolved_external_id(
+    conn: &sea_orm::DatabaseConnection,
+    summary: &mut DbConversationSummary,
+    new_ext_id: String,
+) {
+    let conversation_id = summary.id;
+    if matches!(summary.agent_type, AgentType::ClaudeCode) {
+        let continues: Vec<String> = summary.external_id.iter().cloned().collect();
+        // Refused when another row already holds the successor — the
+        // rollover's own file can have been imported as its own
+        // conversation. The summary must then keep the id this row
+        // actually owns: handing the caller an id it does not hold is
+        // what sends the next prompt into the HOLDER's transcript while
+        // every event names this row (see `bind_external_id`).
+        match conversation_service::bind_external_id(
+            conn,
+            conversation_id,
+            &new_ext_id,
+            &continues,
+        )
+        .await
+        {
+            Ok(_) => summary.external_id = Some(new_ext_id),
+            Err(e) => {
+                tracing::warn!(
+                    target: "codeg_lib::commands::conversations",
+                    conversation_id,
+                    to_session = %new_ext_id,
+                    error = %e,
+                    "[conversations] could not follow the transcript rollover; \
+                     keeping the id this row holds"
+                );
+            }
+        }
+    } else {
+        let _ = conversation_service::renormalize_external_id_alias(
+            conn,
+            conversation_id,
+            summary.external_id.as_deref(),
+            new_ext_id.clone(),
+        )
+        .await;
+        summary.external_id = Some(new_ext_id);
+    }
+}
+
 /// Core logic for loading a folder conversation with full OpenClaw fallback.
 /// Shared by both the Tauri command and the web handler.
 ///
@@ -370,14 +494,6 @@ pub async fn get_folder_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     conversation_id: i32,
 ) -> Result<(DbConversationDetail, Option<String>), AppCommandError> {
-    get_folder_conversation_with_text(conn, conversation_id, CodexText::Display).await
-}
-
-pub async fn get_folder_conversation_with_text(
-    conn: &sea_orm::DatabaseConnection,
-    conversation_id: i32,
-    text: CodexText,
-) -> Result<(DbConversationDetail, Option<String>), AppCommandError> {
     let summary = conversation_service::get_by_id(conn, conversation_id)
         .await
         .map_err(AppCommandError::from)?;
@@ -386,26 +502,13 @@ pub async fn get_folder_conversation_with_text(
         if let Some(ref ext_id) = summary.external_id {
         let at = summary.agent_type;
         let eid = ext_id.clone();
-        let db_created_at = summary.created_at;
-        // Prefer the recorded origin cwd (set when a removed task worktree's
-        // conversations were re-parented, or the user moved the conversation to
-        // another project) over the current folder's path — the
-        // session file still carries the ORIGINAL cwd, so matching on the new
-        // parent folder would never find it.
-        let folder_path_for_fallback = match summary.origin_cwd.clone() {
-            Some(cwd) => Some(cwd),
-            None => folder_service::get_folder_by_id(conn, summary.folder_id)
-                .await
-                .ok()
-                .flatten()
-                .map(|f| f.path),
-        };
+        let fallback = SessionFallback::for_summary(conn, &summary).await;
         // The session file is wherever the agent's launch environment put it:
         // a `CLAUDE_CONFIG_DIR`/`CODEX_HOME`/… in its settings moves it out of
         // the default directory codeg's own environment names.
         let agent_env = agent_setting_service::load_agent_env(conn, at).await;
         tokio::task::spawn_blocking(move || -> Result<_, AppCommandError> {
-            let parser = crate::parsers::build_agent_parser_with_text(at, &agent_env, text);
+            let parser = crate::parsers::build_agent_parser(at, &agent_env);
             match parser.get_conversation(&eid) {
                 Ok(d) => {
                     // Claude `/clear` (and similar on-disk id changes) make
@@ -422,47 +525,16 @@ pub async fn get_folder_conversation_with_text(
                     ))
                 }
                 Err(crate::parsers::ParseError::ConversationNotFound(_)) => {
-                    // The external_id may no longer match any local file —
-                    // e.g. an ACP session UUID (OpenClaw, Cline) or a stale
-                    // ID after session/new fallback overwrote the original
-                    // (Gemini CLI).  Fall back to matching by folder_path
-                    // and started_at from the parsed conversation list.
-                    if matches!(
-                        at,
-                        AgentType::OpenClaw | AgentType::Cline | AgentType::Gemini
-                    ) {
-                        if let Ok(all) = parser.list_conversations() {
-                            // Filter by folder_path first, then find the closest
-                            // started_at match within 300 seconds of db_created_at.
-                            let matched = all
-                                .into_iter()
-                                .filter(|c| {
-                                    c.folder_path
-                                        .as_ref()
-                                        .zip(folder_path_for_fallback.as_ref())
-                                        .is_some_and(|(a, b)| path_eq_for_matching(a, b))
-                                })
-                                .min_by_key(|c| {
-                                    (c.started_at - db_created_at).num_seconds().unsigned_abs()
-                                })
-                                .filter(|c| {
-                                    let diff =
-                                        (c.started_at - db_created_at).num_seconds().unsigned_abs();
-                                    diff < 300
-                                });
-                            if let Some(conv) = matched {
-                                let new_ext_id = conv.id.clone();
-                                if let Ok(d) = parser.get_conversation(&new_ext_id) {
-                                    return Ok((
-                                        d.turns,
-                                        d.session_stats,
-                                        Some(new_ext_id),
-                                        d.summary.title,
-                                        d.summary.model,
-                                        d.transcript_watermark,
-                                    ));
-                                }
-                            }
+                    if let Some(new_ext_id) = fallback.find(&*parser) {
+                        if let Ok(d) = parser.get_conversation(&new_ext_id) {
+                            return Ok((
+                                d.turns,
+                                d.session_stats,
+                                Some(new_ext_id),
+                                d.summary.title,
+                                d.summary.model,
+                                d.transcript_watermark,
+                            ));
                         }
                     }
                     Ok((vec![], None, None, None, None, None))
@@ -481,57 +553,9 @@ pub async fn get_folder_conversation_with_text(
         (vec![], None, None, None, None, None)
     };
 
-    // If we resolved a different external_id (e.g. ACP UUID → parser branch ID,
-    // or a Claude `/clear` transcript rollover), update the database so future
-    // lookups are direct. Also patch the summary this call returns so the
-    // caller reconnects with the id that actually has the turns.
-    //
-    // Gemini/Cline is an ALIAS normalization — both ids denote the same
-    // session — so it uses the narrow CAS rather than `bind_external_id`,
-    // whose history-split would manufacture a phantom conversation for the
-    // old spelling. Claude `/clear` is a real new transcript file of the
-    // SAME conversation; passing the outgoing id as `continues` advances
-    // in place instead of splitting a sidebar clone.
     let mut summary = summary;
     if let Some(new_ext_id) = resolved_ext_id {
-        if matches!(summary.agent_type, AgentType::ClaudeCode) {
-            let continues: Vec<String> = summary.external_id.iter().cloned().collect();
-            // Refused when another row already holds the successor — the
-            // rollover's own file can have been imported as its own
-            // conversation. The summary must then keep the id this row
-            // actually owns: handing the caller an id it does not hold is
-            // what sends the next prompt into the HOLDER's transcript while
-            // every event names this row (see `bind_external_id`).
-            match conversation_service::bind_external_id(
-                conn,
-                conversation_id,
-                &new_ext_id,
-                &continues,
-            )
-            .await
-            {
-                Ok(_) => summary.external_id = Some(new_ext_id),
-                Err(e) => {
-                    tracing::warn!(
-                        target: "codeg_lib::commands::conversations",
-                        conversation_id,
-                        to_session = %new_ext_id,
-                        error = %e,
-                        "[conversations] could not follow the transcript rollover; \
-                         keeping the id this row holds"
-                    );
-                }
-            }
-        } else {
-            let _ = conversation_service::renormalize_external_id_alias(
-                conn,
-                conversation_id,
-                summary.external_id.as_deref(),
-                new_ext_id.clone(),
-            )
-            .await;
-            summary.external_id = Some(new_ext_id);
-        }
+        adopt_resolved_external_id(conn, &mut summary, new_ext_id).await;
     }
     summary.message_count = crate::parsers::message_turn_count(&turns);
     // The transcript is the richer source for the session's model. Codex is
@@ -763,6 +787,24 @@ pub async fn create_conversation_core_from(
     title: Option<String>,
     origin: Option<codeg_extension::hooks::Origin>,
 ) -> Result<i32, AppCommandError> {
+    create_conversation_core_on(conn, folder_id, agent_type, None, title, origin).await
+}
+
+/// [`create_conversation_core_from`] for a conversation whose connection runs
+/// on a known account: `agent_instance` (one of `agent_type`'s; `None` is the
+/// default one) is written in the same insert as the row, before any client
+/// is told of it. A later connect or first prompt only checks it. An account
+/// of another agent is refused before anything is written.
+#[codeg_macros::boxed_async]
+pub async fn create_conversation_core_on(
+    conn: &sea_orm::DatabaseConnection,
+    folder_id: i32,
+    agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
+    title: Option<String>,
+    origin: Option<codeg_extension::hooks::Origin>,
+) -> Result<i32, AppCommandError> {
+    ensure_instance_of(agent_type, agent_instance)?;
     let git_branch = if let Some(folder) = folder_service::get_folder_by_id(conn, folder_id)
         .await
         .map_err(AppCommandError::from)?
@@ -783,9 +825,17 @@ pub async fn create_conversation_core_from(
     )
     .await;
     let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
-    let model = conversation_service::create(conn, folder_id, agent_type, title, git_branch)
-        .await
-        .map_err(AppCommandError::from)?;
+    let model = conversation_service::create_on_instance(
+        conn,
+        folder_id,
+        agent_type,
+        agent_instance,
+        title,
+        git_branch,
+        None,
+    )
+    .await
+    .map_err(AppCommandError::from)?;
     drop(ext_title);
     emit_conversation_created(model.id, origin);
     Ok(model.id)
@@ -820,16 +870,33 @@ pub fn emit_conversation_created(
     }
 }
 
+/// Refuse `agent_instance` when it is not an account of `agent_type`: what a
+/// creator checks before it makes anything (a row, a chat's hidden folder).
+pub fn ensure_instance_of(
+    agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
+) -> Result<(), AppCommandError> {
+    if let Some(instance) = agent_instance.filter(|instance| instance.kind() != agent_type) {
+        return Err(AppCommandError::invalid_input(format!(
+            "{instance} is not an instance of {agent_type}"
+        )));
+    }
+    Ok(())
+}
+
 /// The conversation an IM chat channel starts for a task sent from a chat
 /// (`/new` and the like): [`conversation_service::create`] with the folder's
 /// recorded branch, titled through extensions' `conversation.create.before`
 /// and announced to them as `conversation.created` from
 /// [`Origin::ChatChannel`](codeg_extension::hooks::Origin::ChatChannel).
+/// Written on the account `agent_instance` its session starts on
+/// ([`conversation_service::create_on_instance`]).
 #[codeg_macros::boxed_async]
 pub async fn create_chat_channel_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
@@ -841,8 +908,16 @@ pub async fn create_chat_channel_conversation_core(
     )
     .await;
     let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
-    let model =
-        conversation_service::create(conn, folder_id, agent_type, title, git_branch).await?;
+    let model = conversation_service::create_on_instance(
+        conn,
+        folder_id,
+        agent_type,
+        agent_instance,
+        title,
+        git_branch,
+        None,
+    )
+    .await?;
     drop(ext_title);
     emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::ChatChannel));
     Ok(model)
@@ -853,11 +928,13 @@ pub async fn create_chat_channel_conversation_core(
 /// `conversation.create.before` and announced to them as
 /// `conversation.created` from
 /// [`Origin::Assistant`](codeg_extension::hooks::Origin::Assistant): each
-/// segment is a conversation of its own.
+/// segment is a conversation of its own. Written on the account
+/// `agent_instance` the assistant runs on.
 pub async fn create_personal_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
 ) -> Result<conversation::Model, DbError> {
     let ext_title = super::ext_workspace::new_conversation_title(
@@ -868,7 +945,9 @@ pub async fn create_personal_conversation_core(
     )
     .await;
     let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
-    let model = conversation_service::create_personal(conn, folder_id, agent_type, title).await?;
+    let model =
+        conversation_service::create_personal(conn, folder_id, agent_type, agent_instance, title)
+            .await?;
     drop(ext_title);
     emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::Assistant));
     Ok(model)
@@ -876,14 +955,18 @@ pub async fn create_personal_conversation_core(
 
 /// [`create_conversation_core`] for the conversation a check of a message
 /// ("is this right?") runs in: the row is created nested under
-/// `checked_conversation_id` (see [`conversation_service::create_check`]).
+/// `checked_conversation_id` (see [`conversation_service::create_check`]),
+/// on the account `agent_instance` its connection runs on (`None`: the
+/// default one), written in the insert.
 pub async fn create_check_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     checked_conversation_id: i32,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
 ) -> Result<conversation::Model, AppCommandError> {
+    ensure_instance_of(agent_type, agent_instance)?;
     let git_branch = match folder_service::get_folder_by_id(conn, folder_id)
         .await
         .map_err(AppCommandError::from)?
@@ -908,6 +991,7 @@ pub async fn create_check_conversation_core(
         checked_conversation_id,
         folder_id,
         agent_type,
+        agent_instance,
         title,
         git_branch,
     )
@@ -960,32 +1044,47 @@ pub fn create_chat_dir_core(data_dir: &std::path::Path) -> Result<String, AppCom
 /// minting a second one — keeping the connection's cwd put across the lazy
 /// create. `None` mints a fresh dir (the send-before-dir-ready fallback).
 /// `create_dir_all` is idempotent, so re-ensuring an existing dir is harmless.
+///
+/// `agent_instance`: the account the conversation's connection runs on
+/// (`None`: the default one), written in the insert.
 #[codeg_macros::boxed_async]
 pub async fn create_chat_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     data_dir: &std::path::Path,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
     existing_dir: Option<&str>,
 ) -> Result<CreateChatConversationResult, AppCommandError> {
-    create_chat_conversation_inner(conn, data_dir, agent_type, title, existing_dir, None).await
+    create_chat_conversation_inner(
+        conn,
+        data_dir,
+        agent_type,
+        agent_instance,
+        title,
+        existing_dir,
+        None,
+    )
+    .await
 }
 
 /// [`create_chat_conversation_core`] for the conversation a check of a
 /// message ("is this right?") of a chat runs in: its own hidden chat folder,
 /// the row nested under `checked_conversation_id` (see
-/// [`conversation_service::create_check`]).
+/// [`conversation_service::create_check`]), on the account `agent_instance`.
 pub async fn create_chat_check_conversation_core(
     conn: &sea_orm::DatabaseConnection,
     data_dir: &std::path::Path,
     checked_conversation_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
 ) -> Result<CreateChatConversationResult, AppCommandError> {
     create_chat_conversation_inner(
         conn,
         data_dir,
         agent_type,
+        agent_instance,
         title,
         None,
         Some(checked_conversation_id),
@@ -997,10 +1096,13 @@ async fn create_chat_conversation_inner(
     conn: &sea_orm::DatabaseConnection,
     data_dir: &std::path::Path,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
     existing_dir: Option<&str>,
     check_of: Option<i32>,
 ) -> Result<CreateChatConversationResult, AppCommandError> {
+    // An account of another agent makes nothing, not even the hidden folder.
+    ensure_instance_of(agent_type, agent_instance)?;
     // Extensions' `conversation.create.before` (plan §7.6), before anything
     // is made: a caller that goes away while the hook runs (a web request
     // dropped) leaves no hidden folder behind. No folder to show yet: the
@@ -1031,10 +1133,28 @@ async fn create_chat_conversation_inner(
     let title = super::ext_workspace::title_to_write(ext_title.as_ref(), title);
     let created = match check_of {
         Some(checked) => {
-            conversation_service::create_check(conn, checked, folder.id, agent_type, title, None)
-                .await
+            conversation_service::create_check(
+                conn,
+                checked,
+                folder.id,
+                agent_type,
+                agent_instance,
+                title,
+                None,
+            )
+            .await
         }
-        None => conversation_service::create_chat(conn, folder.id, agent_type, title, None).await,
+        None => {
+            conversation_service::create_chat(
+                conn,
+                folder.id,
+                agent_type,
+                agent_instance,
+                title,
+                None,
+            )
+            .await
+        }
     };
     let model =
         match created {
@@ -1175,6 +1295,7 @@ mod tests {
             source: None,
             assistant_name: None,
             bot_uid: None,
+            agent_instance: None,
             tag_ids: Vec::new(),
         }
     }
@@ -1742,6 +1863,7 @@ mod tests {
             parent_tool_use_id: "tu-historical".into(),
             delegation_call_id: "call-historical".into(),
             assistant: None,
+            agent_instance: None,
         };
         conversation_service::create_with_delegation(
             &db.conn,
@@ -1781,6 +1903,171 @@ mod tests {
             .expect("read back");
         assert_eq!(summary.folder_id, folder_id);
         assert_eq!(summary.agent_type, AgentType::ClaudeCode);
+    }
+
+    /// The account a new conversation's connection runs on is in the row
+    /// from its insert; one of another agent is refused and writes nothing.
+    #[tokio::test]
+    async fn create_conversation_core_on_writes_the_account_with_the_row() {
+        use sea_orm::EntityTrait;
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-conv-on-instance").await;
+        let work: AgentInstanceId = "codex@work".parse().unwrap();
+        let column = |id: i32| {
+            let conn = db.conn.clone();
+            async move {
+                conversation::Entity::find_by_id(id)
+                    .one(&conn)
+                    .await
+                    .expect("read")
+                    .expect("row")
+                    .agent_instance
+            }
+        };
+
+        let on_work = create_conversation_core_on(
+            &db.conn,
+            folder_id,
+            AgentType::Codex,
+            Some(&work),
+            None,
+            None,
+        )
+        .await
+        .expect("create on work");
+        assert_eq!(column(on_work).await.as_deref(), Some("codex@work"));
+        let on_default =
+            create_conversation_core_on(&db.conn, folder_id, AgentType::Codex, None, None, None)
+                .await
+                .expect("create on default");
+        assert_eq!(column(on_default).await, None);
+
+        let refused = create_conversation_core_on(
+            &db.conn,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some(&work),
+            None,
+            None,
+        )
+        .await
+        .expect_err("an account of another agent");
+        assert!(matches!(
+            refused.code,
+            crate::app_error::AppErrorCode::InvalidInput
+        ));
+        assert_eq!(
+            conversation::Entity::find()
+                .all(&db.conn)
+                .await
+                .expect("list")
+                .len(),
+            2
+        );
+    }
+
+    /// The creators an assistant's dispatch uses besides the plain one — a
+    /// check, a chat, a chat's check — write its account in the insert too,
+    /// so an extension prompting the row the moment it hears of it finds the
+    /// account there. One of another agent makes nothing, not even a chat's
+    /// hidden folder.
+    #[tokio::test]
+    async fn check_and_chat_conversations_are_written_with_their_account() {
+        use crate::db::entities::folder;
+        use sea_orm::EntityTrait;
+        let db = fresh_in_memory_db().await;
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let folder_id = seed_folder(&db, "/tmp/codeg-conv-check-on-instance").await;
+        let work: AgentInstanceId = "codex@work".parse().unwrap();
+        let column = |id: i32| {
+            let conn = db.conn.clone();
+            async move {
+                conversation::Entity::find_by_id(id)
+                    .one(&conn)
+                    .await
+                    .expect("read")
+                    .expect("row")
+                    .agent_instance
+            }
+        };
+        let main = create_conversation_core(&db.conn, folder_id, AgentType::Codex, None)
+            .await
+            .expect("main");
+
+        let check = create_check_conversation_core(
+            &db.conn,
+            main,
+            folder_id,
+            AgentType::Codex,
+            Some(&work),
+            None,
+        )
+        .await
+        .expect("check");
+        assert_eq!(check.agent_instance.as_deref(), Some("codex@work"));
+        let chat = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            Some(&work),
+            None,
+            None,
+        )
+        .await
+        .expect("chat");
+        assert_eq!(column(chat.conversation_id).await.as_deref(), Some("codex@work"));
+        let chat_check = create_chat_check_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            main,
+            AgentType::Codex,
+            Some(&work),
+            None,
+        )
+        .await
+        .expect("chat check");
+        assert_eq!(
+            column(chat_check.conversation_id).await.as_deref(),
+            Some("codex@work")
+        );
+        let plain = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("plain chat");
+        assert_eq!(column(plain.conversation_id).await, None);
+
+        let folders = || {
+            let conn = db.conn.clone();
+            async move { folder::Entity::find().all(&conn).await.expect("folders").len() }
+        };
+        let before = folders().await;
+        assert!(create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::ClaudeCode,
+            Some(&work),
+            None,
+            None,
+        )
+        .await
+        .is_err());
+        assert!(create_check_conversation_core(
+            &db.conn,
+            main,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some(&work),
+            None,
+        )
+        .await
+        .is_err());
+        assert_eq!(folders().await, before);
     }
 
     #[tokio::test]
@@ -1855,6 +2142,7 @@ mod tests {
             &db.conn,
             data_dir.path(),
             AgentType::ClaudeCode,
+            None,
             None,
             Some(prepared.as_str()),
         )
@@ -2007,6 +2295,7 @@ mod tests {
                 parent_tool_use_id: "tu-1".into(),
                 delegation_call_id: "call-1".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -2075,10 +2364,16 @@ mod tests {
 
         let db = fresh_in_memory_db().await;
         let data_dir = tempfile::tempdir().expect("tempdir");
-        let created =
-            create_chat_conversation_core(&db.conn, data_dir.path(), AgentType::Codex, None, None)
-                .await
-                .expect("create chat conversation");
+        let created = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("create chat conversation");
         let (broadcaster, emitter) = sync_test_emitter();
         let mut rx = broadcaster.subscribe();
         let (recorder, _guard) = capture::record();
@@ -2130,6 +2425,7 @@ mod tests {
             &db.conn,
             folder_id,
             AgentType::ClaudeCode,
+            None,
             Some("fix the build".into()),
             Some("main".into()),
         )
@@ -2141,6 +2437,7 @@ mod tests {
             &db.conn,
             folder_id,
             AgentType::Codex,
+            None,
             Some("Personal agent · 1".into()),
         )
         .await
@@ -2283,6 +2580,7 @@ mod tests {
             &db.conn,
             folder_id,
             AgentType::ClaudeCode,
+            None,
             Some("fix the build".into()),
             Some("main".into()),
         )
@@ -2314,6 +2612,7 @@ mod tests {
             &db.conn,
             folder_id,
             AgentType::Codex,
+            None,
             Some("Personal agent · 1".into()),
         )
         .await
@@ -2357,6 +2656,7 @@ mod tests {
             checked,
             folder_id,
             AgentType::Codex,
+            None,
             Some("check".into()),
         )
         .await
@@ -2383,6 +2683,7 @@ mod tests {
             &db.conn,
             data_dir.path(),
             AgentType::ClaudeCode,
+            None,
             Some("hello".into()),
             None,
         )
@@ -2408,6 +2709,7 @@ mod tests {
             &db.conn,
             data_dir.path(),
             AgentType::ClaudeCode,
+            None,
             Some("chat".into()),
             None,
         )
@@ -2420,6 +2722,7 @@ mod tests {
             data_dir.path(),
             chat.conversation_id,
             AgentType::Codex,
+            None,
             Some("check".into()),
         )
         .await
@@ -2468,6 +2771,7 @@ mod tests {
                 &db.conn,
                 folder_id,
                 AgentType::ClaudeCode,
+                None,
                 Some("channel".into()),
                 None,
             )
@@ -2478,6 +2782,7 @@ mod tests {
                 &db.conn,
                 folder_id,
                 AgentType::ClaudeCode,
+                None,
                 Some("segment".into()),
             )
             .await
@@ -2488,6 +2793,7 @@ mod tests {
                 button,
                 folder_id,
                 AgentType::ClaudeCode,
+                None,
                 Some("check".into()),
             )
             .await
@@ -2497,6 +2803,7 @@ mod tests {
                 &db.conn,
                 data_dir.path(),
                 AgentType::ClaudeCode,
+                None,
                 Some("chat".into()),
                 None,
             )
@@ -2511,6 +2818,7 @@ mod tests {
                 data_dir.path(),
                 chat.conversation_id,
                 AgentType::ClaudeCode,
+                None,
                 Some("chat check".into()),
             )
             .await

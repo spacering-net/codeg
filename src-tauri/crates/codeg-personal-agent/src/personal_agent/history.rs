@@ -279,7 +279,7 @@ fn task_doc(t: &work_task::Model, bot: Option<i32>) -> Vec<NewDoc> {
         agent_type: config
             .get("agent_type")
             .and_then(Value::as_str)
-            .map(str::to_string),
+            .map(|pick| crate::db::service::work_task_service::agent_pick_kind(pick).to_string()),
         title: Some(t.title.clone()),
         body,
         weight: 2,

@@ -814,8 +814,53 @@
     "selectLeftMcp": "请选择左侧 MCP。"
   },
   "AcpAgentSettings": {
-    "title": "Agent SDK管理",
-    "description": "管理各 Agent 的 SDK 连接、启用状态、环境变量、配置与版本预检。",
+    "title": "Agent",
+    "description": "设置各 Agent：状态、账号、模型供应商、默认值与配置。",
+    "setUpAgents": "设置 Agent",
+    "sections": {
+      "overview": "概览",
+      "accounts": "账号",
+      "provider": "模型供应商",
+      "defaults": "新会话默认值",
+      "instructions": "指令",
+      "tools": "MCP 与工具",
+      "trust": "信任记录",
+      "advanced": "高级"
+    },
+    "providerSection": {
+      "cannotBind": "{name} 不能使用在 Codeg 中设置的模型供应商。"
+    },
+    "defaultsSection": {
+      "hint": "新会话以此开始，已在运行的会话不受影响。"
+    },
+    "saveBar": {
+      "save": "保存更改",
+      "discard": "放弃更改",
+      "unsaved": "有未保存的更改",
+      "unsavedAgent": "{name} 有未保存的更改",
+      "leaveTitle": "保存对 {name} 的更改？",
+      "leaveDescription": "这些更改还没有保存。可以保存、放弃，或留在这个 Agent。",
+      "leaveCancel": "留下",
+      "leaveDiscard": "放弃",
+      "leaveSave": "保存并继续"
+    },
+    "readiness": {
+      "status": {
+        "ready": "就绪",
+        "checking": "检测中",
+        "installing": "安装中",
+        "installFailed": "安装失败",
+        "needsSignIn": "需要登录",
+        "tooOld": "版本过旧",
+        "needsRuntime": "需要 Node.js",
+        "notInstalled": "未安装",
+        "disabled": "已关闭",
+        "broken": "不可用",
+        "unknown": "无法启动",
+        "unchecked": "未检测"
+      },
+      "fixAria": "{fix}：{name}"
+    },
     "loadingAgents": "加载 Agent 列表中...",
     "agentList": "Agent 列表",
     "emptyNoAgent": "暂无可用 Agent。",
@@ -826,19 +871,16 @@
       "hint": "该 Agent 的全局指令，保存到其全局提示词文件。",
       "placeholder": "输入全局系统提示词（Markdown 格式，如角色设定、工作原则、代码规范等）...",
       "filePath": "文件路径",
-      "unsaved": "有未保存的更改",
-      "discard": "放弃更改",
       "copyPath": "复制文件路径",
       "pathCopied": "已复制文件路径"
     },
     "hostTools": {
       "label": "由 Agent 自行处理文件与命令",
-      "description": "文件与终端操作使用 Agent 自身的权限。codeg 不提供沙箱，并会关闭委托。请仅在 Agent 已配置沙箱时开启。"
+      "description": "文件与终端操作使用 Agent 自身的权限。codeg 不提供沙箱，并会关闭委托。请仅在 Agent 已配置沙箱时开启。",
+      "nativeDescription": "{agent} 始终自行处理文件与命令。开启后，Codeg 也不再向它提供委派工具和扩展工具，因为这些工具会在它的沙箱之外运行。"
     },
     "nativeJsonConfig": "原生 JSON 配置",
     "modelHintDefault": "留空则使用系统默认模型。",
-    "generalConfigDescriptionClaude": "快捷配置 API URL、API Key 与 Claude 模型，与原生 JSON 配置同步。",
-    "generalConfigDescriptionDefault": "配置 API URL、API Key、Model，并管理原生 JSON 配置。",
     "multiAgent": {
       "title": "多智能体协同",
       "description": "允许活跃的智能体把子任务委托给其他智能体。",
@@ -969,16 +1011,7 @@
       "uninstall": "卸载",
       "installGuide": "安装指南",
       "uninstalling": "卸载中...",
-      "saveEnvVars": "保存环境变量",
-      "saveSystemInstructions": "保存系统级提示词",
       "saving": "保存中...",
-      "saveGrokConfig": "保存 Grok 配置",
-      "saveCodexConfig": "保存 Codex 配置",
-      "saveGeminiConfig": "保存 Gemini 配置",
-      "saveOpenCodeConfig": "保存 OpenCode 配置",
-      "saveOpenClawConfig": "保存 OpenClaw 配置",
-      "saveConfigManagement": "保存配置管理",
-      "saveCurrentProvider": "保存当前 Provider",
       "showApiKey": "显示 API Key",
       "hideApiKey": "隐藏 API Key",
       "showKey": "显示 Key",
@@ -990,8 +1023,6 @@
       "deleting": "删除中...",
       "confirmDelete": "确认删除",
       "confirmUninstall": "确认卸载",
-      "saveClineConfig": "保存 Cline 配置",
-      "saveHermesConfig": "保存 Hermes 配置",
       "saveCodeBuddyConfig": "保存 CodeBuddy 配置",
       "saveKimiCodeConfig": "保存 Kimi Code 配置",
       "customInstall": "自定义安装",
@@ -1003,7 +1034,6 @@
     "status": {
       "enabled": "启用",
       "disabled": "禁用",
-      "unchecked": "未检测",
       "agentEnabledAria": "{name} 已启用",
       "agentEnabledSwitch": "{name} 启用"
     },
@@ -1012,7 +1042,6 @@
       "notRun": "尚未执行检测。"
     },
     "grok": {
-      "configDescription": "合并写入 ~/.grok/config.toml，保留其他键与注释。登录用 XAI_API_KEY 或 `grok login`。",
       "permissionModeLabel": "权限模式",
       "permissionDefault": "每次询问",
       "permissionAcceptEdits": "自动批准编辑",
@@ -1258,7 +1287,6 @@
       "sourceLabel": "连接方式"
     },
     "codex": {
-      "configDescription": "快捷配置 API URL、API Key 和模型，与 `auth.json` / `config.toml` 双向同步。",
       "authMode": "认证方式",
       "chatgptSubscription": "官网订阅",
       "chatgptSubscriptionHint": "使用 ChatGPT 官网订阅登录，无需配置 API Key",
@@ -1275,7 +1303,7 @@
       "suppressUnstableFeaturesWarningAria": "屏蔽 Codex 开发中功能警告",
       "suppressUnstableFeaturesWarningHint": "隐藏 codex 连接时的「Under-development features enabled」提示。",
       "sandboxGroupTitle": "沙箱与审批",
-      "sandboxGroupHint": "线程默认值，写入全局 ~/.codex/config.toml，codex CLI 与 IDE 共用。普通对话用输入框的预设，codex-acp 2.17.0 起 /goal 也是；2.16.1 起其中「Workspace access」与「Auto review」会沿用这里设的额外可写目录和网络访问。重开会话生效。",
+      "sandboxGroupHint": "线程默认值，写入全局 ~/.codex/config.toml，codex CLI 与 IDE 共用。输入框里选的模式优先于这里；其中「Default」与「Auto-review」会沿用这里设的额外可写目录和网络访问。重开会话生效。",
       "sandboxShadowedWarning": "config.toml 设置了 default_permissions，codex 会改用该权限配置档并忽略 sandbox_mode。删除 default_permissions 后，下面的选项才会生效。",
       "sandboxPermissionsTableWarning": "config.toml 有 [permissions] 配置档却没有 default_permissions，codex 无法启动。请在下方原始编辑器里设置 default_permissions。",
       "approvalPolicyLabel": "审批策略",
@@ -1296,9 +1324,8 @@
       "sandboxMode_read-only": "只读",
       "sandboxMode_workspace-write": "可写工作区",
       "sandboxMode_danger-full-access": "完全放开（无沙箱）",
-      "sandboxModeReadOnlyAcpWarning": "codex-acp 1.7–1.13 没有只读沙箱：codeg 会话以可写工作区运行，每一次越权仍交你审批。请升级到 codex-acp 2.0+。codex CLI 与 IDE 始终遵守只读。",
       "sandboxModeHint": "在 Windows 上，未开启 codex 的实验性 Windows 沙箱时，可写工作区会被降级为只读。",
-      "sandboxModeSeedsPresetHint": "同时决定会话的初始审批预设，因此也影响普通对话：只读 →「Read-only」。审批策略为 never 时：完全访问 →「Full access」，可写工作区 →「Auto review」（由模型筛选，只转给你它判定不安全的越权）。其他策略下两者 →「Workspace access」（每次越权都交你审批；codex-acp 2.0 之前为「Auto review」）。未设置 sandbox_mode →「Auto review」；codex-acp 2.16.1 起改为 codex 为工作区解析出的权限（项目的 .codex/config.toml 也可设置），都没设则「Auto review」。输入框的预设始终优先。",
+      "sandboxModeSeedsPresetHint": "同时决定会话的初始模式，因此也影响普通对话：只读 →「Read Only」，可写工作区 →「Default」（approvals_reviewer 为 auto_review 时是「Auto-review」），完全访问 →「Full Access」。未设置时用 codex 为工作区解析出的权限。输入框里选的模式始终优先。",
       "writableRootsLabel": "额外可写目录",
       "writableRootsHint": "每行一个绝对路径，作为工作目录之外的额外可写位置。",
       "sandboxRootsRelativeError": "必须是绝对路径 — codex 会把相对路径解析到 ~/.codex 下：{path}",
@@ -1346,8 +1373,6 @@
       }
     },
     "openCode": {
-      "configManagement": "OpenCode 配置管理",
-      "configDescription": "管理 OpenCode 2 的配置与凭证库，与下方原生 JSON 双向同步。",
       "providerManagement": "Provider 管理",
       "providerCount": "共 {count} 个",
       "emptyProvider": "还没有自定义 Provider。点击「添加自定义 Provider」创建。",
@@ -1513,8 +1538,6 @@
       "sessionKeyHint": "可选。指定 Gateway Session Key，留空则自动分配隔离会话。"
     },
     "hermes": {
-      "configManagement": "Hermes 配置",
-      "configDescription": "选择供应商，再设置 API 密钥和模型；codeg 会写入 ~/.hermes/.env 和 config.yaml。",
       "providerLabel": "供应商",
       "providerHint": "决定 Hermes 使用的 API 密钥变量和 model.provider。OAuth 供应商请用下方终端设置。",
       "groupApiKey": "API 密钥提供商",
@@ -1533,8 +1556,7 @@
       "copyCommand": "复制命令",
       "commandCopied": "命令已复制到剪贴板",
       "advancedTitle": "高级：编辑 config.yaml",
-      "rawConfigHint": "直接编辑 ~/.hermes/config.yaml。在此保存将原样覆盖该文件。",
-      "saveRawConfig": "保存 config.yaml"
+      "rawConfigHint": "直接编辑 ~/.hermes/config.yaml。在此保存将原样覆盖该文件。"
     },
     "codebuddy": {
       "configManagement": "CodeBuddy 配置",
@@ -1664,7 +1686,7 @@
       "gatewayDiscoveryAria": "让 Claude Code 列出网关的 Claude 模型",
       "gatewayDiscoveryHint": "Claude 向 API 地址查询，保留含 “claude” 或 “anthropic” 的模型 ID。",
       "thinkingSummaries": "显示 Claude 的思考摘要",
-      "thinkingSummariesHint": "不额外消耗 token，需要 claude-agent-acp 0.99.0 或更高版本。"
+      "thinkingSummariesHint": "不额外消耗 token。"
     },
     "dialogs": {
       "confirmDeleteProvider": "确认删除 Provider {providerId}？",
@@ -1719,8 +1741,6 @@
       "saveGeminiFailed": "保存 Gemini 配置失败",
       "providerDeleted": "Provider {providerId} 已删除",
       "providerDeleteFailed": "删除 Provider {providerId} 失败",
-      "providerSaved": "Provider {providerId} 保存成功",
-      "saveProviderFailed": "保存 Provider {providerId} 失败",
       "openCodeConfigSynced": "OpenCode 配置与认证 JSON 已同步保存。",
       "openCodeSaved": "OpenCode 配置已保存",
       "saveOpenCodeFailed": "保存 OpenCode 配置失败",
@@ -1751,11 +1771,6 @@
       "savePiFailed": "保存 Pi 配置失败",
       "piRuntimeSaved": "Pi 运行时已保存",
       "savePiRuntimeFailed": "保存 Pi 运行时失败",
-      "piBinaryInstalled": "pi 已安装",
-      "piBinaryInstallFailed": "pi 安装失败",
-      "piBinaryUninstalled": "pi 已卸载",
-      "piBinaryUninstallFailed": "pi 卸载失败",
-      "savePiTrustFailed": "保存工作区信任失败",
       "qoderSaved": "Qoder 配置已保存",
       "saveQoderConfigFailed": "保存 Qoder 配置失败",
       "antigravitySaved": "已保存 Antigravity 配置",
@@ -1768,9 +1783,6 @@
       "saveCommandCodeFailed": "保存 Command Code 配置失败",
       "systemAgentAlreadyLatest": "{name} 已是最新版本（{version}）"
     },
-    "distribution": {
-      "system": "官方安装"
-    },
     "version": {
       "statusLabel": "版本状态",
       "notInstalled": "未安装",
@@ -1780,6 +1792,7 @@
       "localInstalled": "{versionText}。已安装。",
       "systemInstalled": "{versionText}。由官方安装程序管理，Codeg 直接启动。",
       "systemInstalledUpdatable": "{versionText}。官方安装；「升级」会运行其自带更新程序。",
+      "ownInstall": "{versionText}。使用你自己安装的 {path}，Codeg 直接启动它。",
       "systemMissing": "本机未找到。请用官方安装程序安装后再刷新。",
       "platformUnsupported": "{versionText}。当前平台不支持该 Agent。",
       "uvxNotReady": "{versionText}。未安装 uv，请在下方 uv 预检项中安装。",
@@ -1792,14 +1805,8 @@
       "unreviewedAvailable": "{versionText}。有未经审查的更新版本。"
     },
     "adapter": {
-      "label": "ACP 适配器",
-      "badge": "ACP 适配器",
-      "badgeHint": "Codeg 安装的是 ACP 适配器包，不是厂商 CLI；两者独立，配置共享。",
-      "learnMore": "了解详情",
-      "missingWithNative": "已检测到 {nativeLabel}：{nativePath}，但它不支持 ACP，Codeg 需要适配器 {adapterPackage}。它不会改动 {nativeCmd}，并共用 {configDir} 的登录和配置。点击下方安装。",
-      "missing": "{nativeLabel} 不支持 ACP，Codeg 需要适配器 {adapterPackage}。它自带运行时，无需 {nativeCmd}；已安装则两者使用 {configDir} 中相同的登录与设置。点击下方安装。",
-      "readyWithNative": "适配器 {adapterCmd} 已安装；Codeg 启动的是它，而非你的 {nativeCmd}（{nativePath}）。两者使用 {configDir} 中相同的登录与设置。",
-      "ready": "适配器 {adapterCmd} 已安装，Codeg 启动的就是它。无需 {nativeLabel}；若安装，两者共用 {configDir}。"
+      "label": "适配器",
+      "learnMore": "了解详情"
     },
     "cline": {
       "configDescription": "Cline API 提供商和凭证，保存到 ~/.cline/data/。",
@@ -1835,7 +1842,7 @@
     },
     "pi": {
       "configManagement": "Pi 配置",
-      "configDescription": "Pi 使用模型提供方的 API Key 鉴权，Key 存于 ~/.pi/agent/auth.json。",
+      "configDescription": "在终端运行 pi auth login 登录，或在此保存模型提供方的 API Key。两者都存于 ~/.pi/agent/auth.json。",
       "providerLabel": "提供方",
       "modelLabel": "模型",
       "thinkingLabel": "思考",
@@ -1854,22 +1861,10 @@
       "saveConfig": "保存 Pi 配置",
       "providerModelRequired": "提供方和模型为必填",
       "runtimeTitle": "运行时",
-      "runtimeDescription": "选择运行哪个 pi。使用默认，或指向你自己的 pi 构建。",
-      "modeDefault": "默认 pi",
-      "modeDefaultHint": "内置 pi-acp + PATH 上的 pi。安装：npm install -g @earendil-works/pi-coding-agent",
-      "modeCustom": "自定义 pi",
-      "modeCustomHint": "运行你自己的 pi 构建、安装或包装脚本。",
-      "commandLabel": "pi 命令或路径",
-      "commandHint": "请使用绝对路径或 PATH 中的命令名。",
-      "relativeCommandPath": "请使用 Pi 命令的绝对路径或 PATH 中的命令名。",
+      "runtimeDescription": "pi 存放配置和会话的位置。留空则使用 pi 自己的默认目录。",
       "relativeAgentDir": "请使用 Pi agent 目录的绝对路径或 ~/...；相对目录会因工作区不同而变化。",
-      "commandNotFound": "未找到命令",
-      "validate": "验证",
-      "advanced": "高级",
       "configDirLabel": "配置目录 (PI_CODING_AGENT_DIR)",
       "sessionDirLabel": "会话目录 (PI_CODING_AGENT_SESSION_DIR)",
-      "flagsHint": "pi-acp 不转发自定义 pi 参数（--approve、-e 等）——请将命令指向包装脚本。",
-      "customIncomplete": "请输入 pi 命令以保存",
       "saveRuntime": "保存运行时",
       "providerPlaceholder": "选择提供方",
       "customProvider": "自定义提供方…",
@@ -1878,23 +1873,8 @@
       "baseUrlLabel": "接口地址（Base URL）",
       "customProviderHint": "在 models.json 中为你的接口地址添加提供方。多数自托管或代理服务用 openai-completions。",
       "baseUrlRequired": "接口地址（Base URL）为必填项",
-      "binaryTitle": "pi 二进制 (pi-coding-agent)",
-      "binaryDescription": "pi-acp 运行的 pi 二进制。可在此安装，或在下方使用你自己的构建。",
-      "binaryInstalled": "已安装",
-      "binaryMissing": "未安装",
-      "binaryChecking": "检测中…",
-      "installBinary": "安装 pi",
-      "installing": "安装中…",
-      "recheck": "重新检测",
       "configDirSkillsNote": "使用自定义配置目录时，驾驭工程中的技能、专家与办公工具不生效；请在该目录中管理技能。",
       "dirHistoryNote": "这两个目录只对 pi 生效；写入自定义目录的会话不会出现在 codeg 历史会话中。",
-      "projectTrustTitle": "项目信任",
-      "projectTrustDescription": "允许 pi 加载项目文件的目录。信任后，该仓库的 .pi/extensions 会在 pi 启动时执行代码——含子目录及终端中运行的 pi。",
-      "projectTrustLoading": "加载中…",
-      "projectTrustEmpty": "尚未对任何目录做出决定。",
-      "projectTrustTrusted": "已信任",
-      "projectTrustDenied": "不信任",
-      "projectTrustRevoke": "撤销",
       "reasoningTitle": "推理",
       "reasoningEnableLabel": "启用",
       "reasoningDescription": "只有模型声明了推理能力，pi 才发送推理强度；否则所有档位都被压回 Off。",
@@ -1909,8 +1889,7 @@
       "levelClamped": "{model} 不提供「{level}」，Pi 会以「{effective}」运行它；提供「{level}」的模型仍按「{level}」运行。",
       "modelNotListed": "Pi 没有在该提供方下列出此模型。请检查模型 ID——Pi 只列出已配置 API 密钥或已登录的提供方。",
       "catalogUnavailable": "无法向 Pi 查询此模型提供哪些思考档位。",
-      "configLoadFailed": "无法读取 Pi 的设置：{message}",
-      "runtimeTooOld": "此 Pi 版本过旧：Codeg 需要 Pi {min} 或更新版本。请先更新 Pi。"
+      "configLoadFailed": "无法读取 Pi 的设置：{message}"
     },
     "addCustomAgent": "添加自定义智能体",
     "addCustomAgentHint": "从公开 ACP 注册表选择兼容 ACP 的智能体，或粘贴其注册表信息。",
@@ -1927,17 +1906,17 @@
     "customAgentIdLabel": "注册表 ID",
     "customAgentNameLabel": "显示名称",
     "customAgentVersionLabel": "版本",
-    "customAgentSpecLabel": "分发信息（JSON）",
-    "customAgentSpecHint": "ACP 注册表 distribution 格式（npx、uvx、binary），也可整条粘贴注册表条目。npx/uvx 的可执行文件若与按包名推导的默认值不同，请设置 cmd；binary 按平台键区分（本机 {platform}），cmd 为压缩包内路径，sha256 可选。",
+    "customAgentSpecLabel": "启动设置（JSON）",
+    "customAgentSpecHint": "Codeg 启动该智能体的方式：npx、uvx 或 binary，按 ACP 注册表的格式填写，也可整条粘贴注册表条目。npx/uvx 的可执行文件若与按包名推导的默认值不同，请设置 cmd；binary 按平台键区分（本机 {platform}），cmd 为压缩包内路径，sha256 可选。",
     "customAgentTemplateLabel": "模板",
     "customAgentKindLabel": "启动方式",
     "customAgentInvalidJson": "不是合法的 JSON",
-    "customAgentNoDistribution": "未找到 npx、uvx 或 binary 分发方式",
+    "customAgentNoDistribution": "未找到 npx、uvx 或 binary 启动方式",
     "customAgentCancel": "取消",
     "customAgentSave": "添加智能体",
     "customAgentSaveChanges": "保存修改",
     "customAgentEdit": "编辑智能体",
-    "customAgentEditHint": "修改名称、图标、分发与技能；智能体 ID 不可改。",
+    "customAgentEditHint": "修改名称、图标、启动设置与技能；智能体 ID 不可改。",
     "customAgentEditNotFound": "未找到自定义智能体 {id}",
     "customAgentSaved": "已保存 {name}",
     "customAgentVersionProbeLabel": "版本查询命令（可选）",
@@ -2704,7 +2683,8 @@
         "title": "快捷操作",
         "openProject": "打开项目",
         "browserTab": "打开浏览器",
-        "showPet": "显示宠物"
+        "showPet": "显示宠物",
+        "welcome": "欢迎与初始设置"
       },
       "mcp": {
         "title": "codeg-mcp 服务",
@@ -3642,7 +3622,7 @@
           "missingConfig": "无法读取当前 Agent 配置。",
           "disabled": "{agent} 已在 Agents 管理中禁用，请先启用后再连接。",
           "unavailable": "{agent} 当前平台不可用。",
-          "sdkMissing": "{agent} SDK 尚未安装",
+          "sdkMissing": "{agent} 尚未安装",
           "adapterMissing": "{agent} 的 ACP 适配器尚未安装"
         },
         "backendErrors": {
@@ -3665,6 +3645,7 @@
           "turnFailedAuthRequired": "{agent} 需要你重新登录后才能执行本轮回复。请在设置中登录，然后重新发送这条消息。",
           "agentAuthRequired": "{agent} 无法建立会话：没有可用的登录凭据。请在 设置 → 智能体 → {agent} 中重新登录，然后重新打开该会话。",
           "agentRuntimeOutdated": "{agent} 版本过旧，无法配合当前版本的 Codeg 使用。请更新后重新打开该会话。",
+          "workspaceTrustDeclined": "{agent} 未启动：你选择了不信任此文件夹（{path}）。",
           "cursorWorkspaceTrustRequired": "{agent} 不会打开未受信任的文件夹，请先信任：{path}",
           "cursorWorkspaceTrustRequiredDetail": "信任后，{agent} 会加载该文件夹自带的 .cursor 配置（规则、MCP 服务器、CLI 设置），请只信任内容可靠的文件夹。在“全部放行 Run Everything”模式下，{agent} 会跳过此检查。",
           "grokModelSwitchIncompatibleAgent": "{agent} 无法在已有对话中切换到该模型，请新建会话以使用它。",
@@ -3675,8 +3656,7 @@
           "sessionLoadFallback": "{agent} 无法恢复之前的会话，已改为开始新会话，之前的上下文不再可用。",
           "turnFailedEmpty": "{agent} 本轮没有产生任何回复就结束了。",
           "turnFailedEmptyProtocol": "{agent} 本轮的输出 codeg 无法解析，可能是代理版本与协议不匹配。",
-          "turnFailedEmptyMetadata": "{agent} 本轮只收到状态更新（计划 / 模式 / 用量），没有收到任何回复。",
-          "turnFailedEmptyHook": "{agent} 在回复前被 hook 拦下了。"
+          "turnFailedEmptyMetadata": "{agent} 本轮只收到状态更新（计划 / 模式 / 用量），没有收到任何回复。"
         },
         "cursorTrust": {
           "trusted": "{agent} 已信任 {path}",
@@ -3686,7 +3666,6 @@
         },
         "unableReadAgentConfig": "无法读取 Agent 配置：{message}",
         "connectFailedTitle": "{agent} 连接失败",
-        "toolFallbackTitle": "工具",
         "notificationTurnComplete": "{agent} 已完成响应",
         "notificationError": "{agent} 错误：{message}",
         "notificationQuestion": "{agent} 正在等你回答",
@@ -3705,8 +3684,7 @@
           "httpStatus": "（HTTP {status}）"
         },
         "configOptionAdjusted": "{agent} 把{option}设成了 {actual}，而不是 {requested}",
-        "noticeTitle": "{agent}：{title}",
-        "pluginLoadFailedTitle": "{agent} 有 {count} 个插件加载失败"
+        "noticeTitle": "{agent}：{title}"
       },
       "connectionLifecycle": {
         "tasks": {
@@ -3815,6 +3793,26 @@
         "mentionManageAssistants": "管理助手…",
         "promptSuggestionHint": "空格填入",
         "writeWhileOffline": "可以先写，连上后再发"
+      },
+      "composerNotices": {
+        "agentStatus": "{agent}：{status}",
+        "setUp": "前往设置",
+        "trustAskAgain": "重新询问",
+        "signInForModels": "登录后可查看模型",
+        "accountOff": "这个账号已关闭。请开启它，或改选其他账号后再发送。",
+        "accountRemoved": "所选账号已删除。请改选其他账号后再发送。",
+        "lock": {
+          "afterTurn": "本轮结束后可更改",
+          "modelsLoading": "正在加载模型…",
+          "sessionStart": "在会话开始时设定",
+          "other": "当前无法更改"
+        },
+        "notSentList": "未发送的消息",
+        "notSent": "未发送",
+        "maybeNotArrived": "这条消息可能没有送达。重新发送前，请先查看会话内容。",
+        "sendAgain": "重新发送",
+        "sendAgainLater": "智能体就绪后可用",
+        "dismiss": "忽略"
       },
       "messageQueue": {
         "addToQueue": "加入队列",
@@ -3930,26 +3928,13 @@
       },
       "permissionDialog": {
         "subtitle": "Agent 请求继续当前轮次的权限。",
-        "networkRequest": "沙箱外的网络请求",
-        "networkQuestion": "允许这个连接吗？",
-        "networkHost": "主机",
         "queuedCount": "还有 {count} 项待审批",
         "kindFallbackTool": "工具",
-        "kindNetwork": "网络",
         "command": "命令",
         "cwd": "工作目录：{cwd}",
         "filesSummary": "文件：{count}",
         "moreFiles": "+{count} 个更多文件",
         "plan": "计划",
-        "allowedActions": "允许的操作",
-        "targetMode": "目标模式：{mode}",
-        "optionGrants": "各选项将授予的权限",
-        "changeScopeSession": "本次会话",
-        "changeScopeProcess": "本次运行",
-        "changeScopeUser": "保存到用户设置",
-        "changeScopeProject": "保存到项目设置",
-        "changeScopeProjectLocal": "保存到本地项目设置",
-        "changeScopePersistent": "永久保存",
         "respondFailed": "没有响应成功，请重试。"
       },
       "questionDialog": {
@@ -4007,7 +3992,6 @@
       },
       "messageList": {
         "loading": "加载中...",
-        "loadBackgroundActivity": "加载后台活动",
         "loadEarlier": "加载更早的消息",
         "loadingEarlier": "正在加载更早的消息…",
         "errorTitle": "会话加载失败",
@@ -4206,10 +4190,6 @@
       },
       "activity": {
         "oauth": {
-          "waiting": "等待 {server} 授权",
-          "reconnecting": "正在重新连接 {server}…",
-          "open": "在系统浏览器中打开授权",
-          "verify": "重新连接后，请用真实 MCP 工具调用验证访问。打开浏览器不代表授权成功。",
           "openFailed": "无法打开浏览器，请通过授权链接重试。"
         },
         "header": {
@@ -4467,35 +4447,6 @@
         "reconnectDisabledDuringTurn": "当前回合结束后可重连",
         "dismiss": "忽略",
         "applied": "新配置已应用"
-      },
-      "piProjectTrust": {
-        "title": "该项目自带 pi 资源",
-        "description": "pi 未加载仓库自带的 .pi 文件。请查看后决定。",
-        "descriptionExecutable": "仓库自带 pi 扩展，扩展会在启动时执行代码。pi 尚未加载它们，请先查看再决定。",
-        "review": "查看…",
-        "dismiss": "忽略",
-        "dialogTitle": "信任该项目的 pi 资源？",
-        "dialogDescription": "只有在你信任该目录后，pi 才会加载仓库自带的 .pi 文件。请仅在你信任该仓库内容时才信任。",
-        "executionWarning": "扩展就是代码。信任该目录后，仓库中的扩展会在 pi 启动时以你的权限执行——早于你发送任何消息。",
-        "scopeNote": "该决定保存在 pi 的 trust.json 中，对该目录下的所有子目录同样生效，你在终端里自己运行 pi 时也会沿用。之后可在「设置 → 智能体 → Pi」中修改。",
-        "trust": "信任项目",
-        "decline": "保持不加载",
-        "disabledDuringTurn": "当前回合结束后可用",
-        "trustedToast": "已信任项目——已重连以便 pi 加载其资源",
-        "declinedToast": "项目资源保持不加载",
-        "saveFailed": "保存项目信任决定失败",
-        "grantTitle": "该项目已被信任",
-        "grantDescription": "pi 会加载该仓库自带的 .pi 文件。请查看这意味着什么。",
-        "grantInheritedDescription": "某个上级目录已被信任，因此 pi 会加载该仓库自带的 .pi 文件。请查看这意味着什么。",
-        "grantDialogTitle": "该项目的 pi 资源已被信任",
-        "grantDialogDescription": "pi 被允许加载该仓库自带的 .pi 文件。旧版本 codeg 会在你打开目录时自动授予该权限，因此你可能从未被询问过。",
-        "grantExecutionWarning": "扩展就是代码。仓库中的扩展会在 pi 启动时以你的权限执行——早于你发送任何消息。",
-        "inheritedFrom": "信任来自",
-        "revoke": "撤销信任",
-        "keepTrusted": "保持信任",
-        "revokedToast": "已撤销信任——已重连，pi 不再加载该项目的资源",
-        "trustedNoReconnect": "已信任项目——将在 pi 下次启动时生效",
-        "revokedNoReconnect": "已撤销信任——将在 pi 下次启动时生效"
       },
       "collabAgent": {
         "title": "子智能体",
@@ -5951,7 +5902,7 @@
     "export": {
       "description": "把这台设备的 codeg 数据（数据库与上传文件）打包成一个归档文件。",
       "includeExternal": "包含会话内容",
-      "includeExternalHint": "同时打包各 CLI 的会话记录（Claude、Codex、Gemini 等），体积更大。",
+      "includeExternalHint": "同时打包各 CLI 的会话记录（Claude、Codex、Gemini 等），体积更大。不包含使用独立文件夹的账号。",
       "passphrase": "口令（可选）",
       "passphrasePlaceholder": "留空则生成未加密的归档",
       "passphraseConfirm": "确认口令",
@@ -7542,7 +7493,7 @@
       "degradedReason": {
         "no_provider_list": "接口还没有应答"
       },
-      "conflict": "~/.codex 被两个不兼容的 Codex 版本共用（{versions}），请把 codex-acp 升到同一版本；自动刷新已暂停。",
+      "conflict": "~/.codex 被两个不兼容的 Codex 版本共用（{versions}），请统一为同一个 Codex 版本；自动刷新已暂停。",
       "refreshFailed": "刷新失败：{reason}",
       "refreshFailedAt": "自动刷新失败（{time}）：{reason}",
       "stillUsing": "仍在使用 {time} 检查的列表。",
@@ -7566,7 +7517,7 @@
         "duplicate_slugs": "供应商的目录里有重复的 {slugs}。",
         "no_usable_models": "没有可用模型：条目都被隐藏，或都只限 ChatGPT 登录。请至少保留一个。",
         "codex_rejected": "Codex 拒绝了这份目录：{reason}",
-        "codex_not_installed": "还没有安装 Codex，没法校验这份目录。请先安装 codex-acp。",
+        "codex_not_installed": "还没有安装 Codex，没法校验这份目录。请先安装 Codex。",
         "lock_busy": "另一个 codeg 进程正在写入 Codex 配置，请重试。",
         "lock_held": "Codex 配置被锁住了（{path}）。确认没有别的 codeg 在运行后，删除这个文件即可。",
         "repair_needed": "Codex 配置需要修复：一次中途中断的保存在 {path} 处既没法补完、也没法撤回。{fix, select, copy_back {它在那次保存之前的版本存在 {backup}，把它拷回去覆盖这个文件后重试。} remove {这个文件是那次保存新建的：删掉它后重试。} other {codeg 自己没法补完或撤回那次保存：检查一下 Codex 的配置文件，删掉 {journal}，再重新保存一次 Codex 设置。}}",
@@ -14350,9 +14301,6 @@
         },
         "saveFailed": "设置没有保存"
       },
-      "permission": {
-        "answerRefused": "这次应答没有生效"
-      },
       "panel": {
         "unavailable": "这个面板现在不可用。",
         "needsNewerCodeg": "这个面板需要更新版本的 Codeg。"
@@ -15274,6 +15222,607 @@
     "editOrder": "编辑顺序",
     "done": "完成",
     "chooseAgent": "选择一个智能体查看详情。"
+  },
+  "Onboarding": {
+    "pageTitle": "欢迎",
+    "loading": "正在加载…",
+    "loadFailed": "无法读取设置进度：{message}",
+    "saveFailed": "无法保存进度：{message}",
+    "footerHint": "这些以后都可以在“设置”中修改。",
+    "startWithoutAgent": "不设置智能体，直接开始",
+    "welcome": {
+      "title": "欢迎使用 Codeg",
+      "tagline": "一个工作区，汇聚你所有的编码智能体。",
+      "languageLabel": "语言",
+      "languageSaveFailed": "无法切换语言：{message}",
+      "getStarted": "开始设置"
+    },
+    "agents": {
+      "headingNoneReady": "设置你的智能体",
+      "headingReady": "{count, plural, other {# 个智能体已就绪}}",
+      "description": "每个智能体都会显示使用前还需要做什么。",
+      "locked": "完成上一步后继续。",
+      "setUpAll": "全部设置",
+      "stop": "停止",
+      "settingUp": "正在设置智能体…",
+      "redetect": "重新检测",
+      "loading": "正在查找智能体…",
+      "loadFailed": "无法检查智能体：{message}",
+      "featuredLabel": "推荐的智能体",
+      "detectedLabel": "找到的其他智能体",
+      "moreLabel": "更多智能体",
+      "moreAgents": "更多智能体（{count}）",
+      "addAgent": "添加智能体…",
+      "continueHint": "有智能体就绪后即可继续。",
+      "continue": "继续"
+    },
+    "history": {
+      "heading": "导入历史记录（可选）",
+      "description": "Codeg 可以读取 {sources} 的历史记录，导入你工作过的文件夹和会话。",
+      "descriptionNoSources": "Codeg 可以读取智能体的历史记录，导入你工作过的文件夹和会话。",
+      "locked": "完成上一步后继续。",
+      "lockedNoAgent": "有智能体就绪后可用。",
+      "findProjects": "查找我的项目",
+      "skip": "跳过"
+    },
+    "done": {
+      "heading": "一切就绪",
+      "locked": "完成上一步后继续。",
+      "defaultAgent": "新会话默认使用 {agent}。",
+      "changeDefault": "在设置中修改",
+      "noAgent": "还没有就绪的智能体。随时可以在“设置 → 智能体”中设置。",
+      "folderLabel": "项目文件夹（可选）",
+      "folderPlaceholder": "项目文件夹的路径",
+      "browseFolder": "选择文件夹",
+      "recentLabel": "最近的文件夹",
+      "folderHint": "开始使用后会在这个文件夹里新建会话；留空则直接进入工作区。",
+      "openFailed": "无法打开 {path}：{message}",
+      "start": "开始使用"
+    }
+  },
+  "AgentAccounts": {
+    "title": "账号",
+    "description": "让 {agent} 使用多个账号。每个账号各自登录，会话留在它开始时的账号上。",
+    "addAccount": "添加账号",
+    "listLabel": "账号",
+    "loading": "正在加载账号…",
+    "loadFailed": "无法加载账号：{error}",
+    "modesFailed": "无法加载添加账号的方式：{error}",
+    "badge": {
+      "default": "默认",
+      "off": "已关闭"
+    },
+    "mode": {
+      "default": "智能体自己的文件夹",
+      "separateFolder": "独立文件夹",
+      "shareHistory": "共享历史",
+      "preset": "预设"
+    },
+    "status": {
+      "checking": "正在检查…",
+      "signedIn": "已登录",
+      "signedOut": "未登录",
+      "signInUnknown": "登录状态未知",
+      "disabled": "已关闭",
+      "needsRepair": "共享文件夹需要修复",
+      "broken": "无法启动",
+      "unavailable": "{agent} 尚未就绪",
+      "unknown": "状态未知"
+    },
+    "color": {
+      "none": "无颜色"
+    },
+    "fields": {
+      "name": "名称",
+      "slug": "ID",
+      "color": "颜色",
+      "enabled": "启用",
+      "enabledHint": "关闭的账号不会用于新会话，也不会作为备用账号。",
+      "backup": "用作备用账号",
+      "backupHint": "其他账号达到用量上限时，会话可以在这个账号上继续。",
+      "env": "环境变量",
+      "envHint": "每行一个 KEY=VALUE，叠加在智能体自己的变量之上。保存会替换这个账号的全部变量。",
+      "envBadLines": "这些行不是 KEY=VALUE：{lines}",
+      "envLoading": "正在读取环境变量…",
+      "envLoadFailed": "无法读取这个账号的环境变量：{error}"
+    },
+    "detail": {
+      "defaultNote": "这是 {agent} 自己的账号。它的文件夹、变量和启用状态是本页上智能体的设置；这里只设置它是否作为备用账号。"
+    },
+    "actions": {
+      "save": "保存",
+      "saveEnv": "保存变量",
+      "signIn": "登录",
+      "signInAgain": "重新登录",
+      "repair": "修复共享文件夹",
+      "delete": "删除账号",
+      "cancel": "取消"
+    },
+    "add": {
+      "title": "添加 {agent} 账号",
+      "description": "起个名字，选择它如何保存登录和历史，然后登录。",
+      "namePlaceholder": "工作",
+      "slugHint": "它的 ID 将是 {id}，之后不能修改。",
+      "slugEmpty": "请输入 ID：小写字母、数字和 -。",
+      "slugInvalid": "只能使用小写字母、数字和 -（不能以 - 开头），最多 40 个字符。",
+      "slugTaken": "这个 ID 已被使用。ID 不会重复使用，账号删除后也一样。",
+      "mode": "登录与历史",
+      "modeHint": {
+        "separateFolder": "独立的登录、设置和历史，保存在自己的文件夹中。",
+        "shareHistory": "独立登录。历史和设置与另一个 {agent} 账号共享，会话可以在它们之间移动。",
+        "preset": "与另一个账号使用同一文件夹和登录，只是变量不同（例如换一个模型供应商）。"
+      },
+      "shareWith": "共享对象",
+      "presetOf": "使用文件夹",
+      "folder": "文件夹（可选）",
+      "folderPlaceholder": "留空则新建文件夹",
+      "folderHint": "运行 Codeg 的电脑上的绝对路径，按输入原样使用。已有文件夹中的内容会保留。",
+      "envHint": "可选。每行一个 KEY=VALUE，叠加在 {agent} 自己的变量之上。",
+      "saveAndSignIn": "保存并登录",
+      "save": "保存"
+    },
+    "autoSwitch": {
+      "title": "达到用量上限时自动切换账号",
+      "description": "对所有智能体生效：某个账号达到用量上限时，会话会在同一智能体的下一个备用账号上继续。"
+    },
+    "backups": {
+      "title": "备用顺序",
+      "description": "按此顺序尝试备用账号。拖动可调整顺序。",
+      "drag": "拖动排序",
+      "dragAccount": "拖动 {name} 调整顺序"
+    },
+    "delete": {
+      "title": "删除 {name}？",
+      "body": "它的会话会移到默认账号；无法移动的会话仍可打开。如果文件夹是 Codeg 为它创建的，其中的登录信息会被移除；没有会话用过的文件夹会移到 Codeg 的回收站。你自己选择的文件夹保持不变。",
+      "confirm": "删除"
+    },
+    "toasts": {
+      "added": "已添加 {name}",
+      "deleted": "账号已删除",
+      "saveFailed": "无法保存更改",
+      "repairFailed": "无法修复共享文件夹",
+      "repaired": "共享文件夹已修复。原本挡在那里的内容已保留，并以 .codeg-conflict 重命名。",
+      "orderFailed": "无法保存备用顺序"
+    }
+  },
+  "AgentReadiness": {
+    "status": {
+      "ready": "就绪",
+      "checking": "正在检查…",
+      "installing": "正在安装…",
+      "installingProgress": "正在安装… {progress}%",
+      "installFailed": "安装失败",
+      "needsSignIn": "需要登录",
+      "tooOldNeeds": "版本 {version} 过旧（需要 {min} 或更高版本）",
+      "tooOld": "版本 {version} 过旧",
+      "tooOldNoVersion": "此版本过旧",
+      "needsRuntime": "需要 Node.js",
+      "notInstalled": "未安装",
+      "disabled": "已关闭",
+      "broken": "此版本已知无法使用",
+      "unknown": "无法启动"
+    },
+    "auth": {
+      "signedIn": "已登录",
+      "signedOut": "未登录",
+      "unknown": "登录状态未知"
+    },
+    "source": {
+      "mine": "我的",
+      "codeg": "Codeg 的"
+    },
+    "fix": {
+      "enable": "启用",
+      "install": "安装",
+      "installRuntime": "安装 Node.js",
+      "useManaged": "使用 Codeg 的版本",
+      "updateMine": "更新我的版本",
+      "signIn": "登录",
+      "repairSharedFolder": "修复共享文件夹",
+      "chooseBinary": "选择已安装的程序…",
+      "useAutomatic": "自动检测"
+    },
+    "advisory": {
+      "updateAvailable": "有可用更新：{version}",
+      "heldBack": "暂缓更新到 {version}",
+      "rolledBack": "已从 {from} 回退到 {to}",
+      "credentialExpiring": "登录将于 {at} 过期"
+    },
+    "retry": "重试",
+    "copyLog": "复制日志",
+    "copyCommand": "复制命令",
+    "copied": "已复制",
+    "guide": {
+      "title": "设置一个智能体后开始",
+      "description": "还没有就绪的智能体。在下面选一个来设置。",
+      "loading": "正在查找智能体…",
+      "loadFailed": "无法检查智能体：{message}",
+      "listLabel": "智能体",
+      "redetect": "重新检测",
+      "addAgent": "添加智能体…"
+    },
+    "attention": {
+      "text": "有智能体需要处理",
+      "view": "查看",
+      "dismiss": "忽略"
+    }
+  },
+  "AgentAuth": {
+    "title": "登录 {agent}",
+    "description": "登录后，Codeg 才能用你的账号运行 {agent}。",
+    "starting": "正在开始登录…",
+    "waiting": "正在等待登录…",
+    "verifying": "正在检查登录状态…",
+    "browser": {
+      "title": "在浏览器中继续",
+      "body": "Codeg 已打开你的浏览器。在浏览器里完成登录后，此窗口会自动更新。",
+      "fallback": "浏览器没有打开？使用这个链接："
+    },
+    "deviceCode": {
+      "title": "输入此代码",
+      "body": "在任意设备上打开下面的页面并登录，按提示输入此代码。",
+      "copy": "复制代码",
+      "copied": "已复制代码"
+    },
+    "pasteCode": {
+      "title": "粘贴代码",
+      "body": "在任意设备上打开下面的页面并登录，然后把页面显示的代码粘贴到这里。",
+      "label": "登录代码",
+      "placeholder": "粘贴代码",
+      "submit": "继续"
+    },
+    "terminal": {
+      "title": "在终端中登录",
+      "body": "按下方终端里的步骤操作，完成后 Codeg 会检查登录状态。",
+      "done": "我已完成",
+      "checking": "正在检查登录状态…",
+      "notYet": "Codeg 还没有检测到登录。请先在终端里完成步骤，再试一次。",
+      "cantTell": "Codeg 无法检查这个智能体的登录状态。如果已经完成步骤，可以关闭此窗口。",
+      "checkFailed": "无法检查登录状态：{error}"
+    },
+    "unknown": {
+      "title": "无法在这里显示此登录方式",
+      "body": "当前版本的 Codeg 不认识这种登录方式。你可以关闭此窗口，用智能体自带的工具登录。"
+    },
+    "useTerminal": "改用终端",
+    "succeeded": {
+      "title": "已登录",
+      "body": "{agent} 已登录，可以关闭此窗口。"
+    },
+    "failed": {
+      "title": "登录未完成",
+      "noDetail": "智能体没有说明原因，请重试。"
+    },
+    "cancelled": {
+      "title": "登录已取消",
+      "body": "登录在完成前停止了。"
+    },
+    "done": "完成",
+    "close": "关闭",
+    "cancel": "取消",
+    "tryAgain": "重试"
+  },
+  "WorkspaceTrust": {
+    "card": {
+      "kept": "如果智能体记住你的回答，会存在 {agent} 自己的设置里，与它的终端共用。",
+      "keptUnnamed": "如果智能体记住你的回答，会存在它自己的设置里，与它的终端共用。",
+      "title": {
+        "workspace_trust": "信任此文件夹？",
+        "hooks": "信任这些钩子？",
+        "mcp_servers": "信任这些 MCP 服务器？",
+        "external_imports": "允许读取文件夹之外的这些文件？"
+      },
+      "entries": {
+        "workspace_trust": "此文件夹会运行或更改：",
+        "hooks": "会运行的钩子：",
+        "mcp_servers": "会启动的 MCP 服务器：",
+        "external_imports": "会读取的文件："
+      }
+    },
+    "records": {
+      "loading": "正在读取已保存的信任…",
+      "loadFailed": "无法读取账号：{message}",
+      "accountLoadFailed": "无法读取此账号的信任记录：{message}",
+      "retry": "重试",
+      "empty": "还没有保存的信任。{agent} 第一次打开需要信任的文件夹时会询问，并把你的回答存在它自己的设置里。",
+      "noNativeStore": "{agent} 自身不保存信任记录。",
+      "accountEmpty": "没有保存的信任。",
+      "subjects": {
+        "workspace_trust": "文件夹",
+        "hooks": "钩子",
+        "mcp_servers": "MCP 服务器",
+        "external_imports": "外部导入",
+        "tool": "工具",
+        "plan": "计划",
+        "unknown": "其他"
+      },
+      "revoke": "撤销",
+      "revokeLabel": "撤销 {path}（{subject}）",
+      "confirm": {
+        "title": "撤销这条信任？",
+        "description": "{agent} 会忘掉你对 {path} 的回答，下次需要时再询问。",
+        "cancel": "取消",
+        "confirm": "撤销",
+        "failed": "无法撤销：{message}"
+      }
+    }
+  },
+  "ConversationMove": {
+    "menuLabel": "移到其他账号…",
+    "title": "移到其他账号",
+    "intro": "选择“{title}”接下来使用的账号。",
+    "untitled": "未命名会话",
+    "current": "当前账号：{account}",
+    "accounts": "账号",
+    "noAccounts": "没有其他已启用的账号。",
+    "checkAgain": "重新检查",
+    "cancel": "取消",
+    "move": "移动",
+    "stopAndMove": "停止后台任务并移动",
+    "withdraws": "移动会撤回 {count} 个仍未回答的请求。",
+    "pickAgain": "{account} 现在不能接手此会话，请另选一个账号。",
+    "background": {
+      "stops": "仍在后台运行的任务会被停止：{tasks}"
+    },
+    "plan": {
+      "gone": "此账号已不可用。",
+      "checking": "正在检查…",
+      "resume_in_group": "完整历史会一起带过去。",
+      "transplant": "完整历史会复制一份带过去。",
+      "unknown": "无法确认能带过去多少历史。"
+    },
+    "handoff": {
+      "provider_mismatch": "会新开一个会话并附上本次对话的摘要：此账号使用的是另一个供应商。",
+      "destination_differs": "会新开一个会话并附上本次对话的摘要：此账号已有一份不同的历史。",
+      "history_unreadable": "会新开一个会话并附上本次对话的摘要：此账号读不了这段历史。",
+      "other": "会新开一个会话并附上本次对话的摘要。"
+    },
+    "refusal": {
+      "target_not_ready": "此账号还没有准备好，请到智能体设置里检查。",
+      "different_kind": "此账号属于另一个智能体。",
+      "codeg_transcript": "此智能体的会话不能在账号之间移动。",
+      "same_instance": "会话已经在此账号上。",
+      "other": "会话不能移到此账号。"
+    },
+    "ineligible": {
+      "turn_running": "智能体还在工作，请先停止或等它完成。",
+      "pending_requests": "智能体在等你回答，请先回答。",
+      "background_work": "仍有任务在后台运行：{tasks}",
+      "delegated_child": "此会话由另一个会话发起，只能留在原账号上。",
+      "pinned": "此会话已设为留在当前账号。",
+      "archived": "此会话已删除。",
+      "other": "此会话现在不能移动。"
+    },
+    "stay": {
+      "hint": "{account} 达到用量上限时，此会话不会切换到其他账号。手动移动会话会关闭此项。",
+      "failed": "无法读取或更改此设置：{message}"
+    },
+    "error": {
+      "stale": "会话在此期间有了新进展，请重试。",
+      "failed": "移动失败：{message}"
+    },
+    "toast": {
+      "moved": "会话现在使用 {account}",
+      "pending": "你的下一条消息会在 {account} 上继续",
+      "stopped": "已停止：{tasks}",
+      "withdrawn": "已撤回 {count} 个请求"
+    }
+  },
+  "UsageLimitRelay": {
+    "cardLabel": "用量上限",
+    "hit": {
+      "five_hour": "{account} 已达 5 小时上限",
+      "weekly": "{account} 已达每周上限",
+      "monthly": "{account} 已达每月上限",
+      "other": "{account} 已达用量上限",
+      "credits": "{account} 的额度已用完",
+      "not_entitled": "{account} 的套餐不包含此项"
+    },
+    "hitModel": {
+      "five_hour": "{account} 的 {model} 已达 5 小时上限",
+      "weekly": "{account} 的 {model} 已达每周上限",
+      "monthly": "{account} 的 {model} 已达每月上限",
+      "other": "{account} 的 {model} 已达用量上限",
+      "credits": "{account} 的 {model} 额度已用完",
+      "not_entitled": "{account} 的套餐不包含 {model}"
+    },
+    "hitResets": "{hit}（{time} 重置）",
+    "switchAndContinue": "切换到 {account} 并继续",
+    "continuing": "正在切换账号…",
+    "otherAccounts": "其他账号…",
+    "stay": "留在此账号",
+    "noneReady": "其他账号现在都不能接手此会话。",
+    "gone": "会话之后有了新进展，不能再从这里继续这一轮。",
+    "pending": "你的下一条消息会在 {account} 上继续，并附上本次对话的摘要。",
+    "switched": "{hit}。此会话在 {to} 上继续。",
+    "switchedModel": "{hit}。此会话在 {to} 上使用 {model} 继续。",
+    "notSwitched": {
+      "allExhaustedReset": "未切换账号：所有账号都已达用量上限，最早 {time} 重置。",
+      "noModelNamed": "未切换账号：没有其他账号提供 {model}。",
+      "maxTriesCount": "未再切换账号：尝试 {tries} 次后已停止。",
+      "moveFailedError": "未切换账号：移动失败：{error}",
+      "reason": {
+        "no_backup": "未切换账号：没有设置备用账号。",
+        "all_exhausted": "未切换账号：所有账号都已达用量上限。",
+        "sign_in_needed": "未切换账号：另一个账号需要登录。",
+        "no_model": "未切换账号：没有其他账号提供该模型。",
+        "max_tries": "未再切换账号：尝试次数过多。",
+        "move_failed": "未切换账号：移到另一个账号失败。",
+        "pinned": "未切换账号：此会话已设为留在当前账号。",
+        "archived": "未切换账号：此会话已删除。",
+        "unconfirmed": "未切换账号：无法确认智能体是否收到你的上一条消息，而消息不会重复发送。",
+        "other": "未切换账号：出了点问题。"
+      }
+    },
+    "moving": "正在把此会话移到 {to}…",
+    "parked": "{hit}。正在等待重置。",
+    "parkedUntil": "{hit}。等待重置，直到 {time}。",
+    "historyUnreadable": {
+      "text": "{account} 读不了此会话的历史。可以在此账号上新开一个会话并附上摘要，或把会话移到其他账号。",
+      "freshReady": "{account} 读不了此会话的历史。已在此账号上准备好新会话：重新发送你的消息即可开始，并附上本次对话的摘要。",
+      "startFresh": "在此账号上新开会话",
+      "starting": "正在新开会话…",
+      "ready": "新会话已准备好，会从你的下一条消息开始，并附上本次对话的摘要。",
+      "gone": "会话之后有了新进展，不能再从这里新开会话。"
+    }
+  },
+  "AgentRequests": {
+    "decline": "拒绝",
+    "submitFailed": "回答没有送达，请重试。",
+    "unknown": {
+      "title": "智能体发来了一个 Codeg 无法显示的请求",
+      "description": "当前版本的 Codeg 不认识这类请求。你可以拒绝它，让智能体继续。"
+    },
+    "form": {
+      "title": "智能体需要你填写一些信息",
+      "titleServer": "{server} 需要你填写一些信息",
+      "submit": "提交",
+      "errors": {
+        "required": "必填",
+        "number": "请输入数字",
+        "integer": "请输入整数",
+        "tooSmall": "不能小于 {min}",
+        "tooLarge": "不能大于 {max}",
+        "tooShort": "至少 {min} 个字符",
+        "tooLong": "最多 {max} 个字符",
+        "tooFew": "至少选择 {min} 项",
+        "tooMany": "最多选择 {max} 项"
+      }
+    },
+    "fileOp": {
+      "add": "新建",
+      "update": "修改",
+      "delete": "删除",
+      "move": "移动",
+      "moveFrom": "从 {from} 移动"
+    },
+    "url": {
+      "title": "智能体请你打开一个链接",
+      "titleServer": "{server} 请你打开一个链接",
+      "open": "打开链接",
+      "done": "完成",
+      "cancel": "取消",
+      "unsafe": "无法从这里打开这个链接。"
+    }
+  },
+  "AgentInstall": {
+    "copied": "已复制",
+    "copyCommand": "复制命令",
+    "copyLog": "复制日志",
+    "install": {
+      "title": "安装 {agent}",
+      "description": "Codeg 会安装它自己的一份 {agent}，不会改动你自己安装的版本。",
+      "loading": "正在确定要安装的内容…",
+      "loadFailed": "无法确定要安装的内容：{message}",
+      "reload": "重试",
+      "detailsLabel": "安装内容",
+      "route": "方式",
+      "routes": {
+        "managed_download": "从厂商下载",
+        "npm": "npm 包",
+        "binary_release": "发布版二进制文件",
+        "unknown": "其他"
+      },
+      "version": "版本",
+      "source": "来源",
+      "directory": "安装到",
+      "size": "大小",
+      "prerequisites": "需要先具备",
+      "prerequisiteMet": "{name}：已具备",
+      "prerequisiteMissing": "{name}：缺少",
+      "installYourself": "请先安装 {name}，然后重新检查。",
+      "blocked": "补齐缺少的项目后才能安装。",
+      "checkAgain": "重新检查",
+      "fixFailed": "无法修复：{message}",
+      "command": "也可以自己运行：",
+      "cancel": "取消",
+      "start": "安装",
+      "installing": "正在安装…",
+      "installingProgress": "正在安装… {progress}%",
+      "continuesInBackground": "可以关闭此窗口：安装会继续进行，智能体所在的行会显示进度。",
+      "close": "关闭",
+      "succeeded": "{agent} 已安装。",
+      "done": "完成",
+      "failed": "安装未完成",
+      "requestFailed": "无法开始安装：{message}",
+      "chooseBinary": "选择已安装的程序…",
+      "retry": "重试"
+    },
+    "choose": {
+      "title": "选择已安装的程序",
+      "description": "让 Codeg 使用你已经安装好的 {agent}，而不是安装它自己的一份。",
+      "label": "{agent} 程序的路径",
+      "placeholder": "程序的完整路径",
+      "browse": "选择文件",
+      "use": "使用此程序",
+      "cancel": "取消",
+      "done": "完成",
+      "used": "Codeg 将使用此程序。",
+      "usedVersion": "Codeg 将使用此路径下的 {agent} {version}。",
+      "tooOldNeeds": "这是 {version} 版本，过旧：Codeg 需要 {min} 或更高版本。",
+      "tooOld": "此版本对 Codeg 来说过旧。",
+      "broken": "此版本已知无法与 Codeg 配合使用，请选择其他版本。",
+      "notFound": "Codeg 无法从此路径运行 {agent}。",
+      "refused": "Codeg 未接受此路径。"
+    },
+    "diagnostics": {
+      "title": "找到的 {agent} 程序",
+      "description": "按 Codeg 查找的顺序列出，并说明每个为何被使用或跳过。",
+      "loading": "正在查找程序…",
+      "loadFailed": "无法列出程序：{message}",
+      "empty": "Codeg 在它查找的所有位置都没有找到 {agent}。",
+      "listLabel": "找到的程序",
+      "noVersion": "版本未知",
+      "origin": {
+        "explicit": "你设置的路径",
+        "path": "PATH",
+        "login_shell": "登录 shell 的 PATH",
+        "vendor_dir": "厂商的安装文件夹",
+        "version_manager": "版本管理器",
+        "managed": "Codeg 的版本",
+        "unknown": "其他位置"
+      },
+      "verdict": {
+        "used": "正在使用",
+        "superseded": "已跳过：已使用更靠前的一个",
+        "duplicate": "已跳过：与上面某一个是同一程序",
+        "too_old": "已跳过：版本过旧",
+        "broken": "已跳过：此版本已知无法使用",
+        "unreadable_version": "已跳过：无法读取版本",
+        "not_executable": "已跳过：无法运行",
+        "excluded_by_source": "已跳过：来源设置排除了它",
+        "unknown": "已跳过"
+      },
+      "updateMine": {
+        "title": "更新我的版本",
+        "description": "Codeg 从不改动你自己安装的版本。这条命令会按它当初的安装方式进行更新：",
+        "run": "在终端中运行",
+        "rechecking": "更新已结束，正在重新检查 {agent}…",
+        "startFailed": "无法打开终端：{message}"
+      },
+      "lastInstallLog": "上次安装日志"
+    }
+  },
+  "AgentInstancePicker": {
+    "label": "账号",
+    "hint": "用这个智能体的哪个账号运行。",
+    "removed": "已删除的账号"
+  },
+  "ChatTranscript": {
+    "instance": "{agent}（{slug}）",
+    "segmentBoundary": {
+      "manual": "已从 {from} 移到 {to}",
+      "usageLimit": "{from} 已达用量上限，已在 {to} 上继续",
+      "instanceRemoved": "{from} 已删除，已在 {to} 上继续",
+      "fresh": "已在 {to} 上新开会话，并附上之前对话的摘要"
+    },
+    "continuation": "从中断处继续",
+    "notice": {
+      "requests_withdrawn": "已撤回 {count} 个请求",
+      "background_work_stopped": "已停止后台任务：{tasks}",
+      "folder_config_skipped": "已跳过文件夹配置：{path}",
+      "shared_folder_repaired": "已修复共享文件夹：{moved}"
+    }
   },
   "Voice": {
     "button": {

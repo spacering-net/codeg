@@ -134,7 +134,7 @@ fn tidy_polish(mut polish: PolishSettings) -> PolishSettings {
     let instructions = polish.instructions.trim();
     polish.instructions = instructions.chars().take(MAX_INSTRUCTIONS_CHARS).collect();
     let agreed = polish.agent.as_ref().is_some_and(|agent| {
-        polish.consented_agent.as_deref() == Some(&*agent.agent_type.as_wire())
+        polish.consented_agent.as_deref() == Some(agent.instance().to_string().as_str())
     });
     polish.enabled = polish.enabled && agreed;
     polish
@@ -249,5 +249,18 @@ mod tests {
             assert_eq!(tidied.consented_agent.as_deref(), consented);
         }
         assert!(!tidy_polish(polish("no_such_agent", Some("no_such_agent"))).enabled);
+    }
+
+    #[test]
+    fn a_yes_is_for_one_account_of_the_agent() {
+        let on_account = |consented: &str| {
+            let mut settings = polish("codex", Some(consented));
+            let agent = settings.agent.as_mut().expect("an agent");
+            agent.agent_instance = Some("codex@work".parse().expect("an account"));
+            tidy_polish(settings).enabled
+        };
+        assert!(on_account("codex@work"));
+        assert!(!on_account("codex"));
+        assert!(!tidy_polish(polish("codex", Some("codex@work"))).enabled);
     }
 }

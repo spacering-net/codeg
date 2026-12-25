@@ -26,16 +26,16 @@ import {
   isOpenCodeV1Release,
   latestReleaseOffer,
   materializeClaudeHardeningFlags,
+  ownCliCopy,
   patchCodexConfigTomlText,
   patchEnvByImportantKey,
   patchImportantConfigText,
   providerToRebindTo,
-  codexSandboxSeedsAcpPreset,
+  codexSandboxSeedsMode,
   rebaseDeepSeekDraft,
   setClaudeEnvFlagInConfigText,
   setClaudeThinkingSummaries,
   setHostToolsAgentMode,
-  showsCodexReadOnlyAcpWarning,
   toggleGrokReasoningEffort,
 } from "./acp-agent-settings"
 import { parse as parseTomlDocument } from "smol-toml"
@@ -832,56 +832,36 @@ describe("inferGrokMode — Grok auth-method recognition", () => {
 describe("buildAcpAdapterCheck", () => {
   function makeAdapter(overrides: Partial<AdapterInfo> = {}): AdapterInfo {
     return {
-      adapter_package: "@agentclientprotocol/claude-agent-acp@0.63.0",
-      adapter_cmd: "claude-agent-acp",
-      adapter_installed: false,
-      native_cmd: "claude",
-      native_label: "Claude Code CLI",
-      native_path: "/opt/homebrew/bin/claude",
-      shared_config_dir: "~/.claude",
-      docs_url: "https://docs.codeg.app/guide/supported-agents#acp-adapters",
+      adapter_package: "zcode-acp-server@0.72.0",
+      adapter_cmd: "zcode-acp-server",
+      adapter_installed: true,
+      native_cmd: "zcode",
+      native_label: "ZCode CLI",
+      native_path: "/opt/homebrew/bin/zcode",
+      shared_config_dir: "~/.zcode",
+      docs_url: "https://github.com/william0wang/zcode-acp",
       ...overrides,
     }
   }
 
-  // Nothing for the ten agents whose registry command IS the vendor CLI, and
-  // nothing before preflight resolves — the card must never appear speculatively.
+  // Nothing for an agent whose registry command IS the vendor CLI, and nothing
+  // before preflight resolves — the card must never appear speculatively.
   it("produces nothing for non-adapter agents or before preflight resolves", () => {
     expect(buildAcpAdapterCheck(null)).toBeNull()
     expect(buildAcpAdapterCheck(undefined)).toBeNull()
   })
 
-  // The whole point of the card: the user has `claude`, we say so by path, and
-  // name the different thing we actually need.
-  it("names the detected CLI, the adapter package and the shared config dir", () => {
-    const check = buildAcpAdapterCheck(makeAdapter())
-    expect(check?.check_id).toBe("acp_adapter")
-    // warn, not fail: Version Status below already fails: this one explains.
-    expect(check?.status).toBe("warn")
-    expect(check?.message).toContain("/opt/homebrew/bin/claude")
-    expect(check?.message).toContain(
-      "@agentclientprotocol/claude-agent-acp@0.63.0"
-    )
-    expect(check?.message).toContain("~/.claude")
-  })
-
-  // Undetected vendor CLI is not a dead end — the explanation still stands, it
-  // just can't point at a path.
-  it("still explains the split when no vendor CLI was found", () => {
-    const check = buildAcpAdapterCheck(makeAdapter({ native_path: null }))
-    expect(check?.status).toBe("warn")
-    expect(check?.message).toContain(
-      "@agentclientprotocol/claude-agent-acp@0.63.0"
-    )
-    expect(check?.message).not.toContain("/opt/homebrew/bin/claude")
-  })
-
-  // Installed → pass, so renderCheck collapses it and a working setup isn't
-  // nagged by an explainer it no longer needs.
-  it("passes once the adapter is installed", () => {
-    const check = buildAcpAdapterCheck(makeAdapter({ adapter_installed: true }))
-    expect(check?.status).toBe("pass")
-    expect(check?.message).toContain("claude-agent-acp")
+  // warn, not fail: Version Status below already fails; this one explains.
+  it("warns until both the bridge and the official CLI are there", () => {
+    const missing = buildAcpAdapterCheck(makeAdapter({ native_path: null }))
+    expect(missing?.check_id).toBe("acp_adapter")
+    expect(missing?.status).toBe("warn")
+    expect(missing?.message).toContain("Install and sign in")
+    expect(
+      buildAcpAdapterCheck(makeAdapter({ adapter_installed: false }))?.status
+    ).toBe("warn")
+    // Both there → pass, so renderCheck collapses it.
+    expect(buildAcpAdapterCheck(makeAdapter())?.status).toBe("pass")
   })
 
   // Exactly one action, and it never duplicates the Install button that lives
@@ -890,26 +870,26 @@ describe("buildAcpAdapterCheck", () => {
     const check = buildAcpAdapterCheck(makeAdapter())
     expect(check?.fixes).toHaveLength(1)
     expect(check?.fixes[0].kind).toBe("open_url")
-    expect(check?.fixes[0].payload).toContain("#acp-adapters")
+    expect(check?.fixes[0].payload).toContain("zcode-acp")
   })
 })
 
 describe("getAgentChecks adapter ordering", () => {
-  // The explainer answers "why does this say not installed?" and must be read
-  // BEFORE the Version Status card that offers the fix.
+  // The explainer says what the bridge needs, and must be read BEFORE the
+  // Version Status card that offers the bridge's Install.
   it("puts the adapter card first, then version, then backend checks", () => {
     const checks = getAgentChecks(
       makeAgent({
-        agent_type: "claude_code" as AgentType,
+        agent_type: "zcode" as AgentType,
         distribution_type: "npx",
         is_acp_adapter: true,
-        registry_version: "0.63.0",
+        registry_version: "0.72.0",
         installed_version: null,
       }),
       {
         result: {
-          agent_type: "claude_code" as AgentType,
-          agent_name: "Claude Code",
+          agent_type: "zcode" as AgentType,
+          agent_name: "ZCode",
           passed: true,
           checks: [
             {
@@ -921,15 +901,14 @@ describe("getAgentChecks adapter ordering", () => {
             },
           ],
           adapter: {
-            adapter_package: "@agentclientprotocol/claude-agent-acp@0.63.0",
-            adapter_cmd: "claude-agent-acp",
+            adapter_package: "zcode-acp-server@0.72.0",
+            adapter_cmd: "zcode-acp-server",
             adapter_installed: false,
-            native_cmd: "claude",
-            native_label: "Claude Code CLI",
-            native_path: "/usr/local/bin/claude",
-            shared_config_dir: "~/.claude",
-            docs_url:
-              "https://docs.codeg.app/guide/supported-agents#acp-adapters",
+            native_cmd: "zcode",
+            native_label: "ZCode CLI",
+            native_path: "/usr/local/bin/zcode",
+            shared_config_dir: "~/.zcode",
+            docs_url: "https://github.com/william0wang/zcode-acp",
           },
         },
       }
@@ -957,6 +936,80 @@ describe("getAgentChecks adapter ordering", () => {
       }
     )
     expect(checks.some((c) => c.check_id === "acp_adapter")).toBe(false)
+  })
+})
+
+describe("Version Status of a native agent", () => {
+  const claude = (overrides: Partial<AcpAgentInfo> = {}) =>
+    makeAgent({
+      agent_type: "claude_code" as AgentType,
+      distribution_type: "native",
+      registry_version: "2.1.354",
+      supports_custom_version: true,
+      installed_version: "2.1.354",
+      ...overrides,
+    })
+  const kinds = (check: ReturnType<typeof buildVersionCheck>) =>
+    check?.fixes.map((fix) => fix.kind)
+
+  it("installs, upgrades and removes Codeg's copy like a package", () => {
+    const missing = buildVersionCheck(claude({ installed_version: null }))
+    expect(missing?.status).toBe("fail")
+    expect(kinds(missing)).toEqual(["install_npx"])
+    const behind = buildVersionCheck(claude({ installed_version: "2.1.300" }))
+    expect(behind?.status).toBe("warn")
+    expect(kinds(behind)).toEqual(["upgrade_npx", "uninstall_npx"])
+    const current = buildVersionCheck(claude())
+    expect(current?.status).toBe("pass")
+    expect(kinds(current)).toEqual(["uninstall_npx"])
+    expect(current?.footerFixes?.map((fix) => fix.kind)).toEqual([
+      "custom_install",
+    ])
+  })
+
+  it("offers its unreviewed latest release", () => {
+    expect(canCheckLatestRelease(claude())).toBe(true)
+    expect(latestReleaseOffer(claude(), { version: "2.1.360" })).toBe("2.1.360")
+  })
+
+  it("leaves the user's own copy alone, whatever its version", () => {
+    const own = ownCliCopy({
+      instance: "claude_code",
+      launch: { type: "ready" },
+      auth: "signed_in",
+      install: { type: "idle" },
+      source: { origin: "mine", path: "/opt/homebrew/bin/claude" },
+      version: "2.1.300",
+    })
+    expect(own).toEqual({
+      path: "/opt/homebrew/bin/claude",
+      version: "2.1.300",
+    })
+    for (const installed of ["2.1.300", null]) {
+      const card = getAgentChecks(
+        claude({ installed_version: installed }),
+        undefined,
+        { version: "2.1.360" },
+        own
+      ).find((check) => check.check_id === "version_status")
+      expect(card?.status).toBe("pass")
+      expect(card?.message).toContain("Your own install")
+      expect(card?.fixes).toEqual([])
+      expect(card?.footerFixes).toBeUndefined()
+    }
+  })
+
+  it("does not take Codeg's copy for the user's", () => {
+    expect(ownCliCopy(null)).toBeNull()
+    expect(
+      ownCliCopy({
+        instance: "claude_code",
+        launch: { type: "ready" },
+        auth: "signed_in",
+        install: { type: "idle" },
+        source: { origin: "codeg", path: "/data/runtimes/claude" },
+      })
+    ).toBeNull()
   })
 })
 
@@ -2984,31 +3037,12 @@ describe("Command Code env keys", () => {
   })
 })
 
-describe("codex ACP preset disclosures", () => {
-  // Every claim the panel makes about the seeded approval preset is only true
-  // when a preset is actually seeded. `default_permissions` shadowing means
-  // `codex_initial_agent_mode` declines to map the config at all, so the
-  // session falls back to the adapter's `agent` default — whose approvals are
-  // pre-screened by a model, not routed to the user.
-  it("stops claiming a seeded preset once default_permissions shadows the keys", () => {
-    expect(codexSandboxSeedsAcpPreset(false)).toBe(true)
-    expect(codexSandboxSeedsAcpPreset(true)).toBe(false)
-  })
-
-  it("only notes the 1.7–1.13 read-only gap when codeg really seeds read-only", () => {
-    // Unshadowed read-only: codeg injects the `read-only` preset, which on
-    // codex-acp 1.7.0–1.13.x is workspace-write with `approvalsReviewer:
-    // "user"` (2.0.0 made it read-only again). Both halves of the note hold.
-    expect(showsCodexReadOnlyAcpWarning("read-only", false)).toBe(true)
-    // Shadowed: no preset is injected, so the warning's promise that every
-    // escalation reaches the user would be false — and it would sit directly
-    // under `sandboxShadowedWarning` saying the key is ignored.
-    expect(showsCodexReadOnlyAcpWarning("read-only", true)).toBe(false)
-    // Other sandbox modes never select the read-only preset ("" = unset).
-    for (const mode of ["workspace-write", "danger-full-access", ""] as const) {
-      expect(showsCodexReadOnlyAcpWarning(mode, false)).toBe(false)
-      expect(showsCodexReadOnlyAcpWarning(mode, true)).toBe(false)
-    }
+describe("codex sandbox disclosures", () => {
+  // Every claim the panel makes about the seeded mode is only true when
+  // sandbox_mode decides it; a `default_permissions` profile does otherwise.
+  it("stops claiming a seeded mode once default_permissions shadows the keys", () => {
+    expect(codexSandboxSeedsMode(false)).toBe(true)
+    expect(codexSandboxSeedsMode(true)).toBe(false)
   })
 })
 
@@ -3022,28 +3056,6 @@ describe("ZCode runtime configuration", () => {
     const env =
       "ZCODE_BIN=C:/My ZCode/zcode.cjs\nZCODE_NODE=C:/My Node/node.exe"
     expect(patchEnvByImportantKey("zcode", env, "apiKey", "unused")).toBe(env)
-  })
-
-  it("explains that the official CLI is required even when the adapter is installed", () => {
-    const adapter: AdapterInfo = {
-      adapter_package: "zcode-acp-server@0.69.2",
-      adapter_cmd: "zcode-acp-server",
-      adapter_installed: true,
-      native_cmd: "zcode",
-      native_label: "ZCode CLI",
-      native_path: null,
-      native_required: true,
-      shared_config_dir: "~/.zcode",
-      docs_url: "https://github.com/william0wang/zcode-acp",
-    }
-    const check = buildAcpAdapterCheck(adapter)
-    expect(check?.status).toBe("warn")
-    expect(check?.message).toContain("Install and sign in")
-    expect(check?.message).not.toContain("not required")
-    expect(
-      buildAcpAdapterCheck({ ...adapter, native_path: "C:/ZCode/zcode.cjs" })
-        ?.status
-    ).toBe("pass")
   })
 })
 

@@ -125,6 +125,8 @@ pub async fn ensure_defaults(
             model_provider_model: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
+            use_as_backup: Set(true),
+            backup_order: Set(0),
         };
         match active.insert(conn).await {
             Ok(_) => {}

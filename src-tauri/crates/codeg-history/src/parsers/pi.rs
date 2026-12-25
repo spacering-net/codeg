@@ -5,11 +5,17 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::{
+    AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, ItemStatus, StopReason, TurnId,
+    UserBlock,
+};
 use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::acp::agent_mentions::ROUTE_FRAME_SEPARATOR;
 use crate::acp::js_text::is_js_whitespace;
+use crate::history_events::{self, BlockCtx, ConvertHooks, ItemIdScheme, TurnCtx};
+use crate::item_ids::pi::{self as pi_ids, EntryRef, Part};
 use crate::models::{
     AgentType, ContentBlock, ConversationDetail, ConversationSummary, ImageData, MessageRole,
     MessageTurn, TurnRole, TurnUsage, UnifiedMessage,
@@ -303,10 +309,15 @@ fn session_dir_from_settings(agent_dir: &Path, home_dir: Option<&Path>) -> Optio
 ///     `isError`, where `content` is an ARRAY of MCP-shaped blocks
 ///     (`[{"type":"text","text":…}]`, plus `image` blocks for a `read` of a
 ///     picture) for every tool — bash, read, write alike (see
-///     `tool_result_content_text`).
-/// - `bashExecution` — a `command` + `output` + `exitCode` triple (plus
-///   `cancelled` / `truncated` / `fullOutputPath`), surfaced as a synthetic
-///   `bash` tool use + result.
+///     `tool_result_content_text`),
+///   - `bashExecution`: a user's own `!cmd` / `!!cmd` or an RPC `bash` run — a
+///     `command` + `output` + `exitCode` triple (plus `cancelled` /
+///     `truncated` / `fullOutputPath` / `fullOutputError` /
+///     `excludeFromContext`), surfaced as a synthetic `bash` tool use + result
+///     (see [`parse_bash_execution`]). This is where pi (1.0 up to at least
+///     1.10) writes these runs: `recordBashResult` → `appendMessage`.
+/// - `bashExecution` as a record of its own, the same fields at the top level —
+///   the shape this parser was first written against, still read the same way.
 /// - `usage` — `{input,output,cacheRead,cacheWrite,totalTokens,cost}` per step.
 /// - `model_change` — `{provider,modelId}`; tracks the latest model.
 /// - `session_info` — `{name}`; the session's display name (preferred title).
@@ -505,39 +516,279 @@ impl AgentParser for PiParser {
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
-        if self.base_dir.exists() {
-            let mut by_filename: Option<PathBuf> = None;
-            for entry in WalkDir::new(&self.base_dir)
-                .into_iter()
-                .filter_map(|e| e.ok())
+        let path = self.session_path(conversation_id)?;
+        self.parse_detail(&path, conversation_id)
+    }
+
+    /// The session's items, keyed as [`pi_ids`] defines them: the messages
+    /// `get_conversation` groups into turns, with each message's entry and
+    /// each block's place in it ([`MessageOrigin`]) beside them.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let path = self.session_path(conversation_id)?;
+        Ok(pi_session_events(&path, segment).1)
+    }
+}
+
+impl PiParser {
+    /// The session file of `conversation_id`.
+    fn session_path(&self, conversation_id: &str) -> Result<PathBuf, ParseError> {
+        pi_session_file(&self.base_dir, conversation_id)
+            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))
+    }
+}
+
+/// The session file of `conversation_id` under `sessions_dir`, as history
+/// finds it: the file whose header id it is, else the file whose filename
+/// uuid it is (#1068). The live driver resumes the same file.
+pub fn pi_session_file(sessions_dir: &Path, conversation_id: &str) -> Option<PathBuf> {
+    if !sessions_dir.exists() {
+        return None;
+    }
+    let mut by_filename: Option<PathBuf> = None;
+    for entry in WalkDir::new(sessions_dir)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            continue;
+        }
+        // Match by the header `id` (what listing reports); fall back to
+        // the filename uuid when a malformed file has no header.
+        if session_id_of(path).as_deref() == Some(conversation_id) {
+            return Some(path.to_path_buf());
+        }
+        // The filename carries the id pi reported when the session was
+        // created — pi-acp's ACP session id, which codeg stores. The
+        // header can still differ: a session loaded before its first
+        // prompt relaunches `pi --session <unwritten file>`, and pi then
+        // writes a fresh header id into that file (#1068). Accept the
+        // filename uuid, but only when no header matches.
+        if by_filename.is_none() && fallback_id(path) == conversation_id {
+            by_filename = Some(path.to_path_buf());
+        }
+    }
+    by_filename
+}
+
+/// The session id and the items of the session file at `path`, as
+/// [`AgentParser::read_events`] gives them: the id is the header id, as
+/// listing reports it, even when the file was found by its filename uuid
+/// (#1068) — live, it is `get_state.sessionId`; without a header, the
+/// filename uuid.
+pub fn pi_session_events(path: &Path, segment: &str) -> (String, Vec<AgentEvent>) {
+    let mut parsed = parse_session(path);
+    let session = parsed
+        .session_id
+        .take()
+        .unwrap_or_else(|| fallback_id(path));
+    name_unnamed_bash_runs(&mut parsed);
+    let history = PiHistory {
+        origins: std::mem::take(&mut parsed.origins),
+        turn_ends: std::mem::take(&mut parsed.turn_ends),
+        answered: answered_calls(&parsed.messages),
+    };
+    let events = history_events::events_from_messages(
+        AgentType::Pi,
+        segment,
+        &session,
+        &parsed.messages,
+        &history,
+        &history,
+    );
+    (session, events)
+}
+
+/// Which of a session file's `records` (its lines that parse as JSON, in
+/// order, the header included) history reads, by index: the entries on the
+/// active branch ([`active_branch`], [`keeps_record`]), entries without an
+/// id, and every header. Positions are the records' own, so an entry keeps
+/// the reference [`pi_ids::entry_refs`] gives it.
+pub fn pi_active_records(records: &[Value]) -> Vec<bool> {
+    let mut at = Vec::new();
+    let mut entries = Vec::new();
+    for (index, value) in records.iter().enumerate() {
+        if value.get("type").and_then(Value::as_str) == Some("session") {
+            continue;
+        }
+        at.push(index);
+        entries.push(SessionRecord {
+            value: value.clone(),
+            line_idx: index,
+        });
+    }
+    let active = active_branch(&entries);
+    let mut kept = vec![true; records.len()];
+    for (position, record) in entries.iter().enumerate() {
+        kept[at[position]] = keeps_record(active.as_ref(), position, record);
+    }
+    kept
+}
+
+/// What `read_events` knows beyond the messages: each message's entry and
+/// parts, and how each turn's reply settled. It is both the ID scheme and the
+/// hooks.
+struct PiHistory {
+    origins: HashMap<String, MessageOrigin>,
+    turn_ends: HashMap<Option<String>, Settled>,
+    /// The tool calls with a result ([`answered_calls`]).
+    answered: HashSet<String>,
+}
+
+impl PiHistory {
+    /// The origin of `cx`'s message and the part its block is, when the block
+    /// is an item.
+    fn part(&self, cx: &BlockCtx<'_>) -> Option<(&MessageOrigin, Part)> {
+        let origin = self.origins.get(&cx.message.id)?;
+        let part = origin.parts.get(cx.block_index).copied().flatten()?;
+        Some((origin, part))
+    }
+
+    /// Whether a result answers the tool call `block` is.
+    fn is_answered(&self, block: &ContentBlock) -> bool {
+        matches!(
+            block,
+            ContentBlock::ToolUse { tool_use_id: Some(id), .. } if self.answered.contains(id)
+        )
+    }
+}
+
+impl ItemIdScheme for PiHistory {
+    /// The entry and part ([`pi_ids::history_id`]): the ID the live driver
+    /// binds the same item to.
+    fn block_id(&self, cx: &BlockCtx<'_>) -> Option<ItemId> {
+        let (origin, part) = self.part(cx)?;
+        Some(pi_ids::history_id(cx.segment, cx.session, &origin.entry, part))
+    }
+
+    /// The prompt's entry id; `t<n>` before the first prompt and for a prompt
+    /// without one (session format v1).
+    fn turn_id(&self, cx: &TurnCtx<'_>) -> TurnId {
+        match cx.opener.and_then(|opener| self.origins.get(&opener.id)) {
+            Some(MessageOrigin {
+                entry: EntryRef::Id(id),
+                ..
+            }) => TurnId::new(id.clone()),
+            _ => TurnId::new(format!("t{}", cx.turn_ordinal)),
+        }
+    }
+}
+
+impl ConvertHooks for PiHistory {
+    fn refine(&self, cx: &BlockCtx<'_>, mut item: Item) -> Option<Item> {
+        let Some((origin, part)) = self.part(cx) else {
+            return Some(item);
+        };
+        // The failure itself, not history's `[pi error]` line for it.
+        if part == Part::Error {
+            if let Some(failure) = &origin.failure {
+                item.body = ItemBody::Error {
+                    failure: failure.clone(),
+                };
+            }
+            return Some(item);
+        }
+        match &mut item.body {
+            // A prompt is one item: its text and its images.
+            ItemBody::UserMessage { content, .. }
+                if matches!(cx.message.role, MessageRole::User) =>
             {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                    continue;
-                }
-                // Match by the header `id` (what listing reports); fall back to
-                // the filename uuid when a malformed file has no header.
-                if session_id_of(path).as_deref() == Some(conversation_id) {
-                    return self.parse_detail(path, conversation_id);
-                }
-                // The filename carries the id pi reported when the session was
-                // created — pi-acp's ACP session id, which codeg stores. The
-                // header can still differ: a session loaded before its first
-                // prompt relaunches `pi --session <unwritten file>`, and pi then
-                // writes a fresh header id into that file (#1068). Accept the
-                // filename uuid, but only when no header matches.
-                if by_filename.is_none() && fallback_id(path) == conversation_id {
-                    by_filename = Some(path.to_path_buf());
+                *content = user_blocks(&cx.message.content);
+            }
+            // A `!cmd` or RPC `bash` run records its command as text: give it
+            // the arguments of Pi's own `bash` tool.
+            ItemBody::ToolCall(call) if origin.bash_run => {
+                if let ContentBlock::ToolUse {
+                    input_preview: Some(command),
+                    ..
+                } = cx.block
+                {
+                    call.input = Some(serde_json::json!({ "command": command }));
                 }
             }
-            if let Some(path) = by_filename {
-                return self.parse_detail(&path, conversation_id);
+            // The calls of a reply that failed or was stopped never ran: Pi
+            // writes no result for them, and live they end as the reply did.
+            ItemBody::ToolCall(_) if !self.is_answered(cx.block) => match origin.stop {
+                Some(StopReason::Error) => item.status = ItemStatus::Failed,
+                Some(StopReason::Cancelled) => item.status = ItemStatus::Cancelled,
+                _ => {}
+            },
+            _ => {}
+        }
+        Some(item)
+    }
+
+    /// How the turn's last assistant message settled ([`Settled::of`]).
+    fn turn_end(
+        &self,
+        cx: &TurnCtx<'_>,
+        _messages: &[UnifiedMessage],
+    ) -> Option<(StopReason, Option<Failure>)> {
+        let opener = cx.opener.map(|opener| opener.id.clone());
+        let settled = self.turn_ends.get(&opener)?;
+        Some((settled.stop, settled.failure.clone()))
+    }
+}
+
+/// The ids of the tool calls `messages` hold a result for.
+fn answered_calls(messages: &[UnifiedMessage]) -> HashSet<String> {
+    messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult { tool_use_id, .. } => tool_use_id.clone(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A prompt's blocks as its `user_message` item holds them.
+fn user_blocks(content: &[ContentBlock]) -> Vec<UserBlock> {
+    content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } if !text.trim().is_empty() => {
+                Some(UserBlock::Text { text: text.clone() })
+            }
+            ContentBlock::Image {
+                data,
+                mime_type,
+                uri,
+            } => Some(UserBlock::Image {
+                data: data.clone(),
+                mime_type: mime_type.clone(),
+                uri: uri.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Gives the runs of entries without an id (session format v1) the tool-call
+/// id the others get from theirs (`bash-<entry>`, [`parse_bash_execution`]),
+/// so each run's output completes its call the way every other run's does.
+/// Only for `read_events`: `get_conversation` shows them as they were.
+fn name_unnamed_bash_runs(parsed: &mut SessionParse) {
+    for message in &mut parsed.messages {
+        let Some(origin) = parsed.origins.get(&message.id) else {
+            continue;
+        };
+        if !origin.bash_run {
+            continue;
+        }
+        for block in &mut message.content {
+            if let ContentBlock::ToolUse { tool_use_id, .. }
+            | ContentBlock::ToolResult { tool_use_id, .. } = block
+            {
+                if tool_use_id.is_none() {
+                    *tool_use_id = Some(format!("bash-{}", origin.entry));
+                }
             }
         }
-
-        Err(ParseError::ConversationNotFound(
-            conversation_id.to_string(),
-        ))
     }
 }
 
@@ -570,10 +821,68 @@ struct SessionParse {
     /// Spend no rendered assistant message carries: `(recorded at, usage)`.
     /// See [`spend_off_the_rendered_path`].
     spend_elsewhere: Vec<(Option<DateTime<Utc>>, TurnUsage)>,
+    /// Where each of `messages` came from, by message id: what its item IDs
+    /// are made of (`read_events`).
+    origins: HashMap<String, MessageOrigin>,
+    /// How each turn's last assistant message settled, by the id of the user
+    /// message that opened the turn (`None`: before the first one). Read off
+    /// the records, not `messages`: the empty `aborted` message Pi appends
+    /// after a stop during a tool is no message, yet it is how the turn ended.
+    turn_ends: HashMap<Option<String>, Settled>,
     /// The line for a reply cut off at the output token limit, held until the
     /// run is known to end there: pi carries on after one that made tool calls
     /// or that it compacts and retries. See [`truncated_reply_line`].
     truncated: Option<UnifiedMessage>,
+}
+
+/// The entry a message of [`SessionParse::messages`] came from, and the item
+/// each of its blocks is ([`pi_ids`] module docs, "What is an item").
+struct MessageOrigin {
+    entry: EntryRef,
+    /// By block index; `None` for a block that is no item: a tool result
+    /// (it completes its call), or a user message's blocks after the first
+    /// (the message is one item).
+    parts: Vec<Option<Part>>,
+    /// A `bashExecution` run: its command is text, not tool arguments.
+    bash_run: bool,
+    /// The failure an assistant message settled with (`stopReason:"error"`),
+    /// which its [`Part::Error`] item shows.
+    failure: Option<Failure>,
+    /// How an assistant message settled; `None` for any other.
+    stop: Option<StopReason>,
+}
+
+/// How an assistant message settled: Pi's `stopReason`, as `turn.completed`
+/// reports it when the message is its turn's last.
+#[derive(Clone)]
+struct Settled {
+    stop: StopReason,
+    failure: Option<Failure>,
+}
+
+impl Settled {
+    /// `error` fails the turn, `aborted` cancels it (never a failure, even
+    /// with an `errorMessage`), `length` ran out of tokens, anything else
+    /// ended it.
+    fn of(message: &Value) -> Self {
+        let (stop, failure) = match message.get("stopReason").and_then(Value::as_str) {
+            Some("error") => (StopReason::Error, Some(pi_failure(message))),
+            Some("aborted") => (StopReason::Cancelled, None),
+            Some("length") => (StopReason::MaxTokens, None),
+            _ => (StopReason::EndTurn, None),
+        };
+        Self { stop, failure }
+    }
+}
+
+/// The failure of an assistant message that settled with an error: Pi's
+/// `errorMessage`, else the marker history shows for one without.
+fn pi_failure(message: &Value) -> Failure {
+    let text = string_field(message, "errorMessage");
+    Failure::new(
+        FailureClass::Other,
+        text.unwrap_or_else(|| "[pi error]".to_string()),
+    )
 }
 
 /// One parsed line of a session file, kept with its original line index so the
@@ -637,6 +946,9 @@ fn parse_session(path: &Path) -> SessionParse {
     // Pass 2 — replay the active branch in file order (which IS path order:
     // every entry on the path was appended after its parent).
     let active = active_branch(&entries);
+    let refs = entry_refs_of(&entries);
+    // The user message that opened the turn being replayed.
+    let mut turn: Option<String> = None;
     for (index, record) in entries.iter().enumerate() {
         if !keeps_record(active.as_ref(), index, record) {
             continue;
@@ -645,6 +957,7 @@ fn parse_session(path: &Path) -> SessionParse {
         let idx = record.line_idx;
         let record_type = value.get("type").and_then(Value::as_str).unwrap_or("");
         let ts = note_ts(&mut sp, record_iso_ts(value));
+        let first_new = sp.messages.len();
 
         match record_type {
             // `session_info` is resolved up front over ALL entries — see
@@ -656,7 +969,7 @@ fn parse_session(path: &Path) -> SessionParse {
                 }
             }
             "message" => parse_message_record(&mut sp, value, ts, idx),
-            "bashExecution" => parse_bash_execution(&mut sp, value, ts, idx),
+            "bashExecution" => parse_bash_execution(&mut sp, value, entry_id(value), ts, idx),
             "compaction" => parse_compaction(&mut sp, value, ts, idx),
             "branch_summary" => parse_branch_summary(&mut sp, value, ts, idx),
             "custom_message" => parse_custom_message(&mut sp, value, ts, idx),
@@ -664,12 +977,121 @@ fn parse_session(path: &Path) -> SessionParse {
             // unknown line: best-effort / skip.
             _ => {}
         }
+        note_origins(&mut sp, first_new, value, &refs[index], &mut turn);
     }
 
     sp.messages.extend(sp.truncated.take());
     sp.spend_elsewhere
         .extend(spend_off_the_rendered_path(&entries, active.as_ref()));
     sp
+}
+
+/// Each entry's reference for item IDs, by index in `entries`: its `id`, else
+/// its position as [`pi_ids::entry_refs`] counts it (the records that are
+/// JSON objects; `entries` holds no header). A record that is no object takes
+/// the next one's position, which nothing reads: it makes no message.
+fn entry_refs_of(entries: &[SessionRecord]) -> Vec<EntryRef> {
+    let mut position = 0;
+    entries
+        .iter()
+        .map(|record| {
+            let entry = EntryRef::of(&record.value, position);
+            if record.value.is_object() {
+                position += 1;
+            }
+            entry
+        })
+        .collect()
+}
+
+/// Notes where the messages `record` added (`sp.messages[first_new..]`) came
+/// from, and, for an assistant message, how the turn's reply settled. `turn`
+/// is the user message that opened the turn being replayed; a prompt moves it.
+fn note_origins(
+    sp: &mut SessionParse,
+    first_new: usize,
+    record: &Value,
+    entry: &EntryRef,
+    turn: &mut Option<String>,
+) {
+    let native = record
+        .get("message")
+        .filter(|_| record.get("type").and_then(Value::as_str) == Some("message"));
+    let role = native
+        .and_then(|message| message.get("role"))
+        .and_then(Value::as_str);
+    // The one record whose blocks are items of their own: an assistant
+    // message, whose `content` holds them.
+    let assistant = native.filter(|_| role == Some("assistant"));
+    let settled = assistant.map(Settled::of);
+    if let Some(settled) = &settled {
+        sp.turn_ends.insert(turn.clone(), settled.clone());
+    }
+    let bash_run = role == Some("bashExecution")
+        || record.get("type").and_then(Value::as_str) == Some("bashExecution");
+    // The line for a cut-off reply is that message's error item, though it joins
+    // `messages` only with the record that follows.
+    if let Some(line) = sp.truncated.as_ref().filter(|_| assistant.is_some()) {
+        sp.origins.insert(
+            line.id.clone(),
+            MessageOrigin {
+                entry: entry.clone(),
+                parts: vec![Some(Part::Error)],
+                bash_run: false,
+                failure: None,
+                stop: None,
+            },
+        );
+    }
+    for message in &sp.messages[first_new..] {
+        if sp.origins.contains_key(&message.id) {
+            continue;
+        }
+        if matches!(message.role, MessageRole::User) {
+            *turn = Some(message.id.clone());
+        }
+        // The parser keeps exactly the blocks `assistant_parts` counts (text
+        // and thinking with something in them, every tool call, then the
+        // error), in the same order.
+        let parts: Vec<Option<Part>> = match assistant {
+            Some(native) => pi_ids::assistant_parts(native)
+                .into_iter()
+                .map(Some)
+                .collect(),
+            None => whole_parts(&message.content),
+        };
+        sp.origins.insert(
+            message.id.clone(),
+            MessageOrigin {
+                entry: entry.clone(),
+                parts,
+                bash_run,
+                failure: settled.as_ref().and_then(|settled| settled.failure.clone()),
+                stop: settled.as_ref().map(|settled| settled.stop),
+            },
+        );
+    }
+}
+
+/// The parts of a message that is one item (a prompt, a `bashExecution` run, a
+/// compaction, a branch summary, an extension's message): its first block that
+/// makes an item is the entry's item, and no other block is one. A tool result
+/// makes none, nor does blank text, which the converter skips: a prompt of
+/// blank text and an image is keyed on the image.
+fn whole_parts(content: &[ContentBlock]) -> Vec<Option<Part>> {
+    let mut whole = Some(Part::Whole);
+    content
+        .iter()
+        .map(|block| match block {
+            ContentBlock::ToolResult { .. } => None,
+            ContentBlock::Text { text } | ContentBlock::Thinking { text }
+                if text.trim().is_empty() =>
+            {
+                None
+            }
+            _ => whole.take(),
+        })
+        .collect()
 }
 
 /// Every spend a session's file records beyond what its rendered assistant
@@ -760,29 +1182,11 @@ const PI_RECORDED_PROMPT_SUFFIXES: [&str; 6] = [
     "\n[Image omitted: ",
 ];
 
-/// pi-acp's `promptToSessionTitle` (0.0.35), the name it gives a session it
-/// created when the session's first turn starts (`maybeAutoTitle`, through
-/// pi's `set_session_name`, published as `session_info_update.title` too):
-/// the prompt's text blocks joined with a space, each run of white space
-/// made one space and the ends trimmed (JavaScript's `\s`), then the first
-/// 80 code points. `None` for a prompt with no text, which it leaves unnamed
-/// and names after the next one instead.
-pub fn pi_acp_prompt_title<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let joined = texts.into_iter().collect::<Vec<_>>().join(" ");
-    let collapsed = joined
-        .split(is_js_whitespace)
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!collapsed.is_empty()).then(|| collapsed.chars().take(PI_ACP_PROMPT_TITLE_CHARS).collect())
-}
-
 /// Whether a prompt whose text is `text` starts with a slash command, which
 /// pi-acp may run itself (`/compact`, `/name`, …: no turn, so no name) or
 /// expand from a prompt file before pi records it. codeg keeps whatever name
-/// pi-acp gives the session after such a prompt — live
-/// (`acp::session_title::PiPromptTitle`) and here alike — since the message
-/// pi records then need not be the text the name was taken from.
+/// pi-acp gave the session after such a prompt, since the message pi records
+/// then need not be the text the name was taken from.
 pub fn is_pi_slash_prompt(text: &str) -> bool {
     text.trim_start_matches(is_js_whitespace).starts_with('/')
 }
@@ -804,8 +1208,8 @@ fn prompt_prose(message: &str) -> &str {
 
 /// The text of the message pi recorded for the first prompt pi-acp could name
 /// the session after: the first user message, over every physical entry as
-/// pi-acp's first turn is, with prose in it ([`pi_acp_prompt_title`] skips a
-/// prompt that has none).
+/// pi-acp's first turn is, with prose in it (a prompt that has none names
+/// nothing).
 fn first_prompt_message(entries: &[SessionRecord]) -> Option<String> {
     entries
         .iter()
@@ -1092,7 +1496,7 @@ fn parse_message_record(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
                 .get("toolCallId")
                 .and_then(Value::as_str)
                 .map(String::from);
-            let output_preview = tool_result_output_text(message).map(|s| truncate_str(&s, 4000));
+            let output_preview = tool_result_output_text(message);
             let is_error = message
                 .get("isError")
                 .and_then(Value::as_bool)
@@ -1114,6 +1518,10 @@ fn parse_message_record(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
                 None,
             ));
         }
+        // The run's fields sit on the nested message; the id that names it is
+        // the entry's. `excludeFromContext` (`!!cmd`) only keeps the output
+        // from the model — pi still shows the run and saves it to history.
+        "bashExecution" => parse_bash_execution(sp, message, entry_id(value), ts, idx),
         _ => {}
     }
 }
@@ -1225,9 +1633,7 @@ fn parse_branch_summary(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
     sp.messages.push(text_message(
         format!("pi-branchsummary-{idx}"),
         MessageRole::System,
-        vec![ContentBlock::Text {
-            text: truncate_str(&summary, 4000),
-        }],
+        vec![ContentBlock::Text { text: summary }],
         ts,
         None,
         None,
@@ -1253,17 +1659,19 @@ fn parse_custom_message(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
     sp.messages.push(text_message(
         format!("pi-custommessage-{idx}"),
         MessageRole::System,
-        vec![ContentBlock::Text {
-            text: truncate_str(&text, 4000),
-        }],
+        vec![ContentBlock::Text { text }],
         ts,
         None,
         None,
     ));
 }
 
-/// Parse a `bashExecution` record into a synthetic `bash` tool use + result pair
+/// Parse a `bashExecution` run into a synthetic `bash` tool use + result pair
 /// (so it threads and renders like an ordinary tool call).
+///
+/// `run` holds the run's fields — the nested `message` of a `message` entry, or
+/// a top-level `bashExecution` record itself — and `record_id` is the id of the
+/// entry it came in, which names the pair the same way for both shapes.
 ///
 /// A run counts as failed when it was `cancelled`, when `exitCode` is non-zero,
 /// or when `exitCode` is ABSENT — the schema types it `number | undefined`
@@ -1273,32 +1681,33 @@ fn parse_custom_message(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
 ///
 /// `truncated` is appended as a notice rather than dropped: the stored `output`
 /// is then a prefix, and a reader who cannot tell is reading a command's output
-/// as complete when it is not. `fullOutputPath` rides along when pi spilled the
-/// rest to a file, since that is the only pointer to it.
-fn parse_bash_execution(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>, idx: usize) {
-    let command = value
+/// as complete when it is not. See [`bash_execution_notices`].
+fn parse_bash_execution(
+    sp: &mut SessionParse,
+    run: &Value,
+    record_id: Option<&str>,
+    ts: DateTime<Utc>,
+    idx: usize,
+) {
+    let command = run
         .get("command")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let mut output = value
+    let mut output = run
         .get("output")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let exit_code = value.get("exitCode").and_then(Value::as_i64);
-    let cancelled = value
+    let exit_code = run.get("exitCode").and_then(Value::as_i64);
+    let cancelled = run
         .get("cancelled")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let is_error = cancelled || exit_code.is_none_or(|code| code != 0);
-    let tool_use_id = value
-        .get("id")
-        .and_then(Value::as_str)
-        .map(|id| format!("bash-{id}"));
+    let tool_use_id = record_id.map(|id| format!("bash-{id}"));
 
-    output = truncate_str(&output, 4000);
-    for notice in bash_execution_notices(value, cancelled) {
+    for notice in bash_execution_notices(run, cancelled) {
         if !output.is_empty() {
             output.push('\n');
         }
@@ -1337,21 +1746,32 @@ fn parse_bash_execution(sp: &mut SessionParse, value: &Value, ts: DateTime<Utc>,
     ));
 }
 
-/// The trailing `[…]` notices for a `bashExecution`: cancellation, truncation
-/// and the spill file, in that order. Empty for the ordinary complete run.
-fn bash_execution_notices(value: &Value, cancelled: bool) -> Vec<String> {
+/// The trailing `[…]` notices for a `bashExecution`: cancellation, then
+/// truncation with what became of the full output. Empty for the ordinary
+/// complete run.
+///
+/// The truncation notice follows pi's own `bashTruncationNote`: the spill file
+/// when pi saved one (`fullOutputPath`, the only pointer to the rest), else why
+/// it could not (`fullOutputError`, pi ≥ 1.6.1), else the bare fact. Like pi, a
+/// `fullOutputError` is only read on a truncated run — pi's executor records
+/// one only then, since a failed spill of output that turned out to fit loses
+/// nothing.
+fn bash_execution_notices(run: &Value, cancelled: bool) -> Vec<String> {
     let mut notices = Vec::new();
     if cancelled {
         notices.push("[cancelled]".to_string());
     }
-    if value
+    if run
         .get("truncated")
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
-        notices.push(match string_field(value, "fullOutputPath") {
-            Some(path) => format!("[output truncated by pi; full output: {path}]"),
-            None => "[output truncated by pi]".to_string(),
+        notices.push(if let Some(path) = string_field(run, "fullOutputPath") {
+            format!("[output truncated by pi; full output: {path}]")
+        } else if let Some(error) = string_field(run, "fullOutputError") {
+            format!("[output truncated by pi; could not save the full output: {error}]")
+        } else {
+            "[output truncated by pi]".to_string()
         });
     }
     notices
@@ -1472,21 +1892,15 @@ fn assistant_content_blocks(content: Option<&Value>) -> Vec<ContentBlock> {
 }
 
 /// Serialize a `toolCall.arguments` value (an object/array — or, defensively, a
-/// pre-stringified string) into a compact JSON preview, truncated. `None` for a
-/// missing / null value.
+/// pre-stringified string) into compact JSON, whole: cut, it would no longer
+/// parse. `None` for a missing / null value.
 fn tool_arguments_preview(arguments: Option<&Value>) -> Option<String> {
     let arguments = arguments?;
-    let serialized = if let Some(text) = arguments.as_str() {
-        if text.is_empty() {
-            return None;
-        }
-        text.to_string()
-    } else if arguments.is_null() {
-        return None;
-    } else {
-        serde_json::to_string(arguments).ok()?
-    };
-    Some(truncate_str(&serialized, 4000))
+    match arguments {
+        Value::Null => None,
+        Value::String(text) => (!text.is_empty()).then(|| text.clone()),
+        _ => serde_json::to_string(arguments).ok(),
+    }
 }
 
 /// Flatten a pi tool-result `content` value into the text pi itself displays.
@@ -1499,7 +1913,7 @@ fn tool_arguments_preview(arguments: Option<&Value>) -> Option<String> {
 /// render two different strings for the same result.
 ///
 /// `None` for a missing / null / empty value, and for any shape carrying no text
-/// block at all; callers decide what to fall back to.
+/// block at all: such a result has no output (its images are kept apart).
 pub fn tool_result_content_text(content: &Value) -> Option<String> {
     if let Some(text) = content.as_str() {
         return (!text.is_empty()).then(|| text.to_string());
@@ -1539,7 +1953,7 @@ fn tool_result_output_text(message: &Value) -> Option<String> {
     {
         return Some(patch.to_string());
     }
-    content_to_text(message.get("content"))
+    tool_result_content_text(message.get("content")?)
 }
 
 /// A cheap structural check for a unified diff: the `--- ` / `+++ ` file headers
@@ -1561,21 +1975,6 @@ fn looks_like_unified_diff(text: &str) -> bool {
         }
     }
     has_old && has_new && has_hunk
-}
-
-/// A tool result's `content` — the MCP block array pi actually writes (or, for
-/// robustness, a plain string). Anything else is serialized as a fallback so an
-/// unrecognized future shape still surfaces something rather than nothing.
-/// `None` for a missing / null / empty value.
-fn content_to_text(content: Option<&Value>) -> Option<String> {
-    let content = content?;
-    if let Some(text) = tool_result_content_text(content) {
-        return Some(text);
-    }
-    if content.is_null() || content.is_string() {
-        return None;
-    }
-    serde_json::to_string(content).ok()
 }
 
 /// Map a `usage` object (`{input,output,cacheRead,cacheWrite,…}`) onto
@@ -2248,18 +2647,12 @@ mod tests {
         assert_eq!(
             tool_result_content_text(&json!([{"type":"image","data":"…"}])),
             None,
-            "no text block at all — caller decides the fallback"
+            "no text block at all"
         );
-
-        // `content_to_text` keeps the JSON fallback for shapes with no text.
-        assert_eq!(content_to_text(None), None);
-        assert_eq!(content_to_text(Some(&Value::Null)), None);
-        assert_eq!(content_to_text(Some(&json!(""))), None);
-        assert_eq!(
-            content_to_text(Some(&json!({"exitCode": 0}))).as_deref(),
-            Some(r#"{"exitCode":0}"#),
-            "an unrecognized object still surfaces something"
-        );
+        for textless in [json!(null), json!(""), json!({"exitCode": 0})] {
+            assert_eq!(tool_result_content_text(&textless), None, "{textless}");
+        }
+        assert_eq!(tool_result_output_text(&json!({})), None, "no content");
     }
 
     #[test]
@@ -2922,6 +3315,23 @@ mod tests {
         );
     }
 
+    /// pi-acp's `promptToSessionTitle` (0.0.35), the name it gives a session it
+    /// created when the session's first turn starts (`maybeAutoTitle`, through
+    /// pi's `set_session_name`, published as `session_info_update.title` too):
+    /// the prompt's text blocks joined with a space, each run of white space
+    /// made one space and the ends trimmed (JavaScript's `\s`), then the first
+    /// 80 code points. `None` for a prompt with no text, which it leaves unnamed
+    /// and names after the next one instead.
+    fn pi_acp_prompt_title<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
+        let joined = texts.into_iter().collect::<Vec<_>>().join(" ");
+        let collapsed = joined
+            .split(is_js_whitespace)
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        (!collapsed.is_empty()).then(|| collapsed.chars().take(PI_ACP_PROMPT_TITLE_CHARS).collect())
+    }
+
     /// pi-acp 0.0.35's `promptToSessionTitle`: text blocks joined with a
     /// space, JavaScript white space collapsed and trimmed, 80 code points.
     #[test]
@@ -3369,6 +3779,194 @@ mod tests {
         assert_eq!(output, "hi");
     }
 
+    /// One rendered `bash` pair: the tool use and the result threaded to it.
+    #[derive(Debug, PartialEq)]
+    struct BashRun {
+        id: String,
+        command: String,
+        output: String,
+        is_error: bool,
+        exit_code: Option<i64>,
+    }
+
+    /// Every `bash` tool use in a detail, in order, with its result.
+    fn bash_runs(detail: &ConversationDetail) -> Vec<BashRun> {
+        let blocks: Vec<&ContentBlock> = detail.turns.iter().flat_map(|t| &t.blocks).collect();
+        blocks
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolUse {
+                    tool_use_id: Some(id),
+                    tool_name,
+                    input_preview,
+                    ..
+                } if tool_name == "bash" => Some((id, input_preview)),
+                _ => None,
+            })
+            .map(|(id, command)| {
+                let (output, is_error, exit_code) = blocks
+                    .iter()
+                    .find_map(|block| match block {
+                        ContentBlock::ToolResult {
+                            tool_use_id: Some(result_id),
+                            output_preview,
+                            is_error,
+                            exit_code,
+                            ..
+                        } if result_id == id => Some((
+                            output_preview.clone().unwrap_or_default(),
+                            *is_error,
+                            *exit_code,
+                        )),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("no result for {id}"));
+                BashRun {
+                    id: id.clone(),
+                    command: command.clone().unwrap_or_default(),
+                    output,
+                    is_error,
+                    exit_code,
+                }
+            })
+            .collect()
+    }
+
+    /// REGRESSION: pi (1.0 up to at least 1.10) saves a user's `!cmd` /
+    /// `!!cmd`, and an RPC `bash` run, as a `message` entry with
+    /// `role: "bashExecution"` (`recordBashResult` → `appendMessage`), not as
+    /// the top-level record this parser was first written against — so every
+    /// such run was missing from history. Both shapes render the same pair.
+    #[test]
+    fn bash_executions_saved_as_message_entries_are_rendered() {
+        let id = "bash-0004";
+        let detail = parse_one(
+            &[
+                header(id),
+                json!({"type":"message","id":"m1","parentId":null,"timestamp":"2026-06-27T10:00:01.000Z",
+                       "message":{"role":"user","content":"check the tree","timestamp":1_782_554_401_000_u64}}),
+                // `!git status`: pi drops the `undefined` `excludeFromContext`
+                // (and `fullOutputPath`) when it writes the line.
+                json!({"type":"message","id":"b1","parentId":"m1","timestamp":"2026-06-27T10:00:02.000Z",
+                       "message":{"role":"bashExecution","command":"git status","output":"nothing to commit",
+                         "exitCode":0,"cancelled":false,"truncated":false,"timestamp":1_782_554_402_000_u64}}),
+                // `!!cat notes.txt`: kept from the model, still shown and saved.
+                json!({"type":"message","id":"b2","parentId":"b1","timestamp":"2026-06-27T10:00:03.000Z",
+                       "message":{"role":"bashExecution","command":"cat notes.txt","output":"private",
+                         "exitCode":0,"cancelled":false,"truncated":false,"excludeFromContext":true,
+                         "timestamp":1_782_554_403_000_u64}}),
+                // Truncated, and pi could not save the rest (pi ≥ 1.6.1).
+                json!({"type":"message","id":"b3","parentId":"b2","timestamp":"2026-06-27T10:00:04.000Z",
+                       "message":{"role":"bashExecution","command":"seq 1 1000000","output":"999999\n1000000",
+                         "exitCode":0,"cancelled":false,"truncated":true,
+                         "fullOutputError":"ENOSPC: no space left on device","excludeFromContext":false,
+                         "timestamp":1_782_554_404_000_u64}}),
+                // The top-level shape.
+                json!({"type":"bashExecution","id":"b4","parentId":"b3","timestamp":"2026-06-27T10:00:05.000Z",
+                       "command":"exit 1","output":"boom","exitCode":1,"cancelled":false,"truncated":false}),
+            ],
+            id,
+        );
+
+        let runs = bash_runs(&detail);
+        let commands: Vec<&str> = runs.iter().map(|run| run.command.as_str()).collect();
+        assert_eq!(
+            commands,
+            ["git status", "cat notes.txt", "seq 1 1000000", "exit 1"],
+            "every run renders, in order, whichever shape it was saved in"
+        );
+        assert_eq!(
+            runs[0],
+            BashRun {
+                id: "bash-b1".to_string(),
+                command: "git status".to_string(),
+                output: "nothing to commit".to_string(),
+                is_error: false,
+                exit_code: Some(0),
+            },
+            "the entry names the run; the nested message holds it"
+        );
+        assert_eq!(
+            runs[1],
+            BashRun {
+                id: "bash-b2".to_string(),
+                command: "cat notes.txt".to_string(),
+                output: "private".to_string(),
+                is_error: false,
+                exit_code: Some(0),
+            },
+            "`excludeFromContext` keeps a run from the model, not from history"
+        );
+        assert_eq!(
+            runs[2].output,
+            concat!(
+                "999999\n1000000\n",
+                "[output truncated by pi; could not save the full output: ",
+                "ENOSPC: no space left on device]"
+            ),
+            "`fullOutputError` says why the rest of the output is gone"
+        );
+        assert!(!runs[2].is_error, "truncated is not failed");
+        assert_eq!(
+            runs[3],
+            BashRun {
+                id: "bash-b4".to_string(),
+                command: "exit 1".to_string(),
+                output: "boom".to_string(),
+                is_error: true,
+                exit_code: Some(1),
+            },
+            "the top-level shape still reads the same way"
+        );
+        assert_eq!(
+            detail.summary.message_count, 1,
+            "a bash run is not a message, in either shape"
+        );
+    }
+
+    /// A session whose only content is a `!cmd` is still a session; with the
+    /// run unread it had no content and was left out of the list.
+    #[test]
+    fn a_session_holding_only_a_bash_run_is_listed() {
+        let dir = tempdir().expect("tempdir");
+        let id = "bash-0005";
+        write_session(
+            dir.path(),
+            "--Users-demo-app--",
+            "ts_bash-0005.jsonl",
+            &[
+                header(id),
+                json!({"type":"message","id":"b1","parentId":null,"timestamp":"2026-06-27T10:00:01.000Z",
+                       "message":{"role":"bashExecution","command":"ls","output":"README.md",
+                         "exitCode":0,"cancelled":false,"truncated":false,"timestamp":1_782_554_401_000_u64}}),
+            ],
+        );
+        let summaries = PiParser::with_base_dir(dir.path().to_path_buf())
+            .list_conversations()
+            .expect("list");
+        assert_eq!(summaries.len(), 1, "got: {summaries:?}");
+        assert_eq!(summaries[0].id, id);
+    }
+
+    /// pi's `bashTruncationNote`: the spill file when there is one, else why
+    /// there is none. A `fullOutputError` on output that was not truncated lost
+    /// nothing, and pi's executor never writes one there.
+    #[test]
+    fn bash_truncation_notice_follows_pi() {
+        let notice = |run: Value| bash_execution_notices(&run, false).join("\n");
+        let both = json!({"truncated":true,"fullOutputPath":"/out","fullOutputError":"EACCES"});
+        assert_eq!(notice(both), "[output truncated by pi; full output: /out]");
+        let error = json!({"truncated":true,"fullOutputError":"EACCES"});
+        assert_eq!(
+            notice(error),
+            "[output truncated by pi; could not save the full output: EACCES]"
+        );
+        let bare = json!({"truncated":true});
+        assert_eq!(notice(bare), "[output truncated by pi]");
+        let fits = json!({"truncated":false,"fullOutputError":"EACCES"});
+        assert!(notice(fits).is_empty(), "output that fit lost nothing");
+    }
+
     /// `stopReason: "error"` is the only trace a failed provider call leaves; its
     /// content is usually empty, so the turn used to render blank or vanish.
     #[test]
@@ -3731,5 +4329,866 @@ mod tests {
         let parser = PiParser::for_env(&env);
         assert_eq!(parser.base_dir, PathBuf::from("/relocated/pi-sessions"));
         assert_eq!(parser.agent_dir, PathBuf::from("/relocated/pi-agent"));
+    }
+
+    // ── read_events: the items, keyed as `item_ids::pi` keys them ───────────
+
+    const SEG: &str = "seg";
+
+    /// `codeg-acp/tests/recordings/pi/<rel>`, read in place.
+    fn recording(rel: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../codeg-acp/tests/recordings/pi")
+            .join(rel)
+    }
+
+    /// The lines that parse as JSON, in order, as Pi reads a session file.
+    fn jsonl_lines(text: &str) -> Vec<Value> {
+        text.lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    fn jsonl_files(dir: &Path) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn read_records(path: &Path) -> Vec<Value> {
+        let text = std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        jsonl_lines(&text)
+    }
+
+    fn header_id_of(records: &[Value]) -> String {
+        records
+            .iter()
+            .find(|record| record["type"] == "session")
+            .and_then(|header| header["id"].as_str())
+            .expect("a session header")
+            .to_owned()
+    }
+
+    /// A recorded case: a parser over its `transcript/` dir, the session (the
+    /// header id) and the session file's records.
+    fn recorded(case: &str) -> (PiParser, String, Vec<Value>) {
+        let dir = recording(&format!("{case}/transcript"));
+        let files = jsonl_files(&dir);
+        assert_eq!(files.len(), 1, "{case}: one session file");
+        let records = read_records(&files[0]);
+        let session = header_id_of(&records);
+        (PiParser::with_base_dir(dir), session, records)
+    }
+
+    fn events_of(parser: &PiParser, conversation_id: &str) -> Vec<AgentEvent> {
+        parser
+            .read_events(conversation_id, SEG)
+            .expect("read_events")
+    }
+
+    /// The turns of a session file holding `records`.
+    fn turns_of(records: &[Value], id: &str) -> Vec<EventTurn> {
+        let dir = tempdir().expect("tempdir");
+        write_session(dir.path(), "--Users-demo-app--", "ts_x.jsonl", records);
+        let parser = PiParser::with_base_dir(dir.path().to_path_buf());
+        event_turns(&events_of(&parser, id))
+    }
+
+    /// One turn of a `read_events` stream.
+    struct EventTurn {
+        id: String,
+        stop: StopReason,
+        failure: Option<Failure>,
+        items: Vec<Item>,
+    }
+
+    /// The stream as turns, checking its shape on the way: every item inside a
+    /// turn and upserted once, each `turn.started` closed by one
+    /// `turn.completed` of the same turn.
+    fn event_turns(events: &[AgentEvent]) -> Vec<EventTurn> {
+        let mut turns = Vec::new();
+        let mut open: Option<EventTurn> = None;
+        let mut upserted = HashSet::new();
+        for event in events {
+            match event {
+                AgentEvent::TurnStarted { turn_id, .. } => {
+                    assert!(open.is_none(), "{turn_id} started inside another turn");
+                    open = Some(EventTurn {
+                        id: turn_id.to_string(),
+                        stop: StopReason::EndTurn,
+                        failure: None,
+                        items: Vec::new(),
+                    });
+                }
+                AgentEvent::ItemUpsert { item } => {
+                    let turn = open
+                        .as_mut()
+                        .unwrap_or_else(|| panic!("{} outside a turn", item.id));
+                    assert!(upserted.insert(item.id.clone()), "{} twice", item.id);
+                    turn.items.push(item.clone());
+                }
+                AgentEvent::TurnCompleted {
+                    turn_id,
+                    stop_reason,
+                    failure,
+                    ..
+                } => {
+                    let mut turn = open
+                        .take()
+                        .unwrap_or_else(|| panic!("{turn_id} completed, never started"));
+                    assert_eq!(turn.id, turn_id.as_str());
+                    turn.stop = *stop_reason;
+                    turn.failure = failure.clone();
+                    turns.push(turn);
+                }
+                _ => {}
+            }
+        }
+        assert!(open.is_none(), "a turn was left open");
+        turns
+    }
+
+    fn ids_of(turns: &[EventTurn]) -> Vec<String> {
+        turns
+            .iter()
+            .flat_map(|turn| &turn.items)
+            .map(|item| item.id.to_string())
+            .collect()
+    }
+
+    fn turn_ids_of(turns: &[EventTurn]) -> Vec<&str> {
+        turns.iter().map(|turn| turn.id.as_str()).collect()
+    }
+
+    /// The IDs the Pi rule gives a session file's items, in file order
+    /// (`item_ids::pi`, "What is an item"): what the live driver binds to.
+    fn rule_ids(records: &[Value], session: &str) -> Vec<String> {
+        let mut ids = Vec::new();
+        for (entry, record) in pi_ids::entry_refs(records) {
+            let message = &record["message"];
+            let parts = match (record["type"].as_str(), message["role"].as_str()) {
+                (Some("message"), Some("user" | "bashExecution")) => vec![Part::Whole],
+                (Some("message"), Some("assistant")) => pi_ids::assistant_parts(message),
+                (Some("compaction" | "branch_summary"), _) => vec![Part::Whole],
+                (Some("custom_message"), _) if record["display"] == true => vec![Part::Whole],
+                _ => Vec::new(),
+            };
+            for part in parts {
+                ids.push(pi_ids::history_id(SEG, session, &entry, part).to_string());
+            }
+        }
+        ids
+    }
+
+    /// `<SEG>:pi:<session>:<rest>`.
+    fn pi_id(session: &str, rest: &str) -> String {
+        format!("{SEG}:pi:{session}:{rest}")
+    }
+
+    /// The entry slot of a Pi item ID.
+    fn entry_of(id: &str) -> &str {
+        id.split(':').nth(3).expect("an entry slot")
+    }
+
+    fn tool_call(item: &Item) -> &codeg_protocol::agent::ToolCall {
+        match &item.body {
+            ItemBody::ToolCall(call) => call.as_ref(),
+            other => panic!("{}: not a tool call: {other:?}", item.id),
+        }
+    }
+
+    /// Every recorded session file reads back with the IDs the live driver
+    /// binds its items to (`item_ids::pi`), in file order, and nothing else.
+    #[test]
+    fn read_events_ids_are_the_pi_item_ids_of_every_recording() {
+        let cases = [
+            "1.10.0/bash-execution",
+            "1.10.0/compact",
+            "1.10.0/compact-nothing-to-compact",
+            "1.10.0/extension",
+            "1.10.0/failure",
+            "1.10.0/failure-invalid-model",
+            "1.10.0/interrupted-stream",
+            "1.10.0/permission",
+            "1.10.0/repeated-prompt",
+            "1.10.0/resume",
+            "1.10.0/resume-model-fallback",
+            "1.10.0/shutdown-during-tool",
+            "1.10.0/shutdown-mid-stream",
+            "1.10.0/stop-during-tool",
+            "1.10.0/streaming-behavior",
+            "1.5.1/interrupted-stream",
+            "1.5.1/resume",
+            "1.5.1/shutdown-mid-stream",
+        ];
+        for case in cases {
+            let (parser, session, records) = recorded(case);
+            let turns = event_turns(&events_of(&parser, &session));
+            let ids = ids_of(&turns);
+            assert!(!ids.is_empty(), "{case}");
+            assert_eq!(ids, rule_ids(&records, &session), "{case}");
+
+            // Bookkeeping (`model_change`, `thinking_level_change`, the system
+            // prompt) and tool results make no item.
+            for record in &records {
+                let role = record["message"]["role"].as_str();
+                let bookkeeping = match record["type"].as_str() {
+                    Some("message" | "session" | "compaction" | "branch_summary") => false,
+                    Some("custom_message") => record["display"] != true,
+                    _ => true,
+                };
+                if bookkeeping || matches!(role, Some("system" | "toolResult")) {
+                    let entry = record["id"].as_str().expect("an entry id");
+                    assert!(
+                        !ids.iter().any(|id| entry_of(id) == entry),
+                        "{case}: {entry} is no item"
+                    );
+                }
+            }
+
+            // One turn per prompt, its id the prompt's entry id.
+            let prompts: Vec<&str> = records
+                .iter()
+                .filter(|record| record["message"]["role"] == "user")
+                .filter_map(|record| record["id"].as_str())
+                .collect();
+            let opened: Vec<&str> = turn_ids_of(&turns)
+                .into_iter()
+                .filter(|id| *id != "t0")
+                .collect();
+            assert_eq!(opened, prompts, "{case}");
+        }
+    }
+
+    /// A reply cut off at the output token limit closes its turn on
+    /// `max_tokens` with one failure, keyed as that message's error whether the
+    /// next prompt or the end of the file follows it.
+    #[test]
+    fn a_cut_off_reply_is_one_error_item_of_its_entry() {
+        let session = "length-0003";
+        let thought = json!([{"type":"thinking","thinking":"still thinking"}]);
+        let dir = tempdir().expect("tempdir");
+        write_session(
+            dir.path(),
+            "--Users-demo-app--",
+            "ts_x.jsonl",
+            &[
+                header(session),
+                user_message("u1", None, json!("go")),
+                assistant("a1", "u1", "length", thought),
+                user_message("u2", Some("a1"), json!("continue")),
+                assistant("a2", "u2", "length", json!([])),
+            ],
+        );
+        let turns = event_turns(&events_of(
+            &PiParser::with_base_dir(dir.path().to_path_buf()),
+            session,
+        ));
+        assert_eq!(turn_ids_of(&turns), ["u1", "u2"]);
+        assert_eq!(
+            ids_of(&turns),
+            [
+                pi_id(session, "u1"),
+                pi_id(session, "a1:0"),
+                pi_id(session, "a1:error"),
+                pi_id(session, "u2"),
+                pi_id(session, "a2:error"),
+            ]
+        );
+        for turn in &turns {
+            assert_eq!(turn.stop, StopReason::MaxTokens);
+            assert!(turn.failure.is_none());
+            let last = turn.items.last().expect("items");
+            assert!(
+                matches!(&last.body, ItemBody::Error { failure } if failure.message
+                    == "Response was truncated: the model reached its output token limit \
+                        (4096 output tokens)."),
+                "{last:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_events_is_deterministic() {
+        for case in [
+            "1.10.0/bash-execution",
+            "1.10.0/compact",
+            "1.10.0/permission",
+            "1.10.0/failure",
+        ] {
+            let (parser, session, _) = recorded(case);
+            assert_eq!(
+                events_of(&parser, &session),
+                events_of(&parser, &session),
+                "{case}"
+            );
+        }
+    }
+
+    /// A tool call and its result are one item, the call's, completed by the
+    /// result; the `toolResult` entry has no ID of its own.
+    #[test]
+    fn a_tool_call_and_its_result_are_one_item() {
+        let (parser, session, _) = recorded("1.10.0/permission");
+        let turns = event_turns(&events_of(&parser, &session));
+        assert_eq!(turn_ids_of(&turns), ["9c281732"]);
+        assert_eq!(turns[0].stop, StopReason::EndTurn);
+        assert!(turns[0].failure.is_none());
+        assert_eq!(
+            ids_of(&turns),
+            [
+                pi_id(&session, "9c281732"),
+                pi_id(&session, "f342ce9e:0"),
+                pi_id(&session, "1dc537b3:0"),
+            ]
+        );
+        let call = tool_call(&turns[0].items[1]);
+        assert_eq!(call.name, "bash");
+        assert!(
+            call.output
+                .as_deref()
+                .is_some_and(|output| output.contains("approved-run")),
+            "the result's output lands on the call: {:?}",
+            call.output
+        );
+    }
+
+    /// Stopped during the tool: Pi's empty `aborted` message after the result
+    /// is no item, and it is what cancels the turn.
+    #[test]
+    fn a_stop_during_a_tool_cancels_the_turn() {
+        for case in ["1.10.0/stop-during-tool", "1.10.0/shutdown-during-tool"] {
+            let (parser, session, records) = recorded(case);
+            let turns = event_turns(&events_of(&parser, &session));
+            assert_eq!(turns.len(), 1, "{case}");
+            assert_eq!(turns[0].stop, StopReason::Cancelled, "{case}");
+            assert!(turns[0].failure.is_none(), "{case}");
+            let empty = records.last().expect("the empty aborted message");
+            assert_eq!(empty["message"]["content"], json!([]), "{case}");
+            let empty_entry = empty["id"].as_str().expect("an entry id");
+            let ids = ids_of(&turns);
+            assert!(!ids.iter().any(|id| entry_of(id) == empty_entry), "{case}");
+            assert_eq!(ids.len(), 2, "{case}: the prompt and the call");
+        }
+        let (parser, session, _) = recorded("1.10.0/stop-during-tool");
+        let turns = event_turns(&events_of(&parser, &session));
+        assert_eq!(turn_ids_of(&turns), ["b0627ae8"]);
+        assert_eq!(
+            ids_of(&turns),
+            [pi_id(&session, "b0627ae8"), pi_id(&session, "e6979dc5:0")]
+        );
+    }
+
+    /// A reply Pi settled with `stopReason:"error"`: an `error` item keyed
+    /// `<entry>:error` holding Pi's own message, and a failed turn.
+    #[test]
+    fn a_failed_reply_is_an_error_item_and_fails_the_turn() {
+        let (parser, session, records) = recorded("1.10.0/failure");
+        let error_message = records
+            .iter()
+            .find(|record| record["message"]["stopReason"] == "error")
+            .and_then(|record| record["message"]["errorMessage"].as_str())
+            .expect("the recorded error")
+            .trim()
+            .to_owned();
+        assert!(error_message.starts_with("gs API error (401)"));
+
+        let turns = event_turns(&events_of(&parser, &session));
+        assert_eq!(turn_ids_of(&turns), ["7cf807cf"]);
+        assert_eq!(
+            ids_of(&turns),
+            [pi_id(&session, "7cf807cf"), pi_id(&session, "7ab4161c:error")]
+        );
+        assert_eq!(turns[0].stop, StopReason::Error);
+        let failure = turns[0].failure.as_ref().expect("the turn's failure");
+        assert_eq!(failure.message, error_message);
+        match &turns[0].items[1].body {
+            ItemBody::Error { failure: shown } => assert_eq!(shown, failure),
+            other => panic!("not an error item: {other:?}"),
+        }
+    }
+
+    /// A stream cut short: the empty thinking block at index 0 is no item, and
+    /// the partial text keeps its own index in the entry; `aborted` cancels
+    /// the turn even with an `errorMessage`.
+    #[test]
+    fn an_interrupted_reply_keeps_the_content_index_and_cancels_the_turn() {
+        let (parser, session, _) = recorded("1.10.0/interrupted-stream");
+        let turns = event_turns(&events_of(&parser, &session));
+        assert_eq!(turn_ids_of(&turns), ["cc4b3b89"]);
+        assert_eq!(
+            ids_of(&turns),
+            [pi_id(&session, "cc4b3b89"), pi_id(&session, "4d9a1a2b:1")]
+        );
+        assert_eq!(turns[0].stop, StopReason::Cancelled);
+        assert!(turns[0].failure.is_none());
+    }
+
+    /// `!cmd` runs before the first prompt: a leading turn of `bash` tool calls
+    /// with their command as Pi's `bash` arguments and their output.
+    #[test]
+    fn bash_runs_are_tool_calls_with_their_output() {
+        let (parser, session, _) = recorded("1.10.0/bash-execution");
+        let turns = event_turns(&events_of(&parser, &session));
+        assert_eq!(turn_ids_of(&turns), ["t0", "f715f3d1"]);
+        assert_eq!(
+            ids_of(&turns),
+            [
+                pi_id(&session, "1a04ff19"),
+                pi_id(&session, "57eb2eaa"),
+                pi_id(&session, "f715f3d1"),
+                pi_id(&session, "fa1d9468:0"),
+            ]
+        );
+        let runs: Vec<_> = turns[0].items.iter().map(tool_call).collect();
+        assert_eq!(runs.len(), 2);
+        for (run, command, printed) in [
+            (runs[0], "echo codeg-bash-ok", "codeg-bash-ok"),
+            (runs[1], "echo excluded-output", "excluded-output"),
+        ] {
+            assert_eq!(run.name, "bash");
+            assert_eq!(run.input, Some(json!({ "command": command })));
+            assert!(
+                run.output
+                    .as_deref()
+                    .is_some_and(|output| output.contains(printed)),
+                "{command}: {:?}",
+                run.output
+            );
+            assert_eq!(run.exit_code, Some(0), "{command}");
+        }
+    }
+
+    /// A compaction between prompts is an item of the turn before it.
+    #[test]
+    fn a_compaction_is_one_item_of_the_turn_it_follows() {
+        let (parser, session, _) = recorded("1.10.0/compact");
+        let turns = event_turns(&events_of(&parser, &session));
+        assert_eq!(turn_ids_of(&turns), ["9f23af45", "4f39a092", "d081c844"]);
+        let second: Vec<String> = turns[1]
+            .items
+            .iter()
+            .map(|item| item.id.to_string())
+            .collect();
+        assert_eq!(
+            second,
+            [
+                pi_id(&session, "4f39a092"),
+                pi_id(&session, "0daed576:0"),
+                pi_id(&session, "b2278d7e"),
+            ]
+        );
+    }
+
+    /// A fork copies its parent's entries with their ids: the session tells
+    /// their items apart, so no two files share an item ID.
+    #[test]
+    fn a_fork_s_copied_entries_get_their_own_ids() {
+        let dir = recording("1.10.0/fork/transcript");
+        let parser = PiParser::with_base_dir(dir.clone());
+        let files = jsonl_files(&dir);
+        assert_eq!(files.len(), 3, "the parent and two forks");
+        let mut entries: HashSet<String> = HashSet::new();
+        let mut copied = false;
+        let mut ids: HashSet<String> = HashSet::new();
+        for path in files {
+            let records = read_records(&path);
+            let session = header_id_of(&records);
+            for (entry, _) in pi_ids::entry_refs(&records) {
+                copied |= !entries.insert(entry.to_string());
+            }
+            let own = ids_of(&event_turns(&events_of(&parser, &session)));
+            assert_eq!(own, rule_ids(&records, &session), "{session}");
+            for id in own {
+                assert!(ids.insert(id.clone()), "{id} in two files");
+            }
+        }
+        assert!(copied, "the forks copy entry ids");
+    }
+
+    /// One assistant entry holding thinking, text and a tool call is three
+    /// items, `<entry>:<content index>`; the result completes the call.
+    #[test]
+    fn each_block_of_an_assistant_entry_is_its_own_item() {
+        let dir = tempdir().expect("tempdir");
+        let id = "0f3c1d2e-1111-2222-3333-444455556666";
+        write_session(
+            dir.path(),
+            "--Users-demo-my-app--",
+            "2026-06-27T10-00-00_0f3c1d2e.jsonl",
+            &sample_records(id),
+        );
+        let parser = PiParser::with_base_dir(dir.path().to_path_buf());
+        let turns = event_turns(&events_of(&parser, id));
+        assert_eq!(turn_ids_of(&turns), ["m1"]);
+        assert_eq!(
+            ids_of(&turns),
+            [
+                pi_id(id, "m1"),
+                pi_id(id, "m2:0"),
+                pi_id(id, "m2:1"),
+                pi_id(id, "m2:2"),
+                pi_id(id, "m4:0"),
+            ]
+        );
+        let call = tool_call(&turns[0].items[3]);
+        assert!(
+            call.output
+                .as_deref()
+                .is_some_and(|output| output.contains("Compiled successfully")),
+            "{:?}",
+            call.output
+        );
+    }
+
+    /// A result that holds no text has no output, only its images: live says
+    /// the same.
+    #[test]
+    fn a_result_without_text_has_no_output() {
+        let id = "textless-0001";
+        let result = |entry: &str, parent: &str, call: &str, content: Value| {
+            json!({"type":"message","id":entry,"parentId":parent,
+                   "timestamp":"2026-06-27T10:00:03.000Z",
+                   "message":{"role":"toolResult","toolCallId":call,"toolName":"shot",
+                     "isError":false,"content":content}})
+        };
+        let turns = turns_of(
+            &[
+                header(id),
+                json!({"type":"message","id":"u1","parentId":null,
+                       "timestamp":"2026-06-27T10:00:01.000Z",
+                       "message":{"role":"user","content":"look"}}),
+                json!({"type":"message","id":"a1","parentId":"u1",
+                       "timestamp":"2026-06-27T10:00:02.000Z",
+                       "message":{"role":"assistant","model":"m","stopReason":"toolUse","content":[
+                         {"type":"toolCall","id":"c1","name":"shot","arguments":{}},
+                         {"type":"toolCall","id":"c2","name":"shot","arguments":{}}]}}),
+                result("r1", "a1", "c1", json!([])),
+                result(
+                    "r2",
+                    "r1",
+                    "c2",
+                    json!([{"type":"image","data":"REVG","mimeType":"image/png"}]),
+                ),
+            ],
+            id,
+        );
+        let calls: Vec<_> = turns[0].items[1..].iter().map(tool_call).collect();
+        assert_eq!(calls.len(), 2);
+        for call in &calls {
+            assert_eq!(call.output, None);
+        }
+        assert!(calls[0].images.is_empty());
+        assert_eq!(calls[1].images.len(), 1);
+        assert_eq!(calls[1].images[0].data.as_deref(), Some("REVG"));
+        assert_eq!(calls[1].images[0].mime_type, "image/png");
+    }
+
+    /// Long texts are whole: a tool call's arguments (cut, they are no JSON),
+    /// its result, a `bash` run, a branch summary, an extension's message.
+    #[test]
+    fn long_texts_are_whole() {
+        let id = "long-0001";
+        let long = "0123456789".repeat(1_000);
+        let turns = turns_of(
+            &[
+                header(id),
+                json!({"type":"message","id":"u1","parentId":null,
+                       "timestamp":"2026-06-27T10:00:01.000Z",
+                       "message":{"role":"user","content":"go"}}),
+                json!({"type":"message","id":"a1","parentId":"u1",
+                       "timestamp":"2026-06-27T10:00:02.000Z",
+                       "message":{"role":"assistant","model":"m","stopReason":"toolUse","content":[
+                         {"type":"toolCall","id":"c1","name":"write",
+                          "arguments":{"path":"a.txt","content":long}}]}}),
+                json!({"type":"message","id":"r1","parentId":"a1",
+                       "timestamp":"2026-06-27T10:00:03.000Z",
+                       "message":{"role":"toolResult","toolCallId":"c1","toolName":"write",
+                         "isError":false,"content":[{"type":"text","text":long}]}}),
+                json!({"type":"message","id":"b1","parentId":"r1",
+                       "timestamp":"2026-06-27T10:00:04.000Z",
+                       "message":{"role":"bashExecution","command":"cat a.txt","output":long,
+                         "exitCode":0,"cancelled":false,"truncated":false}}),
+                json!({"type":"branch_summary","id":"s1","parentId":"b1",
+                       "timestamp":"2026-06-27T10:00:05.000Z","fromId":"b1","summary":long}),
+                json!({"type":"custom_message","id":"x1","parentId":"s1",
+                       "timestamp":"2026-06-27T10:00:06.000Z","customType":"note",
+                       "display":true,"content":long}),
+            ],
+            id,
+        );
+        let items = &turns[0].items;
+        assert_eq!(items.len(), 5);
+        let written = tool_call(&items[1]);
+        assert_eq!(written.input, Some(json!({"path": "a.txt", "content": long})));
+        assert_eq!(written.output.as_deref(), Some(long.as_str()));
+        assert_eq!(tool_call(&items[2]).output.as_deref(), Some(long.as_str()));
+        for item in &items[3..] {
+            match &item.body {
+                ItemBody::Notice { text, .. } => assert_eq!(text, &long, "{}", item.id),
+                other => panic!("{}: not a notice: {other:?}", item.id),
+            }
+        }
+    }
+
+    /// A call a stopped or failed reply made never ran; one that has a result
+    /// did, whatever its reply ended as.
+    #[test]
+    fn an_unanswered_call_ends_as_its_reply_did() {
+        for (stop, unanswered) in [
+            ("aborted", ItemStatus::Cancelled),
+            ("error", ItemStatus::Failed),
+            ("toolUse", ItemStatus::Completed),
+        ] {
+            let id = "unanswered-0001";
+            let turns = turns_of(
+                &[
+                    header(id),
+                    json!({"type":"message","id":"u1","parentId":null,
+                           "timestamp":"2026-06-27T10:00:01.000Z",
+                           "message":{"role":"user","content":"go"}}),
+                    json!({"type":"message","id":"a1","parentId":"u1",
+                           "timestamp":"2026-06-27T10:00:02.000Z",
+                           "message":{"role":"assistant","model":"m","stopReason":stop,"content":[
+                             {"type":"toolCall","id":"c1","name":"ls","arguments":{}},
+                             {"type":"toolCall","id":"c2","name":"ls","arguments":{}}
+                           ]}}),
+                    json!({"type":"message","id":"r1","parentId":"a1",
+                           "timestamp":"2026-06-27T10:00:03.000Z",
+                           "message":{"role":"toolResult","toolCallId":"c1","toolName":"ls",
+                             "isError":false,"content":[{"type":"text","text":"ok"}]}}),
+                ],
+                id,
+            );
+            let statuses: Vec<ItemStatus> = turns[0].items[1..3]
+                .iter()
+                .map(|item| item.status)
+                .collect();
+            assert_eq!(statuses, [ItemStatus::Completed, unanswered], "{stop}");
+        }
+    }
+
+    /// The abandoned branch of a session tree makes no items, as it makes no
+    /// turns in `get_conversation`.
+    #[test]
+    fn an_abandoned_branch_makes_no_items() {
+        let dir = tempdir().expect("tempdir");
+        let id = "branch-0002";
+        write_session(
+            dir.path(),
+            "--Users-demo-app--",
+            "ts_x.jsonl",
+            &[
+                header(id),
+                json!({"type":"message","id":"u1","parentId":null,"timestamp":"2026-06-27T10:00:01.000Z",
+                       "message":{"role":"user","content":"first question"}}),
+                json!({"type":"message","id":"a1","parentId":"u1","timestamp":"2026-06-27T10:00:02.000Z",
+                       "message":{"role":"assistant","model":"m","content":[{"type":"text","text":"first answer"}]}}),
+                json!({"type":"message","id":"u2a","parentId":"a1","timestamp":"2026-06-27T10:00:03.000Z",
+                       "message":{"role":"user","content":"abandoned question"}}),
+                json!({"type":"message","id":"a2a","parentId":"u2a","timestamp":"2026-06-27T10:00:04.000Z",
+                       "message":{"role":"assistant","model":"m","stopReason":"error","errorMessage":"boom","content":[]}}),
+                json!({"type":"message","id":"u2b","parentId":"a1","timestamp":"2026-06-27T10:00:05.000Z",
+                       "message":{"role":"user","content":"kept question"}}),
+                json!({"type":"message","id":"a2b","parentId":"u2b","timestamp":"2026-06-27T10:00:06.000Z",
+                       "message":{"role":"assistant","model":"m","content":[{"type":"text","text":"kept answer"}]}}),
+            ],
+        );
+        let parser = PiParser::with_base_dir(dir.path().to_path_buf());
+        let turns = event_turns(&events_of(&parser, id));
+        assert_eq!(turn_ids_of(&turns), ["u1", "u2b"]);
+        assert_eq!(
+            ids_of(&turns),
+            [
+                pi_id(id, "u1"),
+                pi_id(id, "a1:0"),
+                pi_id(id, "u2b"),
+                pi_id(id, "a2b:0"),
+            ]
+        );
+        assert!(
+            turns.iter().all(|turn| turn.stop == StopReason::EndTurn),
+            "the abandoned error ends no turn"
+        );
+    }
+
+    /// A prompt with an image is one item holding both.
+    #[test]
+    fn a_prompt_with_an_image_is_one_item() {
+        let dir = tempdir().expect("tempdir");
+        let id = "image-0002";
+        write_session(
+            dir.path(),
+            "--Users-demo-app--",
+            "ts_x.jsonl",
+            &[
+                header(id),
+                json!({"type":"message","id":"u1","parentId":null,"timestamp":"2026-06-27T10:00:01.000Z",
+                       "message":{"role":"user","content":[
+                         {"type":"text","text":"what is this"},
+                         {"type":"image","data":"iVBORw0KGgo=","mimeType":"image/png"}
+                       ]}}),
+            ],
+        );
+        let parser = PiParser::with_base_dir(dir.path().to_path_buf());
+        let turns = event_turns(&events_of(&parser, id));
+        assert_eq!(ids_of(&turns), [pi_id(id, "u1")]);
+        match &turns[0].items[0].body {
+            ItemBody::UserMessage { content, .. } => assert_eq!(
+                content,
+                &[
+                    UserBlock::Text {
+                        text: "what is this".to_string()
+                    },
+                    UserBlock::Image {
+                        data: "iVBORw0KGgo=".to_string(),
+                        mime_type: "image/png".to_string(),
+                        uri: None,
+                    },
+                ]
+            ),
+            other => panic!("not a user message: {other:?}"),
+        }
+    }
+
+    /// REGRESSION: blank text before an image is no item, so the prompt is
+    /// keyed on the image. Keyed on the blank text, it lost its ID, opened no
+    /// turn, and the error that followed ended no turn as a failure.
+    #[test]
+    fn a_blank_text_image_prompt_still_opens_its_turn() {
+        let dir = tempdir().expect("tempdir");
+        let id = "image-0003";
+        write_session(
+            dir.path(),
+            "--Users-demo-app--",
+            "ts_x.jsonl",
+            &[
+                header(id),
+                json!({"type":"message","id":"u1","parentId":null,"timestamp":"2026-06-27T10:00:01.000Z",
+                       "message":{"role":"user","content":[
+                         {"type":"text","text":"  "},
+                         {"type":"image","data":"iVBORw0KGgo=","mimeType":"image/png"}
+                       ]}}),
+                json!({"type":"message","id":"a1","parentId":"u1","timestamp":"2026-06-27T10:00:02.000Z",
+                       "message":{"role":"assistant","model":"m","stopReason":"error",
+                         "errorMessage":"429 rate limited","content":[]}}),
+            ],
+        );
+        let parser = PiParser::with_base_dir(dir.path().to_path_buf());
+        let turns = event_turns(&events_of(&parser, id));
+        assert_eq!(turn_ids_of(&turns), ["u1"]);
+        assert_eq!(ids_of(&turns), [pi_id(id, "u1"), pi_id(id, "a1:error")]);
+        assert_eq!(turns[0].stop, StopReason::Error);
+        assert_eq!(
+            turns[0].failure.as_ref().map(|failure| failure.message.as_str()),
+            Some("429 rate limited")
+        );
+        match &turns[0].items[0].body {
+            ItemBody::UserMessage { content, .. } => assert_eq!(
+                content,
+                &[UserBlock::Image {
+                    data: "iVBORw0KGgo=".to_string(),
+                    mime_type: "image/png".to_string(),
+                    uri: None,
+                }]
+            ),
+            other => panic!("not a user message: {other:?}"),
+        }
+    }
+
+    /// Session format v1 has no entry ids: entries are `#<position>`, counting
+    /// the records that are JSON objects (blank, torn and non-object lines
+    /// skipped, as `item_ids::pi::entry_refs` counts them), turns are
+    /// `t<n>`, and a run's output still completes its call.
+    #[test]
+    fn entries_without_an_id_are_keyed_by_their_position() {
+        let id = "0b1e8c5a-0000-4000-8000-000000000001";
+        let text = [
+            json!({"type":"session","id":id,"timestamp":"2025-01-01T00:00:00.000Z","cwd":"/w"})
+                .to_string(),
+            json!({"type":"message","timestamp":"2025-01-01T00:00:00.500Z",
+                   "message":{"role":"bashExecution","command":"ls","output":"README.md",
+                     "exitCode":0,"cancelled":false,"truncated":false,"timestamp":1_735_689_600_500_i64}})
+            .to_string(),
+            json!({"type":"message","timestamp":"2025-01-01T00:00:01.000Z",
+                   "message":{"role":"user","content":"hi","timestamp":1_735_689_601_000_i64}})
+            .to_string(),
+            String::new(),
+            json!({"type":"message","timestamp":"2025-01-01T00:00:02.000Z",
+                   "message":{"role":"assistant","content":[
+                     {"type":"thinking","thinking":""},{"type":"text","text":"hello"}
+                   ],"timestamp":1_735_689_601_500_i64}})
+            .to_string(),
+            r#"{"type":"message","timestamp":"#.to_string(),
+            "[1, 2]".to_string(),
+            json!({"type":"model_change","timestamp":"2025-01-01T00:00:03.000Z",
+                   "provider":"p","modelId":"m"})
+            .to_string(),
+            json!({"type":"message","timestamp":"2025-01-01T00:00:04.000Z",
+                   "message":{"role":"user","content":"again","timestamp":1_735_689_604_000_i64}})
+            .to_string(),
+        ]
+        .join("\n");
+        let dir = tempdir().expect("tempdir");
+        let bucket = dir.path().join("--w--");
+        std::fs::create_dir_all(&bucket).expect("session dir");
+        std::fs::write(bucket.join(format!("2025-01-01T00-00-00-000Z_{id}.jsonl")), &text)
+            .expect("write session");
+
+        let parser = PiParser::with_base_dir(dir.path().to_path_buf());
+        let turns = event_turns(&events_of(&parser, id));
+        let ids = ids_of(&turns);
+        assert_eq!(
+            ids,
+            [
+                pi_id(id, "#0"),
+                pi_id(id, "#1"),
+                pi_id(id, "#2:1"),
+                pi_id(id, "#4"),
+            ]
+        );
+        assert_eq!(ids, rule_ids(&jsonl_lines(&text), id));
+        assert_eq!(turn_ids_of(&turns), ["t0", "t1", "t2"]);
+
+        let run = tool_call(&turns[0].items[0]);
+        assert_eq!(run.input, Some(json!({ "command": "ls" })));
+        assert_eq!(run.output.as_deref(), Some("README.md"));
+        assert_eq!(run.exit_code, Some(0));
+    }
+
+    /// Found by the filename uuid (#1068), the items are still keyed by the
+    /// header id: the session Pi reports live.
+    #[test]
+    fn items_are_keyed_by_the_header_id_whatever_the_file_is_found_by() {
+        let dir = tempdir().expect("tempdir");
+        let acp_id = "01a18bd6-7bac-773a-a4b6-cdb58ac62a44";
+        let header_id = "01a18bd6-914a-76bc-9d69-00f93c18dc57";
+        write_session(
+            dir.path(),
+            "--Users-demo-my-app--",
+            &format!("2026-10-30T08-04-11-821Z_{acp_id}.jsonl"),
+            &sample_records(header_id),
+        );
+        let parser = PiParser::with_base_dir(dir.path().to_path_buf());
+        let by_filename = events_of(&parser, acp_id);
+        let ids = ids_of(&event_turns(&by_filename));
+        assert_eq!(ids.first(), Some(&pi_id(header_id, "m1")));
+        assert_eq!(by_filename, events_of(&parser, header_id));
+    }
+
+    #[test]
+    fn read_events_of_an_unknown_conversation_is_not_found() {
+        let dir = tempdir().expect("tempdir");
+        let parser = PiParser::with_base_dir(dir.path().to_path_buf());
+        assert!(matches!(
+            parser.read_events("nope", SEG),
+            Err(ParseError::ConversationNotFound(_))
+        ));
     }
 }

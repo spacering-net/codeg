@@ -143,6 +143,17 @@ describe("work-task transcript dialog attach", () => {
     expect(renderedConnectionId).toBe("conn-a")
   })
 
+  it("attaches as the agent alone when the task names an account", async () => {
+    await mount(
+      makeTask("running", "conn-a", {
+        config: { agent_type: "codex@work" },
+      } as unknown as Partial<WorkTask>)
+    )
+    expect(attachDelegationChild.mock.calls[0][0]).toMatchObject({
+      agentType: "codex",
+    })
+  })
+
   it("never attaches for a task that settled long ago", async () => {
     // Its `connection_id` column is stale — the backend disconnected at
     // TurnComplete — so attaching would open a stream for a connection that

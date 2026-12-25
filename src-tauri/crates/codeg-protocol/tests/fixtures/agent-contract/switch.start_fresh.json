@@ -1,0 +1,5 @@
+{
+  "conversation_id": 812,
+  "instance_id": "codex@backup",
+  "action": { "type": "start_fresh", "turn_id": "turn-5", "attempt": 1 }
+}

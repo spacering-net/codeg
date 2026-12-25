@@ -4,7 +4,7 @@ import { useEffect, useState } from "react"
 import { ShieldAlert, Terminal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { acpRespondPermission } from "@/lib/api"
-import { parsePermissionToolCall } from "@/lib/permission-request"
+import { toolCallSummary } from "@/lib/permission-request"
 import type { PetPermissionSummary } from "@/lib/pet/types"
 import type { AgentType } from "@/lib/types"
 import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
@@ -33,7 +33,7 @@ export function PanelPermissionCard({
   agentType,
 }: PanelPermissionCardProps) {
   const [busy, setBusy] = useState(false)
-  const parsed = parsePermissionToolCall(permission.toolCall)
+  const parsed = toolCallSummary(permission.toolCall)
   const options = useAgentVocabulary(agentType).permissionOptions(
     permission.options
   )
@@ -71,11 +71,7 @@ export function PanelPermissionCard({
     <div className="mt-1 rounded-md border border-amber-500/30 bg-amber-500/5 p-2">
       <div className="flex items-center gap-1.5 text-xs font-medium">
         <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-        {/* Same precedence as PermissionDialog: description (≥0.63 meta)
-            over the raw command title — the command row below shows it, and
-            `parsePermissionToolCall` keeps a description that merely repeats
-            the command from taking the heading. */}
-        <span className="truncate">{parsed.description ?? parsed.title}</span>
+        <span className="truncate">{parsed.title}</span>
       </div>
 
       {parsed.command ? (
@@ -86,10 +82,6 @@ export function PanelPermissionCard({
       ) : changeSummary ? (
         <div className="mt-1 font-mono text-2xs text-muted-foreground">
           {changeSummary}
-        </div>
-      ) : parsed.contentText ? (
-        <div className="mt-1 line-clamp-2 text-2xs text-muted-foreground">
-          {parsed.contentText}
         </div>
       ) : null}
 

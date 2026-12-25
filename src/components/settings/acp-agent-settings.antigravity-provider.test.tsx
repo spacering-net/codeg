@@ -1,9 +1,9 @@
 /**
  * Antigravity talks a bound provider in either of two formats and keeps its
  * declared reasoning levels on the binding. The enable switch persists the
- * page's draft wholesale, so both have to reach that draft from the panel's
- * save — or a toggle would put the agent back on the format the draft was
- * built with, and drop the levels.
+ * page's saved copy wholesale, so both have to reach that copy from the
+ * panel's save — or a toggle would put the agent back on the format the draft
+ * was built with, and drop the levels.
  */
 import {
   fireEvent,
@@ -38,6 +38,20 @@ vi.mock("next/navigation", () => {
   const params = new URLSearchParams()
   return { useSearchParams: () => params }
 })
+// Readiness (B7) and the Accounts / Trust records sections (C4, C5) have
+// their own tests; here they stay quiet.
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+vi.mock("@/components/settings/agents/accounts", () => ({
+  AgentAccountsSection: () => null,
+}))
+vi.mock("@/components/settings/agents/sections/trust", () => ({
+  AgentTrustSection: () => null,
+}))
 
 const LEVELS =
   '{"models":[{"id":"gemini-4-hydrogen","levels":["low","high"],"defaultLevel":"high"}]}'
@@ -238,6 +252,10 @@ describe("AcpAgentSettings — Antigravity's provider binding across saves", () 
     await openAndSave(user)
     await waitFor(() => expect(acpUpdateAgentEnv).toHaveBeenCalledTimes(1))
 
+    // The env vars live in Advanced.
+    await user.click(
+      screen.getByRole("button", { name: "Advanced", expanded: false })
+    )
     const raw = screen.getByPlaceholderText(/KEY1=VALUE1/)
     fireEvent.change(raw, {
       target: {
@@ -254,10 +272,30 @@ describe("AcpAgentSettings — Antigravity's provider binding across saves", () 
       ).toBeEnabled()
     )
 
+    // The editor still holds the typed model, as an unsaved change …
+    expect((raw as HTMLTextAreaElement).value).toContain(
+      "AGY_ACP_DEFAULT_MODEL=gemini-3.8-flash-low"
+    )
+    expect(
+      screen.getByText(enMessages.AcpAgentSettings.saveBar.unsaved)
+    ).toBeInTheDocument()
+
+    // … so the switch, which stores only what is saved, leaves it out …
     await toggle(user)
     await waitFor(() => expect(acpUpdateAgentEnv).toHaveBeenCalledTimes(2))
     expect(
-      vi.mocked(acpUpdateAgentEnv).mock.calls[1][1].env.AGY_ACP_DEFAULT_MODEL
+      vi.mocked(acpUpdateAgentEnv).mock.calls[1][1].env
+    ).not.toHaveProperty("AGY_ACP_DEFAULT_MODEL")
+
+    // … and the page's Save stores it.
+    await user.click(
+      screen.getByRole("button", {
+        name: enMessages.AcpAgentSettings.saveBar.save,
+      })
+    )
+    await waitFor(() => expect(acpUpdateAgentEnv).toHaveBeenCalledTimes(3))
+    expect(
+      vi.mocked(acpUpdateAgentEnv).mock.calls[2][1].env.AGY_ACP_DEFAULT_MODEL
     ).toBe("gemini-3.8-flash-low")
   })
 })

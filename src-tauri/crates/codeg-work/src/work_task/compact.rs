@@ -29,7 +29,9 @@ const COMPACTION_COMMAND_NAMES: &[&str] = &["compact", "compress", "summarize", 
 /// The settings' `compact_command` override is the escape hatch for the rest.
 fn builtin_default(agent_type: AgentType) -> Option<&'static str> {
     match agent_type {
-        AgentType::ClaudeCode | AgentType::Codex | AgentType::Grok => Some("/compact"),
+        AgentType::ClaudeCode | AgentType::Codex | AgentType::Grok | AgentType::Pi => {
+            Some("/compact")
+        }
         AgentType::Gemini => Some("/compress"),
         _ => None,
     }
@@ -191,7 +193,16 @@ mod tests {
 
     #[test]
     fn an_unknown_agent_with_nothing_advertised_resolves_to_nothing() {
-        assert_eq!(resolve_compact_command(None, AgentType::Pi, &[]), None);
+        assert_eq!(resolve_compact_command(None, AgentType::Cline, &[]), None);
+    }
+
+    #[test]
+    fn pi_compacts_with_slash_compact() {
+        // The Pi driver runs a `/compact` prompt as Pi's RPC compaction.
+        assert_eq!(
+            resolve_compact_command(None, AgentType::Pi, &[]),
+            Some("/compact".to_string())
+        );
     }
 
     #[test]

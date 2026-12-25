@@ -79,6 +79,11 @@ pub struct AcpConnectParams {
     /// clients omit it and fall back to the session-id lookup.
     #[serde(default)]
     pub conversation_id: Option<i32>,
+    /// The account a new conversation starts on; a conversation that has a
+    /// row runs on the one it was written with, and another is refused.
+    /// Omitted: the kind's default.
+    #[serde(default)]
+    pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 }
 
 pub async fn acp_connect(
@@ -88,9 +93,18 @@ pub async fn acp_connect(
     let db = &state.db;
     let manager = &state.connection_manager;
 
-    let runtime_env = acp_commands::build_session_runtime_env(
-        db,
+    let instance = acp_commands::resolve_connect_instance(
+        &db.conn,
         params.agent_type,
+        params.conversation_id,
+        params.session_id.as_deref(),
+        params.agent_instance,
+    )
+    .await
+    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    let launch = acp_commands::resolve_for_spawn(
+        db,
+        &instance,
         params.session_id.as_deref(),
         &state.data_dir,
     )
@@ -108,10 +122,10 @@ pub async fn acp_connect(
     let connection_id = acp_commands::spawn_with_conversation_selection(
         manager,
         &db.conn,
-        params.agent_type,
+        instance,
         params.working_dir,
         params.session_id,
-        runtime_env,
+        launch,
         "web".to_string(),
         emitter,
         params.conversation_id,
@@ -549,7 +563,7 @@ pub async fn acp_goal_control(
 ) -> Result<Json<()>, AppCommandError> {
     let manager = &state.connection_manager;
     manager
-        .goal_control(&state.db.conn, &params.connection_id, params.action)
+        .goal_control(&params.connection_id, params.action)
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(()))
@@ -565,6 +579,9 @@ pub struct AcpDescribeAgentOptionsParams {
     /// snapshot — callers pass the model so per-model option lists match.
     #[serde(default)]
     pub config_values: Option<std::collections::BTreeMap<String, String>>,
+    /// The account to probe as; the agent's default one without it.
+    #[serde(default)]
+    pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 }
 
 pub async fn acp_describe_agent_options(
@@ -576,6 +593,7 @@ pub async fn acp_describe_agent_options(
         &state.db,
         &state.data_dir,
         params.agent_type,
+        params.agent_instance,
         params.working_dir,
         params.config_values.unwrap_or_default(),
     )
@@ -1218,20 +1236,6 @@ pub async fn acp_update_deepseek_provider_routes(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AcpValidatePiCommandParams {
-    pub command: String,
-}
-
-pub async fn acp_validate_pi_command(
-    Json(params): Json<AcpValidatePiCommandParams>,
-) -> Result<Json<acp_commands::PiCommandValidation>, AppCommandError> {
-    Ok(Json(acp_commands::acp_validate_pi_command_core(
-        params.command,
-    )))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AcpAntigravityLoginStartParams {
     pub method_id: String,
 }
@@ -1284,66 +1288,6 @@ pub async fn acp_antigravity_sign_out(
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(()))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpPiProjectTrustStateParams {
-    pub workspace: String,
-}
-
-pub async fn acp_pi_project_trust_state(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpPiProjectTrustStateParams>,
-) -> Result<Json<acp_commands::PiProjectTrustState>, AppCommandError> {
-    let result = acp_commands::acp_pi_project_trust_state_core(&state.db, params.workspace)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(result))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpPiSetProjectTrustParams {
-    pub workspace: String,
-    /// `null` clears codeg's entry for this exact folder (revoke), rather than
-    /// recording a verdict — matching the command's `Option<bool>`.
-    #[serde(default)]
-    pub trusted: Option<bool>,
-}
-
-pub async fn acp_pi_set_project_trust(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpPiSetProjectTrustParams>,
-) -> Result<Json<()>, AppCommandError> {
-    acp_commands::acp_pi_set_project_trust_core(&state.db, params.workspace, params.trusted)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpPiAcknowledgeProjectTrustParams {
-    pub workspace: String,
-}
-
-pub async fn acp_pi_acknowledge_project_trust(
-    Json(params): Json<AcpPiAcknowledgeProjectTrustParams>,
-) -> Result<Json<()>, AppCommandError> {
-    acp_commands::acp_pi_acknowledge_project_trust_core(params.workspace)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
-}
-
-pub async fn acp_pi_list_trust_entries(
-    Extension(state): Extension<Arc<AppState>>,
-) -> Result<Json<Vec<acp_commands::PiTrustEntry>>, AppCommandError> {
-    let result = acp_commands::acp_pi_list_trust_entries_core(&state.db)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(result))
 }
 
 #[derive(Deserialize)]
@@ -1503,34 +1447,6 @@ pub async fn acp_uninstall_agent(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AcpPiBinaryParams {
-    pub task_id: String,
-}
-
-pub async fn acp_install_pi_binary(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpPiBinaryParams>,
-) -> Result<Json<()>, AppCommandError> {
-    let emitter = state.emitter.clone();
-    acp_commands::acp_install_pi_binary_core(params.task_id, &emitter)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
-}
-
-pub async fn acp_uninstall_pi_binary(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpPiBinaryParams>,
-) -> Result<Json<()>, AppCommandError> {
-    let emitter = state.emitter.clone();
-    acp_commands::acp_uninstall_pi_binary_core(params.task_id, &emitter)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AcpReorderAgentsParams {
     pub agent_types: Vec<AgentType>,
 }
@@ -1601,9 +1517,10 @@ pub struct CodexPlanPreviewBody {
 }
 
 pub async fn codex_catalog_plan_preview(
+    Extension(state): Extension<Arc<AppState>>,
     Json(body): Json<CodexPlanPreviewBody>,
 ) -> Result<Json<crate::acp::codex_catalog_commit::PlanPreview>, AppCommandError> {
-    crate::commands::codex_catalog::codex_catalog_plan_preview_core(body.params)
+    crate::commands::codex_catalog::codex_catalog_plan_preview_core(&state.db, body.params)
         .await
         .map(Json)
 }

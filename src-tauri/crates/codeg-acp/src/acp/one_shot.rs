@@ -1,4 +1,4 @@
-//! One prompt, one answer, on a hidden throwaway ACP session.
+//! One prompt, one answer, on a hidden throwaway session.
 //!
 //! Some features want an agent to write a short piece of text for codeg — a
 //! commit message today — without that becoming a conversation. [`run`] starts
@@ -12,11 +12,13 @@
 //!   the repository's resume list in the agent's own CLI, and skipped by
 //!   codeg's session scans ([`GenerationPaths`]).
 //! - **Nothing to run.** No MCP server is offered, neither the user's nor
-//!   codeg-mcp. Claude additionally gets no tools, no on-disk session and a
-//!   system prompt of its own; Codex keeps no session on disk either
-//!   ([`session_meta`]).
+//!   codeg-mcp. Claude Code, Codex and Pi run on their native drivers, which
+//!   also leave out the tools and keep no session on disk
+//!   ([`crate::driver::OneShot`]). No ACP agent takes such options.
 //! - **No one to ask.** Permission requests are refused once, questions are
-//!   declined and plan approvals abandoned the moment they arrive.
+//!   declined and plan approvals abandoned the moment they arrive. No folder
+//!   trust is asked about, and a turn parked on a usage limit ends the run
+//!   instead of waiting for the reset.
 //!
 //! There is no deadline. The caller ends a run it no longer wants by
 //! cancelling its token, and a run whose future is dropped takes its agent
@@ -31,10 +33,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use codeg_protocol::agent::{
+    AgentInstanceId, AnswerOrigin, RequestAnswer, RequestId, ResolvedLaunch, StopReason,
+};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+use crate::acp::connection::hosted::{self, Hosted};
+use crate::acp::connection::SpawnSeed;
 pub use crate::acp::generation_paths::GenerationPaths;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::plan_approval::{PlanApprovalAnswer, PlanApprovalDecision};
@@ -45,24 +52,25 @@ use crate::acp::types::{
 use crate::acp::SessionState;
 use crate::cli_run::policy::{decide_permission, PermissionDecision, PermissionPolicy};
 use crate::db::AppDatabase;
-use crate::models::agent::AgentType;
+use crate::driver::turn::TurnOutcome;
+use crate::driver::{OneShot, TurnHold};
 use crate::web::event_bridge::EventEmitter;
 
 /// Owner label of every one-shot connection. Not a window, so closing one
 /// never takes a run with it. The connection reads it to leave out MCP
-/// servers and to give Claude and Codex their [`session_meta`].
+/// servers and to tell a native driver ([`session`]).
 pub const OWNER_LABEL: &str = "one_shot";
 
 /// How long a run waits on its event stream before it looks at the connection
 /// itself. The stream outlives the connection (the run holds its state), so a
 /// connection that ended before the run subscribed would otherwise be waited
 /// on forever. Also the backstop for a permission request whose event was
-/// lost to lag.
+/// lost to lag, and for a natively hosted turn whose end no event told.
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Claude's entire system prompt on a one-shot session, in place of Claude
-/// Code's own: the session has no tools for that prompt to describe, and the
-/// request carries every instruction that matters.
+/// The entire system prompt of a one-shot session, in place of the agent's
+/// own (Claude Code, Pi): the session has no tools for that prompt to
+/// describe, and the request carries every instruction that matters.
 const SYSTEM_PROMPT: &str = "You write text for Codeg, a coding workbench, when it asks you to. \
 Answer with exactly the text requested: no preamble, no commentary, no sign-off. \
 You have no tools; everything you need is in the request.";
@@ -76,58 +84,21 @@ pub fn is_one_shot_owner(owner_window_label: &str) -> bool {
     owner_window_label == OWNER_LABEL
 }
 
-/// The `session/new` `_meta` a one-shot session is created with.
-///
-/// Codex: `codex.ephemeral` (codex-acp 2.17.0) — no rollout under
-/// `~/.codex/sessions`, and no title generated, a second model request that
-/// would carry the entire prompt again. An older adapter ignores it.
-///
-/// Claude: codeg's usual raw-SDK meta (prompt suggestions off — nobody composes
-/// a next prompt here), plus SDK options claude-agent-acp hands through
-/// unchanged:
-///
-/// - `persistSession: false` — nothing written to `~/.claude/projects`, so
-///   the session never shows up in `claude --resume` or a session scan.
-/// - `tools: []` — no built-in tool at all.
-/// - `strictMcpConfig: true` — none of the user's own MCP servers either
-///   (codeg passes none), which also saves starting them.
-/// - `title` — a session with a title of its own skips generating one, a
-///   whole second request that would carry the entire prompt again.
-///
-/// `None` for every other agent: none of them takes such options.
-pub fn session_meta(
-    agent_type: AgentType,
-) -> Option<serde_json::Map<String, serde_json::Value>> {
-    if agent_type == AgentType::Codex {
-        return Some(serde_json::Map::from_iter([(
-            "codex".to_string(),
-            serde_json::json!({ "ephemeral": true }),
-        )]));
+/// What a native driver is told to open a one-shot session with
+/// ([`crate::driver::OneShot`] says what it does about it).
+pub(crate) fn session() -> OneShot {
+    OneShot {
+        system_prompt: SYSTEM_PROMPT.to_string(),
+        title: SESSION_TITLE.to_string(),
     }
-    let mut meta = crate::acp::connection::claude_raw_sdk_session_meta(
-        agent_type,
-        &crate::acp::connection::ClaudeSessionOptions::new(false),
-    )?;
-    if let Some(serde_json::Value::Object(claude_code)) = meta.get_mut("claudeCode") {
-        let options = claude_code
-            .entry("options")
-            .or_insert_with(|| serde_json::json!({}));
-        if let serde_json::Value::Object(options) = options {
-            options.insert("persistSession".to_string(), false.into());
-            options.insert("tools".to_string(), serde_json::json!([]));
-            options.insert("strictMcpConfig".to_string(), true.into());
-            options.insert("title".to_string(), SESSION_TITLE.into());
-        }
-    }
-    meta.insert("systemPrompt".to_string(), SYSTEM_PROMPT.into());
-    Some(meta)
 }
 
-/// What to run: the agent, the selections it is started with (applied before
-/// the prompt, like any launch's preferences) and the prompt itself.
+/// What to run: the agent and the account it runs on (`instance`), the
+/// selections it is started with (applied before the prompt, like any
+/// launch's preferences) and the prompt itself.
 #[derive(Debug, Clone)]
 pub struct OneShotRequest {
-    pub agent_type: AgentType,
+    pub instance: AgentInstanceId,
     pub mode_id: Option<String>,
     pub config_values: BTreeMap<String, String>,
     pub prompt: String,
@@ -157,7 +128,7 @@ pub async fn run(
     cancel: &CancellationToken,
 ) -> Result<String, OneShotError> {
     let OneShotRequest {
-        agent_type,
+        instance,
         mode_id,
         config_values,
         prompt,
@@ -166,7 +137,7 @@ pub async fn run(
         manager,
         db,
         data_dir,
-        agent_type,
+        instance,
         mode_id,
         config_values,
         cancel,
@@ -188,12 +159,15 @@ pub struct OneShotAnswer {
 pub struct OneShotSession {
     guard: DisconnectOnDrop,
     state: Arc<RwLock<SessionState>>,
+    /// A native driver's turn and cards are read off its shell.
+    hosted: Option<Arc<Hosted>>,
     rx: broadcast::Receiver<Arc<EventEnvelope>>,
     turns_before: u64,
 }
 
-/// The first half of [`run`]: start the agent. It may still be on its
-/// handshake when this returns; a prompt sent by then waits for it.
+/// The first half of [`run`]: start the agent, on the account `instance`. It
+/// may still be on its handshake when this returns; a prompt sent by then
+/// waits for it.
 ///
 /// Let `cancel` end this rather than dropping it: it looks at the token once
 /// the process has started, and takes the process down.
@@ -201,50 +175,80 @@ pub async fn open(
     manager: &ConnectionManager,
     db: &AppDatabase,
     data_dir: &Path,
-    agent_type: AgentType,
+    instance: AgentInstanceId,
     mode_id: Option<String>,
     config_values: BTreeMap<String, String>,
     cancel: &CancellationToken,
 ) -> Result<OneShotSession, OneShotError> {
-    let mut runtime_env =
-        crate::commands::acp::build_session_runtime_env(db, agent_type, None, data_dir)
-            .await
-            .map_err(|e| OneShotError::Unavailable(e.to_string()))?;
-    // With these the agent runs its tools without asking, and there would be
-    // no request to refuse. Off, not removed: a custom agent's recipe may set
-    // them too.
-    for allows_all in [
-        "CURSOR_FORCE",
-        crate::acp::connection::KIRO_TRUST_ALL_TOOLS_ENV,
-        crate::acp::connection::ANTIGRAVITY_SKIP_PERMISSIONS_ENV,
-    ] {
-        runtime_env.insert(allows_all.to_string(), "0".to_string());
+    let mut launch = crate::commands::acp::resolve_for_spawn(db, &instance, None, data_dir)
+        .await
+        .map_err(|e| OneShotError::Unavailable(e.to_string()))?;
+    // With these an ACP agent runs its tools without asking, and there would
+    // be no request to refuse. Off, not removed: a custom agent's recipe may
+    // set them too. The native drivers run without tools.
+    if !crate::driver::registry::hosts_natively(instance.kind()) {
+        for allows_all in [
+            "CURSOR_FORCE",
+            crate::acp::connection::KIRO_TRUST_ALL_TOOLS_ENV,
+            crate::acp::connection::ANTIGRAVITY_SKIP_PERMISSIONS_ENV,
+        ] {
+            launch
+                .env_set
+                .insert(allows_all.to_string(), "0".to_string());
+        }
     }
-    crate::commands::acp::verify_agent_installed(agent_type)
+    crate::commands::acp::verify_agent_installed(instance.kind())
         .await
         .map_err(|e| OneShotError::Unavailable(e.to_string()))?;
     let cwd = crate::paths::codeg_text_generation_root();
     std::fs::create_dir_all(&cwd).map_err(|e| {
         OneShotError::Unavailable(format!("could not create {}: {e}", cwd.display()))
     })?;
+    open_in(
+        manager,
+        launch,
+        instance,
+        mode_id,
+        config_values,
+        &cwd,
+        SpawnSeed::default(),
+        cancel,
+    )
+    .await
+}
+
+/// [`open`] in `cwd` on a resolved launch. `seed` is a connection's of its
+/// own; tests hand in their driver with it.
+#[allow(clippy::too_many_arguments)]
+async fn open_in(
+    manager: &ConnectionManager,
+    launch: ResolvedLaunch,
+    instance: AgentInstanceId,
+    mode_id: Option<String>,
+    config_values: BTreeMap<String, String>,
+    cwd: &Path,
+    seed: SpawnSeed,
+    cancel: &CancellationToken,
+) -> Result<OneShotSession, OneShotError> {
     if cancel.is_cancelled() {
         return Err(OneShotError::Cancelled);
     }
-
     let connection_id = manager
-        .spawn_agent(
+        .spawn_agent_seeded(
             crate::acp::ext_launch::LaunchPurpose::OneShot,
-            agent_type,
+            instance,
             Some(cwd.to_string_lossy().into_owned()),
             None,
-            runtime_env,
+            launch,
             OWNER_LABEL.to_string(),
             EventEmitter::Noop,
             mode_id,
             config_values,
+            seed,
         )
         .await
-        .map_err(|e| OneShotError::Unavailable(e.to_string()))?;
+        .map_err(|e| OneShotError::Unavailable(e.to_string()))?
+        .connection_id;
     let guard = DisconnectOnDrop {
         manager: manager.clone_ref(),
         connection_id,
@@ -263,15 +267,17 @@ impl OneShotSession {
                 "the agent process ended while it was starting".to_string(),
             ));
         };
+        let hosted = hosted::of(&guard.connection_id);
         // Subscribed under the read lock, so no event can slip between reading the
         // turn count and registering (see `ConnectionEventStream::subscribe`).
         let (rx, turns_before) = {
             let s = state.read().await;
-            (s.event_stream().subscribe(), s.turns_completed)
+            (s.in_process_stream().subscribe(), hosted::turns_completed(&s))
         };
         Ok(Self {
             guard,
             state,
+            hosted,
             rx,
             turns_before,
         })
@@ -302,12 +308,13 @@ impl OneShotSession {
         let Self {
             guard,
             state,
+            hosted,
             mut rx,
             turns_before,
         } = self;
         let manager = &guard.manager;
         let connection_id = guard.connection_id.clone();
-        manager
+        let sent = manager
             .send_prompt(
                 &connection_id,
                 vec![PromptInputBlock::Text { text: prompt }],
@@ -315,8 +322,11 @@ impl OneShotSession {
                 crate::acp::prompt_admission::PromptSource::internal(),
             )
             .await
-            .and_then(crate::acp::types::PromptSendOutcome::into_result)
-            .map_err(|e| OneShotError::Failed(e.to_string()))?;
+            .and_then(crate::acp::types::PromptSendOutcome::into_result);
+        if let Err(e) = sent {
+            // Not taken because the connection ended: what it ended on says more.
+            return Err(ended(&state, None, &e.to_string()).await);
+        }
 
         let mut last_error: Option<String> = None;
         loop {
@@ -324,13 +334,25 @@ impl OneShotSession {
                 _ = cancel.cancelled() => return Err(OneShotError::Cancelled),
                 next = tokio::time::timeout(LIVENESS_INTERVAL, rx.recv()) => next,
             };
-            let step = match next {
-                Ok(Ok(envelope)) => {
+            let step = match (next, &hosted) {
+                (Ok(Err(RecvError::Closed)), _) => Step::Ended,
+                (Ok(Ok(envelope)), Some(hosted)) => {
+                    let said = connection_event(&envelope.payload, &mut last_error);
+                    check_hosted(hosted, turns_before, &last_error).unwrap_or(said)
+                }
+                (Ok(Err(RecvError::Lagged(_))) | Err(_), Some(hosted)) => {
+                    match check_hosted(hosted, turns_before, &last_error) {
+                        Some(step) => step,
+                        None if manager.get_state(&connection_id).await.is_none() => Step::Ended,
+                        None => continue,
+                    }
+                }
+                (Ok(Ok(envelope)), None) => {
                     on_event(manager, &connection_id, &envelope.payload, &mut last_error).await
                 }
                 // Fell behind, or heard nothing for a while: the state says whether
                 // the turn is over, and holds any permission card still waiting.
-                Ok(Err(RecvError::Lagged(_))) | Err(_) => {
+                (Ok(Err(RecvError::Lagged(_))) | Err(_), None) => {
                     match check_state(
                         manager,
                         &connection_id,
@@ -344,10 +366,10 @@ impl OneShotSession {
                         None => continue,
                     }
                 }
-                Ok(Err(RecvError::Closed)) => Step::Ended,
             };
             match step {
                 Step::Continue => {}
+                Step::Answered(answer) => return answer,
                 Step::TurnEnded(stop_reason) => {
                     return Ok(OneShotAnswer {
                         text: answer(&state, &stop_reason, last_error).await?,
@@ -360,17 +382,22 @@ impl OneShotSession {
                 Step::Ended => {
                     // The connection can end right after the turn did, with the
                     // `TurnComplete` still unread behind its `Disconnected`.
-                    let s = state.read().await;
-                    if s.turns_completed > turns_before && !s.turn_in_flight {
-                        drop(s);
-                        return Ok(OneShotAnswer {
-                            text: answer(&state, "end_turn", last_error).await?,
-                            cut_short: false,
-                        });
+                    if let Some(hosted) = &hosted {
+                        if let Some(answer) = hosted_answer(hosted, turns_before, &last_error) {
+                            return answer;
+                        }
+                    } else {
+                        let s = state.read().await;
+                        if s.turns_completed > turns_before && !s.turn_in_flight {
+                            drop(s);
+                            return Ok(OneShotAnswer {
+                                text: answer(&state, "end_turn", last_error).await?,
+                                cut_short: false,
+                            });
+                        }
                     }
-                    return Err(OneShotError::Failed(last_error.unwrap_or_else(|| {
-                        "the agent process ended before it answered".to_string()
-                    })));
+                    let silent = "the agent process ended before it answered";
+                    return Err(ended(&state, last_error, silent).await);
                 }
             }
         }
@@ -380,17 +407,97 @@ impl OneShotSession {
 enum Step {
     Continue,
     TurnEnded(String),
+    /// A natively hosted turn's outcome.
+    Answered(Result<OneShotAnswer, OneShotError>),
     Ended,
 }
 
-async fn on_event(
-    manager: &ConnectionManager,
-    connection_id: &str,
-    event: &AcpEvent,
-    last_error: &mut Option<String>,
-) -> Step {
+/// Why the connection ended: what its events said (`said`), else the error
+/// its state kept (it can end before the run hears any), else `fallback`.
+async fn ended(
+    state: &Arc<RwLock<SessionState>>,
+    said: Option<String>,
+    fallback: &str,
+) -> OneShotError {
+    let kept = state.read().await.last_error.clone();
+    OneShotError::Failed(
+        said.or(kept.map(|error| error.message))
+            .unwrap_or_else(|| fallback.to_string()),
+    )
+}
+
+/// One look at a natively hosted connection: declines every card that waits,
+/// and says whether the run is over. Its turn is over for the run as soon as
+/// it is parked on a usage limit, which can hold it for hours.
+fn check_hosted(hosted: &Hosted, turns_before: u64, last_error: &Option<String>) -> Option<Step> {
+    let shell = hosted.shell();
+    let waiting: Vec<RequestId> = shell.read_transcript(|transcript| {
+        let requests = transcript.open_requests().iter();
+        requests.map(|request| request.request_id.clone()).collect()
+    });
+    for request_id in waiting {
+        // Handed over, not waited for, as [`refuse`] does.
+        let shell = Arc::clone(shell);
+        tokio::spawn(async move {
+            let declined = RequestAnswer::Decline { feedback: None };
+            let _ = shell.respond(&request_id, declined, AnswerOrigin::User).await;
+        });
+    }
+    if let Some(answer) = hosted_answer(hosted, turns_before, last_error) {
+        return Some(Step::Answered(answer));
+    }
+    let open = shell.turn_status().open?;
+    let limit = match (open.hold, open.deferred) {
+        (Some(TurnHold::UsageLimit { failure }), _) => Some(failure),
+        (None, deferred) => deferred?.failure,
+    };
+    limit.map(|failure| Step::Answered(Err(OneShotError::Failed(failure.message))))
+}
+
+/// The answer of the prompt's turn, once it settled.
+fn hosted_answer(
+    hosted: &Hosted,
+    turns_before: u64,
+    last_error: &Option<String>,
+) -> Option<Result<OneShotAnswer, OneShotError>> {
+    let status = hosted.shell().turn_status();
+    if status.completed <= turns_before {
+        return None;
+    }
+    // A turn the agent started on its own gives way to the prompt's.
+    let record = status.last_terminal.filter(|record| record.origin.is_prompt())?;
+    let text = hosted.last_reply().map(|(_, text)| text);
+    let cut_short = matches!(
+        record.outcome.stop_reason,
+        StopReason::MaxTokens | StopReason::MaxTurnRequests
+    );
+    Some(
+        outcome_answer(record.outcome, text, last_error.clone())
+            .map(|text| OneShotAnswer { text, cut_short }),
+    )
+}
+
+/// As [`conclude`], for a driver's outcome. A turn that failed is not an
+/// answer whatever it wrote before, and its failure says why.
+fn outcome_answer(
+    outcome: TurnOutcome,
+    text: Option<String>,
+    last_error: Option<String>,
+) -> Result<String, OneShotError> {
+    let why = outcome.failure.map(|failure| failure.message).or(last_error);
+    if outcome.stop_reason == StopReason::Error {
+        return Err(OneShotError::Failed(
+            why.or(text)
+                .unwrap_or_else(|| "the agent ended its turn (error)".to_string()),
+        ));
+    }
+    let stop_reason = serde_json::to_value(outcome.stop_reason).unwrap_or_default();
+    conclude(stop_reason.as_str().unwrap_or_default(), text, why)
+}
+
+/// What the connection itself says, on ACP and natively hosted alike.
+fn connection_event(event: &AcpEvent, last_error: &mut Option<String>) -> Step {
     match event {
-        AcpEvent::TurnComplete { stop_reason, .. } => Step::TurnEnded(stop_reason.clone()),
         AcpEvent::StatusChanged {
             status: ConnectionStatus::Disconnected | ConnectionStatus::Error,
         } => Step::Ended,
@@ -404,6 +511,18 @@ async fn on_event(
                 Step::Continue
             }
         }
+        _ => Step::Continue,
+    }
+}
+
+async fn on_event(
+    manager: &ConnectionManager,
+    connection_id: &str,
+    event: &AcpEvent,
+    last_error: &mut Option<String>,
+) -> Step {
+    match event {
+        AcpEvent::TurnComplete { stop_reason, .. } => Step::TurnEnded(stop_reason.clone()),
         AcpEvent::PermissionRequest {
             request_id,
             tool_call,
@@ -448,7 +567,7 @@ async fn on_event(
                 .await;
             Step::Continue
         }
-        _ => Step::Continue,
+        _ => connection_event(event, last_error),
     }
 }
 
@@ -546,21 +665,26 @@ async fn check_state(
     None
 }
 
-/// The turn's answer. A refusal, or a turn the agent cancelled on its own,
-/// is not one even when it has text: that text explains why there is no
-/// answer, and it becomes the error. A turn cut short by its token limit
-/// keeps what it wrote — the caller shows it to someone who can finish it.
+/// The answer of an ACP connection's turn.
 async fn answer(
     state: &Arc<RwLock<SessionState>>,
     stop_reason: &str,
     last_error: Option<String>,
 ) -> Result<String, OneShotError> {
-    let text = state
-        .read()
-        .await
-        .last_assistant_text
-        .clone()
-        .filter(|t| !t.trim().is_empty());
+    let text = state.read().await.last_assistant_text.clone();
+    conclude(stop_reason, text, last_error)
+}
+
+/// A turn's answer. A refusal, or a turn the agent cancelled on its own,
+/// is not one even when it has text: that text explains why there is no
+/// answer, and it becomes the error. A turn cut short by its token limit
+/// keeps what it wrote — the caller shows it to someone who can finish it.
+fn conclude(
+    stop_reason: &str,
+    text: Option<String>,
+    last_error: Option<String>,
+) -> Result<String, OneShotError> {
+    let text = text.filter(|t| !t.trim().is_empty());
     match (stop_reason, text) {
         ("refusal" | "cancelled", text) => Err(OneShotError::Failed(
             text.or(last_error)
@@ -596,41 +720,21 @@ impl Drop for DisconnectOnDrop {
 
 #[cfg(test)]
 mod tests {
+    use codeg_protocol::agent::{
+        AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, ItemStatus,
+        OptionValue,
+    };
+
     use super::*;
     use crate::acp::connection::ConnectionCommand;
     use crate::acp::emit::emit_with_state;
     use crate::acp::types::TurnCompletionOrigin;
     use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
     use crate::db::test_helpers::fresh_in_memory_db;
-
-    #[test]
-    fn claude_sessions_get_no_tools_no_history_and_their_own_prompt() {
-        let meta = session_meta(AgentType::ClaudeCode).expect("claude takes the meta");
-        let options = &meta["claudeCode"]["options"];
-        assert_eq!(options["persistSession"], serde_json::json!(false));
-        assert_eq!(options["tools"], serde_json::json!([]));
-        assert_eq!(options["strictMcpConfig"], serde_json::json!(true));
-        assert_eq!(options["title"], serde_json::json!(SESSION_TITLE));
-        assert_eq!(options["promptSuggestions"], serde_json::json!(false));
-        assert_eq!(
-            meta["claudeCode"]["emitRawSDKMessages"],
-            serde_json::json!(true)
-        );
-        assert_eq!(meta["systemPrompt"], serde_json::json!(SYSTEM_PROMPT));
-    }
-
-    #[test]
-    fn codex_sessions_are_ephemeral() {
-        assert_eq!(
-            session_meta(AgentType::Codex).map(serde_json::Value::Object),
-            Some(serde_json::json!({ "codex": { "ephemeral": true } }))
-        );
-    }
-
-    #[test]
-    fn other_agents_get_no_meta() {
-        assert!(session_meta(AgentType::OpenCode).is_none());
-    }
+    use crate::driver::fake::{FakeCommand, FakeDriver, FakeStep};
+    use crate::driver::shell::testing::{approval, eventually, every_capability, FakeFactory};
+    use crate::driver::{OpenSession, TurnEnd, TurnRef};
+    use crate::models::agent::AgentType;
 
     #[test]
     fn only_the_one_shot_label_is_one_shot() {
@@ -678,6 +782,286 @@ mod tests {
         );
     }
 
+    /// Runs on a fake driver. The launch's home is a temporary folder: nothing
+    /// reads the real one.
+    struct Rig {
+        manager: ConnectionManager,
+        factory: Arc<FakeFactory>,
+        dir: tempfile::TempDir,
+        cancel: CancellationToken,
+    }
+
+    type Run = tokio::task::JoinHandle<Result<OneShotAnswer, OneShotError>>;
+
+    fn whole(text: &str) -> Result<OneShotAnswer, OneShotError> {
+        Ok(OneShotAnswer {
+            text: text.to_string(),
+            cut_short: false,
+        })
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            Self {
+                manager: ConnectionManager::new(),
+                factory: FakeFactory::new(every_capability()),
+                dir: tempfile::tempdir().unwrap(),
+                cancel: CancellationToken::new(),
+            }
+        }
+
+        /// A run that reached its prompt: the run, its driver, its turn.
+        async fn run(&self) -> (Run, Arc<FakeDriver>, TurnRef) {
+            let home = self.dir.path().to_path_buf();
+            let mut launch = crate::driver::shell::testing::launch();
+            launch
+                .env_set
+                .insert("CODEX_HOME".to_string(), home.to_string_lossy().into_owned());
+            launch.home.insert("CODEX_HOME".to_string(), home.clone());
+            let seed = SpawnSeed {
+                driver: Some(self.factory.clone()),
+                ..SpawnSeed::default()
+            };
+            let manager = self.manager.clone_ref();
+            let cancel = self.cancel.clone();
+            let run = tokio::spawn(async move {
+                let session = open_in(
+                    &manager,
+                    launch,
+                    AgentInstanceId::default_for(AgentType::Codex),
+                    Some("read-only".to_string()),
+                    BTreeMap::from([("model".to_string(), "fast".to_string())]),
+                    &home,
+                    seed,
+                    &cancel,
+                )
+                .await?;
+                session
+                    .prompt("Write a commit message.".to_string(), &cancel)
+                    .await
+            });
+            let driver = self.factory.driver(0).await;
+            eventually("the prompt reaches the driver", || prompted(&driver).is_some()).await;
+            let turn = prompted(&driver).unwrap();
+            (run, driver, turn)
+        }
+    }
+
+    fn prompted(driver: &FakeDriver) -> Option<TurnRef> {
+        driver.commands().into_iter().find_map(|command| match command {
+            FakeCommand::Prompt(dispatch) => Some(dispatch.turn),
+            _ => None,
+        })
+    }
+
+    fn opened(driver: &FakeDriver) -> OpenSession {
+        let session = driver.commands().into_iter().find_map(|command| match command {
+            FakeCommand::NewSession(open) => Some(open),
+            _ => None,
+        });
+        session.expect("a new session opens")
+    }
+
+    async fn closed(driver: &FakeDriver) {
+        eventually("the driver is closed", || {
+            driver.commands().contains(&FakeCommand::Close)
+        })
+        .await;
+    }
+
+    fn says(turn: &TurnRef, text: &str) -> FakeStep {
+        FakeStep::Emit(AgentEvent::ItemUpsert {
+            item: Item {
+                id: ItemId::new("answer"),
+                turn_id: Some(turn.turn_id.clone()),
+                parent_id: None,
+                status: ItemStatus::Completed,
+                at: None,
+                body: ItemBody::AssistantText {
+                    text: text.to_string(),
+                },
+            },
+        })
+    }
+
+    fn ends(turn: &TurnRef, stop_reason: StopReason, failure: Option<Failure>) -> FakeStep {
+        FakeStep::TurnEnded(TurnEnd {
+            turn: turn.clone(),
+            stop_reason,
+            failure,
+        })
+    }
+
+    #[tokio::test]
+    async fn a_run_answers_from_a_hidden_session_of_its_own() {
+        let rig = Rig::new();
+        let (run, driver, turn) = rig.run().await;
+
+        let open = opened(&driver);
+        assert_eq!(open.one_shot, Some(session()));
+        assert_eq!(open.mcp_servers, Vec::new());
+        assert_eq!(open.instructions, None);
+        assert_eq!(open.cwd, rig.dir.path());
+        // The picked mode and model, as a conversation applies them.
+        let picked: Vec<_> = open
+            .initial_options
+            .iter()
+            .map(|option| (option.id.as_str(), option.value.clone()))
+            .collect();
+        assert_eq!(
+            picked,
+            [
+                ("mode", OptionValue::String("read-only".to_string())),
+                ("model", OptionValue::String("fast".to_string())),
+            ]
+        );
+
+        driver
+            .play(vec![
+                says(&turn, "fix: a"),
+                ends(&turn, StopReason::EndTurn, None),
+            ])
+            .await;
+        assert_eq!(run.await.unwrap(), whole("fix: a"));
+        closed(&driver).await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_cut_off_at_a_limit_says_so() {
+        let rig = Rig::new();
+        let (run, driver, turn) = rig.run().await;
+        driver
+            .play(vec![
+                says(&turn, "fix: a and"),
+                ends(&turn, StopReason::MaxTokens, None),
+            ])
+            .await;
+        assert_eq!(
+            run.await.unwrap(),
+            Ok(OneShotAnswer {
+                text: "fix: a and".to_string(),
+                cut_short: true,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_card_is_declined_and_the_run_goes_on() {
+        let rig = Rig::new();
+        let (run, driver, turn) = rig.run().await;
+        // Goes on once the card is answered.
+        driver
+            .play(vec![
+                FakeStep::OpenRequest(approval("ask-1", Some(turn.turn_id.clone()))),
+                says(&turn, "fix: b"),
+                ends(&turn, StopReason::EndTurn, None),
+            ])
+            .await;
+        assert_eq!(run.await.unwrap(), whole("fix: b"));
+        let answers: Vec<_> = driver
+            .commands()
+            .into_iter()
+            .filter_map(|command| match command {
+                FakeCommand::Respond { answer, .. } => Some(answer),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers, [RequestAnswer::Decline { feedback: None }]);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_or_dropped_run_closes_its_driver() {
+        let rig = Rig::new();
+        let (run, driver, _) = rig.run().await;
+        rig.cancel.cancel();
+        assert_eq!(run.await.unwrap(), Err(OneShotError::Cancelled));
+        closed(&driver).await;
+
+        let rig = Rig::new();
+        let (run, driver, _) = rig.run().await;
+        run.abort();
+        closed(&driver).await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_is_an_error_in_the_agents_words() {
+        let rig = Rig::new();
+        let (run, driver, turn) = rig.run().await;
+        let failure = Failure::new(FailureClass::Auth, "Please sign in again.");
+        driver
+            .play(vec![
+                says(&turn, "fix: half a mess"),
+                ends(&turn, StopReason::Error, Some(failure)),
+            ])
+            .await;
+        assert_eq!(
+            run.await.unwrap(),
+            Err(OneShotError::Failed("Please sign in again.".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turn_parked_on_a_usage_limit_ends_the_run() {
+        let rig = Rig::new();
+        let (run, driver, turn) = rig.run().await;
+        let failure = Failure::new(FailureClass::UsageLimit, "You've hit your limit.");
+        driver
+            .play(vec![FakeStep::Hold(
+                turn,
+                Some(TurnHold::UsageLimit { failure }),
+            )])
+            .await;
+        assert_eq!(
+            run.await.unwrap(),
+            Err(OneShotError::Failed("You've hit your limit.".to_string()))
+        );
+        closed(&driver).await;
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_exits_ends_the_run_with_its_error() {
+        let rig = Rig::new();
+        let (run, driver, _) = rig.run().await;
+        driver.exit(Failure::new(FailureClass::Transport, "codex went away"));
+        let Err(OneShotError::Failed(why)) = run.await.unwrap() else {
+            panic!("an exit is no answer");
+        };
+        assert!(why.contains("codex went away"), "{why}");
+    }
+
+    #[test]
+    fn a_native_outcome_reads_like_a_stop_reason() {
+        let answer = |stop_reason, failure: Option<&str>, text: Option<&str>| {
+            let failure = failure.map(|why| Failure::new(FailureClass::Other, why));
+            let outcome = TurnOutcome {
+                stop_reason,
+                failure,
+            };
+            outcome_answer(outcome, text.map(str::to_string), None)
+        };
+        let failed = |why: &str| Err(OneShotError::Failed(why.to_string()));
+        assert_eq!(
+            answer(StopReason::MaxTokens, None, Some("fix: a")),
+            Ok("fix: a".to_string())
+        );
+        assert_eq!(
+            answer(StopReason::Refusal, None, Some("I can't.")),
+            failed("I can't.")
+        );
+        assert_eq!(
+            answer(StopReason::Cancelled, None, None),
+            failed("the agent ended its turn (cancelled)")
+        );
+        assert_eq!(
+            answer(StopReason::Error, Some("boom"), Some("fix: a")),
+            failed("boom")
+        );
+        assert_eq!(
+            answer(StopReason::EndTurn, None, None),
+            failed("the agent ended its turn without an answer (end_turn)")
+        );
+    }
+
     #[tokio::test]
     async fn a_turn_without_text_is_an_error() {
         let state = state_with_answer(Some("   "));
@@ -721,6 +1105,7 @@ mod tests {
                 AcpEvent::ContentDelta {
                     text: "fix: a".to_string(),
                     parent_tool_use_id: None,
+                    message_id: None,
                 },
                 AcpEvent::TurnComplete {
                     origin: TurnCompletionOrigin::Prompt,
@@ -795,7 +1180,7 @@ mod tests {
             &db,
             data_dir.path(),
             OneShotRequest {
-                agent_type,
+                instance: AgentInstanceId::default_for(agent_type),
                 mode_id: None,
                 config_values: BTreeMap::new(),
                 prompt: "write it".to_string(),
