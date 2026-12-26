@@ -363,24 +363,32 @@ pub fn git_command_error(operation: &str, stderr: &[u8]) -> AppCommandError {
 
 use crate::git_repo::ensure_git_repo;
 
-pub async fn detect_conflicts(path: &str) -> Result<Vec<String>, AppCommandError> {
-    let output = crate::process::tokio_command("git")
+async fn run_git_conflict_diff(path: &str) -> Result<std::process::Output, AppCommandError> {
+    crate::process::tokio_command("git")
         .args(["-c", "core.quotePath=false"])
         .args(["diff", "--name-only", "--diff-filter=U"])
         .current_dir(path)
         .output()
         .await
-        .map_err(AppCommandError::io)?;
+        .map_err(AppCommandError::io)
+}
 
-    if !output.status.success() {
-        return Ok(vec![]);
-    }
-
-    Ok(String::from_utf8_lossy(&output.stdout)
+fn parse_conflicted_files(stdout: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stdout)
         .lines()
         .map(unquote_git_path)
         .filter(|l| !l.is_empty())
-        .collect())
+        .collect()
+}
+
+/// The conflicted files after a git command failed. When git cannot list them
+/// there are none to report, and the caller goes on to report that command.
+pub async fn detect_conflicts(path: &str) -> Result<Vec<String>, AppCommandError> {
+    let output = run_git_conflict_diff(path).await?;
+    if !output.status.success() {
+        return Ok(vec![]);
+    }
+    Ok(parse_conflicted_files(&output.stdout))
 }
 
 async fn get_head_hash(path: &str) -> Result<Option<String>, AppCommandError> {
@@ -4218,7 +4226,55 @@ pub async fn git_delete_remote_branch(
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn git_list_conflicts(path: String) -> Result<Vec<String>, AppCommandError> {
-    detect_conflicts(&path).await
+    let output = run_git_conflict_diff(&path).await?;
+    // Unlike `detect_conflicts`: an empty list here means every file is
+    // resolved, and git failing to look is not that.
+    if !output.status.success() {
+        return Err(git_command_error("diff", &output.stderr));
+    }
+    Ok(parse_conflicted_files(&output.stdout))
+}
+
+/// One version of a conflicted file, as text the merge editor can write back.
+///
+/// The resolved text replaces the whole file, so a lossy read would turn every
+/// character of a GBK file into U+FFFD. The reason goes in the message, not the
+/// detail: the merge window shows a detail in place of the message.
+fn mergeable_text(bytes: Vec<u8>, file: &str) -> Result<String, AppCommandError> {
+    if bytes.iter().take(2048).any(|b| *b == 0) {
+        return Err(cannot_merge("Binary files cannot be merged here", file));
+    }
+    String::from_utf8(bytes).map_err(|_| cannot_merge(ONLY_UTF8_MERGES, file))
+}
+
+const ONLY_UTF8_MERGES: &str = "Only UTF-8 files can be merged here";
+
+fn cannot_merge(what: &str, file: &str) -> AppCommandError {
+    AppCommandError::invalid_input(format!(
+        "{what}: {file}. Resolve it in another editor, then stage it with git add."
+    ))
+}
+
+/// Whether a `working-tree-encoding` attribute keeps `file` in an encoding
+/// other than UTF-8 on disk. Git then stores it as UTF-8 and decodes what is
+/// on disk when staging, so UTF-8 text written there is staged as mojibake.
+/// The bytes alone do not tell: "水位" in GBK is also valid UTF-8.
+async fn has_other_worktree_encoding(path: &str, file: &str) -> Result<bool, AppCommandError> {
+    let output = crate::process::tokio_command("git")
+        .args(["check-attr", "-z", "working-tree-encoding", "--", file])
+        .current_dir(path)
+        .output()
+        .await
+        .map_err(AppCommandError::io)?;
+    if !output.status.success() {
+        return Err(git_command_error("check-attr", &output.stderr));
+    }
+    // `<path> NUL <attribute> NUL <value> NUL`
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value = stdout.split('\0').nth(2).unwrap_or("unspecified");
+    Ok(!["unspecified", "unset", "utf-8", "utf8"]
+        .iter()
+        .any(|v| value.eq_ignore_ascii_case(v)))
 }
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -4228,6 +4284,7 @@ pub async fn git_conflict_file_versions(
 ) -> Result<GitConflictFileVersions, AppCommandError> {
     // :1: = base (common ancestor), :2: = ours (HEAD), :3: = theirs (incoming)
     let mut versions = Vec::with_capacity(3);
+    let mut in_conflict = false;
     for stage in ["1", "2", "3"] {
         let file_spec = format!(":{}:{}", stage, file);
         let output = crate::process::tokio_command("git")
@@ -4241,26 +4298,31 @@ pub async fn git_conflict_file_versions(
             // File may not exist at this stage (e.g. newly added on one side)
             versions.push(String::new());
         } else {
-            let bytes = &output.stdout;
-            if bytes.iter().take(2048).any(|b| *b == 0) {
-                return Err(
-                    AppCommandError::invalid_input("Binary files are not supported")
-                        .with_detail(file_spec),
-                );
-            }
-            // The resolved text is written back as the whole file, so a lossy
-            // read would replace every character of a GBK file with U+FFFD.
-            let text = String::from_utf8(output.stdout).map_err(|_| {
-                AppCommandError::invalid_input("Only UTF-8 files can be merged here")
-                    .with_detail(file_spec)
-            })?;
-            versions.push(text);
+            in_conflict = true;
+            versions.push(mergeable_text(output.stdout, &file)?);
         }
     }
 
-    // Read the working tree file (contains conflict markers)
+    // Resolved and staged elsewhere: three empty versions would open as an
+    // empty file, and marking that resolved would empty the real one.
+    if !in_conflict {
+        return Err(AppCommandError::invalid_input(format!(
+            "This file is no longer in conflict: {file}"
+        )));
+    }
+
+    if has_other_worktree_encoding(&path, &file).await? {
+        return Err(cannot_merge(ONLY_UTF8_MERGES, &file));
+    }
+
+    // Read the working tree file (contains conflict markers). It is checked
+    // too: a filter can store UTF-8 for a file that is not, and the result
+    // overwrites the file.
     let file_path = Path::new(&path).join(&file);
-    let merged = std::fs::read_to_string(&file_path).unwrap_or_default();
+    let merged = match std::fs::read(&file_path) {
+        Ok(bytes) => mergeable_text(bytes, &file)?,
+        Err(_) => String::new(),
+    };
 
     Ok(GitConflictFileVersions {
         base: versions.remove(0),
@@ -7306,8 +7368,17 @@ mod tests {
         let write = |line: &str| {
             let gbk = [b"\xD7\xA2\xCA\xCD\n", line.as_bytes()].concat();
             std::fs::write(root.join("gbk.txt"), gbk).expect("write");
+            // Stored as UTF-8 by git, but GBK on disk: "水位", whose GBK bytes
+            // are valid UTF-8 too.
+            let encoded = [b"\xCB\xAE\xCE\xBB\n", line.as_bytes()].concat();
+            std::fs::write(root.join("encoded.txt"), encoded).expect("write");
             std::fs::write(root.join("utf8.txt"), format!("注释\n{line}")).expect("write");
         };
+        std::fs::write(
+            root.join(".gitattributes"),
+            "encoded.txt working-tree-encoding=GBK\n",
+        )
+        .expect("write");
         git_run(root, &["init", "-q", "-b", "main"]);
         write("base\n");
         git_run(root, &["add", "."]);
@@ -7332,9 +7403,31 @@ mod tests {
             .expect("a UTF-8 file opens");
         assert_eq!(utf8.ours, "注释\nours\n");
         assert_eq!(utf8.theirs, "注释\ntheirs\n");
-        assert!(git_conflict_file_versions(path, "gbk.txt".into())
+        for file in ["gbk.txt", "encoded.txt"] {
+            let err = git_conflict_file_versions(path.clone(), file.into())
+                .await
+                .expect_err("a GBK file is refused");
+            assert!(err.message.contains("Only UTF-8 files"), "{err:?}");
+            // The merge window would show a detail instead of the message.
+            assert_eq!(err.detail, None);
+        }
+
+        // Staged elsewhere, it has no versions left to open.
+        git_run(root, &["add", "gbk.txt"]);
+        let listed = git_list_conflicts(path.clone()).await.expect("listed");
+        assert_eq!(listed, ["encoded.txt", "utf8.txt"]);
+        let err = git_conflict_file_versions(path, "gbk.txt".into())
             .await
-            .is_err());
+            .expect_err("a resolved file is refused");
+        assert!(err.message.contains("no longer in conflict"), "{err:?}");
+    }
+
+    /// The merge window takes a file missing from the list for a resolved one.
+    #[tokio::test]
+    async fn listing_conflicts_fails_when_git_does() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().to_string_lossy().to_string();
+        assert!(git_list_conflicts(path).await.is_err());
     }
 
     #[tokio::test]
