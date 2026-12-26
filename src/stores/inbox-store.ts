@@ -24,12 +24,19 @@ interface InboxState {
    *  last time, or from before the connection dropped: what "runs" in it
    *  may have ended long ago (the rows leave out what would tick). */
   live: boolean
+  /** The turns this client marked read, by conversation: the end of the
+   *  latest one. Ahead of the backend, which publishes the whole inbox while
+   *  it is still working through them (and may deliver one from before a
+   *  mark after it): none of those puts a turn read here back. Kept once the
+   *  backend has them too — a turn read stays read. */
+  readThrough: ReadonlyMap<number, number>
 }
 
 export const useInboxStore = create<InboxState>(() => ({
   summary: null,
   failed: false,
   live: true,
+  readThrough: new Map(),
 }))
 
 export const INBOX_BUCKETS: readonly InboxBucket[] = [
@@ -46,7 +53,16 @@ let published = 0
 /** A publication of `inbox://changed`. */
 export function applyInboxSummary(summary: InboxSummary): void {
   published += 1
-  useInboxStore.setState({ summary, failed: false, live: true })
+  showSummary(summary)
+}
+
+/** Shows the computer's `summary`, less what was marked read here since. */
+function showSummary(summary: InboxSummary): void {
+  useInboxStore.setState((s) => ({
+    summary: withoutRead(summary, s.readThrough),
+    failed: false,
+    live: true,
+  }))
 }
 
 /** The connection dropped: the summary stays, as the last that was known. */
@@ -66,9 +82,7 @@ export async function refreshInbox(): Promise<void> {
   const seen = published
   try {
     const summary = await getInboxSummary()
-    if (seen === published) {
-      useInboxStore.setState({ summary, failed: false, live: true })
-    }
+    if (seen === published) showSummary(summary)
   } catch (err) {
     console.warn("[Inbox] fetch failed:", err)
     if (useInboxStore.getState().summary === null) {
@@ -91,50 +105,102 @@ export function inboxCountsOf(items: readonly InboxItem[]): InboxCounts {
   return counts
 }
 
-/** `summary` without the row of `id`: the backend's counts less that row's
- *  bucket — not the counts of what is left, since the list is capped and the
- *  counts are not (an inbox past the cap would drop to the cap at once). */
-function withoutItem(summary: InboxSummary, id: number): InboxSummary {
-  const gone = summary.items.find((item) => item.conversation_id === id)
-  if (!gone) return summary
-  const items = summary.items.filter((item) => item !== gone)
+/** `summary` without the rows `gone` picks: the backend's counts less those
+ *  rows' buckets — not the counts of what is left, since the list is capped
+ *  and the counts are not (an inbox past the cap would drop to the cap at
+ *  once). */
+function withoutItems(
+  summary: InboxSummary,
+  gone: (item: InboxItem) => boolean
+): InboxSummary {
   const counts = { ...summary.counts }
-  counts[gone.bucket] = Math.max(0, counts[gone.bucket] - 1)
+  const items = summary.items.filter((item) => {
+    if (!gone(item)) return true
+    counts[item.bucket] = Math.max(0, counts[item.bucket] - 1)
+    return false
+  })
+  if (items.length === summary.items.length) return summary
   counts.badge = counts.needs_you + counts.cancelled
   return { items, counts }
 }
 
+/** `summary` without the finished turns read up to `readThrough`. One that
+ *  waits or runs is listed for that, read or not; so is a later turn. */
+function withoutRead(
+  summary: InboxSummary,
+  readThrough: ReadonlyMap<number, number>
+): InboxSummary {
+  if (readThrough.size === 0) return summary
+  return withoutItems(
+    summary,
+    (item) =>
+      (item.bucket === "cancelled" || item.bucket === "done") &&
+      item.turn_ended_at != null &&
+      item.turn_ended_at <= (readThrough.get(item.conversation_id) ?? -1)
+  )
+}
+
+/** A turn seen: its conversation, and when it ended. */
+export interface SeenTurn {
+  id: number
+  turnEndedAt: number
+}
+
 /**
- * Mark a finished row's turn seen ("mark read", which is also "archive"):
- * gone from the list at once, and from every other client's when the
- * backend publishes the inbox again. Put back by a fetch if the backend
- * refused.
+ * Mark finished turns seen ("mark read"): gone from the list at once, all
+ * together, and from every other client's when the backend publishes the
+ * inbox again. The ones the backend refused are put back by one fetch, and
+ * the first refusal thrown.
  */
-export async function markInboxItemRead(item: InboxItem): Promise<void> {
-  if (item.turn_ended_at == null) return
-  const summary = useInboxStore.getState().summary
-  if (summary) {
-    useInboxStore.setState({
-      summary: withoutItem(summary, item.conversation_id),
-    })
-  }
-  try {
-    await markConversationRead(item.conversation_id, item.turn_ended_at)
-  } catch (err) {
-    console.warn("[Inbox] mark read failed:", err)
-    await refreshInbox()
-    throw err
-  }
+export async function markTurnsRead(turns: readonly SeenTurn[]): Promise<void> {
+  if (turns.length === 0) return
+  useInboxStore.setState((s) => {
+    const readThrough = new Map(s.readThrough)
+    for (const { id, turnEndedAt } of turns) {
+      readThrough.set(id, Math.max(turnEndedAt, readThrough.get(id) ?? 0))
+    }
+    return {
+      readThrough,
+      summary: s.summary && withoutRead(s.summary, readThrough),
+    }
+  })
+  const results = await Promise.allSettled(
+    turns.map(({ id, turnEndedAt }) => markConversationRead(id, turnEndedAt))
+  )
+  const refused = turns.filter((_, i) => results[i].status === "rejected")
+  if (refused.length === 0) return
+  const { reason } = results.find(
+    (r): r is PromiseRejectedResult => r.status === "rejected"
+  )!
+  console.warn("[Inbox] mark read failed:", reason)
+  useInboxStore.setState((s) => {
+    const readThrough = new Map(s.readThrough)
+    for (const { id, turnEndedAt } of refused) {
+      // Not when a later turn was marked since.
+      if (readThrough.get(id) === turnEndedAt) readThrough.delete(id)
+    }
+    return { readThrough }
+  })
+  await refreshInbox()
+  throw reason
 }
 
 /** Drop a row the person deleted, ahead of the backend's next publication. */
 export function forgetInboxItem(id: number): void {
   const summary = useInboxStore.getState().summary
-  if (summary) useInboxStore.setState({ summary: withoutItem(summary, id) })
+  if (!summary) return
+  useInboxStore.setState({
+    summary: withoutItems(summary, (item) => item.conversation_id === id),
+  })
 }
 
 /** Test-only. */
 export function __resetInboxStoreForTests(): void {
   published = 0
-  useInboxStore.setState({ summary: null, failed: false, live: true })
+  useInboxStore.setState({
+    summary: null,
+    failed: false,
+    live: true,
+    readThrough: new Map(),
+  })
 }

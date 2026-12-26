@@ -79,10 +79,13 @@ function blockKindOf(kind: string): RowBlockKind {
  * A row's data from what is known of the conversation: the inbox's entry
  * (live — waits, running turns, unseen ends) wins over the list's summary,
  * which says the rest (its branch, its tags' owner, when it was last used).
+ * `readThrough`: the end of the latest of its turns marked read here, which
+ * neither may know of yet.
  */
 export function conversationRowOf(
   conv: DbConversationSummary | undefined,
-  item: InboxItem | undefined
+  item: InboxItem | undefined,
+  readThrough?: number
 ): ConversationRowData | null {
   const id = item?.conversation_id ?? conv?.id
   if (id == null) return null
@@ -104,6 +107,9 @@ export function conversationRowOf(
       : (item?.turn_ended_at ??
         conv?.turn_ended_at ??
         parseTime(item?.updated_at ?? conv?.updated_at))
+  const turnEndedAt = item?.turn_ended_at ?? conv?.turn_ended_at ?? null
+  const readHere =
+    turnEndedAt != null && readThrough != null && turnEndedAt <= readThrough
   return {
     id,
     folderId: item?.folder_id ?? conv?.folder_id ?? 0,
@@ -112,9 +118,9 @@ export function conversationRowOf(
     isChat: (item?.kind ?? conv?.kind) === "chat",
     branch: conv?.git_branch ?? null,
     state,
-    unread: item ? item.unread : conv ? isUnread(conv) : false,
+    unread: !readHere && (item ? item.unread : conv ? isUnread(conv) : false),
     at,
-    turnEndedAt: item?.turn_ended_at ?? conv?.turn_ended_at ?? null,
+    turnEndedAt,
     pinned: conv?.pinned_at != null,
     completed: conv?.status === "completed",
   }

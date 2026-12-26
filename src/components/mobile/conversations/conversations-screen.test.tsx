@@ -309,6 +309,41 @@ describe("ConversationsScreen", () => {
     expect(useInboxStore.getState().summary?.items).toEqual([])
   })
 
+  it("shows them read from the tap on, whatever is published meanwhile", async () => {
+    h.markConversationRead.mockReturnValue(new Promise(() => {}))
+    act(() =>
+      useAppWorkspaceStore.setState({
+        conversations: [
+          conv(4, { turn_ended_at: 1004 }),
+          conv(5, { turn_ended_at: 1005 }),
+          // Unseen too, past the end of the inbox's list.
+          conv(6, { turn_ended_at: 1006 }),
+        ],
+      })
+    )
+    renderConversations()
+    const needs = item(2, { bucket: "needs_you" })
+    publish([needs, item(4), item(5)])
+    const unreadMarks = () => screen.queryAllByText(I.unread).length
+    expect(unreadMarks()).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole("button", { name: I.markAllRead }))
+    const settled = () => {
+      expect(screen.queryByRole("region", { name: I.groups.unread })).toBeNull()
+      expect(region(I.groups.needs_you)).toBeTruthy()
+      expect(
+        within(region(I.groups.recent)).getAllByRole("listitem")
+      ).toHaveLength(3)
+      expect(within(region(I.groups.recent)).queryAllByText(I.unread)).toEqual(
+        []
+      )
+    }
+    settled()
+    expect(h.markConversationRead).toHaveBeenCalledWith(6, 1006)
+    // The backend is only part of the way through.
+    publish([needs, item(5), item(6)])
+    settled()
+  })
+
   it("marks one read from a long press's menu", async () => {
     h.markConversationRead.mockResolvedValue(undefined)
     renderConversations()
