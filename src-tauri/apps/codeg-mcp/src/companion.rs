@@ -6546,14 +6546,45 @@ mod tests {
 
         let long_prompt = format!("{prompt}!");
         let long_title = format!("{title}!");
-        for error in [
-            parse_automation_spec(&json!({"name": title, "prompt": long_prompt})).unwrap_err(),
-            parse_work_task_spec(&json!({"title": title, "prompt": long_prompt})).unwrap_err(),
+        let automation = |name: &str, prompt: &str| {
+            parse_automation_spec(&json!({"name": name, "prompt": prompt})).unwrap_err()
+        };
+        let task = |title: &str, prompt: &str| {
+            parse_work_task_spec(&json!({"title": title, "prompt": prompt})).unwrap_err()
+        };
+        for (error, field, limit) in [
+            (
+                automation(&title, &long_prompt),
+                "`prompt`",
+                MAX_PROMPT_CHARS,
+            ),
+            (task(&title, &long_prompt), "`prompt`", MAX_PROMPT_CHARS),
+            (automation(&long_title, &prompt), "`name`", MAX_TITLE_CHARS),
+            (task(&long_title, &prompt), "`title`", MAX_TITLE_CHARS),
         ] {
-            assert!(error.contains("prompt"));
+            assert!(error.contains(field), "{error}");
+            assert!(error.contains(&limit.to_string()), "{error}");
         }
-        assert!(parse_automation_spec(&json!({"name": long_title, "prompt": prompt})).is_err());
-        assert!(parse_work_task_spec(&json!({"title": long_title, "prompt": prompt})).is_err());
+    }
+
+    /// The limits a caller reads in the schema are the ones the parsers hold
+    /// it to.
+    #[test]
+    fn authoring_schema_limits_match_the_parsers() {
+        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        for (tool, field, limit) in [
+            ("create_automation", "name", MAX_TITLE_CHARS),
+            ("create_automation", "prompt", MAX_PROMPT_CHARS),
+            ("create_work_task", "title", MAX_TITLE_CHARS),
+            ("create_work_task", "prompt", MAX_PROMPT_CHARS),
+        ] {
+            let schema = tools.iter().find(|t| t["name"] == tool).unwrap();
+            assert_eq!(
+                schema["inputSchema"]["properties"][field]["maxLength"],
+                json!(limit),
+                "{tool}.{field}"
+            );
+        }
     }
 
     #[test]

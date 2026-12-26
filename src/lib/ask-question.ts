@@ -614,9 +614,13 @@ export function parseAskQuestionOutcome(
   const fromSentence = parseAnsweredSentence(body, questions)
   if (fromSentence) return fromSentence
 
-  // Keep reading older transcripts that used the dismissal wording.
+  // The decline sentences ride one arm: the companion's "No answer was chosen",
+  // the dismissal wording it used before (older transcripts keep it), and
+  // qodercli's "did not answer" sentence (an unanswered native ask), which is
+  // the whole result. Anywhere else that one is just text, e.g. a typed answer.
+  // The companion's own two are matched anywhere: a CLI may wrap its text.
   if (
-    body.trimStart().startsWith("No answer was chosen for the question(s).") ||
+    /\bNo answer was chosen for the question\(s\)\./.test(body) ||
     /\bdismissed the question/i.test(body) ||
     DID_NOT_ANSWER_RE.test(body.trim())
   ) {
