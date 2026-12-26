@@ -606,7 +606,7 @@ export class WebTransport implements Transport {
   private checkAlive(waitMs: number): void {
     if (this.aliveTimer) return
     const ws = this.ws
-    if (!ws || !this.sendWsFrame({ type: "ping" })) return
+    if (!ws || !this.sendWsFrame({ action: "ping" })) return
     const seen = this.framesSeen
     const asked = Date.now()
     this.aliveTimer = setTimeout(() => {
