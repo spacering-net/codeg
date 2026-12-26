@@ -22,7 +22,8 @@ use crate::usage_limits::model::{
 use crate::usage_limits::ownership::EffectiveEnv;
 
 use super::{
-    clamp_percent, digest, number, report_id, time, title_case, Attempt, Failure, Fetched,
+    clamp_percent, digest, jwt_claims, number, report_id, time, title_case, Attempt, Failure,
+    Fetched,
 };
 
 const USAGE_URL: &str = "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
@@ -204,7 +205,7 @@ pub fn ide_state_db_for(
 /// policy has run (`connection.rs` `apply_cursor_env_policy`): with the
 /// panel's subscription mode an inherited key is removed unless the agent's
 /// own env sets it.
-fn launch_value<'a>(env: &'a EffectiveEnv, var: &str) -> Option<&'a str> {
+pub(crate) fn launch_value<'a>(env: &'a EffectiveEnv, var: &str) -> Option<&'a str> {
     let own = env
         .overrides()
         .get(var)
@@ -345,16 +346,7 @@ pub struct TokenClaims {
 
 /// `sub` and `exp` of a JWT (orca `cursor-session-token.ts`).
 pub fn token_claims(token: &str) -> TokenClaims {
-    use base64::Engine;
-    let Some(payload) = token.split('.').nth(1) else {
-        return TokenClaims::default();
-    };
-    let Ok(bytes) =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('='))
-    else {
-        return TokenClaims::default();
-    };
-    let Ok(claims) = serde_json::from_slice::<Value>(&bytes) else {
+    let Some(claims) = jwt_claims(token) else {
         return TokenClaims::default();
     };
     TokenClaims {
@@ -436,6 +428,33 @@ async fn keychain_query() -> Option<Result<String, Option<i32>>> {
 #[cfg(not(target_os = "macos"))]
 async fn keychain_read() -> CliRead {
     CliRead::Empty
+}
+
+/// Whether cursor-agent has a login in the keychain; `None` when the keychain
+/// didn't say. Asks for the item without its value, which needs no permission
+/// of the user's.
+#[cfg(target_os = "macos")]
+pub(crate) async fn keychain_has_login() -> Option<bool> {
+    let mut command = crate::process::tokio_command("/usr/bin/security");
+    command
+        .args(["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let status = tokio::time::timeout(KEYCHAIN_TIMEOUT, command.status())
+        .await
+        .ok()?
+        .ok()?;
+    match status.code() {
+        Some(0) => Some(true),
+        Some(KEYCHAIN_NOT_FOUND) => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) async fn keychain_has_login() -> Option<bool> {
+    None
 }
 
 /// The IDE's token, e-mail and membership, read-only with a short busy wait

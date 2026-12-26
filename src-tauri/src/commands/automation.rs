@@ -7,7 +7,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::db::error::DbError;
-use crate::db::service::automation_service;
+use crate::db::service::{agent_instance_service, automation_service};
 use crate::db::AppDatabase;
 use crate::models::{AutomationDraft, AutomationInfo, AutomationRunInfo};
 use crate::web::event_bridge::{
@@ -35,8 +35,9 @@ pub async fn automation_runs_core(
 pub async fn automation_create_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
-    draft: AutomationDraft,
+    mut draft: AutomationDraft,
 ) -> Result<AutomationInfo, DbError> {
+    agent_instance_service::let_go_if_removed(&db.conn, &mut draft.agent_instance).await?;
     let info = automation_service::create(&db.conn, draft).await?;
     emit_event(
         emitter,
@@ -50,8 +51,9 @@ pub async fn automation_update_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
     id: i32,
-    draft: AutomationDraft,
+    mut draft: AutomationDraft,
 ) -> Result<AutomationInfo, DbError> {
+    agent_instance_service::let_go_if_removed(&db.conn, &mut draft.agent_instance).await?;
     let info = automation_service::update(&db.conn, id, draft).await?;
     emit_event(
         emitter,

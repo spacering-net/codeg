@@ -20,12 +20,12 @@ import { cn } from "@/lib/utils"
 import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
 import {
   isLiveStatus,
-  liveNote,
   MergeQueuedChip,
   ScheduleChip,
   statusAccent,
   StatusChip,
   TaskAgentMark,
+  useLiveNote,
   WorktreeRemovedChip,
 } from "./task-card"
 import { isDeferred } from "./task-acceptance"
@@ -78,8 +78,13 @@ interface TaskRowProps extends TaskActionHandlers {
  * What a list row shows of its task — shared by the table's row and the
  * phone's stacked one, so the two cannot say different things.
  */
-function useTaskRowModel(task: WorkTask, handlers: TaskActionHandlers) {
+function useTaskRowModel(
+  task: WorkTask,
+  now: number,
+  handlers: TaskActionHandlers
+) {
   const t = useTranslations("Tasks")
+  const liveNote = useLiveNote(task, now)
   const archived = task.archived_at != null
   // Words the "create PR" beside "merge" (PR vs MR) for a task with no forge
   // record of its own — read once per project, shared by its rows.
@@ -111,8 +116,7 @@ function useTaskRowModel(task: WorkTask, handlers: TaskActionHandlers) {
   )
   const note = showError
     ? task.last_error
-    : (liveNote(task, t) ??
-      (task.status === "review" ? task.result_summary : null))
+    : (liveNote ?? (task.status === "review" ? task.result_summary : null))
   return {
     archived,
     primary,
@@ -168,7 +172,7 @@ export function TaskRow({
     needsUser,
     showError,
     note,
-  } = useTaskRowModel(task, handlers)
+  } = useTaskRowModel(task, now, handlers)
   const when = taskWhen(task, now)
   const hasStat = task.files_changed != null && task.files_changed > 0
 
@@ -322,7 +326,7 @@ export function TaskRowStacked({
 }: TaskRowProps) {
   const t = useTranslations("Tasks")
   const { archived, primary, companion, secondaries, showError, note } =
-    useTaskRowModel(task, handlers)
+    useTaskRowModel(task, now, handlers)
   const when = taskWhen(task, now)
   const hasStat = task.files_changed != null && task.files_changed > 0
   const actions = [

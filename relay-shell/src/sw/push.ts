@@ -39,8 +39,9 @@ const PUSH_KINDS: readonly string[] = [
 
 /**
  * A push as the computer sends it:
- * `{v:1, hostId, kind, conversationId, title?, agent?, at}`. `title` and
- * `agent` are left out when the device hides notification content.
+ * `{v:1, hostId, kind, conversationId, title?, agent?, reason?, source?, at}`.
+ * `title`, `agent` and `source` are left out when the device hides
+ * notification content.
  */
 export interface PushPayload {
   hostId: string
@@ -49,6 +50,11 @@ export interface PushPayload {
   conversationId: number | null
   title: string | null
   agent: string | null
+  /** Set when the question is what a stopped conversation goes on with: why
+   *  what it ran on can't be used. */
+  reason: string | null
+  /** The name of what it ran on. */
+  source: string | null
 }
 
 /** The Shell's app icon (served by the relay, like the manifest's). */
@@ -95,6 +101,8 @@ export function parsePushPayload(text: string | null): PushPayload | null {
     conversationId,
     title: optionalText(v.title),
     agent: optionalText(v.agent),
+    reason: optionalText(v.reason),
+    source: optionalText(v.source),
   }
 }
 
@@ -122,6 +130,24 @@ function withAgent(template: string, agent: string): string {
   return template.replace("{agent}", () => agent)
 }
 
+function stopBody(
+  texts: PushTexts,
+  reason: string,
+  source: string | null
+): string {
+  if (!source) return texts.stopGeneric
+  // A reason newer than this worker reads as the last.
+  const template =
+    reason === "usage_limit"
+      ? texts.stopLimit
+      : reason === "no_balance"
+        ? texts.stopBalance
+        : reason === "signed_out"
+          ? texts.stopSignIn
+          : texts.stopUnusable
+  return template.replace("{source}", () => source)
+}
+
 function eventBody(texts: PushTexts, payload: PushPayload): string {
   const agent = payload.agent
   switch (payload.kind) {
@@ -134,6 +160,7 @@ function eventBody(texts: PushTexts, payload: PushPayload): string {
         ? withAgent(texts.permissionRequest, agent)
         : texts.permissionRequestGeneric
     case "question_request":
+      if (payload.reason) return stopBody(texts, payload.reason, payload.source)
       return agent
         ? withAgent(texts.questionRequest, agent)
         : texts.questionRequestGeneric

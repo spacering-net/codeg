@@ -178,6 +178,44 @@ async fn the_catalog_is_served_verbatim() {
 }
 
 #[tokio::test]
+async fn pages_are_served_under_every_shell_domain_of_the_catalog() {
+    const HOST_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let served = catalog(7).replace("jp.relay.codeg.app", "example.com");
+    let server = catalog_server(StatusCode::OK, served).await;
+    let mut config = regions_config(server.url());
+    // Where the pages were before: still served, listed or not.
+    config.page_domain = Some("old.example".into());
+    let relay = start(config).await;
+    wait_served(&relay).await;
+    for (host, status) in [
+        (format!("{HOST_ID}.example.com"), StatusCode::OK),
+        (format!("{HOST_ID}.cn.relay.codeg.app"), StatusCode::OK),
+        (format!("{HOST_ID}.kr.old.example"), StatusCode::OK),
+        // The region entry, a node, another label, no host id.
+        ("example.com".into(), StatusCode::NOT_FOUND),
+        ("jp-1.relay.codeg.app".into(), StatusCode::NOT_FOUND),
+        (format!("{HOST_ID}.x.example.com"), StatusCode::NOT_FOUND),
+        ("www.example.com".into(), StatusCode::NOT_FOUND),
+        (format!("{HOST_ID}.example.org"), StatusCode::NOT_FOUND),
+    ] {
+        for path in ["/", "/__relay/sw.js"] {
+            let response = client()
+                .get(relay.http_url(path))
+                .header(reqwest::header::HOST, &host)
+                .header(reqwest::header::ACCEPT, "text/html")
+                .send()
+                .await
+                .expect("page");
+            assert_eq!(
+                response.status().as_u16(),
+                status.as_u16(),
+                "{path} on {host}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn failed_invalid_or_older_fetches_keep_the_last_good_catalog() {
     let served = catalog(7);
     let server = catalog_server(StatusCode::OK, served.clone()).await;

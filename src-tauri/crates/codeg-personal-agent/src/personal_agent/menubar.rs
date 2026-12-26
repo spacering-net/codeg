@@ -534,6 +534,8 @@ mod tests {
             workdir_ready: true,
             legacy_assistant_id: None,
             legacy_assistant_uid: None,
+            agent_instance: None,
+            work_agent_instance: None,
         }
     }
 

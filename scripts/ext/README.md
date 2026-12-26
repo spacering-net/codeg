@@ -67,7 +67,7 @@ cp-prepare.sh <n> [--step 步骤,…] [--with-deps] [--with-sdk]
 | 步骤 | 做什么 | 结果 |
 |---|---|---|
 | `ownership` * | 每个开发流的改动是否都在自己名下。分支的改动是 `git diff --name-only <基点>...<分支>`：没合并的从和集成分支的分叉点算；合并过的，基点是把它合进来的那个合并提交的第一父提交（快进合并找不到，用 `代号@基点` 指定）。不给 `--streams` 就取上一个 `cp/<n>`（没有就 `EXT_BASE`）之后合进来的 `ext/*` 分支（`ext/K0bL` 认作 `K0b-L`）。第 0 波共用工作树用 `--files-from 清单 --stream 代号`（可重复，按顺序成对） | `prepare/ownership.tsv` |
-| `format` * | 这次改动的 `.rs` 跑 `rustfmt --check --edition 2021`（跳过大文件名单，默认 `connection.rs manager.rs commands/acp.rs delegation/listener.rs`，`EXT_RUSTFMT_SKIP` 可改），前端文件跑 `node_modules/.bin/prettier --check`。只报告，不改。查的是集成工作树里的文件，所以在合并之后跑 | `prepare/format.{tsv,txt}` |
+| `format` * | 这次改动的 `.rs` 跑 `rustfmt --check --edition 2021`（跳过大文件名单，默认 `acp/connection/ manager.rs commands/acp/ delegation/listener.rs`，以 `/` 结尾的是目录，`EXT_RUSTFMT_SKIP` 可改），前端文件跑 `node_modules/.bin/prettier --check`。只报告，不改。查的是集成工作树里的文件，所以在合并之后跑 | `prepare/format.{tsv,txt}` |
 | `markers` * | 各仓库里 `NOT_IMPLEMENTED(<代号>)`、`#[ignore = "<代号>: pending"]`、`it.todo` 的数量（`git grep`，不算 `*.md` 和 `scripts/ext/`）。`it.todo` 按文件归属算到开发流，用第 1 波起的归属（骨架开发流留的 todo 是给第 1 波主人的） | `prepare/markers{,-detail}.tsv` |
 | `i18n` * | `merge-i18n.py`；语言文件有变化就提交 `chore(extensions): merge i18n fragments for CP-<n>` | 集成分支上一个提交 |
 | `deps` | （`--with-deps`）`cargo update --workspace`、`pnpm install`，lockfile 有变化就提交 | 同上 |

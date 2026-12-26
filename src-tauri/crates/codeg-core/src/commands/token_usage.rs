@@ -1024,21 +1024,20 @@ pub async fn token_usage_status_core(
 
 // ─── Sync ───────────────────────────────────────────────────────────────
 
-/// True when a parse came back empty for a conversation that previously had
-/// recorded usage — the signature of an unreadable source rather than a real
-/// drop to zero.
+/// True when a parse came back empty, or without one of the conversation's
+/// sessions (`incomplete`), for a conversation that previously had recorded
+/// usage — the signature of an unreadable source rather than a real drop.
+/// Never judged by how much came back: a lost session that was expensive and
+/// a few cheap turns since read as more turns and fewer tokens.
 ///
-/// The test is `turns.is_empty()`, not `facts.is_empty()`: a conversation whose
+/// Empty is `turns.is_empty()`, not `facts.is_empty()`: a conversation whose
 /// turns parsed fine but genuinely carry no token counts (Cursor) must still be
-/// stamped, or every pass would re-parse it forever. Only a transcript that
-/// produced *no turns at all* while we hold recorded facts for it is treated as
-/// lost.
+/// stamped, or every pass would re-parse it forever.
 fn parse_lost_a_readable_source(
     detail: &DbConversationDetail,
     candidate: &usage_service::SyncCandidate,
 ) -> bool {
-    detail.turns.is_empty()
-        && detail.session_stats.is_none()
+    (detail.incomplete || (detail.turns.is_empty() && detail.session_stats.is_none()))
         && candidate.synced_turn_count.unwrap_or(0) > 0
 }
 
@@ -1169,9 +1168,10 @@ pub async fn token_usage_sync_core_with(
         match detail {
             Ok((detail, _)) if parse_lost_a_readable_source(&detail, &candidate) => {
                 // `get_folder_conversation_core` reports a transcript it can no
-                // longer find as a *successful* parse with zero turns (see its
-                // `ConversationNotFound` arm). Writing that through would delete
-                // real recorded usage, so the fact rows are left alone.
+                // longer find as a *successful* parse without its turns (see
+                // `DbConversationDetail::incomplete`). Writing that through
+                // would delete real recorded usage, so the fact rows are left
+                // alone.
                 //
                 // The stamp, though, is settled rather than held open. There is
                 // no third state to wait for: a transcript the agent's CLI
@@ -1467,6 +1467,7 @@ mod tests {
                 pinned_at: None,
                 turn_ended_at: None,
                 read_through_at: None,
+                cut_off_at: None,
                 parent_id: None,
                 parent_tool_use_id: None,
                 delegation_call_id: None,
@@ -1475,6 +1476,7 @@ mod tests {
                 source: None,
                 assistant_name: None,
                 bot_uid: None,
+                agent_instance: None,
                 tag_ids: Vec::new(),
             },
             turns,
@@ -1487,6 +1489,7 @@ mod tests {
             user_turns_before_offset: None,
             prefix_hash: None,
             uncovered_prefix_max_ts: None,
+            incomplete: false,
         }
     }
 
@@ -1616,6 +1619,30 @@ mod tests {
         // real history and stamp the conversation current.
         let empty = detail(vec![], None);
         assert!(parse_lost_a_readable_source(&empty, &candidate(Some(12))));
+    }
+
+    #[test]
+    fn an_unreadable_segment_keeps_recorded_usage() {
+        // The session before an account move is gone, and the ones since have
+        // more turns that cost less: neither count gives the loss away.
+        let cheap = (0..20)
+            .map(|n| {
+                turn(
+                    &format!("turn-{n}"),
+                    Some(usage(1, 1, 0, 0)),
+                    "2026-08-01T10:00:00Z",
+                )
+            })
+            .collect();
+        let whole = detail(cheap, None);
+        assert!(!parse_lost_a_readable_source(&whole, &candidate(Some(3))));
+        let partial = DbConversationDetail {
+            incomplete: true,
+            ..whole
+        };
+        assert!(parse_lost_a_readable_source(&partial, &candidate(Some(3))));
+        // Nothing recorded yet: what can be read is better than nothing.
+        assert!(!parse_lost_a_readable_source(&partial, &candidate(None)));
     }
 
     #[test]

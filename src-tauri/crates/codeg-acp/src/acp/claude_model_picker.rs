@@ -4,12 +4,11 @@
 //! `ANTHROPIC_CUSTOM_MODEL_OPTION`, and the rows of a `modelPicker` setting.
 //! For a gateway that serves several models, codeg adds the ids the user
 //! picked from the provider's list as `modelPicker` rows — only for the CLI
-//! codeg launches, through the `--settings` tier
-//! (`_meta.claudeCode.options.settings`), so a Claude run from a terminal never
-//! shows them. claude-agent-acp 0.109.0 hands that tier to the CLI it ships in
-//! its initialize request instead of on its command line; the tier is the same.
+//! codeg launches, through its `--settings` file, so a Claude run from a
+//! terminal never shows them. The CLI lists them among the models of its
+//! `initialize` answer.
 //!
-//! That tier wins over the user's own `settings.json` outright: Claude takes
+//! The `--settings` tier wins over the user's own `settings.json` outright: Claude takes
 //! the highest-precedence tier that defines `modelPicker` and merges nothing
 //! across tiers. So the user's own rows are carried over into what codeg
 //! sends, ahead of codeg's. A managed (policy) `modelPicker` still wins over
@@ -21,8 +20,9 @@
 //! window the gateway's model does not have.
 //!
 //! The ids ride the launch's runtime env under [`LAUNCH_KEY`], so an edit to
-//! them makes running sessions stale like any other launch setting; the key
-//! never reaches the agent's process (`connection::merge_agent_env`).
+//! them makes running sessions stale like any other launch setting; the Claude
+//! driver reads them there and keeps the key from the CLI
+//! (`drivers::claude::launch::REMOVED_ENV`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -86,18 +86,18 @@ pub fn provider_ids(model_json: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The `--settings` object for a launch with `runtime_env`, when codeg has
-/// rows to add: `{"modelPicker": …}`, the user's own rows (from the
-/// `settings.json` of the Claude this env launches) first.
-pub fn launch_settings(runtime_env: &BTreeMap<String, String>) -> Option<Value> {
-    let ids = decode(runtime_env.get(LAUNCH_KEY)?);
+/// The `--settings` object for a launch with `env`, when codeg has rows to
+/// add: `{"modelPicker": …}`, the user's own rows (from the `settings.json` in
+/// `config_dir`, that of the Claude this launches) first.
+pub fn launch_settings(
+    env: &BTreeMap<String, String>,
+    config_dir: Option<&Path>,
+) -> Option<Value> {
+    let ids = decode(env.get(LAUNCH_KEY)?);
     if ids.is_empty() {
         return None;
     }
-    let config_dir = crate::parsers::claude::resolve_claude_config_dir_for_env(
-        &crate::parsers::AgentEnv::from_overrides(runtime_env.clone()),
-    );
-    Some(settings_for(&ids, user_picker(&config_dir).as_ref()))
+    Some(settings_for(&ids, config_dir.and_then(user_picker).as_ref()))
 }
 
 /// The user's own `modelPicker`, from `<config dir>/settings.json`.
@@ -202,19 +202,19 @@ mod tests {
         )
         .unwrap();
         let mut env = BTreeMap::new();
-        env.insert(
-            "CLAUDE_CONFIG_DIR".to_string(),
-            dir.path().to_string_lossy().into_owned(),
-        );
         assert_eq!(
-            launch_settings(&env),
+            launch_settings(&env, Some(dir.path())),
             None,
             "no rows of codeg's: nothing sent"
         );
         env.insert(LAUNCH_KEY.to_string(), encode(&ids(&["glm-5.2"])).unwrap());
         assert_eq!(
-            launch_settings(&env),
+            launch_settings(&env, Some(dir.path())),
             Some(json!({"modelPicker": {"options": [{"model": "mine"}, {"model": "glm-5.2"}]}}))
+        );
+        assert_eq!(
+            launch_settings(&env, None),
+            Some(json!({"modelPicker": {"options": [{"model": "glm-5.2"}]}}))
         );
     }
 }

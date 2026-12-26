@@ -22,6 +22,7 @@ use crate::acp::internal_bus::EventBusMetrics;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::LiveSessionSnapshot;
 use crate::acp::types::EventEnvelope;
+use crate::driver::shell::shell_of;
 
 /// Maximum number of events delivered in a single `replay` response. Larger
 /// gaps fall through to a `snapshot` even when the ring buffer can satisfy
@@ -65,6 +66,12 @@ pub enum ServerMsg {
         connection_id: String,
         snapshot: Box<LiveSessionSnapshot>,
         event_seq: u64,
+        /// How far the connection's transcript is (`agent://event`'s own
+        /// `seq`): this socket is sent what comes after it. A transcript the
+        /// client loaded before it attached may end earlier, and nothing
+        /// need follow to show the gap.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        transcript_seq: Option<u64>,
     },
     /// Batched catch-up for a small gap. `high_water_seq` is the largest
     /// seq in `events`; subsequent `event` frames carry `seq > high_water_seq`.
@@ -73,6 +80,9 @@ pub enum ServerMsg {
         connection_id: String,
         events: Vec<Arc<EventEnvelope>>,
         high_water_seq: u64,
+        /// As a snapshot's.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        transcript_seq: Option<u64>,
     },
     /// Live event delivered after the initial Snapshot/Replay frame.
     Event {
@@ -131,7 +141,10 @@ pub async fn handle_attach(
         .get_state(&connection_id)
         .await
         .ok_or(DetachReason::ConnectionGone)?;
+    manager.connect_arrived(&connection_id);
 
+    let transcript_seq =
+        shell_of(&connection_id).map(|shell| shell.read_transcript(|transcript| transcript.seq()));
     let s = state_arc.read().await;
 
     // Decide response shape. Order of checks matters:
@@ -146,7 +159,8 @@ pub async fn handle_attach(
         subscription_id: subscription_id.clone(),
         connection_id: connection_id.clone(),
         snapshot: Box::new(s.to_snapshot()),
-        event_seq: s.event_seq,
+        event_seq: s.client_seq(),
+        transcript_seq,
     };
 
     let initial_msg = match since_seq {
@@ -154,7 +168,7 @@ pub async fn handle_attach(
             metrics.snapshot_cold_count.fetch_add(1, Ordering::Relaxed);
             snapshot_msg()
         }
-        Some(cursor) if cursor >= s.event_seq => {
+        Some(cursor) if cursor >= s.client_seq() => {
             // Cursor at-or-past head — treat as fresh attach. Doesn't bump
             // `snapshot_fallback_count` because there's no gap-too-large
             // semantic; this is just a defensive equivalent of cold start.
@@ -174,6 +188,7 @@ pub async fn handle_attach(
                     connection_id: connection_id.clone(),
                     events,
                     high_water_seq,
+                    transcript_seq,
                 }
             }
             // Either too many to batch, or buffer doesn't cover the cursor.

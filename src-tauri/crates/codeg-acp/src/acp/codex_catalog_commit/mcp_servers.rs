@@ -76,9 +76,13 @@ fn outside_mcp_servers(bytes: Option<&[u8]>) -> Result<String, McpCommitError> {
     };
     let text = std::str::from_utf8(bytes).map_err(|e| McpCommitError::Invalid(e.to_string()))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut table: toml::Table = text
-        .parse()
-        .map_err(|e: toml::de::Error| McpCommitError::Invalid(e.to_string()))?;
+    let mut table: toml::Table = text.parse().map_err(|e: toml::de::Error| {
+        McpCommitError::Invalid(crate::commands::acp::toml_fault(
+            text,
+            e.span(),
+            e.message(),
+        ))
+    })?;
     table.remove("mcp_servers");
     let legacy_emptied = match table.get_mut("mcp") {
         Some(toml::Value::Table(mcp)) => {

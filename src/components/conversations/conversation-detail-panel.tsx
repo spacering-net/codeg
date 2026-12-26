@@ -24,12 +24,7 @@ import {
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import {
-  extractPermissionToolCallId,
-  getCachedSelectors,
-  useAcpActions,
-  useAcpEvent,
-} from "@/contexts/acp-connections-context"
+import { useAcpActions, useAcpEvent } from "@/contexts/acp-connections-context"
 import { ActivityLiveProvider } from "@/components/message/activity/activity-live-context"
 import {
   SelectionAskComposer,
@@ -37,6 +32,8 @@ import {
 } from "@/components/message/selection-ask-composer"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
+import { useConversationStop } from "@/stores/conversation-stops-store"
+import { settleSourceRefusal } from "@/stores/source-refusals-store"
 import {
   useAgentAvailability,
   useAgentFallback,
@@ -69,10 +66,13 @@ import {
   GoalControlProvider,
   type GoalControlValue,
 } from "@/components/message/goal-control-context"
+import {
+  OwnConnectionProvider,
+  type OwnConnection,
+} from "@/components/message/own-connection-context"
 import { useAdvertisedGoalActions } from "@/hooks/use-goal-actions"
 import { ConversationShell } from "@/components/chat/conversation-shell"
 import { SessionConfigStaleBanner } from "@/components/chat/session-config-stale-banner"
-import { PiProjectTrustBanner } from "@/components/chat/pi-project-trust-banner"
 import { FeedbackNotesDisplay } from "@/components/chat/feedback-notes-display"
 import { FeedbackDialog } from "@/components/chat/feedback-dialog"
 import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
@@ -80,7 +80,26 @@ import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
 import { useSessionFeedback } from "@/hooks/use-session-feedback"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { ChatInput } from "@/components/chat/chat-input"
+import {
+  useComposerReadiness,
+  useComposerTrustNotice,
+} from "@/components/chat/composer/composer-readiness"
+import {
+  trackPromptSend,
+  UnsentPromptList,
+  useUnsentPrompts,
+} from "@/components/chat/composer/unsent-prompts"
+import { useComposerSettings } from "@/components/chat/composer/use-composer-settings"
+import { useContinueCutOff } from "@/components/chat/cut-off-turn"
+import { useSourceNeeded } from "@/components/chat/source-needed"
+import {
+  connectionOnOtherSource,
+  useComposerSource,
+  useSourceRefusal,
+} from "@/components/chat/source-menu"
+import { ConversationStopCard } from "@/components/chat/stop-card"
 import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
+import { AgentGuide } from "@/components/agents/agent-guide"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { CHAT_DOCK_PX } from "@/lib/chat-content-width"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
@@ -119,6 +138,7 @@ import {
   openSettingsWindow,
   type PromptRewindTarget,
 } from "@/lib/api"
+import type { TurnId } from "@/lib/agent-contract"
 import {
   flushRetryDelayMs,
   isConnectionReady,
@@ -137,30 +157,36 @@ import { useExtensionsEnabled } from "@/lib/extensions/experimental"
 import { useExtensionText } from "@/lib/extensions/text"
 import type { InstanceId } from "@/lib/extensions/types.gen"
 import { useExtensionsStore } from "@/stores/extensions-store"
+import {
+  addUnsentPrompt,
+  deliveryOfFailedSend,
+} from "@/stores/unsent-prompts-store"
 import { toErrorMessage } from "@/lib/app-error"
-import { blockingPrompts } from "@/lib/blocking-prompts"
+import { awaitingItemId, blockingPrompts } from "@/lib/blocking-prompts"
+import {
+  answerRequest,
+  useOpenRequests,
+} from "@/components/chat/connection-blocking-prompts"
+import type { AgentRequest, RequestAnswer } from "@/lib/agent-contract"
 import { notify } from "@/lib/notify"
 import {
   claimRuntimeSession,
   getConversationIdByExternalIdFromStore,
   getRuntimeSession,
-  getTimelineTurns,
   promptExtensionMarkOf,
   releaseRuntimeSession,
-  sessionHoldsOnlyLiveReply,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
   userTurnExtensionFieldsOf,
-  userTurnText,
 } from "@/stores/conversation-runtime-store"
 import { useShallow } from "zustand/react/shallow"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
-import { useOutOfTurnContentNotice } from "@/hooks/use-out-of-turn-content-notice"
 import { useUnrecordedEdits } from "@/hooks/use-unrecorded-edits"
 import {
   forgetSentEdit,
   noteSentText,
   rememberSentEdit,
+  userTurnText,
   type SentEdit,
 } from "@/lib/sent-edits"
 import {
@@ -175,13 +201,11 @@ import {
   type ConversationStatus,
   type EventEnvelope,
   type MessageTurn,
-  type PlanApprovalAnswer,
   type PromptDisplayCopy,
   type PromptDraft,
   type PromptHandle,
   type PromptInputBlock,
   type PromptReroute,
-  type QuestionAnswer,
   type UserMessageBlock,
 } from "@/lib/types"
 import {
@@ -191,10 +215,7 @@ import {
 import { userPromptHistory } from "@/lib/composer-history"
 import { contentBlocksFromUserMessage } from "@/lib/user-message-blocks"
 import { getAgentLabel } from "@/lib/custom-agents"
-import {
-  getSavedModeId,
-  saveModePreference,
-} from "@/lib/selector-prefs-storage"
+import { getSavedModeId } from "@/lib/selector-prefs-storage"
 import {
   adoptLegacyNewConversationDraft,
   buildConversationDraftStorageKey,
@@ -213,6 +234,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { reportTabQueuedWork } from "@/lib/tab-queued-work"
+import { draftOwner } from "@/lib/waiting-prompts"
 import {
   hasExportableTranscript,
   useConversationExport,
@@ -224,6 +246,18 @@ import {
 import { AskConversationDrawer } from "./ask-conversation-drawer"
 import { ConversationDetailHeader } from "./conversation-detail-header"
 import { SessionDetailsDialog } from "./session-details-dialog"
+import {
+  selectTimelineView,
+  selectTranscriptItem,
+} from "@/stores/conversation-runtime/selectors"
+import { userTurnsOfTimeline } from "@/lib/adapters/timeline-turns"
+
+/** The user messages the conversation's loaded transcript holds, as sent. */
+function loadedUserTurns(conversationId: number): MessageTurn[] {
+  return userTurnsOfTimeline(
+    selectTimelineView(useConversationRuntimeStore.getState(), conversationId)
+  )
+}
 
 interface ConversationTabViewProps {
   tabId: string
@@ -285,22 +319,6 @@ function buildOptimisticUserTurnFromDraft(
   }
 }
 
-/** Build a user `MessageTurn` from a broadcast `user_message` (event or
- *  snapshot `pending_user_message`). Used by cross-client VIEWERS to render the
- *  sender's prompt. The turn `id` is the broadcast `message_id` so the runtime
- *  reducer can dedup it idempotently. */
-function buildUserTurnFromMessageBlocks(
-  messageId: string,
-  blocks: UserMessageBlock[]
-): MessageTurn {
-  return {
-    id: messageId,
-    role: "user",
-    blocks: contentBlocksFromUserMessage(blocks),
-    timestamp: new Date().toISOString(),
-  }
-}
-
 /** A display copy's blocks, or its text when it names none. */
 function displayCopyBlocks(display: PromptDisplayCopy): UserMessageBlock[] {
   return display.blocks.length > 0
@@ -327,11 +345,17 @@ function buildVirtualConversationId(seed: string): number {
 export function UserTurnExtensionNotes({
   conversationId,
   turnId,
+  opId,
 }: {
   /** The runtime session key (`effectiveConversationId`). */
   conversationId: number
+  /** The message's item id. */
   turnId: string
+  /** The message's dispatch id (`ResolvedMessageGroup.opId`): what its marks
+   *  and its sender's copy are kept by. */
+  opId?: string
 }) {
+  const key = opId ?? turnId
   const tExt = useTranslations("extensions.X3")
   const extensionText = useExtensionText()
   const loadedExtensions = useExtensionsStore((s) => s.extensions)
@@ -347,28 +371,25 @@ export function UserTurnExtensionNotes({
         promptSendIds: session?.promptSendIds,
         promptRewrites: session?.promptRewrites,
         detail: session?.detail,
-        localTurns: session?.localTurns,
         optimisticTurns: session?.optimisticTurns,
       }
     })
   )
-  const { detail, localTurns, optimisticTurns } = view
+  const { detail, optimisticTurns } = view
   const fields = useMemo(
     () =>
       userTurnExtensionFieldsOf(
-        localTurns && optimisticTurns
-          ? { detail: detail ?? null, localTurns, optimisticTurns }
-          : null,
-        turnId
+        optimisticTurns ? { detail: detail ?? null, optimisticTurns } : null,
+        key
       ),
-    [detail, localTurns, optimisticTurns, turnId]
+    [detail, optimisticTurns, key]
   )
   const name = (instance: InstanceId): string => {
     const extension = loadedExtensions.get(instance)
     return (extension && extensionText(extension.title)) || instance
   }
   const mark = promptExtensionMarkOf(view, {
-    id: turnId,
+    id: key,
     send_id: fields.sendId,
   })
   const sendId = mark?.sendId ?? null
@@ -500,19 +521,16 @@ export const ConversationTabView = memo(function ConversationTabView({
   const {
     appendOptimisticTurn,
     removeOptimisticTurn,
-    truncateAtTurn,
+    retractPrompt,
     markOptimisticUnsent,
-    appendViewerUserTurn,
-    completeTurn,
-    loadPromptOriginal,
+    notePromptMarks,
     noteSteerRewrite,
     refetchDetail,
-    syncTurnMetadata,
     setAcpLoadError,
     setDbConversationId,
     setExternalId,
-    setLiveMessage,
     setPendingCleanup,
+    truncateAtTurn,
     setSyncState,
   } = useConversationRuntimeActions()
   const acpActions = useAcpActions()
@@ -544,7 +562,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   // mode for this agent immediately on mount. Without this seed, a reuse-
   // path connect (idle window after a refresh, before the agent is GC'd)
   // would silently fall back to whatever `current_mode_id` the backend
-  // happens to be on: `handleModeChange` updates only React state and
+  // happens to be on: a draft's mode pick updates only React state and
   // localStorage, not the agent — the agent gets synced inside
   // `handleSend` by diffing `modeId` against `modes.current_mode_id`.
   // A null seed here means that diff is "agent default vs null", which
@@ -667,7 +685,6 @@ export const ConversationTabView = memo(function ConversationTabView({
   // Single-flight guard for the eager scratch-dir prepare (on chat-mode select).
   const prepareChatDirPendingRef = useRef(false)
   const sessionIdRef = useRef<string | null>(null)
-  const syncCancelRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     dbConvIdRef.current = dbConversationId
@@ -783,15 +800,15 @@ export const ConversationTabView = memo(function ConversationTabView({
   if (detail != null && !heldDetail) setHeldDetail(true)
 
   // Subscribe to only the fields this panel actually reads from its runtime
-  // session — NOT the whole session object. The live-message sink rewrites the
-  // session object on every streaming batch (~60/s, via SET_LIVE_MESSAGE); a
-  // whole-object selector here would re-render this keep-alive panel (and the
-  // composer subtree it wraps) on every streaming token, even though neither of
-  // these two fields changes mid-stream. `useShallow` keeps the returned slice
-  // reference-stable across batches, so the panel re-renders only when one of
-  // them actually changes. (message-list-view subscribes to the session's
-  // liveMessage separately to render the live stream; the context indicator
-  // reads its own session stats from the runtime store directly.)
+  // session — NOT the whole session object. Every streamed event rewrites the
+  // session's transcript; a whole-object selector here would re-render this
+  // keep-alive panel (and the composer subtree it wraps) on every streaming
+  // token, even though neither of these two fields changes mid-stream.
+  // `useShallow` keeps the returned slice reference-stable across batches, so
+  // the panel re-renders only when one of them actually changes.
+  // (message-list-view subscribes to the transcript separately to render the
+  // live stream; the context indicator reads its own session stats from the
+  // runtime store directly.)
   const { externalId: runtimeExternalId, syncState: runtimeSyncState } =
     useConversationRuntimeStore(
       useShallow((s) => {
@@ -891,23 +908,42 @@ export const ConversationTabView = memo(function ConversationTabView({
   // briefly exposes the previous folder's path to the ACP auto-connect
   // effect, and the connection sticks with the wrong cwd.
   const workingDirForConnection = workingDir ?? folder?.path
+  // The folder that may narrow what can be used; a chat has none.
+  const sourceFolderId = ownTab?.isChat ? null : ownFolderId
+  // What this conversation runs on. A draft's is picked beside its agent, or
+  // by the rules as it connects.
+  const composerSource = useComposerSource({
+    contextKey: tabId,
+    agentType: selectedAgent,
+    folderId: sourceFolderId,
+    conversationId: dbConversationId,
+    loadedRow: detail?.summary,
+    runtimeConversationId: effectiveConversationId,
+    locked: hasSentMessage,
+    isDraftOpen: useCallback(
+      () => useTabStore.getState().rawTabs.some((tab) => tab.id === tabId),
+      [tabId]
+    ),
+  })
+  const { agentInstance, held: sourceHeld } = composerSource
+  const tellSourceRefusal = useSourceRefusal()
 
   const {
     conn,
-    modeLoading,
-    configOptionsLoading,
-    selectorsLoading,
+    selectorsPending,
+    selectorsLoading: sessionSettingUp,
     autoConnectError,
     handleFocus,
     handleSend: lifecycleSend,
     handleSetConfigOption,
     handleCancel,
-    handleRespondPermission,
     admitting,
   } = useConnectionLifecycle({
     contextKey: tabId,
     agentType: selectedAgent,
-    isActive: isActive && canAutoConnect,
+    agentInstance,
+    // Without a source it can use, it starts on none in its place.
+    isActive: isActive && canAutoConnect && !sourceHeld,
     workingDir: workingDirForConnection,
     sessionId:
       dbConversationId != null && selectedAgent !== "cline"
@@ -930,7 +966,18 @@ export const ConversationTabView = memo(function ConversationTabView({
     ),
   })
   const { status: connStatus, sessionId: connSessionId } = conn
-  const messageQueue = useMessageQueue()
+  // Stopped because what it ran on can't be used. The turn is held open, but
+  // nothing runs in it: a message goes out at once, unless the conversation
+  // is being taken further already.
+  const stopPhase = useConversationStop(dbConversationId)?.phase ?? null
+  const stopped = stopPhase !== null
+  const stopHolds = stopped && stopPhase !== "taken"
+  const sendStatus =
+    stopHolds && connStatus === "prompting" ? "connected" : connStatus
+  // What waits to be sent is the conversation's, or this draft's until there
+  // is one.
+  const promptOwner = dbConversationId ?? draftOwner(tabId)
+  const messageQueue = useMessageQueue(promptOwner)
   const {
     queue: msgQueue,
     enqueue: mqEnqueue,
@@ -938,6 +985,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     getQueueLength: mqGetQueueLength,
     dequeue: mqDequeue,
     remove: mqRemove,
+    setSteering: mqSetSteering,
     reorder: mqReorder,
     moveToFront: mqMoveToFront,
     updateItem: mqUpdateItem,
@@ -971,16 +1019,16 @@ export const ConversationTabView = memo(function ConversationTabView({
   // must NOT surface the previous agent's selectors / ready-state as the
   // selected one's: doing so showed the old agent's model + config list and
   // (worse) let a send reach the wrong agent. Reconcile everything the composer
-  // reads against `selectedAgent`, falling back to that agent's own cached
-  // selectors (empty until it connects).
+  // reads against `selectedAgent`; its settings are what is known of that agent
+  // until it connects (`useComposerSettings`).
+  // The same goes for a draft whose source was switched: the connection up
+  // until the switch completes runs on the one left behind. And for one with
+  // nothing to run on: nothing is sent until that changes, though a turn that
+  // still runs ends as it would.
   const connIsForOtherAgent =
-    conn.agentType != null && conn.agentType !== selectedAgent
-  const effectiveModes = connIsForOtherAgent
-    ? (getCachedSelectors(selectedAgent)?.modes ?? null)
-    : conn.modes
-  const effectiveConfigOptions = connIsForOtherAgent
-    ? (getCachedSelectors(selectedAgent)?.configOptions ?? null)
-    : conn.configOptions
+    (conn.agentType != null && conn.agentType !== selectedAgent) ||
+    (sourceHeld && connStatus !== "prompting") ||
+    (dbConversationId == null && connectionOnOtherSource(conn, agentInstance))
   // The live connection is ready for THIS tab only when it's connected AND its
   // cwd matches the tab's intended working dir. A just-retargeted chat draft (or
   // any mid-reconnect) can briefly read a stale "connected" for the PREVIOUS cwd;
@@ -989,19 +1037,52 @@ export const ConversationTabView = memo(function ConversationTabView({
   // No-op for normal conversations, whose connected cwd always equals intended.
   // A connection still bound to a different agent is never "ready" for the
   // selected one — it would otherwise let a send reach the previous agent.
-  const connectionReady = isConnectionReady(
-    connStatus,
-    conn.connectedWorkingDir,
-    workingDirForConnection,
-    conn.agentType,
-    selectedAgent
-  )
-  // Read by the queue auto-flush's deferred timer, which must not act on a
-  // readiness reading captured a tick ago.
-  const connectionReadyRef = useRef(connectionReady)
-  useEffect(() => {
-    connectionReadyRef.current = connectionReady
-  }, [connectionReady])
+  const connectionReady =
+    !connIsForOtherAgent &&
+    isConnectionReady(
+      sendStatus,
+      conn.connectedWorkingDir,
+      workingDirForConnection,
+      conn.agentType,
+      selectedAgent
+    )
+  const isWelcomeMode = !hasPersistedConversation && !hasSentMessage
+  // No error for a conversation its agent is answering in, whatever the
+  // registry says about that agent since.
+  const agentAnswering =
+    !isWelcomeMode &&
+    !connIsForOtherAgent &&
+    (connStatus === "connected" || connStatus === "prompting")
+  // With nothing to run it on, whether the agent itself is there.
+  const agentAlone =
+    composerSource.preview?.type === "no_source" ? selectedAgent : null
+  // Why what it runs on can't start, told and fixed over the composer.
+  const {
+    notice: readinessNotice,
+    dialogs: readinessDialogs,
+    blocked: sourceBlocked,
+    agentMissing,
+    guided,
+    signInForModels,
+  } = useComposerReadiness({
+    instance:
+      noAgentEnabled && !hasPersistedConversation
+        ? null
+        : (composerSource.source ?? agentAlone),
+    agentType: selectedAgent,
+    enabled: isActive,
+    answering: agentAnswering,
+    welcome: isWelcomeMode,
+    onReady: handleFocus,
+  })
+  const trustNotice = useComposerTrustNotice({
+    contextKey: tabId,
+    agentType: selectedAgent,
+    answering: agentAnswering,
+    error: conn.error,
+    errorCode: conn.errorCode,
+    connectError: autoConnectError,
+  })
   // Present "connecting" to the composer while connected-but-not-ready, so it
   // disables its send affordance instead of inviting a submit handleSend rejects.
   // While the live connection still belongs to a different agent, present the
@@ -1009,56 +1090,18 @@ export const ConversationTabView = memo(function ConversationTabView({
   // agent settings say why), otherwise "connecting" (the switch is in
   // flight). Only ever differs from connStatus during those transient windows.
   const composerConnStatus = connIsForOtherAgent
-    ? selectedAgentNotInstalled
+    ? selectedAgentNotInstalled || sourceBlocked || sourceHeld
       ? "disconnected"
       : "connecting"
-    : connStatus === "connected" && !connectionReady
+    : sendStatus === "connected" && !connectionReady
       ? "connecting"
-      : connStatus
-  const connectionModes = useMemo(
-    () => effectiveModes?.available_modes ?? [],
-    [effectiveModes]
-  )
-  const connectionConfigOptions = useMemo(
-    () => effectiveConfigOptions ?? [],
-    [effectiveConfigOptions]
-  )
+      : sendStatus
   // `null` until this tab's agent has advertised (no connection, one still
   // coming up, or one still bound to another agent), never `[]`, which is an
   // answer: the agent offers no commands. The composers read the two alike;
   // the transcript tells them apart, badging from what this agent last
   // advertised in this folder while the list is unknown.
   const connectionCommands = connIsForOtherAgent ? null : conn.availableCommands
-  // A persisted conversation follows the backend's record of the composer's
-  // pending pick; a draft its local pick (codeg#1179).
-  const isPersistedConversation = dbConversationId != null
-  // `modeId` stays null for a persisted conversation, except as the fallback
-  // when the server predates the composer record (the send applies it then).
-  const composerPick = isPersistedConversation
-    ? connIsForOtherAgent
-      ? null
-      : (conn.composerModeId ?? modeId)
-    : modeId
-  const selectedModeId = useMemo(() => {
-    if (connectionModes.length === 0) return null
-    if (
-      composerPick &&
-      connectionModes.some((mode) => mode.id === composerPick)
-    ) {
-      return composerPick
-    }
-    return effectiveModes?.current_mode_id ?? connectionModes[0]?.id ?? null
-  }, [effectiveModes, connectionModes, composerPick])
-  // For the first send's draft → persisted hand-over (read inside an async
-  // continuation, after the row exists).
-  const draftModeIdRef = useRef(modeId)
-  const appliedModeIdRef = useRef(effectiveModes?.current_mode_id ?? null)
-  const connRef = useRef(conn)
-  useEffect(() => {
-    draftModeIdRef.current = modeId
-    appliedModeIdRef.current = effectiveModes?.current_mode_id ?? null
-    connRef.current = conn
-  })
   // Whether a pick here is still a DRAFT's — the only picks that write the
   // new-conversation default. Decided synchronously at pick time: no row id
   // yet AND no row creation in flight (a failed create re-opens it).
@@ -1066,17 +1109,60 @@ export const ConversationTabView = memo(function ConversationTabView({
     () => dbConvIdRef.current == null && !createConversationPendingRef.current,
     []
   )
-  const handleConfigOptionChange = useCallback(
-    (configId: string, valueId: string) => {
-      // The first send is being admitted: the prompt runs with what was
-      // showing at submit.
-      if (connRef.current.selectorsLocked) return
-      handleSetConfigOption(configId, valueId, {
-        saveAsDefault: isDraftForDefaults(),
-      })
-    },
-    [handleSetConfigOption, isDraftForDefaults]
+  const {
+    modes: sessionModes,
+    configOptions: connectionConfigOptions,
+    modelsNeedSignIn,
+    selectedModeId,
+    loading: settingsLoading,
+    holding: settingsHeld,
+    changeOption: handleConfigOptionChange,
+    changeMode: handleModeChange,
+  } = useComposerSettings({
+    contextKey: tabId,
+    agentType: selectedAgent,
+    composerSource,
+    conversationId: dbConversationId,
+    folder: sourceFolderId === null ? null : (workingDirForConnection ?? null),
+    runtimeConversationId: effectiveConversationId,
+    conn,
+    connIsForOtherAgent,
+    usable:
+      agentBlockedMessage === null &&
+      !sourceBlocked &&
+      signInForModels === undefined,
+    starting: selectorsPending || composerConnStatus === "connecting",
+    // `modeId` stays null for a persisted conversation, except as the fallback
+    // when the server predates the composer record (the send applies it then).
+    modeId,
+    setModeId,
+    isDraftForDefaults,
+    setConfigOption: handleSetConfigOption,
+  })
+  const connectionModes = useMemo(
+    () => sessionModes?.available_modes ?? [],
+    [sessionModes]
   )
+  // A session that is still being set up takes no message yet.
+  const selectorsLoading = sessionSettingUp || settingsHeld
+  // Whether a message can go out right now.
+  const readyToSend = connectionReady && !selectorsLoading
+  // Read by the queue auto-flush's deferred timer, which must not act on a
+  // readiness reading captured a tick ago.
+  const readyToSendRef = useRef(readyToSend)
+  useEffect(() => {
+    readyToSendRef.current = readyToSend
+  }, [readyToSend])
+  // For the first send's draft → persisted hand-over (read inside an async
+  // continuation, after the row exists).
+  const draftModeIdRef = useRef(modeId)
+  const appliedModeIdRef = useRef(sessionModes?.current_mode_id ?? null)
+  const connRef = useRef(conn)
+  useEffect(() => {
+    draftModeIdRef.current = modeId
+    appliedModeIdRef.current = sessionModes?.current_mode_id ?? null
+    connRef.current = conn
+  })
   // Read by the queue auto-flush for items that were queued before this tab knew
   // its modes (it runs from a timer, so it must not close over a stale value).
   const selectedModeIdRef = useRef(selectedModeId)
@@ -1106,41 +1192,8 @@ export const ConversationTabView = memo(function ConversationTabView({
     setAcpLoadError(effectiveConversationId, connLoadError ?? null)
   }, [connLoadError, effectiveConversationId, setAcpLoadError])
 
-  // Promote the completed turn on the prompting→idle edge. (There is no longer
-  // an ordering constraint against a setLiveMessage cleanup: the liveMessage
-  // sink writes the runtime store from the connection dispatch, not a React
-  // effect — see registerLiveMessageSink.)
-  const prevConnStatusRef = useRef(connStatus)
-  useEffect(() => {
-    const wasPrompting = prevConnStatusRef.current === "prompting"
-    prevConnStatusRef.current = connStatus
-    if (!wasPrompting || connStatus === "prompting") return
-
-    // Turn completed — promote liveMessage + optimisticTurns to localTurns.
-    // Don't pass conn.liveMessage: this panel no longer subscribes to it (the
-    // connection snapshot is stable across streaming tokens — see useConnection),
-    // so reading it here would be stale. COMPLETE_TURN falls back to
-    // session.liveMessage, which the connection dispatch's sink wrote
-    // synchronously as the final chunk landed (turn_complete flushes the stream
-    // queue BEFORE the status change), so it already holds the final message.
-    completeTurn(effectiveConversationId)
-
-    // Cancel previous metadata sync (handles rapid consecutive turns)
-    syncCancelRef.current?.()
-    syncCancelRef.current = null
-
-    const persistedId = dbConvIdRef.current
-    if (persistedId && persistedId > 0) {
-      syncCancelRef.current = syncTurnMetadata(
-        persistedId,
-        effectiveConversationId
-      )
-    }
-  }, [completeTurn, connStatus, effectiveConversationId, syncTurnMetadata])
-
   // Auto-send queued messages when agent finishes responding.
-  // Refs are synced via useEffect; the auto-send effect is declared
-  // AFTER completeTurn so React runs it second.
+  // Refs are synced via useEffect.
   const autoSendQueueRef = useRef<() => QueuedMessage | undefined>(mqDequeue)
   useEffect(() => {
     autoSendQueueRef.current = mqDequeue
@@ -1164,8 +1217,12 @@ export const ConversationTabView = memo(function ConversationTabView({
   // admitted against the ending turn AND re-sent as the next turn's prompt,
   // i.e. the agent reads the same instruction twice. Holding the flush for one
   // round-trip is enough, and cannot strand the queue: `handleQueueSteer`
-  // always clears this in a `finally`, which re-runs the flush effect.
-  const [queueSteerInFlight, setQueueSteerInFlight] = useState(false)
+  // always clears this in a `finally`, which re-runs the flush effect. The row
+  // says it too, to a panel that was mounted anew meanwhile (its tab moved to
+  // another tile).
+  const [insertInFlight, setInsertInFlight] = useState(false)
+  const queueSteerInFlight =
+    insertInFlight || msgQueue.some((item) => item.steering)
   // Resends of unread notes still trading their note for a prompt handle
   // (`useSessionFeedback`, plan §7.3 "resend"). The flush holds meanwhile: a
   // turn it started would clear the notes before the backend kept their
@@ -1194,15 +1251,15 @@ export const ConversationTabView = memo(function ConversationTabView({
   // bounces and rolls back to idle to retry the next item). A bounce backoff
   // rate-limits retries against a still-busy backend.
   useEffect(() => {
-    // The SAME readiness predicate `handleSend` gates on — deliberately the one
-    // variable, not a re-spelling of it. This effect DEQUEUES before handing the
-    // message over, so any gate weaker than the send's own check takes a message
+    // Never less than the readiness `handleSend` gates on, plus the wait for
+    // the session's settings that the send button has. This effect DEQUEUES
+    // before handing the message over, so any weaker gate takes a message
     // off the queue and then watches `handleSend` silently drop it. Bare
     // "connected" is two such weakenings: a just-bound chat conversation can
     // read a stale "connected" for the PREVIOUS cwd, and a draft whose agent was
     // switched keeps the OLD agent's connection live at the same cwd until the
     // lifecycle reconnects — which, for a not-installed target, never happens.
-    if (!connectionReady) return
+    if (!readyToSend) return
     if (runtimeSyncState === "awaiting_persist") return
     // A row being inserted into the (just-ended) turn is still queued; sending
     // it now would deliver it twice. See `queueSteerInFlight`.
@@ -1210,12 +1267,15 @@ export const ConversationTabView = memo(function ConversationTabView({
     if (resendsPending > 0) return
     if (editInFlight) return
     if (queueHeadInEdit) return
+    // A stopped turn is still to be gone on with: what was queued behind it
+    // would end it.
+    if (stopped) return
     if (msgQueue.length === 0) return
     // setTimeout (not microtask) so a COMPLETE_TURN commit settles first AND so
     // a just-bounced retry waits out the backoff window before re-sending.
     const wait = flushRetryDelayMs(Date.now(), lastFlushBounceAtRef.current)
     const timer = setTimeout(() => {
-      if (!connectionReadyRef.current) return
+      if (!readyToSendRef.current) return
       if (editInFlightRef.current) return
       const next = autoSendQueueRef.current()
       if (next) {
@@ -1236,109 +1296,86 @@ export const ConversationTabView = memo(function ConversationTabView({
       }
     }, wait)
     return () => clearTimeout(timer)
-    // `connectionReady` subsumes connStatus, the connection's cwd and its agent,
+    // `readyToSend` subsumes connStatus, the connection's cwd and its agent,
     // so it is the only connection dependency this effect needs.
   }, [
-    connectionReady,
+    readyToSend,
     runtimeSyncState,
     msgQueue.length,
     resendsPending,
     queueSteerInFlight,
     editInFlight,
     queueHeadInEdit,
+    stopped,
   ])
 
-  // Mirror the connection's liveMessage into the runtime session OUTSIDE React.
-  // The connection dispatch invokes this sink synchronously whenever liveMessage
-  // changes (streaming deltas, tool updates, the prompt-start reset), so the
-  // streaming content flows straight to the runtime store — which the message
-  // list renders — WITHOUT this keep-alive panel re-rendering per token (the old
-  // mirror effect required a per-token render just to run). The sink writes
-  // non-null values with isLive = (status === "prompting"), which tells the
-  // runtime reducer to bypass its stale-reconnect-replay guard (matters for the
-  // rekey path: close+reopen mid-turn, where detail.turns may already hold user
-  // turns that would otherwise drop the live assistant stream). Turn-end clearing
-  // is owned by COMPLETE_TURN (nulls liveMessage); unmount clearing by
-  // releaseRuntimeSession. `tabId` is the connection contextKey.
-  useEffect(() => {
-    return acpActions.registerLiveMessageSink(
-      tabId,
-      (liveMessage, isLive) =>
-        setLiveMessage(effectiveConversationId, liveMessage, isLive),
-      effectiveConversationId
-    )
-  }, [acpActions, tabId, effectiveConversationId, setLiveMessage])
+  // Show the connection's transcript in this view's runtime session: its
+  // snapshot loads there and its `agent://event`s apply on top, OUTSIDE React,
+  // so the streamed reply reaches the message list without this keep-alive
+  // panel re-rendering per token. `tabId` is the connection contextKey.
+  useEffect(
+    () => acpActions.bindTranscriptView(tabId, effectiveConversationId),
+    [acpActions, tabId, effectiveConversationId]
+  )
 
-  // Cross-client VIEWER (Bug 2): mirror the connection's in-flight user prompt
-  // (from a snapshot's `pending_user_message`, captured when we attach
-  // mid-turn) into the runtime as a synthesized user turn. The reducer
-  // sender-guards + dedups by id, so this is a no-op on the sender and
-  // idempotent against the live `user_message` event below. This branch covers
-  // the prompt that was sent BEFORE we attached; the live handler covers
-  // prompts sent AFTER.
+  // A held prompt this tab sent by handle, caught up from a snapshot (a
+  // reconnect): what went out replaces the display copy, as on the live echo
+  // below. The user message itself is the transcript's.
   useEffect(() => {
     const pending = conn.pendingUserMessage
     if (!pending) return
-    const turn = buildUserTurnFromMessageBlocks(
+    if (!heldSendIdsRef.current.delete(pending.messageId)) return
+    notePromptMarks(
+      effectiveConversationId,
       pending.messageId,
-      pending.blocks
+      { replacesCopy: true },
+      contentBlocksFromUserMessage(pending.blocks)
     )
-    // A held prompt this tab sent by handle, caught up from a snapshot (a
-    // reconnect): what went out replaces the display copy, as on the live echo.
-    if (heldSendIdsRef.current.delete(pending.messageId)) {
-      appendViewerUserTurn(effectiveConversationId, turn, {
-        replacesCopy: true,
-      })
-    } else {
-      appendViewerUserTurn(effectiveConversationId, turn)
-    }
-  }, [conn.pendingUserMessage, effectiveConversationId, appendViewerUserTurn])
+  }, [conn.pendingUserMessage, effectiveConversationId, notePromptMarks])
 
-  // Cross-client VIEWER (Bug 2): a `user_message` event for THIS connection
-  // that arrives while we're attached. The owner added its user turn
-  // optimistically; a viewer only receives the assistant stream, so without
-  // this the reply would render with no user message above it. Sender-guarded +
-  // idempotent in the reducer (the sender's own echo is a no-op).
-  //
-  // Extension traces ride the same path (plan deltas D4, D46): a prompt an
+  // Extension traces on a prompt's echo (plan deltas D4, D46): a prompt an
   // extension sent names it in `origin`, and `prompt_rewritten` brings the
   // approved display copy of a prompt an extension rewrote — which takes the
-  // place of the sender's optimistic copy (same message id) and marks it.
+  // place of the sender's optimistic copy (same message id) and marks it. The
+  // user message itself reaches every view through the transcript.
   useAcpEvent(
     useCallback(
       (envelope: EventEnvelope) => {
         if (envelope.connection_id !== conn.connectionId) return
         if (envelope.type === "user_message") {
           const origin = envelope.origin
-          const turn = buildUserTurnFromMessageBlocks(
-            envelope.message_id,
-            envelope.blocks
-          )
           const sentBy =
             origin?.kind === "extension" ? origin.instance : undefined
           const heldSend = heldSendIdsRef.current.delete(envelope.message_id)
           if (sentBy || heldSend) {
-            appendViewerUserTurn(effectiveConversationId, turn, {
-              ...(sentBy ? { sentBy } : {}),
-              ...(heldSend ? { replacesCopy: true } : {}),
-            })
-          } else {
-            appendViewerUserTurn(effectiveConversationId, turn)
+            notePromptMarks(
+              effectiveConversationId,
+              envelope.message_id,
+              {
+                ...(sentBy ? { sentBy } : {}),
+                ...(heldSend ? { replacesCopy: true } : {}),
+              },
+              contentBlocksFromUserMessage(envelope.blocks)
+            )
           }
           return
         }
         if (envelope.type === "prompt_rewritten") {
-          const turn = buildUserTurnFromMessageBlocks(
-            envelope.message_id,
+          const blocks = contentBlocksFromUserMessage(
             displayCopyBlocks(envelope.display)
           )
-          noteSentText(envelope.message_id, userTurnText(turn))
-          appendViewerUserTurn(effectiveConversationId, turn, {
-            rewrite: {
-              sendId: envelope.send_id,
-              extensions: envelope.extensions,
+          noteSentText(envelope.message_id, userTurnText({ blocks }))
+          notePromptMarks(
+            effectiveConversationId,
+            envelope.message_id,
+            {
+              rewrite: {
+                sendId: envelope.send_id,
+                extensions: envelope.extensions,
+              },
             },
-          })
+            blocks
+          )
           return
         }
         // A mid-turn message an extension rewrote, steered into the running
@@ -1354,14 +1391,11 @@ export const ConversationTabView = memo(function ConversationTabView({
       [
         conn.connectionId,
         effectiveConversationId,
-        appendViewerUserTurn,
+        notePromptMarks,
         noteSteerRewrite,
       ]
     )
   )
-
-  // A turn the agent runs on its own renders nowhere live; offer a re-read.
-  useOutOfTurnContentNotice(tabId, conn.connectionId, effectiveConversationId)
 
   useEffect(() => {
     if (effectiveConversationId <= 0) return
@@ -1394,13 +1428,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     if (dbConversationId !== effectiveConversationId) {
       setDbConversationId(effectiveConversationId, dbConversationId)
     }
-    void refetchDetail(effectiveConversationId, {
-      // A live reply can arrive before its prompt is persisted. Check at
-      // response time so a turn completed during the read is not kept twice.
-      preserveLive: () =>
-        connStatusRef.current === "prompting" &&
-        sessionHoldsOnlyLiveReply(getRuntimeSession(effectiveConversationId)),
-    })
+    void refetchDetail(effectiveConversationId)
   }, [
     dbConversationId,
     effectiveConversationId,
@@ -1451,21 +1479,11 @@ export const ConversationTabView = memo(function ConversationTabView({
         // connection is already held across that unmount (see
         // `isTransientUnmount` above) and the runtime session has to be held
         // with it — it holds the transcript. Dropping it emptied the message
-        // list and nothing brought it back: the remounted view re-registers
-        // its live-message sink on the connection it just kept, which recreates
-        // the session with a `liveMessage` and no `detail`, and `fetchDetail`
-        // skips a session that already has live data. Header, title and
+        // list until the remounted view loaded it again. Header, title and
         // composer all read the tab row, so they looked untouched while the
-        // transcript stayed blank until the tab was closed and reopened.
-        //
-        // The post-turn metadata sync is left running for the same reason: it
-        // patches the session, not this view, and short of reopening the
-        // conversation it is the only thing that lands a live reply's usage,
-        // model and fork-point name. Cancelling it here lost them whenever the
-        // drag came within its retry window of a reply finishing.
+        // transcript went blank.
         return
       }
-      syncCancelRef.current?.()
       if (connStatusRef.current === "prompting" && !isViewerRef.current) {
         // Owner, agent still responding — keep the session for deferred cleanup
         // (the background turn_complete handler removes it once done).
@@ -1521,6 +1539,9 @@ export const ConversationTabView = memo(function ConversationTabView({
         /** A held prompt's handle (a queued row an extension already
          *  admitted): sent in place of `draft`, which is its display copy. */
         promptHandle?: PromptHandle | null
+        /** The message continues a turn that Codeg's closing cut off: it goes
+         *  out only if nobody has continued it yet. */
+        continuesCutOff?: boolean
       }
     ): Promise<unknown> | void => {
       // Capture the tab's chat-draft state + eager scratch dir synchronously,
@@ -1557,7 +1578,12 @@ export const ConversationTabView = memo(function ConversationTabView({
       // Preserve FIFO: a direct send issued while the queue is non-empty joins
       // the tail rather than racing ahead of the queued items. Read the
       // queue length synchronously (it reflects a same-tick bounce requeue).
-      if (shouldQueueDirectSend(fromQueueFlush, mqGetQueueLength())) {
+      // Except in a stopped conversation, whose queue waits for the answer
+      // that this message gives.
+      if (
+        !stopHolds &&
+        shouldQueueDirectSend(fromQueueFlush, mqGetQueueLength())
+      ) {
         mqEnqueue(draft, selectedModeIdArg ?? null)
         return
       }
@@ -1671,15 +1697,64 @@ export const ConversationTabView = memo(function ConversationTabView({
       }
 
       // Any OTHER send failure (413, image-hydration failure, network drop):
-      // the lifecycle hook already toasts the error; here we roll back the
-      // optimistic user turn so the failed prompt isn't displayed as though
-      // it were sent — and, via REMOVE_OPTIMISTIC_TURN's settle-to-idle, the
-      // conversation drops out of `awaiting_persist` so queue auto-flush
-      // isn't blocked forever. The draft is NOT re-queued (unlike the busy
-      // bounce): a deterministic failure would retry — and toast — forever.
+      // here we roll back the optimistic user turn so the failed prompt isn't
+      // displayed as though it were sent — and, via REMOVE_OPTIMISTIC_TURN's
+      // settle-to-idle, the conversation drops out of `awaiting_persist` so
+      // queue auto-flush isn't blocked forever. The draft is NOT re-queued
+      // (unlike the busy bounce): a deterministic failure would retry forever.
       const onSendFailed = () => {
         removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
         opts?.onSendFailed?.()
+      }
+      // Such a message goes on the composer's "not sent" list, which says why
+      // (no toast then), and so does one the agent turns out never to have
+      // got. An edited message's goes back to its own editor instead.
+      const sendOutcome = (rowId: number) => {
+        if (opts?.fromEdit) {
+          return {
+            onSendFailed: (error: unknown) => {
+              onSendFailed()
+              tellSourceRefusal(error, rowId)
+            },
+          }
+        }
+        const tracked = trackPromptSend(
+          {
+            conversationId: rowId,
+            runtimeConversationId: effectiveConversationId,
+          },
+          {
+            opId: optimisticTurn.id,
+            draft,
+            modeId: selectedModeIdArg ?? null,
+            held: Boolean(opts?.promptHandle),
+          }
+        )
+        return {
+          showsSendFailure: true,
+          onDispatch: () => {
+            settleSourceRefusal(rowId)
+            tracked.onDispatch()
+          },
+          onSendFailed: (error: unknown) => {
+            onSendFailed()
+            // Refused for what it runs on: the message waits in the composer
+            // until that is settled, or on the list when this view is gone.
+            if (tellSourceRefusal(error, rowId) && mountedRef.current) {
+              handBackToComposer(draft.blocks)
+            } else {
+              tracked.failed(error)
+            }
+          },
+        }
+      }
+
+      // Somebody else continued the cut-off turn first: this message was not
+      // sent, and the conversation is read again to show what went out.
+      const onAlreadyContinued = () => {
+        dropUnsentTurn()
+        refreshConversations()
+        reloadRuntimeDetail()
       }
 
       // Nothing went out: there was no connection to send on by the time the
@@ -1711,6 +1786,8 @@ export const ConversationTabView = memo(function ConversationTabView({
           clientMessageId: optimisticTurn.id,
           rewind: opts?.rewind,
           promptHandle: opts?.promptHandle,
+          continuesCutOff: opts?.continuesCutOff,
+          onAlreadyContinued,
           onRerouted,
           onPromptDenied,
           onRewindRefused: opts?.onRewindRefused
@@ -1721,7 +1798,7 @@ export const ConversationTabView = memo(function ConversationTabView({
             : undefined,
           onNotSent,
           onTurnInProgress,
-          onSendFailed,
+          ...sendOutcome(persistedId),
         })
       }
       // Only a persisted conversation has a message to edit.
@@ -1782,7 +1859,8 @@ export const ConversationTabView = memo(function ConversationTabView({
             const res = await createChatConversation(
               selectedAgent,
               title,
-              chatExistingDir
+              chatExistingDir,
+              agentInstance
             )
             newConversationId = res.conversationId
             sendFolderId = res.folderId
@@ -1817,7 +1895,10 @@ export const ConversationTabView = memo(function ConversationTabView({
             newConversationId = await createConversation(
               folderId,
               selectedAgent,
-              title
+              title,
+              // Only a pick by hand: without one the backend picks as the
+              // prompt below goes out, and writes it to the row.
+              agentInstance ?? null
             )
             dbConvIdRef.current = newConversationId
             handOverDraftMode()
@@ -1856,7 +1937,7 @@ export const ConversationTabView = memo(function ConversationTabView({
             clientMessageId: optimisticTurn.id,
             onNotSent,
             onTurnInProgress,
-            onSendFailed,
+            ...sendOutcome(newConversationId),
             onRerouted,
             onPromptDenied,
           })
@@ -1896,6 +1977,8 @@ export const ConversationTabView = memo(function ConversationTabView({
       })()
     },
     [
+      agentInstance,
+      tellSourceRefusal,
       markOptimisticUnsent,
       handBackToComposer,
       notifyPromptDenied,
@@ -1913,12 +1996,14 @@ export const ConversationTabView = memo(function ConversationTabView({
       lifecycleSend,
       pinTab,
       refreshConversations,
+      reloadRuntimeDetail,
       selectedAgent,
       setDbConversationId,
       setExternalId,
       setPendingCleanup,
       setSyncState,
       sharedT,
+      stopHolds,
       ownTab,
       tWelcome,
       tabId,
@@ -1948,33 +2033,13 @@ export const ConversationTabView = memo(function ConversationTabView({
   // mounted transcript window for nothing. The ref is also the fresher answer
   // at click time.
   const handleForkFromTurn = useCallback(
-    async (turnId: string) => {
+    async (turnId: TurnId | null) => {
       const connectionId = conn.connectionId
       if (!connectionId || connStatusRef.current !== "connected") return
       // An edited message is between its rewind and its send: a fork now
       // would move the connection off the session it was cut on (the backend
       // turns it away too, see `RewindHold`).
       if (editInFlightRef.current) return
-      // Snapshot which live turns belong to the PRE-fork session, before the
-      // await. The fork RPC is a window in which a send can still start — a
-      // queued auto-flush, a fast typist, another client — and such a turn
-      // legitimately runs on the forked session, so it must not be swept away
-      // with the history it isn't part of. Naming the stale turns instead of
-      // clearing wholesale is what keeps that distinction.
-      //
-      // COMPLETED turns only. An optimistic user turn is one whose prompt has
-      // not reached the agent yet, and the backend refuses a fork while a turn
-      // is in flight (`AcpError::TurnInProgress`) — so a fork that SUCCEEDS
-      // proves any optimistic turn standing at this moment never started a
-      // turn on the old session, and it will therefore run on the forked one.
-      // Sweeping it would erase the user's own message while its reply streams
-      // in underneath.
-      const preForkSession = useConversationRuntimeStore
-        .getState()
-        .byConversationId.get(effectiveConversationId)
-      const staleLiveTurnIds = (preForkSession?.localTurns ?? []).map(
-        (t) => t.id
-      )
       try {
         const { forkedSessionId } = await acpFork(
           connectionId,
@@ -1988,22 +2053,10 @@ export const ConversationTabView = memo(function ConversationTabView({
         // and a freshly inserted sibling preserves S1.
         refreshConversations()
         // This row's HISTORY just changed — the whole point is that S2 ends
-        // at the chosen turn. The turns rendered right now came
-        // from S1 — the persisted detail plus every turn this session streamed
-        // — so leaving them would show the fork with the parent's full history
-        // until the tab is closed and reopened.
-        //
-        // The removal rides ON the refetch rather than preceding it, so the
-        // two land as one dispatch: no frame shows S2's history beside S1's
-        // turns, and a refetch that FAILS removes nothing (it dispatches
-        // `FETCH_DETAIL_ERROR`, leaving the timeline as it was rather than
-        // stranding the row with neither the old turns nor new ones).
-        // `preserveLive` keeps everything else — the point of naming the stale
-        // turns is that a reply started during the fork survives.
-        refetchDetail(effectiveConversationId, {
-          preserveLive: true,
-          dropLiveTurnIds: staleLiveTurnIds,
-        })
+        // at the chosen turn — so its transcript is read again; the one on
+        // screen is S1's. A refetch that fails leaves the transcript as it
+        // was.
+        refetchDetail(effectiveConversationId)
       } catch (err) {
         // A turn in flight is transient here, not a failure to report as one —
         // there is no draft to re-queue, so say so and let the user retry.
@@ -2075,7 +2128,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       if (!connectionId || connStatusRef.current !== "connected") return false
       // The same readiness the send itself gates on (a connection still in
       // the folder a conversation was moved out of reads "connected").
-      if (!connectionReadyRef.current || !dbConvIdRef.current) return false
+      if (!readyToSendRef.current || !dbConvIdRef.current) return false
       if (editInFlightRef.current) return false
       // A send of this tab still on its way: its turn would complete into the
       // middle of the edit (busy otherwise when it reaches the agent).
@@ -2104,15 +2157,12 @@ export const ConversationTabView = memo(function ConversationTabView({
         })
         return false
       }
-      const timeline = getTimelineTurns(effectiveConversationId).map(
-        (entry) => entry.turn
-      )
-      const targetIndex = timeline.findIndex((turn) => turn.id === turnId)
-      const target = timeline[targetIndex]
-      // The agent's own id for the message: the parser's, or the one the
-      // post-turn reparse put on a message this session sent.
-      const agentMessageId = target?.agent_message_id
-      if (!target || target.role !== "user" || !agentMessageId) return false
+      // `turnId` is the `user_message` item the edit replaces: the rewind
+      // names it, and the backend maps it to the agent's own rewind point.
+      const prompts = loadedUserTurns(effectiveConversationId)
+      const targetIndex = prompts.findIndex((turn) => turn.id === turnId)
+      const target = prompts[targetIndex]
+      if (!target) return false
       const originalText = target.blocks
         .flatMap((block) => (block.type === "text" ? [block.text] : []))
         .join("\n")
@@ -2128,12 +2178,14 @@ export const ConversationTabView = memo(function ConversationTabView({
             ]
           : []
       )
+      const replaced = selectTranscriptItem(
+        useConversationRuntimeStore.getState(),
+        effectiveConversationId,
+        target.id
+      )
+      const replacedOpId =
+        replaced?.type === "user_message" ? replaced.op_id : undefined
       const clientMessageId = `optimistic-${randomUUID()}`
-      const staleLiveTurnIds = (
-        useConversationRuntimeStore
-          .getState()
-          .byConversationId.get(effectiveConversationId)?.localTurns ?? []
-      ).map((turn) => turn.id)
       // Written by the send's callbacks (an object, so the reads below are not
       // narrowed to the initial value).
       const result: {
@@ -2146,20 +2198,14 @@ export const ConversationTabView = memo(function ConversationTabView({
       // Kept until the agent has written the edited message down: once the
       // session is cut, a stop before that leaves neither version in it (see
       // `useUnrecordedEdits`). Dropped again below when nothing was sent.
-      const before = timeline
-        .slice(0, targetIndex)
-        .reverse()
-        .find((turn) => turn.role === "user")
+      const before = prompts[targetIndex - 1]
       rememberSentEdit({
         id: clientMessageId,
         conversationId: dbConvIdRef.current,
         blocks,
-        replacedMessageId: agentMessageId,
+        replacedItemId: target.id,
         anchor: before
-          ? {
-              agentMessageId: before.agent_message_id ?? null,
-              text: userTurnText(before),
-            }
+          ? { itemId: before.id, text: userTurnText(before) }
           : null,
       })
       let sent = false
@@ -2177,7 +2223,7 @@ export const ConversationTabView = memo(function ConversationTabView({
             // Not behind anything typed while this was on its way.
             fromQueueFlush: true,
             clientMessageId,
-            rewind: { agentMessageId, text: originalText },
+            rewind: { itemId: target.id, text: originalText },
             onRewindRefused: (reason) => {
               result.outcome = "refused"
               result.reason = reason
@@ -2212,24 +2258,15 @@ export const ConversationTabView = memo(function ConversationTabView({
         }
         if (result.outcome === "failed") return false
         sent = true
+        // The message it replaced may be an edit still waiting for its
+        // record: this one takes its place.
+        if (replacedOpId) forgetSentEdit(replacedOpId)
         // Sent: the agent's session is cut and the edited message is its turn.
-        // Cut the view the same way, keeping the new prompt, and anchor the
-        // new batch on what is left (the reparse that names its reply — "fork
-        // from here" — pairs from there). Should a reload have renamed the
-        // message out from under us, the history comes back from the
-        // transcript instead and the batch re-anchors on it.
-        const cut = truncateAtTurn(effectiveConversationId, {
-          turnId,
-          agentMessageId,
-          keepFromTurnId: clientMessageId,
-          staleLiveTurnIds,
-        })
-        if (!cut) {
-          // The store drops the stale live turns and re-anchors the batch on
-          // whichever load lands next; this one makes sure there is one.
-          void refetchDetail(effectiveConversationId, { preserveLive: true })
-        }
-        // Now the edited message is where the conversation goes on.
+        // Cut the view the same way now, ahead of the backend's own
+        // `thread.truncate` at the replaced item (which comes before the new
+        // prompt's items, and finds nothing left to cut). Now the edited
+        // message is where the conversation goes on.
+        truncateAtTurn(effectiveConversationId, target.id)
         setSendSignal((prev) => prev + 1)
         return true
       } finally {
@@ -2244,9 +2281,8 @@ export const ConversationTabView = memo(function ConversationTabView({
       effectiveConversationId,
       handleSend,
       mqGetQueueLength,
-      refetchDetail,
-      truncateAtTurn,
       t,
+      truncateAtTurn,
     ]
   )
 
@@ -2255,9 +2291,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   // back into the composer, where it can be sent again.
   const handleUnrecordedEdit = useCallback(
     (edit: SentEdit) => {
-      removeOptimisticTurn(effectiveConversationId, edit.id, {
-        alsoPromoted: true,
-      })
+      retractPrompt(effectiveConversationId, edit.id)
       handBackToComposer(edit.blocks)
       notify({
         level: "warning",
@@ -2265,7 +2299,7 @@ export const ConversationTabView = memo(function ConversationTabView({
         title: t("editMessageUnrecorded"),
       })
     },
-    [effectiveConversationId, handBackToComposer, removeOptimisticTurn, t]
+    [effectiveConversationId, handBackToComposer, retractPrompt, t]
   )
   useUnrecordedEdits({
     conversationId: dbConversationId ?? null,
@@ -2371,192 +2405,18 @@ export const ConversationTabView = memo(function ConversationTabView({
     [setDraftAgentFromFallback, tabId]
   )
 
-  const handleModeChange = useCallback(
-    (newModeId: string) => {
-      if (connRef.current.selectorsLocked) return
-      if (!isDraftForDefaults()) {
-        // An existing conversation: record the pick on its connection (the
-        // backend persists it on the row and every attached client follows);
-        // the send applies it. Never the new-conversation default.
-        connRef.current.setComposerMode(newModeId).catch((e: unknown) => {
-          // An older server without the composer record: keep the pick
-          // locally, as before — the send applies it.
-          console.error("[ConversationTabView] setComposerMode:", e)
-          setModeId(newModeId)
-        })
-        return
-      }
-      setModeId(newModeId)
-      // A draft's pick IS the new-conversation default. Use effectiveModes
-      // (reconciled to selectedAgent) rather than the raw connection modes, so a
-      // mode change made during a cross-agent switch window can't save the
-      // previous agent's mode shape under the selected agent.
-      if (effectiveModes) {
-        saveModePreference(selectedAgent, {
-          ...effectiveModes,
-          current_mode_id: newModeId,
-        })
-      }
-    },
-    [effectiveModes, isDraftForDefaults, selectedAgent]
-  )
-
-  // Resolves once the answer went out or was put back in the queue (it is
-  // there to edit), rejects when nothing went: not connected, no connection
-  // to send on, or the send failed (toasted by the lifecycle hook, an
-  // extension's refusal included). The question card waits on it — the
-  // answer stays in its box until it resolves, and a rejection shows there.
-  // Settled once, after the send: `lifecycleSend` never rejects and reports
-  // through its callbacks, which only note the failure.
-  const handleAnswerQuestion = useCallback(
-    async (answer: string): Promise<void> => {
-      if (connStatus !== "connected") {
-        throw new Error("not connected")
-      }
-      let failed = false
-      const optimisticTurn: MessageTurn = {
-        id: `optimistic-${randomUUID()}`,
-        role: "user",
-        blocks: [{ type: "text", text: answer }],
-        timestamp: new Date().toISOString(),
-      }
-      const draft: PromptDraft = {
-        blocks: [{ type: "text", text: answer }],
-        displayText: answer,
-      }
-      appendOptimisticTurn(
-        effectiveConversationId,
-        optimisticTurn,
-        optimisticTurn.id
-      )
-      setSendSignal((prev) => prev + 1)
-      setSyncState(effectiveConversationId, "awaiting_persist")
-      // Pinned to the row like the composer's send (`handleSend`), so the
-      // backend adopts it whatever state the connection's link is in.
-      const persistedId = dbConvIdRef.current
-      await lifecycleSend(draft, null, {
-        ...(persistedId ? { folderId, conversationId: persistedId } : {}),
-        clientMessageId: optimisticTurn.id,
-        // Rejected because a turn was already in flight — roll back the
-        // optimistic turn and re-queue so it isn't stranded or lost. (Held
-        // by the backend instead: no `onRerouted`, so that takes this path
-        // too.)
-        onTurnInProgress: () => {
-          lastFlushBounceAtRef.current = Date.now()
-          removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
-          // A direct answer (never dequeued from the queue) re-queues at the
-          // TAIL — it was sent after any already-queued items, so FIFO keeps it
-          // behind them. (Only the auto-flush path, whose draft WAS the head,
-          // re-queues at the front.)
-          mqEnqueue(draft, null)
-        },
-        // Nothing went out (no connection): noted, as on the composer path.
-        onNotSent: () => {
-          failed = true
-          markOptimisticUnsent(effectiveConversationId, optimisticTurn.id)
-        },
-        // Any other failure: settle the optimistic state (the lifecycle hook
-        // already toasted). No re-queue — deterministic failures would loop.
-        onSendFailed: () => {
-          failed = true
-          removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
-        },
-      })
-      if (failed) throw new Error("answer not sent")
-    },
-    [
-      markOptimisticUnsent,
-      appendOptimisticTurn,
-      removeOptimisticTurn,
-      mqEnqueue,
-      connStatus,
-      effectiveConversationId,
-      folderId,
-      lifecycleSend,
-      setSyncState,
-    ]
-  )
-
-  // Answer a blocking multiple-choice `ask_user_question`. Routes straight to
-  // the dedicated answer endpoint (NOT a prompt) so it resolves the parked tool
-  // call; the backend broadcasts `question_resolved` to clear the card on every
-  // client.
-  const handleAnswerAskQuestion = useCallback(
-    (questionId: string, answer: QuestionAnswer) =>
-      acpActions.answerQuestion(tabId, questionId, answer),
-    [acpActions, tabId]
-  )
-
-  // Grok `exit_plan_mode` approval: resolve the blocked ext request. The backend
-  // broadcasts `plan_approval_resolved` to clear the card on every client.
-  //
-  // "Request changes" is special. Grok discards the reply `feedback` on the
-  // keep-planning path (confirmed against 0.2.111 — only `approved`/`abandoned`
-  // consume it), and its own TUI instead delivers the revision notes as a
-  // follow-up user turn (`s` moves focus to the prompt). Mirror that: after
-  // resolving keep-planning, send the notes as a normal prompt so Grok — still
-  // in plan mode — revises and re-presents the plan. The send path queues the
-  // prompt if the keep-planning turn is still winding down, then flushes when
-  // idle (same optimistic-turn + re-queue dance as `handleAnswerQuestion`).
-  const handleAnswerPlanApproval = useCallback(
-    (approvalId: string, answer: PlanApprovalAnswer) => {
-      const result = acpActions.answerPlanApproval(tabId, approvalId, answer)
-      const notes = answer.feedback?.trim()
-      if (
-        answer.decision === "request_changes" &&
-        notes &&
-        connStatus === "connected"
-      ) {
-        const optimisticTurn: MessageTurn = {
-          id: `optimistic-${randomUUID()}`,
-          role: "user",
-          blocks: [{ type: "text", text: notes }],
-          timestamp: new Date().toISOString(),
-        }
-        const draft: PromptDraft = {
-          blocks: [{ type: "text", text: notes }],
-          displayText: notes,
-        }
-        appendOptimisticTurn(
-          effectiveConversationId,
-          optimisticTurn,
-          optimisticTurn.id
-        )
-        setSendSignal((prev) => prev + 1)
-        setSyncState(effectiveConversationId, "awaiting_persist")
-        lifecycleSend(draft, null, {
-          clientMessageId: optimisticTurn.id,
-          // Rejected because the keep-planning turn was still in flight — roll
-          // back the optimistic turn and re-queue at the tail so it isn't lost.
-          onTurnInProgress: () => {
-            lastFlushBounceAtRef.current = Date.now()
-            removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
-            mqEnqueue(draft, null)
-          },
-          // Nothing went out (no connection): noted, as on the composer path.
-          onNotSent: () =>
-            markOptimisticUnsent(effectiveConversationId, optimisticTurn.id),
-          // Any other failure: settle the optimistic state (the lifecycle
-          // hook already toasted). No re-queue — deterministic failures loop.
-          onSendFailed: () => {
-            removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
-          },
-        })
-      }
-      return result
-    },
-    [
-      markOptimisticUnsent,
-      acpActions,
-      tabId,
-      connStatus,
-      appendOptimisticTurn,
-      removeOptimisticTurn,
-      mqEnqueue,
-      effectiveConversationId,
-      lifecycleSend,
-      setSyncState,
-    ]
+  // The conversation's open requests — the cards above the composer — and
+  // their answers: one `respondToRequest` on this conversation's connection
+  // for every card (approval, question, plan, form, link). The card goes when
+  // the request is resolved or withdrawn, on every client; how an answer
+  // reaches the agent (live, or as a follow-up message) is the backend's
+  // `response_route`.
+  const openRequests = useOpenRequests(effectiveConversationId)
+  const requestConnectionId = conn.connectionId
+  const handleRespondRequest = useCallback(
+    (request: AgentRequest, answer: RequestAnswer) =>
+      answerRequest(requestConnectionId, request, answer),
+    [requestConnectionId]
   )
 
   // Queue edit flow: derive editing draft text from queue state
@@ -2594,7 +2454,6 @@ export const ConversationTabView = memo(function ConversationTabView({
     [mqEditingItemId, mqUpdateItem]
   )
 
-  const isWelcomeMode = !hasPersistedConversation && !hasSentMessage
   useAgentFallback(selectedAgent, handleAgentFallback, isWelcomeMode)
   // The composer's agent list. A draft stays switchable while it connects; from
   // its first send on, a conversation keeps the agent it was started with.
@@ -2602,13 +2461,6 @@ export const ConversationTabView = memo(function ConversationTabView({
     () => setComposerDiagnosticsOpen(true),
     []
   )
-  //
-  // No error for a conversation its agent is answering in, whatever the
-  // registry says about that agent since.
-  const agentAnswering =
-    !isWelcomeMode &&
-    !connIsForOtherAgent &&
-    (connStatus === "connected" || connStatus === "prompting")
   const agentPickerError = agentAnswering ? null : composerBlockedMessage
   const agentPicker = useMemo<ComposerAgentPicker>(
     () => ({
@@ -2618,8 +2470,17 @@ export const ConversationTabView = memo(function ConversationTabView({
       noneEnabled: noAgentEnabled,
       onOpenAgentsSettings: handleOpenAgentsSettings,
       onDiagnose: selectedAgentNotInstalled ? openDiagnostics : undefined,
+      source: composerSource.menu,
+      sourceBlocked,
+      signInForModels: modelsNeedSignIn
+        ? (signInForModels ?? handleOpenAgentsSettings)
+        : signInForModels,
     }),
     [
+      composerSource.menu,
+      sourceBlocked,
+      modelsNeedSignIn,
+      signInForModels,
       handleAgentSelect,
       isWelcomeMode,
       agentPickerError,
@@ -2627,6 +2488,93 @@ export const ConversationTabView = memo(function ConversationTabView({
       handleOpenAgentsSettings,
       selectedAgentNotInstalled,
       openDiagnostics,
+    ]
+  )
+
+  // Messages that didn't reach the agent wait over the composer for the user
+  // to send them again: at once, or after the turn running now.
+  const unsentPrompts = useUnsentPrompts(promptOwner, effectiveConversationId)
+  const handleSendAgain = useCallback(
+    (draft: PromptDraft, draftModeId: string | null) => {
+      if (sendStatus === "prompting") mqEnqueue(draft, draftModeId)
+      else handleSend(draft, draftModeId)
+    },
+    [handleSend, mqEnqueue, sendStatus]
+  )
+  const canSendAgain =
+    !editInFlight &&
+    !connIsForOtherAgent &&
+    (sendStatus === "prompting" || readyToSend)
+  // Going on with a last turn that Codeg's closing cut off. One that finds a
+  // turn running is dropped rather than queued: it would go out after that
+  // turn, which has continued the conversation already.
+  const sendContinue = useCallback(
+    (draft: PromptDraft) => {
+      handleSend(
+        draft,
+        connectionConfigOptions.length === 0 ? selectedModeId : null,
+        { continuesCutOff: true, onTurnInProgress: () => {} }
+      )
+    },
+    [connectionConfigOptions.length, handleSend, selectedModeId]
+  )
+  const continueCutOff = useContinueCutOff({
+    conversationId: dbConversationId,
+    loadedRow: detail?.summary,
+    agentType: selectedAgent,
+    sessionId: externalId,
+    conn,
+    ready: readyToSend,
+    held: !canAutoConnect || sourceHeld || editInFlight || msgQueue.length > 0,
+    connect: handleFocus,
+    send: sendContinue,
+  })
+  // Nothing to run it on: asked for over the composer, and settled there.
+  const needed = useSourceNeeded({
+    agentType: selectedAgent,
+    contextKey: tabId,
+    conversationId: dbConversationId,
+    folderId: sourceFolderId,
+    composer: composerSource,
+    enabled: !agentMissing && !(noAgentEnabled && !hasPersistedConversation),
+    guided,
+    ready: readyToSend,
+    failed: autoConnectError !== null || connStatus === "error",
+  })
+  const composerNotices = useMemo(
+    () => (
+      <>
+        {dbConversationId !== null ? (
+          <ConversationStopCard
+            conversationId={dbConversationId}
+            agentType={selectedAgent}
+            folderId={sourceFolderId}
+          />
+        ) : null}
+        {needed.card}
+        {trustNotice ?? (needed.onSendHeld ? null : readinessNotice)}
+        <UnsentPromptList
+          owner={promptOwner}
+          prompts={unsentPrompts}
+          canSend={canSendAgain}
+          onSend={handleSendAgain}
+          onPutBack={handBackToComposer}
+        />
+      </>
+    ),
+    [
+      canSendAgain,
+      handBackToComposer,
+      handleSendAgain,
+      dbConversationId,
+      needed.card,
+      needed.onSendHeld,
+      promptOwner,
+      readinessNotice,
+      selectedAgent,
+      sourceFolderId,
+      trustNotice,
+      unsentPrompts,
     ]
   )
 
@@ -2669,11 +2617,14 @@ export const ConversationTabView = memo(function ConversationTabView({
     }),
     [conn.promptCapabilities, connectionCommands]
   )
+  const askSource = composerSource.source
   const openAskDrawer = useAskConversationDrawerStore((s) => s.openNew)
   const canAskSelection =
     askFolderId != null &&
     workingDirForConnection != null &&
-    dbConversationId != null
+    dbConversationId != null &&
+    // The ask starts on this conversation's source: not before it is read.
+    askSource !== null
   const renderAskComposer = useCallback(
     (selected: string, close: () => void) => {
       if (askFolderId == null || dbConversationId == null) return null
@@ -2687,6 +2638,7 @@ export const ConversationTabView = memo(function ConversationTabView({
               `#${dbConversationId}`,
           }}
           defaultAgentType={selectedAgent}
+          defaultAgentInstance={askSource ?? undefined}
           live={askLive}
           defaultPath={workingDirForConnection}
           onClose={close}
@@ -2694,6 +2646,7 @@ export const ConversationTabView = memo(function ConversationTabView({
             const opened = openAskDrawer({
               parentConversationId: dbConversationId,
               agentType: pick.agentType,
+              agentInstance: pick.agentInstance,
               folderId: askFolderId,
               workingDir: workingDirForConnection ?? null,
               initialSend: { draft, modeId: pick.modeId },
@@ -2712,6 +2665,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       askFolderId,
       askLive,
       askMainTitle,
+      askSource,
       dbConversationId,
       openAskDrawer,
       selectedAgent,
@@ -2910,9 +2864,8 @@ export const ConversationTabView = memo(function ConversationTabView({
           // did nothing). Persisted detail is the fallback for a conversation
           // whose runtime session was evicted.
           const text =
-            lastUserPromptText(
-              getTimelineTurns(effectiveConversationId).map((e) => e.turn)
-            ) ?? lastUserPromptText(detailTurns)
+            lastUserPromptText(loadedUserTurns(effectiveConversationId)) ??
+            lastUserPromptText(detailTurns)
           if (!text) {
             // Nothing resendable is a dead end for this action — say so
             // instead of swallowing the click.
@@ -2975,21 +2928,17 @@ export const ConversationTabView = memo(function ConversationTabView({
   // Arrow-key history source: read lazily when the user actually steps into
   // history, so streaming tokens neither recompute it nor re-render the panel.
   const getSentHistory = useCallback(
-    () =>
-      userPromptHistory(
-        getTimelineTurns(effectiveConversationId).map((entry) => entry.turn)
-      ),
+    () => userPromptHistory(loadedUserTurns(effectiveConversationId)),
     [effectiveConversationId]
   )
 
-  // Which tool call a pending approval is about, so the activity timeline can
-  // mark that step as waiting on the user; whether any blocking prompt is
-  // open, so a live reply stops saying its agent is at work; and how the
-  // connection's answered approvals went, for the chips on their rows.
-  const awaitingToolCallId = extractPermissionToolCallId(
-    conn.pendingPermission?.tool_call
-  )
-  const awaitingUser = blockingPrompts(conn) !== null
+  // Which tool call an open approval is about, so the activity timeline can
+  // mark that step as waiting on the user; whether any request is open, so a
+  // live reply stops saying its agent is at work; and how the connection's
+  // answered approvals went, for the chips on their rows.
+  const openPrompts = blockingPrompts(openRequests)
+  const awaitingToolCallId = awaitingItemId(openPrompts)
+  const awaitingUser = openPrompts !== null
   const approvals = conn.toolApprovals
   const activityLive = useMemo(
     () => ({ awaitingToolCallId, awaitingUser, approvals }),
@@ -3000,7 +2949,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   // chip on the live activity row. The stop is for owners of a live connection
   // only — same gate as the failure actions: a viewer has no connection to send
   // it on.
-  const canStopAsyncTask = conn.connectionId !== null && !conn.isViewer
+  const ownsConnection = conn.connectionId !== null && !conn.isViewer
   const runsAgentName = getAgentLabel(selectedAgent)
   const liveRuns = useMemo<LiveRunsSource>(
     () => ({
@@ -3008,7 +2957,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       asyncTasks: conn.asyncTasks,
       backgroundTasks: conn.backgroundTasks,
       delegatedChildren: conn.delegatedChildren,
-      onStopAsyncTask: canStopAsyncTask ? handleStopAsyncTask : undefined,
+      onStopAsyncTask: ownsConnection ? handleStopAsyncTask : undefined,
       agentName: runsAgentName,
     }),
     [
@@ -3016,17 +2965,26 @@ export const ConversationTabView = memo(function ConversationTabView({
       conn.asyncTasks,
       conn.backgroundTasks,
       conn.delegatedChildren,
-      canStopAsyncTask,
+      ownsConnection,
       handleStopAsyncTask,
       runsAgentName,
     ]
   )
+  // The connection a notice in the transcript may reconnect (same gate).
+  const ownConnection = useMemo<OwnConnection | null>(
+    () =>
+      ownsConnection
+        ? { contextKey: tabId, conversationId: effectiveConversationId }
+        : null,
+    [ownsConnection, tabId, effectiveConversationId]
+  )
 
   // Extension traces on user messages (plan §7.3 "display", deltas D4): "sent
-  // by extension X", "rewritten by extension X". A reloaded message finds its
-  // rewrite by the send id its history kept — the original, asked for once,
-  // also says which extensions rewrote it; one Codeg holds nothing for shows
-  // no mark. Nothing here when no extension ever touched the conversation.
+  // by extension X", "rewritten by extension X". Kept by the message's
+  // dispatch id (`group.opId`, the id its echo and its rewrite named), never
+  // by its item id, which is the transcript's. A reloaded message names no
+  // send id in the transcript, so it shows no mark. Nothing here when no
+  // extension ever touched the conversation.
   const promptTraces = useConversationRuntimeStore(
     useShallow((s) => {
       const session = s.byConversationId.get(effectiveConversationId)
@@ -3037,47 +2995,22 @@ export const ConversationTabView = memo(function ConversationTabView({
       }
     })
   )
-  const historySendIds = useMemo(() => {
-    const byTurnId = new Map<string, string>()
-    for (const turn of detail?.turns ?? []) {
-      if (turn.role === "user" && turn.send_id) {
-        byTurnId.set(turn.id, turn.send_id)
-      }
-    }
-    return byTurnId
-  }, [detail])
-  useEffect(() => {
-    for (const sendId of historySendIds.values()) {
-      if (promptTraces.promptRewrites?.get(sendId)?.original !== undefined) {
-        continue
-      }
-      void loadPromptOriginal(effectiveConversationId, sendId)
-    }
-  }, [
-    historySendIds,
-    promptTraces.promptRewrites,
-    loadPromptOriginal,
-    effectiveConversationId,
-  ])
   const promptExtensionHeader = useMemo(() => {
-    if (
-      !promptTraces.promptSenders &&
-      !promptTraces.promptSendIds &&
-      historySendIds.size === 0
-    ) {
+    if (!promptTraces.promptSenders && !promptTraces.promptSendIds) {
       return null
     }
     return (group: ResolvedMessageGroup): string | null => {
+      if (!group.opId) return null
       const mark = promptExtensionMarkOf(promptTraces, {
-        id: group.id,
-        send_id: historySendIds.get(group.id) ?? null,
+        id: group.opId,
+        send_id: null,
       })
       // "Rewritten by …" shows under the message, with its original
       // (`UserTurnExtensionNotes`); above it only who sent it.
       if (!mark?.sentBy) return null
       return tExt("sentBy", { name: extensionName(mark.sentBy) })
     }
-  }, [promptTraces, historySendIds, tExt, extensionName])
+  }, [promptTraces, tExt, extensionName])
   // Under a user message: "rewritten by … · View original" and the text an
   // extension appended (CCR X3-2). Only when the conversation has either, so
   // an untouched transcript mounts nothing per message.
@@ -3094,77 +3027,85 @@ export const ConversationTabView = memo(function ConversationTabView({
       <UserTurnExtensionNotes
         conversationId={effectiveConversationId}
         turnId={group.id}
+        opId={group.opId}
       />
     )
     return renderFooter
   }, [promptTraces.promptRewrites, hasAppendedText, effectiveConversationId])
 
   const messageListNode = (
-    <GoalControlProvider value={goalControlValue}>
-      <ActivityLiveProvider value={activityLive}>
-        <MessageListView
-          conversationId={effectiveConversationId}
-          userTurnHeader={promptExtensionHeader}
-          userTurnFooter={renderUserTurnFooter}
-          imageRoot={workingDirForConnection ?? null}
-          agentType={selectedAgent}
-          availableCommands={connectionCommands}
-          connStatus={connStatus}
-          isActive={isActive}
-          isVisible={isVisible}
-          sendSignal={sendSignal}
-          detailLoading={detailLoading}
-          detailError={detailError}
-          acpLoadError={acpLoadError}
-          hideEmptyState={!hasPersistedConversation || hasSentMessage}
-          // The conversation page's navigator, plan and sub-agents show in the
-          // Session Details side panel rather than over the messages.
-          insightsInSidebar
-          liveRuns={liveRuns}
-          onReload={canShowDetailErrorActions ? handleReloadDetail : undefined}
-          onNewSession={
-            canShowDetailErrorActions ? handleOpenNewSession : undefined
-          }
-          onQuoteSelection={
-            composerAvailable ? handleQuoteSelection : undefined
-          }
-          // Asking opens its own conversation, so it needs a folder to open it in
-          // rather than a usable composer here — a transcript whose composer is
-          // blocked (session/load failure) can still spawn the question elsewhere.
-          renderAskComposer={canAskSelection ? renderAskComposer : undefined}
-          // The ask drawer is mounted beside this transcript (below): a
-          // check's conversation opens in it.
-          checksOpenInDrawer
-          // Fork carries no draft, so — unlike a send — a non-empty queue is
-          // not at risk of being jumped and needs no guard here. A turn in
-          // flight is still rejected, by the backend, which is the only place
-          // that can see it without racing.
-          //
-          // "prompting" belongs on this side of the gate (same shape as the
-          // goal-control gate above): this answers "can this surface fork at
-          // all", and a turn in flight is a passing "not right now" that the
-          // view greys the button out for. Dropping the handler instead made
-          // every reply's fork icon disappear for the length of each reply.
-          // `handleForkFromTurn` re-checks liveness at click time.
-          onForkFromTurn={
-            (connStatus === "connected" || connStatus === "prompting") &&
-            hasPersistedConversation &&
-            conn.supportsFork
-              ? handleForkFromTurn
-              : undefined
-          }
-          // Same gate as fork: a turn in flight greys the button out.
-          onEditUserTurn={
-            (connStatus === "connected" || connStatus === "prompting") &&
-            hasPersistedConversation &&
-            conn.supportsRewind &&
-            !conn.isViewer
-              ? handleEditUserTurn
-              : undefined
-          }
-        />
-      </ActivityLiveProvider>
-    </GoalControlProvider>
+    <OwnConnectionProvider value={ownConnection}>
+      <GoalControlProvider value={goalControlValue}>
+        <ActivityLiveProvider value={activityLive}>
+          <MessageListView
+            conversationId={effectiveConversationId}
+            userTurnHeader={promptExtensionHeader}
+            userTurnFooter={renderUserTurnFooter}
+            imageRoot={workingDirForConnection ?? null}
+            agentType={selectedAgent}
+            availableCommands={connectionCommands}
+            connStatus={connStatus}
+            isActive={isActive}
+            isVisible={isVisible}
+            sendSignal={sendSignal}
+            detailLoading={detailLoading}
+            detailError={detailError}
+            acpLoadError={acpLoadError}
+            hideEmptyState={!hasPersistedConversation || hasSentMessage}
+            // The conversation page's navigator, plan and sub-agents show in
+            // the Session Details side panel rather than over the messages.
+            insightsInSidebar
+            liveRuns={liveRuns}
+            stopped={stopped}
+            onContinueCutOff={continueCutOff}
+            onReload={
+              canShowDetailErrorActions ? handleReloadDetail : undefined
+            }
+            onNewSession={
+              canShowDetailErrorActions ? handleOpenNewSession : undefined
+            }
+            onQuoteSelection={
+              composerAvailable ? handleQuoteSelection : undefined
+            }
+            // Asking opens its own conversation, so it needs a folder to open
+            // it in rather than a usable composer here — a transcript whose
+            // composer is blocked (session/load failure) can still spawn the
+            // question elsewhere.
+            renderAskComposer={canAskSelection ? renderAskComposer : undefined}
+            // The ask drawer is mounted beside this transcript (below): a
+            // check's conversation opens in it.
+            checksOpenInDrawer
+            // Fork carries no draft, so — unlike a send — a non-empty queue is
+            // not at risk of being jumped and needs no guard here. A turn in
+            // flight is still rejected, by the backend, which is the only place
+            // that can see it without racing.
+            //
+            // "prompting" belongs on this side of the gate (same shape as the
+            // goal-control gate above): this answers "can this surface fork at
+            // all", and a turn in flight is a passing "not right now" that the
+            // view greys the button out for. Dropping the handler instead made
+            // every reply's fork icon disappear for the length of each reply.
+            // `handleForkFromTurn` re-checks liveness at click time.
+            onForkFromTurn={
+              (connStatus === "connected" || connStatus === "prompting") &&
+              hasPersistedConversation &&
+              conn.supportsFork
+                ? handleForkFromTurn
+                : undefined
+            }
+            // Same gate as fork: a turn in flight greys the button out.
+            onEditUserTurn={
+              (connStatus === "connected" || connStatus === "prompting") &&
+              hasPersistedConversation &&
+              conn.supportsRewind &&
+              !conn.isViewer
+                ? handleEditUserTurn
+                : undefined
+            }
+          />
+        </ActivityLiveProvider>
+      </GoalControlProvider>
+    </OwnConnectionProvider>
   )
 
   // Live-feedback bar gating + the "agent never read your note" resend fallback.
@@ -3248,7 +3189,8 @@ export const ConversationTabView = memo(function ConversationTabView({
       if (!payload) return
       // Set before the first await so the flush effect above is already held
       // when the turn-end edge lands mid-round-trip.
-      setQueueSteerInFlight(true)
+      setInsertInFlight(true)
+      mqSetSteering(id, true)
       try {
         const delivered = await deliverQueuedSteer(
           () => feedbackSteer(payload.text, payload.blocks),
@@ -3264,9 +3206,22 @@ export const ConversationTabView = memo(function ConversationTabView({
         )
         // Not delivered means the turn ended first, so the row goes out as the
         // next turn instead; say so, as the composer's steer does.
-        if (delivered) mqRemove(id)
+        if (delivered) mqRemove(id, item.draft)
         else toast.info(tCmp("steerQueuedInstead"))
       } catch (err: unknown) {
+        // Its answer was lost, so the agent may have it: left in the queue it
+        // would go out again by itself. The user is asked instead.
+        if (deliveryOfFailedSend(err, true) === "unconfirmed") {
+          mqRemove(id, item.draft)
+          addUnsentPrompt(promptOwner, {
+            opId: `inserted-${id}`,
+            draft: item.draft,
+            modeId: item.modeId,
+            delivery: "unconfirmed",
+            reason: toErrorMessage(err),
+          })
+          return
+        }
         notify({
           level: "error",
           key: `steer-failed:${tabId}`,
@@ -3276,18 +3231,21 @@ export const ConversationTabView = memo(function ConversationTabView({
           description: toErrorMessage(err),
         })
       } finally {
-        setQueueSteerInFlight(false)
+        setInsertInFlight(false)
+        mqSetSteering(id, false)
       }
     },
     [
       msgQueue,
       feedbackSteer,
       mqRemove,
+      mqSetSteering,
       feedback.channel,
       tabId,
       tCmp,
       mqMoveToFront,
       mqHoldItem,
+      promptOwner,
     ]
   )
 
@@ -3297,17 +3255,8 @@ export const ConversationTabView = memo(function ConversationTabView({
       // them — the column runs to the page's own margins.
       resizableWidth={!mobileUi}
       getSentHistory={getSentHistory}
-      topBanner={
-        <>
-          <SessionConfigStaleBanner contextKey={tabId} />
-          <PiProjectTrustBanner
-            contextKey={tabId}
-            agentType={selectedAgent}
-            workingDir={workingDirForConnection}
-          />
-        </>
-      }
-      status={connStatus}
+      topBanner={<SessionConfigStaleBanner contextKey={tabId} />}
+      status={sendStatus}
       promptCapabilities={conn.promptCapabilities}
       defaultPath={workingDirForConnection}
       agentName={getAgentLabel(selectedAgent)}
@@ -3321,31 +3270,28 @@ export const ConversationTabView = memo(function ConversationTabView({
           ? handleRemoteControlOff
           : undefined
       }
-      pendingPermission={conn.pendingPermission}
-      pendingQuestion={conn.pendingQuestion}
-      pendingAskQuestion={conn.pendingAskQuestion}
-      pendingPlanApproval={conn.pendingPlanApproval}
+      requests={openRequests}
+      requestConversationId={effectiveConversationId}
+      onRespondRequest={handleRespondRequest}
       onFocus={handleFocus}
       onSend={handleSend}
       onCancel={handleCancel}
       admitting={admitting}
-      onRespondPermission={handleRespondPermission}
-      onAnswerQuestion={handleAnswerQuestion}
-      onAnswerAskQuestion={handleAnswerAskQuestion}
-      onAnswerPlanApproval={handleAnswerPlanApproval}
       modes={connectionModes}
       configOptions={connectionConfigOptions}
-      modeLoading={modeLoading}
-      configOptionsLoading={configOptionsLoading}
+      modeLoading={settingsLoading}
+      configOptionsLoading={settingsLoading}
       selectorsLoading={selectorsLoading}
       selectedModeId={selectedModeId}
       onModeChange={handleModeChange}
       onConfigOptionChange={handleConfigOptionChange}
       agentType={selectedAgent}
       agentPicker={agentPicker}
+      notices={composerNotices}
       availableCommands={connectionCommands}
       // The previous agent's prediction is no use to the one just picked.
       promptSuggestion={connIsForOtherAgent ? null : conn.promptSuggestion}
+      onSendHeld={needed.onSendHeld}
       attachmentTabId={tabId}
       draftStorageKey={draftStorageKey}
       hideInput={isWelcomeMode || Boolean(acpLoadError)}
@@ -3381,7 +3327,7 @@ export const ConversationTabView = memo(function ConversationTabView({
         // idle sessions have the queue's own auto-flush for that.
         feedback.featureEnabled &&
         feedback.steerAvailable &&
-        connStatus === "prompting"
+        sendStatus === "prompting"
           ? handleQueueSteer
           : undefined
       }
@@ -3425,6 +3371,7 @@ export const ConversationTabView = memo(function ConversationTabView({
               )}
             >
               <WelcomeHero />
+              <AgentGuide />
               <ChatInput
                 // composerConnStatus (not connStatus): a chat draft mid-reconnect
                 // reads "connecting" until the connection's cwd matches, so the
@@ -3439,15 +3386,17 @@ export const ConversationTabView = memo(function ConversationTabView({
                 admitting={admitting}
                 modes={connectionModes}
                 configOptions={connectionConfigOptions}
-                modeLoading={modeLoading}
-                configOptionsLoading={configOptionsLoading}
+                modeLoading={settingsLoading}
+                configOptionsLoading={settingsLoading}
                 selectorsLoading={selectorsLoading}
                 selectedModeId={selectedModeId}
                 onModeChange={handleModeChange}
                 onConfigOptionChange={handleConfigOptionChange}
                 agentType={selectedAgent}
                 agentPicker={agentPicker}
+                notices={composerNotices}
                 availableCommands={connectionCommands}
+                onSendHeld={needed.onSendHeld}
                 attachmentTabId={tabId}
                 draftStorageKey={draftStorageKey}
                 isActive={isActive}
@@ -3487,6 +3436,8 @@ export const ConversationTabView = memo(function ConversationTabView({
         agentName={getAgentLabel(selectedAgent)}
         channel={feedback.channel}
       />
+      {readinessDialogs}
+      {needed.dialogs}
       <AgentDiagnosticsDialog
         open={composerDiagnosticsOpen}
         onOpenChange={setComposerDiagnosticsOpen}
@@ -3548,10 +3499,8 @@ function SplitStripCornerReserve({ side }: { side: "left" | "right" }) {
 export function ConversationDetailPanel() {
   const t = useTranslations("Folder.conversation")
   const tDetails = useTranslations("Folder.sessionDetails")
-  const {
-    completeTurn: runtimeCompleteTurn,
-    removeConversation: runtimeRemoveConversation,
-  } = useConversationRuntimeActions()
+  const { removeConversation: runtimeRemoveConversation } =
+    useConversationRuntimeActions()
   const { activeFolder: folder } = useActiveFolder()
   const conversations = useAppWorkspaceStore((s) => s.conversations)
   const allFolders = useAppWorkspaceStore((s) => s.allFolders)
@@ -3605,7 +3554,8 @@ export function ConversationDetailPanel() {
     })
   }, [onPreviewTabReplaced, disconnectIfIdle])
 
-  // Background turn_complete handler: for conversations not open in tabs.
+  // Background turn_complete handler: drops the runtime session of a
+  // conversation whose tab closed while its agent was still responding.
   // Subscribes via the context's primary `acp://event` listener (single
   // physical Tauri/WebSocket subscription, plus seq dedup from Phase 3b).
   // `useAcpEvent` stabilizes handler identity internally, so the callback
@@ -3631,10 +3581,7 @@ export function ConversationDetailPanel() {
         if (!matchedConversationId) return
 
         // Match against every identifier the panel may carry for the same
-        // runtime session — otherwise this background handler races the
-        // panel's own completeTurn effect and double-promotes streamingTurns
-        // into localTurns (visible as a duplicated assistant message until
-        // the conversation is reopened from DB).
+        // runtime session — a tab still showing it owns it.
         //
         // Invariant: `tab.runtimeConversationId` is only set when the panel's
         // effectiveConversationId differs from its bound conversationId, i.e.
@@ -3652,9 +3599,6 @@ export function ConversationDetailPanel() {
         )
         if (isOpenInTabs) return
 
-        // Promote liveMessage + optimisticTurns to localTurns immediately
-        runtimeCompleteTurn(matchedConversationId)
-
         // If tab was closed while agent was responding, clean up now.
         // Event-time read: fresh via getState(), no reactive subscription.
         const session = getRuntimeSession(matchedConversationId)
@@ -3662,7 +3606,7 @@ export function ConversationDetailPanel() {
           runtimeRemoveConversation(matchedConversationId)
         }
       },
-      [tabs, runtimeCompleteTurn, runtimeRemoveConversation]
+      [tabs, runtimeRemoveConversation]
     )
   )
 

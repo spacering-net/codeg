@@ -448,6 +448,8 @@ struct State {
     /// in `reconcile`.
     enabled: bool,
     srn_enabled: bool,
+    /// Links follow this computer's proxy settings (`relay_use_proxy`).
+    use_proxy: bool,
     identity: Option<Arc<HostIdentity>>,
     endpoints: Vec<relay_endpoint::Model>,
     /// The paired devices as last read from the database.
@@ -531,6 +533,9 @@ pub struct RelayRuntime {
     /// Held from reading the device list to installing it, so a slower
     /// read never replaces a newer one.
     devices_lock: tokio::sync::Mutex<()>,
+    /// Held while region latencies are measured: one that waited its turn
+    /// goes the way relays are reached by then.
+    measuring: tokio::sync::Mutex<()>,
     events: mpsc::UnboundedSender<(String, u64, LinkEvent)>,
     /// The tasks `start` begins once (cleanup, push, region config).
     started: AtomicBool,
@@ -572,6 +577,7 @@ impl RelayRuntime {
             state: Mutex::new(State {
                 enabled: false,
                 srn_enabled: false,
+                use_proxy: true,
                 identity: None,
                 endpoints: Vec::new(),
                 devices: Vec::new(),
@@ -603,6 +609,7 @@ impl RelayRuntime {
             }),
             config_lock: tokio::sync::Mutex::new(()),
             devices_lock: tokio::sync::Mutex::new(()),
+            measuring: tokio::sync::Mutex::new(()),
             events,
             started: AtomicBool::new(false),
             reconcile_retrying: AtomicBool::new(false),
@@ -758,6 +765,7 @@ impl RelayRuntime {
             srn,
             links,
             max_own_relays: MAX_OWN_RELAYS as u32,
+            use_proxy: state.use_proxy,
             online_devices: online_device_ids(&state).len() as u32,
             pairing: state.pairing_view.clone(),
             srn_region: srn_region_status(&state, &regions),
@@ -876,6 +884,41 @@ impl RelayRuntime {
         Ok(self.status())
     }
 
+    /// Whether this computer reaches its relays through its proxy settings;
+    /// for all of them at once. A change reconnects every relay the new way
+    /// at once (its Devices come back by themselves).
+    pub async fn set_use_proxy(&self, on: bool) -> Result<RelayStatus, AppCommandError> {
+        let _config = self.config_lock.lock().await;
+        let before = self.use_proxy().await?;
+        relay_service::set_relay_use_proxy(&self.deps.db, on)
+            .await
+            .map_err(db_error)?;
+        if before != on {
+            tracing::info!(
+                target: "codeg_lib::relay",
+                "[RELAY] relays are now reached {}",
+                if on { "through the proxy settings" } else { "directly" }
+            );
+            let ids: Vec<String> = {
+                let mut state = self.state();
+                // Its link goes the old way too: the status says it failed.
+                cancel_switch(&mut state, true);
+                state.slots.keys().cloned().collect()
+            };
+            for id in ids {
+                self.stop_slot(&id);
+            }
+        }
+        self.reconcile().await?;
+        Ok(self.status())
+    }
+
+    async fn use_proxy(&self) -> Result<bool, AppCommandError> {
+        relay_service::get_relay_use_proxy(&self.deps.db)
+            .await
+            .map_err(db_error)
+    }
+
     /// Fetches the region config again and measures the latency to every
     /// region (§5.1).
     pub async fn refresh_srn_regions(&self) -> Result<RelayStatus, AppCommandError> {
@@ -895,11 +938,14 @@ impl RelayRuntime {
         self.measure_latency(LATENCY_REUSE).await
     }
 
-    /// The status changes as each region's result comes in.
+    /// The status changes as each region's result comes in. Measured the way
+    /// relays are reached, or the numbers would say nothing about them.
     async fn measure_latency(&self, reuse_within: Duration) -> Result<RelayStatus, AppCommandError> {
+        let _one = self.measuring.lock().await;
+        let use_proxy = self.use_proxy().await?;
         self.deps
             .regions
-            .measure_latency(reuse_within, &|| self.emit_status())
+            .measure_latency(reuse_within, use_proxy, &|| self.emit_status())
             .await;
         self.emit_status();
         Ok(self.status())
@@ -1147,9 +1193,10 @@ impl RelayRuntime {
         if endpoints.len() >= MAX_OWN_RELAYS {
             return Err(own_relay_error(OwnRelayProblem::TooMany));
         }
+        let use_proxy = self.use_proxy().await?;
         self.deps
             .probe
-            .probe(&origin, key.as_str())
+            .probe(&origin, key.as_str(), use_proxy)
             .await
             .map_err(own_relay_error)?;
         let name = name
@@ -1444,6 +1491,7 @@ impl RelayRuntime {
         let srn_enabled = relay_service::get_relay_srn_enabled(db)
             .await
             .map_err(db_error)?;
+        let use_proxy = self.use_proxy().await?;
         let endpoints = relay_service::list_relay_endpoints(db)
             .await
             .map_err(db_error)?;
@@ -1493,6 +1541,7 @@ impl RelayRuntime {
             let mut state = self.state();
             state.enabled = enabled;
             state.srn_enabled = srn_enabled;
+            state.use_proxy = use_proxy;
             state.endpoints = endpoints;
             state.devices = devices;
             state.srn_region = srn_region.clone();
@@ -1577,6 +1626,7 @@ impl RelayRuntime {
                                         id: id.clone(),
                                         origin: endpoint.url.clone(),
                                         credential: LinkCredential::AccessKey(key),
+                                        use_proxy,
                                     },
                                     identity.clone(),
                                     None,
@@ -1754,7 +1804,7 @@ impl RelayRuntime {
 
     fn on_link_state(&self, slot_id: &str, generation: u64, link_state: LinkState) {
         let mut state = self.state();
-        let pairing_open = state.pairing_open;
+        let pairable = state.pairing_open || bound_secret_armed(&state, now_secs());
         let armed = state
             .pairing
             .armed()
@@ -1797,7 +1847,7 @@ impl RelayRuntime {
         }
         if now_online {
             if let (true, Some((gate_hash, exp)), Some(handle)) = (
-                pairing_open,
+                pairable,
                 armed,
                 state
                     .slots
@@ -2989,9 +3039,9 @@ fn cancel_switch(state: &mut State, failed: bool) {
 }
 
 /// Arms the current pairing secret on a slot's relay while pairing is
-/// open.
+/// open, or a phone was handed that secret.
 fn arm_slot(state: &State, slot_id: &str) {
-    if !state.pairing_open {
+    if !state.pairing_open && !bound_secret_armed(state, now_secs()) {
         return;
     }
     let Some((_, secret, exp)) = state.pairing.armed() else {
@@ -3592,6 +3642,7 @@ impl SrnDriver {
                 .slots
                 .get(SRN_LINK_ID)
                 .is_some_and(|slot| slot.epoch == self.epoch);
+            let use_proxy = state.use_proxy;
             let slot = srn_slot_mut(&mut state, self.epoch)?;
             let handle = runtime.spawn_link(
                 SRN_LINK_ID,
@@ -3600,6 +3651,7 @@ impl SrnDriver {
                     id: SRN_LINK_ID.to_string(),
                     origin: node.url.clone(),
                     credential: connection.credential,
+                    use_proxy,
                 },
                 identity.clone(),
                 Some(tap),

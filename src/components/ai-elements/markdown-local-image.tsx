@@ -74,6 +74,41 @@ export function useTranscriptRoot(): string | null {
   return useContext(LocalImageContext)?.root ?? null
 }
 
+/**
+ * The bytes of the local image file `source` names (a path or a `file:`
+ * URI), read through this transcript's image scope the way a Markdown image
+ * is. `data` is `undefined` while the read is out and `null` when it failed;
+ * the whole result is `null` when there is nothing to read (no source, no
+ * transcript scope, not an image file).
+ */
+export function useLocalImageFile(
+  source: string | null
+): { name: string; data: string | null | undefined } | null {
+  const scope = useContext(LocalImageContext)
+  const target = scope && source ? resolveLocalImage(source, scope.root) : null
+  const path = target?.path
+  const [result, setResult] = useState<{
+    scope: ImageScope
+    path: string
+    data: string | null
+  } | null>(null)
+  useEffect(() => {
+    if (!scope || !path) return
+    let cancelled = false
+    void scope.load(path).then((data) => {
+      if (!cancelled) setResult({ scope, path, data })
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [scope, path])
+  if (!target) return null
+  // Never the bytes of another file or transcript while this one loads.
+  const data =
+    result?.scope === scope && result?.path === path ? result.data : undefined
+  return { name: target.name, data }
+}
+
 function LocalMarkdownImage({
   source,
   alt,

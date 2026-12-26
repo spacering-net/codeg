@@ -16,6 +16,16 @@
 pub use codeg_acp::acp;
 pub use codeg_history::acp_transcript;
 pub use codeg_acp::agent_turn_files;
+pub use codeg_acp::agent_auth;
+pub use codeg_acp::agents;
+pub use codeg_acp::driver;
+pub use codeg_acp::drivers;
+pub use codeg_acp::moves;
+pub use codeg_acp::native_cutover;
+pub use codeg_acp::readiness;
+pub use codeg_acp::runtime_store;
+pub use codeg_acp::source_conversion;
+pub use codeg_acp::trust;
 pub use acp::{
     idle_sweep_task, idle_timeout_from_env, lifecycle_subscriber_task, SWEEP_INTERVAL_SECS,
 };
@@ -647,9 +657,9 @@ mod tauri_app {
         #[cfg(target_os = "macos")]
         process::opt_out_of_low_swap_suspension();
 
-        if let Err(err) = fix_path_env::fix() {
-            tracing::error!("[PATH] fix_path_env failed: {err}");
-        }
+        // What a terminal would have: the user's PATH, and the addresses and
+        // keys the agents' CLIs read from the environment.
+        codeg_base::login_shell::init(&codeg_acp::sources::own::shell_names());
         process::ensure_node_in_path();
         process::ensure_user_npm_prefix_in_path();
         // This release's own `codeg-cli`, first on the PATH of everything it
@@ -903,7 +913,9 @@ mod tauri_app {
                 // other runtime of this data directory, never with a private
                 // `codeg-cli --standalone` server that has it alone. The
                 // window does not wait for that one: it says so and leaves.
-                let refused = match crate::runtime_lock::try_shared(&effective_data_dir) {
+                // First, whether anyone is there at all (used further down).
+                let alone_since = crate::runtime_lock::alone_since(&effective_data_dir);
+                let refused = match crate::runtime_lock::shared_for_window(&effective_data_dir) {
                     Ok(Some(lock)) => {
                         app.manage(HeldRuntimeLock(lock));
                         None
@@ -957,7 +969,19 @@ mod tauri_app {
                         return Ok(());
                     }
                 };
+                tauri::async_runtime::block_on(async {
+                    crate::native_cutover::run(&database.conn).await;
+                    crate::source_conversion::run(&database.conn, &effective_data_dir).await;
+                });
                 app.manage(database);
+
+                // Where each account keeps its history (mirrored in
+                // `bin/codeg_server.rs`): before anything reads a conversation.
+                crate::commands::conversations::install_history_source(std::sync::Arc::new(
+                    crate::commands::history_transcript::StoredSegments::new(
+                        effective_data_dir.clone(),
+                    ),
+                ));
 
                 // Broadcast every turn's end, so each client sees the
                 // conversation turn unread. As soon as there is a database:
@@ -967,6 +991,13 @@ mod tauri_app {
                     web::event_bridge::EventEmitter::from_app(app.handle()),
                     app.state::<db::AppDatabase>().conn.clone(),
                 );
+                // What a crash left running, isn't (mirrored in
+                // `bin/codeg_server.rs`).
+                tauri::async_runtime::block_on(crate::commands::conversations::repair_left_running(
+                    &web::event_bridge::EventEmitter::from_app(app.handle()),
+                    &app.state::<db::AppDatabase>().conn,
+                    alone_since,
+                ));
 
                 // "Experimental: Extensions", read once (mirrored in
                 // `bin/codeg_server.rs`): before anything that asks it — the
@@ -1005,6 +1036,17 @@ mod tauri_app {
                 ));
                 app.manage(extension_host.clone());
 
+                // Agent sign-in flows (task B8), shared by the webview's
+                // commands and the web service (`web::runtime`).
+                app.manage(std::sync::Arc::new(crate::agent_auth::SignInService::new(
+                    db::AppDatabase {
+                        conn: app.state::<db::AppDatabase>().conn.clone(),
+                    },
+                    effective_data_dir.clone(),
+                    app.state::<TerminalManager>().clone_ref(),
+                    web::event_bridge::EventEmitter::from_app(app.handle()),
+                )));
+
                 // The `codeg-cli` startup put first on PATH (`cli_run::shim`),
                 // written off the way of the window.
                 if let Some(layout) = crate::cli_run::shim::layout() {
@@ -1020,6 +1062,39 @@ mod tauri_app {
                 tauri::async_runtime::block_on(network::proxy::init_proxy_from_db(&db.conn));
                 // The usage-limit switches hold from the first session on.
                 tauri::async_runtime::block_on(crate::usage_limits::service::init(&db.conn));
+
+                // Agent readiness (mirrored in `bin/codeg_server.rs`): the
+                // compatibility manifest is read from its cache once and
+                // fetched again in the background; the first readiness pass
+                // runs in the background too. Inside the runtime: both spawn.
+                let compat_manifest = crate::readiness::load_compat_manifest(&effective_data_dir);
+                let runtime_store = crate::drivers::runtime::open_store(&effective_data_dir);
+                let readiness = crate::readiness::ReadinessService::production(
+                    &db,
+                    &effective_data_dir,
+                    crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                    app.state::<TerminalManager>().clone_ref(),
+                    &compat_manifest,
+                    runtime_store.clone(),
+                );
+                tauri::async_runtime::block_on(async {
+                    // Claude, Codex and Pi run on their native drivers.
+                    crate::drivers::startup::install(crate::drivers::startup::Startup {
+                        db: &db,
+                        data_dir: effective_data_dir.clone(),
+                        emitter: crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                        store: runtime_store,
+                        manifest: &compat_manifest,
+                        readiness: &readiness,
+                        sign_in: &app.state::<std::sync::Arc<crate::agent_auth::SignInService>>(),
+                        manager: app.state::<ConnectionManager>().clone_ref(),
+                    });
+                    crate::readiness::start(&readiness, &compat_manifest, || {
+                        crate::update::version::manifest_client().unwrap_or_default()
+                    });
+                });
+                app.manage(readiness);
+                app.manage(compat_manifest);
 
                 // Logging phase 2/3: override the default level from the
                 // persisted `logging.level` now that the DB is open, then wire
@@ -1137,12 +1212,16 @@ mod tauri_app {
                     });
                 }
 
-                // Keeps the Codex model list codeg published current (a provider
+                // Keeps the Codex model lists codeg published current (a provider
                 // list past its age, a codex upgraded outside codeg) and clears
                 // what a release left behind. One per process; mirrored in
                 // `bin/codeg_server.rs`.
                 if let Some(scheduler) = crate::acp::codex_catalog_refresh::build(
                     web::event_bridge::EventEmitter::from_app(app.handle()),
+                    db::AppDatabase {
+                        conn: app.state::<db::AppDatabase>().conn.clone(),
+                    },
+                    effective_data_dir.clone(),
                 ) {
                     tauri::async_runtime::spawn(crate::acp::codex_catalog_refresh::run(scheduler));
                 }
@@ -1615,7 +1694,7 @@ mod tauri_app {
                 // Automation engine: drives manual + scheduled fires, settles
                 // runs off the event bus, reconciles, and recovers on boot. One
                 // per process; mirrored in `bin/codeg_server.rs`.
-                if let Some(engine) = crate::automation::build_engine(
+                let automations = crate::automation::build_engine(
                     crate::db::AppDatabase {
                         conn: app.state::<crate::db::AppDatabase>().conn.clone(),
                     },
@@ -1625,14 +1704,18 @@ mod tauri_app {
                         .inner()
                         .clone(),
                     effective_data_dir.clone(),
-                ) {
-                    tauri::async_runtime::spawn(crate::automation::run_automation_engine(engine));
+                );
+                if let Some(engine) = &automations {
+                    codeg_acp::sources::stops::install_owners(engine.clone());
+                    tauri::async_runtime::spawn(crate::automation::run_automation_engine(
+                        engine.clone(),
+                    ));
                 }
 
                 // Work-task engine: drives the todo→…→done pipeline, settles
                 // runs off the event bus, recovers merges from git truth on
                 // boot. One per process; mirrored in `bin/codeg_server.rs`.
-                if let Some(engine) = crate::work_task::build_task_engine(
+                let tasks = crate::work_task::build_task_engine(
                     crate::db::AppDatabase {
                         conn: app.state::<crate::db::AppDatabase>().conn.clone(),
                     },
@@ -1642,8 +1725,11 @@ mod tauri_app {
                         .inner()
                         .clone(),
                     effective_data_dir.clone(),
-                ) {
-                    tauri::async_runtime::spawn(crate::work_task::run_task_engine(engine));
+                );
+                let mut assistants = None;
+                if let Some(engine) = &tasks {
+                    codeg_acp::sources::stops::install_owners(engine.clone());
+                    tauri::async_runtime::spawn(crate::work_task::run_task_engine(engine.clone()));
                     // The personal agent dispatches kanban tasks and lives
                     // next to the engine that runs them: the one process
                     // holding this data directory's task lock.
@@ -1658,6 +1744,7 @@ mod tauri_app {
                             .clone(),
                         effective_data_dir.clone(),
                     ) {
+                        assistants = Some(host.clone());
                         tauri::async_runtime::spawn(crate::personal_agent::host::run(host));
                     }
                     // The repository panel's auto-processing mints tasks
@@ -1672,6 +1759,19 @@ mod tauri_app {
                         tauri::async_runtime::spawn(crate::forge::auto::run(processor));
                     }
                 }
+
+                // Conversations that wait for their connection go on, once
+                // the work a restart interrupted is settled: one that goes on
+                // before would be taken for part of it.
+                tauri::async_runtime::spawn(async move {
+                    if let Some(engine) = automations {
+                        engine.booted().await;
+                    }
+                    if let Some(host) = assistants {
+                        host.booted().await;
+                    }
+                    codeg_acp::sources::stops::start().await;
+                });
 
                 // OS `codeg://` URLs. Register the listener after the DB is
                 // live so a warm-start click can look the conversation up.
@@ -1870,9 +1970,11 @@ mod tauri_app {
                 workspace_windows::on_window_event(window, event);
 
                 // The app back in front: the SRN account's online check, if
-                // one is due (at most hourly).
+                // one is due (at most hourly), and what the agents were set up
+                // with in a terminal meanwhile.
                 if matches!(event, tauri::WindowEvent::Focused(true)) {
                     crate::srn::desktop::window_focused(window.app_handle());
+                    codeg_acp::sources::own::window_focused(window.app_handle());
                 }
 
                 // A window's browser tabs die with it: child webviews are
@@ -1924,9 +2026,9 @@ mod tauri_app {
                     }
                 }
 
-                // Stash, push, project boot and the session importer share one
-                // owner map, so this arm matches on the map instead of a list
-                // of label prefixes: a window that never registered an owner
+                // Stash, push, project boot, the session importer and welcome
+                // share one owner map, so this arm matches on the map instead of
+                // a list of label prefixes: a window that never registered an owner
                 // has none to hand back, and `main` never registers one at all.
                 if matches!(
                     event,

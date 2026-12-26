@@ -11,7 +11,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::agent::AgentType;
+use super::agent_pick::AgentPick;
 use codeg_protocol::acp::delegation::types::AgentDelegationDefaults;
+use codeg_protocol::agent::AgentInstanceId;
 
 pub use codeg_protocol::models::assistant::*;
 
@@ -92,12 +94,21 @@ pub struct AssistantLabelSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantAgentConfig {
     pub agent_type: AgentType,
+    /// The source of `agent_type` fixed for it, the bare `agent_type` for the
+    /// agent's own settings; `null` or absent = picked by the rules.
+    #[serde(default)]
+    pub agent_instance: Option<AgentInstanceId>,
     #[serde(default)]
     pub agent_options: AgentDelegationDefaults,
     pub label_snapshot: AssistantLabelSnapshot,
 }
 
 impl AssistantAgentConfig {
+    /// What it runs on; a source of another agent is by the rules.
+    pub fn pick(&self) -> AgentPick {
+        AgentPick::new(self.agent_type, self.agent_instance.clone())
+    }
+
     /// Whether the selection is complete against its own option list: every
     /// listed option has exactly one non-empty value, nothing outside the list
     /// has one, and a mode is picked exactly when the list names one.
@@ -110,6 +121,14 @@ impl AssistantAgentConfig {
         let snapshot = &self.label_snapshot;
         let values = &self.agent_options.config_values;
 
+        if let Some(id) = &self.agent_instance {
+            if id.kind() != self.agent_type {
+                return Err(format!(
+                    "the connection {id} is not one of {}",
+                    self.agent_type.as_wire()
+                ));
+            }
+        }
         check_field_len("agent name", &snapshot.agent)?;
         match (&self.agent_options.mode_id, &snapshot.mode) {
             (Some(mode_id), Some(label)) => {
@@ -181,6 +200,9 @@ pub struct AssistantInfo {
     pub description: String,
     pub avatar: AssistantAvatar,
     pub agent_type: AgentType,
+    /// The source of `agent_type` fixed for it, `agent_type` itself for the
+    /// agent's own settings; `null` = picked by the rules.
+    pub agent_instance: Option<AgentInstanceId>,
     pub agent_options: AgentDelegationDefaults,
     pub label_snapshot: AssistantLabelSnapshot,
     pub instructions: String,
@@ -280,6 +302,7 @@ mod tests {
     ) -> AssistantAgentConfig {
         AssistantAgentConfig {
             agent_type: AgentType::Codex,
+            agent_instance: None,
             agent_options: selection(mode.map(|(id, _)| id), values),
             label_snapshot: AssistantLabelSnapshot {
                 agent: "Codex CLI".to_string(),
@@ -444,6 +467,7 @@ mod tests {
                 color: "amber".to_string(),
             },
             agent_type: AgentType::Codex,
+            agent_instance: None,
             agent_options: selection(Some("read-only"), &[("model", "gpt-5.5")]),
             label_snapshot: AssistantLabelSnapshot {
                 agent: "Codex CLI".to_string(),
@@ -472,6 +496,7 @@ mod tests {
                 "description": "Reviews diffs",
                 "avatar": {"kind": "emoji", "emoji": "🦉", "color": "amber"},
                 "agent_type": "codex",
+                "agent_instance": null,
                 "agent_options": {"mode_id": "read-only", "config_values": {"model": "gpt-5.5"}},
                 "label_snapshot": {
                     "agent": "Codex CLI",
@@ -489,6 +514,48 @@ mod tests {
                 "deleted_at": null
             })
         );
+    }
+
+    #[test]
+    fn a_selection_without_a_source_is_by_the_rules() {
+        let old: AssistantAgentConfig = serde_json::from_value(json!({
+            "agent_type": "codex",
+            "label_snapshot": {"agent": "Codex CLI"}
+        }))
+        .unwrap();
+        assert_eq!(old.agent_instance, None);
+        assert_eq!(old.pick(), AgentPick::by_rules(AgentType::Codex));
+        // Said outright on the wire, so a reader can tell it from a config
+        // that leaves the source out.
+        assert_eq!(
+            serde_json::to_value(&old).unwrap().get("agent_instance"),
+            Some(&serde_json::Value::Null)
+        );
+    }
+
+    #[test]
+    fn a_fixed_source_round_trips_the_agents_own_too() {
+        for source in ["codex@work", "codex"] {
+            let mut cfg = config(None, &[], vec![]);
+            cfg.agent_instance = Some(source.parse().unwrap());
+            assert_eq!(cfg.validate(), Ok(()));
+            assert_eq!(cfg.pick().instance_column().as_deref(), Some(source));
+            let wire = serde_json::to_value(&cfg).unwrap();
+            assert_eq!(wire["agent_instance"], json!(source));
+            assert_eq!(
+                serde_json::from_value::<AssistantAgentConfig>(wire).unwrap(),
+                cfg
+            );
+        }
+    }
+
+    #[test]
+    fn a_source_of_another_agent_is_refused() {
+        let mut cfg = config(None, &[], vec![]);
+        cfg.agent_instance = Some("claude_code@work".parse().unwrap());
+        assert!(cfg.validate().unwrap_err().contains("claude_code@work"));
+        // Read anyway (a hand-edited row), it is by the rules.
+        assert_eq!(cfg.pick(), AgentPick::by_rules(AgentType::Codex));
     }
 
     #[test]

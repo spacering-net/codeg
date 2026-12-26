@@ -2,7 +2,6 @@
 
 import { getActiveRemoteConnectionId } from "@/lib/transport"
 import type { MessageTurn, PromptInputBlock } from "@/lib/types"
-import { userTurnText } from "@/stores/conversation-runtime-store"
 
 // Edited messages whose record in the agent's transcript has not been seen yet.
 //
@@ -17,8 +16,9 @@ import { userTurnText } from "@/stores/conversation-runtime-store"
 
 /** The user message right before the edited one: where to look from. */
 export interface EditAnchor {
-  /** Its `MessageTurn.agent_message_id`, when it is known. */
-  agentMessageId: string | null
+  /** Its item id. An agent whose history names its messages otherwise than
+   *  its live session is looked up by the text. */
+  itemId: string
   text: string
 }
 
@@ -30,8 +30,8 @@ export interface SentEdit {
    *  servers share one localStorage. `null` is the local one. */
   remoteId: number | null
   blocks: PromptInputBlock[]
-  /** The agent's id for the message the edit replaces. */
-  replacedMessageId: string
+  /** The item id of the message the edit replaces. */
+  replacedItemId: string
   /** `null` when no message before the edited one was loaded. */
   anchor: EditAnchor | null
   sentAt: number
@@ -175,13 +175,22 @@ export function noteSentText(id: string, sentText: string): void {
   if (edit) put({ ...edit, sentText })
 }
 
+/** A user message's text as two readings of it compare. */
+export function userTurnText(turn: Pick<MessageTurn, "blocks">): string {
+  return turn.blocks
+    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+    .join("\n")
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
 function textOf(edit: SentEdit): string {
   return userTurnText({ blocks: edit.blocks as MessageTurn["blocks"] })
 }
 
 /**
- * Whether the transcript, whose newest turns are `turns`, holds the edited
- * message: a prompt after the anchor reads like it. A prompt that reads
+ * Whether the agent's history, whose newest user messages are `prompts`, holds
+ * the edited message: one after the anchor reads like it. A prompt that reads
  * otherwise is no evidence — another client may have carried the conversation
  * on — and neither is a message still there that the edit was to replace,
  * which only says the cut was never made. Where the anchor is not in sight,
@@ -189,24 +198,20 @@ function textOf(edit: SentEdit): string {
  * doubt the answer is no: a message handed back though it was recorded is
  * plain to see, one dropped though it was not is gone.
  */
-export function transcriptHoldsEdit(
-  turns: readonly MessageTurn[],
+export function historyHoldsEdit(
+  prompts: readonly MessageTurn[],
   edit: SentEdit
 ): boolean {
   const { anchor } = edit
-  const prompts = turns.filter((turn) => turn.role === "user")
-  const isAnchor = (turn: MessageTurn) =>
-    anchor !== null &&
-    (anchor.agentMessageId
-      ? turn.agent_message_id === anchor.agentMessageId
-      : userTurnText(turn) === anchor.text)
-  let at = prompts.length - 1
-  while (at >= 0 && !isAnchor(prompts[at])) at -= 1
+  let at = -1
+  if (anchor) {
+    at = prompts.map((prompt) => prompt.id).lastIndexOf(anchor.itemId)
+    if (at === -1) at = prompts.map(userTurnText).lastIndexOf(anchor.text)
+  }
   const texts = [textOf(edit), edit.sentText]
   return (at === -1 ? prompts.slice(-1) : prompts.slice(at + 1)).some(
-    (turn) =>
-      turn.agent_message_id !== edit.replacedMessageId &&
-      texts.includes(userTurnText(turn))
+    (prompt) =>
+      prompt.id !== edit.replacedItemId && texts.includes(userTurnText(prompt))
   )
 }
 

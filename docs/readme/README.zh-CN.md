@@ -249,6 +249,7 @@ codeg-cli extension dev dist
 - **[完整的工程闭环](https://docs.codeg.app/zh/guide/workspace)** — 代码编辑器、实时 diff、[Git 与工作树](https://docs.codeg.app/zh/guide/git)、三栏合并编辑器、终端与分屏
 - **[仓库面板](https://docs.codeg.app/zh/guide/repository)** — GitHub、GitLab、Gitea 与 Forgejo 的议题、拉取请求、检查与合并；任意议题或 PR 都能变成待办任务
 - **[自动化](https://docs.codeg.app/zh/guide/automations)** — 把配置好的输入框存成自动化，按 cron 计划或手动触发、无界面运行
+- **[接入方式](https://docs.codeg.app/zh/guide/connections)** — 把一个智能体的登录账号和模型供应商密钥排进同一个列表，在会话里随时选用哪一个，某一个用完了怎么办也由你定
 - **[Token 用量](https://docs.codeg.app/zh/guide/token-usage)** — 趋势与缓存命中率、活跃热力图、按文件夹、智能体、模型与会话的分项统计，以及按 API 标价估算的花费
 - **[分叉与插话](https://docs.codeg.app/zh/guide/workspace#follow-along-%E2%80%94-the-conversation)** — 在支持的智能体上，从已完成的回复分叉出新会话，或者在回合进行中插进一条消息
 - **[技能](https://docs.codeg.app/zh/guide/skills) 与 [MCP](https://docs.codeg.app/zh/guide/mcp)** — 按智能体启用的技能包、本地 MCP 扫描，以及注册表搜索与安装
@@ -261,7 +262,7 @@ codeg-cli extension dev dist
 
 ## 🤖 支持的智能体
 
-Codeg 通过 [Agent Client Protocol](https://agentclientprotocol.com) 与每个智能体对话，所以它们拿到的都是同一套结构化界面。内置二十个，其中大部分 Codeg 都能替你安装、锁定版本并更新：
+Codeg 通过 Claude Code、Codex 和 Pi 自己的 CLI 运行它们，通过 [Agent Client Protocol](https://agentclientprotocol.com) 与其他智能体对话，所以它们拿到的都是同一套结构化界面。内置二十个，其中大部分 Codeg 都能替你安装、锁定版本并更新：
 
 <p>
   <a href="https://www.anthropic.com/claude-code"><kbd><img src="../images/agents/claude-code.svg" alt="" width="16" valign="middle" /> Claude Code</kbd></a> &nbsp;
@@ -310,7 +311,7 @@ $env:CODEG_STATIC_DIR="$env:LOCALAPPDATA\codeg-server\web"; codeg-server
 **Docker** — 同一个服务器，装进一个容器：
 
 ```bash
-docker run -d -p 3080:3080 -v codeg-data:/data ghcr.io/spacering-net/codeg:latest
+docker run -d -p 3080:3080 -v codeg-data:/data -v codeg-home:/root ghcr.io/spacering-net/codeg:latest
 ```
 
 无论哪种方式，都在浏览器里打开 `http://<host>:3080`，输入服务器启动时打印的访问令牌（容器用 `docker logs` 查看）；也可以用 `CODEG_TOKEN` 自己指定。
@@ -353,7 +354,7 @@ Compose、预编译二进制、源码构建与就地升级见 [部署](https://d
 
 ## 🙏 鸣谢
 
-- [Agent Client Protocol](https://agentclientprotocol.com)：Codeg 得以连接所有受支持智能体的基础
+- [Agent Client Protocol](https://agentclientprotocol.com)：Codeg 用来连接大多数智能体的开放标准
 - [Superpowers](https://github.com/obra/superpowers)：为 Codeg 的专家技能模块提供支持
 - [OfficeCLI](https://github.com/iOfficeAI/OfficeCLI)：为 Codeg 的 Office 文档工作流提供支持
 - [scientific-agent-skills](https://github.com/K-Dense-AI/scientific-agent-skills)：为 Codeg 的科学研究技能提供支持（MIT 许可的子集）

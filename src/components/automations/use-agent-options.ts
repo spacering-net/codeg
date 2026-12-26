@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import { describeAgentOptions } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { MODEL_CONFIG_OPTION_ID } from "@/lib/model-config-groups"
@@ -18,12 +19,15 @@ interface CachedSnapshot {
   ts: number
 }
 
-// Keyed by (agent, folderPath, applied values): the same agent probed in two
-// target folders can surface different folder/project-scoped slash commands or
-// options, so a folder switch must not return another folder's cached
-// snapshot — and an agent that derives one option's choices from another's
-// value (opencode lists `effort` per model, goose `model` per provider)
-// answers differently per value applied.
+// Keyed by (agent, source, whose session, folderPath, applied values): two
+// sources of an agent can offer different models, without a named one the rules
+// can pick another for a user's new session than for background work, the same
+// agent probed in two target folders can
+// surface different folder/project-scoped slash commands or options, so a
+// folder switch must not return another folder's cached snapshot — and an agent
+// that derives one option's choices from another's value (opencode lists
+// `effort` per model, goose `model` per provider) answers differently per value
+// applied.
 // JSON.stringify is a collision-free composite key (and avoids a literal NUL
 // separator).
 const snapshotCache = new Map<string, CachedSnapshot>()
@@ -51,18 +55,28 @@ function appliedKey(applied: Record<string, string> | null): string | null {
 
 function cacheKey(
   agent: AgentType,
+  source: AgentInstanceId | null,
+  newSession: boolean,
   folderPath: string | null,
   applied: string | null
 ): string {
-  return JSON.stringify([agent, folderPath ?? null, applied])
+  return JSON.stringify([
+    agent,
+    source,
+    newSession,
+    folderPath ?? null,
+    applied,
+  ])
 }
 
 function readCache(
   agent: AgentType,
+  source: AgentInstanceId | null,
+  newSession: boolean,
   folderPath: string | null,
   applied: string | null
 ): AgentOptionsSnapshot | null {
-  const key = cacheKey(agent, folderPath, applied)
+  const key = cacheKey(agent, source, newSession, folderPath, applied)
   const entry = snapshotCache.get(key)
   if (!entry) return null
   if (Date.now() - entry.ts > CACHE_TTL_MS) {
@@ -75,16 +89,24 @@ function readCache(
 
 function fetchOptions(
   agent: AgentType,
+  source: AgentInstanceId | null,
+  newSession: boolean,
   folderPath: string | null,
   applied: string | null
 ): Promise<AgentOptionsSnapshot> {
-  const key = cacheKey(agent, folderPath, applied)
+  const key = cacheKey(agent, source, newSession, folderPath, applied)
   let promise = inflight.get(key)
   if (!promise) {
     const values = applied
       ? (Object.fromEntries(JSON.parse(applied)) as Record<string, string>)
       : null
-    promise = describeAgentOptions(agent, folderPath, values)
+    promise = describeAgentOptions(
+      agent,
+      folderPath,
+      values,
+      source,
+      newSession
+    )
       .then((snapshot) => {
         rememberSnapshot(key, { snapshot, ts: Date.now() })
         inflight.delete(key)
@@ -115,6 +137,9 @@ export interface AgentOptionsState {
    *  agent's own vocabulary, say — has to key on this rather than on the
    *  currently-selected agent. Null whenever `snapshot` is. */
   snapshotAgentType: AgentType | null
+  /** The source the shown snapshot was probed on, as requested; `null`: the
+   *  one the agent's rules pick. */
+  snapshotSource: AgentInstanceId | null
   /** The model the shown snapshot was probed FOR — the request's own key, not
    *  the agent's answer (`null` when probed without one). Diverges from the
    *  host's selection for the same debounce window as `snapshotAgentType`. */
@@ -122,8 +147,8 @@ export interface AgentOptionsState {
   /** Every value the shown snapshot was probed for (`model` and the
    *  `alsoApply` ids), as requested; `null` when probed without any. */
   snapshotConfig: Readonly<Record<string, string>> | null
-  /** Whether the shown snapshot was probed for the current (agent, folder,
-   *  model). When false, its options belong to a previous selection and must
+  /** Whether the shown snapshot was probed for the current (agent, source,
+   *  folder, model). When false, its options belong to a previous selection and must
    *  not be offered for picking: a value chosen off them would land in the new
    *  selection. */
   current: boolean
@@ -158,7 +183,12 @@ export function useAgentOptions(
   preferredConfigValues?: Record<string, string> | null,
   /** Further ids of `preferredConfigValues` to apply alongside `model`: the
    *  options the model list itself hangs off (goose's `provider`, #1504). */
-  alsoApply: readonly string[] = []
+  alsoApply: readonly string[] = [],
+  /** The source fixed for the agent: its models are the ones to offer. */
+  source: AgentInstanceId | null = null,
+  /** Without a fixed source: whether the user starts the session, or it is
+   *  work nobody watches. The rules can pick another one for each. */
+  newSession: boolean = false
 ): AgentOptionsState {
   const applied = appliedKey(
     preferredConfigValues
@@ -174,6 +204,7 @@ export function useAgentOptions(
   // rendered out of step — see `snapshotAgentType`.
   const [loaded, setLoaded] = useState<{
     agent: AgentType
+    source: AgentInstanceId | null
     folder: string | null
     applied: string | null
     snapshot: AgentOptionsSnapshot
@@ -185,6 +216,7 @@ export function useAgentOptions(
   const load = useCallback(
     (
       agent: AgentType,
+      source: AgentInstanceId | null,
       folder: string | null,
       applied: string | null,
       force: boolean
@@ -193,14 +225,14 @@ export function useAgentOptions(
       // previously-selected (agent, folder, model) — otherwise that slow probe's
       // late result would overwrite the snapshot for the now-current one.
       const id = ++reqRef.current
-      const key = cacheKey(agent, folder, applied)
+      const key = cacheKey(agent, source, newSession, folder, applied)
       if (force) {
         snapshotCache.delete(key)
         inflight.delete(key)
       } else {
-        const cached = readCache(agent, folder, applied)
+        const cached = readCache(agent, source, newSession, folder, applied)
         if (cached) {
-          setLoaded({ agent, folder, applied, snapshot: cached })
+          setLoaded({ agent, source, folder, applied, snapshot: cached })
           setError(null)
           setLoading(false)
           return
@@ -209,10 +241,10 @@ export function useAgentOptions(
       setLoading(true)
       setError(null)
       setLoaded(null)
-      fetchOptions(agent, folder, applied)
+      fetchOptions(agent, source, newSession, folder, applied)
         .then((fresh) => {
           if (reqRef.current !== id) return
-          setLoaded({ agent, folder, applied, snapshot: fresh })
+          setLoaded({ agent, source, folder, applied, snapshot: fresh })
           setLoading(false)
         })
         .catch((e) => {
@@ -221,7 +253,7 @@ export function useAgentOptions(
           setLoading(false)
         })
     },
-    []
+    [newSession]
   )
 
   useEffect(() => {
@@ -229,14 +261,14 @@ export function useAgentOptions(
     // Debounce so switching agents/folders/models quickly doesn't fire a probe
     // (CLI spawn) per click; the last (agent, folder, model) landed on wins.
     const handle = window.setTimeout(() => {
-      void load(agentType, folderPath, applied, false)
+      void load(agentType, source, folderPath, applied, false)
     }, 250)
     return () => window.clearTimeout(handle)
-  }, [agentType, folderPath, applied, load, enabled])
+  }, [agentType, source, folderPath, applied, load, enabled])
 
   const reload = useCallback(
-    () => load(agentType, folderPath, applied, true),
-    [agentType, folderPath, applied, load]
+    () => load(agentType, source, folderPath, applied, true),
+    [agentType, source, folderPath, applied, load]
   )
 
   const ensure = useCallback(async (): Promise<AgentOptionsSnapshot | null> => {
@@ -246,7 +278,7 @@ export function useAgentOptions(
     // pin the wrong agent's/folder's/model's defaults into the save. The module
     // cache + inflight map are keyed by (agent, folder, model), so a hit is
     // instant and a switch rides the effect's in-flight probe (no double spawn).
-    const cached = readCache(agentType, folderPath, applied)
+    const cached = readCache(agentType, source, newSession, folderPath, applied)
     if (cached) return cached
     // Bound the wait so a wedged probe degrades to "save with raw overrides"
     // rather than hanging the save.
@@ -256,13 +288,15 @@ export function useAgentOptions(
     })
     try {
       return await Promise.race([
-        fetchOptions(agentType, folderPath, applied).catch(() => null),
+        fetchOptions(agentType, source, newSession, folderPath, applied).catch(
+          () => null
+        ),
         timeout,
       ])
     } finally {
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [agentType, folderPath, applied])
+  }, [agentType, source, newSession, folderPath, applied])
 
   const loadedApplied = loaded?.applied ?? null
   const snapshotConfig = useMemo(
@@ -279,11 +313,13 @@ export function useAgentOptions(
   return {
     snapshot: loaded?.snapshot ?? null,
     snapshotAgentType: loaded?.agent ?? null,
+    snapshotSource: loaded?.source ?? null,
     snapshotModel: snapshotConfig?.[MODEL_CONFIG_OPTION_ID] ?? null,
     snapshotConfig,
     current:
       loaded !== null &&
       loaded.agent === agentType &&
+      loaded.source === source &&
       loaded.folder === (folderPath ?? null) &&
       loaded.applied === applied,
     loading,

@@ -1,0 +1,13 @@
+{
+  "id": "s2:msg:1",
+  "turn_id": "turn-7",
+  "status": "completed",
+  "type": "user_message",
+  "source": "prompt",
+  "content": [
+    {
+      "type": "text",
+      "text": "The service can be used again. Continue from where you stopped. Do not repeat work that is already finished."
+    }
+  ]
+}

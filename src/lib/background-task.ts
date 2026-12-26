@@ -727,8 +727,8 @@ export function buildBackgroundTaskRows(
     // the same wait; it folds into its task's row once the id resolves (and the
     // settled transcript, whose polls always carry the id, is unaffected).
     // `isUnsettledToolCall` (not a bare live-state check) also covers an orphan
-    // promoted into `localTurns` at COMPLETE_TURN — output-available yet never
-    // settled — which would otherwise re-stack after the turn completes.
+    // its agent never closed — its item still `pending`/`in_progress` after the
+    // turn ended — which would otherwise re-stack after the turn completes.
     // Mirrors `buildDelegationTaskRows`.
     if (taskId == null && envelope == null && isUnsettledToolCall(poll)) {
       return

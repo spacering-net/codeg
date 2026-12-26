@@ -1,0 +1,13 @@
+B0 unsubscribe ('unsubscribed', {'method': 'thread/closed', 'params': {'threadId': '01a29868-e6ba-7cc2-95cc-fbf05faa6ab8'}, 'emittedAtMs': 1797853347976})
+B0 exit 0
+rollouts after B0 {'sessions/2026/12/21/rollout-2026-12-21T19-42-21-01a29868-e6ba-7cc2-95cc-fbf05faa6ab8.jsonl': 37304}
+S resume ok {"thread": {"id": "01a29868-e6ba-7cc2-95cc-fbf05faa6ab8", "environments": [{"environmentId": "local", "cwd": "/NDLIVE/home-shadow/ws", "runtimeWorkspaceRoots": ["/NDLIVE/home-shadow/ws"]}], "extra": null, "sessionId": "01a29868-e6ba-7cc2-95cc-fbf05faa6ab
+S turn completed 'FIG'
+S thread/list ids ['01a29868-e6ba-7cc2-95cc-fbf05faa6ab8']
+S exit 0
+B0 thread/list ids ['01a29868-e6ba-7cc2-95cc-fbf05faa6ab8']
+rollouts after S turn {'sessions/2026/12/21/rollout-2026-12-21T19-42-21-01a29868-e6ba-7cc2-95cc-fbf05faa6ab8.jsonl': 46482}
+S listing {'.sandbox_migration': 'file', '.tmp': 'dir', 'archived_sessions': 'link->/NDLIVE/home-shadow/codex-home/archived_sessions', 'auth.json': 'file', 'automations': 'link->/NDLIVE/home-shadow/codex-home/automations', 'codeg-model-catalog.json': 'file', 'config.toml': 'link->/NDLIVE/home-shadow/codex-home/config.toml', 'hooks': 'link->/NDLIVE/home-shadow/codex-home/hooks', 'installation_id': 'file', 'mcp-oauth-locks': 'link->/NDLIVE/home-shadow/codex-home/mcp-oauth-locks', 'plugins': 'link->/NDLIVE/home-shadow/codex-home/plugins', 'prompts': 'link->/NDLIVE/home-shadow/codex-home/prompts', 'rollout-migrations': 'link->/NDLIVE/home-shadow/codex-home/rollout-migrations', 'rules': 'link->/NDLIVE/home-shadow/codex-home/rules', 'sessions': 'link->/NDLIVE/home-shadow/codex-home/sessions', 'shell_snapshots': 'link->/NDLIVE/home-shadow/codex-home/shell_snapshots', 'skills': 'link->/NDLIVE/home-shadow/codex-home/skills', 'themes': 'link->/NDLIVE/home-shadow/codex-home/themes', 'thread-writer-locks': 'link->/NDLIVE/home-shadow/codex-home/thread-writer-locks', 'tmp': 'dir', 'worktrees': 'link->/NDLIVE/home-shadow/codex-home/worktrees'}
+base sqlite files ['goals_1.sqlite', 'goals_1.sqlite-shm', 'goals_1.sqlite-wal', 'logs_2.sqlite', 'logs_2.sqlite-shm', 'logs_2.sqlite-wal', 'memories_1.sqlite', 'memories_1.sqlite-shm', 'memories_1.sqlite-wal', 'queue_1.sqlite', 'queue_1.sqlite-shm', 'queue_1.sqlite-wal', 'state_5.sqlite', 'state_5.sqlite-shm', 'state_5.sqlite-wal', 'thread_history_1.sqlite', 'thread_history_1.sqlite-shm', 'thread_history_1.sqlite-wal', 'turn_metadata_1.sqlite']
+S sqlite files []
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-42-21-01a29868-e6ba-7cc2-95cc-fbf05faa6ab8.jsonl']

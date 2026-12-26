@@ -6,19 +6,26 @@
 //! (`turn_ended_at` / `read_through_at`). A delegation sub-session is never a
 //! row of its own: while it waits, its parent is lifted into "needs you" with
 //! the sub-session's request; while it runs, it counts on its parent.
+//!
+//! A conversation whose source stopped working (`sources::stops`) counts as a
+//! session too, with or without a connection: it waits on the owner while it
+//! asks what to do, and runs while it waits for the source or goes on.
 
 use std::collections::HashMap;
 
 use sea_orm::DatabaseConnection;
 
-use crate::acp::manager::{ConnectionManager, SessionGlance};
+use crate::acp::manager::{ConnectionManager, SessionGlance, SessionWait};
+use crate::acp::types::ConnectionStatus;
 use crate::app_error::AppCommandError;
 use crate::db::entities::conversation::ConversationKind;
 use crate::db::service::conversation_service;
+use crate::db::service::conversation_stop_service::{self, StopState};
 use crate::models::inbox::{
     InboxBlocking, InboxBucket, InboxCounts, InboxItem, InboxSummary, UnreadFinishedCounts,
 };
 use crate::models::DbConversationSummary;
+use crate::sources::start;
 
 /// How far back an unseen finished turn is still listed.
 const FINISHED_WINDOW_MS: i64 = 14 * 24 * 60 * 60 * 1000;
@@ -37,7 +44,8 @@ pub async fn get_inbox_summary_core(
     manager: &ConnectionManager,
     db: &DatabaseConnection,
 ) -> Result<InboxSummary, AppCommandError> {
-    let glances = manager.session_glances().await;
+    let mut glances = manager.session_glances().await;
+    add_stops(&mut glances, db).await?;
     let mut rows: HashMap<i32, DbConversationSummary> = HashMap::new();
     let live_ids: Vec<i32> = glances
         .iter()
@@ -71,6 +79,49 @@ pub async fn get_inbox_summary_core(
     let finished = conversation_service::list_unread_finished(db, since, FINISHED_LIMIT).await?;
     let finished_total = conversation_service::count_unread_finished(db, since).await?;
     Ok(build_inbox(&glances, &rows, finished, finished_total))
+}
+
+/// Have `glances` say how the stopped conversations stand.
+async fn add_stops(
+    glances: &mut Vec<SessionGlance>,
+    db: &DatabaseConnection,
+) -> Result<(), AppCommandError> {
+    for stop in conversation_stop_service::list(db).await? {
+        let Some(instance) = conversation_stop_service::instance_of(&stop) else {
+            continue;
+        };
+        let id = Some(stop.conversation_id);
+        let index = glances.iter().position(|glance| glance.conversation_id == id);
+        let index = index.unwrap_or_else(|| {
+            glances.push(SessionGlance {
+                connection_id: String::new(),
+                conversation_id: id,
+                folder_id: None,
+                agent_type: instance.kind(),
+                status: ConnectionStatus::Connected,
+                personal_agent: false,
+                wait: None,
+                running: false,
+                turn_started_at: Some(stop.created_at),
+                last_activity_at: stop.updated_at,
+                queued: 0,
+                last_error: None,
+            });
+            glances.len() - 1
+        });
+        let glance = &mut glances[index];
+        glance.running = true;
+        if stop.state == StopState::Asking && glance.wait.is_none() {
+            let name = start::name_of(db, &instance).await;
+            glance.wait = Some(SessionWait {
+                kind: "source",
+                text: name.clone(),
+                preview: name,
+                since: stop.created_at,
+            });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -297,6 +348,7 @@ mod tests {
             pinned_at: None,
             turn_ended_at: None,
             read_through_at: None,
+            cut_off_at: None,
             parent_id: parent,
             parent_tool_use_id: None,
             delegation_call_id: None,
@@ -305,6 +357,7 @@ mod tests {
             assistant_name: None,
             bot_uid: None,
             source: None,
+            agent_instance: None,
             tag_ids: vec![],
         }
     }
@@ -382,6 +435,59 @@ mod tests {
             .iter()
             .map(|i| (i.conversation_id, i.bucket))
             .collect()
+    }
+
+    /// A stopped conversation waits on the owner or runs, whether its
+    /// connection is still there or not.
+    #[tokio::test]
+    async fn a_stop_asks_or_runs_with_and_without_a_connection() {
+        use codeg_protocol::agent::OutReason;
+
+        use crate::db::service::conversation_stop_service::NewStop;
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/inbox-stops").await;
+        let work = crate::sources::testing::add(&db, AgentType::Codex, "work").await;
+        let mut ids = Vec::new();
+        for state in [
+            StopState::Asking,
+            StopState::Waiting,
+            StopState::Asking,
+            StopState::Taken,
+        ] {
+            let id = seed_conversation(&db, folder, AgentType::Codex).await;
+            let stop = NewStop {
+                conversation_id: id,
+                attempt_id: "turn/1".to_owned(),
+                instance: work.clone(),
+                reason: OutReason::UsageLimit,
+                until: None,
+                state,
+                failure: None,
+                input: None,
+                evidence: None,
+                owner: None,
+                unattended: false,
+            };
+            conversation_stop_service::put(&db.conn, stop).await.unwrap();
+            ids.push(id);
+        }
+        // The first two are connected, and one that never stopped.
+        let mut glances = vec![running(ids[0], 5), running(ids[1], 5), running(99, 5)];
+        add_stops(&mut glances, &db.conn).await.unwrap();
+
+        assert_eq!(glances.len(), 5);
+        for (id, asks) in ids.iter().zip([true, false, true, false]) {
+            let glance = glances
+                .iter()
+                .find(|glance| glance.conversation_id == Some(*id))
+                .expect("listed");
+            assert!(glance.running);
+            assert!(glance.turn_started_at.is_some());
+            let wait = glance.wait.as_ref().map(|wait| (wait.kind, wait.preview.as_str()));
+            assert_eq!(wait, asks.then_some(("source", "work")), "{id}");
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - hd/polish
   pull_request:
 
 env:

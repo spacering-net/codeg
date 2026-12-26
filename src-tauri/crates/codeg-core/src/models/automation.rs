@@ -1,4 +1,5 @@
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::AgentInstanceId;
 use serde::{Deserialize, Serialize};
 
 pub use crate::db::entities::automation::{IsolationMode, TriggerKind};
@@ -17,6 +18,9 @@ pub struct AutomationInfo {
     pub timezone: String,
     pub next_run_at: Option<DateTime<Utc>>,
     pub agent_type: String,
+    /// The source of `agent_type` fixed for its runs, `agent_type` itself for
+    /// the agent's own settings; `null` = picked by the rules at each run.
+    pub agent_instance: Option<AgentInstanceId>,
     pub root_folder_id: Option<i32>,
     pub isolation: IsolationMode,
     pub branch: Option<String>,
@@ -42,6 +46,9 @@ pub struct AutomationRunInfo {
     pub trigger: String,
     pub scheduled_for: Option<DateTime<Utc>>,
     pub started_at: Option<DateTime<Utc>>,
+    /// The run waits for a usage limit to reset until then, before it starts
+    /// or in the middle.
+    pub waits_until: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
     pub conversation_id: Option<i32>,
     pub worktree_folder_id: Option<i32>,
@@ -61,6 +68,11 @@ pub struct AutomationDraft {
     pub cron: Option<String>,
     pub timezone: String,
     pub agent_type: String,
+    /// The source of `agent_type` to fix (`<agent_type>@<slug>`, or the bare
+    /// `<agent_type>` for the agent's own settings); `null` or absent = by the
+    /// rules.
+    #[serde(default)]
+    pub agent_instance: Option<AgentInstanceId>,
     pub root_folder_id: Option<i32>,
     pub isolation: IsolationMode,
     pub branch: Option<String>,

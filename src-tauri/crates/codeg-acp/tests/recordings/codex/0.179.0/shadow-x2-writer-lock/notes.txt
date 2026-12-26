@@ -1,0 +1,8 @@
+holder resume ok
+S contender resume err {"code": -32600, "message": "thread 01a29868-e6ba-7cc2-95cc-fbf05faa6ab8 already has an active writer"}
+B0 second process resume err {"code": -32600, "message": "thread 01a29868-e6ba-7cc2-95cc-fbf05faa6ab8 already has an active writer"}
+lsof -U B0-holder ['codex   69493 <USER>    7u  unix 0x1ce09933fa86db23      0t0      ->0xa59e83a48d7fd0f4', 'codex   69493 <USER>    8u  unix 0xa59e83a48d7fd0f4      0t0      ->0x1ce09933fa86db23', 'codex   69493 <USER>    9u  unix 0x1ce09933fa86db23      0t0      ->0xa59e83a48d7fd0f4', 'codex   69493 <USER>   27u  unix 0xa807671f7da6c6dc      0t0      ->0xa5ab9e03efe5730d', 'codex   69493 <USER>   28u  unix 0xa5ab9e03efe5730d      0t0      ->0xa807671f7da6c6dc']
+lsof -U S-contender ['codex   69508 <USER>    7u  unix 0x2efc98064b75bd1d      0t0      ->0x7dcdcd1af9f1ffe', 'codex   69508 <USER>    8u  unix  0x7dcdcd1af9f1ffe      0t0      ->0x2efc98064b75bd1d', 'codex   69508 <USER>    9u  unix 0x2efc98064b75bd1d      0t0      ->0x7dcdcd1af9f1ffe', 'codex   69508 <USER>   31u  unix 0xcd2669253e580d44      0t0      ->0xe0febb0d120fb4a6', 'codex   69508 <USER>   32u  unix 0xe0febb0d120fb4a6      0t0      ->0xcd2669253e580d44']
+ipc dirs {'base': None, 'S': None}
+writer locks {'.coordination.lock': 'file', '01a29868-e6ba-7cc2-95cc-fbf05faa6ab8.lock': 'file'}
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-42-21-01a29868-e6ba-7cc2-95cc-fbf05faa6ab8.jsonl']

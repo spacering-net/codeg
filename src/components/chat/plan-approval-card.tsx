@@ -1,6 +1,6 @@
 "use client"
 
-import { useRef, useState } from "react"
+import { useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ListTodoIcon, Loader2 } from "lucide-react"
 
@@ -11,8 +11,19 @@ import {
   firstNonEmptyLine,
   useBlockingCardCollapse,
 } from "@/components/chat/blocking-card-collapse"
+import {
+  useRequestAnswer,
+  type RequestResponder,
+} from "@/components/chat/permission-dialog"
 import { cn } from "@/lib/utils"
 import { MessageResponse } from "@/components/ai-elements/message"
+import {
+  approvalView,
+  declineAnswer,
+  hasRejectOption,
+  optionAnswer,
+  type ApprovalRequest,
+} from "@/lib/permission-request"
 import type {
   PendingPlanApprovalState,
   PlanApprovalAnswer,
@@ -37,8 +48,9 @@ interface PlanApprovalCardProps {
  * the composer with Approve / Request-changes / Abandon actions (mirroring Grok's
  * own TUI approval bar). "Request changes" reveals a textarea for freeform
  * revision notes. Modeled on `AskQuestionCard`'s in-flight/disable pattern: on
- * success the backend's `plan_approval_resolved` clears `pendingPlanApproval` and
- * unmounts this card, so controls stay disabled rather than flashing back on.
+ * success the host drops the approval and unmounts this card, so controls stay
+ * disabled rather than flashing back on. An open plan request renders through
+ * {@link PlanRequestCard} instead.
  */
 export function PlanApprovalCard({
   approval,
@@ -183,6 +195,146 @@ export function PlanApprovalCard({
 
         {error && (
           <p className="text-xs text-destructive">{t("submitError")}</p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * An open plan approval (`subject: plan`): the plan above the agent's own
+ * options — each continuing in the mode it names, worded here where the agent
+ * gave it no words of its own — plus "Request changes",
+ * which declines with the revision notes as feedback. When the agent offers no
+ * rejection of its own, "Abandon" declines without any, so the card can always
+ * be declined. Locked once an answer is out, and for good once it went
+ * through: the card goes when the request is resolved or withdrawn.
+ */
+export function PlanRequestCard({
+  request,
+  onRespond,
+}: {
+  request: ApprovalRequest
+  onRespond: RequestResponder
+}) {
+  const t = useTranslations("Folder.chat.planApproval")
+  const view = useMemo(() => approvalView(request), [request])
+  const answer = useRequestAnswer(request.request_id, onRespond)
+  const [changesOpen, setChangesOpen] = useState(false)
+  const [feedback, setFeedback] = useState("")
+  const locked = answer.sending
+
+  const plan = (view.detail ?? "").trim()
+  const planLead = firstNonEmptyLine(plan, (line) =>
+    line.replace(/^[#>*\-\s]+/, "")
+  )
+  const collapse = useBlockingCardCollapse(request.request_id, { locked })
+
+  return (
+    <div
+      role="group"
+      aria-label={view.title || t("title")}
+      className={cn(
+        "w-full rounded-lg border border-border/60 bg-card/60",
+        collapse.collapsed ? "px-4 py-2.5" : "space-y-3 p-4"
+      )}
+    >
+      <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+        <ListTodoIcon className="size-4 shrink-0 text-muted-foreground" />
+        <span className="shrink-0">{t("title")}</span>
+        {collapse.collapsed && planLead ? (
+          <span className="min-w-0 truncate font-normal text-muted-foreground">
+            <span aria-hidden> · </span>
+            {planLead}
+          </span>
+        ) : null}
+        <BlockingCardCollapseButton collapse={collapse} className="ms-auto" />
+      </div>
+
+      <div
+        id={collapse.bodyId}
+        hidden={collapse.collapsed}
+        className="space-y-3"
+      >
+        {plan ? (
+          <div className="prose prose-sm max-h-80 max-w-none overflow-auto rounded-md border border-border/60 bg-muted/30 px-3.5 py-3 text-sm dark:prose-invert [&_ol]:list-inside [&_ul]:list-inside">
+            <MessageResponse>{plan}</MessageResponse>
+          </div>
+        ) : (
+          <p className="rounded-md border border-dashed border-border/60 px-3 py-4 text-sm text-muted-foreground">
+            {t("emptyPlan")}
+          </p>
+        )}
+
+        {changesOpen ? (
+          <div className="space-y-2">
+            <Textarea
+              value={feedback}
+              onChange={(e) => setFeedback(e.target.value)}
+              placeholder={t("feedbackPlaceholder")}
+              disabled={locked}
+              rows={3}
+              autoFocus
+            />
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={locked}
+                onClick={() => setChangesOpen(false)}
+              >
+                {t("cancel")}
+              </Button>
+              <Button
+                size="sm"
+                disabled={locked || !feedback.trim()}
+                onClick={() => answer.send(declineAnswer(feedback))}
+              >
+                {locked && <Loader2 className="size-3.5 animate-spin" />}
+                {t("sendChanges")}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            {view.options.map((option) => (
+              <Button
+                key={option.optionId}
+                size="sm"
+                variant={option.emphasized ? "default" : "outline"}
+                className="h-auto min-h-8 whitespace-normal break-words text-left"
+                title={option.description ?? undefined}
+                disabled={locked}
+                onClick={() => answer.send(optionAnswer(option.optionId))}
+              >
+                {option.label || t("approve")}
+              </Button>
+            ))}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={locked}
+              onClick={() => setChangesOpen(true)}
+            >
+              {t("requestChanges")}
+            </Button>
+            {!hasRejectOption(view) && (
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={locked}
+                onClick={() => answer.send(declineAnswer())}
+              >
+                {t("abandon")}
+              </Button>
+            )}
+          </div>
+        )}
+
+        {answer.state === "failed" && (
+          <p role="alert" className="text-xs text-destructive">
+            {t("submitError")}
+          </p>
         )}
       </div>
     </div>

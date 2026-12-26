@@ -25,6 +25,7 @@ use codeg_acp::web::event_bridge::EventEmitter;
 use codeg_extension::capability::HookEvent;
 use codeg_extension::hooks::ExtensionHooks;
 use codeg_extension::testing::FakeHooks;
+use codeg_protocol::agent::{AgentInstanceId, CredentialBinding, ResolvedLaunch};
 
 /// The tests share one installed bridge.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -53,6 +54,26 @@ fn unregistered_agent() -> AgentType {
     AgentType::custom("x1-unregistered-agent").expect("a valid custom agent id")
 }
 
+/// `agent`'s default instance and a launch of it with `env` set: no process
+/// is started for it here (see [`unregistered_agent`]).
+fn launch_of(
+    agent: AgentType,
+    env: BTreeMap<String, String>,
+) -> (AgentInstanceId, ResolvedLaunch) {
+    let instance = AgentInstanceId::default_for(agent);
+    let launch = ResolvedLaunch {
+        instance: instance.clone(),
+        program: PathBuf::new(),
+        args: Vec::new(),
+        env_set: env,
+        env_remove: Vec::new(),
+        home: BTreeMap::new(),
+        credential_binding: CredentialBinding::new("x1"),
+        provider_binding: None,
+    };
+    (instance, launch)
+}
+
 #[tokio::test]
 async fn ext_launch_session_hook_runs_once_per_real_launch_not_on_reuse() {
     let _serial = SERIAL.lock().await;
@@ -77,13 +98,14 @@ async fn ext_launch_session_hook_runs_once_per_real_launch_not_on_reuse() {
         .expect("the live connection");
     state.write().await.external_id = Some("sid-1".to_string());
     let before = session_opens();
+    let (instance, launch) = launch_of(agent, BTreeMap::new());
     let reused = manager
         .spawn_agent_with_outcome(
             LaunchPurpose::Session,
-            agent,
+            instance,
             Some(working_dir.clone()),
             Some("sid-1".to_string()),
-            BTreeMap::new(),
+            launch,
             "main".to_string(),
             EventEmitter::Noop,
             None,
@@ -99,13 +121,14 @@ async fn ext_launch_session_hook_runs_once_per_real_launch_not_on_reuse() {
     // before the agent is built (which fails here, with no process).
     for session_id in [None, Some("sid-2".to_string())] {
         let before = session_opens();
+        let (instance, launch) = launch_of(agent, BTreeMap::new());
         let launched = manager
             .spawn_agent(
                 LaunchPurpose::Session,
-                agent,
+                instance,
                 Some(working_dir.clone()),
                 session_id,
-                BTreeMap::new(),
+                launch,
                 "main".to_string(),
                 EventEmitter::Noop,
                 None,
@@ -127,19 +150,21 @@ async fn ext_launch_probe_and_one_shot_never_run_session_hooks() {
     let before = session_opens();
 
     // The settings probe (`probe_agent_options` spawns with `Probe`).
+    let (_, launch) = launch_of(agent, BTreeMap::new());
     let probed = manager
-        .probe_agent_options(agent, None, BTreeMap::new(), BTreeMap::new())
+        .probe_agent_options(None, launch, BTreeMap::new())
         .await;
     assert!(probed.is_err());
 
     // A one-shot launch (`one_shot::run` spawns with `OneShot`).
+    let (instance, launch) = launch_of(agent, BTreeMap::new());
     let one_shot = manager
         .spawn_agent(
             LaunchPurpose::OneShot,
-            agent,
+            instance,
             None,
             None,
-            BTreeMap::new(),
+            launch,
             codeg_acp::acp::one_shot::OWNER_LABEL.to_string(),
             EventEmitter::Noop,
             None,
@@ -165,8 +190,9 @@ async fn ext_launch_settings_probe_and_fingerprint_never_trigger_hooks() {
     let first = codeg_acp::commands::acp::fingerprint_config(AgentType::OpenClaw, &env);
     let second = codeg_acp::commands::acp::fingerprint_config(AgentType::OpenClaw, &env);
     assert_eq!(first, second);
+    let (_, launch) = launch_of(unregistered_agent(), env);
     let probed = ConnectionManager::new()
-        .probe_agent_options(unregistered_agent(), None, env, BTreeMap::new())
+        .probe_agent_options(None, launch, BTreeMap::new())
         .await;
     assert!(probed.is_err());
     assert_eq!(session_opens(), before);

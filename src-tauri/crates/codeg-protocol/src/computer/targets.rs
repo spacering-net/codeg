@@ -401,12 +401,6 @@ pub enum ActDenied {
     /// The screenshot the point came from cannot be mapped back to the
     /// window's pixels.
     NoPointing,
-    /// Keys held over a drag where the driver would drag without them.
-    DragModifiers,
-    /// Keys held over a double-click in a window, which the driver's
-    /// double-click does not hold (macOS and Linux refuse them, Windows
-    /// double-clicks without them).
-    DoubleClickModifiers,
     /// A key that is the desktop's own, which not even a grant on the whole
     /// application reaches.
     DesktopChord,
@@ -1703,9 +1697,6 @@ fn resolve(
             modifiers,
         } => {
             check_pointer_modifiers(*modifiers, scope)?;
-            if *count == 2 && !modifiers.is_empty() {
-                return Err(ActDenied::DoubleClickModifiers);
-            }
             WindowAction::Click {
                 at: resolve_target(entry, target)?,
                 button: *button,
@@ -1721,9 +1712,6 @@ fn resolve(
             duration_ms,
         } => {
             check_pointer_modifiers(*modifiers, scope)?;
-            if !super::keys::drag_carries_modifiers(*modifiers, Platform::current()) {
-                return Err(ActDenied::DragModifiers);
-            }
             WindowAction::Drag {
                 from: resolve_point(entry, from)?,
                 to: resolve_point(entry, to)?,
@@ -1878,9 +1866,6 @@ fn resolve_on_screen(
             duration_ms,
         } => {
             check_pointer_modifiers(*modifiers, GrantScope::Screen)?;
-            if !super::keys::drag_carries_modifiers(*modifiers, Platform::current()) {
-                return Err(ActDenied::DragModifiers);
-            }
             WindowAction::Drag {
                 from: point_in(mark, from)?,
                 to: point_in(mark, to)?,
@@ -2677,11 +2662,9 @@ mod tests {
         assert!(changed.is_empty());
     }
 
-    /// A double-click in a window holds no keys down: the driver's
-    /// double-click does not hold them, on macOS and Linux refusing them and
-    /// on Windows going without them. A single click holds them.
+    /// A double-click in a window holds keys down as a single one does.
     #[test]
-    fn a_double_click_in_a_window_holds_no_keys() {
+    fn a_double_click_in_a_window_holds_keys() {
         let table = TargetTable::new();
         let (id, _, capture) = shared_and_read(&table, GrantLevel::Control);
         let click = |count: u8, shift: bool| ComputerActRequest::Click {
@@ -2697,12 +2680,14 @@ mod tests {
                 ..Modifiers::default()
             },
         };
-        assert_eq!(
-            act(&table, &id, &click(2, true)),
-            Err(ActDenied::DoubleClickModifiers)
-        );
-        assert!(act(&table, &id, &click(2, false)).is_ok());
-        assert!(act(&table, &id, &click(1, true)).is_ok());
+        for (presses, held) in [(2, true), (2, false), (1, true)] {
+            match act(&table, &id, &click(presses, held)) {
+                Ok(WindowAction::Click {
+                    count, modifiers, ..
+                }) => assert_eq!((count, modifiers.shift), (presses, held)),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     /// Menus, the application's own shortcuts and Option over the pointer
@@ -3094,22 +3079,20 @@ mod tests {
             alt: true,
             ..Modifiers::default()
         };
-        if Platform::current() == Platform::Mac {
-            for allowed in [shift, command] {
-                match held(allowed) {
-                    Ok(WindowAction::Drag { modifiers, .. }) => assert_eq!(modifiers, allowed),
-                    other => panic!("{other:?}"),
-                }
-            }
-            assert_eq!(held(option), Err(ActDenied::ChordBeyond));
+        // Option on a Mac reaches the application's other windows; elsewhere
+        // the Windows / Super key is the desktop's.
+        let (own, beyond) = if Platform::current() == Platform::Mac {
+            (command, option)
         } else {
-            // The desktop's key is refused as a key; the rest because the
-            // driver would drag without them.
-            assert_eq!(held(command), Err(ActDenied::ChordBeyond));
-            for dropped in [shift, option] {
-                assert_eq!(held(dropped), Err(ActDenied::DragModifiers));
+            (option, command)
+        };
+        for allowed in [shift, own] {
+            match held(allowed) {
+                Ok(WindowAction::Drag { modifiers, .. }) => assert_eq!(modifiers, allowed),
+                other => panic!("{other:?}"),
             }
         }
+        assert_eq!(held(beyond), Err(ActDenied::ChordBeyond));
 
         let hold = |chord: Chord, target: Option<ElementTarget>| ComputerActRequest::HoldKey {
             target,

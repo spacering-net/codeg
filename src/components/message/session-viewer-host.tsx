@@ -106,7 +106,9 @@ export function SessionViewerHost({
           open={open}
           onOpenChange={setOpen}
           sessionId={request.sessionId}
+          conversationId={request.conversationId ?? null}
           agentType={request.agentType}
+          instance={request.instance}
           subagentType={request.subagentType}
           description={request.description}
           live={request.live}
@@ -153,7 +155,7 @@ function DelegationViewer({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const { identity, task, childConversationId, childConnectionId } =
+  const { identity, childConversationId, childConnectionId } =
     useDelegationCardModel(source)
 
   if (childConversationId == null) return null
@@ -165,7 +167,6 @@ function DelegationViewer({
       childConversationId={childConversationId}
       childConnectionId={childConnectionId}
       identity={identity}
-      kickoffTask={task}
     />
   )
 }

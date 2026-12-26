@@ -58,9 +58,22 @@ pub const HELPER_REQUIREMENT: Option<&str> = option_env!("CODEG_COMPUTER_HELPER_
 /// the helper is launched only as a Developer ID build of this team.
 pub const HELPER_TEAM_ID: Option<&str> = option_env!("CODEG_COMPUTER_TEAM_ID");
 
-/// The helper's signing identifier (its designated requirement names it too):
-/// on macOS, the bundle identifier of the helper app.
-pub const HELPER_SIGNING_ID: &str = "app.codeg.computer-helper";
+/// The desktop's helper: the bundle identifier of the helper app.
+pub const DESKTOP_HELPER_SIGNING_ID: &str = "app.codeg.computer-helper";
+
+/// The standalone server's helper, a bare executable signed under its file
+/// name. Not the desktop's identifier: macOS holds a grant to the identifier
+/// and the team, and codeg-server, which anything can start with a token of
+/// its own, must not reach what the person granted the desktop's helper.
+pub const SERVER_HELPER_SIGNING_ID: &str = "codeg-computer-helper";
+
+/// The signing identifier of the helper this build launches (its designated
+/// requirement names it too).
+pub const HELPER_SIGNING_ID: &str = if cfg!(feature = "tauri-runtime") {
+    DESKTOP_HELPER_SIGNING_ID
+} else {
+    SERVER_HELPER_SIGNING_ID
+};
 
 /// The helper's own app inside codeg's on macOS, in `Contents/Helpers/`. macOS
 /// charges an executable's permissions to the app bundle it sits in, so a
@@ -1605,7 +1618,7 @@ mod tests {
         };
         assert_eq!(
             value("CFBundleIdentifier").as_deref(),
-            Some(HELPER_SIGNING_ID)
+            Some(DESKTOP_HELPER_SIGNING_ID)
         );
         assert_eq!(
             value("CFBundleExecutable").as_deref(),

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   explicitEntrySearch,
+  levelAboveOf,
   mobileHref,
   parseMobileLocation,
   type MobileLocation,
@@ -194,5 +195,28 @@ describe("entry parameters", () => {
     expect(explicitEntrySearch("?tab=settings&v=settings&s=shortcuts")).toBe(
       "?tab=settings"
     )
+  })
+})
+
+describe("levelAboveOf", () => {
+  it.each([
+    ["claude_code/claude_code@work", "claude_code"],
+    ["claude_code", null],
+    ["claude_code/", "claude_code"],
+    ["/x", null],
+  ])("leads from %s to %s", (sub, above) => {
+    expect(levelAboveOf({ v: "settings", section: "agents", sub })).toEqual({
+      v: "settings",
+      section: "agents",
+      sub: above,
+    })
+  })
+
+  it("has none above a page's top or another screen", () => {
+    expect(
+      levelAboveOf({ v: "settings", section: "agents", sub: null })
+    ).toBeNull()
+    expect(levelAboveOf({ v: "conv", id: 7 })).toBeNull()
+    expect(levelAboveOf(null)).toBeNull()
   })
 })

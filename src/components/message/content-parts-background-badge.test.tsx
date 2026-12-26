@@ -6,13 +6,13 @@ import { describe, expect, it, vi } from "vitest"
 /**
  * codex-acp 1.10 moves a shell into the background and NEVER completes the tool
  * call that launched it — the turn ends `end_turn` with the card still
- * `in_progress`, and the process outlives the connection's idea of the turn. The
- * only thing that says so is a `tool_call_update` carrying nothing but the id
- * and `_meta.jetbrains.air.asyncTasks.backgrounded`, so the badge derived from
- * it is the difference between "running detached" and "apparently hung".
+ * `in_progress`, and the process outlives the connection's idea of the turn.
+ * The transcript says so with a `background_task` item naming the call as its
+ * `tool_call`, so the badge derived from it is the difference between
+ * "running detached" and "apparently hung".
  *
  * The badge is deliberately the SAME chip Claude's parsed launch notice gets:
- * one claim, two wire sources.
+ * one claim, two sources.
  */
 
 vi.mock("@/components/ai-elements/link-safety", () => ({
@@ -34,31 +34,71 @@ vi.mock("@/components/ai-elements/message", () => ({
 
 import { ContentPartsRenderer } from "./content-parts-renderer"
 import enMessages from "@/i18n/messages/en.json"
-import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
+import {
+  adaptTimelineTurn,
+  type AdaptedContentPart,
+} from "@/lib/adapters/ai-elements-adapter"
+import type { Item, ItemStatus, TurnSummary } from "@/lib/agent-contract"
+import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 
-/** The row's chip: `background`, or `background · #<task id>` when known. */
-const BADGE = enMessages.Folder.chat.activity.row.backgroundShort
+/** The row's chip with the task id: `background · #<task id>`. */
 const badgeWithId = (id: string) =>
   enMessages.Folder.chat.activity.row.background.replace("{id}", id)
 
-type AdaptedToolCallPart = Extract<AdaptedContentPart, { type: "tool-call" }>
+const TURN: TurnSummary = { turn_id: "t1", attempt: 1 }
+const CALL_ID = "exec-74096479-1a0d-4c6d-bbfa-ae10fce94da2"
 
-/** The live shape of codex's backgrounded `sleep 400`, merged as the reducer
- *  would: the opening `tool_call` plus the `_meta` from its lone update. */
+/** codex's backgrounded `sleep 400` as the transcript holds it: the call,
+ *  still in flight, and — when it was moved — the background task it left. */
 function codexBackgroundedExec(
-  meta: Record<string, unknown> | null
-): AdaptedToolCallPart {
-  return {
-    type: "tool-call",
-    toolCallId: "exec-74096479-1a0d-4c6d-bbfa-ae10fce94da2",
-    toolName: "bash",
-    displayTitle: "sleep 400",
-    input: JSON.stringify({ command: "sleep 400", cwd: "/tmp/work" }),
-    // Still in flight, and it stays that way — that is the whole problem.
-    state: "input-available",
-    toolStatus: "in_progress",
-    meta,
+  status: ItemStatus,
+  backgrounded: boolean
+): Item[] {
+  const items: Item[] = [
+    {
+      id: CALL_ID,
+      turn_id: "t1",
+      type: "tool_call",
+      // Still in flight, and it stays that way — that is the whole problem.
+      status,
+      name: "exec_command",
+      canonical: "shell",
+      title: "sleep 400",
+      input: { command: "sleep 400", cwd: "/tmp/work" },
+      ...(status === "completed" ? { output: "" } : {}),
+    },
+  ]
+  if (backgrounded) {
+    items.push({
+      id: "bg-1",
+      turn_id: "t1",
+      type: "background_task",
+      status: "in_progress",
+      task_id: "bg-1",
+      kind: "shell",
+      name: "sleep 400",
+      tool_call: CALL_ID,
+    })
   }
+  return items
+}
+
+/** The call's part, adapted the way the message list adapts the turn. */
+function partOf(items: Item[], live = true): AdaptedContentPart {
+  const view: TimelineTurnView = { key: "t1", turn: TURN, items, live }
+  const messages = adaptTimelineTurn(view, {
+    text: {
+      attachedResources: "Attached resources",
+      toolCallFailed: "Tool call failed",
+      pageHandoffName: () => "page",
+    },
+  })
+  const parts = messages.flatMap((message) => message.content)
+  const part = parts.find(
+    (p) => p.type === "tool-call" && p.toolCallId === CALL_ID
+  )
+  if (!part) throw new Error("no part for the call")
+  return part
 }
 
 function renderPart(part: AdaptedContentPart) {
@@ -69,67 +109,22 @@ function renderPart(part: AdaptedContentPart) {
   )
 }
 
-const AIR_BACKGROUNDED = {
-  jetbrains: { air: { asyncTasks: { backgrounded: true } } },
-}
-
-describe("command row — AIR backgrounded marker", () => {
+describe("command row — a call that left a background task", () => {
   it("badges a codex call that was moved to the background", () => {
-    renderPart(codexBackgroundedExec(AIR_BACKGROUNDED))
-    expect(screen.getByText(BADGE)).toBeInTheDocument()
+    renderPart(partOf(codexBackgroundedExec("in_progress", true)))
+    expect(screen.getByText(badgeWithId("bg-1"))).toBeInTheDocument()
   })
 
-  it("keeps the badge through COMPLETE_TURN promotion", () => {
-    // Promotion re-adapts the part with `isStreaming=false`, flipping `state` to
-    // `output-available` while the forwarded ACP status stays `in_progress`.
-    // The process is still running, so the badge must survive that flip — which
-    // a bare `state` check would not.
-    renderPart({
-      ...codexBackgroundedExec(AIR_BACKGROUNDED),
-      state: "output-available",
-      toolStatus: "in_progress",
-    })
-    expect(screen.getByText(BADGE)).toBeInTheDocument()
-  })
-
-  it("drops the badge once the call settles", () => {
-    // codex settles the launching call when the process finally exits (or a
-    // `_session/async_task/stop` lands: `status:"failed"`, exit -1). The reducer
-    // keeps the stored meta when an update carries none, so the stale marker can
-    // still be attached here — "Background" on a finished command would be a
-    // lie, and the strip has already dropped its row.
-    //
-    // Reached when the settle lands inside the turn, or after a detail reload;
-    // an out-of-turn settle is routed to `outOfTurnToolCalls` and never revises
-    // this part at all (pre-existing reducer behaviour, not the marker's),
-    // unless the user stopped the turn (`cancelledTurn`).
-    const { container } = renderPart({
-      ...codexBackgroundedExec(AIR_BACKGROUNDED),
-      state: "output-available",
-      toolStatus: "failed",
-      output: "",
-    })
-    expect(container.textContent).not.toMatch(/\bbackground\b/)
+  it("keeps the badge once the turn is no longer live", () => {
+    // The turn ended with the call still open: the process is still running,
+    // so the badge must survive the reply settling.
+    renderPart(partOf(codexBackgroundedExec("in_progress", true), false))
+    expect(screen.getByText(badgeWithId("bg-1"))).toBeInTheDocument()
   })
 
   it("leaves an ordinary in-flight command unbadged", () => {
-    const { container } = renderPart(codexBackgroundedExec(null))
-    expect(container.textContent).not.toMatch(/\bbackground\b/)
-  })
-
-  it("does not badge on the AIR session-failure block that shares the envelope", () => {
-    // `jetbrains.air` also carries `sessionFailure`. Matching the envelope
-    // rather than the `asyncTasks.backgrounded` leaf would badge every command
-    // in a turn that hit a rate limit.
     const { container } = renderPart(
-      codexBackgroundedExec({
-        jetbrains: {
-          air: {
-            version: 1,
-            sessionFailure: { id: "t:error", revision: 1, severity: "warning" },
-          },
-        },
-      })
+      partOf(codexBackgroundedExec("in_progress", false))
     )
     expect(container.textContent).not.toMatch(/\bbackground\b/)
   })
@@ -182,7 +177,6 @@ describe("command row — claude's parsed launch badge is unaffected", () => {
         "was not interrupted. Output is being written to: " +
         "/private/tmp/x/tasks/bj0x9uqsf.output. You will be notified when it " +
         "completes.\n```",
-      meta: AIR_BACKGROUNDED,
     })
     expect(screen.getByText(badgeWithId("bj0x9uqsf"))).toBeInTheDocument()
     expect(container.textContent).not.toContain("so that a message")

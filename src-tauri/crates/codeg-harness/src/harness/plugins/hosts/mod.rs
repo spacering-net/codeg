@@ -47,6 +47,9 @@ use super::switches::AdapterSwitches;
 
 /// How long one host command may take.
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a host may take to say its version, when detection doesn't know
+/// it: the plugin page waits for that.
+pub const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 /// How much of a command's stdout and stderr is kept, each.
 const OUTPUT_CAP: usize = 256 * 1024;
 /// How much of a command's error output goes into a [`Reason`]'s detail.
@@ -59,7 +62,7 @@ const DRAIN_WAIT: Duration = Duration::from_secs(2);
 /// `lock_held` and `io_error`).
 pub mod codes {
     // ── detect ───────────────────────────────────────────────────────────
-    /// Neither the host nor a wrapper that carries it is installed.
+    /// The host is not installed, or none of its copies may be used.
     pub const HOST_NOT_FOUND: &str = "plugin_host_not_found";
     /// The host is there, its version could not be read. `detail` says why.
     pub const HOST_VERSION_UNKNOWN: &str = "plugin_host_version_unknown";
@@ -266,32 +269,14 @@ impl HostEnv {
     }
 }
 
-/// How the host's commands are reached.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CliVia {
-    /// Through the ACP wrapper Codeg's sessions run, which carries its own
-    /// copy of the host (`claude-agent-acp --cli …`).
-    Wrapper,
-    /// The user's own installed CLI.
-    Native,
-}
-
-/// A host's command line: `program`, then `prefix`, then the command.
+/// The host's own CLI: the copy Codeg's sessions of the agent run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostCli {
     pub program: PathBuf,
-    pub prefix: Vec<String>,
-    pub via: CliVia,
 }
 
-impl HostCli {
-    fn args(&self, args: &[&str]) -> Vec<OsString> {
-        self.prefix
-            .iter()
-            .map(OsString::from)
-            .chain(args.iter().map(OsString::from))
-            .collect()
-    }
+fn os_args(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
 }
 
 /// What [`HostAdapter::detect`] found.

@@ -10,6 +10,7 @@ pub mod error;
 pub mod feedback;
 pub mod generation_paths;
 pub mod internal_bus;
+pub mod model_capacity;
 pub mod pending_permission;
 pub mod plan_approval;
 pub mod provider_models;

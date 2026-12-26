@@ -1,0 +1,8 @@
+{
+  "new_session": "in_order",
+  "when_out": "ask",
+  "once_back": "stay",
+  "background": {
+    "type": "as_new_sessions"
+  }
+}

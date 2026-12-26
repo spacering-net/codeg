@@ -16,6 +16,7 @@ import {
   codexEndpointCatalogPublished,
   codexEndpointCatalogStatus,
   codexFetchEndpointCatalog,
+  codexRefreshEndpointCatalog,
 } from "@/lib/api"
 import type {
   CodexCatalogStatus,
@@ -44,6 +45,13 @@ const OFFICIALS: CodexModelInfo[] = [
 const ENDPOINT: CodexCatalogEndpoint = {
   baseUrl: "https://relay.test/v1",
   keySource: { kind: "inline", apiKey: "sk-test" },
+}
+
+/** What a connection's model table asks with. */
+const OF_SOURCE: CodexCatalogEndpoint = {
+  ...ENDPOINT,
+  keySource: { kind: "provider", providerId: 7 },
+  source: "codex@relay",
 }
 
 function model(slug: string): CodexModelInfo {
@@ -216,25 +224,6 @@ describe("CodexModelListEditor — the provider's list", () => {
     expect(
       await screen.findByText("1 model · relay.test · 1 removed · as applied")
     ).toBeVisible()
-  })
-
-  it("says a bound provider manages the list, whatever its source", async () => {
-    renderEditor(
-      { customs: [] },
-      {
-        readOnly: true,
-        endpoint: {
-          ...ENDPOINT,
-          keySource: { kind: "provider", providerId: 7 },
-          managedBy: "Relay",
-        },
-      }
-    )
-    expect(await screen.findByText("Managed by provider “Relay”")).toBeVisible()
-    expect(screen.getByText("2 models · from codex")).toBeVisible()
-    expect(
-      screen.getByRole("radio", { name: "From the provider" })
-    ).toBeDisabled()
   })
 
   it("keeps the list URL folded until it is wanted", async () => {
@@ -424,64 +413,49 @@ describe("CodexModelListEditor — the provider's list", () => {
     ).toBeVisible()
   })
 
-  it("shows a bound provider's source without letting it be edited", async () => {
+  it("asks for the list of the connection it is opened for", async () => {
     vi.mocked(codexEndpointCatalogPublished).mockResolvedValue({
       catalog: view(),
       mismatch: null,
     })
     renderEditor(
       { customs: [], catalog: { format: "native" } },
-      {
-        readOnly: true,
-        endpoint: {
-          ...ENDPOINT,
-          keySource: { kind: "provider", providerId: 7 },
-          managedBy: "Relay",
-        },
-      }
+      { endpoint: OF_SOURCE }
     )
     expect(await screen.findByText("R2")).toBeVisible()
-    expect(screen.getByText(/Managed by provider “Relay”/)).toBeVisible()
-    expect(screen.queryByRole("button", { name: "Fetch models" })).toBeNull()
-    expect(screen.getByRole("radio", PROVIDER_RADIO)).toBeDisabled()
-    await waitFor(() =>
-      expect(codexEndpointCatalogPublished).toHaveBeenCalledWith({
-        baseUrl: "https://relay.test/v1",
-        catalogUrl: null,
-        keySource: { kind: "provider", providerId: 7 },
-        format: "native",
-      })
-    )
+    expect(codexEndpointCatalogPublished).toHaveBeenCalledWith({
+      baseUrl: "https://relay.test/v1",
+      catalogUrl: null,
+      keySource: { kind: "provider", providerId: 7 },
+      source: "codex@relay",
+      format: "native",
+    })
   })
 })
 
-function publishedFor(binding: string): CodexCatalogStatus {
-  return {
-    meta: {
-      version: 1,
-      intentHash: "h",
-      binding,
-      validatedBy: [],
-      counts: { total: 2, listed: 2, usable: 2 },
-      format: "native",
-      stale: false,
-      diff: { added: [], removed: [] },
-    },
-    source: null,
-    publishesCatalog: true,
-    refresh: { inProgress: false } as CodexCatalogStatus["refresh"],
-    refreshHours: 24,
-    pendingLocalChanges: false,
-    catalogUrlHint: false,
-    foreignProvider: null,
-    missingSelected: [],
-    newIds: [],
-    runtime: { version: "0.160.1", confirmed: true, adapterVersion: null },
-    fetchError: null,
-  }
+const PUBLISHED: CodexCatalogStatus = {
+  meta: {
+    version: 1,
+    intentHash: "h",
+    validatedBy: [],
+    counts: { total: 2, listed: 2, usable: 2 },
+    format: "native",
+    stale: false,
+    diff: { added: [], removed: [] },
+  },
+  source: { format: "native" },
+  publishesCatalog: true,
+  refresh: { inProgress: false } as CodexCatalogStatus["refresh"],
+  refreshHours: 24,
+  catalogUrlHint: false,
+  foreignProvider: null,
+  missingSelected: [],
+  newIds: [],
+  runtime: { version: "0.160.1", confirmed: true },
+  fetchError: null,
 }
 
-describe("CodexModelListEditor — a provider's dialog and what Codex runs", () => {
+describe("CodexModelListEditor: what is published", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(codexBundledCatalog).mockResolvedValue(OFFICIALS)
@@ -493,29 +467,29 @@ describe("CodexModelListEditor — a provider's dialog and what Codex runs", () 
       catalog: null,
       mismatch: "none",
     })
+    vi.mocked(codexEndpointCatalogStatus).mockResolvedValue(PUBLISHED)
+    vi.mocked(codexRefreshEndpointCatalog).mockResolvedValue(PUBLISHED)
   })
 
-  it("shows what is published while Codex is bound to the provider", async () => {
-    vi.mocked(codexEndpointCatalogStatus).mockResolvedValue(
-      publishedFor("provider:7")
-    )
+  it("shows and refreshes the connection's own list", async () => {
+    const user = userEvent.setup()
     renderEditor(
       { customs: [], catalog: { format: "native" } },
-      { endpoint: { ...ENDPOINT, statusBinding: "provider:7" } }
+      { endpoint: { ...OF_SOURCE, showStatus: true } }
     )
     expect(await screen.findByText("In use by Codex")).toBeVisible()
+    expect(codexEndpointCatalogStatus).toHaveBeenCalledWith("codex@relay")
+
+    await user.click(screen.getByRole("button", { name: "Refresh now" }))
+    expect(codexRefreshEndpointCatalog).toHaveBeenCalledWith("codex@relay")
   })
 
-  it("says nothing of another provider's published list", async () => {
-    vi.mocked(codexEndpointCatalogStatus).mockResolvedValue(
-      publishedFor("provider:8")
-    )
+  it("asks for nothing where the status isn't shown", async () => {
     renderEditor(
       { customs: [], catalog: { format: "native" } },
-      { endpoint: { ...ENDPOINT, statusBinding: "provider:7" } }
+      { endpoint: OF_SOURCE }
     )
-    await waitFor(() => expect(codexEndpointCatalogStatus).toHaveBeenCalled())
-    await new Promise((r) => setTimeout(r, 0))
-    expect(screen.queryByText("In use by Codex")).toBeNull()
+    await waitFor(() => expect(codexEndpointCatalogCached).toHaveBeenCalled())
+    expect(codexEndpointCatalogStatus).not.toHaveBeenCalled()
   })
 })

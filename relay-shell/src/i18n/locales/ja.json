@@ -38,6 +38,7 @@
   "pair.body": "コンピューターにはこの名前でこのデバイスが表示されます。いつでもコンピューターから削除できます。",
   "pair.deviceName": "デバイス名",
   "pair.submit": "接続",
+  "pair.openInApp": "Codeg アプリで開く",
   "connecting.title": "接続しています",
   "opening.title": "Codeg を開いています",
   "opening.loaded": "コンピューターから {size} 読み込みました",

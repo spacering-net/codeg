@@ -1,4 +1,14 @@
 pub use codeg_acp::commands::acp;
+pub use codeg_acp::commands::agent_auth;
+pub use codeg_acp::commands::agent_readiness;
+pub use codeg_acp::commands::agent_trust;
+pub use codeg_acp::commands::conversation_source;
+#[cfg(feature = "tauri-runtime")]
+pub use codeg_acp::commands::conversation_stop;
+pub use codeg_acp::commands::history_transcript;
+pub use codeg_acp::commands::onboarding;
+/// A live connection's transcript and answering its requests (both runtimes).
+pub use codeg_acp::commands::transcript;
 /// An agent's own skills on the Skills page and in the composer menus,
 /// through the skills engine (both runtimes).
 pub use codeg_harness::commands::agent_skills;
@@ -119,6 +129,7 @@ pub mod remote_proxy;
 pub mod remote_workspace;
 pub use codeg_harness::commands::science;
 pub mod session_info;
+pub use codeg_acp::commands::sources;
 /// The desktop's SRN account (`srn_*`). Desktop-only by design: the account
 /// belongs to this app, and no Web route exposes it.
 #[cfg(feature = "tauri-runtime")]

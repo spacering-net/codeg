@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent::AgentInstanceId;
 use crate::models::AgentType;
 
 /// Per-agent defaults applied when codeg-mcp spawns a subagent on behalf of a
@@ -35,6 +36,36 @@ pub struct AgentDelegationDefaults {
 impl AgentDelegationDefaults {
     pub fn is_empty(&self) -> bool {
         self.mode_id.is_none() && self.config_values.is_empty()
+    }
+}
+
+/// One agent's entry in the `delegation.agent_defaults` setting: the options a
+/// child of that agent starts with, and the source fixed for it when the call
+/// names the agent alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegationAgentDefaults {
+    /// A source of the agent (`<agent_type>@<slug>`, or the bare
+    /// `<agent_type>` for the agent's own settings); absent = picked by the
+    /// rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_instance: Option<AgentInstanceId>,
+    #[serde(flatten)]
+    pub options: AgentDelegationDefaults,
+}
+
+impl DelegationAgentDefaults {
+    pub fn is_empty(&self) -> bool {
+        self.agent_instance.is_none() && self.options.is_empty()
+    }
+}
+
+/// Options alone: by the rules.
+impl From<AgentDelegationDefaults> for DelegationAgentDefaults {
+    fn from(options: AgentDelegationDefaults) -> Self {
+        Self {
+            agent_instance: None,
+            options,
+        }
     }
 }
 
@@ -90,7 +121,10 @@ impl DelegationAssistant {
 /// name it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DelegationTarget {
-    Agent(AgentType),
+    /// An agent instance: `kind` (the kind's default instance — every
+    /// `agent_type` value from before instances) or `kind@slug` (an added
+    /// one).
+    Agent(AgentInstanceId),
     /// One of the owner's assistants, by uid (`bot`). Wins over everything
     /// else the call carries: the assistant decides which agent runs.
     Bot(String),
@@ -108,7 +142,8 @@ pub enum DelegationTargetError {
     /// `assistant_id` is present but not a positive 32-bit integer (or a
     /// string of digits). Carries the raw value, for the refusal message.
     InvalidAssistantId(String),
-    /// No `bot` or `assistant_id`, and `agent_type` is not an agent slug.
+    /// No `bot` or `assistant_id`, and `agent_type` is not an agent instance
+    /// id (`kind` or `kind@slug`): an unknown kind or a malformed slug.
     InvalidAgentType(String),
     /// Neither field is present.
     Missing,
@@ -123,7 +158,9 @@ pub enum DelegationTargetError {
 /// `bot` or `assistant_id` decides, valid or not: falling through would
 /// quietly run a call meant for an assistant on a bare agent. `assistant_id`
 /// may be an integer or a string of digits (some hosts stringify every
-/// argument).
+/// argument). `agent_type` names an agent instance: `kind` for the kind's
+/// default (so every value from before instances still parses as what it
+/// meant) or `kind@slug` for an added one, `custom:<id>` kinds included.
 pub fn delegation_target_from_args(
     args: &serde_json::Value,
 ) -> Result<DelegationTarget, DelegationTargetError> {
@@ -143,9 +180,10 @@ pub fn delegation_target_from_args(
     }
     match args.get("agent_type") {
         None | Some(serde_json::Value::Null) => Err(DelegationTargetError::Missing),
-        Some(serde_json::Value::String(raw)) => AgentType::from_wire(raw)
+        Some(serde_json::Value::String(raw)) => raw
+            .parse::<AgentInstanceId>()
             .map(DelegationTarget::Agent)
-            .ok_or_else(|| DelegationTargetError::InvalidAgentType(raw.clone())),
+            .map_err(|_| DelegationTargetError::InvalidAgentType(raw.clone())),
         Some(other) => Err(DelegationTargetError::InvalidAgentType(other.to_string())),
     }
 }
@@ -215,6 +253,13 @@ pub struct DelegationRequest {
     pub parent_conversation_id: i32,
     pub parent_tool_use_id: String,
     pub agent_type: AgentType,
+    /// The source of `agent_type` the call named, or the one fixed for its
+    /// assistant's work (the bare kind for the agent's own settings); `None`
+    /// when it named the agent alone — the broker then takes the one fixed in
+    /// that agent's delegation defaults, else one by the rules — or its
+    /// assistant's work has none fixed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_instance: Option<AgentInstanceId>,
     pub task: String,
     pub working_dir: Option<String>,
     /// The `working_dir` exactly as the LLM passed it in the
@@ -255,7 +300,11 @@ impl DelegationRequest {
                 Some(uid) => DelegationTarget::Bot(uid.clone()),
                 None => DelegationTarget::Assistant(a.id),
             },
-            None => DelegationTarget::Agent(self.agent_type),
+            None => DelegationTarget::Agent(
+                self.agent_instance
+                    .clone()
+                    .unwrap_or_else(|| AgentInstanceId::default_for(self.agent_type)),
+            ),
         }
     }
 }
@@ -609,15 +658,19 @@ mod target_tests {
         }
     }
 
+    fn default_of(kind: AgentType) -> DelegationTarget {
+        DelegationTarget::Agent(AgentInstanceId::default_for(kind))
+    }
+
     #[test]
     fn without_an_assistant_the_agent_type_decides() {
         assert_eq!(
             delegation_target_from_args(&json!({"agent_type": "codex", "assistant_id": null})),
-            Ok(DelegationTarget::Agent(AgentType::Codex))
+            Ok(default_of(AgentType::Codex))
         );
         assert_eq!(
             delegation_target_from_args(&json!({"agent_type": "custom:goose"})),
-            Ok(DelegationTarget::Agent(AgentType::custom("goose").unwrap()))
+            Ok(default_of(AgentType::custom("goose").unwrap()))
         );
         assert_eq!(
             delegation_target_from_args(&json!({"agent_type": "nope"})),
@@ -628,11 +681,134 @@ mod target_tests {
             Err(DelegationTargetError::Missing)
         );
     }
+
+    /// Every `agent_type` value from before instances is a plain kind, and it
+    /// still means what it meant: that kind's default instance.
+    #[test]
+    fn old_plain_values_parse_as_the_default_instance() {
+        for kind in crate::models::agent::BUILTIN_AGENT_TYPES {
+            let raw = kind.as_wire().into_owned();
+            let Ok(DelegationTarget::Agent(id)) =
+                delegation_target_from_args(&json!({ "agent_type": raw }))
+            else {
+                panic!("{raw} must parse as an agent");
+            };
+            assert!(id.is_default(), "{raw}");
+            assert_eq!(id.kind(), *kind, "{raw}");
+        }
+    }
+
+    #[test]
+    fn an_added_instance_round_trips() {
+        for raw in ["codex@work", "claude_code@personal-2", "custom:goose@alt"] {
+            let Ok(DelegationTarget::Agent(id)) =
+                delegation_target_from_args(&json!({ "agent_type": raw }))
+            else {
+                panic!("{raw} must parse as an agent");
+            };
+            assert!(!id.is_default(), "{raw}");
+            assert_eq!(id.to_string(), raw);
+        }
+        assert_eq!(
+            delegation_target_from_args(&json!({"agent_type": "codex@work"})),
+            Ok(DelegationTarget::Agent(
+                AgentInstanceId::new(AgentType::Codex, "work").unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn invalid_instance_forms_are_refused() {
+        for raw in [
+            "codex@",
+            "codex@Work",
+            "codex@-a",
+            "codex@a b",
+            "codex@a@b",
+            "nope@work",
+            "@work",
+            "custom:@alt",
+            "custom:../x@alt",
+        ] {
+            assert_eq!(
+                delegation_target_from_args(&json!({ "agent_type": raw })),
+                Err(DelegationTargetError::InvalidAgentType(raw.into())),
+                "{raw} must be refused"
+            );
+        }
+        // Not a string at all.
+        assert!(matches!(
+            delegation_target_from_args(&json!({"agent_type": 3})),
+            Err(DelegationTargetError::InvalidAgentType(_))
+        ));
+    }
+
+    fn request(agent_type: AgentType, agent_instance: Option<&str>) -> DelegationRequest {
+        DelegationRequest {
+            parent_connection_id: "p".into(),
+            parent_conversation_id: 1,
+            parent_tool_use_id: String::new(),
+            agent_type,
+            agent_instance: agent_instance.map(|raw| raw.parse().unwrap()),
+            task: "t".into(),
+            working_dir: None,
+            requested_working_dir: None,
+            external_handle: None,
+            assistant: None,
+            asked: None,
+        }
+    }
+
+    #[test]
+    fn a_request_targets_the_agent_or_the_source_it_named() {
+        let named = |raw: &str| DelegationTarget::Agent(raw.parse().unwrap());
+        let fixed = request(AgentType::Codex, Some("codex@work"));
+        assert_eq!(fixed.target(), named("codex@work"));
+        let alone = request(AgentType::Codex, None);
+        assert_eq!(alone.target(), named("codex"));
+        // Absent on the wire when none is named, read back when one is.
+        let wire = serde_json::to_value(&alone).unwrap();
+        assert!(wire.get("agent_instance").is_none());
+        let wire = serde_json::to_value(&fixed).unwrap();
+        assert_eq!(wire["agent_instance"], json!("codex@work"));
+        let back: DelegationRequest = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.agent_instance, fixed.agent_instance);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An entry of options alone names no source, and is written as it always
+    /// was.
+    #[test]
+    fn delegation_defaults_name_a_source_beside_the_options() {
+        let old = serde_json::json!({
+            "mode_id": "auto",
+            "config_values": { "model": "gpt-5.5" }
+        });
+        let read: DelegationAgentDefaults = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(read.agent_instance, None);
+        assert_eq!(read.options.mode_id.as_deref(), Some("auto"));
+        assert_eq!(serde_json::to_value(&read).unwrap(), old);
+
+        // The bare kind is a source too: the agent's own settings.
+        for source in ["codex@work", "codex"] {
+            let fixed = serde_json::json!({ "agent_instance": source });
+            let read: DelegationAgentDefaults = serde_json::from_value(fixed.clone()).unwrap();
+            assert!(read.options.is_empty());
+            assert!(!read.is_empty(), "a source alone is a default worth keeping");
+            assert_eq!(read.agent_instance, Some(source.parse().unwrap()));
+            assert_eq!(serde_json::to_value(&read).unwrap(), fixed);
+        }
+
+        assert!(DelegationAgentDefaults::default().is_empty());
+        assert!(serde_json::from_value::<DelegationAgentDefaults>(
+            serde_json::json!({ "agent_instance": "codex@No Slug" })
+        )
+        .is_err());
+    }
 
     /// The `code` strings ship to the parent LLM and to the status badge's
     /// i18n switch, and `from_err`'s comment declares them stable — so pin

@@ -161,10 +161,16 @@ export type ToolResultPart = Extract<
   { type: "tool-result" }
 >
 /** Answer-shaped parts that landed between steps: prose, a proposed plan, a
- *  turn error. They stay where they were written, as notes. */
+ *  turn error, a notice (one raised under a call), a move's line. They stay
+ *  where they were written, as notes. */
 export type NotePart = Extract<
   AdaptedContentPart,
-  { type: "text" } | { type: "proposed-plan" } | { type: "turn-error" }
+  | { type: "text" }
+  | { type: "proposed-plan" }
+  | { type: "turn-error" }
+  | { type: "notice" }
+  | { type: "segment-boundary" }
+  | { type: "continuation" }
 >
 
 export type ActivityStep =

@@ -317,6 +317,7 @@ async fn handle_acp_envelope(
         AcpEvent::ContentDelta {
             text,
             parent_tool_use_id,
+            ..
         } => {
             // Chat channels mirror the MAIN thread only: a Claude subagent's
             // parented transcript chunks belong to the Agent capsule, not the

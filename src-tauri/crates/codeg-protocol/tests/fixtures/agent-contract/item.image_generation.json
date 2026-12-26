@@ -1,0 +1,7 @@
+{
+  "id": "seg0:img:1",
+  "status": "completed",
+  "type": "image_generation",
+  "prompt": "a lighthouse at dusk",
+  "images": [{ "mime_type": "image/png", "data": "iVBORw0KGgo=" }]
+}

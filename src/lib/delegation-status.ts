@@ -716,11 +716,11 @@ export function buildDelegationTaskRows(
       // row, stacking identical duplicates of the same wait. It folds into its
       // task's row the moment an id or report arrives, and the settled transcript
       // (whose polls always carry the id) is unaffected. `isUnsettledToolCall`
-      // (not a bare live-state check) also covers an orphan promoted into
-      // `localTurns` at COMPLETE_TURN — output-available yet never settled — which
-      // would otherwise re-stack after the turn completes. A genuinely settled
-      // id-less report — a real interim note or terminal status — still gets its
-      // own row below.
+      // (not a bare live-state check) also covers an orphan its agent never
+      // closed — its item still `pending`/`in_progress` after the turn ended —
+      // which would otherwise re-stack after the turn completes. A genuinely
+      // settled id-less report — a real interim note or terminal status — still
+      // gets its own row below.
       if (
         taskId == null &&
         isUnsettledToolCall(poll) &&

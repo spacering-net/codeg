@@ -94,9 +94,6 @@ describe("SubAgentOverlay", () => {
     mockedHook.mockReset()
     mockedHook.mockImplementation((id: string) => ({
       binding: bindings[id],
-      detail: null,
-      loading: false,
-      error: null,
     }))
   })
 

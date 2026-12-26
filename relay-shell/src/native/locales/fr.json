@@ -7,6 +7,7 @@
   "list.empty.step2": "Scannez le code affiché, ou saisissez son adresse et son jeton d'accès.",
   "list.plaintext": "Non chiffré",
   "list.version": "Codeg {version}",
+  "list.privacy": "Politique de confidentialité",
   "list.more": "Plus d'options pour {name}",
   "list.rename": "Renommer",
   "list.remove": "Retirer",

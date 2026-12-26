@@ -40,6 +40,11 @@ pub struct Model {
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
     pub deleted_at: Option<DateTimeUtc>,
+    /// The instance of `agent_type` it runs on, when it is fixed to one
+    /// (`<agent_type>`, or `<agent_type>@<slug>`); `None` = picked by the
+    /// agent's rules at each start.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub agent_instance: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

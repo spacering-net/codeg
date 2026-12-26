@@ -12,6 +12,9 @@ vi.mock("sonner", () => ({
 vi.mock("@/contexts/acp-connections-context", () => ({
   useAcpActions: () => ({ connect: vi.fn() }),
 }))
+vi.mock("@/components/agents/use-agents-attention", () => ({
+  useAgentsAttention: () => null,
+}))
 vi.mock("@/lib/platform", () => ({ openUrl: vi.fn() }))
 vi.mock("@/lib/api", () => ({ openSettingsWindow: vi.fn() }))
 

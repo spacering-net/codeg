@@ -1,0 +1,82 @@
+{
+  "kind": "claude_code",
+  "protocol": "native_claude",
+  "command": "claude",
+  "install": [
+    {
+      "type": "managed_download",
+      "source": "https://downloads.claude.ai/claude-code-releases",
+      "integrity": "manifest_sha256",
+      "signing_key": "31DD DE24 DDFA B679 F42D 7BD2 BAA9 29FF 1A7E CACE"
+    }
+  ],
+  "floor_version": "2.1.280",
+  "tested_version": "2.1.358",
+  "update_command": "claude update",
+  "home_vars": [["CLAUDE_CONFIG_DIR"]],
+  "account_modes": ["separate_folder"],
+  "sign_in": ["browser", "paste_code", "terminal"],
+  "login": { "args": ["auth", "login"], "logout_args": ["auth", "logout"] },
+  "static_caps": {
+    "fork": "checkpoint",
+    "rewind": "files",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": true,
+    "async_tasks": true,
+    "prompt": { "image": true, "audio": false, "embedded_context": true },
+    "mcp_delivery": "wire",
+    "reads_own_mcp_config": true,
+    "own_titles": true,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": true,
+    "context_usage": "report",
+    "resumes_after_background_work": true,
+    "out_of_turn_activity": true
+  },
+  "settings_sections": [
+    "sources",
+    "defaults",
+    "instructions",
+    "mcp",
+    "trust",
+    "advanced"
+  ],
+  "featured": 1,
+  "own_entrypoints": {
+    "names": [
+      "cli",
+      "mcp",
+      "sdk-cli",
+      "sdk-ts",
+      "sdk-py",
+      "bench",
+      "claude-vscode",
+      "claude-code-github-action",
+      "local-agent",
+      "local_agent",
+      "claude-desktop",
+      "remote",
+      "remote_baku",
+      "remote_cowork",
+      "remote_trigger",
+      "remote_cowork_trigger",
+      "remote_aibo",
+      "remote_aibo_trigger",
+      "remote_desktop",
+      "remote_mobile",
+      "remote_projects",
+      "claude_in_slack",
+      "claude-in-slack",
+      "claude-in-teams",
+      "claude-desktop-3p",
+      "claude-security",
+      "ssh-remote",
+      "claude-coworker",
+      "claude-coworker-terminal"
+    ],
+    "prefixes": ["sdk", "remote", "claude-", "claude_", "local", "ssh-"]
+  },
+  "login_files": [".credentials.json"]
+}

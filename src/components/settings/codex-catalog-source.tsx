@@ -9,7 +9,7 @@ import {
   type ComponentProps,
 } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { AlertTriangle, ChevronRight, Info, RefreshCw } from "lucide-react"
+import { AlertTriangle, ChevronRight, RefreshCw } from "lucide-react"
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
@@ -31,6 +31,7 @@ import {
   parseCodexCatalogError,
   type CodexCatalogTranslator,
 } from "@/lib/codex-catalog-error"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import { subscribe } from "@/lib/platform"
 import type {
   CodexCatalogError,
@@ -53,16 +54,10 @@ export interface CodexCatalogEndpoint {
   baseUrl: string
   /** How the fetch authenticates; `null` while no key is known. */
   keySource: CodexKeySource | null
-  /** Show what is published and offer "Refresh now" (a saved panel, a bound
-   *  provider). */
+  /** The connection the list is for; absent: Codex's own settings. */
+  source?: AgentInstanceId
+  /** Show what is published for it and offer "Refresh now". */
   showStatus?: boolean
-  /** Show it only while it was published for this binding
-   *  (`provider:<id>`): a provider's dialog, while Codex is bound to it. */
-  statusBinding?: string
-  /** The bound provider's name: the source is shown, not edited. */
-  managedBy?: string | null
-  /** "Refresh now" / "Apply" published something. */
-  onPublished?: () => void
 }
 
 /** `base_url + "/models"`, joined on the path the way the backend derives
@@ -105,6 +100,7 @@ export function useCodexProviderList(
       baseUrl: endpoint.baseUrl.trim(),
       catalogUrl: source.url?.trim() || null,
       keySource: endpoint.keySource,
+      ...(endpoint.source ? { source: endpoint.source } : {}),
     }
   }, [endpoint, source])
   const key = request ? JSON.stringify(request) : ""
@@ -460,17 +456,13 @@ export function CodexProviderListSummary({
   )
 }
 
-/** What is published under codeg's CODEX_HOME, how its refreshes go, and
- *  "Refresh now". Reloads on its own when a background refresh publishes. */
+/** The list published for a connection (Codex's own settings without one),
+ *  how its refreshes go, and "Refresh now". Reloads on its own when a
+ *  background refresh publishes. */
 export function CodexCatalogStatusLine({
-  onPublished,
-  binding,
+  source,
 }: {
-  onPublished?: () => void
-  /** Show the status only while what is published was published for this
-   *  binding (`provider:<id>`): a provider's dialog says nothing about
-   *  another provider's list. */
-  binding?: string
+  source?: AgentInstanceId
 }) {
   const t = useTranslations("CodexModelEditor.catalogSource")
   const tt = t as unknown as CodexCatalogTranslator
@@ -481,32 +473,23 @@ export function CodexCatalogStatusLine({
     null
   )
 
-  // The latest callback, without re-subscribing whenever the parent renders.
-  const onPublishedRef = useRef(onPublished)
-  useEffect(() => {
-    onPublishedRef.current = onPublished
-  }, [onPublished])
-
   // Only the latest read lands: an earlier one answering late must not
   // overwrite a newer status (after "Refresh now", say).
   const loads = useRef(0)
   const load = useCallback(() => {
     const mine = ++loads.current
-    void codexEndpointCatalogStatus()
+    void codexEndpointCatalogStatus(source)
       .then((next) => {
         if (mine === loads.current) setStatus(next)
       })
       .catch(() => {})
-  }, [])
+  }, [source])
 
   useEffect(() => {
     load()
     let disposed = false
     let unsubscribe: (() => void) | undefined
-    void subscribe<unknown>(CODEX_CATALOG_REFRESHED_EVENT, () => {
-      load()
-      onPublishedRef.current?.()
-    })
+    void subscribe<unknown>(CODEX_CATALOG_REFRESHED_EVENT, load)
       .then((fn) => {
         if (disposed) fn()
         else unsubscribe = fn
@@ -522,11 +505,10 @@ export function CodexCatalogStatusLine({
     setRefreshing(true)
     setRefreshError(null)
     try {
-      const next = await codexRefreshEndpointCatalog()
+      const next = await codexRefreshEndpointCatalog(source)
       loads.current += 1
       setStatus(next)
       setRefreshError(next.fetchError)
-      onPublishedRef.current?.()
     } catch (e) {
       const parsed = parseCodexCatalogError(e)
       setRefreshError(
@@ -535,11 +517,10 @@ export function CodexCatalogStatusLine({
     } finally {
       setRefreshing(false)
     }
-  }, [])
+  }, [source])
 
   const meta = status?.meta ?? null
   if (!status || (!meta && !status.source)) return null
-  if (binding && meta?.binding !== binding) return null
   const lastError = refreshError ?? status.refresh.lastError
   const conflict = meta?.conflict ?? []
   const lines: { tone: "muted" | "warn" | "error"; text: string }[] = []
@@ -629,43 +610,24 @@ export function CodexCatalogStatusLine({
         <p className="text-2xs font-medium text-muted-foreground">
           {t("publishedTitle")}
         </p>
-        <div className="flex items-center gap-1">
-          {status.pendingLocalChanges && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={refreshing}
-              onClick={refresh}
-            >
-              {t("apply")}
-            </Button>
-          )}
-          {status.source && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={refreshing || status.refresh.inProgress}
-              onClick={refresh}
-            >
-              <RefreshCw
-                className={cn(
-                  (refreshing || status.refresh.inProgress) && "animate-spin"
-                )}
-              />
-              {t("refreshNow")}
-            </Button>
-          )}
-        </div>
+        {status.source && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={refreshing || status.refresh.inProgress}
+            onClick={refresh}
+          >
+            <RefreshCw
+              className={cn(
+                (refreshing || status.refresh.inProgress) && "animate-spin"
+              )}
+            />
+            {t("refreshNow")}
+          </Button>
+        )}
       </div>
       <div className="space-y-1 px-3 py-2">
-        {status.pendingLocalChanges && (
-          <p className="flex items-start gap-1 text-2xs text-amber-600 dark:text-amber-400">
-            <Info className="mt-0.5 h-3 w-3 shrink-0" />
-            {t("pendingLocalChanges")}
-          </p>
-        )}
         {lines.map((line, i) => (
           <p
             key={i}

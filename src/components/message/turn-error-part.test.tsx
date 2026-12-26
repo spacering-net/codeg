@@ -3,10 +3,8 @@ import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
-import {
-  adaptMessageTurn,
-  type AdaptedContentPart,
-} from "@/lib/adapters/ai-elements-adapter"
+import { type AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
+import { adaptLegacyTurn } from "@/lib/adapters/__fixtures__/legacy-turn"
 
 import { ContentPartsRenderer } from "./content-parts-renderer"
 import {
@@ -27,7 +25,7 @@ function group(parts: AdaptedContentPart[]): ResolvedMessageGroup {
 
 describe("a failed turn's line", () => {
   it("adapts a turn_error block into a turn-error part", () => {
-    const adapted = adaptMessageTurn(
+    const adapted = adaptLegacyTurn(
       {
         id: "turn-3",
         role: "system",

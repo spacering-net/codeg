@@ -82,6 +82,15 @@ export async function setSrnAccountAutoApprove(
   )
 }
 
+/** Reach this computer's relays through its network proxy settings, or
+ *  always directly. A change reconnects every relay at once. */
+export async function setRelayUseProxy(
+  enabled: boolean,
+  options?: CallOptions
+): Promise<RelayStatus> {
+  return getTransport().call("relay_set_use_proxy", { enabled }, options)
+}
+
 /** Check a self-hosted relay link (`https://relay.example.com/#key=crk_…`)
  *  and save it. Fails with an `AppCommandError` whose `detail` is an
  *  `OwnRelayProblem`. */

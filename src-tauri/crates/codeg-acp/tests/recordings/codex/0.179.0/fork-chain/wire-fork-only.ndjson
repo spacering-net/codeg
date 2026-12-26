@@ -1,0 +1,6 @@
+{"seq": 1, "ts_ms": 436, "dir": "c2a", "line": {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "codeg-live", "title": "Codeg live check", "version": "0.0.0"}, "capabilities": {"experimentalApi": true, "requestAttestation": false}}}}
+{"seq": 2, "ts_ms": 609, "dir": "a2c", "line": {"id": 1, "result": {"userAgent": "codeg-live/0.179.0 (Mac OS 27.2.1; arm64) xterm-256color (codeg-live; 0.0.0)", "codexHome": "/NDLIVE/home-h4-fork-only/codex-home", "platformFamily": "unix", "platformOs": "macos"}}}
+{"seq": 3, "ts_ms": 609, "dir": "a2c", "line": {"method": "remoteControl/status/changed", "params": {"status": "disabled", "serverName": "<HOSTNAME>", "installationId": "98f97897-c8b8-4c64-b2c5-34b932c0ac5a", "environmentId": null}, "emittedAtMs": 1797853433489}}
+{"seq": 4, "ts_ms": 609, "dir": "c2a", "line": {"method": "initialized"}}
+{"seq": 5, "ts_ms": 609, "dir": "c2a", "line": {"id": 2, "method": "thread/resume", "params": {"threadId": "01a29863-eb18-73d1-afae-1a1087c41339", "path": "/NDLIVE/home-h4-fork-only/codex-home/sessions/2026/12/21/rollout-2026-12-21T19-36-54-01a29863-eb18-73d1-afae-1a1087c41339.jsonl", "excludeTurns": true}}}
+{"seq": 6, "ts_ms": 615, "dir": "a2c", "line": {"error": {"code": -32600, "message": "invalid paginated history lineage for 01a29863-d733-7eb2-8df5-e2cb0054e462: missing source rollout"}, "id": 2}}

@@ -104,6 +104,7 @@ struct FakeLink {
     origin: String,
     /// The access key, for a self-hosted relay.
     key: Option<String>,
+    use_proxy: bool,
     events: UnboundedSender<LinkEvent>,
     calls: Mutex<Vec<Call>>,
     stopped: AtomicBool,
@@ -276,6 +277,7 @@ impl LinkFactory for FakeLinks {
             id: config.id,
             origin: config.origin,
             key,
+            use_proxy: config.use_proxy,
             events,
             calls: Mutex::new(Vec::new()),
             stopped: AtomicBool::new(false),
@@ -392,11 +394,19 @@ impl SrnPort for FakeSrn {
 struct FakeProbe {
     answer: Mutex<Result<(), OwnRelayProblem>>,
     probed: AtomicUsize,
+    /// Whether the last check went through the proxy.
+    use_proxy: AtomicBool,
 }
 
 #[async_trait]
 impl OwnRelayProbe for FakeProbe {
-    async fn probe(&self, _origin: &str, _key: &str) -> Result<(), OwnRelayProblem> {
+    async fn probe(
+        &self,
+        _origin: &str,
+        _key: &str,
+        use_proxy: bool,
+    ) -> Result<(), OwnRelayProblem> {
+        self.use_proxy.store(use_proxy, Ordering::SeqCst);
         self.probed.fetch_add(1, Ordering::SeqCst);
         *self.answer.lock().unwrap()
     }
@@ -596,6 +606,7 @@ async fn harness_with_secrets(
     let probe = Arc::new(FakeProbe {
         answer: Mutex::new(Ok(())),
         probed: AtomicUsize::new(0),
+        use_proxy: AtomicBool::new(false),
     });
     let app = Arc::new(FakeApp::default());
     let regions = Arc::new(FixedRegions::new(config));
@@ -1665,6 +1676,91 @@ async fn an_account_device_is_asked_for_without_a_code() {
     h.runtime.note_auto_approved("Pixel", &id);
     let notes = h.app.notes.lock().unwrap().clone();
     assert!(notes[1].1.starts_with("Allowed") && notes[1].1.contains("Pixel"));
+}
+
+#[tokio::test]
+async fn relays_are_reached_through_the_proxy_unless_the_person_says_directly() {
+    let h = harness().await;
+    assert!(h.runtime.status().use_proxy);
+    let (endpoint, own) = h.online_relay(10, true).await;
+    let srn = h.srn_online("cn").await;
+    let device = h.add_device("Phone").await;
+    let (_, tunnel) = h.ready_tunnel(&own, device.id);
+    let first = h.links.latest(&own);
+    assert!(first.use_proxy && srn.use_proxy);
+
+    // The same choice again changes nothing.
+    assert!(h.runtime.set_use_proxy(true).await.unwrap().use_proxy);
+    assert_eq!(h.links.count(&own), 1);
+    assert!(!first.stopped() && tunnel.closed().is_none());
+
+    // Directly: every relay reconnects that way at once.
+    let status = h.runtime.set_use_proxy(false).await.unwrap();
+    assert!(!status.use_proxy);
+    assert!(first.stopped() && srn.stopped());
+    assert!(tunnel.closed().is_some());
+    assert_eq!(h.links.count(&own), 2);
+    assert!(!h.links.latest(&own).use_proxy);
+    wait_until("the SpaceRing link", || h.links.count(SRN_LINK_ID) == 2).await;
+    assert!(!h.links.latest(SRN_LINK_ID).use_proxy);
+
+    // So do the check of a new relay and the latency probes.
+    let link = AccessKey::generate().relay_link("https://relay.two");
+    h.probe.use_proxy.store(true, Ordering::SeqCst);
+    let added = h.runtime.add_own(&link, None).await.unwrap();
+    assert!(!h.probe.use_proxy.load(Ordering::SeqCst));
+    assert!(!h.links.latest(&added.id).use_proxy);
+    h.runtime.measure_srn_regions().await.unwrap();
+    assert_eq!(*h.regions.measured_proxy.lock().unwrap(), vec![false]);
+
+    // Kept: a relay switched off and on again is still reached directly.
+    h.runtime.update_own(&own, None, Some(false)).await.unwrap();
+    h.switch_on(&own_link_id(endpoint)).await;
+    assert!(!h.links.latest(&own).use_proxy);
+}
+
+#[tokio::test]
+async fn a_secret_handed_to_a_phone_survives_its_relay_reconnecting() {
+    let h = harness().await;
+    let (_, own) = h.online_relay(10, true).await;
+    // No dialog open: armed for this phone alone.
+    h.runtime.bind_pairing("phone-key", "group").unwrap();
+    let gate = h.links.latest(&own).arms().pop().expect("armed");
+
+    h.runtime.set_use_proxy(false).await.unwrap();
+    let link = h.links.latest(&own);
+    assert!(link.arms().is_empty(), "a new link, not online yet");
+    link.online(10, true);
+    wait_until("armed again", || link.arms().last() == Some(&gate)).await;
+    assert!(h.runtime.status().pairing.is_none(), "shown to nobody");
+}
+
+#[tokio::test]
+async fn a_latency_measurement_goes_the_way_chosen_when_its_turn_comes() {
+    let h = harness().await;
+    let running = h.runtime.measuring.lock().await;
+    h.runtime.set_use_proxy(false).await.unwrap();
+    let queued = tokio::spawn({
+        let runtime = h.runtime.clone();
+        async move { runtime.measure_srn_regions().await.map(|_| ()) }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.runtime.set_use_proxy(true).await.unwrap();
+    drop(running);
+    queued.await.unwrap().unwrap();
+    assert_eq!(*h.regions.measured_proxy.lock().unwrap(), vec![true]);
+}
+
+#[tokio::test]
+async fn a_region_switch_cut_short_by_the_proxy_choice_counts_as_failed() {
+    let h = harness().await;
+    h.srn_online("cn").await;
+    h.runtime.set_srn_region("jp").await.unwrap();
+    let region = h.runtime.set_use_proxy(false).await.unwrap().srn_region;
+    assert_eq!(region.selected.as_deref(), Some("cn"));
+    assert!(region.switching.is_none());
+    let last = region.last_switch.expect("a switch result");
+    assert!(!last.ok && last.to == "jp");
 }
 
 #[tokio::test]

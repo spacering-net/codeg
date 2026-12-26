@@ -13,5 +13,8 @@
 
 /add
   ! Cache-Control
-  Content-Security-Policy: default-src 'none'; script-src 'sha256-WRr7gpnsk8E/SRgtLR81r+ucxZ0nSPSTguw0toSeLUI='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'sha256-1LXiB8cmSj2V+xvG/s/9fIyBn4nTCALY0qpQD7TbCIQ='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   Cache-Control: no-store
+
+/privacy
+  Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'

@@ -192,7 +192,10 @@ EXPOSE 3080
 # Not needed when CODEG_BRIDGE_HOST_PATTERN names the dev servers by hostname
 # instead: those answer on 3080, and no range has to be guessed in advance.
 EXPOSE 3081-3090
-VOLUME /data
+# /data is Codeg's own. The agents keep their sign-ins, settings and sessions in
+# the home directory (`~/.claude`, `~/.codex`, `~/.pi` …), which has to outlive
+# the container as well.
+VOLUME ["/data", "/root"]
 
 # Run under the built-in supervisor (PID 1) so an in-place upgrade can swap
 # the binary and have the worker relaunched without stopping the container.

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { DelegationBinding } from "@/contexts/delegation-context"
+import type { AgentRequest } from "@/lib/agent-contract"
 import type {
   AdaptedContentPart,
   AdaptedToolCallPart,
@@ -29,8 +30,10 @@ vi.mock("@/hooks/use-delegated-sub-session", () => ({
 }))
 
 // The row reads the live binding from the delegation hook (mocked above) and
-// whether the child is parked on a decision from the connections store.
-let mockChildConnection: unknown = undefined
+// whether the child is parked on a decision from its conversation's open
+// requests.
+let mockChildRequests: AgentRequest[] = []
+const NO_REQUESTS: AgentRequest[] = []
 
 vi.mock("@/contexts/acp-connections-context", async () => {
   const actual = await vi.importActual<
@@ -40,7 +43,7 @@ vi.mock("@/contexts/acp-connections-context", async () => {
     ...actual,
     useConnectionStore: () => ({
       subscribeKey: () => () => {},
-      getConnection: () => mockChildConnection,
+      getConnection: () => undefined,
       getConnectPending: () => undefined,
       getConnectError: () => undefined,
       getActiveKey: () => null,
@@ -48,6 +51,14 @@ vi.mock("@/contexts/acp-connections-context", async () => {
     }),
   }
 })
+
+vi.mock("@/stores/conversation-runtime/selectors", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/stores/conversation-runtime/selectors")
+  >()),
+  selectOpenRequests: (_state: unknown, conversationId: number) =>
+    conversationId === 99 ? mockChildRequests : NO_REQUESTS,
+}))
 
 // The session drawer pulls in the whole transcript stack; a sentinel exposing
 // which conversation it opened is all this file needs.
@@ -90,28 +101,22 @@ function bindingOf(overrides: Partial<DelegationBinding>): DelegationBinding {
 }
 
 function bind(binding: DelegationBinding | undefined) {
-  mockedHook.mockReturnValue({
-    binding,
-    detail: null,
-    loading: false,
-    error: null,
-  })
+  mockedHook.mockReturnValue({ binding })
 }
 
-/** A child connection, optionally parked on a decision. */
-function childConnWith(pending: Record<string, unknown>) {
-  return {
-    connectionId: "c1",
-    contextKey: "c1",
-    agentType: "codex",
-    status: "connected",
-    liveMessage: null,
-    pendingPermission: null,
-    pendingAskQuestion: null,
-    pendingPlanApproval: null,
-    isDelegationChild: true,
-    ...pending,
-  }
+const PERMISSION_REQUEST: AgentRequest = {
+  request_id: "req-9",
+  response_route: "live",
+  type: "approval",
+  subject: "tool",
+  title: "Run bash",
+  options: [
+    {
+      option_id: "approve",
+      label: "Approve",
+      intent: { action: "allow", scope: "once" },
+    },
+  ],
 }
 
 function delegation(
@@ -166,7 +171,7 @@ function expectOpens(conversationId: number) {
 
 beforeEach(() => {
   resetAssistantsStore()
-  mockChildConnection = undefined
+  mockChildRequests = NO_REQUESTS
   bind(undefined)
 })
 
@@ -377,13 +382,7 @@ describe("delegation row: while it works", () => {
   it("draws no skeleton while the child waits on the user", () => {
     // Nothing is loading: the sub-agent is stopped until the user answers.
     bind(bindingOf({ status: "running", task: "Run the checks." }))
-    mockChildConnection = childConnWith({
-      pendingPermission: {
-        request_id: "r1",
-        tool_call: { title: "Run bash", kind: "execute" },
-        options: [{ id: "approve", label: "Approve", kind: "allow_once" }],
-      },
-    })
+    mockChildRequests = [PERMISSION_REQUEST]
     renderRow(delegation())
     expect(within(row()).getByText("awaiting approval")).toBeInTheDocument()
     expect(skeleton()).toBeNull()
@@ -392,52 +391,53 @@ describe("delegation row: while it works", () => {
 
 describe("delegation row: a child waiting on the user", () => {
   // Parked is parked, whatever the decision: the backend's `blocked_on` and
-  // the status checks count all three, so the row must too.
-  it.each([
-    {
-      kind: "permission",
-      pending: {
-        pendingPermission: {
-          request_id: "req-9",
-          tool_call: { title: "Run bash", kind: "execute" },
-          options: [{ id: "approve", label: "Approve", kind: "allow_once" }],
-        },
-      },
-    },
+  // the status checks count every open request, so the row must too.
+  it.each<{ kind: string; request: AgentRequest }>([
+    { kind: "permission", request: PERMISSION_REQUEST },
     {
       kind: "question",
-      pending: {
-        pendingAskQuestion: {
-          question_id: "q-1",
-          questions: [
-            {
-              id: "q",
-              question: "Which DB?",
-              header: "DB",
-              multi_select: false,
-              options: [],
-            },
-          ],
-          created_at: "2026-10-18T00:00:00Z",
-        },
+      request: {
+        request_id: "q-1",
+        response_route: "live",
+        type: "question",
+        questions: [
+          {
+            id: "q",
+            question: "Which DB?",
+            header: "DB",
+            multi_select: false,
+            options: [],
+          },
+        ],
       },
     },
     {
       kind: "plan approval",
-      pending: {
-        pendingPlanApproval: {
-          approval_id: "plan-1",
-          tool_call_id: "tc-1",
-          plan_markdown: "1. migrate",
-          created_at: "2026-10-18T00:00:00Z",
-        },
+      request: {
+        request_id: "plan-1",
+        response_route: "live",
+        type: "approval",
+        subject: "plan",
+        title: "Plan",
+        detail: "1. migrate",
+        options: [],
+      },
+    },
+    {
+      kind: "form",
+      request: {
+        request_id: "form-1",
+        response_route: "live",
+        type: "form",
+        message: "Your details",
+        fields: [],
       },
     },
   ])(
     "says it is waiting when the child is parked on a $kind",
-    ({ pending }) => {
+    ({ request }) => {
       bind(bindingOf({ status: "running", task: "migrate" }))
-      mockChildConnection = childConnWith(pending)
+      mockChildRequests = [request]
       renderRow(delegation())
       expect(within(row()).getByText("awaiting approval")).toBeInTheDocument()
       expect(screen.queryByText("running")).not.toBeInTheDocument()

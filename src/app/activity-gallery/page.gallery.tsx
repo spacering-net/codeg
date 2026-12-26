@@ -4,7 +4,7 @@
  * Activity timeline gallery — a development page, built only with
  * CODEG_GALLERY=1 (see `pageExtensions` in next.config.ts).
  *
- * Renders fixture replies through the real pipeline (`adaptMessageTurn` →
+ * Renders fixture replies through the real pipeline (`adaptLegacyTurn` →
  * `CompletedTurnContent`), outside any workspace, so every step kind and state
  * can be looked at and screenshotted side by side: `?view=` picks a scenario
  * (default: all), `?lang=` sets the interface language.
@@ -45,7 +45,7 @@ import {
   StaticWorkspaceActionsProvider,
   type WorkspaceActionsValue,
 } from "@/contexts/workspace-context"
-import { adaptMessageTurn } from "@/lib/adapters/ai-elements-adapter"
+import { adaptLegacyTurn } from "@/lib/adapters/__fixtures__/legacy-turn"
 import {
   EMPTY_TOOL_APPROVALS,
   type ToolApprovalMap,
@@ -1242,7 +1242,7 @@ function AsyncTasksScenario() {
     [count]
   )
   const reply = useMemo(
-    () => adaptMessageTurn(MOCKUP_ASSISTANT_TURN, MOCKUP_ADAPTER_TEXT),
+    () => adaptLegacyTurn(MOCKUP_ASSISTANT_TURN, MOCKUP_ADAPTER_TEXT),
     []
   )
   const [roundOpen, setRoundOpen] = useState(false)
@@ -1299,7 +1299,7 @@ function AsyncTasksScenario() {
         </div>
       )}
       <LiveTurnStats
-        message={null}
+        turn={null}
         trailing={
           <LiveRunsChip
             runs={runs}
@@ -1385,7 +1385,7 @@ function navInsights() {
     )
   )
   const entries = buildMessageNavEntries({
-    earlierTurns: null,
+    earlier: null,
     earlierUserCount: 0,
     loadedTurns: NAV_TURNS,
     threadIndexByTurnId,
@@ -1394,7 +1394,7 @@ function navInsights() {
         [
           "nav-4",
           extractDelegationSources(
-            adaptMessageTurn(DELEGATION_TURN, MOCKUP_ADAPTER_TEXT).content
+            adaptLegacyTurn(DELEGATION_TURN, MOCKUP_ADAPTER_TEXT).content
           ),
         ],
       ]),
@@ -1564,7 +1564,7 @@ function ScenarioView({
   const [roundOpen, setRoundOpen] = useState(true)
   const adapted = useMemo(
     () =>
-      adaptMessageTurn(
+      adaptLegacyTurn(
         scenario.turn,
         MOCKUP_ADAPTER_TEXT,
         scenario.live ?? false,
@@ -1607,7 +1607,7 @@ function ScenarioView({
 export default function ActivityGalleryPage() {
   const view = params.get("view") ?? "all"
   const user = useMemo(
-    () => adaptMessageTurn(MOCKUP_USER_TURN, MOCKUP_ADAPTER_TEXT),
+    () => adaptLegacyTurn(MOCKUP_USER_TURN, MOCKUP_ADAPTER_TEXT),
     []
   )
   const scenarios =

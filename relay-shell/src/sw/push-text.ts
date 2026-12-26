@@ -19,6 +19,13 @@ export interface PushTexts {
   permissionRequestGeneric: string
   questionRequest: string
   questionRequestGeneric: string
+  /** A conversation stopped because `{source}` can't be used, and waits for
+   *  a choice of what to go on with. */
+  stopLimit: string
+  stopBalance: string
+  stopSignIn: string
+  stopUnusable: string
+  stopGeneric: string
   error: string
   errorGeneric: string
   /** The test push sent from the notification settings. */
@@ -36,6 +43,11 @@ export const PUSH_TEXTS: Record<Locale, PushTexts> = {
     permissionRequestGeneric: "An agent needs your permission",
     questionRequest: "{agent} is waiting for your answer",
     questionRequestGeneric: "An agent is waiting for your answer",
+    stopLimit: "{source} reached its usage limit. Choose how to go on",
+    stopBalance: "{source} has no balance left. Choose how to go on",
+    stopSignIn: "{source} needs you to sign in again",
+    stopUnusable: "{source} can’t be used right now. Choose how to go on",
+    stopGeneric: "A conversation stopped. Choose how to go on",
     error: "{agent} ran into an error",
     errorGeneric: "An agent ran into an error",
     test: "Push notifications are working",
@@ -49,6 +61,11 @@ export const PUSH_TEXTS: Record<Locale, PushTexts> = {
     permissionRequestGeneric: "智能体需要你授权",
     questionRequest: "{agent} 正在等你回答",
     questionRequestGeneric: "智能体正在等你回答",
+    stopLimit: "{source} 的额度用完了，等你选择怎么继续",
+    stopBalance: "{source} 余额不足，等你选择怎么继续",
+    stopSignIn: "{source} 需要重新登录才能继续",
+    stopUnusable: "{source} 现在用不了，等你选择怎么继续",
+    stopGeneric: "有个会话停下来了，等你选择怎么继续",
     error: "{agent} 遇到错误",
     errorGeneric: "智能体遇到错误",
     test: "推送通知工作正常",
@@ -62,6 +79,11 @@ export const PUSH_TEXTS: Record<Locale, PushTexts> = {
     permissionRequestGeneric: "代理需要你授權",
     questionRequest: "{agent} 正在等你回答",
     questionRequestGeneric: "代理正在等你回答",
+    stopLimit: "{source} 的額度用完了，等你選擇怎麼繼續",
+    stopBalance: "{source} 餘額不足，等你選擇怎麼繼續",
+    stopSignIn: "{source} 需要重新登入才能繼續",
+    stopUnusable: "{source} 現在無法使用，等你選擇怎麼繼續",
+    stopGeneric: "有個會話停下來了，等你選擇怎麼繼續",
     error: "{agent} 遇到錯誤",
     errorGeneric: "代理遇到錯誤",
     test: "推播通知運作正常",
@@ -75,6 +97,11 @@ export const PUSH_TEXTS: Record<Locale, PushTexts> = {
     permissionRequestGeneric: "エージェントが権限の許可を求めています",
     questionRequest: "{agent} が回答を待っています",
     questionRequestGeneric: "エージェントが回答を待っています",
+    stopLimit: "{source} の利用枠を使い切りました。続け方を選んでください",
+    stopBalance: "{source} の残高が足りません。続け方を選んでください",
+    stopSignIn: "{source} に再度サインインすると続けられます",
+    stopUnusable: "{source} は今使えません。続け方を選んでください",
+    stopGeneric: "会話が止まっています。続け方を選んでください",
     error: "{agent} でエラーが発生しました",
     errorGeneric: "エージェントでエラーが発生しました",
     test: "プッシュ通知は正常に動作しています",
@@ -88,6 +115,13 @@ export const PUSH_TEXTS: Record<Locale, PushTexts> = {
     permissionRequestGeneric: "에이전트가 권한 승인을 기다리고 있습니다",
     questionRequest: "{agent}이(가) 답변을 기다리고 있습니다",
     questionRequestGeneric: "에이전트가 답변을 기다리고 있습니다",
+    stopLimit:
+      "{source}의 사용 한도를 모두 사용했습니다. 이어갈 방법을 선택하세요",
+    stopBalance: "{source}의 잔액이 부족합니다. 이어갈 방법을 선택하세요",
+    stopSignIn: "{source}에 다시 로그인하면 이어갈 수 있습니다",
+    stopUnusable:
+      "지금은 {source}을(를) 사용할 수 없습니다. 이어갈 방법을 선택하세요",
+    stopGeneric: "대화가 멈췄습니다. 이어갈 방법을 선택하세요",
     error: "{agent}에서 오류가 발생했습니다",
     errorGeneric: "에이전트에서 오류가 발생했습니다",
     test: "푸시 알림이 정상적으로 작동합니다",
@@ -101,6 +135,11 @@ export const PUSH_TEXTS: Record<Locale, PushTexts> = {
     permissionRequestGeneric: "Un agente necesita tu permiso",
     questionRequest: "{agent} espera tu respuesta",
     questionRequestGeneric: "Un agente espera tu respuesta",
+    stopLimit: "{source} ha agotado su límite de uso. Elige cómo seguir",
+    stopBalance: "{source} se ha quedado sin saldo. Elige cómo seguir",
+    stopSignIn: "{source} necesita que vuelvas a iniciar sesión",
+    stopUnusable: "Ahora no se puede usar {source}. Elige cómo seguir",
+    stopGeneric: "Una conversación se ha detenido. Elige cómo seguir",
     error: "{agent} encontró un error",
     errorGeneric: "Un agente encontró un error",
     test: "Las notificaciones push funcionan",
@@ -114,6 +153,12 @@ export const PUSH_TEXTS: Record<Locale, PushTexts> = {
     permissionRequestGeneric: "Ein Agent benötigt deine Erlaubnis",
     questionRequest: "{agent} wartet auf deine Antwort",
     questionRequestGeneric: "Ein Agent wartet auf deine Antwort",
+    stopLimit:
+      "{source} hat das Nutzungslimit erreicht. Wähle, wie es weitergeht",
+    stopBalance: "{source} hat kein Guthaben mehr. Wähle, wie es weitergeht",
+    stopSignIn: "Bei {source} musst du dich neu anmelden",
+    stopUnusable: "{source} ist gerade nicht nutzbar. Wähle, wie es weitergeht",
+    stopGeneric: "Eine Unterhaltung wurde angehalten. Wähle, wie es weitergeht",
     error: "{agent} ist auf einen Fehler gestoßen",
     errorGeneric: "Ein Agent ist auf einen Fehler gestoßen",
     test: "Push-Benachrichtigungen funktionieren",
@@ -127,6 +172,13 @@ export const PUSH_TEXTS: Record<Locale, PushTexts> = {
     permissionRequestGeneric: "Un agent a besoin de votre autorisation",
     questionRequest: "{agent} attend votre réponse",
     questionRequestGeneric: "Un agent attend votre réponse",
+    stopLimit:
+      "{source} a atteint sa limite d’utilisation. Choisissez comment continuer",
+    stopBalance: "{source} n’a plus de solde. Choisissez comment continuer",
+    stopSignIn: "{source} demande une nouvelle connexion au compte",
+    stopUnusable:
+      "{source} est inutilisable pour le moment. Choisissez comment continuer",
+    stopGeneric: "Une conversation s’est arrêtée. Choisissez comment continuer",
     error: "{agent} a rencontré une erreur",
     errorGeneric: "Un agent a rencontré une erreur",
     test: "Les notifications push fonctionnent",
@@ -140,6 +192,11 @@ export const PUSH_TEXTS: Record<Locale, PushTexts> = {
     permissionRequestGeneric: "Um agente precisa da sua permissão",
     questionRequest: "{agent} está aguardando sua resposta",
     questionRequestGeneric: "Um agente está aguardando sua resposta",
+    stopLimit: "{source} atingiu o limite de uso. Escolha como continuar",
+    stopBalance: "{source} está sem saldo. Escolha como continuar",
+    stopSignIn: "{source} precisa que você entre novamente",
+    stopUnusable: "Não dá para usar {source} agora. Escolha como continuar",
+    stopGeneric: "Uma conversa parou. Escolha como continuar",
     error: "{agent} encontrou um erro",
     errorGeneric: "Um agente encontrou um erro",
     test: "As notificações push estão funcionando",
@@ -153,6 +210,11 @@ export const PUSH_TEXTS: Record<Locale, PushTexts> = {
     permissionRequestGeneric: "يحتاج أحد الوكلاء إلى إذنك",
     questionRequest: "{agent} ينتظر إجابتك",
     questionRequestGeneric: "ينتظر أحد الوكلاء إجابتك",
+    stopLimit: "بلغ {source} حد الاستخدام. اختر كيفية المتابعة",
+    stopBalance: "نفد رصيد {source}. اختر كيفية المتابعة",
+    stopSignIn: "يحتاج {source} إلى تسجيل الدخول من جديد",
+    stopUnusable: "يتعذّر استخدام {source} الآن. اختر كيفية المتابعة",
+    stopGeneric: "توقفت محادثة. اختر كيفية المتابعة",
     error: "واجه {agent} خطأً",
     errorGeneric: "واجه أحد الوكلاء خطأً",
     test: "إشعارات الدفع تعمل بشكل صحيح",

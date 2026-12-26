@@ -1,0 +1,27 @@
+{
+  "seq": 11,
+  "connection_id": "conn-1",
+  "type": "request.open",
+  "request": {
+    "request_id": "jsonrpc:41/approval:2",
+    "turn_id": "turn-1",
+    "item_id": "seg0:tool:call_9",
+    "response_route": "live",
+    "outlives_turn": true,
+    "type": "approval",
+    "subject": "tool",
+    "title": "Run npm test?",
+    "options": [
+      {
+        "option_id": "accept",
+        "label": "Yes",
+        "intent": { "action": "allow", "scope": "once" }
+      },
+      {
+        "option_id": "decline",
+        "label": "No",
+        "intent": { "action": "reject", "scope": "once" }
+      }
+    ]
+  }
+}

@@ -61,6 +61,7 @@ export const CollabAgentRow = memo(function CollabAgentRow({
     viewerHost,
     sessionOpen,
     setSessionOpen,
+    sessionInstance,
     openChildSession,
   } = useCollabAgentCall(part)
   // How the child runs belongs to its launch. The reconstructed `wait` on
@@ -212,6 +213,7 @@ export const CollabAgentRow = memo(function CollabAgentRow({
           onOpenChange={setSessionOpen}
           sessionId={childId}
           agentType={childAgent}
+          instance={sessionInstance}
           subagentType={null}
           description={null}
           live={isRunning}

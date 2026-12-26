@@ -1,0 +1,38 @@
+{
+  "kind": "kimi_code",
+  "protocol": "acp",
+  "command": "kimi",
+  "install": [
+    { "type": "npm", "package": "@moonshot-ai/kimi-code", "min_node": "24.15.0" }
+  ],
+  "tested_version": "2.11.0",
+  "home_vars": [["KIMI_CODE_HOME"]],
+  "account_modes": ["separate_folder"],
+  "sign_in": ["terminal"],
+  "login": { "args": ["login"] },
+  "static_caps": {
+    "fork": "tip",
+    "rewind": "none",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": true,
+    "async_tasks": true,
+    "prompt": { "image": true, "audio": true, "embedded_context": true },
+    "mcp_delivery": "wire",
+    "reads_own_mcp_config": true,
+    "own_titles": true,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": true,
+    "context_usage": "report",
+    "resumes_after_background_work": false,
+    "out_of_turn_activity": false
+  },
+  "settings_sections": [
+    "sources",
+    "defaults",
+    "instructions",
+    "mcp",
+    "advanced"
+  ]
+}

@@ -113,8 +113,9 @@ pub async fn voice_polish_prepare_core(
     db: &AppDatabase,
     manager: &ConnectionManager,
     data_dir: &Path,
+    folder_path: Option<&str>,
 ) -> Result<PolishPrepared, AppCommandError> {
-    Ok(voice_polish::prepare(db, manager, data_dir).await?)
+    Ok(voice_polish::prepare(db, manager, data_dir, folder_path).await?)
 }
 
 pub async fn voice_polish_core(request: PolishRequest) -> Result<Polished, AppCommandError> {
@@ -243,13 +244,14 @@ mod desktop {
         app: tauri::AppHandle,
         db: State<'_, AppDatabase>,
         manager: State<'_, ConnectionManager>,
+        folder_path: Option<String>,
     ) -> Result<PolishPrepared, AppCommandError> {
         use tauri::Manager;
         // The same data directory a session launch resolves (see `acp_connect`).
         let data_dir = crate::paths::resolve_effective_data_dir(
             &app.path().app_data_dir().unwrap_or_default(),
         );
-        voice_polish_prepare_core(&db, &manager, &data_dir).await
+        voice_polish_prepare_core(&db, &manager, &data_dir, folder_path.as_deref()).await
     }
 
     #[tauri::command]

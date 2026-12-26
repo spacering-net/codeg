@@ -361,6 +361,9 @@ export interface LauncherEnv {
   locale?: string
 }
 
+/** The app's privacy policy (`sites/codeg-app/public/privacy.html`). */
+export const PRIVACY_URL = "https://codeg.app/privacy"
+
 const EMPTY_VALUES: AddValues = { address: "", token: "", name: "" }
 
 export class Launcher {
@@ -1228,12 +1231,14 @@ export class Launcher {
   private renderList(menu: string | null): HTMLElement {
     const t = this.t
     const hosts = this.state?.hosts ?? []
-    const about = h("p", {
-      class: "about",
-      text: this.state
-        ? this.t("list.version", { version: this.state.version })
-        : "",
-    })
+    const about = h(
+      "p",
+      { class: "about" },
+      this.state ? t("list.version", { version: this.state.version }) : null,
+      this.state ? " · " : null,
+      // Leaving the app: the WebView hands links out to the system browser.
+      h("a", { text: t("list.privacy"), attrs: { href: PRIVACY_URL } })
+    )
     if (hosts.length === 0 && this.pending.length === 0) {
       return this.screen(
         this.card(

@@ -51,9 +51,8 @@ pub async fn update_model_provider(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<UpdateModelProviderParams>,
 ) -> Result<Json<mp_commands::UpdateModelProviderResult>, AppCommandError> {
-    let result = mp_commands::update_model_provider_and_refresh(
+    let result = mp_commands::update_model_provider_core(
         &state.db,
-        &state.connection_manager,
         &state.data_dir,
         params.input,
         &state.emitter,
@@ -66,8 +65,36 @@ pub async fn delete_model_provider(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<ModelProviderIdParams>,
 ) -> Result<Json<()>, AppCommandError> {
-    mp_commands::delete_model_provider_core(&state.db, params.id).await?;
+    mp_commands::delete_model_provider_core(&state.db, &state.data_dir, &state.emitter, params.id)
+        .await?;
     Ok(Json(()))
+}
+
+pub async fn model_provider_delete_impact(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<ModelProviderIdParams>,
+) -> Result<Json<mp_commands::ProviderDeleteImpact>, AppCommandError> {
+    mp_commands::model_provider_delete_impact_core(&state.db, &state.data_dir, params.id)
+        .await
+        .map(Json)
+}
+
+pub async fn model_provider_reveal_key(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<ModelProviderIdParams>,
+) -> Result<Json<String>, AppCommandError> {
+    mp_commands::model_provider_reveal_key_core(&state.db, params.id)
+        .await
+        .map(Json)
+}
+
+pub async fn model_provider_test(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<mp_commands::ModelProviderTestParams>,
+) -> Result<Json<mp_commands::ModelProviderTestResult>, AppCommandError> {
+    mp_commands::model_provider_test_core(&state.db, params)
+        .await
+        .map(Json)
 }
 
 #[derive(Deserialize)]

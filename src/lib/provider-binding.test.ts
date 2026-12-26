@@ -15,13 +15,14 @@ function provider(
 ): ModelProviderInfo {
   return {
     id,
+    uid: `u${id}`,
     name: `p${id}`,
-    api_key: "k",
-    api_key_masked: "",
+    has_key: true,
+    no_key: false,
     endpoints,
     models: [],
     preset_id: null,
-    bound_agents: [],
+    sources: [],
     created_at: "",
     updated_at: "",
   }
@@ -41,21 +42,36 @@ describe("provider binding table", () => {
   // `only_agents_that_talk_a_provider_format_take_one` pins the same set.
   it("lets exactly the agents that talk a provider format take one", () => {
     expect(
-      ["claude_code", "codex", "gemini", "antigravity", "deepseek"].every(
-        acceptsProvider
-      )
+      [
+        "claude_code",
+        "codex",
+        "gemini",
+        "antigravity",
+        "deepseek",
+        "open_code",
+        "pi",
+      ].every(acceptsProvider)
     ).toBe(true)
     expect(
-      ["open_code", "minimax_code", "cursor", "cline", "custom:x"].some(
-        acceptsProvider
-      )
+      ["minimax_code", "cursor", "cline", "custom:x"].some(acceptsProvider)
     ).toBe(false)
     expect(agentsTalking("anthropic_messages")).toEqual([
       "claude_code",
       "deepseek",
+      "open_code",
+      "pi",
     ])
-    expect(agentsTalking("gemini")).toEqual(["gemini", "antigravity"])
-    expect(agentsTalking("openai_chat")).toEqual(["antigravity"])
+    expect(agentsTalking("gemini")).toEqual([
+      "gemini",
+      "antigravity",
+      "open_code",
+      "pi",
+    ])
+    expect(agentsTalking("openai_chat")).toEqual([
+      "antigravity",
+      "open_code",
+      "pi",
+    ])
   })
 
   it("matches providers to an agent by the formats they serve", () => {

@@ -1,0 +1,19 @@
+{
+ "source": {
+  "01a29863-d733-7eb2-8df5-e2cb0054e462": 1,
+  "01a29863-eb18-73d1-afae-1a1087c41339": 2
+ },
+ "targets": {
+  "fork-only": {
+   "resume": {
+    "code": -32600,
+    "message": "invalid paginated history lineage for 01a29863-d733-7eb2-8df5-e2cb0054e462: missing source rollout"
+   },
+   "turns": null
+  },
+  "full-chain": {
+   "resume": "ok",
+   "turns": 1
+  }
+ }
+}

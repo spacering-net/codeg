@@ -9,7 +9,7 @@
 //! minimized, and on macOS which applications hidden — the helper asks the
 //! system itself: see `mark_out_of_sight`.)
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -627,8 +627,28 @@ pub(super) fn join_identified(windows: Vec<RawWindow>, stamps: Vec<Option<u64>>)
         .collect()
 }
 
+/// The window id the driver gave as `value`: a number, or — where a number
+/// would lose digits in some readers of JSON — the same in decimal, as text.
+pub(super) fn window_id(value: &Value) -> Option<u64> {
+    match value {
+        Value::String(digits) => digits.parse().ok(),
+        value => value.as_u64(),
+    }
+}
+
+/// macOS's window layers a person's windows are on: the normal one, and the
+/// modal panels' (`kCGModalPanelWindowLevel`) — an alert, an open or save
+/// panel run on its own.
+const WINDOW_LAYERS: [i64; 2] = [0, 8];
+
+/// What the driver lists as a window of an application and is none of its
+/// own: the badge macOS puts on a window being captured, and a tooltip or
+/// the like that passes.
+const NOT_WINDOWS: [&str; 2] = ["window_sharing_indicator", "passive_popup"];
+
 /// The windows in a `list_windows` answer that could be someone's window at
-/// all: the normal layer, with an area. Visible or not — whether a window is
+/// all: a layer windows are on ([`WINDOW_LAYERS`]), with an area, and not one
+/// of [`NOT_WINDOWS`]. Visible or not — whether a window is
 /// worth *showing* is codeg's call, made after it has matched the listing
 /// against the windows it has already named. A shared window whose
 /// application is hidden (⌘H) is off screen and still the same window, and a
@@ -639,7 +659,11 @@ pub(super) fn parse_windows(value: &Value) -> Result<Vec<RawWindow>, HelperError
     required_array("list_windows", value, "windows").map(|windows| {
             windows
                 .iter()
-                .filter(|w| w.get("layer").and_then(Value::as_i64).unwrap_or(0) == 0)
+                .filter(|w| {
+                    let layer = w.get("layer").and_then(Value::as_i64).unwrap_or(0);
+                    let kind = w.get("kind").and_then(Value::as_str).unwrap_or("");
+                    WINDOW_LAYERS.contains(&layer) && !NOT_WINDOWS.contains(&kind)
+                })
                 .filter_map(|w| {
                     let bounds = rect(w.get("bounds")?)?;
                     if bounds.is_empty() {
@@ -647,7 +671,7 @@ pub(super) fn parse_windows(value: &Value) -> Result<Vec<RawWindow>, HelperError
                     }
                     let pid = u32::try_from(w.get("pid")?.as_u64()?).ok()?;
                     Some(RawWindow {
-                        window_id: w.get("window_id")?.as_u64()?,
+                        window_id: window_id(w.get("window_id")?)?,
                         pid,
                         title: string(w, "title").unwrap_or_default(),
                         bounds,
@@ -744,15 +768,15 @@ fn unexplained(window: &RawWindow) -> bool {
 fn owners_to_ask(
     windows: &[RawWindow],
 ) -> (
-    std::collections::BTreeSet<u32>,
-    std::collections::BTreeSet<u32>,
+    BTreeSet<u32>,
+    BTreeSet<u32>,
 ) {
-    let listed: std::collections::BTreeSet<u32> = windows
+    let listed: BTreeSet<u32> = windows
         .iter()
         .filter(|w| unexplained(w))
         .map(|w| w.pid)
         .collect();
-    let showing: std::collections::BTreeSet<u32> = windows
+    let showing: BTreeSet<u32> = windows
         .iter()
         .filter(|w| w.on_screen)
         .map(|w| w.pid)
@@ -1242,7 +1266,7 @@ pub async fn snapshot(
         None => AppMenus::Withheld,
     };
     let (kept, withheld) = without_app_menus(tree, Dialect::current(), keep);
-    let redacted = redact_secrets(&kept);
+    let redacted = redact_secrets(&kept, &told_secrets(meta.get("elements")));
     let listed = meta.get("elements").map(|elements| {
         if Dialect::current() != Dialect::Mac {
             return elements.clone();
@@ -1317,8 +1341,8 @@ async fn protected_menu_titles(_pid: u32) -> Option<[String; 2]> {
 ///   heads exactly one tree line — an index that heads two (one of them
 ///   forged by a value) cannot be told apart, and is offered for neither;
 /// * an element is secret if ANY line carrying its index was judged secret,
-///   or its own role, label or value say so — a forged line can add secrecy,
-///   never take it away.
+///   or its own role, label or value say so, or the driver's facts of it do
+///   ([`told_secret`]) — a forged line can add secrecy, never take it away.
 ///
 /// Whether an element is in web content is the driver's own marker on it
 /// (`in_web_content`, macOS): a web area above it — the same judgment by
@@ -1345,6 +1369,7 @@ fn element_refs(
         let role = text("role");
         let own_lines = lines.get(&index).map(Vec::as_slice).unwrap_or(&[]);
         let secret = own_lines.iter().any(|n| n.secret)
+            || told_secret(element)
             || names_a_secret(&format!("{role} {}", text("label")))
             || is_masked(text("value"))
             // An index the tree cannot place is not trusted to be harmless.
@@ -1364,11 +1389,44 @@ fn element_refs(
                 paste: names_a_paste_control(role, text("label")),
                 web: element.get("in_web_content").and_then(Value::as_bool) == Some(true),
                 frame: element_frame(element),
+                shows_menu: shows_menu(element),
             },
         );
     }
     refs.sort_by_key(|r| r.offset);
     (refs, facts)
+}
+
+/// Whether the driver's own facts of an element call it a secret field: a
+/// password control on Windows, a secure text field's subrole on macOS.
+/// Neither is said in the tree as such.
+fn told_secret(element: &Value) -> bool {
+    element.get("is_password").and_then(Value::as_bool) == Some(true)
+        || element.get("subrole").and_then(Value::as_str) == Some("AXSecureTextField")
+}
+
+/// The indices of the elements the driver's facts call secret.
+fn told_secrets(elements: Option<&Value>) -> BTreeSet<u32> {
+    elements
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|element| told_secret(element))
+        .filter_map(|element| element.get("element_index")?.as_u64())
+        .filter_map(|index| u32::try_from(index).ok())
+        .collect()
+}
+
+/// Whether an element of a macOS window offers a menu of its own; `None`
+/// elsewhere: only macOS's roles begin with `AX`.
+fn shows_menu(element: &Value) -> Option<bool> {
+    let role = element.get("role").and_then(Value::as_str)?;
+    role.starts_with("AX").then(|| {
+        element
+            .get("actions")
+            .and_then(Value::as_array)
+            .is_some_and(|actions| actions.iter().any(|a| a == "AXShowMenu"))
+    })
 }
 
 /// Whether an element is a menu command or a button named for pasting: one
@@ -1760,10 +1818,18 @@ mod tests {
             {"window_id": 4, "pid": 6, "app_name": "B", "title": "",
              "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}, "is_on_screen": false,
              "on_current_space": true, "minimized": false, "layer": 0},
+            // An alert run on its own; the badge of a capture; an id past
+            // what a double holds, as the driver then writes it.
+            {"window_id": 5, "pid": 5, "app_name": "A", "title": "Save changes?",
+             "bounds": {"x": 0, "y": 0, "width": 260, "height": 150}, "is_on_screen": true, "layer": 8},
+            {"window_id": 6, "pid": 5, "app_name": "A", "title": "", "kind": "window_sharing_indicator",
+             "bounds": {"x": 0, "y": 0, "width": 66, "height": 20}, "is_on_screen": true, "layer": 0},
+            {"window_id": "9007199254740993", "pid": 7, "app_name": "C", "title": "",
+             "bounds": {"x": 0, "y": 0, "width": 100, "height": 100}, "is_on_screen": true, "layer": 0},
         ]}))
         .unwrap();
         let ids: Vec<u64> = windows.iter().map(|w| w.window_id).collect();
-        assert_eq!(ids, vec![1, 4]);
+        assert_eq!(ids, vec![1, 4, 5, 9007199254740993]);
         assert_eq!(windows[0].z_index, Some(2));
         assert_eq!(windows[0].app.name, "A");
         assert_eq!(windows[1].on_current_space, Some(true));
@@ -1995,7 +2061,7 @@ mod tests {
         // line that looks like element [1], and one like an element [9] the
         // driver never listed; [3] a button.
         let tree = "- [0] AXWindow \"Sign in\"\n  - [1] AXTextField \"Password\" = \"hunter2\"\n  - [2] AXTextArea \"Notes\" = \"see below\n  - [1] AXTextField \"Notes\"\n  - [9] AXButton \"Delete all\"\"\n  - [3] AXButton \"OK\"\n";
-        let redacted = redact_tree(tree, Dialect::Mac);
+        let redacted = redact_tree(tree, Dialect::Mac, &BTreeSet::new());
         let elements = json!([
             {"element_index": 0, "role": "AXWindow", "label": "Sign in"},
             {"element_index": 1, "role": "AXTextField", "label": "Password"},
@@ -2014,12 +2080,44 @@ mod tests {
         // A secret the driver's own label names is a secret whatever the
         // tree line said.
         let (_, facts) = element_refs(
-            &redact_tree("- [4] AXTextField = \"x\"\n", Dialect::Mac).nodes,
+            &redact_tree("- [4] AXTextField = \"x\"\n", Dialect::Mac, &BTreeSet::new()).nodes,
             Some(&json!([{"element_index": 4, "role": "AXTextField", "label": "Passcode"}])),
         );
         assert!(facts[&4].secret);
         // No structured list: nothing to offer.
         assert!(element_refs(&redacted.nodes, None).0.is_empty());
+    }
+
+    /// The driver's facts of an element say what its row does not: a macOS
+    /// secure field by its subrole, a Windows one by its own mark.
+    #[test]
+    fn a_secret_the_drivers_facts_name_is_one() {
+        let elements = json!([
+            {"element_index": 1, "role": "AXTextField", "label": "Kennung", "subrole": "AXSecureTextField"},
+            {"element_index": 2, "role": "Edit", "is_password": true},
+            {"element_index": 3, "role": "AXTextField", "subrole": "AXSearchField", "is_password": false},
+        ]);
+        assert_eq!(told_secrets(Some(&elements)), BTreeSet::from([1, 2]));
+        assert!(told_secrets(None).is_empty());
+        let (_, facts) = element_refs(&[], Some(&elements));
+        assert!(facts[&1].secret && facts[&2].secret && !facts[&3].secret);
+    }
+
+    /// Whether an element of a macOS window offers a menu is read off its
+    /// actions; an element of another platform's window says nothing.
+    #[test]
+    fn a_menu_is_offered_among_the_actions() {
+        for (element, offers) in [
+            (json!({"role": "AXRow", "actions": ["AXOpen"]}), Some(false)),
+            (
+                json!({"role": "AXLink", "actions": ["AXPress", "AXShowMenu"]}),
+                Some(true),
+            ),
+            (json!({"role": "AXGroup"}), Some(false)),
+            (json!({"role": "Edit", "actions": ["invoke"]}), None),
+        ] {
+            assert_eq!(shows_menu(&element), offers, "{element}");
+        }
     }
 
     /// An element is in web content when the driver marks it so, and only
@@ -2034,7 +2132,8 @@ mod tests {
             {"element_index": 2, "role": "AXTextField", "in_web_content": true},
             {"element_index": 3, "role": "AXButton", "label": "Close", "in_web_content": false},
         ]);
-        let (_, facts) = element_refs(&redact_tree(tree, Dialect::Mac).nodes, Some(&elements));
+        let nodes = redact_tree(tree, Dialect::Mac, &BTreeSet::new()).nodes;
+        let (_, facts) = element_refs(&nodes, Some(&elements));
         assert!(facts[&2].web);
         assert!(facts[&1].web);
         assert!(!facts[&3].web);

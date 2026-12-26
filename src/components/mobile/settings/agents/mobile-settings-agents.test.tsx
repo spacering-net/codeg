@@ -1,128 +1,100 @@
 /**
  * Settings → Agents on the phone: the desktop's page laid out a level at a
- * time — the agents, then one agent's details as a history entry of its
- * own — with their order changed in a mode of its own. The page stays one
- * instance throughout, so what it holds outlives drilling in and out.
+ * time — the agents, one agent's settings, one of its connections — each a
+ * history entry of its own. The page stays one instance throughout, so what
+ * it holds outlives going in and out.
  */
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
-import { useCallback, useState, type ElementType } from "react"
+import { useCallback, useState } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import enMessages from "@/i18n/messages/en.json"
-import { MobileUiProvider } from "@/contexts/mobile-ui-context"
+import { ready } from "@/components/agents/readiness-row/test-fixtures"
+import { agentInfo } from "@/components/settings/agents/page/test-fixtures"
+import { discardTexts } from "@/components/settings/agents/page/text-drafts"
 import {
-  acpDetectAgentLocalVersion,
-  acpGetAgentStatus,
-  acpListAgents,
-  acpPreflight,
-  acpReorderAgents,
-  listModelProviders,
-} from "@/lib/api"
-import type { AcpAgentInfo, AgentType } from "@/lib/types"
+  claude,
+  source,
+} from "@/components/settings/agents/sources/test-fixtures"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
+import enMessages from "@/i18n/messages/en.json"
+import { acpListAgents, acpPreflight } from "@/lib/api"
+import {
+  listAgentReadiness,
+  refreshAgentReadiness,
+} from "@/lib/api/agent-readiness"
+import { listSources } from "@/lib/api/sources"
+import type { AgentType } from "@/lib/types"
+import { resetSourcesForTest } from "@/stores/sources-store"
 
 import { MobileLayoutProvider, type MobileLayout } from "../../mobile-layout"
 import MobileSettingsAgents from "./mobile-settings-agents"
 
-vi.mock("@/lib/api", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>()
-  // Every function is stubbed so nothing here can reach the real transport;
-  // the calls the page makes that a test does not set up never settle.
-  return Object.fromEntries(
-    Object.entries(actual).map(([name, value]) => [
-      name,
-      typeof value === "function" ? vi.fn(() => new Promise(() => {})) : value,
-    ])
+vi.mock("@/lib/api", async (orig) =>
+  // A call a test doesn't set up never settles, and none reaches a backend.
+  Object.fromEntries(
+    Object.entries(await orig<Record<string, unknown>>()).map(
+      ([name, value]) => [
+        name,
+        typeof value === "function"
+          ? vi.fn(() => new Promise(() => {}))
+          : value,
+      ]
+    )
   )
-})
+)
+
 vi.mock("next/navigation", () => {
   const params = new URLSearchParams()
   return { useSearchParams: () => params }
 })
+
+vi.mock("@/lib/api/agent-readiness", () => ({
+  applyReadinessFix: vi.fn(() => new Promise(() => {})),
+  cancelAgentInstall: vi.fn(async () => {}),
+  listAgentReadiness: vi.fn(async () => []),
+  refreshAgentReadiness: vi.fn(async () => []),
+  subscribeAgentReadiness: vi.fn(() => () => {}),
+}))
+
+vi.mock("@/lib/api/sources", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/sources")>()),
+  getSourceEnv: vi.fn(() => new Promise(() => {})),
+  listSources: vi.fn(async () => []),
+  listUpgradeNotes: vi.fn(async () => []),
+}))
+
+vi.mock("@/lib/api/model-providers", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/model-providers")>()),
+  listModelProviders: vi.fn(async () => []),
+}))
+
+vi.mock("@/lib/platform", async (orig) => ({
+  ...(await orig<typeof import("@/lib/platform")>()),
+  subscribe: vi.fn(async () => () => {}),
+  onTransportReconnect: () => null,
+}))
+
 vi.mock("sonner", () => ({
-  toast: {
-    success: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    warning: vi.fn(),
-  },
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }))
 
-// jsdom does no layout, so motion never sees a dragged row pass another and a
-// real drag cannot be driven here. The real Reorder components still render
-// the list; these wrappers only hand the test the callbacks a drag fires.
-const drag = vi.hoisted(() => ({
-  values: [] as unknown[],
-  reorder: null as ((next: unknown[]) => void) | null,
-  drop: new Map<string, () => void>(),
+vi.mock("motion/react", async (orig) => ({
+  ...(await orig<typeof import("motion/react")>()),
+  ...(await import("@/components/settings/agents/page/test-motion"))
+    .motionStandIn,
 }))
-vi.mock("motion/react", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("motion/react")>()
-  const { createElement } = await import("react")
-  function Group(props: Record<string, unknown>) {
-    drag.values = props.values as unknown[]
-    drag.reorder = props.onReorder as (next: unknown[]) => void
-    return createElement(actual.Reorder.Group as ElementType, props)
-  }
-  function Item(props: Record<string, unknown>) {
-    drag.drop.set(
-      props["data-agent-type"] as string,
-      props.onDragEnd as () => void
-    )
-    return createElement(actual.Reorder.Item as ElementType, props)
-  }
-  return { ...actual, Reorder: { Group, Item } }
-})
 
-function agent(overrides: Partial<AcpAgentInfo>): AcpAgentInfo {
-  return {
-    agent_type: "gemini",
-    skills_capable: true,
-    registry_id: "gemini",
-    registry_version: "0.60.0",
-    supports_custom_version: true,
-    name: "Gemini CLI",
-    description: "",
-    available: true,
-    distribution_type: "npx",
-    is_acp_adapter: false,
-    custom_source: null,
-    enabled: true,
-    sort_order: 0,
-    installed_version: "0.60.0",
-    host_tools_agent_mode: false,
-    env: {},
-    config_json: null,
-    config_file_path: null,
-    codex_auth_json: null,
-    cline_secrets_json: null,
-    codex_config_toml: null,
-    codex_model_catalog: null,
-    codex_sandbox_settings: null,
-    grok_config_toml: null,
-    grok_settings: null,
-    hermes_config_yaml: null,
-    cursor_cli_config_json: null,
-    cursor_settings: null,
-    model_provider_id: null,
-    icon_url: null,
-    ...overrides,
-  }
-}
-
-const GEMINI = agent({})
-const GROK = agent({
-  agent_type: "grok",
-  registry_id: "grok-build",
-  registry_version: "1.0.41",
-  name: "Grok",
+const CLAUDE = agentInfo({ agent_type: "claude_code", name: "Claude Code" })
+const GEMINI = agentInfo({
+  agent_type: "gemini",
+  name: "Gemini CLI",
   sort_order: 1,
-  installed_version: "1.0.41",
+  system_instructions_file_path: "/home/test/.gemini/GEMINI.md",
+  system_instructions_content: "# As stored",
 })
-
-// Testing Library folds the placeholder's line break into a space.
-const ENV_PLACEHOLDER = /KEY1=VALUE1/
+const GROK = agentInfo({ agent_type: "grok", name: "Grok", sort_order: 2 })
 
 /** The Settings screen's part: the page's `sub` over a history of them,
  *  shown so a test can read it. */
@@ -158,7 +130,7 @@ function renderPage(
   layout: MobileLayout = "compact"
 ) {
   return render(
-    <NextIntlClientProvider locale="en" messages={enMessages}>
+    <NextIntlClientProvider locale="en" messages={enMessages} timeZone="UTC">
       <MobileUiProvider>
         <MobileLayoutProvider layout={layout}>
           <Screen initial={initial} />
@@ -168,218 +140,153 @@ function renderPage(
   )
 }
 
-function entries(): (string | null)[] {
-  return JSON.parse(screen.getByTestId("entries").textContent ?? "[]")
-}
+const entries = (): (string | null)[] =>
+  JSON.parse(screen.getByTestId("entries").textContent ?? "[]")
 
-function rowOrder() {
-  return Array.from(document.querySelectorAll("[data-agent-type]"), (element) =>
-    element.getAttribute("data-agent-type")
-  )
-}
-
-/** Reports a new order the way a drag does each time a row passes another. */
-function dragTo(order: AgentType[]) {
-  const reorder = drag.reorder
-  if (!reorder) throw new Error("the agent list is not rendered")
-  const byType = new Map(
-    (drag.values as AcpAgentInfo[]).map((value) => [value.agent_type, value])
-  )
-  act(() => reorder(order.map((agentType) => byType.get(agentType))))
-}
-
-/** Ends the drag, which saves the new order. */
-async function drop(agentType: AgentType) {
-  const onDragEnd = drag.drop.get(agentType)
-  if (!onDragEnd) throw new Error(`no list row for ${agentType}`)
-  await act(async () => {
-    onDragEnd()
-  })
-}
+/** An agent's row; the settings of one never show it. */
+const row = (name: string) =>
+  screen.findByRole("button", { name, expanded: false })
+const title = (name: string) => screen.findByRole("heading", { level: 1, name })
+const press = (name: string | RegExp) =>
+  userEvent.click(screen.getByRole("button", { name }))
+const openTab = (name: string) =>
+  userEvent.click(screen.getByRole("tab", { name }))
 
 beforeEach(() => {
-  // Reset, not just clear: a test's mockResolvedValue/mockImplementation must
-  // not reach the next one — resetting puts every stubbed api function back
-  // on its never-settling stub.
   vi.resetAllMocks()
-  drag.values = []
-  drag.reorder = null
-  drag.drop.clear()
+  resetSourcesForTest()
+  discardTexts()
   vi.spyOn(console, "warn").mockImplementation(() => {})
-  vi.mocked(acpListAgents).mockResolvedValue([GEMINI, GROK])
-  vi.mocked(listModelProviders).mockResolvedValue([])
+  vi.mocked(acpListAgents).mockResolvedValue([CLAUDE, GEMINI, GROK])
+  vi.mocked(listAgentReadiness).mockResolvedValue([
+    ready("claude_code"),
+    ready("claude_code@work"),
+    ready("claude_code@home"),
+    ready("gemini"),
+    ready("grok"),
+  ])
+  vi.mocked(listSources).mockResolvedValue([
+    claude([
+      source("claude_code@work", { name: "Work" }),
+      source("claude_code@home", { name: "Home" }),
+    ]),
+  ])
 })
 
-afterEach(() => {
-  vi.restoreAllMocks()
-})
+afterEach(() => vi.restoreAllMocks())
 
-describe("MobileSettingsAgents", () => {
-  it("opens an agent's details and comes back to the list with its draft and checks", async () => {
-    vi.mocked(acpPreflight).mockImplementation(async (agentType) => ({
-      agent_type: agentType,
-      agent_name: "",
-      passed: false,
-      checks: [
-        {
-          check_id: "probe",
-          label: "Probe check",
-          status: "warn",
-          message: "Something to look at.",
-          fixes: [],
-        },
-      ],
-      adapter: null,
-    }))
-    vi.mocked(acpDetectAgentLocalVersion).mockResolvedValue(null)
-    vi.mocked(acpGetAgentStatus).mockImplementation(async (agentType) => ({
-      agent_type: agentType,
-      available: true,
-      enabled: true,
-      installed_version: null,
-      is_acp_adapter: false,
-    }))
-    const user = userEvent.setup()
+describe("the agents", () => {
+  it("are the page's own rows, under a bar with what its toolbar does", async () => {
     renderPage()
+    await row("Claude Code")
+    expect(await title("Agents")).toBeInTheDocument()
+    expect(screen.getByRole("switch", { name: "Turn on Grok" })).toBeChecked()
+    expect(acpPreflight).not.toHaveBeenCalled()
 
-    // The list: a row per agent, its checks' summary on its badge.
-    await screen.findByRole("button", { name: "Gemini CLI" })
-    expect(screen.getByRole("heading", { name: "Agents" })).toBeTruthy()
-    await waitFor(() => expect(screen.getAllByText("WARN")).toHaveLength(2))
-    expect(acpPreflight).toHaveBeenCalledTimes(2)
-    // No handles outside "Edit order".
+    await press("Re-detect all")
+    expect(refreshAgentReadiness).toHaveBeenCalledWith(undefined)
     expect(
-      screen.queryByRole("button", { name: "Drag to reorder Gemini CLI" })
-    ).toBeNull()
+      screen.getByRole("button", { name: "Add custom agent" })
+    ).toBeEnabled()
+    // The guided setup is a window of the desktop's.
+    expect(screen.queryByRole("button", { name: "Set up agents" })).toBeNull()
+  })
 
-    // In: the details are an entry of their own.
-    await user.click(screen.getByRole("button", { name: "Gemini CLI" }))
+  it("open on a screen of their own, and back keeps what was typed", async () => {
+    renderPage()
+    await userEvent.click(await row("Gemini CLI"))
     expect(entries()).toEqual([null, "gemini"])
-    expect(
-      screen.getByRole("heading", { level: 3, name: "Gemini CLI" })
-    ).toBeTruthy()
-    expect(screen.getByText("Probe check")).toBeTruthy()
-    fireEvent.change(screen.getByPlaceholderText(ENV_PLACEHOLDER), {
-      target: { value: "FOO=bar" },
-    })
+    expect(await title("Gemini CLI")).toBeInTheDocument()
+    await openTab("Instructions")
+    const field = () => screen.getByLabelText("System Instructions")
+    fireEvent.change(field(), { target: { value: "# Typed" } })
 
-    // Out, and in again: the edit and the checks are where they were.
-    await user.click(screen.getByRole("button", { name: "Back" }))
+    // Nothing is lost by going back, so nothing is asked.
+    await press("Back")
+    expect(screen.queryByRole("alertdialog")).toBeNull()
     expect(entries()).toEqual([null])
-    expect(screen.getByRole("button", { name: "Edit order" })).toBeTruthy()
-    await user.click(screen.getByRole("button", { name: "Gemini CLI" }))
-    const env = screen.getByPlaceholderText(ENV_PLACEHOLDER)
-    expect(env).toHaveProperty("value", "FOO=bar")
-    expect(screen.getByText("Probe check")).toBeTruthy()
-    expect(acpPreflight).toHaveBeenCalledTimes(2)
+    await userEvent.click(await row("Gemini CLI"))
+    await openTab("Instructions")
+    expect(field()).toHaveValue("# Typed")
+    // One page all along: it was read and checked once.
     expect(acpListAgents).toHaveBeenCalledTimes(1)
+    expect(acpPreflight).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("a connection", () => {
+  it("opens over the agent's settings, which stay under it", async () => {
+    renderPage("claude_code")
+    await userEvent.click(await screen.findByRole("button", { name: /^Work/ }))
+    expect(entries()).toEqual(["claude_code", "claude_code/claude_code@work"])
+    expect(await title("Work")).toBeInTheDocument()
+    expect(await screen.findByLabelText("Name")).toHaveValue("Work")
+    const settings = screen.getByRole("heading", {
+      level: 2,
+      name: "Claude Code",
+    })
+    expect(settings.closest("[inert]")).not.toBeNull()
+
+    // The connection's own, drawn after the settings'.
+    const [back] = screen.getAllByRole("button", { name: "Back" }).slice(-1)
+    await userEvent.click(back)
+    expect(entries()).toEqual(["claude_code"])
+    expect(screen.queryByLabelText("Name")).toBeNull()
+    expect(settings).toBeInTheDocument()
+    expect(settings.closest("[inert]")).toBeNull()
   })
 
-  it("checks an agent again from its row", async () => {
-    vi.mocked(acpPreflight).mockImplementation(async (agentType) => ({
-      agent_type: agentType,
-      agent_name: "",
-      passed: true,
-      checks: [],
-      adapter: null,
-    }))
-    vi.mocked(acpDetectAgentLocalVersion).mockResolvedValue(null)
-    vi.mocked(acpGetAgentStatus).mockImplementation(async (agentType) => ({
-      agent_type: agentType,
-      available: true,
-      enabled: true,
-      installed_version: null,
-      is_acp_adapter: false,
-    }))
-    const user = userEvent.setup()
-    renderPage()
-    await screen.findByRole("button", { name: "Grok" })
-    const recheck = screen.getByRole("button", { name: "Refresh check Grok" })
-    // Its button waits for the round under way.
-    await waitFor(() => expect(recheck).toHaveProperty("disabled", false))
-    expect(acpPreflight).toHaveBeenCalledTimes(2)
+  it("is opened by an address, which falls back to the agent for one that is gone", async () => {
+    const first = renderPage("claude_code/claude_code@home")
+    expect(await title("Home")).toBeInTheDocument()
+    first.unmount()
 
-    await user.click(recheck)
-    expect(acpPreflight).toHaveBeenCalledTimes(3)
-    expect(acpPreflight).toHaveBeenLastCalledWith("grok", true)
-    // Checking an agent is not opening it.
-    expect(entries()).toEqual([null])
+    renderPage("claude_code/claude_code@gone")
+    await waitFor(() => expect(entries()).toEqual(["claude_code"]))
+    expect(await title("Claude Code")).toBeInTheDocument()
   })
+})
 
-  it("changes the order in its own mode, where a tap opens nothing", async () => {
-    vi.mocked(acpReorderAgents).mockResolvedValue(undefined)
-    const user = userEvent.setup()
-    renderPage()
-    await screen.findByRole("button", { name: "Gemini CLI" })
-
-    await user.click(screen.getByRole("button", { name: "Edit order" }))
-    expect(
-      screen.getByRole("button", { name: "Drag to reorder Gemini CLI" })
-    ).toBeTruthy()
-    // Neither adding an agent nor opening one while the order is edited.
-    expect(
-      screen.queryByRole("button", { name: "Add custom agent" })
-    ).toBeNull()
-    await user.click(screen.getByRole("button", { name: "Grok" }))
-    expect(entries()).toEqual([null])
-
-    dragTo(["grok", "gemini"])
-    expect(rowOrder()).toEqual(["grok", "gemini"])
-    await drop("gemini")
-    await waitFor(() =>
-      expect(acpReorderAgents).toHaveBeenCalledWith(["grok", "gemini"])
-    )
-    // The handles come back once the order is saved.
-    await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: "Drag to reorder Gemini CLI" })
-      ).toHaveProperty("disabled", false)
-    )
-
-    await user.click(screen.getByRole("button", { name: "Done" }))
-    expect(
-      screen.queryByRole("button", { name: "Drag to reorder Gemini CLI" })
-    ).toBeNull()
-    expect(rowOrder()).toEqual(["grok", "gemini"])
-    await user.click(screen.getByRole("button", { name: "Grok" }))
-    expect(entries()).toEqual([null, "grok"])
-  })
-
-  it("opens the details an address names, and falls back to the list for an agent it does not know", async () => {
+describe("an address", () => {
+  it("opens an agent, and the list for one there isn't", async () => {
     const first = renderPage("grok")
-    expect(
-      await screen.findByRole("heading", { level: 3, name: "Grok" })
-    ).toBeTruthy()
-    expect(screen.getByRole("heading", { level: 1, name: "Grok" })).toBeTruthy()
+    expect(await title("Grok")).toBeInTheDocument()
+    expect(entries()).toEqual(["grok"])
     first.unmount()
 
     renderPage("nope")
     await waitFor(() => expect(entries()).toEqual([null]))
-    expect(screen.getByRole("button", { name: "Edit order" })).toBeTruthy()
+    expect(await row("Grok")).toBeInTheDocument()
   })
+})
 
-  it("keeps the list beside the details on a wide screen", async () => {
-    const user = userEvent.setup()
+describe("on a wide screen", () => {
+  const rowOf = (agentType: AgentType) =>
+    document.querySelector<HTMLElement>(
+      `[data-agent-type="${agentType}"] [data-row-name]`
+    )!
+
+  it("the settings are beside the agents, one entry for all of them", async () => {
     renderPage(null, "wide")
-    await screen.findByText("Agent List")
-    expect(
-      screen.getByText(enMessages.MobileAgentSettings.chooseAgent)
-    ).toBeTruthy()
-
-    const row = (agentType: AgentType) => {
-      const element = document.querySelector<HTMLElement>(
-        `[data-agent-type="${agentType}"]`
-      )
-      if (!element) throw new Error(`no list row for ${agentType}`)
-      return element
-    }
-    await user.click(row("grok"))
+    await userEvent.click(await row("Grok"))
     expect(entries()).toEqual([null, "grok"])
-    // Another agent beside the list swaps the entry rather than adding one.
-    await user.click(row("gemini"))
-    expect(entries()).toEqual([null, "gemini"])
     expect(
-      await screen.findByRole("heading", { level: 3, name: "Gemini CLI" })
-    ).toBeTruthy()
+      await screen.findByRole("heading", { level: 2, name: "Grok" })
+    ).toBeInTheDocument()
+
+    await userEvent.click(rowOf("claude_code"))
+    expect(entries()).toEqual([null, "claude_code"])
+    // A connection opens under its row there.
+    await userEvent.click(await screen.findByRole("button", { name: /^Work/ }))
+    expect(entries()).toEqual([null, "claude_code/claude_code@work"])
+    expect(await screen.findByLabelText("Name")).toHaveValue("Work")
+    expect(await title("Agents")).toBeInTheDocument()
+
+    // A second press on the open agent closes its settings.
+    await userEvent.click(rowOf("claude_code"))
+    expect(entries()).toEqual([null, null])
+    expect(
+      screen.queryByRole("heading", { level: 2, name: "Claude Code" })
+    ).toBeNull()
   })
 })

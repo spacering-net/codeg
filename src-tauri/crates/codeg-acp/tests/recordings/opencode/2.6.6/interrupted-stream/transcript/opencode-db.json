@@ -1,0 +1,369 @@
+{
+ "session_v2": [
+  {
+   "id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "parent_id": null,
+   "fork_session_id": null,
+   "fork_boundary": null,
+   "directory": "/NDLIVE/ws/interrupted-stream",
+   "title": "Numbers one to two hundred",
+   "version": "2.6.6",
+   "agent": null,
+   "model": {
+    "id": "gpt-5.6-sol",
+    "providerID": "gw",
+    "variant": "high"
+   },
+   "time_created": 1797858728850,
+   "time_updated": 1797858741964
+  }
+ ],
+ "session_message": [
+  {
+   "id": "msg_298bb1b9a001mlltSfQpsLzLkD",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "type": "model-switched",
+   "seq": 1,
+   "time_created": 1797858728858,
+   "time_updated": 1797858728858,
+   "data": {
+    "time": {
+     "created": 1797858728858
+    },
+    "model": {
+     "id": "gpt-5.6-sol",
+     "providerID": "gw",
+     "variant": "high"
+    }
+   }
+  },
+  {
+   "id": "msg_298bb1b9d001xLrmfA9lztGvuM",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "type": "user",
+   "seq": 5,
+   "time_created": 1797858728902,
+   "time_updated": 1797858728903,
+   "data": {
+    "time": {
+     "created": 1797858728902
+    },
+    "text": "Write the numbers from one to two hundred in English words, separated by commas. No other text.",
+    "files": []
+   }
+  },
+  {
+   "id": "msg_298bb1bce001CXeufCwjTOkCbi",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "type": "assistant",
+   "seq": 6,
+   "time_created": 1797858728912,
+   "time_updated": 1797858734714,
+   "data": {
+    "time": {
+     "created": 1797858728912,
+     "firstToken": 1797858733610,
+     "streamed": 1797858734701,
+     "completed": 1797858734713
+    },
+    "agent": "build",
+    "model": {
+     "id": "gpt-5.6-sol",
+     "providerID": "gw",
+     "variant": "high"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "error",
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    }
+   }
+  },
+  {
+   "id": "msg_298bb327b00157MN6fepi07BwM",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "type": "idle",
+   "seq": 16,
+   "time_created": 1797858734715,
+   "time_updated": 1797858734715,
+   "data": {
+    "time": {
+     "created": 1797858734715
+    },
+    "outcome": "interrupted"
+   }
+  },
+  {
+   "id": "msg_298bb327e001dt9vluFZjeYjUr",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "type": "user",
+   "seq": 19,
+   "time_created": 1797858734726,
+   "time_updated": 1797858734726,
+   "data": {
+    "time": {
+     "created": 1797858734726
+    },
+    "text": "Run this exact shell command with your shell tool and report its output: sleep 25; echo finished",
+    "files": []
+   }
+  },
+  {
+   "id": "msg_298bb3288001LHpC9rqdJsHVFH",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "type": "assistant",
+   "seq": 20,
+   "time_created": 1797858734731,
+   "time_updated": 1797858739832,
+   "data": {
+    "time": {
+     "created": 1797858734731,
+     "firstToken": 1797858737504,
+     "streamed": 1797858738355,
+     "completed": 1797858739831
+    },
+    "agent": "build",
+    "model": {
+     "id": "gpt-5.6-sol",
+     "providerID": "gw",
+     "variant": "high"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "error",
+    "native": {
+     "responseId": "resp_061f39f8fb241f66424c68df59be6ad99a8d5e17f79793e5",
+     "serviceTier": "default"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 5997,
+     "output": 29,
+     "reasoning": 30,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    }
+   }
+  },
+  {
+   "id": "msg_298bb46790025L3XVrhtzIqiRI",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "type": "idle",
+   "seq": 30,
+   "time_created": 1797858739833,
+   "time_updated": 1797858739835,
+   "data": {
+    "time": {
+     "created": 1797858739833
+    },
+    "outcome": "interrupted"
+   }
+  },
+  {
+   "id": "msg_298bb4680001Bzm9TBRd4lroxA",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "type": "user",
+   "seq": 33,
+   "time_created": 1797858739846,
+   "time_updated": 1797858739846,
+   "data": {
+    "time": {
+     "created": 1797858739846
+    },
+    "text": "Reply with exactly: done",
+    "files": []
+   }
+  },
+  {
+   "id": "msg_298bb4689001Mg2mclo3ipEkuH",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "type": "assistant",
+   "seq": 34,
+   "time_created": 1797858739852,
+   "time_updated": 1797858741964,
+   "data": {
+    "time": {
+     "created": 1797858739852,
+     "firstToken": 1797858741942,
+     "streamed": 1797858741953,
+     "completed": 1797858741964
+    },
+    "agent": "build",
+    "model": {
+     "id": "gpt-5.6-sol",
+     "providerID": "gw",
+     "variant": "high"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_13ee3dbbe1fa669dab8571fdb2b95a4b4ddf183c8b1bfb8b",
+     "serviceTier": "default"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 205,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 5994,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_298bb4ecf001SGHwFGxgA3ffyf",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "type": "idle",
+   "seq": 40,
+   "time_created": 1797858741967,
+   "time_updated": 1797858741967,
+   "data": {
+    "time": {
+     "created": 1797858741967
+    },
+    "outcome": "succeeded"
+   }
+  }
+ ],
+ "session_part": [
+  {
+   "message_id": "msg_298bb1bce001CXeufCwjTOkCbi",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "ordinal": 0,
+   "type": "reasoning",
+   "call_id": null,
+   "time_created": 1797858733612,
+   "time_updated": 1797858734284,
+   "data": {
+    "type": "reasoning",
+    "text": "**Planning number word list generation**",
+    "native": {
+     "itemId": "rs_0f83d3958a02a35b016b2925ad161887d09a8187199838552d",
+     "reasoningEncryptedContent": "gAAAAABrKSWtfN45jYLmDZfBePFq8SEU2wxSUVPJM87zf-0lceQjs_fnq_9CXn30F1tWUDo5hpPqKcs5NiPVNpzpBl8f0tEtCZsVJzojC0dSHGnPdRYQTzOlWtv9ErQDIzOaq9BnQtqk-CElzJOuU9WTOqYDQZB_GYB8Iaq0TyQE0qBW8fOLER_viV1xszuuNCdEufPIUO8Qc8DdmfNHstqzP_g39TdjPjRJmuOTGHxep-8-JsL9BebQCpOhkjfGgvOBtpyJgDYfZFhPezAQcWioRYuNd0QtWulzXOXSA5SE1Y0RBNzpPMjAsWbvLijr4rIPmb_67zXKDnxZqw9gz3ApvpVQUOUupaXBuA-ggJWNMEysrgV4vo4cJQROrq1a2juJHOitCP5JzV4Qd3qqZBmzpeTo_sck4S47C3BSmQ0_OoB0OcudF1HJFJZb9gg05XX4dzNTkcMNEmf28-tp2ohSVeRjZukFgdvopcViUYUI_e54wHD_ypkbYQ6qxt-rVlSAl0jRLo4J5IjgxzThVPiKasHpnPHFWk4V3zkCN6NJmS9IJVcrrXbHsFj9HXpAxdlkay-TjE7Ak5ZbJWqaOtqvaAoonX2q5o7FSjJQwYxAEEOVYkTG2J86YvXER852aKzVo9x49--tUzY_ZIUwywYTB7xvSs1pmOnCCo8PC9IgT-6z1PO-8R6f_5vVgGrlT8oGtXnwPjYb7PYuqPRwmTmVuUmu1kJP8oZYMO-o3mzbCrXa9wvhZDN4IQI5shNB9HgvGwFGTNZhE_fGjcK8XVWFmrCAi6fSYUIaIL-JEqSciRWhyLv6iJdnXxVUVUJfg1s9ii0y55t2zmC5dOuUPRTOtaUCwon-3iup0eXipnA16bURgjw1N-J2ReCl4-qsbSITz27Iftv3sJrxIHv29hz6N37y700oCaWCMbks6vFoES3olLWbEJ62lNhmrOL58d1LsYcAd6lH0eWTFXkPU7HQam00JxCwJtURD76SERqSYTy7xfkVeESaE1FMZslVq4EIaNw0liUirDFzjEWYwaFbbCLlBOFg4A2oO-F1OUIGmJ-jpmu3itllu0_cCVYWi_OgHShXUSPeF2rXZd_udtx6T8V2iixTbyuLcaP44IJTtu974nolHl9vxKKH_dfw7itRx_F-kCvSSPY0nTkBFI_7uQcvTLi7gEFhL98PS4tqpRCbDmSOUjaXGKBIfTT2VnrkYonteU4fCS_OtkV_lDRR3KwVgq5f1zN2gogZR-8EU7HVdarYXHI6KtdJ6A8Waz2f-9_cLZL-m1hvVLnLITZeLk-2bUE31IM5aA8IMrvmFXAR4t0qHzU9dpT4AMG87viYq4klACuLi3lHsU2BtkxDGeTtwgFSR4B9xJ3VnjVs05ZQNkrkeOwktTtfpdRE-EysUMezxa0MiqbiDeenKLndB5Hon_X6oE964IdCanzgQQZUM7_51LarOuC3TTm43czG-lWJnaE1hguFFB_gJUpb3MwVY4sj4OUbT0V2pdOvg119n1G8_1-U1XRRP-9hlbXqC4ZURwibtlVkNynvGM0uoeVzxqJMifD54kTpd6HrvhuMz5L8FgWspO2yGTh63I0xjZmB3yRO5F-xU9ACMOdWsUuuA_SIlxpJfbUpZDWioLjp6IsWZGoAQ6TQ_JLVssvHpPsHxppsjzr0zNfI8qu9iZhjeZDwulyI-_hHmSXQNRpllVpy_x2A_XOsYR5u4c7AbNsq1tG-EdYEYXWl1GV-Pn4XOnHV9GdW2t7yOkCqYky2yqVV53OH4Vo07f01tE3c7S1dONSgvgPLeG19OuoOzTSaccns9Pe8JWfgVMh9RS70yNbFda16kpK6ib3cc-L39te-9u8qVVXD1snkoxyQzvPmUDudRADhHb1NcH-YWPy4LgkbdNE2hoNGMJmv-Fbywktwo90XN6VRW7gB-7viadElraWlFK_ZTLfn0eqKQ9Uk4HN4tTKXs7F3XLtfuKE03vXQXkVC3hgpnx9BGJA34M9ejXkyjZ6StxYaSQthzTKDZEZO2n0HQlcVSVSNqv5NfVhrMjuV6uPa2xA2Sb3FTBCP5VMyhJTkONvH4yGTboj_nNPHNUlkCGWPO2lNSHKOTqNbFvyCVQf_Wbr5-s2NpH7xGWwLmwgrwkKdqP9qS9zRnymvUI4d0Ibv1McqvmcvZCE9Zisz7dPeR4Lw17_7WO3LZbsazi6k1aSmwOURj9tOEgKM2mA35eH3U3SNsSXNSOi44picBE2zbo38frkWEv5ELb5PSODftAfN670oUQXxG2-vygw21N5k1w_ZiGIQkrZkYqDVTNTjg9UP05RoelzcSZGNZG-Bw95zrKHhoZ_ahMt6irV8sMCaq186pJInibOcmf_ChcSA1Defz-ge9o9xk78eaZ4V9NrgaMCMazjWM-Tg45smQ-b7KrkVpAQhIfdTOfAKupXPrXrZYfVBYvdlvXCjpwUFCnALW7NDE2qSk0KuzQMIBSJ_UmgfJkOVkvpUyeq_HY-CHmcXXsRSeQir1AIwbxk5mpTNCVfWGlb_WFjB1DYu4Z6rVpH5kFdpDlJYyXbMh6nGrBvSEl9B1sYO13yBPCd0wGTGZgqoqn8kKsv60manyI2-XNpxwPTctKBguQh5xsIv4X_Uik1ZTmN2dbUOlLQHn-eXjaBRpyFwi0i090qX9O0CXbRHK5NohC0iflVatuGD9J2PxLOIUaCnt8CdwnadYcm2zr_NrcIGlF0SCG4xWGf0OzJKyM5H0JWVb0SWp36FXqpfWUD2ttCpAz-6QZpsQsBIfv45RmxqLziMDVT2hRYFMVKuS128YW3K6eguZK3CGLYXKZL0LD58u_hETcP31c7mijymvnCx9mtYTA6p3Qaj8oe-1-brNK8idLcP1r6WqGRx79Tquy6iI7PINw8AWYwhkCcVSm0POO0pRx_BRhHWeFCcmqVLPA59ytG_NSv0OP2CRHJSP8ePJimHS0-WUNHLxSkHR00zTUnH3AdMQNjEadU9L5EgU7kQjD3fe8m3nZLCLGws2oyT8omZrrvyAk7VafeGiU4ewo6EIsaDAOeoZjC3pSj3vGKxod3UzXdxYPlCNtLXqFpWRyMvvWslk433QB6YdLHK5zNMbvKslPG9bLCzAyU6hwnHQ36UkX_J1uQZ827TJtcwjPzJQadioSbRMdy3GNVp_VkGSAAeCiZJINw2-2JqZN4k31Sz"
+    },
+    "time": {
+     "created": 1797858733612,
+     "completed": 1797858734284
+    }
+   }
+  },
+  {
+   "message_id": "msg_298bb1bce001CXeufCwjTOkCbi",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "ordinal": 1,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1797858734287,
+   "time_updated": 1797858734700,
+   "data": {
+    "type": "text",
+    "text": "one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve, thirteen, fourteen, fifteen, sixteen, seventeen, eighteen,",
+    "native": {
+     "itemId": "msg_0f83d3958a02a35b016b2925adfc6887d08d5ec2f9d0f6e403",
+     "phase": "final_answer"
+    }
+   }
+  },
+  {
+   "message_id": "msg_298bb3288001LHpC9rqdJsHVFH",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "ordinal": 0,
+   "type": "reasoning",
+   "call_id": null,
+   "time_created": 1797858737504,
+   "time_updated": 1797858738289,
+   "data": {
+    "type": "reasoning",
+    "text": "**Defining command execution parameters**",
+    "native": {
+     "itemId": "rs_067a3d5d04365f8a016b2925b0f97887d097d4371bcf9b9b15",
+     "reasoningEncryptedContent": "gAAAAABrKSWypO3YHFvtBTJnZr63fEv6H1_FvsSHj5qcg8ufMSRKh7ghYKyzzDXNZRTzdAIspzwSspMQa0LAbg5F2Hxx8pdECZMkzG5vxUzLeqTg12NsKjqoTPLYLKKN86cAvU7m7uxH2ocakQhUXWdx4FrAX-37P0vv0dK9OS2kZhrI7lKUVu0cOsth08g-Qg55_OBeAxTQ1dV8n_m_yjjMjvI5vNZjonXYtbZJ6dgWLRM4hYfxrb0KEjRlQ5KW4mUHJ9Gn9xsV8GdhsDV7wDbg-mDMJVIU5ECBO1JRVJussMXY5CRBA46WvYvEgZ1Hn964nuXjRaSW6klImrD5aSMUckrsm7J0jAny99cJAb2ofanuqf2ZEPAXGVfV77OPccxo1jXVWD35wdfB9QgHvTdCopKkUNrWO67fH22pyZJ-FKJlVn7uEVkJ72dKfN41vgDvPRBFjIc73hrjhyVgIkbCwAEZy1LBixoSLTDFduGiVT_7IQONpn7Nsbafmmsh-T9XLqXzgYf9gnNX9uc9lvMldA_kHea7o1xL0KeGms999u3YkoL373uW6RFEyhuy1hloR_OlyxRUIMBWo1xJ8JjqqMQKN2lKF4F-E5PV6h4AqDS06fqLnKobBWlMpeLwrPRyZs4S4829vJSVqlWYLVYucvRQ0nDxYA9V8dzFsjxSs-aqCl6ZV1DTLb-MUuabnhykEbe9EunhY75h6wpPRLS6vKInIMoVtoVwHy5m3NtGVVInB4m0bDWM_La4apTswlwjCTWZDMk08rxxJU5p6a_iehqh4e7rKe_cYNVF7rFSZTT06KzIhGXlBJuu5tqZNpxB8gh8AFlLbpGyGEDbzYZXg1scKOF93bgRlVNbdZDy-GjGaYEZw3_A93W5oEUan4K8WPmPy6uRzXJnig1xhMhQmBiFD2s_nCvF30mb_nfVJVfRkebyaqdGVH7eFSfqcsT9jlAhp6AFtWNI7Z92Do6KiYe7VRd5gMnJ8liyqZ_N3S0t0f9H-zyFlgFO1ehKBj5tiYEpSMC6QYaZkjrEjKHisbKYc0jYhk0glWEOvrZuOYYhAZw3YukPZHvqHjVRkLSzcUI81ncL_62a0aezxJ6wy3jfp02_Mmp6Fs3TJMYr6DTz9u7U2UJxM52UCSPzgLKgWm7dEeDbdLcHz8DhVWBsI3UHolAMJqSgn71q0rVsridmx8SV0NCv5wkDJ3ZTzbuNBG1a7sTb0nXWt3jmG3-gPSq1kfEUChX5vjUvEdA7W6I6T144GLuZ2tYVKkment1xNtOJdxRv1Ul6mTJFsJ4S_TJ8vU-W_8A7XHlIRmpJ5PONgh8r2PIdNXm6ufTa2zVnwEa8fpgly8zXOL3aXr0YGWHYQdqcDG5YgSh74qfpQKmBytB6_jpiIBKE6gpP0oQsLHmWNLcosYLkbYSSU9qwhQa6vGmDr3z-mctYCIXaSQTqZAv9owmnwVatJhmpcgxZkscIKxQ4qMZ9Pj0P14SmcJJ9QRLrfm6BtxCanA1IHQ7Ybp2F2vfplDrElOme59zazzFNpQ4w_bxEfeVGnZtTRk0UEsMc6B_W9WIQ-Xik2uBxn3B_qM5QTVB0nK6DgoGjyiI3WmXejJn01BxMzT8orF68njQZTMVHG3ODGN9-1iLnkW_HDRFb_yFzIMTpEeXcM9QaaR7uH12yfpGF5mAksGflkPp69NcZVqDG0hO9MS64rFmhK3TVz7K0dcMttjF2RGar1mmhldpK9FyFNjaYHSCWfxqeZG1GkR3Lk-3YjHn50TtF2dts4vlmAsz0z9o-DeWrQ1ZZizV0hfJnnP5jDnPs_18yCy-z7qeA5SUYPlLq_eqVbqA_xHxMZVkxztX6Q1cuuC0CYvZpMuJRiV4j98hdmH_jrBilA1dKhFidnxGx1vMBkzo3Qp9xWHNMtx0McwwvcnpynVKD-exb9lIJZUzcVbuWvNNFBef6zxp3DbIHKjtpwvMiRe1AsrI0ueuIaXSQ-v81TE7Rgq-LG8Gtv1fXsEyy1IVqlDTrXF3rBX-THgoS7Jjj9Dc1tUvoyioI-ZSnx2mcuvtnCyQchb-vbwPBqqAavjvxqBnIbDQlFTpFSKXfXliE3bXwnb5OV-dAk-0DNKKoCwcJ83tXftg_-D9iyDSPiR2hUfp9UsjRke2UhQqJdoyNLlaRGFksxX5UV6tFnXHOg8rInsoeTnCB6MZyvLNe3CeAEkZ06ZNoWZ2T_8cC772fXC9EUVSsAG0WISTemTS26waFi_jmDDVWkXGbirxGJo1RcZq3PNYEPMxJilZ0YXEXPtl1geeCcjgFR3Mv0XUyajUrtIaWrXX-5pO4StaFZlYRILaIix_iuykSTK6qCHMfaoNOKyj-yuvje0N2cnIX3ikk0jDghxYhyBsQe6pXS2_DaqvzhNEy0TOg3akmdQpIDmo99L_PN2NHl_1VfiGEF6d1mUx3pESPozfTPA0_4vcPPOiwpEPI3WOppJbD99o4zMeM173JhsDx8CvsrEc8tWcPmidFYCP74Sk_41bEYkPCdd0Bx7S-HJj3dCS0fyXMaOdqjHkqw0hQfz7e46mA_WjLjzkuPGnNQ9vkXEr9aZKLEHxAbfOUshwL9B2o84hZVBId2ItrUaIrNFkHUgLRTKk7fbpNY1-ndIVyK8tbgF7nNgaVKcHP9DDFuIVSXQddI-KER1DzWqR24jgsfQAbsfG_pgxgUiy0n1IYUhR3jyvflt25um5D9cGDVq1LNtzpY1BaPABvsgN59hhln0Bl1EEeLGmJw74dLY34jOF6LsvobQxNATkVhZL4EIjGjMaiaFeSB-lQ3tEYrjnPbGRBRRQVHK7WoMZqVGZbyGxMQ_1FqhLSsa2tfS5UDGety_TVPyCLGGuiaXBx5fTR4ybDBpX7lVjXtkRj70FtrjrPLtJKYfyjnvBfqiZD-0uV8cpOs891U4mMdzWfvbcb3NeQwcxytXq2Koo4vJjogFsJTXIH3juDKLx6JMDB6_ik2WtYAkPbJBALUN2zKNqZOaVksc1CGzzhFeZTNW8FhV3NrkowvfBFJ1OtYVkqikh0VO2efLDh-gEztSW6_JeuV1exMISXMSGGuuZkGzCh4lfPMyCATmSWov3DUqVuEp3ANUZQz8vzr8zSxC4LpnY5lrdnTGJ-6FoP_47UyaZ9Gq2MnOCAPY2MoUthUPuSC6FhOIgkuKYkVdGs7lluWHJv7dGLmsHpE3qt_5EaezAIv4_FDISfMgQu7SVFbI6bO5OjdlrXR7G-PeRyWSgiHU9mfJ6vclwuLIYmGMdjtY5PDRh_vPUqFLstFgn3jG7PQqig3VdX9mYEoBZ4eHXGuFMhg-L2CVtkmzozD-MoCJaB0nuSBQ=="
+    },
+    "time": {
+     "created": 1797858737504,
+     "completed": 1797858738289
+    }
+   }
+  },
+  {
+   "message_id": "msg_298bb3288001LHpC9rqdJsHVFH",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "ordinal": 1,
+   "type": "tool",
+   "call_id": "call_d384ad43cc7b4496b0a1cf82a006233a",
+   "time_created": 1797858738292,
+   "time_updated": 1797858739817,
+   "data": {
+    "type": "tool",
+    "id": "call_d384ad43cc7b4496b0a1cf82a006233a",
+    "name": "shell",
+    "executed": false,
+    "native": {
+     "itemId": "fc_067a3d5d04365f8a016b2925b2089c87d0bba6eb2865e33967"
+    },
+    "state": {
+     "status": "error",
+     "input": {
+      "command": "sleep 25; echo finished",
+      "timeout": 120000
+     },
+     "error": {
+      "type": "tool.execution",
+      "message": "[no output; output file: /NDLIVE/home-interrupted-stream/.local/share/opencode/shell/047317fd843f90af064ce7db5c7b6d9e6bf26926/sh_298bb40a3001u9JwV86B1QzLq6.out]\n\nCommand interrupted by the user (shell ID: sh_298bb40a3001u9JwV86B1QzLq6)."
+     },
+     "metadata": {
+      "shellID": "sh_298bb40a3001u9JwV86B1QzLq6",
+      "interrupted": true,
+      "truncated": false,
+      "notice": "[no output; output file: /NDLIVE/home-interrupted-stream/.local/share/opencode/shell/047317fd843f90af064ce7db5c7b6d9e6bf26926/sh_298bb40a3001u9JwV86B1QzLq6.out]\n\nCommand interrupted by the user (shell ID: sh_298bb40a3001u9JwV86B1QzLq6)."
+     }
+    },
+    "time": {
+     "created": 1797858738292,
+     "ran": 1797858738305,
+     "completed": 1797858739817
+    }
+   }
+  },
+  {
+   "message_id": "msg_298bb4689001Mg2mclo3ipEkuH",
+   "session_id": "ses_d6744e470ffedPfuRlWBhj03Tg",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1797858741942,
+   "time_updated": 1797858741943,
+   "data": {
+    "type": "text",
+    "text": "done",
+    "native": {
+     "itemId": "msg_067a3d5d04365f8a016b2925b5ac6887d0a9b2ff36204daf99",
+     "phase": "final_answer"
+    }
+   }
+  }
+ ]
+}

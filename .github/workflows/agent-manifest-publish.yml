@@ -1,0 +1,196 @@
+name: Agent manifest publish
+
+# Signs the agent compatibility manifest and publishes it where every Codeg
+# fetches it (DESIGN §8.8): the asset `compat-manifest.json` of the fixed-tag
+# pre-release `agent-manifest`. The payload is
+# src-tauri/crates/codeg-core/src/agents/manifest/bundled.json at the
+# checked-out commit, the same file each build compiles in. The release is a
+# pre-release and never `latest`: the desktop updater reads
+# `releases/latest/download/latest.json`, which must stay a Codeg release.
+#
+# Kill switch and key rotation: scripts/agent-schema-diff/README.md.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: agent-manifest-publish
+  cancel-in-progress: false
+
+env:
+  TAG: agent-manifest
+  ASSET: compat-manifest.json
+  PAYLOAD: src-tauri/crates/codeg-core/src/agents/manifest/bundled.json
+  # The public keys Codeg pins, current then next: `PINNED_KEYS` in
+  # src-tauri/crates/codeg-core/src/agents/manifest/mod.rs. Keep in step.
+  PINNED_KEYS: >-
+    ed5e859715a46859da9956fcb5201f21c4f16dd0d9971ad4da4d386622d3e3cb
+    1c21953344dbe94a59898a6ef5143b93c6a93285668d8bd1fbd484ee9a827a2c
+
+jobs:
+  publish:
+    name: Sign and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Only from the default branch
+        if: github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        shell: bash
+        run: |
+          echo "::error::Run this on the default branch: a manifest is reviewed and merged before it is published."
+          exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Python, not jq or Bash: a sequence is any u64, jq numbers are doubles
+      # and Bash arithmetic is signed. json.loads parses integers with int(),
+      # so both sequences stay exact. Runs before the key is written.
+      - name: Check the sequence against the published manifest
+        id: sequence
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          url="https://github.com/${GH_REPO}/releases/download/${TAG}/${ASSET}"
+          published="$RUNNER_TEMP/published.json"
+          status=$(curl -sSL -o "$published" -w '%{http_code}' "$url")
+          case "$status" in
+            200) ;;
+            404) published="" ;;
+            *)
+              echo "::error::Reading the published manifest returned HTTP ${status}."
+              exit 1
+              ;;
+          esac
+          python3 -I - "$PAYLOAD" "$published" <<'PY'
+          import base64
+          import json
+          import os
+          import sys
+
+          U64_MAX = 2**64 - 1
+
+
+          def fail(message):
+              print(f"::error::{message}")
+              sys.exit(1)
+
+
+          def read_payload(text, where):
+              try:
+                  payload = json.loads(text, parse_int=int)
+              except ValueError as error:
+                  fail(f"{where} is not JSON: {error}")
+              if not isinstance(payload, dict):
+                  fail(f"{where} is not a JSON object.")
+              sequence = payload.get("sequence")
+              # A float (1.0, 1e3) or a bool isn't a u64 to Codeg either.
+              if type(sequence) is not int or not 1 <= sequence <= U64_MAX:
+                  fail(f'{where} needs an integer "sequence" from 1 to {U64_MAX} (got {sequence!r}).')
+              return payload, sequence
+
+
+          payload_path, published_path = sys.argv[1], sys.argv[2]
+          with open(payload_path, encoding="utf-8") as file:
+              payload, new = read_payload(file.read(), payload_path)
+          schema_version = payload.get("schema_version")
+          if type(schema_version) is not int or schema_version != 1:
+              fail(f'{payload_path} needs "schema_version": 1 (got {schema_version!r}).')
+
+          if published_path:
+              try:
+                  with open(published_path, encoding="utf-8") as file:
+                      encoded = json.load(file)["payload"]
+                  text = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode("utf-8")
+              except (ValueError, KeyError, TypeError) as error:
+                  fail(f"Cannot read the published manifest's payload: {error!r}")
+              _, old = read_payload(text, "The published manifest")
+              if old >= new:
+                  fail(f'The published manifest has sequence {old}: raise "sequence" in {payload_path} above it (it is {new}).')
+              print(f"Replacing sequence {old} with {new}.")
+          else:
+              print(f"First publish: sequence {new}.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as file:
+              file.write(f"new={new}\n")
+          PY
+
+      - name: Write the signing key
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.AGENT_MANIFEST_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SIGNING_KEY}" ]]; then
+            echo "::error::The AGENT_MANIFEST_SIGNING_KEY secret is not set."
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "${SIGNING_KEY}" > "$RUNNER_TEMP/agent-manifest-key.pem"
+          chmod 600 "$RUNNER_TEMP/agent-manifest-key.pem"
+
+      - name: Sign
+        shell: bash
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/agent-manifest-key.pem"
+          out="$RUNNER_TEMP/agent-manifest"
+          mkdir -p "$out"
+          # base64url without padding (`tr` sets kept from starting with `-`).
+          b64url() { base64 -w0 | tr '/+' '_-' | tr -d '='; }
+
+          if (( $(stat -c %s "$PAYLOAD") > 131072 )); then
+            echo "::error::$PAYLOAD is over 128 KiB."
+            exit 1
+          fi
+
+          # A key Codeg doesn't pin would make every Codeg reject the manifest.
+          public=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')
+          if [[ " ${PINNED_KEYS} " != *" ${public} "* ]]; then
+            echo "::error::The signing key's public key ${public} is not one Codeg pins."
+            exit 1
+          fi
+
+          openssl pkeyutl -sign -inkey "$key" -rawin -in "$PAYLOAD" -out "$out/signature.bin"
+          if (( $(stat -c %s "$out/signature.bin") != 64 )); then
+            echo "::error::openssl did not produce a 64-byte Ed25519 signature."
+            exit 1
+          fi
+          openssl pkey -in "$key" -pubout -out "$out/public.pem"
+          openssl pkeyutl -verify -pubin -inkey "$out/public.pem" -rawin -in "$PAYLOAD" -sigfile "$out/signature.bin"
+
+          b64url < "$PAYLOAD" > "$out/payload.b64"
+          b64url < "$out/signature.bin" > "$out/signature.b64"
+          jq -n --rawfile payload "$out/payload.b64" --rawfile signature "$out/signature.b64" \
+            '{payload: ($payload | rtrimstr("\n")), signature: ($signature | rtrimstr("\n"))}' > "$out/$ASSET"
+          if (( $(stat -c %s "$out/$ASSET") > 262144 )); then
+            echo "::error::The envelope is over 256 KiB."
+            exit 1
+          fi
+
+      - name: Remove the signing key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/agent-manifest-key.pem"
+
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEW_SEQUENCE: ${{ steps.sequence.outputs.new }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/agent-manifest"
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "Agent compatibility manifest" \
+              --notes "The signed agent compatibility manifest Codeg fetches (\`${ASSET}\`), published by the Agent manifest publish workflow. A pre-release, never the latest release."
+          fi
+          gh release upload "$TAG" "$out/$ASSET" --clobber
+          echo "Published compatibility manifest sequence ${NEW_SEQUENCE} from ${GITHUB_SHA}." >> "$GITHUB_STEP_SUMMARY"

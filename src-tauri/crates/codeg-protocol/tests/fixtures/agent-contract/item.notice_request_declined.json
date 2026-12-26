@@ -1,0 +1,13 @@
+{
+  "id": "codeg:declined:1",
+  "turn_id": "turn-5",
+  "status": "completed",
+  "type": "notice",
+  "severity": "warning",
+  "text": "codex@backup asked for something this version of Codeg doesn't support (item/newThing/request), so it was declined. Updating Codeg may help.",
+  "code": "request_declined",
+  "params": {
+    "instance": "codex@backup",
+    "name": "item/newThing/request"
+  }
+}

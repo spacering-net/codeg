@@ -1,0 +1,4 @@
+approvals: [{"method": "item/commandExecution/requestApproval", "threadId": "01a29863-b065-7611-ba17-5e09c0082632", "itemId": "call_ejUB2aRwJlccruhkpoqfayDH", "approvalId": null, "kind": "command", "command": "/bin/zsh -lc 'touch perm-B.txt'"}, {"method": "item/commandExecution/requestApproval", "threadId": "01a29863-b00d-7e42-9794-a9a89b307755", "itemId": "call_iHUDfZkCLi4OcVBhBsrttkbd", "approvalId": null, "kind": "command", "command": "/bin/zsh -lc 'touch perm-A.txt'"}]
+A 01a29863-b00d-7e42-9794-a9a89b307755 completed True
+B 01a29863-b065-7611-ba17-5e09c0082632 completed True
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-36-39-01a29863-b00d-7e42-9794-a9a89b307755.jsonl', 'sessions/2026/12/21/rollout-2026-12-21T19-36-39-01a29863-b065-7611-ba17-5e09c0082632.jsonl']

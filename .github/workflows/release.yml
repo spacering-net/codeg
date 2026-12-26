@@ -1066,6 +1066,27 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
 
+      # Computer use on macOS, as in build-tauri: codeg-server and its
+      # codeg-computer-helper each check the other's code signature against a
+      # requirement compiled in, so both are pinned before anything is built.
+      # The helper is a bare executable here, signed under its file name, not
+      # the desktop helper app's identifier (SERVER_HELPER_SIGNING_ID in
+      # crates/codeg-acp/src/computer/local.rs).
+      - name: Pin computer-use trust anchors (macOS)
+        if: contains(matrix.target, 'apple-darwin')
+        shell: bash
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "${APPLE_TEAM_ID}" ]; then
+            echo "FATAL: APPLE_TEAM_ID is required to pin the computer-use trust anchors"
+            exit 1
+          fi
+          anchor="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \"${APPLE_TEAM_ID}\""
+          echo "CODEG_COMPUTER_PEER_REQUIREMENT=identifier \"codeg-server\" and ${anchor}" >> "$GITHUB_ENV"
+          echo "CODEG_COMPUTER_HELPER_REQUIREMENT=identifier \"codeg-computer-helper\" and ${anchor}" >> "$GITHUB_ENV"
+          echo "CODEG_COMPUTER_TEAM_ID=${APPLE_TEAM_ID}" >> "$GITHUB_ENV"
+
       - name: Build server + codeg-mcp companion + computer-use helper + codeg-cli
         working-directory: src-tauri
         # `codeg-mcp` is the stdio MCP companion the runtime injects per
@@ -1089,10 +1110,11 @@ jobs:
           path: artifacts/codeg-speech
 
       # macOS holds what a person grants the server — Full Disk Access and the
-      # other privacy permissions — to its designated requirement. Rust leaves
+      # other privacy permissions — and its computer-use helper — Accessibility
+      # and Screen Recording — to the designated requirement of each. Rust leaves
       # the arm64 binary linker-signed (ad-hoc), which makes that requirement
       # the one build's cdhash: every update, which puts another build at the
-      # same path, took the grant back (#1035). The x86_64 binary is not
+      # same path, took the grant back (#1035, #1590). The x86_64 binary is not
       # signed at all. Signed with the release's Developer ID under a fixed
       # identifier, both carry a requirement naming the identifier and the
       # Team ID, which every release keeps, as the desktop's executables do.
@@ -1200,12 +1222,13 @@ jobs:
       # the server — DYLD_* variables, a library it did not ship — and a
       # signature without a secure timestamp stops validating once the
       # certificate expires. Then each is checked against the requirement
-      # macOS records for it. codeg-computer-helper stays ad-hoc: a helper
-      # carrying a Team ID refuses to start unless codeg's designated
-      # requirement was compiled into it (apps/codeg-computer-helper/src/
-      # helper/mod.rs), and this
-      # build pins none. Last, the signed server is run once (`--version`) to
-      # show it still launches under the hardened runtime.
+      # macOS records for it, and codeg-server and codeg-computer-helper
+      # against the ones pinned into each other, without which computer use
+      # cannot start. Last, two are run to show they still launch under the
+      # hardened runtime: the server (`--version`), and the helper with no
+      # codeg to serve, which must refuse its caller (exit 2). A helper with
+      # a Team ID and no requirement compiled in exits 3 instead (apps/
+      # codeg-computer-helper/src/helper/mod.rs).
       - name: Sign the server's executables with the Developer ID (macOS)
         if: contains(matrix.target, 'apple-darwin')
         shell: bash
@@ -1215,7 +1238,7 @@ jobs:
           set -euo pipefail
           dir="src-tauri/target/${{ matrix.target }}/release"
           anchor="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \"${APPLE_TEAM_ID}\""
-          for bin in codeg-server codeg-mcp codeg-cli; do
+          for bin in codeg-server codeg-mcp codeg-cli codeg-computer-helper; do
             codesign --force --options runtime --timestamp \
               --identifier "$bin" \
               --sign "$APPLE_SIGNING_IDENTITY" "$dir/$bin"
@@ -1236,6 +1259,8 @@ jobs:
             fi
             grep -E '^(Identifier|TeamIdentifier|Timestamp)=' <<< "$info"
           done
+          codesign --verify --strict -R="${CODEG_COMPUTER_PEER_REQUIREMENT}" "$dir/codeg-server"
+          codesign --verify --strict -R="${CODEG_COMPUTER_HELPER_REQUIREMENT}" "$dir/codeg-computer-helper"
           # The speech engine, the same way. It opens no microphone (codeg
           # hands it the audio), so it needs no entitlement either.
           speech="artifacts/codeg-speech/codeg-speech"
@@ -1249,6 +1274,12 @@ jobs:
             exit 1
           fi
           "$dir/codeg-server" --version
+          code=0
+          "$dir/codeg-computer-helper" < /dev/null || code=$?
+          if [ "$code" -ne 2 ]; then
+            echo "FATAL: codeg-computer-helper does not start, or does not check its caller (exit $code)"
+            exit 1
+          fi
 
       - name: Delete Apple signing keychain (macOS)
         if: always() && contains(matrix.target, 'apple-darwin')

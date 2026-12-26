@@ -1,0 +1,18 @@
+{
+  "id": "seg0:msg:0",
+  "turn_id": "turn-1",
+  "status": "completed",
+  "at": "2026-12-21T09:59:58Z",
+  "type": "user_message",
+  "source": "peer",
+  "content": [
+    { "type": "text", "text": "Why does this fail?" },
+    {
+      "type": "image",
+      "data": "iVBORw0KGgo=",
+      "mime_type": "image/png",
+      "uri": "file:///tmp/shot.png"
+    }
+  ],
+  "op_id": "op-1"
+}

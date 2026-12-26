@@ -10,9 +10,6 @@ import {
 } from "@/components/message/plan-card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import type { LiveMessage } from "@/contexts/acp-connections-context"
-import { antigravityStepsOfCall } from "@/lib/plan-parse"
-import { PARENT_TOOL_CALL_META_KEY } from "@/lib/tool-call-normalization"
 import type { PlanEntryInfo } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import {
@@ -24,49 +21,17 @@ import {
 } from "lucide-react"
 
 interface AgentPlanOverlayProps {
-  message?: LiveMessage | null
-  entries?: PlanEntryInfo[] | null
+  /** The running reply's own plan; shown over `entries` while it has one. */
+  liveEntries?: readonly PlanEntryInfo[]
+  /** The latest plan of the settled replies. */
+  entries?: readonly PlanEntryInfo[] | null
   planKey?: string | null
   visible?: boolean
   defaultExpanded?: boolean
   isStreaming?: boolean
 }
 
-const NO_PLAN_ENTRIES: PlanEntryInfo[] = []
-
-/** The entries of the live reply's latest plan — a plan block, or a Google
- *  Antigravity `update_steps` call, which is its plan (agy sends no ACP plan
- *  update; the transcript draws the call as a plan card in its place); a
- *  shared empty array when it has none, so a caller's memo sees no change. */
-export function getLatestPlanEntries(
-  message: LiveMessage | null
-): PlanEntryInfo[] {
-  if (!message) return NO_PLAN_ENTRIES
-
-  for (let i = message.content.length - 1; i >= 0; i -= 1) {
-    const block = message.content[i]
-    if (block.type === "plan") {
-      return block.entries
-    }
-    // A sub-agent's own checklist (its calls name their launch) is not the
-    // reply's plan; the transcript nests it in the sub-agent's card.
-    if (block.type === "tool_call" && !isSubagentCall(block.info.meta)) {
-      const steps = antigravityStepsOfCall(block.info)
-      if (steps) return steps
-    }
-  }
-
-  return NO_PLAN_ENTRIES
-}
-
-function isSubagentCall(meta: unknown): boolean {
-  return (
-    !!meta &&
-    typeof meta === "object" &&
-    typeof (meta as Record<string, unknown>)[PARENT_TOOL_CALL_META_KEY] ===
-      "string"
-  )
-}
+const NO_PLAN_ENTRIES: readonly PlanEntryInfo[] = []
 
 function StatusIcon({
   status,
@@ -91,7 +56,7 @@ function StatusIcon({
 }
 
 export const AgentPlanOverlay = memo(function AgentPlanOverlay({
-  message,
+  liveEntries = NO_PLAN_ENTRIES,
   entries,
   planKey,
   visible = true,
@@ -99,14 +64,8 @@ export const AgentPlanOverlay = memo(function AgentPlanOverlay({
   isStreaming = false,
 }: AgentPlanOverlayProps) {
   const t = useTranslations("Folder.chat.agentPlanOverlay")
-  const liveEntries = useMemo(
-    () => getLatestPlanEntries(message ?? null),
-    [message]
-  )
-  const resolvedEntries = useMemo(
-    () => (liveEntries.length > 0 ? liveEntries : (entries ?? [])),
-    [liveEntries, entries]
-  )
+  const resolvedEntries =
+    liveEntries.length > 0 ? liveEntries : (entries ?? NO_PLAN_ENTRIES)
   const hasPlan = visible && resolvedEntries.length > 0
   const fallbackPlanKey = useMemo(() => {
     if (resolvedEntries.length === 0) return null
@@ -114,7 +73,7 @@ export const AgentPlanOverlay = memo(function AgentPlanOverlay({
       .map((entry) => `${entry.status}:${entry.priority}:${entry.content}`)
       .join("|")
   }, [resolvedEntries])
-  const currentPlanKey = planKey ?? message?.id ?? fallbackPlanKey
+  const currentPlanKey = planKey ?? fallbackPlanKey
 
   const completedCount = useMemo(
     () =>
@@ -133,7 +92,7 @@ export const AgentPlanOverlay = memo(function AgentPlanOverlay({
   // setState in the render body, not an effect) so it converges before paint —
   // no collapsed→expanded flash and no cascading-render lint warnings.
   //
-  // The overlay remounts per live message (parent keys it on the message id),
+  // The overlay remounts per running turn (parent keys it on the turn),
   // so `prevLiveHadPlan === null` means this mount's first render. A plan that
   // is already present then (opening a mid-stream session) initializes the
   // tracker without expanding; only a later false→true flip while streaming —

@@ -1,23 +1,31 @@
-import { render, screen, fireEvent } from "@testing-library/react"
+import { render, screen, fireEvent, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import type { AgentsAttention } from "@/components/agents/use-agents-attention"
 import type { Alert } from "@/contexts/alert-context"
 
 // Drive the list straight off the context value; the store's own behaviour
 // (push / dismiss / cap) is covered by the provider.
 let alerts: Alert[] = []
+const store = vi.hoisted(() => ({ dismissAlert: vi.fn(), clearAll: vi.fn() }))
 vi.mock("@/contexts/alert-context", () => ({
   useAlertContext: () => ({
     alerts,
     hasAlerts: alerts.length > 0,
     pushAlert: vi.fn(),
-    dismissAlert: vi.fn(),
-    clearAll: vi.fn(),
+    ...store,
   }),
 }))
 
 vi.mock("@/contexts/acp-connections-context", () => ({
   useAcpActions: () => ({ connect: vi.fn() }),
+}))
+
+const attention = vi.hoisted(() => ({
+  current: null as AgentsAttention | null,
+}))
+vi.mock("@/components/agents/use-agents-attention", () => ({
+  useAgentsAttention: () => attention.current,
 }))
 
 vi.mock("@/lib/platform", () => ({ openUrl: vi.fn() }))
@@ -51,6 +59,11 @@ function openAlerts(list: Alert[]) {
   // The trigger is the only button before the popover opens.
   fireEvent.click(screen.getByRole("button"))
 }
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  attention.current = null
+})
 
 describe("StatusBarAlerts — evidence disclosure", () => {
   it("offers a collapsed expander for an alert carrying evidence", async () => {
@@ -112,5 +125,59 @@ describe("StatusBarAlerts — the notification record", () => {
     ])
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
     expect(run).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("StatusBarAlerts — agents that need attention", () => {
+  const TEXT = "Some agents need attention"
+  const older = makeAlert({ id: "a1", message: "older", detail: undefined })
+
+  beforeEach(() => {
+    attention.current = {
+      agents: ["claude_code", "codex"],
+      view: vi.fn(),
+      dismiss: vi.fn(),
+    }
+  })
+
+  it("lists them first, by name, and counts them", async () => {
+    openAlerts([older])
+    expect(screen.getByRole("button", { name: "Alerts" })).toHaveTextContent(
+      "2"
+    )
+    const entry = await screen.findByText(TEXT)
+    expect(screen.getByText("Claude Code, Codex")).toBeVisible()
+    expect(
+      entry.compareDocumentPosition(screen.getByText("older")) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+  })
+
+  it("leads to them", async () => {
+    openAlerts([])
+    fireEvent.click(await screen.findByRole("button", { name: "View" }))
+    expect(attention.current!.view).toHaveBeenCalledTimes(1)
+  })
+
+  it("dismisses each entry where it is kept", async () => {
+    openAlerts([older])
+    const [first, second] = await screen.findAllByRole("button", {
+      name: "Dismiss",
+    })
+    fireEvent.click(first)
+    expect(attention.current!.dismiss).toHaveBeenCalledTimes(1)
+    expect(store.dismissAlert).not.toHaveBeenCalled()
+    fireEvent.click(second)
+    expect(store.dismissAlert).toHaveBeenCalledWith("a1")
+    expect(attention.current!.dismiss).toHaveBeenCalledTimes(1)
+  })
+
+  it("goes with the rest when the list is cleared", async () => {
+    openAlerts([older])
+    await screen.findByText(TEXT)
+    const [clear] = within(screen.getByRole("dialog")).getAllByRole("button")
+    fireEvent.click(clear)
+    expect(store.clearAll).toHaveBeenCalledTimes(1)
+    expect(attention.current!.dismiss).toHaveBeenCalledTimes(1)
   })
 })

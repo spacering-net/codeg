@@ -6,8 +6,10 @@
  *
  * Three sources, one shape: a delegation's status report (`progress`, filled
  * by the broker from the child's session), the live child connection's
- * message, and a sub-agent's own recorded tool calls.
+ * transcript, and a sub-agent's own recorded tool calls.
  */
+
+import type { Item } from "@/lib/agent-contract"
 
 export type StepMark = "ok" | "failed"
 
@@ -76,31 +78,25 @@ export function progressFromReport(raw: unknown): StepProgress | null {
   }
 }
 
-/** The tool-call blocks of a live connection's message, as the connections
- *  reducer keeps them. Structural, so this module needs no React context. */
-interface LiveBlock {
-  type: string
-  info?: { status: string; title: string }
-}
-
-/** Progress of a live child connection's turn, from its message's tool calls
- *  in the order they started. */
-export function progressFromLiveContent(
-  content: readonly LiveBlock[]
-): StepProgress | null {
+/**
+ * Progress of a live child connection's running turn, from its transcript's
+ * tool calls in the order they started — the child's own, not its sub-agents'
+ * (`parent_id`).
+ */
+export function progressFromItems(items: readonly Item[]): StepProgress | null {
   return tallySteps(
     (function* () {
-      for (const block of content) {
-        if (block.type !== "tool_call" || !block.info) continue
-        const { status, title } = block.info
+      for (const item of items) {
+        if (item.type !== "tool_call" || item.parent_id) continue
+        if (item.status === "retracted") continue
         yield {
           mark:
-            status === "completed"
+            item.status === "completed"
               ? ("ok" as const)
-              : status === "failed"
+              : item.status === "failed"
                 ? ("failed" as const)
                 : null,
-          title: cleanTitle(title),
+          title: cleanTitle(item.title ?? item.name),
         }
       }
     })()

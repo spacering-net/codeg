@@ -1,13 +1,19 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
+use codeg_protocol::agent::{Failure, StopReason};
 use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, QueryResult,
     Statement,
 };
 
+use crate::history_events::{
+    events_from_messages, AgentEvent, BlockCtx, ConvertHooks, ItemId, ItemIdScheme, NativeIds,
+    TurnCtx, TurnId,
+};
 use crate::models::*;
 use crate::parsers::{folder_name_from_path, AgentEnv, AgentParser, ParseError};
 
@@ -204,7 +210,7 @@ impl HermesParser {
             .await?
             .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
 
-        let messages = self
+        let (messages, _) = self
             .load_sqlite_messages(&conn, conversation_id, summary.model.as_deref())
             .await?;
         let mut turns = group_into_turns(messages);
@@ -225,7 +231,37 @@ impl HermesParser {
         })
     }
 
-    /// Map active message rows (insertion order) into `UnifiedMessage`s.
+    /// The conversation as normalized events: the messages `get_conversation`
+    /// groups into turns, named and closed by [`HermesHistory`].
+    async fn read_events_from_sqlite(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let conn = self.open_sqlite_connection().await?;
+        let summary = self
+            .sqlite_summary_by_id(&conn, conversation_id)
+            .await?
+            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
+        let (messages, finishes) = self
+            .load_sqlite_messages(&conn, conversation_id, summary.model.as_deref())
+            .await?;
+        let history = HermesHistory::new(&messages, &finishes);
+        Ok(events_from_messages(
+            AgentType::Hermes,
+            segment,
+            conversation_id,
+            &messages,
+            &history,
+            &history,
+        ))
+    }
+
+    /// Map active message rows (insertion order) into `UnifiedMessage`s, plus
+    /// every active assistant row's `finish_reason` ([`HermesFinish`], only
+    /// `read_events` reads those). A row that makes no message still has its
+    /// say there: an empty `content_filter` refusal ends its turn all the
+    /// same.
     ///
     /// Hermes stores an assistant turn as one `assistant` row carrying
     /// `tool_calls`, followed by N separate `role="tool"` rows (each a result
@@ -236,7 +272,7 @@ impl HermesParser {
         conn: &DatabaseConnection,
         conversation_id: &str,
         session_model: Option<&str>,
-    ) -> Result<Vec<UnifiedMessage>, ParseError> {
+    ) -> Result<(Vec<UnifiedMessage>, Vec<HermesFinish>), ParseError> {
         let rows = conn
             .query_all_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
@@ -254,6 +290,7 @@ impl HermesParser {
             .await?;
 
         let mut messages = Vec::with_capacity(rows.len());
+        let mut finishes = Vec::new();
         // The line for a reply that stayed cut off after Hermes' own
         // continuations, held until the next prompt shows the run ended there.
         let mut truncated: Option<UnifiedMessage> = None;
@@ -281,13 +318,20 @@ impl HermesParser {
 
             let mut blocks: Vec<ContentBlock> = Vec::new();
             let mut msg_model: Option<String> = None;
-
             match role {
                 MessageRole::User => {
                     blocks.extend(decode_hermes_content(content.as_deref()));
                 }
                 MessageRole::Assistant => {
                     msg_model = session_model.map(str::to_string);
+                    // Read leniently: it only closes a turn, so an odd value
+                    // must never fail the conversation. Kept before the
+                    // empty-row drop below.
+                    let finish_reason = normalize_optional_string(
+                        row.try_get::<Option<String>>("", "finish_reason")
+                            .ok()
+                            .flatten(),
+                    );
 
                     // 1) reasoning → Thinking (prefer reasoning_content).
                     let reasoning_content: Option<String> =
@@ -325,7 +369,6 @@ impl HermesParser {
 
                     // 4) `length` is also what a full context window leaves, and
                     // the row does not say which, so neither does the line.
-                    let finish_reason: Option<String> = row.try_get("", "finish_reason")?;
                     if finish_reason.as_deref() == Some("length") {
                         truncated = super::turn_error_message(
                             format!("{msg_id}-truncated"),
@@ -334,6 +377,10 @@ impl HermesParser {
                             timestamp,
                         );
                     }
+                    finishes.push(HermesFinish {
+                        before: messages.len(),
+                        reason: finish_reason,
+                    });
                 }
                 MessageRole::Tool => {
                     let tool_call_id: Option<String> = row.try_get("", "tool_call_id")?;
@@ -377,7 +424,7 @@ impl HermesParser {
         }
         messages.extend(truncated);
 
-        Ok(messages)
+        Ok((messages, finishes))
     }
 
     /// Build session stats from the session's cumulative token columns.
@@ -577,6 +624,133 @@ impl AgentParser for HermesParser {
             ));
         }
         self.block_on(self.get_conversation_from_sqlite(conversation_id))
+    }
+
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        if !self.sqlite_db_path().exists() {
+            return Err(ParseError::ConversationNotFound(
+                conversation_id.to_string(),
+            ));
+        }
+        self.block_on(self.read_events_from_sqlite(conversation_id, segment))
+    }
+}
+
+/// How `read_events` names and closes Hermes's items and turns.
+///
+/// Every item goes by its `messages` row: the row's `id`, the table's integer
+/// primary key (the message's id), and the block's index in the row,
+/// `m:<row>:<block>`. Tool calls too, unlike [`NativeIds`]: a `tool_call_id`
+/// is whatever the provider behind Hermes's OpenAI-compatible client made up,
+/// which may repeat or be empty, and two calls sharing `tool:<id>` would be
+/// one item. A turn goes by the row id of the prompt that opened it, and ends
+/// the way the provider said the turn's last assistant row did
+/// (`finish_reason`): `length` ran out of tokens, `content_filter` refused.
+struct HermesHistory {
+    native: NativeIds,
+    /// The `finish_reason` of each turn's last assistant row, when it has
+    /// one, keyed by the id of the prompt that opened the turn (`None`: rows
+    /// before the first prompt).
+    turn_finish: HashMap<Option<String>, String>,
+}
+
+impl HermesHistory {
+    fn new(messages: &[UnifiedMessage], finishes: &[HermesFinish]) -> Self {
+        let mut turn_finish: HashMap<Option<String>, String> = HashMap::new();
+        let mut opener: Option<String> = None;
+        let mut finishes = finishes.iter().peekable();
+        let mut settle = |opener: &Option<String>, finish: &HermesFinish| match &finish.reason {
+            Some(reason) => {
+                turn_finish.insert(opener.clone(), reason.clone());
+            }
+            None => {
+                turn_finish.remove(opener);
+            }
+        };
+        for (index, message) in messages.iter().enumerate() {
+            // The rows read before this message (its own row, when it is an
+            // assistant's) belong to the turn open so far.
+            while let Some(finish) = finishes.next_if(|finish| finish.before <= index) {
+                settle(&opener, finish);
+            }
+            if opens_turn(message) {
+                opener = Some(message.id.clone());
+            }
+        }
+        for finish in finishes {
+            settle(&opener, finish);
+        }
+        Self {
+            native: NativeIds {
+                kind: AgentType::Hermes,
+            },
+            turn_finish,
+        }
+    }
+}
+
+/// Whether the converter opens a turn at `message`: a user message with a
+/// part it shows (non-blank text, or an image).
+fn opens_turn(message: &UnifiedMessage) -> bool {
+    matches!(message.role, MessageRole::User)
+        && message.content.iter().any(|block| match block {
+            ContentBlock::Text { text } => !text.trim().is_empty(),
+            ContentBlock::Image { .. } => true,
+            _ => false,
+        })
+}
+
+/// One active assistant row's `finish_reason` (`None`: it gave none), and how
+/// many messages were read before the row, which places it among them.
+struct HermesFinish {
+    before: usize,
+    reason: Option<String>,
+}
+
+impl ItemIdScheme for HermesHistory {
+    fn block_id(&self, cx: &BlockCtx<'_>) -> Option<ItemId> {
+        match cx.block {
+            ContentBlock::ToolUse {
+                tool_use_id: Some(_),
+                ..
+            } => {
+                let mut by_row = cx.block.clone();
+                if let ContentBlock::ToolUse { tool_use_id, .. } = &mut by_row {
+                    *tool_use_id = None;
+                }
+                self.native.block_id(&BlockCtx {
+                    block: &by_row,
+                    ..*cx
+                })
+            }
+            _ => self.native.block_id(cx),
+        }
+    }
+
+    fn turn_id(&self, cx: &TurnCtx<'_>) -> TurnId {
+        match cx.opener {
+            Some(prompt) => TurnId::new(prompt.id.clone()),
+            None => self.native.turn_id(cx),
+        }
+    }
+}
+
+impl ConvertHooks for HermesHistory {
+    fn turn_end(
+        &self,
+        cx: &TurnCtx<'_>,
+        _messages: &[UnifiedMessage],
+    ) -> Option<(StopReason, Option<Failure>)> {
+        let finish = self.turn_finish.get(&cx.opener.map(|prompt| prompt.id.clone()))?;
+        match finish.as_str() {
+            "length" => Some((StopReason::MaxTokens, None)),
+            "content_filter" => Some((StopReason::Refusal, None)),
+            _ => None,
+        }
     }
 }
 
@@ -1209,6 +1383,186 @@ mod tests {
         );
     }
 
+    // ── read_events ─────────────────────────────────────────────────────────
+
+    const SESSION: &str = "hermes-sess-events";
+
+    /// A `state.db` holding one session, by row id: 1 a prompt; 2 the reply's
+    /// reasoning, text and two tool calls; 3–4 their results; 5 the answer; 6
+    /// the system prompt (skipped); 7 a second prompt; 8 a reply that ran out
+    /// of tokens; 9 a rewound draft (`active = 0`); 10 a third prompt; 11 the
+    /// provider's refusal of it, with no body (`content_filter`).
+    fn events_fixture() -> (tempfile::TempDir, HermesParser) {
+        let tmp = tempfile::tempdir().unwrap();
+        let conn = rusqlite::Connection::open(tmp.path().join("state.db")).unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, model TEXT,
+                model_config TEXT, parent_session_id TEXT, started_at REAL, ended_at REAL,
+                cwd TEXT, title TEXT, archived INTEGER DEFAULT 0, input_tokens INTEGER,
+                output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER);
+            CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT,
+                role TEXT, content TEXT, tool_call_id TEXT, tool_calls TEXT, tool_name TEXT,
+                reasoning TEXT, reasoning_content TEXT, timestamp REAL, finish_reason TEXT,
+                active INTEGER DEFAULT 1);
+            INSERT INTO sessions (id, source, model, model_config, parent_session_id,
+                started_at, ended_at, cwd, title, archived)
+                VALUES ('hermes-sess-events', 'acp', 'gpt-5.5', '', '', 1780980974.0,
+                    1780980990.0, '/Users/demo/proj', 'events', 0);
+            INSERT INTO messages (session_id, role, content, tool_call_id, tool_calls,
+                tool_name, reasoning, reasoning_content, timestamp, finish_reason, active)
+                VALUES
+                ('hermes-sess-events', 'user', '看这个并修复', '', '', '', '', '',
+                    1780980975.0, '', 1),
+                ('hermes-sess-events', 'assistant', '我来读取并修复', '',
+                    '[{"id":"call_1","type":"function","function":{"name":"read_file","arguments":{"path":"a.txt"}}},{"id":"call_2","type":"function","function":{"name":"patch","arguments":{"path":"a.txt"}}}]',
+                    '', '', '先读文件，再打补丁', 1780980976.0, 'tool_calls', 1),
+                ('hermes-sess-events', 'tool', 'line1
+line2', 'call_1', '', 'read_file', '', '', 1780980977.0, '', 1),
+                ('hermes-sess-events', 'tool', 'patched ok', 'call_2', '', 'patch', '', '',
+                    1780980978.0, '', 1),
+                ('hermes-sess-events', 'assistant', '完成', '', '', '', '', '',
+                    1780980979.0, 'stop', 1),
+                ('hermes-sess-events', 'system', 'SYSTEM PROMPT', '', '', '', '', '',
+                    1780980980.0, '', 1),
+                ('hermes-sess-events', 'user', '再写一份长的', '', '', '', '', '',
+                    1780980981.0, '', 1),
+                ('hermes-sess-events', 'assistant', '写到一半', '', '', '', '', '',
+                    1780980982.0, 'length', 1),
+                ('hermes-sess-events', 'assistant', '(rewound draft)', '', '', '', '', '',
+                    1780980983.0, 'stop', 0),
+                ('hermes-sess-events', 'user', '写个不该写的', '', '', '', '', '',
+                    1780980984.0, '', 1),
+                ('hermes-sess-events', 'assistant', '', '', '', '', '', '',
+                    1780980985.0, 'content_filter', 1);
+            "#,
+        )
+        .unwrap();
+        drop(conn);
+        let parser = HermesParser::with_base_dir(tmp.path().to_path_buf());
+        (tmp, parser)
+    }
+
+    fn turn_events(events: &[AgentEvent]) -> Vec<(String, StopReason)> {
+        let mut open: Option<String> = None;
+        let mut turns = Vec::new();
+        for event in events {
+            match event {
+                AgentEvent::TurnStarted { turn_id, .. } => {
+                    assert!(open.is_none(), "turn {turn_id} opened inside {open:?}");
+                    open = Some(turn_id.to_string());
+                }
+                AgentEvent::TurnCompleted {
+                    turn_id,
+                    stop_reason,
+                    ..
+                } => {
+                    assert_eq!(open.take().as_deref(), Some(turn_id.as_str()));
+                    turns.push((turn_id.to_string(), *stop_reason));
+                }
+                _ => {}
+            }
+        }
+        assert!(open.is_none(), "turn {open:?} never completed");
+        turns
+    }
+
+    fn upserted(events: &[AgentEvent]) -> Vec<&codeg_protocol::agent::Item> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn read_events_opens_a_turn_per_prompt_named_by_its_row() {
+        let (_tmp, parser) = events_fixture();
+        let events = parser.read_events(SESSION, "seg").unwrap();
+        // The second reply hit the token limit (`finish_reason: length`); the
+        // third prompt was refused by a row with no body, which makes no
+        // message but still ends its turn.
+        assert_eq!(
+            turn_events(&events),
+            vec![
+                ("1".to_string(), StopReason::EndTurn),
+                ("7".to_string(), StopReason::MaxTokens),
+                ("10".to_string(), StopReason::Refusal),
+            ]
+        );
+        assert_eq!(
+            crate::parsers::error_items(&events),
+            vec![(
+                "Response was truncated: the model stopped before finishing its reply \
+                 (finish reason: length)."
+                    .to_string(),
+                StopReason::MaxTokens
+            )]
+        );
+        let detail = parser.get_conversation(SESSION).unwrap();
+        assert!(
+            detail.turns.last().is_some_and(|turn| matches!(turn.role, TurnRole::User)),
+            "the empty refusal row stays out of the detail"
+        );
+    }
+
+    #[test]
+    fn read_events_ids_are_the_same_on_every_read() {
+        let (_tmp, parser) = events_fixture();
+        let first = parser.read_events(SESSION, "seg").unwrap();
+        let second = parser.read_events(SESSION, "seg").unwrap();
+        assert_eq!(first, second);
+
+        let ids: Vec<String> = upserted(&first)
+            .iter()
+            .map(|item| item.id.to_string())
+            .collect();
+        let distinct: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "every item once: {ids:?}");
+        assert!(ids.iter().all(|id| id.starts_with("seg:")), "{ids:?}");
+    }
+
+    #[test]
+    fn read_events_keys_tool_calls_by_row_and_folds_their_results_in() {
+        let (_tmp, parser) = events_fixture();
+        let events = parser.read_events(SESSION, "seg").unwrap();
+        // Three prompts; the reasoning, text and two calls of row 2; the
+        // answers of rows 5 and 8, and the line that says row 8 was cut off.
+        // The result rows, the system row, the rewound row and the empty
+        // refusal are no items.
+        let items = upserted(&events);
+        assert_eq!(items.len(), 10, "{items:#?}");
+
+        let calls: Vec<(String, Option<String>)> = items
+            .iter()
+            .filter_map(|item| match &item.body {
+                codeg_protocol::agent::ItemBody::ToolCall(call) => {
+                    Some((item.id.to_string(), call.output.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].0.ends_with(":m:2:2"), "{calls:?}");
+        assert_eq!(calls[0].1.as_deref(), Some("line1\nline2"));
+        assert!(calls[1].0.ends_with(":m:2:3"), "{calls:?}");
+        assert_eq!(calls[1].1.as_deref(), Some("patched ok"));
+    }
+
+    #[test]
+    fn read_events_of_an_unknown_session_errors() {
+        let (_tmp, parser) = events_fixture();
+        let err = parser.read_events("no-such-session", "seg").unwrap_err();
+        assert!(matches!(err, ParseError::ConversationNotFound(_)));
+        let missing = HermesParser::with_base_dir(PathBuf::from("/nonexistent/hermes-home"));
+        assert!(matches!(
+            missing.read_events(SESSION, "seg"),
+            Err(ParseError::ConversationNotFound(_))
+        ));
+    }
+
     /// Hermes 1.0.8 keeps the text of a reply that stayed cut off after its own
     /// continuations as one row with `finish_reason: "length"`.
     #[tokio::test]
@@ -1230,7 +1584,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let messages = HermesParser::with_base_dir(PathBuf::new())
+        let (messages, _) = HermesParser::with_base_dir(PathBuf::new())
             .load_sqlite_messages(&conn, "s", None)
             .await
             .unwrap();

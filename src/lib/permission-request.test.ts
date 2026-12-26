@@ -1,635 +1,642 @@
 import { describe, expect, it } from "vitest"
 
+import type { AgentRequest, FormField, Item } from "@/lib/agent-contract"
 import {
-  parsePermissionOptionChanges,
-  parsePermissionToolCall,
-} from "./permission-request"
+  acceptAnswer,
+  approvalRequestOf,
+  approvalView,
+  declineAnswer,
+  formAnswer,
+  formDraftOf,
+  freeTextAnswer,
+  hasRejectOption,
+  isFreeTextQuestion,
+  optionAnswer,
+  questionRequestAnswer,
+  questionStateOf,
+  requestCardKind,
+  toolCallItemOf,
+  toolCallSummary,
+  toolPreview,
+  vocabularyOptions,
+  type ApprovalRequest,
+  type QuestionRequest,
+} from "@/lib/permission-request"
 
-function metaWith(changes: unknown[]): Record<string, unknown> {
-  return { permission: { version: 1, changes } }
-}
+const common = { request_id: "req-1", response_route: "live" } as const
 
-describe("parsePermissionOptionChanges", () => {
-  it("keeps the agent's description and normalizes every lifetime shape", () => {
-    // The six shapes the two adapters emit. claude-agent-acp ≥0.64.1 (#930)
-    // spans all of them; codex-acp only ever sends `{scope: "session"}`.
-    const changes = parsePermissionOptionChanges(
-      metaWith([
-        { description: "session", lifetime: { scope: "session" } },
-        {
-          description: "process",
-          lifetime: { scope: "process", storage: "cli_argument" },
-        },
-        {
-          description: "user",
-          lifetime: { scope: "persistent", storage: "user" },
-        },
-        {
-          description: "project",
-          lifetime: { scope: "persistent", storage: "project" },
-        },
-        {
-          description: "local",
-          lifetime: { scope: "persistent", storage: "project_local" },
-        },
-        // Persistent with a storage this build has never seen: the destination
-        // is unknown but "outlives the session" must still reach the user.
-        {
-          description: "future",
-          lifetime: { scope: "persistent", storage: "enterprise_policy" },
-        },
-      ])
-    )
-    expect(changes).toEqual([
-      { description: "session", scope: "session" },
-      { description: "process", scope: "process" },
-      { description: "user", scope: "user" },
-      { description: "project", scope: "project" },
-      { description: "local", scope: "project_local" },
-      { description: "future", scope: "persistent" },
-    ])
-  })
-
-  it("reports no scope when the lifetime is absent, unknown, or malformed", () => {
-    const changes = parsePermissionOptionChanges(
-      metaWith([
-        { description: "no lifetime at all" },
-        { description: "explicitly unknown", lifetime: { scope: "unknown" } },
-        { description: "scope from the future", lifetime: { scope: "orbit" } },
-        { description: "lifetime is not an object", lifetime: 42 },
-        { description: "empty lifetime", lifetime: {} },
-      ])
-    )
-    expect(changes.map((c) => c.scope)).toEqual([null, null, null, null, null])
-    // The sentence itself still renders — only the duration is withheld.
-    expect(changes.map((c) => c.description)).toHaveLength(5)
-  })
-
-  it("drops changes without a description but keeps the rest", () => {
-    const changes = parsePermissionOptionChanges(
-      metaWith([
-        { lifetime: { scope: "session" } },
-        { description: "   ", lifetime: { scope: "session" } },
-        { description: "kept", lifetime: { scope: "session" } },
-      ])
-    )
-    expect(changes).toEqual([{ description: "kept", scope: "session" }])
-  })
-
-  it("caps the list and the per-description length", () => {
-    const changes = parsePermissionOptionChanges(
-      metaWith(
-        Array.from({ length: 9 }, (_, i) => ({
-          description: `x`.repeat(250) + i,
-          lifetime: { scope: "session" },
-        }))
-      )
-    )
-    expect(changes).toHaveLength(6)
-    expect(changes[0].description).toHaveLength(200)
-  })
-
-  it("returns nothing for metadata it does not understand", () => {
-    // A future revision may reshape `changes`; showing it half-understood is
-    // worse than showing nothing.
-    expect(
-      parsePermissionOptionChanges({
-        permission: { version: 2, changes: [{ description: "nope" }] },
-      })
-    ).toEqual([])
-    expect(
-      parsePermissionOptionChanges({ permission: { version: 1, changes: {} } })
-    ).toEqual([])
-    expect(parsePermissionOptionChanges({ somethingElse: true })).toEqual([])
-    expect(parsePermissionOptionChanges(null)).toEqual([])
-    expect(parsePermissionOptionChanges(undefined)).toEqual([])
-  })
-
-  it("reads codex-acp ≥1.7.0's flat description as one scope-less change", () => {
-    // 1.7.0 dropped `changes[]`; MCP elicitation approvals now carry the
-    // explanation directly. No lifetime is sent, so no duration is claimed.
-    expect(
-      parsePermissionOptionChanges({
-        permission: {
-          version: 1,
-          description:
-            "Run the tool and remember this choice for this session.",
-        },
-      })
-    ).toEqual([
+function approval(overrides: Partial<ApprovalRequest> = {}): ApprovalRequest {
+  return {
+    ...common,
+    type: "approval",
+    subject: "tool",
+    title: "Run command?",
+    options: [
       {
-        description: "Run the tool and remember this choice for this session.",
-        scope: null,
+        option_id: "allow",
+        label: "Allow once",
+        intent: { action: "allow", scope: "once" },
       },
-    ])
-    // `changes[]` still wins where an adapter sends it (claude ≥0.64.1).
-    expect(
-      parsePermissionOptionChanges({
-        permission: {
-          version: 1,
-          description: "ignored",
-          changes: [{ description: "kept", lifetime: { scope: "session" } }],
-        },
-      })
-    ).toEqual([{ description: "kept", scope: "session" }])
-    // Same version gate as the structured form.
-    expect(
-      parsePermissionOptionChanges({
-        permission: { version: 2, description: "nope" },
-      })
-    ).toEqual([])
-  })
-})
-
-describe("parsePermissionToolCall — request-level _meta.permission", () => {
-  it("surfaces the codex reason and prefers its title over the generic one", () => {
-    // codex-acp ≥1.7.0, after the backend hoists the request meta onto the
-    // card. Before 1.7.0 this sentence WAS `toolCall.title`, so dropping it
-    // would be a straight regression on upgrade.
-    const parsed = parsePermissionToolCall({
-      toolCallId: "command-7",
-      kind: "execute",
-      status: "pending",
-      title: "Run command",
-      rawInput: { command: "npm test", cwd: "/workspace" },
-      _meta: {
-        permission: {
-          version: 1,
-          title: "Run command?",
-          description:
-            "The test suite needs to run outside the current sandbox.",
-        },
-      },
-    })
-    expect(parsed.reason).toBe(
-      "The test suite needs to run outside the current sandbox."
-    )
-    expect(parsed.description).toBe("Run command?")
-    // The standard fields stay authoritative for the action itself.
-    expect(parsed.command).toBe("npm test")
-    expect(parsed.title).toBe("Run command")
-  })
-
-  it("keeps claude's action title ahead of the permission title", () => {
-    // `_meta.claudeCode.title` names the ACTION and has always been the
-    // heading; the permission block only fills a gap claude does not leave.
-    const parsed = parsePermissionToolCall({
-      toolCallId: "t1",
-      title: "npm test",
-      _meta: {
-        claudeCode: { title: "Run the test suite" },
-        permission: { version: 1, title: "Run command?", description: "why" },
-      },
-    })
-    expect(parsed.description).toBe("Run the test suite")
-    expect(parsed.reason).toBe("why")
-  })
-
-  it("reports no reason for agents that send none, or a version it cannot read", () => {
-    expect(parsePermissionToolCall({ toolCallId: "t1" }).reason).toBeNull()
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "t1",
-        _meta: { permission: { version: 1, title: "Make edits?" } },
-      }).reason
-    ).toBeNull()
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "t1",
-        _meta: { permission: { version: 2, description: "unreadable" } },
-      }).reason
-    ).toBeNull()
-  })
-
-  it("reads claude's defaultToNo hint under the same version gate", () => {
-    // claude-agent-acp ≥0.77.0 forwards the CLI's "must not be approvable by
-    // a stray keystroke" hint on the request-level block.
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "t1",
-        _meta: {
-          permission: { version: 1, title: "Run command?", defaultToNo: true },
-        },
-      }).defaultToNo
-    ).toBe(true)
-  })
-
-  it("treats anything but a real defaultToNo:true as absent", () => {
-    // This flag only ever makes the card SAFER, so an unreadable shape has to
-    // fall back to the ordinary presentation — never claim a hint it did not
-    // understand, and never let a missing hint read as "dangerous".
-    const cases: unknown[] = [
-      { toolCallId: "t1" },
-      { toolCallId: "t1", _meta: { permission: { version: 1 } } },
-      // Truthy but not boolean.
       {
-        toolCallId: "t1",
-        _meta: { permission: { version: 1, defaultToNo: "true" } },
+        option_id: "always",
+        label: "Always allow",
+        intent: { action: "allow", scope: "always" },
       },
-      // A revision this build cannot read.
       {
-        toolCallId: "t1",
-        _meta: { permission: { version: 2, defaultToNo: true } },
-      },
-    ]
-    for (const toolCall of cases) {
-      expect(parsePermissionToolCall(toolCall).defaultToNo).toBe(false)
-    }
-  })
-})
-
-describe("parsePermissionToolCall — a sandbox network request", () => {
-  it("reads the host only when the request names SandboxNetworkAccess", () => {
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "n1",
-        title: "example.com",
-        rawInput: { host: " example.com " },
-        _meta: { claudeCode: { toolName: "SandboxNetworkAccess" } },
-      }).networkHost
-    ).toBe("example.com")
-    const others = [
-      // The bare request, before the live call lent it a name.
-      { toolCallId: "n1", title: "example.com", rawInput: { host: "x.dev" } },
-      // Another tool that takes a host.
-      {
-        toolCallId: "n2",
-        rawInput: { host: "x.dev" },
-        _meta: { claudeCode: { toolName: "mcp__net__ping" } },
-      },
-      // The right tool with no host to name.
-      {
-        toolCallId: "n3",
-        rawInput: { host: "  " },
-        _meta: { claudeCode: { toolName: "SandboxNetworkAccess" } },
-      },
-    ]
-    for (const toolCall of others) {
-      expect(parsePermissionToolCall(toolCall).networkHost).toBeNull()
-    }
-  })
-})
-
-describe("parsePermissionToolCall — a heading must not restate the command", () => {
-  // The exact frame claude-agent-acp 0.79.0 (#1070) sends for a shell
-  // approval: `toolCall.title` and `_meta.permission.title` are both the raw
-  // command, and the model's label is left in `rawInput.description`.
-  const shellApproval = (input: Record<string, unknown>, command: string) => ({
-    toolCallId: "toolu_01",
-    kind: "execute",
-    status: "pending",
-    title: command,
-    rawInput: input,
-    content: [
-      {
-        type: "content",
-        content: { type: "text", text: input.description ?? "" },
+        option_id: "deny",
+        label: "Deny",
+        intent: { action: "reject", scope: "once" },
       },
     ],
-    _meta: {
-      permission: { version: 1, title: command, description: "Reason: policy" },
-    },
-  })
+    ...overrides,
+  } as ApprovalRequest
+}
 
-  it("shows a command block for shell that opens with a brace or a bracket", () => {
-    // These are ordinary shell, not JSON envelopes, and PowerShell is full of
-    // the third one. Discarding them left `command` null, so the card rendered
-    // NO command block and the only place the command appeared was the
-    // truncated single-line heading — the precise failure claude-agent-acp
-    // 0.79.0 (#1070) set out to make impossible from the adapter's side.
-    for (const command of [
-      "[ -f package.json ] && pnpm test",
-      "{ npm test; }",
-      "[System.Environment]::OSVersion",
-    ]) {
-      const parsed = parsePermissionToolCall(
-        shellApproval({ command, description: "Check the project" }, command)
-      )
-      expect(parsed.command).toBe(command)
-      expect(parsed.description).toBe("Check the project")
-    }
-  })
-
-  it("shows a command block for a command that writes a patch", () => {
-    // `looksLikeDiffPayload` is there to stop the broad outer walk from reading
-    // a stringified patch as a command; under `rawInput.command` a heredoc that
-    // writes one is still just a command.
-    const command =
-      "cat <<'EOF' > fix.patch\n--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\nEOF"
-    const parsed = parsePermissionToolCall(
-      shellApproval({ command, description: "Write the patch file" }, command)
-    )
-    expect(parsed.command).toBe(command)
-    expect(parsed.description).toBe("Write the patch file")
-  })
-
-  it("still unwraps a genuinely stringified argv envelope", () => {
-    // The behaviour the brace/bracket check was added for, unchanged: only a
-    // string that fails to parse falls through as shell.
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "t1",
-        rawInput: { argv: '["bash","-lc","ls -la"]' },
-      }).command
-    ).toBe("bash -lc ls -la")
-  })
-
-  it("shows the script of codex-acp 2.16.1's wrapped command, not the wrapper", () => {
-    // 2.16.1 (#821) sends the command Codex runs, as its live start and the
-    // approval measured: `/bin/zsh -lc '<script>'`.
-    const codex = (command: string) =>
-      parsePermissionToolCall({
-        toolCallId: "call_1",
-        title: "touch /tmp/x",
-        rawInput: { command, cwd: "/w" },
-      }).command
-    expect(codex("/bin/zsh -lc 'cat first.test; cat second.test'")).toBe(
-      "cat first.test; cat second.test"
-    )
-    // A script holding `'` comes double-quoted, `\` escaped (codex-acp's own
-    // approval fixture).
-    expect(
-      codex(
-        `/private/var/run/current-system/sw/bin/zsh -lc "printf '%s\\\\n' 'codex-acp approval display test'"`
-      )
-    ).toBe(`printf '%s\\n' 'codex-acp approval display test'`)
-    // Anything but exactly one quoted word stays as it runs.
-    expect(codex("/bin/zsh -lc 'a' && rm -rf /tmp/b")).toBe(
-      "/bin/zsh -lc 'a' && rm -rf /tmp/b"
-    )
-    expect(codex(`/bin/bash -lc "echo $HOME"`)).toBe(
-      `/bin/bash -lc "echo $HOME"`
-    )
-    expect(codex("bash -lc 'ls'")).toBe("bash -lc 'ls'")
-    // Nothing may hide in front of the shell's path.
-    expect(codex("/bin/date;/bin/sh -c 'pwd'")).toBe(
-      "/bin/date;/bin/sh -c 'pwd'"
-    )
-    // An argv joined into one line has lost its quoting: shown as joined.
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "t1",
-        rawInput: { argv: ["/bin/sh", "-c", "'echo hello'"] },
-      }).command
-    ).toBe("/bin/sh -c 'echo hello'")
-  })
-
-  it("previews a change of leading or trailing whitespace only", () => {
-    // claude-agent-acp 0.118.1 (#1857) sends a Write's old text in its
-    // approval: dropping a leading tab column is a real change.
-    const parsed = parsePermissionToolCall({
-      toolCallId: "t1",
-      kind: "edit",
-      rawInput: { file_path: "/w/a.tsv", content: "value\n" },
-      content: [
-        {
-          type: "diff",
-          path: "/w/a.tsv",
-          oldText: "\tvalue\n",
-          newText: "value\n",
-        },
-      ],
-    })
-    expect(parsed.diffPreview).not.toBeNull()
-    expect(parsed.additions + parsed.deletions).toBeGreaterThan(0)
-    // A tab added at a line's end stays in the preview.
-    const added = parsePermissionToolCall({
-      toolCallId: "t1",
-      kind: "edit",
-      content: [
-        {
-          type: "diff",
-          path: "/w/a.tsv",
-          oldText: "value\t\n",
-          newText: "value\t\t\n",
-        },
-      ],
-    })
-    expect(added.diffPreview?.split("\n")).toContain("+value\t\t")
-  })
-
-  it("keeps the description of a command whose title is it, wrapper and all", () => {
-    const parsed = parsePermissionToolCall({
-      toolCallId: "t1",
-      kind: "execute",
-      title: "/bin/bash -lc 'npm test'",
-      rawInput: {
-        command: "/bin/bash -lc 'npm test'",
-        description: "Run tests",
-      },
-      _meta: { permission: { title: "/bin/bash -lc 'npm test'" } },
-    })
-    expect(parsed.command).toBe("npm test")
-    expect(parsed.description).toBe("Run tests")
-  })
-
-  it("keeps an unreadable outer payload out of the command block", () => {
-    // Nothing named this a command, so the conservative reading stands.
-    expect(
-      parsePermissionToolCall({ toolCallId: "t1", rawInput: "{not json" })
-        .command
-    ).toBeNull()
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "t1",
-        rawInput: { input: "*** Begin Patch\n*** Update File: x.ts\n" },
-      }).command
-    ).toBeNull()
-  })
-
-  it("does not let a command key launder a generic payload into a command", () => {
-    // `args` names a command on some agents and is a plain MCP argument bag on
-    // others, so the leaf under it only counts when `args` itself IS the
-    // string. A false command here would also suppress the card's description
-    // block, trading a useful sentence for a tool argument dressed as shell.
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "t1",
-        rawInput: { args: { payload: '{"query":"hello"}' } },
-      }).command
-    ).toBeNull()
-    // Directly under the key, but a well-formed envelope carrying no command.
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "t1",
-        rawInput: { args: '{"a":1}' },
-      }).command
-    ).toBeNull()
-    // The diff guard likewise stops at the first wrapper hop.
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "t1",
-        rawInput: {
-          command: { input: "*** Begin Patch\n*** Update File: x\n" },
-        },
-      }).command
-    ).toBeNull()
-  })
-
-  it("takes the model's label back when the meta heading IS the command", () => {
-    const parsed = parsePermissionToolCall(
-      shellApproval(
-        { command: "pnpm test", description: "Run the test suite" },
-        "pnpm test"
-      )
-    )
-    // Without this the heading and the command block below it both read
-    // "pnpm test", and "Run the test suite" never appears on the card at all.
-    expect(parsed.description).toBe("Run the test suite")
-    expect(parsed.command).toBe("pnpm test")
-    expect(parsed.title).toBe("pnpm test")
-    expect(parsed.reason).toBe("Reason: policy")
-  })
-
-  it("holds for a multi-line command, which is where a squashed heading is worst", () => {
-    const command = 'set -e\nfor f in *.ts; do\n  echo "$f"\ndone'
-    const parsed = parsePermissionToolCall(
-      shellApproval(
-        { command, description: "List the TypeScript files" },
-        command
-      )
-    )
-    expect(parsed.description).toBe("List the TypeScript files")
-    expect(parsed.command).toBe(command)
-  })
-
-  it("keeps the command as the heading when the model supplied no label", () => {
-    // Nothing better exists, and a heading is still better than none.
-    const parsed = parsePermissionToolCall(
-      shellApproval({ command: "ls -la" }, "ls -la")
-    )
-    expect(parsed.description).toBe("ls -la")
-  })
-
-  it("does not promote a label that merely repeats the command", () => {
-    const parsed = parsePermissionToolCall(
-      shellApproval({ command: "ls -la", description: "ls -la" }, "ls -la")
-    )
-    expect(parsed.description).toBe("ls -la")
-  })
-
-  it("bounds an agent-authored label before it becomes a heading", () => {
-    const parsed = parsePermissionToolCall(
-      shellApproval({ command: "ls", description: "x".repeat(5_000) }, "ls")
-    )
-    expect(parsed.description).toHaveLength(200)
-  })
-
-  it("leaves every heading that says something the command block does not", () => {
-    // codex-acp ≥1.7.0: four fixed titles, none of them the command.
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "command-7",
-        title: "Run command",
-        rawInput: { command: "npm test", description: "ignored here" },
-        _meta: { permission: { version: 1, title: "Run command?" } },
-      }).description
-    ).toBe("Run command?")
-    // claude ≤0.78.0, whose `_meta.permission.title` already WAS the label.
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "toolu_01",
-        title: "Run the test suite",
-        rawInput: { command: "pnpm test", description: "Run the test suite" },
-        _meta: { permission: { version: 1, title: "Run the test suite" } },
-      }).description
-    ).toBe("Run the test suite")
-    // A non-command card is untouched: no command, nothing to collide with.
-    expect(
-      parsePermissionToolCall({
-        toolCallId: "toolu_02",
-        title: "Write src/a.ts",
-        rawInput: { file_path: "src/a.ts", content: "x" },
-        _meta: { permission: { version: 1, title: "Write src/a.ts" } },
-      }).description
-    ).toBe("Write src/a.ts")
-  })
-})
-
-describe("parsePermissionToolCall — the generic list of input fields", () => {
-  it("lists every field, a nested object's under its key, and keeps a wrapper's siblings", () => {
-    // A tool whose own parameter is named `arguments`, beside an exact copy
-    // of it: nothing is unwrapped away, so nothing goes unseen.
-    const parsed = parsePermissionToolCall({
-      title: "codeg-mcp_bot_message",
-      kind: "other",
-      rawInput: {
-        arguments: { x: 1 },
-        x: 1,
-        text: "one\ntwo",
-        tags: ["a", "b"],
-        empty: {},
-      },
-      _meta: { prompt: "Writing to Dev", is_mcp_tool_call: true },
-    })
-    expect(parsed.inputFields).toEqual([
-      { path: ["arguments", "x"], value: "1", multiline: false },
-      { path: ["x"], value: "1", multiline: false },
-      { path: ["text"], value: "one\ntwo", multiline: true },
-      { path: ["tags"], value: '[\n  "a",\n  "b"\n]', multiline: true },
-      { path: ["empty"], value: "{}", multiline: false },
-    ])
-    expect(parsed.inputNote).toBe("Writing to Dev")
-  })
-
-  it("keeps a field named with a dot apart from a nested field", () => {
-    const parsed = parsePermissionToolCall({
-      rawInput: { "target.name": "a", target: { name: "b" } },
-    })
-    expect(parsed.inputFields.map((f) => f.path)).toEqual([
-      ["target.name"],
-      ["target", "name"],
-    ])
-  })
-
-  it("lists nothing for an input that is not an object, or too large to list", () => {
-    expect(parsePermissionToolCall({ rawInput: "ls" }).inputFields).toEqual([])
-    expect(parsePermissionToolCall({ rawInput: {} }).inputFields).toEqual([])
-    const many: Record<string, number> = {}
-    for (let i = 0; i < 41; i += 1) many[`k${i}`] = i
-    expect(parsePermissionToolCall({ rawInput: many }).inputFields).toEqual([])
-  })
-})
-
-describe("parsePermissionToolCall — several diff blocks for one file", () => {
-  it("joins them as hunks of one edit instead of keeping the first", () => {
-    // agy 1.5.22 previews a multi-site `edit_file` one block per edit.
-    const parsed = parsePermissionToolCall({
-      toolCallId: "x",
-      kind: "edit",
-      title: "File new.txt",
-      rawInput: {
-        Path: "/w/new.txt",
-        Edits: [
-          { Target: "alpha", Replacement: "ALPHA" },
-          { Target: "epsilon", Replacement: "EPSILON" },
+function question(
+  overrides: Partial<QuestionRequest["questions"][number]> = {}
+): QuestionRequest {
+  return {
+    ...common,
+    type: "question",
+    questions: [
+      {
+        id: "q1",
+        question: "Which database?",
+        header: "DB",
+        multi_select: false,
+        options: [
+          { label: "Postgres", description: "" },
+          { label: "SQLite", description: "" },
         ],
+        ...overrides,
       },
-      locations: [{ path: "/w/new.txt" }],
-      content: [
-        {
-          type: "diff",
-          path: "/w/new.txt",
-          oldText: "alpha",
-          newText: "ALPHA",
-        },
-        {
-          type: "diff",
-          path: "/w/new.txt",
-          oldText: "epsilon",
-          newText: "EPSILON",
-        },
+    ],
+  }
+}
+
+function toolCall(overrides: Partial<Item> = {}): Item {
+  return {
+    id: "call-1",
+    status: "pending",
+    type: "tool_call",
+    name: "Bash",
+    canonical: "shell",
+    ...overrides,
+  } as Item
+}
+
+describe("requestCardKind", () => {
+  it.each<[string, AgentRequest, string]>([
+    ["a tool approval", approval(), "approval"],
+    ["a plan approval", approval({ subject: "plan" }), "plan"],
+    [
+      "a workspace-trust approval",
+      approval({ subject: "workspace_trust" }),
+      "approval",
+    ],
+    ["a hooks approval", approval({ subject: "hooks" }), "approval"],
+    [
+      "an MCP-servers approval",
+      approval({ subject: "mcp_servers" }),
+      "approval",
+    ],
+    [
+      "an external-imports approval",
+      approval({ subject: "external_imports" }),
+      "approval",
+    ],
+    ["an unknown subject", approval({ subject: "unknown" }), "approval"],
+    ["a question set", question(), "question"],
+    [
+      "a question set with no questions",
+      { ...question(), questions: [] },
+      "unknown",
+    ],
+    [
+      "a form",
+      { ...common, type: "form", message: "Details", fields: [] },
+      "form",
+    ],
+    [
+      "a link",
+      { ...common, type: "url", message: "Sign in", url: "https://x.test" },
+      "url",
+    ],
+    ["an unknown request", { ...common, type: "unknown" }, "unknown"],
+  ])("%s → %s card", (_name, request, kind) => {
+    expect(requestCardKind(request)).toBe(kind)
+  })
+})
+
+describe("approvalView", () => {
+  it("keeps the agent's options in its own order, accenting all but rejections", () => {
+    const view = approvalView(approval())
+    expect(view.options.map((o) => [o.optionId, o.emphasized])).toEqual([
+      ["allow", true],
+      ["always", true],
+      ["deny", false],
+    ])
+    expect(view.options[2]).toMatchObject({ action: "reject", scope: "once" })
+    expect(hasRejectOption(view)).toBe(true)
+  })
+
+  it("reads an option without an intent as no rejection", () => {
+    const view = approvalView(
+      approval({ options: [{ option_id: "ok", label: "OK" }] })
+    )
+    expect(view.options[0]).toMatchObject({ action: null, emphasized: true })
+    // No rejection of its own: the card adds a decline.
+    expect(hasRejectOption(view)).toBe(false)
+  })
+
+  it("carries the subject, title, detail, path and entries Rust provides", () => {
+    const view = approvalView(
+      approval({
+        subject: "hooks",
+        title: "Hooks need review",
+        detail: "These run on every prompt.",
+        path: "/repo/.claude/settings.json",
+        entries: ["PreToolUse: ./check.sh", " ", "Stop: notify"],
+        options: [],
+      })
+    )
+    expect(view).toMatchObject({
+      subject: "hooks",
+      title: "Hooks need review",
+      detail: "These run on every prompt.",
+      path: "/repo/.claude/settings.json",
+      entries: ["PreToolUse: ./check.sh", "Stop: notify"],
+    })
+  })
+
+  it("leaves blank fields out", () => {
+    const view = approvalView(approval({ detail: "  ", path: "" }))
+    expect(view.detail).toBeNull()
+    expect(view.path).toBeNull()
+    expect(view.entries).toEqual([])
+  })
+
+  it("names a plan option's target mode", () => {
+    const view = approvalView(
+      approval({
+        subject: "plan",
+        options: [
+          {
+            option_id: "auto",
+            label: "Yes, auto-accept edits",
+            target_mode: "acceptEdits",
+            intent: { action: "allow", scope: "session" },
+          },
+        ],
+      })
+    )
+    expect(view.options[0].targetMode).toBe("acceptEdits")
+  })
+})
+
+describe("vocabularyOptions", () => {
+  it("spells each intent the way the agent-label vocabulary matches it", () => {
+    const view = approvalView(
+      approval({
+        options: [
+          {
+            option_id: "allow-once",
+            label: "允许一次",
+            intent: { action: "allow", scope: "once" },
+          },
+          {
+            option_id: "reject-always",
+            label: "Never",
+            intent: { action: "reject", scope: "always" },
+          },
+          { option_id: "x", label: "X" },
+        ],
+      })
+    )
+    expect(vocabularyOptions(view.options)).toEqual([
+      { option_id: "allow-once", name: "允许一次", kind: "allow_once" },
+      { option_id: "reject-always", name: "Never", kind: "reject_always" },
+      { option_id: "x", name: "X", kind: "" },
+    ])
+  })
+})
+
+describe("toolPreview", () => {
+  it("is null without a tool call item", () => {
+    expect(toolPreview(null)).toBeNull()
+    expect(
+      toolPreview({
+        id: "m",
+        status: "completed",
+        type: "assistant_text",
+        text: "hi",
+      })
+    ).toBeNull()
+  })
+
+  it("shows a shell call's command and working directory", () => {
+    const preview = toolPreview(
+      toolCall({ input: { command: "pnpm test", cwd: "/repo" } } as never)
+    )
+    expect(preview).toMatchObject({ command: "pnpm test", cwd: "/repo" })
+    expect(preview?.inputFields).toEqual([])
+    expect(preview?.json).toBeNull()
+  })
+
+  it("joins an argv", () => {
+    expect(
+      toolPreview(toolCall({ input: { argv: ["ls", "-la"] } } as never))
+        ?.command
+    ).toBe("ls -la")
+  })
+
+  it("diffs a file change and counts its lines", () => {
+    const preview = toolPreview(
+      toolCall({
+        name: "Edit",
+        canonical: "edit",
+        changes: [
+          { op: "update", path: "a.ts", old: "one\ntwo\n", new: "one\n2\n" },
+        ],
+      } as never)
+    )
+    expect(preview?.diff).toContain("--- a.ts")
+    expect(preview?.diff).toContain("-two")
+    expect(preview?.diff).toContain("+2")
+    expect(preview).toMatchObject({ additions: 1, deletions: 1, paths: [] })
+  })
+
+  it("uses the agent's own unified diff and hunks as they are", () => {
+    const preview = toolPreview(
+      toolCall({
+        canonical: "edit",
+        changes: [
+          {
+            op: "update",
+            path: "b.ts",
+            hunks: [
+              {
+                old_start: 3,
+                old_lines: 1,
+                new_start: 3,
+                new_lines: 1,
+                lines: ["-old", "+new"],
+              },
+            ],
+          },
+        ],
+      } as never)
+    )
+    expect(preview?.diff).toContain("@@ -3,1 +3,1 @@")
+    expect(preview).toMatchObject({ additions: 1, deletions: 1 })
+  })
+
+  it("names a change with nothing to diff by its operation", () => {
+    const preview = toolPreview(
+      toolCall({
+        canonical: "write",
+        changes: [{ op: "delete", path: "gone.ts" }],
+        locations: [{ path: "gone.ts" }, { path: "other.ts" }],
+      } as never)
+    )
+    expect(preview?.diff).toBeNull()
+    expect(preview?.fileOps).toEqual([
+      { op: "delete", path: "gone.ts", fromPath: null },
+    ])
+    // The other files it touches, the changed one not twice.
+    expect(preview?.paths).toEqual(["other.ts"])
+  })
+
+  it("keeps the arguments of a path-only edit whose input has the text", () => {
+    const preview = toolPreview(
+      toolCall({
+        name: "Edit",
+        canonical: "edit",
+        input: { file_path: "a.ts", new_string: "const a = 2" },
+        changes: [{ op: "update", path: "a.ts" }],
+      } as never)
+    )
+    expect(preview?.diff).toBeNull()
+    expect(preview?.fileOps).toEqual([
+      { op: "update", path: "a.ts", fromPath: null },
+    ])
+    expect(preview?.inputFields).toEqual([
+      { path: ["file_path"], value: "a.ts", multiline: false },
+      { path: ["new_string"], value: "const a = 2", multiline: false },
+    ])
+    expect(preview?.json).toContain('"new_string": "const a = 2"')
+  })
+
+  // A diffed update must not hide a delete (or a move) riding along in the
+  // same call: those are listed with their operation beside the diff.
+  it("lists a path-only delete and move beside the diff of an update", () => {
+    const preview = toolPreview(
+      toolCall({
+        name: "apply_patch",
+        canonical: "edit",
+        changes: [
+          { op: "update", path: "a.ts", old: "one\n", new: "two\n" },
+          { op: "delete", path: "src/keep-me.ts" },
+          { op: "move", path: "new/b.ts", from_path: "old/b.ts" },
+        ],
+      } as never)
+    )
+    expect(preview?.diff).toContain("--- a.ts")
+    expect(preview?.diff).not.toContain("keep-me")
+    expect(preview?.fileOps).toEqual([
+      { op: "delete", path: "src/keep-me.ts", fromPath: null },
+      { op: "move", path: "new/b.ts", fromPath: "old/b.ts" },
+    ])
+    expect(preview).toMatchObject({ additions: 1, deletions: 1, paths: [] })
+  })
+
+  it("shows the page or the search a web call reaches", () => {
+    expect(
+      toolPreview(
+        toolCall({
+          canonical: "web_fetch",
+          input: { url: "https://example.com" },
+        } as never)
+      )?.url
+    ).toBe("https://example.com")
+    expect(
+      toolPreview(
+        toolCall({
+          canonical: "web_search",
+          input: { query: "codeg" },
+        } as never)
+      )?.query
+    ).toBe("codeg")
+  })
+
+  it("lists an MCP call's arguments field by field, the JSON beside them", () => {
+    const preview = toolPreview(
+      toolCall({
+        name: "mcp__srv__create",
+        canonical: "mcp",
+        input: { title: "Bug", body: "line 1\nline 2", meta: { tag: "x" } },
+      } as never)
+    )
+    expect(preview?.command).toBeNull()
+    expect(preview?.inputFields).toEqual([
+      { path: ["title"], value: "Bug", multiline: false },
+      { path: ["body"], value: "line 1\nline 2", multiline: true },
+      { path: ["meta", "tag"], value: "x", multiline: false },
+    ])
+    expect(preview?.json).toContain('"title": "Bug"')
+  })
+})
+
+describe("answers", () => {
+  it("picks an option by its native id, with feedback only when given", () => {
+    expect(optionAnswer("allow")).toEqual({
+      type: "option",
+      option_id: "allow",
+    })
+    expect(optionAnswer("deny", "  use a branch  ")).toEqual({
+      type: "option",
+      option_id: "deny",
+      feedback: "use a branch",
+    })
+  })
+
+  it("declines, with the feedback when there is some", () => {
+    expect(declineAnswer()).toEqual({ type: "decline" })
+    expect(declineAnswer("   ")).toEqual({ type: "decline" })
+    expect(declineAnswer("split step 2")).toEqual({
+      type: "decline",
+      feedback: "split step 2",
+    })
+  })
+
+  it("accepts a link", () => {
+    expect(acceptAnswer()).toEqual({ type: "accept" })
+  })
+})
+
+describe("questions", () => {
+  it("hands the multiple-choice card the request's own set", () => {
+    const request = question()
+    expect(questionStateOf(request)).toMatchObject({
+      question_id: "req-1",
+      questions: request.questions,
+    })
+  })
+
+  it("answers each question with its labels, a typed Other among them", () => {
+    expect(
+      questionRequestAnswer({
+        declined: false,
+        answers: [
+          { questionId: "q1", labels: ["Postgres"] },
+          { questionId: "q2", labels: ["A", "my own words"] },
+        ],
+      })
+    ).toEqual({
+      type: "answers",
+      answers: [
+        { question_id: "q1", labels: ["Postgres"] },
+        { question_id: "q2", labels: ["A", "my own words"] },
       ],
     })
-    expect(parsed.fileChanges).toHaveLength(1)
-    expect(parsed.fileChanges[0].oldText).toBe("alpha\n⋯\nepsilon")
-    expect(parsed.fileChanges[0].newText).toBe("ALPHA\n⋯\nEPSILON")
-    expect(parsed.diffPreview).toContain("-epsilon")
-    expect(parsed.diffPreview).toContain("+EPSILON")
-    // One hunk per block: the separator is not shown as a change.
-    expect(parsed.diffPreview).not.toContain("⋯")
-    expect(parsed.diffPreview?.match(/^@@ /gm)).toHaveLength(2)
-    expect(parsed.additions).toBe(2)
-    expect(parsed.deletions).toBe(2)
+  })
+
+  it("declines a skipped set", () => {
+    expect(questionRequestAnswer({ declined: true, answers: [] })).toEqual({
+      type: "decline",
+    })
+  })
+
+  it("tells the single free-text question from the rest", () => {
+    expect(isFreeTextQuestion(question({ options: [] }))).toBe(true)
+    expect(isFreeTextQuestion(question())).toBe(false)
+    // A secret is typed into the masked input of the multiple-choice card.
+    expect(isFreeTextQuestion(question({ options: [], is_secret: true }))).toBe(
+      false
+    )
+    const two = question({ options: [] })
+    two.questions.push({ ...two.questions[0], id: "q2" })
+    expect(isFreeTextQuestion(two)).toBe(false)
+  })
+
+  it("answers the free-text question with the typed text", () => {
+    expect(freeTextAnswer(question({ options: [] }), "Postgres 17")).toEqual({
+      type: "answers",
+      answers: [{ question_id: "q1", labels: ["Postgres 17"] }],
+    })
+  })
+})
+
+describe("forms", () => {
+  const fields: FormField[] = [
+    {
+      key: "name",
+      title: "Name",
+      type: "text",
+      required: true,
+      max_length: 5,
+    },
+    { key: "age", type: "number", integer: true, minimum: 0, maximum: 150 },
+    { key: "ok", type: "boolean", default: true },
+    {
+      key: "color",
+      type: "choice",
+      choices: [{ value: "red" }, { value: "blue" }],
+      default: "red",
+    },
+    {
+      key: "tags",
+      type: "choices",
+      choices: [{ value: "a" }, { value: "b" }, { value: "c" }],
+      max_items: 2,
+    },
+  ]
+
+  it("opens with each field's default", () => {
+    expect(formDraftOf(fields)).toEqual({
+      name: "",
+      age: "",
+      ok: true,
+      color: "red",
+      tags: [],
+    })
+  })
+
+  it("answers the values by key, leaving empty optional fields out", () => {
+    const draft = { ...formDraftOf(fields), name: "Ada", age: "36" }
+    expect(formAnswer(fields, draft)).toEqual({
+      answer: {
+        type: "form",
+        values: { name: "Ada", age: 36, ok: true, color: "red" },
+      },
+      errors: null,
+    })
+  })
+
+  it("says what keeps a field from going", () => {
+    const result = formAnswer(fields, {
+      ...formDraftOf(fields),
+      age: "1.5",
+      tags: ["a", "b", "c"],
+    })
+    expect(result.answer).toBeNull()
+    expect(result.errors).toEqual({
+      name: "required",
+      age: "integer",
+      tags: "tooMany",
+    })
+    expect(
+      formAnswer(fields, { ...formDraftOf(fields), name: "Adalbert" }).errors
+    ).toEqual({ name: "tooLong" })
+    expect(
+      formAnswer(fields, { ...formDraftOf(fields), name: "A", age: "200" })
+        .errors
+    ).toEqual({ age: "tooLarge" })
+    expect(
+      formAnswer(fields, { ...formDraftOf(fields), name: "A", age: "x" }).errors
+    ).toEqual({ age: "number" })
+  })
+
+  it("leaves out an optional multi-choice left empty, whatever its minimum", () => {
+    const picks: FormField[] = [
+      {
+        key: "picks",
+        type: "choices",
+        choices: [{ value: "a" }, { value: "b" }, { value: "c" }],
+        min_items: 2,
+      },
+    ]
+    expect(formAnswer(picks, { picks: [] })).toEqual({
+      answer: { type: "form", values: {} },
+      errors: null,
+    })
+    // An empty value is no pick.
+    expect(formAnswer(picks, { picks: [""] }).errors).toBeNull()
+    // Something picked is held to the minimum.
+    expect(formAnswer(picks, { picks: ["a"] }).errors).toEqual({
+      picks: "tooFew",
+    })
+    expect(formAnswer(picks, { picks: ["a", "", "b"] })).toEqual({
+      answer: { type: "form", values: { picks: ["a", "b"] } },
+      errors: null,
+    })
+  })
+})
+
+describe("a tool call handed over whole", () => {
+  it("summarises a transcript tool-call item", () => {
+    const call = toolCall({
+      title: "Run the tests",
+      input: { command: "pnpm test" },
+    } as never)
+    expect(toolCallItemOf(call)).toBe(call)
+    expect(toolCallSummary(call)).toEqual({
+      title: "Run the tests",
+      command: "pnpm test",
+      additions: 0,
+      deletions: 0,
+    })
+  })
+
+  it("counts an edit's change", () => {
+    const summary = toolCallSummary(
+      toolCall({
+        name: "Edit",
+        canonical: "edit",
+        changes: [
+          { op: "update", path: "a.ts", old: "one\ntwo\n", new: "one\n2\n" },
+        ],
+      } as never)
+    )
+    expect(summary).toMatchObject({ additions: 1, deletions: 1 })
+  })
+
+  it("shows only the title of anything else", () => {
+    const raw = { title: "Bash", rawInput: { command: "ls" } }
+    expect(toolCallItemOf(raw)).toBeNull()
+    expect(toolCallSummary(raw)).toEqual({
+      title: "Bash",
+      command: null,
+      additions: 0,
+      deletions: 0,
+    })
+    expect(toolCallSummary(null).title).toBeNull()
+  })
+
+  it("stands a copied request up as an approval with intents", () => {
+    const request = approvalRequestOf({
+      requestId: "req-5",
+      toolCall: { title: "Run the tests" },
+      options: [
+        { option_id: "allow", name: "Allow", kind: "allow_once" },
+        { option_id: "always", name: "Always", kind: "allow_always" },
+        { option_id: "reject", name: "Reject", kind: "reject_once" },
+        { option_id: "odd", name: "Odd", kind: "something" },
+      ],
+    })
+    expect(request).toMatchObject({
+      request_id: "req-5",
+      type: "approval",
+      subject: "tool",
+      title: "Run the tests",
+    })
+    expect(request.options).toEqual([
+      {
+        option_id: "allow",
+        label: "Allow",
+        intent: { action: "allow", scope: "once" },
+      },
+      {
+        option_id: "always",
+        label: "Always",
+        intent: { action: "allow", scope: "always" },
+      },
+      {
+        option_id: "reject",
+        label: "Reject",
+        intent: { action: "reject", scope: "once" },
+      },
+      { option_id: "odd", label: "Odd" },
+    ])
   })
 })

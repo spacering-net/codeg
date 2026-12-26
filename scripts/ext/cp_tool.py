@@ -58,7 +58,7 @@ from common import (  # noqa: E402
 
 SDK_PACKAGE = "@spacering-net/codeg-extension"
 FRONTEND_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".css", ".json")
-DEFAULT_RUSTFMT_SKIP = "connection.rs manager.rs commands/acp.rs delegation/listener.rs"
+DEFAULT_RUSTFMT_SKIP = "acp/connection/ manager.rs commands/acp/ delegation/listener.rs"
 TESTDATA_PREFIX = "scripts/ext/testdata/"
 SCHEMA_DIR = "src-tauri/crates/codeg-extension/schema"
 
@@ -374,7 +374,11 @@ def rustfmt_skip_list() -> list:
 
 
 def skipped(path: str, skip: list) -> bool:
-    return any(path == s or path.endswith("/" + s) for s in skip)
+    """An entry is a file, or with a trailing slash a directory."""
+    return any(
+        "/" + s in "/" + path if s.endswith("/") else path == s or path.endswith("/" + s)
+        for s in skip
+    )
 
 
 DIFF_IN = re.compile(r"^Diff in (.+?)(?::(\d+):| at line (\d+):)\s*$")

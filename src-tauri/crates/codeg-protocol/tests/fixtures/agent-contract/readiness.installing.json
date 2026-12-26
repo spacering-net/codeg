@@ -1,0 +1,14 @@
+{
+  "instance": "codex",
+  "launch": { "type": "blocked", "reason": "not_installed" },
+  "auth": "unknown",
+  "install": {
+    "type": "installing",
+    "progress": 42,
+    "done": 94371840,
+    "total": 204472320,
+    "retrying": true,
+    "cancellable": true
+  },
+  "fix": "install"
+}

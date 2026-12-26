@@ -5267,7 +5267,10 @@ it("retains mobile conversation identity, connection and runtime through A(files
     is_acp_adapter: true,
   } as never)
   vi.mocked(api.acpFindConnectionForConversation).mockResolvedValue(null)
-  vi.mocked(api.acpConnect).mockResolvedValue("mobile-connection")
+  vi.mocked(api.acpConnect).mockResolvedValue({
+    connectionId: "mobile-connection",
+    started: true,
+  })
   vi.mocked(api.acpGetSessionSnapshot).mockResolvedValue(null)
   vi.mocked(api.acpDisconnect).mockReset().mockResolvedValue(true)
   const mounted = vi.fn()

@@ -5,17 +5,36 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import {
+  testSource,
+  testSources,
+} from "@/components/agents/source-picker/test-fixtures"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
+import { listSources } from "@/lib/api/sources"
 import type { PersonalAgentInfo } from "@/lib/types"
 
 const api = vi.hoisted(() => ({ personalAgentSave: vi.fn() }))
 vi.mock("@/lib/api", () => api)
 vi.mock("sonner", () => ({ toast: { message: vi.fn(), error: vi.fn() } }))
 vi.mock("@/contexts/personal-agent-context", () => ({ useBotId: () => null }))
+// The sources the pickers offer: the agent's own settings alone unless a test
+// says.
+vi.mock("@/lib/api/sources", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/sources")>()),
+  listSources: vi.fn(),
+}))
+vi.mock("@/lib/platform", async (orig) => ({
+  ...(await orig<typeof import("@/lib/platform")>()),
+  subscribe: () => Promise.resolve(() => {}),
+  onTransportReconnect: () => null,
+}))
 // The tiles offer these.
 const acp = vi.hoisted(() => ({
   agents: [] as {
@@ -87,6 +106,7 @@ vi.mock("@/components/settings/assistant-agent-config", async (orig) => {
 import { toast } from "sonner"
 
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
+import { resetSourcesForTest } from "@/stores/sources-store"
 
 import { IdentityPage } from "./identity-page"
 
@@ -122,13 +142,24 @@ function page(a: PersonalAgentInfo) {
   )
 }
 
+const ONE = [testSources("claude_code", [testSource("claude_code")])]
+const TWO = [
+  testSources("claude_code", [
+    testSource("claude_code"),
+    testSource("claude_code@work", "Work", { color: "#2563eb" }),
+  ]),
+]
+
 beforeEach(() => {
   acp.agents = [CLAUDE]
+  resetSourcesForTest()
+  vi.mocked(listSources).mockResolvedValue(ONE)
 })
 
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  resetSourcesForTest()
   brain.missing = false
   brain.pickModel = false
   brain.ready = false
@@ -478,5 +509,101 @@ describe("the first setup", () => {
     setup({ disabled: true })
     expect(start()).toBeDisabled()
     expect(screen.getByText(/read-only here/)).toBeInTheDocument()
+  })
+})
+
+describe("its agents' sources", () => {
+  const card = (which: "brain" | "work") =>
+    document.querySelector<HTMLElement>(`[data-pa-identity-${which}]`)!
+  const sourceOf = (which: "brain" | "work") =>
+    within(card(which)).queryByRole("combobox", { name: "Connection" })
+  const read = () => waitFor(() => expect(listSources).toHaveBeenCalled())
+
+  it("offers no source while the agent has one", async () => {
+    render(page(agent("Nova")))
+    await read()
+    await act(async () => {})
+    expect(screen.queryByRole("combobox", { name: "Connection" })).toBeNull()
+  })
+
+  it("offers its sources by name with two, and saves another one with its options as saved", async () => {
+    const user = userEvent.setup()
+    vi.mocked(listSources).mockResolvedValue(TWO)
+    api.personalAgentSave.mockResolvedValue({})
+    render(page(agent("Nova")))
+    await waitFor(() => expect(sourceOf("brain")).not.toBeNull())
+    expect(sourceOf("work")).not.toBeNull()
+    expect(sourceOf("brain")).toHaveTextContent("Automatic")
+    await user.click(sourceOf("brain")!)
+    await user.click(await screen.findByRole("option", { name: "Work" }))
+    save()
+    await waitFor(() => expect(api.personalAgentSave).toHaveBeenCalledTimes(1))
+    const draft = api.personalAgentSave.mock.calls[0][0]
+    expect(draft.agent_config).toEqual({
+      agent_type: "claude_code",
+      agent_instance: "claude_code@work",
+      agent_options: {},
+      label_snapshot: { agent: "Claude Code", mode: null, options: [] },
+    })
+    // Its work's source is its own: not changed with the brain's.
+    expect(draft).not.toHaveProperty("work")
+  })
+
+  it("leaves another agent picked to its rules", async () => {
+    brain.ready = true
+    acp.agents = [CLAUDE, CODEX]
+    vi.mocked(listSources).mockResolvedValue(TWO)
+    api.personalAgentSave.mockResolvedValue({})
+    render(
+      page(
+        agent("Nova", {
+          work: {
+            agent_type: "codex",
+            agent_instance: "codex@side",
+            agent_options: { config_values: {} },
+            label_snapshot: { agent: "Codex", mode: null, options: [] },
+          },
+        })
+      )
+    )
+    await read()
+    fireEvent.click(
+      card("work").querySelector<HTMLElement>('[data-testid="agent-select"]')!
+    )
+    await waitFor(() => expect(sourceOf("work")).toHaveTextContent("Automatic"))
+    save()
+    await waitFor(() => expect(api.personalAgentSave).toHaveBeenCalledTimes(1))
+    expect(api.personalAgentSave.mock.calls[0][0].work).toMatchObject({
+      kind: "config",
+      config: { agent_type: "claude_code", agent_instance: null },
+    })
+  })
+
+  it("still shows a source removed since, with the rules to go back to", async () => {
+    const user = userEvent.setup()
+    api.personalAgentSave.mockResolvedValue({})
+    render(page(agent("Nova", { agent_instance: "claude_code@gone" })))
+    await waitFor(() => expect(sourceOf("brain")).toHaveTextContent("gone"))
+    await user.click(sourceOf("brain")!)
+    await user.click(await screen.findByRole("option", { name: "Automatic" }))
+    save()
+    await waitFor(() => expect(api.personalAgentSave).toHaveBeenCalledTimes(1))
+    expect(api.personalAgentSave.mock.calls[0][0].agent_config).toMatchObject({
+      agent_type: "claude_code",
+      agent_instance: null,
+    })
+  })
+
+  it("is the same row on the phone: the source under its title, at full width", async () => {
+    vi.mocked(listSources).mockResolvedValue(TWO)
+    render(
+      <MobileUiProvider>
+        {page(agent("Nova", { agent_instance: "claude_code@work" }))}
+      </MobileUiProvider>
+    )
+    await waitFor(() => expect(sourceOf("brain")).toHaveTextContent("Work"))
+    // `SettingRow`'s phone layout stacks a combobox that is its control's
+    // own child.
+    expect(sourceOf("brain")!.parentElement!.className).toContain("basis-full")
   })
 })

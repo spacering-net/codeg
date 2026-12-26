@@ -45,6 +45,9 @@ export interface ComposerVoiceOptions {
   saveToDraft?: (text: string) => boolean
   /** More words for the recognizer, e.g. the project's name. */
   hints?: string[]
+  /** The project folder it is in: what that allows counts for the polishing
+   *  agent too. */
+  folderPath?: string | null
   /**
    * `false`: the composer is still mounted but not the one being looked at (a
    * tab in the background). Nothing can be started then. Becoming so ends a
@@ -358,11 +361,12 @@ export function useComposerVoice(options: ComposerVoiceOptions): ComposerVoice {
       return
     }
     setSetupOpen(false)
-    const { ownerKey: owner, saveToDraft, hints = [] } = now
+    const { ownerKey: owner, saveToDraft, hints = [], folderPath = null } = now
     const anchor = now.editorRef.current?.beginDictation() ?? null
     slot.start({
       uiLocale: locale,
       hints,
+      folderPath,
       context: () => anchor?.context() ?? { before: "", after: "" },
       deliver: async (text, left) => {
         if (!left && (await insertAt(anchor, text))) {

@@ -1,0 +1,14 @@
+{
+  "request_id": "trust:codex:/work/app",
+  "response_route": "not_resumable",
+  "type": "approval",
+  "subject": "workspace_trust",
+  "title": "Trust this folder?",
+  "detail": "Codex will load this folder's config and run its hooks.",
+  "path": "/work/app",
+  "entries": [".codex/config.toml", "AGENTS.md"],
+  "options": [
+    { "option_id": "trusted", "label": "Trust and continue" },
+    { "option_id": "untrusted", "label": "Open restricted" }
+  ]
+}

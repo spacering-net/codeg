@@ -76,6 +76,7 @@ import { UnifiedDiffPreview } from "@/components/diff/unified-diff-preview"
 import { MessageResponse } from "@/components/ai-elements/message"
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import { AgentIcon } from "@/components/agent-icon"
+import { agentPickKind } from "@/lib/agent-pick"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -342,7 +343,8 @@ export function TaskDetailSheet({
   const taskStatus = task?.status ?? null
   // Total token usage of the task's conversation — parsed from the agent's own
   // transcript on open and re-read when the task settles (status flip), not on
-  // every progress nudge (the parse is the expensive part).
+  // every progress nudge (the parse is the expensive part). The totals cover
+  // the whole conversation however few of its turns come along.
   const [tokenTotal, setTokenTotal] = useState<number | null>(null)
   // The conversation's own agent — drives the header glyph. Read from the same
   // detail fetch as the token total (a task row carries an agent only when it
@@ -356,7 +358,7 @@ export function TaskDetailSheet({
       return
     }
     let cancelled = false
-    getFolderConversation(conversationId)
+    getFolderConversation(conversationId, { tailTurns: 1 })
       .then((detail) => {
         if (cancelled) return
         setConvAgentType(detail.summary.agent_type ?? null)
@@ -482,8 +484,9 @@ export function TaskDetailSheet({
   // detail lands (and for a task that has never run) the list's own resolution
   // stands in, so the glyph here is the one the board and the list already
   // showed for this task rather than a placeholder that changes on load.
-  const agentType =
+  const agentPick =
     convAgentType ?? task?.agent_type ?? task?.config?.agent_type ?? null
+  const agentType = agentPick ? agentPickKind(agentPick) : null
 
   // Snapshot first (it carries the model the run actually used); otherwise the
   // resolved agent's display name, so a task that simply follows the folder's

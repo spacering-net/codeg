@@ -1,7 +1,59 @@
+import type { FileChange } from "./agent-contract"
 import type { ContentBlock, MessageTurn } from "./types"
 import { normalizeToolName } from "./tool-call-normalization"
-import { estimateChangedLineStats } from "./line-change-stats"
+import {
+  countUnifiedDiffLineChanges,
+  estimateChangedLineStats,
+} from "./line-change-stats"
 import { generateUnifiedDiff } from "./unified-diff-generator"
+import { fileChangeDiff } from "./activity/edit"
+
+type ToolUseBlock = Extract<ContentBlock, { type: "tool_use" }>
+
+/**
+ * The structured file changes (`ToolCall.changes`) of the calls a turn was
+ * read back from (`legacyTurnOfMessage`), by their `tool_use` block. The
+ * block is a mirror of the Rust record, which has no field for them; the
+ * turn keeps its blocks, so they are found again by the block.
+ */
+const toolUseChanges = new WeakMap<ToolUseBlock, readonly FileChange[]>()
+
+/** Record the structured changes of the call `block` stands for. */
+export function noteToolUseChanges(
+  block: ToolUseBlock,
+  changes: readonly FileChange[]
+): void {
+  if (changes.length > 0) toolUseChanges.set(block, changes)
+}
+
+/** One structured change, read the way the payload readers read an edit. */
+interface StructuredFileChange {
+  path: string
+  additions: number
+  deletions: number
+  diff: string | null
+}
+
+/** The structured changes of `block`'s call, each with its diff and line
+ *  counts; null when it has none, and the payload is read instead. */
+function structuredChangesOf(
+  block: ToolUseBlock
+): StructuredFileChange[] | null {
+  const changes = toolUseChanges.get(block)
+  if (!changes) return null
+  return changes.map((change) => {
+    const diff = fileChangeDiff(change)?.trim() || null
+    const stats = diff
+      ? countUnifiedDiffLineChanges(diff)
+      : { additions: 0, deletions: 0 }
+    return {
+      path: normalizePath(change.path),
+      additions: stats.additions,
+      deletions: stats.deletions,
+      diff,
+    }
+  })
+}
 
 export type FileOperation = "read" | "edit" | "write" | "apply_patch"
 
@@ -778,6 +830,17 @@ function turnFileChanges(turn: MessageTurn): TurnFileChange[] {
   for (const block of turn.blocks) {
     if (block.type !== "tool_use") continue
 
+    const structured = structuredChangesOf(block)
+    if (structured) {
+      for (const [fileIndex, change] of structured.entries()) {
+        changes.push({
+          idPrefix: `${turn.id}:${block.tool_use_id ?? "tool"}:${fileIndex}`,
+          ...change,
+        })
+      }
+      continue
+    }
+
     const normalized = normalizeToolName(block.tool_name)
     if (!WRITE_OPS.has(normalized)) continue
 
@@ -853,11 +916,10 @@ export function warmTurnFileChanges(
  * the edit/write/apply_patch changes of the assistant turns that follow it.
  *
  * The message navigator also runs this over the backend's outline of the
- * history above the loaded window (`nav_outline_turns` in
- * `src-tauri/src/commands/turn_window.rs`), which keeps only what this reads.
- * Reading more of a turn here means keeping more of it there; the shared
- * vector in `src-tauri/tests/fixtures/nav_outline_vector.json` fails both
- * sides' tests until they agree again.
+ * history above the loaded window (`Transcript::outline`), which keeps only
+ * what this reads. Reading more of a turn here means keeping more of its
+ * items there; the shared `outline_vector.json` beside it fails
+ * `timeline-turns.test.ts` until they agree again.
  */
 export function extractSessionFilesGrouped(
   turns: readonly MessageTurn[],
@@ -932,6 +994,22 @@ export function extractReplyFileChanges(
 
     for (const block of turn.blocks) {
       if (block.type !== "tool_use") continue
+
+      const structured = structuredChangesOf(block)
+      if (structured) {
+        for (const change of structured) {
+          let acc = byPath.get(change.path)
+          if (!acc) {
+            acc = { path: change.path, additions: 0, deletions: 0, diffs: [] }
+            byPath.set(change.path, acc)
+            order.push(change.path)
+          }
+          acc.additions += change.additions
+          acc.deletions += change.deletions
+          if (change.diff) acc.diffs.push(change.diff)
+        }
+        continue
+      }
 
       const normalized = normalizeToolName(block.tool_name)
       if (!WRITE_OPS.has(normalized)) continue
@@ -1012,6 +1090,16 @@ export function buildSessionFileDiff(
 
     for (const block of turn.blocks) {
       if (block.type !== "tool_use") continue
+
+      const structured = structuredChangesOf(block)
+      if (structured) {
+        for (const change of structured) {
+          if (change.path === normalizedTargetPath && change.diff) {
+            chunks.push(change.diff)
+          }
+        }
+        continue
+      }
 
       const normalized = normalizeToolName(block.tool_name)
       if (!WRITE_OPS.has(normalized)) continue

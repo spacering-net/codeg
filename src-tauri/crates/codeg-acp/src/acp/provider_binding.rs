@@ -1,16 +1,25 @@
 //! Which agents can use a model provider, in which wire formats, and what a
-//! binding resolves to at launch.
+//! source that runs on one resolves to at launch.
 //!
-//! A provider holds a base URL per format it serves; an agent binds it in one
-//! of the formats it talks (`agent_setting.model_provider_protocol`) and keeps
-//! its own model settings for it (`agent_setting.model_provider_model`, in the
-//! agent's own format: Claude Code's slot JSON, Codex's model config, else a
-//! model id). The frontend mirrors this table in `src/lib/provider-binding.ts`.
+//! A provider holds a base URL per format it serves; a source of it talks one
+//! of the formats its agent does (`agent_instance.model_provider_protocol`)
+//! and keeps the agent's model settings for it (`model_provider_model`, in
+//! the agent's own format: Claude Code's slot JSON, Codex's model config, else
+//! a model id). The frontend mirrors this table in `src/lib/provider-binding.ts`.
 
-use crate::db::entities::{agent_setting, model_provider};
+use sha2::{Digest, Sha256};
+
+use crate::db::entities::model_provider;
 use crate::db::service::model_provider_service;
 use crate::models::agent::AgentType;
-use crate::models::model_provider::{endpoint_url, ProviderProtocol};
+use crate::models::model_provider::{
+    endpoint_url, parse_models, ProviderModelEntry, ProviderProtocol,
+};
+
+/// What an agent is given as the key of a provider that has none. With an
+/// address and no key, a CLI falls back to the login or key it has stored,
+/// and sends that to the address.
+pub const PLACEHOLDER_KEY: &str = "no-key";
 
 /// The formats `agent` can talk to a provider in, most preferred first. Empty
 /// for an agent that takes no codeg model provider — one that only talks to
@@ -19,7 +28,7 @@ pub fn binding_protocols(agent: AgentType) -> &'static [ProviderProtocol] {
     use ProviderProtocol::*;
     match agent {
         AgentType::ClaudeCode => &[AnthropicMessages],
-        // codeg's `[model_providers.codeg]` is always `wire_api = "responses"`.
+        // Codex talks to every provider but its own with `wire_api = "responses"`.
         AgentType::Codex => &[OpenaiResponses],
         AgentType::Gemini => &[Gemini],
         // `agy acp` sends every model call to `AGY_LLM_GATEWAY_URL` once that
@@ -32,6 +41,11 @@ pub fn binding_protocols(agent: AgentType) -> &'static [ProviderProtocol] {
         // deepseek-acp's official route speaks DeepSeek's Anthropic-compatible
         // Messages API at `DEEPSEEK_BASE_URL`.
         AgentType::DeepSeek => &[AnthropicMessages],
+        // Both have a client for each. Chat Completions last: it is the one
+        // that carries the least of a model's thinking.
+        AgentType::OpenCode | AgentType::Pi => {
+            &[OpenaiResponses, AnthropicMessages, Gemini, OpenaiChat]
+        }
         _ => &[],
     }
 }
@@ -40,19 +54,7 @@ pub fn accepts_provider(agent: AgentType) -> bool {
     !binding_protocols(agent).is_empty()
 }
 
-/// The protocol a stored binding names, if it is one the agent talks.
-pub fn stored_protocol(
-    agent: AgentType,
-    setting: &agent_setting::Model,
-) -> Option<ProviderProtocol> {
-    setting
-        .model_provider_protocol
-        .as_deref()
-        .and_then(ProviderProtocol::parse)
-        .filter(|p| binding_protocols(agent).contains(p))
-}
-
-/// The protocol `agent` would bind `provider` in when none is named: the
+/// The protocol `agent` would talk to `provider` in when none is named: the
 /// first it talks that the provider serves.
 pub fn default_protocol(
     agent: AgentType,
@@ -64,59 +66,91 @@ pub fn default_protocol(
         .find(|p| endpoint_url(provider, *p).is_some())
 }
 
-/// A binding with everything a launch or a config write needs.
-#[derive(Debug, Clone)]
+/// How [`provider_id`]'s ids start.
+pub const PROVIDER_ID_START: &str = "codeg-";
+
+/// The id a CLI knows a provider of codeg's by (Codex, OpenCode, Pi): only
+/// `[A-Za-z0-9_-]`, the same at every start and on every computer, and
+/// another one when the address changes. A CLI ties a conversation to the id,
+/// so a conversation never carries one service's encrypted thinking to the
+/// next under the same name.
+pub fn provider_id(uid: &str, base_url: &str) -> String {
+    let digest = Sha256::digest(format!("{uid}|{}", base_url.trim()).as_bytes());
+    let hex: String = digest[..5].iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{PROVIDER_ID_START}{hex}")
+}
+
+/// What a source of a provider runs on.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ResolvedBinding {
+    /// [`provider_id`].
+    pub id: String,
+    /// The provider's name.
+    pub name: String,
     pub protocol: ProviderProtocol,
     /// The provider's URL for `protocol`.
     pub base_url: String,
+    /// [`PLACEHOLDER_KEY`] for a provider without one, never empty.
     pub api_key: String,
     /// The agent's own model value for this provider.
     pub model: Option<String>,
+    /// The models the provider is known to serve.
+    pub models: Vec<ProviderModelEntry>,
+}
+
+impl std::fmt::Debug for ResolvedBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedBinding")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("protocol", &self.protocol)
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("models", &self.models)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ResolvedBinding {
+    /// `provider` as `agent` uses it: `protocol` and `model` as a source
+    /// stores them. `None` when the two share no format.
     pub fn of(
         agent: AgentType,
-        setting: &agent_setting::Model,
+        protocol: Option<&str>,
+        model: Option<&str>,
         provider: &model_provider::Model,
     ) -> Option<Self> {
         // The stored format while the provider still serves it, else the
-        // agent's first one it does — as the panel shows it
-        // (`provider-binding.ts` `effectiveProtocol`). A provider that lost
-        // the stored endpoint (an import, say) would otherwise resolve to no
-        // binding, leaving the launch on the old URL and key in the env.
-        let protocol = stored_protocol(agent, setting)
+        // agent's first one it does, as the interface shows it
+        // (`provider-binding.ts` `effectiveProtocol`).
+        let protocol = protocol
+            .and_then(ProviderProtocol::parse)
+            .filter(|p| binding_protocols(agent).contains(p))
             .filter(|p| endpoint_url(provider, *p).is_some())
             .or_else(|| default_protocol(agent, provider))?;
         let base_url = endpoint_url(provider, protocol)?;
+        let api_key = model_provider_service::key_of(provider).unwrap_or(PLACEHOLDER_KEY);
         Some(Self {
+            id: provider_id(&provider.uid, &base_url),
+            name: provider.name.clone(),
             protocol,
             base_url,
-            api_key: provider.api_key.clone(),
-            model: setting
-                .model_provider_model
-                .clone()
-                .filter(|m| !m.trim().is_empty()),
+            api_key: api_key.to_string(),
+            model: model
+                .filter(|model| !model.trim().is_empty())
+                .map(str::to_string),
+            models: parse_models(provider.models_json.as_deref()),
         })
     }
 }
 
-/// The binding `setting` holds for `agent`, resolved against its provider.
-/// `None` when nothing is bound, the agent takes no provider, the provider is
-/// gone, or it no longer serves a format the agent talks.
-pub async fn resolve(
-    conn: &sea_orm::DatabaseConnection,
-    agent: AgentType,
-    setting: Option<&agent_setting::Model>,
-) -> Option<ResolvedBinding> {
-    if !accepts_provider(agent) {
-        return None;
-    }
-    let setting = setting?;
-    let id = setting.model_provider_id?;
-    let provider = model_provider_service::get_by_id(conn, id).await.ok()??;
-    ResolvedBinding::of(agent, setting, &provider)
+/// The one provider a session of an agent with several of its own may use:
+/// codeg's, or one the CLI has itself.
+#[derive(Debug, Clone, Copy)]
+pub enum OnlyProvider<'a> {
+    Model(&'a ResolvedBinding),
+    /// The CLI's own id of it.
+    BuiltIn(&'a str),
 }
 
 #[cfg(test)]
@@ -133,12 +167,11 @@ mod tests {
                     | AgentType::Gemini
                     | AgentType::Antigravity
                     | AgentType::DeepSeek
+                    | AgentType::OpenCode
+                    | AgentType::Pi
             );
             assert_eq!(accepts_provider(*agent), expected, "{agent:?}");
         }
-        // These keep their own provider configuration.
-        assert!(!accepts_provider(AgentType::OpenCode));
-        assert!(!accepts_provider(AgentType::MiniMaxCode));
     }
 
     fn provider(endpoints: &str) -> model_provider::Model {
@@ -146,30 +179,16 @@ mod tests {
             id: 7,
             name: "GW".into(),
             api_url: String::new(),
-            api_key: "sk".into(),
+            api_key: " sk ".into(),
             agent_types_json: "[]".into(),
             agent_type: String::new(),
             model: None,
             endpoints_json: endpoints.into(),
-            models_json: None,
+            models_json: Some(r#"[{"id":"m1","name":"M1"}]"#.into()),
             preset_id: None,
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-        }
-    }
-
-    fn setting(protocol: Option<&str>, model: Option<&str>) -> agent_setting::Model {
-        agent_setting::Model {
-            id: 1,
-            agent_type: "\"claude_code\"".into(),
-            registry_id: "claude-code".into(),
-            enabled: true,
-            sort_order: 0,
-            installed_version: None,
-            env_json: None,
-            model_provider_id: Some(7),
-            model_provider_protocol: protocol.map(str::to_string),
-            model_provider_model: model.map(str::to_string),
+            uid: "u7".into(),
+            billing: None,
+            no_key: false,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         }
@@ -182,39 +201,71 @@ mod tests {
         );
         let bound = ResolvedBinding::of(
             AgentType::ClaudeCode,
-            &setting(Some("anthropic_messages"), Some(r#"{"main":"m"}"#)),
+            Some("anthropic_messages"),
+            Some(r#"{"main":"m"}"#),
             &gw,
         )
         .unwrap();
         assert_eq!(bound.protocol, ProviderProtocol::AnthropicMessages);
         assert_eq!(bound.base_url, "https://gw/anthropic");
         assert_eq!(bound.api_key, "sk");
+        assert_eq!(bound.name, "GW");
+        assert_eq!(bound.id, provider_id("u7", "https://gw/anthropic"));
         assert_eq!(bound.model.as_deref(), Some(r#"{"main":"m"}"#));
+        assert_eq!(bound.models.len(), 1);
 
         // A missing or foreign protocol falls back to the first one both share.
         for stored in [None, Some("openai_chat"), Some("bogus")] {
-            let bound =
-                ResolvedBinding::of(AgentType::ClaudeCode, &setting(stored, None), &gw).unwrap();
+            let bound = ResolvedBinding::of(AgentType::ClaudeCode, stored, Some(" "), &gw).unwrap();
             assert_eq!(bound.base_url, "https://gw/anthropic", "{stored:?}");
+            assert_eq!(bound.model, None, "a blank model is none");
         }
+        let both = ResolvedBinding::of(AgentType::OpenCode, None, None, &gw).unwrap();
+        assert_eq!(both.protocol, ProviderProtocol::AnthropicMessages);
 
         // A stored format the provider no longer serves gives way to one it
         // does, for an agent that talks both.
-        let openai_only = provider(r#"[{"protocol":"openai_chat","baseUrl":"https://gw/v1"}]"#);
-        let bound = ResolvedBinding::of(
-            AgentType::Antigravity,
-            &setting(Some("gemini"), None),
-            &openai_only,
-        )
-        .unwrap();
+        let chat_only = provider(r#"[{"protocol":"openai_chat","baseUrl":"https://gw/v1"}]"#);
+        let bound =
+            ResolvedBinding::of(AgentType::Antigravity, Some("gemini"), None, &chat_only).unwrap();
         assert_eq!(bound.protocol, ProviderProtocol::OpenaiChat);
         assert_eq!(bound.base_url, "https://gw/v1");
 
         // A provider that serves no format the agent talks resolves to nothing.
-        let chat_only = provider(r#"[{"protocol":"openai_chat","baseUrl":"https://gw/v1"}]"#);
-        assert!(
-            ResolvedBinding::of(AgentType::ClaudeCode, &setting(None, None), &chat_only).is_none()
-        );
-        assert!(ResolvedBinding::of(AgentType::Codex, &setting(None, None), &chat_only).is_none());
+        assert!(ResolvedBinding::of(AgentType::ClaudeCode, None, None, &chat_only).is_none());
+        assert!(ResolvedBinding::of(AgentType::Codex, None, None, &chat_only).is_none());
+    }
+
+    /// A provider without a key gets a stand-in, so that no stored login goes
+    /// to its address: one that takes none, and one whose key is missing.
+    #[test]
+    fn a_provider_without_a_key_gets_a_placeholder() {
+        let mut gw = provider(r#"[{"protocol":"openai_chat","baseUrl":"http://localhost:1/v1"}]"#);
+        gw.api_key = String::new();
+        let of = |gw: &model_provider::Model| {
+            ResolvedBinding::of(AgentType::Pi, None, None, gw)
+                .unwrap()
+                .api_key
+        };
+        assert_eq!(of(&gw), PLACEHOLDER_KEY);
+        gw.no_key = true;
+        assert_eq!(of(&gw), PLACEHOLDER_KEY);
+    }
+
+    #[test]
+    fn a_provider_has_the_same_id_until_its_address_changes() {
+        let id = provider_id("u7", "https://gw/v1");
+        assert_eq!(id, provider_id("u7", " https://gw/v1"));
+        assert_ne!(id, provider_id("u7", "https://gw2/v1"));
+        assert_ne!(id, provider_id("u8", "https://gw/v1"));
+        assert_eq!(id.len(), "codeg-".len() + 10);
+        assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+    }
+
+    #[test]
+    fn a_binding_prints_no_key() {
+        let gw = provider(r#"[{"protocol":"gemini","baseUrl":"https://gw"}]"#);
+        let bound = ResolvedBinding::of(AgentType::Gemini, None, None, &gw).unwrap();
+        assert!(!format!("{bound:?}").contains("sk"));
     }
 }

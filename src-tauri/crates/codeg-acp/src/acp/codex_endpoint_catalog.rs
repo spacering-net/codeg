@@ -86,6 +86,7 @@ pub struct EndpointRequest {
     url: Url,
     /// The provider's static `http_headers`, sorted by lower-cased name.
     headers: Vec<(String, String)>,
+    /// Empty for a provider that takes none.
     api_key: String,
 }
 
@@ -106,19 +107,34 @@ impl EndpointRequest {
         headers: &[(String, String)],
         api_key: &str,
     ) -> Result<Self, EndpointError> {
+        let request = Self::build(base_url, catalog_url, query_params, headers, api_key)?;
+        if request.api_key.is_empty() {
+            return Err(EndpointError::new(
+                "missing_api_key",
+                "an API key is required to fetch the model list",
+            ));
+        }
+        Ok(request)
+    }
+
+    /// The request to a provider that takes no key: none is sent.
+    pub fn keyless(base_url: &str, catalog_url: Option<&str>) -> Result<Self, EndpointError> {
+        Self::build(base_url, catalog_url, &[], &[], "")
+    }
+
+    fn build(
+        base_url: &str,
+        catalog_url: Option<&str>,
+        query_params: &[(String, String)],
+        headers: &[(String, String)],
+        api_key: &str,
+    ) -> Result<Self, EndpointError> {
         let mut url = resolve_catalog_url(base_url, catalog_url)?;
         if !query_params.is_empty() {
             let mut pairs = url.query_pairs_mut();
             for (k, v) in query_params {
                 pairs.append_pair(k, v);
             }
-        }
-        let key = api_key.trim();
-        if key.is_empty() {
-            return Err(EndpointError::new(
-                "missing_api_key",
-                "an API key is required to fetch the model list",
-            ));
         }
         let mut headers: Vec<(String, String)> = headers
             .iter()
@@ -129,7 +145,7 @@ impl EndpointRequest {
         Ok(Self {
             url,
             headers,
-            api_key: key.to_string(),
+            api_key: api_key.trim().to_string(),
         })
     }
 
@@ -231,8 +247,8 @@ pub struct FetchOutcome {
     pub fetched_at: DateTime<Utc>,
 }
 
-/// GET the list: with Bearer auth and the provider's own headers, through
-/// [`provider_models::get_json`].
+/// GET the list: with Bearer auth (bar a provider that takes no key) and the
+/// provider's own headers, through [`provider_models::get_json`].
 pub async fn fetch(
     request: &EndpointRequest,
     client_version: &str,
@@ -240,10 +256,11 @@ pub async fn fetch(
     let mut url = request.url.clone();
     url.query_pairs_mut()
         .append_pair("client_version", client_version);
-    let mut headers = vec![(
-        "Authorization".to_string(),
-        format!("Bearer {}", request.api_key),
-    )];
+    let mut headers = Vec::new();
+    if !request.api_key.is_empty() {
+        let bearer = format!("Bearer {}", request.api_key);
+        headers.push(("Authorization".to_string(), bearer));
+    }
     headers.extend(request.headers.iter().cloned());
     let reply = provider_models::get_json(&url, &headers, &request.api_key).await?;
     let payload = classify(&reply.value)?;
@@ -1231,6 +1248,22 @@ mod tests {
         assert!(lower.contains("authorization: bearer sk-secret"));
         assert!(lower.contains("x-org: o1"));
         assert!(lower.contains("accept: application/json"));
+    }
+
+    /// A provider without a key is asked without one; anywhere else a missing
+    /// key is an error, not a request that is bound to fail.
+    #[tokio::test]
+    async fn a_provider_that_takes_no_key_is_sent_none() {
+        let body = r#"{"data":[{"id":"local-1"}]}"#;
+        let (base, seen) = serve_once(http("200 OK", "", body)).await;
+        let request = EndpointRequest::keyless(&base, None).unwrap();
+        let outcome = fetch(&request, "0.160.1").await.unwrap();
+        assert_eq!(outcome.payload.names(), ["local-1"]);
+        let head = seen.await.unwrap().to_ascii_lowercase();
+        assert!(!head.contains("authorization"), "{head}");
+
+        let missing = EndpointRequest::new(&base, None, &[], &[], " ").unwrap_err();
+        assert_eq!(missing.code, "missing_api_key");
     }
 
     #[tokio::test]

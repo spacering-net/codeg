@@ -27,6 +27,12 @@ export function emitAttachFileToSession(
 
 export const ATTACH_SESSION_TO_SESSION_EVENT = "codeg:attach-session-to-session"
 
+/** What a mention of a conversation says of it. */
+export type MentionedConversation = Pick<
+  DbConversationSummary,
+  "id" | "title" | "agent_type" | "status" | "git_branch"
+>
+
 export interface AttachSessionToSessionDetail {
   /** The conversation tab whose composer receives the mention badge. */
   tabId: string
@@ -36,19 +42,24 @@ export interface AttachSessionToSessionDetail {
    * `@` panel uses — one source of truth for the label / `codeg://session/<id>`
    * uri / agent + status + branch meta.
    */
-  conversation: DbConversationSummary
+  conversation: MentionedConversation
+  /** Set by the composer that took it, or has it already. Dispatch is
+   *  synchronous, so the sender reads this the moment it returns. */
+  accepted?: boolean
 }
 
+/** Mention a conversation in the composer of `detail.tabId`. Returns whether a
+ *  composer took it: a tab that isn't on screen yet has none. */
 export function emitAttachSessionToSession(
   detail: AttachSessionToSessionDetail
-): void {
-  if (typeof window === "undefined") return
-  window.dispatchEvent(
-    new CustomEvent<AttachSessionToSessionDetail>(
-      ATTACH_SESSION_TO_SESSION_EVENT,
-      { detail }
-    )
+): boolean {
+  if (typeof window === "undefined") return false
+  const event = new CustomEvent<AttachSessionToSessionDetail>(
+    ATTACH_SESSION_TO_SESSION_EVENT,
+    { detail }
   )
+  window.dispatchEvent(event)
+  return event.detail.accepted === true
 }
 
 export const ATTACH_PAGE_TO_SESSION_EVENT = "codeg:attach-page-to-session"

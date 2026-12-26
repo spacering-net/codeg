@@ -1,0 +1,28 @@
+{
+  "request_id": "ctrl:req_7",
+  "turn_id": "turn-1",
+  "item_id": "seg0:tool:toolu_05",
+  "response_route": "live",
+  "type": "approval",
+  "subject": "tool",
+  "title": "Allow Bash: rm -rf build?",
+  "detail": "Cleans the build directory.",
+  "options": [
+    {
+      "option_id": "allow",
+      "label": "Allow",
+      "intent": { "action": "allow", "scope": "once" }
+    },
+    {
+      "option_id": "allow_always",
+      "label": "Always allow rm in this project",
+      "description": "Saved to .claude/settings.local.json",
+      "intent": { "action": "allow", "scope": "always" }
+    },
+    {
+      "option_id": "deny",
+      "label": "Deny",
+      "intent": { "action": "reject", "scope": "once" }
+    }
+  ]
+}

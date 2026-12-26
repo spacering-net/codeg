@@ -1,0 +1,22 @@
+{
+  "conversation_id": 7,
+  "instance": "codex@home",
+  "next": {
+    "instance": "codex@zhipu",
+    "model": "glm-5.2"
+  },
+  "reason": {
+    "type": "switched",
+    "from": "codex@work",
+    "because": "usage_limit"
+  },
+  "stays": true,
+  "settings": {
+    "mode": "auto",
+    "next_mode": "plan",
+    "options": {
+      "effort": "high",
+      "model": "glm-5.2"
+    }
+  }
+}

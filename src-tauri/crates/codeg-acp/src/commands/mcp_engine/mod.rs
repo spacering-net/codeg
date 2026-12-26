@@ -375,9 +375,10 @@ pub fn legacy_codex_replace_entry(
     let text = store::decode(original.as_deref())
         .map_err(|_| invalid(format!("{} is not UTF-8 text", path.display())))?;
     let (bom, body) = store::split_bom(text);
-    let mut doc = body
-        .parse::<toml_edit::Document>()
-        .map_err(|e| invalid(format!("invalid TOML at {}: {e}", path.display())))?;
+    let mut doc = body.parse::<toml_edit::Document>().map_err(|e| {
+        let fault = crate::commands::acp::toml_fault(body, e.span(), e.message());
+        invalid(format!("invalid TOML at {}: {fault}", path.display()))
+    })?;
 
     let mut changed = false;
     match entry {

@@ -1,0 +1,9 @@
+{
+  "type": "form",
+  "values": {
+    "title": "Crash on start",
+    "priority": 2,
+    "public": false,
+    "labels": ["ui"]
+  }
+}

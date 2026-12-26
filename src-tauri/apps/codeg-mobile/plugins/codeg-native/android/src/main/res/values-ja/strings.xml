@@ -9,6 +9,11 @@
     <string name="push_permission_request_generic">エージェントが権限の許可を求めています</string>
     <string name="push_question_request">%1$s が回答を待っています</string>
     <string name="push_question_request_generic">エージェントが回答を待っています</string>
+    <string name="push_stop_limit">%1$s の利用枠を使い切りました。続け方を選んでください</string>
+    <string name="push_stop_balance">%1$s の残高が足りません。続け方を選んでください</string>
+    <string name="push_stop_sign_in">%1$s に再度サインインすると続けられます</string>
+    <string name="push_stop_unusable">%1$s は今使えません。続け方を選んでください</string>
+    <string name="push_stop_generic">会話が止まっています。続け方を選んでください</string>
     <string name="push_error">%1$s でエラーが発生しました</string>
     <string name="push_error_generic">エージェントでエラーが発生しました</string>
     <string name="push_test">プッシュ通知は正常に動作しています</string>

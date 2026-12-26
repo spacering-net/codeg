@@ -3,7 +3,7 @@
  * user types survives the parent re-rendering, and saving only a new base URL
  * sends no key.
  */
-import { render, screen } from "@testing-library/react"
+import { render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it, vi } from "vitest"
@@ -43,15 +43,17 @@ const catalog: OpenCodeCatalogProvider[] = [
 
 function EditDialog({
   onConnect,
+  onOpenChange = () => {},
 }: {
   onConnect: (request: OpenCodeConnectRequest) => Promise<void>
+  onOpenChange?: (open: boolean) => void
 }) {
   // Like the settings page: fresh callbacks on every render.
   return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <OpenCodeConnectDialog
         open
-        onOpenChange={() => {}}
+        onOpenChange={onOpenChange}
         integrations={integrations}
         integrationsLoading={false}
         integrationsError={null}
@@ -104,6 +106,21 @@ describe("OpenCodeConnectDialog — editing a provider", () => {
       baseUrlOverride: "https://new.example/v1",
       replace: true,
     })
+  })
+
+  it("asks before a typed key is lost", async () => {
+    const user = userEvent.setup()
+    const onOpenChange = vi.fn()
+    render(<EditDialog onConnect={vi.fn()} onOpenChange={onOpenChange} />)
+    await user.type(screen.getByPlaceholderText("sk-..."), "sk-new")
+    await user.click(screen.getByRole("button", { name: "Cancel" }))
+    await user.click(screen.getByRole("button", { name: "Stay" }))
+    expect(screen.getByPlaceholderText("sk-...")).toHaveValue("sk-new")
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }))
+    await user.click(screen.getByRole("button", { name: "Discard changes" }))
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   })
 
   it("clears the override when the field is emptied", async () => {

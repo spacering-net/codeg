@@ -62,13 +62,31 @@ vi.mock("@/contexts/acp-connections-context", () => ({
   useAcpActions: () => fake.actions,
 }))
 
+// What matters here is which conversation the report is asked about.
+vi.mock("@/components/settings/agent-diagnostics-dialog", () => ({
+  AgentDiagnosticsDialog: ({
+    open,
+    agentType,
+    connectionId,
+  }: {
+    open: boolean
+    agentType?: string
+    connectionId?: string
+  }) =>
+    open ? (
+      <div role="dialog">{`${agentType} on ${connectionId ?? "nothing"}`}</div>
+    ) : null,
+}))
+
 import { ComposerConnectionStatus } from "./composer-connection-status"
 
 const copy = enMessages.Folder.statusBar.connection
+const diagnose = enMessages.DiagnosticsSettings.button
 
 /** A live, idle owner connection — only the fields this component reads. */
 function connected(over: Partial<ConnectionState> = {}): ConnectionState {
   return {
+    connectionId: "conn-1",
     agentType: "claude_code",
     workingDir: "/Users/dev/repo",
     sessionId: "sess-abc-123",
@@ -132,8 +150,8 @@ describe("ComposerConnectionStatus", () => {
     // Present on every real entry, so a change to them is a change of value.
     const base = connected({
       status: "prompting",
-      liveMessage: null,
       lastAppliedSeq: 0,
+      hasPrompted: false,
     } as never)
     fake.state.conn = base
     render(
@@ -149,8 +167,8 @@ describe("ComposerConnectionStatus", () => {
         fake.state.conn = conn
         for (const cb of fake.state.listeners) cb()
       })
-    emit({ ...base, liveMessage: { id: "m", content: [] } } as never)
-    emit({ ...base, lastAppliedSeq: 42 } as never)
+    emit({ ...base, lastAppliedSeq: 41 } as never)
+    emit({ ...base, lastAppliedSeq: 42, hasPrompted: true } as never)
     expect(draws).toBe(settled)
 
     // What it shows still reaches it.
@@ -371,6 +389,37 @@ describe("ComposerConnectionStatus", () => {
 
     expect(await screen.findByText(copy.viewerNote)).toBeInTheDocument()
     expect(screen.queryByText(copy.reconnectInterrupts)).not.toBeInTheDocument()
+  })
+
+  it("opens the report on this conversation, and keeps it there", async () => {
+    renderStatus()
+    await openPopover()
+    await userEvent.click(await screen.findByRole("button", { name: diagnose }))
+
+    const report = await screen.findByText("claude_code on conn-1")
+    expect(screen.queryByText(copy.workingDir)).not.toBeInTheDocument()
+
+    // A reconnect doesn't swap what the report is about.
+    act(() => {
+      fake.state.conn = connected({ connectionId: "conn-2" })
+      for (const cb of fake.state.listeners) cb()
+    })
+    expect(report).toHaveTextContent("claude_code on conn-1")
+  })
+
+  it("offers the report where no connection came up", async () => {
+    fake.state.conn = undefined
+    fake.state.connectError = {
+      agentType: "codex",
+      title: "Codex connection failed",
+      detail: null,
+      opensAgentSettings: false,
+    }
+    renderStatus()
+    await openPopover()
+    await userEvent.click(await screen.findByRole("button", { name: diagnose }))
+
+    expect(await screen.findByText("codex on nothing")).toBeInTheDocument()
   })
 
   it("shows progress and blocks a double-click while reconnecting", async () => {

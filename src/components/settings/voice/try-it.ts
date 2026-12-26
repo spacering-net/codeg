@@ -175,7 +175,7 @@ export function startTryIt({
     // As in a dictation, the agent starts while the words are recognized.
     const prepared =
       polish.enabled && polish.agent
-        ? voicePolishPrepare().then(({ polishId }) => {
+        ? voicePolishPrepare(null).then(({ polishId }) => {
             hold(polishId)
             return polishId
           })

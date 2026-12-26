@@ -19,7 +19,7 @@ import {
   type AttachSessionToSessionDetail,
 } from "@/lib/session-attachment-events"
 import type { DbConversationSummary } from "@/lib/types"
-import type { BlockingPromptKind } from "@/lib/blocking-prompts"
+import type { AttentionKind } from "@/lib/conversation-attention"
 import enMessages from "@/i18n/messages/en.json"
 import {
   resetAssistantsStore,
@@ -397,7 +397,11 @@ describe("SidebarConversationCard running badge", () => {
 })
 
 describe("SidebarConversationCard awaiting-answer mark", () => {
-  function renderCard(c: DbConversationSummary, awaiting?: BlockingPromptKind) {
+  function renderCard(
+    c: DbConversationSummary,
+    awaiting?: AttentionKind,
+    waitsUntil?: string
+  ) {
     return renderWithIntl(
       <SidebarConversationCard
         conversation={c}
@@ -409,6 +413,7 @@ describe("SidebarConversationCard awaiting-answer mark", () => {
         onDelete={onDelete}
         onStatusChange={onStatusChange}
         awaiting={awaiting ?? null}
+        waitsUntil={waitsUntil}
       />
     )
   }
@@ -438,11 +443,12 @@ describe("SidebarConversationCard awaiting-answer mark", () => {
     expect(view.queryByTitle("Running")).toBeNull()
   })
 
-  it("marks all three waits with one bare Hand, reason only in title and sr-only", () => {
+  it("marks every wait with one bare Hand, reason only in title and sr-only", () => {
     for (const [kind, label] of [
       ["permission", "Needs your permission"],
       ["question", "Needs your answer"],
       ["plan", "Needs your approval"],
+      ["source", "Asks how to go on"],
     ] as const) {
       const view = renderCard({ ...conv(2), status: "in_progress" }, kind)
       const mark = markOf(view, label)
@@ -454,7 +460,7 @@ describe("SidebarConversationCard awaiting-answer mark", () => {
       const icons = mark.querySelectorAll("svg")
       expect(icons).toHaveLength(1)
       const glyph = icons[0].getAttribute("class") ?? ""
-      // 三种等待共用同一个 Hand，不再按种类换图形。
+      // 几种等待共用同一个 Hand，不再按种类换图形。
       expect(glyph.split(/\s+/)).toContain("lucide-hand")
       expect(glyph).toContain("h-3.5")
       expect(glyph).toContain("w-3.5")
@@ -520,6 +526,21 @@ describe("SidebarConversationCard awaiting-answer mark", () => {
     )
     const dot = container.querySelector("[data-attention]")
     expect(dot?.getAttribute("data-attention")).toBe("plan")
+  })
+
+  it("says when a stopped one goes on by itself, instead of spinning", () => {
+    const until = new Date(Date.now() + 2 * 3_600_000).toISOString()
+    const view = renderCard(
+      { ...conv(1), status: "in_progress" },
+      undefined,
+      until
+    )
+    const mark = view.container.querySelector("[data-slot='waits-until']")
+    expect(mark?.getAttribute("title")).toMatch(/^Continues by itself at /)
+    expect(mark && visibleText(mark as HTMLElement)).toMatch(/\d:\d\d/)
+    expect(view.queryByTitle("Running")).toBeNull()
+    // Nobody has to do anything.
+    expect(view.container.querySelector("[data-attention]")).toBeNull()
   })
 
   it("leaves a healthy running session exactly as it was", () => {

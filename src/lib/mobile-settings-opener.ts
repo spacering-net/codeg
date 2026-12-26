@@ -13,6 +13,8 @@ export interface MobileSettingsTarget {
   section?: string | null
   /** The agent to open, on the agents page. */
   agentType?: string | null
+  /** The connection of that agent to open. */
+  source?: string | null
 }
 
 export type MobileSettingsOpener = (target: MobileSettingsTarget) => void

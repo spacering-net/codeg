@@ -3,7 +3,8 @@
 //! These knobs survive across restarts:
 //!   * `delegation.enabled` — feature kill switch (default false)
 //!   * `delegation.depth_limit` — max chain depth a child is allowed to sit at
-//!   * `delegation.agent_defaults` — per-agent spawn overrides (JSON blob)
+//!   * `delegation.agent_defaults` — per-agent spawn overrides (JSON blob):
+//!     options, and the source fixed for a call that names the agent alone
 //!   * `delegation.completed_cache_max_mb` — per-parent byte budget (in MB) for
 //!     the broker's in-memory cache of completed result text (`0` = unlimited)
 //!
@@ -23,11 +24,12 @@ use std::sync::Arc;
 
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::acp::delegation::broker::{DelegationBroker, DelegationConfig};
-use crate::acp::delegation::types::AgentDelegationDefaults;
+use crate::acp::delegation::types::DelegationAgentDefaults;
 use crate::app_error::AppCommandError;
-use crate::db::service::app_metadata_service;
+use crate::db::service::{agent_instance_service, app_metadata_service};
 use crate::models::AgentType;
 use crate::web::event_bridge::{emit_event, EventEmitter, DELEGATION_SETTINGS_CHANGED_EVENT};
 
@@ -63,9 +65,11 @@ pub struct DelegationSettings {
     pub depth_limit: u32,
     /// Per-agent default overrides applied by the delegation broker when
     /// codeg-mcp spawns a subagent. Empty map → no overrides anywhere,
-    /// which is the pre-existing behavior.
+    /// which is the pre-existing behavior. An entry's `agent_instance` is the
+    /// source fixed for it (the bare kind: the agent's own settings); without
+    /// one the child's source is picked by the rules.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub agent_defaults: BTreeMap<AgentType, AgentDelegationDefaults>,
+    pub agent_defaults: BTreeMap<AgentType, DelegationAgentDefaults>,
     /// Per-parent byte budget (in MB) for the broker's in-memory cache of
     /// completed sub-agent result text. `0` = unlimited. Converted to bytes in
     /// `into_broker_config`. Absent in a payload → the product default (not
@@ -93,12 +97,30 @@ impl DelegationSettings {
             agent_defaults: self
                 .agent_defaults
                 .into_iter()
+                .map(|(kind, mut entry)| {
+                    // Kept only for a source of the entry's agent.
+                    entry.agent_instance = entry.agent_instance.filter(|id| id.kind() == kind);
+                    (kind, entry)
+                })
                 .filter(|(_, v)| !v.is_empty())
                 .collect(),
             // No upper clamp: the cache budget is a user memory choice, not a
             // safety rail. `0` stays `0` (unlimited).
             completed_cache_max_mb: self.completed_cache_max_mb,
         }
+    }
+
+    /// Refuse a save that fixes an agent to a source of another one.
+    fn check_sources(&self) -> Result<(), AppCommandError> {
+        for (kind, entry) in &self.agent_defaults {
+            if let Some(id) = entry.agent_instance.as_ref().filter(|id| id.kind() != *kind) {
+                return Err(AppCommandError::invalid_input(format!(
+                    "the connection {id} is not one of {}",
+                    kind.as_wire()
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn into_broker_config(self) -> DelegationConfig {
@@ -142,12 +164,54 @@ pub async fn load_delegation_settings(conn: &DatabaseConnection) -> DelegationSe
         // Corrupt JSON → keep defaults (empty map). Matches the "never errors
         // hard" contract on the other two keys above.
         if let Ok(parsed) =
-            serde_json::from_str::<BTreeMap<AgentType, AgentDelegationDefaults>>(&raw)
+            serde_json::from_str::<BTreeMap<AgentType, DelegationAgentDefaults>>(&raw)
         {
             settings.agent_defaults = parsed;
         }
     }
     settings.clamped()
+}
+
+/// A stored [`KEY_DELEGATION_AGENT_DEFAULTS`] value as a config snapshot
+/// carries it: without its sources, which exist on one computer only. A value
+/// that does not read is passed through.
+pub(crate) fn agent_defaults_without_accounts(raw: &str) -> String {
+    let Ok(mut entries) = serde_json::from_str::<Map<String, Value>>(raw) else {
+        return raw.to_owned();
+    };
+    for entry in entries.values_mut() {
+        if let Some(entry) = entry.as_object_mut() {
+            entry.remove("agent_instance");
+        }
+    }
+    entries.retain(|_, entry| entry.as_object().is_none_or(|entry| !entry.is_empty()));
+    Value::Object(entries).to_string()
+}
+
+/// A snapshot's [`KEY_DELEGATION_AGENT_DEFAULTS`] value as this computer
+/// stores it: the snapshot's options on the sources fixed here (`local`, the
+/// value it replaces).
+pub(crate) fn agent_defaults_on_local_accounts(incoming: &str, local: Option<&str>) -> String {
+    let incoming = agent_defaults_without_accounts(incoming);
+    let Ok(mut entries) = serde_json::from_str::<Map<String, Value>>(&incoming) else {
+        return incoming;
+    };
+    let local = local
+        .and_then(|raw| serde_json::from_str::<Map<String, Value>>(raw).ok())
+        .unwrap_or_default();
+    for (kind, entry) in local {
+        let Some(account) = entry.get("agent_instance").filter(|id| id.is_string()) else {
+            continue;
+        };
+        if let Some(entry) = entries
+            .entry(kind)
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+        {
+            entry.insert("agent_instance".to_owned(), account.clone());
+        }
+    }
+    Value::Object(entries).to_string()
 }
 
 /// Pull settings from the DB and push the resulting `DelegationConfig` onto
@@ -198,7 +262,11 @@ pub async fn set_delegation_settings_core(
     desired: DelegationSettings,
 ) -> Result<DelegationSettings, AppCommandError> {
     let _guard = DELEGATION_WRITE_LOCK.lock().await;
-    let clamped = desired.clamped();
+    desired.check_sources()?;
+    let mut clamped = desired.clamped();
+    for entry in clamped.agent_defaults.values_mut() {
+        agent_instance_service::let_go_if_removed(conn, &mut entry.agent_instance).await?;
+    }
     app_metadata_service::upsert_value(conn, KEY_DELEGATION_ENABLED, &clamped.enabled.to_string())
         .await
         .map_err(AppCommandError::from)?;
@@ -216,9 +284,10 @@ pub async fn set_delegation_settings_core(
     )
     .await
     .map_err(AppCommandError::from)?;
-    // Whole-blob replace semantics: save mirrors what the UI sent. Empty map
-    // serializes to "{}" — still write it so a user can clear all overrides
-    // back to the agent defaults.
+    // Whole-blob replace semantics: save mirrors what the UI sent, an agent
+    // or a source it left out being gone. Empty map serializes to "{}" —
+    // still write it so a user can clear all overrides back to the agent
+    // defaults.
     let agent_defaults_json = serde_json::to_string(&clamped.agent_defaults).map_err(|e| {
         AppCommandError::configuration_invalid(format!("serialize agent_defaults: {e}"))
     })?;
@@ -275,7 +344,7 @@ mod tests {
     use super::*;
     use crate::acp::delegation::broker::{ConversationDepthLookup, DelegationBroker};
     use crate::acp::delegation::spawner::{mock::MockSpawner, ConnectionSpawner};
-    use crate::acp::delegation::types::DelegationError;
+    use crate::acp::delegation::types::{AgentDelegationDefaults, DelegationError};
     use async_trait::async_trait;
 
     struct EmptyLookup;
@@ -343,13 +412,14 @@ mod tests {
 
         let mut claude_cfg = BTreeMap::new();
         claude_cfg.insert("model".into(), "claude-sonnet-4-5".into());
-        let mut agent_defaults: BTreeMap<AgentType, AgentDelegationDefaults> = BTreeMap::new();
+        let mut agent_defaults: BTreeMap<AgentType, DelegationAgentDefaults> = BTreeMap::new();
         agent_defaults.insert(
             AgentType::ClaudeCode,
             AgentDelegationDefaults {
                 mode_id: Some("auto".into()),
                 config_values: claude_cfg.clone(),
-            },
+            }
+            .into(),
         );
 
         let desired = DelegationSettings {
@@ -370,22 +440,111 @@ mod tests {
         // Broker should have the same map applied.
         let cfg = broker.config_snapshot().await;
         let entry = cfg.agent_defaults.get(&AgentType::ClaudeCode).unwrap();
-        assert_eq!(entry.mode_id.as_deref(), Some("auto"));
-        assert_eq!(entry.config_values, claude_cfg);
+        assert_eq!(entry.options.mode_id.as_deref(), Some("auto"));
+        assert_eq!(entry.options.config_values, claude_cfg);
+    }
+
+    fn source(raw: &str) -> codeg_protocol::agent::AgentInstanceId {
+        raw.parse().expect("a valid instance id")
+    }
+
+    /// Settings whose only defaults are codex's: this mode, on this source.
+    fn codex_on(mode: Option<&str>, agent_instance: Option<&str>) -> DelegationSettings {
+        DelegationSettings {
+            agent_defaults: BTreeMap::from([(
+                AgentType::Codex,
+                DelegationAgentDefaults {
+                    agent_instance: agent_instance.map(source),
+                    options: AgentDelegationDefaults {
+                        mode_id: mode.map(str::to_owned),
+                        config_values: BTreeMap::new(),
+                    },
+                },
+            )]),
+            ..DelegationSettings::default()
+        }
+    }
+
+    /// A save says what each agent is fixed to: a source, its own settings
+    /// (the bare kind) or, left out, the rules, as is one removed meanwhile;
+    /// another agent's is refused.
+    #[tokio::test]
+    async fn an_agents_source_is_what_the_save_says() {
+        use codeg_acp::sources::testing;
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let broker = make_broker();
+        let emitter = EventEmitter::Noop;
+        let save = |settings: DelegationSettings| {
+            set_delegation_settings_core(&db.conn, &broker, &emitter, settings)
+        };
+        let codex = AgentType::Codex;
+        let work = testing::add(&db, codex, "work").await;
+        testing::own(&db, codex).await;
+
+        // A source alone is a default worth keeping, the bare kind too.
+        for fixed in ["codex@work", "codex"] {
+            let saved = save(codex_on(None, Some(fixed))).await.unwrap();
+            assert_eq!(saved.agent_defaults[&codex].agent_instance, Some(source(fixed)));
+            let loaded = load_delegation_settings(&db.conn).await;
+            assert_eq!(loaded.agent_defaults, saved.agent_defaults);
+            let applied = broker.config_snapshot().await;
+            assert_eq!(applied.agent_defaults, saved.agent_defaults);
+        }
+
+        // Another agent's source: refused, nothing written.
+        assert!(save(codex_on(Some("auto"), Some("claude_code@work"))).await.is_err());
+        let loaded = load_delegation_settings(&db.conn).await;
+        assert_eq!(loaded.agent_defaults[&codex].agent_instance, Some(source("codex")));
+
+        // Left out: by the rules, options kept.
+        let saved = save(codex_on(Some("auto"), None)).await.unwrap();
+        assert_eq!(saved.agent_defaults[&codex].agent_instance, None);
+        assert_eq!(saved.agent_defaults[&codex].options.mode_id.as_deref(), Some("auto"));
+
+        testing::remove(&db, &work).await;
+        let saved = save(codex_on(Some("auto"), Some("codex@work"))).await.unwrap();
+        assert_eq!(saved.agent_defaults[&codex].agent_instance, None);
+    }
+
+    /// A snapshot carries no source, and one applied here leaves the sources
+    /// fixed here.
+    #[test]
+    fn a_config_snapshot_carries_no_source() {
+        let stored = r#"{"codex":{"agent_instance":"codex@work","mode_id":"auto"},"pi":{"agent_instance":"pi@two"}}"#;
+        assert_eq!(agent_defaults_without_accounts(stored), r#"{"codex":{"mode_id":"auto"}}"#);
+        assert_eq!(agent_defaults_without_accounts("not json"), "not json");
+
+        let applied = agent_defaults_on_local_accounts(
+            r#"{"codex":{"mode_id":"plan"},"grok":{"agent_instance":"grok@theirs","mode_id":"yolo"}}"#,
+            Some(stored),
+        );
+        let applied: BTreeMap<AgentType, DelegationAgentDefaults> =
+            serde_json::from_str(&applied).unwrap();
+        let codex = &applied[&AgentType::Codex];
+        assert_eq!(codex.agent_instance, Some(source("codex@work")));
+        assert_eq!(codex.options.mode_id.as_deref(), Some("plan"));
+        assert_eq!(applied[&AgentType::Pi].agent_instance, Some(source("pi@two")));
+        assert_eq!(applied[&AgentType::Grok].agent_instance, None);
+        assert_eq!(
+            agent_defaults_on_local_accounts(r#"{"codex":{"mode_id":"plan"}}"#, None),
+            r#"{"codex":{"mode_id":"plan"}}"#
+        );
     }
 
     #[tokio::test]
     async fn clamped_drops_empty_agent_defaults_entries() {
         // Empty entries (no mode, no config_values) should be filtered out so
         // the persisted JSON stays compact.
-        let mut agent_defaults: BTreeMap<AgentType, AgentDelegationDefaults> = BTreeMap::new();
-        agent_defaults.insert(AgentType::ClaudeCode, AgentDelegationDefaults::default());
+        let mut agent_defaults: BTreeMap<AgentType, DelegationAgentDefaults> = BTreeMap::new();
+        agent_defaults.insert(AgentType::ClaudeCode, DelegationAgentDefaults::default());
         agent_defaults.insert(
             AgentType::Codex,
             AgentDelegationDefaults {
                 mode_id: Some("auto".into()),
                 config_values: BTreeMap::new(),
-            },
+            }
+            .into(),
         );
         let s = DelegationSettings {
             enabled: true,

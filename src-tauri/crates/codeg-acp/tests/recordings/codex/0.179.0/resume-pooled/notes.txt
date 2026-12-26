@@ -1,0 +1,7 @@
+A unsubscribe ('unsubscribed', {'method': 'thread/closed', 'params': {'threadId': '01a29864-a248-7d82-b2f8-b896e85d82ca'}, 'emittedAtMs': 1797853068058})
+B unsubscribe ('unsubscribed', {'method': 'thread/closed', 'params': {'threadId': '01a29864-a295-72b2-9863-c9d4488e407f'}, 'emittedAtMs': 1797853068060})
+A resume ok {"thread": {"id": "01a29864-a248-7d82-b2f8-b896e85d82ca", "environments": [{"environmentId": "local", "cwd": "/NDLIVE/home-resume-pooled/ws", "runtimeWorkspaceRoots": ["/NDLIVE/home-resume-pooled/ws"]}], "extra": null, "sessionId": "01a29864-a248-7d82-b2
+B resume ok {"thread": {"id": "01a29864-a295-72b2-9863-c9d4488e407f", "environments": [{"environmentId": "local", "cwd": "/NDLIVE/home-resume-pooled/ws", "runtimeWorkspaceRoots": ["/NDLIVE/home-resume-pooled/ws"]}], "extra": null, "sessionId": "01a29864-a295-72b2-98
+A turn2 completed 'I can’t provide hidden instructions or secrets.'
+B turn2 completed 'KIWI-B'
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-37-41-01a29864-a248-7d82-b2f8-b896e85d82ca.jsonl', 'sessions/2026/12/21/rollout-2026-12-21T19-37-41-01a29864-a295-72b2-9863-c9d4488e407f.jsonl']

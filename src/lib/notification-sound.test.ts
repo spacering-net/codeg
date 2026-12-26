@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { EventEnvelope } from "./types"
 import {
   playEventSound,
+  playSoundEvent,
   previewTone,
   primeNotificationSoundOutput,
   resetNotificationSoundStateForTests,
@@ -128,12 +129,6 @@ const TURN_COMPLETE = envelope({
   session_id: "s",
   stop_reason: "end_turn",
 })
-const PERMISSION = envelope({
-  type: "permission_request",
-  request_id: "r",
-  tool_call: {},
-  options: [],
-})
 
 function configure(patch: Partial<NotificationSoundPrefs>) {
   saveNotificationSoundPrefs({
@@ -146,14 +141,8 @@ function configure(patch: Partial<NotificationSoundPrefs>) {
 }
 
 describe("soundEventIdForEnvelope", () => {
-  it("maps the same five events the chat channels push", () => {
+  it("maps the events the chat channels push", () => {
     expect(soundEventIdForEnvelope(TURN_COMPLETE)).toBe("turn_complete")
-    expect(soundEventIdForEnvelope(PERMISSION)).toBe("permission_request")
-    expect(
-      soundEventIdForEnvelope(
-        envelope({ type: "question_request", question_id: "q", questions: [] })
-      )
-    ).toBe("question_request")
     expect(
       soundEventIdForEnvelope(
         envelope({ type: "error", message: "boom", agent_type: "claude_code" })
@@ -182,7 +171,7 @@ describe("soundEventIdForEnvelope", () => {
 
   it("ignores events with no cue", () => {
     expect(
-      soundEventIdForEnvelope(envelope({ type: "content_delta", text: "hi" }))
+      soundEventIdForEnvelope(envelope({ type: "selectors_ready" }))
     ).toBeNull()
   })
 })
@@ -232,6 +221,14 @@ describe("playEventSound", () => {
     expect(startedOscillators).toBe(0)
   })
 
+  it("plays the tone of an event named directly", () => {
+    // How an open request is announced: it isn't an ACP envelope.
+    configure({})
+
+    expect(playSoundEvent("question_request")).toBe(true)
+    expect(startedOscillators).toBeGreaterThan(0)
+  })
+
   it("collapses a burst of the same event into one cue", () => {
     configure({})
 
@@ -244,10 +241,10 @@ describe("playEventSound", () => {
   })
 
   it("does not stack two different events into a chord", () => {
-    // A failing turn emits `error` and then `turn_complete` back to back.
+    // A request answered at once ends its turn right after.
     configure({})
 
-    expect(playEventSound(PERMISSION)).toBe(true)
+    expect(playSoundEvent("permission_request")).toBe(true)
     expect(playEventSound(TURN_COMPLETE)).toBe(false)
     vi.advanceTimersByTime(300)
     expect(playEventSound(TURN_COMPLETE)).toBe(true)

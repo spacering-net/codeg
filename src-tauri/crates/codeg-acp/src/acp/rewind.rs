@@ -1,32 +1,22 @@
 //! `_session/rewind`: cut the live session back to just before one of the
 //! user's messages, so an edited version of it can be sent in its place.
 //!
-//! claude-agent-acp 0.112.0 (#1704) and codex-acp 2.12.0 (#801) implement the
-//! same AIR extension: `{sessionId, cursorId}` → `{rewound, reason?}`, offered
-//! only to a client that lists `"sessionRewind"` in its
-//! `_meta.jetbrains.air.capabilities` (and only on ACP v1). The adapter cuts
-//! the SAME provider session — Claude resumes at the entry before the message,
-//! Codex reverts the thread before the turn — and persists the cut, so model,
-//! mode and everything before the point carry over.
+//! The request is `{sessionId, cursorId}` → `{rewound, reason?}`. The agent
+//! cuts the SAME session and persists the cut, so model, mode and everything
+//! before the point carry over. deepseek-acp is the ACP agent that serves it
+//! (`crate::acp::dialect::deepseek`); the natively driven agents rewind through
+//! their drivers and share this module's types.
 //!
-//! **The cursor is built here, not taken from the wire.** Both adapters can
-//! announce cursors as `cursor_update` session updates, but only to a client
-//! declaring `clientCapabilities.session.cursors`, and the schema crate codeg
-//! builds against has neither the capability nor the update. They don't need
-//! announcing: each adapter resolves a cursor against its stored history, and
-//! both spell it `before:<id>` with an id the transcript already holds —
-//! Claude's prompt record uuid, Codex's `task_started.turn_id`. The parsers
-//! put that id on the user turn ([`MessageTurn::agent_message_id`]); measured
-//! live on both releases, a rewind with a cursor built from it succeeds in the
-//! session that sent the prompt and in one resumed later.
+//! **The cursor is built here, not taken from the wire**: `before:<id>`, with
+//! the id the transcript already holds for the user turn
+//! ([`MessageTurn::agent_message_id`]).
 //!
-//! **Which turn the user means** is named by that agent id and nothing else:
-//! the fresh parse is searched for exactly it, which no amount of history
-//! arriving meanwhile, and no parser dedup of a repeated message, can move. A
-//! message this session sent gets its id from the post-turn reparse, which
-//! names a local user turn only where every one of the batch's prompts lines
-//! up with the parse, text for text (`computeTurnMetadataPatches`); until then
-//! it offers no edit. The message's text rides along as a second check.
+//! **Which turn the user means** is an item of the connection's transcript,
+//! whose ids are Codeg's. The fresh parse is searched for the message with its
+//! text, counted from the end among the ones that say the same
+//! ([`MessagePlace`]). One stopped before the agent wrote it down is not in
+//! the parse, where an earlier message may say the same: the last message, as
+//! long as nothing answered it, is told apart from that one ([`Unanswered`]).
 
 pub use codeg_history::acp::rewind::*;
 
@@ -35,9 +25,6 @@ use agent_client_protocol::{Agent, ConnectionTo, UntypedMessage};
 
 use crate::acp::error::AcpError;
 use crate::models::message::{MessageTurn, TurnRole};
-
-/// The AIR capability both adapters gate `_session/rewind` on.
-pub const SESSION_REWIND_CAPABILITY: &str = "sessionRewind";
 
 const REWIND_METHOD: &str = "_session/rewind";
 
@@ -53,9 +40,10 @@ pub const REASON_UNAVAILABLE: &str = "unavailable";
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RewindTarget {
-    /// The agent's id for the message (`MessageTurn::agent_message_id`).
-    pub agent_message_id: String,
-    /// The message's text as the user saw it, checked against the parse.
+    /// The message as the client shows it: its item id.
+    #[serde(alias = "agentMessageId")]
+    pub item_id: String,
+    /// The message's text as the user saw it, checked against the transcript.
     pub text: String,
 }
 
@@ -112,33 +100,95 @@ impl RewindOutcome {
     }
 }
 
-/// Whether the agent's `initialize` response offers `_session/rewind`. Both
-/// adapters echo the capability into their own `_meta.jetbrains.air
-/// .capabilities` only when the client declared it, so this is also the
-/// version gate: older releases never list it.
-pub fn agent_offers_rewind(meta: Option<&serde_json::Map<String, serde_json::Value>>) -> bool {
-    meta.and_then(|m| m.get("jetbrains"))
-        .and_then(|j| j.get("air"))
-        .and_then(|air| air.get("capabilities"))
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|caps| {
-            caps.iter()
-                .any(|c| c.as_str() == Some(SESSION_REWIND_CAPABILITY))
-        })
+/// A message of the transcript, as a parse of the same conversation has it:
+/// the one with this text (whitespace collapsed) that `repeats` later ones
+/// repeat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessagePlace {
+    pub text: String,
+    pub repeats: usize,
+    /// Set for the transcript's last message while it has no answer: the one
+    /// the agent may never have written down.
+    pub unanswered: Option<Unanswered>,
 }
 
-/// Resolve the cursor of the user turn whose agent id the frontend names,
-/// checked against the text the user saw.
+/// What came before an unanswered message on screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unanswered {
+    /// The user's message before it, whitespace collapsed.
+    pub previous: Option<String>,
+    /// How many earlier messages say the same as it.
+    pub copies: usize,
+}
+
+impl MessagePlace {
+    /// Its index in `turns`.
+    fn find(&self, turns: &[MessageTurn]) -> Option<usize> {
+        turns
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, turn)| {
+                matches!(turn.role, TurnRole::User) && user_turn_text(turn) == self.text
+            })
+            .nth(self.repeats)
+            .map(|(index, _)| index)
+    }
+
+    /// Whether `turns` certainly lack it: they end with the message before it.
+    fn unrecorded(&self, turns: &[MessageTurn]) -> bool {
+        let newest = user_texts(turns).next_back();
+        self.unanswered.as_ref().is_some_and(|last| {
+            newest == last.previous && last.previous.as_ref() != Some(&self.text)
+        })
+    }
+
+    /// Whether what [`Self::find`] finds may be an earlier message that says
+    /// the same.
+    fn in_doubt(&self, turns: &[MessageTurn]) -> bool {
+        self.unanswered.as_ref().is_some_and(|last| {
+            let same = user_texts(turns).filter(|text| *text == self.text).count();
+            let newest = user_texts(turns).next_back();
+            newest.as_ref() != Some(&self.text)
+                || (last.previous.as_ref() == Some(&self.text) && same <= last.copies)
+        })
+    }
+}
+
+fn user_texts(turns: &[MessageTurn]) -> impl DoubleEndedIterator<Item = String> + '_ {
+    turns
+        .iter()
+        .filter(|turn| matches!(turn.role, TurnRole::User))
+        .map(user_turn_text)
+}
+
+/// The id, in `turns`, of the last reply before the user's message `next`
+/// (`None`: of the last reply). `None` when there is no such message or no
+/// reply before it.
+pub fn reply_before<'a>(turns: &'a [MessageTurn], next: Option<&MessagePlace>) -> Option<&'a str> {
+    let end = match next {
+        Some(next) => next.find(turns)?,
+        None => turns.len(),
+    };
+    turns[..end]
+        .iter()
+        .rfind(|turn| matches!(turn.role, TurnRole::Assistant) && !turn.blocks.is_empty())
+        .map(|turn| turn.id.as_str())
+}
+
+/// Resolve the cursor of the edited message, which stands at `place`. `None`
+/// when the agent never wrote it down: there is nothing to cut.
 pub fn resolve_rewind_cursor(
     turns: &[MessageTurn],
-    agent_message_id: &str,
-    expected_text: &str,
-) -> Result<String, AcpError> {
-    let wanted = agent_message_id.trim();
-    let turn = turns
-        .iter()
-        .filter(|t| matches!(t.role, TurnRole::User))
-        .find(|t| !wanted.is_empty() && t.agent_message_id.as_deref() == Some(wanted))
+    place: &MessagePlace,
+) -> Result<Option<String>, AcpError> {
+    if place.unrecorded(turns) {
+        return Ok(None);
+    }
+    let turn = place
+        .find(turns)
+        .filter(|_| !place.in_doubt(turns))
+        .map(|index| &turns[index])
         .ok_or_else(|| {
             AcpError::protocol(
                 "The message to edit is not in the agent's history; reopen the \
@@ -146,24 +196,13 @@ pub fn resolve_rewind_cursor(
                     .to_string(),
             )
         })?;
-    let expected: String = expected_text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if user_turn_text(turn) != expected {
-        return Err(AcpError::protocol(
-            "The agent's history does not match the conversation on screen; reopen the \
-             conversation and try again"
-                .to_string(),
-        ));
-    }
     let id = turn
         .agent_message_id
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| AcpError::protocol("This message cannot be edited in place".to_string()))?;
-    Ok(format!("before:{id}"))
+    Ok(Some(format!("before:{id}")))
 }
 
 /// Send `_session/rewind` and read its answer. An `-32602` (the adapter does
@@ -251,24 +290,46 @@ mod tests {
         ]
     }
 
+    fn place(text: &str, repeats: usize) -> MessagePlace {
+        MessagePlace {
+            text: text.to_string(),
+            repeats,
+            unanswered: None,
+        }
+    }
+
+    /// The transcript's last message, stopped before a reply, after the
+    /// messages `earlier`.
+    fn unanswered(text: &str, earlier: &[&str]) -> MessagePlace {
+        MessagePlace {
+            unanswered: Some(Unanswered {
+                previous: earlier.last().map(|text| text.to_string()),
+                copies: earlier.iter().filter(|other| **other == text).count(),
+            }),
+            ..place(text, 0)
+        }
+    }
+
+    fn cursor(turns: &[MessageTurn], place: &MessagePlace) -> Option<String> {
+        resolve_rewind_cursor(turns, place).unwrap()
+    }
+
     #[test]
-    fn the_agent_id_names_the_turn_and_its_cursor() {
+    fn a_message_is_found_by_its_text() {
         let turns = convo();
         assert_eq!(
-            resolve_rewind_cursor(&turns, "u3", "third").unwrap(),
-            "before:u3"
+            cursor(&turns, &place("third", 0)).as_deref(),
+            Some("before:u3")
         );
-        // Whitespace is compared collapsed on both sides.
+        // The parse's whitespace is collapsed too.
         assert_eq!(
-            resolve_rewind_cursor(&turns, "u2", "second question\n").unwrap(),
-            "before:u2"
+            cursor(&turns, &place("second question", 0)).as_deref(),
+            Some("before:u2")
         );
     }
 
     #[test]
-    fn an_agent_id_names_the_turn_wherever_it_now_sits() {
-        // More exchanges landed after the user's view, one repeating the
-        // edited message word for word: the id still names the one clicked.
+    fn a_repeated_message_is_counted_from_the_end() {
         let mut turns = convo();
         turns.push(turn(
             "turn-6",
@@ -278,20 +339,73 @@ mod tests {
         ));
         turns.push(turn("turn-7", TurnRole::Assistant, "ok", None));
         assert_eq!(
-            resolve_rewind_cursor(&turns, "u2", "second question").unwrap(),
-            "before:u2"
+            cursor(&turns, &place("second question", 1)).as_deref(),
+            Some("before:u2")
+        );
+        assert_eq!(
+            cursor(&turns, &place("second question", 0)).as_deref(),
+            Some("before:u4")
+        );
+        assert_eq!(
+            reply_before(&turns, Some(&place("second question", 0))),
+            Some("turn-5")
+        );
+        assert_eq!(
+            reply_before(&turns, Some(&place("second question", 1))),
+            Some("turn-1")
+        );
+        assert_eq!(reply_before(&turns, None), Some("turn-7"));
+    }
+
+    #[test]
+    fn a_message_the_history_lacks_refuses() {
+        let turns = convo();
+        assert!(resolve_rewind_cursor(&turns, &place("gone", 0)).is_err());
+        assert!(resolve_rewind_cursor(&turns, &place("third", 1)).is_err());
+        // A reply is no rewind point.
+        assert!(resolve_rewind_cursor(&turns, &place("ok", 0)).is_err());
+        assert_eq!(reply_before(&turns, Some(&place("gone", 0))), None);
+        assert_eq!(reply_before(&turns, Some(&place("first", 0))), None);
+    }
+
+    /// #1576: stopped before a reply, but the agent wrote it down.
+    #[test]
+    fn an_unanswered_message_the_history_ends_with_is_found() {
+        let mut turns = convo();
+        turns.push(turn("turn-6", TurnRole::User, "fourth", Some("u4")));
+        let earlier = ["first", "second question", "third"];
+        assert_eq!(
+            cursor(&turns, &unanswered("fourth", &earlier)).as_deref(),
+            Some("before:u4")
+        );
+        // It says the same as the one before it, and both are there.
+        turns.push(turn("turn-7", TurnRole::User, "fourth", Some("u5")));
+        let earlier = ["first", "second question", "third", "fourth"];
+        assert_eq!(
+            cursor(&turns, &unanswered("fourth", &earlier)).as_deref(),
+            Some("before:u5")
         );
     }
 
     #[test]
-    fn an_unknown_id_or_a_text_mismatch_refuses() {
+    fn a_message_the_agent_never_wrote_down_has_nothing_to_cut() {
         let turns = convo();
-        assert!(resolve_rewind_cursor(&turns, "gone", "third").is_err());
-        assert!(resolve_rewind_cursor(&turns, "", "third").is_err());
-        // The text has to match the message the id names.
-        assert!(resolve_rewind_cursor(&turns, "u3", "second question").is_err());
-        // An assistant turn's id is no rewind point.
-        assert!(resolve_rewind_cursor(&turns, "msg_1", "ok").is_err());
+        let earlier = ["first", "second question", "third"];
+        assert_eq!(cursor(&turns, &unanswered("fourth", &earlier)), None);
+        // An earlier message that says the same is another message.
+        assert_eq!(cursor(&turns, &unanswered("first", &earlier)), None);
+        assert_eq!(cursor(&[], &unanswered("first", &[])), None);
+    }
+
+    #[test]
+    fn an_unanswered_message_in_doubt_refuses() {
+        let turns = convo();
+        // One copy in the history, two on screen: whose is it?
+        let earlier = ["first", "second question", "third"];
+        assert!(resolve_rewind_cursor(&turns, &unanswered("third", &earlier)).is_err());
+        // The history ends with a message the screen doesn't have.
+        let place = unanswered("first", &["first", "second question"]);
+        assert!(resolve_rewind_cursor(&turns, &place).is_err());
     }
 
     #[test]
@@ -306,16 +420,6 @@ mod tests {
             until: std::time::Instant::now() - std::time::Duration::from_secs(1),
         };
         assert!(!hold_blocks(Some(&expired), None));
-    }
-
-    #[test]
-    fn the_capability_is_read_from_the_agents_air_meta() {
-        let meta = json!({"jetbrains": {"air": {"version": 1, "capabilities": ["sessionFailure", "sessionRewind"]}}});
-        assert!(agent_offers_rewind(meta.as_object()));
-        let older =
-            json!({"jetbrains": {"air": {"version": 1, "capabilities": ["sessionFailure"]}}});
-        assert!(!agent_offers_rewind(older.as_object()));
-        assert!(!agent_offers_rewind(None));
     }
 
     #[test]

@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use walkdir::WalkDir;
 
+use crate::history_events::{events_from_messages, AgentEvent, NativeIds, NoHooks};
 use crate::models::{
     AgentExecutionStats, AgentToolCall, AgentType, ContentBlock, ConversationDetail,
     ConversationSummary, MessageRole, MessageTurn, TurnRole, TurnUsage, UnifiedMessage,
@@ -189,6 +190,63 @@ impl CodeBuddyParser {
         path: &Path,
         conversation_id: &str,
     ) -> Result<ConversationDetail, ParseError> {
+        let CodeBuddyRecords {
+            messages,
+            first_ts,
+            last_ts,
+            titles,
+            first_user_text,
+            model,
+            cwd,
+            message_count,
+            // The detail shows a settlement in the launch's marker only.
+            background_settlements: _,
+        } = self.read_records(path)?;
+
+        let mut turns = group_into_turns(messages);
+        relocate_orphaned_tool_results(&mut turns);
+        structurize_read_tool_output(&mut turns);
+        resolve_patch_line_numbers(&mut turns, cwd.as_deref());
+        backfill_turn_durations(&mut turns, &[]);
+
+        let used_tokens = latest_turn_total_usage_tokens(&turns);
+        // After the window occupancy was read: a sub-agent's context is its
+        // own and never occupied this session's prompt.
+        attribute_subagent_usage(&mut turns, path);
+        let max_tokens = infer_context_window_max_tokens(model.as_deref());
+        let session_stats =
+            merge_context_window_stats(compute_session_stats(&turns), used_tokens, max_tokens);
+
+        let folder_name = cwd.as_deref().map(folder_name_from_path);
+        let summary = ConversationSummary {
+            id: conversation_id.to_string(),
+            agent_type: AgentType::CodeBuddy,
+            folder_path: cwd,
+            folder_name,
+            // Same precedence as `parse_summary` — the two paths MUST agree, or
+            // the auto-title backfill would oscillate between them.
+            title: titles.resolve(first_user_text),
+            started_at: first_ts.unwrap_or_else(Utc::now),
+            ended_at: last_ts,
+            message_count,
+            model,
+            git_branch: None,
+            parent_id: None,
+            parent_tool_use_id: None,
+            delegation_call_id: None,
+        };
+
+        Ok(ConversationDetail {
+            summary,
+            turns,
+            session_stats,
+            transcript_watermark: None,
+        })
+    }
+
+    /// One pass over a session file: its messages in record order, as
+    /// `group_into_turns` takes them, and what the summary is made of.
+    fn read_records(&self, path: &Path) -> Result<CodeBuddyRecords, ParseError> {
         let reader = BufReader::new(fs::File::open(path)?);
 
         let mut messages: Vec<UnifiedMessage> = Vec::new();
@@ -408,46 +466,89 @@ impl CodeBuddyParser {
         }
 
         apply_background_lifecycle(&mut messages, &background_acks, &background_notifications);
+        let background_settlements = background_acks
+            .iter()
+            .filter_map(|(call, task)| {
+                let (status, _) = background_notifications.get(task)?;
+                Some((call.clone(), status.clone()))
+            })
+            .collect();
 
-        let mut turns = group_into_turns(messages);
-        relocate_orphaned_tool_results(&mut turns);
-        structurize_read_tool_output(&mut turns);
-        resolve_patch_line_numbers(&mut turns, cwd.as_deref());
-        backfill_turn_durations(&mut turns, &[]);
-
-        let used_tokens = latest_turn_total_usage_tokens(&turns);
-        // After the window occupancy was read: a sub-agent's context is its
-        // own and never occupied this session's prompt.
-        attribute_subagent_usage(&mut turns, path);
-        let max_tokens = infer_context_window_max_tokens(model.as_deref());
-        let session_stats =
-            merge_context_window_stats(compute_session_stats(&turns), used_tokens, max_tokens);
-
-        let folder_name = cwd.as_deref().map(folder_name_from_path);
-        let summary = ConversationSummary {
-            id: conversation_id.to_string(),
-            agent_type: AgentType::CodeBuddy,
-            folder_path: cwd,
-            folder_name,
-            // Same precedence as `parse_summary` — the two paths MUST agree, or
-            // the auto-title backfill would oscillate between them.
-            title: titles.resolve(first_user_text),
-            started_at: first_ts.unwrap_or_else(Utc::now),
-            ended_at: last_ts,
-            message_count,
+        Ok(CodeBuddyRecords {
+            messages,
+            background_settlements,
+            first_ts,
+            last_ts,
+            titles,
+            first_user_text,
             model,
-            git_branch: None,
-            parent_id: None,
-            parent_tool_use_id: None,
-            delegation_call_id: None,
-        };
-
-        Ok(ConversationDetail {
-            summary,
-            turns,
-            session_stats,
-            transcript_watermark: None,
+            cwd,
+            message_count,
         })
+    }
+
+    /// The top-level session file whose stem is `conversation_id`. A sub-agent
+    /// transcript never answers, even when its stem happens to match.
+    fn find_session_file(&self, conversation_id: &str) -> Option<PathBuf> {
+        if !self.base_dir.exists() {
+            return None;
+        }
+        WalkDir::new(&self.base_dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .map(|entry| entry.into_path())
+            .find(|path| {
+                path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                    && !is_subagent_transcript(&self.base_dir, path)
+                    && path.file_stem().map(|s| s.to_string_lossy()).as_deref()
+                        == Some(conversation_id)
+            })
+    }
+}
+
+/// What [`CodeBuddyParser::read_records`] reads off a session file.
+struct CodeBuddyRecords {
+    /// Flat and in record order: what `group_into_turns` groups, and what
+    /// `read_events` converts.
+    messages: Vec<UnifiedMessage>,
+    first_ts: Option<DateTime<Utc>>,
+    last_ts: Option<DateTime<Utc>>,
+    titles: CodeBuddyTitles,
+    first_user_text: Option<String>,
+    model: Option<String>,
+    cwd: Option<String>,
+    message_count: u32,
+    /// An async `Agent` launch's `callId` → the `<status>` of its worker's
+    /// latest `<task-notification>`. The detail shows it only inside the
+    /// launch result's [`BACKGROUND_TASK_MARKER`]; `read_events` gives it to
+    /// the worker's `agent_stats` ([`settle_background_workers`]).
+    background_settlements: std::collections::HashMap<String, String>,
+}
+
+/// Gives each settled background worker's `agent_stats` (loaded from its
+/// transcript) the status its `<task-notification>` reported, where the
+/// stats name none: the worker's own outcome, not its launch's (the launch
+/// succeeds the moment the worker is detached), so a failed worker's
+/// `subagent` item reads failed. The detail keeps the status in the marker
+/// only, so this runs on the event path alone.
+fn settle_background_workers(
+    messages: &mut [UnifiedMessage],
+    settlements: &std::collections::HashMap<String, String>,
+) {
+    if settlements.is_empty() {
+        return;
+    }
+    for block in messages.iter_mut().flat_map(|message| &mut message.content) {
+        if let ContentBlock::ToolResult {
+            tool_use_id: Some(id),
+            agent_stats: Some(stats),
+            ..
+        } = block
+        {
+            if stats.status.is_none() {
+                stats.status = settlements.get(id).cloned();
+            }
+        }
     }
 }
 
@@ -522,29 +623,38 @@ impl AgentParser for CodeBuddyParser {
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
-        if self.base_dir.exists() {
-            for entry in WalkDir::new(&self.base_dir)
-                .into_iter()
-                .filter_map(|e| e.ok())
-            {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                    continue;
-                }
-                // Never open a sub-agent transcript as a top-level conversation,
-                // even if its file stem happens to match the requested id.
-                if is_subagent_transcript(&self.base_dir, path) {
-                    continue;
-                }
-                if path.file_stem().map(|s| s.to_string_lossy()).as_deref() == Some(conversation_id)
-                {
-                    return self.parse_detail(path, conversation_id);
-                }
-            }
-        }
+        let path = self
+            .find_session_file(conversation_id)
+            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
+        self.parse_detail(&path, conversation_id)
+    }
 
-        Err(ParseError::ConversationNotFound(
-            conversation_id.to_string(),
+    /// The messages `get_conversation` groups into turns, with each settled
+    /// background worker's status in its `agent_stats`, named by
+    /// [`NativeIds`]: a tool call goes by its `callId` (a compaction divider by
+    /// its `compactionId`); anything else, and a call recorded with an empty
+    /// `callId`, by its record's line in the file (`m:cb-<kind>-<line>:<block>`),
+    /// which is deterministic because the file is append-only. The record's
+    /// own `id` would do as well, but only newer builds write one.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let path = self
+            .find_session_file(conversation_id)
+            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
+        let mut records = self.read_records(&path)?;
+        settle_background_workers(&mut records.messages, &records.background_settlements);
+        Ok(events_from_messages(
+            AgentType::CodeBuddy,
+            segment,
+            conversation_id,
+            &records.messages,
+            &NativeIds {
+                kind: AgentType::CodeBuddy,
+            },
+            &NoHooks,
         ))
     }
 }
@@ -3797,6 +3907,235 @@ mod tests {
         std::fs::remove_dir_all(&home).ok();
     }
 
+    // ── read_events ─────────────────────────────────────────────────────────
+
+    const EVENTS_SESSION: &str = "sess-events";
+
+    /// By line: 0 a prompt; 1 an `ai-title`; 2–3 a `Read` call and its
+    /// result; 4 the answer; 5 an injected `<task-notification>` (no prompt);
+    /// 6 a second prompt; 7 its reasoning; 8 its answer.
+    fn events_records() -> Vec<Value> {
+        let sid = EVENTS_SESSION;
+        let user = |ts: i64, text: &str| {
+            json!({"type":"message","role":"user","timestamp":ts,"cwd":"/Users/demo/app","sessionId":sid,
+                   "content":[{"type":"input_text","text":text}]})
+        };
+        let reply = |ts: i64, text: &str| {
+            json!({"type":"message","role":"assistant","timestamp":ts,"cwd":"/Users/demo/app","sessionId":sid,
+                   "content":[{"type":"output_text","text":text}]})
+        };
+        vec![
+            user(1781821844178, "what is this app?"),
+            json!({"type":"ai-title","timestamp":1781821844200i64,"aiTitle":"App question","cwd":"/Users/demo/app","sessionId":sid}),
+            json!({"type":"function_call","timestamp":1781821845000i64,"cwd":"/Users/demo/app","sessionId":sid,
+                   "name":"Read","callId":"call_1","arguments":"{\"file_path\":\"/Users/demo/app/README.md\"}"}),
+            json!({"type":"function_call_result","timestamp":1781821846000i64,"cwd":"/Users/demo/app","sessionId":sid,
+                   "name":"Read","callId":"call_1","status":"completed","output":{"type":"text","text":"# demo"}}),
+            reply(1781821847000, "A demo app."),
+            json!({"type":"message","role":"user","timestamp":1781821848000i64,"cwd":"/Users/demo/app","sessionId":sid,
+                   "content":[{"type":"input_text","text":"<task-notification>\n<task-id>w1</task-id>\n<status>completed</status>\n</task-notification>"}],
+                   "providerData":{"isMeta":true}}),
+            user(1781821849000, "and the tests?"),
+            json!({"type":"reasoning","timestamp":1781821850000i64,"cwd":"/Users/demo/app","sessionId":sid,
+                   "rawContent":[{"type":"reasoning_text","text":"look for tests"}]}),
+            reply(1781821851000, "There are none."),
+        ]
+    }
+
+    fn read_events_of(records: &[Value]) -> Vec<AgentEvent> {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let projects = tmp.path().join("projects");
+        write_session(&projects, "Users-demo-app", EVENTS_SESSION, records);
+        CodeBuddyParser::with_base_dir(projects)
+            .read_events(EVENTS_SESSION, "seg")
+            .expect("events")
+    }
+
+    /// The turn ids in stream order, checking that every `turn.started` is
+    /// closed by one `turn.completed` of the same turn before the next opens.
+    fn turn_ids(events: &[AgentEvent]) -> Vec<String> {
+        let mut open: Option<String> = None;
+        let mut ids = Vec::new();
+        for event in events {
+            match event {
+                AgentEvent::TurnStarted { turn_id, .. } => {
+                    assert!(open.is_none(), "turn {turn_id} opened inside {open:?}");
+                    open = Some(turn_id.to_string());
+                    ids.push(turn_id.to_string());
+                }
+                AgentEvent::TurnCompleted { turn_id, .. } => {
+                    assert_eq!(open.take().as_deref(), Some(turn_id.as_str()));
+                }
+                _ => {}
+            }
+        }
+        assert!(open.is_none(), "turn {open:?} never completed");
+        ids
+    }
+
+    fn upserted(events: &[AgentEvent]) -> Vec<&codeg_protocol::agent::Item> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `(item id, output)` of every tool call item.
+    fn tool_call_items(events: &[AgentEvent]) -> Vec<(String, Option<String>)> {
+        upserted(events)
+            .into_iter()
+            .filter_map(|item| match &item.body {
+                codeg_protocol::agent::ItemBody::ToolCall(call) => {
+                    Some((item.id.to_string(), call.output.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn read_events_opens_one_turn_per_prompt() {
+        // The injected notification is no prompt: two turns, not three.
+        let events = read_events_of(&events_records());
+        assert_eq!(turn_ids(&events).len(), 2, "{events:#?}");
+    }
+
+    #[test]
+    fn read_events_ids_are_the_same_on_every_read() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let projects = tmp.path().join("projects");
+        write_session(&projects, "Users-demo-app", EVENTS_SESSION, &events_records());
+        let parser = CodeBuddyParser::with_base_dir(projects);
+        let first = parser.read_events(EVENTS_SESSION, "seg").expect("events");
+        let second = parser.read_events(EVENTS_SESSION, "seg").expect("events");
+        assert_eq!(first, second);
+
+        let ids: Vec<String> = upserted(&first)
+            .iter()
+            .map(|item| item.id.to_string())
+            .collect();
+        let distinct: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "every item once: {ids:?}");
+        assert!(ids.iter().all(|id| id.starts_with("seg:")), "{ids:?}");
+        // A reply goes by its record's line.
+        assert!(
+            ids.iter().any(|id| id.ends_with(":m:cb-assistant-4:0")),
+            "{ids:?}"
+        );
+    }
+
+    #[test]
+    fn read_events_folds_the_result_into_its_call_and_skips_bookkeeping() {
+        let events = read_events_of(&events_records());
+        // Two prompts, the call, the reasoning and two answers. The result,
+        // the title and the injected notification are no items.
+        assert_eq!(upserted(&events).len(), 6, "{events:#?}");
+        let calls = tool_call_items(&events);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].0.ends_with(":tool:call_1"), "{calls:?}");
+        assert!(
+            calls[0].1.as_deref().is_some_and(|out| out.contains("# demo")),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn read_events_keys_a_call_with_an_empty_call_id_by_its_line() {
+        let sid = EVENTS_SESSION;
+        let events = read_events_of(&[
+            json!({"type":"message","role":"user","timestamp":1781821844178i64,"cwd":"/Users/demo/app","sessionId":sid,
+                   "content":[{"type":"input_text","text":"list it"}]}),
+            json!({"type":"function_call","timestamp":1781821845000i64,"cwd":"/Users/demo/app","sessionId":sid,
+                   "name":"LS","callId":"","arguments":"{}"}),
+            json!({"type":"function_call","timestamp":1781821845500i64,"cwd":"/Users/demo/app","sessionId":sid,
+                   "name":"LS","callId":"","arguments":"{\"path\":\"src\"}"}),
+        ]);
+        let calls = tool_call_items(&events);
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].0.ends_with(":m:cb-toolcall-1:0"), "{calls:?}");
+        assert!(calls[1].0.ends_with(":m:cb-toolcall-2:0"), "{calls:?}");
+    }
+
+    #[test]
+    fn read_events_of_a_missing_conversation_errors() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let err = CodeBuddyParser::with_base_dir(tmp.path().join("projects"))
+            .read_events("nope", "seg")
+            .unwrap_err();
+        assert!(matches!(err, ParseError::ConversationNotFound(_)));
+    }
+
+    /// A detached worker that failed: its launch succeeded, but the worker's
+    /// `subagent` item takes the failure its `<task-notification>` reported,
+    /// while the detail keeps it in the launch's marker only.
+    #[test]
+    fn read_events_gives_a_failed_background_worker_its_own_status() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("projects");
+        let sid = "sess-bg";
+        let mut records = async_launch_records();
+        records.push(task_notification_record(
+            1789450949007,
+            "agent-x1",
+            "failed",
+            "worker failed",
+        ));
+        write_session(&root, "Users-demo-app", sid, &records);
+        write_subagent(
+            &root,
+            "Users-demo-app",
+            sid,
+            "agent-x1",
+            &[
+                json!({"type":"function_call","timestamp":1789450930000i64,"sessionId":"agent-x1",
+                       "name":"Bash","callId":"s1","arguments":"{\"command\": \"pnpm build\"}"}),
+                json!({"type":"function_call_result","timestamp":1789450931000i64,"sessionId":"agent-x1",
+                       "name":"Bash","callId":"s1","status":"completed",
+                       "output":{"type":"text","text":"Build failed"}}),
+            ],
+        );
+        let parser = CodeBuddyParser::with_base_dir(root);
+
+        // The detail is as before: the status lives in the marker, the
+        // transcript's stats name none.
+        let detail = parser.get_conversation(sid).expect("detail");
+        assert_eq!(lifecycle_marker(&detail, "a1")["status"], "failed");
+        let stats = detail
+            .turns
+            .iter()
+            .flat_map(|t| &t.blocks)
+            .find_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    agent_stats,
+                    ..
+                } if tool_use_id.as_deref() == Some("a1") => agent_stats.clone(),
+                _ => None,
+            })
+            .expect("the worker's transcript is loaded");
+        assert!(stats.status.is_none());
+
+        let events = parser.read_events(sid, "seg").expect("events");
+        let items = upserted(&events);
+        let launch = items
+            .iter()
+            .find(|item| item.id.as_str().ends_with(":tool:a1"))
+            .expect("the launch call");
+        assert_eq!(launch.status, codeg_protocol::agent::ItemStatus::Completed);
+        let worker = items
+            .iter()
+            .find(|item| item.id.as_str().ends_with(":tool:a1:subagent"))
+            .expect("the worker's subagent item");
+        assert!(
+            matches!(worker.body, codeg_protocol::agent::ItemBody::Subagent { .. }),
+            "{worker:?}"
+        );
+        assert_eq!(worker.status, codeg_protocol::agent::ItemStatus::Failed);
+    }
+
     /// What CodeBuddy 2.191.6 writes when it gives up on a reply the output token
     /// limit kept cutting off is its failure, not the model's reply; the same
     /// flags on an interrupted turn's note are no such failure.
@@ -3859,14 +4198,19 @@ mod tests {
                 ),
             ],
         );
-        let detail = CodeBuddyParser::with_base_dir(root.clone())
-            .get_conversation(sid)
-            .expect("detail");
+        let parser = CodeBuddyParser::with_base_dir(root.clone());
+        let detail = parser.get_conversation(sid).expect("detail");
+        let events = parser.read_events(sid, "seg").expect("events");
         std::fs::remove_dir_all(&root).ok();
         assert_eq!(
             crate::parsers::turn_error_lines(&detail.turns),
             vec![(2, notice.to_string())]
         );
+        let lines: Vec<String> = crate::parsers::error_items(&events)
+            .into_iter()
+            .map(|(line, _)| line)
+            .collect();
+        assert_eq!(lines, [notice]);
         assert_eq!(detail.turns.len(), 5);
     }
 }

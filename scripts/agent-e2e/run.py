@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Runs a built codeg-server against the official Claude Code, Codex, Pi and
+OpenCode CLIs, in throwaway homes, with a scripted model and no network. See
+README.md.
+
+    python3 -I scripts/agent-e2e/run.py --server DIR [--agent all]
+        [--suite all] [--cli tested|latest|<version>|<folder>] [--work DIR]
+
+Exit 0 when every check passed. Python 3.9 or newer, standard library only;
+macOS and Linux.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import tarfile
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # -I leaves the script's own folder out
+sys.dont_write_bytecode = True
+
+from harness import PROGRAM, Run  # noqa: E402
+from suites import SUITES  # noqa: E402
+
+CORE = HERE.parents[1] / "src-tauri/crates/codeg-core/src"
+MANIFEST = CORE / "agents/manifest/bundled.json"
+REGISTRY = CORE / "acp/registry.rs"
+PACKAGE = {
+    "claude_code": "@anthropic-ai/claude-code",
+    "codex": "@openai/codex",
+    "pi": "@earendil-works/pi-coding-agent",
+}
+OPENCODE = "https://github.com/anomalyco/opencode/releases"
+
+
+def tested(agent):
+    """The version Codeg installs."""
+    if agent == "open_code":
+        return re.search(re.escape(OPENCODE) + r"/download/v(\d+\.\d+\.\d+)/", REGISTRY.read_text()).group(1)
+    return json.loads(MANIFEST.read_text())["agents"][agent][0]["tested"]
+
+
+def download_env():
+    """Not the caller's whole environment: it may hold credentials."""
+    keep = ("PATH", "HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
+    return {k: os.environ[k] for k in keep if k in os.environ}
+
+
+def install(agent, version, work):
+    """Downloads the CLI and returns its folder."""
+    folder = work / "cli" / f"{agent}-{version}"
+    folder.mkdir(parents=True, exist_ok=True)
+    if agent == "open_code":
+        opencode_release(version, folder)
+    else:
+        npm_package(agent, version, folder, work)
+    return folder
+
+
+def opencode_release(version, folder):
+    """OpenCode's build for this computer, checked against the sums released
+    with it."""
+    system = "darwin" if sys.platform == "darwin" else "linux"
+    machine = "arm64" if platform.machine() in ("arm64", "aarch64") else "x64"
+    name = f"opencode-{system}-{machine}" + (".zip" if system == "darwin" else ".tar.gz")
+    release = "latest/download" if version == "latest" else f"download/v{version}"
+    for file in (name, "SHA256SUMS"):
+        curl = ["curl", "-fsSL", "--retry", "3", "-o", str(folder / file), f"{OPENCODE}/{release}/{file}"]
+        subprocess.run(curl, env=download_env(), check=True)
+    sums = dict(reversed(line.split()) for line in (folder / "SHA256SUMS").read_text().splitlines() if line.strip())
+    archive = folder / name
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != sums[name]:
+        raise SystemExit(f"{name} isn't what OpenCode released")
+    # Only the program itself, wherever in the archive it is.
+    if system == "darwin":
+        with zipfile.ZipFile(archive) as z:
+            data = z.read(next(n for n in z.namelist() if Path(n).name == "opencode"))
+    else:
+        with tarfile.open(archive) as t:
+            data = t.extractfile(next(m for m in t if m.isfile() and Path(m.name).name == "opencode")).read()
+    binary = folder / "opencode"
+    binary.write_bytes(data)
+    binary.chmod(0o755)
+
+
+def npm_package(agent, version, folder, work):
+    """From npm, which checks every package against the registry's integrity;
+    install scripts don't run."""
+    env = {**download_env(), "npm_config_cache": str(work / "npm-cache" / agent)}
+    spec = f"{PACKAGE[agent]}@{version}"
+    flags = ["--ignore-scripts", "--no-audit", "--no-fund", "--registry", "https://registry.npmjs.org/"]
+    subprocess.run(["npm", "install", "--prefix", str(folder), *flags, spec], env=env, check=True)
+
+
+def program(agent, folder):
+    """The program installed in `folder`, and its version."""
+    if agent == "open_code":
+        path = folder / "opencode"
+        # The home of its own that a run gives it isn't there yet.
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(folder)}
+        said = subprocess.run([str(path), "--version"], env=env, capture_output=True, text=True, check=True).stdout
+        return path, re.search(r"\d+\.\d+\.\d+", said).group()
+    modules = folder / "node_modules"
+    said = json.loads((modules / PACKAGE[agent] / "package.json").read_text())["version"]
+    if agent != "claude_code":
+        return modules / ".bin" / PROGRAM[agent], said
+    # The package's own launcher needs its install script; this is what that
+    # puts in place.
+    found = sorted((modules / "@anthropic-ai").glob("claude-code-*/claude"))
+    if not found:
+        raise SystemExit(f"no Claude build for this computer under {modules}")
+    return found[0], said
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--server", required=True, type=Path, help="the folder with codeg-server and codeg-mcp")
+    parser.add_argument("--agent", default="all", choices=["all", *PROGRAM])
+    parser.add_argument("--suite", default="all", choices=["all", *SUITES])
+    parser.add_argument("--cli", default="tested", help="tested, latest, a version, or a folder it was installed in")
+    parser.add_argument("--work", type=Path, default=Path("agent-e2e-work"))
+    args = parser.parse_args()
+    work = args.work.resolve()
+    if not re.fullmatch(r"tested|latest|\d+\.\d+\.\d+", args.cli) and not Path(args.cli).is_dir():
+        parser.error(f"--cli {args.cli}: not a version or a folder")
+
+    def one_agent(agent):
+        # Its CLI is downloaded before anything runs: a run has no network.
+        if Path(args.cli).is_dir():
+            folder = Path(args.cli).resolve()
+        else:
+            folder = install(agent, tested(agent) if args.cli == "tested" else args.cli, work)
+        path, version = program(agent, folder)
+        failed = []
+        for name in SUITES if args.suite == "all" else [args.suite]:
+            run = Run(agent, name, path, args.server.resolve(), work / "run")
+            run.say("version", version)
+            try:
+                SUITES[name](run)
+            except Exception as error:
+                run.check(False, f"aborted: {type(error).__name__}: {error}")
+            failed += [f"{agent} {version}, {name}: {what}" for what in run.finish()]
+        return failed
+
+    # Side by side, each in its own home on its own ports.
+    agents = list(PROGRAM) if args.agent == "all" else [args.agent]
+    with ThreadPoolExecutor(len(agents)) as pool:
+        failed = [line for lines in pool.map(one_agent, agents) for line in lines]
+
+    print(f"\n{len(failed)} failed" if failed else "\nall passed")
+    for line in failed:
+        print(" ", line)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

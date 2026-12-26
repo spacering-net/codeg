@@ -235,26 +235,6 @@ export async function acpUninstallAgent(
   return invoke("acp_uninstall_agent", { agentType, taskId })
 }
 
-export async function acpUpdateAgentPreferences(
-  agentType: AgentType,
-  params: {
-    enabled: boolean
-    env: Record<string, string>
-    config_json?: string | null
-    codex_auth_json?: string | null
-    codex_config_toml?: string | null
-  }
-): Promise<void> {
-  return invoke("acp_update_agent_preferences", {
-    agentType,
-    enabled: params.enabled,
-    env: params.env,
-    configJson: params.config_json ?? null,
-    codexAuthJson: params.codex_auth_json ?? null,
-    codexConfigToml: params.codex_config_toml ?? null,
-  })
-}
-
 export async function acpReorderAgents(agentTypes: AgentType[]): Promise<void> {
   return invoke("acp_reorder_agents", { agentTypes })
 }

@@ -11,19 +11,17 @@
  *   `bash` live and in history alike, so the input shape is what tells it from
  *   a command — the same rule the code-mode delegation check uses.
  *
- * The calls a script made ride the call's `_meta` under
- * {@link CODE_MODE_CALLS_META_KEY}, agent-neutral: whoever writes them (the
- * live backend from OpenCode's `rawOutput.metadata.toolCalls`, a history parser
- * from the stored call) writes this shape.
+ * The calls a script made are the transcript items nested under it; the
+ * adapter lists them on the part's metadata under
+ * {@link CODE_MODE_CALLS_META_KEY}, in this shape.
  */
 
 import { parseCodexScriptCard } from "@/lib/codex-code-mode"
 import { tryParseJson } from "./json"
 
 /**
- * `_meta` key carrying the calls a code-mode script made, an array of
- * {@link CodeModeCall}. Backend twin: `CODE_MODE_CALLS_META_KEY` in
- * `src-tauri/src/acp/connection.rs`.
+ * Part metadata key carrying the calls a code-mode script made, an array of
+ * {@link CodeModeCall} (built by the adapter from the script's child items).
  */
 export const CODE_MODE_CALLS_META_KEY = "codeg.codeModeCalls"
 
@@ -85,7 +83,7 @@ const CALL_STATUSES: ReadonlySet<string> = new Set([
   "interrupted",
 ])
 
-/** The calls recorded on a call's `_meta` (see {@link CODE_MODE_CALLS_META_KEY}). */
+/** The calls listed on a part's metadata (see {@link CODE_MODE_CALLS_META_KEY}). */
 export function codeModeCalls(meta: unknown): CodeModeCall[] {
   if (!meta || typeof meta !== "object" || Array.isArray(meta)) return []
   const list = (meta as Record<string, unknown>)[CODE_MODE_CALLS_META_KEY]
