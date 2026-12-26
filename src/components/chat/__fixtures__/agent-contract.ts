@@ -3,13 +3,7 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 
-import {
-  parseFailure,
-  parseRequest,
-  type AgentInstanceId,
-  type Failure,
-  type InstanceSummary,
-} from "@/lib/agent-contract"
+import { parseFailure, parseRequest, type Failure } from "@/lib/agent-contract"
 import { isTrustRequest, type TrustRequest } from "../trust-card"
 
 const FIXTURE_DIR = resolve(
@@ -36,13 +30,4 @@ export function trustRequestFixture(
     throw new Error(`request.approval_${name}.json asks for no trust`)
   }
   return request
-}
-
-/** An account that is there and turned on. */
-export function account(
-  id: AgentInstanceId,
-  name: string,
-  over: Partial<InstanceSummary> = {}
-): InstanceSummary {
-  return { id, name, enabled: true, ...over }
 }

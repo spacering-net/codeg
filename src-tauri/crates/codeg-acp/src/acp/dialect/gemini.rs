@@ -8,12 +8,14 @@
 //!   the title and locations ([`synthesize_tool_input`]).
 //! - **`max_tokens`** means a full context window
 //!   ([`TurnFlag::MaxTokensIsFullContext`]).
+//! - **Folder**: a launch that runs in a view of the user's folder has its
+//!   `GEMINI_CLI_HOME` pointed there ([`run_in_view`]).
 
 use agent_client_protocol::schema::v1::ToolCallLocation;
 
 use super::{
-    AcpDialect, BoxFuture, ChunkEdit, ChunkFrame, ChunkStream, DialectState, SharedState,
-    ToolEdit, ToolFrame, TurnFlag,
+    run_in_view, AcpDialect, BoxFuture, ChunkEdit, ChunkFrame, ChunkStream, DialectState, Launch,
+    SharedState, ToolEdit, ToolFrame, TurnFlag,
 };
 use crate::acp::connection::{json_value_to_text, synthesize_edit_input_from_diffs};
 use crate::acp::types::AcpEvent;
@@ -21,6 +23,10 @@ use crate::acp::types::AcpEvent;
 pub struct Gemini;
 
 impl AcpDialect for Gemini {
+    fn launch_env(&self, launch: &Launch<'_>, env: &mut Vec<(String, String)>) -> bool {
+        run_in_view(launch, "GEMINI_CLI_HOME", env)
+    }
+
     fn chunk_frame<'a>(
         &'a self,
         chunk: ChunkFrame<'a>,
@@ -230,6 +236,8 @@ fn synthesize_tool_input(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
     use std::sync::Arc;
 
     use agent_client_protocol::schema::v1::{Diff, ToolCallContent};
@@ -237,10 +245,35 @@ mod tests {
     use tokio::sync::RwLock;
 
     use super::*;
-    use crate::acp::dialect::dialect_for;
+    use crate::acp::dialect::{dialect_for, LaunchChannel};
     use crate::acp::session_state::SessionState;
     use crate::acp::types::{SessionModeInfo, SessionModeStateInfo};
+    use crate::agents::home_view;
     use crate::models::agent::AgentType;
+
+    #[test]
+    fn a_launch_in_a_view_opens_it_as_its_home() {
+        let launched = |runtime: &BTreeMap<String, String>| {
+            let mut env: Vec<(String, String)> = runtime.clone().into_iter().collect();
+            let launch = Launch {
+                agent: AgentType::Gemini,
+                family: AgentType::Gemini,
+                channel: LaunchChannel::Npx,
+                knob_env: runtime,
+                runtime_env: runtime,
+                cwd: Path::new("/work"),
+            };
+            let changed = dialect_for(AgentType::Gemini).launch_env(&launch, &mut env);
+            (changed, env)
+        };
+        let own = "/home/own".to_string();
+        let mut runtime = BTreeMap::from([("GEMINI_CLI_HOME".to_string(), own)]);
+        let own = vec![("GEMINI_CLI_HOME".to_string(), "/home/own".to_string())];
+        assert_eq!(launched(&runtime), (false, own));
+        runtime.insert(home_view::LAUNCH_KEY.to_string(), "/data/view".to_string());
+        let view = vec![("GEMINI_CLI_HOME".to_string(), "/data/view".to_string())];
+        assert_eq!(launched(&runtime), (true, view));
+    }
 
     fn gemini_state() -> SharedState {
         Arc::new(RwLock::new(SessionState::new(

@@ -1,9 +1,9 @@
 import {
   parseAgentInstanceId,
   type AgentInstanceId,
+  type KindSources,
   type ReadinessSnapshot,
 } from "@/lib/agent-contract"
-import { getAgentLabel } from "@/lib/custom-agents"
 import { compareAgentType, type AgentType } from "@/lib/types"
 
 /**
@@ -94,17 +94,50 @@ export function instanceKind(instance: AgentInstanceId): AgentType {
   return parseAgentInstanceId(instance)?.kind ?? instance
 }
 
-/** The agent's name, with the slug of an added instance after it. */
-export function instanceLabel(instance: AgentInstanceId): string {
-  const parsed = parseAgentInstanceId(instance)
-  if (!parsed) return instance
-  const label = getAgentLabel(parsed.kind)
-  return parsed.slug ? `${label} (${parsed.slug})` : label
-}
-
 /** The DOM id of an instance's row, for deep links. */
 export function readinessRowId(instance: AgentInstanceId): string {
   return `readiness-row-${instance}`
+}
+
+/**
+ * One snapshot per agent, what it runs on taken in: an agent with a model
+ * provider needs no sign-in of its own, and one whose CLI is fine can't start
+ * without anything to run on. What is wrong with the agent itself stays.
+ * Connections that are all off are turned on again in the settings: no fix
+ * does it.
+ */
+export function agentReadiness(
+  snapshots: readonly ReadinessSnapshot[],
+  kinds: readonly KindSources[] | null
+): ReadinessSnapshot[] {
+  return snapshots
+    .filter((snapshot) => instanceKind(snapshot.instance) === snapshot.instance)
+    .map((snapshot) => {
+      const { launch } = snapshot
+      const next = kinds?.find((one) => one.kind === snapshot.instance)?.next
+      const ready = launch.type === "ready"
+      const startable =
+        ready ||
+        (launch.type === "blocked" && launch.reason === "needs_sign_in")
+      if (!startable || !next || next.type === "unknown") return snapshot
+      const why = next.type === "no_source" ? next.why.type : null
+      if (why === "all_off") {
+        return {
+          ...snapshot,
+          launch: { type: "blocked", reason: "needs_sign_in" },
+          fix: undefined,
+        }
+      }
+      const connected = why !== "not_set_up" && why !== "sign_in_needed"
+      if (connected === ready) return snapshot
+      return connected
+        ? { ...snapshot, launch: { type: "ready" }, fix: undefined }
+        : {
+            ...snapshot,
+            launch: { type: "blocked", reason: "needs_sign_in" },
+            fix: "sign_in",
+          }
+    })
 }
 
 const STATUS_RANK: Record<ReadinessStatus, number> = {

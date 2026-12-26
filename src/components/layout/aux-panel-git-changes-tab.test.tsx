@@ -464,7 +464,11 @@ describe("GitChangesTab commit message box", () => {
     )
   })
 
-  it("has the session's own account write it when the settings name none", async () => {
+  it.each([
+    ["codex@work", "codex@work"],
+    // Its own settings, not whatever the rules pick.
+    [null, "codex@own"],
+  ])("has the session's agent write it, on %s", async (source, agent) => {
     tabState.tabs = [
       {
         id: "tab-1",
@@ -477,7 +481,7 @@ describe("GitChangesTab commit message box", () => {
     tabState.activeTabId = "tab-1"
     useAppWorkspaceStore.setState({
       conversations: [
-        { id: 5, agent_instance: "codex@work" },
+        { id: 5, agent_instance: source },
       ] as unknown as DbConversationSummary[],
     })
     try {
@@ -491,7 +495,7 @@ describe("GitChangesTab commit message box", () => {
         fireEvent.click(screen.getByRole("button", { name: GENERATE }))
       })
       expect(generateMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({ fallbackAgent: "codex@work" })
+        expect.objectContaining({ fallbackAgent: agent })
       )
     } finally {
       tabState.tabs = []

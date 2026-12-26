@@ -38,7 +38,7 @@
 //! # Serialization
 //!
 //! Credential changes are serialized per `credential_binding`: a sign-in on
-//! a credential another flow is signing in (two presets on one directory)
+//! a credential another flow is signing in (two sources in one folder)
 //! **waits** in `Starting` until that one ended, then runs. A kind marked
 //! [`SignInService::exclusive`] runs one sign-in at a time across all its
 //! accounts: Codex, whose browser login listens on the fixed port 1455
@@ -47,6 +47,8 @@
 //!
 //! # Hooks ([`hooks`])
 //!
+//! - A sign-in that succeeded settles its source before `Succeeded` goes out
+//!   ([`SignedIn`]: a login being added is listed only from then on).
 //! - After every flow ends, readiness re-probes the instance
 //!   ([`ReadinessRefresh`], installed by B7; nothing without it).
 //! - After a sign-in succeeds, every live process on that
@@ -55,12 +57,19 @@
 //! - The instance's executable comes from [`ExecutableLocator`] (readiness /
 //!   the runtime store); without one, the catalog's command name on PATH.
 //!
+//! # Signing out
+//!
+//! [`SignInService::sign_out`] runs the kind's own command under the
+//! account's launch and removes the login files it leaves (`sign_out.rs`),
+//! never while a sign-in on that credential runs.
+//!
 //! Codes, account names and emails are never logged; flow logs carry the
 //! instance and the phase only.
 
 pub mod hooks;
 pub mod origin;
 pub mod service;
+pub(crate) mod sign_out;
 pub mod terminal;
 
 #[cfg(test)]
@@ -68,7 +77,7 @@ mod tests;
 
 pub use hooks::{
     install_credentials_changed, install_executable_locator, install_readiness_refresh,
-    CredentialsChanged, ExecutableLocator, ReadinessRefresh,
+    CredentialsChanged, ExecutableLocator, ReadinessRefresh, SignedIn,
 };
 pub use origin::ClientOrigin;
 pub use service::{

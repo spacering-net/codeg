@@ -1,3 +1,4 @@
+import type { AgentInstanceId, Billing } from "@/lib/agent-contract"
 import type { InstanceId, Origin } from "@/lib/extensions/types.gen"
 
 /** The built-in agents codeg ships hand-written support for. */
@@ -431,10 +432,9 @@ export interface FolderDetail {
   path: string
   git_branch: string | null
   default_agent_type: AgentType | null
-  /** The instance of `default_agent_type` new sessions start on: that kind's
-   *  default instance unless an added one (`<agent>@<slug>`) was picked;
-   *  `null` with no default agent. */
-  default_agent_instance?: string | null
+  /** By agent, the sources used in this folder; an agent that isn't in it has
+   *  no limit. A worktree has its repository's. */
+  source_limits?: Record<string, AgentInstanceId[]>
   last_opened_at: string
   sort_order: number
   color: string
@@ -594,6 +594,8 @@ export interface OpenedTab {
   folder_id: number
   conversation_id: number | null
   agent_type: AgentType
+  /** The source picked while the tab was a draft; `null`: by the rules. */
+  agent_instance?: AgentInstanceId | null
   position: number
   is_active: boolean
   is_pinned: boolean
@@ -655,10 +657,10 @@ export interface DbConversationSummary {
    *  for a `codeg-cli` run. Absent on every other row; another value (from a
    *  newer build) is shown as nothing. */
   source?: string | null
-  /** The account the conversation runs on (`<agent>` or `<agent>@<slug>`).
-   *  Absent: the agent's default one. A live session's own report
-   *  (`SessionView.instance`) is newer after a move. */
-  agent_instance?: string
+  /** The source the conversation is on; absent: the agent's own settings. A
+   *  live session's own report (`SessionView.instance`) is newer after a
+   *  switch. */
+  agent_instance?: AgentInstanceId
   /**
    * Ids of the {@link ConversationTagDetail tags} on this conversation,
    * ascending. Absent when it has none (the backend omits an empty list). May
@@ -1096,7 +1098,7 @@ export interface DbConversationDetail {
   uncovered_prefix_max_ts?: string | null
   /**
    * Part of the history could not be read (a session's file is gone, its
-   * account's folder can't be found): `turns` and `session_stats` are what
+   * source's folder can't be found): `turns` and `session_stats` are what
    * could. Absent when all of it was read.
    */
   incomplete?: boolean
@@ -1133,9 +1135,11 @@ export type InboxBucket = "needs_you" | "running" | "cancelled" | "done"
 
 /** What a needs-you row waits on. */
 export interface InboxBlocking {
-  kind: "permission" | "question" | "plan" | (string & {})
+  /** `source`: what the conversation runs on can't be used, and it asks what
+   *  to go on with. */
+  kind: "permission" | "question" | "plan" | "source" | (string & {})
   /** The command a permission would run, the question, the plan's first
-   *  line. */
+   *  line, the name of what can't be used. */
   preview: string
   since: string
   /** The delegation sub-session that waits, when not the row's own. */
@@ -1866,12 +1870,11 @@ export interface AgentDelegationDefaults {
 }
 
 /** One agent's entry in `DelegationSettings.agent_defaults`: the options a
- *  sub-agent of it starts with, and the account it runs on when the call names
+ *  sub-agent of it starts with, and the source it runs on when the call names
  *  none. */
 export interface DelegationAgentDefaults extends AgentDelegationDefaults {
-  /** `<agent>@<slug>`; absent = the agent's default account. In a save:
-   *  absent keeps the saved account, the bare `<agent>` resets it. */
-  agent_instance?: string | null
+  /** The source fixed for it; none: picked by the rules. */
+  agent_instance?: AgentInstanceId | null
 }
 
 // ─── Assistants ────────────────────────────────────────────────────────────
@@ -1926,12 +1929,9 @@ export interface AssistantLabelSnapshot {
  *  together. */
 export interface AssistantAgentConfig {
   agent_type: AgentType
-  /** The instance of `agent_type` it runs on: an added one
-   *  (`<agent_type>@<slug>`), or the bare `agent_type` for its default one;
-   *  read back absent for the default. Absent (or null) on a save, the
-   *  instance it has stays while `agent_type` does; a new one, or one moved
-   *  to another agent, is on the default. */
-  agent_instance?: string | null
+  /** The source of `agent_type` fixed for it (the bare `agent_type`: its own
+   *  settings); none: picked by the rules. */
+  agent_instance?: AgentInstanceId | null
   agent_options: AgentDelegationDefaults
   label_snapshot: AssistantLabelSnapshot
 }
@@ -1943,9 +1943,8 @@ export interface AssistantInfo {
   description: string
   avatar: AssistantAvatar
   agent_type: AgentType
-  /** The instance it runs on: `agent_type` itself (its default instance)
-   *  unless an added one (`<agent_type>@<slug>`) was picked. */
-  agent_instance?: string
+  /** The source fixed for it; none: picked by the rules. */
+  agent_instance?: AgentInstanceId | null
   /** May arrive without `config_values` when empty (serde skips it). */
   agent_options: AgentDelegationDefaults
   label_snapshot: AssistantLabelSnapshot
@@ -2067,9 +2066,8 @@ export interface PersonalAgentInfo {
    *  before there was a primary to copy one from: it can be @-mentioned,
    *  not talked to (D3). */
   agent_type: AgentType | null
-  /** The instance of `agent_type` the brain runs on (`agent_type` itself
-   *  unless an added one was picked); `null` with no brain. */
-  agent_instance?: string | null
+  /** The source fixed for the brain; none: picked by the rules. */
+  agent_instance?: AgentInstanceId | null
   agent_options: AgentDelegationDefaults | null
   label_snapshot: AssistantLabelSnapshot | null
   /** The agent its work runs on, every option picked — its own (D1);
@@ -2253,8 +2251,8 @@ export interface SegmentInfo {
   id: number
   seq: number
   agent_type: AgentType
-  /** The instance of `agent_type` the segment ran on. */
-  agent_instance?: string
+  /** The source the segment ran on. */
+  agent_instance?: AgentInstanceId | null
   label_snapshot: AssistantLabelSnapshot
   conversation_id: number | null
   agent_session_id: string | null
@@ -4576,10 +4574,8 @@ export interface Automation {
   timezone: string
   next_run_at: string | null
   agent_type: AgentType
-  /** The instance it runs on: `agent_type` itself (its default instance)
-   *  unless an added one (`<agent_type>@<slug>`) was picked; `null` when
-   *  `agent_type` names no agent codeg knows. */
-  agent_instance?: string | null
+  /** The source fixed for it; none: picked by the rules. */
+  agent_instance?: AgentInstanceId | null
   root_folder_id: number | null
   isolation: AutomationIsolation
   branch: string | null
@@ -4609,6 +4605,8 @@ export interface AutomationRun {
   error: string | null
   summary: string | null
   created_at: string
+  /** The run waits until then for a connection to be usable again. */
+  waits_until?: string | null
 }
 
 /** Full create/update payload — the editor saves the whole automation wholesale. */
@@ -4619,12 +4617,9 @@ export interface AutomationDraft {
   cron: string | null
   timezone: string
   agent_type: AgentType
-  /** The instance of `agent_type` to run on: an added one
-   *  (`<agent_type>@<slug>`), or the bare `agent_type` for its default one.
-   *  Absent (or null), an update keeps the instance the automation has while
-   *  `agent_type` stays the same; a new automation, or one moved to another
-   *  agent, is on the default. */
-  agent_instance?: string | null
+  /** The source of `agent_type` to fix (the bare `agent_type`: its own
+   *  settings); none: picked by the rules at each run. */
+  agent_instance?: AgentInstanceId | null
   root_folder_id: number | null
   isolation: AutomationIsolation
   branch: string | null
@@ -4655,8 +4650,8 @@ export type WorkTaskStatus =
 export interface WorkTaskConfig {
   prompt_blocks: PromptInputBlock[]
   display_text: string
-  /** The agent, on its default account, or one of its accounts
-   *  (`<agent>@<slug>`). */
+  /** The agent, picked for by its rules, or a source of it: `<agent>@own`
+   *  for its own settings, `<agent>@<slug>` (`lib/agent-pick`). */
   agent_type?: AgentType | null
   mode_id?: string | null
   config_values: Record<string, string>
@@ -4683,9 +4678,8 @@ export interface WorkTaskConversationSelection {
   conversation_id: number
   folder_id: number
   agent_type: AgentType
-  /** The account of `agent_type` the conversation runs on: the bare
-   *  `<agent>` for its default one. */
-  agent_instance?: string | null
+  /** The source the conversation is on. */
+  agent_instance?: AgentInstanceId | null
   /** Config option values (model, effort, …) by option id. */
   config_values: Record<string, string>
   /** The conversation predates stored selections: these are what its next
@@ -4718,9 +4712,9 @@ export interface WorkTask {
    *  actually ran, else the task's override, else the folder's task settings,
    *  else the folder default). Absent/null = nothing configured anywhere. */
   agent_type?: AgentType | null
-  /** The account of `agent_type` it runs — or ran — on, resolved with it: the
-   *  bare `<agent>` for its default one. */
-  agent_instance?: string | null
+  /** The source it runs — or ran — on, resolved with it; none: picked by the
+   *  rules when it starts. */
+  agent_instance?: AgentInstanceId | null
   conversation_id: number | null
   /** Live ACP connection of the current generation; stale after a settle —
    *  gate on status before attaching. */
@@ -4798,8 +4792,9 @@ export interface WorkTask {
    *  open instead of settling it — settling would end that work (mirrors Rust
    *  WorkTaskBackgroundWait). Absent when not waiting. */
   background_wait?: WorkTaskBackgroundWait | null
-  /** The open turn waits for a usage limit to reset, until then when it is
-   *  known (mirrors Rust WorkTaskLimitWait). On the task list only. */
+  /** The task waits for a connection to be usable again, until then when it is
+   *  known: its open turn, or a start that found every one used up (mirrors
+   *  Rust WorkTaskLimitWait). An open turn's on the task list only. */
   limit_wait?: { until?: string | null } | null
   /** The bound conversation's own model / options — only on a single-task
    *  fetch (`workTaskGet`) from a server that knows them; absent otherwise. */
@@ -5567,8 +5562,8 @@ export interface WorkTaskTemplate {
 
 /** Per-folder task defaults (work_task_settings.config). */
 export interface WorkTaskFolderSettings {
-  /** The agent, on its default account, or one of its accounts
-   *  (`<agent>@<slug>`). */
+  /** The agent, picked for by its rules, or a source of it: `<agent>@own`
+   *  for its own settings, `<agent>@<slug>` (`lib/agent-pick`). */
   default_agent_type?: AgentType | null
   mode_id?: string | null
   config_values: Record<string, string>
@@ -5831,6 +5826,8 @@ export interface UsageReport {
   account_label: string | null
   plan_label: string | null
   agents: AgentType[]
+  /** The sources whose credential it reads. */
+  sources?: AgentInstanceId[]
   state: UsageState
   checked_at: string | null
   succeeded_at: string | null
@@ -6107,7 +6104,7 @@ export type AcpEvent =
   | {
       /** The usage-limits report this session's own login draws on (its
        *  passive binding). The composer shows that report's limits instead
-       *  of the agent's configured account's. Sent once, when there is one. */
+       *  of the agent's configured login's. Sent once, when there is one. */
       type: "usage_limits_report"
       report_id: string
     }
@@ -6944,6 +6941,9 @@ export interface AcpAgentInfo {
   enabled: boolean
   sort_order: number
   installed_version: string | null
+  /** The agent's own env, passed to whatever it runs on. A key is shown as its
+   *  last characters (`••••a1b2`), here and in the config texts below; sent
+   *  back like that, it keeps the one stored. */
   env: Record<string, string>
   /**
    * The RESOLVED `CODEG_ACP_HOST_TOOLS` verdict: whether the next launch hands
@@ -6965,7 +6965,6 @@ export interface AcpAgentInfo {
   /** Parsed sandbox / approval keys backing the Codex panel's structured
    * controls. Codex agent only; derived from codex_config_toml. */
   codex_sandbox_settings: CodexSandboxSettings | null
-  cline_secrets_json: string | null
   /** Raw ~/.hermes/config.yaml text, for the Hermes panel's advanced editor. */
   hermes_config_yaml: string | null
   /** Raw ~/.grok/config.toml text, for the Grok panel's config-file editor. */
@@ -6979,17 +6978,9 @@ export interface AcpAgentInfo {
    * (sandbox / permission rules; the Run Everything permission mode is a
    * launch flag, not a config key). Cursor agent only. */
   cursor_settings: CursorSettings | null
-  /** The /model picker ids codeg adds for its Claude sessions while no model
-   *  provider is bound (a bound provider keeps its own in its model JSON).
-   *  Claude Code only. */
+  /** The /model picker ids codeg adds for the Claude sessions of every source
+   *  but a provider's, which has its own. Claude Code only. */
   claude_model_picker?: string[] | null
-  model_provider_id: number | null
-  /** The format the bound provider is talked to in. */
-  model_provider_protocol?: ProviderProtocol | null
-  /** The agent's own model value for the bound provider, in its format:
-   *  Claude Code's `ClaudeProviderModel` JSON, Codex's `CodexModelConfig`
-   *  JSON, else a model id. */
-  model_provider_model?: string | null
   /** Display icon for a custom ACP agent — normally an inlined
    *  `data:image/…;base64,…` URL. Always null for built-ins, which ship
    *  hand-drawn marks in `agent-icon.tsx`. */
@@ -8456,40 +8447,50 @@ export interface ProviderEndpoint {
   baseUrl: string
 }
 
-/** A model a provider serves: a suggestion for the agents bound to it. */
+/** A model a provider serves: a suggestion for the agents that use it. */
 export interface ProviderModelEntry {
   id: string
   name?: string
   contextWindow?: number
 }
 
-export interface ProviderBoundAgent {
-  agentType: AgentType
+/** A source that uses a provider. */
+export interface ProviderSource {
+  instance: AgentInstanceId
+  /** The user's name for the source; empty when it has none. */
+  name: string
   protocol: ProviderProtocol | null
 }
 
 export interface ModelProviderInfo {
   id: number
+  /** What config sync knows it by. */
+  uid: string
   name: string
-  api_key: string
-  api_key_masked: string
+  has_key: boolean
+  /** The key's last characters; null for none, or one too short. */
+  key_hint?: string | null
+  /** Its endpoints take no key. */
+  no_key: boolean
+  /** How it charges, where the user said so. */
+  billing?: Billing | null
   /** One base URL per format the provider serves. */
   endpoints: ProviderEndpoint[]
   models: ProviderModelEntry[]
   preset_id: string | null
-  /** The agents bound to it, and the format each talks it in. */
-  bound_agents: ProviderBoundAgent[]
+  sources: ProviderSource[]
   created_at: string
   updated_at: string
 }
 
-/** Result of `updateModelProvider` (mirror of Rust `UpdateModelProviderResult`):
- *  the updated provider plus how many running sessions the credential/model
- *  cascade left on stale (launch-time) config — for the settings-side
- *  "N sessions need restart" toast. */
+/** Result of `updateModelProvider`. */
 export interface UpdateModelProviderResult {
   provider: ModelProviderInfo
-  affectedRunningSessions: number
+  /** The agents whose own settings held the old address and key, and were
+   *  given the new ones: a terminal goes on with this provider. */
+  updatedInTerminal: AgentType[]
+  /** What of that failed, in sentences to show; the provider is saved. */
+  terminalWarnings: string[]
 }
 
 export interface ClaudeProviderModel {
@@ -8912,6 +8913,10 @@ export type ProviderModelsKeySource =
   /** The key OpenCode 2 stores for one of its integrations, read by the
    *  backend through OpenCode; the panel never sees it. */
   | { kind: "opencodeCredential"; integrationId: string }
+  /** A key of the agent's own settings, by the mask it is shown as. */
+  | { kind: "agentOwn"; agentType: AgentType; masked: string }
+  /** The endpoint takes no key. */
+  | { kind: "none" }
 
 export interface ProviderModelsRequest {
   protocol: ProviderModelsProtocol
@@ -8943,6 +8948,8 @@ export interface CodexCatalogRequest {
   baseUrl: string
   catalogUrl?: string | null
   keySource: CodexKeySource
+  /** The connection the list is for; absent: Codex's own settings. */
+  source?: AgentInstanceId
   /** The draft config.toml (its provider `query_params` / `http_headers`). */
   configToml?: string | null
   /** Only a list in this shape counts. */
@@ -9009,7 +9016,6 @@ export interface CodexValidatedRuntime {
 export interface CodexCatalogMeta {
   version: number
   intentHash: string
-  binding: string
   snapshotId?: string | null
   validatedBy: CodexValidatedRuntime[]
   conflict?: CodexValidatedRuntime[]
@@ -9063,7 +9069,6 @@ export interface CodexCatalogStatus {
   publishesCatalog: boolean
   refresh: CodexRefreshStatus
   refreshHours: number | null
-  pendingLocalChanges: boolean
   catalogUrlHint: boolean
   foreignProvider: string | null
   missingSelected: string[]

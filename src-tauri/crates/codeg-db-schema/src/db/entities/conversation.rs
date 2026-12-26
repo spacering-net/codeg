@@ -137,9 +137,9 @@ pub struct Model {
     /// behind it.
     pub read_through_at: Option<i64>,
     /// The instance it runs on (`AgentInstanceId`, `<agent_type>@<slug>`);
-    /// `None` = the default instance of `agent_type`, as every conversation
-    /// from before instances. Changes only when the conversation is moved
-    /// (`conversation_instance_move`). See
+    /// `None` = the agent's own settings (`<agent_type>`), as every
+    /// conversation from before instances. Changes only when the
+    /// conversation is switched or moved. See
     /// `m20261222_000001_agent_instances`.
     #[sea_orm(column_type = "Text", nullable)]
     pub agent_instance: Option<String>,

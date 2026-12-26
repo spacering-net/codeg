@@ -105,6 +105,95 @@ pub(super) fn native_path_for_write(
     })
 }
 
+// ---------------------------------------------------------------------------
+// Files a change is merged into
+//
+// The agents' files are the user's: edited by hand, with a comment or a
+// trailing comma the agent itself may read past. Taken for empty, such a file
+// would come out of a save with nothing but the change in it, so a writer that
+// merges starts from the readers here. A missing or blank file is an empty
+// one; one that can't be read as what it is refuses the change and stays.
+// ---------------------------------------------------------------------------
+
+/// Why a change to `path` isn't made: the file isn't `expected`. It says where
+/// and never what is there, which may be a key.
+pub(super) fn not_changed(
+    path: &Path,
+    expected: &str,
+    place: Option<(usize, usize)>,
+) -> AcpError {
+    let place = place
+        .map(|(line, column)| format!(" (line {line}, column {column})"))
+        .unwrap_or_default();
+    AcpError::protocol(format!(
+        "{} is not {expected}{place}; it was left as it is, fix it first",
+        path.display()
+    ))
+}
+
+/// The text of a file a change is merged into, empty when there is none.
+pub(super) fn text_to_change(path: &Path) -> Result<String, AcpError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(AcpError::protocol(format!(
+            "read {} failed: {e}",
+            path.display()
+        ))),
+    }
+}
+
+/// The JSON object in a file a change is merged into.
+pub(super) fn json_to_change(
+    path: &Path,
+) -> Result<serde_json::Map<String, serde_json::Value>, AcpError> {
+    let text = text_to_change(path)?;
+    let text = without_bom(&text);
+    if text.trim().is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    match serde_json::from_str(text) {
+        Ok(serde_json::Value::Object(map)) => Ok(map),
+        Ok(_) => Err(not_changed(path, "a JSON object", None)),
+        Err(e) => Err(not_changed(
+            path,
+            "valid JSON",
+            Some((e.line(), e.column())),
+        )),
+    }
+}
+
+/// Merge `patch` into the JSON file at `path` and write it back.
+fn merge_into_json_file(path: &Path, patch: &serde_json::Value) -> Result<(), AcpError> {
+    let mut settings = serde_json::Value::Object(json_to_change(path)?);
+    merge_json_values(&mut settings, patch);
+    write_json_pretty(path, &settings, &path.display().to_string())
+}
+
+/// The line and column where the TOML parser stopped in `text`, both from 1.
+pub(super) fn toml_place(
+    text: &str,
+    span: Option<std::ops::Range<usize>>,
+) -> Option<(usize, usize)> {
+    let before = text.get(..span?.start)?;
+    let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+    let line = before.matches('\n').count() + 1;
+    Some((line, before[line_start..].chars().count() + 1))
+}
+
+/// What the TOML parser found wrong in `text`, without the line its own error
+/// quotes: that one may hold a key.
+pub(crate) fn toml_fault(
+    text: &str,
+    span: Option<std::ops::Range<usize>>,
+    message: &str,
+) -> String {
+    match toml_place(text, span) {
+        Some((line, column)) => format!("line {line}, column {column}: {message}"),
+        None => message.to_string(),
+    }
+}
+
 /// What a launch from `setting` lays over codeg's environment: its
 /// `env_json`. JSON that does not parse contributes nothing, as at launch.
 pub(super) fn setting_env_overlay(
@@ -133,13 +222,11 @@ pub(super) async fn agent_env_overlay_from_db(
 /// (`codex_catalog::commit_user_change_at`), into the `CODEX_HOME` the Codex
 /// launched with `env` reads.
 pub(super) async fn commit_codex_change(
-    db: &AppDatabase,
     env: &BTreeMap<String, String>,
     change: &crate::commands::codex_catalog::CodexUserChange,
 ) -> Result<(), AcpError> {
     let home = native_path_for_write(AgentType::Codex, agent_native_home(AgentType::Codex, env))?;
     crate::commands::codex_catalog::commit_user_change_at(
-        db,
         &home,
         &crate::acp::codex_endpoint_catalog::EndpointCache::default(),
         change,
@@ -217,7 +304,7 @@ pub fn hermes_home_dir() -> PathBuf {
 /// `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`; see
 /// `acp::opencode_config`). 1.x's `config.json` is not read by OpenCode 2, so it
 /// is no fallback. Of the OpenCode launched with `env` ([`opencode_config_dir`]).
-pub(super) fn resolve_opencode_config_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+pub(crate) fn resolve_opencode_config_path(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     Some(crate::acp::opencode_config::config_file_in(&opencode_config_dir(env)?))
 }
 
@@ -254,39 +341,11 @@ pub(super) fn persist_opencode_config_text(
 }
 
 /// Merge `patch` into agy's own `settings.json`, which the user's terminal
-/// `agy` reads and writes too: a file that does not parse is left alone and
-/// the save refused, never started over.
+/// `agy` reads and writes too.
 pub(super) fn persist_antigravity_settings(path: &Path, patch: &str) -> Result<(), AcpError> {
     let patch = serde_json::from_str::<serde_json::Value>(patch)
         .map_err(|e| AcpError::protocol(format!("invalid config_json: {e}")))?;
-    let mut settings = match fs::read_to_string(path) {
-        Ok(raw) if raw.trim().is_empty() => serde_json::json!({}),
-        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
-            .ok()
-            .filter(serde_json::Value::is_object)
-            .ok_or_else(|| {
-                AcpError::protocol(format!(
-                    "{} is not a valid JSON object; fix it first",
-                    path.display()
-                ))
-            })?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-        Err(e) => {
-            return Err(AcpError::protocol(format!(
-                "read {} failed: {e}",
-                path.display()
-            )))
-        }
-    };
-    merge_json_values(&mut settings, &patch);
-    let serialized = serde_json::to_string_pretty(&settings)
-        .map_err(|e| AcpError::protocol(format!("serialize config_json failed: {e}")))?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| AcpError::protocol(format!("create config directory failed: {e}")))?;
-    }
-    fs::write(path, format!("{serialized}\n"))
-        .map_err(|e| AcpError::protocol(format!("write {} failed: {e}", path.display())))
+    merge_into_json_file(path, &patch)
 }
 
 /// The agent's native config file the settings page edits, for the agent
@@ -588,7 +647,7 @@ pub fn load_agent_local_config_json(
     }
 
     let raw = fs::read_to_string(path).ok()?;
-    let parsed = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    let parsed = serde_json::from_str::<serde_json::Value>(without_bom(&raw)).ok()?;
     if !parsed.is_object() {
         return None;
     }
@@ -604,9 +663,8 @@ pub fn load_agent_local_config_json(
 /// `~/.claude/settings.json`'s `env` is not "unset": the Claude Code CLI
 /// stringifies it into `process.env`, so `ANTHROPIC_DEFAULT_OPUS_MODEL` becomes
 /// the model name `"null"` and every row of the composer's model picker reads
-/// `null`. The trigger is a first provider bind against a settings file that has
-/// no `env` object yet, which is exactly the "no model configured" case: every
-/// `ANTHROPIC_*_MODEL` key in the cascade patch is a removal.
+/// `null`. It takes a settings file that has no `env` object yet, and a patch
+/// whose `ANTHROPIC_*_MODEL` keys are all removals.
 ///
 /// Arrays are copied as-is: `merge_json_values` never treats their elements as
 /// keys, so a `null` inside one is data, not a sentinel.
@@ -713,30 +771,7 @@ pub(super) fn persist_agent_local_config_json(
     // From the read to the write: Gemini's and Qoder's `settings.json` hold
     // `mcpServers`, Claude Code's the `enabledPlugins` the MCP engine edits.
     let _mcp_lock = mcp_write_lock()?;
-    let mut base = if path.exists() {
-        match fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        {
-            Some(existing) if existing.is_object() => existing,
-            _ => serde_json::json!({}),
-        }
-    } else {
-        serde_json::json!({})
-    };
-
-    merge_json_values(&mut base, &patch);
-    let serialized = serde_json::to_string_pretty(&base)
-        .map_err(|e| AcpError::protocol(format!("serialize config_json failed: {e}")))?;
-
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| AcpError::protocol(format!("create config directory failed: {e}")))?;
-    }
-    fs::write(&path, format!("{serialized}\n"))
-        .map_err(|e| AcpError::protocol(format!("write local config failed: {e}")))?;
-
-    Ok(())
+    merge_into_json_file(&path, &patch)
 }
 
 // ---------------------------------------------------------------------------
@@ -750,6 +785,14 @@ pub(super) fn cursor_cli_config_path(env: &BTreeMap<String, String>) -> Option<P
 
 pub(super) fn load_cursor_cli_config_raw(env: &BTreeMap<String, String>) -> Option<String> {
     fs::read_to_string(cursor_cli_config_path(env)?).ok()
+}
+
+/// `cli-config.json` as the text a structured patch is applied to.
+pub(super) fn cursor_cli_config_to_change(
+    env: &BTreeMap<String, String>,
+) -> Result<String, AcpError> {
+    let path = native_path_for_write(AgentType::Cursor, cursor_cli_config_path(env))?;
+    Ok(serde_json::Value::Object(json_to_change(&path)?).to_string())
 }
 
 /// Project the structured controls out of a raw cli-config.json text.
@@ -889,6 +932,9 @@ pub(super) fn persist_qoder_settings(env: &BTreeMap<String, String>, text: &str)
     }
     // `mcpServers` lives in this file.
     let _mcp_lock = mcp_write_lock()?;
+    // The editor shows a file codeg can't read as an empty one, so the text
+    // would replace settings its author never saw.
+    json_to_change(&path)?;
     fs::write(&path, format!("{text}\n"))
         .map_err(|e| AcpError::protocol(format!("write qoder settings failed: {e}")))
 }

@@ -12,7 +12,7 @@
   "update_command": "opencode upgrade",
   "home_vars": [["XDG_DATA_HOME"]],
   "store_vars": ["OPENCODE_DB"],
-  "account_modes": ["preset"],
+  "account_modes": [],
   "sign_in": ["terminal"],
   "login": { "args": ["auth", "login"] },
   "static_caps": {
@@ -34,8 +34,7 @@
     "out_of_turn_activity": false
   },
   "settings_sections": [
-    "overview",
-    "accounts",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

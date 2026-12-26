@@ -328,6 +328,9 @@ impl Inner {
         update: &ThreadSettingsUpdateParams,
         command: TurnCommand,
     ) -> Result<(), DriverError> {
+        if let Some(failure) = self.signed_out().await {
+            return Err(DriverError::failed(failure));
+        }
         self.call_ok(self.transport.call::<ThreadSettingsUpdate>(update))
             .await?;
         self.state().overrides.settings_sent();
@@ -598,7 +601,7 @@ fn turn_wait(command: &TurnCommand) -> Duration {
     }
 }
 
-fn refused(error: DriverError) -> DispatchOutcome {
+pub(super) fn refused(error: DriverError) -> DispatchOutcome {
     match error {
         DriverError::Failed(failure) => DispatchOutcome::Rejected { failure: *failure },
         _ => DispatchOutcome::Unknown,

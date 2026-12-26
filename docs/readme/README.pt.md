@@ -249,7 +249,7 @@ codeg-cli extension dev dist
 - **[O ciclo completo de engenharia](https://docs.codeg.app/guide/workspace)** — editor de código, diffs ao vivo, [Git e worktrees](https://docs.codeg.app/guide/git), editor de merge com três painéis, terminais e telas divididas
 - **[Painel do repositório](https://docs.codeg.app/guide/repository)** — issues, pull requests, verificações e merges para GitHub, GitLab, Gitea e Forgejo; qualquer issue ou PR pode virar uma tarefa a fazer
 - **[Automações](https://docs.codeg.app/guide/automations)** — salve um compositor configurado e rode-o sem interface, por agendamento cron ou sob demanda
-- **[Contas](https://docs.codeg.app/guide/accounts)** — use um mesmo agente com várias contas, mova uma conversa de uma para outra e, se você ativar, troque de conta automaticamente ao atingir um limite de uso
+- **[Conexões](https://docs.codeg.app/guide/connections)** — reúna em uma única lista ordenada os logins de um agente e as chaves de provedores de modelos, escolha qual usar dentro da conversa e decida o que acontece quando uma se esgota
 - **[Uso de tokens](https://docs.codeg.app/guide/token-usage)** — tendências, taxa de acerto de cache, um mapa de calor de atividade, uso por pasta, agente, modelo e sessão, e quanto isso custaria pelos preços de tabela da API
 - **[Bifurcar e direcionar](https://docs.codeg.app/guide/workspace#follow-along-%E2%80%94-the-conversation)** — nos agentes que oferecem suporte, bifurque uma conversa a partir de uma resposta concluída ou insira uma mensagem em um turno que ainda está em andamento
 - **[Skills](https://docs.codeg.app/guide/skills) e [MCP](https://docs.codeg.app/guide/mcp)** — pacotes de habilidades por agente, varredura local de MCP e busca e instalação pelo registro

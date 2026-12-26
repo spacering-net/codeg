@@ -4,11 +4,13 @@
 //! sessions use (a pool lease for its [`ResolvedLaunch`]; DESIGN §8A, §16.3,
 //! §16.9):
 //!
-//! - [`CodexAuthProbe`] reads `account/read`. A ChatGPT login is signed in
-//!   (its rate limits go to the usage-limit evidence on the way); an API key
-//!   is not validated by Codex, so one cheap authenticated request
-//!   (`model/list`) decides; no account where Codex requires OpenAI auth is
-//!   signed out. Anything that can't be read is `unknown`, never signed out.
+//! - [`CodexAuthProbe`] asks what the app-server's requests carry
+//!   ([`in_effect`]). A ChatGPT login is signed in (its rate limits go to the
+//!   usage-limit evidence on the way); an API key is not validated by Codex,
+//!   so one cheap authenticated request (`model/list`) decides, but it is no
+//!   login where the user added one ([`is_login`]); nothing, or a login that
+//!   ended, is signed out. Anything that can't be read is `unknown`, never
+//!   signed out.
 //! - [`CodexAccountLogin`] starts `account/login/start`: the browser flow on
 //!   this machine, the device code for a remote one. Browser logins are
 //!   serialized process-wide (Codex's callback listens on the fixed port
@@ -21,25 +23,34 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
 use codeg_protocol::agent::{AuthState, Failure, FailureClass, ResolvedLaunch, SignInInteraction};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, Notify, OwnedMutexGuard};
 
 use super::limits::{pool_failure, provider_of, record_rate_limits, request_failure};
 use super::pool::{CodexPool, DrainReason, ServerLease};
 use super::requests::invalid_input;
-use super::transport::{EventKind, TransportEvent};
+use super::transport::{CodexTransport, EventKind, RequestError, TransportEvent};
 use super::types::{
-    Account, AccountLoginCancel, AccountLoginStart, AccountRateLimitsRead, AccountRead,
-    CancelLoginAccountParams, GetAccountParams, LoginAccountParams, LoginAccountResponse,
-    ModelList, ModelListParams, RpcError, ServerNotification,
+    AccountLoginCancel, AccountLoginStart, AccountRateLimitsRead, AuthMode,
+    CancelLoginAccountParams, ConfigRead, ConfigReadParams, GetAuthStatus, GetAuthStatusParams,
+    LoginAccountParams, LoginAccountResponse, ModelList, ModelListParams, RpcError,
+    ServerNotification,
 };
 use crate::driver::{
     AccountIdentity, AccountLogin, AuthProbe, AuthReport, DriverError, LoginAttempt, LoginStart,
 };
+use crate::usage_limits::sources::codex::id_token_user;
+use crate::usage_limits::sources::jwt_claims;
+
+/// How long the rate limits may hold up the news that a login is there: they
+/// come over the network, the rest doesn't.
+const LIMITS_WAIT: Duration = Duration::from_secs(5);
 
 /// The one browser sign-in this process runs at a time.
 static BROWSER_LOGIN: LazyLock<Arc<tokio::sync::Mutex<()>>> =
@@ -67,18 +78,75 @@ impl AuthProbe for CodexAuthProbe {
     }
 }
 
+/// What the app-server's requests carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum InEffect {
+    /// A ChatGPT login, and whose, when its token says.
+    Login(Option<AccountIdentity>),
+    /// A key: OpenAI's, or a provider's own.
+    Key,
+    /// Another credential Codex takes (a workload's, an agent's).
+    Other,
+    /// Nothing, or a login that ended.
+    Nothing,
+}
+
+/// Ask what the app-server's requests carry. Codex answers from what it
+/// loaded, offline too; `account/read` asks ChatGPT first, and takes a login
+/// that ended for none ever made. An error is a configuration Codex can't
+/// use, or an app-server that doesn't answer.
+pub(super) async fn in_effect(transport: &CodexTransport) -> Result<InEffect, RequestError> {
+    let read = transport
+        .call::<ConfigRead>(&ConfigReadParams::default())
+        .await?;
+    if provider_brings_key(&read.config) {
+        return Ok(InEffect::Key);
+    }
+    let status = transport
+        .call::<GetAuthStatus>(&GetAuthStatusParams {
+            include_token: Some(true),
+            refresh_token: Some(false),
+        })
+        .await?;
+    Ok(match (status.auth_method, status.auth_token) {
+        (Some(AuthMode::Chatgpt), Some(token)) => InEffect::Login(chatgpt_identity(&token)),
+        (Some(AuthMode::Chatgpt), None) => InEffect::Nothing,
+        (Some(AuthMode::ApiKey), _) => InEffect::Key,
+        (Some(_), _) => InEffect::Other,
+        // A provider that takes no OpenAI login may still need a key.
+        (None, _) if status.requires_openai_auth == Some(false) => InEffect::Key,
+        (None, _) => InEffect::Nothing,
+    })
+}
+
+/// Whether the provider `config` picks has a credential of its own, which
+/// goes before any login or key Codex keeps.
+fn provider_brings_key(config: &Map<String, Value>) -> bool {
+    let picked = config.get("model_provider").and_then(Value::as_str);
+    let entry = picked.and_then(|id| config.get("model_providers")?.get(id));
+    entry.is_some_and(|entry| {
+        ["env_key", "experimental_bearer_token", "auth"]
+            .iter()
+            .any(|key| entry.get(key).is_some_and(|value| !value.is_null()))
+    })
+}
+
+/// Whether `launch` is a login the user added. Only the agent's own settings
+/// and a model provider run on a key.
+pub(super) fn is_login(launch: &ResolvedLaunch) -> bool {
+    !launch.instance.is_default() && launch.provider_binding.is_none()
+}
+
 /// [`CodexAuthProbe::probe`] over a lease already held.
 pub async fn probe_lease(lease: &ServerLease, launch: &ResolvedLaunch) -> AuthReport {
     let transport = lease.transport();
-    let Ok(read) = transport
-        .call::<AccountRead>(&GetAccountParams::default())
-        .await
-    else {
+    let Ok(in_effect) = in_effect(transport).await else {
         return AuthReport::default();
     };
-    let state = match &read.account {
-        Some(Account::Chatgpt(account)) => {
-            if let Ok(limits) = transport.call::<AccountRateLimitsRead>(&()).await {
+    let (state, account) = match in_effect {
+        InEffect::Login(account) => {
+            let limits = transport.call::<AccountRateLimitsRead>(&());
+            if let Ok(Ok(limits)) = tokio::time::timeout(LIMITS_WAIT, limits).await {
                 record_rate_limits(
                     &launch.credential_binding,
                     provider_of(launch),
@@ -86,27 +154,17 @@ pub async fn probe_lease(lease: &ServerLease, launch: &ResolvedLaunch) -> AuthRe
                     Utc::now(),
                 );
             }
-            let identity = chatgpt_identity(
-                account.email.as_deref(),
-                account.workspace_name.as_deref(),
-            );
-            return AuthReport {
-                state: AuthState::SignedIn,
-                account: identity,
-                expires_at: None,
-            };
+            (AuthState::SignedIn, account)
         }
-        Some(Account::AmazonBedrock(_) | Account::Gcp(_)) => AuthState::SignedIn,
-        // Codex doesn't validate an API key at login, and a provider that
-        // needs no OpenAI login may still need its own key.
-        Some(Account::ApiKey(_)) => validate(lease).await,
-        None if !read.requires_openai_auth => validate(lease).await,
-        None => AuthState::SignedOut,
-        Some(Account::Unknown(_)) => AuthState::Unknown,
+        InEffect::Key if is_login(launch) => (AuthState::SignedOut, None),
+        // Codex doesn't validate a key when it is stored.
+        InEffect::Key => (validate(lease).await, None),
+        InEffect::Other => (AuthState::SignedIn, None),
+        InEffect::Nothing => (AuthState::SignedOut, None),
     };
     AuthReport {
         state,
-        account: None,
+        account,
         expires_at: None,
     }
 }
@@ -140,15 +198,20 @@ fn is_unauthorized(error: &RpcError) -> bool {
         || lower.contains("invalid api key")
 }
 
-/// The ChatGPT login's identity: a digest of the user and workspace, never
-/// the address itself.
-fn chatgpt_identity(email: Option<&str>, workspace: Option<&str>) -> Option<AccountIdentity> {
-    let email = email.map(str::trim).filter(|email| !email.is_empty())?;
+/// The ChatGPT login's identity: a digest of the user and the workspace its
+/// access token names, never the names themselves.
+fn chatgpt_identity(token: &str) -> Option<AccountIdentity> {
+    let user = id_token_user(token)?;
+    let claims = jwt_claims(token)?;
+    let workspace = claims
+        .pointer("/https:~1~1api.openai.com~1auth/chatgpt_account_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let mut hasher = Sha256::new();
     hasher.update(b"codex-chatgpt\0");
-    hasher.update(email.to_lowercase().as_bytes());
+    hasher.update(user.to_lowercase().as_bytes());
     hasher.update(b"\0");
-    hasher.update(workspace.unwrap_or_default().as_bytes());
+    hasher.update(workspace.as_bytes());
     Some(AccountIdentity(format!("codex:{:x}", hasher.finalize())))
 }
 
@@ -497,12 +560,29 @@ mod tests {
     use super::test_server::{self, error, result, Script};
     use super::*;
     use crate::usage_limits;
-    use serde_json::{json, Value};
+    use codeg_protocol::agent::ProviderBinding;
+    use serde_json::json;
 
-    fn chatgpt_account() -> Value {
-        json!({"account": {"type": "chatgpt", "email": "user@example.com", "planType": "plus",
-                           "workspaceName": null},
-               "requiresOpenaiAuth": true})
+    /// `getAuthStatus` of a ChatGPT login.
+    fn chatgpt_login() -> Value {
+        use base64::Engine;
+        let claims = json!({
+            "sub": "someone",
+            "https://api.openai.com/auth": {
+                "chatgpt_user_id": "user-example", "chatgpt_account_id": "team-example"
+            }
+        });
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+        status(json!("chatgpt"), json!(format!("head.{body}.sig")))
+    }
+
+    fn status(method: Value, token: Value) -> Value {
+        json!({"authMethod": method, "authToken": token, "requiresOpenaiAuth": true})
+    }
+
+    /// `config/read` of a file that picks no provider.
+    fn no_config() -> Value {
+        json!({"config": {}, "origins": {}})
     }
 
     fn blocked_limits() -> Value {
@@ -529,7 +609,8 @@ mod tests {
     #[tokio::test]
     async fn a_chatgpt_login_is_signed_in_and_feeds_the_evidence() {
         let (pool, spawner) = test_server::pool(script(|method, frame| match method {
-            "account/read" => vec![result(frame, chatgpt_account())],
+            "config/read" => vec![result(frame, no_config())],
+            "getAuthStatus" => vec![result(frame, chatgpt_login())],
             "account/rateLimits/read" => vec![result(frame, blocked_limits())],
             _ => vec![error(frame, json!({"code": -32601, "message": "no"}))],
         }));
@@ -538,8 +619,15 @@ mod tests {
         assert_eq!(report.state, AuthState::SignedIn);
         let identity = report.account.expect("an identity");
         assert!(identity.0.starts_with("codex:"));
-        assert!(!identity.0.contains("example.com"));
-        assert_eq!(spawner.methods(), ["account/read", "account/rateLimits/read"]);
+        assert!(!identity.0.contains("example"));
+        assert_eq!(
+            spawner.methods(),
+            ["config/read", "getAuthStatus", "account/rateLimits/read"]
+        );
+        assert_eq!(
+            spawner.frames()[1]["params"],
+            json!({"includeToken": true, "refreshToken": false})
+        );
         assert!(usage_limits::is_exhausted(&launch.credential_binding, "openai", None)
             .is_exhausted());
     }
@@ -555,10 +643,10 @@ mod tests {
             (Err(json!({"code": -32603, "message": "boom"})), AuthState::Unknown),
         ] {
             let (pool, spawner) = test_server::pool(script(move |method, frame| match method {
-                "account/read" => vec![result(
-                    frame,
-                    json!({"account": {"type": "apiKey"}, "requiresOpenaiAuth": true}),
-                )],
+                "config/read" => vec![result(frame, no_config())],
+                "getAuthStatus" => {
+                    vec![result(frame, status(json!("apikey"), json!("sk-fixture")))]
+                }
                 "model/list" => vec![match &models {
                     Ok(list) => result(frame, list.clone()),
                     Err(rpc) => error(frame, rpc.clone()),
@@ -570,23 +658,82 @@ mod tests {
                 .await;
             assert_eq!(report.state, expected);
             assert_eq!(report.account, None);
-            assert_eq!(spawner.methods(), ["account/read", "model/list"]);
+            assert_eq!(spawner.methods(), ["config/read", "getAuthStatus", "model/list"]);
         }
     }
 
     #[tokio::test]
-    async fn no_account_where_codex_requires_one_is_signed_out() {
-        let (pool, _) = test_server::pool(script(|method, frame| match method {
-            "account/read" => vec![result(
-                frame,
-                json!({"account": null, "requiresOpenaiAuth": true}),
-            )],
+    async fn nothing_and_a_login_that_ended_are_signed_out() {
+        for method in [json!(null), json!("chatgpt")] {
+            let (pool, _) = test_server::pool(script(move |called, frame| match called {
+                "config/read" => vec![result(frame, no_config())],
+                "getAuthStatus" => vec![result(frame, status(method.clone(), json!(null)))],
+                _ => Vec::new(),
+            }));
+            let report = CodexAuthProbe::new(pool)
+                .probe(&test_server::launch("codex:auth-probe-none"))
+                .await;
+            assert_eq!(report.state, AuthState::SignedOut);
+        }
+    }
+
+    /// A login the user added is that login or nothing: a key beside it is
+    /// not asked whether it works.
+    #[tokio::test]
+    async fn a_key_is_no_login() {
+        let (pool, spawner) = test_server::pool(script(|method, frame| match method {
+            "config/read" => vec![result(frame, no_config())],
+            "getAuthStatus" => vec![result(frame, status(json!("apikey"), json!("sk-fixture")))],
             _ => Vec::new(),
         }));
-        let report = CodexAuthProbe::new(pool)
-            .probe(&test_server::launch("codex:auth-probe-none"))
-            .await;
+        let mut login = test_server::launch("codex:auth-probe-login");
+        login.instance = "codex@work".parse().unwrap();
+        assert!(is_login(&login));
+        let report = CodexAuthProbe::new(pool).probe(&login).await;
         assert_eq!(report.state, AuthState::SignedOut);
+        assert_eq!(spawner.methods(), ["config/read", "getAuthStatus"]);
+
+        assert!(!is_login(&test_server::launch("codex:auth-probe-own")));
+        login.provider_binding = Some(ProviderBinding {
+            provider: "codeg:1".to_owned(),
+            base_url: None,
+        });
+        assert!(!is_login(&login));
+    }
+
+    /// The provider's own key goes out whatever login is there; a
+    /// configuration Codex refuses says nothing about a login.
+    #[tokio::test]
+    async fn the_provider_in_use_decides_what_is_sent() {
+        let of = |config: Value| provider_brings_key(config.as_object().unwrap());
+        let entry = |entry: Value| {
+            json!({
+                "model_provider": "gw",
+                "model_providers": {"gw": entry, "other": {"env_key": "K"}},
+            })
+        };
+        for own in [
+            json!({"env_key": "GW_KEY"}),
+            json!({"experimental_bearer_token": "sk-fixture", "requires_openai_auth": true}),
+            json!({"auth": {"command": "print-key"}}),
+        ] {
+            assert!(of(entry(own.clone())), "{own}");
+        }
+        for not in [
+            json!({"requires_openai_auth": true, "env_key": null}),
+            json!({"base_url": "https://gw.invalid"}),
+        ] {
+            assert!(!of(entry(not.clone())), "{not}");
+        }
+        assert!(!of(json!({"model_providers": {"gw": {"env_key": "GW_KEY"}}})));
+
+        let (pool, _) = test_server::pool(script(|_, frame| {
+            vec![error(frame, json!({"code": -32603, "message": "invalid configuration"}))]
+        }));
+        let report = CodexAuthProbe::new(pool)
+            .probe(&test_server::launch("codex:auth-probe-broken"))
+            .await;
+        assert_eq!(report, AuthReport::default());
     }
 
     fn login_script() -> Script {
@@ -660,7 +807,8 @@ mod tests {
                 json!({"method": "account/login/completed",
                        "params": {"loginId": "login-1", "success": true, "error": null}}),
             ],
-            "account/read" => vec![result(frame, chatgpt_account())],
+            "config/read" => vec![result(frame, no_config())],
+            "getAuthStatus" => vec![result(frame, chatgpt_login())],
             "account/rateLimits/read" => {
                 vec![error(frame, json!({"code": -32603, "message": "no"}))]
             }

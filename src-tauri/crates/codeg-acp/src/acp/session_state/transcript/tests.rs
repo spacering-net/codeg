@@ -646,7 +646,7 @@ fn a_turn_keeps_its_failure_and_a_new_attempt_reopens_it() {
         Some("Something went wrong")
     );
 
-    // A usage-limit relay continues the same turn with the next attempt.
+    // After a stop the same turn goes on with the next attempt.
     apply_all(
         &mut transcript,
         &[AgentEvent::TurnStarted {
@@ -708,11 +708,6 @@ fn session_patches_set_keep_and_clear_fields() {
             "session_id": "019a-native",
             "title": "Fix flaky test",
             "context_usage": { "used": 51200, "size": 200000 },
-            "relay": {
-                "state": "moving",
-                "to": "claude_code@backup",
-                "reason": "usage_limit_auto",
-            },
             "prompt_suggestion": "run the tests again",
             "config_stale": true,
         })),
@@ -725,7 +720,6 @@ fn session_patches_set_keep_and_clear_fields() {
     assert_eq!(view.session_id.as_deref(), Some("019a-native"));
     assert_eq!(view.title.as_deref(), Some("Fix the flaky test"));
     assert_eq!(view.context_usage.map(|usage| usage.used), Some(51200));
-    assert!(view.relay.is_some());
     assert_eq!(
         view.retry.as_ref().and_then(|retry| retry.attempt),
         Some(2)
@@ -736,14 +730,12 @@ fn session_patches_set_keep_and_clear_fields() {
     apply_all(
         &mut transcript,
         &[session_patch(json!({
-            "relay": null,
             "retry": null,
             "prompt_suggestion": null,
             "config_stale": false,
         }))],
     );
     let view = transcript.session();
-    assert_eq!(view.relay, None);
     assert_eq!(view.retry, None);
     assert_eq!(view.prompt_suggestion, None);
     assert!(!view.config_stale);
@@ -1459,7 +1451,7 @@ fn items_of_several_segments_and_instances_coexist() {
         "from_instance": "codex",
         "to_instance": "codex@backup",
         "method": "fresh_with_handoff",
-        "reason": "usage_limit_auto",
+        "reason": "switched",
     }));
     let transcript = run(&[
         started("t1"),

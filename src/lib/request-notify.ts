@@ -165,3 +165,20 @@ export function notifyRequestOpened(
     )
   })
 }
+
+/**
+ * Announce that `conversationId` stopped and asks how to go on: like a
+ * question, under its switches. `body` names what the conversation ran on,
+ * which is the user's own word for it; `redactedBody` doesn't.
+ */
+export function notifyStopAsks(
+  conversationId: number,
+  words: { body: string; redactedBody: string }
+): void {
+  playSoundEvent("question_request")
+  void requestWindowAttention("question_request")
+  void notifyDesktop(
+    "question_request",
+    sessionNotificationPayload("", conversationId, null, words)
+  )
+}

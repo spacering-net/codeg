@@ -9,6 +9,11 @@
     <string name="push_permission_request_generic">智能体需要你授权</string>
     <string name="push_question_request">%1$s 正在等你回答</string>
     <string name="push_question_request_generic">智能体正在等你回答</string>
+    <string name="push_stop_limit">%1$s 的额度用完了，等你选择怎么继续</string>
+    <string name="push_stop_balance">%1$s 余额不足，等你选择怎么继续</string>
+    <string name="push_stop_sign_in">%1$s 需要重新登录才能继续</string>
+    <string name="push_stop_unusable">%1$s 现在用不了，等你选择怎么继续</string>
+    <string name="push_stop_generic">有个会话停下来了，等你选择怎么继续</string>
     <string name="push_error">%1$s 遇到错误</string>
     <string name="push_error_generic">智能体遇到错误</string>
     <string name="push_test">推送通知工作正常</string>

@@ -206,6 +206,7 @@ pub fn build_delegation_stack(
         conn: db_conn.clone(),
     });
     let assistants_dir = data_dir.clone();
+    let children_dir = data_dir.clone();
     let spawner = Arc::new(ConnectionManagerSpawner {
         manager: cm_arc.clone(),
         db: db_arc.clone(),
@@ -221,7 +222,10 @@ pub fn build_delegation_stack(
         db: db_arc.clone(),
         data_dir: assistants_dir,
     }) as Arc<dyn crate::acp::delegation::assistants::AssistantLookup>;
-    let status_lookup = Arc::new(DbChildStatusLookup { db: db_arc }) as Arc<dyn ChildStatusLookup>;
+    let status_lookup = Arc::new(DbChildStatusLookup {
+        db: db_arc,
+        data_dir: children_dir,
+    }) as Arc<dyn ChildStatusLookup>;
     let meta_writer = Arc::new(ConnectionManagerMetaWriter {
         manager: cm_arc.clone(),
     }) as Arc<dyn DelegationMetaWriter>;

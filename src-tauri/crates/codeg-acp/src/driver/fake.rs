@@ -1,5 +1,5 @@
 //! FakeDriver (tests only) (task P3): a scripted [`AgentDriver`] the M2
-//! consumers, the move engine, LimitRelay and the driver contract suite are
+//! consumers, the move engine, the stops and the driver contract suite are
 //! built against, plus [`FakeHost`], a recording stand-in for the shell, the
 //! TurnController and the RequestBroker.
 //!
@@ -984,6 +984,7 @@ mod tests {
         OpenSession {
             cwd: PathBuf::from("fixture-folder"),
             segment: "s0".to_owned(),
+            history: Vec::new(),
             mcp_servers: Vec::new(),
             initial_options: initial,
             instructions: None,

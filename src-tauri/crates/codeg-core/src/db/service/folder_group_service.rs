@@ -297,7 +297,7 @@ mod tests {
             kind: Set(FolderKind::Regular),
             alias: Set(None),
             group_id: Set(group_id),
-            default_agent_instance: Set(None),
+            source_limits_json: Set(None),
         }
         .insert(conn)
         .await

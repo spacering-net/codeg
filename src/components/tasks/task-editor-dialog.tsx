@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { BookmarkPlus, LayoutTemplate, Trash2 } from "lucide-react"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import { AgentInstanceSelect } from "@/components/agents/instance-picker"
+import { SourceSelect } from "@/components/agents/source-picker"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import {
   TaskMessageComposer,
@@ -17,7 +17,7 @@ import {
   useBooleanOptionLabels,
 } from "@/components/automations/agent-config-section"
 import { useAgentOptions } from "@/components/automations/use-agent-options"
-import { agentPickKind, storedAgentPick } from "@/lib/agent-pick"
+import { agentPickKind, agentPickOf, agentPickSource } from "@/lib/agent-pick"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { Button } from "@/components/ui/button"
 import {
@@ -164,16 +164,16 @@ function TaskEditorBody({
   // While clean, the controls display the folder's effective task settings and
   // the draft keeps inheriting (agent_type null) — nothing is frozen.
   const [agentDirty, setAgentDirty] = useState(task?.config?.agent_type != null)
-  // The agent and its account as one pick (`kind@slug`; the bare kind is the
-  // agent's default account), which is how a task keeps them. An account
-  // removed since stays picked, shown as such, until another one is.
+  // The agent and the source fixed for it as one pick, which is how a task
+  // keeps them (see `lib/agent-pick`). A source removed since stays picked,
+  // shown as such, until another one is.
   const [agentPick, setAgentPick] = useState<AgentType>(
     task?.config?.agent_type ?? "claude_code"
   )
   const agentType = agentPickKind(agentPick)
   // What an agent-less task launches with in this folder, resolved the way the
   // engine does it: the effective task settings' agent, else the folder's
-  // default agent, each with its account — `null` when neither names one.
+  // default agent — `null` when neither names one.
   // Keyed by folder, so the answer for a previous folder never stands in for
   // the current one's.
   const [inherited, setInherited] = useState<{
@@ -280,13 +280,8 @@ function TaskEditorBody({
     }
   }, [])
 
-  const folderDefaultAgent = useMemo(() => {
-    const folder = folders.find((f) => f.id === folderId)
-    return storedAgentPick(
-      folder?.default_agent_type,
-      folder?.default_agent_instance
-    )
-  }, [folders, folderId])
+  const folderDefaultAgent =
+    folders.find((f) => f.id === folderId)?.default_agent_type ?? null
 
   // Prefill the agent controls from the folder's effective settings while the
   // user hasn't touched them; follows folder switches and template resets
@@ -332,7 +327,9 @@ function TaskEditorBody({
     agentType,
     folderPath,
     true,
-    configValues
+    configValues,
+    [],
+    agentPickSource(agentPick)
   )
   const booleanLabels = useBooleanOptionLabels()
 
@@ -584,7 +581,7 @@ function TaskEditorBody({
             disabled={bound}
             onSelect={(a) => {
               setAgentDirty(true)
-              // Another agent starts on its default account.
+              // Another agent is picked for by its own rules.
               if (a !== agentType) setAgentPick(a)
               setModeId(null)
               setConfigValues({})
@@ -603,15 +600,14 @@ function TaskEditorBody({
               setAgentShown(agents.some((a) => a.enabled && a.available))
             }
           />
-          {/* A conversation keeps its account as it does its selection: named
-              with that below. */}
+          {/* What a conversation is on is said with its selection below. */}
           {agentShown && !selectionReadOnly ? (
-            <AgentInstanceSelect
+            <SourceSelect
               kind={agentType}
-              value={agentPick}
+              value={agentPickSource(agentPick)}
               onChange={(next) => {
                 setAgentDirty(true)
-                setAgentPick(next)
+                setAgentPick(agentPickOf(agentType, next))
                 touchSelection()
               }}
               className="w-auto max-w-56"
@@ -664,6 +660,7 @@ function TaskEditorBody({
           // The bar below probes with these; so must the composer, or the two
           // stop sharing one probe and the agent is spawned twice.
           probeConfigValues={configValues}
+          probeSource={agentPickSource(agentPick)}
           bottomBarExtra={
             selectionReadOnly ? undefined : (
               <AgentConfigSection

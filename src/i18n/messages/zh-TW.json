@@ -815,62 +815,25 @@
   },
   "AcpAgentSettings": {
     "title": "智能體",
-    "description": "設定各個智能體：狀態、帳號、模型供應商、預設值與設定檔。",
     "setUpAgents": "設定智能體",
     "sections": {
-      "overview": "概覽",
-      "accounts": "帳號",
-      "provider": "模型供應商",
-      "defaults": "新工作階段的預設值",
+      "defaults": "預設值",
       "instructions": "指令",
       "tools": "MCP 與工具",
-      "trust": "信任記錄",
-      "advanced": "進階"
-    },
-    "providerSection": {
-      "cannotBind": "{name} 無法使用在 Codeg 中設定的模型供應商。"
-    },
-    "defaultsSection": {
-      "hint": "新的工作階段會以這些設定開始，執行中的工作階段不受影響。"
+      "trust": "信任",
+      "advanced": "進階",
+      "sources": "接入方式"
     },
     "saveBar": {
-      "save": "儲存變更",
-      "discard": "捨棄變更",
-      "unsaved": "有未儲存的變更",
-      "unsavedAgent": "{name} 有未儲存的變更",
-      "leaveTitle": "要儲存對 {name} 的變更嗎？",
-      "leaveDescription": "這些變更尚未儲存。你可以儲存、捨棄，或留在這個智能體。",
-      "leaveCancel": "留下",
-      "leaveDiscard": "捨棄",
-      "leaveSave": "儲存並繼續"
+      "discard": "捨棄變更"
     },
-    "readiness": {
-      "status": {
-        "ready": "就緒",
-        "checking": "檢查中",
-        "installing": "安裝中",
-        "installFailed": "安裝失敗",
-        "needsSignIn": "需要登入",
-        "tooOld": "版本過舊",
-        "needsRuntime": "需要 Node.js",
-        "notInstalled": "未安裝",
-        "disabled": "已停用",
-        "broken": "無法使用",
-        "unknown": "無法啟動",
-        "unchecked": "尚未檢查"
-      },
-      "fixAria": "{fix}：{name}"
-    },
-    "loadingAgents": "載入 Agent 列表中...",
-    "agentList": "Agent 列表",
-    "emptyNoAgent": "暫無可用 Agent。",
-    "configManagement": "配置管理",
+    "loadingAgents": "正在載入智能體…",
+    "emptyNoAgent": "沒有智能體。",
     "envVars": "環境變數",
     "systemInstructions": {
       "label": "系統級提示詞",
       "hint": "此 Agent 的全域指令，儲存至其全域指令檔案。",
       "placeholder": "輸入全域系統提示詞（Markdown 格式，例如角色定義、行為準則、程式碼規範等）...",
-      "filePath": "檔案路徑",
       "copyPath": "複製檔案路徑",
       "pathCopied": "已複製檔案路徑"
     },
@@ -880,7 +843,6 @@
       "nativeDescription": "{agent} 一律自行處理檔案與指令。開啟後，Codeg 也不再提供委派工具和擴充功能工具給它，因為這些工具會在它的沙箱之外執行。"
     },
     "nativeJsonConfig": "原生 JSON 配置",
-    "modelHintDefault": "留空則使用系統預設模型。",
     "multiAgent": {
       "title": "多智慧體協同",
       "description": "允許活躍的智慧體將子任務委派給其他智慧體。",
@@ -1002,44 +964,20 @@
     "actions": {
       "dragSort": "拖拽排序",
       "dragSortAgent": "拖拽排序 {name}",
-      "refreshCheck": "重新檢查",
-      "refreshCheckAgent": "重新檢查 {name}",
-      "clickEnable": "點擊啟用 {name}",
-      "clickDisable": "點擊停用 {name}",
       "install": "安裝",
       "upgrade": "升級",
       "uninstall": "解除安裝",
       "installGuide": "安裝指南",
-      "uninstalling": "解除安裝中...",
       "saving": "儲存中...",
-      "showApiKey": "顯示 API Key",
-      "hideApiKey": "隱藏 API Key",
       "showKey": "顯示 Key",
       "hideKey": "隱藏 Key",
-      "showToken": "顯示 Token",
-      "hideToken": "隱藏 Token",
       "cancel": "取消",
       "delete": "刪除",
-      "deleting": "刪除中...",
       "confirmDelete": "確認刪除",
       "confirmUninstall": "確認解除安裝",
-      "saveCodeBuddyConfig": "儲存 CodeBuddy 設定",
-      "saveKimiCodeConfig": "儲存 Kimi Code 設定",
       "customInstall": "自訂安裝",
       "upgradeToLatest": "升級到未經審查的最新版本 {version}",
-      "saveKimiCodeRawConfig": "儲存 config.toml",
-      "saveDeepSeekConfig": "儲存 DeepSeek 設定",
       "diagnose": "診斷"
-    },
-    "status": {
-      "enabled": "啟用",
-      "disabled": "停用",
-      "agentEnabledAria": "{name} 已啟用",
-      "agentEnabledSwitch": "{name} 啟用"
-    },
-    "preflight": {
-      "count": "預檢項：{count}",
-      "notRun": "尚未執行檢測。"
     },
     "grok": {
       "permissionModeLabel": "權限模式",
@@ -1053,58 +991,27 @@
       "effortHigh": "高",
       "effortXhigh": "最高",
       "optionDefault": "使用預設",
-      "authTitle": "驗證",
-      "authMode": "認證方式",
-      "authModeApiKey": "XAI API 金鑰",
-      "authModeApiKeyHint": "xAI 主控台的 XAI_API_KEY，適用於無頭執行；儲存在該智慧體的環境變數中。",
-      "authModeCustom": "自訂接口",
-      "authModeCustomHint": "在下方定義帶獨立 base URL 和 API 金鑰的自訂模型，它將成為 Grok 的預設模型。",
-      "subscriptionHint": "使用 `grok login` 登入（SuperGrok / X Premium+）。不會儲存 API 金鑰。",
-      "loginHint": "在終端機執行以下指令登入，然後重新開啟此設定：",
-      "commandCopied": "指令已複製到剪貼簿",
-      "copyCommand": "複製指令",
-      "authKeyConfigured": "已設定 XAI_API_KEY。",
-      "authKeyMissing": "未設定 XAI_API_KEY。",
-      "advancedToggle": "進階（原始 config.toml）",
       "configTomlNative": "config.toml（原生）",
       "configTomlHint": "整體取代 ~/.grok/config.toml；非法 TOML 會被拒絕。",
-      "configTomlPlaceholder": "# 上面控制項之外的鍵，例如\n# [mcp_servers.*]、[cli]、[permission] 規則。",
-      "customModelTitle": "自訂模型（自帶端點）",
-      "customModelHint": "讓 Grok 指向自訂或自架端點，並設為預設模型。清空模型 ID 即可移除。",
+      "configTomlPlaceholder": "# 沒有獨立控制項的鍵，例如\n# [mcp_servers.*], [cli], [permission]",
       "customModelIdLabel": "模型 ID",
       "customModelIdPlaceholder": "grok-4.5",
       "customModelIdHint": "作為模型名稱傳送給 API，同時設為 `[models].default`。",
-      "customBaseUrlLabel": "Base URL",
       "customBaseUrlPlaceholder": "https://api.x.ai/v1（預設）",
       "customApiBackendLabel": "API 後端",
       "backendResponses": "Responses",
       "backendChatCompletions": "Chat Completions",
       "backendMessages": "Messages（Anthropic）",
-      "customApiKeyLabel": "API Key",
       "customApiKeyHint": "內聯儲存於 `[model.*].api_key`，僅作用於此端點。",
       "customContextWindowLabel": "上下文視窗（tokens）",
       "customContextWindowHint": "選填。用於自動壓縮計時；留空則使用端點預設值。",
       "customReasoningEffortsLabel": "可選推理級別",
       "customReasoningEffortsEmptyHint": "未宣告級別：除非 Grok 已認得這個模型 ID，否則輸入框不會顯示推理級別選擇器。",
-      "customReasoningEffortsHint": "原樣傳送給你的端點，請只選它支援的。上方為「使用預設」時，新工作階段從第一個級別開始。",
+      "customReasoningEffortsHint": "原樣傳送給你的位址，請只選它支援的。沒有設定預設推理強度時，新會話從第一個級別開始。",
       "autoCompactLabel": "自動壓縮閾值（%）",
       "autoCompactHint": "上下文使用率達到此百分比時壓縮對話（Grok 預設 85）。"
     },
     "cursor": {
-      "configDescription": "選擇驗證方式（訂閱或 API 金鑰）、模型、權限規則與沙箱。寫入 ~/.cursor/cli-config.json，與 cursor-agent 共用。",
-      "authTitle": "驗證",
-      "authChecking": "檢測中…",
-      "authNotInstalled": "cursor-agent 未安裝",
-      "authLoggedIn": "已登入",
-      "authNotLoggedIn": "未登入",
-      "authUnverified": "已登入（憑證未通過驗證）",
-      "authUnverifiedHint": "無法驗證已儲存的 Cursor 登入。若工作階段顯示「Authentication required」，請重新登入。",
-      "authUnverifiedHintApiKey": "無法驗證已儲存的 Cursor API Key。若工作階段顯示「Authentication required」，請在下方儲存有效金鑰。",
-      "loginHint": "在終端機執行以下指令登入（會開啟瀏覽器），完成後點重新整理：",
-      "loginHintRemote": "請在 codeg 主機上執行（而非本機），完成後點重新整理。NO_OPEN_BROWSER=1 會讓它印出登入連結，在你的瀏覽器開啟。無人值守的伺服器請改用上方的 API Key。",
-      "apiKeyLabel": "Cursor API 金鑰",
-      "apiKeyPlaceholder": "在 cursor.com/dashboard 取得",
-      "apiKeyHint": "CURSOR_API_KEY —— Cursor Dashboard 的帳號金鑰，用於無頭/伺服器環境。不是第三方或 OpenAI 金鑰。",
       "modelTitle": "預設模型",
       "loadModels": "取得模型清單",
       "modelsUnavailable": "模型清單不可用",
@@ -1114,8 +1021,6 @@
       "modelFastLabel": "Fast 快速模式",
       "variantOn": "開",
       "variantOff": "關",
-      "modelVariantHint": "選出對應的 Cursor 模型 ID。這裡設定啟動預設值；工作階段中可隨時在輸入框變更模型、思考與 Fast。",
-      "permissionsTitle": "權限與沙箱",
       "permissionsDescription": "允許規則免確認執行；拒絕規則一律攔截。",
       "permissionModeLabel": "權限模式",
       "permissionModeDefault": "執行前詢問（預設）",
@@ -1128,50 +1033,16 @@
       "sandboxDisabled": "停用",
       "allowRulesLabel": "允許規則",
       "denyRulesLabel": "拒絕規則",
-      "addRule": "新增規則",
       "rulesSyntaxHint": "語法：Shell(命令)、Read(路徑/萬用字元)、Write(路徑/萬用字元)、WebFetch(網域)、Mcp(伺服器:工具)。deny 優先。",
-      "saveConfig": "儲存設定",
-      "advancedToggle": "進階：原始 cli-config.json",
-      "advancedHint": "完整的 ~/.cursor/cli-config.json，按原文儲存；上方控制項以合併方式寫入。",
-      "saveRawConfig": "儲存檔案",
-      "authMode": "認證方式",
-      "subscriptionHint": "使用 Cursor 帳號登入，使用 Cursor 的模型。",
-      "customApiKeyRequired": "需要填寫 Cursor API 金鑰。",
-      "authModeApiKey": "Cursor API 金鑰（無頭/伺服器）",
-      "authModeApiKeyHint": "Cursor Dashboard 產生的帳號金鑰，適用於無頭/伺服器環境。不支援 OpenAI 相容端點，那類端點請用 Codex 智慧體。",
-      "modelPickerPlaceholder": "搜尋模型…",
+      "advancedHint": "完整的 ~/.cursor/cli-config.json，依原文儲存。這一頁上 Cursor 的其他設定也寫在這個檔案裡。",
       "modelNoMatch": "沒有相符的模型",
-      "modelsNeedAuth": "登入後載入模型清單。",
       "modelDefaultBadge": "預設"
     },
     "qoder": {
-      "configDescription": "在此登入。其餘設定在 $QODER_CONFIG_DIR/settings.json（預設 ~/.qoder，與 qoder CLI 共用），在下方按原文編輯。模型與推理強度在輸入框中逐次設定。",
-      "authTitle": "帳號",
-      "authChecking": "檢查中…",
-      "authNotInstalled": "qoder 未安裝",
-      "authUnknown": "狀態無法取得",
-      "authLoggedIn": "已登入",
-      "authNotLoggedIn": "未登入",
-      "loginHint": "在終端機執行以下指令登入（會開啟瀏覽器），完成後按重新整理：",
-      "authMethodLabel": "登入方式",
-      "tokenLabel": "個人存取權杖",
-      "tokenPlaceholder": "用於無頭 / 伺服器環境",
-      "tokenHint": "QODER_PERSONAL_ACCESS_TOKEN —— 用於無法用瀏覽器登入的機器。留空則使用 qoder 帳號登入。",
-      "saveToken": "儲存權杖",
-      "advancedToggle": "進階：原始 settings.json",
-      "advancedHint": "完整的 settings.json，按原文儲存；也是唯一能刪除鍵的入口。",
-      "saveRawConfig": "儲存檔案"
+      "advancedHint": "完整的 settings.json，按原文儲存；也是唯一能刪除鍵的入口。"
     },
     "antigravity": {
-      "configDescription": "Antigravity 的登入由 Antigravity CLI 自行管理。codeg 會直接啟動 `agy acp`，這裡只決定它使用哪種方式認證：Google 帳號沿用 CLI 已快取的登入（本機沒有瀏覽器時請使用下方的免瀏覽器登入），API Key 方式則讀取下方填寫的憑證。模型與工作階段模式不在這裡：Antigravity 會透過 ACP 回報它們，由輸入框的選擇器按工作階段管理。",
-      "methodLabel": "認證方式",
-      "sourceLabel": "模型來源",
-      "sourceGoogle": "Google 登入或 Google API key",
-      "providerHint": "工作階段的模型清單與每個回合都會送到這個供應商的端點，key 以 Bearer 權杖傳送。Google 認證設定會保留，切回來時重新生效。",
-      "geminiFormatHint": "Gemini 格式下 Antigravity 會在請求裡帶 Vertex 風格的 labels 欄位、key 以 Bearer 權杖傳送，多數 Gemini 相容閘道會拒絕。除非閘道是為 Antigravity 做的，否則請用 OpenAI Chat Completions。",
       "levels": {
-        "title": "推理等級",
-        "description": "Antigravity 只對以等級變體列出的模型提供推理等級，而閘道列出的都是不帶等級的模型 id。為每個模型勾選它支援的等級：只要有一個模型勾了等級，工作階段就用這裡的清單取代閘道回傳的清單。",
         "models": "模型",
         "empty": "還沒有模型。取得供應商的模型，或手動新增。",
         "defaultLevel": "預設",
@@ -1186,27 +1057,23 @@
         }
       },
       "methods": {
-        "oauth-personal": "使用 Google 帳號登入",
-        "gemini-api-key": "Gemini API Key",
+        "gemini-api-key": "Gemini API 金鑰",
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "你的 Google 帳號，任意 Antigravity 方案皆適用：免費版、付費版，或 Gemini Enterprise 企業方案（登入後由 Antigravity CLI 讓你選擇）。登入由 Antigravity CLI 快取並重複使用；本機沒有瀏覽器時請使用下方的免瀏覽器登入。",
         "gemini-api-key": "Gemini Developer API 的金鑰，以 GEMINI_API_KEY 傳給智慧體。",
-        "agent-platform": "使用 API Key，或專案和區域搭配應用程式預設憑證。如有需要，執行 gcloud auth application-default login。"
+        "agent-platform": "使用 API 金鑰，或專案和區域搭配應用程式預設憑證。如有需要，執行 gcloud auth application-default login。"
       },
-      "geminiApiKeyLabel": "Gemini API Key",
-      "googleApiKeyLabel": "Google API Key",
+      "geminiApiKeyLabel": "Gemini API 金鑰",
+      "googleApiKeyLabel": "Google API 金鑰",
       "googleApiKeyHint": "選填。填寫後忽略下面的專案與區域；留空則用應用程式預設憑證。",
       "gcpProjectLabel": "GCP 專案",
       "gcpLocationLabel": "GCP 區域",
-      "missingGeminiApiKey": "請填寫 Gemini API Key，或改用其他認證方式 —— 否則工作階段無法啟動。",
-      "missingAgentPlatformConfig": "請填寫 API Key，或同時填寫專案與區域 —— 兩者缺一不可，否則工作階段無法啟動。",
+      "missingGeminiApiKey": "請填寫 Gemini API 金鑰，或在上方改選 Gemini Enterprise Agent Platform。",
+      "missingAgentPlatformConfig": "請填寫 API 金鑰，或者同時填寫專案和區域。",
       "settingsFileHint": "Antigravity CLI 自己的設定檔，codeg 只寫入其中的 AI 點數設定。",
       "aiCreditsLabel": "使用 AI 點數",
       "aiCreditsHint": "方案額度用完後，使用帳號裡已有的 AI 點數繼續，會消耗點數。適用於 Google AI Pro、Ultra 個人方案。終端機裡的 `agy` 也使用這個設定。",
-      "save": "儲存",
-      "permissionsTitle": "權限",
       "permissionModeLabel": "權限模式",
       "permissionModeDefault": "遵循工作階段模式（預設）",
       "permissionModeTurbo": "Turbo（--dangerously-skip-permissions）",
@@ -1215,97 +1082,26 @@
       "sandboxLabel": "終端機沙箱",
       "sandboxHint": "以 `agy acp --sandbox` 啟動：智慧體執行的終端機指令受 CLI 沙箱限制。對新工作階段生效。",
       "telemetryTitle": "停用遙測",
-      "telemetryHint": "以 `agy acp --disable-telemetry` 啟動，CLI 不再回報使用遙測。對新工作階段生效。",
-      "headless": {
-        "title": "在沒有瀏覽器的機器上登入",
-        "description": "Antigravity CLI 會列印一個 Google 登入連結並等待授權碼。此流程不需本機安裝瀏覽器：將連結拿到任意裝置上開啟並授權，再把授權碼（或跳轉後的完整網址）貼回這裡即可。這裡登入的是個人 Google 帳號；若要使用 Gemini Enterprise 方案，請在本機終端機執行 agy login --no-browser，並在那裡選擇方案。",
-        "start": "取得登入連結",
-        "saveFirst": "請先儲存——登入用的是已儲存的設定，而不是上面剛填的內容。",
-        "step1": "1. 開啟這個連結並登入 Google 帳號。",
-        "step2": "2. 開啟上方連結並授權。頁面會跳轉至 {redirectUri}，請把授權碼（或該完整網址）貼到下方。",
-        "copyLink": "複製連結",
-        "openLink": "在新分頁開啟",
-        "complete": "完成登入",
-        "cancel": "取消",
-        "signedIn": "已登入，新的工作階段將使用此帳號。",
-        "failed": "登入未完成。",
-        "startFailed": "無法開始登入"
-      },
-      "signOut": {
-        "title": "登入了錯誤的帳號？",
-        "description": "Antigravity 會靜默重複使用快取的帳號，重新登入換不了帳號。登出會清除憑證，並先結束正在執行的 Antigravity 工作階段。",
-        "action": "登出",
-        "done": "已登出。重新登入即可選擇其他帳號。",
-        "failed": "登出失敗"
-      }
+      "telemetryHint": "以 `agy acp --disable-telemetry` 啟動，CLI 不再回報使用遙測。對新工作階段生效。"
     },
     "kiro": {
-      "configManagement": "設定管理",
-      "configDescription": "登入狀態、agent 與 MCP 伺服器儲存在 ~/.kiro。模型、agent、thinking 與思考等級在輸入框中按工作階段設定。",
-      "permissionsTitle": "權限",
       "permissionModeLabel": "權限模式",
       "permissionModeAsk": "執行工具前詢問（預設）",
       "permissionModeTrustAll": "信任所有工具（--trust-all-tools）",
       "permissionModeAskHint": "需要確認的工具呼叫（執行指令、寫入檔案等）先詢問你；唯讀工具直接執行。",
-      "permissionModeTrustAllHint": "以 --trust-all-tools 啟動：所有工具呼叫都不跳出確認，包括執行指令與寫入檔案。",
-      "apiKeyLabel": "API Key（選填）",
-      "apiKeyHint": "以 KIRO_API_KEY 傳入。僅在無法用瀏覽器登入時（伺服器、Docker）需要；留空則用 kiro-cli login 的帳號。",
-      "saveConfig": "儲存 Kiro 設定"
-    },
-    "trae": {
-      "configManagement": "設定管理",
-      "configDescription": "TRAE CLI 2.0 僅開放給 TRAE 企業版旗艦版方案的客戶。登入狀態、技能和 MCP 伺服器儲存在 ~/.trae；模型、模式和推理強度在輸入框中依工作階段設定。",
-      "signInTitle": "登入",
-      "signInHint": "在終端機中執行一次下面的命令，用企業 SSO 登入。",
-      "copyCommand": "複製命令",
-      "commandCopied": "命令已複製",
-      "patLabel": "個人存取權杖（選填）",
-      "patHint": "以 TRAECLI_PERSONAL_ACCESS_TOKEN 傳入，用於無法用瀏覽器登入的機器（伺服器、Docker）。留空則使用 traecli login 的登入。",
-      "hostLabel": "企業 API 位址（選填）",
-      "hostHint": "僅當組織在自有網域部署 TRAE 時填寫（TRAECLI_HOST）。留空則用 TRAE 官方服務。",
-      "saveConfig": "儲存 TRAE CLI 設定"
-    },
-    "commandCode": {
-      "configManagement": "設定管理",
-      "configDescription": "登入狀態、技能和 MCP 伺服器儲存在 ~/.commandcode。模型、模式和推理強度在輸入框選擇。",
-      "signInTitle": "登入",
-      "signInHint": "在終端機執行一次以登入；Codeg 工作階段會沿用這次登入。",
-      "copyCommand": "複製命令",
-      "commandCopied": "命令已複製",
-      "apiKeyLabel": "API 金鑰（選填）",
-      "apiKeyHint": "用於無法瀏覽器登入的伺服器/Docker。以 COMMAND_CODE_API_KEY 傳入，優先於 command-code login；留空則用該登入。",
-      "saveConfig": "儲存 Command Code 設定"
-    },
-    "deepseek": {
-      "configManagement": "DeepSeek Harness 設定",
-      "configDescription": "端點與金鑰是啟動時讀取的環境變數。模型與推理等級在輸入框選擇。",
-      "baseUrlLabel": "API 端點",
-      "baseUrlHint": "留空使用官方端點。自訂端點須提供 DeepSeek 相容 Anthropic 的 Messages API。",
-      "baseUrlInvalid": "請填寫完整的 http(s) 網址且不帶查詢參數，例如 https://api.deepseek.com/anthropic",
-      "apiKeyLabel": "API 金鑰",
-      "apiKeyHint": "以 DEEPSEEK_API_KEY 傳入。deepseek-acp --setup 存下的金鑰優先；要更換請重新用它登入。",
-      "sourceLabel": "連線方式"
+      "permissionModeTrustAllHint": "以 --trust-all-tools 啟動：所有工具呼叫都不跳出確認，包括執行指令與寫入檔案。"
     },
     "codex": {
-      "authMode": "認證方式",
-      "chatgptSubscription": "官網訂閱",
-      "chatgptSubscriptionHint": "使用 ChatGPT 官網訂閱登入，無需配置 API Key",
-      "apiKeyHint": "使用 API Key 連接 OpenAI 或相容的 API 服務",
-      "selectProvider": "選擇 Provider",
-      "modelName": "模型名稱",
       "enableWebsocket": "啟用 WebSocket",
-      "enableWebsocketAria": "Codex Provider 啟用 WebSocket",
       "enableWebsocketHint": "僅當端點支援 Responses API 的 WebSocket 模式時開啟，否則可能失敗。",
       "enableDefaultModeRequestUserInput": "預設模式下允許提問",
-      "enableDefaultModeRequestUserInputAria": "允許 Codex 在預設模式下提問",
       "enableDefaultModeRequestUserInputHint": "開發中功能：允許 codex 在 Plan 模式之外向你提問。",
       "suppressUnstableFeaturesWarning": "隱藏開發中功能警告",
-      "suppressUnstableFeaturesWarningAria": "隱藏 Codex 開發中功能警告",
       "suppressUnstableFeaturesWarningHint": "隱藏 codex 連線時的「Under-development features enabled」提示。",
       "sandboxGroupTitle": "沙箱與審批",
       "sandboxGroupHint": "執行緒預設值，寫入全域 ~/.codex/config.toml，codex CLI 與 IDE 共用。輸入框裡選的模式優先於這裡；其中「Default」與「Auto-review」會沿用這裡設的額外可寫目錄和網路存取。重開工作階段生效。",
       "sandboxShadowedWarning": "config.toml 設定了 default_permissions，codex 會改用該權限設定檔並忽略 sandbox_mode。刪除 default_permissions 後，下方選項才會生效。",
-      "sandboxPermissionsTableWarning": "config.toml 有 [permissions] 設定檔卻沒有 default_permissions，codex 無法啟動。請在下方原始編輯器設定 default_permissions。",
+      "sandboxPermissionsTableWarning": "config.toml 有 [permissions] 設定檔卻沒有 default_permissions，codex 無法啟動。請在「進階」裡的 config.toml 設定 default_permissions。",
       "approvalPolicyLabel": "審批策略",
       "approvalPolicyUnset": "未設定（codex 預設：依需求詢問）",
       "approvalPolicy_on-request": "依需求詢問 — 由模型決定何時請求批准",
@@ -1332,57 +1128,24 @@
       "networkAccessLabel": "允許網路存取",
       "excludeTmpdirLabel": "從可寫目錄中排除 TMPDIR",
       "excludeSlashTmpLabel": "從可寫目錄中排除 /tmp",
-      "authJsonNative": "auth.json（原生）",
       "configTomlNative": "config.toml（原生）",
-      "loginButton": "使用 ChatGPT 登入",
-      "loginRequesting": "正在請求登入碼...",
-      "loginStep1": "在瀏覽器中打開以下連結：",
-      "loginStep2": "輸入以下代碼：",
-      "loginPolling": "等待授權中...",
-      "loginCancel": "取消",
-      "loginSuccess": "登入成功，配置已儲存！",
-      "loginFailed": "登入失敗：{message}",
-      "loginRetry": "重試",
-      "loginCodeCopied": "已複製代碼",
-      "loggedIn": "帳號已登入",
-      "loginRelogin": "重新登入 / 切換帳號",
-      "loginTimeout": "登入逾時，請重試",
-      "loginSaveFailed": "登入成功但配置儲存失敗",
-      "apiUrlLabel": "API 位址",
-      "apiKeyLabel": "API 金鑰",
-      "managedKeysHint": "codeg 發布模型清單期間託管 model_catalog_json 與根鍵 model，請在上方模型清單中修改。"
+      "managedKeysHint": "Codeg 發布模型清單期間，model_catalog_json 和根鍵 model 由它寫入，請在「預設值」的模型清單裡修改。"
     },
     "gemini": {
-      "authConfig": "Gemini 認證配置",
-      "authConfigDescription": "支援自訂、Google 登入、Gemini API Key、Vertex AI（ADC / 服務帳號 / API Key）。",
-      "authMode": "認證方式",
-      "selectAuthMode": "選擇認證方式",
       "viewAuthDoc": "查看認證文件",
-      "mode": {
-        "custom": "自訂介面",
-        "loginGoogle": "Google 登入（OAuth）",
-        "vertexServiceAccount": "Vertex AI（服務帳號）"
-      },
       "hint": {
-        "custom": "分別映射到 GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY / GEMINI_MODEL。",
-        "loginGoogle": "首次在終端執行 gemini 並完成 Google 登入；無需填寫 API Key。",
-        "geminiApiKey": "使用 Gemini API 時填寫 GEMINI_API_KEY。",
         "vertexAdc": "使用 gcloud ADC，建議填寫 GOOGLE_CLOUD_PROJECT 與 GOOGLE_CLOUD_LOCATION。",
         "vertexServiceAccount": "服務帳號 JSON 路徑寫入 GOOGLE_APPLICATION_CREDENTIALS。",
-        "vertexApiKey": "使用 Vertex AI API key 時填寫 GOOGLE_API_KEY。"
+        "vertexApiKey": "使用 Vertex AI API 金鑰時填寫 GOOGLE_API_KEY。"
       }
     },
     "openCode": {
-      "providerManagement": "Provider 管理",
-      "providerCount": "共 {count} 個",
-      "emptyProvider": "還沒有自訂 Provider。點擊「新增自訂 Provider」建立。",
+      "emptyProvider": "還沒有自訂供應商。點擊「新增自訂供應商」建立。",
       "providerEnabledState": "{providerId} 啟用狀態",
-      "selectProviderNpm": "選擇 provider.npm",
       "modelManagement": "模型管理",
       "modelCount": "共 {count} 個",
-      "modelDescription": "快速編輯支援模型 ID 與 `name`；`models` 的其他欄位可在下方 JSON 中編輯。",
+      "modelDescription": "模型的 ID 和顯示名稱。其他欄位可以在「進階」的設定檔裡改。",
       "addModel": "新增模型",
-      "emptyModel": "暫無模型，輸入 model id 後點擊「新增模型」建立。",
       "modelId": "模型 ID",
       "modelName": "模型名稱",
       "deleteModel": "刪除模型 {modelId}",
@@ -1390,16 +1153,16 @@
       "mainModel": "主模型",
       "smallModel": "小模型",
       "noMatchingModels": "沒有匹配的模型",
-      "connectProvider": "連接 Provider",
-      "connectedProviders": "已連接的 Provider",
-      "noConnectedProviders": "還沒有從目錄連接 Provider。",
-      "advancedProviderConfig": "自訂 Provider",
+      "connectProvider": "連接供應商",
+      "connectedProviders": "已連接的供應商",
+      "noConnectedProviders": "還沒有從目錄連接供應商。",
+      "advancedProviderConfig": "自訂供應商",
       "customProviderConfigHint": "自訂端點：供應商區塊寫入 OpenCode 設定，API 金鑰存入其憑證庫。",
-      "addCustomProvider": "新增自訂 Provider",
+      "addCustomProvider": "新增自訂供應商",
       "disconnect": "中斷連接",
       "editConfig": "編輯",
       "customBadge": "自訂",
-      "authKindApi": "API Key",
+      "authKindApi": "API 金鑰",
       "authKindOauth": "OAuth",
       "authKindNone": "無憑證",
       "authKindEnv": "環境變數 {name}",
@@ -1407,36 +1170,36 @@
       "keyStored": "金鑰已存入 OpenCode",
       "keyMissing": "未儲存金鑰",
       "setApiKey": "設定 API 金鑰",
-      "credentialsNeedInstall": "請先在上方安裝 OpenCode——供應商金鑰存在它的憑證庫中。",
+      "credentialsNeedInstall": "請先安裝 OpenCode：供應商的金鑰存在它的憑證庫裡。",
       "connect": {
-        "title": "連接 Provider",
+        "title": "連接供應商",
         "description": "選擇一個 OpenCode 支援的供應商。金鑰會存入 OpenCode 自己的憑證庫。",
-        "pick": "Provider",
-        "search": "搜尋 Provider…",
+        "pick": "供應商",
+        "search": "搜尋供應商…",
         "loading": "正在載入供應商…",
         "modelsAvailable": "{count} 個可用模型",
         "connectedBadge": "已連接",
         "noKeyMethod": "此供應商不使用 API 金鑰。請在終端機執行 opencode auth login 登入。",
-        "getKey": "取得 API Key",
-        "apiKey": "API Key",
+        "getKey": "取得 API 金鑰",
+        "apiKey": "API 金鑰",
         "apiKeyHint": "存入 OpenCode 憑證庫，不寫進設定。Codeg 不會再顯示。",
         "apiKeyEditHint": "留空則保留已存的金鑰；填入新金鑰會取代它。",
         "baseUrlOptional": "Base URL 覆寫（選填）",
-        "providerId": "Provider ID",
+        "providerId": "供應商 ID",
         "displayName": "顯示名稱",
         "package": "套件（npm）",
         "modelsList": "模型（每行一個）",
         "modelsHint": "端點接受的模型 ID。",
         "action": "連接",
-        "editTitle": "編輯 Provider",
+        "editTitle": "編輯供應商",
         "editDescription": "取代此供應商的 API 金鑰，或修改其 Base URL。",
         "saveAction": "儲存"
       },
       "customProvider": {
-        "title": "新增自訂 Provider",
+        "title": "新增自訂供應商",
         "description": "自訂端點：供應商區塊寫入 OpenCode 設定，API 金鑰存入其憑證庫。",
-        "action": "新增 Provider",
-        "idInCatalog": "{providerId} 是已知 Provider，請改用「連接 Provider」連接。"
+        "action": "新增供應商",
+        "idInCatalog": "{providerId} 是已知供應商，請改用「連接供應商」連接。"
       },
       "refreshCatalog": "重新整理目錄",
       "reasoningBadge": "推理",
@@ -1445,8 +1208,8 @@
         "title": "權限",
         "description": "決定哪些操作直接執行、先徵求你的同意，還是被阻止。",
         "docsLink": "權限文件",
-        "unparsableConfig": "下方的原生 JSON 目前無法解析，視覺化編輯已暫停。修正 JSON 後即可繼續。",
-        "invalidBlock": "無法識別 permissions 規則。請在下方原生 JSON 中修改，或「恢復預設」重來。",
+        "unparsableConfig": "OpenCode 的設定檔不是有效的 JSON，所以這裡不能改。請先到「進階」裡修好它。",
+        "invalidBlock": "無法識別這些權限規則。請到「進階」的設定檔裡修改，或「恢復預設」重來。",
         "orderingUnsafe": "規則未按顯示順序撰寫，OpenCode 的實際效果與下方不一致。「修正順序」只調整順序，不改取值。",
         "orderingUnsafeManual": "有規則被後面更寬鬆的模式遮蔽，永遠不會生效。請在原生 JSON 中把較寬鬆的移到前面。",
         "orderingLocked": "順序修正前，下方編輯暫停。",
@@ -1530,7 +1293,6 @@
       }
     },
     "openClaw": {
-      "gatewayConfig": "Gateway 配置",
       "gatewayDescription": "配置 OpenClaw Gateway 連線資訊。支援本地或遠端 Gateway。",
       "gatewayUrlHint": "留空則使用 openclaw 本地配置的 gateway.remote.url。",
       "gatewayTokenPlaceholder": "Gateway 認證 Token",
@@ -1546,74 +1308,27 @@
       "apiKeyHint": "儲存到 ~/.hermes/.env，由 Hermes 自行讀取，絕不注入行程。",
       "modelName": "模型",
       "oauthHint": "此供應商使用 OAuth。請執行下方的設定流程，在終端機中完成驗證。",
-      "awsHint": "Bedrock 使用環境變數或共用設定中的 AWS 憑證；請在上方填寫模型 ID。",
-      "unsupportedProvider": "此供應商無法用欄位編輯；請用下方的 config.yaml 原始編輯器或終端機設定。",
+      "awsHint": "Bedrock 使用環境變數或共用設定中的 AWS 憑證。這裡填 Bedrock 的模型 ID。",
+      "unsupportedProvider": "這個供應商不能用欄位編輯。請用 Hermes 自己的設定流程，或到「進階」裡改 config.yaml。",
       "setupTitle": "自管理設定",
       "setupHint": "互動式設定需要終端機：可在下方啟動，或複製指令自行執行。",
       "runSetup": "執行 Hermes 設定",
       "configureModel": "設定模型",
       "openConfigFolder": "開啟 ~/.hermes",
-      "copyCommand": "複製指令",
-      "commandCopied": "指令已複製到剪貼簿",
-      "advancedTitle": "進階：編輯 config.yaml",
       "rawConfigHint": "直接編輯 ~/.hermes/config.yaml。在此儲存將原樣覆寫該檔案。"
     },
-    "codebuddy": {
-      "configManagement": "CodeBuddy 設定",
-      "configDescription": "使用 API Key 驗證。中國版需將環境設為「中國版（internal）」，iOA 版設為「iOA」；海外版不設定。",
-      "apiKeyLabel": "API Key",
-      "apiKeyHint": "為此智慧體儲存為 CODEBUDDY_API_KEY。也可在終端機用 CodeBuddy CLI 登入。",
-      "apiKeyHintSelfHosted": "為此智慧體儲存為 CODEBUDDY_API_KEY。請使用私有化部署簽發的金鑰。",
-      "environmentLabel": "環境",
-      "environmentHint": "設定 CODEBUDDY_INTERNET_ENVIRONMENT。中國大陸必須用「中國版（internal）」；海外版不設定。",
-      "envOverseas": "海外版（預設）",
-      "envChina": "中國版（internal）",
-      "envIoa": "iOA",
-      "envSelfHosted": "私有化部署",
-      "baseUrlLabel": "私有化部署位址",
-      "baseUrlPlaceholder": "https://codebuddy.your-company.com",
-      "baseUrlHint": "儲存為 CODEBUDDY_BASE_URL，指向你的私有端點。不設定網路環境。",
-      "baseUrlInvalid": "請輸入合法的 http(s) 位址。",
-      "loginHint": "沒有 API Key？在終端機執行「codebuddy」用騰訊雲帳號登入。"
-    },
-    "minimaxCode": {
-      "title": "MiniMax Code 設定",
-      "description": "沿用 mcode 自身的憑證與服務商——API 金鑰請在 mcode 中設定，不在這裡。BYOK 無須額外登入。",
-      "loginHint": "MiniMax 訂閱（中國區）請在執行 codeg 的機器終端執行：",
-      "globalHint": "國際區帳號請使用：",
-      "modelHint": "設定後重新連線。可用模型與權限模式由 mcode 在對話中提供。"
-    },
     "kimiCode": {
-      "configManagement": "Kimi Code 設定",
       "configDescription": "`kimi acp` 只認已儲存的登入，codeg 因此寫入受管供應商和本機門控權杖——推論仍走你自己的 Key。",
-      "statusUnconfigured": "尚未設定",
-      "statusDirty": "有未儲存的變更",
-      "summaryLabel": "生效設定",
-      "gateReadyApiKey": "API Key 已寫入 config.toml",
-      "gateReadyLogin": "已透過 Kimi 帳號登入",
-      "revealConfig": "在資料夾中顯示",
       "envOverrideWarning": "偵測到 {keys}，其優先權高於 config.toml。在此儲存會自動清除它。",
-      "authModeLabel": "驗證方式",
-      "authModeApiKey": "API Key",
-      "authModeLogin": "Kimi 帳號登入（訂閱）",
-      "authModeApiKeyHint": "向 config.toml 寫入受管供應商和門控權杖，使工作階段可以開啟。",
-      "loginHint": "codeg 會沿用 Kimi 已儲存的登入。執行 `kimi login` 用 Kimi 訂閱帳號登入（0.39.0 起 kimi.ai 帳號加 `--region global`）。在此儲存會移除 codeg 的 API Key 門控權杖。",
-      "credentialTitle": "憑證",
       "interfaceTypeLabel": "供應商類型",
       "interfaceTypeHint": "供應商協定（config.toml 的 `type`）。Moonshot / platform.kimi.com 的 Key 選「Kimi / Moonshot」。",
       "endpointLabel": "接入點",
       "endpointCustom": "自訂（OpenAI 相容）",
-      "endpointHint": "國際 = api.moonshot.ai；中國（platform.kimi.com）= api.moonshot.cn；自訂 = 任意 OpenAI 相容位址。",
       "regionInternational": "國際（api.moonshot.ai）",
       "regionChina": "中國（api.moonshot.cn）",
-      "baseUrlLabel": "Base URL",
       "baseUrlHint": "留空則使用供應商 SDK 預設值。",
-      "apiKeyLabel": "API Key",
       "apiKeyHint": "寫入 config.toml 用於推論。在 platform.kimi.com 或 platform.kimi.ai 取得。",
-      "vertexProjectLabel": "GCP 專案（GOOGLE_CLOUD_PROJECT）",
-      "vertexLocationLabel": "GCP 區域（GOOGLE_CLOUD_LOCATION）",
-      "vertexHint": "Vertex AI 使用應用程式預設憑證，不需 API Key。如有需要，執行 `gcloud auth application-default login`。",
-      "modelTitle": "模型",
+      "vertexHint": "Vertex AI 使用應用程式預設憑證，不需 API 金鑰。如有需要，執行 `gcloud auth application-default login`。",
       "modelLabel": "模型",
       "modelHint": "模型 id。展開輸入框右側清單可查看你的 Key 能存取的模型。",
       "maxContextLabel": "最大上下文長度",
@@ -1623,7 +1338,6 @@
       "fetchModelsFailed": "測試失敗",
       "modelNotInList": "該模型不在你的 Key 可存取清單中，Kimi 會回報「模型不存在」。",
       "reasoningTitle": "推理",
-      "reasoningEnableLabel": "啟用",
       "reasoningDescription": "宣告推理能力，讓 Kimi 在輸入框顯示「Thinking」選擇器。",
       "effortsLabel": "可選檔位",
       "effortsHint": "「Thinking」選擇器的檔位。Kimi 原樣轉傳給供應商，請選模型能接受的值。",
@@ -1633,37 +1347,23 @@
       "defaultEffortLabel": "預設檔位",
       "defaultEffortAuto": "由 Kimi 決定",
       "alwaysThinkingLabel": "模型始終推理——從選擇器中移除 Off 檔",
-      "fixErrorsFirst": "請先修正標紅的欄位",
       "errorModelRequired": "模型為必填欄位",
       "errorMaxContextRequired": "最大上下文長度為必填欄位",
       "errorMaxContextInvalid": "必須是正整數",
-      "errorApiKeyRequired": "API Key 為必填欄位",
-      "errorApiKeyInvalid": "API Key 不能包含換行",
+      "errorApiKeyRequired": "API 金鑰為必填欄位",
+      "errorApiKeyInvalid": "API 金鑰不能包含換行",
       "errorBaseUrlRequired": "Base URL 為必填欄位",
       "errorBaseUrlInvalid": "必須以 http:// 或 https:// 開頭",
       "errorVertexProjectRequired": "GCP 專案為必填欄位",
       "errorDefaultEffortUnlisted": "必須是上面已選取的檔位之一",
-      "advancedTitle": "進階",
       "authTypeLabel": "憑證寫入位置",
       "authTypeApiKey": "內聯 api_key",
       "authTypeEnv": "供應商 env 子表",
-      "authTypeHint": "API Key 在 config.toml 中的寫入位置。",
-      "rawEditorLabel": "直接編輯 config.toml",
-      "rawEditorWarning": "在此儲存會按原文覆寫整個檔案，取代掉上方的結構化設定。",
+      "authTypeHint": "API 金鑰在 config.toml 中的寫入位置。",
+      "rawEditorWarning": "儲存後，整個檔案會換成這裡的內容，其他設定寫進去的也一樣。",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
-    "authModeOfficialSubscription": "官網訂閱",
-    "authModeCustomEndpoint": "自訂端點",
-    "authModeCustomEndpointHint": "手動配置 API URL 和 API Key 以連線到自訂端點。",
-    "authModeModelProvider": "模型供應商",
-    "modelProvider": "模型供應商",
-    "modelProviderHint": "使用已設定模型供應商的端點和 API Key，模型在此處設定。",
-    "selectModelProvider": "選擇模型供應商",
-    "noModelProviderAvailable": "沒有供應商支援此智慧體使用的訊息格式，請先在「模型供應商」中新增。",
     "claude": {
-      "authMode": "認證方式",
-      "officialSubscription": "官方訂閱",
-      "officialSubscriptionHint": "使用 Anthropic 官方訂閱，無需 API Key。",
       "mainModel": "主模型",
       "reasoningModel": "推理模型（thinking）",
       "haikuDefaultModel": "Haiku 預設模型",
@@ -1675,21 +1375,17 @@
       "customModelOptionDescription": "自訂模型描述",
       "customModelOptionHint": "在 Claude 模型選擇器中新增一個項目（如閘道提供的模型）；名稱與描述選填。",
       "sendAttributionHeader": "向介面傳送歸屬/計費識別碼",
-      "sendAttributionHeaderAria": "向介面傳送 Claude Code 歸屬/計費識別碼",
       "disableNonessentialTraffic": "停用遙測或多餘的網路請求",
-      "disableNonessentialTrafficAria": "停用 Claude Code 遙測或多餘的網路請求",
-      "promptCacheMode": "快取模式",
       "promptCacheMain": "主智慧體使用 1 小時快取",
       "promptCacheSubagent": "子智慧體使用 1 小時快取",
       "promptCacheHint": "1 小時快取在較長停頓後依然有效，但寫入快取的計費高於 5 分鐘快取。",
       "gatewayDiscovery": "讓 Claude 列出閘道的 Claude 模型",
-      "gatewayDiscoveryAria": "讓 Claude Code 列出閘道的 Claude 模型",
       "gatewayDiscoveryHint": "Claude 向 API 位址查詢，保留含「claude」或「anthropic」的模型 ID。",
       "thinkingSummaries": "顯示 Claude 的思考摘要",
       "thinkingSummariesHint": "不額外消耗 token。"
     },
     "dialogs": {
-      "confirmDeleteProvider": "確認刪除 Provider {providerId}？",
+      "confirmDeleteProvider": "確認刪除供應商 {providerId}？",
       "confirmDeleteProviderDescription": "將同步更新 OpenCode 配置與認證 JSON 檔案，刪除後不可恢復。",
       "confirmUninstall": "確認解除安裝 {name}？",
       "confirmUninstallDescription": "這會移除本地安裝版本，之後可隨時重新安裝。",
@@ -1699,27 +1395,20 @@
       "customInstallInvalid": "請輸入有效的版本號，例如 1.2.3。",
       "customInstallSubmit": "安裝",
       "confirmUpgradeToLatest": "將 {name} 升級到未經審查的 {version}？",
-      "confirmUpgradeToLatestDescription": "此版本未經 codeg 審查，可能破壞 {name} 在 codeg 中的使用，偶爾甚至是已知損壞的版本。如需回退，可透過「自訂安裝」重新安裝建議版本 {recommendedVersion}。"
+      "confirmUpgradeToLatestDescription": "此版本未經 codeg 審查，可能破壞 {name} 在 codeg 中的使用，偶爾甚至是已知損壞的版本。如需回退，可透過「自訂安裝」重新安裝建議版本 {recommendedVersion}。",
+      "ownUpdateTitle": "更新 {name}？",
+      "ownUpdateDescription": "會執行 {name} 自己的更新程式，有新版本就直接裝上。終端機裡用的是同一份，也會跟著更新。"
     },
     "errors": {
       "windowsFileLocked": "{name} 的程式檔案正被執行中的工作階段佔用，Windows 下無法替換。請先關閉所有 {name} 工作階段後重試。",
       "nativeJsonMustBeObject": "原生 JSON 配置必須是物件",
       "nativeJsonInvalid": "原生 JSON 配置格式錯誤：{message}",
       "openCodeConfigUnreadable": "OpenCode 設定檔有語法錯誤，請先在原生 JSON 編輯器中修正。",
-      "authMustBeObject": "auth.json 必須是 JSON 物件",
-      "authInvalid": "auth.json 格式錯誤：{message}",
-      "providerIdPattern": "Provider ID 僅支援字母、數字、底線、點與中劃線",
-      "providerExists": "Provider {providerId} 已存在",
-      "modelIdPattern": "模型 ID 僅支援字母、數字、底線、點、冒號與中劃線",
+      "providerIdPattern": "供應商 ID 僅支援字母、數字、底線、點與中劃線",
+      "providerExists": "供應商 {providerId} 已存在",
       "modelExists": "Model {modelId} 已存在"
     },
-    "warnings": {
-      "nativeJsonRecoveredStructured": "原生 JSON 配置格式無效，已重置為結構化配置",
-      "authRecoveredStructured": "auth.json 格式無效，已重置為結構化配置"
-    },
     "toasts": {
-      "systemInstructionsSaved": "系統級提示詞已儲存",
-      "saveSystemInstructionsFailed": "儲存系統級提示詞失敗",
       "agentActionCompleted": "{name}{action}完成",
       "agentActionFailed": "{name}{action}失敗",
       "localVersion": "本地版本：{version}",
@@ -1728,59 +1417,14 @@
       "uninstallFailed": "{name} 解除安裝失敗",
       "localVersionRemoved": "本地版本已移除",
       "saveAgentOrderFailed": "儲存 Agent 排序失敗",
-      "saveAgentSwitchFailed": "儲存 Agent 開關失敗",
-      "saveEnvFailed": "儲存環境變數失敗",
-      "grokSaved": "Grok 設定已儲存",
-      "saveGrokNativeFailed": "儲存 Grok 原生設定失敗",
-      "saveGrokApiKeyFailed": "設定已儲存，但 API Key 未能儲存",
-      "cursorSaved": "Cursor 設定已儲存",
-      "saveCursorConfigFailed": "儲存 Cursor 設定失敗",
-      "codexSaved": "Codex 配置已儲存",
-      "saveCodexNativeFailed": "儲存 Codex 原生配置失敗",
-      "geminiSaved": "Gemini 配置已儲存",
-      "saveGeminiFailed": "儲存 Gemini 配置失敗",
-      "providerDeleted": "Provider {providerId} 已刪除",
-      "providerDeleteFailed": "刪除 Provider {providerId} 失敗",
-      "openCodeConfigSynced": "OpenCode 配置與認證 JSON 已同步儲存。",
-      "openCodeSaved": "OpenCode 配置已儲存",
-      "saveOpenCodeFailed": "儲存 OpenCode 配置失敗",
-      "openClawSaved": "OpenClaw 配置已儲存",
-      "saveOpenClawFailed": "儲存 OpenClaw 配置失敗",
       "configSaved": "配置已儲存",
       "configSavedHint": "已有會話需要重新打開才能生效",
-      "saveConfigManagementFailed": "儲存配置管理失敗",
-      "clineSaved": "Cline 配置已儲存",
-      "saveClineFailed": "儲存 Cline 配置失敗",
-      "hermesSaved": "Hermes 配置已儲存",
-      "saveHermesFailed": "儲存 Hermes 配置失敗",
-      "codeBuddySaved": "CodeBuddy 設定已儲存",
-      "saveCodeBuddyFailed": "儲存 CodeBuddy 設定失敗",
-      "kimiCodeSaved": "Kimi Code 設定已儲存",
-      "saveKimiCodeFailed": "儲存 Kimi Code 設定失敗",
-      "deepseekSaved": "DeepSeek 設定已儲存",
-      "saveDeepSeekFailed": "儲存 DeepSeek 設定失敗",
-      "modelProviderRequired": "請先選擇一個模型供應商再儲存。",
       "affectedRunningSessions": "{count} 個進行中的工作階段需重新連線以套用變更",
       "providerConnected": "已連接 {providerId}",
-      "connectFailed": "連接 {providerId} 失敗",
       "providerDisconnected": "已中斷 {providerId}",
       "disconnectFailed": "中斷 {providerId} 失敗",
-      "catalogRefreshed": "目錄已重新整理——{count} 個 provider",
+      "catalogRefreshed": "目錄已重新整理——{count} 個供應商",
       "catalogRefreshFailed": "重新整理目錄失敗",
-      "piSaved": "Pi 設定已儲存",
-      "savePiFailed": "儲存 Pi 設定失敗",
-      "piRuntimeSaved": "Pi 執行環境已儲存",
-      "savePiRuntimeFailed": "儲存 Pi 執行環境失敗",
-      "qoderSaved": "Qoder 設定已儲存",
-      "saveQoderConfigFailed": "儲存 Qoder 設定失敗",
-      "antigravitySaved": "Antigravity 設定已儲存",
-      "saveAntigravityConfigFailed": "儲存 Antigravity 設定失敗",
-      "kiroSaved": "Kiro 設定已儲存",
-      "saveKiroFailed": "儲存 Kiro 設定失敗",
-      "traeSaved": "TRAE CLI 設定已儲存",
-      "saveTraeFailed": "儲存 TRAE CLI 設定失敗",
-      "commandCodeSaved": "Command Code 設定已儲存",
-      "saveCommandCodeFailed": "儲存 Command Code 設定失敗",
       "systemAgentAlreadyLatest": "{name} 已是最新版本（{version}）"
     },
     "version": {
@@ -1795,8 +1439,8 @@
       "ownInstall": "{versionText}。這是你自行安裝的版本，位於 {path}；Codeg 會直接啟動它。",
       "systemMissing": "本機未找到。請用官方安裝程式安裝後再重新整理。",
       "platformUnsupported": "{versionText}。目前平台不支援該 Agent。",
-      "uvxNotReady": "{versionText}。未安裝 uv，請在下方 uv 預檢項中安裝。",
-      "clickInstall": "{versionText}。請點擊右側安裝。",
+      "uvxNotReady": "{versionText}。還沒有安裝 uv，請在 uv 那一項檢查裡安裝。",
+      "clickInstall": "{versionText}。安裝後才能使用。",
       "localUnrecognized": "{versionText}。本地版本無法識別，可升級覆蓋安裝。",
       "upgradeAvailable": "{versionText}。發現可升級版本。",
       "openCodeV1Unsupported": "{versionText}。不再支援 OpenCode 1.x，請升級到 OpenCode 2 後再開啟工作階段。",
@@ -1809,7 +1453,7 @@
       "learnMore": "了解詳情"
     },
     "cline": {
-      "configDescription": "Cline API 提供商和憑證，儲存到 ~/.cline/data/。",
+      "configDescription": "Cline API 供應商和憑證，儲存到 ~/.cline/data/。",
       "signInGroup": "使用 Cline 帳號登入",
       "byoGroup": "自帶供應商",
       "externalGroup": "在 codeg 之外設定的",
@@ -1838,12 +1482,11 @@
       "remove": "移除",
       "refresh": "重新整理",
       "loadFailed": "無法讀取 OpenCode 設定：{message}",
-      "updateFailed": "無法更新 OpenCode 設定：{message}"
+      "updateFailed": "無法更新 OpenCode 設定：{message}",
+      "manage": "管理外掛程式"
     },
     "pi": {
-      "configManagement": "Pi 設定",
-      "configDescription": "在終端機執行 pi auth login 登入，或在此儲存模型提供方的 API Key。兩者都存於 ~/.pi/agent/auth.json。",
-      "providerLabel": "提供方",
+      "configDescription": "在終端機執行 pi auth login 登入，或在此儲存模型供應商的 API 金鑰。兩者都存於 ~/.pi/agent/auth.json。",
       "modelLabel": "模型",
       "thinkingLabel": "思考",
       "thinking": {
@@ -1855,28 +1498,22 @@
         "xhigh": "極高",
         "max": "最高"
       },
-      "apiKeyLabel": "API Key",
-      "apiKeyHint": "為所選提供方寫入 ~/.pi/agent/auth.json。",
+      "apiKeyHint": "為所選供應商寫入 ~/.pi/agent/auth.json。",
       "apiKeySetPlaceholder": "•••••• (已儲存，留空則保持不變)",
-      "saveConfig": "儲存 Pi 設定",
-      "providerModelRequired": "提供方與模型為必填",
-      "runtimeTitle": "執行環境",
+      "providerModelRequired": "供應商與模型為必填",
       "runtimeDescription": "pi 存放設定和工作階段的位置。留空則使用 pi 自己的預設目錄。",
       "relativeAgentDir": "請使用 Pi agent 目錄的絕對路徑或 ~/...；相對目錄會隨工作區變動。",
       "configDirLabel": "設定目錄 (PI_CODING_AGENT_DIR)",
       "sessionDirLabel": "工作階段目錄 (PI_CODING_AGENT_SESSION_DIR)",
-      "saveRuntime": "儲存執行環境",
-      "providerPlaceholder": "選擇供應方",
-      "customProvider": "自訂供應方…",
-      "providerIdLabel": "供應方 ID",
+      "providerPlaceholder": "選擇供應商",
+      "customProvider": "自訂供應商…",
+      "providerIdLabel": "供應商 ID",
       "apiProtocolLabel": "API 協定",
-      "baseUrlLabel": "介接位址（Base URL）",
-      "customProviderHint": "在 models.json 中為你的介接位址新增供應方。多數自架或代理服務用 openai-completions。",
+      "customProviderHint": "在 models.json 中為你的介接位址新增供應商。多數自架或代理服務用 openai-completions。",
       "baseUrlRequired": "介接位址（Base URL）為必填",
       "configDirSkillsNote": "使用自訂組態目錄時，駕馭工程中的技能、專家與辦公工具不會套用；請在該目錄中管理技能。",
       "dirHistoryNote": "這兩個目錄只對 pi 生效；寫入自訂目錄的工作階段不會出現在 codeg 歷史對話中。",
       "reasoningTitle": "推理",
-      "reasoningEnableLabel": "啟用",
       "reasoningDescription": "只有模型宣告了推理能力，pi 才傳送推理強度；否則所有等級都被壓回 Off。",
       "levelsLabel": "可選等級",
       "levelsHint": "輸入框推理選擇器的等級。請選端點接受的值；未列出的等級 pi 會拒絕。",
@@ -1887,7 +1524,7 @@
       "modelLevels": "{model} 提供：{levels}。",
       "modelNoThinking": "{model} 沒有思考等級——Pi 執行它時一律關閉思考。",
       "levelClamped": "{model} 不提供「{level}」，Pi 會以「{effective}」執行它；提供「{level}」的模型仍依「{level}」執行。",
-      "modelNotListed": "Pi 沒有在該提供方下列出此模型。請檢查模型 ID——Pi 只會列出已設定 API 金鑰或已登入的提供方。",
+      "modelNotListed": "Pi 沒有在該供應商下列出此模型。請檢查模型 ID——Pi 只會列出已設定 API 金鑰或已登入的供應商。",
       "catalogUnavailable": "無法向 Pi 查詢此模型提供哪些思考等級。",
       "configLoadFailed": "無法讀取 Pi 的設定：{message}"
     },
@@ -1922,7 +1559,6 @@
     "customAgentVersionProbeLabel": "版本查詢命令（可選）",
     "customAgentVersionProbeHint": "查詢本機版本的命令；留空則執行智慧體命令加 --version。",
     "customAgentRemove": "移除智慧體",
-    "customAgentRemoveHint": "刪除該智慧體定義，既有工作階段歷史保留。",
     "customAgentIconLabel": "圖示（選填）",
     "customAgentIconUpload": "上傳",
     "customAgentIconReplace": "更換",
@@ -1938,13 +1574,131 @@
     "customAgentIconTooLarge": "圖示需小於 {limit} KB。",
     "customAgentIconReadFailed": "無法讀取該圖片。",
     "customAgentRemoveConfirm": "確定移除 {name}？既有會話會保留，但該智慧體將無法再啟動。",
-    "customAgentRemoveWithData": "同時刪除已記錄的會話歷史",
     "customAgentRemoved": "已移除 {name}",
-    "customAgentBadge": "自訂",
-    "customAgentNotLaunchable": "該智慧體在此環境無法啟動：{reason}",
     "zcode": {
       "adapterInfo": "Codeg 透過 {adapterPackage} 橋接 ACP。請先安裝並登入官方 ZCode；橋接器使用其執行環境與現有設定。",
       "runtimeHint": "請先安裝並登入官方 ZCode，Codeg 僅安裝 ACP 橋接器。偵測失敗時，用 ZCODE_BIN 指定 CLI、ZCODE_NODE 指定 Node.js。"
+    },
+    "list": {
+      "columns": {
+        "agent": "智能體",
+        "state": "狀態",
+        "connection": "接入方式",
+        "version": "版本"
+      },
+      "used": "使用中的智能體",
+      "unused": "未使用（{count}）",
+      "unusedLabel": "未使用的智能體",
+      "custom": "自訂",
+      "running": "{count} 個會話執行中",
+      "newer": "有新版 {version}",
+      "left": "剩 {percent}%",
+      "metered": "按量付費",
+      "others": "還有 {count} 個接入方式",
+      "more": "{name} 的更多操作",
+      "enable": "啟用 {name}",
+      "actionAria": "{action}：{name}",
+      "action": {
+        "install": "安裝",
+        "install_guide": "安裝指南",
+        "cancel_install": "取消安裝",
+        "update": "更新",
+        "connect": "接入",
+        "sign_in": "登入",
+        "retry": "重試"
+      },
+      "state": {
+        "removing": "正在解除安裝…",
+        "not_installed": "未安裝",
+        "too_old": "版本過舊",
+        "install_failed": "安裝失敗",
+        "needs_runtime": "需要 Node.js",
+        "broken": "無法啟動",
+        "off": "已關閉",
+        "not_set_up": "未接入",
+        "all_off": "接入方式全部關閉",
+        "sign_in_needed": "需要登入",
+        "used_up": "額度用完",
+        "used_up_until": "額度用完，{time} 重置",
+        "none_automatic": "沒有允許自動使用的",
+        "ready": "可以使用",
+        "checking": "正在檢查…"
+      },
+      "status": "{name} 的狀態與版本",
+      "settingsOf": "{name} 的設定",
+      "installLog": "安裝記錄",
+      "hint": "拖動排序，新會話裡也依這個順序。",
+      "recheckAll": "全部重新偵測"
+    },
+    "menu": {
+      "newConversation": "用它開新會話",
+      "settings": "開啟設定",
+      "sources": "管理接入方式",
+      "recheck": "重新偵測",
+      "update": "更新到 {version}",
+      "checkUpdate": "檢查更新",
+      "toFront": "移到最前",
+      "ownUpdate": "用它自己的安裝程式更新"
+    },
+    "leave": {
+      "title": "有未儲存的文字",
+      "description": "離開後，未儲存的修改會遺失。",
+      "discard": "放棄修改",
+      "stay": "留下"
+    },
+    "saves": {
+      "save": "儲存",
+      "failed": "無法儲存變更",
+      "changedMeanwhile": "你編輯時，這裡的內容在別處被改過。",
+      "loadNew": "載入新內容"
+    },
+    "fields": {
+      "notAPercentage": "請填 0 到 100 的整數。",
+      "notANumber": "請填整數。",
+      "badLines": "這些行不是 NAME=value：{lines}",
+      "empty": "不能為空。",
+      "tooSmall": "最小為 {min}。",
+      "notANumberOrShare": "請填整數，或 1% 到 99% 的比例。"
+    },
+    "ownModels": {
+      "title": "自己設定的模型",
+      "one": "自己設定的模型",
+      "description": "以「自己的設定」執行時使用。其他接入方式各有各的模型。",
+      "none": "由 {name} 決定"
+    },
+    "configFile": "設定檔",
+    "showInFolder": "在資料夾中顯示",
+    "ways": {
+      "remove": "移除",
+      "close": "關閉",
+      "keepKey": "{key} · 留空表示不變更",
+      "clearKey": "清除已儲存的金鑰",
+      "copyCommand": "複製命令",
+      "commandCopied": "命令已複製",
+      "key": "API 金鑰",
+      "address": "位址",
+      "provider": "供應商",
+      "project": "Google Cloud 專案",
+      "location": "區域",
+      "needsKey": "請填 API 金鑰。",
+      "needsModel": "請填模型 ID。",
+      "ownProviders": "{name} 自己的供應商",
+      "gemini": {
+        "mode": "登入方式",
+        "adc": "應用程式預設憑證（ADC）",
+        "serviceAccount": "服務帳戶檔案",
+        "apiKey": "API 金鑰",
+        "credentials": "服務帳戶檔案的路徑",
+        "needsCredentials": "請填服務帳戶檔案的路徑。"
+      },
+      "antigravity": {
+        "title": "Gemini API 金鑰或 Agent Platform",
+        "kind": "類型"
+      },
+      "grok": {
+        "title": "自己位址上的模型",
+        "description": "寫入 Grok 的 config.toml，這個模型會成為 Grok 的預設模型。"
+      }
     }
   },
   "AgentVocabulary": {
@@ -2341,7 +2095,8 @@
       "statusAwaiting": {
         "permission": "待你授權",
         "question": "待你回答",
-        "plan": "待你確認"
+        "plan": "待你確認",
+        "source": "等你選擇怎麼繼續"
       },
       "originalWorkingDir": "最初執行目錄",
       "cliBadge": "從命令列啟動",
@@ -2365,7 +2120,8 @@
         "setAliasPlaceholder": "輸入別名（留空清除）",
         "setAliasSave": "儲存",
         "setAliasCancel": "取消",
-        "removeFromWorkspace": "從工作區移除"
+        "removeFromWorkspace": "從工作區移除",
+        "connections": "接入方式…"
       },
       "manageConversations": {
         "title": "會話管理",
@@ -2446,7 +2202,17 @@
       "sectionAssistants": "助手",
       "timeGroupPrioritiesTooltip": "包含目前正在執行的任務",
       "recentGroupingModeTime": "切換為時間分組",
-      "recentGroupingModeFlat": "切換為平鋪列表"
+      "recentGroupingModeFlat": "切換為平鋪列表",
+      "folderConnections": {
+        "title": "接入方式",
+        "description": "這個資料夾使用哪些接入方式。新會話、自動更換、背景任務都遵守。工作樹沿用它所屬儲存庫的設定。",
+        "any": "不限",
+        "ticked": "只用勾選的",
+        "nothing": "沒有智慧體有兩種以上的接入方式可選。",
+        "loading": "正在讀取接入方式…",
+        "loadFailed": "無法讀取接入方式：{message}",
+        "saveFailed": "無法儲存此資料夾的接入方式：{message}"
+      }
     },
     "conversation": {
       "reloadFailed": "會話重新載入失敗：{message}",
@@ -3634,7 +3400,7 @@
           "sessionLoadResourceNotFound": "{agent} 會話載入失敗，可重新載入重試，或開始新會話。",
           "sessionLoadUnavailable": "{agent} 無法還原此會話，它可能已結束或 agent 已停止。可重新載入重試，或開始新會話。",
           "sessionLoadBusy": "這個工作階段正在別處開啟。如果是另一個 {agent} 用戶端（桌面應用程式、CLI 或 IDE 擴充功能）開著它，先在那邊關閉它或結束那個用戶端，再重新載入；如果剛從它分叉過，約一分鐘後重新載入即可。",
-          "sessionLoadProviderMismatch": "這個工作階段是用另一個模型供應商開始的，與 {agent} 現在使用的不同，而 {agent} 只會在原本的供應商上繼續工作階段。請在 {agent} 設定裡切回那個供應商後重新載入，或者開始新的工作階段。（{detail}）",
+          "sessionLoadProviderMismatch": "這個工作階段原本用的是另一個模型供應商，{agent} 用現在的接入方式無法重新開啟它。請在輸入框下方的選單裡換回它原本用的接入方式，再重新載入，或者開始新的工作階段。（{detail}）",
           "sessionLoadPermissionsMismatch": "{agent} 無法重新開啟這個工作階段：它儲存時的權限與 {agent} 現在提供的任何模式都對不上（例如管理原則後來移除了該模式）。請在 {agent} 設定裡選定一個沙箱模式後重新載入，或者開始新的工作階段。",
           "sessionArchived": "原會話已在 {agent} 側歸檔，可在終端機執行 {command} 找回歷史後重新載入，或直接開始新會話。",
           "turnFailedRefusal": "{agent} 拒絕繼續此輪回覆，通常代表後端或網關出錯，請檢查代理日誌。",
@@ -3656,7 +3422,8 @@
           "sessionLoadFallback": "{agent} 無法還原先前的會話，已改為開始新會話，先前的上下文不再可用。",
           "turnFailedEmpty": "{agent} 此輪沒有產生任何回覆就結束了。",
           "turnFailedEmptyProtocol": "{agent} 此輪的輸出 codeg 無法解析，可能是代理版本與協定不相符。",
-          "turnFailedEmptyMetadata": "{agent} 此輪只收到狀態更新（計畫 / 模式 / 用量），沒有收到任何回覆。"
+          "turnFailedEmptyMetadata": "{agent} 此輪只收到狀態更新（計畫 / 模式 / 用量），沒有收到任何回覆。",
+          "sourceNotInEffect": "{agent} 實際使用的不是這個對話的接入方式，因此沒有傳送任何訊息。"
         },
         "cursorTrust": {
           "trusted": "{agent} 已信任 {path}",
@@ -3799,10 +3566,6 @@
         "setUp": "前往設定",
         "trustAskAgain": "重新詢問",
         "signInForModels": "登入後即可查看模型",
-        "accountOff": "這個帳號已停用。請啟用它，或改選其他帳號再傳送。",
-        "accountRemoved": "所選的帳號已移除。請改選其他帳號再傳送。",
-        "accountStranded": "這個對話使用的帳號已移除，無法在這裡繼續。",
-        "continueInNew": "在新對話中繼續",
         "lock": {
           "afterTurn": "這一回合結束後即可變更",
           "modelsLoading": "正在載入模型…",
@@ -3868,7 +3631,7 @@
           "subSessions": "智能體委派出去的子會話會巢狀顯示在側邊欄的父會話底下，展開就能追蹤每一個子會話做了什麼。",
           "liveFeedback": "「+」選單裡的「即時回饋」能把一則便條塞進智能體正在跑的這一輪，不用打斷它。",
           "skillPacks": "駕馭工程 › 技能包 裡打包了程式專家、科研與辦公三類技能，可以按智能體分別開關。",
-          "modelProviders": "設定 → 模型供應商 支援填自己的 API key 或端點位址，之後直接在輸入框裡切換模型。",
+          "modelProviders": "設定 → 智能體 裡可以為一個智慧體接上多個帳號和 API 金鑰，在輸入框裡直接切換。",
           "workspaceBackground": "設定 → 外觀 裡可以換工作區背景圖、調面板不透明度，還能換應用程式字型。"
         },
         "quickActions": {
@@ -5301,9 +5064,9 @@
   },
   "ModelProviderSettings": {
     "sectionTitle": "模型供應商",
-    "sectionDescription": "每個 API 供應商只需新增一次，填上它支援的每種訊息格式的端點；凡是使用其中某種格式的智慧體都能用它。",
+    "sectionDescription": "位址和金鑰只存一份，多個智慧體共用。在智慧體頁「使用 API 金鑰」時填的也會出現在這裡。",
     "filterAll": "全部",
-    "addProvider": "新增供應商",
+    "addProvider": "新增模型供應商",
     "editProvider": "編輯供應商",
     "noProviders": "尚未配置模型供應商。",
     "providerName": "名稱",
@@ -5316,29 +5079,24 @@
     "createSuccess": "供應商已建立。",
     "editSuccess": "供應商已更新。",
     "deleteSuccess": "供應商已刪除。",
-    "deleteConfirmTitle": "刪除供應商",
-    "deleteConfirmMessage": "確定要永久刪除供應商「{name}」嗎？",
-    "deleteBlockedByAgent": "{agents} 正在使用此設定，請先解除關聯後再刪除。",
     "cancel": "取消",
     "delete": "刪除",
-    "create": "建立",
     "save": "儲存",
-    "affectedRunningSessions": "{count} 個進行中的工作階段需重新連線以套用變更",
-    "preset": "範本",
+    "preset": "供應商",
     "presetCustom": "自訂",
     "presetWithRegion": "{name}（{region}）",
     "presetRegion": {
       "cn": "中國大陸",
       "global": "海外"
     },
-    "getApiKey": "取得 API Key",
-    "showApiKey": "顯示 API Key",
-    "hideApiKey": "隱藏 API Key",
+    "getApiKey": "取得 API 金鑰",
+    "showApiKey": "顯示 API 金鑰",
+    "hideApiKey": "隱藏 API 金鑰",
     "endpoints": "API 端點",
-    "endpointsHint": "供應商支援的每種訊息格式各填一個 Base URL；智慧體依這些格式匹配供應商。",
+    "endpointsHint": "供應商支援的每種介面格式各填一個 Base URL；智慧體依這些格式匹配供應商。",
     "addEndpoint": "新增端點",
     "removeEndpoint": "刪除端點",
-    "protocol": "訊息格式",
+    "protocol": "介面格式",
     "baseUrl": "Base URL",
     "protocols": {
       "anthropic_messages": "Anthropic Messages",
@@ -5357,9 +5115,48 @@
     "models": "模型",
     "modelsHint": "此供應商提供的模型，會在各智慧體的設定頁中作為候選。",
     "endpointRequired": "至少需要一個填寫了 Base URL 的端點。",
-    "endpointInUse": "變更後，{agents} 在這個供應商上就沒有能用的訊息格式了。請先在 {agents} 的設定裡改綁到其他供應商。",
-    "filterByProtocol": "依訊息格式篩選",
-    "usedBy": "使用中"
+    "endpointInUse": "{agents} 正在使用這個格式，不能刪除，也不能換成別的格式；位址可以改。",
+    "filterByProtocol": "依介面格式篩選",
+    "usedBy": "用於 {agents}",
+    "newProvider": "新增",
+    "listSeparator": "、",
+    "useFor": "用於哪些智慧體",
+    "useForOpen": "用於…",
+    "useForTitle": "把「{name}」用於哪些智慧體？",
+    "useForHint": "每勾選一個，就給那個智慧體加一條接入方式。用哪些模型，在智慧體頁裡設定。",
+    "useForAdd": "新增",
+    "useForDone": "{agents} 現在可以使用「{name}」。",
+    "inUse": "已在使用",
+    "apiKeyKeep": "留空表示不變更。",
+    "noKey": "這個服務不需要金鑰",
+    "keyHint": "金鑰 …{hint}",
+    "keySaved": "金鑰已儲存",
+    "keyMissing": "缺少金鑰",
+    "keyNotNeeded": "不需要金鑰",
+    "test": "測試",
+    "testOk": "連線正常。",
+    "testLineOk": "{protocol}：連線正常",
+    "testLineFailed": "{protocol}：{message}",
+    "testNoReason": "沒有回應",
+    "testFailedHint": "有的服務不支援測試，仍然可以儲存。",
+    "terminalUpdated": "終端機裡的 {agents} 用的也是原來的位址和金鑰，已經一起更新。",
+    "billing": "計費方式",
+    "billingMetered": "按量付費",
+    "billingPlan": "套餐",
+    "billingUnset": "不註明",
+    "balance": "餘額 {amount}",
+    "deleteTitle": "刪除「{name}」？",
+    "deleteChecking": "正在查看誰在使用它…",
+    "deleteUnused": "沒有智慧體在使用它。",
+    "deleteInUse": "{count, plural, =0 {{agents} 正在使用，這條接入方式會一起移除。} other {{agents} 正在使用，涉及 {count} 個工作階段。這些工作階段的歷史還在，繼續時要重新選接入方式。}}",
+    "deleteSpeech": "雲端語音辨識也在使用它，刪除後要在語音設定裡換一個供應商。",
+    "retry": "重試",
+    "loadingProvider": "正在讀取供應商…",
+    "providerGone": "這個供應商已經被刪除。",
+    "choose": "供應商",
+    "choosePlaceholder": "選一個",
+    "chooseExisting": "已有的",
+    "apiKeyAgain": "服務或位址換了，請填這一個的金鑰。"
   },
   "SkillMatrix": {
     "loading": "載入中…",
@@ -5914,7 +5711,7 @@
     "export": {
       "description": "把這台裝置的 codeg 資料（資料庫與上傳檔案）打包成一個封存檔。",
       "includeExternal": "包含對話內容",
-      "includeExternalHint": "一併打包各 CLI 的對話記錄（Claude、Codex、Gemini 等），體積更大。不包含使用獨立資料夾的帳號。",
+      "includeExternalHint": "一併打包各 CLI 的對話記錄（Claude、Codex、Gemini 等），體積更大。不包含使用獨立資料夾的接入方式。",
       "passphrase": "通行碼（選填）",
       "passphrasePlaceholder": "留空則產生未加密的封存檔",
       "passphraseConfirm": "確認通行碼",
@@ -6011,8 +5808,8 @@
     "scopeIncludedTitle": "包含",
     "scopeExcludedTitle": "不包含",
     "scopeIncluded": {
-      "providers": "模型服務商（含 API 金鑰）",
-      "agentSettings": "智慧體設定",
+      "providers": "模型供應商（含 API 金鑰）",
+      "agentSettings": "智慧體設定，包括使用模型供應商的接入方式，以及順序和規則",
       "customAgents": "自訂智慧體",
       "quickMessages": "快捷訊息",
       "taskTemplates": "任務範本",
@@ -6076,7 +5873,7 @@
     "plaintextWarning": "快照以明文上傳且包含 API 金鑰，請只使用只有你能存取的 WebDAV 伺服器。同步憑證本身不會寫入快照。",
     "importConfirmTitle": "匯入設定？",
     "importConfirmBody": "檔案中的項目將在本機新增或更新，檔案未涉及的本機項目會保留。",
-    "restartHint": "部分變更（語言、服務商列表）需要重新啟動 codeg 後才會生效。",
+    "restartHint": "部分變更（語言、供應商列表）需要重新啟動 codeg 後才會生效。",
     "importConfirmAction": "匯入",
     "restoreConfirmTitle": "從遠端還原？",
     "restoreConfirmBody": "將把 {device} 於 {time} 上傳的快照套用到本機，快照未涉及的本機項目會保留。",
@@ -6084,7 +5881,7 @@
     "cancel": "取消",
     "emptySnapshot": "這份快照裡沒有任何設定項目。",
     "domain": {
-      "modelProviders": "{count} 個模型服務商",
+      "modelProviders": "{count} 個模型供應商",
       "agentSettings": "{count} 項智能體設定",
       "customAgents": "{count} 個自訂智能體",
       "quickMessages": "{count} 則快捷訊息",
@@ -6201,7 +5998,7 @@
     "permissionDismissed": "沒有取得通知權限。",
     "noServiceWorker": "這個頁面沒有可以接收推播的 Service Worker。請重新整理頁面後再試。",
     "eventsTitle": "推播哪些事件",
-    "eventsHint": "選擇要通知這台裝置的智能體事件。",
+    "eventsHint": "選擇要通知這台裝置的智能體事件。接入方式用不了、Codeg 問你怎麼繼續時，也算智慧代理提問。",
     "hideContent": "隱藏通知內容",
     "hideContentHint": "通知只說明發生了什麼，不帶會話標題和智能體。",
     "testTitle": "測試推播",
@@ -6335,7 +6132,7 @@
     "hideBody": "隱藏通知內容",
     "hideBodyHint": "用一句通用文案代替智慧體輸出。通知中心會把內容保留在應用程式之外，對話關掉了也還在。標題仍會顯示資料夾名稱，好讓你知道該回到哪個視窗。",
     "eventsTitle": "事件",
-    "eventsHint": "關掉不想被打斷的事件。同一事件在數秒內重複觸發時只通知一次。權限請求包含計畫核准。",
+    "eventsHint": "關掉不想被打斷的事件。同一事件在數秒內重複觸發時只通知一次。權限請求包含計畫核准。接入方式用不了、Codeg 問你怎麼繼續時，也算智慧代理提問。",
     "eventBackgroundTask": "背景任務",
     "eventWorkTask": "待辦任務",
     "nativeAppNote": "在 Codeg App 裡，提醒以 App 推播通知的形式送到這支手機，這裡不使用瀏覽器通知。"
@@ -7459,7 +7256,6 @@
     "baseInstructions": "系統提示詞（base_instructions）",
     "catalogSource": {
       "title": "模型清單來源",
-      "managedBy": "由供應商「{name}」管理",
       "builtin": "Codex 內建",
       "provider": "從供應商取得",
       "listUrl": "目錄位址（選填）",
@@ -7493,9 +7289,7 @@
       "templatePrefix": "沿用 {slug} 的中繼資料",
       "templateCompat": "通用相容範本",
       "publishedTitle": "Codex 正在使用",
-      "apply": "套用",
       "refreshNow": "立即重新整理",
-      "pendingLocalChanges": "本機的設定尚未套用到 Codex。",
       "countsShort": "可用 {usable}/{total}",
       "checkedAt": "上次檢查 {time}",
       "nextRefresh": "下次自動重新整理約 {time}",
@@ -7539,12 +7333,12 @@
         "invalid_config": "{message}",
         "managed_key_edited": "{key, select, model {發布模型清單期間，根鍵 model 由 codeg 管理——請在模型清單中點星號設為預設。} other {model_catalog_json 由 codeg 管理——請在「模型清單來源」中切換。}}",
         "format_changed": "介面回傳的清單格式變了，請重新取得並選擇。",
-        "provider_not_codeg": "只有 codeg 設定的 provider 才能從介面取得模型清單。",
-        "provider_not_found": "綁定的模型供應商已不存在。",
-        "key_source_not_allowed": "綁定的供應商只能用它自己的金鑰取得清單。",
+        "provider_not_codeg": "模型清單只能從 codeg 設定的供應商取得。",
+        "provider_not_found": "這個模型供應商已經不存在。",
+        "key_source_not_allowed": "模型供應商的模型清單只能用它自己的金鑰取得。",
         "config_changed": "儲存期間 Codex 設定被其他地方修改了，請重試。",
         "database": "讀取設定失敗：{message}",
-        "provider_endpoint_missing": "綁定的模型供應商沒有 OpenAI Responses 端點。"
+        "provider_endpoint_missing": "這個模型供應商沒有 OpenAI Responses 端點。"
       }
     }
   },
@@ -7592,14 +7386,13 @@
       "timeout": "供應商沒有及時回應。",
       "network": "無法連線到供應商：{message}",
       "not_json": "供應商回傳的不是 JSON。",
-      "provider_not_found": "綁定的模型供應商已不存在。",
+      "provider_not_found": "這個模型供應商已經不存在。",
       "not_found": "{url} 沒有模型清單（HTTP {status}）。",
       "unrecognized_shape": "這不是模型清單。"
     },
     "claudePicker": {
       "title": "/model 中額外的模型",
-      "hint": "只在 codeg 啟動的 Claude 工作階段中出現。Claude 不認識的模型會按保守的上下文視窗處理，Claude 會提示如何調大。企業受管設定定義了 /model 清單時，以那份為準；不在你設定的 availableModels 裡的模型不會出現。",
-      "managedByProvider": "在已綁定的模型供應商中設定。"
+      "hint": "只在 codeg 啟動的 Claude 工作階段中出現。Claude 不認識的模型會按保守的上下文視窗處理，Claude 會提示如何調大。企業受管設定定義了 /model 清單時，以那份為準；不在你設定的 availableModels 裡的模型不會出現。"
     },
     "clineList": {
       "title": "Cline 清單中的模型",
@@ -7656,41 +7449,41 @@
     "toastSaveFailed": "儲存模型清單失敗"
   },
   "DeepSeekProviderEditor": {
-    "title": "模型提供者",
-    "description": "DeepSeek 工作階段可以從中切換模型的其它提供者。每條路由都會把該提供者的 pi-ai 模型目錄加入輸入框的模型選擇器。儲存後新開的工作階段即可看到新模型。",
+    "title": "模型供應商",
+    "description": "DeepSeek 工作階段可以從中切換模型的其它供應商。每條路由都會把該供應商的 pi-ai 模型目錄加入輸入框的模型選擇器。儲存後新開的工作階段即可看到新模型。",
     "configuredBadge": "路由：{count}",
-    "loading": "正在讀取提供者設定文件…",
-    "loadFailed": "無法讀取提供者設定文件。",
+    "loading": "正在讀取供應商設定文件…",
+    "loadFailed": "無法讀取供應商設定文件。",
     "unreadable": "無法在這裡編輯此設定文件而不危及它既有的內容，請手動編輯。",
     "invalidStored": "代理程式拒絕了這些已存路由；修正前，工作階段仍使用原有的路由：",
-    "empty": "沒有提供者路由。新增一條，或保持空白以僅提供 DeepSeek 官方模型。",
-    "addProvider": "新增提供者",
-    "remove": "移除提供者",
+    "empty": "沒有供應商路由。新增一條，或保持空白以僅提供 DeepSeek 官方模型。",
+    "addProvider": "新增供應商",
+    "remove": "移除供應商",
     "advanced": "更多",
-    "fieldProvider": "提供者",
+    "fieldProvider": "供應商",
     "fieldApiKeyEnv": "API 金鑰參照",
     "fieldDisplayName": "顯示名稱",
     "fieldApi": "協定",
     "fieldBaseUrl": "端點",
-    "placeholderProvider": "選擇提供者",
-    "placeholderApiKeyEnv": "提供者自帶的環境變數",
+    "placeholderProvider": "選擇供應商",
+    "placeholderApiKeyEnv": "供應商自帶的環境變數",
     "placeholderDisplayName": "在選擇器中顯示",
     "placeholderBaseUrl": "目錄預設值",
     "apiCatalogDefault": "目錄預設值",
-    "errorMissingId": "每條提供者路由都需要選擇一個提供者。",
+    "errorMissingId": "每條供應商路由都需要選擇一個供應商。",
     "errorDuplicateId": "兩條路由使用了同一個 id “{id}”。",
     "errorBadApiKeyEnv": "“{id}” 的 API 金鑰參照必須是環境變數名稱。",
     "errorBadApi": "“{id}” 的協定不在代理程式支援的範圍內。",
     "errorBadBaseUrl": "“{id}” 的端點必須是不含憑證、查詢或片段的 http(s) URL。",
-    "hintApiKeyEnv": "金鑰參照透過 harness 憑證儲存庫（~/.dsh/.credentials.yaml）解析。留空則使用代理程式環境裡該提供者自帶的環境變數，例如 OPENCODE_API_KEY。金鑰無法解析的路由不會提供任何模型。",
+    "hintApiKeyEnv": "金鑰參照透過 harness 憑證儲存庫（~/.dsh/.credentials.yaml）解析。留空則使用代理程式環境裡該供應商自帶的環境變數，例如 OPENCODE_API_KEY。金鑰無法解析的路由不會提供任何模型。",
     "importedHint": "由舊版文件匯入；在下方檔案存在之前，代理程式會讀取它：",
     "storedHint": "儲存在橋接器自己的設定文件中。本面板未建模的欄位會原樣保留。檔案：",
     "clear": "移除全部路由",
-    "save": "儲存提供者",
+    "save": "儲存供應商",
     "saving": "正在儲存…",
-    "toastSaved": "模型提供者已儲存",
-    "toastCleared": "模型提供者已移除",
-    "toastSaveFailed": "無法儲存模型提供者"
+    "toastSaved": "模型供應商已儲存",
+    "toastCleared": "模型供應商已移除",
+    "toastSaveFailed": "無法儲存模型供應商"
   },
   "DiagnosticsSettings": {
     "title": "環境診斷",
@@ -14225,7 +14018,7 @@
     "badgeLive": "即時",
     "badgeManual": "手動重新整理",
     "usedBy": "{agents} 在用",
-    "boundBy": "{agents} 綁定了它",
+    "boundBy": "{agents} 在用",
     "agentSeparator": "、",
     "window": {
       "session": "5 小時",
@@ -14266,10 +14059,10 @@
     "notFetchedManual": "點重新整理查詢。每次查詢都會在 Google 端重新整理一次額度。",
     "naTitle": "未提供額度資訊",
     "na": {
-      "apiKey": "使用 API key 或閘道（{var}），不消耗訂閱額度",
-      "providerWithoutBalance": "綁定了模型供應商「{name}」，該供應商沒有已核實的餘額介面",
-      "providerWithoutKey": "綁定了模型供應商「{name}」，但沒有填寫 key",
-      "providerEndpointRefused": "模型供應商「{name}」的位址不是 HTTPS 預設連接埠，不會傳送 key",
+      "apiKey": "用的是 API 金鑰或其他位址（{var}），沒有訂閱額度",
+      "providerWithoutBalance": "用的是模型供應商「{name}」，查不到它的餘額",
+      "providerWithoutKey": "用的是模型供應商「{name}」，它還沒有填金鑰",
+      "providerEndpointRefused": "模型供應商「{name}」的位址不是 HTTPS 預設連接埠，不會傳送金鑰",
       "noSource": "暫無可用的額度介面",
       "unknownAuth": "不是 Google 登入，或讀不出登入方式",
       "customHome": "改了目錄（{var}），額度指令跟不過去"
@@ -14278,7 +14071,7 @@
     "disabledTitle": "額度查詢已關閉",
     "disabledHint": "在額度設定中開啟後，可以查看各 agent 的訂閱額度。",
     "openSettings": "開啟額度設定",
-    "noneTitle": "沒有可查詢的帳號",
+    "noneTitle": "沒有可以查額度的接入方式",
     "noneHint": "已啟用的 agent 都查不到額度，原因見下方。",
     "masterTitle": "查詢訂閱額度",
     "masterHint": "讀取本機各 agent 已登入的憑證，向對應廠商查詢額度。憑證只在本機後端使用，不儲存、不上傳。",
@@ -15198,9 +14991,11 @@
         "permission": "待核准",
         "question": "待回答",
         "plan": "待確認計畫",
-        "other": "待處理"
+        "other": "待處理",
+        "source": "待選擇"
       },
-      "cancelled": "已取消"
+      "cancelled": "已取消",
+      "waiting": "自動繼續"
     },
     "filter": {
       "title": "篩選",
@@ -15231,11 +15026,6 @@
       "emptySettings": "選擇一個頁面",
       "emptySettingsHint": "從列表中選一個頁面，在這裡開啟。"
     }
-  },
-  "MobileAgentSettings": {
-    "editOrder": "編輯順序",
-    "done": "完成",
-    "chooseAgent": "選擇一個智能體查看詳情。"
   },
   "Onboarding": {
     "pageTitle": "歡迎",
@@ -15294,114 +15084,9 @@
       "start": "開始使用"
     }
   },
-  "AgentAccounts": {
-    "title": "帳號",
-    "description": "讓 {agent} 使用多個帳號。每個帳號各自登入，會話會留在開始時使用的帳號上。",
-    "addAccount": "新增帳號",
-    "listLabel": "帳號",
-    "loading": "正在載入帳號…",
-    "loadFailed": "無法載入帳號：{error}",
-    "modesFailed": "無法載入新增帳號的方式：{error}",
-    "badge": {
-      "default": "預設",
-      "off": "已停用"
-    },
-    "mode": {
-      "default": "智能體自己的資料夾",
-      "separateFolder": "獨立資料夾",
-      "shareHistory": "共用歷史記錄",
-      "preset": "變數組合"
-    },
-    "status": {
-      "checking": "正在檢查…",
-      "signedIn": "已登入",
-      "signedOut": "未登入",
-      "signInUnknown": "登入狀態不明",
-      "disabled": "已停用",
-      "needsRepair": "共用資料夾需要修復",
-      "broken": "無法啟動",
-      "unavailable": "{agent} 尚未就緒",
-      "unknown": "狀態不明"
-    },
-    "color": {
-      "none": "無顏色"
-    },
-    "fields": {
-      "name": "名稱",
-      "slug": "ID",
-      "color": "顏色",
-      "enabled": "啟用",
-      "enabledHint": "停用的帳號不會出現在新會話的選項中，也不會作為備用帳號。",
-      "backup": "作為備用帳號",
-      "backupHint": "其他帳號達到用量上限時，會話可以改用這個帳號繼續。",
-      "env": "環境變數",
-      "envHint": "每行一個 KEY=VALUE，會加到智能體自己的變數之上。儲存後會取代這個帳號的所有變數。",
-      "envBadLines": "這幾行不是 KEY=VALUE 格式：{lines}",
-      "envLoading": "正在讀取變數…",
-      "envLoadFailed": "無法讀取這個帳號的變數：{error}"
-    },
-    "detail": {
-      "defaultNote": "這是 {agent} 自己的帳號。它的資料夾、變數和啟用狀態，就是本頁上這個智能體的設定；這裡只決定是否把它當作備用帳號。"
-    },
-    "actions": {
-      "save": "儲存",
-      "saveEnv": "儲存變數",
-      "signIn": "登入",
-      "signInAgain": "重新登入",
-      "repair": "修復共用資料夾",
-      "delete": "刪除帳號",
-      "cancel": "取消"
-    },
-    "add": {
-      "title": "新增 {agent} 帳號",
-      "description": "取個名稱，選擇登入資訊和歷史記錄的保存方式，然後登入。",
-      "namePlaceholder": "工作",
-      "slugHint": "它的 ID 將是 {id}，之後無法變更。",
-      "slugEmpty": "請輸入 ID：小寫字母、數字和 -。",
-      "slugInvalid": "只能使用小寫字母、數字和 -（不能以 - 開頭），最多 40 個字元。",
-      "slugTaken": "這個 ID 已經用過了。即使帳號已刪除，ID 也不會重複使用。",
-      "mode": "登入與歷史記錄",
-      "modeHint": {
-        "separateFolder": "擁有自己的登入、設定和歷史記錄，存放在獨立的資料夾中。",
-        "shareHistory": "獨立登入。歷史記錄和設定與另一個 {agent} 帳號共用，因此會話可以在兩者之間移動。",
-        "preset": "與另一個帳號使用相同的資料夾和登入，只有變數不同（例如改用另一個模型供應商）。"
-      },
-      "shareWith": "共用對象",
-      "presetOf": "沿用資料夾",
-      "folder": "資料夾（選填）",
-      "folderPlaceholder": "留空則建立新資料夾",
-      "folderHint": "執行 Codeg 的電腦上的絕對路徑，會依輸入內容原樣使用。既有資料夾的內容會保留。",
-      "envHint": "選填。每行一個 KEY=VALUE，會加到 {agent} 自己的變數之上。",
-      "saveAndSignIn": "儲存並登入",
-      "save": "儲存"
-    },
-    "autoSwitch": {
-      "title": "達到用量上限時自動切換帳號",
-      "description": "適用於所有智能體：帳號達到用量上限時，會話會改用同一智能體的下一個備用帳號繼續。"
-    },
-    "backups": {
-      "title": "備用順序",
-      "description": "會依此順序嘗試備用帳號。拖曳即可調整。",
-      "drag": "拖曳以重新排序",
-      "dragAccount": "拖曳 {name} 以重新排序"
-    },
-    "delete": {
-      "title": "要刪除 {name} 嗎？",
-      "body": "它的會話會移到預設帳號；無法移動的會話仍可開啟。如果資料夾是 Codeg 為它建立的，其中的登入資訊會被移除；沒有會話用過的資料夾會移到 Codeg 的垃圾桶。你自己選擇的資料夾維持不變。",
-      "confirm": "刪除"
-    },
-    "toasts": {
-      "added": "已新增 {name}",
-      "deleted": "帳號已刪除",
-      "saveFailed": "無法儲存變更",
-      "repairFailed": "無法修復共用資料夾",
-      "repaired": "共用資料夾已修復。原本擋住位置的內容都已保留，並在名稱後加上 .codeg-conflict。",
-      "orderFailed": "無法儲存備用順序"
-    }
-  },
   "AgentReadiness": {
     "status": {
-      "ready": "就緒",
+      "ready": "可以使用",
       "checking": "正在檢查…",
       "installing": "正在安裝…",
       "installingProgress": "正在安裝… {progress}%",
@@ -15463,7 +15148,16 @@
       "view": "查看",
       "dismiss": "忽略"
     },
-    "cancelInstall": "取消安裝"
+    "cancelInstall": "取消安裝",
+    "connection": {
+      "none": "還沒有接入方式",
+      "signIn": "登入",
+      "useKey": "使用 API 金鑰",
+      "openSettings": "開啟設定",
+      "recheck": "重新檢查",
+      "unsure": "{name} · 無法確認登入狀態",
+      "fromVariable": "{name} · 來自環境變數 {variable}"
+    }
   },
   "AgentAuth": {
     "title": "登入 {agent}",
@@ -15541,11 +15235,9 @@
     },
     "records": {
       "loading": "正在讀取已儲存的信任記錄…",
-      "loadFailed": "無法讀取帳號：{message}",
-      "accountLoadFailed": "無法讀取這個帳號的信任記錄：{message}",
+      "accountLoadFailed": "無法讀取這個接入方式的信任記錄：{message}",
       "retry": "再試一次",
       "empty": "還沒有已儲存的信任記錄。{agent} 第一次開啟需要信任的資料夾時會詢問你，並把回答存在自己的設定中。",
-      "noNativeStore": "{agent} 本身不會保存信任記錄。",
       "accountEmpty": "沒有已儲存的信任記錄。",
       "subjects": {
         "workspace_trust": "資料夾",
@@ -15566,126 +15258,6 @@
         "failed": "無法撤銷：{message}"
       }
     }
-  },
-  "ConversationMove": {
-    "menuLabel": "移到其他帳號…",
-    "title": "移到其他帳號",
-    "intro": "選擇「{title}」接下來要使用的帳號。",
-    "untitled": "未命名會話",
-    "current": "目前使用 {account}。",
-    "accounts": "帳號",
-    "noAccounts": "沒有其他已啟用的帳號。",
-    "checkAgain": "重新檢查",
-    "cancel": "取消",
-    "move": "移動",
-    "stopAndMove": "停止背景工作並移動",
-    "withdraws": "{count, plural, other {移動會撤回 # 個尚未回應的請求。}}",
-    "pickAgain": "{account} 已無法接手這個會話，請改選其他帳號。",
-    "background": {
-      "stops": "仍在背景執行的工作會被停止：{tasks}"
-    },
-    "plan": {
-      "gone": "這個帳號已無法使用。",
-      "checking": "正在檢查…",
-      "resume_in_group": "完整的歷史記錄會一併帶過去。",
-      "transplant": "完整的歷史記錄會複製一份帶過去。",
-      "unknown": "無法確認能帶過去多少歷史記錄。"
-    },
-    "handoff": {
-      "provider_mismatch": "會開始新的工作階段，並附上這個會話的摘要：這個帳號使用不同的供應商。",
-      "destination_differs": "會開始新的工作階段，並附上這個會話的摘要：這個帳號已有一份不同的歷史記錄。",
-      "history_unreadable": "會開始新的工作階段，並附上這個會話的摘要：這個帳號無法讀取歷史記錄。",
-      "other": "會開始新的工作階段，並附上這個會話的摘要。"
-    },
-    "refusal": {
-      "target_not_ready": "這個帳號尚未就緒，請到智能體設定中檢查。",
-      "different_kind": "這個帳號屬於另一個智能體。",
-      "codeg_transcript": "這個智能體的會話無法在帳號之間移動。",
-      "same_instance": "會話已經在這個帳號上。",
-      "other": "會話無法移到這個帳號。"
-    },
-    "ineligible": {
-      "turn_running": "智能體仍在工作，請先停止它或等它完成。",
-      "pending_requests": "智能體正在等你回答，請先回答。",
-      "background_work": "仍有工作在背景執行：{tasks}",
-      "delegated_child": "這個會話是由另一個會話發起的，因此會留在原本的帳號上。",
-      "pinned": "這個會話已設為留在原本的帳號上。",
-      "archived": "這個會話已刪除。",
-      "other": "這個會話目前無法移動。"
-    },
-    "stay": {
-      "hint": "{account} 達到用量上限時，這個會話不會切換到其他帳號。手動移動會話會關閉此項。",
-      "failed": "無法讀取或變更此設定：{message}"
-    },
-    "error": {
-      "stale": "會話在這段期間有了新進展，請再試一次。",
-      "failed": "移動失敗：{message}"
-    },
-    "toast": {
-      "moved": "會話現在使用 {account}",
-      "pending": "你的下一則訊息會在 {account} 上繼續",
-      "stopped": "已停止：{tasks}",
-      "withdrawn": "{count, plural, other {已撤回 # 個請求}}"
-    }
-  },
-  "UsageLimitRelay": {
-    "cardLabel": "用量上限",
-    "hit": {
-      "five_hour": "{account} 已達 5 小時上限",
-      "weekly": "{account} 已達每週上限",
-      "monthly": "{account} 已達每月上限",
-      "other": "{account} 已達用量上限",
-      "credits": "{account} 的點數已用完",
-      "not_entitled": "{account} 的方案不包含此項目"
-    },
-    "hitModel": {
-      "five_hour": "{account} 的 {model} 已達 5 小時上限",
-      "weekly": "{account} 的 {model} 已達每週上限",
-      "monthly": "{account} 的 {model} 已達每月上限",
-      "other": "{account} 的 {model} 已達用量上限",
-      "credits": "{account} 的 {model} 點數已用完",
-      "not_entitled": "{account} 的方案不包含 {model}"
-    },
-    "hitResets": "{hit}（{time} 重置）",
-    "switchAndContinue": "切換到 {account} 並繼續",
-    "continuing": "正在切換帳號…",
-    "otherAccounts": "其他帳號…",
-    "stay": "留在這個帳號",
-    "noneReady": "目前沒有其他帳號可以接手這個會話。",
-    "gone": "會話之後已有新進展，無法再從這裡繼續這一回合。",
-    "pending": "你的下一則訊息會在 {account} 上繼續，並附上這個會話的摘要。",
-    "switched": "{hit}。這個會話改在 {to} 上繼續。",
-    "switchedModel": "{hit}。這個會話改在 {to} 上使用 {model} 繼續。",
-    "notSwitched": {
-      "allExhaustedReset": "未切換帳號：所有帳號都已達用量上限，最早於 {time} 重置。",
-      "noModelNamed": "未切換帳號：沒有其他帳號提供 {model}。",
-      "maxTriesCount": "未再切換帳號：嘗試 {tries} 次後已停止。",
-      "moveFailedError": "未切換帳號：移動失敗：{error}",
-      "reason": {
-        "no_backup": "未切換帳號：沒有設定其他備用帳號。",
-        "all_exhausted": "未切換帳號：所有帳號都已達用量上限。",
-        "sign_in_needed": "未切換帳號：另一個帳號需要登入。",
-        "no_model": "未切換帳號：沒有其他帳號提供這個模型。",
-        "max_tries": "未再切換帳號：嘗試次數過多。",
-        "move_failed": "未切換帳號：無法移到另一個帳號。",
-        "pinned": "未切換帳號：這個會話已設為留在原本的帳號上。",
-        "archived": "未切換帳號：這個會話已刪除。",
-        "unconfirmed": "未切換帳號：無法確定智能體是否收到你的上一則訊息，而同一則訊息絕不會傳送兩次。",
-        "other": "未切換帳號：發生問題。"
-      }
-    },
-    "moving": "正在將這個會話移到 {to}…",
-    "parked": "{hit}。正在等待重置。",
-    "parkedUntil": "{hit}。正在等待重置，直到 {time}。",
-    "historyUnreadable": {
-      "text": "{account} 無法讀取這個會話的歷史記錄。你可以在該帳號上開始新的工作階段並附上摘要，或將會話移到其他帳號。",
-      "freshReady": "{account} 無法讀取這個會話的歷史記錄。該帳號上已準備好新的工作階段：重新傳送你的訊息即可開始，並會附上這個會話的摘要。",
-      "startFresh": "在此開始新的工作階段",
-      "starting": "正在開始新的工作階段…",
-      "ready": "新的工作階段已準備好，會從你的下一則訊息開始，並附上這個會話的摘要。",
-      "gone": "會話之後已有新進展，無法再從這裡開始新的工作階段。"
-    },
-    "dontWait": "不等了"
   },
   "AgentRequests": {
     "decline": "拒絕",
@@ -15822,19 +15394,7 @@
       "lastInstallLog": "上次的安裝日誌"
     }
   },
-  "AgentInstancePicker": {
-    "label": "帳號",
-    "hint": "要用這個智能體的哪個帳號執行。",
-    "removed": "已移除的帳號"
-  },
   "ChatTranscript": {
-    "instance": "{agent}（{slug}）",
-    "segmentBoundary": {
-      "manual": "已從 {from} 移到 {to}",
-      "usageLimit": "{from} 已達用量上限，已在 {to} 上繼續",
-      "instanceRemoved": "{from} 已移除，已在 {to} 上繼續",
-      "fresh": "已在 {to} 上開始新的工作階段，並附上到目前為止的會話摘要"
-    },
     "continuation": "從中斷處繼續",
     "notice": {
       "requests_withdrawn": "{count, plural, other {已撤回 # 個請求}}",
@@ -15843,7 +15403,30 @@
       "background_work_stopped": "已停止背景工作：{tasks}",
       "folder_config_skipped": "已略過資料夾設定：{path}",
       "shared_folder_repaired": "已修復共用資料夾：{moved}",
-      "request_declined": "{agent} 請求了此版本 Codeg 不支援的功能（{name}），已拒絕。更新 Codeg 也許能解決。"
+      "request_declined": "{agent} 請求了此版本 Codeg 不支援的功能（{name}），已拒絕。更新 Codeg 也許能解決。",
+      "not_switched": "無法換到 {name}，會話留在原來的接入方式上：{error}"
+    },
+    "segmentBoundary": {
+      "now": "已換到 <to>{name}</to>",
+      "switched": "{why}，已換到 <to>{name}</to>",
+      "wentBack": "<to>{name}</to> 又能用了，已換回來",
+      "sourceChanged": "<to>{name}</to> 換了帳號或供應商",
+      "historyRefused": "<to>{name}</to> 讀不了原來的會話",
+      "billing": "（{billing}）",
+      "out": {
+        "five_hour": "{name} 5 小時額度用完",
+        "weekly": "{name} 每週額度用完",
+        "monthly": "{name} 每月額度用完",
+        "usage_limit": "{name} 額度用完",
+        "no_balance": "{name} 餘額不足",
+        "signed_out": "{name} 登入已失效",
+        "key_refused": "{name} 金鑰無效",
+        "service_down": "{name} 連不上",
+        "turned_off": "{name} 已關閉",
+        "removed": "{name} 已移除",
+        "not_in_this_folder": "此資料夾不使用 {name}",
+        "other": "{name} 無法使用"
+      }
     }
   },
   "Voice": {
@@ -15927,7 +15510,7 @@
       "now_cloud": "語音辨識已改為雲端，這段錄音沒有傳送。重試會將它傳送到雲端。",
       "audio_incomplete": "有一部分錄音沒有送達，請重試。",
       "audio_too_long": "錄音太長。",
-      "unauthorized": "供應商不接受這個 API Key。",
+      "unauthorized": "供應商不接受這個 API 金鑰。",
       "forbidden": "供應商拒絕了請求：額度已用完，或這個 Key 無權使用該模型。",
       "cloud_not_found": "供應商沒有這個位址或模型。",
       "rate_limited": "供應商收到的請求過多，請稍後重試。",
@@ -16072,5 +15655,493 @@
       "took": "{seconds} 秒",
       "nothing": "沒有辨識出內容。"
     }
+  },
+  "Sources": {
+    "label": {
+      "own": "自己的設定",
+      "key": "API 金鑰 …{hint}",
+      "login": "{agent} 帳號",
+      "anyKey": "API 金鑰"
+    },
+    "status": {
+      "ready": "可以使用",
+      "off": "已關閉",
+      "signed_out": "需要登入",
+      "no_key": "沒有金鑰",
+      "used_up": "已用完",
+      "used_up_until": "已用完，{time} 重置",
+      "needs_repair": "共用資料夾需要修復",
+      "checking": "正在檢查…",
+      "unknown": "無法確認登入狀態",
+      "no_address": "供應商沒有它能用的位址"
+    },
+    "picker": {
+      "label": "接入方式",
+      "hint": "固定用某一個，或按智能體的規則自動選。",
+      "automatic": "按規則自動選",
+      "off": "已關閉",
+      "removed": "已移除"
+    },
+    "color": {
+      "none": "無顏色"
+    }
+  },
+  "SourceSettings": {
+    "title": "接入方式",
+    "description": "{agent} 用誰的額度執行",
+    "addButton": "新增接入方式",
+    "loading": "正在讀取接入方式…",
+    "loadFailed": "無法讀取接入方式：{error}",
+    "empty": {
+      "title": "{agent} 還沒有接入方式",
+      "hint": "選一個就能開始。",
+      "hintKept": "選一個就能開始。以前的會話都還在，接好後可以繼續。"
+    },
+    "upgrade": {
+      "moved": "帳號、自訂介面和模型供應商現在都在「接入方式」裡。",
+      "same": "你原來用的是 {from}，已經帶過來，用法不變。",
+      "renamed": "你原來用的是 {from}，已經帶過來，現在叫「{to}」，用法不變。",
+      "seen": "知道了"
+    },
+    "row": {
+      "drag": "拖曳以重新排序",
+      "dragOne": "移動 {name}：拖曳，或按上下方向鍵",
+      "inTerminal": "和終端機共用",
+      "autoUse": "自動使用",
+      "autoUseHint": "關掉後，只有你點它才會用",
+      "autoUseOne": "自動使用 {name}"
+    },
+    "actions": {
+      "repair": "修復",
+      "signIn": "登入",
+      "recheck": "重新檢查"
+    },
+    "line": {
+      "windowLeft": "{window} 剩 {percent}%",
+      "metered": "按量付費",
+      "plan": "套餐",
+      "balance": "餘額 {amount}"
+    },
+    "preview": {
+      "starts": "現在開新會話會用：<b>{name}</b><mut>（{why}）</mut>",
+      "asks": "{names}沒有開「自動使用」，開新會話時會讓你選。",
+      "separator": "、",
+      "all_off": "都已關閉，啟用一個才能開新會話。",
+      "none": "現在沒有能用的，開新會話時會讓你選。",
+      "why": {
+        "only": "只有這一個",
+        "in_order": "清單裡第一個能用的",
+        "last_used": "上次用的",
+        "most_left": "剩餘額度最多",
+        "soonest_reset": "額度最早重置",
+        "take_turns": "最久沒用來開新會話"
+      },
+      "usedUp": "用完後：{then}",
+      "noMoney": "餘額用完後：{then}",
+      "then": {
+        "switch": "自動換到 {name}",
+        "ask": "問你要不要換到 {name}",
+        "wait": "等它重置，再自動繼續",
+        "waitUntil": "等 {time} 重置，再自動繼續",
+        "nothing_else": "沒有別的可換",
+        "no_reset": "問你怎麼辦",
+        "stop": "停下"
+      }
+    },
+    "rules": {
+      "newSession": "新會話用哪個",
+      "noQuota": "這裡的接入方式都讀不到剩餘額度，所以不能按剩餘多少或重置早晚來選。",
+      "new_session": {
+        "in_order": "按順序，用第一個能用的",
+        "last_used": "沿用上次用的",
+        "most_left": "剩餘多的",
+        "soonest_reset": "快重置的",
+        "take_turns": "輪流"
+      },
+      "whenOut": "用到一半不能用了",
+      "whenOutHint": "額度用完、餘額不足、登入失效、服務連不上，都算。",
+      "when_out": {
+        "ask": "先問我",
+        "switch_in_order": "自動換，按順序",
+        "switch_most_left": "自動換，剩餘多的",
+        "wait_for_reset": "等重置後繼續",
+        "stop": "停下"
+      },
+      "onceBack": "原來的恢復後",
+      "once_back": {
+        "stay": "留在目前的",
+        "go_back": "下一則訊息換回去"
+      },
+      "background": "子智能體和背景工作",
+      "backgroundAsNew": "和新會話一樣",
+      "backgroundAsParent": "沿用父會話的",
+      "backgroundFixed": "固定：{name}",
+      "keepForMe": "給我留",
+      "keepForMeHint": "剩餘額度低於這個數時，背景工作就不用它，留給你自己。",
+      "noQuotaKeep": "這裡的接入方式都讀不到剩餘額度，無法保留。",
+      "keepNothing": "不留",
+      "backgroundFixedOff": "固定：{name}（已關閉）"
+    },
+    "model": {
+      "search": "搜尋，或輸入模型 ID",
+      "use": "使用「{model}」",
+      "reading": "正在讀取它的模型…",
+      "readFailed": "無法讀取它的模型：{error}"
+    },
+    "ways": {
+      "found": "用 {name}",
+      "foundInVariable": "來自環境變數 {variable}，直接用",
+      "foundKey": "終端機裡已經設定好，直接用",
+      "foundLogin": "終端機裡已經登入，直接用",
+      "login": "登入 {agent} 帳號",
+      "loginAnother": "登入另一個帳號",
+      "loginHint": "用 {agent} 的套餐額度",
+      "provider": {
+        "title": "使用 API 金鑰",
+        "hint": "智譜、DeepSeek、OpenRouter，或自己填位址",
+        "hintBeside": "選已有的模型供應商，或新建一個"
+      },
+      "vendor_key": {
+        "title": "使用 API 金鑰",
+        "hint": "{agent} 自家的金鑰"
+      },
+      "built_in": {
+        "title": "用 {agent} 自己的供應商",
+        "hint": "選一個在 {agent} 裡已經連上的"
+      }
+    },
+    "key": {
+      "key": "API 金鑰",
+      "keep": "{key} · 留空表示不變更",
+      "region": {
+        "title": "區域",
+        "unset": "海外版",
+        "internal": "中國版",
+        "ioa": "iOA"
+      },
+      "address": "服務位址（選填）",
+      "add": "新增"
+    },
+    "login": {
+      "name": "名稱",
+      "namePlaceholder": "選填，不填就用帳號名稱",
+      "inBrowser": "點「登入」後在瀏覽器裡完成；在手機或別的電腦上開啟時，會給一個連結和授權碼。",
+      "inTerminal": "點「登入」後會在這裡開啟終端機，並執行好登入命令。",
+      "alsoTerminal": "終端機裡的 {agent} 也會一起登入。",
+      "nothingLeft": "沒登入完就關掉，不會留下任何東西。",
+      "advanced": "進階選項",
+      "history": "會話歷史",
+      "historyOwn": "單獨一份",
+      "historyShared": "和 {name} 共用",
+      "folder": "資料夾",
+      "folderPlaceholder": "留空則建立新資料夾",
+      "signIn": "登入"
+    },
+    "provider": {
+      "loading": "正在讀取模型供應商…",
+      "kept": "會存成一個模型供應商，以後在「模型供應商」裡改。",
+      "model": "模型",
+      "modelNeeded": "這裡沒有 {agent} 自己的模型，要選一個給它用。",
+      "modelOptional": "留空時，{agent} 用自己的模型名稱。",
+      "alsoFor": "也用於",
+      "add": "新增",
+      "modelUnread": "可以自己填模型，也可以不填直接繼續。"
+    },
+    "builtIn": {
+      "loading": "正在向 {agent} 查詢它的供應商…",
+      "none": "{agent} 沒有連上其他供應商。",
+      "slow": "可能要等半分鐘。",
+      "retry": "重試"
+    },
+    "add": {
+      "title": "用什麼來執行 {agent}？",
+      "back": "返回",
+      "cancel": "取消",
+      "ready": "接好了，可以開始用",
+      "added": "已新增「{name}」",
+      "checking": "正在檢查登入狀態…",
+      "unsureTitle": "登入完成了嗎？",
+      "unsureHint": "無法確認登入狀態。如果你已經登入好了，就保留它。",
+      "unsureDrop": "不新增",
+      "unsureKeep": "已登入，保留",
+      "sameTitle": "「{name}」就是這個帳號",
+      "sameHint": "它已經在清單裡了。只有這個帳號有不止一個套餐時，才需要再加一條。",
+      "sameKeep": "仍然新增",
+      "sameDrop": "不重複新增",
+      "done": "完成",
+      "questionTitle": "「{name}」已新增",
+      "question": "其他的用不了時，可以自動用它嗎？",
+      "questionModel": "其他的用不了時，可以自動用它（{model}）嗎？",
+      "questionHint": "新會話和背景工作也一樣。以後可以在清單裡改。",
+      "askMe": "每次先問我",
+      "yes": "可以",
+      "setToSwitch": "已設為：用完自動換，按順序",
+      "questionFor": "另一個用不了時，可以自動用它嗎？它現在是下面智慧體的第二個接入方式：",
+      "questionForHint": "新會話和背景工作也一樣。以後可以在各智慧體的頁面裡改。"
+    },
+    "remove": {
+      "title": "移除「{name}」？",
+      "checking": "正在檢查哪些地方在用它…",
+      "conversations": "用它的 {count} 個會話都會保留，繼續時再選一個接入方式。",
+      "terminalStays": "終端機裡的登入和設定不受影響。",
+      "providerStays": "模型供應商本身還在。",
+      "builtInStays": "{agent} 自己的連接還在。",
+      "sharedBy": "{names}還在用它的資料夾，所以資料夾和登入都會留著。",
+      "fixed": "這些固定用它，移除後改回按規則選：{names}",
+      "last": "這是最後一個。",
+      "lastHint": "移除後 {agent} 不能開始新會話，用 {agent} 的自動化會停下並通知你。",
+      "signOut": "同時登出",
+      "cancel": "取消",
+      "confirm": "移除",
+      "done": "已移除「{name}」",
+      "ownToo": "終端機裡用的是同一個，所以 {agent} 自己的設定也會一起從清單移除。",
+      "retry": "重試"
+    },
+    "detail": {
+      "ownNote": "在終端機裡（或用 cc-switch）換了帳號或位址，這一條跟著變。",
+      "name": "名稱",
+      "color": "顏色",
+      "save": "儲存",
+      "edit": "編輯",
+      "foundIn": "來自",
+      "variable": "環境變數",
+      "signIn": "登入",
+      "signInTitle": "登入",
+      "signedIn": "已登入",
+      "signedInAs": "已登入 {account}",
+      "signedOut": "還沒登入，或登入已失效",
+      "signInUnknown": "無法確認登入狀態，可以直接試試。",
+      "signInChecking": "正在檢查…",
+      "signInAgain": "重新登入",
+      "recheck": "重新檢查",
+      "signOut": "登出",
+      "quota": "額度",
+      "provider": "模型供應商",
+      "editProvider": "編輯供應商",
+      "format": "介面格式",
+      "modelTable": "模型對應表",
+      "modelTableEmpty": "用智能體自己的模型名稱",
+      "defaultModel": "新會話預設模型",
+      "followAgent": "跟隨智能體預設",
+      "fallbackModel": "沒有同一模型時用",
+      "fallbackModelHint": "會話自動換到這一條時用。",
+      "noFallback": "不換到這裡",
+      "ownModelsHint": "{agent} 用自己的設定時使用哪些模型",
+      "otherWays": "其他方式",
+      "otherWaysHint": "寫在 {agent} 自己的設定裡",
+      "advanced": "進階",
+      "folder": "資料夾",
+      "id": "ID",
+      "env": "環境變數",
+      "envHint": "每行一個 NAME=value，會加到智能體自己的變數之上。",
+      "envLoading": "正在讀取變數…",
+      "envLoadFailed": "無法讀取已儲存的內容：{error}",
+      "envBadLines": "這幾行不是 NAME=value：{lines}",
+      "saveAsProvider": "存成模型供應商",
+      "repair": "修復共用資料夾",
+      "turnOff": "關閉",
+      "turnOn": "啟用",
+      "remove": "移除",
+      "useInTerminal": "讓終端機也用它"
+    },
+    "models": {
+      "title": "模型對應表",
+      "description": "「{name}」的哪些模型用在哪裡。留空的由智能體自己決定。",
+      "model": "模型",
+      "save": "儲存",
+      "cancel": "取消"
+    },
+    "toasts": {
+      "addFailed": "無法新增",
+      "saveFailed": "無法儲存變更",
+      "orderFailed": "無法儲存順序",
+      "recheckFailed": "無法檢查登入狀態",
+      "signOutFailed": "無法登出",
+      "repairFailed": "無法修復共用資料夾",
+      "repaired": "共用資料夾已修復。原本擋住位置的內容都已保留，並在名稱後加上 .codeg-conflict。",
+      "savedAsProvider": "已存進「模型供應商」，其他智能體也能用；這一條不變"
+    },
+    "terminal": {
+      "title": "讓終端機也用「{name}」？",
+      "checking": "正在查看終端機現在用的是什麼…",
+      "fromTo": "終端機現在用的是 {from}，會改成 {to}。",
+      "to": "終端機會改用 {to}。",
+      "written": "會把它的位址、金鑰和模型寫進：",
+      "takenOut": "會去掉這裡面的位址和金鑰，改用登入的帳號：",
+      "copies": "裡面會蓋過它的設定也會去掉，其他內容不變。Codeg 會把改之前的留一份備份。",
+      "ownLeaves": "「{name}」會從清單移除，因為之後終端機用的就是這一條。",
+      "keep": {
+        "as_provider": "想留著它，先把它存成模型供應商。",
+        "add_again": "那裡的登入還在，之後可以在「{add}」裡再加回來。"
+      },
+      "once": "只改這一次。想換回去，在另一條接入方式上再點一次。",
+      "cancel": "取消",
+      "retry": "重試",
+      "done": "終端機裡也改用「{name}」了"
+    }
+  },
+  "SourceMenu": {
+    "left": "剩 {percent}%",
+    "carried": {
+      "native": "接著原會話",
+      "full": "帶上完整對話",
+      "recent": "只帶最近內容"
+    },
+    "switchModel": "換成 {model}",
+    "askModel": "要選一個模型",
+    "fromNext": "下一則訊息起生效",
+    "keep": "使用中，點一下就不換了",
+    "stays": "這個會話不自動換",
+    "staysFailed": "無法變更這項設定",
+    "manage": "管理接入方式…",
+    "unread": "無法確認換過去會怎樣：{error}",
+    "out": {
+      "no_balance": "餘額不足",
+      "key_refused": "金鑰無效",
+      "service_down": "暫時連不上",
+      "not_in_this_folder": "此資料夾不使用",
+      "other": "暫時不能用"
+    },
+    "why": {
+      "in_order": "Codeg 按清單順序選的",
+      "last_used": "Codeg 選了上次用的",
+      "most_left": "Codeg 按剩餘額度選的",
+      "soonest_reset": "Codeg 按重設時間選的",
+      "take_turns": "Codeg 輪流選的",
+      "fixed": "已設定固定用它",
+      "as_parent": "和發起它的會話一樣",
+      "switched": "{from} 無法使用時，Codeg 換到了這裡",
+      "went_back": "可以用之後，Codeg 換了回來"
+    },
+    "switching": "正在換到 {name}…",
+    "failed": "無法換到 {name}",
+    "model": {
+      "title": "在 {name} 上用哪個模型？",
+      "description": "它沒有這個會話目前的模型。選好後會記在 {name} 上，下次不再問。"
+    },
+    "busy": {
+      "title": "停掉背景工作？",
+      "description": "換到 {name} 會停掉仍在執行的：{tasks}",
+      "stop": "停掉並更換",
+      "cancel": "取消"
+    }
+  },
+  "StopCard": {
+    "limit": {
+      "five_hour": "{name} 的 5 小時額度用完了",
+      "weekly": "{name} 的每週額度用完了",
+      "monthly": "{name} 的每月額度用完了",
+      "model": "{name} 的 {model} 額度用完了",
+      "any": "{name} 的額度用完了"
+    },
+    "title": {
+      "no_balance": "{name} 餘額不足",
+      "signed_out": "{name} 需要重新登入",
+      "key_refused": "{name} 不接受這個金鑰",
+      "service_down": "{name} 暫時連不上",
+      "removed": "這個會話用的「{name}」已移除",
+      "turned_off": "這個會話用的「{name}」已關閉",
+      "not_in_this_folder": "此資料夾不使用「{name}」",
+      "other": "{name} 現在無法使用"
+    },
+    "detail": {
+      "resets": "{time} 重設，還有 {left}",
+      "over": "應該已經重設了",
+      "tasksFirst": "會先等 {count} 個背景任務做完再換"
+    },
+    "left": {
+      "days": "{days} 天",
+      "hoursMinutes": "{hours} 小時 {minutes} 分鐘",
+      "hours": "{hours} 小時",
+      "minutes": "{minutes} 分鐘"
+    },
+    "switch": {
+      "plain": "換到 {name} 繼續",
+      "model": "換到 {name} 繼續（用 {model}）",
+      "all": "換到 {name} 繼續，共 {count} 個會話",
+      "allPaid": "換到 {name} 繼續，共 {count} 個會話（按量付費）"
+    },
+    "use": {
+      "plain": "用 {name} 繼續",
+      "model": "用 {name} 繼續（用 {model}）"
+    },
+    "wait": "等到 {time} 自動繼續",
+    "retry": "重試",
+    "toppedUp": "我已儲值，重試",
+    "signIn": "重新登入",
+    "changeKey": "修改金鑰",
+    "turnOn": "重新啟用",
+    "folder": "選擇此資料夾用哪些",
+    "other": "其他",
+    "add": "新增接入方式",
+    "dismiss": "不繼續了",
+    "alsoOthers": "另外 {count} 個停在這裡的會話也這樣處理",
+    "remember": "以後都這樣",
+    "waiting": {
+      "title": "{time} 自動繼續",
+      "hint": "關掉 Codeg 或電腦睡眠也不會丟",
+      "checking": "正在確認能不能繼續…",
+      "cancel": "取消"
+    },
+    "instead": {
+      "plain": "改用 {name}",
+      "model": "改用 {name}（用 {model}）",
+      "any": "改用其他接入方式"
+    },
+    "taken": {
+      "goingOn": "正在繼續…",
+      "working": "請稍候…",
+      "switching": "正在換到 {name}…",
+      "afterTasks": "等 {count} 個背景任務做完後換到 {name}",
+      "now": "現在就換，停掉它們"
+    },
+    "saved": {
+      "wait": "已儲存：以後用完都等重設後繼續",
+      "switch": "已儲存：以後用完自動換",
+      "switchAuto": "已儲存：以後用完自動換，{name} 的自動使用也開啟了"
+    },
+    "others": {
+      "switched": "另外 {count} 個會話也換到 {name}",
+      "waiting": "另外 {count} 個會話也會等到重設後繼續",
+      "goingOn": "另外 {count} 個會話也在繼續",
+      "left": "另外 {count} 個會話沒能繼續，開啟它們可以看到原因"
+    },
+    "answeredElsewhere": "已經在別處處理過了",
+    "key": {
+      "title": "修改 {name} 的金鑰",
+      "hint": "取代現在的金鑰，儲存後會話接著繼續。",
+      "cancel": "取消",
+      "save": "儲存並繼續"
+    },
+    "notice": {
+      "named": "{what}，等你選擇怎麼繼續",
+      "hidden": "有個會話停下來了，等你選擇怎麼繼續"
+    }
+  },
+  "SourceNeeded": {
+    "none": "{agent} 還沒有接入方式",
+    "gone": {
+      "removed": "「{name}」已移除",
+      "turned_off": "「{name}」已關閉",
+      "not_in_this_folder": "此資料夾不使用「{name}」",
+      "other": "「{name}」現在無法使用"
+    },
+    "ask": "{name} 沒有開啟自動使用",
+    "askWhich": "這些都沒有開啟自動使用，這次用哪個？",
+    "useOnce": "這次用它",
+    "useAlways": "以後都用它",
+    "allOff": "{agent} 的接入方式都已關閉",
+    "turnOnAgain": "重新啟用 {name}",
+    "signedOut": "{agent} 需要重新登入",
+    "signInTo": "登入 {name}",
+    "allOut": "{agent} 的接入方式額度都用完了",
+    "allOutUntil": "{name} 最早恢復：{time}",
+    "useAnyway": "仍然用 {name}",
+    "notInThisFolder": "此資料夾沒有可用的 {agent} 接入方式",
+    "unusable": "{agent} 現在沒有可用的接入方式",
+    "manage": "管理接入方式",
+    "thenSent": "選好後，這則訊息會自動傳送",
+    "sending": "接好了，連上後就傳送這則訊息",
+    "dontSend": "先不傳送"
   }
 }

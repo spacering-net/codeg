@@ -37,6 +37,7 @@ use crate::db::entities::personal_agent::{self as agent, BotKind};
 use crate::db::error::DbError;
 use crate::models::agent::AgentType;
 use crate::models::personal_agent::{TimelineCursor, TimelineRow, TurnAt};
+use crate::models::AgentPick;
 use codeg_protocol::agent::AgentInstanceId;
 
 /// Rows a range read (`since_id`) returns at most.
@@ -90,8 +91,8 @@ pub async fn list_bots(conn: &DatabaseConnection) -> Result<Vec<agent::Model>, D
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentColumns {
     pub agent_type: String,
-    /// The instance of `agent_type` it runs on (`<agent_type>@<slug>`);
-    /// `None` for the default instance.
+    /// The source of `agent_type` fixed for it (`<agent_type>@<slug>`, or the
+    /// bare `agent_type` for the agent's own settings); `None` = by the rules.
     pub agent_instance: Option<String>,
     pub agent_options_json: String,
     pub label_snapshot_json: String,
@@ -101,7 +102,7 @@ impl AgentColumns {
     pub fn of(config: &crate::models::AssistantAgentConfig) -> Self {
         Self {
             agent_type: config.agent_type.as_wire().into_owned(),
-            agent_instance: config.instance_column(),
+            agent_instance: config.pick().instance_column(),
             agent_options_json: serde_json::to_string(&config.agent_options)
                 .unwrap_or_else(|_| "{}".into()),
             label_snapshot_json: serde_json::to_string(&config.label_snapshot)
@@ -110,9 +111,10 @@ impl AgentColumns {
     }
 }
 
-/// The instance a row's agent runs on: `column` when it names an instance of
-/// `agent_type`, else `agent_type`'s default (NULL, and every row from before
-/// instances). `None` when `agent_type` is no agent codeg knows.
+/// The source something already started runs on (a session segment, a
+/// conversation): `column` when it names one of `agent_type`, else the agent's
+/// own settings. `None` when `agent_type` is no agent codeg knows. What a thing
+/// is *set* to run on is an [`AgentPick`].
 pub fn stored_instance(agent_type: &str, column: Option<&str>) -> Option<AgentInstanceId> {
     let kind = AgentType::from_wire(agent_type)?;
     Some(
@@ -123,15 +125,10 @@ pub fn stored_instance(agent_type: &str, column: Option<&str>) -> Option<AgentIn
     )
 }
 
-/// The instance an assistant's brain runs on; `None` with no brain yet.
-pub fn brain_instance(row: &agent::Model) -> Option<AgentInstanceId> {
-    stored_instance(row.agent_type.as_deref()?, row.agent_instance.as_deref())
-}
-
-/// The instance an assistant's work runs on; `None` when its agent is none
-/// codeg knows.
-pub fn work_instance(row: &agent::Model) -> Option<AgentInstanceId> {
-    stored_instance(&row.work_agent_type, row.work_agent_instance.as_deref())
+/// What an assistant's work runs on; `None` when its agent is none codeg
+/// knows.
+pub fn work_pick(row: &agent::Model) -> Option<AgentPick> {
+    AgentPick::of_columns(&row.work_agent_type, row.work_agent_instance.as_deref())
 }
 
 /// The instance a session segment ran on.
@@ -601,9 +598,9 @@ pub async fn import_workers(
         let instructions = Some(row.instructions).filter(|i| !i.trim().is_empty());
         match matched.get(&i) {
             Some(existing) => {
-                // A package carries no account (they are this machine's): one
-                // still on the agent it names keeps the account it has here,
-                // one moved to another agent is on that one's default.
+                // A package names no source (they are this machine's): one
+                // still on the agent it names keeps the source fixed for it
+                // here, one moved to another agent is by the rules.
                 let work_instance = row.work.agent_instance.clone().or_else(|| {
                     (existing.work_agent_type == row.work.agent_type)
                         .then(|| existing.work_agent_instance.clone())
@@ -1014,10 +1011,9 @@ pub async fn list_segments(
 }
 
 /// Start a new segment. The caller has ended the previous one. `agent` is
-/// the agent it runs on as an instance id — `kind` (its default instance,
-/// every agent slug as stored before instances) or `kind@slug` — stored as
-/// `agent_type` = the kind and `agent_instance` = the id, NULL for a default
-/// one. A value that is no instance id is stored as given.
+/// the source it runs on, as an instance id: stored as `agent_type` = the kind
+/// and `agent_instance` = the id, NULL for the agent's own settings
+/// ([`stored_instance`]). A value that is no instance id is stored as given.
 pub async fn create_segment(
     conn: &DatabaseConnection,
     bot: i32,
@@ -1117,6 +1113,22 @@ pub async fn set_segment_session(
         update = update.col_expr(segment::Column::AgentSessionId, Expr::value(sid));
     }
     update.exec(conn).await?;
+    Ok(())
+}
+
+/// The source a segment's session starts on, when it isn't the one the segment
+/// was made on: its first try there never got as far as a session.
+pub async fn set_segment_source(
+    conn: &DatabaseConnection,
+    id: i32,
+    instance: &AgentInstanceId,
+) -> Result<(), DbError> {
+    let named = (!instance.is_default()).then(|| instance.to_string());
+    segment::Entity::update_many()
+        .col_expr(segment::Column::AgentInstance, Expr::value(named))
+        .filter(segment::Column::Id.eq(id))
+        .exec(conn)
+        .await?;
     Ok(())
 }
 
@@ -6507,7 +6519,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_old_row_reads_as_the_default_instances() {
+    async fn an_assistant_without_a_source_is_by_the_rules() {
         let db = fresh_in_memory_db().await;
         let row = worker(
             &db.conn,
@@ -6517,40 +6529,39 @@ mod tests {
         .await;
         assert_eq!(row.agent_instance, None);
         assert_eq!(row.work_agent_instance, None);
-        assert_eq!(brain_instance(&row), Some(id("claude_code")));
-        assert_eq!(work_instance(&row), Some(id("codex")));
-        // No brain yet: no instance either.
-        let brainless = agent::Model {
-            agent_type: None,
-            ..row.clone()
-        };
-        assert_eq!(brain_instance(&brainless), None);
-        // A column naming another agent's account is not run on.
+        assert_eq!(work_pick(&row), Some(AgentPick::by_rules(AgentType::Codex)));
+        // A column naming another agent's source is not run on.
         let crossed = agent::Model {
             work_agent_instance: Some("claude_code@work".to_string()),
             ..row
         };
-        assert_eq!(work_instance(&crossed), Some(id("codex")));
+        assert_eq!(
+            work_pick(&crossed),
+            Some(AgentPick::by_rules(AgentType::Codex))
+        );
     }
 
+    /// The bare kind is fixed to the agent's own settings: stored, and never
+    /// read back as by the rules.
     #[tokio::test]
-    async fn added_instances_are_written_and_read_back() {
+    async fn fixed_sources_are_written_and_read_back() {
         let db = fresh_in_memory_db().await;
         let row = worker(
             &db.conn,
             config(AgentType::ClaudeCode, Some("claude_code@team")),
-            config(AgentType::Codex, Some("codex@work")),
+            config(AgentType::Codex, Some("codex")),
         )
         .await;
         assert_eq!(row.agent_type.as_deref(), Some("claude_code"));
         assert_eq!(row.agent_instance.as_deref(), Some("claude_code@team"));
         assert_eq!(row.work_agent_type, "codex");
-        assert_eq!(row.work_agent_instance.as_deref(), Some("codex@work"));
-        assert_eq!(brain_instance(&row), Some(id("claude_code@team")));
-        assert_eq!(work_instance(&row), Some(id("codex@work")));
+        assert_eq!(row.work_agent_instance.as_deref(), Some("codex"));
+        assert_eq!(
+            work_pick(&row).and_then(|pick| pick.fixed),
+            Some(id("codex"))
+        );
 
-        // A save moves both; a brain copied to one without one brings its
-        // instance along.
+        // A save moves both, also back to the rules.
         let saved = save_bot(
             &db.conn,
             row.id,
@@ -6559,46 +6570,14 @@ mod tests {
                     AgentType::Codex,
                     Some("codex@personal"),
                 ))),
-                work: Some(AgentColumns::of(&config(
-                    AgentType::ClaudeCode,
-                    Some("claude_code@team"),
-                ))),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(brain_instance(&saved), Some(id("codex@personal")));
-        assert_eq!(work_instance(&saved), Some(id("claude_code@team")));
-    }
-
-    #[tokio::test]
-    async fn a_default_instance_is_written_as_null() {
-        let db = fresh_in_memory_db().await;
-        let row = worker(
-            &db.conn,
-            config(AgentType::ClaudeCode, Some("claude_code@team")),
-            config(AgentType::Codex, Some("codex@work")),
-        )
-        .await;
-        let saved = save_bot(
-            &db.conn,
-            row.id,
-            AgentWrite {
-                // The default id named outright is the NULL column too.
-                brain: Some(AgentColumns::of(&config(
-                    AgentType::ClaudeCode,
-                    Some("claude_code"),
-                ))),
                 work: Some(AgentColumns::of(&config(AgentType::Codex, None))),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
-        assert_eq!(saved.agent_instance, None);
+        assert_eq!(saved.agent_instance.as_deref(), Some("codex@personal"));
         assert_eq!(saved.work_agent_instance, None);
-        assert_eq!(brain_instance(&saved), Some(id("claude_code")));
     }
 
     #[tokio::test]

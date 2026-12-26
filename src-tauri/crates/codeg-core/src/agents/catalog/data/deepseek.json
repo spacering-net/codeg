@@ -7,7 +7,7 @@
   ],
   "tested_version": "0.15.0",
   "home_vars": [["DSH_HOME"], ["DEEPSEEK_ACP_SESSIONS_ROOT", "DSH_HOME"]],
-  "account_modes": ["separate_folder", "preset"],
+  "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],
   "login": { "args": ["--setup"] },
   "static_caps": {
@@ -29,9 +29,7 @@
     "out_of_turn_activity": false
   },
   "settings_sections": [
-    "overview",
-    "accounts",
-    "model_provider",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

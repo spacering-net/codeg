@@ -8,7 +8,6 @@ import { AgentIcon } from "@/components/agent-icon"
 import {
   installProgressText,
   instanceKind,
-  instanceLabel,
 } from "@/components/agents/readiness-row"
 import { Button } from "@/components/ui/button"
 import {
@@ -34,6 +33,7 @@ import {
   type InstallPrerequisite,
 } from "@/lib/api/agent-readiness"
 import { toErrorMessage } from "@/lib/app-error"
+import { getAgentLabel } from "@/lib/custom-agents"
 import { formatBytes } from "@/lib/harness/display"
 import { cn } from "@/lib/utils"
 
@@ -79,8 +79,8 @@ export function AgentInstallDialog({
   onSnapshot,
 }: AgentInstallDialogProps) {
   const t = useTranslations("AgentInstall")
-  const agent = instanceLabel(instance)
   const kind = instanceKind(instance)
+  const agent = getAgentLabel(kind)
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">

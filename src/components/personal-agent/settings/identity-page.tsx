@@ -34,16 +34,12 @@ import {
   MessageCircle,
   ScrollText,
   Sparkles,
-  UserRound,
   Workflow,
   type LucideIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
-import {
-  AgentInstanceSelect,
-  useAgentInstanceChoices,
-} from "@/components/agents/instance-picker"
+import { SourceRow, SourceSelect } from "@/components/agents/source-picker"
 import { AgentSelect } from "@/components/settings/agent-options-editor"
 import {
   SettingCard,
@@ -85,35 +81,6 @@ import {
 const UNDER_START =
   "absolute inset-x-0 top-full mt-3 text-center text-xs leading-5"
 
-/** Which of its agent's accounts it runs on, as a row of its card: there
- *  only while the agent has two accounts or more. */
-function AccountRow({
-  editor,
-  disabled,
-}: {
-  editor: AgentConfigEditor
-  disabled: boolean
-}) {
-  const t = useTranslations("AgentInstancePicker")
-  const { shown } = useAgentInstanceChoices(editor.agentType, editor.instance)
-  if (!shown || editor.agentType === null) return null
-  return (
-    <SettingRow
-      icon={UserRound}
-      title={t("label")}
-      description={t("hint")}
-      control={
-        <AgentInstanceSelect
-          kind={editor.agentType}
-          value={editor.instance}
-          onChange={editor.pickInstance}
-          disabled={disabled}
-        />
-      }
-    />
-  )
-}
-
 /** One of its agents on the identity tab — its brain's or its work's: the
  *  agent picked, and under it its model and every option — folded at
  *  first unless `defaultOpen` (the brain's). They unfold when asked for,
@@ -151,7 +118,12 @@ function AgentCard({
         description={description}
         control={pick}
       />
-      <AccountRow editor={editor} disabled={disabled} />
+      <SourceRow
+        kind={editor.agentType}
+        value={editor.source}
+        onChange={editor.pickSource}
+        disabled={disabled}
+      />
       {editor.agentType !== null ? (
         <>
           <button
@@ -427,10 +399,10 @@ export function IdentityPage({
       ) : (
         <div className="flex flex-wrap gap-2">
           {workPick}
-          <AgentInstanceSelect
+          <SourceSelect
             kind={work.agentType}
-            value={work.instance}
-            onChange={work.pickInstance}
+            value={work.source}
+            onChange={work.pickSource}
             disabled={busy}
           />
         </div>
@@ -470,10 +442,10 @@ export function IdentityPage({
                 agents={agents.filter((a) => a.enabled)}
                 disabled={busy}
               />
-              <AgentInstanceSelect
+              <SourceSelect
                 kind={brain.agentType}
-                value={brain.instance}
-                onChange={brain.pickInstance}
+                value={brain.source}
+                onChange={brain.pickSource}
                 disabled={busy}
                 className="self-start"
               />

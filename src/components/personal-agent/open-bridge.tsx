@@ -21,9 +21,8 @@ import { uploadAvatarPngs } from "@/lib/personal-agent-avatar-png"
 import { listenPersonalAgentFollow } from "@/lib/personal-agent-notify"
 import {
   isBotTab,
-  personalAgentPageOf,
   listenPersonalAgentOpen,
-  PERSONAL_AGENT_OPEN_PARAM,
+  takePersonalAgentPageFromAddress,
   type PersonalAgentPage,
 } from "@/lib/personal-agent-open"
 import type { PersonalAgentNotifyLink } from "@/lib/types"
@@ -53,19 +52,8 @@ export function PersonalAgentOpenBridge() {
       else ui.openSettings(page)
       setRoute("personalAgent")
     }
-    const params = new URLSearchParams(window.location.search)
-    const asked = params.get(PERSONAL_AGENT_OPEN_PARAM)
-    if (asked != null) {
-      params.delete(PERSONAL_AGENT_OPEN_PARAM)
-      const rest = params.toString()
-      window.history.replaceState(
-        window.history.state,
-        "",
-        `${window.location.pathname}${rest ? `?${rest}` : ""}${window.location.hash}`
-      )
-      const page = personalAgentPageOf(asked)
-      if (page) open(page)
-    }
+    const asked = takePersonalAgentPageFromAddress()
+    if (asked) open(asked)
     return listenPersonalAgentOpen(open)
   }, [setRoute])
 

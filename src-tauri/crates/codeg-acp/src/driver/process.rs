@@ -13,8 +13,8 @@
 //!   place an `acp::stderr_tail::StderrTail` is fed from — and keeps the last
 //!   1 MiB for the exit report.
 //! * [`monitor_child`] and its `ChildGuard`: ACP's way of owning a child. The
-//!   whole tree is killed on drop, and the exit is reported only once the
-//!   child is really reaped.
+//!   whole tree is told to stop on drop and killed when it doesn't, and the
+//!   exit is reported only once the child is really reaped.
 //! * [`spawn`] → [`ChildProcess`]: the native drivers' way. The child leads a
 //!   process group of its own (a Job Object on Windows), a reaper task owns
 //!   it, [`ChildProcess::exit_status`] is a future for its exit, and
@@ -46,6 +46,11 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// How much of a child's stderr [`pump_stderr`] keeps for the exit report.
 const MAX_STDERR_CAPTURE_BYTES: usize = 1024 * 1024;
+
+/// How long an ACP agent that was told to stop has for it before it is killed,
+/// and how often what it started is looked at meanwhile.
+const STOP_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+const STOP_LOOK: Duration = Duration::from_millis(500);
 
 /// Windows' extended-length spelling of a UNC path, e.g. what
 /// `fs::canonicalize` returns for `\\server\share`.
@@ -470,6 +475,45 @@ impl ChildGuard {
     }
 }
 
+/// `SIGKILL` for `pid` and everything it started.
+async fn kill_outright(pid: u32) {
+    let config = kill_tree::Config {
+        signal: "SIGKILL".to_owned(),
+        ..Default::default()
+    };
+    let _ = crate::process_tree::tokio::kill_tree_with_config(pid, &config).await;
+}
+
+/// Kill those of `pids` that are still there [`STOP_WAIT`] after they were told
+/// to stop. One that goes is forgotten at once: nothing holds its number, which
+/// another process may be given next.
+async fn kill_what_stays(mut pids: Vec<u32>) {
+    let stop_by = tokio::time::Instant::now() + STOP_WAIT;
+    while !pids.is_empty() && tokio::time::Instant::now() < stop_by {
+        tokio::time::sleep(STOP_LOOK).await;
+        pids.retain(|pid| is_there(*pid));
+    }
+    for pid in pids {
+        // Not one that went with another just now.
+        if is_there(pid) {
+            kill_outright(pid).await;
+        }
+    }
+}
+
+/// Whether `pid` is a process codeg may signal.
+#[cfg(unix)]
+fn is_there(pid: u32) -> bool {
+    // SAFETY: signal 0 only asks; nothing is sent.
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
+/// Windows has no polite stop: what was told to is gone.
+#[cfg(not(unix))]
+fn is_there(_pid: u32) -> bool {
+    false
+}
+
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         let Some(mut child) = self.child.take() else {
@@ -482,7 +526,17 @@ impl Drop for ChildGuard {
             return;
         };
 
-        let _ = crate::process_tree::blocking::kill_tree(pid);
+        let told = crate::process_tree::blocking::kill_tree(pid).unwrap_or_default();
+        // What the child started. Once it is gone nothing leads from it to
+        // these any more, and behind a launcher they are the agent itself.
+        let below: Vec<u32> = told
+            .into_iter()
+            .filter_map(|output| match output {
+                kill_tree::Output::Killed { process_id, .. } => Some(process_id),
+                kill_tree::Output::MaybeAlreadyTerminated { .. } => None,
+            })
+            .filter(|started| *started != pid)
+            .collect();
 
         // `kill_tree` only signals (SIGTERM on Unix) and does not wait, so the
         // process may well outlive this call. Keep OWNING the child until it is
@@ -499,28 +553,31 @@ impl Drop for ChildGuard {
         let extension_hold = self.extension_hold.take();
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
+                if extension_hold.is_none() {
+                    handle.spawn(kill_what_stays(below));
+                }
                 handle.spawn(async move {
-                    // An extension agent's tree is owned as a group (Job on
-                    // Windows): one that outlives the polite stop above is
-                    // killed as a whole after the grace period, so a
-                    // disconnect never leaves it running until the extension
-                    // is revoked. Every other agent waits as it always did.
-                    let reaped = match extension_hold.as_ref() {
-                        Some(hold) => {
-                            match tokio::time::timeout(
-                                crate::acp::ext_agent::AGENT_TERMINATE_GRACE,
-                                child.wait(),
-                            )
-                            .await
-                            {
-                                Ok(waited) => waited,
-                                Err(_elapsed) => {
+                    // One that outlives the polite stop above is killed: a
+                    // frozen agent never hears that, and would run on for
+                    // good. An extension agent's tree is owned as a group (Job
+                    // on Windows) and goes as a whole. Any other's is looked up
+                    // again by its pid, which is the child's until it is reaped
+                    // here.
+                    let grace = match extension_hold {
+                        Some(_) => crate::acp::ext_agent::AGENT_TERMINATE_GRACE,
+                        None => STOP_WAIT,
+                    };
+                    let reaped = match tokio::time::timeout(grace, child.wait()).await {
+                        Ok(waited) => waited,
+                        Err(_elapsed) => {
+                            match extension_hold.as_ref() {
+                                Some(hold) => {
                                     let _ = hold.group().kill();
-                                    child.wait().await
                                 }
+                                None => kill_outright(pid).await,
                             }
+                            child.wait().await
                         }
-                        None => child.wait().await,
                     };
                     // Same gate as `ChildGuard::wait`: only a successful `wait`
                     // proves the child was reaped. Reporting an exit we failed
@@ -1397,12 +1454,13 @@ mod tests {
     }
 
     /// The case that makes the whole design necessary: a child that ignores the
-    /// kill signal is STILL RUNNING after `drop`. Its pid must stay published so
-    /// a host's shutdown backstop still sweeps it — reporting an exit here would
-    /// disarm that backstop and leave a real orphan behind.
+    /// signal to stop is STILL RUNNING after `drop`. Its pid must stay published
+    /// so a host's shutdown backstop still sweeps it — reporting an exit here
+    /// would disarm that backstop and leave a real orphan behind. It is killed
+    /// once [`STOP_WAIT`] is over, and only then reported.
     #[cfg(unix)]
     #[test]
-    fn a_child_that_survives_the_kill_keeps_its_pid_published() {
+    fn a_child_that_ignores_the_stop_keeps_its_pid_published_until_it_is_killed() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1467,13 +1525,10 @@ mod tests {
                 "a still-running child must keep its pid published"
             );
 
-            // And once it really dies, the exit is reported — the reaper is
-            // armed the whole time, not abandoned.
-            let _ = std::process::Command::new("kill")
-                .args(["-9", &pid])
-                .status();
+            // And once it is killed, the exit is reported: the reaper is armed
+            // the whole time, not abandoned.
             let mut reported = false;
-            for _ in 0..200 {
+            for _ in 0..500 {
                 if calls.load(Ordering::SeqCst) > 0 {
                     reported = true;
                     break;
@@ -1483,6 +1538,62 @@ mod tests {
             assert!(reported, "the reaper never observed the child's death");
         });
         let _ = std::fs::remove_file(&ready);
+    }
+
+    /// An agent behind a launcher that goes at the first signal: nothing leads
+    /// from the launcher to it any more, and it is killed all the same.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_launcher_leaves_behind_is_killed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let said = dir.path().join("pid");
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        rt.block_on(async {
+            let launcher = tokio::process::Command::new("/bin/sh")
+                .args(["-c", "/bin/sh -c \"$AGENT\" & wait"])
+                .env(
+                    "AGENT",
+                    "trap '' TERM; echo $$ > \"$SAID\"; while true; do sleep 1; done",
+                )
+                .env("SAID", &said)
+                .spawn()
+                .expect("spawn sh");
+            let guard = ChildGuard {
+                child: Some(launcher),
+                exit_callback: None,
+                extension_hold: None,
+            };
+            let mut agent = String::new();
+            for _ in 0..500 {
+                agent = std::fs::read_to_string(&said).unwrap_or_default();
+                if agent.ends_with('\n') {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let agent = agent.trim();
+            assert!(!agent.is_empty(), "the agent never started");
+            let alive = || {
+                std::process::Command::new("kill")
+                    .args(["-0", agent])
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .expect("run kill -0")
+                    .success()
+            };
+
+            drop(guard);
+            assert!(alive(), "the agent was supposed to ignore SIGTERM");
+            let mut gone = false;
+            for _ in 0..500 {
+                gone = !alive();
+                if gone {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            assert!(gone, "the agent outlived its launcher");
+        });
     }
 
     /// An extension agent's in-flight item ends when `ChildGuard` reaps the

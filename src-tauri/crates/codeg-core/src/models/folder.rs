@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -20,10 +22,10 @@ pub struct FolderDetail {
     pub path: String,
     pub git_branch: Option<String>,
     pub default_agent_type: Option<AgentType>,
-    /// The instance of `default_agent_type` new sessions here start on:
-    /// that kind's default instance unless an added one was picked; `None`
-    /// with no default agent.
-    pub default_agent_instance: Option<AgentInstanceId>,
+    /// The sources this folder may use, by agent; one not named may use any.
+    /// Always empty on a worktree, which goes by its repository's
+    /// (`parent_id`).
+    pub source_limits: BTreeMap<AgentType, Vec<AgentInstanceId>>,
     pub last_opened_at: DateTime<Utc>,
     pub sort_order: i32,
     pub color: String,
@@ -86,6 +88,10 @@ pub struct OpenedTab {
     pub folder_id: i32,
     pub conversation_id: Option<i32>,
     pub agent_type: AgentType,
+    /// The source the user picked while it was a draft; `null` = by the rules.
+    /// What a conversation runs on is the conversation's own.
+    #[serde(default)]
+    pub agent_instance: Option<AgentInstanceId>,
     pub position: i32,
     pub is_active: bool,
     pub is_pinned: bool,

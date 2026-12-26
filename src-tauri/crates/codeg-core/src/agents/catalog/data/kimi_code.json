@@ -7,7 +7,7 @@
   ],
   "tested_version": "2.11.0",
   "home_vars": [["KIMI_CODE_HOME"]],
-  "account_modes": ["separate_folder", "preset"],
+  "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],
   "login": { "args": ["login"] },
   "static_caps": {
@@ -29,8 +29,7 @@
     "out_of_turn_activity": false
   },
   "settings_sections": [
-    "overview",
-    "accounts",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

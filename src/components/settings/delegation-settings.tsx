@@ -6,7 +6,7 @@
  *
  *   * "General" — feature kill switch + chain depth limit. Persisted as
  *     `delegation.enabled` / `delegation.depth_limit` on the Rust side.
- *   * "Agent defaults" — per-agent overrides (account, mode and
+ *   * "Agent defaults" — per-agent overrides (connection, mode and
  *     config_values) that codeg-mcp uses when spawning a subagent for a
  *     `delegate_to_agent` call. Persisted as `delegation.agent_defaults`
  *     (one JSON blob).
@@ -19,8 +19,7 @@
  *
  * Mounted under `/settings/collaboration` above the in-conversation tools,
  * because delegation is a global feature — not per-agent — and doesn't belong
- * inside the 7,800-line `acp-agent-settings.tsx` that powers
- * `/settings/agents`.
+ * on `/settings/agents`.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
@@ -35,7 +34,6 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { instanceOf } from "@/components/agents/instance-picker"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import {
   SettingsError,
@@ -62,7 +60,7 @@ import { DelegationAgentDefaultsPanel } from "./delegation-agent-defaults"
 type DelegationTab = "general" | "agentDefaults"
 
 /** Whether two sets of defaults say the same: an entry with neither options
- *  nor an account of its own is no entry. */
+ *  nor a source fixed is no entry. */
 function sameDefaults(
   a: Partial<Record<AgentType, DelegationAgentDefaults>>,
   b: Partial<Record<AgentType, DelegationAgentDefaults>>
@@ -71,9 +69,7 @@ function sameDefaults(
   for (const key of keys) {
     const x = a[key]
     const y = b[key]
-    if (
-      instanceOf(key, x?.agent_instance) !== instanceOf(key, y?.agent_instance)
-    ) {
+    if ((x?.agent_instance ?? null) !== (y?.agent_instance ?? null)) {
       return false
     }
     if ((x?.mode_id ?? null) !== (y?.mode_id ?? null)) return false

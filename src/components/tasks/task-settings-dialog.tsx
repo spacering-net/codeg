@@ -19,7 +19,7 @@ import {
   Zap,
 } from "lucide-react"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import { AgentInstanceSelect } from "@/components/agents/instance-picker"
+import { SourceSelect } from "@/components/agents/source-picker"
 import { AgentSelector } from "@/components/chat/agent-selector"
 import {
   AgentConfigSection,
@@ -28,7 +28,7 @@ import {
   useBooleanOptionLabels,
 } from "@/components/automations/agent-config-section"
 import { useAgentOptions } from "@/components/automations/use-agent-options"
-import { agentPickKind, storedAgentPick } from "@/lib/agent-pick"
+import { agentPickKind, agentPickOf, agentPickSource } from "@/lib/agent-pick"
 import { getAgentLabel } from "@/lib/custom-agents"
 import {
   listFolderCommands,
@@ -247,14 +247,10 @@ function TaskSettingsBody({
   // its own settings row. Seeded from what actually exists in the DB, so the
   // dialog shows the true source instead of guessing.
   const [source, setSource] = useState<"global" | "custom">("custom")
-  // The agent and its account as one pick: `kind@slug`, or the bare kind for
-  // the agent's default account.
+  // The agent and the source fixed for it as one pick (see `lib/agent-pick`).
   const [agentPick, setAgentPick] = useState<AgentType>("claude_code")
   const agentType = agentPickKind(agentPick)
-  const folderDefaultAgent = storedAgentPick(
-    folder?.default_agent_type,
-    folder?.default_agent_instance
-  )
+  const folderDefaultAgent = folder?.default_agent_type ?? null
   const [modeId, setModeId] = useState<string | null>(null)
   const [configValues, setConfigValues] = useState<Record<string, string>>({})
   const [autoProcess, setAutoProcess] = useState(false)
@@ -339,7 +335,9 @@ function TaskSettingsBody({
     agentType,
     folder?.path ?? null,
     loaded != null && editing,
-    configValues
+    configValues,
+    [],
+    agentPickSource(agentPick)
   )
   const booleanLabels = useBooleanOptionLabels()
 
@@ -528,7 +526,7 @@ function TaskSettingsBody({
                       <AgentSelector
                         defaultAgentType={agentType}
                         onSelect={(a) => {
-                          // Another agent starts on its default account.
+                          // Another agent is picked for by its own rules.
                           if (a !== agentType) setAgentPick(a)
                           setModeId(null)
                           setConfigValues({})
@@ -536,10 +534,12 @@ function TaskSettingsBody({
                         onFallback={setAgentPick}
                       />
                     </div>
-                    <AgentInstanceSelect
+                    <SourceSelect
                       kind={agentType}
-                      value={agentPick}
-                      onChange={setAgentPick}
+                      value={agentPickSource(agentPick)}
+                      onChange={(next) =>
+                        setAgentPick(agentPickOf(agentType, next))
+                      }
                       className="w-auto max-w-56 self-start"
                     />
                     <AgentConfigSection

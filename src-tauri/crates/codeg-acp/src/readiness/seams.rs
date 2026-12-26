@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::agents::manifest::Compat;
 use crate::db::error::DbError;
 use crate::db::service::onboarding_service::{AgentFact, AgentPlan};
-use crate::driver::AuthProbe;
+use crate::driver::{AuthProbe, AuthReport};
 use crate::models::agent::AgentType;
 use crate::runtime_store::{Cli, CliCandidate, InstallPhase, InstallPlan};
 
@@ -69,6 +69,33 @@ pub struct UsedCopy {
     /// Variables the program needs besides the instance's (B6's npm
     /// `codex.js` replacement, the self-updater switches).
     pub extra_env: Vec<(String, String)>,
+}
+
+impl UsedCopy {
+    /// Have `launch` start this copy.
+    pub fn start_with(&self, launch: &mut ResolvedLaunch) {
+        launch.program = self.program.clone();
+        for (name, value) in &self.extra_env {
+            launch.env_remove.retain(|removed| removed != name);
+            launch.env_set.insert(name.clone(), value.clone());
+        }
+    }
+}
+
+/// How the sign-in of a source is told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceAuth {
+    /// By its kind's probe.
+    Probe,
+    /// Without it: a key is there or missing, or what the CLI is set up with
+    /// was looked at already.
+    Known {
+        report: AuthReport,
+        /// What it runs on instead of a login, as a fingerprint: a key that
+        /// was refused stays refused until another one is there. `None` for a
+        /// login.
+        credential: Option<String>,
+    },
 }
 
 /// A prerequisite runtime that isn't there.
@@ -164,6 +191,11 @@ pub trait LaunchResolver: Send + Sync {
         instance: &AgentInstanceId,
         program: PathBuf,
     ) -> Result<ResolvedLaunch, String>;
+
+    /// How `instance`'s sign-in is told; `used` is the copy its agent runs.
+    async fn auth(&self, _instance: &AgentInstanceId, _used: &UsedCopy) -> SourceAuth {
+        SourceAuth::Probe
+    }
 }
 
 /// What the compatibility manifest (B10) says, read at classification time so

@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Save,
   Trash2,
+  Undo2,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -26,8 +27,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { OutdatedNotice } from "@/components/settings/agents/page/save-row"
+import { useTextDraft } from "@/components/settings/agents/page/text-drafts"
 import { FetchedModelPicker } from "@/components/settings/provider-models"
-import { useProviderModels } from "@/hooks/use-provider-models"
+import {
+  useProviderModels,
+  type ProviderModelsInput,
+} from "@/hooks/use-provider-models"
 import { loadDeepSeekModelCatalog, updateDeepSeekModelCatalog } from "@/lib/api"
 import type {
   DeepSeekCatalogModel,
@@ -192,13 +198,6 @@ export function pruneEmpty(model: DeepSeekCatalogModel): DeepSeekCatalogModel {
   return next
 }
 
-function sameCatalog(
-  a: DeepSeekCatalogModel[],
-  b: DeepSeekCatalogModel[]
-): boolean {
-  return JSON.stringify(a.map(pruneEmpty)) === JSON.stringify(b.map(pruneEmpty))
-}
-
 /** Parse a numeric field. An empty field is "inherit the agent's default"
  *  (`undefined`), which is distinct from any number the user could type — so
  *  clearing a box must not fall back to 0. */
@@ -323,22 +322,32 @@ export function DeepSeekModelListEditor({
   /** `DEEPSEEK_ACP_MODEL` from the agent's env, when it sets one. */
   launchModel?: string
   /** The endpoint and key the agent's env routes to, to import its models. */
-  endpoint?: { baseUrl: string; apiKey: string }
+  endpoint?: { baseUrl: string } & Pick<
+    ProviderModelsInput,
+    "apiKey" | "storedKey"
+  >
 }) {
   const t = useTranslations("DeepSeekModelEditor")
+  const tPage = useTranslations("AcpAgentSettings")
   // The endpoint's own models (it speaks OpenAI Chat Completions).
   const providerModels = useProviderModels(
-    endpoint
-      ? {
-          protocol: "openai",
-          baseUrl: endpoint.baseUrl,
-          apiKey: endpoint.apiKey,
-        }
-      : null
+    endpoint ? { protocol: "openai", ...endpoint } : null
   )
 
   const [catalog, setCatalog] = useState<DeepSeekModelCatalog | null>(null)
-  const [draft, setDraft] = useState<DeepSeekCatalogModel[]>([])
+  // Held with the page's other unsaved text: a section that closes takes
+  // nothing with it, and the page asks before it is left.
+  const held = useTextDraft(
+    "deepseek",
+    "deepseek-models",
+    JSON.stringify(catalog?.models ?? [])
+  )
+  const draft = useMemo(
+    () => JSON.parse(held.text) as DeepSeekCatalogModel[],
+    [held.text]
+  )
+  const setDraft = (next: DeepSeekCatalogModel[]) =>
+    held.setText(JSON.stringify(next))
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [expanded, setExpanded] = useState<number | null>(null)
@@ -350,7 +359,6 @@ export function DeepSeekModelListEditor({
   const refresh = useCallback(async () => {
     const next = await loadDeepSeekModelCatalog(version)
     setCatalog(next)
-    setDraft(next.models)
     // The rows are keyed by position, so an expanded index only means anything
     // against the list it was opened on — after a reseed (a restore especially)
     // it would point at a different row, or none.
@@ -365,7 +373,6 @@ export function DeepSeekModelListEditor({
       .then((next) => {
         if (!alive) return
         setCatalog(next)
-        setDraft(next.models)
       })
       .catch((error) => {
         console.error("[DeepSeek] load model catalog failed", error)
@@ -379,17 +386,13 @@ export function DeepSeekModelListEditor({
   }, [version])
 
   const issue = useMemo(() => validateDeepSeekModels(draft), [draft])
-  const changed = useMemo(
-    () => !!catalog && !sameCatalog(draft, catalog.models),
-    [catalog, draft]
-  )
   // Two cases where saving is offered even though the rows read exactly like
   // what is already there:
   //   * Nothing is stored yet — storing the inherited list pins it against a
   //     future agent upgrade, which is a change of state.
   //   * What IS stored is refused by the agent. The repair can be invisible
   //     here (a duplicated modality, an image limit on a text-only row: both
-  //     normalized away by `pruneEmpty`, so `changed` stays false), and without
+  //     normalized away by `pruneEmpty`, so nothing here differs), and without
   //     this the notice would tell the user to fix a list the Save button will
   //     not let them write back.
   const canSave =
@@ -397,10 +400,15 @@ export function DeepSeekModelListEditor({
     !catalog.error &&
     !issue &&
     !saving &&
-    (changed || !catalog.configured || !!catalog.invalid)
+    (held.dirty || !catalog.configured || !!catalog.invalid)
 
   const patch = (index: number, next: DeepSeekCatalogModel) =>
-    setDraft((prev) => prev.map((entry, i) => (i === index ? next : entry)))
+    setDraft(draft.map((entry, i) => (i === index ? next : entry)))
+
+  const discard = () => {
+    held.discard()
+    setExpanded(null)
+  }
 
   const handleSave = async () => {
     if (!canSave) return
@@ -408,6 +416,7 @@ export function DeepSeekModelListEditor({
     try {
       await updateDeepSeekModelCatalog(draft.map(pruneEmpty), version)
       await refresh()
+      held.saved(held.text)
       toast.success(t("toastSaved"))
     } catch (error) {
       console.error("[DeepSeek] save model catalog failed", error)
@@ -426,6 +435,7 @@ export function DeepSeekModelListEditor({
     try {
       await updateDeepSeekModelCatalog(null, version)
       await refresh()
+      held.discard()
       toast.success(t("toastRestored"))
     } catch (error) {
       console.error("[DeepSeek] restore model catalog failed", error)
@@ -587,7 +597,7 @@ export function DeepSeekModelListEditor({
                       disabled={saving}
                       onClick={() => {
                         setExpanded(null)
-                        setDraft((prev) => prev.filter((_, i) => i !== index))
+                        setDraft(draft.filter((_, i) => i !== index))
                       }}
                       aria-label={t("remove")}
                     >
@@ -775,7 +785,7 @@ export function DeepSeekModelListEditor({
               className="h-7 text-xs"
               disabled={saving}
               onClick={() => {
-                setDraft((prev) => [...prev, { id: "" }])
+                setDraft([...draft, { id: "" }])
                 setExpanded(null)
               }}
             >
@@ -787,9 +797,7 @@ export function DeepSeekModelListEditor({
                 state={providerModels}
                 configured={draft.map((m) => m.id.trim()).filter(Boolean)}
                 onConfirm={(ids) => {
-                  setDraft((prev) =>
-                    rowsForPicks(prev, ids, providerModels.models)
-                  )
+                  setDraft(rowsForPicks(draft, ids, providerModels.models))
                   setExpanded(null)
                 }}
                 disabled={saving}
@@ -822,7 +830,22 @@ export function DeepSeekModelListEditor({
             <span className="font-mono opacity-80">{catalog.path}</span>
           </p>
 
-          <div className="flex justify-end gap-2">
+          {held.outdated && !saving ? (
+            <OutdatedNotice onLoad={discard} />
+          ) : null}
+          <div className="flex flex-wrap justify-end gap-2">
+            {held.dirty && !saving ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={discard}
+                className="gap-1.5"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                {tPage("saveBar.discard")}
+              </Button>
+            ) : null}
             {catalog.configured && (
               <Button
                 type="button"

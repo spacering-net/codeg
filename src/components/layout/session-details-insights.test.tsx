@@ -92,9 +92,9 @@ vi.mock("@/components/message/selection-ask-composer", () => ({
 
 import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
 import {
-  resetDraftAccountsForTest,
-  useDraftAccountsStore,
-} from "@/stores/draft-accounts-store"
+  resetDraftSourcesForTest,
+  useDraftSourcesStore,
+} from "@/stores/draft-sources-store"
 import { SessionDetailsInsights } from "./session-details-insights"
 
 const CONVERSATION = 7
@@ -418,8 +418,8 @@ describe("SessionDetailsInsights", () => {
         expect(activateConversationPane).toHaveBeenCalledTimes(1)
       })
 
-      it("starts on the conversation's account and keeps the one picked", () => {
-        resetDraftAccountsForTest()
+      it("starts on the conversation's source and keeps the one picked", () => {
+        resetDraftSourcesForTest()
         renderAskable()
         fireEvent.click(
           screen.getByRole("button", { name: "Ask about this session…" })
@@ -429,7 +429,7 @@ describe("SessionDetailsInsights", () => {
         })
         fireEvent.click(screen.getByRole("button", { name: "send-ask" }))
         const target = useAskConversationDrawerStore.getState().target!
-        expect(useDraftAccountsStore.getState().picks).toEqual({
+        expect(useDraftSourcesStore.getState().picks).toEqual({
           [target.contextKey]: "claude_code@work",
         })
       })

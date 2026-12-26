@@ -651,7 +651,7 @@ impl HandshakeRun {
                     HostToolsPolicy::from_env(&BTreeMap::new()),
                     crate::parsers::AgentEnv::inherited(),
                     Arc::new(StderrTail::new()),
-                    crate::acp::ext_launch::LaunchExtensions::default(),
+                    &crate::acp::ext_launch::LaunchExtensions::default(),
                 ));
                 let _ = ended_tx.send(ended);
             })
@@ -1187,7 +1187,7 @@ async fn establish_antigravity_with_saved_mode(
                 &preferred,
                 initial,
             )
-            .await;
+            .await?;
             Ok(())
         })
         .await

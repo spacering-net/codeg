@@ -1,6 +1,7 @@
 import {
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   waitForElementToBeRemoved,
@@ -8,8 +9,13 @@ import {
 } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
+import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import {
+  discardTexts,
+  useUnsavedText,
+} from "@/components/settings/agents/page/text-drafts"
 import {
   DeepSeekModelListEditor,
   deepSeekAcceptsImages,
@@ -78,7 +84,7 @@ async function renderEditor(
   version?: string
 ) {
   vi.mocked(loadDeepSeekModelCatalog).mockResolvedValue(next)
-  render(
+  const view = render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <DeepSeekModelListEditor
         version={version}
@@ -91,6 +97,7 @@ async function renderEditor(
   await waitForElementToBeRemoved(() =>
     screen.queryByText(/Reading the settings document/i)
   )
+  return view
 }
 
 const idField = (index: number) =>
@@ -249,6 +256,7 @@ describe("the image pixel budget's two kinds", () => {
 describe("DeepSeekModelListEditor", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    discardTexts()
     vi.mocked(updateDeepSeekModelCatalog).mockResolvedValue(undefined)
   })
 
@@ -268,6 +276,32 @@ describe("DeepSeekModelListEditor", () => {
     expect(saved).toHaveLength(3)
     // It re-reads afterwards, so what is on screen is what actually landed.
     expect(loadDeepSeekModelCatalog).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps an unsaved list when it closes, until that is discarded", async () => {
+    const unsaved = () =>
+      renderHook(() => useUnsavedText("deepseek")).result.current
+    const first = await renderEditor(catalog())
+    expect(screen.queryByRole("button", { name: "Discard changes" })).toBeNull()
+    fireEvent.change(idField(0), { target: { value: "gw-flash" } })
+    first.unmount()
+
+    await renderEditor(catalog())
+    expect(idField(0)).toHaveValue("gw-flash")
+    expect(unsaved()).toBe(true)
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }))
+    expect(idField(0)).toHaveValue("deepseek-flash")
+    expect(unsaved()).toBe(false)
+  })
+
+  it("stays as it was changed when it can't be stored", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    vi.mocked(updateDeepSeekModelCatalog).mockRejectedValue(new Error("no"))
+    await renderEditor(catalog())
+    fireEvent.change(idField(0), { target: { value: "gw-flash" } })
+    fireEvent.click(screen.getByRole("button", { name: /save model list/i }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(idField(0)).toHaveValue("gw-flash")
   })
 
   it("offers the first save even when the inherited rows are untouched", async () => {

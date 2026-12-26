@@ -75,6 +75,15 @@ describe("routeAcpError", () => {
     expect(routeAcpError("process_exited").opensAgentSettings).toBeFalsy()
   })
 
+  it("says what keeps a session off the connection it was started for", () => {
+    expect(routeAcpError("source_not_in_effect")).toEqual({
+      kind: "session",
+      level: "error",
+      rawAsDetail: true,
+      opensAgentSettings: true,
+    })
+  })
+
   it("keeps a session restored as new as an amber session state", () => {
     expect(routeAcpError("session_load_fallback")).toMatchObject({
       kind: "session",

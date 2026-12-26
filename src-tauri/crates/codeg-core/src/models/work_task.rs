@@ -34,10 +34,11 @@ pub struct WorkTaskInfo {
     /// anywhere, which is also the one case the engine refuses to launch.
     #[serde(default)]
     pub agent_type: Option<String>,
-    /// The account of `agent_type` it runs — or ran — on, resolved with it:
-    /// `agent_type` itself for the default one. `None` with no agent, or one
-    /// codeg does not know.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The source of `agent_type` it is on, resolved with it, `agent_type`
+    /// itself for the agent's own settings: what its conversation runs on,
+    /// else the one fixed for it. `null` = by the rules when it starts (and
+    /// with no agent, or one codeg does not know).
+    #[serde(default)]
     pub agent_instance: Option<AgentInstanceId>,
     pub conversation_id: Option<i32>,
     /// Live ACP connection of the current generation — the transcript viewer
@@ -129,8 +130,8 @@ pub struct WorkTaskInfo {
     /// `latest_progress`, from the generation's open `background_wait` event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_wait: Option<WorkTaskBackgroundWait>,
-    /// The open turn waits for a usage limit to reset. Stamped on the task
-    /// list, from the live session.
+    /// The task waits for a connection to be usable again: its open turn, or a
+    /// start that found every one used up (the task is a to-do again then).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_wait: Option<WorkTaskLimitWait>,
     /// The bound conversation's own model / options, as the next rerun will
@@ -161,7 +162,7 @@ pub struct WorkTaskBackgroundWait {
 /// See [`WorkTaskInfo::limit_wait`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkTaskLimitWait {
-    /// When the turn goes on; `None` when that isn't known.
+    /// When it goes on; `None` when that isn't known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<DateTime<Utc>>,
 }
@@ -279,9 +280,10 @@ pub struct WorkTaskConfig {
     pub prompt_blocks: Vec<serde_json::Value>,
     #[serde(default)]
     pub display_text: String,
-    /// Per-task agent override, naming the account it runs on: `kind@slug`,
-    /// or the bare kind for the agent's default one (every task from before
-    /// accounts). `None` = inherit folder settings.
+    /// Per-task agent override, as [`AgentPick`](crate::models::AgentPick)'s
+    /// text form: the bare kind is by the rules (every task from before an
+    /// agent had several sources), `kind@slug` one fixed source, `kind@own`
+    /// the agent's own settings. `None` = inherit folder settings.
     #[serde(default)]
     pub agent_type: Option<String>,
     #[serde(default)]
@@ -368,8 +370,8 @@ pub struct WorkTaskConversationSelection {
     pub folder_id: i32,
     /// The conversation's agent (a task with a conversation keeps it).
     pub agent_type: String,
-    /// The account it runs on, `agent_type` itself for the default one: the
-    /// task's reruns stay on it.
+    /// The source it runs on, `agent_type` itself for the agent's own
+    /// settings: the task's reruns stay on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_instance: Option<AgentInstanceId>,
     /// Config option values (model, effort, …) by option id.
@@ -388,8 +390,8 @@ pub const DELIVERABLE_REPORT: &str = "report";
 /// Per-folder defaults stored in `work_task_settings.config`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkTaskFolderSettings {
-    /// The agent, on one of its accounts as [`WorkTaskConfig::agent_type`]
-    /// names one. `None` → fall back to the folder's default agent.
+    /// The agent and maybe a source, as [`WorkTaskConfig::agent_type`] names
+    /// them. `None` → fall back to the folder's default agent.
     #[serde(default)]
     pub default_agent_type: Option<String>,
     #[serde(default)]

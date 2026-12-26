@@ -64,8 +64,13 @@ use crate::usage_limits::sources::codex::AuthFile;
 pub const CONFIG_OVERRIDE_KEYS: &[&str] = &[
     "thread_unload_delay_secs",
     "cli_auth_credentials_store",
+    "model",
     "model_provider",
     "model_providers.*",
+    "openai_base_url",
+    "chatgpt_base_url",
+    "forced_login_method",
+    "model_catalog_json",
     "marketplaces.*",
 ];
 
@@ -140,10 +145,15 @@ pub(super) fn listed(key: &str) -> bool {
 pub fn cli_fields(path: &str) -> &'static [&'static str] {
     match path {
         "" => &[
+            "chatgpt_base_url",
             "cli_auth_credentials_store",
+            "forced_login_method",
             "marketplaces",
+            "model",
+            "model_catalog_json",
             "model_provider",
             "model_providers",
+            "openai_base_url",
             "thread_unload_delay_secs",
         ],
         "marketplaces"
@@ -1199,6 +1209,12 @@ mod tests {
             "model_providers.codeg2.base_url",
             "marketplaces.openai-bundled.source",
             "model_provider",
+            "model",
+            "openai_base_url",
+            "chatgpt_base_url",
+            "forced_login_method",
+            "model_catalog_json",
+            "model.deeper",
             "model_providers",
             "model_providers.",
             "codeg_unknown_key",
@@ -1234,6 +1250,9 @@ mod tests {
             (&["-c", "model_providers={c={name=\"x\"}}"][..], false),
             (&["-c", "marketplaces.m={source=\"s\", sparse_paths=[\"a\"]}"][..], true),
             (&["-c", "marketplaces.m={source=\"s\", bogus=1}"][..], false),
+            (&["-c", "openai_base_url=\"\""][..], true),
+            (&["-c", "model_catalog_json=\"/data/models.json\""][..], true),
+            (&["-c", "model={name=\"x\"}"][..], false),
             // Not TOML: a plain string, nothing to check.
             (&["-c", "model_provider=codeg"][..], true),
             // TOML 1.1 that TOML 0.8 can't read: refused, not passed unchecked.

@@ -65,7 +65,7 @@ export interface UiCheckItem {
   message: string
   fixes: UiFixAction[]
   /** Actions on a row of their own along the card's bottom edge, right-aligned
-   * and never wrapped apart (see `renderCheck`). */
+   * and never wrapped apart. */
   footerFixes?: UiFixAction[]
 }
 
@@ -120,7 +120,7 @@ export function buildAcpAdapterCheck(
   adapter: AdapterInfo | null | undefined
 ): UiCheckItem | null {
   if (!adapter) return null
-  // Installed → `pass`, so renderCheck collapses it: the relationship stays
+  // Installed → `pass`, so its card starts folded: the relationship stays
   // documented for anyone who wonders later, without nagging a working setup.
   const ready = adapter.adapter_installed && Boolean(adapter.native_path)
   return {

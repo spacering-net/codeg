@@ -746,21 +746,20 @@ mod tests {
         }
     }
 
-    /// The added agent accounts, deleted ones included, and their
+    /// The sources, removed ones included, how they are picked, and their
     /// conversations' moves come back with the conversations. Their sign-ins
     /// are never packed, and this computer keeps its own, with where its
     /// onboarding stands and which programs its agents run.
     #[tokio::test]
-    async fn accounts_travel_without_sign_ins_or_this_computers_state() {
-        use std::collections::BTreeMap;
-
-        use codeg_protocol::agent::{AccountMode, AgentInstanceId, OnboardingStep};
+    async fn sources_travel_without_sign_ins_or_this_computers_state() {
+        use codeg_protocol::agent::{AgentInstanceId, OnboardingStep, WhenOut};
 
         use super::super::restore::{
             apply_pending_restore_with_paths, finish_restored_access, stage_restore_core,
         };
         use crate::agents::resolver::managed_home_dir;
         use crate::db::service::agent_instance_service::{self, NewInstance};
+        use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
         use crate::db::service::{app_metadata_service, onboarding_service, relay_service};
         use crate::db::test_helpers::{seed_conversation, seed_folder};
         use crate::models::AgentType;
@@ -793,22 +792,19 @@ mod tests {
         // The computer the backup is taken on.
         let src_dir = tempfile::tempdir().unwrap();
         let db = fresh_disk_db(src_dir.path()).await;
-        for id in [&work, &gone] {
-            agent_instance_service::create(
-                &db.conn,
-                NewInstance {
-                    kind: id.kind(),
-                    slug: id.slug().expect("an added account").to_owned(),
-                    name: id.to_string(),
-                    color: None,
-                    account_mode: AccountMode::SeparateFolder,
-                    home_dir: None,
-                    share_with: None,
-                    env: BTreeMap::new(),
-                },
-            )
+        let codex = AgentDefaultInput {
+            agent_type: AgentType::Codex,
+            registry_id: "codex".to_owned(),
+            default_sort_order: 0,
+        };
+        agent_setting_service::ensure_defaults(&db.conn, &[codex])
             .await
-            .expect("account");
+            .unwrap();
+        for slug in ["work", "gone"] {
+            let login = NewInstance::login(AgentType::Codex, slug);
+            agent_instance_service::create(&db.conn, login)
+                .await
+                .expect("source");
         }
         agent_instance_service::tombstone(&db.conn, &gone)
             .await
@@ -833,9 +829,7 @@ mod tests {
             ),
         )
         .await;
-        agent_instance_service::set_auto_switch_on_limit(&db.conn, true)
-            .await
-            .unwrap();
+        agent_instance_service::switch_when_out(&db.conn, AgentType::Codex, true).await;
         onboarding_service::finish(&db.conn).await.unwrap();
         app_metadata_service::upsert_value(&db.conn, BINARY_SETTINGS_KEY, "there")
             .await
@@ -902,16 +896,16 @@ mod tests {
         let restored = Database::connect(format!("sqlite:{}?mode=rwc", live_db.to_string_lossy()))
             .await
             .expect("open the restored db");
-        let accounts = agent_instance_service::list_rows(&restored, None, true)
+        let sources = agent_instance_service::list_rows(&restored, None, true)
             .await
             .unwrap();
-        let mut accounts: Vec<(String, bool)> = accounts
+        let mut sources: Vec<(String, bool)> = sources
             .into_iter()
             .map(|row| (row.id, row.removed_at.is_some()))
             .collect();
-        accounts.sort();
+        sources.sort();
         assert_eq!(
-            accounts,
+            sources,
             [
                 ("codex@gone".to_string(), true),
                 ("codex@work".to_string(), false)
@@ -934,9 +928,10 @@ mod tests {
             .await,
             ["codex@gone>codex@work:committed"]
         );
-        assert!(agent_instance_service::auto_switch_on_limit(&restored)
+        let policy = agent_instance_service::policy_of(&restored, AgentType::Codex)
             .await
-            .unwrap());
+            .unwrap();
+        assert_eq!(policy.when_out, WhenOut::SwitchInOrder);
 
         let onboarding = onboarding_service::load_or_init(&restored).await.unwrap();
         assert!(!onboarding.state.done);

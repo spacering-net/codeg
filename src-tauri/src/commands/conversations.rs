@@ -7,7 +7,8 @@ use crate::app_error::AppCommandError;
 use crate::db::entities::conversation;
 use crate::db::entities::folder::FolderKind;
 use crate::db::service::{
-    agent_setting_service, conversation_service, folder_service, import_service, tab_service,
+    agent_setting_service, conversation_service, conversation_source_service, folder_service,
+    import_service, tab_service,
 };
 #[cfg(feature = "tauri-runtime")]
 use crate::db::AppDatabase;
@@ -1805,8 +1806,8 @@ pub async fn create_conversation(
     folder_id: i32,
     agent_type: AgentType,
     title: Option<String>,
-    // The account the draft's connection runs on, written with the row;
-    // `None` is the agent's default one (`create_conversation_core_on`).
+    // The source the user picked, if they did; else the conversation begins
+    // on the one of the connection its first message goes out on.
     agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 ) -> Result<i32, AppCommandError> {
     let id = create_conversation_core_on(
@@ -1818,8 +1819,25 @@ pub async fn create_conversation(
         None,
     )
     .await?;
+    begins_by_hand(&db.conn, id, agent_instance.as_ref()).await?;
     emit_conversation_upsert(&EventEmitter::from_app(&app), &db.conn, id).await;
     Ok(id)
+}
+
+/// Remember of a conversation just made that the user picked its source, if
+/// they did: nothing picks it again before its first message.
+pub(crate) async fn begins_by_hand(
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+    picked: Option<&codeg_protocol::agent::AgentInstanceId>,
+) -> Result<(), AppCommandError> {
+    if picked.is_none() {
+        return Ok(());
+    }
+    let reason = codeg_protocol::agent::PickReason::ByHand;
+    conversation_source_service::set_reason(conn, conversation_id, Some(&reason))
+        .await
+        .map_err(AppCommandError::from)
 }
 
 /// Core of "ask about this selection": create an ask conversation under
@@ -1827,9 +1845,8 @@ pub async fn create_conversation(
 /// `folder_id` — the folder the ask's agent is running in — with that folder's
 /// current git branch, and tell every client: the new row, then the
 /// conversation it hangs off, whose `child_count` (its sidebar chevron) just
-/// grew. Returns the new row's id and the folder it landed in. The row is
-/// written on the account `agent_instance` the ask's connection runs on
-/// (`None`: the default one).
+/// grew. Returns the new row's id and the folder it landed in.
+/// `agent_instance` is the source the user picked for the ask, if they did.
 pub async fn create_ask_conversation_core(
     emitter: &EventEmitter,
     conn: &sea_orm::DatabaseConnection,
@@ -1874,6 +1891,7 @@ pub async fn create_ask_conversation_core(
     .await
     .map_err(AppCommandError::from)?;
     drop(ext_title);
+    begins_by_hand(conn, model.id, agent_instance).await?;
     // A new conversation for extensions too: an ask is opened by the user,
     // from a selection in a conversation they are looking at.
     emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::User));
@@ -1909,7 +1927,7 @@ pub async fn create_ask_conversation(
     folder_id: i32,
     agent_type: AgentType,
     title: Option<String>,
-    // The account the ask's connection runs on; `None` is the default one.
+    // The source the user picked, if they did.
     agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 ) -> Result<AskConversationCreated, AppCommandError> {
     create_ask_conversation_core(
@@ -2014,7 +2032,7 @@ pub async fn create_chat_conversation(
     agent_type: AgentType,
     title: Option<String>,
     existing_dir: Option<String>,
-    // The account the draft's connection runs on; `None` is the default one.
+    // The source the user picked, if they did.
     agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 ) -> Result<CreateChatConversationResult, AppCommandError> {
     use tauri::Manager;
@@ -2032,6 +2050,7 @@ pub async fn create_chat_conversation(
         existing_dir.as_deref(),
     )
     .await?;
+    begins_by_hand(&db.conn, result.conversation_id, agent_instance.as_ref()).await?;
     emit_conversation_upsert(&EventEmitter::from_app(&app), &db.conn, result.conversation_id).await;
     Ok(result)
 }
@@ -2062,6 +2081,13 @@ pub async fn update_conversation_status_core(
         serde_json::from_value(serde_json::Value::String(status)).map_err(|e| {
             AppCommandError::invalid_input("Invalid conversation status").with_detail(e.to_string())
         })?;
+    if matches!(
+        status_enum,
+        conversation::ConversationStatus::Completed | conversation::ConversationStatus::Cancelled
+    ) {
+        // The user is done with it.
+        codeg_acp::sources::stops::moved_on(conversation_id).await;
+    }
     conversation_service::update_status(conn, conversation_id, status_enum)
         .await
         .map_err(AppCommandError::from)
@@ -2253,6 +2279,7 @@ pub async fn delete_conversation_with_cleanup_core(
     let folder_id = pre.as_ref().map(|c| c.folder_id);
     let parent_id = pre.as_ref().and_then(|c| c.parent_id);
     delete_conversation_core(conn, conversation_id).await?;
+    codeg_acp::sources::stops::moved_on(conversation_id).await;
     // Deleting is the explicit stop. Closing the conversation's tabs (the
     // cleanups below, and every client's own close) does not stop anything
     // that still has work in flight, so without this a background task or a
@@ -3279,14 +3306,11 @@ mod tests {
         )
         .await
         .expect("seed agent setting");
-        agent_setting_service::update(
+        agent_setting_service::update_preferences(
             &db.conn,
             agent_type,
-            agent_setting_service::AgentSettingsUpdate {
-                enabled: true,
-                env_json: Some(env_json.to_string()),
-                binding: crate::db::service::agent_setting_service::ProviderBindingColumns::none(),
-            },
+            true,
+            Some(env_json.to_string()),
         )
         .await
         .expect("save env_json");
@@ -3928,6 +3952,7 @@ mod tests {
             folder_id,
             conversation_id: Some(conversation_id),
             agent_type,
+            agent_instance: None,
             position: 0,
             is_active: false,
             is_pinned: true,
@@ -3947,8 +3972,12 @@ mod tests {
         let (broadcaster, emitter) = sync_test_emitter();
         let mut rx = broadcaster.subscribe();
 
+        let picked = Some("claude_code@work".parse().unwrap());
         let items = vec![
-            conv_tab(folder_id, c1, AgentType::ClaudeCode),
+            OpenedTab {
+                agent_instance: picked.clone(),
+                ..conv_tab(folder_id, c1, AgentType::ClaudeCode)
+            },
             conv_tab(folder_id, c2, AgentType::Codex),
             // A draft (conversation_id == None) — must NOT persist.
             OpenedTab {
@@ -3956,6 +3985,7 @@ mod tests {
                 folder_id,
                 conversation_id: None,
                 agent_type: AgentType::Gemini,
+                agent_instance: None,
                 position: 2,
                 is_active: true,
                 is_pinned: true,
@@ -3967,6 +3997,8 @@ mod tests {
         assert!(outcome.accepted);
         assert_eq!(outcome.version, 1);
         assert_eq!(outcome.tabs.len(), 2, "draft tab must be stripped");
+        assert_eq!(outcome.tabs[0].agent_instance, picked);
+        assert_eq!(outcome.tabs[1].agent_instance, None);
 
         let evt = rx.try_recv().expect("accepted save should broadcast");
         assert_eq!(evt.channel, TABS_CHANGED_EVENT);
@@ -6649,6 +6681,7 @@ mod tests {
             folder_id: from,
             conversation_id: Some(conversation_id),
             agent_type: AgentType::ClaudeCode,
+            agent_instance: None,
             position,
             is_active: position == 0,
             is_pinned: false,

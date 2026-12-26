@@ -289,9 +289,8 @@ pub(super) fn without_bom(raw: &str) -> &str {
 }
 
 /// Read a JSON file into an owned object map, returning an empty map when the
-/// file is absent, unreadable, or does not parse to a JSON object. Pi's native
-/// files are small and codeg-owned; corruption shouldn't abort a save (we
-/// re-author the managed keys and preserve whatever else parses). A leading
+/// file is absent, unreadable, or does not parse to a JSON object. For showing
+/// what is there only: a save starts from [`json_to_change`]. A leading
 /// byte-order mark is not corruption: pi reads past it, and so does this.
 pub(super) fn read_json_object_or_empty(path: &Path) -> serde_json::Map<String, serde_json::Value> {
     fs::read_to_string(path)
@@ -609,10 +608,11 @@ pub async fn list_pi_model_catalog_core(db: &AppDatabase, data_dir: &Path) -> Pi
 
 /// Apply a structured Pi config update to pi's native files. Validates the whole
 /// request before any write: provider/model must be non-empty after trim and the
-/// API key must not contain newlines (it lands verbatim in a JSON string). Writes
-/// `settings.json` first (merge-preserving), then `auth.json` only when an API
-/// key is supplied. Ensures the settings row exists, then emits the agents-updated
-/// event so the settings panel refreshes.
+/// API key must not contain newlines (it lands verbatim in a JSON string), and
+/// the files it changes must be ones it can read. Writes `settings.json` first
+/// (merge-preserving), then `auth.json` only when an API key is supplied. Ensures
+/// the settings row exists, then emits the agents-updated event so the settings
+/// panel refreshes.
 #[codeg_macros::boxed_async]
 pub async fn acp_update_pi_config_core(
     update: PiConfigUpdate,
@@ -661,9 +661,24 @@ pub async fn acp_update_pi_config_core(
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;
 
-    // ---- settings.json: merge-write provider/model/thinking level ----
+    let custom_base_url = update
+        .custom_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Every file that changes, read before the first is written: one that
+    // refuses the change leaves the others as they were.
     let settings_path = pi_dir.join("settings.json");
-    let mut settings = read_json_object_or_empty(&settings_path);
+    let auth_path = pi_dir.join("auth.json");
+    let models_path = pi_dir.join("models.json");
+    let mut settings = json_to_change(&settings_path)?;
+    let auth = api_key.map(|_| json_to_change(&auth_path)).transpose()?;
+    let models_doc = custom_base_url
+        .map(|_| json_to_change(&models_path))
+        .transpose()?;
+
+    // ---- settings.json: merge-write provider/model/thinking level ----
     settings.insert(
         "defaultProvider".to_string(),
         serde_json::Value::String(provider.to_string()),
@@ -681,9 +696,7 @@ pub async fn acp_update_pi_config_core(
     write_json_object_pretty(&settings_path, &settings)?;
 
     // ---- auth.json: merge-write the provider credential (only when given) ----
-    if let Some(key) = api_key {
-        let auth_path = pi_dir.join("auth.json");
-        let mut auth = read_json_object_or_empty(&auth_path);
+    if let Some((key, mut auth)) = api_key.zip(auth) {
         let mut entry = serde_json::Map::new();
         entry.insert(
             "type".to_string(),
@@ -703,20 +716,13 @@ pub async fn acp_update_pi_config_core(
     // user hand-tuned (headers/compat/modelOverrides) and previously-defined
     // models are kept; the chosen model is upserted into the `models` array
     // along with its reasoning declaration. ----
-    let custom_base_url = update
-        .custom_base_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(base_url) = custom_base_url {
+    if let Some((base_url, mut models_doc)) = custom_base_url.zip(models_doc) {
         let custom_api = update
             .custom_api
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("openai-completions");
-        let models_path = pi_dir.join("models.json");
-        let mut models_doc = read_json_object_or_empty(&models_path);
         let mut providers = match models_doc.remove("providers") {
             Some(serde_json::Value::Object(map)) => map,
             _ => serde_json::Map::new(),
@@ -903,6 +909,11 @@ pub async fn acp_update_pi_config(
     db: State<'_, AppDatabase>,
     app: tauri::AppHandle,
 ) -> Result<(), AcpError> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map(|p| crate::paths::resolve_effective_data_dir(&p))
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
     let emitter = EventEmitter::from_app(&app);
     acp_update_pi_config_core(
         PiConfigUpdate {
@@ -918,7 +929,9 @@ pub async fn acp_update_pi_config(
         &db,
         &emitter,
     )
-    .await
+    .await?;
+    own_settings_changed(AgentType::Pi, &db, &data_dir, &emitter).await;
+    Ok(())
 }
 
 /// Read pi's current native config from the same per-agent directory that

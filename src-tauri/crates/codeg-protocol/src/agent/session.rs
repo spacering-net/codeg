@@ -8,11 +8,11 @@ use super::capabilities::SessionCapabilities;
 use super::failure::LimitHit;
 use super::ids::CredentialBinding;
 use super::instance::AgentInstanceId;
-use super::moves::MoveReason;
 use super::option::ConfigOption;
+use super::source::PickReason;
 
 /// A partial update of session state. An absent field leaves the value as it
-/// is. The four clearable fields (`relay`, `retry`, `prompt_suggestion`,
+/// is. The three clearable fields (`retry`, `prompt_suggestion`,
 /// `remote_control`) take `null` to clear.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionPatch {
@@ -38,16 +38,12 @@ pub struct SessionPatch {
     /// shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_binding: Option<CredentialBinding>,
-    /// The instance the conversation is now on (after a move, §5C).
+    /// The instance the conversation is now on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<AgentInstanceId>,
-    /// A usage-limit relay in progress (§5C); `null` when it's over.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "clearable"
-    )]
-    pub relay: Option<Option<RelayStatus>>,
+    /// Why it is on that one, of a session opened for a new conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<PickReason>,
     /// The agent is retrying, or parked waiting for a usage reset (Claude
     /// ≥2.1.348, §16.2); `null` when it's over. Shown as progress, never as
     /// an error.
@@ -102,21 +98,6 @@ pub struct SlashCommand {
 pub struct ContextUsage {
     pub used: u64,
     pub size: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelayStatus {
-    pub state: RelayState,
-    pub to: AgentInstanceId,
-    pub reason: MoveReason,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RelayState {
-    Moving,
-    Done,
-    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

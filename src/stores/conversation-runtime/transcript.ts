@@ -6,25 +6,26 @@
 // item keeps its object, an untouched list keeps its array), or the very same
 // transcript when nothing changed; the timeline adapter memoizes on that.
 
-import type {
-  AgentEvent,
-  AgentInstanceId,
-  AgentRequest,
-  AnswerOrigin,
-  Item,
-  ItemId,
-  ItemStatus,
-  OlderCursor,
-  RequestAnswer,
-  RequestId,
-  SessionPatch,
-  SessionView,
-  TextChannel,
-  ToolApproval,
-  TranscriptPage,
-  TranscriptSnapshot,
-  TurnId,
-  TurnSummary,
+import {
+  isFreshMove,
+  type AgentEvent,
+  type AgentInstanceId,
+  type AgentRequest,
+  type AnswerOrigin,
+  type Item,
+  type ItemId,
+  type ItemStatus,
+  type OlderCursor,
+  type RequestAnswer,
+  type RequestId,
+  type SessionPatch,
+  type SessionView,
+  type TextChannel,
+  type ToolApproval,
+  type TranscriptPage,
+  type TranscriptSnapshot,
+  type TurnId,
+  type TurnSummary,
 } from "@/lib/agent-contract"
 
 export interface ClientTranscript {
@@ -510,7 +511,7 @@ function addTurn(d: Draft, summary: TurnSummary): void {
 
 function turnStarted(d: Draft, summary: TurnSummary): void {
   const index = d.turnIndex(summary.turn_id)
-  // A new attempt (a usage-limit relay) reopens the turn.
+  // A new attempt reopens the turn.
   if (index >= 0) return replaceTurn(d, index, summary)
   addTurn(d, summary)
 }
@@ -1052,8 +1053,8 @@ export function runningTurnOf(t: ClientTranscript): TurnSummary | null {
   return last && last.stop_reason === undefined ? last : null
 }
 
-/** The account the native session `itemId` is in was left on; `null` for the
- *  session's own current one. Only a move that starts a new session leaves
+/** The source the native session `itemId` is in was left on; `null` for the
+ *  session's own current one. Only a switch that starts a new session leaves
  *  one behind: the others take it along, its sub-agents' sessions included. */
 export function accountLeftWith(
   t: ClientTranscript,
@@ -1063,10 +1064,7 @@ export function accountLeftWith(
   if (at === undefined) return null
   for (let i = at + 1; i < t.items.length; i += 1) {
     const item = t.items[i]
-    if (
-      item.type === "segment_boundary" &&
-      item.method === "fresh_with_handoff"
-    ) {
+    if (item.type === "segment_boundary" && isFreshMove(item.method)) {
       return item.from_instance
     }
   }

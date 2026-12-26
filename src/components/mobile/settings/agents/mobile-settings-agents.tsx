@@ -1,37 +1,39 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { useTranslations } from "next-intl"
 
-import { AcpAgentSettings } from "@/components/settings/acp-agent-settings"
-import {
-  AgentAccountsLayoutProvider,
-  type AgentAccountsLayoutOptions,
-  type AgentAccountsParts,
-} from "@/components/settings/agents/accounts"
+import { AcpAgentSettings } from "@/components/settings/agents/page/agent-settings-page"
 import type { AgentSettingsParts } from "@/components/settings/agents/agent-settings-parts"
-import { AgentSettingsSplitLayout } from "@/components/settings/agents/agent-settings-split-layout"
+import {
+  AgentSourcesLayoutProvider,
+  type AgentSourcesLayoutOptions,
+  type AgentSourcesParts,
+} from "@/components/settings/agents/sources"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { AgentType } from "@/lib/types"
 
 import { useMobileLayout } from "../../mobile-layout"
-import { MobileSettingsBar } from "../mobile-settings-bar"
 import type { PhoneSettingsSectionProps } from "../mobile-settings-sections"
-import { accountSub, agentLevelsOf } from "./agent-levels"
-import { MobileAgentAccounts } from "./mobile-agent-accounts"
+import { agentLevelsOf, sourceSub } from "./agent-levels"
 import { MobileAgentDetail } from "./mobile-agent-detail"
-import { MobileAgentList } from "./mobile-agent-list"
+import {
+  MobileAgentList,
+  MobileAgentRows,
+  MobileAgentsBar,
+} from "./mobile-agent-list"
+import { MobileAgentSources } from "./mobile-agent-sources"
 
 /**
  * Settings → Agents on the phone: the desktop's page (`AcpAgentSettings`),
  * one instance for as long as the screen is up, laid out a level at a time —
- * the agents, then one agent's details (`sub`, its type), then one of its
- * accounts (`sub=<kind>/<instance>`), each a history entry of its own so back
- * leads out of it. The page keeps the drafts and checks, so leaving the
- * details and coming back loses nothing.
+ * the agents, then one agent's settings (`sub`, its type), then one of its
+ * sources (`sub=<kind>/<source>`), each a history entry of its own so back
+ * leads out of it. The page keeps what was typed and what was checked, so
+ * leaving the settings and coming back loses nothing.
  *
- * On a wide screen (an iPad across) the page keeps the desktop's layout,
- * the list beside the details; choosing another agent there, or opening an
- * account under its row, swaps the entry's `sub` rather than adding one.
+ * On a wide screen (an iPad across) the settings are beside the agents, like
+ * the desktop's; choosing another agent there, or opening a source under its
+ * row, swaps the entry's `sub` rather than adding one.
  */
 export default function MobileSettingsAgents({
   sub,
@@ -40,18 +42,17 @@ export default function MobileSettingsAgents({
   back,
 }: PhoneSettingsSectionProps) {
   const wide = useMobileLayout() === "wide"
-  const { kind, instance } = agentLevelsOf(sub)
-  // Where the agent's details have an account's screen drawn.
-  const [accountScreen, setAccountScreen] = useState<HTMLElement | null>(null)
+  const { kind, source } = agentLevelsOf(sub)
+  // Where the agent's settings have a source's screen drawn.
+  const [sourceScreen, setSourceScreen] = useState<HTMLElement | null>(null)
 
   const onSelectAgent = useCallback(
     (agentType: AgentType | null) => {
-      // `null`: the agent shown went away (a custom agent removed) — the
-      // list in its place. Not a step back: details opened straight from a
-      // link have no list entry under them, and back would leave the page.
+      // `null`: closed on a wide screen, or the agent shown went away (a
+      // custom one deleted): the agents in its place. Not a step back:
+      // settings opened straight from a link have no entry under them, and
+      // back would leave the page.
       if (agentType === null) replaceSub(null)
-      // The agent shown, tapped again beside its details: an account open
-      // in them stays open.
       else if (agentType === kind) return
       else if (wide && kind !== null) replaceSub(agentType)
       else openSub(agentType)
@@ -59,37 +60,30 @@ export default function MobileSettingsAgents({
     [kind, openSub, replaceSub, wide]
   )
 
-  // Out of an account in place: it went away, or there is none of that name.
-  const closeAccount = useCallback(() => replaceSub(kind), [kind, replaceSub])
-  const accounts = useMemo<AgentAccountsLayoutOptions>(
+  // Out of a source in place: it went away, or there is none of that name.
+  const closeSource = useCallback(() => replaceSub(kind), [kind, replaceSub])
+  const onSelectSource = useCallback(
+    (id: AgentInstanceId | null) => {
+      if (id === null || kind === null) closeSource()
+      else if (wide) replaceSub(sourceSub(kind, id))
+      else openSub(sourceSub(kind, id))
+    },
+    [closeSource, kind, openSub, replaceSub, wide]
+  )
+
+  const sources = useMemo<AgentSourcesLayoutOptions>(
     () => ({
-      selectedInstance: instance,
-      onSelectInstance: (id) => {
-        if (id === null || kind === null) closeAccount()
-        else if (wide) replaceSub(accountSub(kind, id))
-        else openSub(accountSub(kind, id))
-      },
-      renderLayout: (parts: AgentAccountsParts) => (
-        <MobileAgentAccounts
+      renderLayout: (parts: AgentSourcesParts) => (
+        <MobileAgentSources
           parts={parts}
-          instance={instance}
           wide={wide}
-          screen={accountScreen}
+          screen={sourceScreen}
           onBack={back}
-          onUnknown={closeAccount}
+          onUnknown={closeSource}
         />
       ),
     }),
-    [
-      accountScreen,
-      back,
-      closeAccount,
-      instance,
-      kind,
-      openSub,
-      replaceSub,
-      wide,
-    ]
+    [back, closeSource, sourceScreen, wide]
   )
 
   const renderLayout = useCallback(
@@ -97,51 +91,53 @@ export default function MobileSettingsAgents({
       <MobileAgentsLayout
         parts={parts}
         kind={kind}
-        accountOpen={instance !== null}
-        accountScreen={setAccountScreen}
+        sourceOpen={source !== null}
+        sourceScreen={setSourceScreen}
         wide={wide}
         back={back}
         replaceSub={replaceSub}
       />
     ),
-    [back, instance, kind, replaceSub, wide]
+    [back, kind, replaceSub, source, wide]
   )
 
   return (
-    <AgentAccountsLayoutProvider value={accounts}>
+    <AgentSourcesLayoutProvider value={sources}>
       <AcpAgentSettings
         selectedAgentType={kind}
         onSelectAgent={onSelectAgent}
+        selectedSource={source}
+        onSelectSource={onSelectSource}
         renderLayout={renderLayout}
       />
-    </AgentAccountsLayoutProvider>
+    </AgentSourcesLayoutProvider>
   )
 }
 
 function MobileAgentsLayout({
   parts,
   kind,
-  accountOpen,
-  accountScreen,
+  sourceOpen,
+  sourceScreen,
   wide,
   back,
   replaceSub,
 }: {
   parts: AgentSettingsParts
   kind: AgentType | null
-  accountOpen: boolean
-  accountScreen: (element: HTMLElement | null) => void
+  sourceOpen: boolean
+  sourceScreen: (element: HTMLElement | null) => void
   wide: boolean
   back: () => void
   replaceSub: (sub: string | null) => void
 }) {
   // `sub` comes from the address unchecked: once the agents are in, one
-  // that is not among them falls back to the list, in place. (An account
-  // that is not among the agent's falls back to the agent, by the section.)
+  // that is not among them falls back to the list, in place. (A source that
+  // is not among the agent's falls back to the agent, by the section.)
   const unknown =
     kind !== null &&
     !parts.loading &&
-    !parts.list.some((item) => item.agentType === kind)
+    !parts.agents.some(({ agentType }) => agentType === kind)
   useEffect(() => {
     if (unknown) replaceSub(null)
   }, [replaceSub, unknown])
@@ -152,16 +148,16 @@ function MobileAgentsLayout({
       <MobileAgentDetail
         parts={parts}
         onBack={back}
-        accountOpen={accountOpen}
-        accountScreen={accountScreen}
+        sourceOpen={sourceOpen}
+        sourceScreen={sourceScreen}
       />
     )
   }
   return <MobileAgentList parts={parts} onBack={back} />
 }
 
-/** The desktop's list beside the details, under the page's header; with no
- *  agent chosen yet, the details' side asks for one. */
+/** The agents over the whole width, and beside the settings of the one that
+ *  is open. */
 function MobileAgentsSplit({
   parts,
   back,
@@ -169,23 +165,19 @@ function MobileAgentsSplit({
   parts: AgentSettingsParts
   back: () => void
 }) {
-  const t = useTranslations("MobileAgentSettings")
-  const tShell = useTranslations("SettingsShell")
-  // With no agents at all, the layout's own "no agent" stands.
-  const chooseAgent =
-    parts.list.length > 0 ? (
-      <div className="flex h-full items-center justify-center p-4 text-center text-xs text-muted-foreground">
-        {t("chooseAgent")}
-      </div>
-    ) : null
+  const open = !parts.loading && parts.selected !== null
   return (
     <>
-      <MobileSettingsBar title={tShell("nav.agents")} onBack={back} />
-      <div className="min-h-0 flex-1">
-        <AgentSettingsSplitLayout
-          parts={{ ...parts, detail: parts.detail ?? chooseAgent }}
-        />
+      <MobileAgentsBar parts={parts} onBack={back} />
+      <div className="flex min-h-0 flex-1">
+        <div className={open ? "w-72 shrink-0 border-e" : "min-w-0 flex-1"}>
+          <MobileAgentRows parts={parts} />
+        </div>
+        {open ? (
+          <div className="min-w-0 flex-1">{parts.detail?.content}</div>
+        ) : null}
       </div>
+      {parts.dialogs}
     </>
   )
 }

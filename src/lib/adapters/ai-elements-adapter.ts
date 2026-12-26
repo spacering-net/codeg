@@ -31,6 +31,7 @@ import {
   type MoveReason,
   type NoticeBody,
   type NoticeCode,
+  type OutReason,
   type SubagentProgress,
   type ToolApproval as ItemToolApproval,
   type ToolCanonical,
@@ -245,7 +246,7 @@ export type AdaptedContentPart =
   | { type: "turn-error"; message: string }
   | AdaptedNoticePart
   | AdaptedSegmentBoundaryPart
-  /** Codeg asked the agent to go on after a usage limit, on another account or
+  /** Codeg asked the agent to go on after a usage limit, on another source or
    *  once it had reset (`relay-messages.ts`): a divider, not something the
    *  user wrote. */
   | { type: "continuation" }
@@ -268,13 +269,20 @@ export interface AdaptedNoticePart {
   itemId?: string
 }
 
-/** Where the conversation moved to another instance; the renderer words it. */
+/** Where the conversation went on with another source, or in another session;
+ *  the renderer words it. */
 export interface AdaptedSegmentBoundaryPart {
   type: "segment-boundary"
   fromInstance: string
   toInstance: string
   method: MoveMethod
   reason: MoveReason
+  /** What was the matter with the one before; `null`: nothing, or untold. */
+  because: OutReason | null
+  /** The allowance that ran out: a usage window's id. */
+  window: string | null
+  /** The model it goes on with, when that is another one. */
+  model: string | null
 }
 
 export interface UserResourceDisplay {
@@ -2407,7 +2415,7 @@ function noticePart(item: NoticeItem): AdaptedNoticePart {
   }
 }
 
-/** A line that isn't the agent's reply: a notice, a failure, a move. */
+/** A line that isn't the agent's reply: a notice, a failure, a switch. */
 function adaptSystemItem(item: Item): AdaptedMessage | null {
   let content: AdaptedContentPart[]
   switch (item.type) {
@@ -2425,6 +2433,9 @@ function adaptSystemItem(item: Item): AdaptedMessage | null {
           toInstance: item.to_instance,
           method: item.method,
           reason: item.reason,
+          because: item.because ?? null,
+          window: item.window ?? null,
+          model: item.model ?? null,
         },
       ]
       break
@@ -2511,7 +2522,8 @@ function turnTimingOf(view: TimelineTurnView): TurnTiming | null {
   let last = -Infinity
   let completedAt: string | null = null
   for (const item of view.items) {
-    if (!item.at) continue
+    // A switch after the turn is listed with it, however much later it was.
+    if (!item.at || item.type === "segment_boundary") continue
     const at = Date.parse(item.at)
     if (Number.isNaN(at)) continue
     if (at < first) first = at

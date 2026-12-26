@@ -11,9 +11,12 @@ import {
   Plus,
   Save,
   Trash2,
+  Undo2,
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { OutdatedNotice } from "@/components/settings/agents/page/save-row"
+import { useTextDraft } from "@/components/settings/agents/page/text-drafts"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -122,23 +125,6 @@ export function pruneRoute(
   return next
 }
 
-function sameRoutes(
-  draft: DeepSeekProviderRoute[],
-  stored: DeepSeekProviderRoute[]
-): boolean {
-  if (draft.length !== stored.length) return false
-  return draft.every((route, index) => {
-    const other = stored[index]
-    return (
-      pruneRoute(route).id === other.id &&
-      pruneRoute(route).displayName === other.displayName &&
-      pruneRoute(route).apiKeyEnv === other.apiKeyEnv &&
-      pruneRoute(route).api === other.api &&
-      pruneRoute(route).baseURL === other.baseURL
-    )
-  })
-}
-
 /**
  * Editor for the DeepSeek Harness **provider routes**:
  * `llm-pi-ai.providers` in the bridge's own
@@ -156,8 +142,21 @@ function sameRoutes(
  */
 export function DeepSeekProviderRoutesEditor() {
   const t = useTranslations("DeepSeekProviderEditor")
+  const tPage = useTranslations("AcpAgentSettings")
   const [state, setState] = useState<DeepSeekProviderRoutes | null>(null)
-  const [draft, setDraft] = useState<DeepSeekProviderRoute[]>([])
+  // Held with the page's other unsaved text: a section that closes takes
+  // nothing with it, and the page asks before it is left.
+  const held = useTextDraft(
+    "deepseek",
+    "deepseek-routes",
+    JSON.stringify(state?.routes ?? [])
+  )
+  const draft = useMemo(
+    () => JSON.parse(held.text) as DeepSeekProviderRoute[],
+    [held.text]
+  )
+  const setDraft = (next: DeepSeekProviderRoute[]) =>
+    held.setText(JSON.stringify(next))
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [expanded, setExpanded] = useState<number | null>(null)
@@ -165,7 +164,6 @@ export function DeepSeekProviderRoutesEditor() {
   const refresh = useCallback(async () => {
     const next = await loadDeepSeekProviderRoutes()
     setState(next)
-    setDraft(next.routes)
     // Rows are keyed by position; an expanded index only means anything
     // against the list it was opened on.
     setExpanded(null)
@@ -177,7 +175,6 @@ export function DeepSeekProviderRoutesEditor() {
       .then((next) => {
         if (!alive) return
         setState(next)
-        setDraft(next.routes)
       })
       .catch((error) => {
         console.error("[DeepSeek] load provider routes failed", error)
@@ -191,19 +188,24 @@ export function DeepSeekProviderRoutesEditor() {
   }, [])
 
   const issue = useMemo(() => validateDeepSeekProviderRoutes(draft), [draft])
-  const changed = useMemo(
-    () => !!state && !sameRoutes(draft, state.routes),
-    [state, draft]
-  )
   // Saving is also offered when the stored routes are ones the agent refuses:
   // the repair can be invisible here (a duplicated id, a bad protocol), and
   // without this the notice would ask for a fix the Save button would not let
   // the user write back.
   const canSave =
-    !!state && !state.error && !issue && !saving && (changed || !!state.invalid)
+    !!state &&
+    !state.error &&
+    !issue &&
+    !saving &&
+    (held.dirty || !!state.invalid)
 
   const patch = (index: number, next: DeepSeekProviderRoute) =>
-    setDraft((prev) => prev.map((entry, i) => (i === index ? next : entry)))
+    setDraft(draft.map((entry, i) => (i === index ? next : entry)))
+
+  const discard = () => {
+    held.discard()
+    setExpanded(null)
+  }
 
   const handleSave = async () => {
     if (!canSave) return
@@ -211,6 +213,7 @@ export function DeepSeekProviderRoutesEditor() {
     try {
       await updateDeepSeekProviderRoutes(draft.map(pruneRoute))
       await refresh()
+      held.saved(held.text)
       toast.success(t("toastSaved"))
     } catch (error) {
       console.error("[DeepSeek] save provider routes failed", error)
@@ -229,6 +232,7 @@ export function DeepSeekProviderRoutesEditor() {
     try {
       await updateDeepSeekProviderRoutes(null)
       await refresh()
+      held.discard()
       toast.success(t("toastCleared"))
     } catch (error) {
       console.error("[DeepSeek] clear provider routes failed", error)
@@ -281,7 +285,7 @@ export function DeepSeekProviderRoutesEditor() {
 
   const addProvider = () => {
     if (!addableProvider) return
-    setDraft((prev) => [...prev, { id: addableProvider.id }])
+    setDraft([...draft, { id: addableProvider.id }])
     setExpanded(null)
   }
 
@@ -404,7 +408,7 @@ export function DeepSeekProviderRoutesEditor() {
                         disabled={saving}
                         onClick={() => {
                           setExpanded(null)
-                          setDraft((prev) => prev.filter((_, i) => i !== index))
+                          setDraft(draft.filter((_, i) => i !== index))
                         }}
                         aria-label={t("remove")}
                       >
@@ -551,7 +555,22 @@ export function DeepSeekProviderRoutesEditor() {
             <span className="font-mono opacity-80">{state.path}</span>
           </p>
 
-          <div className="flex justify-end gap-2">
+          {held.outdated && !saving ? (
+            <OutdatedNotice onLoad={discard} />
+          ) : null}
+          <div className="flex flex-wrap justify-end gap-2">
+            {held.dirty && !saving ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={discard}
+                className="gap-1.5"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                {tPage("saveBar.discard")}
+              </Button>
+            ) : null}
             {state.configured && (
               <Button
                 type="button"

@@ -11,13 +11,15 @@
 //! (`codeg_history::segments`), each exactly once, through its kind's parser
 //! (`AgentParser::read_events`), into one fresh [`Transcript`]:
 //!
-//! 1. Segment by segment, in order: the `segment_boundary` of the
-//!    `FreshWithHandoff` move that opened it, then its events. An inner
-//!    boundary (a native resume or a Transplant inside the segment) goes right
-//!    after the `turn.completed` of the turn holding the move's
-//!    `anchor_item`. When the segment doesn't hold the anchor (a move with no
-//!    anchor, an item the parser keys differently, a turn that never
-//!    completes), it goes after the segment's last event.
+//! 1. Segment by segment, in order: the `segment_boundary` of the move that
+//!    opened it (`MoveMethod::is_fresh`), then its events. A message the one
+//!    before ended on without an answer, and that the new one starts with
+//!    again, shows there only ([`moves::said_again`]). An inner boundary
+//!    (a native resume or a Transplant inside the segment) goes right after
+//!    the `turn.completed` of the turn holding the move's `anchor_item`. When
+//!    the segment doesn't hold the anchor (a move with no anchor, an item the
+//!    parser keys differently, a turn that never completes), it goes after the
+//!    segment's last event.
 //! 2. A turn id an earlier segment already used (kinds whose turn ids are
 //!    ordinals, `t0`, `t1`…) becomes `<label>:<turn id>`, so the reducer keeps
 //!    the two turns apart. The first segment to use an id keeps it.
@@ -109,6 +111,7 @@ use crate::db::AppDatabase;
 use crate::driver::shell::{HistoryAt, HistorySource, LiveSession};
 use crate::models::agent::AgentType;
 use crate::models::{DbConversationSummary, MessageTurn};
+use crate::moves;
 use crate::parsers::claude::{follow_clear_rollover_chain, resolve_claude_projects_dir_for_env};
 use crate::parsers::{build_agent_parser, AgentEnv, AgentParser, ParseError};
 
@@ -312,6 +315,32 @@ impl HistorySource for ConversationHistory {
     }
 }
 
+/// Every item of a conversation's saved history, oldest first, whatever became
+/// of the account it is on; none when it can't be read.
+pub(crate) async fn conversation_items(
+    db: &AppDatabase,
+    data_dir: &Path,
+    conversation_id: i32,
+) -> Vec<Item> {
+    let history = ConversationHistory::new(db.conn.clone(), data_dir, Some(conversation_id));
+    let saved = HistoryAt {
+        conversation_id: None,
+        session: None,
+    };
+    match history.read(saved).await {
+        Ok(transcript) => transcript.items().cloned().collect(),
+        Err(error) => {
+            tracing::warn!(
+                target: "codeg_lib::commands::history_transcript",
+                conversation_id,
+                %error,
+                "the conversation's saved history can't be read"
+            );
+            Vec::new()
+        }
+    }
+}
+
 /// The session a conversation's last segment is on.
 struct CurrentSegment {
     instance: AgentInstanceId,
@@ -409,9 +438,10 @@ fn segment_turns(read: &SegmentRead, fallback: &SessionFallback) -> Vec<MessageT
         return Vec::new();
     };
     let parser = build_agent_parser(read.segment.kind, env);
-    let parsed = match parser.get_conversation(external_id) {
+    let label = &read.segment.label;
+    let parsed = match parser.get_segment(external_id, label) {
         Err(error) if read.current && is_missing(&error) => match fallback.find(&*parser) {
-            Some(id) => parser.get_conversation(&id),
+            Some(id) => parser.get_segment(&id, label),
             None => Err(error),
         },
         parsed => parsed,
@@ -698,9 +728,14 @@ fn stitch(segments: Vec<(Segment, Vec<AgentEvent>)>) -> Vec<AgentEvent> {
     let mut used_turns: HashSet<TurnId> = HashSet::new();
     for (segment, mut events) in segments {
         if let Some(boundary) = &segment.boundary_before {
+            let again = moves::said_again(items_of(&out), items_of(&events));
             out.push(AgentEvent::ItemUpsert {
                 item: boundary.item(&segment.label),
             });
+            out.extend(again.map(|item_id| AgentEvent::ItemClose {
+                item_id,
+                status: ItemStatus::Retracted,
+            }));
         }
         keep_turns_apart(&mut events, &segment.label, &mut used_turns);
         let places: Vec<Option<usize>> = segment
@@ -732,6 +767,13 @@ fn stitch(segments: Vec<(Segment, Vec<AgentEvent>)>) -> Vec<AgentEvent> {
         }
     }
     out
+}
+
+fn items_of(events: &[AgentEvent]) -> impl DoubleEndedIterator<Item = &Item> {
+    events.iter().filter_map(|event| match event {
+        AgentEvent::ItemUpsert { item } => Some(item),
+        _ => None,
+    })
 }
 
 /// Where in `events` the turn holding item `anchor` completes.

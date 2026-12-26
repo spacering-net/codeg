@@ -22,7 +22,7 @@
     ["PI_CODING_AGENT_DIR"],
     ["PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR"]
   ],
-  "account_modes": ["separate_folder", "share_history", "preset"],
+  "account_modes": ["separate_folder", "share_history"],
   "sign_in": ["terminal"],
   "login": {
     "args": ["auth", "login", "{provider}"],
@@ -47,8 +47,7 @@
     "out_of_turn_activity": true
   },
   "settings_sections": [
-    "overview",
-    "accounts",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

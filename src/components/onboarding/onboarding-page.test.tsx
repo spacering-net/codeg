@@ -94,6 +94,12 @@ vi.mock("@/components/i18n-provider", () => ({
   }),
 }))
 vi.mock("sonner", () => ({ toast: { error: api.toastError } }))
+vi.mock("@/stores/sources-store", () => ({
+  useSources: () => ({ kinds: null, current: null }),
+}))
+vi.mock("@/components/settings/agents/sources", () => ({
+  AddSourceDialog: () => null,
+}))
 vi.mock("@/components/agents/sign-in", () => ({
   AgentSignInDialog: ({
     instance,

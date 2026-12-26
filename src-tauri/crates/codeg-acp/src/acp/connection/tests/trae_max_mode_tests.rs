@@ -175,7 +175,7 @@ async fn run_against_fake_trae_in(
                 &prefs,
                 initial,
             )
-            .await;
+            .await?;
             for (config_id, value_id) in picks {
                 set_config_option_for_agent(
                     AgentType::Trae,

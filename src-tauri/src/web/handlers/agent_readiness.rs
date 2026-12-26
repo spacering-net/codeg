@@ -79,9 +79,15 @@ pub async fn agent_readiness_refresh(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<RefreshParams>,
 ) -> Result<Json<Vec<ReadinessSnapshot>>, AppCommandError> {
-    commands::agent_readiness_refresh_core(&state.readiness, params.instance)
-        .await
-        .map(Json)
+    commands::agent_readiness_refresh_core(
+        &state.readiness,
+        &state.sign_in,
+        &state.db,
+        &state.emitter,
+        params.instance,
+    )
+    .await
+    .map(Json)
 }
 
 pub async fn agent_readiness_apply_fix(

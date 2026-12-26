@@ -3,11 +3,7 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { MessageSquareShare } from "lucide-react"
-import {
-  AgentInstanceLabel,
-  isDefaultInstance,
-  useAgentInstanceChoices,
-} from "@/components/agents/instance-picker"
+import { SourceName, useSourceChoices } from "@/components/agents/source-picker"
 import { Button } from "@/components/ui/button"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { toErrorMessage } from "@/lib/app-error"
@@ -82,15 +78,14 @@ export function TaskConversationSelection({
     }
   }
 
-  // The account it runs on, named only when it is not the agent's default.
-  const accounts = useAgentInstanceChoices(
+  // The source it is on, named only where the agent has several.
+  const { options, selected, shown } = useSourceChoices(
     selection?.agent_type ?? null,
-    selection?.agent_instance
+    selection?.agent_instance ?? selection?.agent_type
   )
-  const account =
-    accounts.shown && !isDefaultInstance(accounts.selected)
-      ? accounts.options.find((choice) => choice.id === accounts.selected)
-      : undefined
+  const source = shown
+    ? options.find((choice) => choice.id === selected)
+    : undefined
 
   const entries = selection ? Object.entries(selection.config_values) : []
 
@@ -128,8 +123,12 @@ export function TaskConversationSelection({
           <span className="font-medium">
             {getAgentLabel(selection.agent_type) ?? selection.agent_type}
           </span>
-          {account ? (
-            <AgentInstanceLabel choice={account} className="text-xs" />
+          {source ? (
+            <SourceName
+              name={source.name}
+              color={source.color}
+              className="text-xs"
+            />
           ) : null}
           {entries.length === 0 ? (
             <span className="text-xs text-muted-foreground">

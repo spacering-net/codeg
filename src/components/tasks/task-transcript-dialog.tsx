@@ -139,7 +139,7 @@ function TaskAgentResolver({
   headerActions?: ReactNode
 }) {
   const folders = useAppWorkspaceStore((s) => s.folders)
-  // The agent alone: its account chooses no renderer.
+  // The agent alone: its source chooses no renderer.
   const override = task.config?.agent_type
     ? agentPickKind(task.config.agent_type)
     : null

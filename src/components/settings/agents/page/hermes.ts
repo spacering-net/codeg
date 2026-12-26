@@ -1,38 +1,51 @@
-// Hermes config values for the draft.
+// Hermes: what Codeg shows of its .env and config.yaml.
 
-import type { HermesLocalConfig } from "@/lib/types"
+import {
+  HERMES_PROVIDERS,
+  type HermesLocalConfig,
+  type HermesProviderOption,
+} from "@/lib/types"
 
-interface HermesDraftValues {
+import { parseConfigJsonText } from "./config-json"
+
+export interface HermesConfig {
   provider: string
   model: string
   baseUrl: string
+  /** Shown masked. */
   apiKey: string
   hermesHome: string
   setupCommand: string
   modelCommand: string
 }
 
-/**
- * Parse the normalized Hermes projection carried in `AcpAgentInfo.config_json`
- * (produced by the backend from ~/.hermes/.env + config.yaml). Falls back to a
- * sensible default provider when nothing is configured yet.
- */
-export function parseHermesConfig(configText: string): HermesDraftValues {
-  let parsed: HermesLocalConfig = {}
-  if (configText.trim()) {
-    try {
-      parsed = JSON.parse(configText) as HermesLocalConfig
-    } catch {
-      parsed = {}
-    }
-  }
+/** The projection of ~/.hermes/.env and config.yaml in `config_json`, with the
+ *  provider a fresh setup starts on. */
+export function hermesConfigOf(configText: string | null): HermesConfig {
+  const config = parseConfigJsonText(configText ?? "")
+    .config as HermesLocalConfig
   return {
-    provider: parsed.provider ?? "openrouter",
-    model: parsed.model ?? "",
-    baseUrl: parsed.baseUrl ?? "",
-    apiKey: parsed.apiKey ?? "",
-    hermesHome: parsed.hermesHome ?? "",
-    setupCommand: parsed.setupCommand ?? "",
-    modelCommand: parsed.modelCommand ?? "",
+    provider: config.provider ?? "openrouter",
+    model: config.model ?? "",
+    baseUrl: config.baseUrl ?? "",
+    apiKey: config.apiKey ?? "",
+    hermesHome: config.hermesHome ?? "",
+    setupCommand: config.setupCommand ?? "",
+    modelCommand: config.modelCommand ?? "",
   }
+}
+
+export function hermesProvider(id: string): HermesProviderOption | null {
+  return HERMES_PROVIDERS.find((provider) => provider.id === id) ?? null
+}
+
+/** `configText` with what was stored, until Hermes' files are read again. */
+export function withHermesConfig(
+  configText: string | null,
+  stored: Partial<HermesLocalConfig>
+): string {
+  return JSON.stringify({
+    ...parseConfigJsonText(configText ?? "").config,
+    ...stored,
+  })
 }

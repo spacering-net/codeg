@@ -37,9 +37,8 @@ api.call("acp_save_custom_agent", {"params": {
 agents = api.call("acp_list_agents")
 for a in agents:
     if not a["agent_type"].startswith("custom:"):
-        api.call("acp_update_agent_preferences", {
+        api.call("acp_update_agent_env", {
             "agentType": a["agent_type"], "enabled": False, "env": {},
-            "configJson": None, "codexAuthJson": None, "codexConfigToml": None,
         })
 api.call("acp_reorder_agents", {"agentTypes": ["custom:codeg-demo"] + [
     a["agent_type"] for a in agents if not a["agent_type"].startswith("custom:")]})

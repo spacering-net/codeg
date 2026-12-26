@@ -36,7 +36,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::connection::hosted;
+use crate::acp::connection::{hosted, session_host};
 use crate::acp::manager::{ConnectionBusy, ConnectionManager};
 use crate::acp::session_state::{background_keepalive_max_age, SessionState};
 use crate::acp::types::{
@@ -327,7 +327,8 @@ pub fn probe(
         last_turn: state
             .last_turn_completed_at
             .map(|at| (at, turn_reply_of(state).map(|(_, text)| text))),
-        waits_on_limit: false,
+        waits_on_limit: session_host::of(&state.connection_id)
+            .is_some_and(|host| host.shell().turn_status().waiting_on_limit()),
         running: running_work(state, agent_type),
     })
 }

@@ -7,6 +7,7 @@ use std::path::Path;
 
 use crate::acp::manager::ConnectionManager;
 use crate::app_error::AppCommandError;
+use crate::db::service::agent_instance_service;
 use crate::db::AppDatabase;
 use crate::work_task::pr_text::{self, GenerateRequest, GeneratedPrText, PrTextSettings};
 
@@ -43,8 +44,7 @@ pub async fn set_pr_text_settings_core(
     mut settings: PrTextSettings,
 ) -> Result<PrTextSettings, AppCommandError> {
     if let Some(agent) = settings.agent.as_mut() {
-        let saved = pr_text::load_settings(&db.conn, folder_id).await;
-        agent.settle_instance(saved.and_then(|saved| saved.agent).as_ref());
+        agent_instance_service::let_go_if_removed(&db.conn, &mut agent.agent_instance).await?;
     }
     pr_text::save_settings(&db.conn, folder_id, &settings).await?;
     Ok(settings)
@@ -152,34 +152,40 @@ mod tests {
     use super::*;
     use crate::db::test_helpers::fresh_in_memory_db;
 
-    /// An editor that knows nothing of accounts keeps the one picked; the
-    /// bare kind resets it; one that does not exist is stored as named (it is
-    /// refused when it runs).
+    /// A save says what the agent runs on: a source, its own settings (the
+    /// bare kind), or neither, by the rules. One that was removed meanwhile is
+    /// by the rules too; one that is only turned off stays.
     #[tokio::test]
-    async fn a_save_keeps_the_agents_account_until_it_is_reset() {
+    async fn a_save_says_what_the_agent_runs_on() {
+        use crate::models::AgentType;
+        use codeg_acp::sources::testing;
+
         let db = fresh_in_memory_db().await;
-        let save = |account: Option<&str>| {
-            let mut agent = serde_json::json!({
-                "agent_type": "codex",
-                "label_snapshot": { "agent": "Codex CLI" },
-            });
-            if let Some(account) = account {
-                agent["agent_instance"] = account.into();
-            }
-            let settings: PrTextSettings =
-                serde_json::from_value(serde_json::json!({ "agent": agent })).unwrap();
-            set_pr_text_settings_core(&db, None, settings)
-        };
-        for (named, expected) in [
-            (Some("codex@gone"), "codex@gone"),
-            (None, "codex@gone"),
-            (Some("codex"), "codex"),
+        let gone = testing::add(&db, AgentType::Codex, "gone").await;
+        testing::remove(&db, &gone).await;
+        let off = testing::add(&db, AgentType::Codex, "off").await;
+        testing::turn_off(&db, &off).await;
+        testing::own(&db, AgentType::Codex).await;
+        for (named, pick) in [
+            (Some("codex@gone"), "codex"),
+            (Some("codex@off"), "codex@off"),
+            (Some("codex"), "codex@own"),
             (None, "codex"),
         ] {
-            let answered = save(named).await.unwrap();
+            let settings: PrTextSettings = serde_json::from_value(serde_json::json!({
+                "agent": {
+                    "agent_type": "codex",
+                    "agent_instance": named,
+                    "label_snapshot": { "agent": "Codex CLI" },
+                },
+            }))
+            .unwrap();
+            let answered = set_pr_text_settings_core(&db, None, settings)
+                .await
+                .unwrap();
             let stored = pr_text::load_settings(&db.conn, None).await.unwrap();
             for settings in [answered, stored] {
-                assert_eq!(settings.agent.unwrap().instance().to_string(), expected);
+                assert_eq!(settings.agent.unwrap().pick().to_string(), pick);
             }
         }
     }

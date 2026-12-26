@@ -14,9 +14,9 @@
   "tested_version": "2.1.358",
   "update_command": "claude update",
   "home_vars": [["CLAUDE_CONFIG_DIR"]],
-  "account_modes": ["separate_folder", "preset"],
+  "account_modes": ["separate_folder"],
   "sign_in": ["browser", "paste_code", "terminal"],
-  "login": { "args": ["auth", "login"] },
+  "login": { "args": ["auth", "login"], "logout_args": ["auth", "logout"] },
   "static_caps": {
     "fork": "checkpoint",
     "rewind": "files",
@@ -36,9 +36,7 @@
     "out_of_turn_activity": true
   },
   "settings_sections": [
-    "overview",
-    "accounts",
-    "model_provider",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

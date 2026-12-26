@@ -8,6 +8,7 @@ import {
   type OptionIntent,
   parseAnswerOrigin,
 } from "./request"
+import { OUT_REASONS, type OutReason } from "./source"
 
 /** The most an `unmodelled` item keeps of a native frame, in JSON bytes. */
 export const UNMODELLED_PAYLOAD_CAP = 16 * 1024
@@ -297,18 +298,8 @@ export interface NoticeBody {
 
 /**
  * Codeg's own notices and their `params`. Open: unknown reads as `"other"`.
- * - `account_switched`: `from`, `to`, and optionally `window`, `resets_at`,
- *   `model`.
- * - `account_not_switched`: `reason` (`no_backup`, `all_exhausted`,
- *   `sign_in_needed`, `no_model`, `max_tries`, `move_failed`; `pinned`: the
- *   conversation is set to stay on its account; `archived`; `unconfirmed`:
- *   whether the agent got the last message can't be told, and it is never
- *   sent twice), plus `earliest_reset`, `model`, `tries` or `error` as the
- *   reason needs.
- * - `history_unreadable`: `instance`, the account a move went to, can't read
- *   the conversation's history. Either `fresh_ready` (`true`: a new session
- *   is set up, the next message starts it), or `turn_id` and `attempt`, the
- *   turn a `start_fresh` is asked for.
+ * - `not_switched`: the conversation couldn't go on with the source `to` and
+ *   stayed where it was, though nobody asked for that; `error` says why.
  * - `requests_withdrawn`: `count`.
  * - `background_work_stopped`: `tasks` (newline-separated names).
  * - `folder_config_skipped`: `path`.
@@ -321,9 +312,7 @@ export interface NoticeBody {
  *   doesn't know, which it calls `name`, and Codeg declined it.
  */
 export const NOTICE_CODES = [
-  "account_switched",
-  "account_not_switched",
-  "history_unreadable",
+  "not_switched",
   "requests_withdrawn",
   "background_work_stopped",
   "folder_config_skipped",
@@ -335,13 +324,19 @@ export const NOTICE_CODES = [
 ] as const
 export type NoticeCode = (typeof NOTICE_CODES)[number]
 
-/** The conversation changed instance here. */
+/** The conversation changed instance here, or its session. */
 export interface SegmentBoundaryBody {
   type: "segment_boundary"
   from_instance: AgentInstanceId
   to_instance: AgentInstanceId
   method: MoveMethod
   reason: MoveReason
+  /** What was the matter with `from_instance`. */
+  because?: OutReason
+  /** The allowance that ran out: a usage window's id. */
+  window?: string
+  /** The model it goes on with, when that is another one. */
+  model?: string
 }
 
 /** A native frame no item models, kept visible. */
@@ -394,6 +389,9 @@ export function parseItem(value: unknown): Item | null {
       return { ...item, code: oneOf(item.code, NOTICE_CODES, "other") }
     case "error":
       return { ...item, failure: normalizeFailure(item.failure) }
+    case "segment_boundary":
+      if (item.because === undefined) return item
+      return { ...item, because: oneOf(item.because, OUT_REASONS, "other") }
     default:
       return item
   }

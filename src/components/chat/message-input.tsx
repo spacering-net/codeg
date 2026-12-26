@@ -92,9 +92,9 @@ import {
 } from "@/components/chat/conversation-context-bar"
 import { ComposerContextUsage } from "@/components/chat/composer-context-usage"
 import { ComposerConnectionStatus } from "@/components/chat/composer-connection-status"
-import { ComposerAccountChip } from "@/components/chat/composer/composer-account"
 import { SessionSettingsPicker } from "@/components/chat/session-settings-picker"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
+import { SourceMenuChip } from "@/components/chat/source-menu"
 import {
   buildSessionSettings,
   type SessionSettingTarget,
@@ -256,6 +256,12 @@ interface MessageInputProps {
    */
   promptSuggestion?: string | null
   /**
+   * Set while there is nothing to run a message on. Pressing send then leaves
+   * the message where it is and asks for that instead: `send` sends whatever
+   * the composer holds by the time it is called.
+   */
+  onSendHeld?: (send: () => void) => void
+  /**
    * The agent's command list is still on its way (the connection is being
    * established). The editor stays typable throughout, so `/` opens its panel
    * on a loading row instead of silently doing nothing, and fills in the moment
@@ -363,14 +369,15 @@ const HELD_WHILE_RESPONDING_TOAST = "composer-held-while-responding"
 /** The box's two shapes (see `ComposerFrame`). One line: "+", the
  *  extensions' buttons, the editor, the settings chip — as wide as the
  *  values it shows, which leave the editor its room (`textRef`) — the
- *  account, the microphone and send. Open: the image strip (when there is one), the
- *  editor, then "+", the extensions' buttons, the chip (taking what room is
- *  left), the account, the microphone and send. The extensions' buttons are in the same place in both, so they are on hand in
+ *  source's chip, the microphone and send. Open: the image strip (when there
+ *  is one), the editor, then "+", the extensions' buttons, the settings chip
+ *  (taking what room is left), the source's, the microphone and send. The
+ *  extensions' buttons are in the same place in both, so they are on hand in
  *  either. Dictating, always open: the recording's bar in the place of the
- *  buttons, all but send. The account chip is there for an agent with two
- *  accounts; without one its column takes no room. */
+ *  buttons, all but send. The source's chip is there for an agent with two of
+ *  them; without it its column takes no room. */
 const SHAPE_LINE = {
-  areas: '"plus ext editor capsule account mic send"',
+  areas: '"plus ext editor capsule source mic send"',
   columns: "auto auto minmax(0,1fr) auto auto auto auto",
 }
 /** The same while the chip has no values to fit to the room (they are still
@@ -383,7 +390,7 @@ const SHAPE_LINE_NO_VALUES = {
     "auto auto minmax(0,1fr) fit-content(calc(100% - 12.75rem)) auto auto auto",
 }
 const OPEN_COLUMNS = "auto auto minmax(0,1fr) auto auto auto"
-const OPEN_BUTTONS = "plus ext capsule account mic send"
+const OPEN_BUTTONS = "plus ext capsule source mic send"
 const VOICE_BUTTONS = "voice voice voice voice voice send"
 
 /** Whether a new conversation's tab, or a conversation, is still there to be
@@ -539,6 +546,7 @@ export function MessageInput({
   agentPicker = null,
   availableCommands,
   promptSuggestion,
+  onSendHeld,
   commandsLoading = false,
   promptCapabilities,
   attachmentTabId,
@@ -729,6 +737,7 @@ export function MessageInput({
     // copy instead.
     saveToDraft: isEditingQueueItem ? undefined : saveVoiceToDraft,
     hints: projectName ? [projectName] : undefined,
+    folderPath: defaultPath,
     active: !hostHidden,
   })
   if (voice.phase === "idle" && voiceDraftKey !== effectiveDraftStorageKey) {
@@ -2141,6 +2150,8 @@ export function MessageInput({
   // save go through. Mirrors the legacy textarea's keydown guard.
   const canSend =
     isEditingQueueItem || (!linkDown && (!disabled || isPrompting))
+  const sendHeld =
+    onSendHeld && !isEditingQueueItem && !linkDown ? onSendHeld : null
 
   // The composer as it is now, for a send that runs later than its press: one
   // that waited for a dictated text, whose draft is what the box holds by
@@ -2235,9 +2246,20 @@ export function MessageInput({
     effectiveDraftStorageKey,
     resetComposer,
   ])
+  // How a message goes out that waited for something to run on is settled by
+  // then, not as it was pressed.
+  const currentSendRef = useRef<() => void>(() => {})
   const handleSend = useCallback(() => {
+    if (sendHeld) {
+      if (!hasSendableContent) return
+      sendHeld(() => currentSendRef.current())
+      return
+    }
     if (canSend) sendAfterDictation(sendDraft)
-  }, [canSend, sendAfterDictation, sendDraft])
+  }, [sendHeld, hasSendableContent, canSend, sendAfterDictation, sendDraft])
+  useLayoutEffect(() => {
+    currentSendRef.current = handleSend
+  }, [handleSend])
 
   // Mid-turn send over the session's live-feedback channel: a native push
   // inserts into the running turn; a pull-tool session records a waiting note
@@ -2662,7 +2684,12 @@ export function MessageInput({
       <Button
         onMouseDown={keepCaret}
         onClick={handleSend}
-        disabled={disabled || linkDown || !hasSendableContent || sendPending}
+        disabled={
+          (disabled && !sendHeld) ||
+          linkDown ||
+          !hasSendableContent ||
+          sendPending
+        }
         size="icon"
         className="h-8 w-8"
         title={t("send")}
@@ -3026,14 +3053,16 @@ export function MessageInput({
                     slotStyle={{ gridArea: "capsule" }}
                   />
                 )}
-                {!voiceUp && agentPicker?.account ? (
-                  <ComposerAccountChip
+                {!voiceUp && agentPicker?.source ? (
+                  <SourceMenuChip
                     agentType={agentType ?? null}
-                    account={agentPicker.account}
-                    // Its colour only, too, while the settings' chip has no
+                    menu={agentPicker.source}
+                    blocked={agentPicker.sourceBlocked}
+                    brief={!open}
+                    // Its dot only, too, while the settings' chip has no
                     // values to give up for the text's room.
                     iconOnly={chipIconOnly || (!open && !hasSettingValues)}
-                    style={{ gridArea: "account" }}
+                    style={{ gridArea: "source" }}
                   />
                 ) : null}
                 {voiceUp ? (

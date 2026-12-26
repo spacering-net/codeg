@@ -26,13 +26,24 @@ pub(crate) struct Collected {
     pub current_dest: Option<PathBuf>,
     /// The CLI version that wrote the session, when it says.
     pub written_by: Option<String>,
-    /// The model provider the session runs under, when it says (Codex
-    /// `model_provider`, Pi's provider).
+    /// The model provider the session runs under, when it matters and it says
+    /// (Codex `model_provider`).
     pub provider: Option<String>,
+    /// The files the session's history is in, where a compaction in it matters
+    /// ([`Collected::compacted`]).
+    pub history: Vec<PathBuf>,
     /// Files in the target that already hold this session somewhere a copy
     /// wouldn't go (Claude: another project bucket; the CLI refuses a
     /// session stored twice). Each counts as a differing destination.
     pub conflicts: Vec<PathBuf>,
+}
+
+impl Collected {
+    /// Whether the session was ever compacted: its summary is then part of the
+    /// history (Codex). Reads its files.
+    pub fn compacted(&self) -> bool {
+        self.history.iter().any(|path| codex::holds_compaction(path))
+    }
 }
 
 /// The files of `session_id` in `source`, and where they go in `target`.
@@ -52,6 +63,19 @@ pub(crate) fn collect(
         AgentType::Pi => pi::collect(source, target, session_id),
         _ => Ok(Collected::default()),
     }
+}
+
+/// The model provider a Codex thread was started with, as its files in `home`
+/// say: Codex keeps the thread on that id.
+pub(crate) fn codex_provider_of(
+    home: &Path,
+    sqlite_home: &Path,
+    thread_id: &str,
+) -> Option<String> {
+    if !is_safe_id(thread_id) {
+        return None;
+    }
+    codex::provider_of(home, sqlite_home, thread_id)
 }
 
 pub(super) fn failed(message: String) -> MoveError {
@@ -96,11 +120,13 @@ pub(super) fn relative_to(path: &Path, root: &Path, anchors: &[&str]) -> Option<
     normal(&components[at..].iter().collect::<PathBuf>())
 }
 
-/// One file of `from` to the same place under `to`.
+/// One file of `from` to the same place under `to`. Only a `.jsonl` is a
+/// record that grows at its end.
 pub(super) fn mirrored(from: &Path, to: &Path, file: &Path) -> Option<PlannedCopy> {
     let rel = normal(file.strip_prefix(from).ok()?)?;
     Some(PlannedCopy {
         source: from.join(&rel),
+        rewritten: rel.extension().is_none_or(|ext| ext != "jsonl"),
         dest: to.join(rel),
     })
 }

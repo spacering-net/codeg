@@ -66,6 +66,7 @@ use self::config_paths_kimi::*;
 use self::config_paths_pi::*;
 #[cfg(test)]
 use self::connect::*;
+#[cfg(test)]
 use self::env::*;
 use self::install::*;
 use self::install_detect::*;
@@ -86,7 +87,9 @@ pub use self::config_paths::{
     default_codex_home, hermes_home_dir, load_agent_local_config_json,
     load_agent_system_instructions, parse_cursor_settings,
 };
+pub(crate) use self::config_paths::{resolve_opencode_config_path, toml_fault};
 pub use self::config_paths_codex::apply_codex_sandbox_config;
+pub(crate) use self::config_paths_hermes::patch_env_text;
 pub use self::config_paths_hermes::{
     acp_update_hermes_config_core, ensure_hermes_home_secure, hermes_config_yaml_path,
     reconcile_hermes_runtime_env, write_hermes_secret_file, HermesConfigUpdate,
@@ -124,9 +127,9 @@ pub use self::connect::{
     acp_describe_agent_options_core, acp_find_connection_for_conversation_core,
     acp_get_prompt_original_core, acp_get_session_snapshot_by_conversation_core,
     acp_get_session_snapshot_core, grok_launch_permission_mode,
-    grok_launch_permission_mode_for_env, instance_of_conversation, resolve_connect_instance,
-    resolve_connect_selection, spawn_and_bind_conversation_selection,
-    spawn_with_conversation_selection, ConnectSelection, SpawnedConversationConnection,
+    grok_launch_permission_mode_for_env, instance_of_conversation, resolve_connect,
+    resolve_connect_instance, resolve_connect_selection, spawn_and_bind_conversation_selection,
+    spawn_with_conversation_selection, ConnectOn, ConnectSelection, SpawnedConversationConnection,
 };
 #[cfg(all(unix, any(test, feature = "test-utils")))]
 pub use self::connect::testing as connect_testing;
@@ -157,11 +160,13 @@ pub use self::connect::{
     acp_set_config_option, acp_set_mode, acp_stop_async_task, acp_touch_connection,
 };
 pub use self::env::{
-    apply_model_provider_env, build_runtime_env_for_agent, build_runtime_env_from_setting,
-    build_session_runtime_env, launch_env_map, launch_fingerprint, resolve_for_spawn,
-    resolve_launch_for_instance,
+    build_runtime_env_for_agent, build_runtime_env_from_setting, build_session_runtime_env,
+    launch_env_map, launch_fingerprint, resolve_for_spawn, resolve_launch_for_instance,
+    route_of_launch,
 };
-pub(crate) use self::env::{rebind_credentials, resolve_history_store, usage_account_of};
+pub(crate) use self::env::{
+    agent_env_keys, claude_key_vars, rebind_credentials, resolve_history_store, usage_account_of,
+};
 pub use self::install::{
     acp_clear_binary_cache, acp_download_agent_binary_core, acp_install_uv_tool_core,
     acp_prepare_npx_agent_core, acp_uninstall_agent_core, acp_update_system_agent_core,
@@ -209,50 +214,44 @@ pub use self::settings::{
     acp_get_agent_status_core, acp_list_agents_core, acp_reorder_agents_core,
     acp_update_agent_config_and_refresh, acp_update_agent_config_core,
     acp_update_agent_env_and_refresh, acp_update_agent_env_core,
-    acp_update_agent_preferences_and_refresh, acp_update_agent_preferences_core,
-    acp_update_claude_model_picker_core, cascade_update_model_provider, codex_bundled_catalog_core,
+    acp_update_claude_model_picker_core, codex_bundled_catalog_core,
     compute_session_config_fingerprint, fingerprint_config, opencode_add_plugin,
     opencode_add_plugin_core, opencode_list_plugins, opencode_list_plugins_core,
     opencode_provider_catalog_core, opencode_remove_plugin, opencode_remove_plugin_core,
-    parse_provider_model, provider_codex_model_action, refresh_config_staleness, CodexModelAction,
-    ProviderBindingRequest,
+    own_key_shown_as, own_settings_changed, parse_provider_model, refresh_config_staleness,
 };
 #[cfg(feature = "tauri-runtime")]
 pub use self::settings::{
     __cmd__acp_get_agent_status, __cmd__acp_list_agents, __cmd__acp_reorder_agents,
     __cmd__acp_update_agent_config, __cmd__acp_update_agent_env,
-    __cmd__acp_update_agent_preferences, __cmd__acp_update_claude_model_picker,
+    __cmd__acp_update_claude_model_picker,
     __cmd__codex_bundled_catalog, __cmd__opencode_add_plugin, __cmd__opencode_list_plugins,
     __cmd__opencode_provider_catalog, __cmd__opencode_remove_plugin,
     __tauri_command_name_acp_get_agent_status, __tauri_command_name_acp_list_agents,
     __tauri_command_name_acp_reorder_agents, __tauri_command_name_acp_update_agent_config,
-    __tauri_command_name_acp_update_agent_env, __tauri_command_name_acp_update_agent_preferences,
+    __tauri_command_name_acp_update_agent_env,
     __tauri_command_name_acp_update_claude_model_picker, __tauri_command_name_codex_bundled_catalog,
     __tauri_command_name_opencode_add_plugin, __tauri_command_name_opencode_list_plugins,
     __tauri_command_name_opencode_provider_catalog, __tauri_command_name_opencode_remove_plugin,
     acp_get_agent_status, acp_list_agents, acp_reorder_agents, acp_update_agent_config,
-    acp_update_agent_env, acp_update_agent_preferences, acp_update_claude_model_picker,
+    acp_update_agent_env, acp_update_claude_model_picker,
     codex_bundled_catalog, opencode_provider_catalog,
 };
 pub use self::settings_auth::{
     acp_antigravity_login_cancel_core, acp_antigravity_login_finish_core,
     acp_antigravity_login_start_core, acp_antigravity_sign_out_core, acp_cursor_auth_status_core,
-    acp_cursor_list_models_core, acp_qoder_auth_status_core, codex_poll_device_code,
-    codex_poll_device_code_core, codex_request_device_code, codex_request_device_code_core,
-    CodexDeviceCodePollResult, CodexDeviceCodeResponse,
+    acp_cursor_list_models_core, acp_qoder_auth_status_core,
 };
 #[cfg(feature = "tauri-runtime")]
 pub use self::settings_auth::{
     __cmd__acp_antigravity_login_cancel, __cmd__acp_antigravity_login_finish,
     __cmd__acp_antigravity_login_start, __cmd__acp_antigravity_sign_out,
     __cmd__acp_cursor_auth_status, __cmd__acp_cursor_list_models, __cmd__acp_qoder_auth_status,
-    __cmd__codex_poll_device_code, __cmd__codex_request_device_code,
     __tauri_command_name_acp_antigravity_login_cancel,
     __tauri_command_name_acp_antigravity_login_finish,
     __tauri_command_name_acp_antigravity_login_start, __tauri_command_name_acp_antigravity_sign_out,
     __tauri_command_name_acp_cursor_auth_status, __tauri_command_name_acp_cursor_list_models,
-    __tauri_command_name_acp_qoder_auth_status, __tauri_command_name_codex_poll_device_code,
-    __tauri_command_name_codex_request_device_code, acp_antigravity_login_cancel,
+    __tauri_command_name_acp_qoder_auth_status, acp_antigravity_login_cancel,
     acp_antigravity_login_finish, acp_antigravity_login_start, acp_antigravity_sign_out,
     acp_cursor_auth_status, acp_cursor_list_models, acp_qoder_auth_status,
 };

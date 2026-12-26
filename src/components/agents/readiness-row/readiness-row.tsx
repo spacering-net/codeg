@@ -39,6 +39,12 @@ export interface ReadinessRowProps {
   onFix?: (fix: ReadinessFix) => void
   /** Stops the row's install. Without it a running install offers none. */
   onCancelInstall?: () => void
+  /** The state in words, where the list knows more than the snapshot. */
+  state?: string
+  /** What the agent runs on, said where its sign-in would be. */
+  connection?: string
+  /** The row's buttons, in place of the one for its fix. */
+  actions?: ReactNode
   /** Draws attention to the row, e.g. when a deep link lands on it. */
   highlighted?: boolean
   className?: string
@@ -167,6 +173,15 @@ function AdvisoryLine({ advisory }: { advisory: Advisory }) {
   return <p>{text}</p>
 }
 
+/** Under the text, at the end, where both don't fit (a phone). */
+function Buttons({ children }: { children: ReactNode }) {
+  return (
+    <div className="ms-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
+      {children}
+    </div>
+  )
+}
+
 /**
  * One agent instance's readiness: icon, name, its one state and the one
  * action that fixes it. Takes everything as props and fetches nothing, so the
@@ -180,6 +195,9 @@ export function ReadinessRow({
   error,
   onFix,
   onCancelInstall,
+  state,
+  connection,
+  actions,
   highlighted = false,
   className,
 }: ReadinessRowProps) {
@@ -201,10 +219,11 @@ export function ReadinessRow({
   const installing =
     snapshot.install.type === "installing" ? snapshot.install : null
   const failure = status === "install_failed" ? failureReason(failedLog) : null
-  const stateText = statusText(t, format, status, snapshot)
+  const stateText = state ?? statusText(t, format, status, snapshot)
   const updateCommand =
     status === "too_old" ? (snapshot.update_command ?? null) : null
-  const showAuth = status === "ready"
+  const account =
+    connection ?? (status === "ready" ? authText(t, snapshot) : null)
   const advisories = (snapshot.advisories ?? []).filter(
     (a) => a.type !== "unknown"
   )
@@ -215,9 +234,9 @@ export function ReadinessRow({
     })
   }
 
-  let actions: ReactNode = null
+  let buttons: ReactNode = null
   if (installing?.cancellable && onCancelInstall) {
-    actions = (
+    buttons = (
       <Button
         type="button"
         variant="outline"
@@ -228,10 +247,11 @@ export function ReadinessRow({
         {t("cancelInstall")}
       </Button>
     )
+  } else if (actions) {
+    buttons = <Buttons>{actions}</Buttons>
   } else if (onFix) {
-    actions = (
-      // Under the text, at the end, where both don't fit (a phone).
-      <div className="ms-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
+    buttons = (
+      <Buttons>
         {updateCommand && (
           <Button
             type="button"
@@ -279,7 +299,7 @@ export function ReadinessRow({
             {status === "install_failed" ? t("retry") : primaryLabel}
           </Button>
         )}
-      </div>
+      </Buttons>
     )
   }
 
@@ -319,9 +339,9 @@ export function ReadinessRow({
             )}
             <span className="truncate">{stateText}</span>
           </p>
-          {showAuth && (
-            <p className="text-xs text-muted-foreground">
-              {authText(t, snapshot)}
+          {account && (
+            <p className="text-xs break-words text-muted-foreground">
+              {account}
             </p>
           )}
           {advisories.length > 0 && (
@@ -332,7 +352,7 @@ export function ReadinessRow({
             </div>
           )}
         </div>
-        {actions}
+        {buttons}
       </div>
       {status === "installing" && (
         <Progress

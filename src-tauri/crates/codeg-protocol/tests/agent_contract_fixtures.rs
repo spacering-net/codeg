@@ -84,8 +84,12 @@ fn every_known_fixture_round_trips() {
             "move_facts" => round_trip::<MoveFacts>(&name, &value),
             "move_outcome" => round_trip::<MoveOutcome>(&name, &value),
             "move_error" => round_trip::<MoveError>(&name, &value),
-            "switch" => round_trip::<SwitchInstanceRequest>(&name, &value),
-            "instance_summary" => round_trip::<InstanceSummary>(&name, &value),
+            "source" => round_trip::<SourceSummary>(&name, &value),
+            "source_policy" => round_trip::<SourcePolicy>(&name, &value),
+            "pick" => round_trip::<PickOutcome>(&name, &value),
+            "stop" => round_trip::<ConversationStop>(&name, &value),
+            "conversation_source" => round_trip::<ConversationSource>(&name, &value),
+            "switch_option" => round_trip::<SwitchOption>(&name, &value),
             "option" => round_trip::<ConfigOption>(&name, &value),
             "setter" => round_trip::<SetterOutcome>(&name, &value),
             "initial_option" => round_trip::<InitialOption>(&name, &value),
@@ -161,6 +165,9 @@ fn unknown_variants_read_into_the_catch_all() {
             "move_plan.unknown" => {
                 assert_eq!(read::<MovePlan>(&name, &value), MovePlan::Unknown);
             }
+            "pick.unknown" => {
+                assert_eq!(read::<PickOutcome>(&name, &value), PickOutcome::Unknown);
+            }
             "dispatch.unknown" => {
                 assert_eq!(
                     read::<DispatchOutcome>(&name, &value),
@@ -169,6 +176,33 @@ fn unknown_variants_read_into_the_catch_all() {
             }
             other => panic!("{other}: an unknown-variant fixture with no expectation here"),
         }
+    }
+}
+
+/// What builds before the sources wrote of a move: its rows and the items
+/// saved with a conversation.
+#[test]
+fn a_boundary_of_an_earlier_build_still_reads() {
+    let (name, value) = fixtures()
+        .into_iter()
+        .find(|(name, _)| name == "item.segment_boundary")
+        .expect("the boundary's fixture");
+    for (written, expected) in [
+        ("manual", MoveReason::Manual),
+        ("usage_limit_auto", MoveReason::Switched),
+        ("instance_removed", MoveReason::Switched),
+        ("usage_limit_manual", MoveReason::Answered),
+    ] {
+        let mut old = value.clone();
+        let fields = old.as_object_mut().expect("an object");
+        fields.retain(|field, _| !["because", "window", "model"].contains(&field.as_str()));
+        fields.insert("reason".to_owned(), written.into());
+        let item: Item = read(&name, &old);
+        assert!(
+            matches!(item.body, ItemBody::SegmentBoundary { reason, because: None, .. }
+                if reason == expected),
+            "{written}: {item:?}"
+        );
     }
 }
 
@@ -262,17 +296,25 @@ fn every_variant_has_a_fixture() {
     expect(
         "move_plan",
         "/type",
-        &["refuse", "resume_in_group", "transplant", "fresh_with_handoff"],
+        &[
+            "refuse",
+            "resume_in_group",
+            "transplant",
+            "fresh_with_history",
+            "fresh_with_handoff",
+        ],
     );
+    expect(
+        "source",
+        "/source_type",
+        &["own", "login", "provider", "built_in"],
+    );
+    expect("pick", "/type", &["picked", "ask_user", "no_source"]);
+    expect("stop", "/phase", &["asking", "waiting"]);
     expect(
         "dispatch",
         "/type",
         &["rejected", "accepted", "admitted", "handled"],
-    );
-    expect(
-        "switch",
-        "/action/type",
-        &["move", "continue_failed_turn", "start_fresh"],
     );
 
     for contract in [
@@ -282,6 +324,7 @@ fn every_variant_has_a_fixture() {
         "failure",
         "readiness",
         "move_plan",
+        "pick",
         "dispatch",
     ] {
         assert!(

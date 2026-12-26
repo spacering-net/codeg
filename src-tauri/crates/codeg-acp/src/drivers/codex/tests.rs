@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -89,6 +89,7 @@ fn open_session() -> OpenSession {
         // A name only: nothing reads it.
         cwd: PathBuf::from("codex-fixture-ws"),
         segment: SEGMENT.to_owned(),
+        history: Vec::new(),
         mcp_servers: Vec::new(),
         initial_options: Vec::new(),
         instructions: None,
@@ -157,9 +158,13 @@ async fn session(script: impl Fn(&FakeCodex, &Value) -> bool + Send + Sync + 'st
 }
 
 async fn opened(rig: Rig) -> Rig {
+    opened_with(rig, open_session()).await
+}
+
+async fn opened_with(rig: Rig, open: OpenSession) -> Rig {
     rig.driver.initialize(FENCE).await.expect("initialize");
     rig.driver
-        .new_session(FENCE, open_session())
+        .new_session(FENCE, open)
         .await
         .expect("new_session");
     until(&rig.host, "the commands", |log| {
@@ -205,7 +210,7 @@ fn default_answer(fake: &FakeCodex, frame: &Value) {
         "turn/steer" => json!({ "turnId": params["expectedTurnId"] }),
         TERMINATE_BACKGROUND => json!({ "terminated": false }),
         "thread/settings/update" | "thread/compact/start" | "turn/interrupt"
-        | "thread/name/set" => json!({}),
+        | "thread/name/set" | "thread/inject_items" | "thread/delete" => json!({}),
         _ => {
             fake.respond_error(frame, -32601, "not in this script");
             return;
@@ -658,6 +663,57 @@ async fn new_session_sends_the_folder_instructions_and_thread_config() {
     );
 }
 
+/// Without its login Codex would send the message with no login at all: it
+/// isn't sent, nor is a command that starts a turn.
+#[tokio::test(start_paused = true)]
+async fn a_login_source_sends_nothing_until_it_is_signed_in() {
+    let signed_in = Arc::new(AtomicBool::new(false));
+    let script = {
+        let signed_in = signed_in.clone();
+        move |fake: &FakeCodex, frame: &Value| {
+            let answer = match frame["method"].as_str() {
+                Some("config/read") => json!({ "config": {}, "origins": {} }),
+                Some("getAuthStatus") => {
+                    let there = signed_in.load(Ordering::SeqCst);
+                    json!({
+                        "authMethod": there.then_some("chatgpt"),
+                        "authToken": there.then_some("fixture"),
+                        "requiresOpenaiAuth": true,
+                    })
+                }
+                _ => return false,
+            };
+            fake.respond(frame, answer);
+            true
+        }
+    };
+    let mut login = launch();
+    login.instance = "codex@work".parse().unwrap();
+    let rig = opened(rig_with(TransportConfig::default(), login, Arc::new(script)).await).await;
+
+    let mut review = dispatch("op-2", "t2");
+    review.input = vec![PromptInputBlock::Text {
+        text: "/review".to_owned(),
+    }];
+    for refused in [dispatch("op-1", "t1"), review] {
+        match rig.driver.prompt(FENCE, refused).await {
+            DispatchOutcome::Rejected { failure } => assert_eq!(failure.class, FailureClass::Auth),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(rig.fake.requests("turn/start").is_empty());
+    assert!(rig.fake.requests("review/start").is_empty());
+
+    signed_in.store(true, Ordering::SeqCst);
+    for op in ["op-3", "op-4"] {
+        let outcome = rig.driver.prompt(FENCE, dispatch(op, op)).await;
+        assert_eq!(outcome, DispatchOutcome::Accepted, "{op}");
+        complete(&rig.fake, &native_of(op), "completed");
+    }
+    // Known by now: the last message asked no more.
+    assert_eq!(rig.fake.requests("getAuthStatus").len(), 3);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_one_shot_thread_is_ephemeral_and_has_no_mcp_server_or_environment() {
     let rig = rig(|fake: &FakeCodex, frame: &Value| {
@@ -737,6 +793,67 @@ async fn resume_sends_the_path_and_never_a_model_provider() {
     assert_eq!(resume["excludeTurns"], true);
     assert!(resume.get("modelProvider").is_none(), "{resume}");
     assert!(rig.fake.requests("thread/unsubscribe").is_empty());
+}
+
+/// Codex goes on with a thread on the provider it was started with, and says so
+/// only in its answer: nothing is sent on one that isn't the source's.
+#[tokio::test(start_paused = true)]
+async fn a_thread_on_another_provider_than_the_sources_is_refused() {
+    for (instance, provider, opens) in [
+        ("codex@relay", json!("codeg"), true),
+        ("codex@relay", json!("openai"), false),
+        ("codex@relay", Value::Null, false),
+        // The agent's own settings run on whatever its config.toml says.
+        ("codex", json!("openai"), true),
+    ] {
+        for resumes in [false, true] {
+            let case = format!("{instance} on {provider}, resumed: {resumes}");
+            let mut launch = provider_launch();
+            launch.instance = instance.parse().unwrap();
+            let answered = provider.clone();
+            let script = move |fake: &FakeCodex, frame: &Value| {
+                if !matches!(frame["method"].as_str(), Some("thread/start" | "thread/resume")) {
+                    return false;
+                }
+                let answer = json!({
+                    "thread": { "id": THREAD }, "model": MODEL, "modelProvider": answered,
+                });
+                fake.respond(frame, answer);
+                true
+            };
+            let rig = rig_with(TransportConfig::default(), launch, Arc::new(script)).await;
+            rig.driver.initialize(FENCE).await.expect("initialize");
+            let opened = if resumes {
+                let resume = ResumeSession {
+                    session_id: THREAD.to_owned(),
+                    store: None,
+                    open: open_session(),
+                };
+                rig.driver.resume_session(FENCE, resume).await
+            } else {
+                rig.driver.new_session(FENCE, open_session()).await
+            };
+            let refused = match opened {
+                Ok(_) => None,
+                Err(DriverError::Failed(failure)) => failure.native_code,
+                Err(other) => panic!("{case}: {other:?}"),
+            };
+            if opens {
+                assert_eq!(refused, None, "{case}");
+                continue;
+            }
+            let code = crate::acp::error::SOURCE_NOT_IN_EFFECT;
+            assert_eq!(refused.as_deref(), Some(code), "{case}");
+            match rig.driver.prompt(FENCE, dispatch("op-1", "t1")).await {
+                DispatchOutcome::Rejected { .. } => {}
+                other => panic!("{case}: {other:?}"),
+            }
+            assert!(rig.fake.requests("turn/start").is_empty(), "{case}");
+            // Codex keeps a thread that is open from everyone else.
+            rig.driver.close(FENCE).await.expect("closed");
+            assert_eq!(rig.fake.requests("thread/unsubscribe").len(), 1, "{case}");
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1845,6 +1962,123 @@ async fn a_refused_turn_start_is_rejected_with_nothing_shown() {
     let log = rig.host.log();
     assert_eq!(log.events.len(), events, "{:#?}", log.events);
     assert!(ends(&log).is_empty());
+}
+
+/// A rig whose thread goes on with a conversation from elsewhere.
+async fn goes_on(script: impl Fn(&FakeCodex, &Value) -> bool + Send + Sync + 'static) -> Rig {
+    let earlier = json!([
+        {
+            "id": "s0:u1", "status": "completed", "type": "user_message", "source": "prompt",
+            "content": [{ "type": "text", "text": "What is in here?" }],
+        },
+        {
+            "id": "s0:c1", "status": "completed", "type": "tool_call", "name": "exec_command",
+            "canonical": "shell", "input": { "command": "ls" }, "output": "a.txt",
+        },
+        {
+            "id": "s0:a1", "status": "completed", "type": "assistant_text", "text": "One file.",
+        },
+    ]);
+    let open = OpenSession {
+        segment: "s1".to_owned(),
+        history: serde_json::from_value(earlier).unwrap(),
+        ..open_session()
+    };
+    opened_with(rig(script).await, open).await
+}
+
+/// How often Codeg wrote a request with `method`.
+fn count(fake: &FakeCodex, method: &str) -> usize {
+    fake.requests(method).len()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_conversation_from_elsewhere_goes_in_with_the_first_message() {
+    let rig = goes_on(plain).await;
+    assert_eq!(count(&rig.fake, "thread/inject_items"), 0, "not yet used");
+
+    let outcome = rig.driver.prompt(FENCE, dispatch("op-1", "t1")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+    let order: Vec<String> = rig
+        .fake
+        .seen()
+        .iter()
+        .filter_map(|frame| frame["method"].as_str())
+        .filter(|method| matches!(*method, "thread/inject_items" | "turn/start"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(order, ["thread/inject_items", "turn/start"]);
+    let injected = params_of(&rig.fake, "thread/inject_items").await;
+    assert_eq!(injected["threadId"], THREAD);
+    let items = injected["items"].as_array().unwrap();
+    let kinds: Vec<&str> = items.iter().filter_map(|item| item["type"].as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["message", "function_call", "function_call_output", "message"]
+    );
+    // It is in the transcript already: this session shows what comes next.
+    let shown = rig.host.log().events.iter().any(|event| match event {
+        AgentEvent::ItemUpsert { item } => match &item.body {
+            ItemBody::AssistantText { text } => text == "One file.",
+            ItemBody::ToolCall(_) => true,
+            _ => false,
+        },
+        _ => false,
+    });
+    assert!(!shown);
+
+    // Once: the next message goes on its own, and the thread stays.
+    complete(&rig.fake, &native_of("op-1"), "completed");
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    rig.driver.prompt(FENCE, dispatch("op-2", "t2")).await;
+    assert_eq!(count(&rig.fake, "thread/inject_items"), 1);
+    rig.driver.close(FENCE).await.expect("close");
+    assert_eq!(count(&rig.fake, "thread/delete"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_thread_that_is_never_used_is_given_nothing() {
+    let rig = goes_on(plain).await;
+    rig.driver.close(FENCE).await.expect("close");
+    assert_eq!(count(&rig.fake, "thread/inject_items"), 0);
+    assert_eq!(count(&rig.fake, "thread/delete"), 0, "nothing was saved of it");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_thread_whose_first_message_is_refused_is_deleted() {
+    // By Codex, or because the conversation itself isn't taken.
+    for refuses in ["turn/start", "thread/inject_items"] {
+        let rig = goes_on(move |fake: &FakeCodex, frame: &Value| {
+            if frame["method"] != refuses {
+                return false;
+            }
+            fake.respond_error(frame, -32600, "refused");
+            true
+        })
+        .await;
+        let outcome = rig.driver.prompt(FENCE, dispatch("op-1", "t1")).await;
+        assert!(
+            matches!(outcome, DispatchOutcome::Rejected { .. }),
+            "{refuses}: {outcome:?}"
+        );
+        rig.driver.close(FENCE).await.expect("close");
+        let deleted = rig.fake.requests("thread/delete");
+        assert_eq!(deleted.len(), 1, "{refuses}");
+        assert_eq!(deleted[0]["params"]["threadId"], THREAD);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_command_comes_after_the_conversation_too() {
+    let rig = goes_on(plain).await;
+    let outcome = rig
+        .driver
+        .prompt(FENCE, says_to("op-1", "t1", "/status"))
+        .await;
+    assert_eq!(outcome, DispatchOutcome::Handled);
+    assert_eq!(count(&rig.fake, "thread/inject_items"), 1);
+    rig.driver.close(FENCE).await.expect("close");
+    assert_eq!(count(&rig.fake, "thread/delete"), 0, "it was used");
 }
 
 #[tokio::test(start_paused = true)]

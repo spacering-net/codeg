@@ -52,6 +52,8 @@ interface ChatInputProps {
   availableCommands?: AvailableCommandInfo[] | null
   /** Pass-through: see `MessageInput.promptSuggestion`. */
   promptSuggestion?: string | null
+  /** Pass-through: see `MessageInput.onSendHeld`. */
+  onSendHeld?: (send: () => void) => void
   attachmentTabId?: string | null
   /** Pass-through: see `MessageInput`. */
   folderPickerOverride?: ConversationFolderPickerOverride
@@ -139,6 +141,7 @@ export const ChatInput = memo(function ChatInput({
   notices,
   availableCommands,
   promptSuggestion,
+  onSendHeld,
   attachmentTabId,
   folderPickerOverride,
   draftStorageKey,
@@ -248,6 +251,7 @@ export const ChatInput = memo(function ChatInput({
         agentPicker={agentPicker}
         availableCommands={availableCommands}
         promptSuggestion={promptSuggestion}
+        onSendHeld={onSendHeld}
         commandsLoading={commandsLoading}
         attachmentTabId={attachmentTabId}
         folderPickerOverride={folderPickerOverride}

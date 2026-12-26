@@ -21,8 +21,8 @@ function snapshotOf(value: unknown): TranscriptSnapshot {
 
 /**
  * A conversation's history as a client first loads it: the most recent turns
- * of every segment it was read as (a conversation that moved between
- * accounts), boundaries included. `older` pages back.
+ * of every segment it was read as (a conversation that switched sources),
+ * boundaries included. `older` pages back.
  */
 export async function getConversationTranscript(
   conversationId: number

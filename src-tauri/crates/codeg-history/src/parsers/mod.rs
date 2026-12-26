@@ -412,6 +412,17 @@ pub trait AgentParser {
     fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError>;
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError>;
 
+    /// [`Self::get_conversation`] for a session read as the segment `segment`
+    /// of a conversation (`crate::segments`): without what it was given of the
+    /// segments before it, which the conversation shows already.
+    fn get_segment(
+        &self,
+        conversation_id: &str,
+        _segment: &str,
+    ) -> Result<ConversationDetail, ParseError> {
+        self.get_conversation(conversation_id)
+    }
+
     /// Whether the AGENT'S OWN record of `conversation_id` holds `needle`
     /// verbatim — read raw, before anything strips codeg's internal frames
     /// out of it. The personal agent's ledger asks it for a send's operation
@@ -556,6 +567,58 @@ pub fn sanitized(inner: impl AgentParser + 'static) -> Box<dyn AgentParser> {
 /// fact); this pass is idempotent on top of that.
 struct RouteSanitized(Box<dyn AgentParser>);
 
+/// `detail` with the frames taken out of its user turns ([`RouteSanitized`]).
+fn without_frames(mut detail: ConversationDetail) -> ConversationDetail {
+    let before = detail.turns.len();
+    detail.turns.retain_mut(|turn| {
+        if !matches!(turn.role, TurnRole::User) {
+            return true;
+        }
+        // A prompt an extension rewrote carries its send id in a
+        // `send-ref v1` frame (plan §7.3): read it BEFORE the strip below
+        // removes the frame — one per turn, the first one counts. An
+        // extension context the agent did not keep byte for byte with its
+        // separators (separators eaten, newlines reflowed, wording
+        // dropped) is listed in `extension_appended`, in the order it
+        // appears, and taken out of the text; one kept whole is stripped
+        // silently.
+        let mut send_id = None;
+        let mut appended = Vec::new();
+        turn.blocks.retain_mut(|block| {
+            let ContentBlock::Text { text } = block else {
+                return true;
+            };
+            if send_id.is_none() {
+                send_id = crate::acp::agent_mentions::send_ref_ids_in(text)
+                    .into_iter()
+                    .next();
+            }
+            appended.extend(extension_contexts_not_kept(text));
+            let stripped = sanitize_text(text);
+            let degraded = take_degraded_frames(text, &mut send_id);
+            // Only a block that actually HELD a frame is eligible to go: an
+            // empty text block a parser produced for some other reason is
+            // left exactly as it was found.
+            !((stripped || degraded) && text.trim().is_empty())
+        });
+        if send_id.is_some() {
+            turn.send_id = send_id;
+        }
+        turn.extension_appended.extend(appended);
+        // A turn whose ONLY content was the frame carried no user message.
+        !turn.blocks.iter().all(|block| match block {
+            ContentBlock::Text { text } => text.trim().is_empty(),
+            _ => false,
+        })
+    });
+    // Keep the count the sidebar shows in step with the turns actually
+    // rendered; the summary rides along inside the detail.
+    let dropped = (before - detail.turns.len()) as u32;
+    detail.summary.message_count = detail.summary.message_count.saturating_sub(dropped);
+    sanitize_summary(&mut detail.summary);
+    detail
+}
+
 impl AgentParser for RouteSanitized {
     // Raw on purpose: the operation frame this is asked for is exactly what
     // the sanitizing below removes.
@@ -572,55 +635,17 @@ impl AgentParser for RouteSanitized {
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
-        let mut detail = self.0.get_conversation(conversation_id)?;
-        let before = detail.turns.len();
-        detail.turns.retain_mut(|turn| {
-            if !matches!(turn.role, TurnRole::User) {
-                return true;
-            }
-            // A prompt an extension rewrote carries its send id in a
-            // `send-ref v1` frame (plan §7.3): read it BEFORE the strip below
-            // removes the frame — one per turn, the first one counts. An
-            // extension context the agent did not keep byte for byte with its
-            // separators (separators eaten, newlines reflowed, wording
-            // dropped) is listed in `extension_appended`, in the order it
-            // appears, and taken out of the text; one kept whole is stripped
-            // silently.
-            let mut send_id = None;
-            let mut appended = Vec::new();
-            turn.blocks.retain_mut(|block| {
-                let ContentBlock::Text { text } = block else {
-                    return true;
-                };
-                if send_id.is_none() {
-                    send_id = crate::acp::agent_mentions::send_ref_ids_in(text)
-                        .into_iter()
-                        .next();
-                }
-                appended.extend(extension_contexts_not_kept(text));
-                let stripped = sanitize_text(text);
-                let degraded = take_degraded_frames(text, &mut send_id);
-                // Only a block that actually HELD a frame is eligible to go: an
-                // empty text block a parser produced for some other reason is
-                // left exactly as it was found.
-                !((stripped || degraded) && text.trim().is_empty())
-            });
-            if send_id.is_some() {
-                turn.send_id = send_id;
-            }
-            turn.extension_appended.extend(appended);
-            // A turn whose ONLY content was the frame carried no user message.
-            !turn.blocks.iter().all(|block| match block {
-                ContentBlock::Text { text } => text.trim().is_empty(),
-                _ => false,
-            })
-        });
-        // Keep the count the sidebar shows in step with the turns actually
-        // rendered; the summary rides along inside the detail.
-        let dropped = (before - detail.turns.len()) as u32;
-        detail.summary.message_count = detail.summary.message_count.saturating_sub(dropped);
-        sanitize_summary(&mut detail.summary);
-        Ok(detail)
+        self.0.get_conversation(conversation_id).map(without_frames)
+    }
+
+    fn get_segment(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<ConversationDetail, ParseError> {
+        self.0
+            .get_segment(conversation_id, segment)
+            .map(without_frames)
     }
 
     /// The same strip as [`Self::get_conversation`], on the text of every

@@ -814,63 +814,26 @@
     "selectLeftMcp": "Sélectionnez un MCP à gauche."
   },
   "AcpAgentSettings": {
-    "title": "Agents",
-    "description": "Configurez chaque agent : état, comptes, fournisseur de modèles, valeurs par défaut et configuration.",
+    "title": "Agents IA",
     "setUpAgents": "Configurer les agents",
     "sections": {
-      "overview": "Vue d’ensemble",
-      "accounts": "Comptes",
-      "provider": "Fournisseur de modèles",
-      "defaults": "Valeurs par défaut des nouvelles sessions",
+      "defaults": "Valeurs par défaut",
       "instructions": "Instructions",
       "tools": "MCP et outils",
-      "trust": "Décisions de confiance",
-      "advanced": "Avancé"
-    },
-    "providerSection": {
-      "cannotBind": "{name} ne peut pas utiliser les fournisseurs de modèles configurés dans Codeg."
-    },
-    "defaultsSection": {
-      "hint": "Les réglages de départ d’une nouvelle session. Les sessions déjà en cours gardent les leurs."
+      "trust": "Confiance",
+      "advanced": "Avancé",
+      "sources": "Connexions"
     },
     "saveBar": {
-      "save": "Enregistrer les modifications",
-      "discard": "Abandonner les modifications",
-      "unsaved": "Modifications non enregistrées",
-      "unsavedAgent": "{name} a des modifications non enregistrées",
-      "leaveTitle": "Enregistrer les modifications de {name} ?",
-      "leaveDescription": "Elles ne sont pas encore enregistrées. Enregistrez-les, abandonnez-les ou restez sur cet agent.",
-      "leaveCancel": "Rester",
-      "leaveDiscard": "Abandonner",
-      "leaveSave": "Enregistrer et continuer"
+      "discard": "Abandonner les modifications"
     },
-    "readiness": {
-      "status": {
-        "ready": "Prêt",
-        "checking": "Vérification",
-        "installing": "Installation",
-        "installFailed": "Échec de l’installation",
-        "needsSignIn": "Connexion requise",
-        "tooOld": "Trop ancien",
-        "needsRuntime": "Nécessite Node.js",
-        "notInstalled": "Non installé",
-        "disabled": "Désactivé",
-        "broken": "Défectueux",
-        "unknown": "Ne démarre pas",
-        "unchecked": "Non vérifié"
-      },
-      "fixAria": "{fix} : {name}"
-    },
-    "loadingAgents": "Chargement de la liste des agents...",
-    "agentList": "Liste des agents",
-    "emptyNoAgent": "Aucun agent disponible.",
-    "configManagement": "Gestion de configuration",
+    "loadingAgents": "Chargement des agents…",
+    "emptyNoAgent": "Aucun agent.",
     "envVars": "Variables d'environnement",
     "systemInstructions": {
       "label": "Instructions système",
       "hint": "Instructions globales de cet agent, enregistrées dans son fichier global d’instructions.",
       "placeholder": "Saisissez les instructions système globales au format Markdown, par exemple des définitions de rôles, des directives et des normes de programmation...",
-      "filePath": "Chemin du fichier",
       "copyPath": "Copier le chemin du fichier",
       "pathCopied": "Chemin du fichier copié"
     },
@@ -880,7 +843,6 @@
       "nativeDescription": "{agent} gère toujours ses propres fichiers et commandes. Si cette option est activée, Codeg ne lui donne pas non plus d'outils de délégation ni d'extension, qui s'exécuteraient hors de son bac à sable."
     },
     "nativeJsonConfig": "Configuration JSON native",
-    "modelHintDefault": "Laissez vide pour utiliser le modèle système par défaut.",
     "multiAgent": {
       "title": "Collaboration multi-agent",
       "description": "Permet aux agents actifs de déléguer des sous-tâches à d’autres agents.",
@@ -1002,44 +964,20 @@
     "actions": {
       "dragSort": "Glisser pour réordonner",
       "dragSortAgent": "Glisser pour réordonner {name}",
-      "refreshCheck": "Actualiser la vérification",
-      "refreshCheckAgent": "Actualiser la vérification de {name}",
-      "clickEnable": "Cliquer pour activer {name}",
-      "clickDisable": "Cliquer pour désactiver {name}",
       "install": "Installer",
       "upgrade": "Mettre à niveau",
       "uninstall": "Désinstaller",
       "installGuide": "Guide d'installation",
-      "uninstalling": "Désinstallation...",
       "saving": "Enregistrement...",
-      "showApiKey": "Afficher la clé API",
-      "hideApiKey": "Masquer la clé API",
       "showKey": "Afficher la clé",
       "hideKey": "Masquer la clé",
-      "showToken": "Afficher le token",
-      "hideToken": "Masquer le token",
       "cancel": "Annuler",
       "delete": "Supprimer",
-      "deleting": "Suppression...",
       "confirmDelete": "Confirmer la suppression",
       "confirmUninstall": "Confirmer la désinstallation",
-      "saveCodeBuddyConfig": "Enregistrer la configuration CodeBuddy",
-      "saveKimiCodeConfig": "Enregistrer la configuration de Kimi Code",
       "customInstall": "Installation personnalisée",
       "upgradeToLatest": "Mettre à niveau vers la dernière non examinée {version}",
-      "saveKimiCodeRawConfig": "Enregistrer config.toml",
-      "saveDeepSeekConfig": "Enregistrer la configuration DeepSeek",
       "diagnose": "Diagnostiquer"
-    },
-    "status": {
-      "enabled": "Activé",
-      "disabled": "Désactivé",
-      "agentEnabledAria": "{name} activé",
-      "agentEnabledSwitch": "Interrupteur d’activation {name}"
-    },
-    "preflight": {
-      "count": "Éléments de pré-vérification : {count}",
-      "notRun": "Les vérifications n’ont pas encore été exécutées."
     },
     "grok": {
       "permissionModeLabel": "Mode d'autorisation",
@@ -1053,58 +991,27 @@
       "effortHigh": "Élevé",
       "effortXhigh": "Maximum",
       "optionDefault": "Utiliser la valeur par défaut",
-      "authTitle": "Authentification",
-      "authMode": "Méthode d'authentification",
-      "authModeApiKey": "Clé API XAI",
-      "authModeApiKeyHint": "XAI_API_KEY de la console xAI, pour les exécutions headless ; enregistrée dans l'environnement de cet agent.",
-      "authModeCustom": "Point de terminaison personnalisé",
-      "authModeCustomHint": "Définissez ci-dessous un modèle personnalisé avec sa propre URL de base et sa clé API ; il devient le modèle par défaut de Grok.",
-      "subscriptionHint": "Connectez-vous avec `grok login` (SuperGrok / X Premium+). Aucune clé API n'est enregistrée.",
-      "loginHint": "Exécutez ceci dans un terminal pour vous connecter, puis rouvrez ces paramètres :",
-      "commandCopied": "Commande copiée dans le presse-papiers",
-      "copyCommand": "Copier la commande",
-      "authKeyConfigured": "XAI_API_KEY est configurée.",
-      "authKeyMissing": "Aucune XAI_API_KEY définie.",
-      "advancedToggle": "Avancé (config.toml brut)",
       "configTomlNative": "config.toml (natif)",
       "configTomlHint": "Remplace l'intégralité de ~/.grok/config.toml ; le TOML invalide est rejeté.",
-      "configTomlPlaceholder": "# Clés autres que les contrôles ci-dessus, p. ex.\n# [mcp_servers.*], [cli], règles [permission].",
-      "customModelTitle": "Modèle personnalisé (point de terminaison dédié)",
-      "customModelHint": "Dirige Grok vers un point de terminaison personnalisé ou auto-hébergé, défini par défaut. Videz l'ID de modèle pour le supprimer.",
+      "configTomlPlaceholder": "# Clés sans réglage dédié, p. ex.\n# [mcp_servers.*], [cli], [permission]",
       "customModelIdLabel": "ID du modèle",
       "customModelIdPlaceholder": "grok-4.5",
       "customModelIdHint": "Envoyé à l'API comme nom de modèle ; également défini comme `[models].default`.",
-      "customBaseUrlLabel": "URL de base",
       "customBaseUrlPlaceholder": "https://api.x.ai/v1 (par défaut)",
       "customApiBackendLabel": "Backend de l'API",
       "backendResponses": "Responses",
       "backendChatCompletions": "Chat Completions",
       "backendMessages": "Messages (Anthropic)",
-      "customApiKeyLabel": "Clé API",
       "customApiKeyHint": "Stockée en ligne dans `[model.*].api_key`, limitée à ce point de terminaison.",
       "customContextWindowLabel": "Fenêtre de contexte (tokens)",
       "customContextWindowHint": "Facultatif. Détermine le moment du compactage automatique ; laissez vide pour la valeur par défaut du point de terminaison.",
       "customReasoningEffortsLabel": "Niveaux d'effort de raisonnement",
       "customReasoningEffortsEmptyHint": "Aucun niveau : sauf si Grok connaît déjà cet ID de modèle, la zone de saisie n'affiche pas de sélecteur d'effort de raisonnement.",
-      "customReasoningEffortsHint": "Envoyés tels quels à votre point de terminaison : ne choisissez que ceux qu'il accepte. Avec « Utiliser la valeur par défaut » plus haut, le premier est utilisé.",
+      "customReasoningEffortsHint": "Envoyés tels quels à votre endpoint : ne choisissez que ceux qu’il accepte. Sans effort par défaut, le premier est utilisé.",
       "autoCompactLabel": "Seuil de compactage automatique (%)",
       "autoCompactHint": "Compacte la conversation lorsque l'utilisation du contexte atteint ce pourcentage (85 par défaut pour Grok)."
     },
     "cursor": {
-      "configDescription": "Choisissez l'authentification (abonnement ou clé API), le modèle, les règles d'autorisation et le bac à sable. Enregistré dans ~/.cursor/cli-config.json, partagé avec cursor-agent.",
-      "authTitle": "Authentification",
-      "authChecking": "Vérification…",
-      "authNotInstalled": "cursor-agent n'est pas installé",
-      "authLoggedIn": "Connecté",
-      "authNotLoggedIn": "Non connecté",
-      "authUnverified": "Connecté — identifiant non vérifié",
-      "authUnverifiedHint": "Impossible de vérifier la connexion Cursor enregistrée. Si les sessions affichent « Authentication required », reconnectez-vous.",
-      "authUnverifiedHintApiKey": "Impossible de vérifier la clé API Cursor enregistrée. Si les sessions affichent « Authentication required », enregistrez une clé valide ci-dessous.",
-      "loginHint": "Exécutez ceci dans un terminal pour vous connecter (le navigateur s'ouvre), puis cliquez sur actualiser :",
-      "loginHintRemote": "Exécutez ceci sur l'hôte codeg, pas sur cette machine, puis cliquez sur actualiser. Avec NO_OPEN_BROWSER=1, il affiche une URL de connexion pour votre navigateur. Serveur sans surveillance ? Choisissez la clé API ci-dessus.",
-      "apiKeyLabel": "Clé API Cursor",
-      "apiKeyPlaceholder": "clé depuis cursor.com/dashboard",
-      "apiKeyHint": "CURSOR_API_KEY — clé de compte du tableau de bord Cursor, pour les machines sans interface ou serveurs. Ce n'est pas une clé tierce ni OpenAI.",
       "modelTitle": "Modèle par défaut",
       "loadModels": "Récupérer les modèles",
       "modelsUnavailable": "Liste de modèles indisponible",
@@ -1114,8 +1021,6 @@
       "modelFastLabel": "Fast",
       "variantOn": "Activé",
       "variantOff": "Désactivé",
-      "modelVariantHint": "Choisit l'identifiant de modèle Cursor correspondant. Définit la valeur de départ ; modèle, réflexion et Fast restent modifiables depuis la zone de saisie.",
-      "permissionsTitle": "Permissions & bac à sable",
       "permissionsDescription": "Les règles autorisées s'exécutent sans confirmation ; les règles refusées sont toujours bloquées.",
       "permissionModeLabel": "Mode d'autorisation",
       "permissionModeDefault": "Demander avant d'exécuter (par défaut)",
@@ -1128,50 +1033,16 @@
       "sandboxDisabled": "Désactivé",
       "allowRulesLabel": "Règles autorisées",
       "denyRulesLabel": "Règles refusées",
-      "addRule": "Ajouter une règle",
       "rulesSyntaxHint": "Syntaxe : Shell(cmd), Read(chemin/glob), Write(chemin/glob), WebFetch(domaine), Mcp(serveur:outil). Le refus prime.",
-      "saveConfig": "Enregistrer la configuration",
-      "advancedToggle": "Avancé : cli-config.json brut",
-      "advancedHint": "Le ~/.cursor/cli-config.json complet, enregistré tel quel ; les contrôles ci-dessus y sont fusionnés.",
-      "saveRawConfig": "Enregistrer le fichier",
-      "authMode": "Méthode d'authentification",
-      "subscriptionHint": "Connectez-vous avec votre compte Cursor et utilisez les modèles de Cursor.",
-      "customApiKeyRequired": "Une clé API Cursor est requise.",
-      "authModeApiKey": "Clé API Cursor (sans interface)",
-      "authModeApiKeyHint": "Une clé de compte du tableau de bord Cursor, pour les machines sans interface ou serveurs. Pas pour les points de terminaison compatibles OpenAI ; utilisez l'agent Codex.",
-      "modelPickerPlaceholder": "Rechercher des modèles…",
+      "advancedHint": "Tout le fichier ~/.cursor/cli-config.json, enregistré tel quel. Les autres réglages de Cursor de cette page sont dans le même fichier.",
       "modelNoMatch": "Aucun modèle correspondant",
-      "modelsNeedAuth": "Connectez-vous pour charger la liste des modèles.",
       "modelDefaultBadge": "par défaut"
     },
     "qoder": {
-      "configDescription": "Connectez-vous ici. Le reste est dans $QODER_CONFIG_DIR/settings.json (par défaut ~/.qoder), partagé avec la CLI qoder et modifiable tel quel ci-dessous. Modèle et effort se règlent par session dans le champ de saisie.",
-      "authTitle": "Compte",
-      "authChecking": "Vérification…",
-      "authNotInstalled": "qoder n'est pas installé",
-      "authUnknown": "État indisponible",
-      "authLoggedIn": "Connecté",
-      "authNotLoggedIn": "Non connecté",
-      "loginHint": "Exécutez ceci dans un terminal pour vous connecter (le navigateur s'ouvre), puis actualisez :",
-      "authMethodLabel": "Méthode d'authentification",
-      "tokenLabel": "Jeton d'accès personnel",
-      "tokenPlaceholder": "pour machines headless / serveurs",
-      "tokenHint": "QODER_PERSONAL_ACCESS_TOKEN — pour les machines sans connexion par navigateur. Laissez vide pour utiliser la connexion au compte qoder.",
-      "saveToken": "Enregistrer le jeton",
-      "advancedToggle": "Avancé : settings.json brut",
-      "advancedHint": "Le settings.json complet, enregistré tel quel ; le seul moyen de supprimer une clé.",
-      "saveRawConfig": "Enregistrer le fichier"
+      "advancedHint": "Le settings.json complet, enregistré tel quel ; le seul moyen de supprimer une clé."
     },
     "antigravity": {
-      "configDescription": "La CLI Antigravity gère elle-même la connexion. codeg lance directement `agy acp` ; ce choix détermine uniquement le mode d’authentification : les méthodes Google réutilisent la connexion en cache de la CLI (utilisez la connexion sans navigateur ci-dessous lorsqu’il n’y a pas de navigateur sur cette machine), et les méthodes par clé API lisent les identifiants saisis ici. Le modèle et le mode de session ne sont pas ici : Antigravity les signale via ACP et les sélecteurs de l’éditeur les gèrent par session.",
-      "methodLabel": "Authentication method",
-      "sourceLabel": "Source des modèles",
-      "sourceGoogle": "Connexion Google ou clé API Google",
-      "providerHint": "Les sessions envoient la liste des modèles et chaque tour au point de terminaison de ce fournisseur, avec sa clé comme jeton Bearer. Les réglages d'authentification Google sont conservés et s'appliquent à nouveau si vous revenez en arrière.",
-      "geminiFormatHint": "Au format Gemini, Antigravity envoie un objet « labels » de style Vertex et sa clé comme jeton Bearer ; la plupart des passerelles compatibles Gemini le refusent. Utilisez OpenAI Chat Completions sauf si la passerelle est conçue pour Antigravity.",
       "levels": {
-        "title": "Niveaux de raisonnement",
-        "description": "Antigravity ne propose un niveau de raisonnement que pour les modèles listés en variantes par niveau, alors que les passerelles listent des identifiants sans niveau. Cochez les niveaux de chaque modèle : dès qu'un modèle en a un, les sessions utilisent cette liste à la place de celle de la passerelle.",
         "models": "Modèles",
         "empty": "Aucun modèle pour l'instant. Récupérez les modèles du fournisseur ou ajoutez-en un.",
         "defaultLevel": "Par défaut",
@@ -1186,27 +1057,23 @@
         }
       },
       "methods": {
-        "oauth-personal": "Sign in with Google",
-        "gemini-api-key": "Gemini API key",
+        "gemini-api-key": "Clé API Gemini",
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "Votre compte Google, avec n’importe quel forfait Antigravity : gratuit, payant ou forfait professionnel Gemini Enterprise, que la CLI Antigravity vous demande de choisir après la connexion. La CLI met en cache la connexion et la réutilise pour agy acp. Pas de navigateur sur cette machine ? Utilisez la connexion sans navigateur ci-dessous.",
-        "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
+        "gemini-api-key": "Une clé pour la Gemini Developer API, transmise à l’agent sous le nom GEMINI_API_KEY.",
         "agent-platform": "Utilisez une clé API, ou un projet et un emplacement avec les identifiants par défaut de l'application. Lancez gcloud auth application-default login si besoin."
       },
-      "geminiApiKeyLabel": "Gemini API key",
-      "googleApiKeyLabel": "Google API key",
+      "geminiApiKeyLabel": "Clé API Gemini",
+      "googleApiKeyLabel": "Clé API Google",
       "googleApiKeyHint": "Facultatif. Si renseignée, le projet et l'emplacement ci-dessous sont ignorés ; vide, les identifiants par défaut de l'application sont utilisés.",
-      "gcpProjectLabel": "GCP project",
-      "gcpLocationLabel": "GCP location",
-      "missingGeminiApiKey": "Enter a Gemini API key, or pick a different authentication method — sessions will fail to start without it.",
-      "missingAgentPlatformConfig": "Enter an API key, or both a project and a location — sessions will fail to start without one of the two.",
+      "gcpProjectLabel": "Projet GCP",
+      "gcpLocationLabel": "Emplacement GCP",
+      "missingGeminiApiKey": "Saisissez une clé API Gemini, ou choisissez Gemini Enterprise Agent Platform ci-dessus.",
+      "missingAgentPlatformConfig": "Saisissez une clé API, ou bien un projet et un emplacement.",
       "settingsFileHint": "Fichier de configuration propre à Antigravity CLI. codeg n’y écrit que le réglage des crédits IA.",
       "aiCreditsLabel": "Utiliser les crédits IA",
       "aiCreditsHint": "Une fois le quota du forfait épuisé, continue avec les crédits IA déjà présents sur votre compte. Cela consomme des crédits. Pour les forfaits personnels Google AI Pro et Ultra. Le `agy` de votre terminal utilise le même réglage.",
-      "save": "Save",
-      "permissionsTitle": "Autorisations",
       "permissionModeLabel": "Mode d'autorisation",
       "permissionModeDefault": "Suivre le mode de session (par défaut)",
       "permissionModeTurbo": "Turbo (--dangerously-skip-permissions)",
@@ -1215,97 +1082,26 @@
       "sandboxLabel": "Bac à sable du terminal",
       "sandboxHint": "Lance `agy acp --sandbox` : les commandes de terminal de l'agent s'exécutent avec les restrictions du bac à sable de la CLI. S'applique aux nouvelles sessions.",
       "telemetryTitle": "Désactiver la télémétrie",
-      "telemetryHint": "Lance `agy acp --disable-telemetry`, la CLI n'envoie alors aucune télémétrie d'utilisation. S'applique aux nouvelles sessions.",
-      "headless": {
-        "title": "Se connecter sans navigateur sur cette machine",
-        "description": "Antigravity CLI affiche un lien de connexion Google et attend le code d’autorisation. Cela fonctionne sans navigateur sur cette machine : ouvrez le lien sur n’importe quel appareil, autorisez l’accès, puis collez ici le code d’autorisation (ou l’adresse complète sur laquelle vous arrivez). Elle connecte un compte Google personnel ; pour un forfait Gemini Enterprise, lancez agy login --no-browser dans un terminal de cette machine et choisissez-y le forfait.",
-        "start": "Obtenir le lien de connexion",
-        "saveFirst": "Enregistrez d'abord : la connexion utilise les réglages enregistrés, pas ce qui vient d'être saisi.",
-        "step1": "1. Ouvrez ce lien et connectez-vous à Google.",
-        "step2": "2. Ouvrez le lien ci-dessus et autorisez l’accès. Vous arriverez sur {redirectUri} ; collez ici le code d’autorisation (ou cette adresse complète).",
-        "copyLink": "Copier le lien",
-        "openLink": "Ouvrir dans un nouvel onglet",
-        "complete": "Terminer la connexion",
-        "cancel": "Annuler",
-        "signedIn": "Connecté. Les nouvelles sessions utiliseront ce compte.",
-        "failed": "La connexion n'a pas abouti.",
-        "startFailed": "Impossible de démarrer la connexion"
-      },
-      "signOut": {
-        "title": "Connecté avec le mauvais compte ?",
-        "description": "Antigravity réutilise silencieusement le compte en cache : se reconnecter ne change pas de compte. La déconnexion supprime les identifiants et ferme d'abord les sessions Antigravity en cours.",
-        "action": "Se déconnecter",
-        "done": "Déconnecté. Reconnectez-vous pour choisir un autre compte.",
-        "failed": "Impossible de se déconnecter"
-      }
+      "telemetryHint": "Lance `agy acp --disable-telemetry`, la CLI n'envoie alors aucune télémétrie d'utilisation. S'applique aux nouvelles sessions."
     },
     "kiro": {
-      "configManagement": "Configuration",
-      "configDescription": "Connexion, agents et serveurs MCP sont dans ~/.kiro. Modèle, agent, réflexion et effort se règlent par session dans la zone de saisie.",
-      "permissionsTitle": "Autorisations",
       "permissionModeLabel": "Mode d'autorisation",
       "permissionModeAsk": "Demander avant d'exécuter les outils (par défaut)",
       "permissionModeTrustAll": "Faire confiance à tous les outils (--trust-all-tools)",
       "permissionModeAskHint": "Demande avant les appels soumis à approbation (commandes, écriture de fichiers, …) ; les outils en lecture seule s'exécutent sans demander.",
-      "permissionModeTrustAllHint": "Démarre avec --trust-all-tools : chaque appel d'outil s'exécute sans confirmation, y compris les commandes et l'écriture de fichiers.",
-      "apiKeyLabel": "Clé d'API (facultative)",
-      "apiKeyHint": "Transmise en tant que KIRO_API_KEY. Nécessaire seulement sans connexion par navigateur (serveurs, Docker) ; laissez vide pour utiliser votre kiro-cli login.",
-      "saveConfig": "Enregistrer la configuration Kiro"
-    },
-    "trae": {
-      "configManagement": "Configuration",
-      "configDescription": "TRAE CLI 2.0 exige l'offre phare de TRAE Enterprise. Connexion, compétences et serveurs MCP sont dans ~/.trae ; modèle, mode et effort se règlent par session dans le compositeur.",
-      "signInTitle": "Connexion",
-      "signInHint": "Exécutez cette commande une fois dans un terminal pour vous connecter avec le SSO de votre entreprise.",
-      "copyCommand": "Copier la commande",
-      "commandCopied": "Commande copiée",
-      "patLabel": "Jeton d'accès personnel (facultatif)",
-      "patHint": "Transmis en tant que TRAECLI_PERSONAL_ACCESS_TOKEN pour les machines sans connexion par navigateur (serveurs, Docker). Laissez vide pour utiliser traecli login.",
-      "hostLabel": "URL de l'API d'entreprise (facultative)",
-      "hostHint": "Uniquement si votre organisation exploite TRAE sur son propre domaine (TRAECLI_HOST). Laissez vide pour le service de TRAE.",
-      "saveConfig": "Enregistrer la configuration TRAE CLI"
-    },
-    "commandCode": {
-      "configManagement": "Configuration",
-      "configDescription": "Connexion, compétences et serveurs MCP sont dans ~/.commandcode. Modèle, mode et effort de raisonnement se choisissent dans le compositeur.",
-      "signInTitle": "Connexion",
-      "signInHint": "Exécutez-la une fois dans un terminal pour vous connecter ; les sessions Codeg la réutilisent.",
-      "copyCommand": "Copier la commande",
-      "commandCopied": "Commande copiée",
-      "apiKeyLabel": "Clé d'API (facultative)",
-      "apiKeyHint": "Pour serveurs/Docker sans connexion par navigateur. Transmise via COMMAND_CODE_API_KEY, prioritaire sur command-code login. Vide = utiliser cette connexion.",
-      "saveConfig": "Enregistrer la configuration Command Code"
-    },
-    "deepseek": {
-      "configManagement": "Configuration de DeepSeek Harness",
-      "configDescription": "Point de terminaison et clé sont des variables d'environnement lues au démarrage. Modèle et niveau de raisonnement se choisissent dans le champ de saisie.",
-      "baseUrlLabel": "Point de terminaison de l'API",
-      "baseUrlHint": "Vide pour le point de terminaison officiel. Un point personnalisé doit fournir l'API Messages de DeepSeek compatible Anthropic.",
-      "baseUrlInvalid": "Saisissez une URL http(s) complète et sans chaîne de requête, par exemple https://api.deepseek.com/anthropic",
-      "apiKeyLabel": "Clé d'API",
-      "apiKeyHint": "Transmise via DEEPSEEK_API_KEY. Une clé enregistrée par deepseek-acp --setup l'emporte ; pour la changer, reconnectez-vous par ce biais.",
-      "sourceLabel": "Connexion"
+      "permissionModeTrustAllHint": "Démarre avec --trust-all-tools : chaque appel d'outil s'exécute sans confirmation, y compris les commandes et l'écriture de fichiers."
     },
     "codex": {
-      "authMode": "Mode d’authentification",
-      "chatgptSubscription": "Abonnement officiel",
-      "chatgptSubscriptionHint": "Connectez-vous avec l’abonnement officiel ChatGPT, pas besoin d’API Key",
-      "apiKeyHint": "Connectez-vous avec une API Key à OpenAI ou aux services API compatibles",
-      "selectProvider": "Sélectionner un provider",
-      "modelName": "Nom du modèle",
       "enableWebsocket": "Activer WebSocket",
-      "enableWebsocketAria": "Activer WebSocket pour Codex Provider",
       "enableWebsocketHint": "Uniquement si l'endpoint gère l'API Responses via WebSocket.",
       "enableDefaultModeRequestUserInput": "Autoriser les questions en mode Default",
-      "enableDefaultModeRequestUserInputAria": "Autoriser Codex à poser des questions en mode Default",
       "enableDefaultModeRequestUserInputHint": "En développement : codex peut vous interroger hors du mode Plan.",
       "suppressUnstableFeaturesWarning": "Masquer l'avertissement des fonctionnalités en développement",
-      "suppressUnstableFeaturesWarningAria": "Masquer l'avertissement Codex des fonctionnalités en développement",
       "suppressUnstableFeaturesWarningHint": "Masque l'avis « Under-development features enabled » de codex.",
       "sandboxGroupTitle": "Bac à sable et approbations",
       "sandboxGroupHint": "Valeurs par défaut des fils dans le ~/.codex/config.toml global, partagées avec codex CLI et l'IDE. Le mode du champ de saisie prime ; ses « Default » et « Auto-review » gardent les dossiers inscriptibles supplémentaires et l'accès réseau définis ici. Redémarrez la session pour les appliquer.",
       "sandboxShadowedWarning": "config.toml définit default_permissions, donc codex utilise ce profil de permissions et ignore sandbox_mode. Supprimez default_permissions pour utiliser les options ci-dessous.",
-      "sandboxPermissionsTableWarning": "config.toml contient des profils [permissions] mais pas de default_permissions, donc codex ne démarre pas. Définissez default_permissions dans l'éditeur brut ci-dessous.",
+      "sandboxPermissionsTableWarning": "config.toml contient des profils [permissions] mais pas de default_permissions, donc codex ne démarre pas. Définissez default_permissions dans config.toml, sous « Avancé ».",
       "approvalPolicyLabel": "Politique d'approbation",
       "approvalPolicyUnset": "Non définie (défaut codex : à la demande)",
       "approvalPolicy_on-request": "À la demande — le modèle décide quand demander",
@@ -1332,57 +1128,24 @@
       "networkAccessLabel": "Autoriser l'accès réseau",
       "excludeTmpdirLabel": "Exclure TMPDIR des racines inscriptibles",
       "excludeSlashTmpLabel": "Exclure /tmp des racines inscriptibles",
-      "authJsonNative": "auth.json (natif)",
       "configTomlNative": "config.toml (natif)",
-      "loginButton": "Se connecter avec ChatGPT",
-      "loginRequesting": "Demande du code de connexion...",
-      "loginStep1": "Ouvrez l'URL suivante dans votre navigateur :",
-      "loginStep2": "Entrez le code ci-dessous :",
-      "loginPolling": "En attente d'autorisation...",
-      "loginCancel": "Annuler",
-      "loginSuccess": "Connexion réussie, configuration enregistrée !",
-      "loginFailed": "Échec de la connexion : {message}",
-      "loginRetry": "Réessayer",
-      "loginCodeCopied": "Code copié",
-      "loggedIn": "Compte connecté",
-      "loginRelogin": "Reconnecter / Changer de compte",
-      "loginTimeout": "Connexion expirée, veuillez réessayer",
-      "loginSaveFailed": "Connexion réussie mais échec de la sauvegarde de la configuration",
-      "apiUrlLabel": "URL de l’API",
-      "apiKeyLabel": "Clé API",
-      "managedKeysHint": "Tant que codeg publie la liste de modèles, il gère model_catalog_json et le model racine ; modifiez-les dans la liste de modèles ci-dessus."
+      "managedKeysHint": "Tant que Codeg publie la liste de modèles, il écrit lui-même model_catalog_json et la clé racine model. Modifiez-les dans la liste de modèles, sous « Valeurs par défaut »."
     },
     "gemini": {
-      "authConfig": "Configuration d’authentification Gemini",
-      "authConfigDescription": "Endpoint personnalisé, connexion Google, Gemini API Key ou Vertex AI (ADC / compte de service / API Key).",
-      "authMode": "Mode d’authentification",
-      "selectAuthMode": "Sélectionner un mode d’authentification",
       "viewAuthDoc": "Voir la documentation d’authentification",
-      "mode": {
-        "custom": "Endpoint personnalisé",
-        "loginGoogle": "Connexion Google (OAuth)",
-        "vertexServiceAccount": "Vertex AI (Compte de service)"
-      },
       "hint": {
-        "custom": "Mappés sur GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY / GEMINI_MODEL.",
-        "loginGoogle": "Exécutez d’abord gemini dans le terminal et terminez la connexion Google ; la clé API n’est pas requise.",
-        "geminiApiKey": "Renseignez GEMINI_API_KEY lors de l’utilisation de l’API Gemini.",
         "vertexAdc": "Utilisez gcloud ADC ; GOOGLE_CLOUD_PROJECT et GOOGLE_CLOUD_LOCATION sont recommandés.",
         "vertexServiceAccount": "Définissez le chemin JSON du compte de service dans GOOGLE_APPLICATION_CREDENTIALS.",
         "vertexApiKey": "Renseignez GOOGLE_API_KEY lors de l’utilisation d’une clé API Vertex AI."
       }
     },
     "openCode": {
-      "providerManagement": "Gestion des providers",
-      "providerCount": "{count} fournisseurs",
       "emptyProvider": "Aucun fournisseur personnalisé pour le moment. Cliquez sur Ajouter un fournisseur personnalisé pour en créer un.",
       "providerEnabledState": "État activé de {providerId}",
-      "selectProviderNpm": "Sélectionner provider.npm",
       "modelManagement": "Gestion des modèles",
       "modelCount": "{count} modèles",
-      "modelDescription": "L’édition rapide couvre l’identifiant du modèle et `name` ; les autres champs de `models` se modifient dans le JSON ci-dessous.",
+      "modelDescription": "L’ID d’un modèle et son nom affiché. Ses autres champs se modifient dans le fichier de configuration, sous « Avancé ».",
       "addModel": "Ajouter un modèle",
-      "emptyModel": "Aucun modèle pour le moment. Saisissez model id puis cliquez sur « Ajouter un modèle ».",
       "modelId": "ID du modèle",
       "modelName": "Nom du modèle",
       "deleteModel": "Supprimer le modèle {modelId}",
@@ -1407,7 +1170,7 @@
       "keyStored": "Clé enregistrée dans OpenCode",
       "keyMissing": "Aucune clé enregistrée",
       "setApiKey": "Définir la clé d’API",
-      "credentialsNeedInstall": "Installez d’abord OpenCode ci-dessus : les clés des fournisseurs sont conservées dans son magasin d’identifiants.",
+      "credentialsNeedInstall": "Installez d’abord OpenCode : les clés des fournisseurs sont conservées dans son coffre d’identifiants.",
       "connect": {
         "title": "Connecter un fournisseur",
         "description": "Choisissez un fournisseur connu d’OpenCode. La clé est enregistrée dans le magasin d’identifiants d’OpenCode.",
@@ -1445,8 +1208,8 @@
         "title": "Permissions",
         "description": "Décidez quelles actions s’exécutent seules, demandent d’abord votre accord ou sont bloquées.",
         "docsLink": "Documentation des permissions",
-        "unparsableConfig": "Le JSON natif ci-dessous est invalide, l’éditeur visuel est donc en pause. Corrigez le JSON pour reprendre.",
-        "invalidBlock": "Règles de permissions non reconnues. Modifiez-les dans le JSON natif ci-dessous, ou utilisez Réinitialiser.",
+        "unparsableConfig": "Le fichier de configuration d’OpenCode n’est pas un JSON valide : rien ne peut être modifié ici. Corrigez-le sous « Avancé ».",
+        "invalidBlock": "Ces règles d’autorisation ne sont pas reconnues. Modifiez-les dans le fichier de configuration, sous « Avancé », ou réinitialisez-les.",
         "orderingUnsafe": "Les règles ne suivent pas l’ordre affiché : OpenCode en applique certaines autrement que ces lignes. Corriger l’ordre les réordonne sans changer de valeur.",
         "orderingUnsafeManual": "Une règle est masquée par un motif plus général placé après elle et ne s’applique jamais. Réordonnez-les dans le JSON natif, le plus général en premier.",
         "orderingLocked": "La modification est suspendue jusqu’à ce que l’ordre soit corrigé.",
@@ -1530,7 +1293,6 @@
       }
     },
     "openClaw": {
-      "gatewayConfig": "Configuration Gateway",
       "gatewayDescription": "Configure la connexion OpenClaw Gateway. Prend en charge une gateway locale ou distante.",
       "gatewayUrlHint": "Laisser vide pour utiliser gateway.remote.url depuis la configuration locale openclaw.",
       "gatewayTokenPlaceholder": "Token d’authentification Gateway",
@@ -1546,74 +1308,27 @@
       "apiKeyHint": "Enregistrée dans ~/.hermes/.env et lue par Hermes lui-même ; jamais injectée dans le processus.",
       "modelName": "Modèle",
       "oauthHint": "Ce fournisseur utilise OAuth. Exécutez la configuration ci-dessous pour vous authentifier dans votre terminal.",
-      "awsHint": "Bedrock utilise les identifiants AWS de votre environnement ou de la configuration partagée ; définissez l'ID du modèle ci-dessus.",
-      "unsupportedProvider": "Ce fournisseur n'est pas modifiable par champs ; utilisez l'éditeur config.yaml ci-dessous ou la configuration par terminal.",
+      "awsHint": "Bedrock utilise les identifiants AWS de votre environnement ou de la configuration partagée. Saisissez l’ID d’un modèle Bedrock.",
+      "unsupportedProvider": "Ce fournisseur ne peut pas être modifié par champs. Utilisez la configuration de Hermes, ou config.yaml sous « Avancé ».",
       "setupTitle": "Configuration autogérée",
       "setupHint": "La configuration interactive nécessite un terminal : lancez-la ci-dessous ou copiez la commande.",
       "runSetup": "Exécuter la configuration de Hermes",
       "configureModel": "Configurer le modèle",
       "openConfigFolder": "Ouvrir ~/.hermes",
-      "copyCommand": "Copier la commande",
-      "commandCopied": "Commande copiée dans le presse-papiers",
-      "advancedTitle": "Avancé : modifier config.yaml",
       "rawConfigHint": "Modifiez directement ~/.hermes/config.yaml. Enregistrer ici écrase le fichier tel quel."
     },
-    "codebuddy": {
-      "configManagement": "Configuration de CodeBuddy",
-      "configDescription": "Authentification par clé API. La Chine continentale exige l'environnement « Chine (internal) », iOA utilise « iOA » ; la version internationale la laisse non définie.",
-      "apiKeyLabel": "Clé API",
-      "apiKeyHint": "Enregistré comme CODEBUDDY_API_KEY pour cet agent. Ou connectez-vous avec la CLI CodeBuddy dans un terminal.",
-      "apiKeyHintSelfHosted": "Enregistré comme CODEBUDDY_API_KEY pour cet agent. Utilisez la clé de votre déploiement privé.",
-      "environmentLabel": "Environnement",
-      "environmentHint": "Définit CODEBUDDY_INTERNET_ENVIRONMENT. La Chine continentale exige « Chine (internal) » ; international : non défini.",
-      "envOverseas": "International (par défaut)",
-      "envChina": "Chine (internal)",
-      "envIoa": "iOA",
-      "envSelfHosted": "Auto-hébergé (déploiement privé)",
-      "baseUrlLabel": "URL de déploiement",
-      "baseUrlPlaceholder": "https://codebuddy.your-company.com",
-      "baseUrlHint": "Enregistré comme CODEBUDDY_BASE_URL, vers votre point de terminaison privé. L'environnement réseau reste non défini.",
-      "baseUrlInvalid": "Saisissez une URL http(s) valide.",
-      "loginHint": "Pas de clé API ? Exécutez « codebuddy » dans un terminal pour vous connecter avec Tencent."
-    },
-    "minimaxCode": {
-      "title": "Configuration de MiniMax Code",
-      "description": "Utilise les identifiants et le fournisseur de mcode — configurez la clé API dans mcode, pas ici. BYOK ne nécessite pas d'autre connexion.",
-      "loginHint": "Pour un abonnement MiniMax (région Chine), exécutez dans un terminal sur la machine codeg :",
-      "globalHint": "Pour un compte international :",
-      "modelHint": "Reconnectez après la configuration. mcode fournit modèles et modes d’autorisation dans la conversation."
-    },
     "kimiCode": {
-      "configManagement": "Configuration de Kimi Code",
       "configDescription": "`kimi acp` exige une connexion enregistrée ; codeg écrit donc un fournisseur géré et un jeton d'accès local — l'inférence utilise toujours votre clé.",
-      "statusUnconfigured": "Pas encore configuré",
-      "statusDirty": "Modifications non enregistrées",
-      "summaryLabel": "En vigueur",
-      "gateReadyApiKey": "Clé API écrite dans config.toml",
-      "gateReadyLogin": "Connecté avec un compte Kimi",
-      "revealConfig": "Afficher dans le dossier",
       "envOverrideWarning": "{keys} est défini et prime sur config.toml. Enregistrer ici la supprime.",
-      "authModeLabel": "Méthode d'authentification",
-      "authModeApiKey": "Clé API",
-      "authModeLogin": "Connexion au compte Kimi (abonnement)",
-      "authModeApiKeyHint": "Écrit un fournisseur géré et un jeton d'accès dans config.toml pour ouvrir les sessions.",
-      "loginHint": "codeg réutilise la connexion Kimi enregistrée. Exécutez `kimi login` pour vous connecter avec un abonnement Kimi (0.39.0+ : ajoutez `--region global` pour kimi.ai). Enregistrer ici supprime le jeton d'accès par clé API de codeg.",
-      "credentialTitle": "Identifiant",
       "interfaceTypeLabel": "Type de fournisseur",
       "interfaceTypeHint": "Protocole du fournisseur (le `type` de config.toml). Les clés Moonshot / platform.kimi.com utilisent Kimi / Moonshot.",
       "endpointLabel": "Point de terminaison",
       "endpointCustom": "Personnalisé (compatible OpenAI)",
-      "endpointHint": "International = api.moonshot.ai ; Chine (platform.kimi.com) = api.moonshot.cn ; Personnalisé = toute URL compatible OpenAI.",
       "regionInternational": "International (api.moonshot.ai)",
       "regionChina": "Chine (api.moonshot.cn)",
-      "baseUrlLabel": "URL de base",
       "baseUrlHint": "Laissez vide pour utiliser la valeur par défaut du SDK du fournisseur.",
-      "apiKeyLabel": "Clé API",
       "apiKeyHint": "Enregistrée dans config.toml pour l'inférence. À obtenir sur platform.kimi.com ou platform.kimi.ai.",
-      "vertexProjectLabel": "Projet GCP (GOOGLE_CLOUD_PROJECT)",
-      "vertexLocationLabel": "Région GCP (GOOGLE_CLOUD_LOCATION)",
       "vertexHint": "Vertex AI utilise les identifiants par défaut de l'application, sans clé API. Lancez `gcloud auth application-default login` si besoin.",
-      "modelTitle": "Modèle",
       "modelLabel": "Modèle",
       "modelHint": "Id du modèle. Ouvrez la liste du champ pour voir les modèles accessibles à votre clé.",
       "maxContextLabel": "Taille de contexte maximale",
@@ -1623,7 +1338,6 @@
       "fetchModelsFailed": "Échec du test",
       "modelNotInList": "Ce modèle ne figure pas dans la liste accessible à votre clé — Kimi échouera avec « modèle introuvable ».",
       "reasoningTitle": "Raisonnement",
-      "reasoningEnableLabel": "Activer",
       "reasoningDescription": "Déclare le raisonnement pour que Kimi affiche le sélecteur « Thinking » dans la zone de saisie.",
       "effortsLabel": "Niveaux proposés",
       "effortsHint": "Niveaux du sélecteur « Thinking ». Kimi les transmet tels quels au fournisseur : choisissez ceux que votre modèle accepte.",
@@ -1633,7 +1347,6 @@
       "defaultEffortLabel": "Niveau par défaut",
       "defaultEffortAuto": "Laisser Kimi choisir",
       "alwaysThinkingLabel": "Le modèle raisonne toujours — retirer l'entrée Off du sélecteur",
-      "fixErrorsFirst": "Corrigez d'abord les champs signalés",
       "errorModelRequired": "Le modèle est obligatoire",
       "errorMaxContextRequired": "La taille de contexte maximale est obligatoire",
       "errorMaxContextInvalid": "Doit être un entier positif",
@@ -1643,27 +1356,14 @@
       "errorBaseUrlInvalid": "Doit commencer par http:// ou https://",
       "errorVertexProjectRequired": "Le projet GCP est obligatoire",
       "errorDefaultEffortUnlisted": "Choisissez l'un des niveaux sélectionnés ci-dessus",
-      "advancedTitle": "Avancé",
       "authTypeLabel": "Emplacement de l'identifiant",
       "authTypeApiKey": "api_key en ligne",
       "authTypeEnv": "Sous-table env du fournisseur",
       "authTypeHint": "Où la clé API est écrite à l'intérieur de config.toml.",
-      "rawEditorLabel": "Modifier config.toml directement",
-      "rawEditorWarning": "Enregistrer ici écrase tout le fichier tel quel et remplace les réglages structurés ci-dessus.",
+      "rawEditorWarning": "L’enregistrement remplace tout le fichier par ce texte, y compris ce que les autres réglages y ont écrit.",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
-    "authModeOfficialSubscription": "Abonnement officiel",
-    "authModeCustomEndpoint": "Endpoint personnalisé",
-    "authModeCustomEndpointHint": "Configurer manuellement l'URL API et la clé API pour un endpoint personnalisé.",
-    "authModeModelProvider": "Fournisseur de modèle",
-    "modelProvider": "Fournisseur de modèle",
-    "modelProviderHint": "Utilise le point de terminaison et la clé API d'un fournisseur de modèles configuré. Les modèles se règlent ici.",
-    "selectModelProvider": "Sélectionner un fournisseur de modèle",
-    "noModelProviderAvailable": "Aucun fournisseur ne propose un format de messages utilisé par cet agent. Ajoutez-en un dans Fournisseurs de modèles.",
     "claude": {
-      "authMode": "Mode d’authentification",
-      "officialSubscription": "Abonnement officiel",
-      "officialSubscriptionHint": "Utiliser l'abonnement officiel Anthropic, pas de clé API requise.",
       "mainModel": "Modèle principal",
       "reasoningModel": "Modèle de raisonnement (thinking)",
       "haikuDefaultModel": "Modèle Haiku par défaut",
@@ -1675,21 +1375,17 @@
       "customModelOptionDescription": "Description du modèle personnalisé",
       "customModelOptionHint": "Ajoute une entrée au sélecteur de modèles de Claude (par ex. un modèle de passerelle) ; nom et description facultatifs.",
       "sendAttributionHeader": "Envoyer l'identifiant d'attribution/facturation à l'API",
-      "sendAttributionHeaderAria": "Envoyer l'identifiant d'attribution/facturation de Claude Code à l'API",
       "disableNonessentialTraffic": "Désactiver la télémétrie ou les requêtes réseau superflues",
-      "disableNonessentialTrafficAria": "Désactiver la télémétrie ou les requêtes réseau superflues de Claude Code",
-      "promptCacheMode": "Mode de cache",
       "promptCacheMain": "Cache d’une heure pour l’agent principal",
       "promptCacheSubagent": "Cache d’une heure pour les sous-agents",
       "promptCacheHint": "Le cache d’une heure tient après de longues pauses, mais les écritures en cache coûtent plus cher qu’avec celui de 5 minutes.",
       "gatewayDiscovery": "Laisser Claude lister les modèles Claude de la passerelle",
-      "gatewayDiscoveryAria": "Laisser Claude Code lister les modèles Claude de la passerelle",
       "gatewayDiscoveryHint": "Claude interroge l’URL de l’API et garde les ID de modèle contenant « claude » ou « anthropic ».",
       "thinkingSummaries": "Afficher les résumés de réflexion de Claude",
       "thinkingSummariesHint": "Aucun jeton supplémentaire."
     },
     "dialogs": {
-      "confirmDeleteProvider": "Supprimer le provider {providerId} ?",
+      "confirmDeleteProvider": "Supprimer le fournisseur {providerId} ?",
       "confirmDeleteProviderDescription": "La configuration OpenCode et auth JSON seront mises à jour ensemble. Cette action est irréversible.",
       "confirmUninstall": "Désinstaller {name} ?",
       "confirmUninstallDescription": "Cela supprime la version installée localement. Vous pouvez réinstaller plus tard.",
@@ -1699,27 +1395,20 @@
       "customInstallInvalid": "Saisissez un numéro de version valide, par ex. 1.2.3.",
       "customInstallSubmit": "Installer",
       "confirmUpgradeToLatest": "Mettre à niveau {name} vers la version non examinée {version} ?",
-      "confirmUpgradeToLatestDescription": "Cette version n’a pas été examinée par codeg. Elle peut casser {name} dans codeg, et il arrive qu’une version soit connue pour être défectueuse. Pour revenir en arrière, utilisez Installation personnalisée pour réinstaller la version recommandée {recommendedVersion}."
+      "confirmUpgradeToLatestDescription": "Cette version n’a pas été examinée par codeg. Elle peut casser {name} dans codeg, et il arrive qu’une version soit connue pour être défectueuse. Pour revenir en arrière, utilisez Installation personnalisée pour réinstaller la version recommandée {recommendedVersion}.",
+      "ownUpdateTitle": "Mettre à jour {name} ?",
+      "ownUpdateDescription": "Cela lance le programme de mise à jour de {name}, qui installe une version plus récente s'il y en a une. Votre terminal utilise la même copie : elle y change aussi."
     },
     "errors": {
       "windowsFileLocked": "Les fichiers de {name} sont utilisés par une session en cours, Windows ne peut donc pas les remplacer. Fermez toutes les sessions {name}, puis réessayez.",
       "nativeJsonMustBeObject": "La configuration JSON native doit être un objet",
       "nativeJsonInvalid": "Erreur de format de configuration JSON native : {message}",
       "openCodeConfigUnreadable": "Le fichier de configuration d’OpenCode contient une erreur de syntaxe. Corrigez-la d’abord dans l’éditeur JSON natif.",
-      "authMustBeObject": "auth.json doit être un objet JSON",
-      "authInvalid": "Erreur de format auth.json : {message}",
-      "providerIdPattern": "L’ID du provider n’accepte que lettres, chiffres, underscore, point et tiret",
-      "providerExists": "Le provider {providerId} existe déjà",
-      "modelIdPattern": "L’ID du modèle n’accepte que lettres, chiffres, underscore, point, deux-points et tiret",
+      "providerIdPattern": "L’ID du fournisseur n’accepte que lettres, chiffres, underscore, point et tiret",
+      "providerExists": "Le fournisseur {providerId} existe déjà",
       "modelExists": "Le modèle {modelId} existe déjà"
     },
-    "warnings": {
-      "nativeJsonRecoveredStructured": "La configuration JSON native est invalide ; réinitialisée en configuration structurée",
-      "authRecoveredStructured": "auth.json est invalide ; réinitialisé en configuration structurée"
-    },
     "toasts": {
-      "systemInstructionsSaved": "Instructions système enregistrées",
-      "saveSystemInstructionsFailed": "Échec de l’enregistrement des instructions système",
       "agentActionCompleted": "{name} {action} terminé",
       "agentActionFailed": "{name} {action} échoué",
       "localVersion": "Version locale : {version}",
@@ -1728,59 +1417,14 @@
       "uninstallFailed": "Échec de la désinstallation de {name}",
       "localVersionRemoved": "Version locale supprimée",
       "saveAgentOrderFailed": "Échec de l’enregistrement de l’ordre des agents",
-      "saveAgentSwitchFailed": "Échec de l’enregistrement du switch agent",
-      "saveEnvFailed": "Échec de l’enregistrement des variables d’environnement",
-      "grokSaved": "Configuration Grok enregistrée",
-      "saveGrokNativeFailed": "Échec de l'enregistrement de la configuration native Grok",
-      "saveGrokApiKeyFailed": "Paramètres enregistrés, mais la clé API n'a pas pu être enregistrée",
-      "cursorSaved": "Configuration Cursor enregistrée",
-      "saveCursorConfigFailed": "Échec de l'enregistrement de la configuration Cursor",
-      "codexSaved": "Configuration Codex enregistrée",
-      "saveCodexNativeFailed": "Échec de l’enregistrement de la configuration native Codex",
-      "geminiSaved": "Configuration Gemini enregistrée",
-      "saveGeminiFailed": "Échec de l’enregistrement de la configuration Gemini",
-      "providerDeleted": "Provider {providerId} supprimé",
-      "providerDeleteFailed": "Échec de suppression du provider {providerId}",
-      "openCodeConfigSynced": "La configuration OpenCode et auth JSON ont été synchronisés.",
-      "openCodeSaved": "Configuration OpenCode enregistrée",
-      "saveOpenCodeFailed": "Échec de l’enregistrement de la configuration OpenCode",
-      "openClawSaved": "Configuration OpenClaw enregistrée",
-      "saveOpenClawFailed": "Échec de l’enregistrement de la configuration OpenClaw",
       "configSaved": "Configuration enregistrée",
       "configSavedHint": "Les sessions existantes doivent être rouvertes pour prendre effet",
-      "saveConfigManagementFailed": "Échec de l’enregistrement de la gestion de configuration",
-      "clineSaved": "Configuration Cline enregistrée",
-      "saveClineFailed": "Échec de l'enregistrement de la configuration Cline",
-      "hermesSaved": "Configuration Hermes enregistrée",
-      "saveHermesFailed": "Échec de l'enregistrement de la configuration Hermes",
-      "codeBuddySaved": "Configuration CodeBuddy enregistrée",
-      "saveCodeBuddyFailed": "Échec de l'enregistrement de la configuration CodeBuddy",
-      "kimiCodeSaved": "Configuration de Kimi Code enregistrée",
-      "saveKimiCodeFailed": "Échec de l'enregistrement de la configuration de Kimi Code",
-      "deepseekSaved": "Configuration DeepSeek enregistrée",
-      "saveDeepSeekFailed": "Échec de l'enregistrement de la configuration DeepSeek",
-      "modelProviderRequired": "Veuillez sélectionner un fournisseur de modèle avant d'enregistrer.",
       "affectedRunningSessions": "{count, plural, one {# session active doit se reconnecter pour appliquer la modification} other {# sessions actives doivent se reconnecter pour appliquer la modification}}",
       "providerConnected": "{providerId} connecté",
-      "connectFailed": "Échec de la connexion de {providerId}",
       "providerDisconnected": "{providerId} déconnecté",
       "disconnectFailed": "Échec de la déconnexion de {providerId}",
       "catalogRefreshed": "Catalogue actualisé — {count} fournisseurs",
       "catalogRefreshFailed": "Échec de l''actualisation du catalogue",
-      "piSaved": "Configuration Pi enregistrée",
-      "savePiFailed": "Échec de l'enregistrement de la config Pi",
-      "piRuntimeSaved": "Exécution Pi enregistrée",
-      "savePiRuntimeFailed": "Échec de l'enregistrement de l'exécution Pi",
-      "qoderSaved": "Configuration Qoder enregistrée",
-      "saveQoderConfigFailed": "Échec de l'enregistrement de la configuration Qoder",
-      "antigravitySaved": "Antigravity config saved",
-      "saveAntigravityConfigFailed": "Failed to save Antigravity config",
-      "kiroSaved": "Configuration Kiro enregistrée",
-      "saveKiroFailed": "Impossible d'enregistrer la configuration Kiro",
-      "traeSaved": "Configuration TRAE CLI enregistrée",
-      "saveTraeFailed": "Impossible d'enregistrer la configuration TRAE CLI",
-      "commandCodeSaved": "Configuration Command Code enregistrée",
-      "saveCommandCodeFailed": "Impossible d'enregistrer la configuration Command Code",
       "systemAgentAlreadyLatest": "{name} est déjà à jour ({version})"
     },
     "version": {
@@ -1795,8 +1439,8 @@
       "ownInstall": "{versionText}. Votre propre installation dans {path} ; Codeg la lance telle quelle.",
       "systemMissing": "Introuvable sur cette machine. Installez-le avec le programme d'installation officiel, puis actualisez.",
       "platformUnsupported": "{versionText}. La plateforme actuelle ne prend pas en charge cet agent.",
-      "uvxNotReady": "{versionText}. uv n'est pas installé — installez-le depuis la vérification uv ci-dessous.",
-      "clickInstall": "{versionText}. Cliquez sur Installer à droite.",
+      "uvxNotReady": "{versionText}. uv n’est pas encore installé ; installez-le depuis la vérification uv.",
+      "clickInstall": "{versionText}. Installez-le pour utiliser l’agent.",
       "localUnrecognized": "{versionText}. Version locale non comparable ; mettez à niveau pour réinstaller.",
       "upgradeAvailable": "{versionText}. Mise à niveau disponible.",
       "openCodeV1Unsupported": "{versionText}. OpenCode 1.x n’est plus pris en charge ; passez à OpenCode 2 pour ouvrir des sessions.",
@@ -1838,12 +1482,11 @@
       "remove": "Retirer",
       "refresh": "Actualiser",
       "loadFailed": "Impossible de lire la configuration d’OpenCode : {message}",
-      "updateFailed": "Impossible de mettre à jour la configuration d’OpenCode : {message}"
+      "updateFailed": "Impossible de mettre à jour la configuration d’OpenCode : {message}",
+      "manage": "Gérer les plugins"
     },
     "pi": {
-      "configManagement": "Configuration de Pi",
       "configDescription": "Connectez-vous avec pi auth login dans un terminal, ou enregistrez ici la clé API de votre fournisseur de modèle. Les deux sont conservées dans ~/.pi/agent/auth.json.",
-      "providerLabel": "Fournisseur",
       "modelLabel": "Modèle",
       "thinkingLabel": "Réflexion",
       "thinking": {
@@ -1855,28 +1498,22 @@
         "xhigh": "Très élevé",
         "max": "Maximum"
       },
-      "apiKeyLabel": "Clé API",
       "apiKeyHint": "Enregistrée dans ~/.pi/agent/auth.json pour le fournisseur sélectionné.",
       "apiKeySetPlaceholder": "•••••• (enregistrée — laisser vide pour conserver)",
-      "saveConfig": "Enregistrer la config Pi",
       "providerModelRequired": "Le fournisseur et le modèle sont requis",
-      "runtimeTitle": "Exécution",
       "runtimeDescription": "Où pi range sa configuration et ses sessions. Laissez vide pour utiliser les dossiers propres à pi.",
       "relativeAgentDir": "Utilisez un répertoire agent Pi absolu ou ~/... ; un chemin relatif dépend du dossier de travail.",
       "configDirLabel": "Répertoire de config (PI_CODING_AGENT_DIR)",
       "sessionDirLabel": "Répertoire des sessions (PI_CODING_AGENT_SESSION_DIR)",
-      "saveRuntime": "Enregistrer l'exécution",
       "providerPlaceholder": "Sélectionner un fournisseur",
       "customProvider": "Fournisseur personnalisé…",
       "providerIdLabel": "ID du fournisseur",
       "apiProtocolLabel": "Protocole API",
-      "baseUrlLabel": "Point de terminaison API (Base URL)",
       "customProviderHint": "Ajoute votre point de terminaison comme fournisseur dans models.json. La plupart des serveurs auto-hébergés ou proxy utilisent openai-completions.",
       "baseUrlRequired": "Le point de terminaison API (Base URL) est requis",
       "configDirSkillsNote": "Avec un répertoire de configuration personnalisé, les compétences, experts et outils bureautiques d'Ingénierie du harness ne s'appliquent pas — gérez les compétences là-bas.",
       "dirHistoryNote": "Seul pi utilise ces répertoires ; les sessions écrites dans un répertoire personnalisé n'apparaîtront pas dans l'historique de codeg.",
       "reasoningTitle": "Raisonnement",
-      "reasoningEnableLabel": "Activer",
       "reasoningDescription": "pi n'envoie l'effort de raisonnement qu'aux modèles qui le déclarent ; sinon tous les niveaux sont ramenés à Off.",
       "levelsLabel": "Niveaux disponibles",
       "levelsHint": "Lignes du sélecteur de raisonnement du composeur. Choisissez des niveaux acceptés par votre endpoint ; pi refuse les autres.",
@@ -1922,7 +1559,6 @@
     "customAgentVersionProbeLabel": "Commande de version (facultatif)",
     "customAgentVersionProbeHint": "Commande qui affiche la version installée. Vide : commande de l’agent avec --version.",
     "customAgentRemove": "Supprimer l'agent",
-    "customAgentRemoveHint": "Supprime la définition de l'agent ; les conversations existantes conservent leur historique.",
     "customAgentIconLabel": "Icône (facultatif)",
     "customAgentIconUpload": "Téléverser",
     "customAgentIconReplace": "Remplacer",
@@ -1938,13 +1574,131 @@
     "customAgentIconTooLarge": "L'icône doit faire moins de {limit} Ko.",
     "customAgentIconReadFailed": "Impossible de lire cette image.",
     "customAgentRemoveConfirm": "Supprimer {name} ? Les conversations existantes sont conservées, mais l'agent ne pourra plus être lancé.",
-    "customAgentRemoveWithData": "Supprimer aussi l'historique de conversation enregistré",
     "customAgentRemoved": "{name} supprimé",
-    "customAgentBadge": "Personnalisé",
-    "customAgentNotLaunchable": "Cet agent ne peut pas démarrer ici : {reason}",
     "zcode": {
       "adapterInfo": "Codeg exécute {adapterPackage} comme passerelle ACP. Installez ZCode et connectez-vous d’abord ; son environnement et sa configuration existants sont utilisés.",
       "runtimeHint": "Installez ZCode et connectez-vous d’abord ; Codeg installe uniquement la passerelle ACP. Si la détection échoue, définissez ZCODE_BIN (CLI) et ZCODE_NODE (Node.js)."
+    },
+    "list": {
+      "columns": {
+        "agent": "Agent",
+        "state": "État",
+        "connection": "Connexion",
+        "version": "Version"
+      },
+      "used": "Agents utilisés",
+      "unused": "Non utilisés ({count})",
+      "unusedLabel": "Agents non utilisés",
+      "custom": "Personnalisé",
+      "running": "{count, plural, one {# conversation en cours} other {# conversations en cours}}",
+      "newer": "Nouvelle version {version}",
+      "left": "Reste {percent} %",
+      "metered": "À l’usage",
+      "others": "{count, plural, one {# autre connexion} other {# autres connexions}}",
+      "more": "Plus d’actions pour {name}",
+      "enable": "Activer {name}",
+      "actionAria": "{action} : {name}",
+      "action": {
+        "install": "Installer",
+        "install_guide": "Guide d’installation",
+        "cancel_install": "Annuler l’installation",
+        "update": "Mettre à jour",
+        "connect": "Connecter",
+        "sign_in": "Se connecter",
+        "retry": "Réessayer"
+      },
+      "state": {
+        "removing": "Désinstallation…",
+        "not_installed": "Non installé",
+        "too_old": "Version trop ancienne",
+        "install_failed": "Échec de l’installation",
+        "needs_runtime": "Nécessite Node.js",
+        "broken": "Ne démarre pas",
+        "off": "Désactivé",
+        "not_set_up": "Non connecté",
+        "all_off": "Toutes les connexions désactivées",
+        "sign_in_needed": "Connexion au compte requise",
+        "used_up": "Quota épuisé",
+        "used_up_until": "Quota épuisé, se réinitialise à {time}",
+        "none_automatic": "Aucune utilisée automatiquement",
+        "ready": "Prêt",
+        "checking": "Vérification…"
+      },
+      "status": "État et version de {name}",
+      "settingsOf": "Réglages de {name}",
+      "installLog": "Journal d’installation",
+      "hint": "Glissez pour réordonner ; les nouvelles conversations suivent le même ordre.",
+      "recheckAll": "Tout redétecter"
+    },
+    "menu": {
+      "newConversation": "Nouvelle conversation avec lui",
+      "settings": "Ouvrir les réglages",
+      "sources": "Gérer les connexions",
+      "recheck": "Redétecter",
+      "update": "Mettre à jour vers {version}",
+      "checkUpdate": "Rechercher des mises à jour",
+      "toFront": "Mettre en premier",
+      "ownUpdate": "Mettre à jour avec son propre installateur"
+    },
+    "leave": {
+      "title": "Texte non enregistré",
+      "description": "Si vous quittez, ce qui n’est pas enregistré sera perdu.",
+      "discard": "Abandonner les modifications",
+      "stay": "Rester"
+    },
+    "saves": {
+      "save": "Enregistrer",
+      "failed": "Impossible d’enregistrer la modification",
+      "changedMeanwhile": "Ce contenu a été modifié ailleurs pendant votre saisie.",
+      "loadNew": "Charger le nouveau contenu"
+    },
+    "fields": {
+      "notAPercentage": "Saisissez un nombre entier de 0 à 100.",
+      "notANumber": "Saisissez un nombre entier.",
+      "badLines": "Ces lignes ne sont pas NAME=value : {lines}",
+      "empty": "Ne peut pas être vide.",
+      "tooSmall": "La valeur minimale est {min}.",
+      "notANumberOrShare": "Saisissez un nombre entier ou une part de 1% à 99%."
+    },
+    "ownModels": {
+      "title": "Modèles de ses propres réglages",
+      "one": "Modèle de ses propres réglages",
+      "description": "Utilisé quand il tourne sur ses propres réglages. Les autres connexions ont leurs propres modèles.",
+      "none": "{name} décide"
+    },
+    "configFile": "Fichier de configuration",
+    "showInFolder": "Afficher dans le dossier",
+    "ways": {
+      "remove": "Retirer",
+      "close": "Fermer",
+      "keepKey": "{key} · laissez vide pour la conserver",
+      "clearKey": "Effacer la clé enregistrée",
+      "copyCommand": "Copier la commande",
+      "commandCopied": "Commande copiée",
+      "key": "Clé API",
+      "address": "Adresse",
+      "provider": "Fournisseur",
+      "project": "Projet Google Cloud",
+      "location": "Emplacement",
+      "needsKey": "Saisissez une clé API.",
+      "needsModel": "Saisissez un ID de modèle.",
+      "ownProviders": "Fournisseurs propres à {name}",
+      "gemini": {
+        "mode": "Se connecter avec",
+        "adc": "Identifiants par défaut de l’application (ADC)",
+        "serviceAccount": "Fichier de compte de service",
+        "apiKey": "Clé API",
+        "credentials": "Chemin du fichier de compte de service",
+        "needsCredentials": "Saisissez le chemin du fichier de compte de service."
+      },
+      "antigravity": {
+        "title": "Clé API Gemini ou Agent Platform",
+        "kind": "Type"
+      },
+      "grok": {
+        "title": "Un modèle sur votre propre endpoint",
+        "description": "Écrit dans le config.toml de Grok. Ce modèle devient celui par défaut de Grok."
+      }
     }
   },
   "AgentVocabulary": {
@@ -2341,7 +2095,8 @@
       "statusAwaiting": {
         "permission": "Attend ton autorisation",
         "question": "Attend ta réponse",
-        "plan": "Attend ta validation"
+        "plan": "Attend ta validation",
+        "source": "Attend ton choix pour continuer"
       },
       "originalWorkingDir": "Répertoire de travail d'origine",
       "cliBadge": "Lancée depuis la ligne de commande",
@@ -2365,7 +2120,8 @@
         "setAliasPlaceholder": "Saisir un alias (laisser vide pour effacer)",
         "setAliasSave": "Enregistrer",
         "setAliasCancel": "Annuler",
-        "removeFromWorkspace": "Retirer de l'espace de travail"
+        "removeFromWorkspace": "Retirer de l'espace de travail",
+        "connections": "Connexions…"
       },
       "manageConversations": {
         "title": "Gérer les conversations",
@@ -2446,7 +2202,17 @@
       "sectionAssistants": "Assistants",
       "timeGroupPrioritiesTooltip": "Comprend les sessions actuellement en cours d'exécution",
       "recentGroupingModeTime": "Passer au regroupement par date",
-      "recentGroupingModeFlat": "Passer à la liste plate"
+      "recentGroupingModeFlat": "Passer à la liste plate",
+      "folderConnections": {
+        "title": "Connexions",
+        "description": "Les connexions utilisées dans ce dossier. Les nouvelles conversations, le changement automatique et les tâches en arrière-plan les respectent. Un worktree reprend le réglage de son dépôt.",
+        "any": "Sans limite",
+        "ticked": "Seulement celles cochées",
+        "nothing": "Aucun agent n'a deux connexions entre lesquelles choisir.",
+        "loading": "Chargement des connexions…",
+        "loadFailed": "Impossible de lire les connexions : {message}",
+        "saveFailed": "Impossible d'enregistrer les connexions du dossier : {message}"
+      }
     },
     "conversation": {
       "reloadFailed": "Échec du rechargement de la conversation : {message}",
@@ -3634,7 +3400,7 @@
           "sessionLoadResourceNotFound": "Échec du chargement de la session de {agent}. Rechargez pour réessayer ou démarrez une nouvelle conversation.",
           "sessionLoadUnavailable": "{agent} n'a pas pu restaurer cette session ; elle a peut-être pris fin ou l'agent s'est arrêté. Rechargez pour réessayer ou démarrez une nouvelle conversation.",
           "sessionLoadBusy": "Cette session est ouverte ailleurs. Si un autre client {agent} (l'application, la CLI ou une extension d'IDE) l'a ouverte, fermez-la là-bas ou quittez ce client, puis rechargez. Si vous venez de la bifurquer, rechargez dans une minute environ.",
-          "sessionLoadProviderMismatch": "Cette conversation a été commencée avec un autre fournisseur de modèles que celui qu'utilise maintenant {agent}, et {agent} ne poursuit une conversation qu'avec son propre fournisseur. Revenez à ce fournisseur dans les paramètres de {agent} puis rechargez, ou commencez une nouvelle conversation. ({detail})",
+          "sessionLoadProviderMismatch": "{agent} ne peut pas rouvrir cette conversation avec la connexion actuelle, car elle utilisait un autre fournisseur de modèles. Choisissez la connexion d’origine dans le menu sous la zone de saisie puis rechargez, ou commencez une nouvelle conversation. ({detail})",
           "sessionLoadPermissionsMismatch": "{agent} ne peut pas rouvrir cette conversation : les autorisations avec lesquelles elle a été enregistrée ne correspondent à aucun des modes que {agent} propose maintenant, par exemple parce qu'une stratégie gérée a depuis retiré ce mode. Choisissez un mode de bac à sable dans les paramètres de {agent} puis rechargez, ou commencez une nouvelle conversation.",
           "sessionArchived": "La session précédente a été archivée côté {agent}. Exécutez {command} dans un terminal pour la restaurer et la recharger, ou démarrez une nouvelle conversation.",
           "turnFailedRefusal": "{agent} a refusé de poursuivre ce tour. Cela indique souvent une erreur de backend ou de passerelle. Vérifiez les journaux de l'agent.",
@@ -3656,7 +3422,8 @@
           "sessionLoadFallback": "{agent} n'a pas pu restaurer la session précédente et en a démarré une nouvelle ; le contexte antérieur n'est plus disponible.",
           "turnFailedEmpty": "{agent} a terminé le tour sans produire de réponse.",
           "turnFailedEmptyProtocol": "{agent} a produit une sortie que codeg n'a pas pu analyser — la version de l'agent ne correspond peut-être pas au protocole.",
-          "turnFailedEmptyMetadata": "{agent} n'a envoyé que des mises à jour d'état ce tour-ci (plan / mode / utilisation) et aucune réponse."
+          "turnFailedEmptyMetadata": "{agent} n'a envoyé que des mises à jour d'état ce tour-ci (plan / mode / utilisation) et aucune réponse.",
+          "sourceNotInEffect": "{agent} n'utilise pas la connexion de cette conversation, rien n'a donc été envoyé."
         },
         "cursorTrust": {
           "trusted": "{agent} fait maintenant confiance à {path}",
@@ -3799,10 +3566,6 @@
         "setUp": "Configurer",
         "trustAskAgain": "Redemander",
         "signInForModels": "Connectez-vous pour voir les modèles",
-        "accountOff": "Ce compte est désactivé. Activez-le ou choisissez-en un autre pour envoyer.",
-        "accountRemoved": "Le compte choisi a été supprimé. Choisissez-en un autre pour envoyer.",
-        "accountStranded": "Le compte utilisé par cette conversation a été supprimé, elle ne peut donc pas continuer ici.",
-        "continueInNew": "Continuer dans une nouvelle conversation",
         "lock": {
           "afterTurn": "Modifiable une fois ce tour terminé",
           "modelsLoading": "Chargement des modèles…",
@@ -3868,7 +3631,7 @@
           "subSessions": "Quand un agent délègue, la sous-session apparaît imbriquée sous lui dans la barre latérale : dépliez la ligne pour suivre ce que chacune a fait.",
           "liveFeedback": "Retour en direct, dans le menu +, glisse une note dans le tour que l'agent exécute déjà, sans l'interrompre.",
           "skillPacks": "Ingénierie du harness › Packs de compétences regroupe experts du code, recherche scientifique et bureautique ; activez-les agent par agent.",
-          "modelProviders": "Paramètres → Fournisseurs de Modèles accepte votre propre clé d'API ou endpoint, puis vous choisissez le modèle dans la zone de saisie.",
+          "modelProviders": "Dans Paramètres → Agents IA, reliez un agent à plusieurs comptes et clés API, puis passez de l’un à l’autre depuis la zone de saisie.",
           "workspaceBackground": "Paramètres → Apparence définit une image de fond pour l'espace de travail, l'opacité des panneaux et les polices de l'application."
         },
         "quickActions": {
@@ -5301,9 +5064,9 @@
   },
   "ModelProviderSettings": {
     "sectionTitle": "Fournisseurs de Modèles",
-    "sectionDescription": "Ajoutez chaque fournisseur d'API une seule fois, avec le point de terminaison de chaque format de messages qu'il propose. Tout agent qui utilise l'un de ces formats peut s'en servir.",
+    "sectionDescription": "Les adresses et les clés sont enregistrées une seule fois et partagées par vos agents. Celles que vous saisissez sur la page des agents apparaissent aussi ici.",
     "filterAll": "Tous",
-    "addProvider": "Ajouter un Fournisseur",
+    "addProvider": "Nouveau fournisseur de modèles",
     "editProvider": "Modifier le Fournisseur",
     "noProviders": "Aucun fournisseur de modèle configuré.",
     "providerName": "Nom",
@@ -5316,15 +5079,10 @@
     "createSuccess": "Fournisseur créé.",
     "editSuccess": "Fournisseur mis à jour.",
     "deleteSuccess": "Fournisseur supprimé.",
-    "deleteConfirmTitle": "Supprimer le Fournisseur",
-    "deleteConfirmMessage": "Le fournisseur \"{name}\" sera définitivement supprimé. Êtes-vous sûr ?",
-    "deleteBlockedByAgent": "{agents} utilise ce fournisseur. Veuillez le dissocier avant de supprimer.",
     "cancel": "Annuler",
     "delete": "Supprimer",
-    "create": "Créer",
     "save": "Enregistrer",
-    "affectedRunningSessions": "{count, plural, one {# session active doit se reconnecter pour appliquer la modification} other {# sessions actives doivent se reconnecter pour appliquer la modification}}",
-    "preset": "Modèle",
+    "preset": "Fournisseur",
     "presetCustom": "Personnalisé",
     "presetWithRegion": "{name} ({region})",
     "presetRegion": {
@@ -5357,9 +5115,48 @@
     "models": "Modèles",
     "modelsHint": "Les modèles proposés par ce fournisseur, suggérés sur la page de réglages de chaque agent.",
     "endpointRequired": "Au moins un point de terminaison avec une URL de base est requis.",
-    "endpointInUse": "Après cette modification, {agents} n'aurait plus aucun format de message utilisable chez ce fournisseur. Associez-le d'abord à un autre fournisseur dans ses réglages.",
+    "endpointInUse": "Utilisé par {agents} : ce format ne peut être ni supprimé ni remplacé. L’adresse peut être modifiée.",
     "filterByProtocol": "Filtrer par format de messages",
-    "usedBy": "Utilisé par"
+    "usedBy": "Utilisé par {agents}",
+    "newProvider": "Nouveau",
+    "listSeparator": ", ",
+    "useFor": "Utiliser pour",
+    "useForOpen": "Utiliser pour…",
+    "useForTitle": "Utiliser « {name} » pour",
+    "useForHint": "Chaque agent coché reçoit une connexion vers lui. Les modèles qu’il y utilise se règlent sur la page de l’agent.",
+    "useForAdd": "Ajouter",
+    "useForDone": "« {name} » est maintenant disponible pour {agents}.",
+    "inUse": "Déjà utilisé",
+    "apiKeyKeep": "Laissez vide pour conserver la clé enregistrée.",
+    "noKey": "Ce service ne demande pas de clé",
+    "keyHint": "Clé …{hint}",
+    "keySaved": "Clé enregistrée",
+    "keyMissing": "Clé manquante",
+    "keyNotNeeded": "Aucune clé requise",
+    "test": "Tester",
+    "testOk": "Connexion réussie.",
+    "testLineOk": "{protocol} : connexion réussie",
+    "testLineFailed": "{protocol} : {message}",
+    "testNoReason": "pas de réponse",
+    "testFailedHint": "Certains services ne peuvent pas être testés ainsi. Vous pouvez enregistrer quand même.",
+    "terminalUpdated": "Le terminal utilisait aussi l’ancienne adresse et l’ancienne clé : {agents}. Il a maintenant les nouvelles.",
+    "billing": "Facturation",
+    "billingMetered": "À l’usage",
+    "billingPlan": "Forfait",
+    "billingUnset": "Non précisé",
+    "balance": "Solde {amount}",
+    "deleteTitle": "Supprimer « {name} » ?",
+    "deleteChecking": "Vérification de ce qui l’utilise…",
+    "deleteUnused": "Aucun agent ne l’utilise.",
+    "deleteInUse": "{count, plural, =0 {Utilisé par {agents}. La connexion disparaît avec lui.} one {Utilisé par {agents}, avec # conversation. Son historique est conservé ; pour la reprendre, vous choisirez une autre connexion.} other {Utilisé par {agents}, avec # conversations. Leur historique est conservé ; pour les reprendre, vous choisirez une autre connexion.}}",
+    "deleteSpeech": "La reconnaissance vocale dans le cloud l’utilise aussi. Choisissez ensuite un autre fournisseur dans les réglages de la voix.",
+    "retry": "Réessayer",
+    "loadingProvider": "Chargement du fournisseur…",
+    "providerGone": "Ce fournisseur a été supprimé.",
+    "choose": "Fournisseur",
+    "choosePlaceholder": "Choisissez-en un",
+    "chooseExisting": "Déjà ajoutés",
+    "apiKeyAgain": "Le service ou son adresse a changé. Saisissez la clé correspondante."
   },
   "SkillMatrix": {
     "loading": "Chargement…",
@@ -5914,7 +5711,7 @@
     "export": {
       "description": "Empaquette les données codeg de cette machine (base de données et fichiers importés) dans une seule archive.",
       "includeExternal": "Inclure le contenu des conversations",
-      "includeExternalHint": "Archive aussi les transcriptions des CLI (Claude, Codex, Gemini, …). Les comptes avec un dossier séparé ne sont pas inclus. Augmente la taille.",
+      "includeExternalHint": "Archive aussi les transcriptions des CLI (Claude, Codex, Gemini, …). Les connexions avec un dossier séparé ne sont pas incluses. Augmente la taille.",
       "passphrase": "Phrase secrète (facultatif)",
       "passphrasePlaceholder": "Laissez vide pour une archive non chiffrée",
       "passphraseConfirm": "Confirmer la phrase secrète",
@@ -6012,7 +5809,7 @@
     "scopeExcludedTitle": "Non inclus",
     "scopeIncluded": {
       "providers": "Fournisseurs de modèles (avec clés API)",
-      "agentSettings": "Réglages des agents",
+      "agentSettings": "Réglages des agents, y compris les connexions aux fournisseurs de modèles, leur ordre et leurs règles",
       "customAgents": "Agents personnalisés",
       "quickMessages": "Messages rapides",
       "taskTemplates": "Modèles de tâches",
@@ -6201,7 +5998,7 @@
     "permissionDismissed": "L’autorisation de notification n’a pas été accordée.",
     "noServiceWorker": "Cette page n’a pas de service worker pour recevoir les notifications push. Rechargez-la et réessayez.",
     "eventsTitle": "Événements à envoyer",
-    "eventsHint": "Les événements d’agent pour lesquels cet appareil est notifié.",
+    "eventsHint": "Les événements d’agent pour lesquels cet appareil est notifié. Les questions de l’agent incluent celle de Codeg sur la suite à donner quand une connexion n’est plus utilisable.",
     "hideContent": "Masquer le contenu des notifications",
     "hideContentHint": "Les notifications indiquent ce qui s’est passé, sans le titre de la conversation ni l’agent.",
     "testTitle": "Test du push",
@@ -6335,7 +6132,7 @@
     "hideBody": "Masquer le contenu",
     "hideBodyHint": "Affiche une ligne générique au lieu de la sortie de l'agent. Le centre de notifications conserve le contenu hors de l'application, même après la fermeture de la conversation. Le titre nomme toujours le dossier, pour que vous sachiez à quelle fenêtre revenir.",
     "eventsTitle": "Événements",
-    "eventsHint": "Désactivez les événements qui ne doivent pas vous interrompre. Les répétitions d'un même événement en quelques secondes sont regroupées en une seule notification. Les demandes d'autorisation incluent les validations de plan.",
+    "eventsHint": "Désactivez les événements qui ne doivent pas vous interrompre. Les répétitions d'un même événement en quelques secondes sont regroupées en une seule notification. Les demandes d'autorisation incluent les validations de plan. Les questions de l’agent incluent celle de Codeg sur la suite à donner quand une connexion n’est plus utilisable.",
     "eventBackgroundTask": "Tâche en arrière-plan",
     "eventWorkTask": "Tâche de travail",
     "nativeAppNote": "Dans l'app Codeg, les alertes arrivent sur ce téléphone sous forme de notifications push de l'app ; les notifications du navigateur ne sont pas utilisées ici."
@@ -7459,7 +7256,6 @@
     "baseInstructions": "Invite système (base_instructions)",
     "catalogSource": {
       "title": "Source de la liste des modèles",
-      "managedBy": "Géré par le fournisseur « {name} »",
       "builtin": "Intégré à Codex",
       "provider": "Du fournisseur",
       "listUrl": "URL de la liste (facultatif)",
@@ -7493,9 +7289,7 @@
       "templatePrefix": "Métadonnées de {slug}",
       "templateCompat": "Modèle compatible générique",
       "publishedTitle": "Utilisé par Codex",
-      "apply": "Appliquer",
       "refreshNow": "Actualiser maintenant",
-      "pendingLocalChanges": "Les réglages de cet appareil ne sont pas encore appliqués à Codex.",
       "countsShort": "{usable}/{total} utilisables",
       "checkedAt": "vérifiée {time}",
       "nextRefresh": "prochaine actualisation ~{time}",
@@ -7540,11 +7334,11 @@
         "managed_key_edited": "{key, select, model {Tant qu’il publie la liste des modèles, codeg gère « model » à la racine : choisissez le modèle par défaut avec l’étoile dans la liste.} other {« model_catalog_json » est géré par codeg : changez-le dans Source de la liste des modèles.}}",
         "format_changed": "Le fournisseur répond maintenant avec un autre type de liste ; récupérez-la à nouveau et choisissez.",
         "provider_not_codeg": "La liste des modèles ne peut venir que du fournisseur configuré par codeg.",
-        "provider_not_found": "Le fournisseur de modèles lié n’existe plus.",
-        "key_source_not_allowed": "La liste d’un fournisseur lié est récupérée avec la clé de ce fournisseur.",
+        "provider_not_found": "Ce fournisseur de modèles n’existe plus.",
+        "key_source_not_allowed": "La liste d’un fournisseur de modèles est récupérée avec la clé de ce fournisseur.",
         "config_changed": "La configuration de Codex a changé pendant l’enregistrement ; réessayez.",
         "database": "Impossible de lire les réglages : {message}",
-        "provider_endpoint_missing": "Le fournisseur de modèles associé n'a pas de point de terminaison OpenAI Responses."
+        "provider_endpoint_missing": "Ce fournisseur de modèles n’a pas de point de terminaison OpenAI Responses."
       }
     }
   },
@@ -7592,14 +7386,13 @@
       "timeout": "Le fournisseur n’a pas répondu à temps.",
       "network": "Impossible de joindre le fournisseur : {message}",
       "not_json": "Le fournisseur n’a pas répondu en JSON.",
-      "provider_not_found": "Le fournisseur de modèles lié n’existe plus.",
+      "provider_not_found": "Ce fournisseur de modèles n’existe plus.",
       "not_found": "Aucune liste de modèles à {url} (HTTP {status}).",
       "unrecognized_shape": "Ce n’est pas une liste de modèles."
     },
     "claudePicker": {
       "title": "Modèles supplémentaires dans /model",
-      "hint": "Seules les sessions Claude lancées par codeg les affichent. Un modèle que Claude ne connaît pas reçoit une fenêtre de contexte prudente, et Claude indique comment l’agrandir. Si les paramètres gérés de votre organisation fixent la liste de /model, c’est elle qui s’applique, et un modèle absent de votre availableModels n’apparaît pas.",
-      "managedByProvider": "Se règle dans le fournisseur de modèles lié."
+      "hint": "Seules les sessions Claude lancées par codeg les affichent. Un modèle que Claude ne connaît pas reçoit une fenêtre de contexte prudente, et Claude indique comment l’agrandir. Si les paramètres gérés de votre organisation fixent la liste de /model, c’est elle qui s’applique, et un modèle absent de votre availableModels n’apparaît pas."
     },
     "clineList": {
       "title": "Modèles de la liste de Cline",
@@ -14225,7 +14018,7 @@
     "badgeLive": "En direct",
     "badgeManual": "Actualisation manuelle",
     "usedBy": "Utilisé par {agents}",
-    "boundBy": "Associé à {agents}",
+    "boundBy": "Utilisé par {agents}",
     "agentSeparator": ", ",
     "window": {
       "session": "5 heures",
@@ -14266,9 +14059,9 @@
     "notFetchedManual": "Appuyez sur actualiser pour vérifier. Chaque vérification actualise le quota une fois chez Google.",
     "naTitle": "Aucune limite disponible",
     "na": {
-      "apiKey": "Utilise une clé d’API ou une passerelle ({var}), pas les limites d’abonnement",
-      "providerWithoutBalance": "Associé au fournisseur de modèles « {name} », sans point d’accès de solde vérifié",
-      "providerWithoutKey": "Associé au fournisseur de modèles « {name} », sans clé définie",
+      "apiKey": "Utilise une clé API ou une autre adresse ({var}) : il n’y a donc pas de limites d’abonnement",
+      "providerWithoutBalance": "Utilise le fournisseur de modèles « {name} », dont le solde ne peut pas être consulté",
+      "providerWithoutKey": "Utilise le fournisseur de modèles « {name} », qui n’a pas de clé",
       "providerEndpointRefused": "Le fournisseur de modèles « {name} » n’est pas en HTTPS sur son port par défaut, sa clé n’est donc pas envoyée",
       "noSource": "Aucun point d’accès d’utilisation disponible pour l’instant",
       "unknownAuth": "Pas connecté avec Google, ou la méthode de connexion est illisible",
@@ -14278,7 +14071,7 @@
     "disabledTitle": "La vérification des limites est désactivée",
     "disabledHint": "Activez-la dans les réglages des limites pour voir les limites d’abonnement de chaque agent.",
     "openSettings": "Ouvrir les réglages des limites",
-    "noneTitle": "Aucun compte à vérifier",
+    "noneTitle": "Aucune connexion avec des limites à consulter",
     "noneHint": "codeg ne peut lire les limites d’aucun agent activé ; les raisons sont ci-dessous.",
     "masterTitle": "Vérifier les limites d’abonnement",
     "masterHint": "Lit les connexions que les agents gardent sur cette machine et demande les limites à chaque fournisseur. Les identifiants ne servent qu’au backend de codeg sur cette machine : ni enregistrés ni envoyés.",
@@ -15198,9 +14991,11 @@
         "permission": "À approuver",
         "question": "À répondre",
         "plan": "Plan à valider",
-        "other": "En attente"
+        "other": "En attente",
+        "source": "À choisir"
       },
-      "cancelled": "Annulée"
+      "cancelled": "Annulée",
+      "waiting": "Reprise automatique"
     },
     "filter": {
       "title": "Filtrer",
@@ -15231,11 +15026,6 @@
       "emptySettings": "Choisissez une page",
       "emptySettingsHint": "Choisissez une page dans la liste pour l'ouvrir ici."
     }
-  },
-  "MobileAgentSettings": {
-    "editOrder": "Modifier l’ordre",
-    "done": "Terminé",
-    "chooseAgent": "Choisissez un agent pour voir ses détails."
   },
   "Onboarding": {
     "pageTitle": "Bienvenue",
@@ -15292,111 +15082,6 @@
       "folderHint": "« Démarrer » ouvre une nouvelle conversation dans ce dossier. Laissez vide pour aller directement à l’espace de travail.",
       "openFailed": "Impossible d’ouvrir {path} : {message}",
       "start": "Démarrer"
-    }
-  },
-  "AgentAccounts": {
-    "title": "Comptes",
-    "description": "Utilisez {agent} avec plusieurs comptes. Chaque compte a sa propre connexion, et une conversation reste sur le compte où elle a commencé.",
-    "addAccount": "Ajouter un compte",
-    "listLabel": "Comptes",
-    "loading": "Chargement des comptes…",
-    "loadFailed": "Impossible de charger les comptes : {error}",
-    "modesFailed": "Impossible de charger les façons d’ajouter un compte : {error}",
-    "badge": {
-      "default": "Par défaut",
-      "off": "Désactivé"
-    },
-    "mode": {
-      "default": "Dossier propre à l’agent",
-      "separateFolder": "Dossier séparé",
-      "shareHistory": "Historique partagé",
-      "preset": "Préréglage"
-    },
-    "status": {
-      "checking": "Vérification…",
-      "signedIn": "Connecté",
-      "signedOut": "Non connecté",
-      "signInUnknown": "État de connexion inconnu",
-      "disabled": "Désactivé",
-      "needsRepair": "Le dossier partagé doit être réparé",
-      "broken": "Ne démarre pas",
-      "unavailable": "{agent} n’est pas encore prêt",
-      "unknown": "État inconnu"
-    },
-    "color": {
-      "none": "Aucune couleur"
-    },
-    "fields": {
-      "name": "Nom",
-      "slug": "ID",
-      "color": "Couleur",
-      "enabled": "Activé",
-      "enabledHint": "Un compte désactivé n’est ni proposé pour les nouvelles conversations ni utilisé comme compte de secours.",
-      "backup": "Utiliser comme compte de secours",
-      "backupHint": "Quand un autre compte atteint sa limite d’utilisation, la conversation peut continuer sur celui-ci.",
-      "env": "Variables d’environnement",
-      "envHint": "Une paire KEY=VALUE par ligne, en plus des variables de l’agent. L’enregistrement remplace les variables de ce compte.",
-      "envBadLines": "Ces lignes ne sont pas au format KEY=VALUE : {lines}",
-      "envLoading": "Lecture des variables…",
-      "envLoadFailed": "Impossible de lire les variables de ce compte : {error}"
-    },
-    "detail": {
-      "defaultNote": "C’est le compte propre à {agent}. Son dossier, ses variables et son activation se règlent dans les paramètres de l’agent sur cette page ; ici, vous choisissez seulement s’il sert de compte de secours."
-    },
-    "actions": {
-      "save": "Enregistrer",
-      "saveEnv": "Enregistrer les variables",
-      "signIn": "Se connecter",
-      "signInAgain": "Se reconnecter",
-      "repair": "Réparer le dossier partagé",
-      "delete": "Supprimer le compte",
-      "cancel": "Annuler"
-    },
-    "add": {
-      "title": "Ajouter un compte {agent}",
-      "description": "Donnez-lui un nom, choisissez comment il conserve sa connexion et son historique, puis connectez-vous.",
-      "namePlaceholder": "Travail",
-      "slugHint": "Son ID sera {id}. Il ne pourra plus être modifié.",
-      "slugEmpty": "Saisissez un ID : minuscules, chiffres et -.",
-      "slugInvalid": "Uniquement des minuscules, des chiffres et - (pas en premier), 40 caractères au maximum.",
-      "slugTaken": "Cet ID est déjà pris. Un ID n’est jamais réutilisé, même après la suppression du compte.",
-      "mode": "Connexion et historique",
-      "modeHint": {
-        "separateFolder": "Sa propre connexion, ses paramètres et son historique, dans un dossier à part.",
-        "shareHistory": "Sa propre connexion. L’historique et les paramètres sont partagés avec un autre compte {agent}, ce qui permet de déplacer les conversations de l’un à l’autre.",
-        "preset": "Le même dossier et la même connexion qu’un autre compte, avec des variables différentes (par exemple un autre fournisseur de modèles)."
-      },
-      "shareWith": "Partager avec",
-      "presetOf": "Même dossier que",
-      "folder": "Dossier (facultatif)",
-      "folderPlaceholder": "Laissez vide pour créer un dossier",
-      "folderHint": "Un chemin absolu sur l’ordinateur où tourne Codeg, utilisé tel quel. Un dossier existant garde son contenu.",
-      "envHint": "Facultatif. Une paire KEY=VALUE par ligne, en plus des variables de {agent}.",
-      "saveAndSignIn": "Enregistrer et se connecter",
-      "save": "Enregistrer"
-    },
-    "autoSwitch": {
-      "title": "Changer de compte automatiquement en cas de limite d’utilisation",
-      "description": "Pour tous les agents : quand un compte atteint sa limite d’utilisation, la conversation continue sur le compte de secours suivant du même agent."
-    },
-    "backups": {
-      "title": "Ordre des comptes de secours",
-      "description": "Les comptes de secours sont essayés dans cet ordre. Faites glisser pour le modifier.",
-      "drag": "Glisser pour réorganiser",
-      "dragAccount": "Glisser {name} pour réorganiser"
-    },
-    "delete": {
-      "title": "Supprimer {name} ?",
-      "body": "Ses conversations passent au compte par défaut ; celles qui ne peuvent pas être déplacées pourront toujours être ouvertes. Un dossier créé par Codeg perd sa connexion et va dans la corbeille de Codeg si aucune conversation ne l’a utilisé. Un dossier que vous avez choisi vous-même reste tel quel.",
-      "confirm": "Supprimer"
-    },
-    "toasts": {
-      "added": "{name} ajouté",
-      "deleted": "Compte supprimé",
-      "saveFailed": "Impossible d’enregistrer la modification",
-      "repairFailed": "Impossible de réparer le dossier partagé",
-      "repaired": "Dossier partagé réparé. Ce qui gênait a été conservé et renommé avec .codeg-conflict.",
-      "orderFailed": "Impossible d’enregistrer l’ordre des comptes de secours"
     }
   },
   "AgentReadiness": {
@@ -15463,7 +15148,16 @@
       "view": "Voir",
       "dismiss": "Ignorer"
     },
-    "cancelInstall": "Annuler l’installation"
+    "cancelInstall": "Annuler l’installation",
+    "connection": {
+      "none": "Pas encore de connexion",
+      "signIn": "Se connecter",
+      "useKey": "Utiliser une clé API",
+      "openSettings": "Ouvrir les réglages",
+      "recheck": "Revérifier",
+      "unsure": "{name} · connexion au compte non confirmée",
+      "fromVariable": "{name} · depuis la variable d’environnement {variable}"
+    }
   },
   "AgentAuth": {
     "title": "Se connecter à {agent}",
@@ -15541,11 +15235,9 @@
     },
     "records": {
       "loading": "Lecture des décisions de confiance…",
-      "loadFailed": "Impossible de lire les comptes : {message}",
-      "accountLoadFailed": "Impossible de lire les décisions de confiance de ce compte : {message}",
+      "accountLoadFailed": "Impossible de lire les décisions de confiance de cette connexion : {message}",
       "retry": "Réessayer",
       "empty": "Aucune décision de confiance enregistrée pour l’instant. {agent} pose la question la première fois qu’il ouvre un dossier qui l’exige, et conserve votre réponse dans ses propres paramètres.",
-      "noNativeStore": "{agent} ne conserve pas lui-même de décisions de confiance.",
       "accountEmpty": "Aucune décision de confiance enregistrée.",
       "subjects": {
         "workspace_trust": "Dossier",
@@ -15566,126 +15258,6 @@
         "failed": "Échec de la révocation : {message}"
       }
     }
-  },
-  "ConversationMove": {
-    "menuLabel": "Déplacer vers un compte…",
-    "title": "Déplacer vers un autre compte",
-    "intro": "Choisissez le compte avec lequel « {title} » continuera.",
-    "untitled": "Conversation sans titre",
-    "current": "Actuellement sur {account}.",
-    "accounts": "Comptes",
-    "noAccounts": "Aucun autre compte n’est activé.",
-    "checkAgain": "Revérifier",
-    "cancel": "Annuler",
-    "move": "Déplacer",
-    "stopAndMove": "Arrêter le travail en arrière-plan et déplacer",
-    "withdraws": "{count, plural, one {Le déplacement retire # demande encore ouverte.} other {Le déplacement retire # demandes encore ouvertes.}}",
-    "pickAgain": "{account} ne peut plus reprendre cette conversation. Choisissez un autre compte.",
-    "background": {
-      "stops": "Le travail encore en cours en arrière-plan sera arrêté : {tasks}"
-    },
-    "plan": {
-      "gone": "Ce compte n’est plus disponible.",
-      "checking": "Vérification…",
-      "resume_in_group": "Tout l’historique est conservé.",
-      "transplant": "Tout l’historique est repris, sous forme de copie.",
-      "unknown": "Impossible de vérifier quelle part de l’historique sera reprise."
-    },
-    "handoff": {
-      "provider_mismatch": "Démarre une nouvelle session avec un résumé de cette conversation : ce compte utilise un autre fournisseur.",
-      "destination_differs": "Démarre une nouvelle session avec un résumé de cette conversation : ce compte a déjà une copie différente de l’historique.",
-      "history_unreadable": "Démarre une nouvelle session avec un résumé de cette conversation : ce compte ne peut pas lire l’historique.",
-      "other": "Démarre une nouvelle session avec un résumé de cette conversation."
-    },
-    "refusal": {
-      "target_not_ready": "Ce compte n’est pas encore prêt. Vérifiez-le dans les paramètres de l’agent.",
-      "different_kind": "Ce compte appartient à un autre agent.",
-      "codeg_transcript": "Les conversations de cet agent ne peuvent pas être déplacées entre comptes.",
-      "same_instance": "La conversation est déjà sur ce compte.",
-      "other": "La conversation ne peut pas être déplacée vers ce compte."
-    },
-    "ineligible": {
-      "turn_running": "L’agent travaille encore. Arrêtez-le ou laissez-le terminer d’abord.",
-      "pending_requests": "L’agent attend votre réponse. Répondez-lui d’abord.",
-      "background_work": "Du travail est encore en cours en arrière-plan : {tasks}",
-      "delegated_child": "Cette conversation a été lancée par une autre, elle reste donc sur son compte.",
-      "pinned": "Cette conversation est réglée pour rester sur son compte.",
-      "archived": "Cette conversation a été supprimée.",
-      "other": "Cette conversation ne peut pas être déplacée pour le moment."
-    },
-    "stay": {
-      "hint": "Quand {account} atteint sa limite d’utilisation, cette conversation ne change pas de compte. La déplacer vous-même désactive ce réglage.",
-      "failed": "Impossible de lire ou de modifier ce réglage : {message}"
-    },
-    "error": {
-      "stale": "La conversation a continué entre-temps. Réessayez.",
-      "failed": "Échec du déplacement : {message}"
-    },
-    "toast": {
-      "moved": "La conversation est maintenant sur {account}",
-      "pending": "Votre prochain message continuera sur {account}",
-      "stopped": "Arrêté : {tasks}",
-      "withdrawn": "{count, plural, one {# demande retirée} other {# demandes retirées}}"
-    }
-  },
-  "UsageLimitRelay": {
-    "cardLabel": "Limite d’utilisation",
-    "hit": {
-      "five_hour": "{account} a atteint sa limite de 5 heures",
-      "weekly": "{account} a atteint sa limite hebdomadaire",
-      "monthly": "{account} a atteint sa limite mensuelle",
-      "other": "{account} a atteint sa limite d’utilisation",
-      "credits": "{account} n’a plus de crédits",
-      "not_entitled": "Le forfait de {account} ne l’inclut pas"
-    },
-    "hitModel": {
-      "five_hour": "{account} a atteint sa limite de 5 heures pour {model}",
-      "weekly": "{account} a atteint sa limite hebdomadaire pour {model}",
-      "monthly": "{account} a atteint sa limite mensuelle pour {model}",
-      "other": "{account} a atteint sa limite d’utilisation pour {model}",
-      "credits": "{account} n’a plus de crédits pour {model}",
-      "not_entitled": "Le forfait de {account} n’inclut pas {model}"
-    },
-    "hitResets": "{hit} (réinitialisation : {time})",
-    "switchAndContinue": "Passer à {account} et continuer",
-    "continuing": "Changement de compte…",
-    "otherAccounts": "Autres comptes…",
-    "stay": "Rester sur ce compte",
-    "noneReady": "Aucun des autres comptes ne peut reprendre cette conversation pour le moment.",
-    "gone": "La conversation a continué depuis : ce tour ne peut plus être repris d’ici.",
-    "pending": "Votre prochain message continuera sur {account}, avec un résumé de cette conversation.",
-    "switched": "{hit}. Cette conversation continue sur {to}.",
-    "switchedModel": "{hit}. Cette conversation continue sur {to} avec {model}.",
-    "notSwitched": {
-      "allExhaustedReset": "Compte non changé : tous les comptes ont atteint leur limite d’utilisation. Première réinitialisation : {time}.",
-      "noModelNamed": "Compte non changé : aucun autre compte ne propose {model}.",
-      "maxTriesCount": "Pas de nouveau changement de compte : arrêt après {tries} tentatives.",
-      "moveFailedError": "Compte non changé : le déplacement a échoué : {error}",
-      "reason": {
-        "no_backup": "Compte non changé : aucun autre compte n’est défini comme compte de secours.",
-        "all_exhausted": "Compte non changé : tous les comptes ont atteint leur limite d’utilisation.",
-        "sign_in_needed": "Compte non changé : vous devez vous connecter à l’autre compte.",
-        "no_model": "Compte non changé : aucun autre compte ne propose ce modèle.",
-        "max_tries": "Pas de nouveau changement de compte : trop de tentatives.",
-        "move_failed": "Compte non changé : le déplacement vers l’autre compte a échoué.",
-        "pinned": "Compte non changé : cette conversation est réglée pour rester sur son compte.",
-        "archived": "Compte non changé : cette conversation a été supprimée.",
-        "unconfirmed": "Compte non changé : il n’est pas certain que l’agent ait reçu votre dernier message, et un message n’est jamais envoyé deux fois.",
-        "other": "Compte non changé : une erreur s’est produite."
-      }
-    },
-    "moving": "Déplacement de cette conversation vers {to}…",
-    "parked": "{hit}. En attente de la réinitialisation.",
-    "parkedUntil": "{hit}. En attente de la réinitialisation : {time}.",
-    "historyUnreadable": {
-      "text": "{account} ne peut pas lire l’historique de cette conversation. Démarrez-y une nouvelle session avec un résumé, ou déplacez la conversation vers un autre compte.",
-      "freshReady": "{account} ne peut pas lire l’historique de cette conversation. Une nouvelle session y est préparée : renvoyez votre message pour la démarrer avec un résumé de cette conversation.",
-      "startFresh": "Démarrer une nouvelle session ici",
-      "starting": "Démarrage d’une nouvelle session…",
-      "ready": "Une nouvelle session est préparée ici. Elle démarrera avec votre prochain message et un résumé de cette conversation.",
-      "gone": "La conversation a continué depuis : il n’est plus possible de démarrer une nouvelle session d’ici."
-    },
-    "dontWait": "Ne pas attendre"
   },
   "AgentRequests": {
     "decline": "Refuser",
@@ -15822,19 +15394,7 @@
       "lastInstallLog": "Dernier journal d’installation"
     }
   },
-  "AgentInstancePicker": {
-    "label": "Compte",
-    "hint": "Le compte de l’agent utilisé pour l’exécution.",
-    "removed": "Compte supprimé"
-  },
   "ChatTranscript": {
-    "instance": "{agent} ({slug})",
-    "segmentBoundary": {
-      "manual": "Déplacé de {from} vers {to}",
-      "usageLimit": "{from} a atteint sa limite d'utilisation. Suite sur {to}",
-      "instanceRemoved": "{from} a été supprimé. Suite sur {to}",
-      "fresh": "Nouvelle session sur {to}, avec un résumé de la conversation jusqu’ici"
-    },
     "continuation": "Reprise au point d’interruption",
     "notice": {
       "requests_withdrawn": "{count, plural, one {# demande a été retirée} other {# demandes ont été retirées}}",
@@ -15843,7 +15403,30 @@
       "background_work_stopped": "Travail en arrière-plan arrêté : {tasks}",
       "folder_config_skipped": "Configuration du dossier ignorée dans {path}",
       "shared_folder_repaired": "Dossier partagé réparé : {moved}",
-      "request_declined": "{agent} a demandé quelque chose que cette version de Codeg ne prend pas en charge ({name}), la demande a donc été refusée. Mettre à jour Codeg peut aider."
+      "request_declined": "{agent} a demandé quelque chose que cette version de Codeg ne prend pas en charge ({name}), la demande a donc été refusée. Mettre à jour Codeg peut aider.",
+      "not_switched": "Impossible de passer à {name} ; la conversation reste sur la connexion précédente : {error}"
+    },
+    "segmentBoundary": {
+      "now": "Passage à <to>{name}</to>",
+      "switched": "{why} ; passage à <to>{name}</to>",
+      "wentBack": "<to>{name}</to> est de nouveau utilisable ; retour effectué",
+      "sourceChanged": "<to>{name}</to> utilise maintenant un autre compte ou fournisseur",
+      "historyRefused": "<to>{name}</to> n’a pas pu lire la session précédente",
+      "billing": " ({billing})",
+      "out": {
+        "five_hour": "{name} a atteint sa limite de 5 heures",
+        "weekly": "{name} a atteint sa limite hebdomadaire",
+        "monthly": "{name} a atteint sa limite mensuelle",
+        "usage_limit": "{name} a atteint sa limite d’utilisation",
+        "no_balance": "{name} n’avait plus de solde",
+        "signed_out": "{name} n’était plus connecté",
+        "key_refused": "{name} a refusé sa clé",
+        "service_down": "{name} était injoignable",
+        "turned_off": "{name} a été désactivé",
+        "removed": "{name} a été retiré",
+        "not_in_this_folder": "Ce dossier n’utilise pas {name}",
+        "other": "{name} était inutilisable"
+      }
     }
   },
   "Voice": {
@@ -16072,5 +15655,493 @@
       "took": "{seconds} s",
       "nothing": "Rien n’a été reconnu."
     }
+  },
+  "Sources": {
+    "label": {
+      "own": "Ses propres réglages",
+      "key": "Clé API …{hint}",
+      "login": "Compte {agent}",
+      "anyKey": "Clé API"
+    },
+    "status": {
+      "ready": "Prête",
+      "off": "Désactivée",
+      "signed_out": "Connexion au compte requise",
+      "no_key": "Aucune clé",
+      "used_up": "Épuisée",
+      "used_up_until": "Épuisée, se réinitialise à {time}",
+      "needs_repair": "Son dossier partagé doit être réparé",
+      "checking": "Vérification…",
+      "unknown": "Connexion au compte non confirmée",
+      "no_address": "Le fournisseur n’a aucune adresse que cet agent puisse utiliser"
+    },
+    "picker": {
+      "label": "Connexion",
+      "hint": "Toujours la même, ou choisie selon les règles de l’agent.",
+      "automatic": "Automatique",
+      "off": "Désactivée",
+      "removed": "Supprimée"
+    },
+    "color": {
+      "none": "Aucune couleur"
+    }
+  },
+  "SourceSettings": {
+    "title": "Connexions",
+    "description": "Sur quel quota tourne {agent}",
+    "addButton": "Ajouter une connexion",
+    "loading": "Chargement des connexions…",
+    "loadFailed": "Impossible de charger les connexions : {error}",
+    "empty": {
+      "title": "{agent} n’a pas encore de connexion",
+      "hint": "Choisissez-en une pour commencer.",
+      "hintKept": "Choisissez-en une pour commencer. Vos conversations précédentes sont toujours là et pourront reprendre ensuite."
+    },
+    "upgrade": {
+      "moved": "Les comptes, points d’accès personnalisés et fournisseurs de modèles sont désormais réunis dans « Connexions ».",
+      "same": "Vous utilisiez {from}. Il a été repris et fonctionne comme avant.",
+      "renamed": "Vous utilisiez {from}. Il a été repris sous le nom « {to} » et fonctionne comme avant.",
+      "seen": "Compris"
+    },
+    "row": {
+      "drag": "Glisser pour réorganiser",
+      "dragOne": "Déplacer {name} : glissez ou utilisez les flèches haut et bas",
+      "inTerminal": "Partagée avec le terminal",
+      "autoUse": "Utiliser automatiquement",
+      "autoUseHint": "Si désactivé, elle ne sert que lorsque vous la choisissez",
+      "autoUseOne": "Utiliser {name} automatiquement"
+    },
+    "actions": {
+      "repair": "Réparer",
+      "signIn": "Se connecter",
+      "recheck": "Revérifier"
+    },
+    "line": {
+      "windowLeft": "{window} : {percent} % restants",
+      "metered": "À l’usage",
+      "plan": "Forfait",
+      "balance": "Solde {amount}"
+    },
+    "preview": {
+      "starts": "Les nouvelles conversations démarrent sur : <b>{name}</b> <mut>({why})</mut>",
+      "asks": "« Utiliser automatiquement » est désactivé pour {names}. Vous choisirez en ouvrant une conversation.",
+      "separator": ", ",
+      "all_off": "Elles sont toutes désactivées. Activez-en une pour commencer une conversation.",
+      "none": "Aucune n’est utilisable pour le moment. Vous choisirez en ouvrant une conversation.",
+      "why": {
+        "only": "la seule",
+        "in_order": "la première utilisable de la liste",
+        "last_used": "la dernière utilisée",
+        "most_left": "le plus de quota restant",
+        "soonest_reset": "la première à se réinitialiser",
+        "take_turns": "la plus longtemps sans nouvelle conversation"
+      },
+      "usedUp": "Une fois épuisée : {then}",
+      "noMoney": "Une fois le solde épuisé : {then}",
+      "then": {
+        "switch": "passe d’elle-même à {name}",
+        "ask": "vous demande s’il faut passer à {name}",
+        "wait": "attend la réinitialisation, puis reprend d’elle-même",
+        "waitUntil": "attend la réinitialisation ({time}), puis reprend d’elle-même",
+        "nothing_else": "il n’y en a pas d’autre",
+        "no_reset": "vous demande quoi faire",
+        "stop": "s’arrête"
+      }
+    },
+    "rules": {
+      "newSession": "Les nouvelles conversations utilisent",
+      "noQuota": "« Le plus de quota » et « La première réinitialisée » exigent un quota lisible. Aucune n’en a.",
+      "new_session": {
+        "in_order": "Dans l’ordre, la première utilisable",
+        "last_used": "La dernière utilisée",
+        "most_left": "Celle qui a le plus de quota",
+        "soonest_reset": "La première réinitialisée",
+        "take_turns": "À tour de rôle"
+      },
+      "whenOut": "Quand elle n’est plus utilisable",
+      "whenOutHint": "Quota ou solde épuisé, session expirée ou service injoignable.",
+      "when_out": {
+        "ask": "Me demander d’abord",
+        "switch_in_order": "Changer automatiquement, dans l’ordre",
+        "switch_most_left": "Changer automatiquement, le plus de quota d’abord",
+        "wait_for_reset": "Attendre la réinitialisation, puis reprendre",
+        "stop": "S’arrêter"
+      },
+      "onceBack": "Quand la première est de nouveau utilisable",
+      "once_back": {
+        "stay": "Rester sur la nouvelle",
+        "go_back": "Y revenir au prochain message"
+      },
+      "background": "Sous-agents et travail en arrière-plan",
+      "backgroundAsNew": "Comme les nouvelles conversations",
+      "backgroundAsParent": "Celle de la conversation parente",
+      "backgroundFixed": "Toujours {name}",
+      "keepForMe": "Me réserver",
+      "keepForMeHint": "Le travail en arrière-plan n’utilise plus une connexion s’il lui reste moins que cela.",
+      "noQuotaKeep": "Exige un quota lisible. Aucune n’en a.",
+      "keepNothing": "Rien",
+      "backgroundFixedOff": "Toujours {name} (désactivée)"
+    },
+    "model": {
+      "search": "Rechercher ou saisir un identifiant de modèle",
+      "use": "Utiliser « {model} »",
+      "reading": "Lecture de ses modèles…",
+      "readFailed": "Impossible de lire ses modèles : {error}"
+    },
+    "ways": {
+      "found": "Utiliser {name}",
+      "foundInVariable": "Définie dans la variable d’environnement {variable}. À utiliser telle quelle.",
+      "foundKey": "Déjà configurée dans le terminal. À utiliser telle quelle.",
+      "foundLogin": "Déjà connecté dans le terminal. À utiliser tel quel.",
+      "login": "Se connecter à {agent}",
+      "loginAnother": "Se connecter à un autre compte",
+      "loginHint": "Utilise le quota de votre forfait {agent}",
+      "provider": {
+        "title": "Utiliser une clé API",
+        "hint": "Zhipu, DeepSeek, OpenRouter ou une adresse à vous",
+        "hintBeside": "Un de vos fournisseurs de modèles, ou un nouveau"
+      },
+      "vendor_key": {
+        "title": "Utiliser une clé API",
+        "hint": "Une clé fournie par {agent}"
+      },
+      "built_in": {
+        "title": "Utiliser un des fournisseurs de {agent}",
+        "hint": "Un fournisseur auquel {agent} est déjà connecté"
+      }
+    },
+    "key": {
+      "key": "Clé API",
+      "keep": "{key} · laissez vide pour la conserver",
+      "region": {
+        "title": "Région",
+        "unset": "International",
+        "internal": "Chine",
+        "ioa": "iOA"
+      },
+      "address": "Adresse du service (facultatif)",
+      "add": "Ajouter"
+    },
+    "login": {
+      "name": "Nom",
+      "namePlaceholder": "Facultatif ; à défaut, celui du compte",
+      "inBrowser": "La connexion se termine dans le navigateur. Sur un téléphone ou un autre ordinateur, vous recevez un lien et un code.",
+      "inTerminal": "Un terminal s’ouvre ici, avec la connexion déjà lancée.",
+      "alsoTerminal": "{agent} dans le terminal est connecté du même coup.",
+      "nothingLeft": "Si vous fermez avant la fin, il n’en reste rien.",
+      "advanced": "Options avancées",
+      "history": "Historique des conversations",
+      "historyOwn": "Le sien",
+      "historyShared": "Partagé avec {name}",
+      "folder": "Dossier",
+      "folderPlaceholder": "Laissez vide pour créer un dossier",
+      "signIn": "Se connecter"
+    },
+    "provider": {
+      "loading": "Chargement de vos fournisseurs de modèles…",
+      "kept": "Elle est enregistrée comme fournisseur de modèles. Vous la modifierez dans « Fournisseurs de Modèles ».",
+      "model": "Modèle",
+      "modelNeeded": "Les modèles de {agent} n’y sont pas proposés : choisissez celui qu’il utilisera.",
+      "modelOptional": "Laissez vide : {agent} demandera ses propres modèles.",
+      "alsoFor": "Utiliser aussi pour",
+      "add": "Ajouter",
+      "modelUnread": "Indiquez un modèle ou continuez sans en choisir."
+    },
+    "builtIn": {
+      "loading": "Récupération des fournisseurs de {agent}…",
+      "none": "{agent} n’est connecté à aucun autre fournisseur.",
+      "slow": "Cela peut prendre jusqu’à trente secondes.",
+      "retry": "Réessayer"
+    },
+    "add": {
+      "title": "Avec quoi {agent} doit-il fonctionner ?",
+      "back": "Retour",
+      "cancel": "Annuler",
+      "ready": "C’est connecté. Vous pouvez commencer.",
+      "added": "« {name} » ajoutée",
+      "checking": "Vérification de la connexion…",
+      "unsureTitle": "La connexion a-t-elle abouti ?",
+      "unsureHint": "Impossible de le confirmer. Si vous vous êtes connecté, conservez-la.",
+      "unsureDrop": "Ne pas l’ajouter",
+      "unsureKeep": "La conserver",
+      "sameTitle": "« {name} » est le même compte",
+      "sameHint": "Il est déjà dans la liste. L’ajouter deux fois n’a de sens que s’il a plusieurs forfaits.",
+      "sameKeep": "L’ajouter quand même",
+      "sameDrop": "Ne pas l’ajouter une seconde fois",
+      "done": "Terminé",
+      "questionTitle": "« {name} » a été ajoutée",
+      "question": "Peut-elle être utilisée automatiquement quand les autres ne le sont pas ?",
+      "questionModel": "Peut-elle être utilisée automatiquement ({model}) quand les autres ne le sont pas ?",
+      "questionHint": "Cela vaut aussi pour les nouvelles conversations et le travail en arrière-plan. Modifiable ensuite dans la liste.",
+      "askMe": "Me demander à chaque fois",
+      "yes": "Oui",
+      "setToSwitch": "Réglé : passe automatiquement à la suivante quand l’une n’est plus utilisable",
+      "questionFor": "Peut-elle être utilisée automatiquement quand l’autre ne l’est pas ? C’est maintenant la deuxième connexion de :",
+      "questionForHint": "Cela vaut aussi pour les nouvelles conversations et le travail en arrière-plan. Modifiable ensuite sur la page de chaque agent."
+    },
+    "remove": {
+      "title": "Retirer « {name} » ?",
+      "checking": "Vérification de ce qui l’utilise…",
+      "conversations": "{count, plural, one {Sa # conversation est conservée. Pour la reprendre, vous choisirez une autre connexion.} other {Ses # conversations sont toutes conservées. Pour les reprendre, vous choisirez une autre connexion.}}",
+      "terminalStays": "La connexion et les réglages du terminal restent inchangés.",
+      "providerStays": "Le fournisseur de modèles, lui, reste.",
+      "builtInStays": "{agent} y reste lui-même connecté.",
+      "sharedBy": "Son dossier est encore utilisé par {names} : le dossier et la connexion restent.",
+      "fixed": "Fixés sur elle ; ils choisiront ensuite selon les règles : {names}",
+      "last": "C’est la dernière.",
+      "lastHint": "Sans elle, {agent} ne peut plus commencer de conversation, et les automatisations qui utilisent {agent} s’arrêtent et vous préviennent.",
+      "signOut": "Se déconnecter aussi du compte",
+      "cancel": "Annuler",
+      "confirm": "Retirer",
+      "done": "« {name} » a été retirée",
+      "ownToo": "Le terminal utilise la même : les réglages propres à {agent} quittent donc aussi la liste.",
+      "retry": "Réessayer"
+    },
+    "detail": {
+      "ownNote": "C’est ce qu’utilise le terminal. Si vous y changez de compte ou d’adresse (ou avec cc-switch), elle suit.",
+      "name": "Nom",
+      "color": "Couleur",
+      "save": "Enregistrer",
+      "edit": "Modifier",
+      "foundIn": "Provient de",
+      "variable": "La variable d’environnement",
+      "signIn": "Se connecter",
+      "signInTitle": "Compte",
+      "signedIn": "Connecté",
+      "signedInAs": "Connecté en tant que {account}",
+      "signedOut": "Non connecté, ou session expirée",
+      "signInUnknown": "Impossible de confirmer la connexion au compte. Vous pouvez essayer telle quelle.",
+      "signInChecking": "Vérification…",
+      "signInAgain": "Se reconnecter",
+      "recheck": "Revérifier",
+      "signOut": "Se déconnecter",
+      "quota": "Quota",
+      "provider": "Fournisseur de modèles",
+      "editProvider": "Modifier le fournisseur",
+      "format": "Format de messages",
+      "modelTable": "Modèles",
+      "modelTableEmpty": "L’agent demande ses propres modèles",
+      "defaultModel": "Modèle des nouvelles conversations",
+      "followAgent": "Celui par défaut de l’agent",
+      "fallbackModel": "Sans le même modèle, continuer avec",
+      "fallbackModelHint": "Pour une conversation qui passe automatiquement sur celle-ci.",
+      "noFallback": "Ne pas passer sur celle-ci",
+      "ownModelsHint": "Les modèles que {agent} utilise avec ses propres réglages",
+      "otherWays": "Autres moyens",
+      "otherWaysHint": "Enregistrés dans les réglages de {agent}",
+      "advanced": "Avancé",
+      "folder": "Dossier",
+      "id": "ID",
+      "env": "Variables d’environnement",
+      "envHint": "Un NAME=value par ligne, en plus des variables de l’agent.",
+      "envLoading": "Lecture des variables…",
+      "envLoadFailed": "Impossible de lire ce qui est enregistré : {error}",
+      "envBadLines": "Ces lignes ne sont pas au format NAME=value : {lines}",
+      "saveAsProvider": "Enregistrer comme fournisseur de modèles",
+      "repair": "Réparer le dossier partagé",
+      "turnOff": "Désactiver",
+      "turnOn": "Activer",
+      "remove": "Retirer",
+      "useInTerminal": "Utiliser aussi dans le terminal"
+    },
+    "models": {
+      "title": "Modèles",
+      "description": "Quels modèles de « {name} » servent à quoi. Ce qui est vide est laissé à l’agent.",
+      "model": "Modèle",
+      "save": "Enregistrer",
+      "cancel": "Annuler"
+    },
+    "toasts": {
+      "addFailed": "Impossible de l’ajouter",
+      "saveFailed": "Impossible d’enregistrer la modification",
+      "orderFailed": "Impossible d’enregistrer l’ordre",
+      "recheckFailed": "Impossible de vérifier la connexion au compte",
+      "signOutFailed": "Impossible de se déconnecter",
+      "repairFailed": "Impossible de réparer le dossier partagé",
+      "repaired": "Dossier partagé réparé. Ce qui gênait a été conservé et renommé avec .codeg-conflict.",
+      "savedAsProvider": "Enregistré dans « Fournisseurs de Modèles », où d’autres agents peuvent l’utiliser. Celle-ci ne change pas."
+    },
+    "terminal": {
+      "title": "Utiliser « {name} » aussi dans le terminal ?",
+      "checking": "Vérification de ce qu’utilise le terminal…",
+      "fromTo": "Le terminal utilise actuellement : {from}. Il utilisera {to}.",
+      "to": "Le terminal utilisera {to}.",
+      "written": "Son adresse, sa clé et son modèle sont écrits dans :",
+      "takenOut": "Pour utiliser le compte connecté, l’adresse et la clé sont retirées de :",
+      "copies": "Les réglages qui auraient la priorité y sont aussi retirés ; le reste ne change pas. Codeg garde une copie de l’état précédent.",
+      "ownLeaves": "« {name} » quitte la liste, car le terminal utilise alors celle-ci.",
+      "keep": {
+        "as_provider": "Pour la garder, enregistrez-la d’abord comme fournisseur de modèles.",
+        "add_again": "Vous y restez connecté et pouvez l’ajouter à nouveau sous « {add} »."
+      },
+      "once": "Cela se fait une seule fois. Pour revenir en arrière, faites de même sur une autre connexion.",
+      "cancel": "Annuler",
+      "retry": "Réessayer",
+      "done": "Le terminal utilise désormais aussi « {name} »"
+    }
+  },
+  "SourceMenu": {
+    "left": "{percent} % restants",
+    "carried": {
+      "native": "Continue la même session",
+      "full": "Emporte toute la conversation",
+      "recent": "N’emporte que les derniers messages"
+    },
+    "switchModel": "avec {model}",
+    "askModel": "vous choisissez un modèle",
+    "fromNext": "dès le prochain message",
+    "keep": "Utilisée actuellement. Cliquez pour la garder.",
+    "stays": "Ne pas changer automatiquement pour cette conversation",
+    "staysFailed": "Modification impossible",
+    "manage": "Gérer les connexions…",
+    "unread": "Impossible de vérifier comment elle continuerait : {error}",
+    "out": {
+      "no_balance": "Solde épuisé",
+      "key_refused": "Clé refusée",
+      "service_down": "Injoignable pour l’instant",
+      "not_in_this_folder": "Non utilisée dans ce dossier",
+      "other": "Indisponible pour l’instant"
+    },
+    "why": {
+      "in_order": "Codeg a choisi la première de votre liste",
+      "last_used": "Codeg a choisi la dernière utilisée",
+      "most_left": "Codeg a choisi celle qui a le plus de reste",
+      "soonest_reset": "Codeg a choisi celle qui se réinitialise en premier",
+      "take_turns": "Codeg les utilise à tour de rôle",
+      "fixed": "Réglé pour toujours utiliser celle-ci",
+      "as_parent": "Comme la conversation qui l’a lancée",
+      "switched": "Codeg est passé ici quand {from} n’était plus utilisable",
+      "went_back": "Codeg y est revenu dès qu’elle a pu resservir"
+    },
+    "switching": "Passage à {name}…",
+    "failed": "Impossible de passer à {name}",
+    "model": {
+      "title": "Quel modèle sur {name} ?",
+      "description": "Elle n’a pas le modèle de cette conversation. Votre choix est gardé pour {name} : la question n’est posée qu’une fois."
+    },
+    "busy": {
+      "title": "Arrêter le travail en arrière-plan ?",
+      "description": "Passer à {name} arrête ce qui tourne encore : {tasks}",
+      "stop": "Arrêter et changer",
+      "cancel": "Annuler"
+    }
+  },
+  "StopCard": {
+    "limit": {
+      "five_hour": "{name} a atteint sa limite de 5 heures",
+      "weekly": "{name} a atteint sa limite hebdomadaire",
+      "monthly": "{name} a atteint sa limite mensuelle",
+      "model": "{name} a atteint sa limite pour {model}",
+      "any": "{name} a atteint sa limite d’utilisation"
+    },
+    "title": {
+      "no_balance": "{name} n’a plus de solde",
+      "signed_out": "{name} demande une nouvelle connexion au compte",
+      "key_refused": "{name} refuse cette clé",
+      "service_down": "{name} est injoignable pour le moment",
+      "removed": "« {name} », qu’utilisait cette conversation, a été retirée",
+      "turned_off": "« {name} », qu’utilise cette conversation, est désactivée",
+      "not_in_this_folder": "Ce dossier n’utilise pas « {name} »",
+      "other": "{name} est inutilisable pour le moment"
+    },
+    "detail": {
+      "resets": "Réinitialisation à {time}, dans {left}",
+      "over": "La limite devrait être réinitialisée",
+      "tasksFirst": "{count, plural, one {Le changement attend la fin de # tâche en arrière-plan} other {Le changement attend la fin de # tâches en arrière-plan}}"
+    },
+    "left": {
+      "days": "{days, plural, one {# jour} other {# jours}}",
+      "hoursMinutes": "{hours} h {minutes} min",
+      "hours": "{hours, plural, one {# heure} other {# heures}}",
+      "minutes": "{minutes, plural, one {# minute} other {# minutes}}"
+    },
+    "switch": {
+      "plain": "Passer à {name} et continuer",
+      "model": "Passer à {name} et continuer (avec {model})",
+      "all": "Passer {count} conversations à {name} et continuer",
+      "allPaid": "Passer {count} conversations à {name} et continuer (paiement à l’usage)"
+    },
+    "use": {
+      "plain": "Continuer avec {name}",
+      "model": "Continuer avec {name} (avec {model})"
+    },
+    "wait": "Attendre {time} et continuer automatiquement",
+    "retry": "Réessayer",
+    "toppedUp": "J’ai rechargé, réessayer",
+    "signIn": "Se reconnecter au compte",
+    "changeKey": "Changer la clé",
+    "turnOn": "La réactiver",
+    "folder": "Choisir ce que ce dossier utilise",
+    "other": "Autre",
+    "add": "Ajouter une connexion",
+    "dismiss": "Ne pas continuer",
+    "alsoOthers": "{count, plural, one {Faire de même pour l’autre conversation arrêtée ici} other {Faire de même pour les # autres conversations arrêtées ici}}",
+    "remember": "Toujours faire ainsi désormais",
+    "waiting": {
+      "title": "Reprend automatiquement à {time}",
+      "hint": "Rien n’est perdu si Codeg est fermé ou si l’ordinateur se met en veille",
+      "checking": "Vérification si elle peut reprendre…",
+      "cancel": "Annuler"
+    },
+    "instead": {
+      "plain": "Utiliser {name} à la place",
+      "model": "Utiliser {name} à la place (avec {model})",
+      "any": "Utiliser une autre connexion"
+    },
+    "taken": {
+      "goingOn": "Reprise…",
+      "working": "Un instant…",
+      "switching": "Passage à {name}…",
+      "afterTasks": "{count, plural, one {Passe à {name} dès que # tâche en arrière-plan est finie} other {Passe à {name} dès que # tâches en arrière-plan sont finies}}",
+      "now": "Changer maintenant et les arrêter"
+    },
+    "saved": {
+      "wait": "Enregistré : désormais, on attend la réinitialisation puis on continue",
+      "switch": "Enregistré : désormais, on change automatiquement quand une est épuisée",
+      "switchAuto": "Enregistré : désormais, on change automatiquement quand une est épuisée. {name} est maintenant aussi utilisée automatiquement."
+    },
+    "others": {
+      "switched": "{count, plural, one {# autre conversation est aussi passée à {name}} other {# autres conversations sont aussi passées à {name}}}",
+      "waiting": "{count, plural, one {# autre conversation attend aussi la réinitialisation} other {# autres conversations attendent aussi la réinitialisation}}",
+      "goingOn": "{count, plural, one {# autre conversation reprend aussi} other {# autres conversations reprennent aussi}}",
+      "left": "{count, plural, one {# autre conversation n’a pas pu reprendre. Ouvrez-la pour voir pourquoi.} other {# autres conversations n’ont pas pu reprendre. Ouvrez-les pour voir pourquoi.}}"
+    },
+    "answeredElsewhere": "C’est déjà réglé ailleurs",
+    "key": {
+      "title": "Une nouvelle clé pour {name}",
+      "hint": "Elle remplace l’actuelle, et la conversation reprend.",
+      "cancel": "Annuler",
+      "save": "Enregistrer et continuer"
+    },
+    "notice": {
+      "named": "{what}. Choisis comment continuer",
+      "hidden": "Une conversation s’est arrêtée. Choisis comment continuer"
+    }
+  },
+  "SourceNeeded": {
+    "none": "{agent} n’a pas encore de connexion",
+    "gone": {
+      "removed": "« {name} » a été retirée",
+      "turned_off": "« {name} » est désactivée",
+      "not_in_this_folder": "Ce dossier n’utilise pas « {name} »",
+      "other": "« {name} » est inutilisable pour le moment"
+    },
+    "ask": "{name} n’est pas utilisée automatiquement",
+    "askWhich": "Aucune n’est utilisée automatiquement. Laquelle prendre ?",
+    "useOnce": "L’utiliser cette fois",
+    "useAlways": "Toujours l’utiliser",
+    "allOff": "Toutes les connexions de {agent} sont désactivées",
+    "turnOnAgain": "Réactiver {name}",
+    "signedOut": "{agent} demande une nouvelle connexion au compte",
+    "signInTo": "Se connecter à {name}",
+    "allOut": "Toutes les connexions de {agent} sont épuisées",
+    "allOutUntil": "{name} revient en premier, à {time}",
+    "useAnyway": "Utiliser {name} quand même",
+    "notInThisFolder": "Ce dossier n’a aucune connexion {agent} utilisable",
+    "unusable": "Aucune connexion de {agent} n’est utilisable pour le moment",
+    "manage": "Gérer les connexions",
+    "thenSent": "Votre message partira tout seul une fois ce point réglé",
+    "sending": "C’est prêt. Votre message part dès que l’agent est disponible",
+    "dontSend": "Ne pas l’envoyer"
   }
 }

@@ -1,10 +1,10 @@
 name: Agent end-to-end
 
 # Runs the server built from this commit against the official Claude Code,
-# Codex and Pi CLIs: throwaway homes, a scripted model, no network and no
-# secrets (scripts/agent-e2e/README.md). A change to the drivers is checked
-# against the versions Codeg installs; every day the newest releases are, so a
-# CLI that breaks Codeg is known before users get it.
+# Codex, Pi and OpenCode CLIs: throwaway homes, a scripted model, no network
+# and no secrets (scripts/agent-e2e/README.md). A change to the drivers or the
+# sources is checked against the versions Codeg installs; every day the newest
+# releases are, so a CLI that breaks Codeg is known before users get it.
 on:
   schedule:
     - cron: "41 4 * * *"
@@ -14,7 +14,7 @@ on:
         description: "tested, latest or a version"
         default: "tested"
       agent:
-        description: "all, claude_code, codex or pi"
+        description: "all, claude_code, codex, pi or open_code"
         default: "all"
   push:
     branches:
@@ -22,12 +22,18 @@ on:
     paths: &paths
       - ".github/workflows/agent-e2e.yml"
       - "scripts/agent-e2e/**"
+      - "src-tauri/crates/codeg-acp/resources/pi-extension/**"
+      - "src-tauri/crates/codeg-acp/src/acp/connection/**"
+      - "src-tauri/crates/codeg-acp/src/acp/dialect/opencode*"
+      - "src-tauri/crates/codeg-acp/src/acp/dialect/opencode/**"
+      - "src-tauri/crates/codeg-acp/src/acp/opencode_*"
       - "src-tauri/crates/codeg-acp/src/driver/**"
       - "src-tauri/crates/codeg-acp/src/drivers/**"
-      - "src-tauri/crates/codeg-acp/src/limit_relay/**"
       - "src-tauri/crates/codeg-acp/src/moves/**"
       - "src-tauri/crates/codeg-acp/src/readiness/**"
       - "src-tauri/crates/codeg-acp/src/runtime_store/**"
+      - "src-tauri/crates/codeg-acp/src/sources/**"
+      - "src-tauri/crates/codeg-core/src/acp/registry.rs"
       - "src-tauri/crates/codeg-core/src/agents/**"
   pull_request:
     paths: *paths
@@ -98,7 +104,7 @@ jobs:
 
       - name: Run Claude Code as root, as in the Docker image
         # Claude refuses some permission modes to root.
-        if: runner.os == 'Linux' && !cancelled() && (inputs.agent || 'all') != 'codex' && inputs.agent != 'pi'
+        if: runner.os == 'Linux' && !cancelled() && contains(fromJSON('["all", "claude_code"]'), inputs.agent || 'all')
         env:
           CLI: ${{ inputs.cli || (github.event_name == 'schedule' && 'latest' || 'tested') }}
         run: >

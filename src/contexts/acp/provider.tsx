@@ -85,6 +85,7 @@ import {
 } from "@/lib/acp-error-presentation"
 import { toErrorMessage } from "@/lib/app-error"
 import { dismissNotification, notify, type NotifyAction } from "@/lib/notify"
+import { parseSourceError } from "@/lib/source-error"
 import { admittedOrThrow, promptSendArgs } from "@/lib/extensions/acp-compat"
 import type { SnapshotPatch } from "@/lib/snapshot-denormalize"
 import { getAgentLabel } from "@/lib/custom-agents"
@@ -133,11 +134,11 @@ import {
   MAX_BUFFERED_UNMAPPED_CONNECTIONS,
 } from "@/contexts/acp/intake"
 import {
-  accountArgument,
-  accountToReopen,
-  connectionOnRequestedAccount,
-  requestedAccount,
+  connectionOnRequestedSource,
+  requestedSource,
   sameConnectRequest,
+  sourceArgument,
+  sourceToReopen,
   MAX_RECONNECT_SETTLE_WAITS,
   CONNECT_SETTLE_WAIT_TIMEOUT_MS,
   createAlertedError,
@@ -1675,6 +1676,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           })
         case "agent_runtime_outdated":
           return t("backendErrors.agentRuntimeOutdated", {
+            agent: agentLabel,
+          })
+        // The agent's own configuration put the session on something else
+        // than the connection it was started for; the message says what.
+        case "source_not_in_effect":
+          return t("backendErrors.sourceNotInEffect", {
             agent: agentLabel,
           })
         // Cursor refused to open a session in a folder it does not trust.
@@ -3675,7 +3682,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         conversationId,
         ...(agentInstance ? { agentInstance } : {}),
       }
-      const account = requestedAccount(request)
+      const source = requestedSource(request)
       // Remember BEFORE the in-flight early return and before the preflight can
       // throw: a connect that never produced a store entry is precisely when
       // `reconnect()` has nothing else to go on.
@@ -3842,7 +3849,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         if (existing) {
           if (
             existing.agentType === agentType &&
-            connectionOnRequestedAccount(existing, request) &&
+            connectionOnRequestedSource(existing, request) &&
             existing.workingDir === nextWorkingDir &&
             existing.status !== "disconnected" &&
             existing.status !== "error"
@@ -3903,7 +3910,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             if (
               conn.sessionId === sessionId &&
               conn.agentType === agentType &&
-              connectionOnRequestedAccount(conn, request) &&
+              connectionOnRequestedSource(conn, request) &&
               conn.workingDir === nextWorkingDir &&
               conn.status !== "disconnected" &&
               conn.status !== "error"
@@ -4058,7 +4065,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           savedPrefs.modeId,
           savedPrefs.configValues,
           conversationId != null && conversationId > 0 ? conversationId : null,
-          ...accountArgument(account)
+          ...sourceArgument(source)
         )
 
         // If disconnect was requested while connect was in flight, tear down
@@ -4091,7 +4098,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           contextKey,
           connectionId,
           agentType,
-          agentInstance: account,
+          agentInstance: source,
           workingDir: nextWorkingDir,
         })
         // The entry speaks for itself from here: with the marker still up, one
@@ -4175,7 +4182,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         const pendingRequest = pendingConnectRequestsRef.current.get(contextKey)
         const superseded =
           pendingRequest != null && !sameConnectRequest(pendingRequest, request)
-        if (!superseded && !isAlertedError(err)) {
+        // Refused for what it runs on: the composer says so, and offers the
+        // others.
+        const isAboutSource = parseSourceError(err) !== null
+        if (!superseded && !isAboutSource && !isAlertedError(err)) {
           const message = toErrorMessage(err)
           // Off the desktop the answer is all this client learns: the
           // connection ended before it could follow its events. A reason the
@@ -4277,7 +4287,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                   pendingRequest.workingDir,
                   pendingRequest.sessionId,
                   pendingRequest.conversationId,
-                  ...accountArgument(pendingRequest.agentInstance)
+                  ...sourceArgument(pendingRequest.agentInstance)
                 )
                 .catch(() => {})
             })
@@ -4444,7 +4454,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // Capture identity BEFORE teardown. `sessionId` is what makes the new
       // process resume this conversation (session/load) rather than start fresh.
       const { agentType, workingDir, sessionId } = conn
-      const account = accountToReopen(conn)
+      const source = sourceToReopen(conn)
       const tornDown = await disconnect(contextKey)
       await connect(
         contextKey,
@@ -4453,7 +4463,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         sessionId ?? undefined,
         // No conversation id: the session names it.
         undefined,
-        account
+        source
       )
       // Reconnect regardless — the user is left with a working connection
       // either way — but an unconfirmed teardown means the old process may
@@ -4480,7 +4490,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       const agentType = conn?.agentType ?? remembered?.agentType
       if (!agentType) return null
       const agentInstance = conn
-        ? accountToReopen(conn)
+        ? sourceToReopen(conn)
         : remembered?.agentInstance
       return {
         agentType,
@@ -4584,7 +4594,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         request.workingDir,
         request.sessionId,
         request.conversationId,
-        ...accountArgument(request.agentInstance)
+        ...sourceArgument(request.agentInstance)
       )
       return true
     },

@@ -31,9 +31,18 @@ def text_of(c):
     return "\n".join(out)
 
 
+def orders(text):
+    return re.findall(r"^(SAY|RUN|BG|AGENT|SLOW|FAIL|LIMIT|RESETS)\b[ ]?(.*)$", text or "", re.M)
+
+
 def order(text):
-    hits = re.findall(r"^(SAY|RUN|BG|AGENT|SLOW|FAIL|LIMIT|RESETS)\b[ ]?(.*)$", text or "", re.M)
+    hits = orders(text)
     return hits[-1] if hits else None
+
+
+def times(turns, given):
+    """How often the user gives this order in the request."""
+    return sum(orders(text).count(given) for role, text, tool in turns if role == "user" and not tool)
 
 
 def plan(turns):
@@ -64,8 +73,9 @@ class H(BaseHTTPRequestHandler):
     def key(self):
         return (self.headers.get("x-api-key") or self.headers.get("Authorization") or "").split(" ")[-1]
 
-    def limit(self, kind, arg):
-        """Answers a used-up account; for any other, what to say."""
+    def limit(self, kind, arg, api):
+        """Answers a used-up account, in the words of that API; for any other,
+        what to say."""
         at = int(time.time()) + 3600
         if kind == "LIMIT" and self.key() != arg.strip():
             return "relayed"
@@ -73,11 +83,18 @@ class H(BaseHTTPRequestHandler):
             at = resets.setdefault(arg, int(time.time()) + int(arg))
             if time.time() >= at:
                 return "carried on"
-        # Codex reads the windows from the headers, not the body.
-        windows = {"x-codex-primary-used-percent": 100, "x-codex-primary-window-minutes": 300,
-                   "x-codex-primary-reset-at": at}
-        self.js(429, {"type": "error", "error": {"type": "usage_limit_reached", "message": "The usage limit has been reached",
-                "plan_type": "plus", "resets_at": at}}, windows)
+        error = {"type": "usage_limit_reached", "message": "The usage limit has been reached",
+                 "plan_type": "plus", "resets_at": at}
+        if api == "anthropic":
+            # Claude Code shows the message, and the time is read from there.
+            error = {"type": "rate_limit_error", "message": f"Claude AI usage limit reached|{at}"}
+        if api == "chat":
+            error = {"type": "insufficient_quota", "code": "insufficient_quota", "message": "The quota is used up"}
+        # Codex reads the windows from the headers, not the body. The others
+        # would try again for minutes.
+        headers = {"x-codex-primary-used-percent": 100, "x-codex-primary-window-minutes": 300,
+                   "x-codex-primary-reset-at": at, "x-should-retry": "false"}
+        self.js(429, {"type": "error", "error": error}, headers)
         return None
 
     def js(self, st, obj, headers=None):
@@ -154,12 +171,12 @@ class H(BaseHTTPRequestHandler):
             turns.append((m["role"], text_of(c), tool))
         names = [t.get("name") for t in b.get("tools") or []]
         kind, arg = plan([t for t in turns if t[0] == "user"]) if names else ("SAY", '{"title":"e2e"}')
-        self.note(api="anthropic", model=b.get("model"), kind=kind, arg=arg[:80], tools=len(names),
-                  mcp=[x for x in names if "codeg" in (x or "")][:3], messages=len(turns))
+        self.note(api="anthropic", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),
+                  tools=len(names), mcp=[x for x in names if "codeg" in (x or "")][:3], messages=len(turns))
         if kind == "FAIL":
             return self.fail(arg.strip())
         if kind in ("LIMIT", "RESETS"):
-            kind, arg = "SAY", self.limit(kind, arg)
+            kind, arg = "SAY", self.limit(kind, arg, "anthropic")
             if arg is None:
                 return
         mid = f"msg_{N[0]}"
@@ -207,11 +224,12 @@ class H(BaseHTTPRequestHandler):
         kind, arg = plan([t for t in turns if t[0] == "user"])
         with open(log_path + ".body", "w") as f:
             json.dump(b, f)
-        self.note(api="responses", model=b.get("model"), kind=kind, arg=arg[:80], tools=names[:40], messages=len(turns))
+        self.note(api="responses", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),
+                  tools=names[:40], messages=len(turns))
         if kind == "FAIL":
             return self.fail(arg.strip())
         if kind in ("LIMIT", "RESETS"):
-            kind, arg = "SAY", self.limit(kind, arg)
+            kind, arg = "SAY", self.limit(kind, arg, "responses")
             if arg is None:
                 return
         rid = f"resp_{N[0]}"
@@ -257,11 +275,15 @@ class H(BaseHTTPRequestHandler):
                  for m in b.get("messages", [])]
         names = [(t.get("function") or {}).get("name") for t in b.get("tools") or []]
         kind, arg = plan([t for t in turns if t[0] == "user"])
-        self.note(api="chat", model=b.get("model"), kind=kind, arg=arg[:80], tools=names[:60], messages=len(turns))
+        # OpenCode has the first message titled, on the side.
+        if any(role != "user" and re.search("title generator|name conversations", text) for role, text, _ in turns):
+            kind, arg = "SAY", "e2e"
+        self.note(api="chat", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),
+                  tools=names[:60], messages=len(turns))
         if kind == "FAIL":
             return self.fail(arg.strip())
         if kind in ("LIMIT", "RESETS"):
-            kind, arg = "SAY", self.limit(kind, arg)
+            kind, arg = "SAY", self.limit(kind, arg, "chat")
             if arg is None:
                 return
         self.sse()
@@ -275,8 +297,9 @@ class H(BaseHTTPRequestHandler):
             self.wfile.flush()
 
         if kind == "RUN":
+            tool = "shell" if "shell" in names else "bash"
             chunk({"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_{N[0]}", "type": "function",
-                   "function": {"name": "bash", "arguments": json.dumps({"command": arg})}}]})
+                   "function": {"name": tool, "arguments": json.dumps({"command": arg})}}]})
             chunk({}, "tool_calls", {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})
         else:
             for w in self.words(kind, arg):

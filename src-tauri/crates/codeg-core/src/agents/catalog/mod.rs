@@ -5,7 +5,7 @@
 //! variables, account modes, sign-in methods, static [`SessionCapabilities`],
 //! settings sections, onboarding order, and three agent-specific lists
 //! (Claude Code's own entrypoints, Pi's quota patterns, Codex's `-c` keys).
-//! Readiness, install, instances, sign-in, LimitRelay and the UI read these
+//! Readiness, install, instances, sign-in, sources and the UI read these
 //! records instead of matching on `AgentType`.
 //!
 //! # Format
@@ -33,8 +33,8 @@ pub use version::Version;
 use std::sync::OnceLock;
 
 use codeg_protocol::agent::{
-    AccountMode, ApprovalEnforcement, ContextUsageSupport, ForkSupport, LimitKind, McpDelivery,
-    PromptCapabilities, RewindSupport, SessionCapabilities, SteeringMode,
+    AccountMode, ApprovalEnforcement, ContextUsageSupport, ForkSupport, KeyForm, LimitKind,
+    McpDelivery, PromptCapabilities, RewindSupport, SessionCapabilities, SteeringMode,
 };
 use codeg_protocol::models::AgentType;
 use regex::{Regex, RegexBuilder};
@@ -130,11 +130,17 @@ pub struct AgentRecord {
     /// root: its database (`CODEX_SQLITE_HOME`, `OPENCODE_DB`) or the root
     /// directory's own name (Qoder's `QODER_CONFIG_DIR_NAME`, the
     /// `dir_name_env` of `agent_root_slots`). Like `home_vars`, only the
-    /// resolver sets them for an added account (§5).
+    /// resolver sets them for a source with a folder of its own.
     #[serde(default)]
     pub store_vars: Vec<String>,
-    /// The "add account" choices this kind offers (§5).
+    /// How a login of this kind can be kept beside the one in the kind's own
+    /// folder; empty for a kind that can't have two.
     pub account_modes: Vec<AccountMode>,
+    /// The key of the kind's own vendor, where the CLI takes one from its
+    /// environment beside its login. Left out where the key goes in the CLI's
+    /// own configuration, and where a model provider's key does the same.
+    #[serde(default)]
+    pub own_key: Option<KeyForm>,
     /// The sign-in methods, preferred first (§8A).
     #[serde(default)]
     pub sign_in: Vec<SignInMethod>,
@@ -260,15 +266,17 @@ pub struct LoginCommand {
     /// Added for a remote client, which must not open a browser here.
     #[serde(default)]
     pub remote_args: Vec<String>,
+    /// The arguments that sign out; none = the CLI has no such command Codeg
+    /// runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logout_args: Vec<String>,
 }
 
-/// The settings page's sections (§8.5), declared in page order.
+/// The settings page's sections, declared in page order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsSection {
-    Overview,
-    Accounts,
-    ModelProvider,
+    Sources,
     Defaults,
     Instructions,
     Mcp,
@@ -439,6 +447,12 @@ pub fn all() -> &'static [AgentRecord] {
 /// agents).
 pub fn record(agent_type: AgentType) -> Option<&'static AgentRecord> {
     all().iter().find(|record| record.kind == agent_type)
+}
+
+/// The variables `agent_type`'s own vendor's key goes in; `None` when it takes
+/// none that way.
+pub fn own_key(agent_type: AgentType) -> Option<&'static KeyForm> {
+    record(agent_type)?.own_key.as_ref()
 }
 
 /// The static capabilities of `agent_type` (upper bounds; effective = static ∩

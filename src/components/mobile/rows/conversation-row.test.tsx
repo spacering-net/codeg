@@ -25,7 +25,7 @@ const row: ConversationRowData = {
   completed: false,
 }
 
-function renderRow(selected?: boolean, data = row) {
+function renderRow(selected?: boolean, data = row, waitsUntil?: string) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <ul>
@@ -33,6 +33,7 @@ function renderRow(selected?: boolean, data = row) {
           row={data}
           onOpen={vi.fn()}
           selected={selected}
+          waitsUntil={waitsUntil}
         />
       </ul>
     </NextIntlClientProvider>
@@ -62,6 +63,30 @@ describe("MobileConversationRow", () => {
     expect(view.container.textContent).not.toBe(ticking)
     act(() => useInboxStore.setState({ live: true }))
     expect(view.container.textContent).toBe(ticking)
+  })
+
+  it("says that a stopped one goes on by itself, and when", () => {
+    act(() => useInboxStore.setState({ live: true }))
+    const now = Date.now()
+    const running: ConversationRowData = {
+      ...row,
+      state: { kind: "running", since: now - 65_000 },
+      unread: true,
+      at: now,
+    }
+    const until = new Date(now + 2 * 3_600_000).toISOString()
+    const view = renderRow(false, running, until)
+    expect(view.container.querySelector(".animate-spin")).toBeNull()
+    expect(screen.getByText("Goes on by itself")).toBeInTheDocument()
+    expect(view.container.textContent).toMatch(/\d:\d\d/)
+  })
+
+  it("says that one waits for what to go on with", () => {
+    renderRow(false, {
+      ...row,
+      state: { kind: "needs", block: "source", since: null },
+    })
+    expect(screen.getByText("Choose")).toBeInTheDocument()
   })
 
   it("is not marked otherwise", () => {

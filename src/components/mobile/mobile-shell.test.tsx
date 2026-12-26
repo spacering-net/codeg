@@ -13,8 +13,14 @@ vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
 vi.mock("@/lib/api/onboarding", () => ({
   shouldOfferAgentGuide: async () => false,
 }))
-vi.mock("@/components/agents/instance-picker/use-agent-instances", () => ({
-  useAgentInstances: () => ({ instances: null, refresh: vi.fn() }),
+vi.mock("@/stores/sources-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/stores/sources-store")>()),
+  useSources: () => ({
+    kinds: null,
+    current: null,
+    error: null,
+    refresh: vi.fn(),
+  }),
 }))
 // The conversations list's own tests cover its sync; here it would only reach a backend.
 vi.mock("./conversations/inbox-sync", () => ({ InboxSync: () => null }))
@@ -265,6 +271,17 @@ describe("MobileShell", () => {
     expect(
       screen.getByRole("heading", { name: "settings-page:agents:codex" })
     ).toBeVisible()
+    // One of the agent's connections is its own level.
+    act(() => {
+      openInMobileSettings({
+        section: "agents",
+        agentType: "codex",
+        source: "codex@work",
+      })
+    })
+    expect(new URLSearchParams(window.location.search).get("sub")).toBe(
+      "codex/codex@work"
+    )
     // Only the agents page takes an agent.
     act(() => {
       openInMobileSettings({ section: "system", agentType: "codex" })

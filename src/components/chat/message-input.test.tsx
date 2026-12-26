@@ -60,6 +60,25 @@ vi.mock("./composer/rich-composer", async (importOriginal) => {
   return { ...actual, RichComposer: Captured }
 })
 
+// Its own suite renders the connection's chip; here only that the composer has
+// it, and with what.
+vi.mock("@/components/chat/source-menu", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/chat/source-menu")>()),
+  SourceMenuChip: ({
+    menu,
+    blocked,
+    style,
+  }: {
+    menu: { value: string | null }
+    blocked?: boolean
+    style?: React.CSSProperties
+  }) => (
+    <div data-testid="source-chip" data-blocked={blocked} style={style}>
+      {menu.value}
+    </div>
+  ),
+}))
+
 // Mock the data hooks / platform so MessageInput mounts without hitting the
 // backend. The reference-search provider and slash sources are all empty: this
 // is a wiring smoke test (does the RichComposer-based input mount and reflect
@@ -1166,6 +1185,55 @@ describe("MessageInput mid-turn send with no queue", () => {
     expect(onSend).not.toHaveBeenCalled()
     expect(toast.info).not.toHaveBeenCalled()
     expect(composerHandle.current?.getText()).toBe("")
+  })
+
+  it("asks for something to run on, and sends what it holds by then", async () => {
+    const onSend = vi.fn()
+    const onSendHeld = vi.fn<(send: () => void) => void>()
+    const { view, editor } = await mountWithDraft({
+      onSend,
+      onSendHeld,
+      disabled: true,
+    })
+    // There is something to press: it is the way to be asked.
+    fireEvent.click(screen.getByTitle(MI.send))
+    pressEnter(editor)
+    expect(onSendHeld).toHaveBeenCalledTimes(2)
+    expect(onSend).not.toHaveBeenCalled()
+    expect(composerHandle.current?.getText()).toBe("12")
+
+    act(() => {
+      const end = editor.state.doc.content.size - 1
+      editor.commands.insertContentAt(end, "3")
+    })
+    view.rerender(tree({ onSend }))
+    act(() => onSendHeld.mock.lastCall?.[0]())
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(onSend.mock.calls[0][0]).toMatchObject({ displayText: "123" })
+    expect(composerHandle.current?.getText()).toBe("")
+  })
+
+  it("asks for nothing while there is nothing to send, or no link", async () => {
+    const onSendHeld = vi.fn()
+    render(tree({ onSendHeld, disabled: true }))
+    await waitFor(
+      () => expect(composerHandle.current?.getEditor()).toBeTruthy(),
+      { timeout: 5000 }
+    )
+    expect(screen.getByTitle(MI.send)).toBeDisabled()
+    pressEnter(composerHandle.current!.getEditor()!)
+    expect(onSendHeld).not.toHaveBeenCalled()
+    cleanup()
+
+    link.down = true
+    try {
+      const { editor } = await mountWithDraft({ onSendHeld, disabled: true })
+      expect(screen.getByTitle(MI.send)).toBeDisabled()
+      pressEnter(editor)
+      expect(onSendHeld).not.toHaveBeenCalled()
+    } finally {
+      link.down = false
+    }
   })
 })
 
@@ -3438,6 +3506,53 @@ describe("MessageInput one line ⇄ open", () => {
     expect(editorRoot.className).toContain(COMPOSER_TEXT_OPEN)
   })
 
+  it("has the connection's chip in its own cell, once the agent has two", async () => {
+    const picker = {
+      onSelect: vi.fn(),
+      locked: false,
+      error: null,
+      noneEnabled: false,
+    }
+    const { rerender } = renderInput({
+      agentType: "claude_code",
+      agentPicker: picker,
+    })
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    expect(screen.queryByTestId("source-chip")).toBeNull()
+
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MessageInput
+          onSend={vi.fn()}
+          promptCapabilities={CAPS}
+          agentType="claude_code"
+          agentPicker={{
+            ...picker,
+            source: {
+              conversationId: null,
+              value: "claude_code@work",
+              next: null,
+              nextGone: null,
+              reason: { type: "by_hand" },
+              gone: null,
+              stays: false,
+              limits: null,
+              locked: false,
+              onDraftPick: vi.fn(),
+            },
+            sourceBlocked: true,
+          }}
+        />
+      </NextIntlClientProvider>
+    )
+    const chip = screen.getByTestId("source-chip")
+    expect(chip).toHaveTextContent("claude_code@work")
+    expect(chip).toHaveAttribute("data-blocked", "true")
+    expect(chip.style.gridArea).toContain("source")
+  })
+
   it("sits the settings chip between the extension buttons and send", async () => {
     const { container } = renderInput({
       configOptions: [AUTO_APPROVE_OPTION],
@@ -3520,7 +3635,7 @@ describe("MessageInput voice input", () => {
     act(() => composerHandle.current!.insertTextAtCursor("typed"))
     expect(shape()).toBe("line")
     expect(parts()).toEqual(all)
-    expect(areas()).toContain("capsule account mic send")
+    expect(areas()).toContain("capsule source mic send")
     expect(
       frame.querySelector("[style*='grid-area: mic'] button")
     ).not.toBeNull()
@@ -3535,7 +3650,7 @@ describe("MessageInput voice input", () => {
     })
     expect(open.shape()).toBe("open")
     expect(open.parts()).toEqual(all)
-    expect(open.areas()).toContain("capsule account mic send")
+    expect(open.areas()).toContain("capsule source mic send")
   })
 
   it("has the microphone in send's place while there is nothing to send", async () => {

@@ -815,62 +815,25 @@
   },
   "AcpAgentSettings": {
     "title": "エージェント",
-    "description": "エージェントごとに、状態、アカウント、モデルプロバイダー、既定値、設定を管理します。",
-    "setUpAgents": "エージェントをセットアップ",
+    "setUpAgents": "エージェントを設定",
     "sections": {
-      "overview": "概要",
-      "accounts": "アカウント",
-      "provider": "モデルプロバイダー",
-      "defaults": "新しいセッションの既定値",
+      "defaults": "既定値",
       "instructions": "指示",
       "tools": "MCP とツール",
-      "trust": "信頼の記録",
-      "advanced": "詳細設定"
-    },
-    "providerSection": {
-      "cannotBind": "{name} では、Codeg で設定したモデルプロバイダーを使えません。"
-    },
-    "defaultsSection": {
-      "hint": "新しいセッションはこの設定で始まります。実行中のセッションには影響しません。"
+      "trust": "信頼",
+      "advanced": "詳細",
+      "sources": "接続"
     },
     "saveBar": {
-      "save": "変更を保存",
-      "discard": "変更を破棄",
-      "unsaved": "未保存の変更があります",
-      "unsavedAgent": "{name} に未保存の変更があります",
-      "leaveTitle": "{name} の変更を保存しますか？",
-      "leaveDescription": "変更はまだ保存されていません。保存するか、破棄するか、このエージェントの画面に留まるかを選んでください。",
-      "leaveCancel": "留まる",
-      "leaveDiscard": "破棄",
-      "leaveSave": "保存して続行"
+      "discard": "変更を破棄"
     },
-    "readiness": {
-      "status": {
-        "ready": "準備完了",
-        "checking": "確認中",
-        "installing": "インストール中",
-        "installFailed": "インストール失敗",
-        "needsSignIn": "サインインが必要",
-        "tooOld": "バージョンが古い",
-        "needsRuntime": "Node.js が必要",
-        "notInstalled": "未インストール",
-        "disabled": "オフ",
-        "broken": "使用不可",
-        "unknown": "起動不可",
-        "unchecked": "未確認"
-      },
-      "fixAria": "{fix}：{name}"
-    },
-    "loadingAgents": "エージェント一覧を読み込み中...",
-    "agentList": "エージェント一覧",
-    "emptyNoAgent": "利用可能なエージェントがありません。",
-    "configManagement": "設定管理",
+    "loadingAgents": "エージェントを読み込み中…",
+    "emptyNoAgent": "エージェントはありません。",
     "envVars": "環境変数",
     "systemInstructions": {
       "label": "システム指示",
       "hint": "このエージェントのグローバル指示。グローバル指示ファイルに保存されます。",
       "placeholder": "グローバルなシステム指示を Markdown 形式で入力してください（役割の定義、ガイドライン、コーディング規約など）...",
-      "filePath": "ファイルパス",
       "copyPath": "ファイルパスをコピー",
       "pathCopied": "ファイルパスをコピーしました"
     },
@@ -880,7 +843,6 @@
       "nativeDescription": "{agent} は常にファイルとコマンドを自身で処理します。オンにすると、サンドボックスの外で動作する委任ツールと拡張機能のツールも Codeg から渡されなくなります。"
     },
     "nativeJsonConfig": "ネイティブ JSON 設定",
-    "modelHintDefault": "空欄の場合はシステム既定モデルを使用します。",
     "multiAgent": {
       "title": "マルチエージェント連携",
       "description": "アクティブなエージェントがサブタスクを他のエージェントに委任できるようにします。",
@@ -1002,44 +964,20 @@
     "actions": {
       "dragSort": "ドラッグして並べ替え",
       "dragSortAgent": "{name} をドラッグして並べ替え",
-      "refreshCheck": "再チェック",
-      "refreshCheckAgent": "{name} を再チェック",
-      "clickEnable": "{name} を有効化",
-      "clickDisable": "{name} を無効化",
       "install": "インストール",
       "upgrade": "アップグレード",
       "uninstall": "アンインストール",
       "installGuide": "インストールガイド",
-      "uninstalling": "アンインストール中...",
       "saving": "保存中...",
-      "showApiKey": "APIキーを表示",
-      "hideApiKey": "APIキーを非表示",
       "showKey": "キーを表示",
       "hideKey": "キーを非表示",
-      "showToken": "トークンを表示",
-      "hideToken": "トークンを非表示",
       "cancel": "キャンセル",
       "delete": "削除",
-      "deleting": "削除中...",
       "confirmDelete": "削除を確認",
       "confirmUninstall": "アンインストールを確認",
-      "saveCodeBuddyConfig": "CodeBuddy 設定を保存",
-      "saveKimiCodeConfig": "Kimi Code の設定を保存",
       "customInstall": "カスタムインストール",
       "upgradeToLatest": "未レビューの最新版 {version} にアップグレード",
-      "saveKimiCodeRawConfig": "Save config.toml",
-      "saveDeepSeekConfig": "DeepSeek 設定を保存",
       "diagnose": "診断"
-    },
-    "status": {
-      "enabled": "有効",
-      "disabled": "無効",
-      "agentEnabledAria": "{name} は有効です",
-      "agentEnabledSwitch": "{name} 有効化スイッチ"
-    },
-    "preflight": {
-      "count": "事前チェック項目: {count}",
-      "notRun": "チェックはまだ実行されていません。"
     },
     "grok": {
       "permissionModeLabel": "権限モード",
@@ -1053,58 +991,27 @@
       "effortHigh": "高",
       "effortXhigh": "最大",
       "optionDefault": "デフォルトを使用",
-      "authTitle": "認証",
-      "authMode": "認証方式",
-      "authModeApiKey": "XAI API キー",
-      "authModeApiKeyHint": "xAI コンソールの XAI_API_KEY。ヘッドレス実行向けで、このエージェントの環境変数に保存されます。",
-      "authModeCustom": "カスタムエンドポイント",
-      "authModeCustomHint": "下でベース URL と API キーを持つカスタムモデルを定義すると、Grok の既定モデルになります。",
-      "subscriptionHint": "`grok login` でサインインします（SuperGrok / X Premium+）。API キーは保存されません。",
-      "loginHint": "ターミナルで次のコマンドを実行してサインインし、この設定を開き直してください：",
-      "commandCopied": "コマンドをクリップボードにコピーしました",
-      "copyCommand": "コマンドをコピー",
-      "authKeyConfigured": "XAI_API_KEY が設定されています。",
-      "authKeyMissing": "XAI_API_KEY が未設定です。",
-      "advancedToggle": "詳細（生の config.toml）",
       "configTomlNative": "config.toml（ネイティブ）",
       "configTomlHint": "~/.grok/config.toml 全体を置き換えます。無効な TOML は拒否されます。",
-      "configTomlPlaceholder": "# 上のコントロール以外のキー。例:\n# [mcp_servers.*]、[cli]、[permission] ルール。",
-      "customModelTitle": "カスタムモデル（独自エンドポイント）",
-      "customModelHint": "Grok をカスタムまたは自己ホストのエンドポイントに向け、既定モデルにします。モデル ID を空にすると削除されます。",
+      "configTomlPlaceholder": "# 専用の設定項目がないキー。例\n# [mcp_servers.*], [cli], [permission]",
       "customModelIdLabel": "モデル ID",
       "customModelIdPlaceholder": "grok-4.5",
       "customModelIdHint": "モデル名として API に送信され、`[models].default` にも設定されます。",
-      "customBaseUrlLabel": "Base URL",
       "customBaseUrlPlaceholder": "https://api.x.ai/v1（既定）",
       "customApiBackendLabel": "API バックエンド",
       "backendResponses": "Responses",
       "backendChatCompletions": "Chat Completions",
       "backendMessages": "Messages（Anthropic）",
-      "customApiKeyLabel": "API キー",
       "customApiKeyHint": "`[model.*].api_key` にインラインで保存され、このエンドポイントにのみ適用されます。",
       "customContextWindowLabel": "コンテキストウィンドウ（トークン）",
       "customContextWindowHint": "任意。自動圧縮のタイミングに使われます。空欄の場合はエンドポイントの既定値を使用します。",
       "customReasoningEffortsLabel": "選択できる推論レベル",
       "customReasoningEffortsEmptyHint": "レベル未宣言：Grok がこのモデル ID を把握していない限り、入力欄に推論レベル選択は表示されません。",
-      "customReasoningEffortsHint": "そのままエンドポイントへ送られるので、受け付けるものだけを選んでください。上が「デフォルトを使用」なら最初のレベルから始まります。",
+      "customReasoningEffortsHint": "そのままエンドポイントへ送られるので、受け付けるものだけを選んでください。既定の推論強度が未設定なら最初のレベルから始まります。",
       "autoCompactLabel": "自動圧縮のしきい値（%）",
       "autoCompactHint": "コンテキスト使用率がこの割合に達したら会話を圧縮します（Grok の既定は 85）。"
     },
     "cursor": {
-      "configDescription": "認証方式（サブスクリプションまたは API キー）、モデル、権限ルール、サンドボックスを設定します。~/.cursor/cli-config.json に保存され、cursor-agent と共有します。",
-      "authTitle": "認証",
-      "authChecking": "確認中…",
-      "authNotInstalled": "cursor-agent が未インストールです",
-      "authLoggedIn": "ログイン済み",
-      "authNotLoggedIn": "未ログイン",
-      "authUnverified": "ログイン済み（資格情報を検証できません）",
-      "authUnverifiedHint": "保存済みの Cursor ログインを確認できませんでした。セッションで「Authentication required」と表示される場合は、再ログインしてください。",
-      "authUnverifiedHintApiKey": "保存済みの Cursor API キーを確認できませんでした。セッションで「Authentication required」と表示される場合は、下で有効なキーを保存してください。",
-      "loginHint": "ターミナルで次を実行してログインし（ブラウザが開きます）、更新を押してください：",
-      "loginHintRemote": "この端末ではなく codeg ホストで実行し、更新を押してください。NO_OPEN_BROWSER=1 によりサインイン URL が表示されるので、自分のブラウザで開きます。無人のサーバーでは上で API キーを選んでください。",
-      "apiKeyLabel": "Cursor API キー",
-      "apiKeyPlaceholder": "cursor.com/dashboard で取得",
-      "apiKeyHint": "CURSOR_API_KEY —— Cursor ダッシュボードのアカウントキー（ヘッドレス/サーバー向け）。サードパーティや OpenAI のキーではありません。",
       "modelTitle": "デフォルトモデル",
       "loadModels": "モデル一覧を取得",
       "modelsUnavailable": "モデル一覧を取得できません",
@@ -1114,8 +1021,6 @@
       "modelFastLabel": "Fast",
       "variantOn": "オン",
       "variantOff": "オフ",
-      "modelVariantHint": "対応する Cursor のモデル ID を選びます。起動時の既定値で、モデル・思考・Fast は入力欄からいつでも変更できます。",
-      "permissionsTitle": "権限とサンドボックス",
       "permissionsDescription": "許可ルールは確認なしで実行、拒否ルールは常にブロックされます。",
       "permissionModeLabel": "権限モード",
       "permissionModeDefault": "実行前に確認（デフォルト）",
@@ -1128,50 +1033,16 @@
       "sandboxDisabled": "無効",
       "allowRulesLabel": "許可ルール",
       "denyRulesLabel": "拒否ルール",
-      "addRule": "ルールを追加",
       "rulesSyntaxHint": "構文：Shell(コマンド)、Read(パス/グロブ)、Write(パス/グロブ)、WebFetch(ドメイン)、Mcp(サーバー:ツール)。deny が優先。",
-      "saveConfig": "設定を保存",
-      "advancedToggle": "詳細：cli-config.json（生ファイル）",
-      "advancedHint": "~/.cursor/cli-config.json の全文をそのまま保存します。上のコントロールはマージして書き込みます。",
-      "saveRawConfig": "ファイルを保存",
-      "authMode": "認証方式",
-      "subscriptionHint": "Cursor アカウントでサインインし、Cursor のモデルを使用します。",
-      "customApiKeyRequired": "Cursor API キーが必要です。",
-      "authModeApiKey": "Cursor API キー（ヘッドレス/サーバー）",
-      "authModeApiKeyHint": "Cursor ダッシュボードで発行したアカウントキー（ヘッドレス/サーバー向け）。OpenAI 互換エンドポイントには使えません。その場合は Codex エージェントを使ってください。",
-      "modelPickerPlaceholder": "モデルを検索…",
+      "advancedHint": "~/.cursor/cli-config.json の全体で、入力したまま保存されます。このページの Cursor のほかの設定も同じファイルにあります。",
       "modelNoMatch": "一致するモデルがありません",
-      "modelsNeedAuth": "サインインするとモデル一覧を読み込みます。",
       "modelDefaultBadge": "既定"
     },
     "qoder": {
-      "configDescription": "ここでサインインします。その他は $QODER_CONFIG_DIR/settings.json（既定は ~/.qoder、qoder CLI と共有）にあり、下でそのまま編集します。モデルと推論強度は入力欄でセッションごとに設定します。",
-      "authTitle": "アカウント",
-      "authChecking": "確認中…",
-      "authNotInstalled": "qoder がインストールされていません",
-      "authUnknown": "状態を取得できません",
-      "authLoggedIn": "サインイン済み",
-      "authNotLoggedIn": "未サインイン",
-      "loginHint": "ターミナルで次を実行してサインインし（ブラウザーが開きます）、更新を押してください：",
-      "authMethodLabel": "認証方式",
-      "tokenLabel": "パーソナルアクセストークン",
-      "tokenPlaceholder": "ヘッドレス / サーバー環境向け",
-      "tokenHint": "QODER_PERSONAL_ACCESS_TOKEN — ブラウザーサインインが使えない環境向け。空欄なら qoder アカウントのログインを使います。",
-      "saveToken": "トークンを保存",
-      "advancedToggle": "詳細：生の settings.json",
-      "advancedHint": "settings.json 全体をそのまま保存します。キーを削除できる唯一の手段です。",
-      "saveRawConfig": "ファイルを保存"
+      "advancedHint": "settings.json 全体をそのまま保存します。キーを削除できる唯一の手段です。"
     },
     "antigravity": {
-      "configDescription": "サインインは Antigravity CLI 自身が管理します。codeg は `agy acp` を直接起動し、この設定は認証方式の選択のみを行います。Google アカウント方式は CLI にキャッシュされたログインを再利用し（このマシンにブラウザがない場合は下のブラウザなしサインインを使用してください）、API キー方式はここに入力した認証情報を読み込みます。モデルとセッションモードは ACP 経由で通知されるため、入力欄のセレクターでセッションごとに管理されます。",
-      "methodLabel": "Authentication method",
-      "sourceLabel": "モデルの取得元",
-      "sourceGoogle": "Google ログインまたは Google API キー",
-      "providerHint": "セッションのモデル一覧と各ターンは、このプロバイダーのエンドポイントに送られ、キーは Bearer トークンとして渡されます。Google 認証の設定は保持され、戻すと再び有効になります。",
-      "geminiFormatHint": "Gemini 形式では Antigravity がリクエストに Vertex 形式の labels を含め、キーを Bearer トークンで送ります。多くの Gemini 互換ゲートウェイはこれを拒否します。ゲートウェイが Antigravity 向けでない限り OpenAI Chat Completions を使ってください。",
       "levels": {
-        "title": "推論レベル",
-        "description": "Antigravity は、レベル別のバリアントとして一覧にあるモデルにだけ推論レベルを提供しますが、ゲートウェイはレベルなしの ID を返します。各モデルが対応するレベルを選んでください。どれか 1 つでもレベルがあれば、セッションはゲートウェイの一覧の代わりにこの一覧を使います。",
         "models": "モデル",
         "empty": "まだモデルがありません。プロバイダーのモデルを取得するか、追加してください。",
         "defaultLevel": "既定",
@@ -1186,27 +1057,23 @@
         }
       },
       "methods": {
-        "oauth-personal": "Sign in with Google",
-        "gemini-api-key": "Gemini API key",
+        "gemini-api-key": "Gemini API キー",
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "Google アカウントです。無料プラン、有料プラン、Gemini Enterprise のビジネスプラン（サインイン後に Antigravity CLI が選択を求めます）など、すべての Antigravity プランで利用できます。Antigravity CLI がサインインをキャッシュし、agy acp で再利用します。このマシンにブラウザがない場合は下のブラウザなしサインインを使用してください。",
-        "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
+        "gemini-api-key": "Gemini Developer API のキーです。GEMINI_API_KEY としてエージェントに渡されます。",
         "agent-platform": "API キー、またはプロジェクトとロケーションをアプリケーションのデフォルト認証情報と併用します。必要なら gcloud auth application-default login を実行してください。"
       },
-      "geminiApiKeyLabel": "Gemini API key",
-      "googleApiKeyLabel": "Google API key",
+      "geminiApiKeyLabel": "Gemini API キー",
+      "googleApiKeyLabel": "Google API キー",
       "googleApiKeyHint": "任意。設定すると下のプロジェクトとロケーションは無視され、空欄ならアプリケーションのデフォルト認証情報を使います。",
-      "gcpProjectLabel": "GCP project",
-      "gcpLocationLabel": "GCP location",
-      "missingGeminiApiKey": "Enter a Gemini API key, or pick a different authentication method — sessions will fail to start without it.",
-      "missingAgentPlatformConfig": "Enter an API key, or both a project and a location — sessions will fail to start without one of the two.",
+      "gcpProjectLabel": "GCP プロジェクト",
+      "gcpLocationLabel": "GCP ロケーション",
+      "missingGeminiApiKey": "Gemini API キーを入力するか、上で Gemini Enterprise Agent Platform を選んでください。",
+      "missingAgentPlatformConfig": "API キーを入力するか、プロジェクトとロケーションの両方を入力してください。",
       "settingsFileHint": "Antigravity CLI 自身の設定ファイルです。codeg が書き込むのは AI クレジットの設定だけです。",
       "aiCreditsLabel": "AI クレジットを使用",
       "aiCreditsHint": "プランの割り当てを使い切ったら、アカウントにある AI クレジットで続行します。クレジットを消費します。Google AI Pro・Ultra の個人プランが対象です。ターミナルの `agy` にも同じ設定が使われます。",
-      "save": "Save",
-      "permissionsTitle": "権限",
       "permissionModeLabel": "権限モード",
       "permissionModeDefault": "セッションモードに従う（デフォルト）",
       "permissionModeTurbo": "Turbo（--dangerously-skip-permissions）",
@@ -1215,97 +1082,26 @@
       "sandboxLabel": "ターミナルサンドボックス",
       "sandboxHint": "`agy acp --sandbox` で起動します。エージェントが実行するターミナルコマンドに CLI のサンドボックス制限がかかります。新しいセッションから有効です。",
       "telemetryTitle": "テレメトリを無効化",
-      "telemetryHint": "`agy acp --disable-telemetry` で起動し、CLI は利用状況のテレメトリを送信しません。新しいセッションから有効です。",
-      "headless": {
-        "title": "ブラウザのないマシンでサインイン",
-        "description": "Antigravity CLI は Google サインイン用リンクを表示し、認可コードの入力を待ちます。このマシンにブラウザがなくても利用できます。任意の端末でリンクを開いてアクセスを承認し、認可コード（または移動先の完全な URL）をここに貼り付けてください。ここでサインインできるのは個人の Google アカウントです。Gemini Enterprise のプランを使う場合は、このマシンのターミナルで agy login --no-browser を実行し、そこでプランを選択してください。",
-        "start": "サインインリンクを取得",
-        "saveFirst": "先に保存してください。サインインは保存済みの設定を使用し、上の入力内容は参照しません。",
-        "step1": "1. このリンクを開いて Google にサインインします。",
-        "step2": "2. 上のリンクを開いてアクセスを承認してください。{redirectUri} に移動しますので、認可コード（またはその完全な URL）をここに貼り付けてください。",
-        "copyLink": "リンクをコピー",
-        "openLink": "新しいタブで開く",
-        "complete": "サインインを完了",
-        "cancel": "キャンセル",
-        "signedIn": "サインインしました。新しいセッションはこのアカウントを使用します。",
-        "failed": "サインインが完了しませんでした。",
-        "startFailed": "サインインを開始できませんでした"
-      },
-      "signOut": {
-        "title": "間違ったアカウントでサインインしましたか？",
-        "description": "Antigravity はキャッシュしたアカウントを黙って再利用するため、再サインインでは切り替わりません。サインアウトすると認証情報を削除し、実行中の Antigravity セッションを先に終了します。",
-        "action": "サインアウト",
-        "done": "サインアウトしました。サインインし直すと別のアカウントを選べます。",
-        "failed": "サインアウトできませんでした"
-      }
+      "telemetryHint": "`agy acp --disable-telemetry` で起動し、CLI は利用状況のテレメトリを送信しません。新しいセッションから有効です。"
     },
     "kiro": {
-      "configManagement": "設定管理",
-      "configDescription": "サインイン状態、agent、MCP サーバーは ~/.kiro に保存されます。モデル、agent、thinking、思考レベルは入力欄でセッションごとに設定します。",
-      "permissionsTitle": "権限",
       "permissionModeLabel": "権限モード",
       "permissionModeAsk": "ツール実行前に確認（既定）",
       "permissionModeTrustAll": "すべてのツールを信頼（--trust-all-tools）",
       "permissionModeAskHint": "承認が必要なツール呼び出し（コマンド実行、ファイル書き込みなど）は先に確認します。読み取り専用ツールはそのまま実行。",
-      "permissionModeTrustAllHint": "--trust-all-tools で起動：コマンド実行やファイル書き込みを含め、すべてのツール呼び出しが確認なしで実行されます。",
-      "apiKeyLabel": "API キー（任意）",
-      "apiKeyHint": "KIRO_API_KEY として渡されます。ブラウザでサインインできない環境（サーバー、Docker）でのみ必要。空欄なら kiro-cli login のアカウントを使います。",
-      "saveConfig": "Kiro 設定を保存"
-    },
-    "trae": {
-      "configManagement": "設定管理",
-      "configDescription": "TRAE CLI 2.0 は TRAE エンタープライズ版フラッグシッププラン限定です。サインイン情報・スキル・MCP サーバーは ~/.trae に保存。モデル、モード、推論レベルは入力欄でセッションごとに設定します。",
-      "signInTitle": "サインイン",
-      "signInHint": "ターミナルでこのコマンドを一度実行し、エンタープライズ SSO でサインインしてください。",
-      "copyCommand": "コマンドをコピー",
-      "commandCopied": "コマンドをコピーしました",
-      "patLabel": "個人アクセストークン（任意）",
-      "patHint": "ブラウザでサインインできないマシン（サーバー、Docker）向けに TRAECLI_PERSONAL_ACCESS_TOKEN として渡されます。空欄なら traecli login を使います。",
-      "hostLabel": "エンタープライズ API URL（任意）",
-      "hostHint": "組織が独自ドメインで TRAE を運用している場合のみ（TRAECLI_HOST）。空欄なら TRAE の公式サービスを使います。",
-      "saveConfig": "TRAE CLI 設定を保存"
-    },
-    "commandCode": {
-      "configManagement": "設定管理",
-      "configDescription": "サインイン情報・スキル・MCP サーバーは ~/.commandcode に保存されます。モデル、モード、推論レベルは入力欄で選びます。",
-      "signInTitle": "サインイン",
-      "signInHint": "ターミナルで一度実行してサインイン。Codeg のセッションはそれを再利用します。",
-      "copyCommand": "コマンドをコピー",
-      "commandCopied": "コマンドをコピーしました",
-      "apiKeyLabel": "API キー（任意）",
-      "apiKeyHint": "ブラウザでサインインできないサーバー/Docker 向け。COMMAND_CODE_API_KEY として渡され、command-code login より優先。空欄ならそのサインインを使用。",
-      "saveConfig": "Command Code 設定を保存"
-    },
-    "deepseek": {
-      "configManagement": "DeepSeek Harness の設定",
-      "configDescription": "エンドポイントとキーは起動時に読まれる環境変数です。モデルと推論レベルは入力欄で選びます。",
-      "baseUrlLabel": "API エンドポイント",
-      "baseUrlHint": "空欄なら公式エンドポイント。独自のものは DeepSeek の Anthropic 互換 Messages API が必要です。",
-      "baseUrlInvalid": "クエリ文字列を含まない完全な http(s) URL を入力してください（例：https://api.deepseek.com/anthropic）",
-      "apiKeyLabel": "API キー",
-      "apiKeyHint": "DEEPSEEK_API_KEY として渡されます。deepseek-acp --setup で保存したキーが優先されるため、変更するにはそちらで再ログインしてください。",
-      "sourceLabel": "接続方法"
+      "permissionModeTrustAllHint": "--trust-all-tools で起動：コマンド実行やファイル書き込みを含め、すべてのツール呼び出しが確認なしで実行されます。"
     },
     "codex": {
-      "authMode": "認証方式",
-      "chatgptSubscription": "公式サブスクリプション",
-      "chatgptSubscriptionHint": "ChatGPT 公式サブスクリプションでログイン、API Key 不要",
-      "apiKeyHint": "API Key で OpenAI または互換 API サービスに接続",
-      "selectProvider": "プロバイダーを選択",
-      "modelName": "モデル名",
       "enableWebsocket": "WebSocket を有効化",
-      "enableWebsocketAria": "Codex Provider の WebSocket を有効化",
       "enableWebsocketHint": "Responses API の WebSocket 対応先のみ。非対応だと失敗することがあります。",
       "enableDefaultModeRequestUserInput": "デフォルトモードでの質問を許可",
-      "enableDefaultModeRequestUserInputAria": "デフォルトモードで Codex が質問できるようにする",
       "enableDefaultModeRequestUserInputHint": "開発中：Plan モード以外でも codex が質問できます。",
       "suppressUnstableFeaturesWarning": "開発中機能の警告を非表示",
-      "suppressUnstableFeaturesWarningAria": "Codex の開発中機能の警告を非表示にする",
       "suppressUnstableFeaturesWarningHint": "接続時の「Under-development features enabled」通知を隠します。",
       "sandboxGroupTitle": "サンドボックスと承認",
       "sandboxGroupHint": "グローバルな ~/.codex/config.toml のスレッド既定値で、codex CLI・IDE と共有されます。入力欄で選んだモードがここより優先され、そのうち「Default」と「Auto-review」はここで設定した追加の書き込み可能フォルダーとネットワークアクセスを引き継ぎます。セッションを再起動すると反映。",
       "sandboxShadowedWarning": "config.toml に default_permissions があるため、codex はその権限プロファイルを使い sandbox_mode を無視します。下の設定を使うには default_permissions を削除してください。",
-      "sandboxPermissionsTableWarning": "config.toml に [permissions] プロファイルがあるのに default_permissions がなく、codex が起動しません。下の生エディタで default_permissions を設定してください。",
+      "sandboxPermissionsTableWarning": "config.toml に [permissions] プロファイルがあるのに default_permissions がなく、codex が起動しません。「詳細」の config.toml で default_permissions を設定してください。",
       "approvalPolicyLabel": "承認ポリシー",
       "approvalPolicyUnset": "未設定（codex の既定: 要求時）",
       "approvalPolicy_on-request": "要求時 — モデルが確認のタイミングを判断",
@@ -1332,57 +1128,24 @@
       "networkAccessLabel": "ネットワークアクセスを許可",
       "excludeTmpdirLabel": "書き込み可能ルートから TMPDIR を除外",
       "excludeSlashTmpLabel": "書き込み可能ルートから /tmp を除外",
-      "authJsonNative": "auth.json（ネイティブ）",
       "configTomlNative": "config.toml（ネイティブ）",
-      "loginButton": "ChatGPT でログイン",
-      "loginRequesting": "ログインコードを取得中...",
-      "loginStep1": "ブラウザで以下の URL を開いてください：",
-      "loginStep2": "以下のコードを入力してください：",
-      "loginPolling": "認証を待っています...",
-      "loginCancel": "キャンセル",
-      "loginSuccess": "ログイン成功、設定を保存しました！",
-      "loginFailed": "ログインに失敗しました：{message}",
-      "loginRetry": "再試行",
-      "loginCodeCopied": "コードをコピーしました",
-      "loggedIn": "アカウントにログイン済み",
-      "loginRelogin": "再ログイン / アカウント切替",
-      "loginTimeout": "ログインがタイムアウトしました。再試行してください",
-      "loginSaveFailed": "ログインは成功しましたが、設定の保存に失敗しました",
-      "apiUrlLabel": "API URL",
-      "apiKeyLabel": "API キー",
-      "managedKeysHint": "モデル一覧の公開中は codeg が model_catalog_json とルートの model を管理します。上のモデル一覧で変更してください。"
+      "managedKeysHint": "Codeg がモデル一覧を公開している間は、model_catalog_json とルートの model を Codeg が書き込みます。「既定値」のモデル一覧で変更してください。"
     },
     "gemini": {
-      "authConfig": "Gemini 認証設定",
-      "authConfigDescription": "カスタムエンドポイント、Google ログイン、Gemini API Key、Vertex AI（ADC / サービスアカウント / API Key）に対応。",
-      "authMode": "認証モード",
-      "selectAuthMode": "認証モードを選択",
       "viewAuthDoc": "認証ドキュメントを見る",
-      "mode": {
-        "custom": "カスタムエンドポイント",
-        "loginGoogle": "Google ログイン（OAuth）",
-        "vertexServiceAccount": "Vertex AI（サービスアカウント）"
-      },
       "hint": {
-        "custom": "GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY / GEMINI_MODEL に対応します。",
-        "loginGoogle": "先にターミナルで gemini を実行して Google ログインを完了してください。API key は不要です。",
-        "geminiApiKey": "Gemini API を使う場合は GEMINI_API_KEY を入力してください。",
         "vertexAdc": "gcloud ADC を使用します。GOOGLE_CLOUD_PROJECT と GOOGLE_CLOUD_LOCATION の設定を推奨します。",
         "vertexServiceAccount": "サービスアカウント JSON のパスを GOOGLE_APPLICATION_CREDENTIALS に設定してください。",
         "vertexApiKey": "Vertex AI API key を使う場合は GOOGLE_API_KEY を入力してください。"
       }
     },
     "openCode": {
-      "providerManagement": "プロバイダー管理",
-      "providerCount": "{count} 個のプロバイダー",
       "emptyProvider": "カスタムプロバイダーはまだありません。「カスタムプロバイダーを追加」をクリックして作成してください。",
       "providerEnabledState": "{providerId} の有効状態",
-      "selectProviderNpm": "provider.npm を選択",
       "modelManagement": "モデル管理",
       "modelCount": "{count} 個のモデル",
-      "modelDescription": "クイック編集はモデル ID と `name` のみ。`models` の他のフィールドは下の JSON で編集できます。",
+      "modelDescription": "モデルの ID と表示名です。ほかの項目は「詳細」の設定ファイルで編集できます。",
       "addModel": "モデルを追加",
-      "emptyModel": "まだモデルがありません。model id を入力して「モデルを追加」をクリックしてください。",
       "modelId": "モデル ID",
       "modelName": "モデル名",
       "deleteModel": "モデル {modelId} を削除",
@@ -1407,7 +1170,7 @@
       "keyStored": "キーは OpenCode に保存済み",
       "keyMissing": "キー未保存",
       "setApiKey": "API キーを設定",
-      "credentialsNeedInstall": "先に上で OpenCode をインストールしてください。プロバイダーのキーは OpenCode の認証情報ストアに保存されます。",
+      "credentialsNeedInstall": "先に OpenCode をインストールしてください。プロバイダーのキーは OpenCode の認証情報ストアに保存されます。",
       "connect": {
         "title": "プロバイダーを接続",
         "description": "OpenCode が対応するプロバイダーを選びます。キーは OpenCode 独自の認証情報ストアに保存されます。",
@@ -1445,8 +1208,8 @@
         "title": "権限",
         "description": "どの操作をそのまま実行し、確認を求め、ブロックするかを決めます。",
         "docsLink": "権限のドキュメント",
-        "unparsableConfig": "下のネイティブ JSON が解析できないため、ビジュアル編集を停止しています。JSON を修正すると再開します。",
-        "invalidBlock": "permissions ルールを認識できません。下のネイティブ JSON で編集するか、「リセット」でやり直してください。",
+        "unparsableConfig": "OpenCode の設定ファイルが正しい JSON ではないため、ここでは変更できません。「詳細」で直してください。",
+        "invalidBlock": "この権限ルールは認識できません。「詳細」の設定ファイルで編集するか、「リセット」でやり直してください。",
         "orderingUnsafe": "ルールが表示どおりの順序でないため、OpenCode の実際の適用は下の行と異なります。「順序を修正」は値を変えずに並べ替えます。",
         "orderingUnsafeManual": "あるルールが後方のより広いパターンに隠され、適用されません。ネイティブ JSON で広いほうを先に並べ替えてください。",
         "orderingLocked": "順序が修正されるまで編集は一時停止します。",
@@ -1530,7 +1293,6 @@
       }
     },
     "openClaw": {
-      "gatewayConfig": "Gateway 設定",
       "gatewayDescription": "OpenClaw Gateway 接続を設定します。ローカルまたはリモートの gateway をサポートします。",
       "gatewayUrlHint": "空欄の場合はローカル openclaw 設定の gateway.remote.url を使用します。",
       "gatewayTokenPlaceholder": "Gateway 認証トークン",
@@ -1546,74 +1308,27 @@
       "apiKeyHint": "~/.hermes/.env に保存され、Hermes が自分で読み取ります。プロセスには注入されません。",
       "modelName": "モデル",
       "oauthHint": "このプロバイダーは OAuth を使用します。下のセットアップを実行し、ターミナルで認証してください。",
-      "awsHint": "Bedrock は環境変数または共有設定の AWS 認証情報を使います。上でモデル ID を設定してください。",
-      "unsupportedProvider": "このプロバイダーはフィールドで編集できません。下の config.yaml 直接編集かターミナルセットアップを使ってください。",
+      "awsHint": "Bedrock は環境変数または共有設定の AWS 認証情報を使います。ここには Bedrock のモデル ID を入力します。",
+      "unsupportedProvider": "このプロバイダーは入力欄では編集できません。Hermes 自身のセットアップか、「詳細」の config.yaml を使ってください。",
       "setupTitle": "自己管理セットアップ",
       "setupHint": "対話型セットアップにはターミナルが必要です。下から起動するか、コマンドをコピーしてください。",
       "runSetup": "Hermes セットアップを実行",
       "configureModel": "モデルを設定",
       "openConfigFolder": "~/.hermes を開く",
-      "copyCommand": "コマンドをコピー",
-      "commandCopied": "コマンドをクリップボードにコピーしました",
-      "advancedTitle": "詳細: config.yaml を編集",
       "rawConfigHint": "~/.hermes/config.yaml を直接編集します。ここで保存すると、ファイルがそのまま上書きされます。"
     },
-    "codebuddy": {
-      "configManagement": "CodeBuddy の設定",
-      "configDescription": "API キーで認証します。中国版は環境を「中国版（internal）」、iOA 版は「iOA」に設定し、海外版は未設定のままです。",
-      "apiKeyLabel": "API キー",
-      "apiKeyHint": "このエージェント用に CODEBUDDY_API_KEY として保存されます。ターミナルで CodeBuddy CLI からサインインも可能です。",
-      "apiKeyHintSelfHosted": "このエージェント用に CODEBUDDY_API_KEY として保存されます。プライベート展開のキーを使用してください。",
-      "environmentLabel": "環境",
-      "environmentHint": "CODEBUDDY_INTERNET_ENVIRONMENT を設定。中国本土は「中国版（internal）」が必須、海外版は未設定。",
-      "envOverseas": "海外版（デフォルト）",
-      "envChina": "中国版（internal）",
-      "envIoa": "iOA",
-      "envSelfHosted": "プライベート展開（セルフホスト）",
-      "baseUrlLabel": "デプロイ URL",
-      "baseUrlPlaceholder": "https://codebuddy.your-company.com",
-      "baseUrlHint": "CODEBUDDY_BASE_URL として保存し、プライベートエンドポイントに接続。ネットワーク環境は未設定。",
-      "baseUrlInvalid": "有効な http(s) URL を入力してください。",
-      "loginHint": "API キーがない場合は、ターミナルで「codebuddy」を実行して Tencent でサインイン。"
-    },
-    "minimaxCode": {
-      "title": "MiniMax Code の設定",
-      "description": "mcode 自身の認証情報とプロバイダーを使用。API キーはここではなく mcode で設定。BYOK なら追加ログイン不要。",
-      "loginHint": "MiniMax サブスクリプション（中国リージョン）は codeg のマシンのターミナルで実行：",
-      "globalHint": "グローバルアカウントの場合：",
-      "modelHint": "設定後に再接続してください。モデルと権限モードは mcode が会話内で提供します。"
-    },
     "kimiCode": {
-      "configManagement": "Kimi Code の設定",
       "configDescription": "`kimi acp` は保存済みログインが必要なため、codeg が管理対象プロバイダーとローカルのゲートトークンを書き込みます。推論はご自身のキーで実行されます。",
-      "statusUnconfigured": "未設定",
-      "statusDirty": "未保存の変更あり",
-      "summaryLabel": "有効な設定",
-      "gateReadyApiKey": "API キーを config.toml に書き込み済み",
-      "gateReadyLogin": "Kimi アカウントでログイン済み",
-      "revealConfig": "フォルダーで表示",
       "envOverrideWarning": "{keys} が設定されており、config.toml より優先されます。ここで保存すると自動的に削除されます。",
-      "authModeLabel": "認証方式",
-      "authModeApiKey": "API キー",
-      "authModeLogin": "Kimi アカウントログイン（サブスクリプション）",
-      "authModeApiKeyHint": "config.toml に管理対象プロバイダーとゲートトークンを書き込み、セッションを開けるようにします。",
-      "loginHint": "codeg は Kimi の保存済みログインを再利用します。`kimi login` で Kimi サブスクリプションにログイン（0.39.0 以降、kimi.ai は `--region global` を付与）。ここで保存すると codeg の API キー用ゲートトークンが削除されます。",
-      "credentialTitle": "資格情報",
       "interfaceTypeLabel": "プロバイダー種別",
       "interfaceTypeHint": "プロバイダープロトコル（config.toml の `type`）。Moonshot / platform.kimi.com のキーは「Kimi / Moonshot」。",
       "endpointLabel": "エンドポイント",
       "endpointCustom": "カスタム（OpenAI 互換）",
-      "endpointHint": "国際 = api.moonshot.ai、中国（platform.kimi.com）= api.moonshot.cn、カスタム = 任意の OpenAI 互換 URL。",
       "regionInternational": "国際（api.moonshot.ai）",
       "regionChina": "中国（api.moonshot.cn）",
-      "baseUrlLabel": "Base URL",
       "baseUrlHint": "空欄の場合はプロバイダー SDK の既定値を使用します。",
-      "apiKeyLabel": "API キー",
       "apiKeyHint": "config.toml に保存され推論に使用。platform.kimi.com または platform.kimi.ai で取得します。",
-      "vertexProjectLabel": "GCP プロジェクト（GOOGLE_CLOUD_PROJECT）",
-      "vertexLocationLabel": "GCP リージョン（GOOGLE_CLOUD_LOCATION）",
       "vertexHint": "Vertex AI は API キーなしでアプリケーションのデフォルト認証情報を使います。必要なら `gcloud auth application-default login` を実行してください。",
-      "modelTitle": "モデル",
       "modelLabel": "モデル",
       "modelHint": "モデル id。入力欄の一覧を開くと、キーでアクセスできるモデルを確認できます。",
       "maxContextLabel": "最大コンテキスト長",
@@ -1623,7 +1338,6 @@
       "fetchModelsFailed": "テストに失敗しました",
       "modelNotInList": "このモデルはキーがアクセスできる一覧に含まれていません。Kimi は「モデルが見つかりません」で失敗します。",
       "reasoningTitle": "推論",
-      "reasoningEnableLabel": "有効にする",
       "reasoningDescription": "推論機能を宣言し、Kimi の入力欄に「Thinking」ピッカーを表示させます。",
       "effortsLabel": "選択できるレベル",
       "effortsHint": "「Thinking」ピッカーの項目です。Kimi はそのままプロバイダーへ渡すため、モデルが受け付ける値を選んでください。",
@@ -1633,7 +1347,6 @@
       "defaultEffortLabel": "既定のレベル",
       "defaultEffortAuto": "Kimi に任せる",
       "alwaysThinkingLabel": "モデルは常に推論する — ピッカーから Off を削除",
-      "fixErrorsFirst": "先に赤色の項目を修正してください",
       "errorModelRequired": "モデルは必須です",
       "errorMaxContextRequired": "最大コンテキスト長は必須です",
       "errorMaxContextInvalid": "正の整数を入力してください",
@@ -1643,27 +1356,14 @@
       "errorBaseUrlInvalid": "http:// または https:// で始める必要があります",
       "errorVertexProjectRequired": "GCP プロジェクトは必須です",
       "errorDefaultEffortUnlisted": "上で選択したレベルのいずれかを指定してください",
-      "advancedTitle": "詳細設定",
       "authTypeLabel": "資格情報の書き込み先",
       "authTypeApiKey": "インライン api_key",
       "authTypeEnv": "プロバイダーの env サブテーブル",
       "authTypeHint": "config.toml 内で API キーを書き込む場所。",
-      "rawEditorLabel": "config.toml を直接編集",
-      "rawEditorWarning": "ここで保存するとファイル全体がそのまま上書きされ、上の構造化設定が置き換えられます。",
+      "rawEditorWarning": "保存すると、ほかの設定が書き込んだ内容も含めて、ファイル全体がこの内容に置き換わります。",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
-    "authModeOfficialSubscription": "公式サブスクリプション",
-    "authModeCustomEndpoint": "カスタムエンドポイント",
-    "authModeCustomEndpointHint": "API URL と API Key を手動で設定してカスタムエンドポイントに接続します。",
-    "authModeModelProvider": "モデルプロバイダー",
-    "modelProvider": "モデルプロバイダー",
-    "modelProviderHint": "設定済みモデルプロバイダーのエンドポイントと API キーを使います。モデルはここで設定します。",
-    "selectModelProvider": "モデルプロバイダーを選択",
-    "noModelProviderAvailable": "このエージェントが使うメッセージ形式に対応するプロバイダーがありません。「モデルプロバイダー」で追加してください。",
     "claude": {
-      "authMode": "認証方式",
-      "officialSubscription": "公式サブスクリプション",
-      "officialSubscriptionHint": "Anthropic 公式サブスクリプションを使用、API Key 不要。",
       "mainModel": "メインモデル",
       "reasoningModel": "推論モデル（thinking）",
       "haikuDefaultModel": "デフォルト Haiku モデル",
@@ -1675,21 +1375,17 @@
       "customModelOptionDescription": "カスタムモデルの説明",
       "customModelOptionHint": "Claude のモデル選択メニューに項目を1つ追加します（例: ゲートウェイ経由のモデル）。名前と説明は任意です。",
       "sendAttributionHeader": "API に帰属/課金識別子を送信",
-      "sendAttributionHeaderAria": "API に Claude Code の帰属/課金識別子を送信",
       "disableNonessentialTraffic": "テレメトリや不要なネットワークリクエストを無効化",
-      "disableNonessentialTrafficAria": "Claude Code のテレメトリや不要なネットワークリクエストを無効化",
-      "promptCacheMode": "キャッシュモード",
       "promptCacheMain": "メインエージェントで 1 時間キャッシュを使用",
       "promptCacheSubagent": "サブエージェントで 1 時間キャッシュを使用",
       "promptCacheHint": "1 時間キャッシュは長めの中断後も有効ですが、書き込み料金は 5 分キャッシュより高くなります。",
       "gatewayDiscovery": "ゲートウェイの Claude モデルを Claude に一覧させる",
-      "gatewayDiscoveryAria": "ゲートウェイの Claude モデルを Claude Code に一覧させる",
       "gatewayDiscoveryHint": "Claude が API の URL に問い合わせ、「claude」か「anthropic」を含むモデル ID を残します。",
       "thinkingSummaries": "Claude の思考の要約を表示",
       "thinkingSummariesHint": "追加のトークンは消費しません。"
     },
     "dialogs": {
-      "confirmDeleteProvider": "Provider {providerId} を削除しますか？",
+      "confirmDeleteProvider": "プロバイダー「{providerId}」を削除しますか？",
       "confirmDeleteProviderDescription": "OpenCode config と auth JSON は同時に更新されます。この操作は元に戻せません。",
       "confirmUninstall": "{name} をアンインストールしますか？",
       "confirmUninstallDescription": "ローカルにインストールされたバージョンを削除します。後で再インストールできます。",
@@ -1699,27 +1395,20 @@
       "customInstallInvalid": "有効なバージョン番号を入力してください（例: 1.2.3）。",
       "customInstallSubmit": "インストール",
       "confirmUpgradeToLatest": "{name} を未レビューの {version} にアップグレードしますか？",
-      "confirmUpgradeToLatestDescription": "このリリースは codeg で未レビューのため、codeg で {name} が動かなくなることがあります。まれに既知の不具合を含むリリースであることもあります。元に戻すには、「カスタムインストール」で推奨バージョン {recommendedVersion} を再インストールしてください。"
+      "confirmUpgradeToLatestDescription": "このリリースは codeg で未レビューのため、codeg で {name} が動かなくなることがあります。まれに既知の不具合を含むリリースであることもあります。元に戻すには、「カスタムインストール」で推奨バージョン {recommendedVersion} を再インストールしてください。",
+      "ownUpdateTitle": "{name} を更新しますか？",
+      "ownUpdateDescription": "{name} 自身の更新プログラムを実行し、新しいバージョンがあればインストールします。ターミナルでも同じものを使っているため、そちらも更新されます。"
     },
     "errors": {
       "windowsFileLocked": "{name} のファイルは実行中のセッションが使用中のため、Windows では置き換えられません。{name} のセッションをすべて終了してから再試行してください。",
       "nativeJsonMustBeObject": "ネイティブJSON設定はオブジェクトである必要があります",
       "nativeJsonInvalid": "ネイティブJSON設定の形式エラー: {message}",
       "openCodeConfigUnreadable": "OpenCode の設定ファイルに構文エラーがあります。先にネイティブ JSON エディターで修正してください。",
-      "authMustBeObject": "auth.json はJSONオブジェクトである必要があります",
-      "authInvalid": "auth.json 形式エラー: {message}",
-      "providerIdPattern": "Provider ID は英字・数字・アンダースコア・ドット・ハイフンのみ使用できます",
-      "providerExists": "Provider {providerId} はすでに存在します",
-      "modelIdPattern": "Model ID は英字・数字・アンダースコア・ドット・コロン・ハイフンのみ使用できます",
+      "providerIdPattern": "プロバイダー ID は英字・数字・アンダースコア・ドット・ハイフンのみ使用できます",
+      "providerExists": "プロバイダー「{providerId}」はすでに存在します",
       "modelExists": "Model {modelId} はすでに存在します"
     },
-    "warnings": {
-      "nativeJsonRecoveredStructured": "ネイティブJSON設定が不正のため、構造化設定にリセットしました",
-      "authRecoveredStructured": "auth.json が不正のため、構造化設定にリセットしました"
-    },
     "toasts": {
-      "systemInstructionsSaved": "システム指示を保存しました",
-      "saveSystemInstructionsFailed": "システム指示の保存に失敗しました",
       "agentActionCompleted": "{name} の {action} が完了しました",
       "agentActionFailed": "{name} の {action} に失敗しました",
       "localVersion": "ローカルバージョン: {version}",
@@ -1728,59 +1417,14 @@
       "uninstallFailed": "{name} のアンインストールに失敗しました",
       "localVersionRemoved": "ローカルバージョンを削除しました",
       "saveAgentOrderFailed": "Agent の並び順の保存に失敗しました",
-      "saveAgentSwitchFailed": "Agent の有効スイッチ保存に失敗しました",
-      "saveEnvFailed": "環境変数の保存に失敗しました",
-      "grokSaved": "Grok 設定を保存しました",
-      "saveGrokNativeFailed": "Grok のネイティブ設定の保存に失敗しました",
-      "saveGrokApiKeyFailed": "設定は保存されましたが、API キーを保存できませんでした",
-      "cursorSaved": "Cursor の設定を保存しました",
-      "saveCursorConfigFailed": "Cursor の設定の保存に失敗しました",
-      "codexSaved": "Codex設定を保存しました",
-      "saveCodexNativeFailed": "Codexネイティブ設定の保存に失敗しました",
-      "geminiSaved": "Gemini設定を保存しました",
-      "saveGeminiFailed": "Gemini設定の保存に失敗しました",
-      "providerDeleted": "Provider {providerId} を削除しました",
-      "providerDeleteFailed": "Provider {providerId} の削除に失敗しました",
-      "openCodeConfigSynced": "OpenCode config と auth JSON が同期されました。",
-      "openCodeSaved": "OpenCode設定を保存しました",
-      "saveOpenCodeFailed": "OpenCode設定の保存に失敗しました",
-      "openClawSaved": "OpenClaw設定を保存しました",
-      "saveOpenClawFailed": "OpenClaw設定の保存に失敗しました",
       "configSaved": "設定を保存しました",
       "configSavedHint": "既存のセッションは再度開く必要があります",
-      "saveConfigManagementFailed": "設定管理の保存に失敗しました",
-      "clineSaved": "Cline設定を保存しました",
-      "saveClineFailed": "Cline設定の保存に失敗しました",
-      "hermesSaved": "Hermes設定を保存しました",
-      "saveHermesFailed": "Hermes設定の保存に失敗しました",
-      "codeBuddySaved": "CodeBuddy の設定を保存しました",
-      "saveCodeBuddyFailed": "CodeBuddy の設定の保存に失敗しました",
-      "kimiCodeSaved": "Kimi Code の設定を保存しました",
-      "saveKimiCodeFailed": "Kimi Code の設定の保存に失敗しました",
-      "deepseekSaved": "DeepSeek の設定を保存しました",
-      "saveDeepSeekFailed": "DeepSeek の設定の保存に失敗しました",
-      "modelProviderRequired": "保存する前にモデルプロバイダーを選択してください。",
       "affectedRunningSessions": "{count} 件の実行中セッションは再接続すると変更が適用されます",
       "providerConnected": "{providerId} を接続しました",
-      "connectFailed": "{providerId} の接続に失敗しました",
       "providerDisconnected": "{providerId} を切断しました",
       "disconnectFailed": "{providerId} の切断に失敗しました",
       "catalogRefreshed": "カタログを更新しました — {count} 個のプロバイダー",
       "catalogRefreshFailed": "カタログの更新に失敗しました",
-      "piSaved": "Pi 設定を保存しました",
-      "savePiFailed": "Pi 設定の保存に失敗しました",
-      "piRuntimeSaved": "Pi ランタイムを保存しました",
-      "savePiRuntimeFailed": "Pi ランタイムの保存に失敗しました",
-      "qoderSaved": "Qoder の設定を保存しました",
-      "saveQoderConfigFailed": "Qoder の設定の保存に失敗しました",
-      "antigravitySaved": "Antigravity config saved",
-      "saveAntigravityConfigFailed": "Failed to save Antigravity config",
-      "kiroSaved": "Kiro 設定を保存しました",
-      "saveKiroFailed": "Kiro 設定の保存に失敗しました",
-      "traeSaved": "TRAE CLI 設定を保存しました",
-      "saveTraeFailed": "TRAE CLI 設定の保存に失敗しました",
-      "commandCodeSaved": "Command Code 設定を保存しました",
-      "saveCommandCodeFailed": "Command Code 設定の保存に失敗しました",
       "systemAgentAlreadyLatest": "{name} は最新です（{version}）"
     },
     "version": {
@@ -1795,8 +1439,8 @@
       "ownInstall": "{versionText}。{path} にある、自分でインストールした版です。Codeg はそのまま起動します。",
       "systemMissing": "このマシンに見つかりません。公式インストーラーでインストールしてから更新してください。",
       "platformUnsupported": "{versionText}。現在のプラットフォームではこのエージェントをサポートしていません。",
-      "uvxNotReady": "{versionText}。uv が未インストールです。下の uv チェックからインストールしてください。",
-      "clickInstall": "{versionText}。右側の「インストール」をクリックしてください。",
+      "uvxNotReady": "{versionText}。uv がまだ入っていません。uv の確認項目からインストールしてください。",
+      "clickInstall": "{versionText}。使うにはインストールしてください。",
       "localUnrecognized": "{versionText}。ローカルバージョンを比較できません。アップグレードで上書きインストールできます。",
       "upgradeAvailable": "{versionText}。アップグレード可能です。",
       "openCodeV1Unsupported": "{versionText}。OpenCode 1.x は非対応です。セッションを開くには OpenCode 2 にアップグレードしてください。",
@@ -1838,12 +1482,11 @@
       "remove": "削除",
       "refresh": "更新",
       "loadFailed": "OpenCode の設定を読み込めませんでした：{message}",
-      "updateFailed": "OpenCode の設定を更新できませんでした：{message}"
+      "updateFailed": "OpenCode の設定を更新できませんでした：{message}",
+      "manage": "プラグインを管理"
     },
     "pi": {
-      "configManagement": "Pi 設定",
       "configDescription": "ターミナルで pi auth login を実行してサインインするか、モデルプロバイダーの API キーをここで保存します。どちらも ~/.pi/agent/auth.json に保存されます。",
-      "providerLabel": "プロバイダー",
       "modelLabel": "モデル",
       "thinkingLabel": "思考",
       "thinking": {
@@ -1855,28 +1498,22 @@
         "xhigh": "最高",
         "max": "最大"
       },
-      "apiKeyLabel": "API キー",
       "apiKeyHint": "選択したプロバイダーの ~/.pi/agent/auth.json に保存されます。",
       "apiKeySetPlaceholder": "••••••（保存済み・空欄で維持）",
-      "saveConfig": "Pi 設定を保存",
       "providerModelRequired": "プロバイダーとモデルは必須です",
-      "runtimeTitle": "ランタイム",
       "runtimeDescription": "pi が設定とセッションを保存する場所です。空欄なら pi の既定のフォルダーを使います。",
       "relativeAgentDir": "Pi エージェントディレクトリの絶対パスまたは ~/... を指定してください。相対パスは作業場所によって変わります。",
       "configDirLabel": "設定ディレクトリ (PI_CODING_AGENT_DIR)",
       "sessionDirLabel": "セッションディレクトリ (PI_CODING_AGENT_SESSION_DIR)",
-      "saveRuntime": "ランタイムを保存",
       "providerPlaceholder": "プロバイダーを選択",
       "customProvider": "カスタムプロバイダー…",
       "providerIdLabel": "プロバイダー ID",
       "apiProtocolLabel": "API プロトコル",
-      "baseUrlLabel": "API エンドポイント（Base URL）",
       "customProviderHint": "エンドポイントを models.json にプロバイダーとして追加します。多くのセルフホスト／プロキシは openai-completions です。",
       "baseUrlRequired": "API エンドポイント（Base URL）は必須です",
       "configDirSkillsNote": "カスタム設定ディレクトリではハーネスエンジニアリングのスキル・エキスパート・オフィスツールは適用されません。スキルはそこで管理してください。",
       "dirHistoryNote": "これらのディレクトリは pi にのみ適用されます。カスタムディレクトリのセッションは codeg の会話履歴に表示されません。",
       "reasoningTitle": "推論",
-      "reasoningEnableLabel": "有効にする",
       "reasoningDescription": "pi は推論能力を宣言したモデルにのみ推論強度を送信します。未宣言ではすべて Off に丸められます。",
       "levelsLabel": "選択できるレベル",
       "levelsHint": "入力欄の推論セレクターの項目です。エンドポイントが受け付ける値を選んでください。未掲載のレベルは pi が拒否します。",
@@ -1922,7 +1559,6 @@
     "customAgentVersionProbeLabel": "バージョン確認コマンド（任意）",
     "customAgentVersionProbeHint": "インストール済みバージョンを表示するコマンド。空欄ならエージェントコマンドに --version を付けて実行します。",
     "customAgentRemove": "エージェントを削除",
-    "customAgentRemoveHint": "エージェント定義を削除します。既存の会話履歴は残ります。",
     "customAgentIconLabel": "アイコン（任意）",
     "customAgentIconUpload": "アップロード",
     "customAgentIconReplace": "変更",
@@ -1938,13 +1574,131 @@
     "customAgentIconTooLarge": "アイコンは {limit} KB 未満にしてください。",
     "customAgentIconReadFailed": "その画像を読み込めませんでした。",
     "customAgentRemoveConfirm": "{name} を削除しますか？既存の会話は残りますが、起動できなくなります。",
-    "customAgentRemoveWithData": "記録された会話履歴も削除する",
     "customAgentRemoved": "{name} を削除しました",
-    "customAgentBadge": "カスタム",
-    "customAgentNotLaunchable": "この環境では起動できません: {reason}",
     "zcode": {
       "adapterInfo": "Codeg は {adapterPackage} を ACP ブリッジとして起動します。先に公式 ZCode をインストールしてログインしてください。既存の実行環境と設定を使用します。",
       "runtimeHint": "先に公式 ZCode をインストールしてログインしてください。Codeg は ACP ブリッジのみ入れます。検出に失敗したら ZCODE_BIN（CLI）と ZCODE_NODE（Node.js）を指定します。"
+    },
+    "list": {
+      "columns": {
+        "agent": "エージェント",
+        "state": "状態",
+        "connection": "接続",
+        "version": "バージョン"
+      },
+      "used": "使用中のエージェント",
+      "unused": "未使用（{count}）",
+      "unusedLabel": "未使用のエージェント",
+      "custom": "カスタム",
+      "running": "{count} 件の会話を実行中",
+      "newer": "新しいバージョン {version}",
+      "left": "残り {percent}%",
+      "metered": "従量課金",
+      "others": "ほかに {count} 件の接続",
+      "more": "{name} のその他の操作",
+      "enable": "{name} を有効にする",
+      "actionAria": "{action}：{name}",
+      "action": {
+        "install": "インストール",
+        "install_guide": "インストールガイド",
+        "cancel_install": "インストールを中止",
+        "update": "更新",
+        "connect": "接続",
+        "sign_in": "サインイン",
+        "retry": "再試行"
+      },
+      "state": {
+        "removing": "アンインストール中…",
+        "not_installed": "未インストール",
+        "too_old": "バージョンが古すぎます",
+        "install_failed": "インストール失敗",
+        "needs_runtime": "Node.js が必要です",
+        "broken": "起動できません",
+        "off": "オフ",
+        "not_set_up": "未接続",
+        "all_off": "接続はすべてオフ",
+        "sign_in_needed": "サインインが必要",
+        "used_up": "使用枠を使い切りました",
+        "used_up_until": "使い切りました。{time} にリセット",
+        "none_automatic": "自動で使う接続がありません",
+        "ready": "使用できます",
+        "checking": "確認中…"
+      },
+      "status": "{name} の状態とバージョン",
+      "settingsOf": "{name} の設定",
+      "installLog": "インストールログ",
+      "hint": "ドラッグで並べ替えます。新しい会話でもこの順番です。",
+      "recheckAll": "すべて再検出"
+    },
+    "menu": {
+      "newConversation": "これで新しい会話を開始",
+      "settings": "設定を開く",
+      "sources": "接続を管理",
+      "recheck": "再検出",
+      "update": "{version} に更新",
+      "checkUpdate": "更新を確認",
+      "toFront": "先頭に移動",
+      "ownUpdate": "付属のインストーラーで更新"
+    },
+    "leave": {
+      "title": "保存していないテキストがあります",
+      "description": "このまま離れると、保存していない変更は失われます。",
+      "discard": "変更を破棄",
+      "stay": "とどまる"
+    },
+    "saves": {
+      "save": "保存",
+      "failed": "変更を保存できませんでした",
+      "changedMeanwhile": "入力中に、ほかの場所で内容が変更されました。",
+      "loadNew": "新しい内容を読み込む"
+    },
+    "fields": {
+      "notAPercentage": "0〜100 の整数を入力してください。",
+      "notANumber": "整数を入力してください。",
+      "badLines": "NAME=value の形になっていない行：{lines}",
+      "empty": "空にはできません。",
+      "tooSmall": "最小値は {min} です。",
+      "notANumberOrShare": "整数、または 1%～99% の割合を入力してください。"
+    },
+    "ownModels": {
+      "title": "エージェント自身の設定で使うモデル",
+      "one": "エージェント自身の設定で使うモデル",
+      "description": "エージェント自身の設定で動くときに使います。ほかの接続にはそれぞれのモデルがあります。",
+      "none": "{name} に任せる"
+    },
+    "configFile": "設定ファイル",
+    "showInFolder": "フォルダーで表示",
+    "ways": {
+      "remove": "削除",
+      "close": "閉じる",
+      "keepKey": "{key} · 空欄ならそのまま",
+      "clearKey": "保存済みのキーを消去",
+      "copyCommand": "コマンドをコピー",
+      "commandCopied": "コマンドをコピーしました",
+      "key": "API キー",
+      "address": "アドレス",
+      "provider": "プロバイダー",
+      "project": "Google Cloud プロジェクト",
+      "location": "ロケーション",
+      "needsKey": "API キーを入力してください。",
+      "needsModel": "モデル ID を入力してください。",
+      "ownProviders": "{name} 自身のプロバイダー",
+      "gemini": {
+        "mode": "サインイン方法",
+        "adc": "アプリケーションのデフォルト認証情報（ADC）",
+        "serviceAccount": "サービスアカウントのファイル",
+        "apiKey": "API キー",
+        "credentials": "サービスアカウントのファイルのパス",
+        "needsCredentials": "サービスアカウントのファイルのパスを入力してください。"
+      },
+      "antigravity": {
+        "title": "Gemini API キーまたは Agent Platform",
+        "kind": "種類"
+      },
+      "grok": {
+        "title": "自分のエンドポイントのモデル",
+        "description": "Grok の config.toml に書き込まれ、このモデルが Grok の既定になります。"
+      }
     }
   },
   "AgentVocabulary": {
@@ -2341,7 +2095,8 @@
       "statusAwaiting": {
         "permission": "許可待ち",
         "question": "回答待ち",
-        "plan": "承認待ち"
+        "plan": "承認待ち",
+        "source": "続け方の選択待ち"
       },
       "originalWorkingDir": "元の作業ディレクトリ",
       "cliBadge": "コマンドラインから開始",
@@ -2365,7 +2120,8 @@
         "setAliasPlaceholder": "エイリアスを入力（空欄でクリア）",
         "setAliasSave": "保存",
         "setAliasCancel": "キャンセル",
-        "removeFromWorkspace": "ワークスペースから削除"
+        "removeFromWorkspace": "ワークスペースから削除",
+        "connections": "接続…"
       },
       "manageConversations": {
         "title": "会話の管理",
@@ -2446,7 +2202,17 @@
       "sectionAssistants": "アシスタント",
       "timeGroupPrioritiesTooltip": "現在実行中のセッションが含まれます",
       "recentGroupingModeTime": "時間グループ表示に切り替え",
-      "recentGroupingModeFlat": "フラットリストに切り替え"
+      "recentGroupingModeFlat": "フラットリストに切り替え",
+      "folderConnections": {
+        "title": "接続",
+        "description": "このフォルダーで使う接続です。新しい会話、自動切り替え、バックグラウンドタスクのすべてに適用されます。ワークツリーは元のリポジトリの設定に従います。",
+        "any": "制限なし",
+        "ticked": "選んだものだけ",
+        "nothing": "接続を 2 つ以上持つエージェントはありません。",
+        "loading": "接続を読み込み中…",
+        "loadFailed": "接続を読み込めませんでした: {message}",
+        "saveFailed": "フォルダーの接続を保存できませんでした: {message}"
+      }
     },
     "conversation": {
       "reloadFailed": "会話の再読み込みに失敗しました: {message}",
@@ -3634,7 +3400,7 @@
           "sessionLoadResourceNotFound": "{agent} セッションの読み込みに失敗しました。再読み込みして再試行するか、新しい会話を開始してください。",
           "sessionLoadUnavailable": "{agent} はこのセッションを復元できませんでした。セッションが終了したか、エージェントが停止した可能性があります。再読み込みして再試行するか、新しい会話を開始してください。",
           "sessionLoadBusy": "このセッションは別の場所で開かれています。別の {agent} クライアント（デスクトップアプリ、CLI、IDE 拡張機能）で開いている場合は、そちらで閉じるかそのクライアントを終了してから再読み込みしてください。ここから分岐した直後なら、1 分ほどしてから再読み込みしてください。",
-          "sessionLoadProviderMismatch": "この会話は、{agent} が現在使っているものとは別のモデルプロバイダーで始められました。{agent} は会話を元のプロバイダーでしか続けません。{agent} の設定でそのプロバイダーに戻してから再読み込みするか、新しい会話を始めてください。（{detail}）",
+          "sessionLoadProviderMismatch": "この会話は別のモデルプロバイダーを使っていたため、{agent} は今の接続では開き直せません。入力欄の下のメニューで元の接続を選んで再読み込みするか、新しい会話を始めてください。（{detail}）",
           "sessionLoadPermissionsMismatch": "{agent} はこの会話を再び開けません。保存時の権限が、{agent} が現在提供しているどのモードにも一致しません（管理ポリシーでそのモードが削除された場合など）。{agent} の設定でサンドボックスモードを選んでから再読み込みするか、新しい会話を始めてください。",
           "sessionArchived": "以前のセッションは {agent} 側でアーカイブされています。ターミナルで {command} を実行して復元してから再読み込みするか、新しい会話を開始してください。",
           "turnFailedRefusal": "{agent} がこのターンの続行を拒否しました。バックエンドまたはゲートウェイのエラーが原因の可能性があります。エージェントのログを確認してください。",
@@ -3656,7 +3422,8 @@
           "sessionLoadFallback": "{agent} は以前のセッションを復元できなかったため、新しいセッションを開始しました。以前のコンテキストは引き継がれていません。",
           "turnFailedEmpty": "{agent} は応答を生成せずにターンを終了しました。",
           "turnFailedEmptyProtocol": "{agent} の出力を codeg が解析できませんでした。エージェントのバージョンがプロトコルと一致していない可能性があります。",
-          "turnFailedEmptyMetadata": "{agent} はこのターンでステータス更新（計画 / モード / 使用量）のみを送信し、応答はありませんでした。"
+          "turnFailedEmptyMetadata": "{agent} はこのターンでステータス更新（計画 / モード / 使用量）のみを送信し、応答はありませんでした。",
+          "sourceNotInEffect": "{agent} がこの会話の接続とは別の接続で動いているため、何も送信していません。"
         },
         "cursorTrust": {
           "trusted": "{agent} は {path} を信頼しました",
@@ -3799,10 +3566,6 @@
         "setUp": "セットアップ",
         "trustAskAgain": "もう一度確認する",
         "signInForModels": "サインインするとモデルが表示されます",
-        "accountOff": "このアカウントはオフになっています。送信するには、オンにするか別のアカウントを選んでください。",
-        "accountRemoved": "選択したアカウントは削除されました。送信するには、別のアカウントを選んでください。",
-        "accountStranded": "この会話で使っていたアカウントは削除されたため、ここでは続けられません。",
-        "continueInNew": "新しい会話で続ける",
         "lock": {
           "afterTurn": "このターンが終わると変更できます",
           "modelsLoading": "モデルを読み込み中…",
@@ -3868,7 +3631,7 @@
           "subSessions": "エージェントが委任すると、サブセッションがサイドバーの親セッションの下に入れ子で表示されます。行を展開すれば、それぞれの作業を追えます。",
           "liveFeedback": "「+」メニューのライブフィードバックを使えば、エージェントが実行中のターンに、中断させずにメモを差し込めます。",
           "skillPacks": "ハーネスエンジニアリング › スキルパックには、コーディング専門家・科学研究・オフィス作業のスキルがまとまっています。エージェントごとに有効化できます。",
-          "modelProviders": "設定 → モデルプロバイダーでは自分の API キーやエンドポイントを登録でき、モデルは入力欄からそのまま切り替えられます。",
+          "modelProviders": "設定 → エージェントで 1 つのエージェントに複数のアカウントや API キーをつなぐと、入力欄からそのまま切り替えられます。",
           "workspaceBackground": "設定 → 外観では、ワークスペースの背景画像・パネルの不透明度・アプリのフォントを変更できます。"
         },
         "quickActions": {
@@ -5301,30 +5064,25 @@
   },
   "ModelProviderSettings": {
     "sectionTitle": "モデルプロバイダー",
-    "sectionDescription": "API プロバイダーは一度だけ追加し、対応するメッセージ形式ごとにエンドポイントを設定します。いずれかの形式を使うエージェントなら誰でも利用できます。",
+    "sectionDescription": "アドレスとキーは 1 か所に保存され、複数のエージェントで共有されます。エージェントのページで入力したものもここに表示されます。",
     "filterAll": "すべて",
-    "addProvider": "プロバイダーを追加",
+    "addProvider": "モデルプロバイダーを新規作成",
     "editProvider": "プロバイダーを編集",
     "noProviders": "モデルプロバイダーはまだ設定されていません。",
     "providerName": "名前",
     "providerNamePlaceholder": "例: OpenAI、Anthropic",
-    "apiKey": "APIキー",
+    "apiKey": "API キー",
     "apiKeyPlaceholder": "sk-...",
     "nameRequired": "プロバイダー名は必須です。",
-    "apiKeyRequired": "APIキーは必須です。",
+    "apiKeyRequired": "API キーは必須です。",
     "loadFailed": "プロバイダーの読み込みに失敗しました。",
     "createSuccess": "プロバイダーを作成しました。",
     "editSuccess": "プロバイダーを更新しました。",
     "deleteSuccess": "プロバイダーを削除しました。",
-    "deleteConfirmTitle": "プロバイダーを削除",
-    "deleteConfirmMessage": "プロバイダー「{name}」を完全に削除しますか？",
-    "deleteBlockedByAgent": "{agents} がこのプロバイダーを使用中です。削除する前にリンクを解除してください。",
     "cancel": "キャンセル",
     "delete": "削除",
-    "create": "作成",
     "save": "保存",
-    "affectedRunningSessions": "{count} 件の実行中セッションは再接続すると変更が適用されます",
-    "preset": "テンプレート",
+    "preset": "プロバイダー",
     "presetCustom": "カスタム",
     "presetWithRegion": "{name}（{region}）",
     "presetRegion": {
@@ -5357,9 +5115,48 @@
     "models": "モデル",
     "modelsHint": "このプロバイダーが提供するモデル。各エージェントの設定ページで候補として表示されます。",
     "endpointRequired": "ベース URL を入力したエンドポイントが少なくとも 1 つ必要です。",
-    "endpointInUse": "この変更後、{agents} はこのプロバイダーで使えるメッセージ形式がなくなります。先に {agents} の設定で別のプロバイダーに切り替えてください。",
+    "endpointInUse": "{agents} がこの形式を使用中のため、削除や形式の変更はできません。アドレスは変更できます。",
     "filterByProtocol": "メッセージ形式で絞り込む",
-    "usedBy": "使用中"
+    "usedBy": "使用中：{agents}",
+    "newProvider": "新規",
+    "listSeparator": "、",
+    "useFor": "使用するエージェント",
+    "useForOpen": "使用先を追加…",
+    "useForTitle": "「{name}」をどのエージェントで使いますか？",
+    "useForHint": "選んだエージェントごとに接続が 1 つ追加されます。使用するモデルはエージェントのページで設定します。",
+    "useForAdd": "追加",
+    "useForDone": "{agents} で「{name}」を使えるようになりました。",
+    "inUse": "使用中",
+    "apiKeyKeep": "空欄のままにすると、保存済みのキーをそのまま使います。",
+    "noKey": "このサービスはキー不要",
+    "keyHint": "キー …{hint}",
+    "keySaved": "キー保存済み",
+    "keyMissing": "キーがありません",
+    "keyNotNeeded": "キー不要",
+    "test": "テスト",
+    "testOk": "接続できました。",
+    "testLineOk": "{protocol}：接続できました",
+    "testLineFailed": "{protocol}：{message}",
+    "testNoReason": "応答がありません",
+    "testFailedHint": "この方法でテストできないサービスもあります。このまま保存することもできます。",
+    "terminalUpdated": "ターミナルの {agents} も以前のアドレスとキーを使っていたため、あわせて更新しました。",
+    "billing": "課金方式",
+    "billingMetered": "従量課金",
+    "billingPlan": "定額プラン",
+    "billingUnset": "指定なし",
+    "balance": "残高 {amount}",
+    "deleteTitle": "「{name}」を削除しますか？",
+    "deleteChecking": "使用状況を確認しています…",
+    "deleteUnused": "使用しているエージェントはありません。",
+    "deleteInUse": "{count, plural, =0 {{agents} が使用中です。この接続も一緒に削除されます。} other {{agents} が使用中で、{count} 件の会話が関係しています。会話の履歴は残り、続けるときに接続を選び直します。}}",
+    "deleteSpeech": "クラウド音声認識でも使用しています。削除後は音声設定で別のプロバイダーを選んでください。",
+    "retry": "再試行",
+    "loadingProvider": "プロバイダーを読み込み中…",
+    "providerGone": "このプロバイダーは削除されています。",
+    "choose": "プロバイダー",
+    "choosePlaceholder": "選択してください",
+    "chooseExisting": "追加済み",
+    "apiKeyAgain": "サービスまたはアドレスが変わりました。こちらのキーを入力してください。"
   },
   "SkillMatrix": {
     "loading": "読み込み中…",
@@ -5480,7 +5277,7 @@
     },
     "badges": {
       "userModified": "ユーザーにより変更",
-      "needsKey": "APIキーが必要",
+      "needsKey": "API キーが必要",
       "needsSetup": "環境構築が必要な場合あり"
     },
     "actions": {
@@ -5914,7 +5711,7 @@
     "export": {
       "description": "このマシンの codeg データ（データベースとアップロードしたファイル）を 1 つのアーカイブにまとめます。",
       "includeExternal": "会話内容を含める",
-      "includeExternalHint": "各 CLI の会話履歴（Claude、Codex、Gemini など）も保存します。専用フォルダーを使うアカウントの履歴は含まれません。サイズが増えます。",
+      "includeExternalHint": "各 CLI の会話履歴（Claude、Codex、Gemini など）も保存します。専用フォルダーを使う接続の履歴は含まれません。サイズが増えます。",
       "passphrase": "パスフレーズ（任意）",
       "passphrasePlaceholder": "空欄の場合は暗号化されません",
       "passphraseConfirm": "パスフレーズの確認",
@@ -6012,7 +5809,7 @@
     "scopeExcludedTitle": "含まれないもの",
     "scopeIncluded": {
       "providers": "モデルプロバイダー（API キーを含む）",
-      "agentSettings": "エージェント設定",
+      "agentSettings": "エージェント設定（モデルプロバイダーへの接続と、その順番・ルールを含む）",
       "customAgents": "カスタムエージェント",
       "quickMessages": "クイックメッセージ",
       "taskTemplates": "タスクテンプレート",
@@ -6201,7 +5998,7 @@
     "permissionDismissed": "通知の権限が許可されませんでした。",
     "noServiceWorker": "このページにはプッシュを受け取る Service Worker がありません。再読み込みしてから、もう一度お試しください。",
     "eventsTitle": "プッシュするイベント",
-    "eventsHint": "このデバイスに通知するエージェントのイベントです。",
+    "eventsHint": "このデバイスに通知するエージェントのイベントです。接続が使えなくなり、Codeg が続け方を尋ねるときも「エージェントからの質問」に含まれます。",
     "hideContent": "通知の内容を隠す",
     "hideContentHint": "通知には何が起きたかだけを表示し、会話のタイトルやエージェントは含めません。",
     "testTitle": "テスト通知",
@@ -6335,7 +6132,7 @@
     "hideBody": "通知の本文を隠す",
     "hideBodyHint": "エージェントの出力の代わりに汎用の一文を表示します。通知センターは内容をアプリの外に保持し、会話を閉じても残ります。どのウィンドウに戻ればよいか分かるよう、タイトルにはフォルダー名が残ります。",
     "eventsTitle": "イベント",
-    "eventsHint": "邪魔してほしくないイベントをオフにします。数秒以内の同じイベントは 1 つにまとめられます。権限リクエストには計画の承認も含まれます。",
+    "eventsHint": "邪魔してほしくないイベントをオフにします。数秒以内の同じイベントは 1 つにまとめられます。権限リクエストには計画の承認も含まれます。接続が使えなくなり、Codeg が続け方を尋ねるときも「エージェントからの質問」に含まれます。",
     "eventBackgroundTask": "バックグラウンドタスク",
     "eventWorkTask": "ワークタスク",
     "nativeAppNote": "Codeg アプリでは、通知はアプリのプッシュ通知としてこのスマートフォンに届きます。ここではブラウザ通知は使いません。"
@@ -7459,7 +7256,6 @@
     "baseInstructions": "システムプロンプト（base_instructions）",
     "catalogSource": {
       "title": "モデル一覧のソース",
-      "managedBy": "プロバイダー「{name}」が管理",
       "builtin": "Codex 組み込み",
       "provider": "プロバイダーから",
       "listUrl": "一覧の URL（任意）",
@@ -7493,9 +7289,7 @@
       "templatePrefix": "{slug} のメタデータを使用",
       "templateCompat": "汎用互換テンプレート",
       "publishedTitle": "Codex が使用中",
-      "apply": "適用",
       "refreshNow": "今すぐ更新",
-      "pendingLocalChanges": "この端末の設定はまだ Codex に適用されていません。",
       "countsShort": "利用可能 {usable}/{total}",
       "checkedAt": "最終確認 {time}",
       "nextRefresh": "次回の自動更新 約 {time}",
@@ -7540,11 +7334,11 @@
         "managed_key_edited": "{key, select, model {モデル一覧の公開中はルートの model を codeg が管理します。モデル一覧の星でデフォルトを設定してください。} other {model_catalog_json は codeg が管理します。「モデル一覧のソース」で切り替えてください。}}",
         "format_changed": "プロバイダーの一覧の形式が変わりました。再取得して選び直してください。",
         "provider_not_codeg": "モデル一覧は codeg が設定するプロバイダーからのみ取得できます。",
-        "provider_not_found": "紐付けたモデルプロバイダーが存在しません。",
-        "key_source_not_allowed": "紐付けたプロバイダーの一覧は、そのプロバイダー自身のキーで取得します。",
+        "provider_not_found": "このモデルプロバイダーはもう存在しません。",
+        "key_source_not_allowed": "モデルプロバイダーの一覧は、そのプロバイダー自身のキーで取得します。",
         "config_changed": "保存中に Codex の設定が別の場所で変更されました。もう一度お試しください。",
         "database": "設定を読み込めませんでした：{message}",
-        "provider_endpoint_missing": "バインドされたモデルプロバイダーに OpenAI Responses エンドポイントがありません。"
+        "provider_endpoint_missing": "このモデルプロバイダーには OpenAI Responses のエンドポイントがありません。"
       }
     }
   },
@@ -7592,14 +7386,13 @@
       "timeout": "プロバイダーから時間内に応答がありませんでした。",
       "network": "プロバイダーに接続できません：{message}",
       "not_json": "プロバイダーの応答が JSON ではありません。",
-      "provider_not_found": "紐付けたモデルプロバイダーが存在しません。",
+      "provider_not_found": "このモデルプロバイダーはもう存在しません。",
       "not_found": "{url} にモデル一覧がありません（HTTP {status}）。",
       "unrecognized_shape": "モデル一覧ではありません。"
     },
     "claudePicker": {
       "title": "/model に追加するモデル",
-      "hint": "codeg が起動した Claude セッションにだけ表示されます。Claude が知らないモデルは控えめなコンテキストウィンドウで扱われ、引き上げ方は Claude が案内します。組織の管理設定で /model の一覧が定められている場合はそちらが優先され、設定した availableModels にないモデルは表示されません。",
-      "managedByProvider": "紐付けたモデルプロバイダーで設定します。"
+      "hint": "codeg が起動した Claude セッションにだけ表示されます。Claude が知らないモデルは控えめなコンテキストウィンドウで扱われ、引き上げ方は Claude が案内します。組織の管理設定で /model の一覧が定められている場合はそちらが優先され、設定した availableModels にないモデルは表示されません。"
     },
     "clineList": {
       "title": "Cline の一覧にあるモデル",
@@ -14225,7 +14018,7 @@
     "badgeLive": "ライブ",
     "badgeManual": "手動更新",
     "usedBy": "{agents} が使用中",
-    "boundBy": "{agents} に紐付け",
+    "boundBy": "{agents} が使用中",
     "agentSeparator": "、",
     "window": {
       "session": "5 時間",
@@ -14266,9 +14059,9 @@
     "notFetchedManual": "更新を押すと確認します。確認のたびに Google 側で上限が 1 回更新されます。",
     "naTitle": "上限情報なし",
     "na": {
-      "apiKey": "API キーまたはゲートウェイ（{var}）を使用しており、サブスクリプション上限は消費しません",
-      "providerWithoutBalance": "モデルプロバイダー「{name}」に紐付いていますが、確認済みの残高 API がありません",
-      "providerWithoutKey": "モデルプロバイダー「{name}」に紐付いていますが、キーが設定されていません",
+      "apiKey": "API キーまたは別のアドレス（{var}）を使っているため、サブスクリプションの上限はありません",
+      "providerWithoutBalance": "モデルプロバイダー「{name}」を使っていますが、残高は確認できません",
+      "providerWithoutKey": "モデルプロバイダー「{name}」を使っていますが、キーが設定されていません",
       "providerEndpointRefused": "モデルプロバイダー「{name}」の URL が HTTPS の既定ポートではないため、キーを送信しません",
       "noSource": "利用できる上限 API はまだありません",
       "unknownAuth": "Google ログインではないか、ログイン方法を読み取れません",
@@ -14278,7 +14071,7 @@
     "disabledTitle": "上限の確認はオフです",
     "disabledHint": "上限の設定でオンにすると、各エージェントのサブスクリプション上限を表示できます。",
     "openSettings": "上限の設定を開く",
-    "noneTitle": "確認できるアカウントがありません",
+    "noneTitle": "上限を確認できる接続がありません",
     "noneHint": "有効なエージェントはいずれも上限を取得できません。理由は下をご覧ください。",
     "masterTitle": "サブスクリプション上限を確認",
     "masterHint": "このマシンで各エージェントが保存しているログインを読み取り、各ベンダーに上限を問い合わせます。認証情報はこのマシンの codeg バックエンドでのみ使用し、保存もアップロードもしません。",
@@ -15198,9 +14991,11 @@
         "permission": "承認待ち",
         "question": "回答待ち",
         "plan": "計画の確認待ち",
-        "other": "対応待ち"
+        "other": "対応待ち",
+        "source": "選択待ち"
       },
-      "cancelled": "キャンセル"
+      "cancelled": "キャンセル",
+      "waiting": "自動で再開"
     },
     "filter": {
       "title": "フィルター",
@@ -15231,11 +15026,6 @@
       "emptySettings": "ページを選択",
       "emptySettingsHint": "リストからページを選ぶと、ここに開きます。"
     }
-  },
-  "MobileAgentSettings": {
-    "editOrder": "並べ替え",
-    "done": "完了",
-    "chooseAgent": "エージェントを選ぶと詳細が表示されます。"
   },
   "Onboarding": {
     "pageTitle": "ようこそ",
@@ -15294,114 +15084,9 @@
       "start": "開始"
     }
   },
-  "AgentAccounts": {
-    "title": "アカウント",
-    "description": "{agent} を複数のアカウントで使えます。サインインはアカウントごとに行い、会話は開始したときのアカウントのまま続きます。",
-    "addAccount": "アカウントを追加",
-    "listLabel": "アカウント",
-    "loading": "アカウントを読み込み中…",
-    "loadFailed": "アカウントを読み込めませんでした：{error}",
-    "modesFailed": "アカウントの追加方法を読み込めませんでした：{error}",
-    "badge": {
-      "default": "既定",
-      "off": "オフ"
-    },
-    "mode": {
-      "default": "エージェント自身のフォルダー",
-      "separateFolder": "専用フォルダー",
-      "shareHistory": "履歴を共有",
-      "preset": "プリセット"
-    },
-    "status": {
-      "checking": "確認中…",
-      "signedIn": "サインイン済み",
-      "signedOut": "未サインイン",
-      "signInUnknown": "サインイン状態は不明",
-      "disabled": "オフ",
-      "needsRepair": "共有フォルダーの修復が必要",
-      "broken": "起動できません",
-      "unavailable": "{agent} の準備がまだできていません",
-      "unknown": "状態は不明"
-    },
-    "color": {
-      "none": "色なし"
-    },
-    "fields": {
-      "name": "名前",
-      "slug": "ID",
-      "color": "色",
-      "enabled": "オン",
-      "enabledHint": "オフにしたアカウントは、新しい会話の選択肢に出ず、予備としても使われません。",
-      "backup": "予備として使う",
-      "backupHint": "別のアカウントが使用量の上限に達したとき、会話をこのアカウントで続けられます。",
-      "env": "環境変数",
-      "envHint": "1 行に 1 つずつ KEY=VALUE の形式で入力します。エージェント自身の変数に追加されます。保存すると、このアカウントの変数はすべて置き換わります。",
-      "envBadLines": "KEY=VALUE の形式ではない行があります：{lines}",
-      "envLoading": "変数を読み込み中…",
-      "envLoadFailed": "このアカウントの変数を読み込めませんでした：{error}"
-    },
-    "detail": {
-      "defaultNote": "{agent} 自身のアカウントです。フォルダー、変数、オン／オフは、このページにあるエージェントの設定に従います。ここでは予備として使うかどうかだけを選びます。"
-    },
-    "actions": {
-      "save": "保存",
-      "saveEnv": "変数を保存",
-      "signIn": "サインイン",
-      "signInAgain": "再度サインイン",
-      "repair": "共有フォルダーを修復",
-      "delete": "アカウントを削除",
-      "cancel": "キャンセル"
-    },
-    "add": {
-      "title": "{agent} アカウントを追加",
-      "description": "名前を付け、サインイン情報と履歴の保存方法を選んでから、サインインします。",
-      "namePlaceholder": "仕事用",
-      "slugHint": "ID は {id} になります。後から変更できません。",
-      "slugEmpty": "ID を入力してください。使えるのは英小文字、数字、- です。",
-      "slugInvalid": "使えるのは英小文字、数字、-（先頭は不可）だけで、40 文字以内です。",
-      "slugTaken": "この ID はすでに使われています。アカウントを削除した後も、同じ ID は再利用できません。",
-      "mode": "サインインと履歴",
-      "modeHint": {
-        "separateFolder": "サインイン、設定、履歴を、専用のフォルダーに個別に保存します。",
-        "shareHistory": "サインインだけが別です。履歴と設定は別の {agent} アカウントと共有するので、会話を互いに移動できます。",
-        "preset": "フォルダーとサインインは別のアカウントと同じで、変数だけが異なります（例：別のモデルプロバイダーを使う）。"
-      },
-      "shareWith": "共有するアカウント",
-      "presetOf": "同じフォルダーを使うアカウント",
-      "folder": "フォルダー（任意）",
-      "folderPlaceholder": "空欄の場合は新しいフォルダーを作成",
-      "folderHint": "Codeg を実行しているコンピューター上の絶対パスです。入力したとおりに使われます。既存のフォルダーの中身はそのまま残ります。",
-      "envHint": "任意。1 行に 1 つずつ KEY=VALUE の形式で入力します。{agent} 自身の変数に追加されます。",
-      "saveAndSignIn": "保存してサインイン",
-      "save": "保存"
-    },
-    "autoSwitch": {
-      "title": "使用量の上限に達したらアカウントを自動で切り替える",
-      "description": "すべてのエージェントが対象です。アカウントが使用量の上限に達すると、同じエージェントの次の予備アカウントで会話を続けます。"
-    },
-    "backups": {
-      "title": "予備アカウントの順序",
-      "description": "予備アカウントはこの順に試されます。ドラッグして変更できます。",
-      "drag": "ドラッグして並べ替え",
-      "dragAccount": "{name} をドラッグして並べ替え"
-    },
-    "delete": {
-      "title": "{name} を削除しますか？",
-      "body": "会話は既定のアカウントに移動します。移動できない会話も引き続き開けます。Codeg が作成したフォルダーからはサインイン情報が削除され、どの会話でも使われていなければ Codeg のごみ箱に移されます。自分で選んだフォルダーはそのまま残ります。",
-      "confirm": "削除"
-    },
-    "toasts": {
-      "added": "{name} を追加しました",
-      "deleted": "アカウントを削除しました",
-      "saveFailed": "変更を保存できませんでした",
-      "repairFailed": "共有フォルダーを修復できませんでした",
-      "repaired": "共有フォルダーを修復しました。妨げになっていたものは、名前に .codeg-conflict を付けて残してあります。",
-      "orderFailed": "予備アカウントの順序を保存できませんでした"
-    }
-  },
   "AgentReadiness": {
     "status": {
-      "ready": "準備完了",
+      "ready": "使用できます",
       "checking": "確認中…",
       "installing": "インストール中…",
       "installingProgress": "インストール中… {progress}%",
@@ -15463,7 +15148,16 @@
       "view": "見る",
       "dismiss": "閉じる"
     },
-    "cancelInstall": "インストールを中止"
+    "cancelInstall": "インストールを中止",
+    "connection": {
+      "none": "まだ接続がありません",
+      "signIn": "サインイン",
+      "useKey": "API キーを使う",
+      "openSettings": "設定を開く",
+      "recheck": "再確認",
+      "unsure": "{name} · サインインの状態を確認できませんでした",
+      "fromVariable": "{name} · 環境変数 {variable} から"
+    }
   },
   "AgentAuth": {
     "title": "{agent} にサインイン",
@@ -15541,11 +15235,9 @@
     },
     "records": {
       "loading": "保存された信頼を読み込み中…",
-      "loadFailed": "アカウントを読み込めませんでした：{message}",
-      "accountLoadFailed": "このアカウントの信頼の記録を読み込めませんでした：{message}",
+      "accountLoadFailed": "この接続の信頼の記録を読み込めませんでした：{message}",
       "retry": "再試行",
       "empty": "保存された信頼はまだありません。{agent} は、信頼が必要なフォルダーを初めて開くときに確認し、回答を自身の設定に保存します。",
-      "noNativeStore": "{agent} 自身は信頼の記録を保存しません。",
       "accountEmpty": "保存された信頼はありません。",
       "subjects": {
         "workspace_trust": "フォルダー",
@@ -15566,126 +15258,6 @@
         "failed": "取り消せませんでした：{message}"
       }
     }
-  },
-  "ConversationMove": {
-    "menuLabel": "別のアカウントに移動…",
-    "title": "別のアカウントに移動",
-    "intro": "「{title}」を続けるアカウントを選んでください。",
-    "untitled": "無題の会話",
-    "current": "現在のアカウント：{account}",
-    "accounts": "アカウント",
-    "noAccounts": "オンになっているアカウントはほかにありません。",
-    "checkAgain": "再確認",
-    "cancel": "キャンセル",
-    "move": "移動",
-    "stopAndMove": "バックグラウンド作業を停止して移動",
-    "withdraws": "{count, plural, other {移動すると、未回答のリクエスト # 件が取り下げられます。}}",
-    "pickAgain": "この会話は {account} に移動できなくなりました。別のアカウントを選んでください。",
-    "background": {
-      "stops": "バックグラウンドで実行中の作業は停止されます：{tasks}"
-    },
-    "plan": {
-      "gone": "このアカウントは使えなくなりました。",
-      "checking": "確認中…",
-      "resume_in_group": "履歴はすべて引き継がれます。",
-      "transplant": "履歴はすべて、コピーとして引き継がれます。",
-      "unknown": "履歴がどこまで引き継がれるかを確認できませんでした。"
-    },
-    "handoff": {
-      "provider_mismatch": "このアカウントは別のプロバイダーを使うため、この会話の要約を付けて新しいセッションを始めます。",
-      "destination_differs": "このアカウントには内容の異なる履歴のコピーがすでにあるため、この会話の要約を付けて新しいセッションを始めます。",
-      "history_unreadable": "このアカウントでは履歴を読み取れないため、この会話の要約を付けて新しいセッションを始めます。",
-      "other": "この会話の要約を付けて新しいセッションを始めます。"
-    },
-    "refusal": {
-      "target_not_ready": "このアカウントはまだ準備ができていません。エージェントの設定で確認してください。",
-      "different_kind": "このアカウントは別のエージェントのものです。",
-      "codeg_transcript": "このエージェントの会話は、アカウント間で移動できません。",
-      "same_instance": "この会話はすでにこのアカウントにあります。",
-      "other": "この会話はこのアカウントに移動できません。"
-    },
-    "ineligible": {
-      "turn_running": "エージェントがまだ作業中です。先に停止するか、完了を待ってください。",
-      "pending_requests": "エージェントがあなたの回答を待っています。先に回答してください。",
-      "background_work": "バックグラウンドで作業がまだ実行中です：{tasks}",
-      "delegated_child": "この会話は別の会話から開始されたため、元のアカウントから移動できません。",
-      "pinned": "この会話は、現在のアカウントに留まるよう設定されています。",
-      "archived": "この会話は削除されています。",
-      "other": "この会話は今は移動できません。"
-    },
-    "stay": {
-      "hint": "{account} が使用量の上限に達しても、この会話は別のアカウントに切り替わりません。自分で移動すると、この設定はオフになります。",
-      "failed": "この設定を読み取れないか、変更できませんでした：{message}"
-    },
-    "error": {
-      "stale": "その間に会話が進みました。もう一度お試しください。",
-      "failed": "移動できませんでした：{message}"
-    },
-    "toast": {
-      "moved": "会話を {account} に移動しました",
-      "pending": "次のメッセージから {account} で続行します",
-      "stopped": "停止しました：{tasks}",
-      "withdrawn": "{count, plural, other {# 件のリクエストを取り下げました}}"
-    }
-  },
-  "UsageLimitRelay": {
-    "cardLabel": "使用量の上限",
-    "hit": {
-      "five_hour": "{account} が 5 時間の上限に達しました",
-      "weekly": "{account} が週間の上限に達しました",
-      "monthly": "{account} が月間の上限に達しました",
-      "other": "{account} が使用量の上限に達しました",
-      "credits": "{account} のクレジットがなくなりました",
-      "not_entitled": "{account} のプランではこの機能を利用できません"
-    },
-    "hitModel": {
-      "five_hour": "{account} が {model} の 5 時間の上限に達しました",
-      "weekly": "{account} が {model} の週間の上限に達しました",
-      "monthly": "{account} が {model} の月間の上限に達しました",
-      "other": "{account} が {model} の使用量の上限に達しました",
-      "credits": "{account} の {model} 用クレジットがなくなりました",
-      "not_entitled": "{account} のプランでは {model} を利用できません"
-    },
-    "hitResets": "{hit}（{time} にリセット）",
-    "switchAndContinue": "{account} に切り替えて続行",
-    "continuing": "アカウントを切り替えています…",
-    "otherAccounts": "別のアカウント…",
-    "stay": "このアカウントのまま続ける",
-    "noneReady": "今この会話を引き受けられるアカウントは、ほかにありません。",
-    "gone": "その後に会話が進んだため、このターンをここから続けることはできません。",
-    "pending": "次のメッセージから、この会話の要約を付けて {account} で続行します。",
-    "switched": "{hit}。この会話は {to} で続行します。",
-    "switchedModel": "{hit}。この会話は {to} の {model} で続行します。",
-    "notSwitched": {
-      "allExhaustedReset": "アカウントを切り替えませんでした：すべてのアカウントが使用量の上限に達しています。最も早いリセットは {time} です。",
-      "noModelNamed": "アカウントを切り替えませんでした：{model} を使えるアカウントがほかにありません。",
-      "maxTriesCount": "それ以上アカウントを切り替えませんでした：{tries} 回試して停止しました。",
-      "moveFailedError": "アカウントを切り替えませんでした：移動に失敗しました：{error}",
-      "reason": {
-        "no_backup": "アカウントを切り替えませんでした：予備に設定されたアカウントがほかにありません。",
-        "all_exhausted": "アカウントを切り替えませんでした：すべてのアカウントが使用量の上限に達しています。",
-        "sign_in_needed": "アカウントを切り替えませんでした：もう一方のアカウントはサインインが必要です。",
-        "no_model": "アカウントを切り替えませんでした：このモデルを使えるアカウントがほかにありません。",
-        "max_tries": "それ以上アカウントを切り替えませんでした：試行回数が多すぎます。",
-        "move_failed": "アカウントを切り替えませんでした：別のアカウントへの移動に失敗しました。",
-        "pinned": "アカウントを切り替えませんでした：この会話は、現在のアカウントに留まるよう設定されています。",
-        "archived": "アカウントを切り替えませんでした：この会話は削除されています。",
-        "unconfirmed": "アカウントを切り替えませんでした：直前のメッセージがエージェントに届いたかどうかを確認できません。同じメッセージが二重に送信されることはありません。",
-        "other": "アカウントを切り替えませんでした：問題が発生しました。"
-      }
-    },
-    "moving": "この会話を {to} に移動しています…",
-    "parked": "{hit}。リセットを待っています。",
-    "parkedUntil": "{hit}。{time} のリセットを待っています。",
-    "historyUnreadable": {
-      "text": "{account} ではこの会話の履歴を読み取れません。会話の要約を付けてこのアカウントで新しいセッションを始めるか、会話を別のアカウントに移動してください。",
-      "freshReady": "{account} ではこの会話の履歴を読み取れません。このアカウントに新しいセッションを用意しました。メッセージを再送信すると、この会話の要約を付けて始まります。",
-      "startFresh": "ここで新しいセッションを始める",
-      "starting": "新しいセッションを始めています…",
-      "ready": "ここに新しいセッションを用意しました。次のメッセージと、この会話の要約から始まります。",
-      "gone": "その後に会話が進んだため、ここから新しいセッションを始めることはできません。"
-    },
-    "dontWait": "待たない"
   },
   "AgentRequests": {
     "decline": "拒否",
@@ -15822,19 +15394,7 @@
       "lastInstallLog": "前回のインストールログ"
     }
   },
-  "AgentInstancePicker": {
-    "label": "アカウント",
-    "hint": "このエージェントを実行するアカウントです。",
-    "removed": "削除されたアカウント"
-  },
   "ChatTranscript": {
-    "instance": "{agent}（{slug}）",
-    "segmentBoundary": {
-      "manual": "{from} から {to} に移動しました",
-      "usageLimit": "{from} が使用量の上限に達しました。{to} で続行しました",
-      "instanceRemoved": "{from} が削除されました。{to} で続行しました",
-      "fresh": "{to} で新しいセッションを始めました（これまでの会話の要約付き）"
-    },
     "continuation": "止まったところから続行しています",
     "notice": {
       "requests_withdrawn": "{count, plural, other {# 件のリクエストを取り下げました}}",
@@ -15843,7 +15403,30 @@
       "background_work_stopped": "バックグラウンド作業を停止しました：{tasks}",
       "folder_config_skipped": "{path} のフォルダー設定をスキップしました",
       "shared_folder_repaired": "共有フォルダーを修復しました：{moved}",
-      "request_declined": "{agent} がこのバージョンの Codeg では対応していない操作（{name}）を求めたため、拒否しました。Codeg を更新すると解決する場合があります。"
+      "request_declined": "{agent} がこのバージョンの Codeg では対応していない操作（{name}）を求めたため、拒否しました。Codeg を更新すると解決する場合があります。",
+      "not_switched": "{name} に切り替えられなかったため、会話は元の接続のままです: {error}"
+    },
+    "segmentBoundary": {
+      "now": "<to>{name}</to> に切り替えました",
+      "switched": "{why}。<to>{name}</to> に切り替えました",
+      "wentBack": "<to>{name}</to> がまた使えるようになったため、元に戻しました",
+      "sourceChanged": "<to>{name}</to> のアカウントまたはプロバイダーが変わりました",
+      "historyRefused": "<to>{name}</to> は以前のセッションを読み込めませんでした",
+      "billing": "（{billing}）",
+      "out": {
+        "five_hour": "{name} の 5 時間枠を使い切りました",
+        "weekly": "{name} の週間枠を使い切りました",
+        "monthly": "{name} の月間枠を使い切りました",
+        "usage_limit": "{name} の利用枠を使い切りました",
+        "no_balance": "{name} の残高が足りませんでした",
+        "signed_out": "{name} のサインインが無効になりました",
+        "key_refused": "{name} がキーを受け付けませんでした",
+        "service_down": "{name} に接続できませんでした",
+        "turned_off": "{name} がオフになりました",
+        "removed": "{name} が削除されました",
+        "not_in_this_folder": "このフォルダーでは {name} を使いません",
+        "other": "{name} を使えませんでした"
+      }
     }
   },
   "Voice": {
@@ -16072,5 +15655,493 @@
       "took": "{seconds} 秒",
       "nothing": "何も認識されませんでした。"
     }
+  },
+  "Sources": {
+    "label": {
+      "own": "エージェント自身の設定",
+      "key": "API キー …{hint}",
+      "login": "{agent} アカウント",
+      "anyKey": "API キー"
+    },
+    "status": {
+      "ready": "使用できます",
+      "off": "オフ",
+      "signed_out": "サインインが必要です",
+      "no_key": "キーがありません",
+      "used_up": "使い切りました",
+      "used_up_until": "使い切りました。{time} にリセット",
+      "needs_repair": "共有フォルダーの修復が必要です",
+      "checking": "確認中…",
+      "unknown": "サインインの状態を確認できませんでした",
+      "no_address": "プロバイダーに、このエージェントが使えるアドレスがありません"
+    },
+    "picker": {
+      "label": "接続",
+      "hint": "いつも同じ接続を使うか、エージェントのルールに従って自動で選びます。",
+      "automatic": "自動",
+      "off": "オフ",
+      "removed": "削除済み"
+    },
+    "color": {
+      "none": "色なし"
+    }
+  },
+  "SourceSettings": {
+    "title": "接続",
+    "description": "{agent} がどの利用枠で動くか",
+    "addButton": "接続を追加",
+    "loading": "接続を読み込み中…",
+    "loadFailed": "接続を読み込めませんでした：{error}",
+    "empty": {
+      "title": "{agent} にはまだ接続がありません",
+      "hint": "1 つ選べばすぐに始められます。",
+      "hintKept": "1 つ選べばすぐに始められます。これまでの会話はすべて残っていて、接続すれば続けられます。"
+    },
+    "upgrade": {
+      "moved": "アカウント、カスタムエンドポイント、モデルプロバイダーは「接続」にまとまりました。",
+      "same": "これまで使っていた {from} は引き継がれ、使い方は変わりません。",
+      "renamed": "これまで使っていた {from} は「{to}」として引き継がれ、使い方は変わりません。",
+      "seen": "了解"
+    },
+    "row": {
+      "drag": "ドラッグして並べ替え",
+      "dragOne": "{name} を移動：ドラッグ、または上下キー",
+      "inTerminal": "ターミナルと共通",
+      "autoUse": "自動で使う",
+      "autoUseHint": "オフにすると、選んだときだけ使われます",
+      "autoUseOne": "{name} を自動で使う"
+    },
+    "actions": {
+      "repair": "修復",
+      "signIn": "サインイン",
+      "recheck": "再確認"
+    },
+    "line": {
+      "windowLeft": "{window} 残り {percent}%",
+      "metered": "従量課金",
+      "plan": "定額プラン",
+      "balance": "残高 {amount}"
+    },
+    "preview": {
+      "starts": "新しい会話で使うもの：<b>{name}</b><mut>（{why}）</mut>",
+      "asks": "{names} は「自動で使う」がオフです。新しい会話を始めるときに選べます。",
+      "separator": "、",
+      "all_off": "すべてオフになっています。どれかをオンにすると会話を始められます。",
+      "none": "今使えるものがありません。新しい会話を始めるときに選べます。",
+      "why": {
+        "only": "これだけです",
+        "in_order": "リストで最初に使えるもの",
+        "last_used": "前回使ったもの",
+        "most_left": "残りが最も多い",
+        "soonest_reset": "リセットが最も早い",
+        "take_turns": "新しい会話に最も長く使われていないもの"
+      },
+      "usedUp": "使い切ったら：{then}",
+      "noMoney": "残高を使い切ったら：{then}",
+      "then": {
+        "switch": "自動で {name} に切り替え",
+        "ask": "{name} に切り替えるか確認",
+        "wait": "リセットを待って自動で再開",
+        "waitUntil": "{time} のリセットを待って自動で再開",
+        "nothing_else": "切り替え先がありません",
+        "no_reset": "どうするか確認",
+        "stop": "停止"
+      }
+    },
+    "rules": {
+      "newSession": "新しい会話で使うもの",
+      "noQuota": "残りの利用枠を読み取れる接続がないため、残量やリセット時刻では選べません。",
+      "new_session": {
+        "in_order": "順番に、最初に使えるもの",
+        "last_used": "前回使ったもの",
+        "most_left": "残りが多いもの",
+        "soonest_reset": "リセットが近いもの",
+        "take_turns": "交代で"
+      },
+      "whenOut": "途中で使えなくなったら",
+      "whenOutHint": "利用枠や残高の不足、サインインの期限切れ、サービスの停止が含まれます。",
+      "when_out": {
+        "ask": "先に確認する",
+        "switch_in_order": "自動で切り替え（順番に）",
+        "switch_most_left": "自動で切り替え（残りが多い順）",
+        "wait_for_reset": "リセットを待って続ける",
+        "stop": "停止する"
+      },
+      "onceBack": "元の接続が使えるようになったら",
+      "once_back": {
+        "stay": "今の接続のまま",
+        "go_back": "次のメッセージで戻す"
+      },
+      "background": "サブエージェントとバックグラウンド作業",
+      "backgroundAsNew": "新しい会話と同じ",
+      "backgroundAsParent": "親の会話と同じ",
+      "backgroundFixed": "常に {name}",
+      "keepForMe": "自分用に残す",
+      "keepForMeHint": "残りがこれを下回ると、バックグラウンド作業はその接続を使いません。",
+      "noQuotaKeep": "残りの利用枠を読み取れる接続がないため、設定できません。",
+      "keepNothing": "残さない",
+      "backgroundFixedOff": "常に {name}（オフ）"
+    },
+    "model": {
+      "search": "検索、またはモデル ID を入力",
+      "use": "「{model}」を使う",
+      "reading": "モデルを読み込み中…",
+      "readFailed": "モデルを読み込めませんでした：{error}"
+    },
+    "ways": {
+      "found": "{name} を使う",
+      "foundInVariable": "環境変数 {variable} に設定済み。そのまま使えます",
+      "foundKey": "ターミナルで設定済み。そのまま使えます",
+      "foundLogin": "ターミナルでサインイン済み。そのまま使えます",
+      "login": "{agent} にサインイン",
+      "loginAnother": "別のアカウントにサインイン",
+      "loginHint": "{agent} のプランの利用枠を使います",
+      "provider": {
+        "title": "API キーを使う",
+        "hint": "Zhipu、DeepSeek、OpenRouter、または自分のアドレス",
+        "hintBeside": "登録済みのモデルプロバイダー、または新規"
+      },
+      "vendor_key": {
+        "title": "API キーを使う",
+        "hint": "{agent} が発行したキー"
+      },
+      "built_in": {
+        "title": "{agent} 自身のプロバイダーを使う",
+        "hint": "{agent} で接続済みのものから選びます"
+      }
+    },
+    "key": {
+      "key": "API キー",
+      "keep": "{key} · 空欄ならそのまま",
+      "region": {
+        "title": "リージョン",
+        "unset": "国際版",
+        "internal": "中国版",
+        "ioa": "iOA"
+      },
+      "address": "サービスのアドレス（任意）",
+      "add": "追加"
+    },
+    "login": {
+      "name": "名前",
+      "namePlaceholder": "任意。空欄ならアカウント名になります",
+      "inBrowser": "「サインイン」を押したら、ブラウザーで完了します。スマートフォンや別のコンピューターでは、リンクとコードが表示されます。",
+      "inTerminal": "「サインイン」を押すと、ここにターミナルが開き、サインインのコマンドが実行されます。",
+      "alsoTerminal": "ターミナルの {agent} も一緒にサインインされます。",
+      "nothingLeft": "途中で閉じても、何も残りません。",
+      "advanced": "詳細オプション",
+      "history": "会話の履歴",
+      "historyOwn": "専用の履歴",
+      "historyShared": "{name} と共有",
+      "folder": "フォルダー",
+      "folderPlaceholder": "空欄の場合は新しいフォルダーを作成",
+      "signIn": "サインイン"
+    },
+    "provider": {
+      "loading": "モデルプロバイダーを読み込み中…",
+      "kept": "モデルプロバイダーとして保存されます。あとから「モデルプロバイダー」で変更できます。",
+      "model": "モデル",
+      "modelNeeded": "ここには {agent} 自身のモデルがないため、使うモデルを選んでください。",
+      "modelOptional": "空欄にすると、{agent} は自身のモデルを使います。",
+      "alsoFor": "ほかにも使うエージェント",
+      "add": "追加",
+      "modelUnread": "モデルを自分で入力するか、空欄のまま続けられます。"
+    },
+    "builtIn": {
+      "loading": "{agent} のプロバイダーを確認中…",
+      "none": "{agent} に接続済みのほかのプロバイダーはありません。",
+      "slow": "30 秒ほどかかることがあります。",
+      "retry": "再試行"
+    },
+    "add": {
+      "title": "{agent} を何で動かしますか？",
+      "back": "戻る",
+      "cancel": "キャンセル",
+      "ready": "接続しました。すぐに使えます",
+      "added": "「{name}」を追加しました",
+      "checking": "サインインの状態を確認中…",
+      "unsureTitle": "サインインは完了しましたか？",
+      "unsureHint": "サインインの状態を確認できませんでした。サインインが済んでいるなら、残してください。",
+      "unsureDrop": "追加しない",
+      "unsureKeep": "残す",
+      "sameTitle": "「{name}」と同じアカウントです",
+      "sameHint": "すでにリストにあります。もう 1 つ追加する意味があるのは、アカウントに複数のプランがある場合だけです。",
+      "sameKeep": "それでも追加",
+      "sameDrop": "重ねて追加しない",
+      "done": "完了",
+      "questionTitle": "「{name}」を追加しました",
+      "question": "ほかの接続が使えないとき、自動でこれを使ってもよいですか？",
+      "questionModel": "ほかの接続が使えないとき、自動でこれ（{model}）を使ってもよいですか？",
+      "questionHint": "新しい会話とバックグラウンド作業にも適用されます。あとからリストで変更できます。",
+      "askMe": "毎回確認する",
+      "yes": "はい",
+      "setToSwitch": "設定しました：使えなくなったら順番に自動で切り替えます",
+      "questionFor": "もう一方の接続が使えないとき、自動でこれを使ってもよいですか？次のエージェントの 2 つ目の接続になりました：",
+      "questionForHint": "新しい会話とバックグラウンド作業にも適用されます。あとから各エージェントのページで変更できます。"
+    },
+    "remove": {
+      "title": "「{name}」を削除しますか？",
+      "checking": "使用箇所を確認中…",
+      "conversations": "これを使っている {count} 件の会話はすべて残ります。続けるときに別の接続を選びます。",
+      "terminalStays": "ターミナルのサインインと設定はそのままです。",
+      "providerStays": "モデルプロバイダー自体は残ります。",
+      "builtInStays": "{agent} 側の接続はそのまま残ります。",
+      "sharedBy": "{names} がこのフォルダーを使っているため、フォルダーとサインインは残ります。",
+      "fixed": "これに固定されているもの（削除後はルールに従って選びます）：{names}",
+      "last": "これが最後の 1 つです。",
+      "lastHint": "削除すると {agent} は新しい会話を始められず、{agent} を使うオートメーションは停止して通知します。",
+      "signOut": "アカウントからもサインアウトする",
+      "cancel": "キャンセル",
+      "confirm": "削除",
+      "done": "「{name}」を削除しました",
+      "ownToo": "ターミナルでも同じものを使っているため、{agent} 自身の設定も一緒に一覧から外れます。",
+      "retry": "再試行"
+    },
+    "detail": {
+      "ownNote": "ターミナルと同じ設定です。ターミナル（または cc-switch）でアカウントやアドレスを変えると、これも変わります。",
+      "name": "名前",
+      "color": "色",
+      "save": "保存",
+      "edit": "編集",
+      "foundIn": "読み取り元",
+      "variable": "環境変数",
+      "signIn": "サインイン",
+      "signInTitle": "サインイン",
+      "signedIn": "サインイン済み",
+      "signedInAs": "{account} でサインイン済み",
+      "signedOut": "サインインしていないか、期限が切れています",
+      "signInUnknown": "サインインの状態を確認できませんでした。そのまま試せます。",
+      "signInChecking": "確認中…",
+      "signInAgain": "再度サインイン",
+      "recheck": "再確認",
+      "signOut": "サインアウト",
+      "quota": "利用枠",
+      "provider": "モデルプロバイダー",
+      "editProvider": "プロバイダーを編集",
+      "format": "メッセージ形式",
+      "modelTable": "モデルの割り当て",
+      "modelTableEmpty": "エージェント自身のモデルを使います",
+      "defaultModel": "新しい会話の既定モデル",
+      "followAgent": "エージェントの既定",
+      "fallbackModel": "同じモデルがないとき使うもの",
+      "fallbackModelHint": "会話が自動でこの接続に切り替わるときに使います。",
+      "noFallback": "これには切り替えない",
+      "ownModelsHint": "{agent} が自身の設定で使うモデル",
+      "otherWays": "その他の方法",
+      "otherWaysHint": "{agent} 自身の設定に保存されます",
+      "advanced": "詳細",
+      "folder": "フォルダー",
+      "id": "ID",
+      "env": "環境変数",
+      "envHint": "1 行に 1 つずつ NAME=value の形式で入力します。エージェント自身の変数に追加されます。",
+      "envLoading": "変数を読み込み中…",
+      "envLoadFailed": "保存済みの内容を読み込めませんでした：{error}",
+      "envBadLines": "NAME=value の形式ではない行があります：{lines}",
+      "saveAsProvider": "モデルプロバイダーとして保存",
+      "repair": "共有フォルダーを修復",
+      "turnOff": "オフにする",
+      "turnOn": "オンにする",
+      "remove": "削除",
+      "useInTerminal": "ターミナルでも使う"
+    },
+    "models": {
+      "title": "モデルの割り当て",
+      "description": "「{name}」のどのモデルを何に使うか。空欄はエージェントに任せます。",
+      "model": "モデル",
+      "save": "保存",
+      "cancel": "キャンセル"
+    },
+    "toasts": {
+      "addFailed": "追加できませんでした",
+      "saveFailed": "変更を保存できませんでした",
+      "orderFailed": "順序を保存できませんでした",
+      "recheckFailed": "サインインの状態を確認できませんでした",
+      "signOutFailed": "サインアウトできませんでした",
+      "repairFailed": "共有フォルダーを修復できませんでした",
+      "repaired": "共有フォルダーを修復しました。妨げになっていたものは、名前に .codeg-conflict を付けて残してあります。",
+      "savedAsProvider": "「モデルプロバイダー」に保存しました。ほかのエージェントでも使えます。この接続は変わりません"
+    },
+    "terminal": {
+      "title": "ターミナルでも「{name}」を使いますか？",
+      "checking": "ターミナルが何を使っているか確認しています…",
+      "fromTo": "ターミナルが今使っているもの：{from}。これを {to} に変えます。",
+      "to": "ターミナルは {to} を使うようになります。",
+      "written": "アドレス、キー、モデルを次のファイルに書き込みます：",
+      "takenOut": "サインインしたアカウントを使うため、次のファイルからアドレスとキーを取り除きます：",
+      "copies": "これより優先される設定も取り除き、ほかの内容はそのままです。変更前のコピーを Codeg が残します。",
+      "ownLeaves": "以後はターミナルでもこの接続を使うため、「{name}」は一覧から外れます。",
+      "keep": {
+        "as_provider": "残しておきたい場合は、先にモデルプロバイダーとして保存してください。",
+        "add_again": "サインインはそのままなので、あとから「{add}」で戻せます。"
+      },
+      "once": "変更はこの一度だけです。元に戻すときは、別の接続で同じ操作をしてください。",
+      "cancel": "キャンセル",
+      "retry": "再試行",
+      "done": "ターミナルでも「{name}」を使うようになりました"
+    }
+  },
+  "SourceMenu": {
+    "left": "残り {percent}%",
+    "carried": {
+      "native": "同じセッションを続ける",
+      "full": "会話全体を引き継ぐ",
+      "recent": "最近の内容だけ引き継ぐ"
+    },
+    "switchModel": "{model} に変更",
+    "askModel": "モデルを選びます",
+    "fromNext": "次のメッセージから",
+    "keep": "使用中。クリックするとこのまま続けます",
+    "stays": "この会話では自動で切り替えない",
+    "staysFailed": "変更できませんでした",
+    "manage": "接続を管理…",
+    "unread": "切り替え後の続け方を確認できませんでした：{error}",
+    "out": {
+      "no_balance": "残高不足",
+      "key_refused": "キーが無効です",
+      "service_down": "現在つながりません",
+      "not_in_this_folder": "このフォルダーでは使いません",
+      "other": "現在は使えません"
+    },
+    "why": {
+      "in_order": "リストの順番で Codeg が選びました",
+      "last_used": "前回使ったものを Codeg が選びました",
+      "most_left": "残りが最も多いものを Codeg が選びました",
+      "soonest_reset": "最も早くリセットされるものを Codeg が選びました",
+      "take_turns": "Codeg が順番に使っています",
+      "fixed": "常にこれを使う設定です",
+      "as_parent": "開始元の会話と同じです",
+      "switched": "{from} が使えなくなり、Codeg が切り替えました",
+      "went_back": "また使えるようになり、Codeg が戻しました"
+    },
+    "switching": "{name} に切り替え中…",
+    "failed": "{name} に切り替えられませんでした",
+    "model": {
+      "title": "{name} で使うモデルは？",
+      "description": "この会話のモデルはここにはありません。選んだモデルは {name} に保存され、次回からは聞きません。"
+    },
+    "busy": {
+      "title": "バックグラウンドの作業を停止しますか？",
+      "description": "{name} に切り替えると、実行中の作業が停止します：{tasks}",
+      "stop": "停止して切り替える",
+      "cancel": "キャンセル"
+    }
+  },
+  "StopCard": {
+    "limit": {
+      "five_hour": "{name} の 5 時間枠を使い切りました",
+      "weekly": "{name} の週間枠を使い切りました",
+      "monthly": "{name} の月間枠を使い切りました",
+      "model": "{name} の {model} の枠を使い切りました",
+      "any": "{name} の利用枠を使い切りました"
+    },
+    "title": {
+      "no_balance": "{name} の残高が足りません",
+      "signed_out": "{name} に再度サインインが必要です",
+      "key_refused": "{name} がこのキーを受け付けません",
+      "service_down": "{name} に今は接続できません",
+      "removed": "この会話で使っていた「{name}」は削除されました",
+      "turned_off": "この会話で使っている「{name}」はオフです",
+      "not_in_this_folder": "このフォルダーでは「{name}」を使いません",
+      "other": "{name} は今使えません"
+    },
+    "detail": {
+      "resets": "{time} にリセット、あと {left}",
+      "over": "もうリセットされているはずです",
+      "tasksFirst": "切り替える前に、実行中のバックグラウンドタスク {count} 件の完了を待ちます"
+    },
+    "left": {
+      "days": "{days} 日",
+      "hoursMinutes": "{hours} 時間 {minutes} 分",
+      "hours": "{hours} 時間",
+      "minutes": "{minutes} 分"
+    },
+    "switch": {
+      "plain": "{name} に切り替えて続ける",
+      "model": "{name} に切り替えて続ける（{model}）",
+      "all": "{count} 件の会話を {name} に切り替えて続ける",
+      "allPaid": "{count} 件の会話を {name} に切り替えて続ける（従量課金）"
+    },
+    "use": {
+      "plain": "{name} で続ける",
+      "model": "{name} で続ける（{model}）"
+    },
+    "wait": "{time} まで待って自動で続ける",
+    "retry": "もう一度試す",
+    "toppedUp": "チャージしたので、もう一度試す",
+    "signIn": "再度サインイン",
+    "changeKey": "キーを変更",
+    "turnOn": "もう一度オンにする",
+    "folder": "このフォルダーで使うものを選ぶ",
+    "other": "その他",
+    "add": "接続を追加",
+    "dismiss": "続けない",
+    "alsoOthers": "ここで止まっているほかの {count} 件の会話も同じようにする",
+    "remember": "今後もこうする",
+    "waiting": {
+      "title": "{time} に自動で続けます",
+      "hint": "Codeg を閉じてもスリープしても失われません",
+      "checking": "続けられるか確認中…",
+      "cancel": "キャンセル"
+    },
+    "instead": {
+      "plain": "代わりに {name} を使う",
+      "model": "代わりに {name} を使う（{model}）",
+      "any": "別の接続を使う"
+    },
+    "taken": {
+      "goingOn": "続けています…",
+      "working": "少々お待ちください…",
+      "switching": "{name} に切り替えています…",
+      "afterTasks": "バックグラウンドタスク {count} 件が終わったら {name} に切り替えます",
+      "now": "今すぐ切り替えて停止する"
+    },
+    "saved": {
+      "wait": "保存しました：今後は使い切ったらリセットを待って続けます",
+      "switch": "保存しました：今後は使い切ったら自動で切り替えます",
+      "switchAuto": "保存しました：今後は使い切ったら自動で切り替えます。{name} の自動使用もオンにしました"
+    },
+    "others": {
+      "switched": "ほかの {count} 件の会話も {name} に切り替えました",
+      "waiting": "ほかの {count} 件の会話もリセットを待って続けます",
+      "goingOn": "ほかの {count} 件の会話も続けています",
+      "left": "ほかの {count} 件の会話は続けられませんでした。開くと理由がわかります"
+    },
+    "answeredElsewhere": "ほかの場所ですでに対応済みです",
+    "key": {
+      "title": "{name} のキーを変更",
+      "hint": "今のキーを置き換え、保存すると会話が続きます。",
+      "cancel": "キャンセル",
+      "save": "保存して続ける"
+    },
+    "notice": {
+      "named": "{what}。続け方を選んでください",
+      "hidden": "会話が止まっています。続け方を選んでください"
+    }
+  },
+  "SourceNeeded": {
+    "none": "{agent} にはまだ接続がありません",
+    "gone": {
+      "removed": "「{name}」は削除されました",
+      "turned_off": "「{name}」はオフです",
+      "not_in_this_folder": "このフォルダーでは「{name}」を使いません",
+      "other": "「{name}」は今使えません"
+    },
+    "ask": "{name} は自動では使われません",
+    "askWhich": "どれも自動では使われません。どれを使いますか？",
+    "useOnce": "今回だけ使う",
+    "useAlways": "今後も使う",
+    "allOff": "{agent} の接続はすべてオフです",
+    "turnOnAgain": "{name} をもう一度オンにする",
+    "signedOut": "{agent} に再度サインインが必要です",
+    "signInTo": "{name} にサインイン",
+    "allOut": "{agent} の接続はすべて使い切っています",
+    "allOutUntil": "最初に戻るのは {name}：{time}",
+    "useAnyway": "それでも {name} を使う",
+    "notInThisFolder": "このフォルダーで使える {agent} の接続がありません",
+    "unusable": "{agent} に今使える接続がありません",
+    "manage": "接続を管理",
+    "thenSent": "決まりしだい、このメッセージは自動で送信されます",
+    "sending": "接続できました。エージェントの準備ができしだい送信します",
+    "dontSend": "送信しない"
   }
 }

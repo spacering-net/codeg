@@ -9,7 +9,7 @@ use sea_orm::{
 
 use crate::db::entities::conversation::ConversationKind;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
-use crate::db::entities::{automation_run, conversation, folder, work_task};
+use crate::db::entities::{automation_run, conversation, conversation_stop, folder, work_task};
 use crate::db::error::DbError;
 use crate::db::service::conversation_tag_service;
 use crate::db::service::import_service::ImportRules;
@@ -336,6 +336,24 @@ pub async fn insert_ask(
     Ok(row)
 }
 
+/// The source of a conversation that has no session yet: its first one starts
+/// there.
+pub async fn set_first_instance(
+    conn: &DatabaseConnection,
+    id: i32,
+    instance: &AgentInstanceId,
+) -> Result<(), DbError> {
+    use sea_orm::sea_query::Expr;
+    let named = (!instance.is_default()).then(|| instance.to_string());
+    conversation::Entity::update_many()
+        .col_expr(conversation::Column::AgentInstance, Expr::value(named))
+        .filter(conversation::Column::Id.eq(id))
+        .filter(conversation::Column::ExternalId.is_null())
+        .exec(conn)
+        .await?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn create_inner(
     conn: &DatabaseConnection,
@@ -559,7 +577,8 @@ const CUT_OFF_OFFER: chrono::Duration = chrono::Duration::days(7);
 
 /// The conversations whose cut-off turn is the user's to continue. An
 /// assistant's, a delegated child, a `codeg-cli` run, a work-board task's and
-/// an automation's have their own way back, or none.
+/// an automation's have their own way back, or none. So does one that stopped
+/// because its source can't be used: it waits for that, or asks what to do.
 fn may_be_continued() -> Condition {
     use sea_orm::sea_query::Query;
     let tasks = Query::select()
@@ -572,6 +591,10 @@ fn may_be_continued() -> Condition {
         .from(automation_run::Entity)
         .and_where(automation_run::Column::ConversationId.is_not_null())
         .to_owned();
+    let stops = Query::select()
+        .column(conversation_stop::Column::ConversationId)
+        .from(conversation_stop::Entity)
+        .to_owned();
     Condition::all()
         .add(conversation::Column::DeletedAt.is_null())
         .add(conversation::Column::Kind.is_in([
@@ -582,6 +605,7 @@ fn may_be_continued() -> Condition {
         .add(conversation::Column::Source.is_null())
         .add(conversation::Column::Id.not_in_subquery(tasks))
         .add(conversation::Column::Id.not_in_subquery(automations))
+        .add(conversation::Column::Id.not_in_subquery(stops))
 }
 
 /// Mark a conversation whose open turn a quit is about to cut off, if it is
@@ -5959,8 +5983,10 @@ mod tests {
 
     /// One running conversation of every kind that never offers to continue.
     async fn not_the_users(db: &crate::db::AppDatabase, folder: i32) -> Vec<(&'static str, i32)> {
+        use crate::db::service::conversation_stop_service::{self, NewStop, StopState};
         use crate::db::service::{automation_service, work_task_service};
         use crate::db::test_helpers::seed_conversation;
+        use codeg_protocol::agent::OutReason;
         use sea_orm::sea_query::Expr;
 
         let conn = &db.conn;
@@ -6053,6 +6079,23 @@ mod tests {
         set_source(conn, cli_run, conversation::SOURCE_CLI)
             .await
             .expect("cli run");
+        let stopped = seed_conversation(db, folder, AgentType::Codex).await;
+        let stop = NewStop {
+            conversation_id: stopped,
+            attempt_id: "turn/1".to_owned(),
+            instance: AgentInstanceId::default_for(AgentType::Codex),
+            reason: OutReason::UsageLimit,
+            until: None,
+            state: StopState::Asking,
+            failure: None,
+            input: None,
+            evidence: None,
+            owner: None,
+            unattended: false,
+        };
+        conversation_stop_service::put(conn, stop)
+            .await
+            .expect("stopped");
         vec![
             ("board task", on_the_board),
             ("automation", scheduled),
@@ -6061,11 +6104,12 @@ mod tests {
             ("an assistant's check", check),
             ("child", child),
             ("cli run", cli_run),
+            ("stopped on its source", stopped),
         ]
     }
 
     #[tokio::test]
-    async fn a_board_task_an_assistant_and_a_child_are_never_marked() {
+    async fn a_board_task_an_assistant_a_child_and_a_stop_are_never_marked() {
         let db = fresh_in_memory_db().await;
         let folder = seed_folder(&db, "/tmp/codeg-cut-off-kinds").await;
         let own = create(&db.conn, folder, AgentType::Codex, None, None)

@@ -117,16 +117,17 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/api", () => api)
 
-const accounts = vi.hoisted(() => ({ codexWork: "on" as "on" | "off" }))
-vi.mock("@/lib/api/agent-instances", () => ({
-  listAgentInstances: vi.fn(async () => [
-    { id: "codex", name: "", enabled: true },
-    {
-      id: "codex@work",
-      name: "Work",
-      enabled: accounts.codexWork === "on",
-    },
-  ]),
+const sources = vi.hoisted(() => ({ codexWork: "on" as "on" | "off" }))
+vi.mock("@/lib/api/sources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/sources")>()),
+  listSources: vi.fn(async () =>
+    testKinds(
+      testSource("codex"),
+      testSource("codex@work", "Work", {
+        enabled: sources.codexWork === "on",
+      })
+    )
+  ),
 }))
 vi.mock("@/lib/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/platform")>()),
@@ -134,14 +135,37 @@ vi.mock("@/lib/platform", async (importOriginal) => ({
   onTransportReconnect: () => null,
 }))
 
+const stops = vi.hoisted(() => ({ stop: null as ConversationStop | null }))
+vi.mock("@/lib/api/conversation-stop", () => ({
+  getConversationStop: async () => stops.stop,
+  listConversationStops: async () => [],
+  answerStop: vi.fn(),
+}))
+// What they say and do is tested beside them.
+vi.mock("@/components/chat/stop-card", () => ({
+  ConversationStopCard: () => null,
+}))
+const needed = vi.hoisted(() => ({
+  options: null as { enabled: boolean; ready: boolean } | null,
+  onSendHeld: undefined as (() => void) | undefined,
+}))
+vi.mock("@/components/chat/source-needed", () => ({
+  useSourceNeeded: (options: { enabled: boolean; ready: boolean }) => {
+    needed.options = options
+    return { card: null, dialogs: null, onSendHeld: needed.onSendHeld }
+  },
+}))
+
 // Tested on its own (composer-readiness.test.tsx): what it says is all the
 // card needs from it.
-const readiness = vi.hoisted(() => ({ blocked: false }))
+const readiness = vi.hoisted(() => ({ blocked: false, agentMissing: false }))
 vi.mock("@/components/chat/composer/composer-readiness", () => ({
   useComposerReadiness: () => ({
     notice: null,
     dialogs: null,
     blocked: readiness.blocked,
+    agentMissing: readiness.agentMissing,
+    guided: false,
     signInForModels: undefined,
   }),
   useComposerTrustNotice: () => null,
@@ -155,8 +179,12 @@ const prefs = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/selector-prefs-storage", () => prefs)
 
-import { refreshAgentInstances } from "@/components/agents/instance-picker"
+import {
+  testKinds,
+  testSource,
+} from "@/components/agents/source-picker/test-fixtures"
 import { CanvasConversationSurface } from "@/components/canvas/canvas-conversation-surface"
+import type { ConversationStop } from "@/lib/agent-contract"
 import { notify } from "@/lib/notify"
 import {
   resetAppWorkspaceStore,
@@ -167,10 +195,12 @@ import {
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
 import { selectTimelineView } from "@/stores/conversation-runtime/selectors"
+import { resetConversationStopsForTest } from "@/stores/conversation-stops-store"
 import {
-  resetDraftAccountsForTest,
-  setDraftAccount,
-} from "@/stores/draft-accounts-store"
+  resetDraftSourcesForTest,
+  setDraftSource,
+} from "@/stores/draft-sources-store"
+import { refreshSources } from "@/stores/sources-store"
 import {
   resetUnsentPrompts,
   selectUnsent,
@@ -269,7 +299,11 @@ const draft: PromptDraft = {
 
 beforeEach(() => {
   readiness.blocked = false
-  resetDraftAccountsForTest()
+  readiness.agentMissing = false
+  needed.onSendHeld = undefined
+  stops.stop = null
+  resetConversationStopsForTest()
+  resetDraftSourcesForTest()
   resetUnsentPrompts()
 })
 
@@ -417,7 +451,7 @@ describe("a draft card whose connection still belongs to the previous agent", ()
   })
 })
 
-describe("a draft card on an added account", () => {
+describe("a draft card on a picked source", () => {
   beforeEach(() => {
     shell.props = null
     cachedSelectors.clear()
@@ -429,7 +463,7 @@ describe("a draft card on an added account", () => {
       .mockResolvedValue({ conversationId: 42, folderId: 9 })
     api.createChatDir.mockReset().mockResolvedValue({ path: "/tmp/chat" })
     resetConversationRuntimeStore()
-    setDraftAccount("canvas-draft-1", "codex@work")
+    setDraftSource("canvas-draft-1", "codex@work")
     lifecycle.conn = {
       ...connection("codex", "connected"),
       agentInstance: "codex@work",
@@ -494,8 +528,8 @@ describe("a draft card on an added account", () => {
     expect(api.createChatConversation.mock.calls[0]?.[3]).toBe("codex@work")
   })
 
-  it("waits for a connection on that account before it sends", async () => {
-    // Still the default account's, until the switch completes.
+  it("waits for a connection on that source before it sends", async () => {
+    // Still the other one's, until the switch completes.
     lifecycle.conn = connection("codex", "connected")
     renderDraftCard()
     expect(shell.props?.status).toBe("connecting")
@@ -504,34 +538,112 @@ describe("a draft card on an added account", () => {
     expect(lifecycle.handleSend).not.toHaveBeenCalled()
   })
 
-  it("holds the message when that account is turned off meanwhile", async () => {
+  it("holds the message when that source is turned off meanwhile", async () => {
     renderDraftCard()
     await act(async () => {})
     expect(shell.props?.status).toBe("connected")
 
-    accounts.codexWork = "off"
+    sources.codexWork = "off"
     try {
-      await act(() => refreshAgentInstances())
-      // Still its account, though the connection up is on it.
-      expect(agentPicker()?.account?.value).toBe("codex@work")
+      await act(() => refreshSources())
+      // Still its source, though the connection up is on it.
+      expect(agentPicker()?.source?.value).toBe("codex@work")
       expect(shell.props?.status).toBe("disconnected")
       expect(lifecycle.options?.isActive).toBe(false)
       await send()
       expect(api.createConversation).not.toHaveBeenCalled()
       expect(lifecycle.handleSend).not.toHaveBeenCalled()
     } finally {
-      accounts.codexWork = "on"
-      await act(() => refreshAgentInstances())
+      sources.codexWork = "on"
+      await act(() => refreshSources())
     }
     expect(shell.props?.status).toBe("connected")
     expect(lifecycle.options?.isActive).toBe(true)
   })
 
-  it("reads as disconnected when that account can't start", () => {
+  it("reads as disconnected when that source can't start", () => {
     readiness.blocked = true
     lifecycle.conn = connection("codex", "connected")
     renderDraftCard()
     expect(shell.props?.status).toBe("disconnected")
+  })
+})
+
+describe("a card with nothing to run on, or stopped", () => {
+  beforeEach(() => {
+    shell.props = null
+    transcript.props = null
+    registry.agents = [agent("codex", "2.0.0")]
+    lifecycle.conn = connection("codex", "connected")
+    lifecycle.handleSend.mockReset()
+    resetConversationRuntimeStore()
+  })
+  afterEach(() => cleanup())
+
+  async function renderPinned() {
+    render(
+      <CanvasConversationSurface
+        contextKey="canvas-node-1"
+        conversationId={5}
+        agentType="codex"
+        isActive
+      />
+    )
+    await act(async () => {})
+  }
+
+  function stopped(phase: ConversationStop["phase"]): ConversationStop {
+    return {
+      conversation_id: 5,
+      attempt_id: "a1",
+      instance: "codex",
+      reason: "usage_limit",
+      phase,
+    }
+  }
+
+  it("lets the composer ask for what is missing", async () => {
+    needed.onSendHeld = vi.fn()
+    renderDraftCard()
+    expect(shell.props?.onSendHeld).toBe(needed.onSendHeld)
+    expect(needed.options?.enabled).toBe(true)
+  })
+
+  it("leaves that alone while the agent itself has to be set up", async () => {
+    readiness.agentMissing = true
+    renderDraftCard()
+    expect(needed.options?.enabled).toBe(false)
+  })
+
+  it.each(["asking", "waiting"] as const)(
+    "sends at once while a stop is %s, though its turn is held open",
+    async (phase) => {
+      stops.stop = stopped(phase)
+      lifecycle.conn = connection("codex", "prompting")
+      await renderPinned()
+      expect(shell.props?.status).toBe("connected")
+      expect(transcript.props?.stopped).toBe(true)
+
+      await act(async () => {
+        ;(shell.props?.onSend as (draft: PromptDraft) => void)(draft)
+      })
+      expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("reads as answering again once the stop is being acted on", async () => {
+    stops.stop = stopped("taken")
+    lifecycle.conn = connection("codex", "prompting")
+    await renderPinned()
+    expect(shell.props?.status).toBe("prompting")
+    expect(transcript.props?.stopped).toBe(true)
+  })
+
+  it("is an ordinary card otherwise", async () => {
+    lifecycle.conn = connection("codex", "prompting")
+    await renderPinned()
+    expect(shell.props?.status).toBe("prompting")
+    expect(transcript.props?.stopped).toBe(false)
   })
 })
 
@@ -648,6 +760,47 @@ describe("a send the running turn turns away", () => {
 
     expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
     expect(shell.props?.injectContent).toEqual({ handBack: draft.blocks })
+  })
+
+  /** Holds the backend's answer back: the function gives it, a refusal for
+   *  what the conversation runs on. */
+  function sendWaits() {
+    let answer: () => void = () => {}
+    lifecycle.handleSend.mockImplementation(
+      (_draft: PromptDraft, _modeId: unknown, opts: SendOpts) => {
+        answer = () =>
+          opts.onSendFailed?.({
+            code: "source_gone",
+            message: "choose another one",
+            params: { instance: "codex", because: "turned_off" },
+          })
+      }
+    )
+    return () => act(() => answer())
+  }
+
+  it("hands a message back that is refused for what it runs on", async () => {
+    const refuse = sendWaits()
+    api.createConversation.mockResolvedValue(42)
+    renderDraftCard()
+    await send(draft)
+
+    refuse()
+    expect(shell.props?.injectContent).toEqual({ handBack: draft.blocks })
+    expect(selectUnsent(useUnsentPromptsStore.getState(), 42)).toEqual([])
+  })
+
+  it("lists it where the new conversation's card took this one's place", async () => {
+    const refuse = sendWaits()
+    api.createConversation.mockResolvedValue(42)
+    const card = renderDraftCard()
+    await send(draft)
+    card.unmount()
+
+    refuse()
+    expect(selectUnsent(useUnsentPromptsStore.getState(), 42)).toEqual([
+      expect.objectContaining({ draft, delivery: "not_sent" }),
+    ])
   })
 
   it("keeps any other failed message over the composer, not in it", async () => {

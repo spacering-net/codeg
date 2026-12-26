@@ -34,7 +34,7 @@ pub async fn agent_trust_list_core(
 
 /// Clear one saved entry, as [`agent_trust_list_core`] listed it. Codex
 /// clears its own, through an app-server this may have to start: never for a
-/// deleted account.
+/// removed source.
 #[codeg_macros::boxed_async]
 pub async fn agent_trust_revoke_core(
     stores: &TrustStores,
@@ -51,7 +51,7 @@ pub async fn agent_trust_revoke_core(
         .map_err(AppCommandError::db)?;
     if row.is_some_and(|row| row.removed_at.is_some()) {
         return Err(AppCommandError::invalid_input(format!(
-            "agent instance {instance} was deleted"
+            "{instance} was removed"
         )));
     }
     let launch = instance_launch(db, data_dir, &instance).await?;
@@ -119,7 +119,7 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
 
-    use codeg_protocol::agent::{AccountMode, ApprovalSubject};
+    use codeg_protocol::agent::ApprovalSubject;
     use codeg_protocol::models::agent::AgentType;
     use serde_json::json;
 
@@ -201,20 +201,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nothing_is_cleared_for_a_deleted_account() {
+    async fn nothing_is_cleared_for_a_removed_source() {
         let db = fresh_in_memory_db().await;
         let data = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
         add_codex(&db, home.path()).await;
         let new = NewInstance {
-            kind: AgentType::Codex,
-            slug: "work".to_owned(),
-            name: "Work".to_owned(),
-            color: None,
-            account_mode: AccountMode::SeparateFolder,
             home_dir: Some(home.path().join("work").to_string_lossy().into_owned()),
-            share_with: None,
-            env: BTreeMap::new(),
+            ..NewInstance::login(AgentType::Codex, "work")
         };
         let account = agent_instance_service::create(&db.conn, new).await.unwrap();
         agent_instance_service::tombstone(&db.conn, &account.id)

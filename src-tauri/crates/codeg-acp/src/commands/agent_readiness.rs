@@ -1,19 +1,23 @@
-//! Agent readiness (DESIGN §8; task B7): the snapshots, their fixes, the
-//! install plan, the diagnostics panel, "Choose an installed binary…" and
-//! "Update mine" → "Run in terminal".
+//! Agent readiness: the snapshots, their fixes, the install plan, the
+//! diagnostics panel, "Choose an installed binary…" and "Update mine" → "Run
+//! in terminal".
 //!
 //! Each command is a `_core` fn over the [`ReadinessService`], shared by its
 //! Tauri command and its web handler (`web::handlers::agent_readiness`); the
 //! frontend calls them through `src/lib/api/agent-readiness.ts` and listens
 //! to `agent-readiness-changed`.
 
-use codeg_protocol::agent::{AgentInstanceId, ReadinessFix, ReadinessSnapshot};
+use codeg_protocol::agent::{AgentInstanceId, AuthState, ReadinessFix, ReadinessSnapshot};
 use serde::Serialize;
 
+use crate::agent_auth::SignInService;
 use crate::app_error::AppCommandError;
+use crate::commands::sources::found_signed_in;
+use crate::db::AppDatabase;
 use crate::readiness::{
     InstanceDiagnostics, InstanceInstallPlan, ReadinessError, ReadinessService,
 };
+use crate::web::event_bridge::EventEmitter;
 
 /// `runAgentUpdateInTerminal`'s answer: the terminal to render.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -52,13 +56,29 @@ pub async fn agent_readiness_list_core(
     Ok(service.list().await?)
 }
 
-/// Detect and probe again: `instance`, or every one.
+/// Detect and probe again: `instance`, or every one. One found signed in is a
+/// source from here on, if it was being signed in to: some sign-ins end in
+/// the agent's own terminal, and this is how the user says it is done.
 #[codeg_macros::boxed_async]
 pub async fn agent_readiness_refresh_core(
     service: &ReadinessService,
+    sign_in: &SignInService,
+    db: &AppDatabase,
+    emitter: &EventEmitter,
     instance: Option<AgentInstanceId>,
 ) -> Result<Vec<ReadinessSnapshot>, AppCommandError> {
-    Ok(service.refresh(instance.as_ref()).await?)
+    // Before the look: the dialog may close, and cancel, while it lasts.
+    let signing_in = instance.as_ref().is_some_and(|id| sign_in.under_way(id));
+    let snapshots = service.refresh(instance.as_ref()).await?;
+    if let Some(id) = &instance {
+        let found = snapshots
+            .iter()
+            .any(|snapshot| snapshot.instance == *id && snapshot.auth == AuthState::SignedIn);
+        if found {
+            found_signed_in(db, emitter, id, signing_in).await?;
+        }
+    }
+    Ok(snapshots)
 }
 
 #[codeg_macros::boxed_async]
@@ -124,10 +144,14 @@ pub async fn agent_readiness_list(
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn agent_readiness_refresh(
+    app: tauri::AppHandle,
     service: tauri::State<'_, std::sync::Arc<ReadinessService>>,
+    sign_in: tauri::State<'_, std::sync::Arc<SignInService>>,
+    db: tauri::State<'_, AppDatabase>,
     instance: Option<AgentInstanceId>,
 ) -> Result<Vec<ReadinessSnapshot>, AppCommandError> {
-    agent_readiness_refresh_core(&service, instance).await
+    let emitter = EventEmitter::from_app(&app);
+    agent_readiness_refresh_core(&service, &sign_in, &db, &emitter, instance).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -196,11 +220,12 @@ mod tests {
     use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
     use crate::db::test_helpers::fresh_in_memory_db;
     use crate::models::agent::AgentType;
+    use crate::terminal::manager::TerminalManager;
     use codeg_protocol::agent::{BlockReason, LaunchState};
 
     async fn inert_service(
         dir: &std::path::Path,
-    ) -> (Arc<ReadinessService>, crate::db::AppDatabase) {
+    ) -> (Arc<ReadinessService>, AppDatabase) {
         let db = fresh_in_memory_db().await;
         agent_setting_service::ensure_defaults(
             &db.conn,
@@ -223,15 +248,29 @@ mod tests {
     #[tokio::test]
     async fn core_commands_on_an_in_memory_database() {
         let dir = tempfile::tempdir().unwrap();
-        let (service, _db) = inert_service(dir.path()).await;
+        let (service, db) = inert_service(dir.path()).await;
+        let sign_in = SignInService::new(
+            AppDatabase {
+                conn: db.conn.clone(),
+            },
+            dir.path().to_path_buf(),
+            TerminalManager::new(),
+            EventEmitter::Noop,
+        );
         let gemini = AgentInstanceId::default_for(AgentType::Gemini);
 
         let listed = agent_readiness_list_core(&service).await.unwrap();
         assert!(listed.iter().any(|s| s.instance == gemini));
 
-        let refreshed = agent_readiness_refresh_core(&service, Some(gemini.clone()))
-            .await
-            .unwrap();
+        let refreshed = agent_readiness_refresh_core(
+            &service,
+            &sign_in,
+            &db,
+            &EventEmitter::Noop,
+            Some(gemini.clone()),
+        )
+        .await
+        .unwrap();
         assert_eq!(refreshed.len(), 1);
         assert_eq!(
             refreshed[0].launch,

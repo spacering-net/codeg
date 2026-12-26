@@ -147,7 +147,8 @@ export class FakeBackend {
   readonly finishes: string[] = []
   readonly cancelled: string[] = []
   readonly polishes: VoicePolishRequest[] = []
-  polishesPrepared = 0
+  /** The folder of each session prepared. */
+  readonly polishesPrepared: (string | null)[] = []
 
   private reached(): void {
     if (this.offline) throw new TypeError("Failed to fetch")
@@ -205,9 +206,9 @@ export class FakeBackend {
       this.cancelled.push(id)
       this.sessions.delete(id)
     },
-    voicePolishPrepare: async () => {
+    voicePolishPrepare: async (folderPath: string | null) => {
       this.reached()
-      return { polishId: `p${++this.polishesPrepared}` }
+      return { polishId: `p${this.polishesPrepared.push(folderPath)}` }
     },
     voicePolish: (request: VoicePolishRequest) => {
       this.polishes.push(request)

@@ -60,8 +60,9 @@ export interface ConnectionState {
   connectionId: string
   contextKey: string
   agentType: AgentType
-  /** The added account a draft's connect asked for. Absent for the agent's
-   *  default account, and for a conversation with a row (its row names it). */
+  /** The source a draft's connect asked for, picked by hand. Absent for one
+   *  picked by the rules, and for a conversation with a row (its row names
+   *  it). */
   agentInstance?: AgentInstanceId | null
   workingDir: string | null
   status: ConnectionStatus
@@ -111,7 +112,7 @@ export interface ConnectionState {
   /**
    * The usage-limits report this session's own login draws on (its passive
    * binding; an extension's `session.open.before` may have moved it off the
-   * configured account). Set by `usage_limits_report`, once per connection;
+   * configured login). Set by `usage_limits_report`, once per connection;
    * absent or `null` while there is none. The composer's limits follow it.
    */
   usageReportId?: string | null

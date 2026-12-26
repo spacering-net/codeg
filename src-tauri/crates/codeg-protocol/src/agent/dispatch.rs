@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::failure::Failure;
 
 /// A dispatch's outcome, graded by delivery evidence for this one operation.
-/// It decides what LimitRelay may resend (§5C). Open: an unknown value reads
+/// It decides what may be sent again. Open: an unknown value reads
 /// as [`DispatchOutcome::Unknown`], which is never resent automatically.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

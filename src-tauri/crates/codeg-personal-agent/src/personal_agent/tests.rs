@@ -14,7 +14,7 @@ use crate::db::entities::personal_agent_timeline::{OwnerStatus, TimelineKind};
 use crate::db::service::personal_agent_service as svc;
 use crate::db::service::personal_agent_service::{DispatchWrite, NewDispatch, NewRow};
 use crate::models::personal_agent::{PersonalAgentDraft, PersonalAgentSettings};
-use crate::models::{AgentType, AssistantAgentConfig, AssistantLabelSnapshot};
+use crate::models::{AgentPick, AgentType, AssistantAgentConfig, AssistantLabelSnapshot};
 
 use crate::acp::types::AcpEvent;
 
@@ -35,10 +35,21 @@ fn brain(agent_type: AgentType) -> AssistantAgentConfig {
     }
 }
 
+/// With a connection for each agent the tests use: `<kind>@test`.
 async fn engine() -> (std::sync::Arc<PersonalAgentEngine>, tempfile::TempDir) {
     let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    for kind in [AgentType::ClaudeCode, AgentType::Codex] {
+        codeg_acp::sources::testing::add(&db, kind, "test").await;
+    }
     let tmp = tempfile::tempdir().unwrap();
     (PersonalAgentEngine::new_for_test(db, tmp.path().to_path_buf()), tmp)
+}
+
+/// Further connections of Claude Code, for a brain fixed to one.
+async fn add_sources(engine: &PersonalAgentEngine, slugs: &[&str]) {
+    for slug in slugs {
+        codeg_acp::sources::testing::add(&engine.db, AgentType::ClaudeCode, slug).await;
+    }
 }
 
 async fn configured() -> (std::sync::Arc<PersonalAgentEngine>, tempfile::TempDir) {
@@ -152,7 +163,7 @@ async fn switching_the_brain_marks_the_open_segment_for_replacement() {
     assert!(!claude.exists());
 }
 
-/// `brain(agent_type)` on the added account `instance` of it.
+/// `brain(agent_type)` fixed to `instance`, one of its sources.
 fn brain_on(agent_type: AgentType, instance: &str) -> AssistantAgentConfig {
     AssistantAgentConfig {
         agent_instance: Some(instance.parse().expect("a valid instance id")),
@@ -167,13 +178,21 @@ fn with_plan_mode(mut config: AssistantAgentConfig) -> AssistantAgentConfig {
     config
 }
 
-/// Another account of the same agent is a switch, as another agent is: a
-/// new session at the next delivery — with the options changed or not — and
-/// the open segment's snapshot stays the one it ran on.
+/// A selection that does not say what it runs on: a change of its options.
+fn options_only(config: &AssistantAgentConfig) -> serde_json::Value {
+    let mut value = serde_json::to_value(config).unwrap();
+    value.as_object_mut().unwrap().remove("agent_instance");
+    value
+}
+
+/// Another source of the same agent is a switch, as another agent is: a new
+/// session at the next delivery — with the options changed or not — and the
+/// open segment's snapshot stays the one it ran on.
 #[tokio::test]
-async fn an_account_switch_on_the_same_agent_marks_the_open_segment_for_replacement() {
+async fn another_source_of_the_same_agent_marks_the_open_segment_for_replacement() {
     for options_changed in [false, true] {
         let (engine, _tmp) = configured().await;
+        add_sources(&engine, &["team"]).await;
         let snapshot = serde_json::to_string(&brain(AgentType::ClaudeCode)).unwrap();
         let seg = svc::create_segment(
             &engine.db.conn,
@@ -210,78 +229,94 @@ async fn an_account_switch_on_the_same_agent_marks_the_open_segment_for_replacem
     }
 }
 
-/// An option edit that leaves the account out — the settings page, or a
-/// plan rebuilding the selection — keeps the brain's and the work's
-/// accounts: no switch, the options applied within the session. The bare
-/// kind named outright is a reset to the default account, and a switch.
+/// The open session goes on where it runs when the brain is set to be picked
+/// by the rules, and when it is fixed to that very source: no switch, and an
+/// option changed along applies within it.
 #[tokio::test]
-async fn an_option_edit_leaving_the_account_out_keeps_it() {
-    use crate::models::personal_agent::WorkChoice;
-    let (engine, _tmp) = configured().await;
+async fn the_session_goes_on_when_the_brain_stays_where_it_runs() {
     let on_team = brain_on(AgentType::ClaudeCode, "claude_code@team");
-    engine
-        .save(PersonalAgentDraft {
-            agent_config: Some(on_team.clone()),
-            work: Some(WorkChoice::Config {
-                config: on_team.clone(),
-            }),
-            ..Default::default()
-        })
+    let by_rules = brain(AgentType::ClaudeCode);
+    for (before, after) in [(&on_team, &by_rules), (&by_rules, &on_team)] {
+        let (engine, _tmp) = configured().await;
+        add_sources(&engine, &["team"]).await;
+        engine
+            .save(PersonalAgentDraft {
+                agent_config: Some(before.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let seg = svc::create_segment(
+            &engine.db.conn,
+            engine.bot().await,
+            "claude_code@team",
+            serde_json::to_string(before).unwrap(),
+            SegmentReason::First,
+        )
         .await
         .unwrap();
-    let seg = svc::create_segment(
-        &engine.db.conn,
-        engine.bot().await,
-        "claude_code@team",
-        serde_json::to_string(&on_team).unwrap(),
-        SegmentReason::First,
-    )
-    .await
-    .unwrap();
 
-    let edited = with_plan_mode(brain(AgentType::ClaudeCode));
-    assert_eq!(edited.agent_instance, None);
-    let info = engine
-        .save(PersonalAgentDraft {
-            agent_config: Some(edited.clone()),
-            work: Some(WorkChoice::Config { config: edited }),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        info.agent_instance.map(|i| i.to_string()).as_deref(),
-        Some("claude_code@team")
-    );
-    let work = info.work.expect("its work");
-    assert_eq!(work.instance().to_string(), "claude_code@team");
-    assert_eq!(work.agent_options.mode_id.as_deref(), Some("plan"));
-    let open = svc::get_segment(&engine.db.conn, seg.id).await.unwrap().unwrap();
-    assert_eq!(open.pending_reason, None, "no switch");
-    assert!(open.agent_options.contains("plan"), "applied within the session");
-
-    let info = engine
-        .save(PersonalAgentDraft {
-            agent_config: Some(brain_on(AgentType::ClaudeCode, "claude_code")),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        info.agent_instance.map(|i| i.to_string()).as_deref(),
-        Some("claude_code")
-    );
-    let open = svc::get_segment(&engine.db.conn, seg.id).await.unwrap().unwrap();
-    assert_eq!(open.pending_reason, Some(SegmentReason::Switch));
+        let info = engine
+            .save(PersonalAgentDraft {
+                agent_config: Some(with_plan_mode(after.clone())),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(info.agent_instance, after.agent_instance);
+        let open = svc::get_segment(&engine.db.conn, seg.id).await.unwrap().unwrap();
+        assert_eq!(open.pending_reason, None, "no switch");
+        assert!(open.agent_options.contains("plan"), "applied within the session");
+        assert_eq!(open.agent_instance.as_deref(), Some("claude_code@team"));
+    }
 }
 
-/// A switch to another account saved, then that account's options edited
-/// before the next delivery: the open segment is still the old account's —
-/// its snapshot stays, nothing reaches its live connection, and the switch
-/// stays pending.
+/// A save says what the brain and the work run on: nothing said is by the
+/// rules, and the bare kind is fixed to the agent's own settings.
 #[tokio::test]
-async fn a_second_save_before_the_switch_leaves_the_old_accounts_segment_alone() {
+async fn a_save_says_what_the_brain_and_the_work_run_on() {
+    use crate::models::personal_agent::WorkChoice;
     let (engine, _tmp) = configured().await;
+    add_sources(&engine, &["team", "gone"]).await;
+    codeg_acp::sources::testing::own(&engine.db, AgentType::ClaudeCode).await;
+    for source in [Some("claude_code@team"), Some("claude_code"), None] {
+        let mut config = brain(AgentType::ClaudeCode);
+        config.agent_instance = source.map(|id| id.parse().expect("a valid instance id"));
+        let info = engine
+            .save(PersonalAgentDraft {
+                agent_config: Some(config.clone()),
+                work: Some(WorkChoice::Config {
+                    config: config.clone(),
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(info.agent_instance, config.agent_instance);
+        assert_eq!(info.work.expect("its work").agent_instance, config.agent_instance);
+    }
+    // One that was removed while the editor was open.
+    let config = brain_on(AgentType::ClaudeCode, "claude_code@gone");
+    codeg_acp::sources::testing::remove(&engine.db, config.agent_instance.as_ref().unwrap()).await;
+    let info = engine
+        .save(PersonalAgentDraft {
+            agent_config: Some(config.clone()),
+            work: Some(WorkChoice::Config { config }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(info.agent_instance, None);
+    assert_eq!(info.work.expect("its work").agent_instance, None);
+}
+
+/// A switch to another source saved, then the options edited before the next
+/// delivery: the open segment is still the old source's — its snapshot stays,
+/// nothing reaches its live connection, and the switch stays pending.
+#[tokio::test]
+async fn a_second_save_before_the_switch_leaves_the_old_sources_segment_alone() {
+    let (engine, _tmp) = configured().await;
+    add_sources(&engine, &["team"]).await;
     let snapshot = serde_json::to_string(&brain(AgentType::ClaudeCode)).unwrap();
     let seg = svc::create_segment(
         &engine.db.conn,
@@ -301,10 +336,12 @@ async fn a_second_save_before_the_switch_leaves_the_old_accounts_segment_alone()
         })
         .await
         .unwrap();
-    // The account's options, the account left out (kept): both saves name it.
     let info = engine
         .save(PersonalAgentDraft {
-            agent_config: Some(with_plan_mode(brain(AgentType::ClaudeCode))),
+            agent_config: Some(with_plan_mode(brain_on(
+                AgentType::ClaudeCode,
+                "claude_code@team",
+            ))),
             ..Default::default()
         })
         .await
@@ -317,14 +354,14 @@ async fn a_second_save_before_the_switch_leaves_the_old_accounts_segment_alone()
     let open = svc::get_segment(&engine.db.conn, seg.id).await.unwrap().unwrap();
     assert_eq!(open.pending_reason, Some(SegmentReason::Switch), "still pending");
     assert!(open.ended_at.is_none());
-    assert_eq!(open.agent_options, snapshot, "the old account's snapshot stays");
+    assert_eq!(open.agent_options, snapshot, "the old source's snapshot stays");
     while let Ok(cmd) = rx.try_recv() {
         assert!(
             !matches!(
                 cmd,
                 ConnectionCommand::SetMode { .. } | ConnectionCommand::SetConfigOption { .. }
             ),
-            "nothing is sent to the old account's session"
+            "nothing is sent to the old source's session"
         );
     }
 }
@@ -3502,14 +3539,11 @@ async fn the_agents_own_record_proves_a_send_and_codegs_own_copy_does_not() {
     )
     .await
     .unwrap();
-    crate::db::service::agent_setting_service::update(
+    crate::db::service::agent_setting_service::update_preferences(
         &engine.db.conn,
         AgentType::ClaudeCode,
-        crate::db::service::agent_setting_service::AgentSettingsUpdate {
-            enabled: true,
-            env_json: Some(json!({ "CLAUDE_CONFIG_DIR": claude }).to_string()),
-            binding: crate::db::service::agent_setting_service::ProviderBindingColumns::none(),
-        },
+        true,
+        Some(json!({ "CLAUDE_CONFIG_DIR": claude }).to_string()),
     )
     .await
     .unwrap();
@@ -6534,13 +6568,13 @@ async fn the_owners_words_change_a_setting_at_once_and_the_card_undoes_it() {
     assert!(!out.ok && out.text.contains("reply_length"), "the keys are listed: {}", out.text);
 }
 
-/// An option-only edit of a brain on an added account records the account
-/// on both sides of the change — the save kept it — so its card's Undo finds
-/// it still what the change made it and takes the options back, on the same
-/// account.
+/// A change of options alone keeps the source fixed for the brain, and
+/// records it on both sides: the card's Undo finds the brain still what the
+/// change made it and takes the options back, on the same source.
 #[tokio::test]
-async fn undoing_an_option_edit_on_an_added_account_takes_it_back() {
+async fn undoing_an_option_edit_on_a_fixed_source_takes_it_back() {
     let (engine, _tmp) = configured().await;
+    add_sources(&engine, &["team"]).await;
     engine
         .save(PersonalAgentDraft {
             agent_config: Some(brain_on(AgentType::ClaudeCode, "claude_code@team")),
@@ -6548,10 +6582,9 @@ async fn undoing_an_option_edit_on_an_added_account_takes_it_back() {
         })
         .await
         .unwrap();
-    // The selection as the settings page sends it: no account.
     let edited = with_plan_mode(brain(AgentType::ClaudeCode));
     let out = call_tool(&engine, "prefs_update", json!({
-        "changes": [{ "key": "brain", "value": serde_json::to_value(&edited).unwrap() }],
+        "changes": [{ "key": "brain", "value": options_only(&edited) }],
         "quote": "use plan mode",
     }))
     .await;
@@ -6562,7 +6595,7 @@ async fn undoing_an_option_edit_on_an_added_account_takes_it_back() {
     assert_eq!(now.agent_options.unwrap().mode_id.as_deref(), Some("plan"));
     let card = last_card(&engine, "changed").await;
     let to = &data_of(&card)["changes"][0]["to"];
-    assert_eq!(to["agent_instance"], "claude_code@team", "the account it came to");
+    assert_eq!(to["agent_instance"], "claude_code@team", "the source it came to");
 
     let row = engine.act_on_notice(card_id(&card), "undo").await.unwrap();
     let d = row.data.unwrap();
@@ -6573,11 +6606,11 @@ async fn undoing_an_option_edit_on_an_added_account_takes_it_back() {
     assert_eq!(back.agent_options.unwrap().mode_id, None, "the options are back");
 }
 
-/// A card recorded before instances names none in its selections: its Undo
-/// reads an absent instance as the default, so it still finds the brain what
-/// the change made it and takes the change back.
+/// A card from before an agent had several sources does not say what its
+/// selections run on: its Undo still finds the brain what the change made it
+/// and takes the change back.
 #[tokio::test]
-async fn a_card_from_before_instances_can_still_be_undone() {
+async fn a_card_that_names_no_source_can_still_be_undone() {
     use sea_orm::{ActiveModelTrait, Set};
     let (engine, _tmp) = configured().await;
     let edited = with_plan_mode(brain(AgentType::ClaudeCode));
@@ -6587,7 +6620,7 @@ async fn a_card_from_before_instances_can_still_be_undone() {
     }))
     .await;
     assert!(out.ok && out.data["state"] == "applied", "{}", out.text);
-    // As an older build wrote it: no instance on either side.
+    // As an older build wrote it: no source on either side.
     let card = last_card(&engine, "changed").await;
     let mut data = data_of(&card);
     for side in ["from", "to"] {
@@ -6606,16 +6639,17 @@ async fn a_card_from_before_instances_can_still_be_undone() {
     assert_eq!(d["kept"], json!([]), "still what the change made it");
     let back = engine.snapshot().await.agent.unwrap();
     assert_eq!(back.agent_options.unwrap().mode_id, None, "the change is taken back");
-    assert!(back.agent_instance.unwrap().is_default());
+    assert_eq!(back.agent_instance, None);
 }
 
-/// A proposal of options alone, the account left out, made while the brain
-/// is on one account and accepted after the owner moved it to another: it
-/// lands on the account the brain is on now — accepting never switches back —
-/// and the card records that account for its Undo.
+/// A proposal of options alone, made while the brain is on one source and
+/// accepted after the owner moved it to another: it lands on the source the
+/// brain is on now — accepting never switches back — and the card records
+/// that one for its Undo.
 #[tokio::test]
-async fn accepting_an_option_proposal_lands_on_the_account_the_brain_is_on_now() {
+async fn accepting_an_option_proposal_lands_on_the_source_the_brain_is_on_now() {
     let (engine, _tmp) = configured().await;
+    add_sources(&engine, &["team", "other"]).await;
     engine
         .save(PersonalAgentDraft {
             agent_config: Some(brain_on(AgentType::ClaudeCode, "claude_code@team")),
@@ -6625,7 +6659,7 @@ async fn accepting_an_option_proposal_lands_on_the_account_the_brain_is_on_now()
         .unwrap();
     let edited = with_plan_mode(brain(AgentType::ClaudeCode));
     let out = call_tool(&engine, "prefs_update", json!({
-        "changes": [{ "key": "brain", "value": serde_json::to_value(&edited).unwrap() }],
+        "changes": [{ "key": "brain", "value": options_only(&edited) }],
         "suggest": true,
         "reason": "you keep asking it to plan first",
     }))
@@ -6645,7 +6679,7 @@ async fn accepting_an_option_proposal_lands_on_the_account_the_brain_is_on_now()
     assert_eq!(
         now.agent_instance.map(|i| i.to_string()).as_deref(),
         Some("claude_code@other"),
-        "still on the account it was moved to"
+        "still on the source it was moved to"
     );
     assert_eq!(now.agent_options.unwrap().mode_id.as_deref(), Some("plan"), "the options landed");
     let applied = data_of(&last_card(&engine, "changed").await);
@@ -26942,44 +26976,42 @@ async fn the_brains_own_request_goes_with_its_segment_or_connection() {
     assert!(super::live::needs_for_test(&engine.db, engine.bot().await).await.is_empty());
 }
 
-/// A dispatch's work starts on its assistant's work account when that is
-/// one of the agent the work was frozen with; else on that agent's default.
+/// A dispatch's work runs on what is set for its assistant's work while that is
+/// the agent the work was frozen with; else on that agent by the rules.
 #[tokio::test]
-async fn a_dispatch_starts_on_its_assistants_work_instance() {
-    use codeg_protocol::agent::AgentInstanceId;
+async fn a_dispatch_runs_on_what_is_set_for_its_assistants_work() {
     let (engine, _tmp) = configured().await;
     let mut owner = svc::get_bot_any(&engine.db.conn, engine.bot().await)
         .await
         .unwrap()
         .unwrap();
     owner.work_agent_type = "codex".into();
-    owner.work_agent_instance = Some("codex@work".into());
-    let work: AgentInstanceId = "codex@work".parse().unwrap();
+    for source in ["codex@work", "codex"] {
+        owner.work_agent_instance = Some(source.into());
+        assert_eq!(
+            super::dispatch::dispatch_work_pick(Some(&owner), AgentType::Codex).fixed,
+            Some(source.parse().unwrap())
+        );
+    }
+    // Frozen with another agent.
     assert_eq!(
-        super::dispatch::dispatch_work_instance(Some(&owner), AgentType::Codex),
-        work
+        super::dispatch::dispatch_work_pick(Some(&owner), AgentType::ClaudeCode),
+        AgentPick::by_rules(AgentType::ClaudeCode)
     );
-    // Frozen with another agent: that agent's default account.
-    assert_eq!(
-        super::dispatch::dispatch_work_instance(Some(&owner), AgentType::ClaudeCode),
-        AgentInstanceId::default_for(AgentType::ClaudeCode)
-    );
-    // A row from before instances (NULL), and no assistant at all.
+    // Nothing fixed, and no assistant at all.
     owner.work_agent_instance = None;
-    assert_eq!(
-        super::dispatch::dispatch_work_instance(Some(&owner), AgentType::Codex),
-        AgentInstanceId::default_for(AgentType::Codex)
-    );
-    assert_eq!(
-        super::dispatch::dispatch_work_instance(None, AgentType::Codex),
-        AgentInstanceId::default_for(AgentType::Codex)
-    );
+    for owner in [Some(&owner), None] {
+        assert_eq!(
+            super::dispatch::dispatch_work_pick(owner, AgentType::Codex),
+            AgentPick::by_rules(AgentType::Codex)
+        );
+    }
 }
 
-/// The brain's session is resumed on the account its segment ran on, never
-/// the brain's current one; NULL is the default account.
+/// The brain's session runs on the source its segment was made on, never the
+/// brain's current one; NULL is the agent's own settings.
 #[tokio::test]
-async fn a_segment_is_resumed_on_the_instance_it_ran_on() {
+async fn a_segments_session_runs_on_the_source_it_was_made_on() {
     use codeg_protocol::agent::AgentInstanceId;
     let (engine, _tmp) = configured().await;
     let snapshot = serde_json::to_string(&brain(AgentType::ClaudeCode)).unwrap();
@@ -26995,25 +27027,62 @@ async fn a_segment_is_resumed_on_the_instance_it_ran_on() {
     seg.agent_instance = Some("claude_code@team".into());
     let team: AgentInstanceId = "claude_code@team".parse().unwrap();
     assert_eq!(
-        super::engine::resume_instance(&seg, AgentType::ClaudeCode),
+        super::engine::segment_source(&seg, AgentType::ClaudeCode),
         team
     );
     assert_eq!(
-        super::engine::resume_instance(&seg, AgentType::Codex),
+        super::engine::segment_source(&seg, AgentType::Codex),
         AgentInstanceId::default_for(AgentType::Codex)
     );
     seg.agent_instance = None;
     assert_eq!(
-        super::engine::resume_instance(&seg, AgentType::ClaudeCode),
+        super::engine::segment_source(&seg, AgentType::ClaudeCode),
         AgentInstanceId::default_for(AgentType::ClaudeCode)
     );
 }
 
-/// A task dispatch's task is frozen on the account its work runs on, so the
-/// board runs it there: the stored config names `kind@slug`.
+/// While every connection is used up, the owner's message stays queued with
+/// the reason said, and handed-out work stays in the queue. Both go on once one
+/// is back.
+#[tokio::test]
+async fn an_assistant_waits_for_a_connection_to_be_back() {
+    use codeg_acp::sources::testing;
+
+    let (engine, tmp) = configured().await;
+    let source = "claude_code@test".parse().unwrap();
+    let until = testing::take_down(&engine.db, tmp.path(), &source).await;
+    engine
+        .send_owner_message("hi".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    engine.pump().await;
+    {
+        let st = engine.state.lock().await;
+        let why = st.last_error.as_deref().expect("the reason");
+        assert!(why.contains("can be used until"), "{why}");
+        assert_eq!(st.pump_at, Some(until));
+    }
+    let bot = engine.bot().await;
+    let queued = svc::queued_owner_rows(&engine.db.conn, bot).await.unwrap();
+    assert_eq!(queued.len(), 1);
+    let segment = svc::open_segment(&engine.db.conn, bot).await.unwrap();
+    assert!(segment.is_none(), "no session without a connection");
+
+    let id = session_dispatch(&engine, DispatchState::Queued, "waits").await;
+    engine.start_queued().await;
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Queued);
+    testing::bring_back(&engine.db, tmp.path(), &source).await;
+    engine.start_queued().await;
+    let d = dispatch_state(&engine, id).await;
+    assert_eq!(d.state, DispatchState::Failed);
+    let error = d.error.as_deref().unwrap_or_default();
+    assert!(error.contains("without a project"), "{error}");
+}
+
+/// A task dispatch's task is frozen on what its assistant's work runs on, in
+/// the board's own text form.
 #[test]
-fn a_task_dispatch_freezes_its_work_account() {
-    use codeg_protocol::agent::AgentInstanceId;
+fn a_task_dispatch_freezes_what_its_work_runs_on() {
     let work = crate::models::personal_agent::DispatchWorkSnapshot {
         name: "Coder".into(),
         bot_uid: None,
@@ -27023,10 +27092,9 @@ fn a_task_dispatch_freezes_its_work_account() {
         instructions: String::new(),
         dispatcher: None,
     };
-    let on_work: AgentInstanceId = "codex@work".parse().unwrap();
     let config = super::dispatch::task_dispatch_config(
         &work,
-        &on_work,
+        &"codex@work".parse().unwrap(),
         Some("report"),
         Vec::new(),
         "go".into(),
@@ -27036,8 +27104,13 @@ fn a_task_dispatch_freezes_its_work_account() {
     let stored = serde_json::to_value(&config).unwrap();
     assert_eq!(stored["agent_type"], "codex@work");
 
-    let on_default = AgentInstanceId::default_for(AgentType::Codex);
-    let config =
-        super::dispatch::task_dispatch_config(&work, &on_default, None, Vec::new(), "go".into());
-    assert_eq!(config.agent_type.as_deref(), Some("codex"));
+    let own = AgentPick::new(AgentType::Codex, Some("codex".parse().unwrap()));
+    for (pick, stored) in [
+        (own, "codex@own"),
+        (AgentPick::by_rules(AgentType::Codex), "codex"),
+    ] {
+        let config =
+            super::dispatch::task_dispatch_config(&work, &pick, None, Vec::new(), "go".into());
+        assert_eq!(config.agent_type.as_deref(), Some(stored));
+    }
 }

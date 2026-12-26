@@ -1,10 +1,10 @@
 /**
- * What Codeg itself puts in a prompt when a conversation goes on after a usage
- * limit. None of it is the user's: the transcript shows the messages that ask
- * the agent to go on as a divider and leaves the handoff out, live and from the
- * agent's own history.
+ * What Codeg itself puts in a prompt when a conversation goes on after its
+ * connection stopped working. None of it is the user's: the transcript shows
+ * the messages that ask the agent to go on as a divider and leaves the handoff
+ * out, live and from the agent's own history.
  *
- * All are fixed on the Rust side (`limit_relay::{CONTINUATION_MESSAGE,
+ * All are fixed on the Rust side (`sources::stops::{CONTINUATION_MESSAGE,
  * RESET_MESSAGE}`, `moves::handoff`), which checks them against the same
  * fixtures (`item.user_message_continuation.json`,
  * `item.user_message_reset.json`) as this file's test.
@@ -12,13 +12,13 @@
 
 import type { UserBlock } from "@/lib/agent-contract"
 
-/** Asks the next account to go on with the task. */
+/** Asks the agent to go on with the task on another connection. */
 export const CONTINUATION_MESSAGE =
-  "The account this conversation was running on reached its usage limit, so the conversation now continues on another account. Continue the task from where it stopped. Do not repeat work that is already finished. Keep using the same models as before, including for subagents."
+  "The service this conversation was running on can't be used right now, so the conversation now continues on another one. Continue the task from where it stopped. Do not repeat work that is already finished. Keep using the same models as before where they are available, including for subagents."
 
-/** Asks the same account to go on, once its limit has reset. */
+/** Asks the agent to go on where it was, once that works again. */
 export const RESET_MESSAGE =
-  "The usage limit has reset. Continue from where you stopped. Do not repeat work that is already finished."
+  "The service can be used again. Continue from where you stopped. Do not repeat work that is already finished."
 
 /** The conversation so far, ahead of a new session's first message. */
 const HANDOFF_START =

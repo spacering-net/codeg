@@ -148,11 +148,6 @@
     "context_usage": { "used": 51200, "size": 200000 },
     "credential_binding": "claude:9c1e",
     "instance": "claude_code@work",
-    "relay": {
-      "state": "moving",
-      "to": "claude_code@backup",
-      "reason": "usage_limit_auto"
-    },
     "retry": {
       "attempt": 2,
       "max_attempts": 10,

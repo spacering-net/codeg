@@ -1,6 +1,8 @@
 //! Kimi Code's native config.toml managed block, synthetic credential, config update.
 
+use super::settings::{own_settings_saved, unmask_config};
 use super::*;
+use crate::sources::mask::{mask, mask_text, unmask};
 
 // ---------------------------------------------------------------------------
 // Kimi Code config helpers
@@ -293,7 +295,8 @@ pub(super) fn apply_kimi_managed_block(
 /// Read-modify-write `config.toml`, upserting (`Some`) or clearing (`None`) the
 /// codeg-managed block. A clear on a non-existent file is a no-op (never creates
 /// an empty file). Reuses the existing `toml` crate: data in other sections is
-/// preserved; comments/formatting are not (the raw editor covers that).
+/// preserved; comments/formatting are not (the raw editor covers that). A file
+/// that isn't TOML refuses the save; the raw editor is where it is mended.
 pub(super) fn mutate_kimi_config_toml(
     env: &BTreeMap<String, String>,
     spec: Option<&KimiManagedSpec>,
@@ -302,17 +305,10 @@ pub(super) fn mutate_kimi_config_toml(
     if spec.is_none() && !path.exists() {
         return Ok(());
     }
-    let mut toml_value = if path.exists() {
-        match fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| raw.parse::<toml::Value>().ok())
-        {
-            Some(existing) if existing.is_table() => existing,
-            _ => toml::Value::Table(toml::map::Map::new()),
-        }
-    } else {
-        toml::Value::Table(toml::map::Map::new())
-    };
+    let text = text_to_change(&path)?;
+    let table = toml::from_str::<toml::Table>(&text)
+        .map_err(|e| not_changed(&path, "valid TOML", toml_place(&text, e.span())))?;
+    let mut toml_value = toml::Value::Table(table);
     apply_kimi_managed_block(&mut toml_value, spec)?;
     let serialized = toml::to_string_pretty(&toml_value)
         .map_err(|e| AcpError::protocol(format!("serialize kimi config.toml failed: {e}")))?;
@@ -591,6 +587,42 @@ pub(super) fn load_kimi_code_config_json(env: &BTreeMap<String, String>) -> Opti
     serde_json::to_string_pretty(&serde_json::Value::Object(merged)).ok()
 }
 
+/// [`load_kimi_code_config_json`] as the settings page gets it: the key, and
+/// the ones in the file's text, masked.
+pub(super) fn mask_kimi_projection(projection: &str) -> String {
+    let mut fields: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(projection).unwrap_or_default();
+    if let Some(serde_json::Value::String(key)) = fields.get_mut("key") {
+        *key = mask(key);
+    }
+    if let Some(serde_json::Value::String(text)) = fields.get_mut("rawConfigToml") {
+        *text = mask_text(text);
+    }
+    serde_json::to_string_pretty(&fields).unwrap_or_default()
+}
+
+/// Put back the stored key, and the ones in the file's text, where `update`
+/// has their masks.
+pub(super) fn unmask_kimi_update(
+    update: &mut KimiCodeConfigUpdate,
+    env: &BTreeMap<String, String>,
+) -> Result<(), AcpError> {
+    let read = || kimi_code_config_toml_path(env).and_then(|path| fs::read_to_string(path).ok());
+    if let Some(key) = update.api_key.as_deref().map(str::trim) {
+        let stored = read()
+            .and_then(|text| text.parse::<toml::Value>().ok())
+            .and_then(|file| {
+                let shown = project_kimi_managed_config(&file);
+                shown.get("key")?.as_str().map(str::to_owned)
+            });
+        let key = unmask("The API key", key, stored.as_deref())
+            .map_err(|e| AcpError::protocol(e.message))?;
+        update.api_key = Some(key);
+    }
+    update.raw_config_toml = unmask_config(update.raw_config_toml.take(), read)?;
+    Ok(())
+}
+
 /// Structured Kimi Code config update from the settings UI. `mode` is one of:
 /// `apikey` — write the codeg-managed `config.toml` provider/model block AND seed
 /// the synthetic gate token, so the API key actually authenticates `kimi acp`;
@@ -760,7 +792,7 @@ pub(super) fn build_kimi_managed_spec(update: &KimiCodeConfigUpdate) -> Result<K
 }
 
 /// Clear any `KIMI_MODEL_*` env override from the DB `env_json`, preserving every
-/// other env key and the agent's enabled/provider state. `kimi acp` reads that
+/// other env key and the agent's enabled state. `kimi acp` reads that
 /// env family BEFORE config.toml, so a stale entry would silently override the
 /// codeg-managed provider; every save clears it to keep config.toml authoritative.
 /// Ensures the settings row exists first. No-op fast path when nothing to clear.
@@ -777,10 +809,6 @@ pub(super) async fn clear_kimi_model_env(db: &AppDatabase) -> Result<(), AcpErro
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;
     let enabled = setting.as_ref().map(|m| m.enabled).unwrap_or(true);
-    let binding = setting
-        .as_ref()
-        .map(agent_setting_service::ProviderBindingColumns::of)
-        .unwrap_or_default();
     let mut env: BTreeMap<String, String> = setting
         .and_then(|m| m.env_json)
         .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -793,14 +821,11 @@ pub(super) async fn clear_kimi_model_env(db: &AppDatabase) -> Result<(), AcpErro
     }
     let env_json = serde_json::to_string(&env)
         .map_err(|e| AcpError::protocol(format!("serialize kimi env failed: {e}")))?;
-    agent_setting_service::update(
+    agent_setting_service::update_preferences(
         &db.conn,
         AgentType::KimiCode,
-        agent_setting_service::AgentSettingsUpdate {
-            enabled,
-            env_json: Some(env_json),
-            binding,
-        },
+        enabled,
+        Some(env_json),
     )
     .await
     .map_err(|e| AcpError::protocol(e.to_string()))?;
@@ -812,7 +837,7 @@ pub(super) async fn clear_kimi_model_env(db: &AppDatabase) -> Result<(), AcpErro
 /// whole request before any write, then writes config.toml first so an env-write
 /// failure can never leave the file pointing at credentials that were rolled back.
 pub async fn acp_update_kimi_code_config_core(
-    update: KimiCodeConfigUpdate,
+    mut update: KimiCodeConfigUpdate,
     db: &AppDatabase,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
@@ -828,6 +853,10 @@ pub async fn acp_update_kimi_code_config_core(
         RemoveIfOurs,
     }
 
+    // The files of the Kimi this agent's env launches, not codeg's default.
+    let agent_env = agent_env_overlay_from_db(db, AgentType::KimiCode).await?;
+    unmask_kimi_update(&mut update, &agent_env)?;
+
     // ---- Plan + validate (no writes yet) ----
     let (file_action, credential_action) = match update.mode.trim() {
         "apikey" => (
@@ -837,17 +866,16 @@ pub async fn acp_update_kimi_code_config_core(
         "login" => (FileAction::Managed(None), CredentialAction::RemoveIfOurs),
         "raw" => {
             let raw = update.raw_config_toml.as_deref().unwrap_or("");
-            toml::from_str::<toml::Table>(raw)
-                .map_err(|e| AcpError::protocol(format!("invalid kimi config.toml: {e}")))?;
+            toml::from_str::<toml::Table>(raw).map_err(|e| {
+                let fault = toml_fault(raw, e.span(), e.message());
+                AcpError::protocol(format!("invalid kimi config.toml: {fault}"))
+            })?;
             (FileAction::Raw(raw.to_string()), CredentialAction::Seed)
         }
         other => {
             return Err(AcpError::protocol(format!("unknown kimi config mode: '{other}'")));
         }
     };
-
-    // The files of the Kimi this agent's env launches, not codeg's default.
-    let agent_env = agent_env_overlay_from_db(db, AgentType::KimiCode).await?;
 
     // ---- Apply: config.toml, then the gate token, then clear the env override ----
     match file_action {
@@ -873,9 +901,8 @@ pub async fn acp_update_kimi_code_config_core(
     Ok(())
 }
 
-/// `acp_update_kimi_code_config_core` followed by a session staleness refresh.
-/// Shared by the Tauri command and the web handler; returns the count of running
-/// Kimi sessions left on stale (launch-time) config.
+/// `acp_update_kimi_code_config_core`, then [`own_settings_saved`]. Shared by
+/// the Tauri command and the web handler.
 #[codeg_macros::boxed_async]
 pub async fn acp_update_kimi_code_config_and_refresh(
     update: KimiCodeConfigUpdate,
@@ -885,14 +912,7 @@ pub async fn acp_update_kimi_code_config_and_refresh(
     emitter: &EventEmitter,
 ) -> Result<usize, AcpError> {
     acp_update_kimi_code_config_core(update, db, emitter).await?;
-    Ok(refresh_config_staleness(
-        manager,
-        db,
-        data_dir,
-        &[AgentType::KimiCode],
-        ConfigStaleKind::AgentConfig,
-    )
-    .await)
+    Ok(own_settings_saved(AgentType::KimiCode, db, manager, data_dir, emitter).await)
 }
 
 #[cfg(feature = "tauri-runtime")]

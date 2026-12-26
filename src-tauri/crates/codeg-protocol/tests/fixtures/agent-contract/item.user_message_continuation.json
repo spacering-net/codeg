@@ -11,7 +11,7 @@
     },
     {
       "type": "text",
-      "text": "The account this conversation was running on reached its usage limit, so the conversation now continues on another account. Continue the task from where it stopped. Do not repeat work that is already finished. Keep using the same models as before, including for subagents."
+      "text": "The service this conversation was running on can't be used right now, so the conversation now continues on another one. Continue the task from where it stopped. Do not repeat work that is already finished. Keep using the same models as before where they are available, including for subagents."
     }
   ]
 }

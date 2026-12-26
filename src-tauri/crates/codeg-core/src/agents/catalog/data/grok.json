@@ -7,9 +7,10 @@
   ],
   "tested_version": "1.0.116",
   "home_vars": [["GROK_HOME"]],
-  "account_modes": ["separate_folder", "preset"],
+  "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],
   "login": { "args": ["login"] },
+  "own_key": { "env": "XAI_API_KEY", "extra": ["GROK_XAI_API_BASE_URL"] },
   "static_caps": {
     "fork": "tip",
     "rewind": "none",
@@ -29,8 +30,7 @@
     "out_of_turn_activity": true
   },
   "settings_sections": [
-    "overview",
-    "accounts",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

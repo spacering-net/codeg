@@ -7,10 +7,6 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import {
-  refreshAgentInstances,
-  resetAgentInstancesForTest,
-} from "@/components/agents/instance-picker/use-agent-instances"
 import enMessages from "@/i18n/messages/en.json"
 import {
   CONVERSATION_CHANGED_EVENT,
@@ -21,7 +17,6 @@ import {
   useAppWorkspaceStore,
 } from "@/stores/app-workspace-store"
 
-import { account } from "./__fixtures__/agent-contract"
 import {
   CutOffTurn,
   useContinueCutOff,
@@ -40,12 +35,6 @@ vi.mock("@/lib/platform", async (importOriginal) => ({
     return Promise.resolve(() => handlers.delete(handler))
   },
   onTransportReconnect: () => null,
-}))
-vi.mock("@/lib/api/agent-instances", () => ({
-  listAgentInstances: async () => [
-    account("claude_code", "Claude Code"),
-    account("claude_code@work", "Work"),
-  ],
 }))
 
 const ROW: DbConversationSummary = {
@@ -70,12 +59,11 @@ const ROW: DbConversationSummary = {
 const connect = vi.fn()
 const send = vi.fn()
 
-/** Connected and ready, on the default account, with nothing in the way. */
+/** Connected and ready, with nothing in the way. */
 const READY: ContinueCutOffOptions = {
   conversationId: ROW.id,
   loadedRow: ROW,
   agentType: "claude_code",
-  account: "claude_code",
   sessionId: "s-1",
   conn: { status: "connected", isViewer: false },
   ready: true,
@@ -111,7 +99,6 @@ beforeEach(() => {
   connect.mockReset()
   send.mockReset()
   resetAppWorkspaceStore()
-  resetAgentInstancesForTest()
   useAppWorkspaceStore.setState({ conversations: [ROW] })
 })
 afterEach(cleanup)
@@ -144,22 +131,10 @@ describe("going on with a turn that Codeg's closing cut off", () => {
     ["for a viewer", { conn: { status: "connected", isViewer: true } }],
     ["for an agent that can't resume a session", { agentType: "cline" }],
     ["without a session to go on in", { sessionId: undefined }],
-    ["before its account is known", { account: null }],
     ["in a draft", { conversationId: null, loadedRow: null }],
   ])("isn't offered %s", (_when, over) => {
     render(offer(over))
     expect(line()).toBeNull()
-  })
-
-  it("isn't offered on an account that is gone", async () => {
-    render(offer({ account: "claude_code@gone" }))
-    // Taken at its word until the accounts are read.
-    expect(line()).not.toBeNull()
-    await act(() => refreshAgentInstances())
-    expect(line()).toBeNull()
-    cleanup()
-    render(offer({ account: "claude_code@work" }))
-    expect(line()).not.toBeNull()
   })
 
   it("connects first when it has to, and sends once it can", async () => {

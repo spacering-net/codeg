@@ -348,24 +348,17 @@ impl PersonalAgentEngine {
                 let (from, to, p) = Box::pin(self.plan_bot_item(rest, &c.value)).await?;
                 picked = p;
                 if matches!(rest.rsplit_once('.'), Some((_, "brain" | "work_agent"))) {
-                    op = super::engine::instance_left_out_op(&c.value, &to);
+                    op = super::engine::source_left_out_op(&c.value, &to);
                 }
                 (from, to)
             } else if c.key == format!("own.{BRAIN_ITEM}") {
                 let row = own.as_ref().ok_or("set the assistant up first")?;
                 let from = super::engine::brain_of(row).ok_or("set the assistant up first")?;
                 let (to, p) = Box::pin(self.plan_brain(&from, &c.value)).await?;
-                // Both sides on the instance they name in effect — an option
-                // edit stays on the brain's account — so the undo of one
-                // finds it still what the change made it.
-                let to = super::engine::named_instance(super::engine::keep_instance(
-                    to,
-                    Some(&from),
-                ));
-                let from = super::engine::named_instance(from);
+                let to = super::engine::keep_source(to, &c.value, Some(&from));
                 picked = (!p.is_empty()).then_some(p);
                 let to = serde_json::to_value(&to).map_err(|e| e.to_string())?;
-                op = super::engine::instance_left_out_op(&c.value, &to);
+                op = super::engine::source_left_out_op(&c.value, &to);
                 (serde_json::to_value(&from).map_err(|e| e.to_string())?, to)
             } else if let Some(item) = c.key.strip_prefix("own.") {
                 if !OWN_ITEMS.contains(&item) {
@@ -729,12 +722,9 @@ impl PersonalAgentEngine {
         let mut kept = Vec::new();
         for a in applied {
             match current.iter().find(|c| c.key == a.key) {
-                // Still what the change made it: back it goes. An agent
-                // selection compared on the instance it names in effect, so
-                // a card from before instances (none named) still matches.
+                // Still what the change made it: back it goes.
                 Some(c)
-                    if super::engine::named_instance_value(&c.from)
-                        == super::engine::named_instance_value(&a.to) =>
+                    if super::engine::comparable(&c.from) == super::engine::comparable(&a.to) =>
                 {
                     back.push(Applied {
                     undo: true,

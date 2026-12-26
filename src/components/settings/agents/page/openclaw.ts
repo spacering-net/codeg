@@ -1,31 +1,33 @@
-// OpenClaw's gateway env keys and their values.
+// OpenClaw's gateway, which it is told about in variables.
 
-import { parseConfigJsonText, envFromConfig, findEnvValue } from "./config-json"
+import type { AcpAgentInfo } from "@/lib/types"
 
-export const OPENCLAW_ENV_KEYS = {
-  gatewayUrl: "OPENCLAW_GATEWAY_URL",
-  gatewayToken: "OPENCLAW_GATEWAY_TOKEN",
+import { findVariable, variablesOf } from "./config-json"
+import type { EnvPatch } from "./use-agents"
+
+const KEYS = {
+  url: "OPENCLAW_GATEWAY_URL",
+  token: "OPENCLAW_GATEWAY_TOKEN",
   sessionKey: "OPENCLAW_SESSION_KEY",
 } as const
 
-interface OpenClawImportantValues {
-  gatewayUrl: string
-  gatewayToken: string
-  sessionKey: string
+export type OpenClawGateway = Record<keyof typeof KEYS, string>
+
+export function openClawGatewayOf(
+  agent: Pick<AcpAgentInfo, "env" | "config_json">
+): OpenClawGateway {
+  const env = variablesOf(agent)
+  return {
+    url: findVariable(env, KEYS.url),
+    token: findVariable(env, KEYS.token),
+    sessionKey: findVariable(env, KEYS.sessionKey),
+  }
 }
 
-export function extractOpenClawImportantValues(
-  env: Record<string, string>,
-  configText: string
-): OpenClawImportantValues {
-  const parseResult = parseConfigJsonText(configText)
-  const config = parseResult.config
-  const configEnv = envFromConfig(config)
-  const mergedEnv = { ...env, ...configEnv }
-
+export function openClawGatewayChange(gateway: OpenClawGateway): EnvPatch {
   return {
-    gatewayUrl: findEnvValue(mergedEnv, [OPENCLAW_ENV_KEYS.gatewayUrl]),
-    gatewayToken: findEnvValue(mergedEnv, [OPENCLAW_ENV_KEYS.gatewayToken]),
-    sessionKey: findEnvValue(mergedEnv, [OPENCLAW_ENV_KEYS.sessionKey]),
+    [KEYS.url]: gateway.url.trim() || null,
+    [KEYS.token]: gateway.token.trim() || null,
+    [KEYS.sessionKey]: gateway.sessionKey.trim() || null,
   }
 }

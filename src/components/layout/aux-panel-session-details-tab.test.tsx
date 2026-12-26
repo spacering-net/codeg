@@ -128,8 +128,8 @@ function setupScene(opts: {
   /** A new conversation's tab, before its first message: folderless when
    *  `"chat"`. */
   draft?: "folder" | "chat"
-  /** The account the live session says it runs on. */
-  sessionAccount?: string
+  /** The source the live session says it runs on. */
+  sessionSource?: string
   /** The active conversation's summary hasn't come through anywhere yet. */
   unresolved?: boolean
 }) {
@@ -165,13 +165,13 @@ function setupScene(opts: {
   }
   mockTabs.mockImplementation((sel: (s: TabSlice) => unknown) => sel(tabState))
   const sessions = new Map<number, unknown>()
-  if (opts.loadedSummary || opts.sessionAccount) {
+  if (opts.loadedSummary || opts.sessionSource) {
     sessions.set(opts.runtimeConversationId ?? 7, {
       detail: opts.loadedSummary
         ? { summary: opts.loadedSummary, turns: [] }
         : null,
       sessionStats: null,
-      transcript: { session: { instance: opts.sessionAccount } },
+      transcript: { session: { instance: opts.sessionSource } },
     })
   }
   mockRuntime.mockImplementation((sel: (s: RuntimeSlice) => unknown) =>
@@ -467,9 +467,9 @@ describe("SessionDetailsTab", () => {
     })
   })
 
-  describe("the account a question asked from the panel starts on", () => {
+  describe("the source a question asked from the panel starts on", () => {
     const WORK = "claude_code@work"
-    const account = () => lastInsightsProps()?.askTarget?.agentInstance
+    const source = () => lastInsightsProps()?.askTarget?.agentInstance
 
     it("is the loaded summary's while the workspace list is still empty", () => {
       setupScene({
@@ -478,7 +478,7 @@ describe("SessionDetailsTab", () => {
         loadedSummary: summary({ agent_instance: WORK }),
       })
       renderTab()
-      expect(account()).toBe(WORK)
+      expect(source()).toBe(WORK)
     })
 
     it("is the listed row's when that is newer than the loaded summary", () => {
@@ -488,17 +488,17 @@ describe("SessionDetailsTab", () => {
         loadedSummary: summary({ agent_instance: "claude_code@old" }),
       })
       renderTab()
-      expect(account()).toBe(WORK)
+      expect(source()).toBe(WORK)
     })
 
     it("is the live session's before either", () => {
       setupScene({
         hasActiveConversation: true,
         conversation: { agent_instance: "claude_code@old" },
-        sessionAccount: WORK,
+        sessionSource: WORK,
       })
       renderTab()
-      expect(account()).toBe(WORK)
+      expect(source()).toBe(WORK)
     })
 
     it("isn't taken for the default one while nothing says it", () => {

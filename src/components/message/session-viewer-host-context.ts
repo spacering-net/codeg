@@ -31,7 +31,8 @@ export interface AgentSessionRequest {
   kind: "agentSession"
   sessionId: string
   agentType: AgentType
-  /** The account `sessionId` is kept on; absent for the agent's default. */
+  /** The source `sessionId` is kept on; absent for the agent's own
+   *  settings. */
   instance?: AgentInstanceId
   /** The child's conversation, when it has a row of its own: its transcript
    *  is read by it. Absent, it is read by `sessionId`. */

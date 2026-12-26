@@ -6,15 +6,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
-import type { InstanceSummary, TrustRecord } from "@/lib/agent-contract"
-import { listAgentInstances } from "@/lib/api/agent-instances"
+import type { KindSources, TrustRecord } from "@/lib/agent-contract"
 import { listTrustRecords, revokeTrustRecord } from "@/lib/api/agent-trust"
+import { listSources } from "@/lib/api/sources"
 import type { AgentType } from "@/lib/types"
+import { resetSourcesForTest } from "@/stores/sources-store"
 
+import { claude, source } from "../sources/test-fixtures"
 import { AgentTrustSection } from "./trust"
 
-vi.mock("@/lib/api/agent-instances", () => ({
-  listAgentInstances: vi.fn(),
+vi.mock("@/lib/api/sources", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/sources")>()),
+  listSources: vi.fn(),
 }))
 
 vi.mock("@/lib/api/agent-trust", () => ({
@@ -22,14 +25,20 @@ vi.mock("@/lib/api/agent-trust", () => ({
   revokeTrustRecord: vi.fn(),
 }))
 
-const CLAUDE: InstanceSummary = { id: "claude_code", name: "Claude Code" }
-const CLAUDE_WORK: InstanceSummary = {
-  id: "claude_code@work",
-  name: "Work",
-  account_mode: "separate_folder",
+vi.mock("@/lib/platform", async (orig) => ({
+  ...(await orig<typeof import("@/lib/platform")>()),
+  subscribe: vi.fn(async () => () => {}),
+  onTransportReconnect: () => null,
+}))
+
+const OWN = source("claude_code", { source_type: "own", name: "Terminal" })
+const WORK = source("claude_code@work", { name: "Work" })
+const CLAUDE = claude([OWN])
+const CLAUDE_TWO = claude([OWN, WORK])
+const CODEX: KindSources = {
+  ...claude([source("codex", { source_type: "own", name: "Codex" })]),
+  kind: "codex",
 }
-const CODEX: InstanceSummary = { id: "codex", name: "Codex" }
-const GEMINI: InstanceSummary = { id: "gemini", name: "Gemini CLI" }
 
 const FOLDER: TrustRecord = {
   path: "/projects/app",
@@ -54,11 +63,12 @@ const CODEX_HOOK: TrustRecord = {
   detail: "pre-commit",
 }
 
-/** What `listTrustRecords` answers, per instance. */
+/** What `listTrustRecords` answers, per source. */
 let records: Record<string, TrustRecord[]> = {}
 
 beforeEach(() => {
   vi.resetAllMocks()
+  resetSourcesForTest()
   records = {}
   vi.mocked(listTrustRecords).mockImplementation(
     async (instance) => records[instance] ?? []
@@ -78,16 +88,11 @@ function renderSection(kind: AgentType, phone = false) {
   return render(wrap(<AgentTrustSection kind={kind} />, phone))
 }
 
-function never<T>(): Promise<T> {
-  return new Promise<T>(() => {})
-}
-
 describe("AgentTrustSection", () => {
-  it("lists each account's records, the default account first", async () => {
-    vi.mocked(listAgentInstances).mockResolvedValue([
-      CLAUDE_WORK,
+  it("lists the records of each folder, the agent's own first", async () => {
+    vi.mocked(listSources).mockResolvedValue([
+      claude([WORK, OWN], { next: { type: "unknown" } }),
       CODEX,
-      CLAUDE,
     ])
     records = {
       claude_code: [FOLDER, SERVER],
@@ -98,12 +103,12 @@ describe("AgentTrustSection", () => {
 
     const lists = await screen.findAllByRole("list")
     expect(lists.map((list) => list.getAttribute("aria-label"))).toEqual([
-      "Claude Code",
+      "Terminal",
       "Work",
     ])
-    // With more than one account, each list says whose it is.
+    // With more than one folder, each list says whose it is.
     expect(
-      screen.getByRole("heading", { name: "Claude Code" })
+      screen.getByRole("heading", { name: "Terminal" })
     ).toBeInTheDocument()
     expect(screen.getByRole("heading", { name: "Work" })).toBeInTheDocument()
 
@@ -121,15 +126,34 @@ describe("AgentTrustSection", () => {
     expect(work).toHaveLength(1)
     expect(within(work[0]).getByText("/projects/work")).toBeInTheDocument()
 
-    // Only this kind's accounts are read.
+    // Only this agent's folders are read.
     expect(listTrustRecords).toHaveBeenCalledTimes(2)
     expect(listTrustRecords).toHaveBeenCalledWith("claude_code")
     expect(listTrustRecords).toHaveBeenCalledWith("claude_code@work")
     expect(screen.queryByText("pre-commit")).toBeNull()
   })
 
-  it("names no account when the kind has only one", async () => {
-    vi.mocked(listAgentInstances).mockResolvedValue([CODEX])
+  it("reads a folder once, whatever else runs in it", async () => {
+    vi.mocked(listSources).mockResolvedValue([
+      claude([
+        OWN,
+        source("claude_code@second", { account_mode: "same_folder" }),
+        source("claude_code@key", {
+          source_type: "provider",
+          account_mode: undefined,
+        }),
+        source("claude_code@shared", { account_mode: "share_history" }),
+      ]),
+    ])
+    renderSection("claude_code")
+    await screen.findByText(/^No saved trust yet/)
+    expect(
+      vi.mocked(listTrustRecords).mock.calls.map(([instance]) => instance)
+    ).toEqual(["claude_code", "claude_code@shared"])
+  })
+
+  it("has no heading when there is only the agent's own folder", async () => {
+    vi.mocked(listSources).mockResolvedValue([CODEX])
     records = { codex: [CODEX_HOOK] }
     renderSection("codex")
 
@@ -140,19 +164,19 @@ describe("AgentTrustSection", () => {
     expect(screen.queryByRole("heading")).toBeNull()
   })
 
-  it("shows an account with nothing saved beside one that has records", async () => {
-    vi.mocked(listAgentInstances).mockResolvedValue([CLAUDE, CLAUDE_WORK])
+  it("shows a folder with nothing saved beside one that has records", async () => {
+    vi.mocked(listSources).mockResolvedValue([CLAUDE_TWO])
     records = { "claude_code@work": [WORK_FOLDER] }
     renderSection("claude_code")
 
     expect(await screen.findByRole("list", { name: "Work" })).toBeVisible()
     expect(screen.getByText("No saved trust.")).toBeInTheDocument()
-    expect(screen.queryByRole("list", { name: "Claude Code" })).toBeNull()
+    expect(screen.queryByRole("list", { name: "Terminal" })).toBeNull()
   })
 
   it("revokes a record only once the user confirms", async () => {
     const user = userEvent.setup()
-    vi.mocked(listAgentInstances).mockResolvedValue([CLAUDE])
+    vi.mocked(listSources).mockResolvedValue([CLAUDE])
     records = { claude_code: [FOLDER, SERVER] }
     renderSection("claude_code")
 
@@ -189,9 +213,9 @@ describe("AgentTrustSection", () => {
     expect(within(left[0]).getByText("Folder")).toBeInTheDocument()
   })
 
-  it("revokes from the account the record belongs to", async () => {
+  it("revokes in the folder the record belongs to", async () => {
     const user = userEvent.setup()
-    vi.mocked(listAgentInstances).mockResolvedValue([CLAUDE, CLAUDE_WORK])
+    vi.mocked(listSources).mockResolvedValue([CLAUDE_TWO])
     records = { claude_code: [FOLDER], "claude_code@work": [WORK_FOLDER] }
     renderSection("claude_code")
 
@@ -215,13 +239,13 @@ describe("AgentTrustSection", () => {
     await waitFor(() =>
       expect(screen.getByText("No saved trust.")).toBeInTheDocument()
     )
-    const kept = screen.getByRole("list", { name: "Claude Code" })
+    const kept = screen.getByRole("list", { name: "Terminal" })
     expect(within(kept).getByText("/projects/app")).toBeInTheDocument()
   })
 
   it("keeps the confirmation open with the reason when a revoke fails", async () => {
     const user = userEvent.setup()
-    vi.mocked(listAgentInstances).mockResolvedValue([CLAUDE])
+    vi.mocked(listSources).mockResolvedValue([CLAUDE])
     vi.mocked(revokeTrustRecord).mockRejectedValue(
       new Error("settings file is read-only")
     )
@@ -246,8 +270,8 @@ describe("AgentTrustSection", () => {
     expect(screen.getAllByRole("listitem")).toHaveLength(1)
   })
 
-  it("says the agent asks when a CLI with its own trust has nothing saved", async () => {
-    vi.mocked(listAgentInstances).mockResolvedValue([CLAUDE, CLAUDE_WORK])
+  it("says that the agent asks when nothing is saved", async () => {
+    vi.mocked(listSources).mockResolvedValue([CLAUDE_TWO])
     renderSection("claude_code")
 
     expect(
@@ -256,111 +280,71 @@ describe("AgentTrustSection", () => {
       )
     ).toBeInTheDocument()
     expect(screen.queryByRole("list")).toBeNull()
-    expect(
-      screen.queryByText("Claude Code doesn't keep trust records of its own.")
-    ).toBeNull()
   })
 
-  it("says the same for a kind with no accounts listed", async () => {
-    vi.mocked(listAgentInstances).mockResolvedValue([CLAUDE])
-    renderSection("pi")
-
-    expect(
-      await screen.findByText(/^No saved trust yet\. Pi asks the first time/)
-    ).toBeInTheDocument()
-    expect(listTrustRecords).not.toHaveBeenCalled()
-  })
-
-  it("gives an ACP agent with nothing saved a one-line note", async () => {
-    vi.mocked(listAgentInstances).mockResolvedValue([GEMINI])
-    renderSection("gemini")
-
-    expect(
-      await screen.findByText(
-        "Gemini CLI doesn't keep trust records of its own."
-      )
-    ).toBeInTheDocument()
-    expect(screen.queryByText(/^No saved trust yet/)).toBeNull()
-    expect(screen.queryByRole("list")).toBeNull()
-  })
-
-  it("still lists what an ACP agent's account does report", async () => {
-    vi.mocked(listAgentInstances).mockResolvedValue([GEMINI])
-    records = { gemini: [FOLDER] }
-    renderSection("gemini")
-
-    const list = await screen.findByRole("list", { name: "Gemini CLI" })
-    expect(within(list).getByText("/projects/app")).toBeInTheDocument()
-    expect(
-      screen.queryByText("Gemini CLI doesn't keep trust records of its own.")
-    ).toBeNull()
-  })
-
-  it("shows why the accounts couldn't be read, and tries again", async () => {
-    const user = userEvent.setup()
-    vi.mocked(listAgentInstances)
-      .mockRejectedValueOnce(new Error("database is locked"))
-      .mockResolvedValueOnce([CLAUDE])
+  it("reads the agent's own folder when its connections aren't known", async () => {
+    vi.mocked(listSources).mockRejectedValue(new Error("database is locked"))
     records = { claude_code: [FOLDER] }
     renderSection("claude_code")
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Couldn't read the accounts: database is locked"
-    )
-    expect(screen.queryByRole("list")).toBeNull()
-
-    await user.click(screen.getByRole("button", { name: "Try again" }))
-    expect(
-      await screen.findByRole("list", { name: "Claude Code" })
-    ).toBeInTheDocument()
-    expect(screen.queryByRole("alert")).toBeNull()
-    expect(listAgentInstances).toHaveBeenCalledTimes(2)
+    const list = await screen.findByRole("list", { name: "Claude Code" })
+    expect(within(list).getByText("/projects/app")).toBeInTheDocument()
+    expect(listTrustRecords).toHaveBeenCalledTimes(1)
   })
 
-  it("shows one account's read failure without hiding the others", async () => {
-    vi.mocked(listAgentInstances).mockResolvedValue([CLAUDE, CLAUDE_WORK])
+  it("shows why one folder couldn't be read beside the others, and tries again", async () => {
+    const user = userEvent.setup()
+    vi.mocked(listSources).mockResolvedValue([CLAUDE_TWO])
+    let failing = true
     vi.mocked(listTrustRecords).mockImplementation(async (instance) => {
-      if (instance === "claude_code@work") throw new Error("permission denied")
-      return [FOLDER]
+      if (instance === "claude_code") return [FOLDER]
+      if (failing) throw new Error("permission denied")
+      return [WORK_FOLDER]
     })
     renderSection("claude_code")
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Couldn't read this account's trust records: permission denied"
+      "Couldn’t read this connection’s trust records: permission denied"
     )
+    expect(screen.getByRole("list", { name: "Terminal" })).toBeInTheDocument()
+
+    failing = false
+    await user.click(screen.getByRole("button", { name: "Try again" }))
     expect(
-      screen.getByRole("list", { name: "Claude Code" })
+      await screen.findByRole("list", { name: "Work" })
     ).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Try again" })).toBeVisible()
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 
   it("shows the read in progress", () => {
-    vi.mocked(listAgentInstances).mockReturnValue(never())
+    vi.mocked(listSources).mockReturnValue(new Promise(() => {}))
     renderSection("claude_code")
 
     expect(screen.getByRole("status")).toHaveTextContent("Reading saved trust…")
   })
 
   it("drops a read made for the agent it no longer shows", async () => {
-    let answerClaude: (instances: InstanceSummary[]) => void = () => {}
-    const claudeRead = new Promise<InstanceSummary[]>((resolve) => {
-      answerClaude = resolve
-    })
-    vi.mocked(listAgentInstances)
-      .mockReturnValueOnce(claudeRead)
-      .mockResolvedValue([CLAUDE, CODEX])
-    records = { claude_code: [FOLDER], codex: [CODEX_HOOK] }
+    vi.mocked(listSources).mockResolvedValue([CLAUDE, CODEX])
+    let answerClaude: (records: TrustRecord[]) => void = () => {}
+    vi.mocked(listTrustRecords).mockImplementation((instance) =>
+      instance === "codex"
+        ? Promise.resolve([CODEX_HOOK])
+        : new Promise((resolve) => {
+            answerClaude = resolve
+          })
+    )
     const view = renderSection("claude_code")
+    await waitFor(() =>
+      expect(listTrustRecords).toHaveBeenCalledWith("claude_code")
+    )
 
     view.rerender(wrap(<AgentTrustSection kind="codex" />))
     expect(
       await screen.findByRole("list", { name: "Codex" })
     ).toBeInTheDocument()
 
-    await act(async () => {
-      answerClaude([CLAUDE, CODEX])
-    })
-    expect(screen.queryByRole("list", { name: "Claude Code" })).toBeNull()
+    await act(async () => answerClaude([FOLDER]))
+    expect(screen.queryByText("trusted")).toBeNull()
     expect(screen.getByRole("list", { name: "Codex" })).toBeInTheDocument()
   })
 })
@@ -372,7 +356,7 @@ describe("AgentTrustSection", () => {
 describe("AgentTrustSection in the phone UI", () => {
   it("lists and revokes inline under MobileUiProvider", async () => {
     const user = userEvent.setup()
-    vi.mocked(listAgentInstances).mockResolvedValue([CODEX])
+    vi.mocked(listSources).mockResolvedValue([CODEX])
     records = { codex: [CODEX_HOOK] }
     renderSection("codex", true)
 
@@ -395,7 +379,7 @@ describe("AgentTrustSection in the phone UI", () => {
   })
 
   it("shows the empty state under MobileUiProvider", async () => {
-    vi.mocked(listAgentInstances).mockResolvedValue([CODEX])
+    vi.mocked(listSources).mockResolvedValue([CODEX])
     renderSection("codex", true)
 
     expect(

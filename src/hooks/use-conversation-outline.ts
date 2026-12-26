@@ -68,7 +68,7 @@ function above(earlier: EarlierTurns, before: number): EarlierTurns {
  *
  * An outline fetched for a window keeps serving it as older pages are
  * prepended (the window only grows upwards within one loaded snapshot). A
- * snapshot loaded again — after a reset, a rewind, a move to another account
+ * snapshot loaded again — after a reset, a rewind, a switch to another source
  * — takes a fetch of its own unless it starts at the very same cursor, which
  * names the same turns. One fetch at a time; a window whose fetch failed is
  * not fetched again until it moves or `retry`, and one the backend calls

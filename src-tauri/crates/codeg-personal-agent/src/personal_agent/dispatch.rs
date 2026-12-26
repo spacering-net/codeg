@@ -20,6 +20,10 @@
 //! result card on the timeline at once.
 
 use chrono::Utc;
+use codeg_acp::sources::picker::{PickFor, PickRequest};
+use codeg_acp::sources::start::{self, Start};
+use codeg_acp::sources::stops;
+use codeg_protocol::agent::Picked;
 
 use super::engine::{enum_str, settings_of, PersonalAgentEngine};
 use super::read_check::OrFailed;
@@ -39,7 +43,9 @@ use crate::db::service::personal_agent_service::{
     CardSettle, DispatchWrite, ItemWrite, LedgerSlot, Ledgered, NewDispatch, NewEvent, NewOp, NewRow,
 };
 use crate::models::personal_agent::{DispatchWorkSnapshot, PersonalAgentChange};
-use crate::models::{AgentType, AssistantRunSnapshot, FollowUpIntent, WorkTaskConfig, WorkTaskDraft};
+use crate::models::{
+    AgentPick, AgentType, AssistantRunSnapshot, FollowUpIntent, WorkTaskConfig, WorkTaskDraft,
+};
 
 /// Longest result excerpt kept on a dispatch, in characters.
 const EXCERPT_CHARS: usize = 2_000;
@@ -629,26 +635,25 @@ pub async fn work_agent_on(db: &crate::db::AppDatabase, agent_type: AgentType) -
         .is_none_or(|s| s.enabled)
 }
 
-/// The instance a dispatch's work starts on: the work instance of the
-/// assistant it is with (`owner`) when that is one of `agent_type`, the agent
-/// the work was frozen with; else `agent_type`'s default instance (the
-/// snapshot freezes the agent, not the account).
-pub fn dispatch_work_instance(
+/// What a dispatch's work runs on: what the assistant it is with (`owner`)
+/// has set for its work while that is `agent_type`, the agent the work was
+/// frozen with; else `agent_type` by the rules (the snapshot freezes the
+/// agent, not the source).
+pub fn dispatch_work_pick(
     owner: Option<&crate::db::entities::personal_agent::Model>,
     agent_type: AgentType,
-) -> codeg_protocol::agent::AgentInstanceId {
+) -> AgentPick {
     owner
-        .and_then(svc::work_instance)
-        .filter(|instance| instance.kind() == agent_type)
-        .unwrap_or_else(|| codeg_protocol::agent::AgentInstanceId::default_for(agent_type))
+        .and_then(svc::work_pick)
+        .filter(|pick| pick.agent == agent_type)
+        .unwrap_or_else(|| AgentPick::by_rules(agent_type))
 }
 
 /// The task a task dispatch files: its prompt, and the assistant's work
-/// tuple as it is now frozen as the task's own, on `instance` (its agent pick
-/// names the account: `kind@slug`, the default one as the bare kind).
+/// tuple as it is now frozen as the task's own, on `pick`.
 pub fn task_dispatch_config(
     work: &DispatchWorkSnapshot,
-    instance: &codeg_protocol::agent::AgentInstanceId,
+    pick: &AgentPick,
     deliverable: Option<&str>,
     prompt_blocks: Vec<serde_json::Value>,
     display_text: String,
@@ -656,7 +661,7 @@ pub fn task_dispatch_config(
     WorkTaskConfig {
         prompt_blocks,
         display_text,
-        agent_type: Some(instance.to_string()),
+        agent_type: Some(pick.to_string()),
         mode_id: work.agent_options.mode_id.clone(),
         config_values: work.agent_options.config_values.clone(),
         label_snapshot: work
@@ -1376,21 +1381,21 @@ impl PersonalAgentEngine {
         }
     }
 
-    /// The instance dispatch `d`'s work runs on ([`dispatch_work_instance`]),
-    /// its assistant read now. A failed read is an error: the work never
-    /// falls back to another account.
-    async fn work_instance_of(
+    /// What dispatch `d`'s work runs on ([`dispatch_work_pick`]), its
+    /// assistant read now. A failed read is an error: work with a source fixed
+    /// for it never goes to another one.
+    async fn work_pick_of(
         &self,
         d: &dispatch_entity::Model,
         agent_type: AgentType,
-    ) -> Result<codeg_protocol::agent::AgentInstanceId, String> {
+    ) -> Result<AgentPick, String> {
         let owner = match d.bot_id {
             Some(b) => svc::get_bot_any(&self.db.conn, b)
                 .await
                 .map_err(|e| format!("the dispatch's assistant could not be read: {e}"))?,
             None => None,
         };
-        Ok(dispatch_work_instance(owner.as_ref(), agent_type))
+        Ok(dispatch_work_pick(owner.as_ref(), agent_type))
     }
 
     async fn start_task_dispatch(&self, d: &dispatch_entity::Model) -> Result<(), String> {
@@ -1410,15 +1415,9 @@ impl PersonalAgentEngine {
         {
             blocks.push(serde_json::json!({ "type": "text", "text": brief }));
         }
-        // The board runs it on the account the work runs on.
-        let instance = self.work_instance_of(d, work.agent_type).await?;
-        let config = task_dispatch_config(
-            &work,
-            &instance,
-            d.deliverable.as_deref(),
-            blocks,
-            display_text,
-        );
+        let pick = self.work_pick_of(d, work.agent_type).await?;
+        let config =
+            task_dispatch_config(&work, &pick, d.deliverable.as_deref(), blocks, display_text);
         let draft = WorkTaskDraft {
             folder_id,
             title: d.title.clone(),
@@ -1803,8 +1802,26 @@ impl PersonalAgentEngine {
 
     /// Run a conversation dispatch's first turn, the way an automation run
     /// starts: the row exists and is announced, the connection is registered,
-    /// and only then is the prompt sent.
+    /// and only then is the prompt sent. While every connection its work may
+    /// use is used up it stays queued: the passes to come try it again.
     async fn start_conversation_dispatch(&self, d: &dispatch_entity::Model) -> Result<(), String> {
+        let work = work_of(d);
+        let agent_type = work.agent_type;
+        // Known before anything is made: the conversation is written on it.
+        let pick = self.work_pick_of(d, agent_type).await?;
+        let request = PickRequest {
+            kind: agent_type,
+            folder_id: d.folder_id,
+            for_whom: PickFor::Background,
+            fixed: pick.fixed.as_ref(),
+        };
+        let Picked {
+            instance, reason, ..
+        } = match start::start(&self.db, &self.data_dir, request).await {
+            Start::On(picked) => picked,
+            Start::Later { .. } => return Ok(()),
+            Start::Not { why } => return Err(why),
+        };
         // Claim the slot first, so a second pass cannot start it twice.
         let Some(d) = svc::update_dispatch(
             &self.db.conn,
@@ -1820,10 +1837,6 @@ impl PersonalAgentEngine {
         else {
             return Ok(());
         };
-        let work = work_of(&d);
-        let agent_type = work.agent_type;
-        // The account the work runs on, read before anything is made.
-        let instance = self.work_instance_of(&d, agent_type).await?;
         // A check of a message ("is this right?") runs in a conversation
         // nested under the conversation the message is in, the way an ask is —
         // not a root row of the owner's list. Nested as it is created, so no
@@ -1838,7 +1851,7 @@ impl PersonalAgentEngine {
         } else {
             None
         };
-        // Written on the work's account in the insert: extensions hear of the
+        // Written on the work's source in the insert: extensions hear of the
         // row as it is created, and may prompt it before anything else runs.
         let (folder_id, cwd, conversation_id) = match d.mode {
             DispatchMode::Chat => {
@@ -1929,6 +1942,12 @@ impl PersonalAgentEngine {
         )
         .await;
         let _ = crate::db::service::conversation_service::lock_title(&self.db.conn, conversation_id).await;
+        let _ = crate::db::service::conversation_source_service::set_reason(
+            &self.db.conn,
+            conversation_id,
+            Some(&reason),
+        )
+        .await;
         crate::commands::conversation_ops::emit_conversation_upsert(
             &self.emitter,
             &self.db.conn,
@@ -3618,6 +3637,11 @@ impl PersonalAgentEngine {
             {
                 self.record_progress(&updated, None, Some("codeg restarted".into()), "boot")
                     .await;
+                // Its assistant decides what comes next, not the reset its
+                // turn waited for.
+                if let Some(conversation) = updated.conversation_id {
+                    stops::moved_on(conversation).await;
+                }
             }
         }
     }
@@ -4493,6 +4517,15 @@ impl PersonalAgentEngine {
                 None => conn_id = None,
             }
         }
+        if conn_id.is_none() {
+            conn_id = codeg_acp::sources::before::before_open(
+                &self.manager,
+                conversation_id,
+                DISPATCH_OWNER_LABEL,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        }
         let conn_id = match conn_id {
             Some(c) => c,
             None => {
@@ -4500,7 +4533,7 @@ impl PersonalAgentEngine {
                     .external_id
                     .clone()
                     .ok_or("the conversation has no session to resume")?;
-                // Its session lives in the account it ran on.
+                // Its session lives where it ran.
                 let instance = crate::commands::acp::instance_of_conversation(
                     &self.db.conn,
                     conversation_id,

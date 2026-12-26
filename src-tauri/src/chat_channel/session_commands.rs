@@ -3,7 +3,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use codeg_protocol::agent::{AgentInstanceId, ResolvedLaunch};
+use codeg_acp::sources::before::before_open;
+use codeg_acp::sources::picker::{PickFor, PickRequest};
+use codeg_acp::sources::start;
+use codeg_protocol::agent::{AgentInstanceId, NoSource, PickOutcome, ResolvedLaunch};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use tokio::sync::Mutex;
 
@@ -18,12 +21,14 @@ use crate::acp::registry::all_acp_agents;
 use crate::acp::types::{PermissionAnswerOrigin, PermissionOptionInfo, PromptInputBlock};
 use crate::db::entities::{chat_channel_thread_binding, conversation};
 use crate::db::service::{
-    conversation_service, folder_service, sender_context_service, thread_binding_service,
+    conversation_service, conversation_source_service, folder_service, sender_context_service,
+    thread_binding_service,
 };
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::models::conversation::DbConversationSummary;
 use crate::models::folder::FolderDetail;
+use crate::models::AgentPick;
 use crate::web::event_bridge::EventEmitter;
 
 pub struct FollowupRequest<'a> {
@@ -375,8 +380,8 @@ async fn select_agent_by_index(
     }
 
     let at = agents[idx - 1];
-    let at_str = agent_type_to_string(at);
-    let _ = sender_context_service::update_agent(db, channel_id, sender_id, Some(at_str)).await;
+    let pick = AgentPick::by_rules(at);
+    let _ = sender_context_service::update_agent(db, channel_id, sender_id, Some(&pick)).await;
 
     RichMessage::info(at.to_string()).with_title(i18n::agent_selected_title(lang))
 }
@@ -395,8 +400,8 @@ async fn select_agent_by_name(
         }
     };
 
-    let at_str = agent_type_to_string(at);
-    let _ = sender_context_service::update_agent(db, channel_id, sender_id, Some(at_str)).await;
+    let pick = AgentPick::by_rules(at);
+    let _ = sender_context_service::update_agent(db, channel_id, sender_id, Some(&pick)).await;
 
     RichMessage::info(at.to_string()).with_title(i18n::agent_selected_title(lang))
 }
@@ -497,11 +502,28 @@ pub async fn handle_task(
         }
     };
 
-    let instance = chat_session_instance(
-        sender_context_service::current_agent_instance(&ctx),
-        folder.default_agent_instance.as_ref(),
-        agent_type,
-    );
+    let pick = chat_session_pick(sender_context_service::current_agent(&ctx), agent_type);
+    let request = PickRequest {
+        kind: agent_type,
+        folder_id: Some(folder_id),
+        for_whom: PickFor::Background,
+        fixed: pick.fixed.as_ref(),
+    };
+    let app_db = AppDatabase { conn: db.clone() };
+    let picked = match start::pick(&app_db, data_dir, request).await {
+        Ok(PickOutcome::Picked(picked)) => picked,
+        Ok(outcome) => {
+            let why = no_source_message(db, lang, agent_type, &outcome).await;
+            return CommandMessageResult::current_target(RichMessage::error(why), target);
+        }
+        Err(e) => {
+            return CommandMessageResult::current_target(
+                RichMessage::error(format!("{}{e}", i18n::failed_to_start_agent_label(lang))),
+                target,
+            );
+        }
+    };
+    let instance = picked.instance;
     let launch = match resolve_chat_launch(db, &instance, None, data_dir).await {
         Ok(launch) => launch,
         Err(e) => {
@@ -531,7 +553,7 @@ pub async fn handle_task(
     }
 
     // 4. Create conversation record (extensions hear of it as a new
-    // conversation from this chat channel), on the account it runs on: it is
+    // conversation from this chat channel), on the source it runs on: it is
     // resumed there.
     let conv = match crate::commands::conversation_ops::create_chat_channel_conversation_core(
         db,
@@ -554,6 +576,15 @@ pub async fn handle_task(
             );
         }
     };
+
+    if let Err(e) =
+        conversation_source_service::set_reason(db, conv.id, Some(&picked.reason)).await
+    {
+        tracing::warn!(
+            "[chat-channel] could not keep why conversation {} is on its connection: {e}",
+            conv.id
+        );
+    }
 
     // 5. Spawn ACP agent
     let owner_label = owner_label_for(channel_id, sender_id, &session_target);
@@ -936,46 +967,17 @@ pub async fn handle_resume(
         }
     };
 
-    // Its session lives in the account it ran on.
-    let instance =
-        match crate::commands::acp::instance_of_conversation(db, conv.id, conv.agent_type).await {
-            Ok(instance) => instance,
-            Err(e) => {
-                return RichMessage::error(format!(
-                    "{}{e}",
-                    i18n::failed_to_start_agent_label(lang)
-                ));
-            }
-        };
-    let launch =
-        match resolve_chat_launch(db, &instance, conv.external_id.as_deref(), data_dir).await {
-            Ok(launch) => launch,
-            Err(e) => {
-                return RichMessage::error(format!(
-                    "{}{e}",
-                    i18n::failed_to_start_agent_label(lang)
-                ));
-            }
-        };
-
-    // Spawn agent with session_id for resume
     let owner_label = owner_label_for(channel_id, sender_id, target);
-    // The conversation's own stored selection is replayed (codeg#1179).
-    let connection_id = match crate::commands::acp::spawn_with_conversation_selection(
-        conn_mgr,
+    let opened = open_conversation(
         db,
-        instance,
-        Some(folder.path.clone()),
-        conv.external_id.clone(),
-        launch,
+        &conv,
+        folder.path.clone(),
         owner_label,
-        emitter.clone(),
-        Some(conv.id),
-        None,
-        BTreeMap::new(),
-    )
-    .await
-    {
+        conn_mgr,
+        emitter,
+        data_dir,
+    );
+    let connection_id = match opened.await {
         Ok(id) => id,
         Err(e) => {
             return RichMessage::error(format!("{}{e}", i18n::failed_to_start_agent_label(lang)));
@@ -1740,22 +1742,36 @@ async fn resolve_chat_launch(
     .await
 }
 
-/// The instance a `/task` session of `agent_type` starts on: the sender's
-/// pick when it is one of `agent_type` (the sender picked that agent), else
-/// the folder's default instance when it is one, else `agent_type`'s default.
-fn chat_session_instance(
-    sender_pick: Option<AgentInstanceId>,
-    folder_default: Option<&AgentInstanceId>,
-    agent_type: AgentType,
-) -> AgentInstanceId {
-    sender_pick
-        .filter(|instance| instance.kind() == agent_type)
-        .or_else(|| {
-            folder_default
-                .filter(|instance| instance.kind() == agent_type)
-                .cloned()
-        })
-        .unwrap_or_else(|| AgentInstanceId::default_for(agent_type))
+/// What a `/task` session of `agent_type` runs on: the source the sender has
+/// fixed for that agent, else by the rules (the folder's default agent always
+/// is).
+fn chat_session_pick(sender: Option<AgentPick>, agent_type: AgentType) -> AgentPick {
+    AgentPick::new(agent_type, sender.and_then(|pick| pick.fixed))
+}
+
+/// Why nothing was picked for a `/task` session of `kind`. Someone waits for
+/// the answer, so nothing starts later by itself.
+async fn no_source_message(
+    db: &DatabaseConnection,
+    lang: Lang,
+    kind: AgentType,
+    outcome: &PickOutcome,
+) -> String {
+    let (about, at) = match outcome {
+        PickOutcome::AskUser { candidates } => (candidates.first(), None),
+        PickOutcome::NoSource { why } => match why {
+            NoSource::AllOut { instance, earliest } => (instance.as_ref(), *earliest),
+            NoSource::Fixed { instance, .. } => (Some(instance), None),
+            _ => (None, None),
+        },
+        _ => (None, None),
+    };
+    let name = match about {
+        Some(id) => start::name_of(db, id).await,
+        None => String::new(),
+    };
+    let at = at.map(|at| start::clock(at, chrono::Utc::now()));
+    i18n::no_source(lang, outcome, &kind.to_string(), &name, at.as_deref())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1773,19 +1789,48 @@ async fn spawn_chat_connection_for_conversation(
         .await
         .map_err(|e| e.to_string())?
         .ok_or_else(|| i18n::folder_not_found(Lang::En).to_string())?;
+    let owner_label = owner_label_for(channel_id, sender_id, target);
+    let connection_id = open_conversation(
+        db,
+        conv,
+        folder.path.clone(),
+        owner_label,
+        conn_mgr,
+        emitter,
+        data_dir,
+    )
+    .await?;
+
+    Ok((connection_id, folder))
+}
+
+/// Open the conversation's session on its source; its id. Why it can't be, in
+/// English.
+async fn open_conversation(
+    db: &DatabaseConnection,
+    conv: &DbConversationSummary,
+    working_dir: String,
+    owner_label: String,
+    conn_mgr: &ConnectionManager,
+    emitter: &EventEmitter,
+    data_dir: &Path,
+) -> Result<String, String> {
+    let open = before_open(conn_mgr, conv.id, &owner_label).await;
+    if let Some(connection_id) = open.map_err(|e| e.to_string())? {
+        return Ok(connection_id);
+    }
     let instance = crate::commands::acp::instance_of_conversation(db, conv.id, conv.agent_type)
         .await
         .map_err(|e| e.to_string())?;
     let launch = resolve_chat_launch(db, &instance, conv.external_id.as_deref(), data_dir)
         .await
         .map_err(|e| e.to_string())?;
-    let owner_label = owner_label_for(channel_id, sender_id, target);
     // The conversation's own stored selection is replayed (codeg#1179).
-    let connection_id = crate::commands::acp::spawn_with_conversation_selection(
+    crate::commands::acp::spawn_with_conversation_selection(
         conn_mgr,
         db,
         instance,
-        Some(folder.path.clone()),
+        Some(working_dir),
         conv.external_id.clone(),
         launch,
         owner_label,
@@ -1795,9 +1840,7 @@ async fn spawn_chat_connection_for_conversation(
         BTreeMap::new(),
     )
     .await
-    .map_err(|e| e.to_string())?;
-
-    Ok((connection_id, folder))
+    .map_err(|e| e.to_string())
 }
 
 /// The session `connection_id` runs, while it is still untouched: no send
@@ -2015,33 +2058,23 @@ mod tests {
     use crate::db::service::{agent_setting_service, chat_channel_service, sender_context_service};
     use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
 
-    /// A `/task` session starts on the sender's pick, else the folder's
-    /// default account, as long as it is one of the agent the session runs.
+    /// A `/task` session runs on the source the sender fixed for its agent,
+    /// and by the rules without one.
     #[test]
-    fn a_task_session_starts_on_the_picked_instance() {
-        let sender: AgentInstanceId = "codex@mine".parse().unwrap();
-        let folder: AgentInstanceId = "codex@team".parse().unwrap();
-        let codex_default = AgentInstanceId::default_for(AgentType::Codex);
+    fn a_task_session_runs_on_the_senders_source() {
+        let sender: AgentPick = "codex@mine".parse().unwrap();
         assert_eq!(
-            chat_session_instance(Some(sender.clone()), Some(&folder), AgentType::Codex),
+            chat_session_pick(Some(sender.clone()), AgentType::Codex),
             sender
         );
         assert_eq!(
-            chat_session_instance(None, Some(&folder), AgentType::Codex),
-            folder
+            chat_session_pick(None, AgentType::Codex),
+            AgentPick::by_rules(AgentType::Codex)
         );
+        // The folder's default is another agent than the sender's.
         assert_eq!(
-            chat_session_instance(None, None, AgentType::Codex),
-            codex_default
-        );
-        // The folder's default is another agent's: the agent's own default.
-        assert_eq!(
-            chat_session_instance(None, Some(&folder), AgentType::ClaudeCode),
-            AgentInstanceId::default_for(AgentType::ClaudeCode)
-        );
-        assert_eq!(
-            chat_session_instance(Some(sender), None, AgentType::ClaudeCode),
-            AgentInstanceId::default_for(AgentType::ClaudeCode)
+            chat_session_pick(Some(sender), AgentType::ClaudeCode),
+            AgentPick::by_rules(AgentType::ClaudeCode)
         );
     }
 
@@ -2332,7 +2365,7 @@ mod tests {
             &db.conn,
             channel_id,
             "sender-1",
-            Some("codex".to_string()),
+            Some(&AgentPick::by_rules(AgentType::Codex)),
         )
         .await
         .expect("agent context");
@@ -2346,20 +2379,19 @@ mod tests {
         )
         .await
         .expect("agent defaults");
-        agent_setting_service::update(
-            &db.conn,
-            AgentType::Codex,
-            agent_setting_service::AgentSettingsUpdate {
-                enabled: false,
-                env_json: None,
-                binding: crate::db::service::agent_setting_service::ProviderBindingColumns::none(),
-            },
-        )
-        .await
-        .expect("disable agent");
+        agent_setting_service::update_preferences(&db.conn, AgentType::Codex, false, None)
+            .await
+            .expect("disable agent");
+        codeg_acp::sources::testing::add(&db, AgentType::Codex, "work").await;
+
+        let answer = task_in(&db, channel_id, Lang::En).await;
+        assert!(answer.contains("disabled in settings"), "{answer}");
+    }
+
+    /// `/task` from `sender-1`: the answer. No session starts.
+    async fn task_in(db: &AppDatabase, channel_id: i32, lang: Lang) -> String {
         let bridge = Arc::new(Mutex::new(SessionBridge::new()));
         let target = ChannelMessageTarget::telegram_general(channel_id, "-100123");
-
         let result = handle_task(
             &db.conn,
             "use saved model config",
@@ -2370,14 +2402,48 @@ mod tests {
             &ConnectionManager::new(),
             &EventEmitter::Noop,
             &bridge,
-            Lang::En,
+            lang,
             "/",
-            std::path::Path::new("/tmp/codeg-topic-disabled-agent-data"),
+            std::path::Path::new("/tmp/codeg-topic-no-session-data"),
         )
         .await;
-
-        assert!(result.message.body.contains("disabled in settings"));
         assert_eq!(bridge.lock().await.all_sessions().count(), 0);
+        result.message.body
+    }
+
+    /// Without a connection the chat hears why, in its language.
+    #[tokio::test]
+    async fn a_task_without_a_connection_says_why() {
+        use codeg_acp::sources::testing;
+
+        let db = fresh_in_memory_db().await;
+        let channel_id = seed_chat_channel(&db).await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-chat-no-connection").await;
+        sender_context_service::update_folder(&db.conn, channel_id, "sender-1", Some(folder_id))
+            .await
+            .expect("folder context");
+        let choose = |pick: AgentPick| {
+            let conn = db.conn.clone();
+            async move {
+                sender_context_service::update_agent(&conn, channel_id, "sender-1", Some(&pick))
+                    .await
+                    .expect("agent context");
+            }
+        };
+        choose(AgentPick::by_rules(AgentType::Codex)).await;
+        let answer = task_in(&db, channel_id, Lang::En).await;
+        assert!(answer.ends_with("has no connection yet"), "{answer}");
+
+        let work = testing::add(&db, AgentType::Codex, "work").await;
+        let data_dir = std::path::Path::new("/tmp/codeg-topic-no-session-data");
+        testing::take_down(&db, data_dir, &work).await;
+        let answer = task_in(&db, channel_id, Lang::ZhCn).await;
+        assert!(answer.contains("额度都用完了 · work 最早恢复："), "{answer}");
+
+        testing::turn_off(&db, &work).await;
+        choose(AgentPick::new(AgentType::Codex, Some(work))).await;
+        let answer = task_in(&db, channel_id, Lang::ZhCn).await;
+        assert_eq!(answer, "「work」已关闭");
     }
 
     #[tokio::test]

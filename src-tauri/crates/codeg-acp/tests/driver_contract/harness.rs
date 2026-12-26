@@ -298,7 +298,7 @@ async fn dispatch_grade(dut: &dyn DriverUnderTest, mode: ProcessMode, grade: Gra
         return finish(found, &[&host]);
     };
     let session = session.as_ref();
-    // The upgrade case is a relay's second attempt, so the attempt has to
+    // The upgrade case is a held turn's second attempt, so the attempt has to
     // carry over as well as the turn.
     let attempt = if grade == Grade::AdmittedThenAccepted { 2 } else { 1 };
     let turn = turn_ref("t1", attempt);
@@ -356,7 +356,7 @@ async fn repeated_terminal_frames(dut: &dyn DriverUnderTest, mode: ProcessMode) 
     session.beat(Beat::RepeatEnd(first.clone())).await;
     host.until(|log| checks::ended(log, &first)).await;
     quiesce().await;
-    // LimitRelay continues the same turn as its next attempt.
+    // A held turn goes on as its next attempt.
     let second = turn_ref("t1", 2);
     let second_from = host.cursor();
     deliver(&host, session, &dispatch("op-2", &second), &mut found).await;
@@ -866,6 +866,7 @@ pub fn open_session() -> OpenSession {
         // A name only: drivers under test don't touch the file system here.
         cwd: PathBuf::from("driver-contract-fixture"),
         segment: "s0".to_owned(),
+        history: Vec::new(),
         mcp_servers: Vec::new(),
         initial_options: Vec::new(),
         instructions: None,

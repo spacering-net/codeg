@@ -1586,6 +1586,9 @@ pub struct ConversationConnectionInfo {
     pub event_seq: u64,
 }
 
+/// An agent as the settings page and the menus see it. Every key in it, of
+/// `env` and of the config texts, is masked (`codeg_acp::sources::mask`); a
+/// mask sent back with a save stands for the stored key.
 #[derive(Debug, Clone, Serialize)]
 pub struct AcpAgentInfo {
     pub agent_type: crate::models::agent::AgentType,
@@ -1635,6 +1638,8 @@ pub struct AcpAgentInfo {
     pub enabled: bool,
     pub sort_order: i32,
     pub installed_version: Option<String>,
+    /// The agent's own env, as its settings row holds it: neither what its
+    /// config file sets nor what a source adds.
     pub env: BTreeMap<String, String>,
     /// The RESOLVED `CODEG_ACP_HOST_TOOLS` verdict for this agent — whether the
     /// next launch hands the `fs/*` + `terminal/*` channels (and, with them,
@@ -1655,13 +1660,12 @@ pub struct AcpAgentInfo {
     pub codex_config_toml: Option<String>,
     /// Compact structured codex model-catalog source (the `codeg` custom-model
     /// list) round-tripped into the settings editor. Only populated for
-    /// `AgentType::Codex`, and only in api-key mode (no bound provider).
+    /// `AgentType::Codex`.
     pub codex_model_catalog: Option<String>,
     /// Parsed sandbox / approval keys from `~/.codex/config.toml` backing the
     /// Codex panel's structured controls. Only populated for `AgentType::Codex`.
     /// Derived from `codex_config_toml`.
     pub codex_sandbox_settings: Option<CodexSandboxSettings>,
-    pub cline_secrets_json: Option<String>,
     /// Raw `~/.hermes/config.yaml` text, attached for the Hermes settings panel's
     /// advanced editor. Only populated for `AgentType::Hermes`.
     pub hermes_config_yaml: Option<String>,
@@ -1681,15 +1685,10 @@ pub struct AcpAgentInfo {
     /// permission mode is a launch flag, not a config key). Only populated
     /// for `AgentType::Cursor`. Derived from `cursor_cli_config_json`.
     pub cursor_settings: Option<CursorSettings>,
-    /// The `/model` picker ids codeg adds for codeg's Claude sessions when no
-    /// model provider is bound (`acp::claude_model_picker`). Only populated
-    /// for `AgentType::ClaudeCode`.
+    /// The `/model` picker ids codeg adds for sessions on Claude Code's own
+    /// settings (`acp::claude_model_picker`). Only populated for
+    /// `AgentType::ClaudeCode`.
     pub claude_model_picker: Option<Vec<String>>,
-    pub model_provider_id: Option<i32>,
-    /// The format the bound provider is talked to in.
-    pub model_provider_protocol: Option<crate::models::model_provider::ProviderProtocol>,
-    /// The agent's own model value for the bound provider, in its format.
-    pub model_provider_model: Option<String>,
     /// Display icon for a custom ACP agent — normally an inlined
     /// `data:image/…;base64,…` URL (see
     /// `crate::acp::custom_registry::CustomAgentDef::icon_url`). Always `None`
@@ -1800,7 +1799,7 @@ pub struct CodexWorkspaceWrite {
 /// `absent` vs `null` for a nullable field: serde folds both into `None` on a
 /// plain `Option<T>`, so a field that must distinguish "not sent" from "sent as
 /// null" needs `Option<Option<T>>` plus this deserializer.
-fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

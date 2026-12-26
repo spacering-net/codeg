@@ -1,6 +1,7 @@
 //! Tests of the `config_paths_hermes` area.
 
 use super::*;
+use crate::sources::mask::{mask, mask_text};
 
 // ----- Hermes config helpers -----
 
@@ -1396,4 +1397,67 @@ async fn hermes_setup_argvs_address_the_hermes_bin() {
             );
         }
     }
+}
+
+#[test]
+fn a_masked_hermes_key_is_the_stored_one() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let config = home.path().join("config.yaml");
+    let env = home.path().join(".env");
+    let save_key = |provider: &str, api_key: Option<String>, raw: Option<String>| {
+        temp_env::with_var("HERMES_HOME", Some(home.path()), || {
+            acp_update_hermes_config_core(
+                HermesConfigUpdate {
+                    provider: provider.to_string(),
+                    api_key,
+                    model: Some("other-model".to_string()),
+                    base_url: Some("https://gw.example/v1".to_string()),
+                    raw_config_yaml: raw,
+                },
+                &EventEmitter::Noop,
+            )
+        })
+    };
+
+    let save = |provider: &str, key: &str, raw: Option<String>| {
+        save_key(provider, Some(mask(key)), raw)
+    };
+
+    // The key of an endpoint of the user's own is in config.yaml, and written
+    // with the rest of it.
+    fs::write(
+        &config,
+        "model:\n  provider: custom\n  default: my-model\n  \
+         base_url: https://gw.example/v1\n  api_key: sk-test-0000a1b2\n",
+    )
+    .unwrap();
+    save("custom", "sk-test-0000a1b2", None).expect("saves");
+    let written = fs::read_to_string(&config).unwrap();
+    assert!(written.contains("sk-test-0000a1b2"), "{written}");
+    assert!(written.contains("other-model"), "{written}");
+    assert!(!written.contains('\u{2022}'), "{written}");
+
+    // Left out, it stays; the mask of another one is refused.
+    save_key("custom", None, None).expect("saves");
+    assert_eq!(fs::read_to_string(&config).unwrap(), written);
+    save("custom", "sk-test-0000ffff", None).expect_err("changed since");
+    assert_eq!(fs::read_to_string(&config).unwrap(), written);
+
+    // The same file, edited as text.
+    let edited = mask_text(&written).replace("other-model", "third-model");
+    save("custom", "", Some(edited)).expect("saves");
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        written.replace("other-model", "third-model")
+    );
+
+    // One in `.env` stays as it is.
+    fs::write(&env, "OPENROUTER_API_KEY=sk-test-0000c3d4\n").unwrap();
+    save("openrouter", "sk-test-0000ffff", None).expect_err("changed since");
+    save("openrouter", "sk-test-0000c3d4", None).expect("saves");
+    let written = fs::read_to_string(&env).unwrap();
+    assert!(
+        written.contains("OPENROUTER_API_KEY=sk-test-0000c3d4"),
+        "{written}"
+    );
 }

@@ -18,11 +18,13 @@
 //! toolchain), `agents/` (no reader/writer in the current code) and the
 //! `.codeg-*` scaffolding dirs.
 //!
-//! The added agent accounts (DESIGN §9): their rows and their conversations'
-//! moves travel in the database. What stays with the computer is
-//! `agent-homes/` (each account's sign-in: a restored account asks to sign
-//! in), `agent-runtimes/` (the CLIs Codeg installed, with their receipts and
-//! start records), `agent-compat-manifest.json` (refetchable) and
+//! The agents' sources: their rows and their conversations' moves travel in
+//! the database. What stays with the computer is `agent-homes/` (each login's
+//! sign-in: a restored one asks to sign in), `agent-runtimes/` (the CLIs Codeg
+//! installed, with their receipts and start records),
+//! `agent-compat-manifest.json` (refetchable), `before-sources/` and
+//! `before-terminal/` (what `source_conversion` and `sources::terminal` kept
+//! of this computer's settings and files) and
 //! `claude-mcp-answer-folders.json` (an index of answers written into this
 //! disk's folders). The `app_metadata` keys of this computer are
 //! `restore::COMPUTER_METADATA_KEYS`.

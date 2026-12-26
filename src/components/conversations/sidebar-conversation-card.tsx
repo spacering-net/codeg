@@ -72,6 +72,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ConversationStatusDot } from "./conversation-status-dot"
 import { UnreadIcon } from "./unread-icon"
+import { WaitsUntil } from "./waits-until"
 import {
   SidebarRelativeTime,
   type SidebarRelativeClock,
@@ -84,16 +85,11 @@ import {
   NewConversationTagDialog,
 } from "./conversation-tag-picker"
 import { MoveToFolderContextSubmenu } from "./move-to-folder-menu"
-import {
-  MoveDialog,
-  MoveToAccountMenuItem,
-  type AccountMovable,
-} from "@/components/chat/move-dialog"
 import { AgentIcon } from "@/components/agent-icon"
 import { useIdentityAssistant } from "@/components/message/delegation-identity"
 import { BotAvatar } from "@/components/personal-agent/bot-avatar"
 import { useBranchChip, useResolvedTags } from "@/hooks/use-conversation-tags"
-import type { BlockingPromptKind } from "@/lib/blocking-prompts"
+import type { AttentionKind } from "@/lib/conversation-attention"
 import { useDetachAskConversation } from "./use-detach-ask-conversation"
 import { ExtensionSessionMenuItems } from "@/components/extensions/mounts/session-actions"
 
@@ -262,13 +258,15 @@ interface SidebarConversationCardProps {
   /** Toggle this conversation's sub-session subtree (lazily loads on expand). */
   onToggleExpand?: (id: number) => void
   /**
-   * The agent is parked on a decision and will not move until the user acts:
-   * which one, or `null`. Derived from the live connection rather than from
-   * `conversation.status` — see `conversation-attention` — and passed DOWN by
-   * the list, which holds the one subscription. A card subscribing on its own
-   * would put a store listener on every visible row.
+   * What the conversation waits for the user with, or `null`: it will not
+   * move until they act. Not `conversation.status` — see
+   * `conversation-attention` — and passed DOWN by the list, which holds the
+   * one subscription. A card subscribing on its own would put a store listener
+   * on every visible row.
    */
-  awaiting?: BlockingPromptKind | null
+  awaiting?: AttentionKind | null
+  /** It is stopped until then and goes on by itself. */
+  waitsUntil?: string | null
 }
 
 export const SidebarConversationCard = memo(function SidebarConversationCard({
@@ -292,6 +290,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   expanded = false,
   onToggleExpand,
   awaiting = null,
+  waitsUntil = null,
 }: SidebarConversationCardProps) {
   const t = useTranslations("Folder.conversationCard")
   const ime = useImeGuard()
@@ -314,8 +313,6 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   const [attachTabId, setAttachTabId] = useState<string | null>(null)
   const [hoverOpen, setHoverOpen] = useState(false)
   const [newTagOpen, setNewTagOpen] = useState(false)
-  // The row as it was when the dialog opened, not whatever it shows since.
-  const [moveTarget, setMoveTarget] = useState<AccountMovable | null>(null)
   // Subscribes to tag DEFINITIONS only (rare), and re-resolves only when this
   // row's own `tag_ids` array changes — a status event elsewhere never lands.
   const tags = useResolvedTags(conversation.tag_ids)
@@ -418,7 +415,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   // "running" is true but useless there, while "waiting for you" is the one
   // thing the user has to act on. Everything else keeps its old precedence.
   const isAwaiting = awaiting != null
-  const isRunning = status === "in_progress" && !isAwaiting
+  const isRunning = status === "in_progress" && !isAwaiting && !waitsUntil
   const isCancelled = status === "cancelled" && !isAwaiting
   const isPinned = conversation.pinned_at != null
   const isCompleted = status === "completed"
@@ -713,6 +710,11 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                             {tSidebar(`statusAwaiting.${awaiting}`)}
                           </span>
                         </span>
+                      ) : waitsUntil ? (
+                        <WaitsUntil
+                          until={waitsUntil}
+                          className={timeLabelClassName}
+                        />
                       ) : isRunning ? (
                         <span
                           className="relative inline-flex shrink-0 items-center justify-center"
@@ -911,11 +913,6 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                   onPick={(folderId) => onMoveToFolder(conversation, folderId)}
                 />
               )}
-            <MoveToAccountMenuItem
-              variant="context"
-              conversation={conversation}
-              onSelect={() => setMoveTarget(conversation)}
-            />
             {onManageConversations &&
               !isSubsession &&
               conversation.kind !== "chat" && (
@@ -1018,14 +1015,6 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
           open
           onOpenChange={setDetailsOpen}
           summary={conversation}
-        />
-      )}
-
-      {moveTarget && (
-        <MoveDialog
-          key={moveTarget.id}
-          conversation={moveTarget}
-          onClose={() => setMoveTarget(null)}
         />
       )}
 

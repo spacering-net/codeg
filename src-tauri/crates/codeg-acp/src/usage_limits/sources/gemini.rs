@@ -23,7 +23,9 @@ use crate::usage_limits::model::{
 };
 use crate::usage_limits::ownership::EffectiveEnv;
 
-use super::{clamp_percent, digest, number, report_id, time, Attempt, Failure, Fetched};
+use super::{
+    clamp_percent, digest, jwt_claims, number, report_id, time, Attempt, Failure, Fetched,
+};
 
 const LOAD_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist";
 const QUOTA_URL: &str = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota";
@@ -83,7 +85,7 @@ impl GeminiLocation {
 /// `security.auth.selectedType` of the user settings (JSON with comments,
 /// read with the same lenient parser as OpenCode's config). `Err` when the
 /// text cannot be read as settings.
-fn selected_auth_type(settings: &str) -> Result<Option<String>, ()> {
+pub(crate) fn selected_auth_type(settings: &str) -> Result<Option<String>, ()> {
     let value = crate::acp::opencode_config::parse(settings).map_err(|_| ())?;
     if !value.is_object() {
         return Err(());
@@ -180,16 +182,7 @@ pub fn parse_credentials(raw: &str) -> Option<GeminiCredentials> {
 /// `sub` and `email` of the ID token. Read locally, never verified — they
 /// only key and label the figures.
 fn id_token_claims(token: &str) -> (Option<String>, Option<String>) {
-    use base64::Engine;
-    let Some(payload) = token.split('.').nth(1) else {
-        return (None, None);
-    };
-    let Ok(bytes) =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('='))
-    else {
-        return (None, None);
-    };
-    let Ok(claims) = serde_json::from_slice::<Value>(&bytes) else {
+    let Some(claims) = jwt_claims(token) else {
         return (None, None);
     };
     let text = |key: &str| {

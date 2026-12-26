@@ -109,38 +109,63 @@ pub fn panel_toml(base: &str) -> String {
 
 pub const AUTH: &str = r#"{"OPENAI_API_KEY":"sk-test"}"#;
 
-/// Prepare and commit a panel-mode save of `intent` over what is on disk.
+/// [`prepare`] of `edits` to `env`'s home, with the settings `intent`, over
+/// `published`.
+async fn prepare_over(
+    env: &Env,
+    published: &Published,
+    origin: Origin,
+    intent: Option<&str>,
+    edits: &FileEdits,
+    fetch: FetchPolicy,
+) -> Result<Prepared, CatalogError> {
+    let config = edits.config_toml(published.config_text())?;
+    let auth = edits.auth_json(published.auth_text())?;
+    let ask = ask_of(intent, &config, &auth)?;
+    prepare(PrepareInput {
+        origin,
+        ask: &ask,
+        published,
+        fetch,
+        cache: &env.cache,
+        lists: &env.home(),
+    })
+    .await
+}
+
+/// [`prepare_over`] as a refresh nobody asked for does it: what is published,
+/// applied again.
+async fn prepare_again(
+    env: &Env,
+    published: &Published,
+    fetch: FetchPolicy,
+) -> Result<Prepared, CatalogError> {
+    let intent = published.sidecar.as_deref();
+    let edits = FileEdits::default();
+    prepare_over(env, published, Origin::Background, intent, &edits, fetch).await
+}
+
+/// Commit `prepared` in `env`'s home, where the settings are `intent` now and
+/// the files as they are on disk.
+async fn commit_in(
+    env: &Env,
+    prepared: &Prepared,
+    intent: Option<&str>,
+) -> Result<CommitOutcome, CommitError> {
+    let locked = lock_home(&env.home()).await?;
+    locked.commit(prepared, intent, &FileEdits::default()).await
+}
+
+/// Prepare and commit a panel's save of `intent` over what is on disk.
 pub async fn save_panel(
     env: &Env,
     intent: Option<&str>,
     fetch: FetchPolicy,
 ) -> Result<CommitOutcome, CatalogError> {
     let published = env.published();
-    let toml = TomlInput::disk();
-    let config = compose_toml(&toml, published.config_text())?;
-    let prepared = prepare(PrepareInput {
-        origin: Origin::User,
-        binding: Binding::Panel,
-        intent_raw: intent.map(str::to_string),
-        toml_text: &config,
-        auth_text: published.auth_text(),
-        published: &published,
-        fetch,
-        cache: &env.cache,
-    })
-    .await?;
-    let locked = lock_home(&env.home()).await?;
-    locked
-        .commit(
-            &prepared,
-            &CurrentIntent {
-                binding: Binding::Panel,
-                intent_raw: intent.map(str::to_string),
-            },
-            &toml,
-            &AuthInput::Keep,
-            &ReleaseModel::Keep,
-        )
+    let edits = FileEdits::default();
+    let prepared = prepare_over(env, &published, Origin::User, intent, &edits, fetch).await?;
+    commit_in(env, &prepared, intent)
         .await
         .map_err(|e| match e {
             CommitError::Failed(e) => e,
@@ -336,133 +361,44 @@ fn a_catalog_with_nothing_usable_is_refused() {
 
 // ─── config.toml ────────────────────────────────────────────────────────
 
-/// codeg's `requires_openai_auth = true` goes in only where codex would not
-/// read the provider as on actor authorization — `!requires_openai_auth`
-/// and a non-blank `x-openai-actor-authorization` header, any letter case,
-/// in a sub-table or inline — and whatever the user set stays.
+/// The key of a request is the one codex sends: a token written into the
+/// provider's entry goes before auth.json's.
 #[test]
-fn codegs_auth_default_follows_how_codex_reads_actor_authorization() {
-    let input = TomlInput {
-        shadow_group_base: false,
-        base: None,
-        baseline: None,
-        edits: vec![TomlEdit::ProviderEndpoint {
-            base_url: "https://new/v1".into(),
-        }],
-    };
-    let flag = |table: &str| -> Option<bool> {
-        let out = compose_toml(&input, &format!("model_provider = \"codeg\"\n{table}")).unwrap();
-        let value: toml::Table = out.parse().unwrap();
-        value["model_providers"]["codeg"]
-            .get("requires_openai_auth")
-            .and_then(toml::Value::as_bool)
-    };
-    let header = "x-openai-actor-authorization = \"local-image-extension\"";
-    assert_eq!(
-        flag("[model_providers.codeg]\nbase_url = \"https://x/v1\"\n"),
-        Some(true)
-    );
-    assert_eq!(
-        flag("[model_providers.codeg]\nrequires_openai_auth = false\n"),
-        Some(false)
-    );
-    assert_eq!(
-        flag("[model_providers.codeg]\nrequires_openai_auth = true\n"),
-        Some(true)
-    );
-    assert_eq!(
-        flag(&format!("[model_providers.codeg.http_headers]\n{header}\n")),
-        None
-    );
-    assert_eq!(
-        flag("[model_providers.codeg.http_headers]\nX-OpenAI-Actor-Authorization = \"t\"\n"),
-        None
-    );
-    assert_eq!(
-        flag("[model_providers.codeg]\nhttp_headers = { \"x-openai-actor-authorization\" = \"t\" }\n"),
-        None
-    );
-    // A blank value does not turn the path on in codex.
-    assert_eq!(
-        flag("[model_providers.codeg.http_headers]\nx-openai-actor-authorization = \"  \"\n"),
-        Some(true)
-    );
-    // Contradictory, but the user's.
-    assert_eq!(
-        flag(&format!(
-            "[model_providers.codeg]\nrequires_openai_auth = true\n\n[model_providers.codeg.http_headers]\n{header}\n"
-        )),
-        Some(true)
-    );
-    // A quoted key with dots is one literal key, not the header table.
-    assert_eq!(
-        flag("[model_providers.codeg]\n\"http_headers.x-openai-actor-authorization\" = \"t\"\n"),
-        Some(true)
-    );
+fn the_entrys_own_token_goes_before_auth_json() {
+    let entry = panel_toml("https://r/v1");
+    let with_token = format!("{entry}experimental_bearer_token = \" sk-entry \"\n");
+    let blank = format!("{entry}experimental_bearer_token = \"  \"\n");
+    let key = |toml: &str, auth: &str| codeg_provider_key(toml, auth);
+    assert_eq!(key(&with_token, AUTH).as_deref(), Some("sk-entry"));
+    assert_eq!(key(&with_token, "").as_deref(), Some("sk-entry"));
+    assert_eq!(key(&blank, AUTH).as_deref(), Some("sk-test"));
+    assert_eq!(key(&entry, AUTH).as_deref(), Some("sk-test"));
+    assert_eq!(key(&entry, ""), None);
 }
 
+/// What the settings ask for follows config.toml: a list of codeg's provider
+/// is asked for with that entry; under any other provider it cannot be, and
+/// what is left of the settings is.
 #[test]
-fn a_bound_provider_endpoint_keeps_the_users_keys_and_comments() {
-    let input = TomlInput {
-        shadow_group_base: false,
-        base: None,
-        baseline: None,
-        edits: vec![TomlEdit::ProviderEndpoint {
-            base_url: "https://new/v1".into(),
-        }],
-    };
-    let disk = "# keep me\napi_base_url = \"old\"\n\n[model_providers.codeg]\nbase_url = \"https://old/v1\"\nmodel_catalog_url = \"https://mine/models\"\n\n[model_providers.codeg.http_headers]\nX-Org = \"o\"\n";
-    let out = compose_toml(&input, disk).unwrap();
-    assert!(out.contains("# keep me"));
-    assert!(!out.contains("api_base_url"));
-    let parts = codeg_provider_parts(&out).unwrap();
-    assert_eq!(parts.base_url, "https://new/v1");
-    assert_eq!(parts.headers, [("X-Org".to_string(), "o".to_string())]);
-    // The user's own URL stays: codeg never writes or removes it.
-    assert!(out.contains("model_catalog_url = \"https://mine/models\""));
-    assert!(out.contains("requires_openai_auth = true"));
-    assert!(!out.contains("api_key_model_discovery"));
+fn a_provider_list_is_asked_for_only_while_codex_runs_on_codegs_provider() {
+    let raw = r#"{"customs":[{"slug":"gw/x","base":"gpt-6.1-sol"}],"catalog":{"format":"native"}}"#;
+    let ask = ask_of(Some(raw), &panel_toml("https://r/v1"), AUTH).unwrap();
+    assert_eq!(ask.request.unwrap().url(), "https://r/v1/models");
+    assert_eq!(ask.intent_raw.as_deref(), Some(raw));
 
-    // A provider on actor authorization does not get `requires_openai_auth`;
-    // an explicit `false` stays.
-    let actor = "[model_providers.codeg.http_headers]\nx-openai-actor-authorization = \"t\"\n";
-    let out = compose_toml(&input, actor).unwrap();
-    assert!(!out.contains("requires_openai_auth"));
-    let explicit =
-        "model_provider = \"codeg\"\n[model_providers.codeg]\nrequires_openai_auth = false\n";
-    let out = compose_toml(&input, explicit).unwrap();
-    assert!(out.contains("requires_openai_auth = false"));
+    let other = "model_provider = \"mine\"\n";
+    let ask = ask_of(Some(raw), other, AUTH).unwrap();
+    assert!(ask.source_dropped && ask.request.is_none());
+    let left = ask.intent();
+    assert!(left.catalog.is_none());
+    assert_eq!(left.customs[0].slug, "gw/x");
 
-    // A provider the user named gets the endpoint and nothing of codeg's; a
-    // built-in id cannot be configured, so codeg's own provider takes over.
-    let custom =
-        "model_provider = \"custom\"\n\n[model_providers.custom]\nbase_url = \"https://old/v1\"\n";
-    let out = compose_toml(&input, custom).unwrap();
-    let value: toml::Table = out.parse().unwrap();
-    assert_eq!(value["model_provider"].as_str(), Some("custom"));
-    let table = value["model_providers"]["custom"].as_table().unwrap();
-    assert_eq!(table["base_url"].as_str(), Some("https://new/v1"));
-    assert_eq!(table.len(), 1, "{out}");
-    let out = compose_toml(&input, "model_provider = \"openai\"\n").unwrap();
-    assert_eq!(
-        codeg_provider_parts(&out).unwrap().base_url,
-        "https://new/v1"
-    );
-    // codex 0.165 builds in `gcp` (Vertex AI), whose table takes only
-    // `base_url`, `auth` and `http_headers`: the binding moves to codeg's own
-    // provider and leaves the user's `gcp` table as written.
-    let gcp = "model_provider = \"gcp\"\n\n[model_providers.gcp]\nbase_url = \"https://vertex.example/v1\"\n";
-    let out = compose_toml(&input, gcp).unwrap();
-    let value: toml::Table = out.parse().unwrap();
-    assert_eq!(value["model_provider"].as_str(), Some("codeg"));
-    assert_eq!(
-        value["model_providers"]["gcp"]["base_url"].as_str(),
-        Some("https://vertex.example/v1")
-    );
-    assert_eq!(
-        codeg_provider_parts(&out).unwrap().base_url,
-        "https://new/v1"
-    );
+    // No key to send: there is no request to make.
+    let e = ask_of(Some(raw), &panel_toml("https://r/v1"), "").unwrap_err();
+    assert_eq!(e.code, "missing_api_key");
+    // No settings, or blank ones: nothing is asked for.
+    assert!(ask_of(None, other, "").unwrap().intent_raw.is_none());
+    assert!(ask_of(Some(" "), other, "").unwrap().intent_raw.is_none());
 }
 
 /// Only codeg's own file is ever codeg's: a catalog the user wrote (or
@@ -523,75 +459,32 @@ fn removing_a_root_key_keeps_the_comments_above_it() {
 }
 
 #[test]
-fn leaving_codegs_provider_prunes_only_a_table_that_is_all_codegs() {
-    // The subscription switch drops `model_provider`; a table of codeg's
-    // own keys goes with it…
-    let switched = "[model_providers.codeg]\nname = \"codeg\"\nbase_url = \"https://r/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = true\n";
-    let input = TomlInput {
-        shadow_group_base: false,
-        base: Some(switched.to_string()),
-        baseline: None,
-        edits: vec![],
-    };
-    let out = compose_toml(&input, "").unwrap();
-    assert!(!out.contains("model_providers"), "{out}");
-    // …but one with a key of the user's stays whole, `name` included: codex
-    // refuses a provider without it.
-    let mixed = format!("{switched}model_catalog_url = \"https://mine\"\n");
-    let input = TomlInput {
-        shadow_group_base: false,
-        base: Some(mixed.clone()),
-        baseline: None,
-        edits: vec![],
-    };
-    let out = compose_toml(&input, "").unwrap();
-    assert_eq!(out, mixed);
-    let loaded: toml::Table = out.parse().unwrap();
-    assert_eq!(
-        loaded["model_providers"]["codeg"]["name"].as_str(),
-        Some("codeg")
-    );
-    // Still the active provider: never touched.
-    let active = format!("model_provider = \"codeg\"\n{switched}");
-    let input = TomlInput {
-        shadow_group_base: false,
-        base: Some(active.clone()),
-        baseline: None,
-        edits: vec![],
-    };
-    assert_eq!(compose_toml(&input, "").unwrap(), active);
-}
+fn a_saves_texts_are_the_submitted_ones_or_those_on_disk() {
+    let none = FileEdits::default();
+    assert_eq!(none.config_toml("a = 1 # x\n").unwrap(), "a = 1 # x\n");
+    assert_eq!(none.auth_json("x").unwrap(), "x");
 
-#[test]
-fn auth_inputs_compose_as_asked() {
-    assert_eq!(compose_auth(&AuthInput::Keep, "x").unwrap(), "x");
-    assert_eq!(
-        compose_auth(&AuthInput::Text("  ".into()), "x").unwrap(),
-        "x"
-    );
-    assert!(compose_auth(&AuthInput::Text("[1]".into()), "").is_err());
-    let set = compose_auth(
-        &AuthInput::SetKey {
-            base: None,
-            key: "sk-new".into(),
-        },
-        r#"{"OPENAI_API_KEY":"sk-old","tokens":{"a":1}}"#,
-    )
-    .unwrap();
-    let v: Value = serde_json::from_str(&set).unwrap();
-    assert_eq!(v["OPENAI_API_KEY"], "sk-new");
-    assert_eq!(v["tokens"]["a"], 1);
-    assert_eq!(
-        compose_auth(
-            &AuthInput::SetKey {
-                base: None,
-                key: "".into()
-            },
-            AUTH
-        )
-        .unwrap(),
-        AUTH
-    );
+    let auth = |text: &str| FileEdits {
+        auth: Some(text.to_string()),
+        ..FileEdits::default()
+    };
+    assert_eq!(auth("  ").auth_json(AUTH).unwrap(), AUTH);
+    assert_eq!(auth("{}").auth_json(AUTH).unwrap(), "{}");
+    assert_eq!(auth("[1]").auth_json(AUTH).unwrap_err().code, "invalid_config");
+
+    // The submitted text goes out as it is, an entry of codeg's that nothing
+    // routes to any more included.
+    let text = panel_toml("https://r/v1").replace("model_provider = \"codeg\"\n", "");
+    let submitted = FileEdits {
+        toml: Some(text.clone()),
+        ..FileEdits::default()
+    };
+    assert_eq!(submitted.config_toml("a = 1\n").unwrap(), text);
+    let broken = FileEdits {
+        toml: Some("a = ".to_string()),
+        ..FileEdits::default()
+    };
+    assert_eq!(broken.config_toml("").unwrap_err().code, "invalid_config");
 }
 
 // ─── Commit ─────────────────────────────────────────────────────────────
@@ -610,7 +503,6 @@ async fn a_custom_takes_over_the_managed_keys_and_releasing_hands_them_back() {
     assert!(config.contains("model_catalog_json = \"codeg-model-catalog.json\""));
     assert_eq!(env.read(catalog::SOURCE_REL).as_deref(), Some(intent));
     let meta = env.meta();
-    assert_eq!(meta.binding, "panel");
     assert_eq!(meta.validated_versions(), ["0.160.1"]);
     assert_eq!(meta.default_model.as_deref(), Some("gw/x"));
     assert!(env.catalog_slugs().contains(&"gw/x".to_string()));
@@ -665,39 +557,18 @@ async fn editing_a_managed_key_by_hand_is_refused_but_a_disk_change_is_not() {
         let env = &env;
         async move {
             let published = env.published();
-            let toml = TomlInput {
-                shadow_group_base: false,
-                base: Some(text),
-                baseline: Some(baseline),
-                edits: vec![],
+            let edits = FileEdits {
+                toml: Some(text),
+                toml_baseline: Some(baseline),
+                ..FileEdits::default()
             };
-            let config = compose_toml(&toml, published.config_text()).unwrap();
-            let prepared = prepare(PrepareInput {
-                origin: Origin::User,
-                binding: Binding::Panel,
-                intent_raw: Some(intent.to_string()),
-                toml_text: &config,
-                auth_text: "",
-                published: &published,
-                fetch: FetchPolicy::IfNeeded,
-                cache: &env.cache,
-            })
-            .await
-            .unwrap();
-            lock_home(&env.home())
-                .await
-                .unwrap()
-                .commit(
-                    &prepared,
-                    &CurrentIntent {
-                        binding: Binding::Panel,
-                        intent_raw: Some(intent.to_string()),
-                    },
-                    &toml,
-                    &AuthInput::Keep,
-                    &ReleaseModel::Keep,
-                )
-                .await
+            let fetch = FetchPolicy::IfNeeded;
+            let prepared =
+                prepare_over(env, &published, Origin::User, Some(intent), &edits, fetch)
+                    .await
+                    .unwrap();
+            let locked = lock_home(&env.home()).await.unwrap();
+            locked.commit(&prepared, Some(intent), &edits).await
         }
     };
     // The raw editor changed root `model`: refused, with the key named.
@@ -716,80 +587,61 @@ async fn editing_a_managed_key_by_hand_is_refused_but_a_disk_change_is_not() {
     assert!(env.read(CONFIG_REL).unwrap().contains("model = \"gw/x\""));
 }
 
+/// A reference that names codeg's file already stays as written; a new one is
+/// relative, so that a home reading config.toml through a link finds the file
+/// next to the link.
+#[tokio::test]
+async fn a_reference_to_codegs_catalog_stays_as_written() {
+    let env = Env::new();
+    env.write(CONFIG_REL, "");
+    let reference = || root_str_of(&env.read(CONFIG_REL).unwrap(), "model_catalog_json").unwrap();
+    save_panel(&env, Some(CUSTOM_X), FetchPolicy::Never)
+        .await
+        .unwrap();
+    assert_eq!(reference(), catalog::CATALOG_REL);
+
+    let file = env.home().join(catalog::CATALOG_REL);
+    let absolute = file.to_string_lossy().into_owned();
+    let quoted = toml::Value::String(absolute.clone());
+    env.write(CONFIG_REL, &format!("model_catalog_json = {quoted}\n"));
+    save_panel(&env, Some(CUSTOM_Y), FetchPolicy::Never)
+        .await
+        .unwrap();
+    assert_eq!(reference(), absolute);
+    assert!(env.catalog_slugs().contains(&"gw/y".to_string()));
+}
+
 #[tokio::test]
 async fn the_commit_check_drops_results_built_on_something_that_changed() {
     let env = Env::new();
     env.write(CONFIG_REL, "");
     let intent = r#"{"customs":[{"slug":"gw/x","base":"gpt-6.1-sol"}]}"#;
     let published = env.published();
-    let prepared = prepare(PrepareInput {
-        origin: Origin::Background,
-        binding: Binding::Panel,
-        intent_raw: Some(intent.into()),
-        toml_text: "",
-        auth_text: "",
-        published: &published,
-        fetch: FetchPolicy::Never,
-        cache: &env.cache,
-    })
+    let prepared = prepare_over(
+        &env,
+        &published,
+        Origin::Background,
+        Some(intent),
+        &FileEdits::default(),
+        FetchPolicy::Never,
+    )
     .await
     .unwrap();
-    let commit = |current: CurrentIntent| {
-        let env = &env;
-        let prepared = &prepared;
-        async move {
-            lock_home(&env.home())
-                .await
-                .unwrap()
-                .commit(
-                    prepared,
-                    &current,
-                    &TomlInput::disk(),
-                    &AuthInput::Keep,
-                    &ReleaseModel::Keep,
-                )
-                .await
-        }
-    };
-    // Re-bound meanwhile.
-    let r = commit(CurrentIntent {
-        binding: Binding::Provider(3),
-        intent_raw: Some(intent.into()),
-    })
-    .await;
-    assert!(matches!(r, Err(CommitError::Stale(_))));
     // Intent edited meanwhile.
-    let r = commit(CurrentIntent {
-        binding: Binding::Panel,
-        intent_raw: Some(r#"{"customs":[]}"#.into()),
-    })
-    .await;
+    let r = commit_in(&env, &prepared, Some(r#"{"customs":[]}"#)).await;
     assert!(matches!(r, Err(CommitError::Stale(_))));
     // Runtime upgraded meanwhile.
     test_hooks::set_runtime(Some(test_hooks::runtime_of("0.161.0", "/fake/b/codex")));
-    let r = commit(CurrentIntent {
-        binding: Binding::Panel,
-        intent_raw: Some(intent.into()),
-    })
-    .await;
+    let r = commit_in(&env, &prepared, Some(intent)).await;
     assert!(matches!(r, Err(CommitError::Stale(_))));
     test_hooks::set_runtime(Some(test_hooks::runtime_of("0.160.1", "/fake/a/codex")));
     // Another process published a catalog meanwhile.
     env.write(catalog::CATALOG_REL, "{\"models\":[]}");
-    let r = commit(CurrentIntent {
-        binding: Binding::Panel,
-        intent_raw: Some(intent.into()),
-    })
-    .await;
+    let r = commit_in(&env, &prepared, Some(intent)).await;
     assert!(matches!(r, Err(CommitError::Stale(_))));
     std::fs::remove_file(env.home().join(catalog::CATALOG_REL)).unwrap();
     // Unchanged: it goes through.
-    commit(CurrentIntent {
-        binding: Binding::Panel,
-        intent_raw: Some(intent.into()),
-    })
-    .await
-    .unwrap();
+    commit_in(&env, &prepared, Some(intent)).await.unwrap();
 }
 
 // ─── Provider lists ─────────────────────────────────────────────────────
@@ -870,18 +722,9 @@ async fn a_provider_list_is_fetched_published_and_kept_through_an_outage() {
 
     // A forced refresh during an outage keeps what is published, untouched.
     let published = env.published();
-    let prepared = prepare(PrepareInput {
-        origin: Origin::Background,
-        binding: Binding::Panel,
-        intent_raw: published.sidecar.clone(),
-        toml_text: published.config_text(),
-        auth_text: published.auth_text(),
-        published: &published,
-        fetch: FetchPolicy::Force,
-        cache: &env.cache,
-    })
-    .await
-    .unwrap();
+    let prepared = prepare_again(&env, &published, FetchPolicy::Force)
+        .await
+        .unwrap();
     assert!(prepared.is_noop(), "{:?}", prepared.plan);
     assert_eq!(prepared.fetch_error.as_ref().unwrap().code, "http_status");
     assert_eq!(env.read(catalog::CATALOG_REL), first);
@@ -906,30 +749,10 @@ async fn an_unchanged_answer_only_updates_when_it_was_confirmed() {
     // The judge must not run for an answer that changed nothing.
     test_hooks::set_judge(Some(Box::new(|_, _| panic!("judged an unchanged list"))));
     let published = env.published();
-    let prepared = prepare(PrepareInput {
-        origin: Origin::Background,
-        binding: Binding::Panel,
-        intent_raw: published.sidecar.clone(),
-        toml_text: published.config_text(),
-        auth_text: published.auth_text(),
-        published: &published,
-        fetch: FetchPolicy::Force,
-        cache: &env.cache,
-    })
-    .await
-    .unwrap();
-    let locked = lock_home(&env.home()).await.unwrap();
-    let out = locked
-        .commit(
-            &prepared,
-            &CurrentIntent {
-                binding: Binding::Panel,
-                intent_raw: published.sidecar.clone(),
-            },
-            &TomlInput::disk(),
-            &AuthInput::Keep,
-            &ReleaseModel::Keep,
-        )
+    let prepared = prepare_again(&env, &published, FetchPolicy::Force)
+        .await
+        .unwrap();
+    let out = commit_in(&env, &prepared, published.sidecar.as_deref())
         .await
         .unwrap();
     assert_eq!(out.changed, [META_REL]);
@@ -953,40 +776,18 @@ async fn a_slow_old_request_cannot_overwrite_a_newer_publication() {
     env.write(AUTH_REL, AUTH);
     env.write(catalog::SOURCE_REL, NATIVE_INTENT);
     let published = env.published();
-    let input = || PrepareInput {
-        origin: Origin::Background,
-        binding: Binding::Panel,
-        intent_raw: Some(NATIVE_INTENT.into()),
-        toml_text: published.config_text(),
-        auth_text: published.auth_text(),
-        published: &published,
-        fetch: FetchPolicy::Force,
-        cache: &env.cache,
+    let prepared = || async {
+        prepare_again(&env, &published, FetchPolicy::Force)
+            .await
+            .unwrap()
     };
     // A is issued first (seq 1), B second (seq 2); B publishes first.
-    let a = prepare(input()).await.unwrap();
-    let b = prepare(input()).await.unwrap();
+    let a = prepared().await;
+    let b = prepared().await;
     assert_eq!((a.request_seq, b.request_seq), (Some(1), Some(2)));
-    let current = CurrentIntent {
-        binding: Binding::Panel,
-        intent_raw: Some(NATIVE_INTENT.into()),
-    };
     let commit = |p: Prepared| {
         let env = &env;
-        let current = current.clone();
-        async move {
-            lock_home(&env.home())
-                .await
-                .unwrap()
-                .commit(
-                    &p,
-                    &current,
-                    &TomlInput::disk(),
-                    &AuthInput::Keep,
-                    &ReleaseModel::Keep,
-                )
-                .await
-        }
+        async move { commit_in(env, &p, Some(NATIVE_INTENT)).await }
     };
     commit(b).await.unwrap();
     assert_eq!(env.catalog_slugs(), ["new"]);
@@ -1053,18 +854,9 @@ async fn a_list_in_the_other_shape_is_not_published_as_this_intent() {
     assert_eq!(err.code, "format_changed");
     // The background keeps what is published and remembers.
     let published = env.published();
-    let prepared = prepare(PrepareInput {
-        origin: Origin::Background,
-        binding: Binding::Panel,
-        intent_raw: published.sidecar.clone(),
-        toml_text: published.config_text(),
-        auth_text: published.auth_text(),
-        published: &published,
-        fetch: FetchPolicy::Force,
-        cache: &env.cache,
-    })
-    .await
-    .unwrap();
+    let prepared = prepare_again(&env, &published, FetchPolicy::Force)
+        .await
+        .unwrap();
     assert!(matches!(prepared.plan, PlanKind::Keep { .. }));
     assert_eq!(
         prepared.meta.as_ref().unwrap().pending_format,
@@ -1146,32 +938,8 @@ async fn refresh_as_background(
     fetch: FetchPolicy,
 ) -> Result<CommitOutcome, CommitError> {
     let published = env.published();
-    let prepared = prepare(PrepareInput {
-        origin: Origin::Background,
-        binding: Binding::Panel,
-        intent_raw: published.sidecar.clone(),
-        toml_text: published.config_text(),
-        auth_text: published.auth_text(),
-        published: &published,
-        fetch,
-        cache: &env.cache,
-    })
-    .await
-    .map_err(CommitError::Failed)?;
-    let locked = lock_home(&env.home()).await.map_err(CommitError::Failed)?;
-    let current = CurrentIntent {
-        binding: Binding::Panel,
-        intent_raw: locked.published().sidecar.clone(),
-    };
-    locked
-        .commit(
-            &prepared,
-            &current,
-            &TomlInput::disk(),
-            &AuthInput::Keep,
-            &ReleaseModel::Keep,
-        )
-        .await
+    let prepared = prepare_again(env, &published, fetch).await?;
+    commit_in(env, &prepared, published.sidecar.as_deref()).await
 }
 
 /// A provider source that a stand-in left without a catalog file keeps
@@ -1190,7 +958,6 @@ async fn a_format_change_with_nothing_published_publishes_no_reference() {
         &serde_json::to_string(&CatalogMeta {
             version: 1,
             intent_hash: intent_hash(&catalog::parse_model_config(Some(NATIVE_INTENT))),
-            binding: "panel".into(),
             degraded: Some("no_provider_list".into()),
             format: Some(CatalogFormat::Native),
             ..Default::default()
@@ -1245,16 +1012,14 @@ async fn a_result_built_on_older_provenance_is_dropped() {
         .unwrap();
     let published = env.published();
     test_hooks::set_runtime(Some(test_hooks::runtime_of("0.161.0", "/fake/b/codex")));
-    let prepared = prepare(PrepareInput {
-        origin: Origin::Prelaunch,
-        binding: Binding::Panel,
-        intent_raw: Some(intent.into()),
-        toml_text: published.config_text(),
-        auth_text: "",
-        published: &published,
-        fetch: FetchPolicy::Never,
-        cache: &env.cache,
-    })
+    let prepared = prepare_over(
+        &env,
+        &published,
+        Origin::Prelaunch,
+        Some(intent),
+        &FileEdits::default(),
+        FetchPolicy::Never,
+    )
     .await
     .unwrap();
     // Meanwhile another process records something about the same catalog.
@@ -1262,19 +1027,7 @@ async fn a_result_built_on_older_provenance_is_dropped() {
     meta.request_seq = Some(12);
     env.write(META_REL, &serde_json::to_string(&meta).unwrap());
 
-    let locked = lock_home(&env.home()).await.unwrap();
-    let r = locked
-        .commit(
-            &prepared,
-            &CurrentIntent {
-                binding: Binding::Panel,
-                intent_raw: Some(intent.into()),
-            },
-            &TomlInput::disk(),
-            &AuthInput::Keep,
-            &ReleaseModel::Keep,
-        )
-        .await;
+    let r = commit_in(&env, &prepared, Some(intent)).await;
     assert!(matches!(r, Err(CommitError::Stale(_))), "{r:?}");
     assert_eq!(env.meta().request_seq, Some(12));
 }
@@ -1394,34 +1147,17 @@ async fn a_save_that_changes_everything_publishes_the_commit_point_last() {
     env.write(AUTH_REL, AUTH);
     let new_auth = r#"{"OPENAI_API_KEY":"sk-other"}"#;
     let published = env.published();
-    let toml = TomlInput::disk();
-    let config = compose_toml(&toml, published.config_text()).unwrap();
-    let prepared = prepare(PrepareInput {
-        origin: Origin::User,
-        binding: Binding::Panel,
-        intent_raw: Some(NATIVE_INTENT.to_string()),
-        toml_text: &config,
-        auth_text: new_auth,
-        published: &published,
-        fetch: FetchPolicy::IfNeeded,
-        cache: &env.cache,
-    })
-    .await
-    .unwrap();
-    let locked = lock_home(&env.home()).await.unwrap();
-    let out = locked
-        .commit(
-            &prepared,
-            &CurrentIntent {
-                binding: Binding::Panel,
-                intent_raw: Some(NATIVE_INTENT.to_string()),
-            },
-            &toml,
-            &AuthInput::Text(new_auth.to_string()),
-            &ReleaseModel::Keep,
-        )
+    let edits = FileEdits {
+        auth: Some(new_auth.to_string()),
+        ..FileEdits::default()
+    };
+    let intent = Some(NATIVE_INTENT);
+    let fetch = FetchPolicy::IfNeeded;
+    let prepared = prepare_over(&env, &published, Origin::User, intent, &edits, fetch)
         .await
         .unwrap();
+    let locked = lock_home(&env.home()).await.unwrap();
+    let out = locked.commit(&prepared, intent, &edits).await.unwrap();
     assert_eq!(
         out.changed,
         [
@@ -1435,303 +1171,56 @@ async fn a_save_that_changes_everything_publishes_the_commit_point_last() {
     );
 }
 
-/// Against the codex on this machine's PATH (`--ignored` only): the
-/// config.toml a switch to the ChatGPT subscription leaves loads in codex —
-/// codeg's provider table gone when it held only codeg's keys, kept whole
-/// when it held one of the user's own — while the table a removal of
-/// codeg's keys alone would leave (no `name`) is refused, which is why the
-/// switch keeps it whole.
+// ─── A source's folder ──────────────────────────────────────────────────
+
+/// A source's folder gets the files of its list and nothing else, the
+/// provenance last: it is what says that the list is there. A release takes it
+/// back and leaves the catalog for a codex that may be starting on it.
 #[tokio::test]
-#[ignore]
-async fn the_real_codex_loads_what_a_switch_to_the_subscription_leaves() {
-    let program = which::which("codex").expect("codex installed");
-    let loads = |toml: String| {
-        let program = program.clone();
+async fn a_sources_folder_holds_its_list_alone() {
+    let env = Env::new();
+    let (base, _) = serve(vec![(200, native_body(&["r1", "r2"]))]).await;
+    let lists = env.dir.path().join("lists");
+    let dir = lists.join("codex@work");
+    let prepare_in = |ask: Ask| {
+        let (env, lists, dir) = (&env, &lists, &dir);
         async move {
-            let home = tempfile::tempdir().unwrap();
-            std::fs::write(home.path().join("config.toml"), &toml).unwrap();
-            let out = crate::process::tokio_command(&program)
-                .args(["debug", "models"])
-                .env("CODEX_HOME", home.path())
-                .output()
-                .await
-                .unwrap();
-            (
-                out.status.success(),
-                String::from_utf8_lossy(&out.stderr).into_owned(),
-            )
+            prepare(PrepareInput {
+                origin: Origin::User,
+                ask: &ask,
+                published: &Published::read_source(dir).unwrap(),
+                fetch: FetchPolicy::Force,
+                cache: &env.cache,
+                lists,
+            })
+            .await
+            .unwrap()
         }
     };
-    // The panel's text after the switch: no root `model_provider`.
-    let switched = |table: &str| {
-        let text = format!("model = \"gpt-5.5\"\n\n[model_providers.codeg]\n{table}");
-        compose_toml(
-            &TomlInput {
-                shadow_group_base: false,
-                base: Some(text),
-                baseline: None,
-                edits: Vec::new(),
-            },
-            "",
-        )
-        .unwrap()
+    let listed = Ask {
+        intent_raw: Some(NATIVE_INTENT.to_string()),
+        request: Some(EndpointRequest::new(&base, None, &[], &[], "sk").unwrap()),
+        source_dropped: false,
     };
-    let codegs = "name = \"codeg\"\nbase_url = \"https://relay.example/v1\"\n\
-                  wire_api = \"responses\"\nrequires_openai_auth = true\n";
+    let prepared = prepare_in(listed.clone()).await;
+    // The settings moved on while it was built: nothing is written.
+    let r = commit_source(&dir, &prepared, &Ask::default()).await;
+    assert!(matches!(r, Err(CommitError::Stale(_))), "{r:?}");
+    assert!(!Published::read_source(&dir).unwrap().publishes_catalog());
 
-    let only_codegs = switched(codegs);
-    assert!(!only_codegs.contains("model_providers"), "{only_codegs}");
-    let (ok, stderr) = loads(only_codegs).await;
-    assert!(ok, "{stderr}");
+    let changed = commit_source(&dir, &prepared, &listed).await.unwrap();
+    assert_eq!(changed, [catalog::CATALOG_REL, UPSTREAM_REL, META_REL]);
+    let published = Published::read_source(&dir).unwrap();
+    assert!(published.publishes_catalog());
+    assert!(listed.made(published.meta.as_ref().unwrap()));
+    for other in [catalog::SOURCE_REL, CONFIG_REL, AUTH_REL] {
+        assert!(!dir.join(other).exists(), "{other}");
+    }
 
-    let with_users = switched(&format!(
-        "{codegs}http_headers = {{ \"X-Team\" = \"a\" }}\n"
-    ));
-    assert!(with_users.contains("X-Team") && with_users.contains("name = \"codeg\""));
-    let (ok, stderr) = loads(with_users).await;
-    assert!(ok, "{stderr}");
-
-    let (ok, _) =
-        loads("[model_providers.codeg]\nhttp_headers = { \"X-Team\" = \"a\" }\n".into()).await;
-    assert!(!ok, "codex took a provider without `name`");
-}
-
-// ─── Codex shadow groups ────────────────────────────────────────────────
-
-/// Prepare and commit a save over what is on disk, as the settings page's
-/// caller does: `toml` and `auth` as resolved for `binding`, `intent`
-/// published. Nothing is fetched.
-async fn save_as(
-    env: &Env,
-    binding: Binding,
-    intent: Option<&str>,
-    toml: &TomlInput,
-    auth: &AuthInput,
-) -> CommitOutcome {
-    let published = env.published();
-    let prepare_auth = if toml.shadow_group_base {
-        auth_for_group_base(auth)
-    } else {
-        auth.clone()
-    };
-    let config = compose_toml(toml, published.config_text()).unwrap();
-    let auth_text = compose_auth(&prepare_auth, published.auth_text()).unwrap();
-    let prepared = prepare(PrepareInput {
-        origin: Origin::User,
-        binding: binding.clone(),
-        intent_raw: intent.map(str::to_string),
-        toml_text: &config,
-        auth_text: &auth_text,
-        published: &published,
-        fetch: FetchPolicy::Never,
-        cache: &env.cache,
-    })
-    .await
-    .unwrap();
-    let locked = lock_home(&env.home()).await.unwrap();
-    locked
-        .commit(
-            &prepared,
-            &CurrentIntent {
-                binding,
-                intent_raw: intent.map(str::to_string),
-            },
-            toml,
-            auth,
-            &ReleaseModel::Keep,
-        )
-        .await
-        .unwrap()
-}
-
-/// A bound provider's save: its endpoint and key, over what is on disk.
-async fn save_with_endpoint(env: &Env, base_url: &str, group_base: bool) -> CommitOutcome {
-    let toml = TomlInput {
-        shadow_group_base: group_base,
-        base: None,
-        baseline: None,
-        edits: vec![TomlEdit::ProviderEndpoint {
-            base_url: base_url.into(),
-        }],
-    };
-    let auth = AuthInput::SetKey {
-        base: None,
-        key: "sk-bound".into(),
-    };
-    save_as(env, Binding::Provider(7), None, &toml, &auth).await
-}
-
-const GATEWAY: &str = "https://gw.example/v1";
-
-/// A home no shadow shares keeps codeg's routing and gets the bound key.
-#[tokio::test]
-async fn a_standalone_home_gets_the_bound_providers_routing() {
-    let env = Env::new();
-    env.write(CONFIG_REL, "# my notes\napproval_policy = \"on-request\"\n");
-    let out = save_with_endpoint(&env, GATEWAY, false).await;
-    let value: toml::Table = out.config_toml.parse().unwrap();
-    assert_eq!(value["model_provider"].as_str(), Some(CODEG_PROVIDER));
-    assert_eq!(
-        codeg_provider_parts(&out.config_toml).unwrap().base_url,
-        GATEWAY
-    );
-    assert_eq!(auth_api_key(&env.read(AUTH_REL).unwrap()).as_deref(), Some("sk-bound"));
-}
-
-/// The regression (review item 3): a shadow group's base already routed to
-/// codeg's provider, saved with a bound provider's key. Before, the old
-/// endpoint stayed in the shared config.toml and the new key went into
-/// auth.json: one provider's key behind another's endpoint. Now neither the
-/// endpoint nor the key is written, codeg's old routing goes, and the rest of
-/// the file stays.
-#[tokio::test]
-async fn a_shadow_groups_base_gets_neither_endpoint_nor_key() {
-    let env = Env::new();
-    let old = "https://old.example/v1";
-    env.write(
-        CONFIG_REL,
-        &format!("approval_policy = \"on-request\"\n{}", panel_toml(old)),
-    );
-    env.write(AUTH_REL, AUTH);
-    env.write(catalog::SOURCE_REL, NATIVE_INTENT);
-
-    let toml = TomlInput {
-        shadow_group_base: true,
-        base: None,
-        baseline: None,
-        edits: vec![TomlEdit::ProviderEndpoint {
-            base_url: GATEWAY.into(),
-        }],
-    };
-    let auth = AuthInput::SetKey {
-        base: None,
-        key: "sk-bound".into(),
-    };
-    let out = save_as(&env, Binding::Provider(7), Some(NATIVE_INTENT), &toml, &auth).await;
-
-    let written = env.read(CONFIG_REL).unwrap();
-    assert_eq!(written, out.config_toml);
-    let value: toml::Table = written.parse().unwrap();
-    assert!(value.get("model_provider").is_none(), "{written}");
-    assert!(value.get("model_providers").is_none(), "{written}");
-    assert!(!written.contains(old) && !written.contains(GATEWAY), "{written}");
-    assert!(written.contains("# my notes"), "{written}");
-    assert_eq!(value["approval_policy"].as_str(), Some("on-request"));
-    // auth.json is as it was: the bound key is the launch's, not the file's.
-    assert_eq!(env.read(AUTH_REL).as_deref(), Some(AUTH));
-    assert!(!out.auth_json.contains("sk-bound"));
-    // No endpoint is left to fetch a provider list from: the source goes, so
-    // a background refresh has nothing to do here.
-    assert!(env
-        .read(catalog::SOURCE_REL)
-        .is_none_or(|sidecar| !sidecar.contains("catalog")));
-    let published = env.published();
-    let assessment = crate::acp::codex_catalog_refresh::assess(
-        &published,
-        &codex_runtime::current().await,
-        crate::acp::provider_models::clock::now(),
-        None,
-    );
-    assert_eq!(assessment.paused, None);
-    assert!(!assessment.provider_source);
-}
-
-/// In a shadow group the catalog reference is the file's absolute path, so
-/// every member, reading the base's config.toml through its link, finds the
-/// same file; a later commit that doesn't know about the group (a background
-/// refresh) keeps it absolute.
-#[tokio::test]
-async fn a_shadow_groups_catalog_reference_is_absolute() {
-    let env = Env::new();
-    env.write(CONFIG_REL, "approval_policy = \"never\"\n");
-    let intent = r#"{"customs":[{"slug":"gw/x","base":"gpt-6.1-sol"}],"default":"gw/x"}"#;
-    let group = TomlInput {
-        shadow_group_base: true,
-        ..TomlInput::disk()
-    };
-    save_as(&env, Binding::Panel, Some(intent), &group, &AuthInput::Keep).await;
-    let absolute = std::path::absolute(env.home())
-        .unwrap()
-        .join(catalog::CATALOG_REL);
-    let reference = |env: &Env| {
-        root_str_of(&env.read(CONFIG_REL).unwrap(), "model_catalog_json").unwrap()
-    };
-    assert_eq!(reference(&env), absolute.to_string_lossy());
-    assert!(absolute.is_file());
-    assert!(env.published().references_codeg_catalog());
-
-    save_as(&env, Binding::Panel, Some(intent), &TomlInput::disk(), &AuthInput::Keep).await;
-    assert_eq!(reference(&env), absolute.to_string_lossy());
-}
-
-/// A home that just became a shadow group's base is brought in line under
-/// the lock: codeg's routing out, the catalog reference absolute, the
-/// provider source dropped; auth.json untouched. Once settled, nothing more.
-#[tokio::test]
-async fn a_new_shadow_groups_base_is_settled() {
-    let env = Env::new();
-    env.write(
-        CONFIG_REL,
-        &format!(
-            "model_catalog_json = \"{}\"\n{}",
-            catalog::CATALOG_REL,
-            panel_toml(GATEWAY)
-        ),
-    );
-    env.write(catalog::CATALOG_REL, r#"{"models":[]}"#);
-    env.write(catalog::SOURCE_REL, NATIVE_INTENT);
-    env.write(AUTH_REL, AUTH);
-
-    let changed = settle_group_base(&env.home(), true).await.unwrap();
-    assert!(!changed.is_empty());
-    let config = env.read(CONFIG_REL).unwrap();
-    let value: toml::Table = config.parse().unwrap();
-    assert!(value.get("model_provider").is_none(), "{config}");
-    assert!(value.get("model_providers").is_none(), "{config}");
-    assert!(!config.contains(GATEWAY));
-    let absolute = std::path::absolute(env.home())
-        .unwrap()
-        .join(catalog::CATALOG_REL);
-    assert_eq!(value["model_catalog_json"].as_str(), absolute.to_str());
-    assert!(!env.read(catalog::SOURCE_REL).unwrap().contains("catalog"));
-    assert_eq!(env.read(AUTH_REL).as_deref(), Some(AUTH));
-
-    assert!(settle_group_base(&env.home(), true).await.unwrap().is_empty());
-    // A home with nothing of codeg's is left as it is, uncreated.
-    let empty = env.dir.path().join("never-used");
-    assert!(settle_group_base(&empty, true).await.unwrap().is_empty());
-    assert!(!empty.exists());
-}
-
-/// A base bound to no provider keeps the endpoint in its file, and the list
-/// fetched from it, when the group is made and on the panel's saves after:
-/// only the catalog reference changes.
-#[tokio::test]
-async fn an_unbound_groups_base_keeps_its_own_endpoint() {
-    let env = Env::new();
-    env.write(
-        CONFIG_REL,
-        &format!(
-            "model_catalog_json = \"{}\"\n{}",
-            catalog::CATALOG_REL,
-            panel_toml(GATEWAY)
-        ),
-    );
-    env.write(catalog::CATALOG_REL, r#"{"models":[]}"#);
-    env.write(catalog::SOURCE_REL, NATIVE_INTENT);
-
-    settle_group_base(&env.home(), false).await.unwrap();
-    let config = env.read(CONFIG_REL).unwrap();
-    assert_eq!(codeg_provider_parts(&config).unwrap().base_url, GATEWAY);
-    let reference = root_str_of(&config, "model_catalog_json").unwrap();
-    assert!(Path::new(&reference).is_absolute(), "{reference}");
-    assert_eq!(env.read(catalog::SOURCE_REL).as_deref(), Some(NATIVE_INTENT));
-
-    let panel = TomlInput {
-        shadow_group_base: true,
-        base: Some(config.clone()),
-        ..TomlInput::disk()
-    };
-    let saved = compose_toml(&panel, &config).unwrap();
-    assert_eq!(codeg_provider_parts(&saved).unwrap().base_url, GATEWAY);
+    let none = Ask::default();
+    let prepared = prepare_in(none.clone()).await;
+    let changed = commit_source(&dir, &prepared, &none).await.unwrap();
+    assert_eq!(changed, [UPSTREAM_REL, META_REL]);
+    assert!(!Published::read_source(&dir).unwrap().publishes_catalog());
+    assert!(dir.join(catalog::CATALOG_REL).exists());
 }

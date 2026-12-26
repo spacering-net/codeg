@@ -182,12 +182,10 @@ fn settings_writers_wait_for_the_mcp_write_lock() {
 
 #[test]
 fn merge_json_values_clears_stale_custom_model_option_via_null() {
-    // The local-config cascade (cascade_update_agent_config) encodes a
-    // cleared model key as JSON-null. merge_json_values must DELETE that key
-    // from the on-disk config (nested under `env`) while preserving sibling
-    // keys — this is what stops a stale ANTHROPIC_CUSTOM_MODEL_OPTION* in
-    // ~/.claude/settings.json from winning after binding to a provider that
-    // omits the trio (parse_provider_model yields `None` => null here).
+    // The settings page sends a cleared model as JSON null. merge_json_values
+    // must DELETE that key from the on-disk config (nested under `env`) while
+    // preserving sibling keys, or a stale ANTHROPIC_CUSTOM_MODEL_OPTION* in
+    // ~/.claude/settings.json stays in effect.
     let mut base = serde_json::json!({
         "env": {
             "ANTHROPIC_CUSTOM_MODEL_OPTION": "gw/opus-stale",
@@ -216,14 +214,12 @@ fn merge_json_values_clears_stale_custom_model_option_via_null() {
 
 #[test]
 fn merge_json_values_never_materializes_a_removal_into_a_missing_parent() {
-    // The regression: binding a Claude provider that configures NO models
-    // against a ~/.claude/settings.json that has no `env` object yet. Every
-    // ANTHROPIC_*_MODEL entry of the cascade patch is a removal, and the old
-    // merge copied the whole `env` subtree in verbatim because the key was
-    // absent — writing the sentinels out as real JSON nulls. The Claude Code
-    // CLI stringifies settings env into `process.env`, so those became the
-    // model name "null" and every row of the composer's model picker read
-    // `null`.
+    // A patch that only removes models, against a ~/.claude/settings.json that
+    // has no `env` object yet. Copying the whole `env` subtree in because the
+    // key is absent would write the sentinels out as real JSON nulls: Claude
+    // Code stringifies the env of its settings into `process.env`, so they
+    // would become the model name "null", and every row of the composer's
+    // model picker would read `null`.
     let mut base = serde_json::json!({ "effortLevel": "high" });
     let patch = serde_json::json!({
         "env": {

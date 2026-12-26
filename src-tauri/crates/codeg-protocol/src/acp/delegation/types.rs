@@ -40,12 +40,13 @@ impl AgentDelegationDefaults {
 }
 
 /// One agent's entry in the `delegation.agent_defaults` setting: the options a
-/// child of that agent starts with, and the account it runs on when the call
+/// child of that agent starts with, and the source fixed for it when the call
 /// names the agent alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DelegationAgentDefaults {
-    /// An added account of the agent (`<agent_type>@<slug>`); absent for its
-    /// default one — every entry from before accounts.
+    /// A source of the agent (`<agent_type>@<slug>`, or the bare
+    /// `<agent_type>` for the agent's own settings); absent = picked by the
+    /// rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_instance: Option<AgentInstanceId>,
     #[serde(flatten)]
@@ -56,19 +57,9 @@ impl DelegationAgentDefaults {
     pub fn is_empty(&self) -> bool {
         self.agent_instance.is_none() && self.options.is_empty()
     }
-
-    /// The account children of `kind` (the agent this entry is for) run on:
-    /// the entry's when that is one of `kind`, else `kind`'s default one.
-    pub fn instance_of(&self, kind: AgentType) -> AgentInstanceId {
-        self.agent_instance
-            .as_ref()
-            .filter(|id| id.kind() == kind)
-            .cloned()
-            .unwrap_or_else(|| AgentInstanceId::default_for(kind))
-    }
 }
 
-/// Options alone: on the agent's default account.
+/// Options alone: by the rules.
 impl From<AgentDelegationDefaults> for DelegationAgentDefaults {
     fn from(options: AgentDelegationDefaults) -> Self {
         Self {
@@ -262,10 +253,11 @@ pub struct DelegationRequest {
     pub parent_conversation_id: i32,
     pub parent_tool_use_id: String,
     pub agent_type: AgentType,
-    /// The added instance of `agent_type` the call named (or its assistant's
-    /// work runs on); `None` when it named the agent alone — the broker then
-    /// takes the account the delegation defaults pick for that agent, else
-    /// its default one. See [`Self::instance`].
+    /// The source of `agent_type` the call named, or the one fixed for its
+    /// assistant's work (the bare kind for the agent's own settings); `None`
+    /// when it named the agent alone — the broker then takes the one fixed in
+    /// that agent's delegation defaults, else one by the rules — or its
+    /// assistant's work has none fixed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_instance: Option<AgentInstanceId>,
     pub task: String,
@@ -297,17 +289,6 @@ pub struct DelegationRequest {
 }
 
 impl DelegationRequest {
-    /// The agent instance the child runs on: `agent_instance` when it names
-    /// an instance of `agent_type`, else `agent_type`'s default instance (an
-    /// `agent_instance` of another kind is never run under this kind's name).
-    pub fn instance(&self) -> AgentInstanceId {
-        self.agent_instance
-            .as_ref()
-            .filter(|id| id.kind() == self.agent_type)
-            .cloned()
-            .unwrap_or_else(|| AgentInstanceId::default_for(self.agent_type))
-    }
-
     /// The target this call named — what its correlation key is built from,
     /// symmetric with the lifecycle's key over the same arguments.
     pub fn target(&self) -> DelegationTarget {
@@ -319,7 +300,11 @@ impl DelegationRequest {
                 Some(uid) => DelegationTarget::Bot(uid.clone()),
                 None => DelegationTarget::Assistant(a.id),
             },
-            None => DelegationTarget::Agent(self.instance()),
+            None => DelegationTarget::Agent(
+                self.agent_instance
+                    .clone()
+                    .unwrap_or_else(|| AgentInstanceId::default_for(self.agent_type)),
+            ),
         }
     }
 }
@@ -775,22 +760,19 @@ mod target_tests {
     }
 
     #[test]
-    fn a_request_runs_on_its_instance_of_its_own_kind_only() {
-        let added = request(AgentType::Codex, Some("codex@work"));
-        assert_eq!(added.instance().to_string(), "codex@work");
-        assert_eq!(added.target(), DelegationTarget::Agent(added.instance()));
-        // No instance: the kind's default.
-        assert!(request(AgentType::Codex, None).instance().is_default());
-        // An instance of another kind is never run under this kind's name.
-        let crossed = request(AgentType::Codex, Some("claude_code@work"));
-        assert_eq!(crossed.instance(), AgentInstanceId::default_for(AgentType::Codex));
-        // Absent on the wire when it is the default, read back when added.
-        let wire = serde_json::to_value(request(AgentType::Codex, None)).unwrap();
+    fn a_request_targets_the_agent_or_the_source_it_named() {
+        let named = |raw: &str| DelegationTarget::Agent(raw.parse().unwrap());
+        let fixed = request(AgentType::Codex, Some("codex@work"));
+        assert_eq!(fixed.target(), named("codex@work"));
+        let alone = request(AgentType::Codex, None);
+        assert_eq!(alone.target(), named("codex"));
+        // Absent on the wire when none is named, read back when one is.
+        let wire = serde_json::to_value(&alone).unwrap();
         assert!(wire.get("agent_instance").is_none());
-        let wire = serde_json::to_value(&added).unwrap();
+        let wire = serde_json::to_value(&fixed).unwrap();
         assert_eq!(wire["agent_instance"], json!("codex@work"));
         let back: DelegationRequest = serde_json::from_value(wire).unwrap();
-        assert_eq!(back.instance().to_string(), "codex@work");
+        assert_eq!(back.agent_instance, fixed.agent_instance);
     }
 }
 
@@ -798,10 +780,10 @@ mod target_tests {
 mod tests {
     use super::*;
 
-    /// An entry saved before accounts reads as one on the agent's default
-    /// account, and one without an account is written as it always was.
+    /// An entry of options alone names no source, and is written as it always
+    /// was.
     #[test]
-    fn delegation_defaults_name_an_account_beside_the_options() {
+    fn delegation_defaults_name_a_source_beside_the_options() {
         let old = serde_json::json!({
             "mode_id": "auto",
             "config_values": { "model": "gpt-5.5" }
@@ -809,20 +791,17 @@ mod tests {
         let read: DelegationAgentDefaults = serde_json::from_value(old.clone()).unwrap();
         assert_eq!(read.agent_instance, None);
         assert_eq!(read.options.mode_id.as_deref(), Some("auto"));
-        assert_eq!(read.instance_of(AgentType::Codex).to_string(), "codex");
         assert_eq!(serde_json::to_value(&read).unwrap(), old);
 
-        let account = serde_json::json!({ "agent_instance": "codex@work" });
-        let read: DelegationAgentDefaults = serde_json::from_value(account.clone()).unwrap();
-        assert!(read.options.is_empty());
-        assert!(!read.is_empty(), "an account alone is a default worth keeping");
-        assert_eq!(read.instance_of(AgentType::Codex).to_string(), "codex@work");
-        assert_eq!(
-            read.instance_of(AgentType::ClaudeCode).to_string(),
-            "claude_code",
-            "never another agent's account"
-        );
-        assert_eq!(serde_json::to_value(&read).unwrap(), account);
+        // The bare kind is a source too: the agent's own settings.
+        for source in ["codex@work", "codex"] {
+            let fixed = serde_json::json!({ "agent_instance": source });
+            let read: DelegationAgentDefaults = serde_json::from_value(fixed.clone()).unwrap();
+            assert!(read.options.is_empty());
+            assert!(!read.is_empty(), "a source alone is a default worth keeping");
+            assert_eq!(read.agent_instance, Some(source.parse().unwrap()));
+            assert_eq!(serde_json::to_value(&read).unwrap(), fixed);
+        }
 
         assert!(DelegationAgentDefaults::default().is_empty());
         assert!(serde_json::from_value::<DelegationAgentDefaults>(

@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest"
 
-import type { AgentRequest } from "@/lib/agent-contract"
+import type { AgentRequest, ConversationStop } from "@/lib/agent-contract"
 import type { BlockingPrompts } from "@/lib/blocking-prompts"
 import {
   buildAttentionIndex,
   EMPTY_ATTENTION_INDEX,
   sameAttentionIndex,
+  withStops,
 } from "@/lib/conversation-attention"
 
 const PERMISSION: AgentRequest = {
@@ -115,6 +116,46 @@ describe("buildAttentionIndex", () => {
       { conversationId: 3, prompts: prompts({ question: QUESTION }) },
     ])
     expect([...index.keys()].sort()).toEqual([1, 3])
+  })
+})
+
+describe("withStops", () => {
+  const stop = (
+    conversationId: number,
+    phase: ConversationStop["phase"]
+  ): Record<number, ConversationStop> => ({
+    [conversationId]: {
+      conversation_id: conversationId,
+      attempt_id: "a1",
+      instance: "codex@work",
+      reason: "usage_limit",
+      phase,
+    },
+  })
+
+  it("marks a stopped conversation that asks, with no connection known", () => {
+    const index = withStops(null, stop(3, "asking"))
+    expect(index && [...index]).toEqual([[3, "source"]])
+  })
+
+  it("leaves out one that waits by itself, or goes on already", () => {
+    const stops = { ...stop(3, "waiting"), ...stop(4, "taken") }
+    expect(withStops(EMPTY_ATTENTION_INDEX, stops)).toBe(EMPTY_ATTENTION_INDEX)
+    expect(withStops(null, stops)).toBeNull()
+  })
+
+  it("keeps the marks of the agents' own requests", () => {
+    const requests = buildAttentionIndex([
+      { conversationId: 1, prompts: prompts({ plan: PLAN }) },
+      { conversationId: 3, prompts: prompts({ question: QUESTION }) },
+    ])
+    const index = withStops(requests, {
+      ...stop(3, "asking"),
+      ...stop(5, "asking"),
+    })
+    expect(index?.get(1)).toBe("plan")
+    expect(index?.get(3)).toBe("question")
+    expect(index?.get(5)).toBe("source")
   })
 })
 

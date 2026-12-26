@@ -23,9 +23,11 @@ const describeAgentOptions = vi.hoisted(() => vi.fn())
 const agents = vi.hoisted(() => ({ list: [] as unknown[] }))
 
 vi.mock("@/lib/api", () => ({ describeAgentOptions }))
-// The accounts the pickers offer: the default ones alone unless a test says.
-const accounts = vi.hoisted(() => ({ listAgentInstances: vi.fn() }))
-vi.mock("@/lib/api/agent-instances", () => accounts)
+// The sources the pickers offer: none unless a test says.
+vi.mock("@/lib/api/sources", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/sources")>()),
+  listSources: vi.fn(),
+}))
 vi.mock("@/lib/platform", async (orig) => ({
   ...(await orig<typeof import("@/lib/platform")>()),
   subscribe: () => Promise.resolve(() => {}),
@@ -39,9 +41,14 @@ import {
   DelegationAgentDefaultsPanel,
   type DelegationAgentDefaultsPanelProps,
 } from "./delegation-agent-defaults"
-import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
+import {
+  testSource,
+  testSources,
+} from "@/components/agents/source-picker/test-fixtures"
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
+import { listSources } from "@/lib/api/sources"
+import { resetSourcesForTest } from "@/stores/sources-store"
 
 type Defaults = Partial<Record<AgentType, DelegationAgentDefaults>>
 
@@ -70,8 +77,8 @@ const REGISTRY = [
 
 beforeEach(() => {
   agents.list = REGISTRY
-  resetAgentInstancesForTest()
-  accounts.listAgentInstances.mockReset().mockResolvedValue([])
+  resetSourcesForTest()
+  vi.mocked(listSources).mockReset().mockResolvedValue([])
 })
 
 /** A probe answer whose effort default is named after `tag`, so the
@@ -246,9 +253,12 @@ describe("DelegationAgentDefaultsPanel probes", () => {
 
     const { rerender } = render(panel(saved(first)))
     await settle()
-    expect(describeAgentOptions).toHaveBeenLastCalledWith("claude_code", null, {
-      model: first,
-    })
+    expect(describeAgentOptions).toHaveBeenLastCalledWith(
+      "claude_code",
+      null,
+      { model: first },
+      null
+    )
     expect(
       screen.getByText(`Agent default: ${first} effort`)
     ).toBeInTheDocument()
@@ -256,9 +266,12 @@ describe("DelegationAgentDefaultsPanel probes", () => {
     rerender(panel(saved(second)))
     await settle()
     expect(describeAgentOptions).toHaveBeenCalledTimes(2)
-    expect(describeAgentOptions).toHaveBeenLastCalledWith("claude_code", null, {
-      model: second,
-    })
+    expect(describeAgentOptions).toHaveBeenLastCalledWith(
+      "claude_code",
+      null,
+      { model: second },
+      null
+    )
     expect(
       screen.getByText(`Agent default: ${second} effort`)
     ).toBeInTheDocument()
@@ -304,9 +317,12 @@ describe("DelegationAgentDefaultsPanel probes", () => {
 
     await select(1)
     expect(describeAgentOptions).toHaveBeenCalledTimes(34)
-    expect(describeAgentOptions).toHaveBeenLastCalledWith("claude_code", null, {
-      model: model(1),
-    })
+    expect(describeAgentOptions).toHaveBeenLastCalledWith(
+      "claude_code",
+      null,
+      { model: model(1) },
+      null
+    )
   })
 
   /** An expired snapshot is never served, so it must not hold a slot a fresh
@@ -373,7 +389,12 @@ describe("DelegationAgentDefaultsPanel probes", () => {
     // whose snapshot is cached.
     chooseAgent("Codex")
     await settle()
-    expect(describeAgentOptions).toHaveBeenLastCalledWith("codex", null, null)
+    expect(describeAgentOptions).toHaveBeenLastCalledWith(
+      "codex",
+      null,
+      null,
+      null
+    )
     chooseAgent("Claude Code")
     await settle()
     expect(
@@ -771,9 +792,12 @@ describe("DelegationAgentDefaultsPanel agent picker and notices", () => {
     await user.click(offered[1])
     await waitFor(
       () =>
-        expect(describeAgentOptions).toHaveBeenLastCalledWith("codex", null, {
-          model: "m",
-        }),
+        expect(describeAgentOptions).toHaveBeenLastCalledWith(
+          "codex",
+          null,
+          { model: "m" },
+          null
+        ),
       PROBED
     )
   })
@@ -792,7 +816,12 @@ describe("DelegationAgentDefaultsPanel agent picker and notices", () => {
     )
     await waitFor(
       () =>
-        expect(describeAgentOptions).toHaveBeenCalledWith("codex", null, null),
+        expect(describeAgentOptions).toHaveBeenCalledWith(
+          "codex",
+          null,
+          null,
+          null
+        ),
       PROBED
     )
     expect(describeAgentOptions).toHaveBeenCalledTimes(1)
@@ -891,51 +920,48 @@ describe("DelegationAgentDefaultsPanel agent picker and notices", () => {
   })
 })
 
-describe("DelegationAgentDefaultsPanel accounts", () => {
-  const account = () => screen.queryByRole("combobox", { name: "Account" })
-  async function pickAccount(name: string | RegExp) {
+describe("DelegationAgentDefaultsPanel sources", () => {
+  const source = () => screen.queryByRole("combobox", { name: "Connection" })
+  /** The kind's own settings and one called Work. */
+  const withWork = (kind: string) =>
+    testSources(kind, [testSource(kind), testSource(`${kind}@work`, "Work")])
+  async function pickSource(name: string) {
     const user = userEvent.setup()
-    await waitFor(() => expect(account()).not.toBeNull())
-    await user.click(account()!)
+    await waitFor(() => expect(source()).not.toBeNull())
+    await user.click(source()!)
     await user.click(await screen.findByRole("option", { name }))
   }
 
   beforeEach(() => {
     describeAgentOptions.mockReset()
     describeAgentOptions.mockReturnValue(new Promise(() => {}))
-    accounts.listAgentInstances.mockResolvedValue([
-      { id: "claude_code", name: "Claude Code", enabled: true },
-      { id: "claude_code@work", name: "Work", enabled: true },
-    ])
+    vi.mocked(listSources).mockResolvedValue([withWork("claude_code")])
   })
 
-  it("offers none while the agent has one account", async () => {
-    accounts.listAgentInstances.mockResolvedValue([
-      { id: "claude_code", name: "Claude Code", enabled: true },
+  it("offers none while the agent has one source", async () => {
+    vi.mocked(listSources).mockResolvedValue([
+      testSources("claude_code", [testSource("claude_code")]),
     ])
     render(panel({}))
-    await waitFor(() => expect(accounts.listAgentInstances).toHaveBeenCalled())
+    await waitFor(() => expect(listSources).toHaveBeenCalled())
     await act(async () => {})
-    expect(account()).toBeNull()
+    expect(source()).toBeNull()
   })
 
-  it("keeps an entry that only holds an account", async () => {
+  it("keeps an entry that only holds a source", async () => {
     const onChange = vi.fn()
     render(panel({}, onChange))
-    await pickAccount("Work")
+    await pickSource("Work")
     expect(onChange).toHaveBeenLastCalledWith({
       claude_code: { agent_instance: "claude_code@work", config_values: {} },
     })
   })
 
-  it("keeps the account when the last option goes back to the default", async () => {
+  it("keeps the source when the last option goes back to the default", async () => {
     // An agent of this test's own: the snapshot cache outlives a test.
     const kind = `custom:${unique()}`
     agents.list = [agent(kind)]
-    accounts.listAgentInstances.mockResolvedValue([
-      { id: kind, name: "Mine", enabled: true },
-      { id: `${kind}@work`, name: "Work", enabled: true },
-    ])
+    vi.mocked(listSources).mockResolvedValue([withWork(kind)])
     describeAgentOptions.mockResolvedValue(
       selectAnswer("speed", "other", "fast", [
         choice("fast", "Fast"),
@@ -966,13 +992,10 @@ describe("DelegationAgentDefaultsPanel accounts", () => {
     })
   })
 
-  it("probes the options as the account picked", async () => {
+  it("probes the options of the source picked", async () => {
     const kind = `custom:${unique()}`
     agents.list = [agent(kind)]
-    accounts.listAgentInstances.mockResolvedValue([
-      { id: kind, name: "Mine", enabled: true },
-      { id: `${kind}@work`, name: "Work", enabled: true },
-    ])
+    vi.mocked(listSources).mockResolvedValue([withWork(kind)])
     describeAgentOptions.mockResolvedValue(
       selectAnswer("speed", "other", "fast", [choice("fast", "Fast")])
     )
@@ -990,17 +1013,22 @@ describe("DelegationAgentDefaultsPanel accounts", () => {
         ),
       PROBED
     )
-    // The default account's answer is its own, not the one just cached.
+    // What the rules pick has its own answer, not the one just cached.
     rerender(panel({}))
     await waitFor(
       () =>
-        expect(describeAgentOptions).toHaveBeenLastCalledWith(kind, null, null),
+        expect(describeAgentOptions).toHaveBeenLastCalledWith(
+          kind,
+          null,
+          null,
+          null
+        ),
       PROBED
     )
     expect(describeAgentOptions).toHaveBeenCalledTimes(2)
   })
 
-  it("names the default account when it is picked, so the saved one is reset", async () => {
+  it("drops the entry once it is left to the rules again", async () => {
     const onChange = vi.fn()
     render(
       panel(
@@ -1013,22 +1041,20 @@ describe("DelegationAgentDefaultsPanel accounts", () => {
         onChange
       )
     )
-    await pickAccount(/Claude Code/)
-    expect(onChange).toHaveBeenLastCalledWith({
-      claude_code: { agent_instance: "claude_code", config_values: {} },
-    })
+    await pickSource("Automatic")
+    expect(onChange).toHaveBeenLastCalledWith({})
   })
 
-  it("shows an account removed since as such", async () => {
+  it("still shows a source removed since", async () => {
     render(
       panel({
         claude_code: { agent_instance: "claude_code@gone", config_values: {} },
       })
     )
-    await waitFor(() => expect(account()).toHaveTextContent("Removed account"))
+    await waitFor(() => expect(source()).toHaveTextContent("gone"))
   })
 
-  it("is the same row on the phone: the account under its title, at full width", async () => {
+  it("is the same row on the phone: the source under its title, at full width", async () => {
     render(
       <MobileUiProvider>
         {panel({
@@ -1039,7 +1065,7 @@ describe("DelegationAgentDefaultsPanel accounts", () => {
         })}
       </MobileUiProvider>
     )
-    await waitFor(() => expect(account()).toHaveTextContent("Work"))
-    expect(account()!.parentElement!.className).toContain("basis-full")
+    await waitFor(() => expect(source()).toHaveTextContent("Work"))
+    expect(source()!.parentElement!.className).toContain("basis-full")
   })
 })

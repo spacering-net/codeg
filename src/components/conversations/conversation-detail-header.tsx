@@ -22,11 +22,6 @@ import {
 } from "@/lib/api"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { ConversationHeaderFolderPicker } from "@/components/chat/conversation-context-bar"
-import {
-  MoveDialog,
-  MoveToAccountMenuItem,
-  type AccountMovable,
-} from "@/components/chat/move-dialog"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions } from "@/contexts/tab-context"
 import { getRuntimeSession } from "@/stores/conversation-runtime-store"
@@ -87,32 +82,6 @@ interface ConversationDetailHeaderProps {
   folderPath: string | undefined
   title: string
   status: ConversationStatus | undefined
-}
-
-/**
- * "Move to account…", for the conversation's row in the sidebar list — a
- * sub-session opened in a tab has none there, and isn't moved by hand. Its
- * own component, mounted in the open menu only, so the header itself doesn't
- * follow the whole row.
- */
-function HeaderMoveToAccountItem({
-  conversationId,
-  onMove,
-}: {
-  conversationId: number
-  onMove: (conversation: AccountMovable) => void
-}) {
-  const row = useAppWorkspaceStore((s) =>
-    s.conversations.find((c) => c.id === conversationId)
-  )
-  if (!row) return null
-  return (
-    <MoveToAccountMenuItem
-      variant="dropdown"
-      conversation={row}
-      onSelect={() => onMove(row)}
-    />
-  )
 }
 
 /**
@@ -209,8 +178,6 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
     tabId: string
     title: string
   } | null>(null)
-
-  const [moveTarget, setMoveTarget] = useState<AccountMovable | null>(null)
 
   const persisted = conversationId != null
   const displayTitle =
@@ -393,12 +360,6 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
               <Info className="h-4 w-4" />
               {tDetails("menuLabel")}
             </DropdownMenuItem>
-            {conversationId != null ? (
-              <HeaderMoveToAccountItem
-                conversationId={conversationId}
-                onMove={setMoveTarget}
-              />
-            ) : null}
             <DropdownMenuSeparator />
             <DropdownMenuSub>
               <DropdownMenuSubTrigger disabled={!persisted}>
@@ -488,14 +449,6 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-
-      {moveTarget && (
-        <MoveDialog
-          key={moveTarget.id}
-          conversation={moveTarget}
-          onClose={() => setMoveTarget(null)}
-        />
-      )}
 
       {details?.summary && (
         <SessionDetailsDialog

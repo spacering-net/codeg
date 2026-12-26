@@ -12,6 +12,8 @@ pub mod chat_channel_sender_context;
 pub mod chat_channel_thread_binding;
 pub mod conversation;
 pub mod conversation_instance_move;
+pub mod conversation_source;
+pub mod conversation_stop;
 pub mod conversation_tag;
 pub mod conversation_tag_link;
 pub mod custom_agent;

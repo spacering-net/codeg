@@ -29,6 +29,7 @@ use crate::parsers::{
     codex_desktop_attachments, folder_name_from_path, title_from_user_text, truncate_str, AgentEnv,
     AgentParser, ParseError,
 };
+use crate::segments::segment_label;
 
 pub struct CodexParser {
     base_dir: PathBuf,
@@ -166,6 +167,24 @@ fn read_rollout_lines(path: &Path) -> std::io::Result<Vec<String>> {
     // caught mid-write: it fails the read like a file that does not open.
     let decoded = zstd::stream::decode_all(file)?;
     Ok(std::io::Cursor::new(decoded).lines().map_while(Result::ok).collect())
+}
+
+/// The provider a rollout's header names; only the head of the file is read.
+fn header_provider(path: &Path) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let reader: Box<dyn BufRead> = if is_compressed_jsonl(path) {
+        Box::new(BufReader::new(zstd::stream::read::Decoder::new(file).ok()?))
+    } else {
+        Box::new(BufReader::new(file))
+    };
+    let header = reader
+        .lines()
+        .take(FORK_HEADER_SCAN_LINES)
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+        .find(|line| line.get("type").and_then(serde_json::Value::as_str) == Some("session_meta"))?;
+    let provider = header.pointer("/payload/model_provider")?.as_str()?.trim();
+    (!provider.is_empty()).then(|| provider.to_string())
 }
 
 /// Where a rollout's inherited history lives: the index of its header, the
@@ -308,6 +327,13 @@ impl CodexParser {
     pub fn for_env(env: &AgentEnv) -> Self {
         Self {
             base_dir: resolve_codex_home_dir_for_env(env).join("sessions"),
+        }
+    }
+
+    /// The history in `codex_home`.
+    pub fn for_home(codex_home: &Path) -> Self {
+        Self {
+            base_dir: codex_home.join("sessions"),
         }
     }
 
@@ -460,6 +486,22 @@ impl CodexParser {
             .collect())
     }
 
+    /// [`Self::rollout_lines_tagged`] of the rollout a conversation reads as
+    /// `segment`. A thread that opened a later one starts with what it was
+    /// given of the conversation (`thread/inject_items`), which the segments
+    /// before it show.
+    fn segment_lines(
+        &self,
+        path: &Path,
+        segment: &str,
+    ) -> Result<Vec<(String, bool)>, ParseError> {
+        let mut lines = self.rollout_lines_tagged(path)?;
+        if segment != segment_label(None) {
+            drop_given_history(&mut lines);
+        }
+        Ok(lines)
+    }
+
     /// Every rollout file under the sessions root, in traversal order: each
     /// rollout once, in the form codeg reads.
     ///
@@ -537,6 +579,40 @@ impl CodexParser {
             .into_iter()
             .map(|(thread, (_, path))| (thread, path))
             .collect()
+    }
+
+    /// The provider each of `threads` runs on, by the id Codex notes in a
+    /// thread's rollout as it begins and keeps the thread on. One without a
+    /// rollout, or without a note, is left out.
+    pub fn thread_providers(&self, threads: &HashSet<String>) -> HashMap<String, String> {
+        if threads.is_empty() {
+            return HashMap::new();
+        }
+        self.current_rollouts()
+            .into_iter()
+            .filter(|(thread, _)| threads.contains(thread))
+            .filter_map(|(thread, path)| Some((thread, header_provider(&path)?)))
+            .collect()
+    }
+
+    /// The provider `config.toml` names for new threads, `openai` when it names
+    /// none. `None` when it can't be read.
+    pub fn configured_provider(&self) -> Option<String> {
+        let config = match fs::read_to_string(self.base_dir.parent()?.join("config.toml")) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => return None,
+        };
+        let config = config
+            .trim_start_matches('\u{feff}')
+            .parse::<toml_edit::Document>()
+            .ok()?;
+        let named = config
+            .get("model_provider")
+            .and_then(|provider| provider.as_str())
+            .map(str::trim)
+            .filter(|provider| !provider.is_empty());
+        Some(named.unwrap_or("openai").to_string())
     }
 
     /// Fold what this thread's sub-agents spent into its turns.
@@ -1320,8 +1396,18 @@ impl AgentParser for CodexParser {
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
+        self.get_segment(conversation_id, &segment_label(None))
+    }
+
+    fn get_segment(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<ConversationDetail, ParseError> {
         let path = self.conversation_path(conversation_id)?;
-        let mut detail = self.parse_conversation_detail(&path, conversation_id)?;
+        let lines = self.segment_lines(&path, segment)?;
+        let rollout = self.parse_rollout_lines(lines, &path, conversation_id, false)?;
+        let mut detail = self.conversation_detail(rollout, conversation_id);
         if let Some(title) = self.load_thread_name_index().get(conversation_id) {
             detail.summary.title = Some(title.clone());
         }
@@ -1342,7 +1428,7 @@ impl AgentParser for CodexParser {
         segment: &str,
     ) -> Result<Vec<AgentEvent>, ParseError> {
         let path = self.conversation_path(conversation_id)?;
-        let lines = self.rollout_lines_tagged(&path)?;
+        let lines = self.segment_lines(&path, segment)?;
         let mut rollout = self.parse_rollout_lines(lines, &path, conversation_id, true)?;
         let lineage = std::mem::take(&mut rollout.source_threads);
         let events = rollout_events(rollout, conversation_id, segment);
@@ -1356,6 +1442,29 @@ impl AgentParser for CodexParser {
         };
         Ok(self.nest_subagents(events, &lineage, &mut children, 0))
     }
+}
+
+/// Drop the model's items from before the thread's first turn: only injected
+/// ones are there.
+fn drop_given_history(lines: &mut Vec<(String, bool)>) {
+    let mut started = false;
+    lines.retain(|(line, _)| {
+        if started {
+            return true;
+        }
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+            return true;
+        };
+        match record.get("type").and_then(serde_json::Value::as_str) {
+            Some("response_item") => false,
+            Some("event_msg") => {
+                let event = record.pointer("/payload/type");
+                started = event.and_then(serde_json::Value::as_str) == Some("task_started");
+                true
+            }
+            _ => true,
+        }
+    });
 }
 
 /// How many generations of sub-agents a transcript nests. Each thread is read
@@ -3928,6 +4037,7 @@ struct ParsedRollout {
 }
 
 impl CodexParser {
+    #[cfg(test)]
     fn parse_conversation_detail(
         &self,
         path: &Path,
@@ -10100,6 +10210,70 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A thread's provider is the one its current rollout's header names, in a
+    /// compressed rollout too; only the threads asked for are looked at.
+    #[test]
+    fn a_threads_provider_is_the_one_its_rollout_names() {
+        let home = tempfile::tempdir().expect("create temp dir");
+        let sessions = home.path().join("sessions");
+        fs::create_dir_all(&sessions).expect("create sessions dir");
+        let id = |n: u32| format!("01a06222-7b39-7521-8ad1-e3d11437409{n}");
+        let header = |thread: &str, provider: serde_json::Value| {
+            serde_json::json!({
+                "timestamp": "2026-09-02T12:40:22Z",
+                "type": "session_meta",
+                "payload": {"id": thread, "cwd": "/tmp/work", "model_provider": provider}
+            })
+            .to_string()
+                + "\n"
+        };
+        let write = |name: String, bytes: Vec<u8>| {
+            fs::write(sessions.join(name), bytes).expect("write rollout");
+        };
+        let (plain, packed, untold, other) = (id(1), id(2), id(3), id(4));
+        for (thread, provider) in [(&plain, "openai".into()), (&other, "codeg".into())] {
+            write(
+                format!("rollout-2026-09-02T20-40-22-{thread}.jsonl"),
+                header(thread, provider).into_bytes(),
+            );
+        }
+        write(
+            format!("rollout-2026-09-02T20-40-22-{untold}.jsonl"),
+            header(&untold, serde_json::Value::Null).into_bytes(),
+        );
+        let packed_header = header(&packed, "relay".into());
+        write(
+            format!("rollout-2026-09-02T20-40-22-{packed}.jsonl.zst"),
+            zstd::stream::encode_all(packed_header.as_bytes(), 0).expect("compress"),
+        );
+
+        let parser = CodexParser::for_home(home.path());
+        let asked = std::collections::HashSet::from([plain.clone(), packed.clone(), untold, id(5)]);
+        assert_eq!(
+            parser.thread_providers(&asked),
+            HashMap::from([(plain, "openai".to_string()), (packed, "relay".to_string())])
+        );
+        assert!(parser.thread_providers(&Default::default()).is_empty());
+    }
+
+    /// New threads run on what `config.toml` names, on OpenAI without a word
+    /// from it, and on nothing that can be told when Codex can't read it.
+    #[test]
+    fn the_configured_provider_is_config_tomls() {
+        let home = tempfile::tempdir().expect("create temp dir");
+        let parser = CodexParser::for_home(home.path());
+        assert_eq!(parser.configured_provider().as_deref(), Some("openai"));
+        for (config, provider) in [
+            ("model = \"gpt-6.1\"\n", Some("openai")),
+            ("model_provider = \" relay \"\n", Some("relay")),
+            ("model_provider = \"\"\n", Some("openai")),
+            ("model_provider = \n", None),
+        ] {
+            fs::write(home.path().join("config.toml"), config).expect("write config");
+            assert_eq!(parser.configured_provider().as_deref(), provider, "{config}");
+        }
+    }
 
     /// codex-acp 1.8.0 forks BY REFERENCE: the child's rollout carries no
     /// history, only `forked_from_id` + `forked_from_ordinal_exclusive`. Read
@@ -22113,7 +22287,7 @@ mod events_tests {
     use crate::item_ids::codex::{history_id, is_message_type, HistoryRef};
     use crate::parsers::AgentParser;
 
-    const SEGMENT: &str = "seg-1";
+    const SEGMENT: &str = "s0";
 
     const ENV_A: &str = "01a29861-f8ff-7892-add6-43bc800c57fd";
     const COMPACT: &str = "01a29866-c5bd-7bb0-83f5-800ea3f4d217";
@@ -23846,5 +24020,60 @@ mod events_tests {
                 (TurnId::new("turn-2"), StopReason::Cancelled, None::<String>),
             ]
         );
+    }
+
+    /// A thread a conversation goes on in was given what came before: the
+    /// segments before it show that. Read on its own (an import of a thread
+    /// Codeg doesn't know), it shows all it has.
+    #[test]
+    fn what_a_thread_was_given_is_the_earlier_segments_to_show() {
+        let said = |role: &str, kind: &str, text: &str| {
+            let content = json!([{ "type": kind, "text": text }]);
+            response(0, json!({"type": "message", "role": role, "content": content}))
+        };
+        let given = [
+            header(),
+            said("user", "input_text", "Earlier question"),
+            response(
+                0,
+                json!({"type": "function_call", "call_id": "call_codeg_1",
+                       "name": "exec_command", "arguments": "{\"cmd\":\"earlier-command\"}"}),
+            ),
+            response(
+                0,
+                json!({"type": "function_call_output", "call_id": "call_codeg_1",
+                       "output": "earlier output"}),
+            ),
+            said("assistant", "output_text", "Earlier answer"),
+        ];
+        let mut records = given.to_vec();
+        records.extend(opening().into_iter().skip(1));
+        records.push(said("user", "input_text", "go"));
+        records.extend(command(2, "call-now"));
+        records.push(event(3, json!({"type": "agent_message", "message": "Done."})));
+        records.push(event(4, json!({"type": "task_complete", "turn_id": "turn-1"})));
+
+        let (_temp, parser) = fixture(&records);
+        let shown = |segment: &str| {
+            let events = parser.read_events(FIXTURE, segment).expect("read events");
+            let detail = parser.get_segment(FIXTURE, segment).expect("detail");
+            [format!("{events:?}"), format!("{:?}", detail.turns)]
+        };
+        for shown in shown("s0") {
+            for text in ["Earlier question", "earlier-command", "Earlier answer", "Done."] {
+                assert!(shown.contains(text), "{text}: {shown}");
+            }
+        }
+        for shown in shown("s2") {
+            assert!(!shown.to_lowercase().contains("earlier"), "{shown}");
+            for text in ["go", "call-now", "Done."] {
+                assert!(shown.contains(text), "{text}: {shown}");
+            }
+        }
+
+        // Nothing was sent to it yet.
+        let (_temp, parser) = fixture(&given);
+        let events = parser.read_events(FIXTURE, "s2").expect("read events");
+        assert!(items(&events).is_empty(), "{events:?}");
     }
 }

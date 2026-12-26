@@ -24,11 +24,13 @@ use serde_json::{json, Value};
 
 use super::testing::{self, FakePi, Rewrite, ScriptedSpawner};
 use super::*;
+use crate::acp::provider_binding::OnlyProvider;
 use crate::driver::{
     BrokerHandle, DispatchUpdate, EventSink, McpServer, OneShot, TrustDecision, TurnEnd,
     TurnHandle, TurnHold, TurnRef,
 };
 use crate::drivers::unknown::testing::Heard;
+use crate::models::model_provider::ProviderProtocol;
 
 const FENCE: Fence = Fence(7);
 /// The transcript segment the tests open sessions in: not the default, so
@@ -341,6 +343,7 @@ fn open_session(cwd: &Path) -> OpenSession {
     OpenSession {
         cwd: cwd.to_path_buf(),
         segment: SEG.to_owned(),
+        history: Vec::new(),
         mcp_servers: Vec::new(),
         initial_options: Vec::new(),
         instructions: None,
@@ -2046,6 +2049,252 @@ async fn a_one_shot_session_stays_in_memory_and_has_no_tools() {
     let picked = command_of(&pi, "set_model", 0).await;
     assert_eq!(picked["provider"], "custom");
     assert_eq!(picked["modelId"], "m2");
+    rig.close().await;
+}
+
+// ---------------------------------------------------------------------------
+// A launch limited to one provider (`source`).
+// ---------------------------------------------------------------------------
+
+/// Codeg's provider in [`source::tests::binding`].
+const GATEWAY: &str = "codeg-0123456789";
+
+fn offered(provider: &str, id: &str) -> Value {
+    json!({"provider": provider, "id": id, "name": id, "contextWindow": 1000})
+}
+
+/// A rig whose launch is limited to `only`.
+async fn limited(
+    only: OnlyProvider<'_>,
+    default_model: Option<&str>,
+    script: impl FnOnce(&Path) -> Script,
+) -> Rig {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    fs::create_dir_all(dir.path().join("sessions")).unwrap();
+    let spawner = scripted(script(dir.path()));
+    let mut launch = launch(&dir.path().join("sessions"));
+    source::limit_env(&mut launch.env_set, only, default_model);
+    Rig::launched(dir, spawner, launch).await
+}
+
+/// The same limited to Codeg's provider, which offers `m1` and `m2`.
+async fn on_gateway(script: impl FnOnce(&Path) -> Script) -> Rig {
+    let gateway = source::tests::binding(ProviderProtocol::OpenaiChat, "https://gw/v1");
+    limited(OnlyProvider::Model(&gateway), None, |dir| Script {
+        model: offered(GATEWAY, "m2"),
+        lists: Some(vec![
+            offered(GATEWAY, "m1"),
+            offered(GATEWAY, "m2"),
+            offered("anthropic", "m1"),
+        ]),
+        ..script(dir)
+    })
+    .await
+}
+
+fn picking(open: &mut OpenSession, model: &str) {
+    open.initial_options.push(InitialOption {
+        id: MODEL_OPTION.to_owned(),
+        value: OptionValue::String(model.to_owned()),
+    });
+}
+
+/// The model option's value, and its choices by value and name.
+fn models_in(options: &[ConfigOption]) -> (Option<String>, Vec<(String, String)>) {
+    let model = options
+        .iter()
+        .find(|option| option.id == MODEL_OPTION)
+        .expect("the model option");
+    let OptionKind::Select { value, choices } = &model.kind else {
+        panic!("not a select: {model:?}");
+    };
+    let choices = choices
+        .iter()
+        .map(|choice| (choice.value.clone(), choice.name.clone()))
+        .collect();
+    (value.clone(), choices)
+}
+
+/// Codeg's provider reaches Pi through the extension; Pi starts on its
+/// default model, and only its models are offered.
+#[tokio::test]
+async fn a_limited_launch_runs_on_its_provider_alone() {
+    let rig = on_gateway(|_| Script::new()).await;
+    let opened = rig.new_session().await;
+    let pi = rig.pi(0);
+    assert!(pi.arg(extension::EXTENSION_FLAG).is_some());
+    assert_eq!(pi.arg(source::MODEL_FLAG), Some(format!("{GATEWAY}/m2")));
+    let env: BTreeMap<String, String> = pi.spec().env.iter().cloned().collect();
+    assert_eq!(env[source::KEY_VAR], "sk-secret");
+    assert!(!pi.spec().args.iter().any(|arg| arg.contains("sk-secret")));
+    assert!(!rig.kinds(0).iter().any(|kind| kind == "set_model"));
+    assert_eq!(
+        models_in(&opened.options),
+        (
+            Some(format!("{GATEWAY}/m2")),
+            vec![
+                (format!("{GATEWAY}/m1"), "My gateway / m1".to_owned()),
+                (format!("{GATEWAY}/m2"), "My gateway / m2".to_owned()),
+            ]
+        )
+    );
+    rig.close().await;
+}
+
+/// A conversation from another source goes on with its model at this one's
+/// provider, which is the model that was asked for.
+#[tokio::test]
+async fn a_limited_launch_takes_the_picked_model_from_its_own_provider() {
+    let rig = on_gateway(|_| Script::new()).await;
+    let mut open = open_session(&rig.cwd());
+    picking(&mut open, "anthropic/m1");
+    let opened = rig.driver.new_session(FENCE, open).await.expect("new_session");
+    let pi = rig.pi(0);
+    assert_eq!(pi.arg(source::MODEL_FLAG), Some(format!("{GATEWAY}/m1")));
+    // This Pi started on another one all the same.
+    let command = command_of(&pi, "set_model", 0).await;
+    assert_eq!(command["provider"], GATEWAY);
+    assert_eq!(command["modelId"], "m1");
+    assert_eq!(
+        opened.initial_options[0].outcome,
+        InitialOptionOutcome::Confirmed
+    );
+    rig.close().await;
+}
+
+/// One of Pi's own: its default is only known once Pi lists its models.
+#[tokio::test]
+async fn a_launch_limited_to_one_of_pi_s_providers_leaves_the_others() {
+    let rig = limited(OnlyProvider::BuiltIn("openai"), None, |_| Script {
+        model: offered("anthropic", "a1"),
+        lists: Some(vec![offered("anthropic", "a1"), offered("openai", "o1")]),
+        ..Script::new()
+    })
+    .await;
+    let opened = rig.new_session().await;
+    let pi = rig.pi(0);
+    assert_eq!(pi.arg(source::MODEL_FLAG), None);
+    assert!(!pi.spec().env.iter().any(|(name, _)| name == source::KEY_VAR));
+    let (current, choices) = models_in(&opened.options);
+    assert_eq!(current.as_deref(), Some("openai/o1"));
+    assert_eq!(choices, [("openai/o1".to_owned(), "openai / o1".to_owned())]);
+    rig.close().await;
+}
+
+fn refused(error: DriverError) -> Failure {
+    let DriverError::Failed(failure) = error else {
+        panic!("expected a failure, got {error}");
+    };
+    assert_eq!(
+        failure.native_code.as_deref(),
+        Some(crate::acp::error::SOURCE_NOT_IN_EFFECT)
+    );
+    *failure
+}
+
+/// Never on another provider: Pi offers nothing of this one, or doesn't leave
+/// the other one, or doesn't know this one at all.
+#[tokio::test]
+async fn a_session_that_would_run_on_another_provider_is_refused() {
+    let scripts = [
+        Script {
+            model: offered("anthropic", "a1"),
+            lists: Some(vec![offered("anthropic", "a1")]),
+            ..Script::new()
+        },
+        Script {
+            model: offered("anthropic", "a1"),
+            lists: Some(vec![offered("anthropic", "a1"), offered("openai", "o1")]),
+            applies_models: false,
+            ..Script::new()
+        },
+    ];
+    for script in scripts {
+        let rig = limited(OnlyProvider::BuiltIn("openai"), None, |_| script).await;
+        let error = rig
+            .driver
+            .new_session(FENCE, open_session(&rig.cwd()))
+            .await
+            .expect_err("it runs on another provider");
+        assert!(refused(error).message.contains("openai"));
+        rig.close().await;
+    }
+
+    let dir = tempfile::tempdir().expect("a temp dir");
+    fs::create_dir_all(dir.path().join("sessions")).unwrap();
+    let mut launch = launch(&dir.path().join("sessions"));
+    source::limit_env(
+        &mut launch.env_set,
+        OnlyProvider::BuiltIn("gone"),
+        Some("m1"),
+    );
+    let spawner = ScriptedSpawner::new(|pi: FakePi| {
+        pi.stderr(
+            "Error: Model \"gone/m1\" not found. Use --list-models to see available models.",
+        );
+        pi.exit();
+    });
+    let rig = Rig::launched(dir, spawner, launch).await;
+    let error = rig
+        .driver
+        .new_session(FENCE, open_session(&rig.cwd()))
+        .await
+        .expect_err("pi exited before it answered");
+    assert!(refused(error).message.contains("gone"));
+    rig.close().await;
+}
+
+/// The key is in the environment of every process of the launch, and only the
+/// extension takes it out.
+#[tokio::test]
+async fn every_process_of_a_limited_launch_loads_the_extension() {
+    let rig = on_gateway(|_| Script::new()).await;
+    let mut open = open_session(&rig.cwd());
+    open.one_shot = Some(OneShot {
+        system_prompt: "You write text.".to_owned(),
+        title: "Text".to_owned(),
+    });
+    rig.driver.new_session(FENCE, open).await.expect("new_session");
+    let pi = rig.pi(0);
+    assert!(pi.arg(extension::EXTENSION_FLAG).is_some());
+    assert!(pi.spec().args.iter().any(|arg| arg == "--no-mcp"));
+    rig.close().await;
+
+    let rig = on_gateway(|dir| {
+        let entries = [
+            message_entry("u1", None, user_message("one", 1)),
+            message_entry("a1", Some("u1"), assistant_message("m1", "first", 2)),
+        ];
+        let file = write_session(&dir.join("sessions"), "lim-0001", dir, &entries);
+        Script {
+            file: Some((file, "lim-0001".to_owned())),
+            ..Script::new()
+        }
+    })
+    .await;
+    rig.driver
+        .resume_session(
+            FENCE,
+            ResumeSession {
+                session_id: "lim-0001".to_owned(),
+                store: Some(rig.sessions().join("lim-0001.jsonl")),
+                open: open_session(&rig.cwd()),
+            },
+        )
+        .await
+        .expect("resume");
+    // The session's own model goes before the source's default.
+    assert_eq!(rig.pi(0).arg(source::MODEL_FLAG), Some(format!("{GATEWAY}/m1")));
+    rig.driver
+        .forking()
+        .expect("fork")
+        .fork(FENCE, None)
+        .await
+        .expect("the fork");
+    assert_eq!(rig.spawner.spawned().len(), 3);
+    for pi in rig.spawner.spawned() {
+        assert!(pi.arg(extension::EXTENSION_FLAG).is_some());
+    }
     rig.close().await;
 }
 

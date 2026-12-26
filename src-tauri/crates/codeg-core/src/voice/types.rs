@@ -149,9 +149,9 @@ pub struct PolishSettings {
     /// The user's own additions to the rules.
     pub instructions: String,
     /// The agent the user agreed to send their words through, as an
-    /// [`AgentInstanceId`](codeg_protocol::agent::AgentInstanceId) reads:
-    /// its wire name for the default account. Another agent, or another
-    /// account of it, needs a new yes.
+    /// [`AgentPick`](crate::models::AgentPick) reads: its wire name for by the
+    /// rules, whichever of its sources they pick. Another agent, or a source
+    /// fixed for it, needs a new yes.
     pub consented_agent: Option<String>,
 }
 

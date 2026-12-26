@@ -5,16 +5,17 @@ import { useTranslations } from "next-intl"
 import { Loader2, Plus, RefreshCw } from "lucide-react"
 
 import {
-  ReadinessRow,
+  agentReadiness,
   groupReadiness,
-  instanceLabel,
   isReady,
 } from "@/components/agents/readiness-row"
 import { Button } from "@/components/ui/button"
 import { openSettingsWindow } from "@/lib/api"
 import { shouldOfferAgentGuide } from "@/lib/api/onboarding"
 import { cn } from "@/lib/utils"
+import { useSources } from "@/stores/sources-store"
 
+import { AgentSetupRow } from "./agent-setup-row"
 import { useAgentSetup } from "./use-agent-setup"
 
 export interface AgentGuideProps {
@@ -48,7 +49,11 @@ export function AgentGuide({ className }: AgentGuideProps) {
   }, [])
 
   const setup = useAgentSetup({ enabled: offered === true })
-  const snapshots = setup.snapshots
+  const { kinds } = useSources()
+  const snapshots = useMemo(
+    () => setup.snapshots && agentReadiness(setup.snapshots, kinds),
+    [setup.snapshots, kinds]
+  )
   const rows = useMemo(() => {
     const { featured, detected } = groupReadiness(snapshots ?? [])
     return [...featured, ...detected]
@@ -91,14 +96,7 @@ export function AgentGuide({ className }: AgentGuideProps) {
         <ul aria-label={t("listLabel")} className="space-y-2">
           {rows.map((snapshot) => (
             <li key={snapshot.instance}>
-              <ReadinessRow
-                snapshot={snapshot}
-                name={instanceLabel(snapshot.instance)}
-                busy={setup.busy.has(snapshot.instance)}
-                error={setup.errors[snapshot.instance]}
-                onFix={(fix) => setup.fix(snapshot.instance, fix)}
-                onCancelInstall={() => setup.cancelInstall(snapshot.instance)}
-              />
+              <AgentSetupRow setup={setup} snapshot={snapshot} />
             </li>
           ))}
         </ul>

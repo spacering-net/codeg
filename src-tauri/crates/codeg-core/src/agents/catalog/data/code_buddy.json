@@ -11,9 +11,13 @@
   ],
   "tested_version": "2.191.6",
   "home_vars": [["CODEBUDDY_CONFIG_DIR"]],
-  "account_modes": ["preset"],
+  "account_modes": [],
   "sign_in": ["terminal"],
   "login": { "args": [] },
+  "own_key": {
+    "env": "CODEBUDDY_API_KEY",
+    "extra": ["CODEBUDDY_INTERNET_ENVIRONMENT", "CODEBUDDY_BASE_URL"]
+  },
   "static_caps": {
     "fork": "tip",
     "rewind": "none",
@@ -33,8 +37,7 @@
     "out_of_turn_activity": false
   },
   "settings_sections": [
-    "overview",
-    "accounts",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

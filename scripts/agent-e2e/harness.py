@@ -20,7 +20,14 @@ DEAD_PROXY = "http://127.0.0.1:9"
 # codeg-acp's drivers/unknown.rs, `WARNING`: the CLI sent a kind of frame, or
 # asked for something, that this version of Codeg doesn't know.
 UNKNOWN = "sent something this version of Codeg doesn't know:"
-PROGRAM = {"claude_code": "claude", "codex": "codex", "pi": "pi"}
+PROGRAM = {"claude_code": "claude", "codex": "codex", "pi": "pi", "open_code": "opencode"}
+# What each talks to a model provider of Codeg's.
+PROTOCOL = {
+    "claude_code": "anthropic_messages",
+    "codex": "openai_responses",
+    "pi": "openai_chat",
+    "open_code": "openai_chat",
+}
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -68,7 +75,7 @@ class Run:
 
     def __init__(self, agent, suite, program, server_dir, work):
         self.agent, self.server_dir = agent, Path(server_dir)
-        self.name = f"{PROGRAM[agent]:<6} {suite:<8}"
+        self.name = f"{PROGRAM[agent]:<8} {suite:<8}"
         self.root = Path(work) / f"{agent}-{suite}"
         if self.root.exists():
             shutil.rmtree(self.root)
@@ -83,6 +90,8 @@ class Run:
         self.port, self.llm = free_port(), free_port()
         self.checks, self.started, self.t0 = [], [], time.time()
         self.server = self.folder = None
+        self.source = agent  # what conversations run on; the agent's own settings
+        self.keys = {}  # source -> the key its requests carry
         self.seen = {}  # every process that ever ran under the server
 
     # --- telling ------------------------------------------------------------
@@ -143,6 +152,17 @@ class Run:
         if not until(up, 60):
             raise RuntimeError("the server did not come up")
         self.server = p
+
+    def restart(self):
+        """Codeg quits and starts again."""
+        self.server.send_signal(signal.SIGTERM)
+        try:
+            self.server.wait(30)
+        except subprocess.TimeoutExpired:
+            self.check(False, "the server stops")
+            self.server.kill()
+            self.server.wait(10)
+        self.start_server()
 
     def children(self):
         """Every process under the server: {pid: command}."""
@@ -219,6 +239,11 @@ class Run:
         got = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
         return [x for x in got if arg is None or x.get("arg") == arg]
 
+    def asked_since(self, mark):
+        """The model's requests after the first `mark` of the log; lists of
+        models aren't any."""
+        return [x for x in self.llm_log()[mark:] if x.get("api")]
+
     # --- setting up ---------------------------------------------------------
 
     def setup(self):
@@ -229,13 +254,34 @@ class Run:
             raise RuntimeError("the model did not come up")
         if self.agent == "pi":
             self.pi_home(self.home / ".pi/agent", "sk-one")
+            self.keys["pi"] = "sk-one"
+        if self.agent == "open_code":
+            self.opencode_home()
         self.start_server()
         self.wait_ready(self.agent, any_state=True)
         if self.agent != "pi":
-            self.bind_provider()
+            self.source = self.add_provider("fake", "sk-one")
         self.folder = self.must("open_folder_in_workspace", {"path": str(self.ws)})["id"]
 
-    def pi_home(self, home, key):
+    def opencode_home(self, key=None, **more):
+        """OpenCode's own settings, with `key` for a provider of its own,
+        `mine`. Its shell only asks when it is told to."""
+        folder = self.home / ".config/opencode"
+        folder.mkdir(parents=True, exist_ok=True)
+        ask = [{"action": "shell", "resource": "*", "effect": "ask"}]
+        config = {"share": "disabled", "update": "disable", "permissions": ask, **more}
+        if key:
+            model = {"name": "Fake 1", "limit": {"context": 200000, "output": 8000}}
+            mine = {
+                "name": "Mine",
+                "package": "@opencode/ai/providers/openai-compatible",
+                "settings": {"baseURL": f"http://127.0.0.1:{self.llm}/v1", "apiKey": key},
+                "models": {"fake-1": model},
+            }
+            config["providers"] = {"mine": mine}
+        (folder / "opencode.json").write_text(json.dumps(config))
+
+    def pi_home(self, home, key, name="fake"):
         home.mkdir(parents=True, exist_ok=True)
         model = {"id": "fake-1", "name": "Fake 1", "contextWindow": 200000, "maxTokens": 8000}
         provider = {
@@ -244,32 +290,50 @@ class Run:
             "apiKey": key,
             "models": [model],
         }
-        (home / "models.json").write_text(json.dumps({"providers": {"fake": provider}}))
-        (home / "settings.json").write_text(json.dumps({"defaultProvider": "fake", "defaultModel": "fake-1"}))
+        (home / "models.json").write_text(json.dumps({"providers": {name: provider}}))
+        (home / "settings.json").write_text(json.dumps({"defaultProvider": name, "defaultModel": "fake-1"}))
 
-    def bind_provider(self):
+    def add_provider(self, name, key, host="127.0.0.1"):
+        """The model, with `key`, as one more source of the agent: its id. By
+        another name of this computer it is another address."""
         claude = self.agent == "claude_code"
         endpoint = {
-            "protocol": "anthropic_messages" if claude else "openai_responses",
-            "baseUrl": f"http://127.0.0.1:{self.llm}" + ("" if claude else "/v1"),
+            "protocol": PROTOCOL[self.agent],
+            "baseUrl": f"http://{host}:{self.llm}" + ("" if claude else "/v1"),
         }
         provider = {
-            "name": "fake",
-            "apiKey": "sk-one",
+            "name": name,
+            "apiKey": key,
             "endpoints": [endpoint],
             "models": [{"id": "fake-1", "name": "Fake 1"}],
         }
         made = self.must("create_model_provider", {"input": provider})
-        self.must(
-            "acp_update_agent_env",
-            {
-                "agentType": self.agent,
-                "enabled": True,
-                "env": {},
-                "modelProviderId": made["id"],
-                "modelProviderModel": json.dumps({"main": "fake-1"}) if claude else "fake-1",
-            },
-        )
+        target = {
+            "kind": self.agent,
+            "protocol": endpoint["protocol"],
+            "model": json.dumps({"main": "fake-1"}) if claude else "fake-1",
+        }
+        id = self.must("source_add_provider", {"input": {"providerId": made["id"], "targets": [target]}})[0]["id"]
+        self.keys[id] = key
+        self.wait_ready(id)
+        return id
+
+    def add_built_in(self, provider, key):
+        """One of the providers in the agent's own settings, which holds `key`:
+        its id."""
+        listed = self.must("source_built_in_providers", {"kind": self.agent})
+        self.check(provider in [x["id"] for x in listed], "its own provider can be a source", listed)
+        made = {"kind": self.agent, "nativeProvider": provider}
+        id = self.must("source_add_built_in", {"input": made})["id"]
+        self.keys[id] = key
+        self.wait_ready(id)
+        return id
+
+    def add_login(self, **input):
+        """One more login of the agent, signed in to already: its id."""
+        id = self.must("source_add_login", {"input": {"kind": self.agent, **input}})["id"]
+        self.must("source_add_finish", {"id": id})
+        return id
 
     def wait_ready(self, instance, secs=30, any_state=False):
         """Readiness knows about `instance`, and it can start."""
@@ -286,8 +350,15 @@ class Run:
 
     # --- conversations ------------------------------------------------------
 
-    def new(self):
-        return self.must("create_conversation", {"folderId": self.folder, "agentType": self.agent, "title": None})
+    def new(self, **more):
+        body = {
+            "folderId": self.folder,
+            "agentType": self.agent,
+            "agentInstance": self.source,
+            "title": None,
+            **more,
+        }
+        return self.must("create_conversation", body)
 
     def row(self, conv):
         rows = self.must("list_all_conversations", {})
@@ -320,11 +391,13 @@ class Run:
         self.must("conversation_request_respond", body)
         self.say("answered", request.get("subject"), "with", option)
 
+    def opening(self, conv=None, session=None):
+        return {"agentType": self.agent, "workingDir": str(self.ws), "conversationId": conv, "sessionId": session}
+
     def connect(self, conv=None, session=None):
         """Opens a conversation, answering trust cards on the way."""
         t = time.time()
-        body = {"agentType": self.agent, "workingDir": str(self.ws), "conversationId": conv, "sessionId": session}
-        c = self.must("acp_connect", body, 120)
+        c = self.must("acp_connect", self.opening(conv, session), 120)
         answered = set()
 
         def up():
@@ -332,7 +405,7 @@ class Run:
                 if q["request_id"] not in answered:
                     answered.add(q["request_id"])
                     self.answer(c, q)
-            s = self.must("acp_get_session_snapshot", {"connectionId": c})
+            s = self.must("acp_get_session_snapshot", {"connectionId": c}) or {"status": "disconnected"}
             ended = str(s.get("status")).lower() in ("error", "disconnected")
             return s if s.get("selectors_ready") or s.get("last_error") or ended else None
 
@@ -350,8 +423,25 @@ class Run:
             self.api("acp_disconnect", {"connectionId": c})
         return self.connect(conv, self.session_of(conv))[0]
 
-    def prompt(self, c, conv, text, **more):
-        body = {
+    def refusal(self, conv):
+        """What a conversation that was open before is refused with when it is
+        opened again; None when it opens."""
+        status, answer = self.api("acp_connect", self.opening(conv, self.session_of(conv)), 120)
+        if status != 200:
+            return json.dumps(answer)
+
+        def told():
+            s = self.must("acp_get_session_snapshot", {"connectionId": answer})
+            if s is None:
+                return "the connection ended without a word"
+            return json.dumps(s["last_error"]) if s.get("last_error") else s.get("selectors_ready")
+
+        said = until(told, 60)
+        self.api("acp_disconnect", {"connectionId": answer})
+        return None if said is True else str(said)
+
+    def message(self, c, conv, text, **more):
+        return {
             "connectionId": c,
             "blocks": [{"type": "text", "text": text}],
             "folderId": self.folder,
@@ -359,7 +449,10 @@ class Run:
             "clientMessageId": str(uuid.uuid4()),
             **more,
         }
-        return self.must("acp_prompt", body)
+
+    def prompt(self, c, conv, text, **more):
+        # It may have to go to another source first.
+        return self.must("acp_prompt", self.message(c, conv, text, **more), 120)
 
     def settled(self, c, n, secs=60, answering=False):
         """Turn number `n` (from 1) once it and every other have ended."""
@@ -396,6 +489,40 @@ class Run:
         if not until(lambda: needle in json.dumps(self.snap(c)["items"][-3:]), 60):
             raise RuntimeError("the long reply didn't start")
         return n
+
+    # --- sources ------------------------------------------------------------
+
+    def runs_on(self, conv):
+        """What the conversation runs on, and what is picked for its next message."""
+        return self.must("conversation_source_get", {"conversationId": conv})
+
+    def switch(self, conv, to, when):
+        """The status and the answer of picking `to` for the conversation."""
+        return self.api("source_switch", {"conversationId": conv, "to": to, "when": when}, 120)
+
+    def stop(self, conv):
+        """The stop of a conversation whose source can't be used, if it has one."""
+        return self.must("conversation_stop_get", {"conversationId": conv})
+
+    def stopped(self, conv, phase="asking", secs=60):
+        """The conversation's stop once it is that far."""
+
+        def there():
+            stop = self.stop(conv)
+            return stop if stop and stop["phase"] == phase else None
+
+        return until(there, secs)
+
+    def answer_stop(self, conv, stop, action, others=()):
+        """What became of the answer: for this conversation, then the others."""
+        body = {
+            "conversationId": conv,
+            "attemptId": stop["attempt_id"],
+            "action": action,
+            "remember": False,
+            "others": list(others),
+        }
+        return self.must("source_stop_answer", body, 120)
 
     def answering_in_the_background(self, c):
         """Answers what `c` asks until the returned function is called."""

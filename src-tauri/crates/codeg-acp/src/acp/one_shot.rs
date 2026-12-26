@@ -54,6 +54,9 @@ use crate::cli_run::policy::{decide_permission, PermissionDecision, PermissionPo
 use crate::db::AppDatabase;
 use crate::driver::turn::TurnOutcome;
 use crate::driver::{OneShot, TurnHold};
+use crate::models::AgentPick;
+use crate::sources::picker::{PickFor, PickRequest};
+use crate::sources::start;
 use crate::web::event_bridge::EventEmitter;
 
 /// Owner label of every one-shot connection. Not a window, so closing one
@@ -93,21 +96,28 @@ pub(crate) fn session() -> OneShot {
     }
 }
 
-/// What to run: the agent and the account it runs on (`instance`), the
+/// What to start: the agent, with the source fixed for it if any, and the
 /// selections it is started with (applied before the prompt, like any
-/// launch's preferences) and the prompt itself.
+/// launch's preferences).
 #[derive(Debug, Clone)]
-pub struct OneShotRequest {
-    pub instance: AgentInstanceId,
+pub struct OneShotAgent {
+    pub agent: AgentPick,
+    /// The project folder the text is about: it may allow only some sources.
+    pub folder_id: Option<i32>,
     pub mode_id: Option<String>,
     pub config_values: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OneShotRequest {
+    pub agent: OneShotAgent,
     pub prompt: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OneShotError {
-    /// The agent could not be started: disabled, not installed, or its
-    /// process would not launch.
+    /// The agent could not be started: disabled, not installed, without a
+    /// source it can use now, or its process would not launch.
     #[error("{0}")]
     Unavailable(String),
     /// The agent started but gave no answer.
@@ -127,22 +137,8 @@ pub async fn run(
     request: OneShotRequest,
     cancel: &CancellationToken,
 ) -> Result<String, OneShotError> {
-    let OneShotRequest {
-        instance,
-        mode_id,
-        config_values,
-        prompt,
-    } = request;
-    let session = open(
-        manager,
-        db,
-        data_dir,
-        instance,
-        mode_id,
-        config_values,
-        cancel,
-    )
-    .await?;
+    let OneShotRequest { agent, prompt } = request;
+    let session = open(manager, db, data_dir, agent, cancel).await?;
     Ok(session.prompt(prompt, cancel).await?.text)
 }
 
@@ -165,9 +161,8 @@ pub struct OneShotSession {
     turns_before: u64,
 }
 
-/// The first half of [`run`]: start the agent, on the account `instance`. It
-/// may still be on its handshake when this returns; a prompt sent by then
-/// waits for it.
+/// The first half of [`run`]: start the agent. It may still be on its
+/// handshake when this returns; a prompt sent by then waits for it.
 ///
 /// Let `cancel` end this rather than dropping it: it looks at the token once
 /// the process has started, and takes the process down.
@@ -175,11 +170,25 @@ pub async fn open(
     manager: &ConnectionManager,
     db: &AppDatabase,
     data_dir: &Path,
-    instance: AgentInstanceId,
-    mode_id: Option<String>,
-    config_values: BTreeMap<String, String>,
+    agent: OneShotAgent,
     cancel: &CancellationToken,
 ) -> Result<OneShotSession, OneShotError> {
+    let OneShotAgent {
+        agent,
+        folder_id,
+        mode_id,
+        config_values,
+    } = agent;
+    let request = PickRequest {
+        kind: agent.agent,
+        folder_id,
+        for_whom: PickFor::Background,
+        fixed: agent.fixed.as_ref(),
+    };
+    let instance = start::at_once(db, data_dir, request)
+        .await
+        .map_err(OneShotError::Unavailable)?
+        .instance;
     let mut launch = crate::commands::acp::resolve_for_spawn(db, &instance, None, data_dir)
         .await
         .map_err(|e| OneShotError::Unavailable(e.to_string()))?;
@@ -729,6 +738,7 @@ mod tests {
     use crate::acp::connection::ConnectionCommand;
     use crate::acp::emit::emit_with_state;
     use crate::acp::types::TurnCompletionOrigin;
+    use crate::db::service::agent_instance_service;
     use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
     use crate::db::test_helpers::fresh_in_memory_db;
     use crate::driver::fake::{FakeCommand, FakeDriver, FakeStep};
@@ -1174,23 +1184,38 @@ mod tests {
         agent_setting_service::update_preferences(&db.conn, agent_type, false, None)
             .await
             .expect("disabled");
-        let data_dir = tempfile::tempdir().expect("tempdir");
-        let result = run(
-            &ConnectionManager::new(),
-            &db,
-            data_dir.path(),
-            OneShotRequest {
-                instance: AgentInstanceId::default_for(agent_type),
-                mode_id: None,
-                config_values: BTreeMap::new(),
-                prompt: "write it".to_string(),
-            },
-            &CancellationToken::new(),
-        )
-        .await;
+        let result = run_with(&db, agent_type).await;
+        assert!(
+            matches!(&result, Err(OneShotError::Unavailable(m)) if m.contains("no connection yet")),
+            "{result:?}"
+        );
+        agent_instance_service::put_own(&db.conn, agent_type, true)
+            .await
+            .expect("its settings");
+        let result = run_with(&db, agent_type).await;
         assert!(
             matches!(&result, Err(OneShotError::Unavailable(m)) if m.contains("disabled")),
             "{result:?}"
         );
+    }
+
+    async fn run_with(db: &AppDatabase, agent_type: AgentType) -> Result<String, OneShotError> {
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        run(
+            &ConnectionManager::new(),
+            db,
+            data_dir.path(),
+            OneShotRequest {
+                agent: OneShotAgent {
+                    agent: AgentPick::by_rules(agent_type),
+                    folder_id: None,
+                    mode_id: None,
+                    config_values: BTreeMap::new(),
+                },
+                prompt: "write it".to_string(),
+            },
+            &CancellationToken::new(),
+        )
+        .await
     }
 }

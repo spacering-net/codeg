@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use codeg_acp::acp::connection::{agent_reads_own_mcp_config, agent_takes_codeg_mcp};
 use codeg_acp::acp::provider_binding::accepts_provider;
 use codeg_acp::acp::turn_end_hold::agent_resumes_after_background_work;
-use codeg_acp::agents::catalog::{self, AgentRecord, Protocol, SettingsSection};
+use codeg_acp::agents::catalog::{self, AgentRecord, Protocol};
 use codeg_acp::models::agent::{AgentType, BUILTIN_AGENT_TYPES};
 use codeg_protocol::agent::McpDelivery;
 
@@ -190,14 +190,12 @@ fn resuming_after_background_work_matches_turn_end_hold() {
     }
 }
 
+/// A key goes in one way: as the vendor's own, or as a model provider's.
 #[test]
-fn the_model_provider_section_matches_provider_binding() {
+fn a_kind_that_takes_model_providers_has_no_key_of_its_own() {
     for record in catalog::all() {
-        assert_eq!(
-            record
-                .settings_sections
-                .contains(&SettingsSection::ModelProvider),
-            accepts_provider(record.kind),
+        assert!(
+            record.own_key.is_none() || !accepts_provider(record.kind),
             "{:?}",
             record.kind
         );

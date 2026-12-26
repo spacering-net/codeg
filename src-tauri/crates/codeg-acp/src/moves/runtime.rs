@@ -6,8 +6,9 @@
 use std::path::PathBuf;
 
 use async_trait::async_trait;
+use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
-    AgentInstanceId, DispatchOutcome, Item, ItemId, MoveError, ResolvedLaunch,
+    AgentInstanceId, DispatchOutcome, Item, ItemId, LastRoute, MoveError, ResolvedLaunch,
 };
 
 use super::store::NativeStore;
@@ -30,6 +31,8 @@ pub struct InstanceView {
     /// effective `model_provider` id, a bound provider's name otherwise.
     /// `None` = the kind's own (Codex `openai`, Claude's Anthropic).
     pub provider: Option<String>,
+    /// Where it leads now, when that can be told.
+    pub route: Option<LastRoute>,
 }
 
 impl InstanceView {
@@ -80,7 +83,7 @@ pub struct Released {
 /// How to open the conversation under B. The runtime turns it into the
 /// driver's `ResumeSession` / `OpenSession` (cwd, MCP servers, options and
 /// trust are its).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ResumePlan {
     /// Resume the native session (`ResumeInGroup`, `Transplant`).
     Existing {
@@ -90,9 +93,48 @@ pub enum ResumePlan {
         /// `get_state.sessionFile` against it.
         store: Option<PathBuf>,
     },
-    /// A new native session (`FreshWithHandoff`), keyed under `segment`
-    /// (`OpenSession.segment`: `s<move seq>`).
-    NewSession { segment: String },
+    /// A new native session, keyed under `segment` (`OpenSession.segment`:
+    /// `s<move seq>`).
+    NewSession {
+        segment: String,
+        /// The conversation the session is given before its first message
+        /// (`OpenSession.history`). Empty: it starts with nothing, and the
+        /// first message brings the handoff.
+        history: Vec<Item>,
+        /// The owner label of the connection opened for it when nobody has the
+        /// conversation open. `None`: no window's, and nobody's work.
+        owner: Option<String>,
+    },
+}
+
+/// The model a session is opened with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OnModel {
+    /// The one it was on.
+    #[default]
+    AsItWas,
+    /// This value of the source's; `None`: the one it starts new sessions
+    /// with. The session says itself what it makes of it.
+    Choice(Option<String>),
+    /// This one or not at all.
+    Only(String),
+}
+
+impl OnModel {
+    pub fn value(&self) -> Option<&str> {
+        match self {
+            Self::AsItWas => None,
+            Self::Choice(value) => value.as_deref(),
+            Self::Only(value) => Some(value.as_str()),
+        }
+    }
+}
+
+/// The held turn a new session goes on with, and what it is sent first.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GoOnTurn<'a> {
+    pub turn: &'a TurnRef,
+    pub message: &'a [PromptInputBlock],
 }
 
 /// What resuming under B did.
@@ -120,29 +162,33 @@ pub trait MoveRuntime: Send + Sync {
     /// Release A and return once its writer has stopped (the drivers' `close`
     /// contract: Claude and Pi exit, Codex `thread/closed` / `notLoaded`).
     /// Queued prompts are parked (ConnectionShell); requests that outlive the
-    /// turn are withdrawn with the cause `moved`. Nothing to do with no live
-    /// connection.
-    async fn release(&self, conversation_id: i32) -> Result<Released, MoveError>;
+    /// turn are withdrawn with the cause `moved`. A held turn that `goes_on`
+    /// stays open. Nothing to do with no live connection.
+    async fn release(&self, conversation_id: i32, goes_on: bool) -> Result<Released, MoveError>;
 
-    /// Open the conversation under `target`. On an error nothing of the
-    /// target's is left running.
+    /// Open the conversation under `target`, on `model`. On an error nothing of
+    /// the target's is left running.
     async fn resume_under(
         &self,
         conversation_id: i32,
         target: &AgentInstanceId,
         plan: ResumePlan,
+        model: &OnModel,
     ) -> Result<Resumed, MoveError>;
 
     /// Send the first message of a fresh session: `handoff` (the earlier
-    /// conversation, [`super::build_handoff`]) ahead of `first_message`, as
-    /// one user message that holds `first_message` (what
-    /// [`Self::confirm_in_store`] looks for). The outcome is the delivery
+    /// conversation, [`super::build_handoff`]; empty for a session that was
+    /// given it already) ahead of `first_message`, as one user message that
+    /// holds `first_message` (what [`Self::confirm_in_store`] looks for). `turn`
+    /// names the held turn whose next attempt it is, with the whole message;
+    /// else it is the one the send gate kept. The outcome is the delivery
     /// evidence; the engine never sends twice.
     async fn send_handoff(
         &self,
         conversation_id: i32,
         handoff: &str,
         first_message: &str,
+        turn: Option<GoOnTurn<'_>>,
     ) -> DispatchOutcome;
 
     /// Whether `target`'s native store already holds `session_id` with
@@ -176,9 +222,21 @@ pub trait MoveRuntime: Send + Sync {
     /// rollback.
     async fn restore_queue(&self, conversation_id: i32);
 
-    /// The conversation's transcript items for the handoff (the history
-    /// transcript, `conversation_history_transcript_core`).
+    /// The conversation's items, oldest first: the live transcript's, else the
+    /// saved history's (`history_transcript::conversation_items`), whatever
+    /// became of the account it was on.
     async fn transcript_items(&self, conversation_id: i32) -> Vec<Item>;
+
+    /// The context window of the model the conversation goes on with under
+    /// `target` (`model`), in tokens; `None` when it isn't known.
+    async fn context_window(
+        &self,
+        _conversation_id: i32,
+        _target: &AgentInstanceId,
+        _model: &OnModel,
+    ) -> Option<u64> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -187,7 +245,7 @@ pub trait MoveRuntime: Send + Sync {
 
 /// One call the engine made on a [`FakeMoveRuntime`].
 #[cfg(any(test, feature = "test-utils"))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FakeMoveCall {
     StopBackground(i32),
     Release(i32),
@@ -218,6 +276,7 @@ pub struct FakeState {
     /// `None`: read the files like the default `confirm_in_store`.
     pub confirm: Option<bool>,
     pub items: Vec<Item>,
+    pub context_window: Option<u64>,
     pub calls: Vec<FakeMoveCall>,
 }
 
@@ -233,6 +292,7 @@ impl Default for FakeState {
             dispatch: DispatchOutcome::Accepted,
             confirm: Some(true),
             items: Vec::new(),
+            context_window: None,
             calls: Vec::new(),
         }
     }
@@ -302,7 +362,7 @@ impl MoveRuntime for FakeMoveRuntime {
         std::mem::take(&mut self.lock().live.background_tasks)
     }
 
-    async fn release(&self, conversation_id: i32) -> Result<Released, MoveError> {
+    async fn release(&self, conversation_id: i32, _goes_on: bool) -> Result<Released, MoveError> {
         self.record(FakeMoveCall::Release(conversation_id));
         match self.lock().release_error.clone() {
             Some(error) => Err(error),
@@ -315,6 +375,7 @@ impl MoveRuntime for FakeMoveRuntime {
         conversation_id: i32,
         target: &AgentInstanceId,
         plan: ResumePlan,
+        _model: &OnModel,
     ) -> Result<Resumed, MoveError> {
         self.record(FakeMoveCall::ResumeUnder {
             conversation_id,
@@ -338,6 +399,7 @@ impl MoveRuntime for FakeMoveRuntime {
         conversation_id: i32,
         handoff: &str,
         first_message: &str,
+        _turn: Option<GoOnTurn<'_>>,
     ) -> DispatchOutcome {
         self.record(FakeMoveCall::SendHandoff {
             conversation_id,
@@ -377,5 +439,14 @@ impl MoveRuntime for FakeMoveRuntime {
 
     async fn transcript_items(&self, _conversation_id: i32) -> Vec<Item> {
         self.lock().items.clone()
+    }
+
+    async fn context_window(
+        &self,
+        _conversation_id: i32,
+        _target: &AgentInstanceId,
+        _model: &OnModel,
+    ) -> Option<u64> {
+        self.lock().context_window
     }
 }

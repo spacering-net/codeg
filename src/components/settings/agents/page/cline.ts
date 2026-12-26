@@ -4,45 +4,29 @@ import { normalizeModelIds } from "@/lib/types"
 
 import { parseConfigJsonText } from "./config-json"
 
-/** Cline provider ids, as the CLI's own registry keys them (`cline auth -p`).
- *
- * `openai-compatible` is NOT interchangeable with `openai`: the `auth`
- * subcommand aliases the latter, but the ACP path does not, so an `openai`
- * selection reaches `session/new` as an unknown provider with an empty model
- * list. The backend's `normalize_cline_provider_id` maps the legacy value on
- * read so an existing config still lands on the right row here. */
 /** Cline's own sign-in providers, labelled as its registry labels them. Their
- * credential is an OAuth token cline obtains through a device-code flow and
- * stores itself, so this panel shows the command that starts it rather than a
- * key field — and the backend neither overwrites those entries nor exports
- * `CLINE_PROVIDER`/`CLINE_API_KEY` for them (see `cline_provider_is_agent_managed`). */
+ *  credential is an OAuth token Cline obtains through a device-code flow and
+ *  stores itself, so there is a command to show rather than a key to ask for —
+ *  and the backend neither overwrites those entries nor exports
+ *  `CLINE_PROVIDER`/`CLINE_API_KEY` for them (`cline_provider_is_agent_managed`).
+ */
 export const CLINE_SIGNIN_PROVIDERS = [
   { value: "cline", label: "Cline Usage-Billing" },
   { value: "cline-pass", label: "ClinePass" },
   { value: "openai-codex", label: "OpenAI ChatGPT Subscription" },
 ] as const
 
-/** Bring-your-own providers this panel can actually configure — every one is
- * authenticated by a single API key, which is all the three fields below can
- * express.
- *
- * Deliberately a subset of cline's ~50-provider registry. AWS Bedrock and GCP
- * Vertex used to be listed and never worked: cline authenticates them with
- * `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_REGION` and
- * `GOOGLE_VERTEX_PROJECT`/`GOOGLE_VERTEX_LOCATION`/`GOOGLE_APPLICATION_CREDENTIALS`
- * respectively, none of which a lone `apiKey` string can carry. They are
- * reachable through `cline auth bedrock`, and an entry made that way is read
- * back and preserved here rather than clobbered.
- *
- * `openai-compatible` is NOT interchangeable with `openai`: the `auth`
- * subcommand aliases the latter, but the ACP path does not, so an `openai`
- * selection reaches `session/new` as an unknown provider with an empty model
- * list. The backend's `normalize_cline_provider_id` maps the legacy value on
- * read so an existing config still lands on the right row here. */
 /** The provider whose model ids live in Cline's `models.json`, mirroring the
  *  backend's `CLINE_CUSTOM_MODEL_PROVIDER`. */
 export const CLINE_CUSTOM_MODEL_PROVIDER = "openai-compatible"
 
+/** The providers one API key is enough for: a subset of Cline's registry. AWS
+ *  Bedrock and GCP Vertex take credentials of another shape and are set up with
+ *  `cline auth bedrock`; an entry made that way is read back and kept.
+ *
+ *  `openai-compatible` is NOT interchangeable with `openai`: the `auth`
+ *  subcommand aliases the latter, but the ACP path does not, so an `openai`
+ *  selection reaches `session/new` as an unknown provider with no models. */
 export const CLINE_BYO_PROVIDERS = [
   { value: "anthropic", label: "Anthropic" },
   { value: "openai-native", label: "OpenAI" },
@@ -77,39 +61,52 @@ export function clineAuthCommand(provider: string): string {
   return `cline auth ${provider}`
 }
 
-interface ClineImportantValues {
+/** What Codeg reads from and writes to Cline's settings: a projection of its
+ *  provider store, written whole. */
+export interface ClineConfig {
   provider: ClineProvider
+  /** Shown masked. */
   apiKey: string
   model: string
   baseUrl: string
+  /** The ids listed for an OpenAI-compatible endpoint; `null` when none were
+   *  ever set. */
   models: string[] | null
 }
 
-/** Mirrors the backend `normalize_cline_provider_id`, so a legacy `"openai"`
- * typed into the advanced JSON editor still selects a row instead of leaving the
- * provider dropdown blank. */
-function normalizeClineProvider(provider: string): ClineProvider {
-  return provider === "openai" ? "openai-compatible" : provider
-}
-
-export function extractClineImportantValues(
-  configText: string
-): ClineImportantValues {
-  const parseResult = parseConfigJsonText(configText)
-  const config = parseResult.config
+export function clineConfigOf(configText: string | null): ClineConfig {
+  const { config } = parseConfigJsonText(configText ?? "")
+  const text = (key: string) => {
+    const value = config[key]
+    return typeof value === "string" ? value : ""
+  }
+  // As the backend's `normalize_cline_provider_id`: a legacy "openai" is the
+  // OpenAI-compatible one.
+  const provider = text("apiProvider") || "anthropic"
   return {
-    provider: normalizeClineProvider(
-      typeof config.apiProvider === "string" && config.apiProvider
-        ? config.apiProvider
-        : "anthropic"
-    ),
-    apiKey: typeof config.apiKey === "string" ? config.apiKey : "",
-    model: typeof config.model === "string" ? config.model : "",
-    baseUrl: typeof config.apiBaseUrl === "string" ? config.apiBaseUrl : "",
+    provider: provider === "openai" ? CLINE_CUSTOM_MODEL_PROVIDER : provider,
+    apiKey: text("apiKey"),
+    model: text("model"),
+    baseUrl: text("apiBaseUrl"),
     models: Array.isArray(config.models)
       ? normalizeModelIds(
           config.models.filter((id): id is string => typeof id === "string")
         )
       : null,
   }
+}
+
+export function clineConfigText(config: ClineConfig): string {
+  const next: Record<string, unknown> = { apiProvider: config.provider }
+  if (config.apiKey.trim()) next.apiKey = config.apiKey.trim()
+  if (config.model.trim()) next.model = config.model.trim()
+  if (config.baseUrl.trim()) next.apiBaseUrl = config.baseUrl.trim()
+  // Only an OpenAI-compatible provider's models come from the table.
+  if (
+    config.provider === CLINE_CUSTOM_MODEL_PROVIDER &&
+    config.models !== null
+  ) {
+    next.models = config.models
+  }
+  return JSON.stringify(next, null, 2)
 }

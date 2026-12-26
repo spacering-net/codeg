@@ -1458,7 +1458,8 @@ fn read_access_tables(db: &Path, state: &mut AccessState) -> rusqlite::Result<()
 /// Replaces the access rows of the (migrated) database at `db` with
 /// `state`'s, in one transaction. The database's own row ids are kept (the
 /// subscriptions and `last_relay_id` name them), except in `app_metadata`,
-/// whose rows the backup's other keys number.
+/// whose rows the backup's other keys number. What waited in the backup
+/// doesn't go on by itself ([`ask_about_waiting`]).
 fn write_access_rows(db: &Path, state: &AccessState) -> rusqlite::Result<()> {
     let mut conn = rusqlite::Connection::open(db)?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
@@ -1491,7 +1492,32 @@ fn write_access_rows(db: &Path, state: &AccessState) -> rusqlite::Result<()> {
             }
         }
     }
+    ask_about_waiting(&tx)?;
     tx.commit()
+}
+
+/// What waited to begin or go on by itself when the backup was made may have
+/// done so since, and would do its work twice. A conversation asks the user
+/// instead; a run that hadn't begun ends as interrupted, as any run without a
+/// connection does at the start; a board task stays to-do without a time.
+fn ask_about_waiting(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    if table_exists(conn, "conversation_stop")? {
+        conn.execute(
+            "UPDATE conversation_stop SET state = 'asking' WHERE state = 'waiting'",
+            [],
+        )?;
+    }
+    if table_exists(conn, "automation_run")? {
+        conn.execute("UPDATE automation_run SET waits_until = NULL", [])?;
+    }
+    if table_exists(conn, "work_task")? {
+        conn.execute(
+            "UPDATE work_task SET scheduled_at = NULL, failure_reason = NULL, last_error = NULL \
+             WHERE status = 'todo' AND failure_reason = ?1",
+            [crate::db::service::work_task_service::WAITS_FOR_LIMIT],
+        )?;
+    }
+    Ok(())
 }
 
 /// Inserts `rows` into `table`, in the columns both have but `skip`.
@@ -2520,15 +2546,15 @@ mod tests {
                 &[
                     ("onboarding_state", "here"),
                     ("agent_binary_settings", "here"),
-                    ("agents.auto_switch_on_limit", "false"),
+                    ("theme", "dark"),
                 ][..],
                 &[
                     "agent_binary_settings=here",
-                    "agents.auto_switch_on_limit=true",
                     "onboarding_state=here",
+                    "theme=light",
                 ][..],
             ),
-            (&[][..], &["agents.auto_switch_on_limit=true"][..]),
+            (&[][..], &["theme=light"][..]),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let data_dir = dir.path();
@@ -2541,7 +2567,7 @@ mod tests {
                 &[
                     ("onboarding_state", "there"),
                     ("agent_binary_settings", "there"),
-                    ("agents.auto_switch_on_limit", "true"),
+                    ("theme", "light"),
                 ],
             );
             write_marker(data_dir, &staging, &[]);
@@ -2553,6 +2579,91 @@ mod tests {
                     &live_db,
                     "SELECT key || '=' || value FROM app_metadata ORDER BY key"
                 ),
+                expected
+            );
+        }
+    }
+
+    /// What waited when the backup was made may be long done.
+    #[test]
+    fn what_waited_in_the_backup_does_not_go_on_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path();
+        let live_db = data_dir.join(crate::db::database_file_name());
+        access_db(&live_db, "kept", &[]);
+        let staging = data_dir.join(STAGING_DIR).join("op1");
+        let staged_db = staging.join(DB_STAGING_DIR).join(DB_STAGING_NAME);
+        access_db(&staged_db, "removed-since", &[]);
+        rusqlite::Connection::open(&staged_db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE conversation_stop (conversation_id INTEGER PRIMARY KEY, \
+                 state TEXT NOT NULL); \
+                 INSERT INTO conversation_stop VALUES (1, 'waiting'), (2, 'asking'), \
+                 (3, 'taken'); \
+                 CREATE TABLE automation_run (id INTEGER PRIMARY KEY, status TEXT NOT NULL, \
+                 waits_until TEXT); \
+                 INSERT INTO automation_run VALUES (1, 'running', '2026-12-26T12:00:00Z'); \
+                 CREATE TABLE work_task (id INTEGER PRIMARY KEY, status TEXT NOT NULL, \
+                 failure_reason TEXT, last_error TEXT, scheduled_at TEXT); \
+                 INSERT INTO work_task VALUES \
+                 (1, 'todo', 'waits_for_limit', 'used up', '2026-12-26T12:00:00Z'), \
+                 (2, 'todo', NULL, NULL, '2026-12-27T08:00:00Z'), \
+                 (3, 'failed', 'agent_error', 'it broke', NULL);",
+            )
+            .unwrap();
+        write_marker(data_dir, &staging, &[]);
+        let roots = LiveRoots::rooted_at(&dir.path().join("live"));
+        apply_pending_restore_with_paths(data_dir, &roots).unwrap();
+        finish_restored_access(data_dir).unwrap();
+        assert_eq!(
+            strings(
+                &live_db,
+                "SELECT state FROM conversation_stop ORDER BY conversation_id"
+            ),
+            ["asking", "asking", "taken"]
+        );
+        // The start ends a running run that waits for nothing.
+        assert_eq!(
+            strings(&live_db, "SELECT status || ':' || (waits_until IS NULL) FROM automation_run"),
+            ["running:1"]
+        );
+        // What the user planned stays planned, and a failure keeps its words.
+        assert_eq!(
+            strings(
+                &live_db,
+                "SELECT status || ':' || coalesce(failure_reason, '') || ':' || \
+                 coalesce(last_error, '') || ':' || coalesce(scheduled_at, '') \
+                 FROM work_task ORDER BY id"
+            ),
+            [
+                "todo:::",
+                "todo:::2026-12-27T08:00:00Z",
+                "failed:agent_error:it broke:"
+            ]
+        );
+    }
+
+    /// That this computer's agents were converted to sources says nothing of
+    /// the backup's: it brings its own word, and one from before has none, so
+    /// that the next start converts them.
+    #[test]
+    fn a_restore_leaves_an_older_backup_to_be_converted_to_sources() {
+        let done = crate::source_conversion::DONE_KEY;
+        for (backup, expected) in [(&[][..], 0), (&[(done, "done")][..], 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let data_dir = dir.path();
+            let live_db = data_dir.join(crate::db::database_file_name());
+            access_db(&live_db, "kept", &[(done, "done")]);
+            let staging = data_dir.join(STAGING_DIR).join("op1");
+            let staged_db = staging.join(DB_STAGING_DIR).join(DB_STAGING_NAME);
+            access_db(&staged_db, "removed-since", backup);
+            write_marker(data_dir, &staging, &[]);
+            let roots = LiveRoots::rooted_at(&dir.path().join("live"));
+            apply_pending_restore_with_paths(data_dir, &roots).unwrap();
+            finish_restored_access(data_dir).unwrap();
+            assert_eq!(
+                strings(&live_db, "SELECT value FROM app_metadata").len(),
                 expected
             );
         }

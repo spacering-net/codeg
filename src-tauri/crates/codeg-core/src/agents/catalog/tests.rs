@@ -206,35 +206,90 @@ fn account_modes_follow_the_home_vars() {
         let modes = &record.account_modes;
         let unique: HashSet<&AccountMode> = modes.iter().collect();
         assert_eq!(unique.len(), modes.len(), "{kind:?}: a mode is repeated");
-        assert!(modes.contains(&AccountMode::Preset), "{kind:?}");
-        if record.home_vars.is_empty() {
-            assert_eq!(*modes, [AccountMode::Preset], "{kind:?}: no home variable");
-        }
-        if modes.contains(&AccountMode::SeparateFolder) || modes.contains(&AccountMode::ShareHistory)
-        {
+        assert!(
+            !modes.contains(&AccountMode::SameFolder),
+            "{kind:?}: two logins don't fit in one folder"
+        );
+        if !modes.is_empty() {
             assert!(!record.home_vars.is_empty(), "{kind:?}");
         }
         if modes.contains(&AccountMode::ShareHistory) {
             assert!(
                 matches!(record.protocol, Protocol::NativeCodex | Protocol::NativePi),
-                "{kind:?}: only Codex and Pi share history (§5A)"
+                "{kind:?}: only Codex and Pi share history"
             );
         }
     }
     // Machine-wide sign-in (CodeBuddy) and a variable every subprocess
-    // inherits (OpenCode's XDG_DATA_HOME) don't make a separate account (R4).
+    // inherits (OpenCode's XDG_DATA_HOME) don't make a separate account.
     for kind in [AgentType::CodeBuddy, AgentType::OpenCode] {
-        assert_eq!(kind_record(kind).account_modes, [AccountMode::Preset]);
+        assert!(kind_record(kind).account_modes.is_empty(), "{kind:?}");
     }
     for kind in [AgentType::Codex, AgentType::Pi] {
         assert_eq!(
             kind_record(kind).account_modes,
-            [
-                AccountMode::SeparateFolder,
-                AccountMode::ShareHistory,
-                AccountMode::Preset
-            ]
+            [AccountMode::SeparateFolder, AccountMode::ShareHistory]
         );
+    }
+}
+
+#[test]
+fn a_vendors_key_goes_in_variables_of_its_own() {
+    let kinds: Vec<AgentType> = all()
+        .iter()
+        .filter(|record| record.own_key.is_some())
+        .map(|record| record.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            AgentType::CodeBuddy,
+            AgentType::Grok,
+            AgentType::Cursor,
+            AgentType::Qoder,
+            AgentType::Kiro,
+            AgentType::Trae,
+            AgentType::CommandCode,
+        ]
+    );
+    for record in all() {
+        let Some(form) = &record.own_key else {
+            continue;
+        };
+        let names: Vec<&String> = std::iter::once(&form.env).chain(&form.extra).collect();
+        let unique: HashSet<&&String> = names.iter().collect();
+        assert_eq!(unique.len(), names.len(), "{:?}: a name is repeated", record.kind);
+        for name in names {
+            assert!(
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'),
+                "{:?}: {name:?}",
+                record.kind
+            );
+        }
+    }
+    let code_buddy = own_key(AgentType::CodeBuddy).expect("CodeBuddy takes a key");
+    assert_eq!(code_buddy.env, "CODEBUDDY_API_KEY");
+    assert_eq!(
+        code_buddy.extra,
+        strings(&["CODEBUDDY_INTERNET_ENVIRONMENT", "CODEBUDDY_BASE_URL"])
+    );
+    // Kimi Code asks for its sign-in with a key in the environment, too.
+    assert_eq!(own_key(AgentType::KimiCode), None);
+}
+
+#[test]
+fn only_claude_and_codex_sign_out_by_a_command() {
+    for record in all() {
+        let logout = record.login.as_ref().map(|login| login.logout_args.clone());
+        let expected = match record.kind {
+            AgentType::ClaudeCode => strings(&["auth", "logout"]),
+            AgentType::Codex => strings(&["logout"]),
+            _ => Vec::new(),
+        };
+        assert_eq!(logout.unwrap_or_default(), expected, "{:?}", record.kind);
     }
 }
 
@@ -336,7 +391,7 @@ fn a_record_without_a_login_has_no_terminal_sign_in() {
             "kind": "zcode",
             "protocol": "acp",
             "command": "zcode-acp-server",
-            "account_modes": ["preset"],
+            "account_modes": [],
             "static_caps": {},
             "settings_sections": []
         }"#,
@@ -392,8 +447,7 @@ fn settings_sections_are_in_page_order_and_follow_the_record() {
             "{kind:?}: sections out of page order or repeated"
         );
         for required in [
-            SettingsSection::Overview,
-            SettingsSection::Accounts,
+            SettingsSection::Sources,
             SettingsSection::Defaults,
             SettingsSection::Advanced,
         ] {
@@ -601,21 +655,25 @@ fn claude_code_entrypoints() {
 }
 
 #[test]
-fn codex_config_overrides_take_only_the_five_keys() {
+fn codex_config_overrides_take_only_the_listed_keys() {
     let codex = kind_record(AgentType::Codex);
-    assert_eq!(codex.config_override_keys.len(), 5);
+    assert_eq!(codex.config_override_keys.len(), 10);
     for key in [
         "thread_unload_delay_secs",
         "cli_auth_credentials_store",
+        "model",
         "model_provider",
         "model_providers.acme",
         "model_providers.acme.base_url",
+        "openai_base_url",
+        "chatgpt_base_url",
+        "forced_login_method",
+        "model_catalog_json",
         "marketplaces.local",
     ] {
         assert!(codex.allows_config_override(key), "{key:?}");
     }
     for key in [
-        "model",
         "sandbox_mode",
         "model_providers",
         "model_providers.",
@@ -665,6 +723,8 @@ fn the_codex_shadow_layout_never_shares_the_login() {
         layout.shared_files,
         strings(&[
             "config.toml",
+            // Named by config.toml, relative to the home.
+            "codeg-model-catalog.json",
             "AGENTS*.md",
             "history.jsonl",
             "session_index.jsonl",

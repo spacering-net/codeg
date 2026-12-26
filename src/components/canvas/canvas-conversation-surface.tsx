@@ -13,11 +13,6 @@ import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { ConversationShell } from "@/components/chat/conversation-shell"
 import type { ConversationFolderPickerOverride } from "@/components/chat/conversation-context-bar"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
-import {
-  ComposerAccountHoldLine,
-  connectionOnOtherAccount,
-  useComposerAccount,
-} from "@/components/chat/composer/composer-account"
 import { useComposerOptions } from "@/components/chat/composer/composer-options"
 import {
   useComposerReadiness,
@@ -29,7 +24,13 @@ import {
   useUnsentPrompts,
 } from "@/components/chat/composer/unsent-prompts"
 import { useContinueCutOff } from "@/components/chat/cut-off-turn"
-import { StrandedConversationNotice } from "@/components/chat/stranded-conversation"
+import {
+  connectionOnOtherSource,
+  useComposerSource,
+  useSourceRefusal,
+} from "@/components/chat/source-menu"
+import { useSourceNeeded } from "@/components/chat/source-needed"
+import { ConversationStopCard } from "@/components/chat/stop-card"
 import {
   MessageListView,
   type LiveRunsSource,
@@ -91,12 +92,13 @@ import {
 import { cn, randomUUID } from "@/lib/utils"
 import { userPromptHistory } from "@/lib/composer-history"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { useConversationStop } from "@/stores/conversation-stops-store"
 import {
   useConversationRuntimeActions,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
-import { setDraftAccount } from "@/stores/draft-accounts-store"
 import { selectTimelineView } from "@/stores/conversation-runtime/selectors"
+import { settleSourceRefusal } from "@/stores/source-refusals-store"
 import { userTurnsOfTimeline } from "@/lib/adapters/timeline-turns"
 import { useShallow } from "zustand/react/shallow"
 
@@ -159,8 +161,8 @@ interface CanvasConversationSurfaceProps {
   /**
    * Replaces how a `kind: "folder"` draft creates its row on the first send
    * (`createConversation` otherwise) — the ask drawer creates an ask
-   * conversation linked to its main one. `agentInstance` is the added account
-   * the draft runs on, which the new row must name. Resolves to the new row
+   * conversation linked to its main one. `agentInstance` is what the draft
+   * was set to by hand; without it the rules pick. Resolves to the new row
    * and the folder it landed in.
    */
   createDraftConversation?: (
@@ -370,6 +372,13 @@ export function CanvasConversationSurface({
       setComposerHandBacks((pending) => [...pending, { handBack: blocks }]),
     []
   )
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const [sendSignal, setSendSignal] = useState(0)
   const creatingRef = useRef(false)
   // Mirrors `creatingRef` as state, purely so the card can refuse to be thrown
@@ -465,22 +474,18 @@ export function CanvasConversationSurface({
     }
   }, [draftTarget?.kind, isActive])
 
-  // The agent's account: a draft's pick, else what the row names.
-  const {
-    account: composerAccount,
-    known: accountKnown,
-    agentInstance,
-    hold: accountHold,
-    picker: accountPicker,
-  } = useComposerAccount({
+  // What it runs on: a draft's pick, or by the rules; else what the row names.
+  const composerSource = useComposerSource({
     contextKey,
     agentType,
+    folderId: boundFolderId,
     conversationId: dbConversationId,
     loadedRow: detail?.summary,
     runtimeConversationId: effectiveConversationId,
-    folderId: boundFolderId,
     locked: creating,
   })
+  const { agentInstance, held: sourceHeld } = composerSource
+  const tellSourceRefusal = useSourceRefusal()
 
   const {
     conn,
@@ -499,12 +504,12 @@ export function CanvasConversationSurface({
     agentInstance,
     // Without a cwd there is nothing to connect to yet (a chat draft before its
     // scratch dir lands); auto-connect would fire with an undefined dir. Nor
-    // on an account that is gone or off, which no other one stands in for.
+    // without a source it can use, which no other one stands in for.
     isActive:
       isActive &&
       workingDir != null &&
       !awaitingHistoricalSessionId &&
-      accountHold === null,
+      !sourceHeld,
     // The historical-session wait is a WAIT, not idleness — surface it so the
     // card's composer shows selector placeholders instead of a bare row (the
     // cwd wait has nothing to report: a dormant draft card isn't opening).
@@ -520,6 +525,15 @@ export function CanvasConversationSurface({
     conversationId: dbConversationId ?? undefined,
   })
   const connStatus = conn.status
+  // Stopped because what it ran on can't be used. The turn is held open, but
+  // nothing runs in it: a message goes out at once, unless the conversation
+  // is being taken further already.
+  const stopPhase = useConversationStop(dbConversationId)?.phase ?? null
+  const stopped = stopPhase !== null
+  const sendStatus =
+    stopped && stopPhase !== "taken" && connStatus === "prompting"
+      ? "connected"
+      : connStatus
   const connSessionId = conn.sessionId
 
   // A draft card can switch agents, and `connect()` tears the previous agent's
@@ -530,13 +544,13 @@ export function CanvasConversationSurface({
   // chips are not this agent's, and a send would reach the agent the user left
   // while the conversation row is filed under the one they picked. Same rule as
   // the tab view's `connIsForOtherAgent` (conversation-detail-panel.tsx).
-  // A draft whose account was switched is in the same place until the switch
-  // completes, and one whose account is gone or off until another is picked.
+  // A draft whose source was switched is in the same place until the switch
+  // completes, and one with nothing to run on until that changes, though a turn
+  // that still runs ends as it would.
   const connIsForOtherAgent =
     (conn.agentType != null && conn.agentType !== agentType) ||
-    accountHold !== null ||
-    (dbConversationId == null &&
-      connectionOnOtherAccount(conn, composerAccount))
+    (sourceHeld && connStatus !== "prompting") ||
+    (dbConversationId == null && connectionOnOtherSource(conn, agentInstance))
   // Enabled and platform-available, yet nothing installed: the preflight
   // refuses such an agent before it tears anything down, so a switch to one
   // never gets past the old connection.
@@ -549,17 +563,21 @@ export function CanvasConversationSurface({
   const agentAnswering =
     !connIsForOtherAgent &&
     (connStatus === "connected" || connStatus === "prompting")
-  // Why the account can't run, told and fixed over the composer.
+  // With nothing to run it on, whether the agent itself is there.
+  const agentAlone =
+    composerSource.preview?.type === "no_source" ? agentType : null
+  // Why what it runs on can't start, told and fixed over the composer.
   const {
     notice: readinessNotice,
     dialogs: readinessDialogs,
-    blocked: accountBlocked,
+    blocked: sourceBlocked,
+    agentMissing,
     signInForModels,
   } = useComposerReadiness({
     instance:
-      !accountKnown || (noAgentEnabled && dbConversationId == null)
+      noAgentEnabled && dbConversationId == null
         ? null
-        : composerAccount,
+        : (composerSource.source ?? agentAlone),
     agentType,
     enabled: isActive,
     answering: agentAnswering,
@@ -578,10 +596,10 @@ export function CanvasConversationSurface({
   // connection belongs to another agent: still `connecting` while the switch
   // can complete, `disconnected` when the selected agent can't connect at all.
   const composerStatus = connIsForOtherAgent
-    ? selectedAgentNotInstalled || accountBlocked || accountHold !== null
+    ? selectedAgentNotInstalled || sourceBlocked || sourceHeld
       ? "disconnected"
       : "connecting"
-    : connStatus
+    : sendStatus
   const effectiveModes = connIsForOtherAgent
     ? (getCachedSelectors(agentType)?.modes ?? null)
     : conn.modes
@@ -789,10 +807,20 @@ export function CanvasConversationSurface({
         )
         return {
           showsSendFailure: true,
-          onDispatch: tracked.onDispatch,
+          onDispatch: () => {
+            settleSourceRefusal(rowId)
+            tracked.onDispatch()
+          },
           onSendFailed: (error: unknown) => {
             onSendFailed()
-            tracked.failed(error)
+            // Refused for what it runs on: the message waits in the composer
+            // until that is settled. The card of the new conversation may
+            // have taken this one's place meanwhile: then on its list.
+            if (tellSourceRefusal(error, rowId) && mountedRef.current) {
+              putUnsentBack(draft.blocks)
+            } else {
+              tracked.failed(error)
+            }
           },
         }
       }
@@ -865,9 +893,6 @@ export function CanvasConversationSurface({
       if (!draftTarget) return
       creatingRef.current = true
       setCreating(true)
-      // Kept as this conversation's own from here on, whatever its folder's
-      // default becomes before the new row is read back.
-      setDraftAccount(contextKey, composerAccount)
       // Lock the selectors for the whole first-send attempt (codeg#1179); one
       // `finally` releases it on every exit. Keyed by contextKey, so it
       // survives the card being replaced once the row exists.
@@ -973,7 +998,6 @@ export function CanvasConversationSurface({
       agentInstance,
       agentType,
       appendOptimisticTurn,
-      composerAccount,
       boundFolderId,
       connIsForOtherAgent,
       connSessionId,
@@ -983,6 +1007,7 @@ export function CanvasConversationSurface({
       effectiveConversationId,
       lifecycleSend,
       onConversationCreated,
+      putUnsentBack,
       refetchDetail,
       refreshConversations,
       removeOptimisticTurn,
@@ -993,6 +1018,7 @@ export function CanvasConversationSurface({
       t,
       tComposer,
       tExt,
+      tellSourceRefusal,
       upsertFolder,
     ]
   )
@@ -1124,7 +1150,7 @@ export function CanvasConversationSurface({
   const connectionReady =
     !connIsForOtherAgent &&
     isConnectionReady(
-      connStatus,
+      sendStatus,
       conn.connectedWorkingDir,
       workingDir,
       conn.agentType,
@@ -1199,16 +1225,18 @@ export function CanvasConversationSurface({
       error: agentPickerError,
       noneEnabled: noAgentEnabled,
       onOpenAgentsSettings: openAgentsSettings,
-      account: accountPicker,
+      source: composerSource.menu,
+      sourceBlocked,
       signInForModels: modelsNeedSignIn
         ? (signInForModels ?? openAgentsSettings)
         : signInForModels,
     }),
     [
-      accountPicker,
       agentPickerError,
       noAgentEnabled,
       canSwitchAgent,
+      composerSource.menu,
+      sourceBlocked,
       modelsNeedSignIn,
       onAgentTypeChange,
       openAgentsSettings,
@@ -1222,7 +1250,7 @@ export function CanvasConversationSurface({
     effectiveConversationId
   )
   const canSendAgain =
-    !connIsForOtherAgent && connStatus === "connected" && !selectorsLoading
+    !connIsForOtherAgent && sendStatus === "connected" && !selectorsLoading
   // Going on with a last turn that Codeg's closing cut off.
   const sendContinue = useCallback(
     (draft: PromptDraft) =>
@@ -1237,31 +1265,41 @@ export function CanvasConversationSurface({
     conversationId: dbConversationId,
     loadedRow: detail?.summary,
     agentType,
-    account: accountKnown ? composerAccount : null,
     sessionId: externalId,
     conn,
     ready: connectionReady && !selectorsLoading,
     held:
       workingDir == null ||
+      sourceHeld ||
       awaitingHistoricalSessionId ||
       detailError != null ||
       acpLoadError != null,
     connect: handleFocus,
     send: sendContinue,
   })
+  // Nothing to run it on: asked for over the composer, and settled there.
+  const needed = useSourceNeeded({
+    agentType,
+    contextKey,
+    conversationId: dbConversationId,
+    folderId: boundFolderId,
+    composer: composerSource,
+    enabled: !agentMissing && !(noAgentEnabled && isDraft),
+    ready: connectionReady && !selectorsLoading,
+    failed: autoConnectError !== null || connStatus === "error",
+  })
   const composerNotices = useMemo(
     () => (
       <>
-        {accountHold !== null
-          ? (readinessNotice ?? <ComposerAccountHoldLine hold={accountHold} />)
-          : (trustNotice ?? readinessNotice)}
-        {dbConversationId != null && accountKnown ? (
-          <StrandedConversationNotice
+        {dbConversationId != null ? (
+          <ConversationStopCard
             conversationId={dbConversationId}
-            loadedRow={detail?.summary}
-            account={composerAccount}
+            agentType={agentType}
+            folderId={boundFolderId}
           />
         ) : null}
+        {needed.card}
+        {trustNotice ?? (needed.onSendHeld ? null : readinessNotice)}
         {dbConversationId != null ? (
           <UnsentPromptList
             owner={dbConversationId}
@@ -1274,13 +1312,13 @@ export function CanvasConversationSurface({
       </>
     ),
     [
-      accountHold,
-      accountKnown,
+      agentType,
+      boundFolderId,
       canSendAgain,
-      composerAccount,
       dbConversationId,
-      detail?.summary,
       handleSend,
+      needed.card,
+      needed.onSendHeld,
       putUnsentBack,
       readinessNotice,
       trustNotice,
@@ -1330,6 +1368,7 @@ export function CanvasConversationSurface({
           notices={composerNotices}
           availableCommands={connectionCommands ?? []}
           promptSuggestion={connIsForOtherAgent ? null : conn.promptSuggestion}
+          onSendHeld={needed.onSendHeld}
           draftStorageKey={`canvas-draft:${contextKey}`}
           injectContent={composerHandBacks[0] ?? null}
           onInjectConsumed={handleComposerHandBackConsumed}
@@ -1362,12 +1401,13 @@ export function CanvasConversationSurface({
               onSaveNoteSelection={onSaveSelectionAsNote}
               checksOpenInDrawer={checksOpenInDrawer}
               liveRuns={liveRuns}
-              offerLimitSwitch
+              stopped={stopped}
               onContinueCutOff={continueCutOff}
             />
           </OwnConnectionProvider>
         </ConversationShell>
         {readinessDialogs}
+        {needed.dialogs}
       </div>
     </div>
   )

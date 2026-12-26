@@ -32,6 +32,7 @@ fn auth_and_the_other_private_entries_are_never_shared() {
         "thread-writer-locks",
         ".tmp/bundled-marketplaces",
         "config.toml",
+        "codeg-model-catalog.json",
         "AGENTS.md",
         "AGENTS.override.md",
         "history.jsonl",

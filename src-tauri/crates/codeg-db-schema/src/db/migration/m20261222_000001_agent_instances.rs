@@ -336,19 +336,6 @@ mod tests {
         assert_eq!(row.agent_type, "codex");
         assert_eq!(row.agent_instance, None);
         assert!(!row.instance_pinned);
-        let setting = agent_setting::Entity::find_by_id(1)
-            .one(&conn)
-            .await
-            .expect("the setting decodes")
-            .expect("it is there");
-        assert!(setting.use_as_backup);
-        assert_eq!(setting.backup_order, 0);
-        let folder = folder::Entity::find_by_id(1)
-            .one(&conn)
-            .await
-            .expect("the folder decodes")
-            .expect("it is there");
-        assert_eq!(folder.default_agent_instance, None);
         entities_read(&conn).await;
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM agent_instance").await, 0);
         assert_eq!(
@@ -362,7 +349,7 @@ mod tests {
     #[tokio::test]
     async fn instance_ids_and_move_rows_keep_their_rules() {
         let conn = before_this().await;
-        Migrator::up(&conn, None).await.expect("this migration");
+        Migrator::up(&conn, Some(1)).await.expect("this migration");
 
         let instance = |id: &str, kind: &str, slug: &str| {
             format!(
@@ -387,15 +374,15 @@ mod tests {
             .execute_raw(sql(&instance("pi@work", "codex", "work")))
             .await
             .is_err());
-        let row = agent_instance::Entity::find_by_id("codex@work".to_string())
-            .one(&conn)
-            .await
-            .expect("decodes")
-            .expect("there");
-        assert!(row.enabled);
-        assert!(row.use_as_backup);
-        assert!(!row.instance_pinned_default);
-        assert_eq!(row.removed_at, None);
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM agent_instance WHERE enabled AND use_as_backup \
+                 AND NOT instance_pinned_default AND removed_at IS NULL",
+            )
+            .await,
+            1
+        );
 
         exec(
             &conn,
@@ -424,13 +411,16 @@ mod tests {
         assert!(conn.execute_raw(sql(&a_move(7, 1))).await.is_err());
         assert!(conn.execute_raw(sql(&a_move(99, 1))).await.is_err());
         exec(&conn, &a_move(7, 2)).await;
-        let moves = conversation_instance_move::Entity::find()
-            .all(&conn)
-            .await
-            .expect("move rows decode");
-        assert_eq!(moves.len(), 2);
-        assert_eq!(moves[0].status, conversation_instance_move::MoveStatus::Pending);
-        assert_eq!(moves[0].planned_files, "[]");
+        // Read as they are here: the entity has the later columns too.
+        assert_eq!(
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM conversation_instance_move \
+                 WHERE status = 'pending' AND planned_files = '[]'",
+            )
+            .await,
+            2
+        );
 
         for index in [
             "idx_agent_instance_agent_type",
@@ -592,13 +582,14 @@ mod tests {
         )
         .await;
 
-        Migrator::up(&conn, None).await.expect("the rest");
+        Migrator::up(&conn, Some(1)).await.expect("the rest");
         for (table, column, _) in super::COLUMNS {
             assert!(
                 columns(&conn, table).await.iter().any(|c| c == column),
                 "{table}.{column} is missing"
             );
         }
+        Migrator::up(&conn, None).await.expect("the migrations after");
         entities_read(&conn).await;
     }
 }

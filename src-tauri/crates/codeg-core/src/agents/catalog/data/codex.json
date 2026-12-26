@@ -15,9 +15,13 @@
   "update_command": "codex update",
   "home_vars": [["CODEX_HOME"]],
   "store_vars": ["CODEX_SQLITE_HOME"],
-  "account_modes": ["separate_folder", "share_history", "preset"],
+  "account_modes": ["separate_folder", "share_history"],
   "sign_in": ["browser", "device_code", "terminal"],
-  "login": { "args": ["login"], "remote_args": ["--device-auth"] },
+  "login": {
+    "args": ["login"],
+    "remote_args": ["--device-auth"],
+    "logout_args": ["logout"]
+  },
   "static_caps": {
     "fork": "checkpoint",
     "rewind": "conversation",
@@ -37,9 +41,7 @@
     "out_of_turn_activity": true
   },
   "settings_sections": [
-    "overview",
-    "accounts",
-    "model_provider",
+    "sources",
     "defaults",
     "instructions",
     "mcp",
@@ -50,8 +52,13 @@
   "config_override_keys": [
     "thread_unload_delay_secs",
     "cli_auth_credentials_store",
+    "model",
     "model_provider",
     "model_providers.*",
+    "openai_base_url",
+    "chatgpt_base_url",
+    "forced_login_method",
+    "model_catalog_json",
     "marketplaces.*"
   ],
   "shadow_layout": {
@@ -74,6 +81,7 @@
     ],
     "shared_files": [
       "config.toml",
+      "codeg-model-catalog.json",
       "AGENTS*.md",
       "history.jsonl",
       "session_index.jsonl",

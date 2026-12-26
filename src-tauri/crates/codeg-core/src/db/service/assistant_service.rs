@@ -28,7 +28,6 @@ use std::collections::HashMap;
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::Utc;
-use codeg_protocol::agent::AgentInstanceId;
 use sea_orm::ExprTrait;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -40,7 +39,7 @@ use crate::db::entities::assistant;
 use crate::db::error::DbError;
 use crate::models::assistant::ASSISTANT_AVATAR_COLORS;
 use crate::models::{
-    AgentType, AssistantAgentConfig, AssistantAvatar, AssistantDraft, AssistantInfo,
+    AgentPick, AgentType, AssistantAgentConfig, AssistantAvatar, AssistantDraft, AssistantInfo,
     AssistantLabelSnapshot, AssistantPatch,
 };
 
@@ -239,7 +238,8 @@ pub struct NormalizedAssistant {
     pub description: String,
     pub avatar_json: String,
     pub agent_type: String,
-    /// The `agent_instance` column: `None` for `agent_type`'s default instance.
+    /// The `agent_instance` column: the source fixed for it, `None` = by the
+    /// rules.
     pub agent_instance: Option<String>,
     pub agent_options_json: String,
     pub label_snapshot_json: String,
@@ -277,33 +277,21 @@ fn to_json<T: serde::Serialize>(value: &T) -> Result<String, AssistantError> {
 /// An agent selection as a row stores it.
 struct AgentConfigColumns {
     agent_type: String,
-    /// NULL for the default instance.
+    /// NULL = by the rules.
     agent_instance: Option<String>,
     agent_options_json: String,
     label_snapshot_json: String,
 }
 
-/// The columns of `config`: `agent_type` is its instance's kind, and
-/// `agent_instance` the instance, NULL for the kind's default one.
 fn agent_config_columns(
     config: &AssistantAgentConfig,
 ) -> Result<AgentConfigColumns, AssistantError> {
     Ok(AgentConfigColumns {
         agent_type: config.agent_type.as_wire().into_owned(),
-        agent_instance: config.instance_column(),
+        agent_instance: config.pick().instance_column(),
         agent_options_json: to_json(&config.agent_options)?,
         label_snapshot_json: to_json(&config.label_snapshot)?,
     })
-}
-
-/// The instance a row runs on: its `agent_instance` column when that names an
-/// instance of `agent_type`, else `agent_type`'s default (NULL, and every row
-/// from before instances).
-fn stored_instance(agent_type: AgentType, column: Option<&str>) -> AgentInstanceId {
-    column
-        .and_then(|raw| raw.parse::<AgentInstanceId>().ok())
-        .filter(|id| id.kind() == agent_type)
-        .unwrap_or_else(|| AgentInstanceId::default_for(agent_type))
 }
 
 /// The key two names collide on: Unicode lowercase, so "Reviewer" and
@@ -352,7 +340,8 @@ pub fn to_info(m: assistant::Model) -> Option<AssistantInfo> {
             ..Default::default()
         }
     });
-    let agent_instance = stored_instance(agent_type, m.agent_instance.as_deref());
+    let agent_instance = m.agent_instance.as_deref().and_then(|id| id.parse().ok());
+    let agent_instance = AgentPick::new(agent_type, agent_instance).fixed;
     Some(AssistantInfo {
         id: m.id,
         uid: m.uid,
@@ -550,19 +539,6 @@ pub async fn update(
     if patch.is_empty() {
         return Ok(current);
     }
-    // A selection that leaves the instance out keeps the account the
-    // assistant has while it stays on that agent: an editor that knows
-    // nothing of accounts never moves it off one. Moved to another agent,
-    // it is on that one's default.
-    let agent = agent.map(|mut columns| {
-        if let Some(config) = &patch.agent_config {
-            if config.agent_instance.is_none() && config.agent_type == current.agent_type {
-                columns.agent_instance = (!current.agent_instance.is_default())
-                    .then(|| current.agent_instance.to_string());
-            }
-        }
-        columns
-    });
     if let Some(ref name) = name {
         ensure_name_free(conn, name, Some(id)).await?;
     }
@@ -915,6 +891,7 @@ mod tests {
     use crate::db::test_helpers::fresh_in_memory_db;
     use crate::models::assistant::selection;
     use crate::models::{AssistantOptionKind, AssistantOptionLabel};
+    use codeg_protocol::agent::AgentInstanceId;
 
     /// A 1×1 PNG, the smallest image that decodes.
     fn tiny_png_data_url() -> String {
@@ -1406,9 +1383,13 @@ mod tests {
         assert!(to_info(unknown).is_none());
     }
 
+    fn source(id: &str) -> Option<AgentInstanceId> {
+        Some(id.parse().expect("a valid instance id"))
+    }
+
     fn on(config: AssistantAgentConfig, instance: &str) -> AssistantAgentConfig {
         AssistantAgentConfig {
-            agent_instance: Some(instance.parse().expect("a valid instance id")),
+            agent_instance: source(instance),
             ..config
         }
     }
@@ -1423,12 +1404,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_old_row_reads_as_the_default_instance() {
+    async fn an_assistant_without_a_source_is_by_the_rules() {
         let db = fresh_in_memory_db().await;
         let a = create(&db.conn, &draft("Reviewer")).await.expect("create");
         assert_eq!(instance_column(&db.conn, a.id).await, None);
-        assert_eq!(a.agent_instance, AgentInstanceId::default_for(AgentType::Codex));
-        // A column naming another agent's account (hand-edited) is not run on.
+        assert_eq!(a.agent_instance, None);
+        // A column naming another agent's source (hand-edited) is not run on.
         let now = Utc::now();
         let row = assistant::Model {
             id: 1,
@@ -1448,17 +1429,17 @@ mod tests {
             deleted_at: None,
             agent_instance: Some("claude_code@work".to_string()),
         };
-        assert!(to_info(row).unwrap().agent_instance.is_default());
+        assert_eq!(to_info(row).unwrap().agent_instance, None);
     }
 
     #[tokio::test]
-    async fn an_added_instance_is_written_and_read_back() {
+    async fn a_fixed_source_is_written_and_read_back() {
         let db = fresh_in_memory_db().await;
         let mut draft = draft("Reviewer");
         draft.agent_config = on(codex_config("high"), "codex@work");
         let a = create(&db.conn, &draft).await.expect("create");
         assert_eq!(a.agent_type, AgentType::Codex);
-        assert_eq!(a.agent_instance.to_string(), "codex@work");
+        assert_eq!(a.agent_instance, source("codex@work"));
         assert_eq!(
             instance_column(&db.conn, a.id).await.as_deref(),
             Some("codex@work")
@@ -1475,40 +1456,52 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(renamed.agent_instance.to_string(), "codex@work");
-        let moved = update(
-            &db.conn,
-            a.id,
-            &AssistantPatch {
-                agent_config: Some(on(codex_config("low"), "codex@personal")),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(moved.agent_instance.to_string(), "codex@personal");
+        assert_eq!(renamed.agent_instance, source("codex@work"));
+        // The bare kind is the agent's own settings, stored like any other.
+        for fixed in ["codex@personal", "codex"] {
+            let moved = update(
+                &db.conn,
+                a.id,
+                &AssistantPatch {
+                    agent_config: Some(on(codex_config("low"), fixed)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(moved.agent_instance, source(fixed));
+            assert_eq!(
+                instance_column(&db.conn, a.id).await.as_deref(),
+                Some(fixed)
+            );
+        }
     }
 
+    /// A selection is saved whole: without a source it is by the rules again.
     #[tokio::test]
-    async fn a_default_instance_is_written_as_null() {
+    async fn a_selection_without_a_source_puts_it_back_to_the_rules() {
         let db = fresh_in_memory_db().await;
         let mut draft = draft("Reviewer");
         draft.agent_config = on(codex_config("high"), "codex@work");
         let a = create(&db.conn, &draft).await.expect("create");
-        // Back to the default, named outright: the column is NULL again.
         let back = update(
             &db.conn,
             a.id,
             &AssistantPatch {
-                agent_config: Some(on(codex_config("high"), "codex")),
+                agent_config: Some(codex_config("low")),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
-        assert!(back.agent_instance.is_default());
+        assert_eq!(back.agent_instance, None);
         assert_eq!(instance_column(&db.conn, a.id).await, None);
-        // An account of another agent is refused, not stored.
+    }
+
+    #[tokio::test]
+    async fn a_source_of_another_agent_is_refused() {
+        let db = fresh_in_memory_db().await;
+        let a = create(&db.conn, &draft("Reviewer")).await.expect("create");
         assert!(matches!(
             update(
                 &db.conn,
@@ -1521,77 +1514,6 @@ mod tests {
             .await,
             Err(AssistantError::InvalidAgentConfig(_))
         ));
-    }
-
-    /// A selection with the instance left out — the editor sending the agent
-    /// and its options alone — keeps the account on the same agent, and is
-    /// told apart from a reset, which names the bare kind; on another agent
-    /// it is that one's default.
-    #[tokio::test]
-    async fn a_selection_leaving_the_instance_out_keeps_it_on_the_same_agent() {
-        let db = fresh_in_memory_db().await;
-        let mut draft = draft("Reviewer");
-        draft.agent_config = on(codex_config("high"), "codex@work");
-        let a = create(&db.conn, &draft).await.expect("create");
-        let edited = update(
-            &db.conn,
-            a.id,
-            &AssistantPatch {
-                agent_config: Some(codex_config("low")),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(edited.agent_instance.to_string(), "codex@work");
-        assert_eq!(
-            instance_column(&db.conn, a.id).await.as_deref(),
-            Some("codex@work")
-        );
-        let reset = update(
-            &db.conn,
-            a.id,
-            &AssistantPatch {
-                agent_config: Some(on(codex_config("low"), "codex")),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert!(reset.agent_instance.is_default());
-        assert_eq!(instance_column(&db.conn, a.id).await, None);
-
-        update(
-            &db.conn,
-            a.id,
-            &AssistantPatch {
-                agent_config: Some(on(codex_config("low"), "codex@work")),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        let moved = update(
-            &db.conn,
-            a.id,
-            &AssistantPatch {
-                agent_config: Some(AssistantAgentConfig {
-                    agent_type: AgentType::ClaudeCode,
-                    agent_instance: None,
-                    agent_options: Default::default(),
-                    label_snapshot: AssistantLabelSnapshot {
-                        agent: "Claude Code".to_string(),
-                        mode: None,
-                        options: Vec::new(),
-                    },
-                }),
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(moved.agent_type, AgentType::ClaudeCode);
-        assert!(moved.agent_instance.is_default());
         assert_eq!(instance_column(&db.conn, a.id).await, None);
     }
 }

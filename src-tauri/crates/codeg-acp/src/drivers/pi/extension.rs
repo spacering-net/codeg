@@ -15,6 +15,10 @@
 //!
 //! The variable carries codeg-mcp's session token: it is never logged, and
 //! the extension removes it from Pi's environment once read.
+//!
+//! The extension also limits a launch to one model provider (`source`), so
+//! such a launch loads it in the processes that have no server to register
+//! too.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -144,6 +148,7 @@ pub fn apply(spec: &mut LaunchSpec, path: &Path, servers: &[McpServer]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drivers::pi::source;
 
     fn codeg_mcp() -> McpServer {
         McpServer::Stdio {
@@ -166,7 +171,12 @@ mod tests {
             }) {
                 let module = from.trim_matches(|c| c == '"' || c == '\'' || c == ';');
                 assert!(
-                    module == "@earendil-works/pi-coding-agent" || module == "typebox",
+                    [
+                        "@earendil-works/pi-coding-agent",
+                        "@earendil-works/pi-ai",
+                        "typebox",
+                    ]
+                    .contains(&module),
                     "{line}"
                 );
             }
@@ -175,6 +185,11 @@ mod tests {
         assert!(SOURCE.contains("registerMcpServer"));
         assert!(SOURCE.contains("exposure: \"direct\""));
         assert!(SOURCE.contains(MCP_VAR));
+        // The variables of a launch limited to one provider: the names are
+        // the only thing the two sides share.
+        for name in [source::SOURCE_VAR, source::KEY_VAR] {
+            assert!(SOURCE.contains(&format!("\"{name}\"")), "{name}");
+        }
         // It answers no trust question: RPC has no UI there.
         assert!(!SOURCE.contains("project_trust"));
     }

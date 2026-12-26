@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Loader2, SquareTerminal } from "lucide-react"
 
-import { instanceLabel } from "@/components/agents/readiness-row"
+import { instanceKind } from "@/components/agents/readiness-row"
 import { TerminalView } from "@/components/terminal/terminal-view"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -19,6 +19,7 @@ import {
   type CliCandidate,
 } from "@/lib/api/agent-readiness"
 import { toErrorMessage } from "@/lib/app-error"
+import { getAgentLabel } from "@/lib/custom-agents"
 import { cn } from "@/lib/utils"
 
 import { CopyButton } from "./copy-button"
@@ -49,7 +50,7 @@ export function AgentBinaryDiagnostics({
   reloadToken = 0,
 }: AgentBinaryDiagnosticsProps) {
   const t = useTranslations("AgentInstall")
-  const agent = instanceLabel(instance)
+  const agent = getAgentLabel(instanceKind(instance))
   const headingId = useId()
   // Bumped after an update finishes in the terminal.
   const [rechecks, setRechecks] = useState(0)

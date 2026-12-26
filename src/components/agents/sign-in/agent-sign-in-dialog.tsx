@@ -1,6 +1,6 @@
 "use client"
 
-import type { ReactNode } from "react"
+import { useEffect, useRef, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { CheckCircle2, CircleSlash, Loader2, XCircle } from "lucide-react"
 
@@ -33,8 +33,12 @@ import { useAgentSignIn, type AgentSignIn } from "./use-agent-sign-in"
 
 export interface AgentSignInDialogProps {
   instance: AgentInstanceId
+  /** What is being signed in to, as the title says it; absent: the agent. */
+  name?: string
   open: boolean
   onOpenChange(open: boolean): void
+  /** Called once when the sign-in is done, before the dialog closes. */
+  onSucceeded?(): void
 }
 
 /**
@@ -49,12 +53,14 @@ export interface AgentSignInDialogProps {
  */
 export function AgentSignInDialog({
   instance,
+  name,
   open,
   onOpenChange,
+  onSucceeded,
 }: AgentSignInDialogProps) {
   const t = useTranslations("AgentAuth")
-  const agent = instanceLabel(instance)
   const kind = kindOf(instance)
+  const agent = name || getAgentLabel(kind)
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -77,6 +83,7 @@ export function AgentSignInDialog({
           instance={instance}
           agent={agent}
           onClose={() => onOpenChange(false)}
+          onSucceeded={onSucceeded}
         />
       </DialogContent>
     </Dialog>
@@ -87,24 +94,28 @@ function kindOf(instance: AgentInstanceId): string {
   return parseAgentInstanceId(instance)?.kind ?? instance
 }
 
-/** "Claude Code", or "Claude Code · work" for an added instance. */
-function instanceLabel(instance: AgentInstanceId): string {
-  const parsed = parseAgentInstanceId(instance)
-  if (!parsed) return instance
-  const label = getAgentLabel(parsed.kind)
-  return parsed.slug ? `${label} · ${parsed.slug}` : label
-}
-
 interface SignInBodyProps {
   instance: AgentInstanceId
   agent: string
   onClose(): void
+  onSucceeded?(): void
 }
 
-function SignInBody({ instance, agent, onClose }: SignInBodyProps) {
+function SignInBody({
+  instance,
+  agent,
+  onClose,
+  onSucceeded,
+}: SignInBodyProps) {
   const t = useTranslations("AgentAuth")
   const signIn = useAgentSignIn(instance)
   const { flow } = signIn
+  const told = useRef(false)
+  useEffect(() => {
+    if (flow.phase !== "succeeded" || told.current) return
+    told.current = true
+    onSucceeded?.()
+  }, [flow.phase, onSucceeded])
   const interaction = flow.interaction
   const terminal = interaction?.type === "terminal"
   const waiting = flow.phase === "waiting"

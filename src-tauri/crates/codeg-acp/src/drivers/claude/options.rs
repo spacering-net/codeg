@@ -36,7 +36,7 @@
 //! to switch one is known.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -51,7 +51,7 @@ use serde_json::{json, Map, Value};
 use super::control::{
     check_version, ControlChannel, ControlError, InitializeRequest, InitializeResponse, NoHandler,
 };
-use super::launch::{ClaudeLaunch, LaunchFiles, CONFIG_DIR_VAR};
+use super::launch::{ClaudeLaunch, LaunchFiles};
 use super::lock;
 use super::mcp_command::{MCP_COMMAND, MCP_DESCRIPTION, MCP_HINT};
 use super::notices::{fast_mode_turned_off, fast_mode_unavailable, Announcement};
@@ -62,7 +62,7 @@ use super::transport::{
     SystemMessage, Transport,
 };
 use super::{ClaudeSession, MODE_OPTION_ID};
-use crate::acp::{claude_model_picker, model_capacity};
+use crate::acp::model_capacity;
 use crate::driver::{DriverContext, DriverError, Fence};
 
 pub const MODEL_OPTION_ID: &str = "model";
@@ -1566,19 +1566,15 @@ impl FrameRouter for ProbeRouter {
 
 /// The option catalog before any session (§2.5, §3.3): start the CLI in
 /// `neutral_dir` with the user's settings only (`ClaudeLaunch::probe`),
-/// `initialize`, and stop it again. The models Codeg adds to the picker are in
-/// a settings file, written in `neutral_dir`, which goes with it.
+/// `initialize`, and stop it again. A settings file it needs is written in
+/// `neutral_dir`, which goes with it.
 pub async fn probe_options(
     spawner: &dyn ClaudeSpawner,
     launch: &ResolvedLaunch,
     neutral_dir: &Path,
     inherited_entrypoint: Option<&str>,
 ) -> Result<Vec<ConfigOption>, DriverError> {
-    let mut probe = ClaudeLaunch::probe(launch, neutral_dir, inherited_entrypoint);
-    let config_dir = launch.home.get(CONFIG_DIR_VAR).map(PathBuf::as_path);
-    if let Some(picker) = claude_model_picker::launch_settings(&launch.env_set, config_dir) {
-        probe = probe.with_settings(&picker, neutral_dir);
-    }
+    let probe = ClaudeLaunch::probe(launch, neutral_dir, inherited_entrypoint);
     let _files = LaunchFiles::write(&probe).map_err(|error| {
         DriverError::failed(Failure::new(
             FailureClass::Other,
@@ -1641,14 +1637,18 @@ pub async fn probe_options(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use codeg_protocol::agent::{AgentInstanceId, CredentialBinding};
     use codeg_protocol::models::agent::AgentType;
 
     use super::super::control::ControlReply;
+    use super::super::launch::CONFIG_DIR_VAR;
     use super::super::transport::memory::{
         answering_initialize, control_error, control_success, MemorySpawner, Responder,
     };
     use super::*;
+    use crate::acp::claude_model_picker;
     use crate::driver::fake::FakeHost;
     use crate::driver::process::LaunchSpec;
 

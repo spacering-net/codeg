@@ -61,19 +61,8 @@ vi.mock("@/components/chat/conversation-context-bar", () => ({
 vi.mock("./conversation-tag-picker", () => ({
   ConversationHeaderTags: () => null,
 }))
-// The dialog and the rule for its entry have their own tests; here only whom
-// the dialog was opened for.
-vi.mock("@/components/chat/move-dialog", () => ({
-  MoveToAccountMenuItem: ({ onSelect }: { onSelect: () => void }) => (
-    <DropdownMenuItem onSelect={onSelect}>Move to account…</DropdownMenuItem>
-  ),
-  MoveDialog: ({ conversation }: { conversation: { id: number } }) => (
-    <div role="dialog" aria-label={`move ${conversation.id}`} />
-  ),
-}))
 
 import { ConversationDetailHeader } from "./conversation-detail-header"
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
 
 type Props = ComponentProps<typeof ConversationDetailHeader>
 
@@ -154,30 +143,5 @@ describe("ConversationDetailHeader dialog target snapshot", () => {
       expect(h.updateConversationTitle).toHaveBeenCalledWith(1, "renamed")
     })
     expect(h.updateConversationTitle).not.toHaveBeenCalledWith(2, "renamed")
-  })
-
-  it("moves the conversation the dialog was opened for, even after the active tab switches", async () => {
-    h.conversations.push({ id: 1 }, { id: 2 })
-    try {
-      const user = userEvent.setup({ pointerEventsCheck: 0 })
-      const { rerender, getByLabelText, getByRole } = render(
-        withIntl(<ConversationDetailHeader {...A} />)
-      )
-      await user.click(getByLabelText("More actions"))
-      await user.click(getByRole("menuitem", { name: "Move to account…" }))
-      rerender(withIntl(<ConversationDetailHeader {...B} />))
-      expect(getByRole("dialog", { name: "move 1" })).toBeInTheDocument()
-    } finally {
-      h.conversations.length = 0
-    }
-  })
-
-  it("offers no move for a conversation the sidebar doesn't list", async () => {
-    const user = userEvent.setup({ pointerEventsCheck: 0 })
-    const { getByLabelText, queryByRole } = render(
-      withIntl(<ConversationDetailHeader {...A} />)
-    )
-    await user.click(getByLabelText("More actions"))
-    expect(queryByRole("menuitem", { name: "Move to account…" })).toBeNull()
   })
 })

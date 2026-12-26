@@ -28,12 +28,16 @@
 //!   Replays leave them out, as the RFD says.
 //! - **Prompt suggestions**: switched off per process by
 //!   `PROMPT_SUGGESTIONS_ENV` where nobody composes.
+//! - **Folder**: a launch that runs in a view of the user's folder has its
+//!   `DSH_HOME` pointed there ([`run_in_view`]).
 
 use agent_client_protocol::Error;
 use codeg_protocol::agent::{Failure, FailureClass};
 use serde_json::{Map, Value};
 
-use super::{AcpDialect, ClientCapabilityExtras, InitInfo, SessionCapability};
+use super::{
+    run_in_view, AcpDialect, ClientCapabilityExtras, InitInfo, Launch, SessionCapability,
+};
 use crate::acp::question::ElicitationPeer;
 
 /// deepseek-acp's switch for its predicted follow-up prompt (0.14.0,
@@ -53,6 +57,10 @@ pub struct DeepSeek;
 impl AcpDialect for DeepSeek {
     fn prompt_suggestions_env(&self) -> Option<&'static str> {
         Some(PROMPT_SUGGESTIONS_ENV)
+    }
+
+    fn launch_env(&self, launch: &Launch<'_>, env: &mut Vec<(String, String)>) -> bool {
+        run_in_view(launch, "DSH_HOME", env)
     }
 
     fn client_capabilities(&self, extras: &mut ClientCapabilityExtras) {
@@ -179,9 +187,13 @@ fn class_of_category(category: &str) -> Option<FailureClass> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
     use super::*;
-    use crate::acp::dialect::dialect_for;
+    use crate::acp::dialect::{dialect_for, LaunchChannel};
     use crate::acp::question::{classify_elicitation, ElicitationPlan};
+    use crate::agents::home_view;
     use crate::models::agent::AgentType;
     use chrono::{DateTime, Utc};
     use serde_json::json;
@@ -225,6 +237,29 @@ mod tests {
             dialect().prompt_suggestions_env(),
             Some("DEEPSEEK_ACP_PROMPT_SUGGESTIONS")
         );
+    }
+
+    #[test]
+    fn a_launch_in_a_view_opens_it_as_its_home() {
+        let launched = |runtime: &BTreeMap<String, String>| {
+            let mut env: Vec<(String, String)> = runtime.clone().into_iter().collect();
+            let launch = Launch {
+                agent: AgentType::DeepSeek,
+                family: AgentType::DeepSeek,
+                channel: LaunchChannel::Npx,
+                knob_env: runtime,
+                runtime_env: runtime,
+                cwd: Path::new("/work"),
+            };
+            let changed = dialect_for(AgentType::DeepSeek).launch_env(&launch, &mut env);
+            (changed, env)
+        };
+        let mut runtime = BTreeMap::from([("DSH_HOME".to_string(), "/home/own".to_string())]);
+        let own = vec![("DSH_HOME".to_string(), "/home/own".to_string())];
+        assert_eq!(launched(&runtime), (false, own));
+        runtime.insert(home_view::LAUNCH_KEY.to_string(), "/data/view".to_string());
+        let view = vec![("DSH_HOME".to_string(), "/data/view".to_string())];
+        assert_eq!(launched(&runtime), (true, view));
     }
 
     /// 0.15.0 states rewind at the top of its `initialize` `_meta`, beside

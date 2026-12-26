@@ -72,8 +72,8 @@ export function AgentsAttentionBar() {
   // a new readiness snapshot.
   const { agents } = useAcpAgents()
   if (!listed) return null
-  // An agent's default account goes by the agent's own name; accounts added
-  // since the upgrade aren't what it broke.
+  // An agent's own settings go by the agent's id; the connections added since
+  // the upgrade aren't what it broke.
   const mine = (snapshots ?? []).filter(
     (s) =>
       used.includes(s.instance) &&

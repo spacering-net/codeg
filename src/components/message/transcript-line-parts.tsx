@@ -3,7 +3,6 @@
 import { useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import {
-  ArrowRightLeft,
   CircleAlert,
   Info,
   Play,
@@ -11,19 +10,19 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
-import { StartFreshAction } from "@/components/chat/history-unreadable"
-import { useAccountName } from "@/components/chat/move-accounts"
+import { useSourceName } from "@/components/agents/source-picker"
 import {
   ReconnectButton,
   ReconnectInterrupts,
   useReconnect,
 } from "@/components/chat/reconnect-button"
-import { isRelayNotice, RelayNoticeText } from "@/components/chat/relay-notice"
 import { BrowserLink } from "@/components/ui/browser-link"
-import type {
-  AdaptedNoticePart,
-  AdaptedSegmentBoundaryPart,
-} from "@/lib/adapters/ai-elements-adapter"
+import type { AdaptedNoticePart } from "@/lib/adapters/ai-elements-adapter"
+import {
+  parseAgentInstanceId,
+  type AgentInstanceId,
+} from "@/lib/agent-contract"
+import { getAgentLabel } from "@/lib/custom-agents"
 import { openInSystemBrowser } from "@/lib/link-open"
 import { cn } from "@/lib/utils"
 import { useConnectionOfOpenTurn } from "./own-connection-context"
@@ -72,9 +71,9 @@ export function LinkifiedText({
 
 /** A notice's words: Codeg's own from its `code` and `params`; anything
  *  else (an agent's, or a code this build doesn't know) as it was sent. The
- *  usage-limit ones have their own (`RelayNoticeText`), and so do the ones
- *  about a stop (`StopNoticeText`) and a declined request
- *  (`DeclinedNoticeText`). */
+ *  ones that name an agent or a source have their own: a stop
+ *  (`StopNoticeText`), a declined request (`DeclinedNoticeText`), a switch
+ *  that didn't work (`NotSwitchedNoticeText`). */
 export function noticeText(part: AdaptedNoticePart, t: Translate): string {
   const params = part.params ?? {}
   switch (part.code) {
@@ -112,13 +111,17 @@ function isStopNotice(part: AdaptedNoticePart): boolean {
   return part.code === "agent_restarted" || part.code === "stop_waiting"
 }
 
+/** The agent of a source: what it did isn't its source's doing. */
+function agentOf(instance: AgentInstanceId): string {
+  return getAgentLabel(parseAgentInstanceId(instance)?.kind ?? instance)
+}
+
 /** What became of a stop the agent didn't answer. */
 function StopNoticeText({ part }: { part: AdaptedNoticePart }) {
   const t = useTranslations("ChatTranscript")
-  const nameOf = useAccountName()
   const { instance, count } = part.params ?? {}
   if (!instance) return <>{part.text}</>
-  const agent = nameOf(instance)
+  const agent = agentOf(instance)
   if (part.code === "stop_waiting") {
     return <>{t("notice.stop_waiting", { agent })}</>
   }
@@ -131,10 +134,18 @@ function StopNoticeText({ part }: { part: AdaptedNoticePart }) {
 /** The agent asked for something this version of Codeg doesn't know. */
 function DeclinedNoticeText({ part }: { part: AdaptedNoticePart }) {
   const t = useTranslations("ChatTranscript")
-  const nameOf = useAccountName()
   const { instance, name } = part.params ?? {}
   if (!instance || !name) return <>{part.text}</>
-  return <>{t("notice.request_declined", { agent: nameOf(instance), name })}</>
+  return <>{t("notice.request_declined", { agent: agentOf(instance), name })}</>
+}
+
+/** Going on with another source didn't work, though nobody asked for it. */
+function NotSwitchedNoticeText({ part }: { part: AdaptedNoticePart }) {
+  const t = useTranslations("ChatTranscript")
+  const nameOf = useSourceName()
+  const { to, error } = part.params ?? {}
+  if (!to || !error) return <>{part.text}</>
+  return <>{t("notice.not_switched", { name: nameOf(to), error })}</>
 }
 
 /** Beside a stop still waiting on the agent: reconnecting ends its turn now.
@@ -195,12 +206,12 @@ export function NoticePart({ part }: { part: AdaptedNoticePart }) {
         <div className="min-w-0 space-y-0.5">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <p className="min-w-0 whitespace-pre-wrap wrap-break-word">
-              {isRelayNotice(part) ? (
-                <RelayNoticeText part={part} />
-              ) : isStopNotice(part) ? (
+              {isStopNotice(part) ? (
                 <StopNoticeText part={part} />
               ) : part.code === "request_declined" ? (
                 <DeclinedNoticeText part={part} />
+              ) : part.code === "not_switched" ? (
+                <NotSwitchedNoticeText part={part} />
               ) : (
                 <LinkifiedText text={noticeText(part, t)} onOpen={open} />
               )}
@@ -217,79 +228,37 @@ export function NoticePart({ part }: { part: AdaptedNoticePart }) {
           {openFailed ? (
             <p className="text-tone-danger">{tOpen("openFailed")}</p>
           ) : null}
-          {part.code === "history_unreadable" ? (
-            <StartFreshAction part={part} />
-          ) : null}
         </div>
       </div>
     </div>
   )
 }
 
-/** The line a move to another instance reads as. */
-export function segmentBoundaryText(
-  part: AdaptedSegmentBoundaryPart,
-  t: Translate,
-  nameOf: (instance: string) => string
-): string {
-  const names = {
-    from: nameOf(part.fromInstance),
-    to: nameOf(part.toInstance),
-  }
-  // The same account: only its session is new.
-  if (part.fromInstance === part.toInstance) {
-    return t("segmentBoundary.fresh", { to: names.to })
-  }
-  switch (part.reason) {
-    case "usage_limit_auto":
-    case "usage_limit_manual":
-      return t("segmentBoundary.usageLimit", names)
-    case "instance_removed":
-      return t("segmentBoundary.instanceRemoved", names)
-    default:
-      return t("segmentBoundary.manual", names)
-  }
-}
-
-function Divider({
+/** A line across the transcript, with words in its middle. */
+export function Divider({
   icon: Icon,
   testId,
   children,
 }: {
-  icon: LucideIcon
+  icon?: LucideIcon
   testId: string
   children: ReactNode
 }) {
   return (
     <div
-      role="separator"
+      role="note"
       data-testid={testId}
       className="flex items-center gap-2 text-xs text-muted-foreground"
     >
       <span className="h-px flex-1 bg-border" />
-      <Icon className="size-3.5 shrink-0" />
-      <span className="min-w-0 text-center">{children}</span>
+      {Icon ? <Icon className="size-3.5 shrink-0" /> : null}
+      <span className="min-w-0 text-center wrap-break-word">{children}</span>
       <span className="h-px flex-1 bg-border" />
     </div>
   )
 }
 
-/** Where the conversation moved to another instance: a divider line. */
-export function SegmentBoundaryPart({
-  part,
-}: {
-  part: AdaptedSegmentBoundaryPart
-}) {
-  const t = useTranslations("ChatTranscript")
-  const nameOf = useAccountName()
-  return (
-    <Divider icon={ArrowRightLeft} testId="segment-boundary">
-      {segmentBoundaryText(part, t, nameOf)}
-    </Divider>
-  )
-}
-
-/** Where Codeg told the agent to go on with the task on another account. */
+/** Where Codeg told the agent to go on with the task on another source. */
 export function ContinuationPart() {
   const t = useTranslations("ChatTranscript")
   return (

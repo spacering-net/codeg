@@ -39,12 +39,15 @@ import {
   ConnectionBlockingPrompts,
   useOpenRequests,
 } from "@/components/chat/connection-blocking-prompts"
+import { ConversationStopCard } from "@/components/chat/stop-card"
 import { ActivityLiveProvider } from "@/components/message/activity/activity-live-context"
 import { OwnConnectionProvider } from "@/components/message/own-connection-context"
 import { EMPTY_TOOL_APPROVALS } from "@/lib/activity/approval"
 import { awaitingItemId, blockingPrompts } from "@/lib/blocking-prompts"
 import { getAgentLabel } from "@/lib/custom-agents"
 import type { AgentType } from "@/lib/types"
+import { cn } from "@/lib/utils"
+import { useConversationStop } from "@/stores/conversation-stops-store"
 
 export function useConnectionStateById(
   connectionId: string | null
@@ -121,10 +124,13 @@ export function LiveTranscriptView({
 
   // Reader only — its built-in auto-fetch is disabled; the binding above is
   // the sole fetch path.
-  const { loading, error, acpLoadError } = useConversationDetail(
+  const { detail, loading, error, acpLoadError } = useConversationDetail(
     conversationId,
     { enabled: false }
   )
+  // Stopped because what it runs on can't be used: answered here like its
+  // requests.
+  const stopped = useConversationStop(conversationId) !== null
 
   // While streaming, mask loading as false: the live transcript owns the
   // reply, so we don't want a skeleton over the live stream. Passed to
@@ -193,6 +199,15 @@ export function LiveTranscriptView({
           itemClassName="border-b border-border px-4 py-3"
         />
       )}
+      {transcriptAgent ? (
+        <div className={cn("shrink-0", stopped && "px-4 pt-3")}>
+          <ConversationStopCard
+            conversationId={conversationId}
+            agentType={transcriptAgent}
+            folderId={detail?.summary.folder_id ?? null}
+          />
+        </div>
+      ) : null}
       {/* No padding of its own. `MessageListView` insets its own content —
           every virtualized row is wrapped in `mx-auto chat-row-w px-4` and the
           virtualizer adds 16px above the first row and below the last — so a
@@ -202,7 +217,7 @@ export function LiveTranscriptView({
       <div className="min-h-0 flex-1">
         {/* It mounts inside another conversation's panel too, whose
             connection is not the one shown here: nothing in it acts on that
-            one ("Don't wait" would stop the wrong turn). */}
+            one (reconnecting would end the wrong turn). */}
         <OwnConnectionProvider value={null}>
           <ActivityLiveProvider value={activityLive}>
             <MessageListView
@@ -226,6 +241,7 @@ export function LiveTranscriptView({
               hideEmptyState={false}
               userTurnHeader={userTurnHeader}
               liveRuns={liveRuns}
+              stopped={stopped}
             />
           </ActivityLiveProvider>
         </OwnConnectionProvider>

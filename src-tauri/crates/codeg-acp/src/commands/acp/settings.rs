@@ -1,9 +1,15 @@
-//! Agent settings: list / status, preference / env / config saves, provider cascade, config fingerprints.
+//! Agent settings: list / status, env and config saves, config fingerprints.
+//! What it answers holds no key: credentials are masked, and a mask that comes
+//! back stands for the stored one ([`crate::sources::mask`]).
 
 use super::*;
+use crate::app_error::AppCommandError;
+use crate::sources::mask::{
+    mask, mask_env, mask_text, secret_shown_as, unmask, unmask_env, unmask_text,
+};
 
-/// Keep the `/model` picker ids of a Claude agent with no model provider
-/// bound ([`crate::acp::claude_model_picker`]); none clears them.
+/// Keep the `/model` picker ids of Claude Code's own settings
+/// ([`crate::acp::claude_model_picker`]); none clears them.
 pub(super) async fn store_claude_model_picker(
     models: &[String],
     conn: &sea_orm::DatabaseConnection,
@@ -24,7 +30,8 @@ pub(super) async fn store_claude_model_picker(
 }
 
 /// [`store_claude_model_picker`], then flag the running sessions the ids now
-/// differ from. A bound provider keeps its own ids, in its model JSON.
+/// differ from. A source of a model provider keeps its own ids, in its model
+/// JSON.
 #[codeg_macros::boxed_async]
 pub async fn acp_update_claude_model_picker_core(
     models: Vec<String>,
@@ -67,8 +74,7 @@ pub(super) const CLAUDE_MODEL_KEY_MAP: &[(&str, &str)] = &[
     // automatic model fallback on third-party providers.
     ("fable", "ANTHROPIC_DEFAULT_FABLE_MODEL"),
     // The custom model option trio appends one entry to the in-session /model
-    // picker (a model the provider's gateway serves). Carried by the provider's
-    // model JSON like the six model fields, so binding/cascade pushes it too.
+    // picker (a model the provider's gateway serves).
     ("customOption", "ANTHROPIC_CUSTOM_MODEL_OPTION"),
     ("customOptionName", "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"),
     (
@@ -77,13 +83,10 @@ pub(super) const CLAUDE_MODEL_KEY_MAP: &[(&str, &str)] = &[
     ),
 ];
 
-/// Parse the model field stored on a model_provider into the env-var actions to
-/// apply on the dependent agent's `env_json` / local config file.
-///
-/// The provider's model field is authoritative: every env key relevant to the
-/// agent type is returned, with `Some(value)` meaning "set" and `None` meaning
-/// "clear". This lets the caller overwrite even when the provider's value is
-/// empty.
+/// The env variables a source's model value for its provider sets, in the
+/// agent's own format. Every variable the agent reads a model from is there:
+/// `Some` means "set", `None` "clear", so that nothing left in the env stands
+/// in for a value the source leaves out.
 ///
 /// - Claude: returns one entry per `CLAUDE_MODEL_KEY_MAP` row — the six
 ///   ANTHROPIC_*_MODEL fields plus the ANTHROPIC_CUSTOM_MODEL_OPTION trio. Each
@@ -92,9 +95,7 @@ pub(super) const CLAUDE_MODEL_KEY_MAP: &[(&str, &str)] = &[
 /// - Gemini: returns `GEMINI_MODEL`.
 /// - DeepSeek: returns `DEEPSEEK_ACP_MODEL`.
 /// - Antigravity: returns `AGY_ACP_DEFAULT_MODEL`.
-/// - Codex: returns `OPENAI_MODEL` so the provider can override env_json (the
-///   root `model` in `config.toml` is handled separately by
-///   `provider_codex_model_action`).
+/// - Codex: returns `OPENAI_MODEL`.
 /// - Others: returns `OPENAI_MODEL`.
 pub fn parse_provider_model(
     agent_type: AgentType,
@@ -164,302 +165,6 @@ pub fn parse_provider_model(
         }
     }
     out
-}
-
-/// Action to apply to the Codex `config.toml` root `model` key.
-pub enum CodexModelAction {
-    /// Not a Codex agent — leave the toml untouched.
-    NoOp,
-    /// Set the `model` key to this value.
-    Set(String),
-    /// Remove the `model` key.
-    Clear,
-}
-
-pub fn provider_codex_model_action(
-    agent_type: AgentType,
-    raw: Option<&str>,
-) -> CodexModelAction {
-    if agent_type != AgentType::Codex {
-        return CodexModelAction::NoOp;
-    }
-    // Structured config (JSON) or legacy plain slug → root `model` = default slug.
-    match crate::acp::codex_model_catalog::default_slug_for_env(
-        &crate::acp::codex_model_catalog::parse_model_config(raw),
-    ) {
-        Some(slug) => CodexModelAction::Set(slug),
-        None => CodexModelAction::Clear,
-    }
-}
-
-/// Update on-disk config files for a single agent when model provider credentials change.
-/// Uses `agent_env_keys` to determine the correct env var names per agent type.
-///
-/// For `model_env`: entries with `Some(value)` are written; entries with `None`
-/// are explicitly cleared (overwritten with empty string in the env-patch, so
-/// `persist_agent_local_config_json` removes them). The files are those of the
-/// agent launched with `env`, its settings row's env.
-pub(super) fn cascade_update_agent_config(
-    agent_type: AgentType,
-    env: &BTreeMap<String, String>,
-    api_url: &str,
-    api_key: &str,
-    model_env: &BTreeMap<String, Option<String>>,
-) -> Result<(), AcpError> {
-    if !crate::acp::provider_binding::accepts_provider(agent_type) {
-        return Ok(());
-    }
-    let (url_key, key_key, _) = agent_env_keys(agent_type);
-    match agent_type {
-        AgentType::ClaudeCode | AgentType::Gemini => {
-            // Write into config.env (not root-level). For model entries, use
-            // JSON-null for "clear" — `merge_json_values` interprets null as
-            // "remove this key".
-            let mut env_patch = serde_json::Map::new();
-            env_patch.insert(
-                url_key.to_string(),
-                serde_json::Value::String(api_url.to_string()),
-            );
-            env_patch.insert(
-                key_key.to_string(),
-                serde_json::Value::String(api_key.to_string()),
-            );
-            for (k, v) in model_env {
-                let value = match v {
-                    Some(s) => serde_json::Value::String(s.clone()),
-                    None => serde_json::Value::Null,
-                };
-                env_patch.insert(k.clone(), value);
-            }
-            let patch = serde_json::json!({ "env": env_patch });
-            let patch_str =
-                serde_json::to_string(&patch).map_err(|e| AcpError::protocol(e.to_string()))?;
-            persist_agent_local_config_json(agent_type, env, Some(&patch_str))?;
-        }
-        AgentType::OpenClaw => {
-            // agent_local_config_path returns None for OpenClaw — no-op
-        }
-        AgentType::Hermes => {
-            // Hermes self-manages credentials in ~/.hermes/.env via
-            // `hermes model` / `hermes setup`; codeg writes no provider creds.
-        }
-        AgentType::Cursor => {
-            // Cursor authenticates via `cursor-agent login` or CURSOR_API_KEY
-            // against Cursor's own backend; there is no third-party
-            // model-provider endpoint to cascade into.
-        }
-        AgentType::Codex => {
-            // codex's files belong to the commit coordinator, which the
-            // caller runs with the provider's new row
-            // (`codex_catalog::commit_user_change_at`).
-        }
-        AgentType::OpenCode => {
-            // Unreachable: OpenCode keeps its own providers (`provider_binding`).
-        }
-        AgentType::Cline => {}
-        AgentType::CodeBuddy => {
-            // CodeBuddy authenticates via env vars (CODEBUDDY_API_KEY /
-            // CODEBUDDY_INTERNET_ENVIRONMENT) managed by its dedicated settings
-            // panel through `acpUpdateAgentEnv`; it does not participate in the
-            // model-provider credential cascade.
-        }
-        AgentType::KimiCode => {
-            // Kimi Code authenticates via the `KIMI_MODEL_*` env family
-            // (KIMI_MODEL_API_KEY / KIMI_MODEL_BASE_URL / KIMI_MODEL_NAME)
-            // managed by its dedicated settings panel through `acpUpdateAgentEnv`;
-            // it does not participate in the model-provider credential cascade.
-        }
-        AgentType::Pi => {
-            // Pi authenticates via its own `~/.pi/agent/auth.json` + model
-            // selection in `~/.pi/agent/settings.json`, managed by the dedicated
-            // Pi settings panel (`acp_update_pi_config`); it does not participate
-            // in the model-provider credential cascade.
-        }
-        AgentType::Grok => {
-            // Grok authenticates via `XAI_API_KEY` (or an interactive
-            // `grok login` session stored in ~/.grok/auth.json), injected as a
-            // runtime env var through the generic agent settings panel
-            // (`acpUpdateAgentEnv`); it does not write provider creds into
-            // ~/.grok/config.toml and does not participate in the cascade.
-        }
-        AgentType::DeepSeek => {
-            // deepseek-acp authenticates via `DEEPSEEK_API_KEY` (or
-            // `~/.dsh/.credentials.yaml`, which codeg never writes), injected
-            // as a runtime env var through the generic agent settings panel;
-            // it has no codeg-managed config file and does not participate in
-            // the model-provider credential cascade.
-        }
-        AgentType::Qoder => {
-            // Qoder talks only to Qoder's own service — no endpoint override
-            // and no BYO-provider key — so it stays off the model-provider
-            // credential cascade even though its env slots are real. The PAT
-            // (`QODER_PERSONAL_ACCESS_TOKEN`) is set directly in the agent's
-            // env, and while codeg DOES manage a Qoder config file
-            // (`settings.json`, via the Qoder settings panel), that file holds
-            // no credentials for the cascade to reconcile.
-        }
-        AgentType::Antigravity => {
-            // A bound provider reaches `agy acp` through the launch env alone
-            // (`AGY_LLM_GATEWAY_URL` / `AGY_LLM_GATEWAY_API_KEY`, which the
-            // caller has already written to `env_json`); codeg writes no
-            // Antigravity config file, so there is nothing more to reconcile.
-        }
-        AgentType::Kiro => {
-            // Kiro signs in to its own service (`kiro-cli login`, or
-            // `KIRO_API_KEY` in the agent's env) and accepts no custom base
-            // URL, so it stays off the model-provider credential cascade.
-        }
-        AgentType::ZCode | AgentType::MiniMaxCode => {
-            // Authentication and providers belong to the official agent runtime.
-        }
-        AgentType::Trae => {
-            // TRAE CLI signs in to TRAE's own service (`traecli login`, or a
-            // PAT in the agent's env, which the handshake exchanges) and its
-            // models come from that account, so it stays off the
-            // model-provider credential cascade. `TRAECLI_HOST` points at an
-            // enterprise deployment of the same service, not at a model
-            // provider.
-        }
-        AgentType::CommandCode => {
-            // Command Code signs in to its own service (`command-code login`,
-            // or `COMMAND_CODE_API_KEY` in the agent's env) and its models come
-            // from that account; other providers are declared in its own
-            // `~/.commandcode/providers.json`. Nothing here maps onto a model
-            // provider's URL and key, so it stays off the cascade.
-        }
-        AgentType::Custom(_) => {
-            // Custom agents are deliberately configuration-free: codeg writes
-            // no config file for them and they are excluded from the
-            // model-provider surface, so there is nothing to cascade. Whatever
-            // credentials they need go through the generic launch-env panel.
-        }
-    }
-    Ok(())
-}
-
-/// Push a provider's current endpoints and key to every agent bound to it: the
-/// agent's `env_json` and its own config files, each through the format it is
-/// bound in. The agent's model value lives on its binding and is re-applied as
-/// it is. `old` is the row before the edit: an agent whose URL and key come out
-/// the same is left alone, so an edit to one format never reaches (or fails
-/// on) the agents bound through another.
-pub async fn cascade_update_model_provider(
-    db: &AppDatabase,
-    old: &crate::db::entities::model_provider::Model,
-    emitter: &EventEmitter,
-) -> Result<(), AcpError> {
-    let provider_id = old.id;
-    let dependents = agent_setting_service::find_by_model_provider_id(&db.conn, provider_id)
-        .await
-        .map_err(|e| AcpError::protocol(e.to_string()))?;
-    let Some(provider) = model_provider_service::get_by_id(&db.conn, provider_id)
-        .await
-        .map_err(|e| AcpError::protocol(e.to_string()))?
-    else {
-        return Ok(());
-    };
-
-    let mut codex_error = None;
-    for setting in &dependents {
-        let agent_type: AgentType = match serde_json::from_str(&setting.agent_type) {
-            Ok(at) => at,
-            Err(_) => continue,
-        };
-        let Some(binding) =
-            crate::acp::provider_binding::ResolvedBinding::of(agent_type, setting, &provider)
-        else {
-            continue;
-        };
-        let before = crate::acp::provider_binding::ResolvedBinding::of(agent_type, setting, old);
-        // A format the provider no longer serves gives way to another the
-        // agent talks (`ResolvedBinding::of`); the binding stores the one now
-        // in use, even where its URL and key are the same.
-        let moved_protocol = setting
-            .model_provider_protocol
-            .as_deref()
-            .is_some_and(|stored| stored != binding.protocol.as_str());
-        if !moved_protocol
-            && before
-                .as_ref()
-                .is_some_and(|b| b.base_url == binding.base_url && b.api_key == binding.api_key)
-        {
-            continue;
-        }
-
-        // 1. Update env_json in database (uses agent_env_keys for consistent key names)
-        let (url_key, key_key, _) = agent_env_keys(agent_type);
-        let mut env_map: BTreeMap<String, String> = setting
-            .env_json
-            .as_deref()
-            .and_then(|raw| serde_json::from_str(raw).ok())
-            .unwrap_or_default();
-
-        if !binding.base_url.trim().is_empty() {
-            env_map.insert(url_key.to_string(), binding.base_url.clone());
-        }
-        // The provider's key is the binding's: one it no longer has must not
-        // survive here, or the launch sends the old key to the (possibly new)
-        // endpoint.
-        if binding.api_key.trim().is_empty() {
-            env_map.remove(key_key);
-        } else {
-            env_map.insert(key_key.to_string(), binding.api_key.clone());
-        }
-
-        let model_env = parse_provider_model(agent_type, binding.model.as_deref());
-        for (k, v) in &model_env {
-            match v {
-                Some(value) => {
-                    env_map.insert(k.clone(), value.clone());
-                }
-                None => {
-                    env_map.remove(k);
-                }
-            }
-        }
-
-        let mut columns = agent_setting_service::ProviderBindingColumns::of(setting);
-        if moved_protocol {
-            columns.protocol = Some(binding.protocol.as_str().to_string());
-        }
-        let patch = agent_setting_service::AgentSettingsUpdate {
-            enabled: setting.enabled,
-            env_json: serialize_env_map(&env_map)?,
-            binding: columns,
-        };
-        agent_setting_service::update(&db.conn, agent_type, patch)
-            .await
-            .map_err(|e| AcpError::protocol(e.to_string()))?;
-
-        // 2. Update on-disk config files. Codex's go through the commit
-        // coordinator, which reads the binding and the provider's new row (and
-        // fetches its list when that is the source); its failure is reported,
-        // after the other agents are done.
-        if agent_type == AgentType::Codex {
-            let change = crate::commands::codex_catalog::CodexUserChange::reapply(
-                crate::acp::codex_catalog_commit::FetchPolicy::IfNeeded,
-            );
-            if let Err(e) = commit_codex_change(db, &env_map, &change).await {
-                codex_error = Some(e);
-            }
-        } else if let Err(e) = cascade_update_agent_config(
-            agent_type,
-            &env_map,
-            &binding.base_url,
-            &binding.api_key,
-            &model_env,
-        ) {
-            tracing::warn!(target: "codeg_lib::commands::acp", 
-                "[ModelProvider] cascade_update_agent_config({agent_type}) failed: {e}, skipping config update"
-            );
-        }
-
-        emit_acp_agents_updated(emitter, "env_updated", Some(agent_type));
-    }
-    match codex_error {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
 }
 
 /// Per-launch env keys that vary by session/run but don't represent user
@@ -584,54 +289,59 @@ pub async fn refresh_config_staleness(
     manager.refresh_connection_staleness(&fresh, kind).await
 }
 
-/// `acp_update_agent_env_core` followed by a staleness refresh. Shared by the
-/// Tauri command and the web handler so both report how many running sessions
-/// the save left on stale config. Returns that count.
-#[allow(clippy::too_many_arguments)]
+/// After a CLI's own settings or env were written: look again at the source
+/// they make, and tell the lists.
+#[codeg_macros::boxed_async]
+pub async fn own_settings_changed(
+    agent_type: AgentType,
+    db: &AppDatabase,
+    data_dir: &Path,
+    emitter: &EventEmitter,
+) {
+    if let Err(e) = crate::sources::own::settle(db, data_dir, emitter, agent_type).await {
+        tracing::warn!(
+            target: "codeg_lib::commands::acp",
+            "[sources] what {agent_type} is set up with could not be read after a save: {e}"
+        );
+    }
+    crate::sources::announce(emitter, agent_type);
+}
+
+/// [`own_settings_changed`], then flag the running sessions that started on
+/// what was there before. Returns how many of those there are, for the
+/// settings page's "N sessions need restart" toast.
+pub(super) async fn own_settings_saved(
+    agent_type: AgentType,
+    db: &AppDatabase,
+    manager: &ConnectionManager,
+    data_dir: &Path,
+    emitter: &EventEmitter,
+) -> usize {
+    own_settings_changed(agent_type, db, data_dir, emitter).await;
+    refresh_config_staleness(
+        manager,
+        db,
+        data_dir,
+        &[agent_type],
+        ConfigStaleKind::AgentConfig,
+    )
+    .await
+}
+
+/// `acp_update_agent_env_core`, then [`own_settings_saved`]. Shared by the
+/// Tauri command and the web handler.
 #[codeg_macros::boxed_async]
 pub async fn acp_update_agent_env_and_refresh(
     agent_type: AgentType,
     enabled: bool,
     env: BTreeMap<String, String>,
-    binding: Option<ProviderBindingRequest>,
     db: &AppDatabase,
     manager: &ConnectionManager,
     data_dir: &Path,
     emitter: &EventEmitter,
 ) -> Result<usize, AcpError> {
-    acp_update_agent_env_core(agent_type, enabled, env, binding, db, emitter).await?;
-    Ok(refresh_config_staleness(manager, db, data_dir, &[agent_type], ConfigStaleKind::AgentConfig).await)
-}
-
-/// `acp_update_agent_preferences_core` followed by a staleness refresh. Shared
-/// by the Tauri command and the web handler; returns the count of running
-/// sessions left on stale config.
-#[allow(clippy::too_many_arguments)]
-#[codeg_macros::boxed_async]
-pub async fn acp_update_agent_preferences_and_refresh(
-    agent_type: AgentType,
-    enabled: bool,
-    env: BTreeMap<String, String>,
-    config_json: Option<String>,
-    codex_auth_json: Option<String>,
-    codex_config_toml: Option<String>,
-    db: &AppDatabase,
-    manager: &ConnectionManager,
-    data_dir: &Path,
-    emitter: &EventEmitter,
-) -> Result<usize, AcpError> {
-    acp_update_agent_preferences_core(
-        agent_type,
-        enabled,
-        env,
-        config_json,
-        codex_auth_json,
-        codex_config_toml,
-        db,
-        emitter,
-    )
-    .await?;
-    Ok(refresh_config_staleness(manager, db, data_dir, &[agent_type], ConfigStaleKind::AgentConfig).await)
+    acp_update_agent_env_core(agent_type, enabled, env, db, emitter).await?;
+    Ok(own_settings_saved(agent_type, db, manager, data_dir, emitter).await)
 }
 
 #[codeg_macros::boxed_async]
@@ -828,38 +538,26 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
 
         // The agent's own env row decides where its native files are.
         let overlay = setting_env_overlay(setting);
-        let mut env = overlay.clone();
         let local_config_json = load_agent_local_config_json(agent_type, &overlay);
+        // The launch lays the `env` of the agent's local config over the row's.
         // Not for OpenCode, whose local config is its own file (see
         // `build_runtime_env_from_setting`).
-        if let Some(raw_local_config) = local_config_json
+        let mut launch_env = overlay.clone();
+        if let Some(local) = local_config_json
             .as_deref()
             .filter(|_| agent_type != AgentType::OpenCode)
+            .and_then(|raw| serde_json::from_str::<AgentRuntimeConfig>(raw).ok())
         {
-            if let Ok(local_cfg) = serde_json::from_str::<AgentRuntimeConfig>(raw_local_config) {
-                for (key, value) in local_cfg.env {
-                    let trimmed = value.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    env.insert(key, trimmed.to_string());
-                }
-                if agent_type != AgentType::MiniMaxCode {
-                    let (api_base_url_key, api_key_key, model_key) = agent_env_keys(agent_type);
-                    if let Some(value) = trim_non_empty(local_cfg.api_base_url) {
-                        env.insert(api_base_url_key.to_string(), value);
-                    }
-                    if let Some(value) = trim_non_empty(local_cfg.api_key) {
-                        env.insert(api_key_key.to_string(), value);
-                    }
-                    if agent_type != AgentType::ClaudeCode {
-                        if let Some(value) = trim_non_empty(local_cfg.model) {
-                            env.insert(model_key.to_string(), value);
-                        }
-                    }
-                }
-            }
+            launch_env.extend(
+                local
+                    .env
+                    .into_iter()
+                    .filter(|(_, value)| !value.trim().is_empty())
+                    .map(|(key, value)| (key, value.trim().to_string())),
+            );
         }
+        let config_file_path = agent_local_config_path(agent_type, &overlay)
+            .map(|path| path.display().to_string());
         let sort_order = setting.map(|m| m.sort_order).unwrap_or(idx as i32);
         // Persist detected version to DB for binary, system and native agents
         // (npx written during install/upgrade). They are probed on every
@@ -901,11 +599,6 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
         } else {
             None
         };
-        let cline_secrets_json = if agent_type == AgentType::Cline {
-            load_cline_secrets_json_raw(&overlay)
-        } else {
-            None
-        };
         // Hermes is self-managed: project its own ~/.hermes/.env + config.yaml
         // into config_json (read-only) and attach the raw config.yaml for the
         // advanced editor. The env-merge block above is skipped because
@@ -935,11 +628,8 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
         } else {
             None
         };
-        // Parsed scalar settings backing the Cursor panel's structured controls
-        // (approval mode / sandbox / permission rules); an absent config file
-        // still yields defaults so the panel renders its editors.
-        // The `/model` picker ids kept for an unbound Claude panel; a bound
-        // provider's own are in its model JSON, which the page already has.
+        // The `/model` picker ids of Claude Code's own settings; a provider
+        // source's are in its model JSON.
         let claude_model_picker = if agent_type == AgentType::ClaudeCode {
             crate::db::service::app_metadata_service::get_value(
                 &db.conn,
@@ -952,6 +642,9 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
         } else {
             None
         };
+        // Parsed scalar settings backing the Cursor panel's structured controls
+        // (approval mode / sandbox / permission rules); an absent config file
+        // still yields defaults so the panel renders its editors.
         let cursor_settings = if agent_type == AgentType::Cursor {
             Some(parse_cursor_settings(
                 cursor_cli_config_json.as_deref().unwrap_or(""),
@@ -989,32 +682,25 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
             enabled: setting.map(|m| m.enabled).unwrap_or(true),
             sort_order,
             installed_version: local_installed_version,
-            host_tools_agent_mode: !crate::acp::host_tools_policy::HostToolsPolicy::from_env(&env)
-                .hosts_channels(),
-            env,
+            host_tools_agent_mode: !crate::acp::host_tools_policy::HostToolsPolicy::from_env(
+                &launch_env,
+            )
+            .hosts_channels(),
+            env: overlay,
             config_json,
-            config_file_path: agent_local_config_path(agent_type, &overlay)
-                .map(|path| path.display().to_string()),
+            config_file_path,
             system_instructions_file_path,
             system_instructions_content,
             codex_auth_json,
             codex_config_toml,
             codex_sandbox_settings,
             codex_model_catalog,
-            cline_secrets_json,
             hermes_config_yaml,
             grok_config_toml,
             grok_settings,
             cursor_cli_config_json,
             cursor_settings,
             claude_model_picker,
-            model_provider_id: setting.and_then(|m| m.model_provider_id),
-            model_provider_protocol: setting.and_then(|m| {
-                m.model_provider_protocol
-                    .as_deref()
-                    .and_then(crate::models::model_provider::ProviderProtocol::parse)
-            }),
-            model_provider_model: setting.and_then(|m| m.model_provider_model.clone()),
             icon_url: agent_type
                 .custom_id()
                 .and_then(custom_registry::icon_for)
@@ -1039,7 +725,30 @@ pub async fn acp_list_agents_core(db: &AppDatabase) -> Result<Vec<AcpAgentInfo>,
             .cmp(&b.sort_order)
             .then_with(|| a.name.cmp(&b.name))
     });
-    Ok(agents)
+    Ok(agents.into_iter().map(without_keys).collect())
+}
+
+/// `agent` as it leaves the backend: every key in it masked.
+pub(super) fn without_keys(agent: AcpAgentInfo) -> AcpAgentInfo {
+    let text = |raw: Option<String>| raw.as_deref().map(mask_text);
+    AcpAgentInfo {
+        env: mask_env(&agent.env),
+        config_json: if agent.agent_type == AgentType::KimiCode {
+            agent.config_json.as_deref().map(mask_kimi_projection)
+        } else {
+            text(agent.config_json)
+        },
+        codex_auth_json: text(agent.codex_auth_json),
+        codex_config_toml: text(agent.codex_config_toml),
+        hermes_config_yaml: text(agent.hermes_config_yaml),
+        grok_config_toml: text(agent.grok_config_toml),
+        grok_settings: agent.grok_settings.map(|settings| GrokSettings {
+            custom_api_key: settings.custom_api_key.as_deref().map(mask),
+            ..settings
+        }),
+        cursor_cli_config_json: text(agent.cursor_cli_config_json),
+        ..agent
+    }
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -1050,305 +759,31 @@ pub async fn acp_list_agents(
     acp_list_agents_core(&db).await
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn acp_update_agent_preferences_core(
-    agent_type: AgentType,
-    enabled: bool,
-    env: BTreeMap<String, String>,
-    config_json: Option<String>,
-    codex_auth_json: Option<String>,
-    codex_config_toml: Option<String>,
-    db: &AppDatabase,
-    emitter: &EventEmitter,
-) -> Result<(), AcpError> {
-    let default = agent_setting_service::AgentDefaultInput {
-        agent_type,
-        registry_id: registry::registry_id_for(agent_type).to_string(),
-        default_sort_order: i32::MAX / 2,
-    };
-
-    agent_setting_service::ensure_defaults(&db.conn, &[default])
-        .await
-        .map_err(|e| AcpError::protocol(e.to_string()))?;
-
-    let env_json = serialize_env_map(&env)?;
-    let config_json = config_json.and_then(|raw| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_string())
-        }
-    });
-    // OpenCode's file may carry comments and trailing commas; its own branch
-    // below validates it the way OpenCode parses it.
-    if let Some(raw) = config_json
-        .as_deref()
-        .filter(|_| agent_type != AgentType::OpenCode)
-    {
-        let parsed = serde_json::from_str::<serde_json::Value>(raw)
-            .map_err(|e| AcpError::protocol(format!("invalid config_json: {e}")))?;
-        if !parsed.is_object() {
-            return Err(AcpError::protocol(
-                "invalid config_json: root must be a JSON object",
-            ));
-        }
-    }
-
-    // Preferences are not a binding: the model provider column is left alone
-    // (binding and unbinding go through `acp_update_agent_env_core`).
-    agent_setting_service::update_preferences(&db.conn, agent_type, enabled, env_json)
-        .await
-        .map_err(|e| AcpError::protocol(e.to_string()))?;
-
-    if agent_type == AgentType::Codex {
-        // Through the coordinator like every codex write, so the keys codeg
-        // manages are recomputed rather than taken from the submitted text.
-        if codex_auth_json.is_some() || codex_config_toml.is_some() {
-            let change = crate::commands::codex_catalog::CodexUserChange {
-                panel_intent: None,
-                toml_base: codex_config_toml,
-                toml_baseline: None,
-                sandbox: None,
-                auth_text: codex_auth_json,
-                fetch: crate::acp::codex_catalog_commit::FetchPolicy::IfNeeded,
-            };
-            // Into the home of the env just saved, which the next launch uses.
-            commit_codex_change(db, &env, &change).await?;
-        }
-        emit_acp_agents_updated(emitter, "preferences_updated", Some(agent_type));
-        return Ok(());
-    }
-
-    if agent_type == AgentType::OpenCode {
-        if let Some(raw) = config_json.as_deref() {
-            persist_opencode_config_text(&env, raw)?;
-        }
-        emit_acp_agents_updated(emitter, "preferences_updated", Some(agent_type));
-        return Ok(());
-    }
-
-    if agent_type == AgentType::Cline {
-        if let Some(raw) = config_json.as_deref() {
-            persist_cline_local_config(&env, Some(raw))?;
-        }
-        emit_acp_agents_updated(emitter, "preferences_updated", Some(agent_type));
-        return Ok(());
-    }
-
-    let mut local_patch_value = config_json
-        .as_deref()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .filter(|value| value.is_object())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if !env.is_empty() {
-        let env_json_value =
-            serde_json::to_value(&env).map_err(|e| AcpError::protocol(e.to_string()))?;
-        if let Some(obj) = local_patch_value.as_object_mut() {
-            obj.insert("env".to_string(), env_json_value);
-        }
-    }
-    let local_patch_json = serde_json::to_string(&local_patch_value)
-        .map_err(|e| AcpError::protocol(format!("serialize local patch failed: {e}")))?;
-    persist_agent_local_config_json(agent_type, &env, Some(local_patch_json.as_str()))?;
-    emit_acp_agents_updated(emitter, "preferences_updated", Some(agent_type));
-    Ok(())
-}
-
-#[cfg(feature = "tauri-runtime")]
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-#[allow(clippy::too_many_arguments)]
-pub async fn acp_update_agent_preferences(
-    agent_type: AgentType,
-    enabled: bool,
-    env: BTreeMap<String, String>,
-    config_json: Option<String>,
-    codex_auth_json: Option<String>,
-    codex_config_toml: Option<String>,
-    manager: State<'_, ConnectionManager>,
-    db: State<'_, AppDatabase>,
-    app: tauri::AppHandle,
-) -> Result<usize, AcpError> {
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map(|p| crate::paths::resolve_effective_data_dir(&p))
-        .unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let emitter = EventEmitter::from_app(&app);
-    acp_update_agent_preferences_and_refresh(
-        agent_type,
-        enabled,
-        env,
-        config_json,
-        codex_auth_json,
-        codex_config_toml,
-        &db,
-        &manager,
-        &app_data_dir,
-        &emitter,
-    )
-    .await
-}
-
-/// What a settings save asks to bind: the provider, the format to talk to it
-/// in (the agent's first one the provider serves, when omitted), and the
-/// agent's own model value for it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderBindingRequest {
-    pub provider_id: i32,
-    #[serde(default)]
-    pub protocol: Option<crate::models::model_provider::ProviderProtocol>,
-    #[serde(default)]
-    pub model: Option<String>,
-}
-
-impl ProviderBindingRequest {
-    /// The request the flat command arguments make.
-    pub fn from_args(
-        provider_id: Option<i32>,
-        protocol: Option<crate::models::model_provider::ProviderProtocol>,
-        model: Option<String>,
-    ) -> Option<Self> {
-        provider_id.map(|provider_id| Self {
-            provider_id,
-            protocol,
-            model,
-        })
-    }
-}
-
+/// Save an agent's env and whether it is offered. The env is the agent's own,
+/// passed to whatever source a session runs on; a source's address and key
+/// are on the source.
 pub async fn acp_update_agent_env_core(
     agent_type: AgentType,
     enabled: bool,
     env: BTreeMap<String, String>,
-    binding: Option<ProviderBindingRequest>,
     db: &AppDatabase,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
-    use crate::acp::provider_binding;
-
     let default = agent_setting_service::AgentDefaultInput {
         agent_type,
         registry_id: registry::registry_id_for(agent_type).to_string(),
         default_sort_order: i32::MAX / 2,
     };
-
     agent_setting_service::ensure_defaults(&db.conn, &[default])
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;
 
-    // If a provider is bound, the binding's model value is authoritative: each
-    // relevant env key is set when it has a value and cleared (removed) when
-    // empty. Codex's own files follow the binding below.
-    let mut merged_env = env;
-    // When a Claude provider is bound, capture the inputs to also rewrite the
-    // on-disk config.env below. Claude's model fields live in config.env, which
-    // the runtime overlays OVER db env_json (see `build_runtime_env_from_setting`),
-    // so clearing a key from db env alone is not enough — a stale value left in
-    // `~/.claude/settings.json` (e.g. ANTHROPIC_CUSTOM_MODEL_OPTION) would win at
-    // launch. Binding must therefore be authoritative on disk too, matching the
-    // provider-edit cascade.
-    let mut claude_local_cascade: Option<(String, String, BTreeMap<String, Option<String>>)> = None;
-    let mut columns = agent_setting_service::ProviderBindingColumns::none();
-    if let Some(request) = binding {
-        let pid = request.provider_id;
-        // An agent that only talks to its own service, or keeps its providers
-        // in its own configuration (MiniMax Code, OpenCode), takes none.
-        if !provider_binding::accepts_provider(agent_type) {
-            return Err(AcpError::protocol(format!(
-                "{agent_type} uses its own provider configuration; model provider {pid} cannot be bound to it"
-            )));
-        }
-        let provider = crate::db::service::model_provider_service::get_by_id(&db.conn, pid)
-            .await
-            .map_err(|e| AcpError::protocol(e.to_string()))?
-            .ok_or_else(|| AcpError::protocol(format!("model provider not found: {pid}")))?;
-
-        // The format must be one this agent talks and the provider serves;
-        // the model value is in this agent's own format.
-        let protocol = match request.protocol {
-            Some(protocol) => protocol,
-            None => provider_binding::default_protocol(agent_type, &provider).ok_or_else(|| {
-                AcpError::protocol(format!(
-                    "model provider {pid} serves no API format {agent_type} can use"
-                ))
-            })?,
-        };
-        if !provider_binding::binding_protocols(agent_type).contains(&protocol) {
-            return Err(AcpError::protocol(format!(
-                "{agent_type} cannot talk {protocol} to model provider {pid}"
-            )));
-        }
-        let Some(base_url) = crate::models::model_provider::endpoint_url(&provider, protocol)
-        else {
-            return Err(AcpError::protocol(format!(
-                "model provider {pid} has no {protocol} endpoint"
-            )));
-        };
-        let model = request
-            .model
-            .map(|m| m.trim().to_string())
-            .filter(|m| !m.is_empty());
-        crate::commands::model_provider::validate_model(&agent_type.as_wire(), model.as_deref())
-            .map_err(|e| AcpError::protocol(e.message))?;
-
-        let model_env = parse_provider_model(agent_type, model.as_deref());
-        for (k, v) in &model_env {
-            match v {
-                Some(value) => {
-                    merged_env.insert(k.clone(), value.clone());
-                }
-                None => {
-                    merged_env.remove(k);
-                }
-            }
-        }
-        // Codex's files follow the binding through the commit coordinator
-        // below; Gemini's analogous config.env gap is pre-existing and out of
-        // scope here. Only Claude needs the local-config cascade on bind.
-        if agent_type == AgentType::ClaudeCode {
-            claude_local_cascade = Some((base_url, provider.api_key.clone(), model_env));
-        }
-        columns = agent_setting_service::ProviderBindingColumns {
-            provider_id: Some(pid),
-            protocol: Some(protocol.as_str().to_string()),
-            model,
-        };
-    }
-    let bound = columns.provider_id.is_some();
-
-    let patch = agent_setting_service::AgentSettingsUpdate {
-        enabled,
-        env_json: serialize_env_map(&merged_env)?,
-        binding: columns,
-    };
-    agent_setting_service::update(&db.conn, agent_type, patch)
+    let stored = agent_env_overlay_from_db(db, agent_type).await?;
+    let env = unmask_env(&env, &stored).map_err(|e| AcpError::protocol(e.message))?;
+    let env_json = serialize_env_map(&env)?;
+    agent_setting_service::update_preferences(&db.conn, agent_type, enabled, env_json)
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?;
-
-    // Authoritatively rewrite the local config.env so a stale model key (e.g. the
-    // custom model option) cannot survive a bind/rebind via any save path. `None`
-    // entries become JSON-null and are removed by `merge_json_values`.
-    if let Some((api_url, api_key, model_env)) = claude_local_cascade {
-        if let Err(e) =
-            cascade_update_agent_config(agent_type, &merged_env, &api_url, &api_key, &model_env)
-        {
-            eprintln!(
-                "[acp_update_agent_env] cascade_update_agent_config({agent_type}) failed: {e}"
-            );
-        }
-    }
-
-    // Codex bound to a provider: its endpoint, key and model list reach
-    // codex's files, the list fetched from the provider when it is the
-    // source. Unbinding leaves them to the panel save that follows.
-    if agent_type == AgentType::Codex && bound {
-        let change = crate::commands::codex_catalog::CodexUserChange::reapply(
-            crate::acp::codex_catalog_commit::FetchPolicy::IfNeeded,
-        );
-        commit_codex_change(db, &merged_env, &change).await?;
-    }
 
     emit_acp_agents_updated(emitter, "env_updated", Some(agent_type));
     Ok(())
@@ -1356,14 +791,10 @@ pub async fn acp_update_agent_env_core(
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
-#[allow(clippy::too_many_arguments)]
 pub async fn acp_update_agent_env(
     agent_type: AgentType,
     enabled: bool,
     env: BTreeMap<String, String>,
-    model_provider_id: Option<i32>,
-    model_provider_protocol: Option<crate::models::model_provider::ProviderProtocol>,
-    model_provider_model: Option<String>,
     manager: State<'_, ConnectionManager>,
     db: State<'_, AppDatabase>,
     app: tauri::AppHandle,
@@ -1378,17 +809,55 @@ pub async fn acp_update_agent_env(
         agent_type,
         enabled,
         env,
-        ProviderBindingRequest::from_args(
-            model_provider_id,
-            model_provider_protocol,
-            model_provider_model,
-        ),
         &db,
         &manager,
         &app_data_dir,
         &emitter,
     )
     .await
+}
+
+/// The key of `agent_type`'s own settings that its page has as `masked`: in
+/// its env, or in the config files the page shows. `None` when there is none,
+/// or more than one it could be.
+#[codeg_macros::boxed_async]
+pub async fn own_key_shown_as(
+    agent_type: AgentType,
+    masked: &str,
+    db: &AppDatabase,
+) -> Result<Option<String>, AcpError> {
+    let mut env = agent_env_overlay_from_db(db, agent_type).await?;
+    let texts = match agent_type {
+        AgentType::Codex => vec![
+            load_codex_auth_json_raw(&env),
+            load_codex_config_toml_raw(&env),
+        ],
+        AgentType::Grok => vec![load_grok_config_toml_raw(&env)],
+        AgentType::Cursor => vec![load_cursor_cli_config_raw(&env)],
+        AgentType::KimiCode => vec![
+            kimi_code_config_toml_path(&env).and_then(|path| fs::read_to_string(path).ok()),
+        ],
+        AgentType::Hermes => {
+            if let Ok(raw) = fs::read_to_string(hermes_env_path()) {
+                env.extend(parse_env_file(&raw));
+            }
+            vec![fs::read_to_string(hermes_config_yaml_path()).ok()]
+        }
+        _ => vec![load_agent_local_config_json(agent_type, &env)],
+    };
+    let texts: Vec<String> = texts.into_iter().flatten().collect();
+    Ok(secret_shown_as(masked, &env, &texts))
+}
+
+/// A config text as it is to be written: its masks are the secrets of
+/// `stored`, the text the page was shown.
+pub(super) fn unmask_config(
+    text: Option<String>,
+    stored: impl FnOnce() -> Option<String>,
+) -> Result<Option<String>, AcpError> {
+    text.map(|text| unmask_text(&text, &stored().unwrap_or_default()))
+        .transpose()
+        .map_err(|e: AppCommandError| AcpError::protocol(e.message))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1434,6 +903,9 @@ pub async fn acp_update_agent_config_core(
 
     // Every file below is the one the agent this env launches reads.
     let agent_env = agent_env_overlay_from_db(db, agent_type).await?;
+    let config_json = unmask_config(config_json, || {
+        load_agent_local_config_json(agent_type, &agent_env)
+    })?;
 
     if let Some(instructions) = system_instructions_content.as_deref() {
         persist_agent_system_instructions(
@@ -1444,7 +916,7 @@ pub async fn acp_update_agent_config_core(
         )?;
         // The instructions panel saves on its own: nothing else was sent, so
         // no native config file may be touched — the generic tail below would
-        // re-serialize the agent's settings file (and reset it to `{}` when it
+        // re-serialize the agent's settings file (and refuse the save when it
         // does not parse).
         if config_json.is_none()
             && codex_auth_json.is_none()
@@ -1464,8 +936,8 @@ pub async fn acp_update_agent_config_core(
     if agent_type == AgentType::Codex {
         // Every write to codex's files goes through the commit coordinator,
         // which owns the keys codeg manages (`model_catalog_json`, and root
-        // `model` while it publishes a catalog) and, with a provider bound,
-        // the endpoint and key. The advanced raw editor sends the whole file,
+        // `model` while it publishes a catalog). The advanced raw editor sends
+        // the whole file,
         // checked against the text it was loaded from (`…_baseline`) so a
         // hand edit of a managed key is refused rather than lost; the sandbox
         // / approval controls send only a patch, applied to the file on disk.
@@ -1476,13 +948,19 @@ pub async fn acp_update_agent_config_core(
         {
             let change = crate::commands::codex_catalog::CodexUserChange {
                 panel_intent: codex_model_catalog,
-                toml_base: codex_config_toml,
-                toml_baseline: codex_config_toml_baseline,
+                toml_base: unmask_config(codex_config_toml, || {
+                    load_codex_config_toml_raw(&agent_env)
+                })?,
+                toml_baseline: unmask_config(codex_config_toml_baseline, || {
+                    load_codex_config_toml_raw(&agent_env)
+                })?,
                 sandbox: codex_sandbox,
-                auth_text: codex_auth_json,
+                auth_text: unmask_config(codex_auth_json, || {
+                    load_codex_auth_json_raw(&agent_env)
+                })?,
                 fetch: crate::acp::codex_catalog_commit::FetchPolicy::IfNeeded,
             };
-            commit_codex_change(db, &agent_env, &change).await?;
+            commit_codex_change(&agent_env, &change).await?;
         }
         emit_acp_agents_updated(emitter, "config_updated", Some(agent_type));
         return Ok(());
@@ -1500,12 +978,21 @@ pub async fn acp_update_agent_config_core(
         if grok_config_toml.is_some() || grok_structured.is_some() {
             // From the read to the write: `[mcp_servers]` lives in this file.
             let _mcp_lock = mcp_write_lock()?;
-            let base = match grok_config_toml {
+            let shown = || load_grok_config_toml_raw(&agent_env);
+            let base = match unmask_config(grok_config_toml, shown)? {
                 Some(text) => text,
                 None => read_grok_config_or_empty(&agent_env)?,
             };
-            let merged = match &grok_structured {
-                Some(settings) => apply_grok_structured_config(&base, settings)?,
+            let merged = match grok_structured {
+                Some(mut settings) => {
+                    if let Some(key) = &settings.custom_api_key {
+                        let stored = parse_grok_settings(&base).custom_api_key;
+                        let key = unmask("The API key", key, stored.as_deref())
+                            .map_err(|e| AcpError::protocol(e.message))?;
+                        settings.custom_api_key = Some(key);
+                    }
+                    apply_grok_structured_config(&base, &settings)?
+                }
                 None => base,
             };
             persist_grok_native_config_files(&agent_env, Some(&merged))?;
@@ -1521,9 +1008,10 @@ pub async fn acp_update_agent_config_core(
         // a stale in-memory snapshot can't drop keys written by the CLI's own
         // `/config` UI since the panel opened.
         if cursor_cli_config_json.is_some() || cursor_structured.is_some() {
-            let base = match cursor_cli_config_json {
+            let shown = || load_cursor_cli_config_raw(&agent_env);
+            let base = match unmask_config(cursor_cli_config_json, shown)? {
                 Some(text) => text,
-                None => load_cursor_cli_config_raw(&agent_env).unwrap_or_default(),
+                None => cursor_cli_config_to_change(&agent_env)?,
             };
             let merged = match &cursor_structured {
                 Some(patch) => apply_cursor_structured_config(&base, patch)?,
@@ -1592,9 +1080,8 @@ pub async fn acp_update_agent_config_core(
     Ok(())
 }
 
-/// `acp_update_agent_config_core` (native config file write) followed by a
-/// staleness refresh. Shared by the Tauri command and the web handler; returns
-/// the count of running sessions left on stale config.
+/// `acp_update_agent_config_core` (native config file write), then
+/// [`own_settings_saved`]. Shared by the Tauri command and the web handler.
 #[allow(clippy::too_many_arguments)]
 #[codeg_macros::boxed_async]
 pub async fn acp_update_agent_config_and_refresh(
@@ -1634,7 +1121,7 @@ pub async fn acp_update_agent_config_and_refresh(
         emitter,
     )
     .await?;
-    Ok(refresh_config_staleness(manager, db, data_dir, &[agent_type], ConfigStaleKind::AgentConfig).await)
+    Ok(own_settings_saved(agent_type, db, manager, data_dir, emitter).await)
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -1686,7 +1173,7 @@ pub async fn acp_update_agent_config(
     .await
 }
 
-/// Keep the `/model` picker ids of an unbound Claude agent. Desktop command;
+/// Keep the `/model` picker ids of Claude Code's own settings. Desktop command;
 /// the web handler calls `acp_update_claude_model_picker_core` directly.
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]

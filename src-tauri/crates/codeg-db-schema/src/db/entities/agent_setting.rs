@@ -11,6 +11,8 @@ pub struct Model {
     pub sort_order: i32,
     pub installed_version: Option<String>,
     pub env_json: Option<String>,
+    /// The provider binding of before sources: read once, by
+    /// `source_conversion`, and cleared.
     pub model_provider_id: Option<i32>,
     /// The format the bound provider is spoken to in (`ProviderProtocol`).
     pub model_provider_protocol: Option<String>,
@@ -19,13 +21,9 @@ pub struct Model {
     pub model_provider_model: Option<String>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
-    /// The default instance's "Use as a backup account" (DESIGN §5C); an
-    /// added instance has its own on `agent_instance`.
-    pub use_as_backup: bool,
-    /// The default instance's place in its kind's Accounts list (and backup
-    /// order), in one sequence with `agent_instance.backup_order`. Not
-    /// `sort_order`, which places the agent among the agents.
-    pub backup_order: i32,
+    /// JSON `SourcePolicy`: how a source is picked for new sessions, when one
+    /// stops working, and for background work. `None` = the defaults.
+    pub source_policy_json: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

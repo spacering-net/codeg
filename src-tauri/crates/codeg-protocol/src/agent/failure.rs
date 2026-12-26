@@ -30,7 +30,7 @@ pub struct Failure {
     pub limit: Option<LimitHit>,
     /// The instance can't continue this native history (Codex
     /// `invalid_encrypted_content`, a Pi signature error): the first turn after
-    /// a move reads this to fall back to `FreshWithHandoff` (§5B step 6). Never
+    /// a move reads this to carry the history one level lower. Never
     /// set for auth, limit, cancel, busy-writer or storage errors.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub history_incompatible: bool,
@@ -64,8 +64,7 @@ impl fmt::Display for Failure {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum FailureClass {
-    /// Plan quota or credits exhausted; carries a [`LimitHit`]. The only class
-    /// LimitRelay acts on.
+    /// Plan quota or credits exhausted; carries a [`LimitHit`].
     UsageLimit,
     /// Throttled, not exhausted.
     RateLimited,

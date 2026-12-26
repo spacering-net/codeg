@@ -19,7 +19,7 @@ import {
   readinessStatus,
   type ReadinessStatus,
 } from "@/components/agents/readiness-row"
-import { useAgentInstanceChoices } from "@/components/agents/instance-picker"
+import { useSourceChoices } from "@/components/agents/source-picker"
 import { NoticeLine } from "@/components/chat/composer/composer-notice"
 import { Button } from "@/components/ui/button"
 import { useAcpActions } from "@/contexts/acp-connections-context"
@@ -40,7 +40,16 @@ type Format = ReturnType<typeof useFormatter>
 
 const COPIED_RESET_MS = 2000
 
-/** An account's state in the words its readiness row uses. */
+/** The program itself isn't there, or not in a version Codeg can run. */
+const AGENT_MISSING: readonly ReadinessStatus[] = [
+  "not_installed",
+  "installing",
+  "install_failed",
+  "too_old",
+  "needs_runtime",
+]
+
+/** A source's state in the words its readiness row uses. */
 function statusLabel(
   t: ReadinessT,
   format: Format,
@@ -106,7 +115,7 @@ function fixLabel(t: ReadinessT, fix: ReadinessFix | undefined): string | null {
   }
 }
 
-/** The readiness of the account a composer is set to, when it can't start:
+/** The readiness of the source a composer is set to, when it can't start:
  *  one line in its readiness row's words, with the action that fixes it. */
 export function ComposerReadinessLine({
   snapshot,
@@ -121,7 +130,7 @@ export function ComposerReadinessLine({
   busy?: boolean
   error?: string | null
   onFix: (fix: ReadinessFix) => void
-  /** Opens the guided setup at this account. */
+  /** Opens the guided setup at this source. */
   onSetUp: () => void
 }) {
   const t = useTranslations("AgentReadiness")
@@ -204,7 +213,7 @@ export function ComposerTrustLine({
 }
 
 export interface UseComposerReadinessOptions {
-  /** The account the composer is set to; `null` for none (no agent on). */
+  /** The source the composer is set to; `null` for none (no agent on). */
   instance: AgentInstanceId | null
   agentType: AgentType
   /** Read while the surface is the one in use. */
@@ -214,7 +223,7 @@ export interface UseComposerReadinessOptions {
   /** The new-conversation screen, where the agent guide may already show
    *  every agent's row. */
   welcome: boolean
-  /** The account became ready while this was up: connect to it. */
+  /** The source became ready while this was up: connect to it. */
   onReady: () => void
 }
 
@@ -224,13 +233,18 @@ export interface ComposerReadiness {
   /** The fixes' dialogs. Rendered once by the surface, outside the composer:
    *  one stays open whatever becomes of the line. */
   dialogs: ReactNode
-  /** The account can't start as it is. */
+  /** The source can't start as it is. */
   blocked: boolean
+  /** It can't because the agent itself has to be set up first. */
+  agentMissing: boolean
+  /** The agent guide on the same screen lists every agent already, with what
+   *  each one needs. */
+  guided: boolean
   /** Its models are listed only once signed in, which this opens. */
   signInForModels: (() => void) | undefined
 }
 
-/** Why the composer's account can't run, told and fixed in place. */
+/** Why the composer's source can't run, told and fixed in place. */
 export function useComposerReadiness({
   instance,
   agentType,
@@ -243,12 +257,12 @@ export function useComposerReadiness({
   const { fix, busy, errors, snapshots, dialogs } = setup
   const snapshot =
     snapshots?.find((candidate) => candidate.instance === instance) ?? null
-  const choices = useAgentInstanceChoices(agentType, instance)
+  const choices = useSourceChoices(agentType, instance)
   const held = choices.shown
     ? choices.options.find((choice) => choice.id === choices.selected)
     : undefined
   const name =
-    held && !held.isDefault && !held.removed
+    held && !held.removed
       ? `${getAgentLabel(agentType)} · ${held.name}`
       : getAgentLabel(agentType)
 
@@ -278,13 +292,15 @@ export function useComposerReadiness({
   // `checking` passes on its own and settles into one of the others.
   const blocked =
     snapshot !== null && !ready && !answering && status !== "checking"
+  const agentMissing =
+    blocked && status !== null && AGENT_MISSING.includes(status)
 
   const onReadyRef = useRef(onReady)
   useEffect(() => {
     onReadyRef.current = onReady
   }, [onReady])
-  // The account last seen unable to start, so only its own recovery counts:
-  // not a switch to an account that is ready already.
+  // The source last seen unable to start, so only its own recovery counts:
+  // not a switch to one that is ready already.
   const blockedRef = useRef<AgentInstanceId | null>(null)
   useEffect(() => {
     if (blocked) {
@@ -329,6 +345,8 @@ export function useComposerReadiness({
     notice,
     dialogs,
     blocked,
+    agentMissing,
+    guided: guideShown,
     signInForModels: signedOut ? signIn : undefined,
   }
 }

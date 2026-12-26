@@ -30,8 +30,10 @@ vi.mock("@/hooks/use-acp-agents", () => ({
     refresh: () => {},
   }),
 }))
-const accounts = vi.hoisted(() => ({ listAgentInstances: vi.fn() }))
-vi.mock("@/lib/api/agent-instances", () => accounts)
+vi.mock("@/lib/api/sources", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/sources")>()),
+  listSources: vi.fn(),
+}))
 
 vi.mock("sonner", () => ({
   toast: {
@@ -50,7 +52,10 @@ vi.mock("@/lib/platform", () => ({
   onTransportReconnect: vi.fn(() => () => {}),
 }))
 
-import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
+import {
+  testSource,
+  testSources,
+} from "@/components/agents/source-picker/test-fixtures"
 import { DelegationSettingsSection } from "./delegation-settings"
 import enMessages from "@/i18n/messages/en.json"
 import {
@@ -59,7 +64,9 @@ import {
   setDelegationSettings,
   type DelegationSettings,
 } from "@/lib/api"
+import { listSources } from "@/lib/api/sources"
 import type { AcpAgentInfo } from "@/lib/types"
+import { resetSourcesForTest } from "@/stores/sources-store"
 
 const mockGetDelegationSettings = vi.mocked(getDelegationSettings)
 const mockSetDelegationSettings = vi.mocked(setDelegationSettings)
@@ -117,8 +124,8 @@ function settings(
 beforeEach(() => {
   delegationHandler = undefined
   registry.agents = []
-  resetAgentInstancesForTest()
-  accounts.listAgentInstances.mockReset().mockResolvedValue([])
+  resetSourcesForTest()
+  vi.mocked(listSources).mockReset().mockResolvedValue([])
   mockGetDelegationSettings.mockReset()
   mockSetDelegationSettings.mockReset()
   mockAcpListAgents.mockReset()
@@ -483,11 +490,13 @@ describe("DelegationSettingsSection — tabs and the saved record", () => {
     expect(dotOn(/^General/)).toBeNull()
   })
 
-  it("saves the account a sub-agent runs on, the default one by its bare agent", async () => {
+  it("saves the source a sub-agent runs on", async () => {
     registry.agents = [{ agent_type: "codex", enabled: true, available: true }]
-    accounts.listAgentInstances.mockResolvedValue([
-      { id: "codex", name: "Codex", enabled: true },
-      { id: "codex@work", name: "Work", enabled: true },
+    vi.mocked(listSources).mockResolvedValue([
+      testSources("codex", [
+        testSource("codex"),
+        testSource("codex@work", "Work"),
+      ]),
     ])
     mockGetDelegationSettings.mockResolvedValue(
       settings({
@@ -505,13 +514,15 @@ describe("DelegationSettingsSection — tabs and the saved record", () => {
     renderWithIntl()
     await loaded()
     await user.click(screen.getByRole("tab", { name: /^Agent defaults/ }))
-    const account = await screen.findByRole("combobox", { name: "Account" })
-    expect(account).toHaveTextContent("Work")
+    const source = await screen.findByRole("combobox", { name: "Connection" })
+    expect(source).toHaveTextContent("Work")
     expect(dotOn(/^Agent defaults/)).toBeNull()
 
-    await user.click(account)
-    await user.click(await screen.findByRole("option", { name: /Codex/ }))
-    // The account alone is a change to save.
+    await user.click(source)
+    await user.click(
+      await screen.findByRole("option", { name: "Its own settings" })
+    )
+    // The source alone is a change to save.
     expect(dotOn(/^Agent defaults/)).not.toBeNull()
     await user.click(screen.getByRole("button", { name: "Save" }))
     await waitFor(() =>

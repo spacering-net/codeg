@@ -23,6 +23,10 @@
 //! answered here, but for `/compact`, which is RPC `compact`, run as the
 //! prompt's turn, prompts held until it ends.
 //!
+//! A launch for a source that is one provider runs on that one alone
+//! ([`source`]): Codeg's extension hides the others, and the driver refuses
+//! a session whose model isn't the provider's.
+//!
 //! Capabilities: the catalog's. Codeg's MCP servers reach Pi through the
 //! Codeg extension, loaded with `-e` ([`extension`]); Pi's extension
 //! dialogs (`extension_ui_request`) are requests ([`requests`]), answered
@@ -37,6 +41,7 @@ pub mod limits;
 pub mod requests;
 pub mod scope;
 pub mod session;
+pub mod source;
 pub mod transport;
 pub mod trust;
 pub mod turn;
@@ -66,6 +71,7 @@ use self::items::Projector;
 use self::requests::{Dialogs, Incoming};
 use self::scope::ModelRow;
 use self::session::{Mismatch, ModelRef, OpenedState, Start};
+use self::source::Limit;
 use self::transport::{
     ExitReport, Inbound, Queued, Response, StderrNotice, Transport, TransportError,
 };
@@ -75,8 +81,8 @@ use crate::driver::process::LaunchSpec;
 use crate::driver::shell::SessionTarget;
 use crate::driver::{
     AgentDriver, Compacting, Dispatch, DispatchUpdate, DriverContext, DriverError, DriverFactory,
-    Fence, Forked, Forking, Initialized, OpenSession, ResumeSession, Rewinding, SessionOpened,
-    Steering, StopVerdict, TurnEnd, TurnRef,
+    Fence, Forked, Forking, Initialized, McpServer, OpenSession, ResumeSession, Rewinding,
+    SessionOpened, Steering, StopVerdict, TurnEnd, TurnRef,
 };
 use crate::drivers::error_output;
 use crate::drivers::unknown::Unknowns;
@@ -294,6 +300,8 @@ struct State {
     models: Vec<Value>,
     /// The scope of the models offered ([`scope::enabled_models`]).
     enabled_models: Option<Vec<String>>,
+    /// The one provider the launch may use.
+    limit: Option<Limit>,
     /// `get_available_thinking_levels`' levels.
     levels: Vec<String>,
 }
@@ -683,23 +691,25 @@ impl PiDriver {
             &open.trust,
             open.instructions.as_deref(),
         );
+        let limit = Limit::of(&self.launch);
         if let Some(one_shot) = &open.one_shot {
-            // No server to register, so no use for the Codeg extension.
             spec.args.extend(session::one_shot_args(one_shot));
+            // No server to register, so only a limited launch has a use for
+            // the Codeg extension.
+            if limit.is_some() {
+                self.load_extension(&mut spec, &[]).await?;
+            }
         } else {
             // The Codeg extension and the servers it registers: every process
             // that runs the session (a pi-acp-era one too) loads it.
-            let root = self.extension_root.clone();
-            let written = tokio::task::spawn_blocking(move || extension::ensure(&root))
-                .await
-                .unwrap_or_else(|error| Err(std::io::Error::other(error.to_string())));
-            let file = written.map_err(|error| {
-                DriverError::failed(limits::transport_failure(format!(
-                    "could not write codeg's pi extension under {}: {error}",
-                    self.extension_root.display()
-                )))
-            })?;
-            extension::apply(&mut spec, &file, &open.mcp_servers);
+            self.load_extension(&mut spec, &open.mcp_servers).await?;
+        }
+        let starts_on = limit
+            .as_ref()
+            .and_then(|limit| limit.starts_on(plan_model.as_ref()));
+        if let Some(model) = starts_on {
+            spec.args
+                .extend([source::MODEL_FLAG.to_owned(), model.to_string()]);
         }
         let (transport, mut inbound) = self.spawner.spawn(&spec).map_err(|error| {
             DriverError::failed(limits::transport_failure(format!(
@@ -734,15 +744,32 @@ impl PiDriver {
                     failure.native_code = Some(SessionTarget::NOT_FOUND.to_owned());
                     return Err(DriverError::failed(failure));
                 }
+                if let Some(limit) = limit.filter(|_| why.contains(source::NO_SUCH_MODEL)) {
+                    // Pi doesn't know the provider the source runs on.
+                    tracing::warn!(
+                        target: "codeg_lib::drivers::pi",
+                        instance = %self.launch.instance,
+                        %why,
+                        "pi has no model of the source's provider"
+                    );
+                    return Err(DriverError::failed(limit.refusal()));
+                }
                 return Err(DriverError::failed(limits::transport_failure(format!(
                     "pi did not start: {why}"
                 ))));
             }
         };
         let mut opened = OpenedState::of(&state);
-        let plan = plan_model.as_ref();
-        let settled =
-            settle_opened(&transport, &mut opened, &start, plan, require_model, &open).await;
+        let settled = settle_opened(
+            &transport,
+            &mut opened,
+            &start,
+            plan_model.as_ref(),
+            require_model,
+            limit.as_ref(),
+            &open,
+        )
+        .await;
         match settled {
             Ok(initial_options) => {
                 self.start_session(
@@ -762,6 +789,27 @@ impl PiDriver {
                 Err(error)
             }
         }
+    }
+
+    /// Load Codeg's extension in the process `spec` is for, with the
+    /// `servers` it registers.
+    async fn load_extension(
+        &self,
+        spec: &mut LaunchSpec,
+        servers: &[McpServer],
+    ) -> Result<(), DriverError> {
+        let root = self.extension_root.clone();
+        let written = tokio::task::spawn_blocking(move || extension::ensure(&root))
+            .await
+            .unwrap_or_else(|error| Err(std::io::Error::other(error.to_string())));
+        let file = written.map_err(|error| {
+            DriverError::failed(limits::transport_failure(format!(
+                "could not write codeg's pi extension under {}: {error}",
+                self.extension_root.display()
+            )))
+        })?;
+        extension::apply(spec, &file, servers);
+        Ok(())
     }
 
     /// The session of a process that opened its plan: its state, its
@@ -798,7 +846,12 @@ impl PiDriver {
             return Err(request_failure("pi reported no session id"));
         }
 
+        let limit = Limit::of(&self.launch);
         let models = query_list(&transport, "get_available_models", "models").await;
+        let models = match &limit {
+            Some(limit) => limit.own(models),
+            None => models,
+        };
         let levels = query_levels(&transport).await;
         let enabled_models = tokio::task::spawn_blocking({
             let (launch, cwd) = (self.launch.clone(), open.cwd.clone());
@@ -834,6 +887,7 @@ impl PiDriver {
             thinking_level: opened.thinking_level.clone(),
             models,
             enabled_models,
+            limit,
             levels,
         };
         let options = build_options(&state);
@@ -990,13 +1044,21 @@ impl PiDriver {
             from: file.to_path_buf(),
             session_id: session::new_session_id(),
         };
-        let spec = session::launch_spec(
+        let mut spec = session::launch_spec(
             &self.launch,
             &open.cwd,
             &start,
             &open.trust,
             open.instructions.as_deref(),
         );
+        // It only forks, so it needs no server. But the extension is what
+        // takes the source's key out of its environment, and without it Pi
+        // doesn't know the provider the session ran on.
+        if Limit::of(&self.launch).is_some() {
+            if let Err(error) = self.load_extension(&mut spec, &[]).await {
+                return (None, Err(error));
+            }
+        }
         let (transport, mut inbound) = match self.spawner.spawn(&spec) {
             Ok(spawned) => spawned,
             Err(error) => {
@@ -1081,12 +1143,17 @@ impl PiDriver {
 /// and the options show the model Pi runs (an alias, a provider-prefixed
 /// id). Only with `require_model` (a fork / rewind replacement) does a
 /// planned model Pi doesn't run refuse the open.
+///
+/// A launch limited to one provider is held to it: the switch goes to the
+/// model of that provider nearest to the plan, and a session that still runs
+/// on another provider is refused.
 async fn settle_opened(
     transport: &Transport,
     opened: &mut OpenedState,
     start: &Start,
     plan_model: Option<&ModelRef>,
     require_model: bool,
+    limit: Option<&Limit>,
     open: &OpenSession,
 ) -> Result<Vec<InitialOptionResult>, DriverError> {
     let expected_file = match start {
@@ -1098,9 +1165,13 @@ async fn settle_opened(
     if let Some(mismatch) = found.into_iter().next() {
         return Err(request_failure(mismatch.to_string()));
     }
-    if let Some(mut target) = initial_model(open).or_else(|| plan_model.cloned()) {
+    let target = match limit {
+        Some(limit) => Some(offered_model(transport, opened, limit, plan_model).await?),
+        None => initial_model(open).or_else(|| plan_model.cloned()),
+    };
+    if let Some(mut target) = target {
         if !runs_on(opened, &target.to_string()) {
-            if target.id.contains('/') {
+            if limit.is_none() && target.id.contains('/') {
                 let models = query_list(transport, "get_available_models", "models").await;
                 target = ModelRef::among(&models, &target.to_string()).unwrap_or(target);
             }
@@ -1125,6 +1196,9 @@ async fn settle_opened(
             }
         }
     }
+    if let Some(limit) = limit.filter(|limit| !limit.allows(opened.model.as_ref())) {
+        return Err(DriverError::failed(limit.refusal()));
+    }
     if let Some(level) = initial_text(open, THOUGHT_OPTION) {
         if opened.thinking_level.as_deref() != Some(level)
             && set_thinking_level(transport, level).await.is_ok()
@@ -1146,7 +1220,11 @@ async fn settle_opened(
         .iter()
         .map(|option| {
             let applied = match (option.id.as_str(), &option.value) {
-                (MODEL_OPTION, OptionValue::String(value)) => runs_on(opened, value),
+                (MODEL_OPTION, OptionValue::String(value)) => match (limit, &opened.model) {
+                    // The model asked for, at the provider it runs on here.
+                    (Some(_), Some(model)) => source::names(value, model),
+                    _ => runs_on(opened, value),
+                },
                 (THOUGHT_OPTION, OptionValue::String(value)) => {
                     opened.thinking_level.as_deref() == Some(value.as_str())
                 }
@@ -1162,6 +1240,36 @@ async fn settle_opened(
             }
         })
         .collect())
+}
+
+/// The model a process limited to one provider is to run on, of those Pi
+/// offers.
+async fn offered_model(
+    transport: &Transport,
+    opened: &OpenedState,
+    limit: &Limit,
+    plan_model: Option<&ModelRef>,
+) -> Result<ModelRef, DriverError> {
+    let command = json!({"type": "get_available_models"});
+    let response = transport
+        .request_within(command, RESPONSE_WAIT)
+        .await
+        .map_err(|error| DriverError::failed(limits::transport_failure(error.to_string())))?;
+    if !response.success {
+        return Err(DriverError::failed(limits::command_failure(
+            "get_available_models",
+            &response.error_text(),
+        )));
+    }
+    let offered: Vec<ModelRef> = limit
+        .own(list_of(&response.data, "models"))
+        .iter()
+        .filter_map(ModelRef::of_model)
+        .collect();
+    limit
+        .opens_on(plan_model, opened.model.as_ref(), &offered)
+        .cloned()
+        .ok_or_else(|| DriverError::failed(limit.refusal()))
 }
 
 /// Whether the process runs on the model whose option value is `value`.
@@ -1264,15 +1372,20 @@ async fn query_list(transport: &Transport, command: &str, key: &str) -> Vec<Valu
         .request_within(json!({ "type": command }), QUERY_WAIT)
         .await
     {
-        Ok(response) if response.success => match &response.data {
-            Value::Array(list) => list.clone(),
-            data => data
-                .get(key)
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
-        },
+        Ok(response) if response.success => list_of(&response.data, key),
         _ => Vec::new(),
+    }
+}
+
+/// `data.<key>`, or `data` itself when it is the list.
+fn list_of(data: &Value, key: &str) -> Vec<Value> {
+    match data {
+        Value::Array(list) => list.clone(),
+        data => data
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
     }
 }
 
@@ -1390,6 +1503,10 @@ fn initial_text<'o>(open: &'o OpenSession, id: &str) -> Option<&'o str> {
 /// keeps to, and always the one in effect.
 fn build_options(state: &State) -> Vec<ConfigOption> {
     let current = state.model.as_ref().map(ToString::to_string);
+    let shown = |provider: &str| match &state.limit {
+        Some(limit) => limit.shown(provider).to_owned(),
+        None => provider.to_owned(),
+    };
     let mut rows = Vec::new();
     let mut choices: Vec<ConfigChoice> = state
         .models
@@ -1400,7 +1517,7 @@ fn build_options(state: &State) -> Vec<ConfigOption> {
             rows.push(ModelRow::new(&model_ref.provider, &model_ref.id, name));
             Some(ConfigChoice {
                 value: model_ref.to_string(),
-                name: format!("{} / {name}", model_ref.provider),
+                name: format!("{} / {name}", shown(&model_ref.provider)),
                 description: None,
                 model_id: Some(model_ref.id.clone()),
                 context_window: model.get("contextWindow").and_then(Value::as_u64),
@@ -1420,7 +1537,7 @@ fn build_options(state: &State) -> Vec<ConfigOption> {
                 0,
                 ConfigChoice {
                     value,
-                    name: format!("{} / {}", model.provider, model.id),
+                    name: format!("{} / {}", shown(&model.provider), model.id),
                     description: None,
                     model_id: Some(model.id.clone()),
                     context_window: state.context_window,

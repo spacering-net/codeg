@@ -9,6 +9,10 @@ import { useShallow } from "zustand/react/shallow"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
 import {
+  setDraftSource,
+  useDraftSourcesStore,
+} from "@/stores/draft-sources-store"
+import {
   forgetPrompts,
   hasWaitingPrompts,
   moveWaitingPrompts,
@@ -60,6 +64,10 @@ import {
   pushClosedTab,
   snapshotConversationTab,
 } from "@/lib/closed-tab-stack"
+import {
+  parseAgentInstanceId,
+  type AgentInstanceId,
+} from "@/lib/agent-contract"
 import { draftOwner } from "@/lib/waiting-prompts"
 import type {
   AgentType,
@@ -829,6 +837,8 @@ function sanitizeGroupViews(value: unknown): Record<string, GroupView> {
  * falsy) — persisting a provisional pick would launder a cold-start guess into
  * a user choice, the same rule `last-active-context-storage` documents. Chat
  * drafts omit `workingDir`: their scratch dir is recreated eagerly on focus.
+ * `source` is the one picked by hand (`draft-sources-store`): it stays the
+ * draft's until the user picks another, across restarts too.
  */
 interface PersistedDraft {
   id: string
@@ -839,6 +849,7 @@ interface PersistedDraft {
   workingDir?: string
   agentType?: AgentType
   agentPicked?: boolean
+  source?: AgentInstanceId
 }
 
 function sanitizeDrafts(value: unknown): PersistedDraft[] {
@@ -868,6 +879,9 @@ function sanitizeDrafts(value: unknown): PersistedDraft[] {
             agentType: e.agentType as AgentType,
             ...(e.agentPicked === true ? { agentPicked: true } : {}),
           }
+        : {}),
+      ...(typeof e.source === "string" && parseAgentInstanceId(e.source)
+        ? { source: e.source }
         : {}),
     })
   }
@@ -962,6 +976,7 @@ function persistGroupState() {
   }
   const assignments: Record<string, string> = {}
   const drafts: PersistedDraft[] = []
+  const { picks } = useDraftSourcesStore.getState()
   st.rawTabs.forEach((tab, index) => {
     const group = groupOfTab(normal.groupOf, normal.layout, tab.id)
     if (tab.conversationId != null) {
@@ -981,6 +996,7 @@ function persistGroupState() {
         : {}),
       ...(tab.agentTypeProvisional ? {} : { agentType: tab.agentType }),
       ...(tab.agentPicked ? { agentPicked: true } : {}),
+      ...(picks[tab.id] ? { source: picks[tab.id] } : {}),
     })
   })
   // Each folder view lists only its own folder's tabs (drafts by their own
@@ -1070,9 +1086,13 @@ function mergeRestoredDrafts(restored: TabItemInternal[]): {
     }
     tabs.splice(Math.min(draft.index, tabs.length), 0, tab)
     groupOf[draft.id] = draft.group
+    if (draft.source) setDraftSource(draft.id, draft.source)
   }
   return { tabs, groupOf }
 }
+
+// A draft's pick is stored with its tab.
+useDraftSourcesStore.subscribe(() => persistGroupState())
 
 /** Trailing-debounced persist for divider drags (per-frame ratio writes). */
 function schedulePersistGroupState() {
@@ -1421,6 +1441,12 @@ function isBlankDraft(tab: TabItemInternal): boolean {
   return loadMessageInputDraftV2(key) == null && !hasLiveComposerContent(key)
 }
 
+/** Whether the tab is a draft with nothing in it to lose. */
+export function isBlankDraftTab(tabId: string): boolean {
+  const tab = useTabStore.getState().rawTabs.find((t) => t.id === tabId)
+  return tab !== undefined && isBlankDraft(tab)
+}
+
 /**
  * One draft per group: close the blank drafts that share a group with
  * `keepId` in its own folder view (parked or on screen). While tabs follow
@@ -1697,6 +1723,13 @@ function samePick(draft: TabItemInternal, agentType: AgentType): boolean {
   return draft.agentPicked === true && draft.agentType === agentType
 }
 
+/** Remembers a tab for "reopen the last closed tab", a draft with the source
+ *  picked for it. */
+function recordClosedTab(tab: TabItemInternal, index: number): void {
+  const source = useDraftSourcesStore.getState().picks[tab.id]
+  pushClosedTab(snapshotConversationTab({ ...tab, source }, index))
+}
+
 function makeReplacementDraftTab(preferred?: TabItemInternal): TabItemInternal {
   const { folders, allFolders } = useAppWorkspaceStore.getState()
   // A closing chat-mode tab (its hidden chat folder, or the in-memory draft
@@ -1895,7 +1928,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     if (index >= 0) {
       const closingTab = prevState.rawTabs[index]
       if (options?.recordForReopen !== false) {
-        pushClosedTab(snapshotConversationTab(closingTab, index))
+        recordClosedTab(closingTab, index)
       }
       const next = prevState.rawTabs.filter((t) => t.id !== tabId)
       // A closing draft's composer text is scoped to that tab's key. Drop it —
@@ -1923,6 +1956,8 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
               closingDraftKey,
               buildNewConversationDraftStorageKey(replacementTab.id)
             )
+            const pick = useDraftSourcesStore.getState().picks[closingTab.id]
+            if (pick) setDraftSource(replacementTab.id, pick)
           }
         }
       } else if (tabId === prevState.activeTabId) {
@@ -2025,7 +2060,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       (tab) => !keepIds.has(tab.id)
     )
     for (const [tab, slot] of closing) {
-      pushClosedTab(snapshotConversationTab(tab, slot))
+      recordClosedTab(tab, slot)
     }
     set({ rawTabs: keep, activeTabId: tabId })
     recomputeTabs()
@@ -2035,7 +2070,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
     if (useFolderTabsStore.getState().enabled) {
       const st = get()
       for (const [tab, slot] of batchCloseSlots(st.rawTabs, isTabInScope)) {
-        pushClosedTab(snapshotConversationTab(tab, slot))
+        recordClosedTab(tab, slot)
       }
       set({
         rawTabs: st.rawTabs.filter((tab) => !isTabInScope(tab)),
@@ -2050,7 +2085,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         return
       }
       for (const [tab, slot] of batchCloseSlots(prevState.rawTabs)) {
-        pushClosedTab(snapshotConversationTab(tab, slot))
+        recordClosedTab(tab, slot)
       }
       set({ rawTabs: [], activeTabId: null })
       recomputeTabs()
@@ -2064,7 +2099,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
       prevState.rawTabs[0]
     const replacementTab = makeReplacementDraftTab(seedTab)
     for (const [tab, slot] of batchCloseSlots(prevState.rawTabs)) {
-      pushClosedTab(snapshotConversationTab(tab, slot))
+      recordClosedTab(tab, slot)
     }
     set({ rawTabs: [replacementTab], activeTabId: replacementTab.id })
     recomputeTabs()

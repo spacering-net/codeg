@@ -2,9 +2,13 @@
 
 import {
   isProviderEnabled,
+  providerBlockForEdit,
   readMainModel,
   readProviderBlocks,
   readSmallModel,
+  setProviderBlockBaseUrl,
+  setProviderBlockName,
+  setProviderBlockNpm,
   type OpenCodeProviderBlock,
 } from "@/lib/opencode-connect"
 import { parseJsoncObject, patchJsoncText } from "@/lib/jsonc-edit"
@@ -99,16 +103,92 @@ export function extractOpenCodeConfigValues(
   }
 }
 
-/** The models of an existing OpenCode provider block (either shape), or null
- *  when the config declares no such block or it lists no models. */
-export function existingBlockModels(
+/** A provider of the user's own, as its form edits it. */
+export interface OpenCodeBlockDraft {
+  name: string
+  npm: string
+  baseUrl: string
+  models: OpenCodeModelDraft[]
+}
+
+export interface OpenCodeModelDraft {
+  /** What the file has it under; `null` for one added here. */
+  from: string | null
+  id: string
+  name: string
+}
+
+export function openCodeBlockDraft(
+  block: OpenCodeProviderBlock
+): OpenCodeBlockDraft {
+  const { name, npm, baseUrl, modelIds, models } = block
+  return {
+    name,
+    npm,
+    baseUrl,
+    models: modelIds.map((id) => ({
+      from: id,
+      id,
+      name: models[id]?.name ?? "",
+    })),
+  }
+}
+
+/** Its models as picked from the provider's list: one that stays keeps what
+ *  the form says of it. */
+export function withPickedModels(
+  models: readonly OpenCodeModelDraft[],
+  ids: readonly string[]
+): OpenCodeModelDraft[] {
+  return ids.map(
+    (id) =>
+      models.find((model) => model.id === id) ?? { from: null, id, name: id }
+  )
+}
+
+/** The first model id the form has twice. */
+export function doubledModel(
+  models: readonly OpenCodeModelDraft[]
+): string | null {
+  const ids = models.map(({ id }) => id.trim()).filter(Boolean)
+  return ids.find((id, index) => ids.indexOf(id) !== index) ?? null
+}
+
+/** Puts the form into the config: a model keeps the fields the form doesn't
+ *  show, under a new id too, and one left without an id goes. */
+export function applyOpenCodeBlock(
   config: Record<string, unknown>,
-  providerId: string
-): Record<string, unknown> | null {
-  const native = asObjectRecord(asObjectRecord(config.providers)?.[providerId])
-  const block =
-    native ?? asObjectRecord(asObjectRecord(config.provider)?.[providerId])
-  return block ? asObjectRecord(block.models) : null
+  id: string,
+  draft: OpenCodeBlockDraft
+): void {
+  const { block, shape } = providerBlockForEdit(config, id)
+  const was = readProviderBlocks(config)[id]
+  if (draft.name !== was?.name) setProviderBlockName(block, draft.name)
+  if (draft.npm !== was?.npm) setProviderBlockNpm(block, shape, draft.npm)
+  if (draft.baseUrl !== was?.baseUrl) {
+    setProviderBlockBaseUrl(block, shape, draft.baseUrl)
+  }
+
+  const held = asObjectRecord(block.models) ?? {}
+  const models: Record<string, unknown> = {}
+  for (const model of draft.models) {
+    const modelId = model.id.trim()
+    if (!modelId) continue
+    const before = model.from === null ? null : asObjectRecord(held[model.from])
+    const name = model.name.trim()
+    if (before && modelId === model.from && name === (before.name ?? "")) {
+      models[modelId] = before
+      continue
+    }
+    const next: Record<string, unknown> = { ...before }
+    if (name) next.name = name
+    else delete next.name
+    // Some files have the id a second time, next to the name.
+    delete next.id
+    models[modelId] = next
+  }
+  if (Object.keys(models).length > 0) block.models = models
+  else delete block.models
 }
 
 /**

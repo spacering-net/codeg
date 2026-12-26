@@ -74,7 +74,7 @@ export function projectRuntimeSessionDetails(
  * from where they are kept current. The loaded detail's summary is a snapshot
  * of when the transcript was fetched, and nothing refreshes it as turns start
  * and end (a completed turn deliberately never refetches), so its `status` —
- * and its `title`, once renamed or auto-titled, or the account it runs on, once
+ * and its `title`, once renamed or auto-titled, or the source it runs on, once
  * moved — would stay what they were when the conversation was opened. The
  * workspace list and the tab follow the backend's status/upsert events. Returns
  * `summary` itself when nothing differs, so a caller comparing by identity sees
@@ -88,16 +88,16 @@ function withLiveColumns(
   if (summary == null) return null
   const status = tabStatus ?? listed?.status ?? summary.status
   const title = listed?.title ?? summary.title
-  // A listed row that names no account is on the agent's default one.
-  const account = listed ? listed.agent_instance : summary.agent_instance
+  // A listed row that names no source is on the agent's own settings.
+  const source = listed ? listed.agent_instance : summary.agent_instance
   if (
     status === summary.status &&
     title === summary.title &&
-    account === summary.agent_instance
+    source === summary.agent_instance
   ) {
     return summary
   }
-  return { ...summary, status, title, agent_instance: account }
+  return { ...summary, status, title, agent_instance: source }
 }
 
 /**

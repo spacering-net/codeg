@@ -244,8 +244,8 @@ pub struct CreateConversationParams {
     pub folder_id: i32,
     pub agent_type: AgentType,
     pub title: Option<String>,
-    /// The account the draft's connection runs on; absent, the agent's
-    /// default one.
+    /// The source the user picked, if they did; else the conversation begins
+    /// on the one of the connection its first message goes out on.
     #[serde(default)]
     pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 }
@@ -264,6 +264,7 @@ pub async fn create_conversation(
         None,
     )
     .await?;
+    conv_commands::begins_by_hand(&db.conn, result, params.agent_instance.as_ref()).await?;
     conv_commands::emit_conversation_upsert(&state.emitter, &db.conn, result).await;
     Ok(Json(result))
 }
@@ -275,8 +276,8 @@ pub struct CreateAskConversationParams {
     pub folder_id: i32,
     pub agent_type: AgentType,
     pub title: Option<String>,
-    /// The account the draft's connection runs on; absent, the agent's
-    /// default one.
+    /// The source the user picked, if they did; else the conversation begins
+    /// on the one of the connection its first message goes out on.
     #[serde(default)]
     pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 }
@@ -351,8 +352,8 @@ pub struct CreateChatConversationParams {
     /// Reuse an eagerly-created scratch dir (from `create_chat_dir`) instead of
     /// minting a new one, so the ACP cwd stays put across the first send.
     pub existing_dir: Option<String>,
-    /// The account the draft's connection runs on; absent, the agent's
-    /// default one.
+    /// The source the user picked, if they did; else the conversation begins
+    /// on the one of the connection its first message goes out on.
     #[serde(default)]
     pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 }
@@ -370,6 +371,8 @@ pub async fn create_chat_conversation(
         params.existing_dir.as_deref(),
     )
     .await?;
+    let picked = params.agent_instance.as_ref();
+    conv_commands::begins_by_hand(&state.db.conn, result.conversation_id, picked).await?;
     conv_commands::emit_conversation_upsert(&state.emitter, &state.db.conn, result.conversation_id)
         .await;
     Ok(Json(result))

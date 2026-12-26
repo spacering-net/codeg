@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::acp::connection::{args_carry_flag, cursor_force_enabled, merge_agent_env};
 use crate::acp::registry::{self, AgentDistribution};
+use crate::agents::home_view;
 use crate::models::agent::AgentType;
 
 /// Antigravity 设置面板的权限模式旋钮（见 `AgentDistribution::System` 启动分支）。
@@ -54,8 +55,8 @@ pub fn antigravity_knob_args(runtime_env: &BTreeMap<String, String>) -> Vec<Stri
 /// Everything an Antigravity launch appends after `acp`, in one place so a
 /// managed copy, a system install and a custom agent wrapping the same CLI
 /// cannot drift apart: the panel's knobs ([`antigravity_knob_args`]) and the
-/// `--gemini-dir` that carries a relocated tree (see
-/// [`antigravity_gemini_dir_arg`]; the CLI rejects `GEMINI_HOME`).
+/// `--gemini-dir` that carries the tree to open when it isn't the default one
+/// ([`opened_tree`]; the CLI rejects `GEMINI_HOME`).
 ///
 /// Both distribution branches call this. `--gemini-dir` is a flag of the `acp`
 /// subcommand in the release codeg pins (1.5.20), same as the knobs, so the
@@ -98,9 +99,7 @@ pub(crate) fn antigravity_launch_args_with(
     if args_carry_flag(cmd_args, "--gemini-dir") {
         return;
     }
-    if let Some(dir) =
-        antigravity_gemini_dir_arg_with_inherited(runtime_env, inherited_gemini_home)
-    {
+    if let Some(dir) = opened_tree(runtime_env, inherited_gemini_home) {
         cmd_args.push("--gemini-dir".to_string());
         cmd_args.push(dir);
     }
@@ -203,6 +202,11 @@ pub(crate) fn antigravity_non_interactive_auth_method_for_env(
 /// The ACP `authenticate` methodId this launch sends `agy acp` between
 /// `initialize` and `session/new`, if any.
 ///
+/// A gateway launch signs nothing in, except to leave another cached method
+/// ([`antigravity_gateway_auth_method`]). Only the agent's own settings come to
+/// that: a source of a provider then runs in a view that has none
+/// ([`home_view`]).
+///
 /// The API-key methods always need one (see
 /// [`antigravity_non_interactive_auth_method_for_env`]). Google sign-in needs
 /// one only when the CLI's cached auth state names a DIFFERENT method: `agy acp`
@@ -219,25 +223,28 @@ pub(crate) fn antigravity_non_interactive_auth_method_for_env(
 pub(crate) fn antigravity_handshake_auth_method_for_env(
     runtime_env: &BTreeMap<String, String>,
 ) -> Option<&'static str> {
+    // The state the CLI will read, so the view's when it runs in one.
+    let cached = || {
+        home_view::of_launch(runtime_env)
+            .map(PathBuf::from)
+            .or_else(|| resolve_antigravity_launch_gemini_home(runtime_env))
+            .and_then(|home| read_antigravity_cached_auth_method(&home))
+    };
     if antigravity_gateway_bound(runtime_env) {
-        let cached = resolve_antigravity_launch_gemini_home(runtime_env)
-            .and_then(|home| read_antigravity_cached_auth_method(&home));
-        return antigravity_gateway_auth_method(cached.as_deref());
+        return antigravity_gateway_auth_method(cached().as_deref());
     }
     if let Some(method) = antigravity_non_interactive_auth_method_for_env(runtime_env) {
         return Some(method);
     }
-    let cached = resolve_antigravity_launch_gemini_home(runtime_env)
-        .and_then(|home| read_antigravity_cached_auth_method(&home));
-    antigravity_oauth_switch_auth_method(runtime_env, cached.as_deref())
+    antigravity_oauth_switch_auth_method(runtime_env, cached().as_deref())
 }
 
 /// The model gateway `agy acp` sends every model call to once it is set — the
 /// model list and each turn, in the format `AGY_LLM_GATEWAY_WIRE_PROTOCOL`
 /// names (`genai`: `/v1beta/models` + `streamGenerateContent`; `openai`:
 /// `/v1/models` + `/v1/chat/completions`), with `AGY_LLM_GATEWAY_API_KEY` as a
-/// Bearer token. A bound model provider is written here
-/// (`commands::acp::agent_env_keys`, `commands::acp::apply_model_provider_env`).
+/// Bearer token. A model provider's address and key go here
+/// (`commands::acp::agent_env_keys`).
 pub(crate) const ANTIGRAVITY_GATEWAY_URL_ENV: &str = "AGY_LLM_GATEWAY_URL";
 
 /// The gateway variables a launch without a gateway strips when it only
@@ -249,8 +256,8 @@ pub(crate) const ANTIGRAVITY_GATEWAY_ENV_VARS: &[&str] = &[
     crate::acp::antigravity_gateway::GATEWAY_MODELS_ENV,
 ];
 
-/// Whether this launch points `agy acp` at a model gateway — a bound model
-/// provider, or the URL set in the agent's env by hand.
+/// Whether this launch points `agy acp` at a model gateway — a model provider,
+/// or the URL set in the agent's env by hand.
 ///
 /// What the CLI does with one (verified against 1.5.20, isolated home, a local
 /// Gemini-format gateway):
@@ -262,12 +269,15 @@ pub(crate) const ANTIGRAVITY_GATEWAY_ENV_VARS: &[&str] = &[
 ///     model list does: the turn goes to Google with that key;
 ///   * with `gemini-api-key` cached and no key, `session/new` is refused
 ///     (`-32000 Authentication required`);
+///   * the same goes for a method in the CLI's `settings.json` (`auth.type`);
 ///   * `authenticate oauth-personal` answers at once, with no Google
 ///     credential stored and no browser, and records `oauth-personal`.
 ///
 /// So such a launch carries none of the Google credentials
-/// ([`apply_antigravity_env_policy`]) and switches the cached method back to
-/// Google sign-in when it is anything else ([`antigravity_gateway_auth_method`]).
+/// ([`apply_antigravity_env_policy`]). Where the tree has another method, the
+/// agent's own settings switch the cached one back to Google sign-in
+/// ([`antigravity_gateway_auth_method`]); a provider's source runs in a view
+/// without one ([`home_view`]), so the user's own stays.
 pub(crate) fn antigravity_gateway_bound(runtime_env: &BTreeMap<String, String>) -> bool {
     runtime_env
         .get(ANTIGRAVITY_GATEWAY_URL_ENV)
@@ -395,7 +405,7 @@ pub(crate) fn apply_antigravity_env_policy(
     // 按 `acp::agent_process` 约定，空字符串会触发 `cmd.env_remove("GEMINI_HOME")`，
     // 从而连父进程或容器环境中继承的 `GEMINI_HOME` 也一并清除；目录位置改由
     // `--gemini-dir`（`antigravity_gemini_dir_arg`）传递。
-    merged.retain(|(key, _)| key != "GEMINI_HOME");
+    merged.retain(|(key, _)| key != "GEMINI_HOME" && key != home_view::LAUNCH_KEY);
     merged.push(("GEMINI_HOME".to_string(), String::new()));
 
     // A gateway launch talks to the gateway alone: a Google credential next to
@@ -436,6 +446,18 @@ pub(crate) fn apply_antigravity_env_policy(
         merged.retain(|(k, _)| k != key);
         merged.push(((*key).to_string(), String::new()));
     }
+}
+
+/// The tree the CLI this launch starts opens, when it isn't the default one:
+/// the view it runs in ([`home_view`]), else the relocated one. Everything but
+/// the CLI process itself goes on reading [`antigravity_gemini_dir_arg`]'s.
+fn opened_tree(
+    runtime_env: &BTreeMap<String, String>,
+    inherited: Option<std::ffi::OsString>,
+) -> Option<String> {
+    home_view::of_launch(runtime_env)
+        .map(str::to_owned)
+        .or_else(|| antigravity_gemini_dir_arg_with_inherited(runtime_env, inherited))
 }
 
 /// The `--gemini-dir` value for a launch that carries `GEMINI_HOME`, if any.

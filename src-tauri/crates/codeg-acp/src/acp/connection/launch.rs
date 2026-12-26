@@ -102,10 +102,11 @@ pub fn set_force_command_color(enabled: bool) {
 
 /// Runtime-env keys that carry a launch setting codeg itself acts on rather
 /// than a variable for the agent: in the env so a change to them counts as a
-/// config change, kept out of the child's. The one there is
-/// ([`crate::acp::claude_model_picker::LAUNCH_KEY`]) is set for Claude Code
-/// only, whose driver acts on it and drops it, so [`merge_agent_env`] passes
-/// it through.
+/// config change, kept out of the child's. Each is set only for kinds whose
+/// driver or dialect acts on it and drops it
+/// ([`crate::acp::claude_model_picker::LAUNCH_KEY`],
+/// [`crate::agents::home_view::LAUNCH_KEY`]), so [`merge_agent_env`] passes
+/// them through.
 pub(super) const LAUNCH_ONLY_PREFIX: &str = "CODEG_LAUNCH_";
 
 pub fn is_launch_only_key(key: &str) -> bool {

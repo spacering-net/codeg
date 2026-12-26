@@ -40,6 +40,7 @@ use super::types::{
 };
 use crate::agents::catalog;
 use crate::driver::shell::SessionTarget;
+use crate::drivers::refuses_history;
 use crate::usage_limits::evidence::codex_limit_hit;
 use crate::usage_limits::{self, Allowance};
 
@@ -394,11 +395,9 @@ fn retryable(mut failure: Failure) -> Failure {
     failure
 }
 
-/// `invalid_encrypted_content`: the history can't be replayed to this
-/// provider (reasoning encrypted for another).
+/// Whether the history can't go on at this provider ([`refuses_history`]).
 fn history_incompatible(message: &str, details: Option<&str>) -> bool {
-    let marker = "invalid_encrypted_content";
-    message.contains(marker) || details.is_some_and(|details| details.contains(marker))
+    refuses_history(message) || details.is_some_and(refuses_history)
 }
 
 // ---------------------------------------------------------------------------
@@ -1045,6 +1044,14 @@ mod tests {
         let failure = classify_turn_error(&cx(&b, None), &error);
         assert_eq!(failure.class, FailureClass::Request);
         assert!(failure.history_incompatible);
+
+        // In OpenAI's own words, as a relay passes them on.
+        let error = turn_error(json!({
+            "message": "The encrypted content for item rs_1 could not be verified.",
+            "codexErrorInfo": "badRequest",
+            "additionalDetails": null
+        }));
+        assert!(classify_turn_error(&cx(&b, None), &error).history_incompatible);
     }
 
     #[test]

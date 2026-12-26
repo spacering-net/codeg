@@ -5,8 +5,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
-use codeg_history::segments::{Boundary, SegmentStore};
-use codeg_protocol::agent::{AgentInstanceId, MoveMethod, MoveReason};
+use codeg_history::segments::{boundary_of, Boundary, SegmentStore};
+use codeg_protocol::agent::{
+    AgentInstanceId, Carried, MoveMethod, MoveReason, OutReason, PickReason,
+};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
@@ -16,16 +18,17 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use super::files::PlannedFile;
-use super::{is_manual, MoveOpts};
+use super::MoveOpts;
 use crate::db::begin_write;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
 use crate::db::entities::{chat_channel_sender_context, conversation, personal_agent_segment};
 use crate::db::error::DbError;
 use crate::db::service::conversation_service::holds_session_on;
+use crate::db::service::conversation_source_service;
 
 pub(super) type MoveRow = conversation_instance_move::Model;
 
-/// A unit enum's wire form (`resume_in_group`, `usage_limit_auto`, …).
+/// A unit enum's wire form (`resume_in_group`, `switched`, …).
 pub(super) fn wire<T: Serialize>(value: &T) -> String {
     match serde_json::to_value(value) {
         Ok(serde_json::Value::String(text)) => text,
@@ -46,6 +49,43 @@ pub(super) fn instance_column(instance: &AgentInstanceId) -> Option<String> {
 /// The row's method.
 pub(super) fn method_of(row: &MoveRow) -> Option<MoveMethod> {
     from_wire(&row.method)
+}
+
+/// Why the row's conversation moved.
+pub(super) fn reason_of(row: &MoveRow) -> Option<MoveReason> {
+    from_wire(&row.reason)
+}
+
+/// Why the conversation is on the source the row took it to; `None`: for the
+/// reason it was on it before.
+fn picked_by(row: &MoveRow) -> Option<PickReason> {
+    let from = row.from_instance.parse().ok()?;
+    match reason_of(row)? {
+        MoveReason::Manual | MoveReason::Answered => Some(PickReason::ByHand),
+        MoveReason::Switched => {
+            let because = row.failure_code.as_deref().and_then(from_wire);
+            Some(PickReason::Switched {
+                from,
+                because: because.unwrap_or(OutReason::Other),
+            })
+        }
+        MoveReason::WentBack => Some(PickReason::WentBack { from }),
+        MoveReason::SourceChanged | MoveReason::HistoryRefused | MoveReason::Reopened => None,
+    }
+}
+
+/// How much of the conversation goes along with `method`.
+pub(crate) fn carried_by(method: MoveMethod) -> Carried {
+    match method {
+        MoveMethod::ResumeInGroup | MoveMethod::Transplant => Carried::Native,
+        MoveMethod::FreshWithHistory => Carried::Full,
+        MoveMethod::FreshWithHandoff => Carried::Recent,
+    }
+}
+
+/// The row's method when it opens a new session: it may wait for the next send.
+pub(super) fn fresh_method_of(row: &MoveRow) -> Option<MoveMethod> {
+    method_of(row).filter(|method| method.is_fresh())
 }
 
 /// The files a row planned (an unreadable column reads as none: nothing of
@@ -98,16 +138,14 @@ pub(super) async fn insert_pending(
         status: Set(MoveStatus::Pending),
         planned_files: Set("[]".to_owned()),
         anchor_item: Set(new.anchor_item),
-        failure_code: Set(failure.map(|failure| {
-            failure
-                .native_code
-                .clone()
-                .unwrap_or_else(|| wire(&failure.class))
-        })),
+        failure_code: Set(new.opts.because.as_ref().map(wire)),
         window_id: Set(failure
             .and_then(|failure| failure.limit.as_ref())
             .and_then(|limit| limit.window_id.clone())),
         resets_at: Set(resets_at),
+        from_model: Set(new.opts.from_model.clone()),
+        to_model: Set(new.opts.other_model.clone()),
+        carried: Set(Some(wire(&carried_by(new.method)))),
         created_at: Set(Utc::now()),
         committed_at: Set(None),
         rolled_back_at: Set(None),
@@ -199,11 +237,11 @@ pub(super) async fn mark_rolled_back(
     Ok(())
 }
 
-/// Step 5, one transaction: the conversation's instance and external id, the
-/// row, and the rows that carry the conversation's instance (its
-/// personal-agent segment, the chat senders currently on it). Work tasks and
-/// automation runs name the conversation, not an instance. A move somebody
-/// asked for also ends "Stay on this account": it was about the account left.
+/// Step 5, one transaction: the conversation's instance and external id, why
+/// it is on that instance, the row, and the rows that carry the conversation's
+/// instance (its personal-agent segment, the chat senders currently on it).
+/// Work tasks and automation runs name the conversation, not an instance. A
+/// pick for the next message that it is on now is used.
 pub(super) async fn commit(
     conn: &DatabaseConnection,
     row_id: i32,
@@ -217,8 +255,7 @@ pub(super) async fn commit(
         return Err(DbError::Conflict(format!("move {row_id} is no longer pending")));
     }
     let conversation_id = row.conversation_id;
-    let left_by_hand = row.from_instance != row.to_instance
-        && from_wire::<MoveReason>(&row.reason).is_some_and(is_manual);
+    let picked = picked_by(&row);
     let column = instance_column(to);
     let now = Utc::now();
 
@@ -228,9 +265,6 @@ pub(super) async fn commit(
         .ok_or_else(|| DbError::NotFound(format!("conversation {conversation_id}")))?
         .into_active_model();
     conv.agent_instance = Set(column.clone());
-    if left_by_hand {
-        conv.instance_pinned = Set(false);
-    }
     if let Some(external_id) = external_id {
         conv.external_id = Set(Some(external_id.to_owned()));
     }
@@ -241,10 +275,24 @@ pub(super) async fn commit(
     active.status = Set(MoveStatus::Committed);
     active.committed_at = Set(Some(now));
     active.method = Set(wire(&method));
+    active.carried = Set(Some(wire(&carried_by(method))));
     if let Some(external_id) = external_id {
         active.to_external_id = Set(Some(external_id.to_owned()));
     }
     active.update(&txn).await?;
+
+    if picked.is_some() {
+        conversation_source_service::set_reason(&txn, conversation_id, picked.as_ref()).await?;
+    }
+    let next = conversation_source_service::get(&txn, conversation_id)
+        .await?
+        .as_ref()
+        .and_then(conversation_source_service::next_of);
+    if next.is_some_and(|next| next.instance == *to) {
+        conversation_source_service::set_next(&txn, conversation_id, None).await?;
+    }
+    // What its last turn ran on says nothing of where it is now.
+    conversation_source_service::set_last_route(&txn, conversation_id, None).await?;
 
     let mut segments = personal_agent_segment::Entity::update_many()
         .col_expr(
@@ -297,8 +345,52 @@ pub(super) async fn pending_for(
         .await?)
 }
 
+/// The conversation's last committed move.
+pub(super) async fn last_committed(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<Option<MoveRow>, DbError> {
+    Ok(conversation_instance_move::Entity::find()
+        .filter(conversation_instance_move::Column::ConversationId.eq(conversation_id))
+        .filter(conversation_instance_move::Column::Status.eq(MoveStatus::Committed))
+        .order_by_desc(conversation_instance_move::Column::Seq)
+        .one(conn)
+        .await?)
+}
+
+/// The model the conversation was on when it last left `instance`, as that
+/// calls it; `None` when it never did, or nobody knows.
+pub(crate) async fn last_left(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    instance: &AgentInstanceId,
+) -> Result<Option<String>, DbError> {
+    let left = conversation_instance_move::Entity::find()
+        .filter(conversation_instance_move::Column::ConversationId.eq(conversation_id))
+        .filter(conversation_instance_move::Column::Status.eq(MoveStatus::Committed))
+        .filter(conversation_instance_move::Column::FromInstance.eq(instance.to_string()))
+        .filter(conversation_instance_move::Column::ToInstance.ne(instance.to_string()))
+        .order_by_desc(conversation_instance_move::Column::Seq)
+        .one(conn)
+        .await?;
+    Ok(left.and_then(|row| row.from_model))
+}
+
+/// Every file the conversation's moves planned, whatever became of them.
+pub(super) async fn planned_in(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<Vec<PlannedFile>, DbError> {
+    let rows = conversation_instance_move::Entity::find()
+        .filter(conversation_instance_move::Column::ConversationId.eq(conversation_id))
+        .all(conn)
+        .await?;
+    Ok(rows.iter().flat_map(planned_of).collect())
+}
+
 /// The conversation's last move when that is `status`, as the
-/// `segment_boundary` history gives it once it is committed.
+/// `segment_boundary` history gives it once it is committed; none for one that
+/// only opened the session again.
 pub(crate) async fn last_boundary(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -309,17 +401,9 @@ pub(crate) async fn last_boundary(
         .order_by_desc(conversation_instance_move::Column::Seq)
         .one(conn)
         .await?;
-    Ok(last.filter(|row| row.status == status).and_then(|row| {
-        Some(Boundary {
-            seq: row.seq,
-            from_instance: row.from_instance.parse().ok()?,
-            to_instance: row.to_instance.parse().ok()?,
-            method: from_wire(&row.method)?,
-            reason: from_wire(&row.reason)?,
-            anchor_item: row.anchor_item,
-            at: row.committed_at.unwrap_or(row.created_at),
-        })
-    }))
+    Ok(last
+        .filter(|row| row.status == status && reason_of(row) != Some(MoveReason::Reopened))
+        .and_then(|row| boundary_of(&row, &mut false)))
 }
 
 /// Every destination the other committed or pending rows name, as written:
@@ -355,33 +439,6 @@ pub(super) async fn conversation_row(
         .ok_or_else(|| DbError::NotFound(format!("conversation {conversation_id}")))
 }
 
-/// Whether the conversation is set to stay on its account (§5C "Stay on this
-/// account"): a usage limit doesn't move it.
-pub(crate) async fn stays_on_account(
-    conn: &DatabaseConnection,
-    conversation_id: i32,
-) -> Result<bool, DbError> {
-    Ok(conversation_row(conn, conversation_id).await?.instance_pinned)
-}
-
-/// Set or undo "Stay on this account". No activity of the conversation's:
-/// `updated_at` stays.
-pub(crate) async fn set_stays_on_account(
-    conn: &DatabaseConnection,
-    conversation_id: i32,
-    stay: bool,
-) -> Result<(), DbError> {
-    let changed = conversation::Entity::update_many()
-        .col_expr(conversation::Column::InstancePinned, Expr::value(stay))
-        .filter(conversation::Column::Id.eq(conversation_id))
-        .exec(conn)
-        .await?;
-    if changed.rows_affected == 0 {
-        return Err(DbError::NotFound(format!("conversation {conversation_id}")));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use codeg_protocol::agent::MoveActor;
@@ -391,7 +448,11 @@ mod tests {
     #[test]
     fn wire_forms_round_trip() {
         assert_eq!(wire(&MoveMethod::FreshWithHandoff), "fresh_with_handoff");
-        assert_eq!(wire(&MoveReason::UsageLimitAuto), "usage_limit_auto");
+        assert_eq!(wire(&MoveReason::Switched), "switched");
+        assert_eq!(
+            from_wire::<MoveReason>("usage_limit_auto"),
+            Some(MoveReason::Switched)
+        );
         assert_eq!(wire(&MoveActor::Unattended), "unattended");
         assert_eq!(
             from_wire::<MoveMethod>("transplant"),

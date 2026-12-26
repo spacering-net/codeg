@@ -6,12 +6,12 @@ import type { LimitHit } from "./failure"
 import { isRecord } from "./guards"
 import type { CredentialBinding, Timestamp } from "./ids"
 import type { AgentInstanceId } from "./instance"
-import type { MoveReason } from "./moves"
 import { type ConfigOption, parseConfigOption } from "./option"
+import { parsePickReason, type PickReason } from "./source"
 
 /**
  * A partial update of session state: an absent field leaves the value as it
- * is; the four clearable fields (`relay`, `retry`, `prompt_suggestion`,
+ * is; the three clearable fields (`retry`, `prompt_suggestion`,
  * `remote_control`) take `null` to clear.
  */
 export interface SessionPatch {
@@ -30,8 +30,8 @@ export interface SessionPatch {
   credential_binding?: CredentialBinding
   /** The instance the conversation is now on. */
   instance?: AgentInstanceId
-  /** A usage-limit relay in progress. */
-  relay?: RelayStatus | null
+  /** Why it is on that one. */
+  picked?: PickReason
   /** The agent is retrying or parked on a usage limit; shown as progress. */
   retry?: RetryStatus | null
   /** The prompt the agent predicts next. */
@@ -53,12 +53,6 @@ export interface SlashCommand {
 export interface ContextUsage {
   used: number
   size: number
-}
-
-export interface RelayStatus {
-  state: "moving" | "done" | "failed"
-  to: AgentInstanceId
-  reason: MoveReason
 }
 
 export interface RetryStatus {
@@ -92,5 +86,6 @@ export function parseSessionPatch(value: unknown): SessionPatch | null {
   if (value.capabilities !== undefined) {
     patch.capabilities = parseSessionCapabilities(value.capabilities)
   }
+  if (value.picked !== undefined) patch.picked = parsePickReason(value.picked)
   return patch
 }

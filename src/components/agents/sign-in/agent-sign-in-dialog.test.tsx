@@ -128,16 +128,22 @@ function never<T>(): Promise<T> {
 /** A parent that owns `open`, as the real callers do. */
 function Harness({
   instance = "codex",
+  name,
   onOpenChange,
+  onSucceeded,
 }: {
   instance?: string
+  name?: string
   onOpenChange?: (open: boolean) => void
+  onSucceeded?: () => void
 }) {
   const [open, setOpen] = useState(true)
   return (
     <AgentSignInDialog
       instance={instance}
+      name={name}
       open={open}
+      onSucceeded={onSucceeded}
       onOpenChange={(next) => {
         onOpenChange?.(next)
         setOpen(next)
@@ -310,6 +316,30 @@ describe("AgentSignInDialog", () => {
     expect(refreshAgentReadiness).toHaveBeenCalledWith("pi")
     expect(await screen.findByText("succeeded.title")).toBeInTheDocument()
     expect(screen.queryByTestId("terminal-view")).toBeNull()
+  })
+
+  it("says once that it succeeded, however that was found out", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
+    const onSucceeded = vi.fn()
+    const flow = render(<Harness onSucceeded={onSucceeded} />)
+    await screen.findByText("browser.title")
+    expect(onSucceeded).not.toHaveBeenCalled()
+    push({ instance: "codex", phase: "succeeded" })
+    push({ instance: "codex", phase: "succeeded" })
+    expect(onSucceeded).toHaveBeenCalledTimes(1)
+    flow.unmount()
+
+    onSucceeded.mockClear()
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(TERMINAL, "pi"))
+    vi.mocked(refreshAgentReadiness).mockResolvedValue([
+      snapshot("pi", "signed_in"),
+    ])
+    const user = userEvent.setup()
+    render(<Harness instance="pi" onSucceeded={onSucceeded} />)
+    await user.click(
+      await screen.findByRole("button", { name: "terminal.done" })
+    )
+    await waitFor(() => expect(onSucceeded).toHaveBeenCalledTimes(1))
   })
 
   it("terminal: I'm done says not yet when signed out, never for unknown", async () => {
@@ -507,11 +537,18 @@ describe("AgentSignInDialog", () => {
     expect(screen.queryByText("useTerminal")).toBeNull()
   })
 
-  it("titles the dialog with the agent and the instance", async () => {
+  it("titles the dialog with the agent", async () => {
     render(<Harness instance="claude_code@work" />)
     await started()
-    const dialog = screen.getByRole("dialog")
-    expect(within(dialog).getByText(/^title /)).toHaveTextContent("work")
+    const title = within(screen.getByRole("dialog")).getByText(/^title /)
+    expect(title).toHaveTextContent('{"agent":"Claude Code"}')
+  })
+
+  it("titles it with the given name instead", async () => {
+    render(<Harness instance="claude_code@work" name="Work" />)
+    await started()
+    const title = within(screen.getByRole("dialog")).getByText(/^title /)
+    expect(title).toHaveTextContent('{"agent":"Work"}')
   })
 })
 

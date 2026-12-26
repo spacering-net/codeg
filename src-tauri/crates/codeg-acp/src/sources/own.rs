@@ -1,0 +1,2502 @@
+//! What a kind's own settings are: the address, key or login its CLI uses by
+//! itself, as it would in a terminal.
+//!
+//! [`look`] tells it from the CLI's files and the launch's environment, by the
+//! CLI's own rules. Where only the CLI knows (a login in the system's
+//! keychain) it is asked, by [`read`] and [`settle`] alone; the answer is kept
+//! for the lists and the picker, which never start one.
+//!
+//! What can't be told is `Unknown` and never `Nothing`: the agent may well
+//! run.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use codeg_protocol::agent::{
+    AgentInstanceId, AuthState, FoundIn, LastRoute, OwnSettings, ResolvedLaunch,
+};
+use futures_util::future::join_all;
+use serde_json::Value;
+
+use crate::acp::connection::resolve_antigravity_launch_gemini_home;
+use crate::acp::dialect::antigravity::launch::{
+    antigravity_cached_auth_method, read_antigravity_cached_auth_method,
+};
+use crate::acp::file_system_runtime::agent_home_dir;
+use crate::agents::catalog;
+use crate::agents::resolver::{credential_removals, LaunchCommand, PROVIDER_SELECTOR_VARS};
+use crate::app_error::AppCommandError;
+use crate::commands::acp::{agent_env_keys, launch_env_map, resolve_launch_for_instance};
+use crate::db::service::{agent_instance_service, agent_setting_service};
+use crate::db::AppDatabase;
+use crate::driver::AuthReport;
+use crate::models::agent::AgentType;
+use crate::models::model_provider::{host_of, key_hint, ProviderProtocol};
+use crate::readiness::{self, AuthProbes, UsedCopy};
+use crate::usage_limits::note_account;
+use crate::usage_limits::ownership::EffectiveEnv;
+use crate::usage_limits::sources::{claude, cursor, gemini, grok, jwt_claims, kimi, pi};
+use crate::web::event_bridge::EventEmitter;
+
+use super::{announce, credential_fingerprint};
+
+/// How long a CLI may take to say whether it is signed in.
+const ASK_LIMIT: Duration = Duration::from_secs(15);
+
+/// The window gets the focus again and again: the settings of every agent are
+/// looked at this often at most.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(10);
+
+/// A kind's own settings, as far as they can be told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnRead {
+    pub settings: OwnSettings,
+    /// Where it goes and with what, to compare with other sources and with a
+    /// conversation's last turn. `None` when it can't be told.
+    pub route: Option<LastRoute>,
+    /// A login that is there and not what is used: its account, when known.
+    /// Only one a source in the same folder would run on; where the CLI's
+    /// files choose something else for that too, there is none.
+    pub login_beside: Option<Option<String>>,
+}
+
+/// An address and key a kind's own settings hold in clear.
+pub(crate) struct OwnEndpoint {
+    pub protocol: ProviderProtocol,
+    pub base_url: String,
+    pub key: String,
+}
+
+// Hand-written so the key never reaches a log line or a panic message.
+impl fmt::Debug for OwnEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnEndpoint")
+            .field("protocol", &self.protocol)
+            .field("base_url", &self.base_url)
+            .finish_non_exhaustive()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+/// What `kind`'s own settings hold. Reads files and the environment, never a
+/// model call; the CLI is asked only where nothing else tells.
+#[codeg_macros::boxed_async]
+pub async fn read(db: &AppDatabase, data_dir: &Path, kind: AgentType) -> OwnRead {
+    read_asking(db, data_dir, kind, None).await.0
+}
+
+/// [`read`], and what the CLI answered when it was asked. `copy` is the copy
+/// of it to ask, when it was looked for already.
+async fn read_asking(
+    db: &AppDatabase,
+    data_dir: &Path,
+    kind: AgentType,
+    copy: Option<&UsedCopy>,
+) -> (OwnRead, Option<AuthReport>) {
+    let Some((launch, env)) = own_launch(db, data_dir, kind).await else {
+        return (Look::unknown().into(), None);
+    };
+    let look = look(kind, &env).await;
+    let Uses::Ask { place, .. } = &look.uses else {
+        return (look.into(), None);
+    };
+    let report = ask(kind, launch, copy).await;
+    answers().insert((kind, place.clone()), report.state);
+    (look.answered(report.state).into(), Some(report))
+}
+
+/// What is known of `kind`'s own settings without starting anything: its
+/// files, and what the CLI answered last.
+pub(super) async fn known(db: &AppDatabase, data_dir: &Path, kind: AgentType) -> OwnRead {
+    let Some((_, env)) = own_launch(db, data_dir, kind).await else {
+        return Look::unknown().into();
+    };
+    let look = look(kind, &env).await;
+    let answer = match &look.uses {
+        Uses::Ask { place, .. } => answers().get(&(kind, place.clone())).copied(),
+        _ => None,
+    };
+    look.answered(answer.unwrap_or(AuthState::Unknown)).into()
+}
+
+/// The address and key `kind`'s own settings hold in clear, in a format a
+/// model provider has; the vendor's address when only a key is set. `None`
+/// for a login, a cloud, or a key that can't be read (a helper command's).
+pub(crate) async fn endpoint(
+    db: &AppDatabase,
+    data_dir: &Path,
+    kind: AgentType,
+) -> Option<OwnEndpoint> {
+    let (_, env) = own_launch(db, data_dir, kind).await?;
+    match look(kind, &env).await.uses {
+        Uses::Endpoint(Endpoint {
+            protocol: Some(protocol),
+            base_url: Some(base_url),
+            key: Some(key),
+            ..
+        }) => Some(OwnEndpoint {
+            protocol,
+            base_url,
+            key,
+        }),
+        _ => None,
+    }
+}
+
+/// [`read`], and the kind's own source made when there is something in them,
+/// or something that can't be told in an agent that is there. A source the
+/// user removed stays away. The lists and readiness are told when anything
+/// changed.
+#[codeg_macros::boxed_async]
+pub async fn settle(
+    db: &AppDatabase,
+    data_dir: &Path,
+    emitter: &EventEmitter,
+    kind: AgentType,
+) -> Result<OwnRead, AppCommandError> {
+    let settled = settle_asking(db, data_dir, emitter, kind, None).await?;
+    if settled.changed {
+        readiness::settings_changed(kind);
+    }
+    Ok(settled.read)
+}
+
+/// What [`settle_asking`] found.
+pub(crate) struct Settled {
+    pub read: OwnRead,
+    /// What the CLI answered, when it was asked.
+    pub asked: Option<AuthReport>,
+    pub changed: bool,
+}
+
+/// [`settle`] for readiness, which looks for the CLI itself: `copy` is the one
+/// that is there.
+#[codeg_macros::boxed_async]
+pub(crate) async fn settle_asking(
+    db: &AppDatabase,
+    data_dir: &Path,
+    emitter: &EventEmitter,
+    kind: AgentType,
+    copy: Option<&UsedCopy>,
+) -> Result<Settled, AppCommandError> {
+    let (read, asked) = read_asking(db, data_dir, kind, copy).await;
+    let there = match &read.settings {
+        OwnSettings::Nothing => false,
+        OwnSettings::Login { .. } | OwnSettings::Key { .. } => true,
+        _ => copy.is_some() || installed(db, kind).await,
+    };
+    let made = there && agent_instance_service::settle_own(&db.conn, kind).await?.is_some();
+    let before = last_reads().insert((data_dir.to_owned(), kind), read.clone());
+    let changed = match before {
+        Some(before) => before != read,
+        // What the files say the lists have read themselves.
+        None => asked.is_some(),
+    };
+    if made || changed {
+        announce(emitter, kind);
+    }
+    Ok(Settled {
+        read,
+        asked,
+        changed,
+    })
+}
+
+/// [`settle`] for every kind that is turned on and whose CLI is there: when
+/// the window gets the focus, the user may come back from a terminal. At
+/// startup readiness' first pass does it, kind by kind.
+#[codeg_macros::boxed_async]
+pub async fn settle_all(db: &AppDatabase, data_dir: &Path, emitter: &EventEmitter) {
+    static LAST: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
+    // One that runs already is as good.
+    let Ok(mut last) = LAST.try_lock() else {
+        return;
+    };
+    if last.is_some_and(|last| last.elapsed() < LOOK_AGAIN_AFTER) {
+        return;
+    }
+    settle_each(db, data_dir, emitter).await;
+    *last = Some(Instant::now());
+}
+
+/// [`settle_all`] in the background: the app is back in front.
+#[cfg(feature = "tauri-runtime")]
+pub fn window_focused(app: &tauri::AppHandle) {
+    use tauri::Manager;
+
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // Neither is there before the app has started.
+        let (Some(db), Ok(dir)) = (app.try_state::<AppDatabase>(), app.path().app_data_dir())
+        else {
+            return;
+        };
+        let data_dir = crate::paths::resolve_effective_data_dir(&dir);
+        settle_all(&db, &data_dir, &EventEmitter::from_app(&app)).await;
+    });
+}
+
+async fn settle_each(db: &AppDatabase, data_dir: &Path, emitter: &EventEmitter) {
+    let settings = match agent_setting_service::list_map_by_agent_type(&db.conn).await {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::warn!(target: "codeg_lib::sources::own",
+                %error, "the agents' own settings were not looked at");
+            return;
+        }
+    };
+    let on: Vec<AgentType> = settings
+        .iter()
+        .filter(|(_, setting)| setting.enabled)
+        .map(|(kind, _)| *kind)
+        .collect();
+    join_all(on.into_iter().map(|kind| async move {
+        if !installed(db, kind).await {
+            return;
+        }
+        if let Err(error) = settle(db, data_dir, emitter, kind).await {
+            tracing::warn!(target: "codeg_lib::sources::own",
+                %kind, %error, "the agent's own settings were not kept");
+        }
+    }))
+    .await;
+}
+
+/// Whether `kind`'s CLI is there: by readiness, else by what was recorded
+/// when it was last seen.
+async fn installed(db: &AppDatabase, kind: AgentType) -> bool {
+    if let Some(there) = readiness::running().and_then(|service| service.installed(kind)) {
+        return there;
+    }
+    matches!(
+        agent_setting_service::get_by_agent_type(&db.conn, kind).await,
+        Ok(Some(row)) if row.installed_version.is_some()
+    )
+}
+
+/// What the login shell is asked for at startup beside the names
+/// `codeg_base::login_shell` has itself: the ones Codeg knows of every agent,
+/// and the ones the providers of Codex's `config.toml` read.
+pub fn shell_names() -> Vec<String> {
+    let codex = agent_home_dir(AgentType::Codex, &BTreeMap::new())
+        .and_then(|home| text_of(&home.join("config.toml")))
+        .map(|raw| codex_key_names(&raw))
+        .unwrap_or_default();
+    let mut names = names_of_the_agents();
+    names.extend(codex);
+    names.into_iter().collect()
+}
+
+/// The variables that say what an agent runs on, of every kind. All of a
+/// kind's together: its key without its address would go to another service.
+fn names_of_the_agents() -> BTreeSet<String> {
+    catalog::all()
+        .iter()
+        .flat_map(|record| {
+            let (url, key, model) = agent_env_keys(record.kind);
+            credential_removals(record.kind, &[], false)
+                .into_iter()
+                .chain([url, key, model].map(str::to_owned))
+        })
+        // No CLI reads these, and `MODEL_PROVIDER` may be another program's.
+        .filter(|name| !PROVIDER_SELECTOR_VARS.contains(&name.as_str()))
+        .collect()
+}
+
+/// The variables `config.toml`'s providers read their key and their headers
+/// from.
+fn codex_key_names(raw: &str) -> Vec<String> {
+    let Ok(config) = raw.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    config
+        .get("model_providers")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|providers| providers.values())
+        .flat_map(|entry| {
+            let headers = entry
+                .get("env_http_headers")
+                .and_then(toml::Value::as_table)
+                .into_iter()
+                .flat_map(|headers| headers.values().map(Some));
+            std::iter::once(entry.get("env_key")).chain(headers)
+        })
+        .filter_map(toml_text)
+        .collect()
+}
+
+/// What the CLI answered when it was asked whether it is signed in, by where
+/// the login would be.
+fn answers() -> MutexGuard<'static, HashMap<(AgentType, String), AuthState>> {
+    static ANSWERS: LazyLock<Mutex<HashMap<(AgentType, String), AuthState>>> =
+        LazyLock::new(Mutex::default);
+    ANSWERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What was read last, to tell the lists only of a change.
+fn last_reads() -> MutexGuard<'static, HashMap<(PathBuf, AgentType), OwnRead>> {
+    static READS: LazyLock<Mutex<HashMap<(PathBuf, AgentType), OwnRead>>> =
+        LazyLock::new(Mutex::default);
+    READS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How `kind`'s own settings are launched, and the environment its CLI gets.
+pub(super) async fn own_launch(
+    db: &AppDatabase,
+    data_dir: &Path,
+    kind: AgentType,
+) -> Option<(ResolvedLaunch, EffectiveEnv)> {
+    let id = AgentInstanceId::default_for(kind);
+    let command = LaunchCommand::default();
+    match resolve_launch_for_instance(db, &id, command, None, data_dir, true).await {
+        Ok(launch) => {
+            let env = EffectiveEnv::new(launch_env_map(&launch));
+            Some((launch, env))
+        }
+        Err(error) => {
+            tracing::info!(target: "codeg_lib::sources::own",
+                %kind, %error, "the agent's own settings can't be told");
+            None
+        }
+    }
+}
+
+/// Ask `kind`'s CLI whether it is signed in, Cursor's keychain itself. No
+/// answer in time is `Unknown`.
+async fn ask(
+    kind: AgentType,
+    mut launch: ResolvedLaunch,
+    copy: Option<&UsedCopy>,
+) -> AuthReport {
+    if kind == AgentType::Cursor {
+        return AuthReport {
+            state: match cursor::keychain_has_login().await {
+                Some(true) => AuthState::SignedIn,
+                Some(false) => AuthState::SignedOut,
+                None => AuthState::Unknown,
+            },
+            ..AuthReport::default()
+        };
+    }
+    let copy = match copy {
+        Some(copy) => Some(copy.clone()),
+        None => readiness::default_copy(kind).await,
+    };
+    let Some(copy) = copy else {
+        return AuthReport::default();
+    };
+    copy.start_with(&mut launch);
+    let probe = AuthProbes::global().get(kind);
+    let report = tokio::time::timeout(ASK_LIMIT, probe.probe(&launch))
+        .await
+        .unwrap_or_default();
+    note_account(&launch.credential_binding, report.account.clone());
+    report
+}
+
+// ---------------------------------------------------------------------------
+// What the files and the environment say
+// ---------------------------------------------------------------------------
+
+/// What a CLI uses, by its files and its environment.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Uses {
+    /// Nothing is set up.
+    Nothing,
+    /// Its login, at its vendor's.
+    Login {
+        /// The CLI's id of the provider, where it has several.
+        provider: Option<String>,
+        account: Option<String>,
+    },
+    Endpoint(Endpoint),
+    /// One of the providers the CLI keeps itself; which one is its model's
+    /// choice.
+    Several,
+    /// Only the CLI, or the keychain, can tell whether there is a login.
+    /// `place`: where it would be. `then`: what the CLI uses when it is there.
+    Ask {
+        place: String,
+        then: Box<Uses>,
+    },
+    Unknown,
+}
+
+/// An address, a key, or both.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Endpoint {
+    /// The provider, as the CLI names it.
+    pub provider: Option<String>,
+    /// The format it is spoken to in; `None` for one no model provider has.
+    pub protocol: Option<ProviderProtocol>,
+    pub base_url: Option<String>,
+    /// The address's host, when that is not the vendor's.
+    pub host: Option<String>,
+    /// `None`: it takes none, or it can't be read (a helper command's).
+    pub key: Option<String>,
+    /// The login that is sent there instead of a key: its account, when known.
+    pub login: Option<Option<String>>,
+    pub found_in: FoundIn,
+}
+
+// Hand-written so the key never reaches a log line or a panic message.
+impl fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Endpoint")
+            .field("provider", &self.provider)
+            .field("protocol", &self.protocol)
+            .field("base_url", &self.base_url)
+            .field("host", &self.host)
+            .field("has_key", &self.key.is_some())
+            .field("login", &self.login)
+            .field("found_in", &self.found_in)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Look {
+    pub uses: Uses,
+    /// A login that is there and not used: its account, when known.
+    pub login_beside: Option<Option<String>>,
+}
+
+impl Look {
+    fn unknown() -> Self {
+        Uses::Unknown.into()
+    }
+
+    fn nothing() -> Self {
+        Uses::Nothing.into()
+    }
+
+    /// What it is once `answer` says whether there is a login.
+    fn answered(self, answer: AuthState) -> Self {
+        let uses = match self.uses {
+            Uses::Ask { then, .. } => match answer {
+                AuthState::SignedIn => *then,
+                AuthState::SignedOut => Uses::Nothing,
+                AuthState::Unknown => Uses::Unknown,
+            },
+            uses => uses,
+        };
+        Self {
+            uses,
+            login_beside: self.login_beside,
+        }
+    }
+}
+
+impl From<Uses> for Look {
+    fn from(uses: Uses) -> Self {
+        Self {
+            uses,
+            login_beside: None,
+        }
+    }
+}
+
+impl From<Look> for OwnRead {
+    fn from(look: Look) -> Self {
+        let Look { uses, login_beside } = look;
+        let (settings, route, login_beside) = match uses {
+            Uses::Nothing => (OwnSettings::Nothing, None, login_beside),
+            Uses::Unknown | Uses::Ask { .. } => (OwnSettings::Unknown, None, login_beside),
+            Uses::Several => (OwnSettings::Login { account: None }, None, None),
+            Uses::Login { provider, account } => (
+                OwnSettings::Login {
+                    account: account.clone(),
+                },
+                Some(LastRoute {
+                    provider,
+                    account,
+                    ..LastRoute::default()
+                }),
+                None,
+            ),
+            Uses::Endpoint(endpoint) => (
+                OwnSettings::Key {
+                    host: endpoint.host,
+                    key_hint: endpoint.key.as_deref().and_then(key_hint),
+                    found_in: endpoint.found_in,
+                },
+                Some(LastRoute {
+                    provider: endpoint.provider,
+                    base_url: endpoint.base_url,
+                    account: endpoint.login.clone().flatten(),
+                    credential: endpoint.key.as_deref().map(credential_fingerprint),
+                }),
+                login_beside.or(endpoint.login),
+            ),
+        };
+        Self {
+            settings,
+            route,
+            login_beside,
+        }
+    }
+}
+
+/// What `kind`'s CLI uses when it is started with `env`. Reads files only.
+pub(crate) async fn look(kind: AgentType, env: &EffectiveEnv) -> Look {
+    let env = env.clone();
+    tokio::task::spawn_blocking(move || look_at(kind, &env, cfg!(target_os = "macos")))
+        .await
+        .unwrap_or_else(|_| Look::unknown())
+}
+
+/// `keychain`: Claude Code keeps its login in the system's keychain here.
+fn look_at(kind: AgentType, env: &EffectiveEnv, keychain: bool) -> Look {
+    match kind {
+        AgentType::ClaudeCode => claude_code(env, keychain),
+        AgentType::Codex => codex(env),
+        AgentType::Gemini => gemini_cli(env),
+        AgentType::Antigravity => antigravity(env),
+        AgentType::DeepSeek => deepseek(env),
+        AgentType::KimiCode => kimi_code(env),
+        AgentType::Grok => grok_build(env),
+        AgentType::Cursor => cursor_agent(env),
+        AgentType::Pi => match pi::PiLocation::from_env(env) {
+            Ok(place) => Uses::Ask {
+                place: place.agent_dir.display().to_string(),
+                then: Box::new(Uses::Several),
+            }
+            .into(),
+            Err(_) => Look::unknown(),
+        },
+        // OpenCode runs without a login too, on its free models.
+        _ => vendors_key(kind, env),
+    }
+}
+
+/// The account the login in the home `env` names belongs to, as far as that
+/// home's files tell.
+pub(super) async fn account_in_files(kind: AgentType, env: &EffectiveEnv) -> Option<String> {
+    let env = env.clone();
+    tokio::task::spawn_blocking(move || login_account(kind, &env))
+        .await
+        .ok()
+        .flatten()
+}
+
+fn login_account(kind: AgentType, env: &EffectiveEnv) -> Option<String> {
+    match kind {
+        AgentType::ClaudeCode => {
+            let place = claude::ClaudeLocation::from_env(env)?;
+            claude::parse_account(&text_of(&place.global_config)?).email
+        }
+        AgentType::Codex => {
+            let home = agent_home_dir(kind, env.overrides())?;
+            match codex_login(&text_of(&home.join("auth.json"))?) {
+                CodexLogin::Account(account) => account,
+                _ => None,
+            }
+        }
+        AgentType::Gemini => gemini_login(&gemini::GeminiLocation::from_env(env)?)?,
+        AgentType::Grok => match grok_login(env) {
+            Some(grok::GrokLogin::Session(session)) => session.email,
+            _ => None,
+        },
+        AgentType::Cursor => {
+            let place = cursor::CursorLocation::from_env(env)?;
+            cursor::parse_cli_email(&text_of(&place.cli_config?)?)
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared
+// ---------------------------------------------------------------------------
+
+pub(super) fn text_of(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok()
+}
+
+/// A file's text, `None` when there is none; an error when there is one that
+/// can't be read.
+pub(super) fn optional_text(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn in_file(path: &Path) -> FoundIn {
+    FoundIn::File {
+        path: path.to_string_lossy().into_owned(),
+    }
+}
+
+fn in_variable(name: &str) -> FoundIn {
+    FoundIn::Variable {
+        name: name.to_owned(),
+    }
+}
+
+pub(super) fn filled(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+fn var(env: &EffectiveEnv, name: &str) -> Option<String> {
+    env.get(name).and_then(filled)
+}
+
+fn toml_text(value: Option<&toml::Value>) -> Option<String> {
+    value.and_then(toml::Value::as_str).and_then(filled)
+}
+
+fn json_text(value: &Value, pointer: &str) -> Option<String> {
+    value.pointer(pointer).and_then(Value::as_str).and_then(filled)
+}
+
+/// `base`, else the vendor's own address, and its host when that is another's.
+fn address(vendor: &str, base: Option<String>) -> (String, Option<String>) {
+    let Some(base) = base else {
+        return (vendor.to_owned(), None);
+    };
+    let host = host_of(&base).unwrap_or_else(|| base.clone());
+    let foreign = Some(&host) != host_of(vendor).as_ref();
+    (base, foreign.then_some(host))
+}
+
+// ---------------------------------------------------------------------------
+// Claude Code
+// ---------------------------------------------------------------------------
+
+pub(super) const CLAUDE_URL: &str = "https://api.anthropic.com";
+
+/// The switches that send Claude Code to a cloud, and what the cloud is
+/// called here.
+const CLAUDE_CLOUDS: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_USE_BEDROCK", "bedrock"),
+    ("CLAUDE_CODE_USE_VERTEX", "vertex"),
+    ("CLAUDE_CODE_USE_FOUNDRY", "foundry"),
+    ("CLAUDE_CODE_USE_MANTLE", "mantle"),
+    ("CLAUDE_CODE_USE_GATEWAY", "gateway"),
+    ("CLAUDE_CODE_USE_ANTHROPIC_AWS", "anthropic_aws"),
+    ("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", "anthropic_google_cloud"),
+];
+
+#[derive(Default)]
+pub(super) struct ClaudeSettings {
+    /// Its `env`, trimmed. An empty value hides the environment's.
+    pub(super) env: BTreeMap<String, String>,
+    /// A command hands the key out.
+    helper: bool,
+}
+
+/// The user's `settings.json`, as far as it says where Claude Code goes.
+/// `None` for one Claude Code skips: it takes the file whole or not at all, so
+/// one value of a wrong type drops the rest too.
+pub(super) fn claude_settings(raw: &str) -> Option<ClaudeSettings> {
+    const TEXTS: &[&str] = &[
+        "apiKeyHelper",
+        "awsAuthRefresh",
+        "awsCredentialExport",
+        "customHeadersHelper",
+        "forceLoginMethod",
+        "forceLoginOrgUUID",
+        "language",
+        "model",
+        "otelHeadersHelper",
+        "outputStyle",
+    ];
+    let settings: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    let settings = settings.as_object()?;
+    if !TEXTS
+        .iter()
+        .all(|name| settings.get(*name).is_none_or(Value::is_string))
+    {
+        return None;
+    }
+    let mut env = BTreeMap::new();
+    if let Some(stored) = settings.get("env") {
+        for (name, value) in stored.as_object()? {
+            let value = match value {
+                Value::Null => continue,
+                Value::String(value) => value.trim().to_owned(),
+                Value::Number(value) => value.to_string(),
+                Value::Bool(value) => value.to_string(),
+                _ => return None,
+            };
+            env.insert(name.clone(), value);
+        }
+    }
+    let helper = settings.get("apiKeyHelper").and_then(Value::as_str);
+    Some(ClaudeSettings {
+        env,
+        helper: helper.is_some_and(|command| !command.trim().is_empty()),
+    })
+}
+
+/// Claude Code's order: a cloud, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`,
+/// the helper, `CLAUDE_CODE_OAUTH_TOKEN`, a profile of Anthropic's that is
+/// named, the login. Each variable comes from `settings.json` before the
+/// environment.
+fn claude_code(env: &EffectiveEnv, keychain: bool) -> Look {
+    let Some(place) = claude::ClaudeLocation::from_env(env) else {
+        return Look::unknown();
+    };
+    let file = place.config_dir.join("settings.json");
+    let settings = text_of(&file)
+        .and_then(|raw| claude_settings(&raw))
+        .unwrap_or_default();
+    let found = |name: &str| -> Option<(String, FoundIn)> {
+        match settings.env.get(name) {
+            Some(value) => Some((filled(value)?, in_file(&file))),
+            None => Some((var(env, name)?, in_variable(name))),
+        }
+    };
+    let value = |name: &str| found(name).map(|(value, _)| value);
+
+    let global = text_of(&place.global_config);
+    let account = global
+        .as_deref()
+        .map(claude::parse_account)
+        .unwrap_or_default();
+    // The keychain is not opened for it: signing out clears the account.
+    let signed_in = text_of(&place.config_dir.join(".credentials.json"))
+        .is_some_and(|raw| claude::parse_credentials(&raw).is_some())
+        || (keychain && account != claude::ClaudeAccount::default());
+    let beside = signed_in.then(|| account.email.clone());
+
+    for (switch, provider) in CLAUDE_CLOUDS {
+        let Some((_, found_in)) = found(switch).filter(|(on, _)| switched_on(on)) else {
+            continue;
+        };
+        let base_url = claude_cloud_url(provider, &value);
+        return Look {
+            uses: Uses::Endpoint(Endpoint {
+                provider: Some((*provider).to_owned()),
+                protocol: None,
+                host: base_url.as_deref().and_then(host_of),
+                base_url,
+                key: None,
+                login: None,
+                found_in,
+            }),
+            login_beside: beside,
+        };
+    }
+
+    let (base_url, host) = address(CLAUDE_URL, value("ANTHROPIC_BASE_URL"));
+    let endpoint = |protocol: Option<ProviderProtocol>, key: Option<String>, found_in: FoundIn| {
+        Uses::Endpoint(Endpoint {
+            provider: None,
+            protocol,
+            base_url: Some(base_url.clone()),
+            host: host.clone(),
+            key,
+            login: None,
+            found_in,
+        })
+    };
+    let messages = Some(ProviderProtocol::AnthropicMessages);
+    let keyed = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]
+        .into_iter()
+        .find_map(&found)
+        .map(|(key, found_in)| endpoint(messages, Some(key), found_in))
+        .or_else(|| {
+            settings
+                .helper
+                .then(|| endpoint(messages, None, in_file(&file)))
+        })
+        .or_else(|| {
+            found("CLAUDE_CODE_OAUTH_TOKEN")
+                .map(|(token, found_in)| endpoint(None, Some(token), found_in))
+        })
+        .or_else(|| {
+            // What it signs in with is in a file of the profile's, or made
+            // from the identity the federation rule is for.
+            let (_, found_in) = found("ANTHROPIC_PROFILE").or_else(|| {
+                value("ANTHROPIC_ORGANIZATION_ID")?;
+                found("ANTHROPIC_FEDERATION_RULE_ID")
+            })?;
+            Some(endpoint(None, None, found_in))
+        });
+    if let Some(uses) = keyed {
+        return Look {
+            uses,
+            login_beside: beside,
+        };
+    }
+
+    // With an address and no key, the login is sent to that address.
+    let login = match (&host, found("ANTHROPIC_BASE_URL")) {
+        (Some(_), Some((_, found_in))) => Uses::Endpoint(Endpoint {
+            provider: None,
+            protocol: None,
+            base_url: Some(base_url.clone()),
+            host: host.clone(),
+            key: None,
+            login: Some(account.email.clone()),
+            found_in,
+        }),
+        _ => Uses::Login {
+            provider: None,
+            account: account.email.clone(),
+        },
+    };
+    if signed_in {
+        return login.into();
+    }
+    // `claude auth login --console` leaves a key there where there is no
+    // keychain.
+    let console = global
+        .as_deref()
+        .filter(|_| !keychain)
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|config| json_text(&config, "/primaryApiKey"));
+    if let Some(key) = console {
+        return endpoint(messages, Some(key), in_file(&place.global_config)).into();
+    }
+    Uses::Ask {
+        place: place.config_dir.display().to_string(),
+        then: Box::new(login),
+    }
+    .into()
+}
+
+fn switched_on(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    !matches!(value.as_str(), "0" | "false" | "no" | "off")
+}
+
+/// Where a cloud is reached, when the variables beside its switch say it.
+fn claude_cloud_url(provider: &str, value: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    match provider {
+        "bedrock" => value("ANTHROPIC_BEDROCK_BASE_URL").or_else(|| {
+            let region = value("AWS_REGION")
+                .or_else(|| value("AWS_DEFAULT_REGION"))
+                .unwrap_or_else(|| "us-east-1".to_owned());
+            Some(format!("https://bedrock-runtime.{region}.amazonaws.com"))
+        }),
+        "vertex" => value("ANTHROPIC_VERTEX_BASE_URL")
+            .or_else(|| value("CLOUD_ML_REGION").map(|region| vertex_url(Some(&region)))),
+        "foundry" => value("ANTHROPIC_FOUNDRY_BASE_URL").or_else(|| {
+            value("ANTHROPIC_FOUNDRY_RESOURCE")
+                .map(|resource| format!("https://{resource}.services.ai.azure.com/anthropic"))
+        }),
+        _ => None,
+    }
+}
+
+/// Vertex AI in `region`; the global endpoint without one.
+fn vertex_url(region: Option<&str>) -> String {
+    match region {
+        None | Some("global") => "https://aiplatform.googleapis.com".to_owned(),
+        Some(region) => format!("https://{region}-aiplatform.googleapis.com"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Codex
+// ---------------------------------------------------------------------------
+
+pub(super) const CODEX_URL: &str = "https://api.openai.com/v1";
+pub(super) const CODEX_VENDOR: &str = "openai";
+const CHATGPT_HOST: &str = "chatgpt.com";
+
+/// What Codex has stored for `requires_openai_auth` and the vendor itself.
+pub(super) enum CodexLogin {
+    Key(String),
+    /// A ChatGPT login, and its e-mail address when the ID token has it.
+    Account(Option<String>),
+    /// In the system's keyring, if anywhere.
+    Keyring,
+    Nothing,
+}
+
+/// `auth.json`. With a key and a login and no `auth_mode`, Codex takes the
+/// key.
+pub(super) fn codex_login(raw: &str) -> CodexLogin {
+    let Ok(auth) = serde_json::from_str::<Value>(raw) else {
+        return CodexLogin::Nothing;
+    };
+    let key = json_text(&auth, "/OPENAI_API_KEY").map(CodexLogin::Key);
+    let login = json_text(&auth, "/tokens/access_token").map(|_| {
+        CodexLogin::Account(
+            json_text(&auth, "/tokens/id_token")
+                .and_then(|token| jwt_claims(&token))
+                .and_then(|claims| json_text(&claims, "/email")),
+        )
+    });
+    let mode = json_text(&auth, "/auth_mode").map(|mode| mode.to_ascii_lowercase());
+    match mode.as_deref() {
+        Some("apikey") => key,
+        Some(_) => login,
+        None => key.or(login),
+    }
+    .unwrap_or(CodexLogin::Nothing)
+}
+
+/// By `config.toml`'s `model_provider`: an entry with a key of its own uses
+/// that; one that asks for the login, and the vendor itself, use what
+/// `auth.json` or the keyring holds. Of the environment only the variable an
+/// entry names and `CODEX_ACCESS_TOKEN` count.
+fn codex(env: &EffectiveEnv) -> Look {
+    let Some(home) = agent_home_dir(AgentType::Codex, env.overrides()) else {
+        return Look::unknown();
+    };
+    let config_file = home.join("config.toml");
+    let config = optional_text(&config_file)
+        .ok()
+        .and_then(|raw| raw.unwrap_or_default().parse::<toml::Table>().ok());
+    let Some(config) = config else {
+        // Codex doesn't start with it either.
+        return Look::unknown();
+    };
+    let setting = |name: &str| toml_text(config.get(name));
+
+    let id = setting("model_provider").unwrap_or_else(|| CODEX_VENDOR.to_owned());
+    let entry = if id == CODEX_VENDOR {
+        None
+    } else {
+        let entry = config
+            .get("model_providers")
+            .and_then(|providers| providers.get(&id))
+            .and_then(toml::Value::as_table);
+        // One Codex brings itself (ollama), or a name without an entry.
+        if entry.is_none() {
+            return Look::unknown();
+        }
+        entry
+    };
+
+    let auth_file = home.join("auth.json");
+    let in_auth_file =
+        || text_of(&auth_file).map_or(CodexLogin::Nothing, |raw| codex_login(&raw));
+    let stored = match setting("cli_auth_credentials_store").as_deref() {
+        Some("keyring") => CodexLogin::Keyring,
+        // The file is written only where the keyring took nothing.
+        Some("auto") => match in_auth_file() {
+            CodexLogin::Nothing => CodexLogin::Keyring,
+            stored => stored,
+        },
+        Some("ephemeral") => CodexLogin::Nothing,
+        _ => in_auth_file(),
+    };
+    let beside = match &stored {
+        CodexLogin::Account(account) => Some(account.clone()),
+        _ => None,
+    };
+
+    let protocol = match entry.and_then(|entry| toml_text(entry.get("wire_api"))) {
+        Some(api) if api == "chat" => ProviderProtocol::OpenaiChat,
+        _ => ProviderProtocol::OpenaiResponses,
+    };
+    let base = match entry {
+        Some(entry) => toml_text(entry.get("base_url")),
+        None => setting("openai_base_url"),
+    };
+    let (base_url, host) = address(CODEX_URL, base);
+    let endpoint = |protocol: Option<ProviderProtocol>, key: Option<String>, found_in: FoundIn| {
+        Uses::Endpoint(Endpoint {
+            provider: Some(id.clone()),
+            protocol,
+            base_url: Some(base_url.clone()),
+            host: host.clone(),
+            key,
+            login: None,
+            found_in,
+        })
+    };
+
+    if let Some(own) = entry.and_then(|entry| codex_entry_key(entry, env)) {
+        return Look {
+            uses: endpoint(Some(protocol), own, in_file(&config_file)),
+            login_beside: beside,
+        };
+    }
+    if let Some(token) = var(env, "CODEX_ACCESS_TOKEN") {
+        return Look {
+            uses: endpoint(None, Some(token), in_variable("CODEX_ACCESS_TOKEN")),
+            login_beside: beside,
+        };
+    }
+
+    // Where a login goes: the ChatGPT backend, unless the config names another
+    // address for it.
+    let backend = setting("chatgpt_base_url")
+        .filter(|url| entry.is_none() && host_of(url).as_deref() != Some(CHATGPT_HOST));
+    let login = |account: Option<String>| match (&host, &backend) {
+        (None, None) => Uses::Login {
+            provider: Some(id.clone()),
+            account,
+        },
+        (host, backend) => {
+            let base_url = match (host, backend) {
+                (None, Some(backend)) => backend.clone(),
+                _ => base_url.clone(),
+            };
+            Uses::Endpoint(Endpoint {
+                provider: Some(id.clone()),
+                protocol: None,
+                host: host_of(&base_url),
+                base_url: Some(base_url),
+                key: None,
+                login: Some(account),
+                found_in: in_file(&config_file),
+            })
+        }
+    };
+    match stored {
+        CodexLogin::Key(key) => endpoint(Some(protocol), Some(key), in_file(&auth_file)).into(),
+        CodexLogin::Account(account) => login(account).into(),
+        CodexLogin::Keyring => Uses::Ask {
+            place: home.display().to_string(),
+            then: Box::new(login(None)),
+        }
+        .into(),
+        CodexLogin::Nothing => Look::nothing(),
+    }
+}
+
+/// The key a `model_providers` entry brings itself, in Codex's order: `None`
+/// when it asks for the login instead, `Some(None)` when its key can't be read
+/// or it has none.
+fn codex_entry_key(entry: &toml::Table, env: &EffectiveEnv) -> Option<Option<String>> {
+    if let Some(name) = toml_text(entry.get("env_key")) {
+        return Some(var(env, &name));
+    }
+    if let Some(token) = toml_text(entry.get("experimental_bearer_token")) {
+        return Some(Some(token));
+    }
+    if entry.contains_key("auth") {
+        return Some(None);
+    }
+    let asks_for_login = entry
+        .get("requires_openai_auth")
+        .and_then(toml::Value::as_bool);
+    if asks_for_login == Some(true) {
+        return None;
+    }
+    let header = entry
+        .get("http_headers")
+        .and_then(toml::Value::as_table)
+        .and_then(|headers| {
+            headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        })
+        .and_then(|(_, value)| toml_text(Some(value)));
+    Some(header.map(|value| match value.strip_prefix("Bearer ") {
+        Some(token) => token.trim().to_owned(),
+        None => value,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Gemini CLI
+// ---------------------------------------------------------------------------
+
+pub(super) const GEMINI_URL: &str = "https://generativelanguage.googleapis.com";
+
+/// The Google login in the CLI's folder: its account, when known.
+fn gemini_login(place: &gemini::GeminiLocation) -> Option<Option<String>> {
+    if place.encrypted_storage {
+        return None;
+    }
+    let login = gemini::parse_credentials(&text_of(&place.credentials_path())?)?;
+    let named = login
+        .id_token
+        .as_deref()
+        .and_then(jwt_claims)
+        .and_then(|claims| json_text(&claims, "/email"));
+    Some(named.or_else(|| gemini::parse_active_account(&text_of(&place.accounts_path())?)))
+}
+
+/// `NAME=value` lines as the `dotenv` package reads them.
+pub(super) fn dotenv(raw: &str) -> BTreeMap<String, String> {
+    raw.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            let (name, value) = line.split_once('=')?;
+            let (name, value) = (name.trim(), value.trim());
+            if name.is_empty() || name.starts_with('#') {
+                return None;
+            }
+            let value = match value.chars().next() {
+                Some(quote @ ('"' | '\'' | '`')) => value[1..].split(quote).next(),
+                _ => value.split('#').next().map(str::trim_end),
+            };
+            Some((name.to_owned(), value.unwrap_or_default().to_owned()))
+        })
+        .collect()
+}
+
+/// By `security.auth.selectedType`; without one the gateway when an address is
+/// set, else the API key. A variable comes from the environment, even an empty
+/// one, before `~/.gemini/.env`. The `env` object of `settings.json` is none
+/// of the CLI's: only Codeg's settings page ever wrote it.
+///
+/// A Google login that isn't chosen is no login beside: a source of its own in
+/// this folder would go by the same choice.
+fn gemini_cli(env: &EffectiveEnv) -> Look {
+    let Some(place) = gemini::GeminiLocation::from_env(env) else {
+        return Look::unknown();
+    };
+    let selected = match optional_text(&place.settings_path()) {
+        Ok(None) => None,
+        Ok(Some(raw)) => match gemini::selected_auth_type(&raw) {
+            Ok(selected) => selected,
+            Err(()) => return Look::unknown(),
+        },
+        Err(_) => return Look::unknown(),
+    };
+    let env_file = place.gemini_dir.join(".env");
+    let in_env_file = text_of(&env_file)
+        .map(|raw| dotenv(&raw))
+        .unwrap_or_default();
+    let found = |name: &str| -> Option<(String, FoundIn)> {
+        match env.raw(name) {
+            Some(value) => Some((filled(value)?, in_variable(name))),
+            None => Some((filled(in_env_file.get(name)?)?, in_file(&env_file))),
+        }
+    };
+
+    let url = found("GOOGLE_GEMINI_BASE_URL");
+    let method = selected.as_deref().unwrap_or(match url {
+        Some(_) => "gateway",
+        None => "gemini-api-key",
+    });
+    // Another account's token in the login's place, or Google's service
+    // somewhere else.
+    let moved = (found("GOOGLE_GENAI_USE_GCA").is_some()
+        && found("GOOGLE_CLOUD_ACCESS_TOKEN").is_some())
+        || found("CODE_ASSIST_ENDPOINT").is_some();
+    let uses = match method {
+        "oauth-personal" if moved => Uses::Unknown,
+        "oauth-personal" => match gemini_login(&place) {
+            Some(account) => Uses::Login {
+                provider: None,
+                account,
+            },
+            None if place.encrypted_storage => Uses::Unknown,
+            None => Uses::Nothing,
+        },
+        "gemini-api-key" | "gateway" => {
+            let key = found("GEMINI_API_KEY");
+            // The CLI keeps a key typed into its sign-in dialog in storage of
+            // its own; without a choice there it has none.
+            if key.is_none() && method == "gemini-api-key" {
+                match selected {
+                    Some(_) => Uses::Unknown,
+                    None => Uses::Nothing,
+                }
+            } else {
+                let found_in = key.as_ref().or(url.as_ref());
+                let found_in = found_in.map_or(FoundIn::Unknown, |(_, found_in)| found_in.clone());
+                let (base_url, host) = address(GEMINI_URL, url.map(|(url, _)| url));
+                Uses::Endpoint(Endpoint {
+                    provider: None,
+                    protocol: Some(ProviderProtocol::Gemini),
+                    base_url: Some(base_url),
+                    host,
+                    key: key.map(|(key, _)| key),
+                    login: None,
+                    found_in,
+                })
+            }
+        }
+        "vertex-ai" => {
+            let key = found("GOOGLE_API_KEY");
+            let base_url = match found("GOOGLE_VERTEX_BASE_URL") {
+                Some((url, _)) => url,
+                None => {
+                    let region = found("GOOGLE_CLOUD_LOCATION").map(|(region, _)| region);
+                    vertex_url(region.as_deref())
+                }
+            };
+            Uses::Endpoint(Endpoint {
+                provider: Some("vertex".to_owned()),
+                protocol: None,
+                host: host_of(&base_url),
+                base_url: Some(base_url),
+                found_in: match &key {
+                    Some((_, found_in)) => found_in.clone(),
+                    None => in_file(&place.settings_path()),
+                },
+                key: key.map(|(key, _)| key),
+                login: None,
+            })
+        }
+        // This computer's Google Cloud account, or a way this build doesn't
+        // know.
+        _ => Uses::Unknown,
+    };
+    uses.into()
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity
+// ---------------------------------------------------------------------------
+
+/// The gateway of the environment, then the one of `config/config.json` unless
+/// it is switched off there; then the way of signing in of the CLI's settings,
+/// else the one it used last. Its login is in the keychain, which nothing asks
+/// without calling Google, unless it is told to keep it in a file.
+fn antigravity(env: &EffectiveEnv) -> Look {
+    // A gateway only Codeg's own environment has never reaches the CLI
+    // (`acp::connection::antigravity_launch_env`).
+    let launch = env.overrides();
+    let set = |name: &str| launch.get(name).and_then(|value| filled(value));
+    let Some(home) = resolve_antigravity_launch_gemini_home(launch) else {
+        return Look::unknown();
+    };
+    let cli = home.join("antigravity-cli");
+    let login = cli
+        .join("antigravity-oauth-token")
+        .is_file()
+        .then_some(None);
+
+    let config_file = home.join("config").join("config.json");
+    let config = text_of(&config_file).and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let stored = |name: &str| {
+        config
+            .as_ref()
+            .and_then(|config| json_text(config, &format!("/gateway/{name}")))
+    };
+    let stored_off = config
+        .as_ref()
+        .and_then(|config| config.pointer("/gateway/enabled"))
+        .and_then(Value::as_bool)
+        == Some(false);
+    let gateway = match set("AGY_LLM_GATEWAY_URL") {
+        Some(url) => Some((url, in_variable("AGY_LLM_GATEWAY_URL"))),
+        None if stored_off => None,
+        None => stored("url").map(|url| (url, in_file(&config_file))),
+    };
+    if let Some((base_url, found_in)) = gateway {
+        // What the environment leaves out comes from the file, whichever the
+        // address is from.
+        let wire = set("AGY_LLM_GATEWAY_WIRE_PROTOCOL").or_else(|| stored("wireProtocol"));
+        return Look {
+            uses: Uses::Endpoint(Endpoint {
+                provider: None,
+                protocol: match wire.as_deref() {
+                    Some("openai") => Some(ProviderProtocol::OpenaiChat),
+                    Some("genai") => Some(ProviderProtocol::Gemini),
+                    _ => None,
+                },
+                host: host_of(&base_url),
+                base_url: Some(base_url),
+                key: set("AGY_LLM_GATEWAY_API_KEY").or_else(|| stored("apiKey")),
+                login: None,
+                found_in,
+            }),
+            login_beside: login,
+        };
+    }
+
+    let method = set("AGY_AUTH_METHOD")
+        .or_else(|| {
+            let raw = text_of(&cli.join("settings.json"))?;
+            let settings: Value = serde_json::from_str(&raw).ok()?;
+            json_text(&settings, "/auth/type")
+        })
+        .or_else(|| filled(&read_antigravity_cached_auth_method(&home)?));
+    let method = method.as_deref().map(antigravity_cached_auth_method);
+    let uses = match method {
+        Some("gemini-api-key") => match var(env, "GEMINI_API_KEY") {
+            Some(key) => {
+                let (base_url, host) = address(GEMINI_URL, var(env, "GOOGLE_GEMINI_BASE_URL"));
+                Uses::Endpoint(Endpoint {
+                    provider: None,
+                    protocol: None,
+                    base_url: Some(base_url),
+                    host,
+                    key: Some(key),
+                    login: None,
+                    found_in: in_variable("GEMINI_API_KEY"),
+                })
+            }
+            None => Uses::Unknown,
+        },
+        Some("agent-platform") => {
+            let key = var(env, "GOOGLE_API_KEY");
+            let region = var(env, "GOOGLE_CLOUD_LOCATION").filter(|_| key.is_none());
+            let base_url = vertex_url(region.as_deref());
+            Uses::Endpoint(Endpoint {
+                provider: Some("vertex".to_owned()),
+                protocol: None,
+                host: host_of(&base_url),
+                base_url: Some(base_url),
+                found_in: match key {
+                    Some(_) => in_variable("GOOGLE_API_KEY"),
+                    None => in_file(&cli.join("settings.json")),
+                },
+                key,
+                login: None,
+            })
+        }
+        None | Some("oauth-personal") => {
+            return match login {
+                Some(account) => Uses::Login {
+                    provider: None,
+                    account,
+                },
+                None if cli.exists() => Uses::Unknown,
+                // It never ran.
+                None => Uses::Nothing,
+            }
+            .into()
+        }
+        Some(_) => Uses::Unknown,
+    };
+    Look {
+        uses,
+        login_beside: login,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DeepSeek
+// ---------------------------------------------------------------------------
+
+const DEEPSEEK_URL: &str = "https://api.deepseek.com/anthropic";
+const DEEPSEEK_KEY_VAR: &str = "DEEPSEEK_API_KEY";
+
+fn yaml_text(value: Option<&serde_yaml::Value>) -> Option<String> {
+    value.and_then(serde_yaml::Value::as_str).and_then(filled)
+}
+
+/// The stored key before the environment's, and the settings' address before
+/// it. `deepseek-acp/settings.yaml` lies over the harness' `settings.yaml`;
+/// `apiKeyEnv` there names another key.
+fn deepseek(env: &EffectiveEnv) -> Look {
+    let Some(home) = agent_home_dir(AgentType::DeepSeek, env.overrides()) else {
+        return Look::unknown();
+    };
+    let read = |path: &Path| -> Result<serde_yaml::Value, ()> {
+        match optional_text(path).map_err(|_| ())? {
+            Some(raw) if !raw.trim().is_empty() => serde_yaml::from_str(&raw).map_err(|_| ()),
+            _ => Ok(serde_yaml::Value::Null),
+        }
+    };
+    let settings_files = [
+        home.join("deepseek-acp").join("settings.yaml"),
+        home.join("settings.yaml"),
+    ];
+    let mut settings = Vec::new();
+    for file in &settings_files {
+        match read(file) {
+            Ok(document) => settings.push((file, document)),
+            Err(()) => return Look::unknown(),
+        }
+    }
+    let keys_file = home.join(".credentials.yaml");
+    let Ok(keys) = read(&keys_file) else {
+        return Look::unknown();
+    };
+    let setting = |name: &str| {
+        settings.iter().find_map(|(file, document)| {
+            let value = yaml_text(document.get("llm-deepseek")?.get(name))?;
+            Some((value, in_file(file)))
+        })
+    };
+
+    let key_name = setting("apiKeyEnv").map(|(name, _)| name);
+    let key_name = key_name.as_deref().unwrap_or(DEEPSEEK_KEY_VAR);
+    let stored = yaml_text(keys.get("refs").and_then(|refs| refs.get(key_name)));
+    let key = stored
+        .map(|key| (key, in_file(&keys_file)))
+        .or_else(|| Some((var(env, key_name)?, in_variable(key_name))));
+    let Some((key, found_in)) = key else {
+        // Providers of its own (`llm-pi-ai`), or a key under another name.
+        let more = settings
+            .iter()
+            .any(|(_, document)| document.get("llm-pi-ai").is_some());
+        return if more || key_name != DEEPSEEK_KEY_VAR {
+            Look::unknown()
+        } else {
+            Look::nothing()
+        };
+    };
+    let base = setting("baseURL")
+        .map(|(url, _)| url)
+        .or_else(|| var(env, "DEEPSEEK_BASE_URL"));
+    let (base_url, host) = address(DEEPSEEK_URL, base);
+    Uses::Endpoint(Endpoint {
+        provider: None,
+        protocol: Some(ProviderProtocol::AnthropicMessages),
+        base_url: Some(base_url),
+        host,
+        key: Some(key),
+        login: None,
+        found_in,
+    })
+    .into()
+}
+
+// ---------------------------------------------------------------------------
+// The agents that take their vendor's login or key
+// ---------------------------------------------------------------------------
+
+/// The `KIMI_MODEL_*` variables, the provider of the config's default model,
+/// the login. That provider comes before the login for every source in this
+/// folder; the variables only for the CLI's own settings.
+fn kimi_code(env: &EffectiveEnv) -> Look {
+    let Some(place) = kimi::KimiLocation::from_env(env) else {
+        return Look::unknown();
+    };
+    let config_file = place.config_path();
+    let Ok(raw) = optional_text(&config_file) else {
+        return Look::unknown();
+    };
+    let login = kimi::has_login(&place, raw.as_deref());
+    let keyed = |provider: Option<String>,
+                 base_url: Option<String>,
+                 key: Option<String>,
+                 found_in: FoundIn| {
+        Uses::Endpoint(Endpoint {
+            provider,
+            protocol: None,
+            host: base_url.as_deref().and_then(host_of),
+            base_url,
+            key,
+            login: None,
+            found_in,
+        })
+    };
+    let config = raw.unwrap_or_default().parse::<toml::Table>().ok();
+    let provider = config.as_ref().and_then(|config| {
+        let model = config.get("default_model")?.as_str()?;
+        let provider = config.get("models")?.get(model)?.get("provider")?.as_str()?;
+        (provider != kimi::MANAGED_PROVIDER).then_some(provider)
+    });
+    if env.non_blank("KIMI_MODEL_NAME") {
+        let beside = provider.is_none() && matches!(login, Ok(true));
+        return Look {
+            uses: keyed(
+                None,
+                var(env, "KIMI_MODEL_BASE_URL"),
+                var(env, "KIMI_MODEL_API_KEY"),
+                in_variable("KIMI_MODEL_API_KEY"),
+            ),
+            login_beside: beside.then_some(None),
+        };
+    }
+    let Some(config) = &config else {
+        return Look::unknown();
+    };
+    if let Some(id) = provider {
+        let Some(entry) = config.get("providers").and_then(|all| all.get(id)) else {
+            return Look::unknown();
+        };
+        let named = || {
+            let env = entry.get("env")?.as_table()?;
+            let (_, key) = env.iter().find(|(name, _)| name.ends_with("_API_KEY"))?;
+            toml_text(Some(key))
+        };
+        return keyed(
+            Some(id.to_owned()),
+            toml_text(entry.get("base_url")),
+            toml_text(entry.get("api_key")).or_else(named),
+            in_file(&config_file),
+        )
+        .into();
+    }
+    match login {
+        Ok(true) => Uses::Login {
+            provider: None,
+            account: None,
+        }
+        .into(),
+        Ok(false) => Look::nothing(),
+        // Another deployment, whose login lies elsewhere.
+        Err(_) => Look::unknown(),
+    }
+}
+
+fn grok_login(env: &EffectiveEnv) -> Option<grok::GrokLogin> {
+    let place = grok::GrokLocation::from_env(env)?;
+    match optional_text(&place.auth_path).ok()? {
+        Some(raw) => grok::parse_auth(&raw, Utc::now()),
+        None => Some(grok::GrokLogin::NoLogin),
+    }
+}
+
+/// A key of the environment before the login. Codeg's own panel recorded in
+/// `GROK_AUTH_MODE` that a login is meant to win over an inherited key.
+fn grok_build(env: &EffectiveEnv) -> Look {
+    // The login store moved to where nobody looks.
+    if ["GROK_AUTH_PATH", "GROK_AUTH"]
+        .into_iter()
+        .any(|name| env.non_blank(name))
+    {
+        return Look::unknown();
+    }
+    let login = grok_login(env);
+    let mode = env.overrides().get("GROK_AUTH_MODE").map(|mode| mode.trim());
+    let key = ["XAI_API_KEY", "GROK_CODE_XAI_API_KEY"]
+        .into_iter()
+        .filter(|name| mode != Some("subscription") || env.overrides().contains_key(*name))
+        .find_map(|name| Some((var(env, name)?, in_variable(name))));
+    if let Some((key, found_in)) = key {
+        let base_url = var(env, "GROK_XAI_API_BASE_URL");
+        return Look {
+            uses: Uses::Endpoint(Endpoint {
+                provider: None,
+                protocol: None,
+                host: base_url.as_deref().and_then(host_of),
+                base_url,
+                key: Some(key),
+                login: None,
+                found_in,
+            }),
+            login_beside: match login {
+                Some(grok::GrokLogin::Session(session)) => Some(session.email),
+                _ => None,
+            },
+        };
+    }
+    if matches!(mode, Some("custom")) {
+        return Look::unknown();
+    }
+    match login {
+        Some(grok::GrokLogin::Session(session)) => Uses::Login {
+            provider: None,
+            account: session.email,
+        }
+        .into(),
+        Some(grok::GrokLogin::CursorOnly) => Uses::Login {
+            provider: None,
+            account: None,
+        }
+        .into(),
+        Some(grok::GrokLogin::NoLogin) => Look::nothing(),
+        None => Look::unknown(),
+    }
+}
+
+/// A token or key of the environment before cursor-agent's own login. The
+/// Cursor app's login is not the CLI's.
+fn cursor_agent(env: &EffectiveEnv) -> Look {
+    let set = |name: &str| cursor::launch_value(env, name).and_then(filled);
+    let key = [
+        "CURSOR_AUTH_TOKEN",
+        "CURSOR_API_KEY",
+        crate::acp::connection::CURSOR_GROK_API_KEY_ENV,
+    ]
+    .into_iter()
+    .find_map(|name| Some((set(name)?, in_variable(name))));
+    let Some(place) = cursor::CursorLocation::from_env(env) else {
+        return Look::unknown();
+    };
+    let account = place
+        .cli_config
+        .as_deref()
+        .and_then(text_of)
+        .and_then(|raw| cursor::parse_cli_email(&raw));
+    let login = Uses::Login {
+        provider: None,
+        account: account.clone(),
+    };
+    let uses = match &place.cli_store {
+        cursor::CliStore::Keychain => Uses::Ask {
+            place: "keychain".to_owned(),
+            then: Box::new(login),
+        },
+        cursor::CliStore::File(path) => match optional_text(path) {
+            Ok(None) => Uses::Nothing,
+            Ok(Some(raw)) => match cursor::parse_auth_file(&raw) {
+                cursor::AuthFile::Token(_) | cursor::AuthFile::InSecretStore => login,
+                cursor::AuthFile::Missing => Uses::Nothing,
+                cursor::AuthFile::Unreadable => Uses::Unknown,
+            },
+            Err(_) => Uses::Unknown,
+        },
+        // Nothing is kept between runs.
+        cursor::CliStore::Memory => Uses::Nothing,
+    };
+    let Some((key, found_in)) = key else {
+        return uses.into();
+    };
+    let base_url = set("CURSOR_API_ENDPOINT").or_else(|| set("CURSOR_API_BASE_URL"));
+    Look {
+        login_beside: matches!(uses, Uses::Login { .. }).then_some(account),
+        uses: Uses::Endpoint(Endpoint {
+            provider: None,
+            protocol: None,
+            host: base_url.as_deref().and_then(host_of),
+            base_url,
+            key: Some(key),
+            login: None,
+            found_in,
+        }),
+    }
+}
+
+/// The vendor's key, where the CLI takes one from the environment. Whether it
+/// has a login beside or without it, its files don't tell.
+fn vendors_key(kind: AgentType, env: &EffectiveEnv) -> Look {
+    let Some(form) = catalog::own_key(kind) else {
+        return Look::unknown();
+    };
+    let Some(key) = var(env, &form.env) else {
+        return Look::unknown();
+    };
+    let base_url = vendors_key_address(kind, |name| var(env, name));
+    Uses::Endpoint(Endpoint {
+        provider: None,
+        protocol: None,
+        host: base_url.as_deref().and_then(host_of),
+        base_url,
+        key: Some(key),
+        login: None,
+        found_in: in_variable(&form.env),
+    })
+    .into()
+}
+
+/// The address that goes with a vendor's key, when `value` has one.
+pub(super) fn vendors_key_address(
+    kind: AgentType,
+    value: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    catalog::own_key(kind)?
+        .extra
+        .iter()
+        .filter(|name| name.ends_with("_BASE_URL") || name.ends_with("_HOST"))
+        .find_map(|name| value(name))
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use base64::Engine;
+    use serde_json::json;
+
+    use super::*;
+    use crate::db::service::agent_instance_service::NewInstance;
+    use crate::db::service::agent_setting_service::{AgentDefaultInput, ProviderBindingColumns};
+    use crate::db::service::model_provider_service;
+    use crate::db::test_helpers::fresh_in_memory_db;
+
+    const CLAUDE: AgentType = AgentType::ClaudeCode;
+    const DEEPSEEK: AgentType = AgentType::DeepSeek;
+
+    /// A folder a CLI keeps its files in.
+    pub(in crate::sources) struct Home(tempfile::TempDir);
+
+    impl Home {
+        pub(in crate::sources) fn with(files: &[(&str, &str)]) -> Self {
+            let home = Self(tempfile::tempdir().unwrap());
+            for (name, text) in files {
+                home.put(name, text);
+            }
+            home
+        }
+
+        pub(in crate::sources) fn path(&self, name: &str) -> PathBuf {
+            name.split('/')
+                .fold(self.0.path().to_path_buf(), |path, part| path.join(part))
+        }
+
+        pub(in crate::sources) fn put(&self, name: &str, text: &str) {
+            let path = self.path(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        pub(in crate::sources) fn text(&self) -> String {
+            self.0.path().display().to_string()
+        }
+
+        /// The environment of a CLI whose folder `var` names, with `shell`
+        /// inherited.
+        fn env(&self, var: &str, shell: &[(&str, &str)]) -> EffectiveEnv {
+            self.env_with(&[(var, self.text().as_str())], shell)
+        }
+
+        fn env_with(&self, set: &[(&str, &str)], shell: &[(&str, &str)]) -> EffectiveEnv {
+            let owned = |vars: &[(&str, &str)]| -> Vec<(String, String)> {
+                vars.iter()
+                    .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                    .collect()
+            };
+            EffectiveEnv::with_parent(
+                owned(set).into_iter().collect(),
+                owned(shell).into_iter().collect(),
+            )
+        }
+    }
+
+    fn endpoint_of(look: &Look) -> &Endpoint {
+        match &look.uses {
+            Uses::Endpoint(endpoint) => endpoint,
+            other => panic!("no address and no key: {other:?}"),
+        }
+    }
+
+    fn login(provider: Option<&str>, account: Option<&str>) -> Uses {
+        Uses::Login {
+            provider: provider.map(str::to_owned),
+            account: account.map(str::to_owned),
+        }
+    }
+
+    fn id_token(email: &str) -> String {
+        let claims = json!({ "email": email }).to_string();
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims);
+        format!("e30.{body}.sig")
+    }
+
+    // Claude Code
+
+    fn claude(home: &Home, shell: &[(&str, &str)]) -> Look {
+        look_at(CLAUDE, &home.env("CLAUDE_CONFIG_DIR", shell), false)
+    }
+
+    #[test]
+    fn claude_code_takes_its_settings_before_the_environment() {
+        let shell = [
+            ("ANTHROPIC_BASE_URL", "https://other.example"),
+            ("ANTHROPIC_AUTH_TOKEN", "sk-shell"),
+            ("ANTHROPIC_API_KEY", "sk-shell-key"),
+        ];
+        let home = Home::with(&[(
+            "settings.json",
+            r#"{"env": {
+                "ANTHROPIC_BASE_URL": "https://gw.example/v1",
+                "ANTHROPIC_API_KEY": "sk-file",
+                "ANTHROPIC_AUTH_TOKEN": ""
+            }}"#,
+        )]);
+        let look = claude(&home, &shell);
+        let endpoint = endpoint_of(&look);
+        assert_eq!(endpoint.key.as_deref(), Some("sk-file"));
+        assert_eq!(endpoint.base_url.as_deref(), Some("https://gw.example/v1"));
+        assert_eq!(endpoint.host.as_deref(), Some("gw.example"));
+        assert_eq!(endpoint.protocol, Some(ProviderProtocol::AnthropicMessages));
+        assert_eq!(endpoint.found_in, in_file(&home.path("settings.json")));
+
+        // One value of a wrong type, and Claude Code skips the file.
+        home.put(
+            "settings.json",
+            r#"{"model": 5, "env": {"ANTHROPIC_API_KEY": "sk-file"}}"#,
+        );
+        let look = claude(&home, &shell);
+        let endpoint = endpoint_of(&look);
+        assert_eq!(endpoint.key.as_deref(), Some("sk-shell"));
+        assert_eq!(endpoint.found_in, in_variable("ANTHROPIC_AUTH_TOKEN"));
+
+        // The vendor's own address is no other host.
+        let look = claude(&home, &[("ANTHROPIC_API_KEY", "sk-shell-key")]);
+        let endpoint = endpoint_of(&look);
+        assert_eq!(endpoint.base_url.as_deref(), Some(CLAUDE_URL));
+        assert_eq!(endpoint.host, None);
+    }
+
+    #[test]
+    fn a_cloud_and_a_helper_have_no_key_to_read() {
+        let home = Home::with(&[(
+            "settings.json",
+            r#"{"apiKeyHelper": "/bin/key", "env": {
+                "CLAUDE_CODE_USE_VERTEX": "0",
+                "CLAUDE_CODE_USE_BEDROCK": 1,
+                "AWS_REGION": "eu-west-1"
+            }}"#,
+        )]);
+        let look = claude(&home, &[("ANTHROPIC_API_KEY", "sk-shell")]);
+        let endpoint = endpoint_of(&look);
+        assert_eq!(endpoint.provider.as_deref(), Some("bedrock"));
+        assert_eq!(
+            endpoint.base_url.as_deref(),
+            Some("https://bedrock-runtime.eu-west-1.amazonaws.com")
+        );
+        assert_eq!((endpoint.key.as_deref(), endpoint.protocol), (None, None));
+
+        home.put("settings.json", r#"{"apiKeyHelper": "/bin/key"}"#);
+        let look = claude(&home, &[]);
+        let endpoint = endpoint_of(&look);
+        assert_eq!(endpoint.key, None);
+        assert_eq!(endpoint.found_in, in_file(&home.path("settings.json")));
+    }
+
+    const CLAUDE_LOGIN: (&str, &str) = (
+        ".credentials.json",
+        r#"{"claudeAiOauth": {"accessToken": "tok"}}"#,
+    );
+    const CLAUDE_ACCOUNT: (&str, &str) = (
+        ".claude.json",
+        r#"{"oauthAccount": {"emailAddress": "me@example.com"}}"#,
+    );
+
+    #[test]
+    fn a_claude_login_is_used_when_nothing_outranks_it() {
+        let home = Home::with(&[CLAUDE_LOGIN, CLAUDE_ACCOUNT]);
+        assert_eq!(claude(&home, &[]).uses, login(None, Some("me@example.com")));
+
+        // A key does; the login is beside it.
+        let look = claude(&home, &[("ANTHROPIC_API_KEY", "sk-shell")]);
+        assert_eq!(endpoint_of(&look).key.as_deref(), Some("sk-shell"));
+        assert_eq!(look.login_beside, Some(Some("me@example.com".to_owned())));
+
+        // So does a profile that is named, and a federation rule with its
+        // organization.
+        let look = claude(&home, &[("ANTHROPIC_PROFILE", "work")]);
+        assert_eq!(endpoint_of(&look).key, None);
+        assert_eq!(endpoint_of(&look).login, None);
+        assert_eq!(endpoint_of(&look).found_in, in_variable("ANTHROPIC_PROFILE"));
+        assert_eq!(look.login_beside, Some(Some("me@example.com".to_owned())));
+        let rule = ("ANTHROPIC_FEDERATION_RULE_ID", "rule");
+        let look = claude(&home, &[rule, ("ANTHROPIC_ORGANIZATION_ID", "org")]);
+        assert_eq!(endpoint_of(&look).found_in, in_variable(rule.0));
+        assert_eq!(claude(&home, &[rule]).uses, login(None, Some("me@example.com")));
+
+        // With an address alone it is sent there.
+        let look = claude(&home, &[("ANTHROPIC_BASE_URL", "https://gw.example")]);
+        let endpoint = endpoint_of(&look);
+        assert_eq!(endpoint.host.as_deref(), Some("gw.example"));
+        assert_eq!(endpoint.key, None);
+        assert_eq!(endpoint.login, Some(Some("me@example.com".to_owned())));
+    }
+
+    #[test]
+    fn only_the_keychain_knows_a_login_no_file_names() {
+        let home = Home::with(&[]);
+        let env = home.env("CLAUDE_CONFIG_DIR", &[]);
+        let look = look_at(CLAUDE, &env, true);
+        assert!(matches!(look.uses, Uses::Ask { .. }), "{look:?}");
+        assert_eq!(look.clone().answered(AuthState::SignedIn).uses, login(None, None));
+        assert_eq!(look.clone().answered(AuthState::SignedOut).uses, Uses::Nothing);
+        let untold = OwnRead::from(look.answered(AuthState::Unknown));
+        assert_eq!(untold.settings, OwnSettings::Unknown);
+        assert_eq!(untold.route, None);
+
+        // Signing out clears the account, so one that is named is signed in.
+        home.put(CLAUDE_ACCOUNT.0, CLAUDE_ACCOUNT.1);
+        assert_eq!(look_at(CLAUDE, &env, true).uses, login(None, Some("me@example.com")));
+        // Where there is no keychain the file is what counts.
+        assert!(matches!(look_at(CLAUDE, &env, false).uses, Uses::Ask { .. }));
+    }
+
+    // Codex
+
+    fn codex_with(home: &Home, shell: &[(&str, &str)]) -> Look {
+        look_at(AgentType::Codex, &home.env("CODEX_HOME", shell), false)
+    }
+
+    #[test]
+    fn codex_uses_what_auth_json_says() {
+        let home = Home::with(&[]);
+        // A key of the environment is none of Codex's.
+        let shell = [("OPENAI_API_KEY", "sk-shell")];
+        assert_eq!(codex_with(&home, &shell).uses, Uses::Nothing);
+
+        let tokens = json!({ "access_token": "tok", "id_token": id_token("me@example.com") });
+        let both = json!({ "OPENAI_API_KEY": "sk-auth", "tokens": tokens });
+        home.put("auth.json", &both.to_string());
+        let look = codex_with(&home, &shell);
+        let endpoint = endpoint_of(&look);
+        assert_eq!(endpoint.key.as_deref(), Some("sk-auth"));
+        assert_eq!(endpoint.base_url.as_deref(), Some(CODEX_URL));
+        assert_eq!(endpoint.provider.as_deref(), Some(CODEX_VENDOR));
+        assert_eq!(endpoint.found_in, in_file(&home.path("auth.json")));
+
+        let mut chosen = both;
+        chosen["auth_mode"] = json!("chatgpt");
+        home.put("auth.json", &chosen.to_string());
+        let signed_in = login(Some(CODEX_VENDOR), Some("me@example.com"));
+        assert_eq!(codex_with(&home, &shell).uses, signed_in);
+
+        // The one variable that comes before it.
+        let look = codex_with(&home, &[("CODEX_ACCESS_TOKEN", "pat")]);
+        assert_eq!(endpoint_of(&look).found_in, in_variable("CODEX_ACCESS_TOKEN"));
+        assert_eq!(look.login_beside, Some(Some("me@example.com".to_owned())));
+
+        // Its backend somewhere else.
+        home.put("config.toml", "chatgpt_base_url = \"https://proxy.example/api\"\n");
+        let look = codex_with(&home, &[]);
+        assert_eq!(endpoint_of(&look).host.as_deref(), Some("proxy.example"));
+        assert_eq!(
+            endpoint_of(&look).login,
+            Some(Some("me@example.com".to_owned()))
+        );
+
+        home.put("config.toml", "cli_auth_credentials_store = \"keyring\"\n");
+        assert!(matches!(codex_with(&home, &[]).uses, Uses::Ask { .. }));
+        home.put("config.toml", "model_provider = \"unclosed\n");
+        assert_eq!(codex_with(&home, &[]).uses, Uses::Unknown);
+    }
+
+    #[test]
+    fn a_codex_provider_brings_its_key_or_takes_the_login() {
+        let home = Home::with(&[(
+            "auth.json",
+            r#"{"auth_mode": "chatgpt", "tokens": {"access_token": "tok"}}"#,
+        )]);
+        let provider = |rest: &str| {
+            format!(
+                "model_provider = \"gw\"\n[model_providers.gw]\n\
+                 base_url = \"https://gw.example/v1\"\n{rest}\n"
+            )
+        };
+        home.put(
+            "config.toml",
+            &provider("env_key = \"GW_KEY\"\nwire_api = \"chat\""),
+        );
+        let look = codex_with(&home, &[("GW_KEY", "sk-gw")]);
+        let endpoint = endpoint_of(&look);
+        assert_eq!(endpoint.provider.as_deref(), Some("gw"));
+        assert_eq!(endpoint.key.as_deref(), Some("sk-gw"));
+        assert_eq!(endpoint.host.as_deref(), Some("gw.example"));
+        assert_eq!(endpoint.protocol, Some(ProviderProtocol::OpenaiChat));
+        assert_eq!(look.login_beside, Some(None));
+        // Its variable isn't set: no key, and not the login either.
+        assert_eq!(endpoint_of(&codex_with(&home, &[])).key, None);
+
+        home.put(
+            "config.toml",
+            &provider("http_headers = { Authorization = \"Bearer sk-head\" }"),
+        );
+        let look = codex_with(&home, &[]);
+        assert_eq!(endpoint_of(&look).key.as_deref(), Some("sk-head"));
+
+        home.put("config.toml", &provider("requires_openai_auth = true"));
+        let look = codex_with(&home, &[]);
+        let endpoint = endpoint_of(&look);
+        assert_eq!(endpoint.login, Some(None));
+        assert_eq!(endpoint.key, None);
+        assert_eq!(endpoint.host.as_deref(), Some("gw.example"));
+
+        home.put("config.toml", "model_provider = \"ollama\"\n");
+        assert_eq!(codex_with(&home, &[]).uses, Uses::Unknown);
+    }
+
+    #[test]
+    fn the_shell_is_asked_for_the_names_of_codex_providers() {
+        let config = "[model_providers.a]\nenv_key = \"A_KEY\"\n\
+                      [model_providers.b]\nbase_url = \"https://b.example\"\n\
+                      env_http_headers = { X-Key = \"B_KEY\" }\n";
+        assert_eq!(codex_key_names(config), ["A_KEY", "B_KEY"]);
+        assert!(codex_key_names("not toml =").is_empty());
+    }
+
+    /// Without them a key could go to another service than in a terminal.
+    #[test]
+    fn a_key_of_the_shell_comes_with_what_says_where_it_goes() {
+        let mut names = names_of_the_agents();
+        names.extend(codeg_base::login_shell::NAMES.iter().map(|name| (*name).to_owned()));
+        let asked = |name: &str, with: &str| assert!(names.contains(name), "{name}, with {with}");
+
+        for record in catalog::all() {
+            let (url, key, model) = agent_env_keys(record.kind);
+            for name in [url, key, model] {
+                asked(name, key);
+            }
+            if let Some(form) = &record.own_key {
+                asked(&form.env, &form.env);
+                for name in &form.extra {
+                    asked(name, &form.env);
+                }
+            }
+        }
+
+        let companions: &[(&str, &[&str])] = &[
+            (
+                "AGY_LLM_GATEWAY_API_KEY",
+                &[
+                    "AGY_LLM_GATEWAY_URL",
+                    "AGY_LLM_GATEWAY_HEADERS",
+                    "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+                ],
+            ),
+            (
+                "ANTHROPIC_AUTH_TOKEN",
+                &["ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS"],
+            ),
+            (
+                "ANTHROPIC_AWS_API_KEY",
+                &["CLAUDE_CODE_USE_ANTHROPIC_AWS", "ANTHROPIC_AWS_BASE_URL", "AWS_REGION"],
+            ),
+            (
+                "ANTHROPIC_FOUNDRY_API_KEY",
+                &["CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_FOUNDRY_RESOURCE"],
+            ),
+            (
+                "AWS_BEARER_TOKEN_BEDROCK",
+                &["CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL", "AWS_REGION"],
+            ),
+            (
+                "AZURE_OPENAI_API_KEY",
+                &["AZURE_OPENAI_BASE_URL", "AZURE_OPENAI_RESOURCE_NAME"],
+            ),
+            ("CLINE_API_KEY", &["CLINE_PROVIDER"]),
+            (
+                "CLOUDFLARE_API_KEY",
+                &["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_GATEWAY_ID"],
+            ),
+            (
+                "CODEBUDDY_API_KEY",
+                &["CODEBUDDY_BASE_URL", "CODEBUDDY_INTERNET_ENVIRONMENT", "CODEBUDDY_MODEL"],
+            ),
+            ("CURSOR_API_KEY", &["CURSOR_API_BASE_URL", "CURSOR_API_ENDPOINT"]),
+            ("DEEPSEEK_API_KEY", &["DEEPSEEK_BASE_URL", "DEEPSEEK_ACP_PROVIDER"]),
+            ("GEMINI_API_KEY", &["GOOGLE_GEMINI_BASE_URL"]),
+            (
+                "GOOGLE_API_KEY",
+                &["GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_VERTEX_BASE_URL"],
+            ),
+            (
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                &["GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_VERTEX_LOCATION"],
+            ),
+            ("KIMI_MODEL_API_KEY", &["KIMI_MODEL_BASE_URL", "KIMI_MODEL_PROVIDER_TYPE"]),
+            ("OPENAI_API_KEY", &["OPENAI_BASE_URL"]),
+            ("TRAECLI_PERSONAL_ACCESS_TOKEN", &["TRAECLI_HOST"]),
+            ("XAI_API_KEY", &["GROK_XAI_API_BASE_URL", "GROK_DEFAULT_MODEL"]),
+        ];
+        for (key, with) in companions {
+            asked(key, key);
+            for name in *with {
+                asked(name, key);
+            }
+        }
+
+        assert!(!names.contains("MODEL_PROVIDER"));
+        for name in &names {
+            let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            assert!(plain, "{name} can't stand in the script");
+        }
+    }
+
+    // Gemini CLI
+
+    fn gemini_with(home: &Home, shell: &[(&str, &str)]) -> Look {
+        look_at(AgentType::Gemini, &home.env("GEMINI_CLI_HOME", shell), false)
+    }
+
+    #[test]
+    fn gemini_goes_by_the_chosen_way_of_signing_in() {
+        // The `env` object is not read by the CLI.
+        let home = Home::with(&[(
+            ".gemini/settings.json",
+            r#"{"env": {"GEMINI_API_KEY": "sk-panel"}}"#,
+        )]);
+        assert_eq!(gemini_with(&home, &[]).uses, Uses::Nothing);
+
+        home.put(".gemini/.env", "# mine\nexport GEMINI_API_KEY='sk-file' # it\n");
+        let look = gemini_with(&home, &[]);
+        assert_eq!(endpoint_of(&look).key.as_deref(), Some("sk-file"));
+        assert_eq!(endpoint_of(&look).found_in, in_file(&home.path(".gemini/.env")));
+        let look = gemini_with(&home, &[("GEMINI_API_KEY", "sk-shell")]);
+        assert_eq!(endpoint_of(&look).key.as_deref(), Some("sk-shell"));
+        assert_eq!(endpoint_of(&look).host, None);
+
+        // An address alone makes it a gateway, with or without a key.
+        let look = gemini_with(
+            &home,
+            &[
+                ("GOOGLE_GEMINI_BASE_URL", "https://gw.example"),
+                ("GEMINI_API_KEY", ""),
+            ],
+        );
+        assert_eq!(endpoint_of(&look).host.as_deref(), Some("gw.example"));
+        assert_eq!(endpoint_of(&look).key, None);
+
+        let chosen = r#"{"security": {"auth": {"selectedType": "oauth-personal"}}}"#;
+        home.put(".gemini/settings.json", chosen);
+        assert_eq!(gemini_with(&home, &[]).uses, Uses::Nothing);
+        home.put(".gemini/oauth_creds.json", r#"{"access_token": "tok"}"#);
+        home.put(".gemini/google_accounts.json", r#"{"active": "me@example.com"}"#);
+        assert_eq!(gemini_with(&home, &[]).uses, login(None, Some("me@example.com")));
+        // Google's service, reached somewhere else.
+        let moved = [("CODE_ASSIST_ENDPOINT", "https://proxy.example")];
+        assert_eq!(gemini_with(&home, &moved).uses, Uses::Unknown);
+
+        // The login is still there, but a source made of it would run on the
+        // key too, whether that was chosen or is what the CLI falls back to.
+        for settings in [
+            r#"{"security": {"auth": {"selectedType": "gemini-api-key"}}}"#,
+            "{}",
+        ] {
+            home.put(".gemini/settings.json", settings);
+            let look = gemini_with(&home, &[]);
+            assert_eq!(endpoint_of(&look).key.as_deref(), Some("sk-file"));
+            assert_eq!(look.login_beside, None, "{settings}");
+        }
+    }
+
+    #[test]
+    fn env_files_are_read_as_dotenv_does() {
+        let vars = dotenv("A=1\nexport B = two # note\nC=\"with # inside\" x\n#D=4\nE\nF=\n");
+        let vars: Vec<(&str, &str)> = vars
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(
+            vars,
+            [("A", "1"), ("B", "two"), ("C", "with # inside"), ("F", "")]
+        );
+    }
+
+    // Antigravity
+
+    #[test]
+    fn antigravity_takes_a_gateway_before_any_login() {
+        let home = Home::with(&[(
+            "config/config.json",
+            r#"{"gateway": {"url": "https://gw.example", "apiKey": "sk-gw",
+                "wireProtocol": "openai"}}"#,
+        )]);
+        let root = home.text();
+        let look = |set: &[(&str, &str)], shell: &[(&str, &str)]| {
+            let mut vars = vec![("GEMINI_HOME", root.as_str())];
+            vars.extend_from_slice(set);
+            look_at(AgentType::Antigravity, &home.env_with(&vars, shell), false)
+        };
+        let stored = look(&[], &[]);
+        let endpoint = endpoint_of(&stored);
+        assert_eq!(endpoint.key.as_deref(), Some("sk-gw"));
+        assert_eq!(endpoint.protocol, Some(ProviderProtocol::OpenaiChat));
+        assert_eq!(
+            endpoint.found_in,
+            in_file(&home.path("config/config.json"))
+        );
+        let set = look(&[("AGY_LLM_GATEWAY_URL", "https://set.example")], &[]);
+        assert_eq!(endpoint_of(&set).host.as_deref(), Some("set.example"));
+        // The file's key goes along.
+        assert_eq!(endpoint_of(&set).key.as_deref(), Some("sk-gw"));
+
+        home.put(
+            "config/config.json",
+            r#"{"gateway": {"url": "https://gw.example", "enabled": false}}"#,
+        );
+        // It never ran.
+        assert_eq!(look(&[], &[]).uses, Uses::Nothing);
+        // Its login is in the keychain, if there is one.
+        home.put("antigravity-cli/settings.json", "{}");
+        assert_eq!(look(&[], &[]).uses, Uses::Unknown);
+        home.put("antigravity-cli/antigravity-oauth-token", "tok");
+        assert_eq!(look(&[], &[]).uses, login(None, None));
+
+        let used = r#"{"methodId": "gemini-api-key"}"#;
+        home.put("antigravity-cli/cache/acp-auth-state.json", used);
+        assert_eq!(look(&[], &[]).uses, Uses::Unknown);
+        let keyed = look(&[], &[("GEMINI_API_KEY", "sk-gem")]);
+        assert_eq!(endpoint_of(&keyed).key.as_deref(), Some("sk-gem"));
+        assert_eq!(keyed.login_beside, Some(None));
+        // The settings name another way than the last one used.
+        let chosen = r#"{"auth": {"type": "oauth-personal"}}"#;
+        home.put("antigravity-cli/settings.json", chosen);
+        assert_eq!(look(&[], &[]).uses, login(None, None));
+    }
+
+    // DeepSeek
+
+    fn deepseek_with(home: &Home, shell: &[(&str, &str)]) -> Look {
+        look_at(DEEPSEEK, &home.env("DSH_HOME", shell), false)
+    }
+
+    #[test]
+    fn deepseek_takes_its_stored_key_and_the_address_of_its_settings() {
+        let home = Home::with(&[]);
+        assert_eq!(deepseek_with(&home, &[]).uses, Uses::Nothing);
+
+        let shell = [
+            ("DEEPSEEK_API_KEY", "sk-shell"),
+            ("DEEPSEEK_BASE_URL", "https://shell.example"),
+        ];
+        let look = deepseek_with(&home, &shell);
+        assert_eq!(endpoint_of(&look).key.as_deref(), Some("sk-shell"));
+        assert_eq!(endpoint_of(&look).host.as_deref(), Some("shell.example"));
+
+        home.put(".credentials.yaml", "refs:\n  DEEPSEEK_API_KEY: sk-stored\n");
+        home.put(
+            "settings.yaml",
+            "llm-deepseek:\n  baseURL: https://harness.example\n",
+        );
+        home.put(
+            "deepseek-acp/settings.yaml",
+            "llm-deepseek:\n  baseURL: https://acp.example\n",
+        );
+        let look = deepseek_with(&home, &shell);
+        let endpoint = endpoint_of(&look);
+        assert_eq!(endpoint.key.as_deref(), Some("sk-stored"));
+        assert_eq!(endpoint.host.as_deref(), Some("acp.example"));
+        assert_eq!(endpoint.found_in, in_file(&home.path(".credentials.yaml")));
+
+        // Another name for the key.
+        home.put(
+            "deepseek-acp/settings.yaml",
+            "llm-deepseek:\n  apiKeyEnv: MY_KEY\n",
+        );
+        assert_eq!(deepseek_with(&home, &shell).uses, Uses::Unknown);
+        let look = deepseek_with(&home, &[("MY_KEY", "sk-mine")]);
+        let endpoint = endpoint_of(&look);
+        assert_eq!(endpoint.key.as_deref(), Some("sk-mine"));
+        assert_eq!(endpoint.host.as_deref(), Some("harness.example"));
+
+        home.put("settings.yaml", "llm-deepseek: [");
+        assert_eq!(deepseek_with(&home, &shell).uses, Uses::Unknown);
+    }
+
+    // The others
+
+    #[test]
+    fn kimi_code_goes_by_the_provider_of_its_default_model() {
+        let home = Home::with(&[(
+            "config.toml",
+            "default_model = \"mine\"\n[models.mine]\nprovider = \"ds\"\n\
+             [providers.ds]\nbase_url = \"https://api.deepseek.com\"\napi_key = \"sk-ds\"\n",
+        )]);
+        let look = |shell: &[(&str, &str)]| {
+            look_at(AgentType::KimiCode, &home.env("KIMI_CODE_HOME", shell), false)
+        };
+        let keyed = look(&[]);
+        assert_eq!(endpoint_of(&keyed).provider.as_deref(), Some("ds"));
+        assert_eq!(endpoint_of(&keyed).key.as_deref(), Some("sk-ds"));
+
+        let shell = [("KIMI_MODEL_NAME", "m"), ("KIMI_MODEL_API_KEY", "sk-env")];
+        assert_eq!(endpoint_of(&look(&shell)).key.as_deref(), Some("sk-env"));
+
+        // A source made of the login would run on the config's provider too.
+        home.put("credentials/kimi-code.json", r#"{"access_token": "tok"}"#);
+        assert_eq!(look(&[]).login_beside, None);
+        assert_eq!(look(&shell).login_beside, None);
+
+        home.put("config.toml", "");
+        assert_eq!(look(&[]).uses, login(None, None));
+        assert_eq!(look(&shell).login_beside, Some(None));
+        std::fs::remove_file(home.path("credentials/kimi-code.json")).unwrap();
+        assert_eq!(look(&[]).uses, Uses::Nothing);
+    }
+
+    #[test]
+    fn grok_takes_a_key_of_the_environment_before_its_login() {
+        let home = Home::with(&[(
+            "auth.json",
+            r#"{"https://auth.x.ai::1": {"key": "tok", "email": "me@example.com"}}"#,
+        )]);
+        let root = home.text();
+        let look = |set: &[(&str, &str)], shell: &[(&str, &str)]| {
+            let mut vars = vec![("GROK_HOME", root.as_str())];
+            vars.extend_from_slice(set);
+            look_at(AgentType::Grok, &home.env_with(&vars, shell), false)
+        };
+        let signed_in = login(None, Some("me@example.com"));
+        assert_eq!(look(&[], &[]).uses, signed_in);
+        let shell = [("XAI_API_KEY", "sk-xai")];
+        let keyed = look(&[], &shell);
+        assert_eq!(endpoint_of(&keyed).key.as_deref(), Some("sk-xai"));
+        assert_eq!(keyed.login_beside, Some(Some("me@example.com".to_owned())));
+        // The login was chosen over an inherited key.
+        assert_eq!(look(&[("GROK_AUTH_MODE", "subscription")], &shell).uses, signed_in);
+        assert_eq!(look(&[], &[("GROK_AUTH", "{}")]).uses, Uses::Unknown);
+    }
+
+    #[test]
+    fn cursor_takes_a_key_of_the_environment_before_its_login() {
+        let home = Home::with(&[(
+            ".cursor/cli-config.json",
+            r#"{"authInfo": {"email": "me@example.com"}}"#,
+        )]);
+        let root = home.text();
+        // Not the home itself: that is no agent's own folder to Codeg.
+        let config = home.path(".cursor").display().to_string();
+        let env = |shell: &[(&str, &str)]| {
+            let set = [
+                ("HOME", root.as_str()),
+                ("USERPROFILE", root.as_str()),
+                ("CURSOR_CONFIG_DIR", config.as_str()),
+                ("AGENT_CLI_CREDENTIAL_STORE", "file"),
+            ];
+            home.env_with(&set, shell)
+        };
+        assert_eq!(look_at(AgentType::Cursor, &env(&[]), false).uses, Uses::Nothing);
+
+        let place = cursor::CursorLocation::from_env(&env(&[])).unwrap();
+        let cursor::CliStore::File(file) = &place.cli_store else {
+            panic!("not in a file: {place:?}");
+        };
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, r#"{"accessToken": "tok"}"#).unwrap();
+        let signed_in = login(None, Some("me@example.com"));
+        assert_eq!(look_at(AgentType::Cursor, &env(&[]), false).uses, signed_in);
+        let look = look_at(AgentType::Cursor, &env(&[("CURSOR_API_KEY", "key")]), false);
+        assert_eq!(endpoint_of(&look).key.as_deref(), Some("key"));
+        assert_eq!(look.login_beside, Some(Some("me@example.com".to_owned())));
+    }
+
+    #[test]
+    fn an_agent_whose_files_say_nothing_is_unknown_without_its_vendors_key() {
+        let home = Home::with(&[]);
+        let look = |shell: &[(&str, &str)]| {
+            look_at(AgentType::Qoder, &home.env("HOME", shell), false)
+        };
+        assert_eq!(look(&[]).uses, Uses::Unknown);
+        let keyed = look(&[("QODER_PERSONAL_ACCESS_TOKEN", "pat")]);
+        assert_eq!(endpoint_of(&keyed).key.as_deref(), Some("pat"));
+    }
+
+    // What is kept of it
+
+    #[test]
+    fn a_key_leaves_only_as_a_hint_and_a_fingerprint() {
+        let home = Home::with(&[("auth.json", r#"{"OPENAI_API_KEY": "sk-secret-1234"}"#)]);
+        let look = codex_with(&home, &[]);
+        let shown = format!("{look:?}");
+        let read = OwnRead::from(look);
+        assert_eq!(
+            read.settings,
+            OwnSettings::Key {
+                host: None,
+                key_hint: Some("1234".to_owned()),
+                found_in: in_file(&home.path("auth.json")),
+            }
+        );
+        assert_eq!(
+            read.route,
+            Some(LastRoute {
+                provider: Some(CODEX_VENDOR.to_owned()),
+                base_url: Some(CODEX_URL.to_owned()),
+                account: None,
+                credential: Some(credential_fingerprint("sk-secret-1234")),
+            })
+        );
+        assert!(!format!("{shown}{read:?}").contains("sk-secret"));
+    }
+
+    /// `kind`, on, with `env` for all its sources.
+    pub(in crate::sources) async fn db_with(
+        kind: AgentType,
+        env: &[(&str, &str)],
+    ) -> AppDatabase {
+        let db = fresh_in_memory_db().await;
+        let default = AgentDefaultInput {
+            agent_type: kind,
+            registry_id: kind.as_wire().into_owned(),
+            default_sort_order: 0,
+        };
+        agent_setting_service::ensure_defaults(&db.conn, &[default])
+            .await
+            .unwrap();
+        let env: BTreeMap<&str, &str> = env.iter().copied().collect();
+        let env = serde_json::to_string(&env).unwrap();
+        agent_setting_service::update_preferences(&db.conn, kind, true, Some(env))
+            .await
+            .unwrap();
+        db
+    }
+
+    /// The settings of a Claude Code that runs on `key` at DeepSeek's.
+    pub(in crate::sources) fn claude_on(key: &str) -> String {
+        json!({ "env": {
+            "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic/",
+            "ANTHROPIC_AUTH_TOKEN": key,
+        } })
+        .to_string()
+    }
+
+    /// A model provider with `key` at that address, and Claude Code's source
+    /// `slug` on it.
+    pub(in crate::sources) async fn add_provider(
+        db: &AppDatabase,
+        slug: &str,
+        key: &str,
+    ) -> AgentInstanceId {
+        let provider = model_provider_service::create_single(
+            &db.conn,
+            slug,
+            ProviderProtocol::AnthropicMessages,
+            "https://api.deepseek.com/anthropic",
+            key,
+        )
+        .await;
+        let binding = ProviderBindingColumns {
+            provider_id: Some(provider.id),
+            protocol: Some("anthropic_messages".to_owned()),
+            model: None,
+        };
+        let new = NewInstance::provider(CLAUDE, slug, binding);
+        agent_instance_service::create(&db.conn, new)
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn own_row(
+        db: &AppDatabase,
+        kind: AgentType,
+    ) -> Option<crate::db::entities::agent_instance::Model> {
+        let own = AgentInstanceId::default_for(kind);
+        agent_instance_service::get_row(&db.conn, &own).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn what_is_found_becomes_a_source_that_stays_removed() {
+        let home = Home::with(&[]);
+        let db = db_with(DEEPSEEK, &[("DSH_HOME", home.text().as_str())]).await;
+        let data = home.path("data");
+        let emitter = EventEmitter::Noop;
+        let look_again = || settle(&db, &data, &emitter, DEEPSEEK);
+
+        assert_eq!(look_again().await.unwrap().settings, OwnSettings::Nothing);
+        assert!(own_row(&db, DEEPSEEK).await.is_none());
+        assert!(endpoint(&db, &data, DEEPSEEK).await.is_none());
+
+        home.put(".credentials.yaml", "refs:\n  DEEPSEEK_API_KEY: sk-stored-key\n");
+        look_again().await.unwrap();
+        let row = own_row(&db, DEEPSEEK).await.expect("a source");
+        assert!(row.removed_at.is_none());
+        let held = endpoint(&db, &data, DEEPSEEK).await.expect("in clear");
+        assert_eq!(held.key, "sk-stored-key");
+        assert_eq!(held.base_url, DEEPSEEK_URL);
+        assert_eq!(held.protocol, ProviderProtocol::AnthropicMessages);
+        assert!(!format!("{held:?}").contains("sk-stored"));
+
+        let own = AgentInstanceId::default_for(DEEPSEEK);
+        agent_instance_service::tombstone(&db.conn, &own)
+            .await
+            .unwrap();
+        look_again().await.unwrap();
+        let row = own_row(&db, DEEPSEEK).await.unwrap();
+        assert!(row.removed_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn what_cant_be_told_is_a_source_of_an_agent_that_is_there() {
+        let home = Home::with(&[("settings.yaml", "llm-deepseek: [")]);
+        let db = db_with(DEEPSEEK, &[("DSH_HOME", home.text().as_str())]).await;
+        let data = home.path("data");
+        let emitter = EventEmitter::Noop;
+        let look_again = || settle(&db, &data, &emitter, DEEPSEEK);
+
+        assert_eq!(look_again().await.unwrap().settings, OwnSettings::Unknown);
+        assert!(own_row(&db, DEEPSEEK).await.is_none());
+        let version = Some("1.0.0".to_owned());
+        agent_setting_service::set_installed_version(&db.conn, DEEPSEEK, version)
+            .await
+            .unwrap();
+        look_again().await.unwrap();
+        assert!(own_row(&db, DEEPSEEK).await.is_some());
+    }
+
+    /// The lists start no CLI: they show its last answer.
+    #[tokio::test]
+    async fn the_last_answer_of_the_cli_is_kept_for_the_lists() {
+        let home = Home::with(&[("config.toml", "cli_auth_credentials_store = \"keyring\"\n")]);
+        let kind = AgentType::Codex;
+        let db = db_with(kind, &[("CODEX_HOME", home.text().as_str())]).await;
+        let data = home.path("data");
+        let before = known(&db, &data, kind).await;
+        assert_eq!(before.settings, OwnSettings::Unknown);
+        answers().insert((kind, home.text()), AuthState::SignedIn);
+        let after = known(&db, &data, kind).await;
+        assert_eq!(after.settings, OwnSettings::Login { account: None });
+    }
+}

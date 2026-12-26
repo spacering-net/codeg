@@ -1,6 +1,39 @@
 //! Tests of the `settings_auth` area.
 
 use super::*;
+use crate::sources::mask::mask;
+
+#[tokio::test]
+async fn a_probe_with_a_masked_key_tries_the_stored_one() {
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    let key = "key-test-0000a1b2";
+    for (agent_type, name) in [
+        (AgentType::Qoder, "QODER_PERSONAL_ACCESS_TOKEN"),
+        (AgentType::Cursor, "CURSOR_API_KEY"),
+    ] {
+        let defaults = [agent_setting_service::AgentDefaultInput {
+            agent_type,
+            registry_id: agent_type.as_wire().into_owned(),
+            default_sort_order: 0,
+        }];
+        agent_setting_service::ensure_defaults(&db.conn, &defaults)
+            .await
+            .expect("defaults");
+        let env = serde_json::json!({ name: key }).to_string();
+        agent_setting_service::update_preferences(&db.conn, agent_type, true, Some(env))
+            .await
+            .expect("save env");
+    }
+
+    let shown = mask(key);
+    let env = qoder_probe_env(&db, Some(&shown)).await;
+    assert_eq!(env["QODER_PERSONAL_ACCESS_TOKEN"], key);
+    let env = cursor_probe_env(&db, Some(&shown)).await;
+    assert_eq!(env["CURSOR_API_KEY"], key);
+    // Of a key that is stored no longer: none is tried.
+    let env = cursor_probe_env(&db, Some(&mask("key-test-0000ffff"))).await;
+    assert_eq!(env["CURSOR_API_KEY"], "");
+}
 
 #[tokio::test]
 async fn qoder_probe_env_materializes_the_token() {

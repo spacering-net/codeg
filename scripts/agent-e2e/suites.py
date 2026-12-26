@@ -5,12 +5,22 @@ import shutil
 import signal
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from harness import alive, brief, processes, until
 
 
-def ids(transcript):
-    return [i.get("item_id") or i.get("id") for i in transcript.get("items", [])]
+def item_id(r, item):
+    """What an item is known by. OpenCode gives a prompt and a failure their
+    ids in its own store only (item_ids/opencode.rs), so live they are known by
+    what they are."""
+    if r.agent == "open_code" and item.get("type") in ("user_message", "error"):
+        return item["type"]
+    return item.get("item_id") or item.get("id")
+
+
+def ids(r, transcript):
+    return [item_id(r, i) for i in transcript.get("items", [])]
 
 
 # --- basics: a conversation from its first message to the end of the app ----
@@ -41,8 +51,10 @@ def basics(r):
     if r.agent == "pi":
         r.check(request == "ended", "Pi runs it without asking, as Pi does")
     elif r.check(isinstance(request, list), "the command asks for approval", [brief(i) for i in r.snap(c)["items"][-3:]]):
-        r.answer(c, request[0])
-    end = r.settled(c, 2)
+        if r.agent != "open_code":
+            r.answer(c, request[0])
+    # OpenCode may ask once more, for the folder outside of the workspace.
+    end = r.settled(c, 2, answering=r.agent == "open_code")
     r.check(end and end["stop_reason"] == "end_turn", "the tool turn completes", end)
     r.check(out.exists(), "the approved command ran")
 
@@ -63,10 +75,10 @@ def basics(r):
     time.sleep(1.5)
     live = r.snap(c)
     saved = r.must("conversation_history_transcript", {"conversationId": conv})
-    same = ids(live) == ids(saved)
+    same = ids(r, live) == ids(r, saved)
     if not r.check(same, f"live and history show the same items ({len(live['items'])})"):
-        r.say("only live", [brief(i) for i in live["items"] if (i.get("item_id") or i.get("id")) not in ids(saved)][:8])
-        r.say("only saved", [brief(i) for i in saved["items"] if (i.get("item_id") or i.get("id")) not in ids(live)][:8])
+        r.say("only live", [brief(i) for i in live["items"] if item_id(r, i) not in ids(r, saved)][:8])
+        r.say("only saved", [brief(i) for i in saved["items"] if item_id(r, i) not in ids(r, live)][:8])
 
     c = r.reopen(conv, c)
     n = len(r.snap(c)["turns"])
@@ -102,60 +114,26 @@ def basics(r):
     r.check(until(lambda: not alive(left), 6), f"no process is left behind (of {len(left)})", alive(left))
 
 
-# --- accounts: several logins of one agent, and moving between them ---------
+# --- accounts: several sources of one agent, and moving between them --------
 
 
 def reaches(r, c, conv, word, key, what, before=0):
     """A turn that reaches the model with `key` and `before` messages or more."""
     r.turn(c, conv, "SAY " + word, what)
     got = r.llm_log(word)
-    r.check(got and got[-1]["key"] == key, f"  with the key {key}", [x["key"] for x in got])
+    r.check(got and got[-1]["key"] == key, f"  with the key {key[:12]}", [x["key"] for x in got])
     n = got[-1]["messages"] if got else 0
     r.check(n >= before, f"  with the old context ({n} messages)")
 
 
-def own_folder(r, folder):
-    """An account folder signed in to the model with the key sk-two."""
-    folder.mkdir(parents=True, exist_ok=True)
+def elsewhere(r):
+    """A source that shares nothing with the first one, with the key sk-two: a
+    login in a folder of its own. A Codex login only ever talks to OpenAI, so
+    there it is a provider at another address."""
     if r.agent == "codex":
-        (folder / "config.toml").write_text(
-            f"""model = "fake-1"
-model_provider = "two"
-[model_providers.two]
-name = "two"
-base_url = "http://127.0.0.1:{r.llm}/v1"
-wire_api = "responses"
-experimental_bearer_token = "sk-two"
-"""
-        )
-    elif r.agent == "pi":
-        r.pi_home(folder, "sk-two")
-
-
-def move(r, conv, instance, c):
-    r.wait_ready(instance)
-    status, plan = r.api("conversation_move_facts", {"conversationId": conv, "instance": instance})
-    r.say("plan", json.dumps((plan or {}).get("plan") if status == 200 else plan)[:200])
-    done = r.answering_in_the_background(c)
-    t = time.time()
-    request = {"conversation_id": conv, "instance_id": instance, "action": {"type": "move"}}
-    status, moved = r.api("conversation_switch_instance", {"req": request}, 60)
-    done()
-    r.check(status == 200, f"the conversation moves to {instance} ({time.time() - t:.1f}s)", moved)
-    # A summary goes with the next message; until then the move is open.
-    return c if status == 200 and moved.get("pending") else r.reopen(conv, c)
-
-
-def accounts(r):
-    r.setup()
-    conv = r.new()
-    c, _ = r.connect(conv)
-    reaches(r, c, conv, "one", "sk-one", "the default account answers")
-    if r.agent == "codex":
-        c = shared_history(r, conv, c)
-
+        return r.add_provider("Other", "sk-two", host="localhost")
     folder = r.root / "account"
-    own_folder(r, folder)
+    folder.mkdir()
     env = {}
     if r.agent == "claude_code":
         env = {
@@ -163,17 +141,51 @@ def accounts(r):
             "ANTHROPIC_API_KEY": "sk-two",
             "ANTHROPIC_MODEL": "fake-1",
         }
-    account = {
-        "kind": r.agent,
-        "slug": "own",
-        "name": "Own",
-        "accountMode": "separate_folder",
-        "homeDir": str(folder),
-        "env": env,
-    }
-    r.must("agent_instances_create", {"input": account})
-    c = move(r, conv, f"{r.agent}@own", c)
-    reaches(r, c, conv, "four", "sk-two", "it goes on on the other account", 1)
+    else:
+        r.pi_home(folder, "sk-two")
+    return r.add_login(name="Other", accountMode="separate_folder", homeDir=str(folder), env=env)
+
+
+def move(r, conv, to, c):
+    """The conversation goes to another source, on the connection it has."""
+    r.wait_ready(to)
+    offered = r.must("source_switch_options", {"conversationId": conv})
+    row = next((x for x in offered if x["instance"] == to), {})
+    r.check(row.get("carried") and not row.get("blocked"), f"{to} is offered: {row.get('carried')}", offered)
+    done = r.answering_in_the_background(c)
+    t = time.time()
+    status, now = r.switch(conv, to, "now")
+    done()
+    there = status == 200 and now["instance"] == to and not now.get("next")
+    r.check(there, f"the conversation goes to {to} ({time.time() - t:.1f}s)", now)
+
+
+def only(r, mark, source, what):
+    """What reached the model since `mark` carries that source's key and no
+    other."""
+    keys = {x["key"] for x in r.asked_since(mark)}
+    r.check(keys == {r.keys[source]}, what, keys)
+
+
+def accounts(r):
+    r.setup()
+    conv = r.new()
+    c, _ = r.connect(conv)
+    reaches(r, c, conv, "one", "sk-one", "the first source answers")
+    if r.agent != "pi":
+        another_key(r, conv, c)
+    if r.agent == "open_code":
+        return opencode_settings(r, conv, c)
+    if r.agent == "codex":
+        c = shared_history(r, conv, c)
+
+    other = elsewhere(r)
+    codex = r.agent == "codex"
+    where = "at another address" if codex else "on another login"
+    move(r, conv, other, c)
+    # Codex keeps no thread across addresses, there or back: each time it starts
+    # one that is given all the turns before.
+    reaches(r, c, conv, "four", "sk-two", f"it goes on {where}", 11 if codex else 1)
     n = len(r.snap(c)["turns"])
     r.check(n >= 2, f"with its earlier turns shown ({n})")
 
@@ -182,60 +194,102 @@ def accounts(r):
     r.check(len(stats) == n and all(x.get("usage") for x in stats), "every reply has its tokens", stats)
     whole = r.must("get_folder_conversation", {"conversationId": conv})
     text = json.dumps(whole.get("turns"))
-    r.check("one" in text and "four" in text, "the whole conversation is read, from both accounts", text)
+    r.check("one" in text and "four" in text, "the whole conversation is read, wherever its parts are", text)
+    if codex:
+        r.check(text.count("SAY one") == 1, "and what the new session was given is shown once", text)
     r.must("token_usage_sync", {"mode": "full"})
     report = r.must("token_usage_report", {"filter": {}})
     used = next((x for x in report["top_conversations"] if x["conversation_id"] == conv), {})
     r.check(used.get("turn_count", 0) >= n, "and so is its usage", used)
 
-    c = move(r, conv, r.agent, c)
-    reaches(r, c, conv, "five", "sk-one", "and back on the default account", 1)
-    if r.agent == "codex":
-        usage_limit(r, conv, c)
+    move(r, conv, r.source, c)
+    reaches(r, c, conv, "five", "sk-one", "and back on the first one", 13 if codex else 1)
+    if codex:
+        usage_limit(r, conv, c, other)
+
+
+def another_key(r, conv, c):
+    """Another provider in the same folder: the same session, whole. Codex
+    ties a thread to its provider, so there a new one is given all of it."""
+    session = r.session_of(conv)
+    second = r.add_provider("second", "sk-two")
+    move(r, conv, second, c)
+    reaches(r, c, conv, "elsewhere", "sk-two", "it goes on with another provider's key", 3)
+    move(r, conv, r.source, c)
+    reaches(r, c, conv, "home", "sk-one", "and back with the first one", 5)
+    if r.agent != "codex":
+        r.check(r.session_of(conv) == session, "in the same session", [session, r.session_of(conv)])
+    r.must("source_remove", {"id": second, "signOut": False})
+
+
+def opencode_settings(r, conv, c):
+    """OpenCode's own settings name another provider everywhere they can. It
+    only gets what runs on it, and can keep Codeg's away."""
+    wants = {"model": "mine/fake-1", "small_model": "mine/fake-1", "agents": {"build": {"model": "mine/fake-1"}}}
+    r.opencode_home("sk-mine", **wants)
+    mark = len(r.llm_log())
+    other = r.new()
+    d, _ = r.connect(other)
+    reaches(r, d, other, "beside", "sk-one", "a new conversation keeps to its source, whatever OpenCode's settings say")
+    c = r.reopen(conv, c)
+    reaches(r, c, conv, "still", "sk-one", "and so does one that is reopened", 7)
+    time.sleep(1.5)
+    only(r, mark, r.source, "titles included")
+
+    mine = r.add_built_in("mine", "sk-mine")
+    mark = len(r.llm_log())
+    move(r, conv, mine, c)
+    reaches(r, c, conv, "own", "sk-mine", "it goes on with a provider of OpenCode's own", 9)
+    only(r, mark, mine, "and with nothing else")
+
+    r.opencode_home("sk-mine", enabled_providers=["mine"], **wants)
+    mark = len(r.llm_log())
+    status, said = r.switch(conv, r.source, "now")
+    refused = status == 409 and said.get("code") == "source_not_switched"
+    r.check(refused, "no switch to a source the settings keep away", [status, said])
+    r.check(r.runs_on(conv)["instance"] == mine, "the conversation is where it was", r.runs_on(conv))
+    reaches(r, c, conv, "stayed", "sk-mine", "and goes on there", 11)
+    r.must("acp_disconnect", {"connectionId": d})
+    why = r.refusal(other)
+    r.check("source_not_in_effect" in str(why), "one that runs on it isn't opened", why)
+    only(r, mark, mine, "and nothing is sent elsewhere")
+
+    r.opencode_home("sk-mine", **wants)
+    d = r.reopen(other)
+    reaches(r, d, other, "let in", "sk-one", "until the settings let it again", 3)
+    move(r, conv, r.source, c)
+    reaches(r, c, conv, "again", "sk-one", "and so does the switch", 13)
 
 
 def shared_history(r, conv, c):
-    """Codex accounts that share one history, beside a model provider bound to
-    the default account."""
+    """A Codex login that shares the history of the folder a provider runs in."""
     config = r.home / ".codex/config.toml"
-
-    def routed():
-        return config.exists() and 'model_provider = "codeg"' in config.read_text()
-
-    r.check(routed(), "the provider is in the default account's file")
-    account = {
-        "kind": r.agent,
-        "slug": "shared",
-        "name": "Shared",
-        "accountMode": "share_history",
-        "shareWith": None,
-        "env": {},
-    }
-    r.must("agent_instances_create", {"input": account})
-    r.check(not routed(), "a shared account takes the routing out of the shared file")
+    routed = lambda: config.exists() and "model_provider" in config.read_text()
+    r.check(not routed(), "the terminal's own settings are left alone")
+    shared = r.add_login(name="Shared", accountMode="share_history")
     c = r.reopen(conv, c)
-    reaches(r, c, conv, "two", "sk-one", "an old conversation goes on beside a shared account", 4)
+    reaches(r, c, conv, "two", "sk-one", "an old conversation goes on beside a shared login", 4)
     other = r.new()
     d, _ = r.connect(other)
-    reaches(r, d, other, "inside", "sk-one", "a new conversation starts beside a shared account")
+    reaches(r, d, other, "inside", "sk-one", "a new conversation starts beside a shared login")
     for x in (c, d):
         r.must("acp_disconnect", {"connectionId": x})
-    r.must("agent_instances_delete", {"id": "codex@shared"})
-    r.check(routed(), "deleting the last shared account puts the routing back")
+    r.must("source_remove", {"id": shared, "signOut": False})
     c = r.reopen(conv)
-    reaches(r, c, conv, "three", "sk-one", "the old conversation still goes on", 6)
+    reaches(r, c, conv, "three", "sk-one", "the old conversation still goes on without it", 6)
     d = r.reopen(other)
     reaches(r, d, other, "outside", "sk-one", "and the one started in between", 3)
     r.must("acp_disconnect", {"connectionId": d})
+    r.check(not routed(), "and they still are")
     return c
 
 
-def usage_limit(r, conv, c):
-    r.must("agent_instances_update", {"id": "codex@own", "patch": {"useAsBackup": True}})
-    r.must("agent_instances_set_auto_switch", {"on": True})
+def usage_limit(r, conv, c, other):
+    r.must("source_update", {"id": other, "patch": {"autoUse": True}})
+    r.must("source_policy_set", {"kind": r.agent, "policy": {"when_out": "switch_in_order"}})
     r.prompt(c, conv, "LIMIT sk-one")
     ok = until(lambda: "relayed" in json.dumps(r.items(c, "assistant_text")), 40)
-    r.check(ok, "a used-up account hands the turn to the backup", r.snap(c)["turns"][-1:])
+    r.check(ok, "a used-up source hands the turn to the next one", r.snap(c)["turns"][-1:])
 
 
 # --- trouble: a CLI that hangs, work left running, a killed app -------------
@@ -247,8 +301,13 @@ def trouble(r):
         "claude_code": [frozen, background_command, background_agent, refused_resume, quit_app, killed_app],
         "codex": [frozen, frozen_shared_server, background_command, limit_resets, refused_resume, quit_app, killed_app],
         "pi": [frozen, refused_resume, quit_app, killed_app],
+        "open_code": [frozen_over_acp, quit_app, killed_app],
     }
-    for scene in scenes[r.agent]:
+    play(r, scenes[r.agent])
+
+
+def play(r, scenes):
+    for scene in scenes:
         # Each has its own conversations: one that breaks off says nothing
         # about the next.
         try:
@@ -281,6 +340,20 @@ def frozen(r):
     r.check(got and got[-1]["messages"] > 3, "with the old context", got[-1:])
     r.check(until(lambda: not alive(old), 10), "the frozen process is gone", alive(old))
     r.check(len(r.notices(c, "agent_restarted")) == 2, "the transcript says so", r.items(c, "notice"))
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def frozen_over_acp(r):
+    """Codeg ends the turn itself; the process goes with the connection."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "SAY before the hang", "a conversation starts")
+    old = freeze_and_stop(r, c, conv, "stop works on a frozen agent", 15)
+    c = r.reopen(conv, c)
+    r.turn(c, conv, "SAY after the hang", "reopened, the next message is answered")
+    got = r.llm_log("after the hang")
+    r.check(got and got[-1]["messages"] >= 3, "with the old context", got[-1:])
+    r.check(until(lambda: not alive(old), 20), "the frozen process is gone", alive(old))
     r.must("acp_disconnect", {"connectionId": c})
 
 
@@ -376,26 +449,28 @@ def background_agent(r):
 
 
 def limit_resets(r):
-    """The only account is used up for a moment: the turn waits, then goes on."""
+    """The only source is used up for a moment: the turn waits, then goes on."""
+    r.must("source_policy_set", {"kind": r.agent, "policy": {"when_out": "wait_for_reset"}})
     conv = r.new()
     c, _ = r.connect(conv)
     r.turn(c, conv, "SAY before the limit", "a conversation before the limit")
-    waits = lambda: (r.snap(c).get("session") or {}).get("retry")
     n = len(r.snap(c)["turns"]) + 1
     r.prompt(c, conv, "RESETS 20")
-    limit = until(lambda: (waits() or {}).get("limit") and waits(), 30)
-    r.check(limit and limit.get("next_at"), "a turn at a usage limit waits for the reset", r.snap(c)["turns"][-1:])
+    stop = r.stopped(conv, "waiting")
+    seen = [r.stop(conv), r.snap(c)["turns"][-1:]]
+    r.check(stop and stop.get("until"), "a turn at a usage limit waits for the reset", seen)
     # The reset, half a minute on top, and the clock is looked at every 30 s.
     end = r.settled(c, n, 150)
     said = json.dumps(r.items(c, "assistant_text"))
     r.check(end and end["stop_reason"] == "end_turn" and "carried on" in said, "and goes on by itself after it", end)
-    r.check(not waits(), "without a trace of waiting", waits())
+    r.check(until(lambda: not r.stop(conv), 10), "without a trace of waiting", r.stop(conv))
     n = len(r.snap(c)["turns"]) + 1
     r.prompt(c, conv, "RESETS 600")
-    r.check(until(waits, 30), "the next one waits as well", r.snap(c)["turns"][-1:])
+    r.check(r.stopped(conv, "waiting"), "the next one waits as well", [r.stop(conv), r.snap(c)["turns"][-1:]])
     r.must("acp_cancel", {"connectionId": c})
     end = r.settled(c, n, 15)
-    r.check(end and end["stop_reason"] == "cancelled" and not waits(), "stop ends the wait", [end, waits()])
+    over = until(lambda: not r.stop(conv), 10)
+    r.check(end and end["stop_reason"] == "cancelled" and over, "stop ends the wait", [end, r.stop(conv)])
     r.must("acp_disconnect", {"connectionId": c})
 
 
@@ -428,7 +503,7 @@ def refused_resume(r):
 def offers_to_continue(r, conv, how):
     """After a start: the turn that was cut off can be continued, once."""
     r.check(until(lambda: r.row(conv).get("cut_off_at"), 10), f"{how}: the row offers to continue", r.row(conv))
-    r.wait_ready(r.agent)
+    r.wait_ready(r.source)
     c = r.reopen(conv)
     n = len(r.snap(c)["turns"])
     first = r.prompt(c, conv, "SAY continued", continuesCutOff=True)
@@ -452,14 +527,7 @@ def quit_app(r):
     r.must("acp_cancel", {"connectionId": d})
     r.settled(d, n, 15)
     r.streaming(c, conv)
-    r.server.send_signal(signal.SIGTERM)
-    try:
-        r.server.wait(30)
-    except subprocess.TimeoutExpired:
-        r.check(False, "the server stops")
-        r.server.kill()
-        r.server.wait(10)
-    r.start_server()
+    r.restart()
     c = offers_to_continue(r, conv, "after quitting")
     r.check(not r.row(stopped).get("cut_off_at"), "a turn the user stopped offers nothing", r.row(stopped))
     r.must("acp_disconnect", {"connectionId": c})
@@ -489,4 +557,330 @@ def killed_app(r):
     r.turn(c, conv, "SAY after the kill", "and goes on")
 
 
-SUITES = {"basics": basics, "accounts": accounts, "trouble": trouble}
+# --- sources: which one a conversation runs on, and when that stops working -
+
+
+def sources(r):
+    common = [
+        picked,
+        terminal_settings,
+        next_message,
+        waits_over_a_restart,
+        used_up,
+        two_answers,
+        answered_together,
+        all_removed,
+    ]
+    scenes = {
+        "claude_code": common,
+        "codex": common,
+        "pi": [pi_provider, pi_built_in, pi_fork, pi_one_shot],
+        "open_code": [picked, next_message, used_up, all_removed],
+    }
+    r.setup()
+    r.second = r.add_provider("second", "sk-two")
+    if r.agent != "pi":
+        r.third = r.add_provider("third", "sk-three")
+        # The first two may be used without asking; what else there is comes
+        # after them.
+        for one in (r.source, r.second):
+            r.must("source_update", {"id": one, "patch": {"autoUse": True}})
+        r.must("sources_reorder", {"kind": r.agent, "ids": [r.source, r.second, r.third]})
+    play(r, scenes[r.agent])
+
+
+def picked(r):
+    """A new conversation takes the first source that is on."""
+    for on, word in ((r.second, "passed over"), (r.source, "back on")):
+        r.must("source_update", {"id": r.source, "patch": {"enabled": on == r.source}})
+        mark = len(r.llm_log())
+        conv = r.new(agentInstance=None)
+        c, _ = r.connect(conv)
+        opened = r.snap(c)["session"].get("instance")
+        r.check(opened == on, f"a new conversation opens on {on}", opened)
+        r.turn(c, conv, "SAY " + word, "and is answered")
+        only(r, mark, on, "by that one")
+        r.check(r.runs_on(conv)["instance"] == on, "which it stays on", r.runs_on(conv))
+        r.must("acp_disconnect", {"connectionId": c})
+
+
+def terminal_settings(r):
+    """Another service is left in the agent's own settings: no conversation on
+    a source goes there."""
+    if r.agent == "claude_code":
+        file = r.home / ".claude/settings.json"
+        old = {
+            "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{r.llm}",
+            "ANTHROPIC_AUTH_TOKEN": "sk-old",
+            "ANTHROPIC_MODEL": "old-1",
+        }
+        text = json.dumps({"env": old})
+    else:
+        file = r.home / ".codex/config.toml"
+        text = f"""model = "old-1"
+model_provider = "old"
+[model_providers.old]
+name = "old"
+base_url = "http://127.0.0.1:{r.llm}/v1"
+wire_api = "responses"
+experimental_bearer_token = "sk-old"
+"""
+    before = file.read_text() if file.exists() else None
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+    try:
+        mark = len(r.llm_log())
+        conv = r.new()
+        c, _ = r.connect(conv)
+        r.turn(c, conv, "SAY not there", "a conversation is answered beside old settings")
+        only(r, mark, r.source, "by its own source")
+        models = {x["model"] for x in r.llm_log("not there")}
+        r.check(models == {"fake-1"}, "with its own model", models)
+        r.must("acp_disconnect", {"connectionId": c})
+    finally:
+        file.write_text(before) if before is not None else file.unlink()
+
+
+def next_message(r):
+    """A source picked for the next message is used from there on; until then
+    it can be taken back."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    reaches(r, c, conv, "at first", "sk-one", "a conversation on the first source")
+    mark = len(r.llm_log())
+    _, now = r.switch(conv, r.second, "next_message")
+    waits = now.get("instance") == r.source and (now.get("next") or {}).get("instance") == r.second
+    r.check(waits, "another one is picked for the next message", now)
+    _, now = r.switch(conv, r.source, "next_message")
+    r.check(now.get("instance") == r.source and not now.get("next"), "and taken back", now)
+    r.switch(conv, r.second, "next_message")
+    r.check(not r.asked_since(mark), "without a request to anyone", r.asked_since(mark))
+    reaches(r, c, conv, "from here", "sk-two", "the next message goes to it", 3)
+    only(r, mark, r.second, "and nothing to the one before")
+    now = r.runs_on(conv)
+    r.check(now["instance"] == r.second and not now.get("next"), "the conversation is on it", now)
+    r.check(len(r.items(c, "segment_boundary")) == 1, "behind one divider", r.items(c, "segment_boundary"))
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def runs_out(r, word):
+    """A conversation whose second message finds the first source used up: the
+    conversation, its connection, and the stop that asks what to do."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "SAY " + word, "a conversation before the limit")
+    r.prompt(c, conv, "LIMIT sk-one")
+    stop = r.stopped(conv)
+    if not stop:
+        raise RuntimeError(f"no stop, but {r.stop(conv)} and {r.snap(c)['turns'][-1:]}")
+    return conv, c, stop
+
+
+def goes_on(r, conv, c, mark, source):
+    """The stopped message is answered there, in the turn it was sent in."""
+    end = r.settled(c, 2)
+    said = json.dumps(r.items(c, "assistant_text"))
+    r.check(end and end["stop_reason"] == "end_turn" and "relayed" in said, "the turn goes on and ends", end)
+    turns = r.snap(c)["turns"]
+    shown = json.dumps(r.items(c, "user_message")).count("LIMIT sk-one")
+    r.check(len(turns) == 2 and shown == 1, "as one turn with one message", [turns, shown])
+    only(r, mark, source, f"answered by {source} alone")
+    got = [x for x in r.asked_since(mark) if x["kind"] == "LIMIT"]
+    r.check(got and got[-1]["times"] == 1, "which reads the message once", got[-1:])
+    r.check(r.runs_on(conv)["instance"] == source, "the conversation is on it now", r.runs_on(conv))
+    r.check(until(lambda: not r.stop(conv), 10), "and nothing asks any more", r.stop(conv))
+
+
+def used_up(r):
+    """The card offers the other sources, and the turn goes on with one."""
+    conv, c, stop = runs_out(r, "mine")
+    r.check(stop["instance"] == r.source and stop["reason"] == "usage_limit", "the card says what is used up", stop)
+    offers = [x["instance"] for x in stop.get("offers") or []]
+    others = offers[:1] == [r.second] and r.third in offers and r.source not in offers
+    r.check(others, "and offers the others, the one used without asking first", offers)
+    r.check(not r.snap(c)["turns"][-1].get("stop_reason"), "while the turn stays open", r.snap(c)["turns"][-1:])
+    mark = len(r.llm_log())
+    said = r.answer_stop(conv, stop, {"type": "switch", "to": r.second})
+    r.check([x["done"] for x in said] == [True], "the answer is taken", said)
+    goes_on(r, conv, c, mark, r.second)
+    r.turn(c, conv, "SAY afterwards", "and so does the next message")
+    only(r, mark, r.second, "on the same source")
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def two_answers(r):
+    """The phone and the computer answer at the same time, each its own way."""
+    conv, c, stop = runs_out(r, "ours")
+    mark = len(r.llm_log())
+    ways = [r.second, r.third]
+    with ThreadPoolExecutor(len(ways)) as clients:
+        answers = clients.map(lambda to: r.answer_stop(conv, stop, {"type": "switch", "to": to}), ways)
+        said = [answer[0] for answer in answers]
+    taken = [to for to, answer in zip(ways, said) if answer["done"]]
+    if r.check(len(taken) == 1, "one of two answers is taken", said):
+        goes_on(r, conv, c, mark, taken[0])
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def answered_together(r):
+    """Two conversations stop for the same reason, and one answer is for both."""
+    one, c, _ = runs_out(r, "left")
+    two, d, _ = runs_out(r, "right")
+    stop = r.stop(one)
+    offer = next((x for x in stop.get("offers") or [] if x["instance"] == r.second), {})
+    others = offer.get("others") or []
+    r.check([x["conversation_id"] for x in others] == [two], "the card names the other conversation", stop)
+    mark = len(r.llm_log())
+    said = r.answer_stop(one, stop, {"type": "switch", "to": r.second}, others)
+    done = [(x["conversation_id"], x["done"]) for x in said]
+    r.check(done == [(one, True), (two, True)], "one answer is taken for both", said)
+    # The second follows a few seconds after the first.
+    goes_on(r, one, c, mark, r.second)
+    goes_on(r, two, d, mark, r.second)
+    for x in (c, d):
+        r.must("acp_disconnect", {"connectionId": x})
+
+
+def waits_over_a_restart(r):
+    """The answer "wait" holds while Codeg is started again."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "SAY before the wait", "a conversation before the limit")
+    mark = len(r.llm_log())
+    r.prompt(c, conv, "RESETS 45")
+    stop = r.stopped(conv)
+    knows = stop and stop.get("until")
+    if not r.check(knows, "the card knows when the limit resets", [stop, r.snap(c)["turns"][-1:]]):
+        return
+    said = r.answer_stop(conv, stop, {"type": "wait"})
+    r.check([x["done"] for x in said] == [True] and r.stopped(conv, "waiting", 10), "the answer is to wait", said)
+    r.restart()
+    r.check(r.stopped(conv, "waiting", 10), "it still waits after a restart", r.stop(conv))
+
+    def went_on():
+        saved = r.must("conversation_history_transcript", {"conversationId": conv})
+        return "carried on" in json.dumps(saved.get("items"))
+
+    # The reset, half a minute on top, and the clock is looked at every 30 s.
+    r.check(until(went_on, 150, 1), "and goes on by itself, with nobody there", r.stop(conv))
+    r.check(until(lambda: not r.stop(conv), 10), "without a trace of waiting", r.stop(conv))
+    only(r, mark, r.source, "on the same source")
+    r.wait_ready(r.source)
+
+
+def all_removed(r):
+    """Without a source a conversation can be read and nothing is sent; a new
+    source takes it over."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "SAY kept", "a conversation on the first source")
+    mark = len(r.llm_log())
+    r.must("source_update", {"id": r.source, "patch": {"enabled": False}})
+    status, said = r.api("acp_prompt", r.message(c, conv, "SAY nowhere"), 120)
+    r.check(status == 409 and said["code"] == "source_gone", "nothing is sent once its source is off", [status, said])
+    for one in r.must("sources_list", {"kind": r.agent})[0]["sources"]:
+        r.must("source_remove", {"id": one["id"], "signOut": False})
+    gone = until(lambda: r.runs_on(conv).get("gone") == "removed", 10)
+    r.check(gone, "the last source is removed", r.runs_on(conv))
+    saved = r.must("conversation_history_transcript", {"conversationId": conv})
+    r.check("kept" in json.dumps(saved.get("items")), "the conversation can still be read", saved)
+    status, said = r.api("acp_connect", r.opening(conv, r.session_of(conv)), 120)
+    r.check(status == 409 and said["code"] == "source_gone", "but not gone on with", [status, said])
+    status, said = r.api("acp_connect", r.opening(r.new(agentInstance=None)), 120)
+    r.check(status == 409 and said["code"] == "no_source", "nor is a new one opened", [status, said])
+    r.check(not r.asked_since(mark), "and nothing reached the model", r.asked_since(mark))
+
+    r.source = r.add_provider("new", "sk-new")
+    status, now = r.switch(conv, r.source, "now")
+    r.check(status == 200 and now["instance"] == r.source, "a new source can be picked", now)
+    c = r.reopen(conv)
+    reaches(r, c, conv, "taken over", "sk-new", "and the conversation goes on there", 3)
+    only(r, mark, r.source, "and nowhere else")
+
+
+# Pi knows a source only through Codeg's extension, which every process of it
+# has to load: a conversation's, a fork's, one without tools.
+
+
+def pi_provider(r):
+    """A model provider of Codeg's, beside the one in Pi's own settings."""
+    mark = len(r.llm_log())
+    conv = r.new(agentInstance=r.second)
+    c, _ = r.connect(conv)
+    reaches(r, c, conv, "through codeg", "sk-two", "a conversation runs on a provider of Codeg's")
+    out = r.root / "variables.txt"
+    r.turn(c, conv, f"RUN env | grep -E 'CODEG_PI_(KEY|SOURCE)' > {out}", "a command runs there")
+    r.check(out.exists() and not out.read_text(), "and doesn't see the key", out.exists() and out.read_text())
+    c = r.reopen(conv, c)
+    reaches(r, c, conv, "opened again", "sk-two", "it is there when the conversation is reopened", 5)
+    only(r, mark, r.second, "and Pi's own provider isn't used")
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def pi_built_in(r):
+    """The provider in Pi's own settings, as long as they have it."""
+    mine = r.add_built_in("fake", "sk-one")
+    mark = len(r.llm_log())
+    conv = r.new(agentInstance=mine)
+    c, _ = r.connect(conv)
+    reaches(r, c, conv, "inside", "sk-one", "a conversation runs on a provider of Pi's own")
+    only(r, mark, mine, "and on nothing else")
+    move(r, conv, r.second, c)
+    reaches(r, c, conv, "across", "sk-two", "it goes on with one of Codeg's", 3)
+    move(r, conv, mine, c)
+    reaches(r, c, conv, "and back", "sk-one", "and back", 5)
+    r.must("acp_disconnect", {"connectionId": c})
+
+    r.pi_home(r.home / ".pi/agent", "sk-else", "else")
+    mark = len(r.llm_log())
+    why = r.refusal(conv)
+    r.check("source_not_in_effect" in str(why), "it isn't opened once Pi no longer has the provider", why)
+    r.check(not r.asked_since(mark), "and nothing is sent elsewhere", r.asked_since(mark))
+    r.pi_home(r.home / ".pi/agent", "sk-one")
+    c = r.reopen(conv)
+    reaches(r, c, conv, "there again", "sk-one", "until it is there again", 7)
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def pi_fork(r):
+    """A fork runs on the source of the conversation it comes from."""
+    mark = len(r.llm_log())
+    conv = r.new(agentInstance=r.second)
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "SAY trunk", "a conversation to fork")
+    forked = r.must("acp_fork", {"connectionId": c, "conversationId": conv, "folderId": r.folder}, 120)
+    r.check(forked["forkedSessionId"] != forked["originalSessionId"], "the fork is a session of its own", forked)
+    reaches(r, c, conv, "branch", "sk-two", "it goes on", 3)
+    kept = forked["siblingConversationId"]
+    d = r.reopen(kept)
+    reaches(r, d, kept, "trunk again", "sk-two", "and so does the one it comes from", 3)
+    lengths = [r.llm_log(word)[-1]["messages"] for word in ("branch", "trunk again")]
+    r.check(lengths[0] == lengths[1], "without the fork's messages", lengths)
+    only(r, mark, r.second, "both on the same source")
+    for x in (c, d):
+        r.must("acp_disconnect", {"connectionId": x})
+
+
+def pi_one_shot(r):
+    """A commit message: a session nobody sees, without tools."""
+    repo = r.root / "repo"
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=e2e", "-c", "user.email=e2e@localhost"]
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "start"]):
+        subprocess.run([*git, *args], env=r.env(), check=True)
+    (repo / "note.txt").write_text("one line\n")
+    mark = len(r.llm_log())
+    request = {
+        "requestId": "e2e",
+        "path": str(repo),
+        "folderId": None,
+        "files": ["note.txt"],
+        "draft": "SAY docs: add a note",
+        "fallbackAgent": r.second,
+    }
+    status, made = r.api("git_generate_commit_message", request, 120)
+    r.check(status == 200 and made["message"] == "docs: add a note", "a commit message is written", made)
+    only(r, mark, r.second, "by the source it was asked of")
+
+
+SUITES = {"basics": basics, "accounts": accounts, "sources": sources, "trouble": trouble}

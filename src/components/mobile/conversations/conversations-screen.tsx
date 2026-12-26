@@ -22,6 +22,10 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import {
+  useStoppedConversations,
+  waitsUntil,
+} from "@/stores/conversation-stops-store"
 import { useConversationTagsStore } from "@/stores/conversation-tags-store"
 import {
   markTurnsRead,
@@ -134,6 +138,7 @@ export function ConversationsScreen() {
   const summary = useInboxStore((s) => s.summary)
   const failed = useInboxStore((s) => s.failed)
   const readThrough = useInboxStore((s) => s.readThrough)
+  const stops = useStoppedConversations()
   const conversations = useAppWorkspaceStore((s) => s.conversations)
   const conversationsHydrated = useAppWorkspaceStore(
     (s) => s.conversationsHydrated
@@ -247,6 +252,7 @@ export function ConversationsScreen() {
           onOpen={open}
           onMenu={setMenuRow}
           selected={row.id === selectedId}
+          waitsUntil={waitsUntil(stops[row.id])}
         />
       ))}
     </ul>

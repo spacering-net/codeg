@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import {
   ChevronDown,
@@ -10,7 +10,7 @@ import {
   Trash2,
 } from "lucide-react"
 
-import { AgentPanelCard } from "@/components/settings/agent-panel-layout"
+import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import { Badge } from "@/components/ui/badge"
 import { BrowserLink } from "@/components/ui/browser-link"
 import { Button } from "@/components/ui/button"
@@ -62,6 +62,9 @@ function actionTone(action: OpenCodePermissionAction | null): string {
   return ""
 }
 
+/** The rules of a key after a change, made of those it has by then. */
+type RulesChange = (rules: OpenCodePermissionRule[]) => OpenCodePermissionRule[]
+
 /**
  * Everything the fine-grained rule list needs, bundled so the two `PermissionRow`
  * call sites stay readable. Only one key is expanded at a time, so a single
@@ -73,13 +76,10 @@ interface RuleEditor {
   editingRule: { index: number; text: string } | null
   onDraftPatternChange: (value: string) => void
   onDraftActionChange: (value: OpenCodePermissionAction) => void
-  onPatternEdit: (
-    entry: OpenCodePermissionEntry,
-    index: number,
-    value: string
-  ) => void
-  onPatternEditEnd: () => void
-  onRulesChange: (key: string, rules: OpenCodePermissionRule[]) => void
+  onPatternEdit: (index: number, text: string) => void
+  /** Stores the retyped pattern, unless it can't be. */
+  onPatternEditEnd: (entry: OpenCodePermissionEntry) => void
+  onRulesChange: (key: string, change: RulesChange) => void
   onAddRule: (entry: OpenCodePermissionEntry) => void
 }
 
@@ -95,20 +95,18 @@ interface RuleEditor {
  * `permissions` by the next edit.
  *
  * The component is stateless with respect to the config: it renders whatever
- * `configText` says and hands a rewritten document back through `onChange`.
- * Only the in-progress "add a rule" inputs are local — an existing rule is
- * edited straight through, which round-trips because the writer emits rules in
- * the grouped order. A list written in another order is read-only until Fix
+ * `configText` says and hands each change back through `onChange`, as a
+ * function of the document that is stored when it is written.
+ * Only the in-progress inputs are local. The rows round-trip because the writer
+ * emits rules in the grouped order. A list written in another order is read-only until Fix
  * order (or the native JSON) puts it in that order.
  */
 export function OpenCodePermissionsSection({
   configText,
   onChange,
-  disabled = false,
 }: {
   configText: string
-  onChange: (nextConfigText: string) => void
-  disabled?: boolean
+  onChange: (change: (configText: string) => string) => void
 }) {
   const t = useTranslations("AcpAgentSettings")
   const view = useMemo(() => readOpenCodePermissions(configText), [configText])
@@ -116,16 +114,15 @@ export function OpenCodePermissionsSection({
   // Rules written in another order than the rows show would be rewritten in
   // the shown order by any edit, changing what untouched rules decide. The
   // rows wait for Fix order (or a fix in the native JSON).
-  const locked = disabled || !editable || view.invalid || view.orderingUnsafe
+  const locked = !editable || view.invalid || view.orderingUnsafe
 
   const [expandedKey, setExpandedKey] = useState<string | null>(null)
   const [draftPattern, setDraftPattern] = useState("")
   const [draftAction, setDraftAction] =
     useState<OpenCodePermissionAction>("allow")
   /**
-   * Text of the pattern currently being retyped, held apart from the config.
-   * Without it, backspacing a pattern down to "" would drop the rule from the
-   * document mid-edit and the row would vanish under the cursor.
+   * Text of the pattern currently being retyped, held apart from the config
+   * until the field is left: every rewrite of the document is a save.
    */
   const [editingRule, setEditingRule] = useState<{
     index: number
@@ -175,64 +172,70 @@ export function OpenCodePermissionsSection({
 
   const handleGlobalChange = useCallback(
     (value: string) => {
-      onChange(
+      onChange((now) =>
         setOpenCodeGlobalPermission(
-          configText,
+          now,
           value === UNSET ? null : (value as OpenCodePermissionAction)
         )
       )
     },
-    [configText, onChange]
+    [onChange]
   )
 
   const handleKeyChange = useCallback(
     (key: string, value: string) => {
-      onChange(
+      onChange((now) =>
         setOpenCodeKeyPermission(
-          configText,
+          now,
           key,
           value === UNSET ? null : (value as OpenCodePermissionAction)
         )
       )
     },
-    [configText, onChange]
+    [onChange]
   )
 
   const handleRulesChange = useCallback(
-    (key: string, rules: OpenCodePermissionRule[]) => {
-      onChange(setOpenCodeKeyRules(configText, key, rules))
+    (key: string, change: RulesChange) => {
+      onChange((now) => {
+        const entry = readOpenCodePermissions(now).entries.find(
+          (one) => one.key === key
+        )
+        return setOpenCodeKeyRules(now, key, change(entry?.rules ?? []))
+      })
     },
-    [configText, onChange]
+    [onChange]
   )
 
   /**
-   * Retype an existing rule's pattern. The document is only rewritten for a
-   * value that can actually be stored — blank, or colliding with a sibling
-   * pattern, would silently swallow the row — so the rejected text lives in
-   * `editingRule` until the field is left, then snaps back.
+   * Stores a retyped pattern. One that can't be stored — blank, or colliding
+   * with a sibling pattern, either would swallow the row — snaps back.
    */
-  const handlePatternEdit = useCallback(
-    (entry: OpenCodePermissionEntry, index: number, value: string) => {
-      setEditingRule({ index, text: value })
-      const trimmed = value.trim()
-      if (!trimmed) return
-      const clashes = entry.rules.some(
-        (rule, i) => i !== index && rule.pattern === trimmed
+  const handlePatternEditEnd = useCallback(
+    (entry: OpenCodePermissionEntry) => {
+      if (!editingRule) return
+      setEditingRule(null)
+      const { index, text } = editingRule
+      const pattern = text.trim()
+      if (!pattern || entry.rules.some((rule) => rule.pattern === pattern)) {
+        return
+      }
+      const from = entry.rules[index]?.pattern
+      handleRulesChange(entry.key, (rules) =>
+        rules.map((rule) =>
+          rule.pattern === from ? { ...rule, pattern } : rule
+        )
       )
-      if (clashes) return
-      const next = [...entry.rules]
-      next[index] = { ...next[index], pattern: trimmed }
-      handleRulesChange(entry.key, next)
     },
-    [handleRulesChange]
+    [editingRule, handleRulesChange]
   )
 
   const handleAddRule = useCallback(
     (entry: OpenCodePermissionEntry) => {
       const pattern = draftPattern.trim()
       if (!pattern) return
-      handleRulesChange(entry.key, [
-        ...entry.rules,
+      handleRulesChange(entry.key, (rules) => [
+        ...rules,
         { pattern, action: draftAction },
       ])
       setDraftPattern("")
@@ -247,8 +250,8 @@ export function OpenCodePermissionsSection({
       editingRule,
       onDraftPatternChange: setDraftPattern,
       onDraftActionChange: setDraftAction,
-      onPatternEdit: handlePatternEdit,
-      onPatternEditEnd: () => setEditingRule(null),
+      onPatternEdit: (index, text) => setEditingRule({ index, text }),
+      onPatternEditEnd: handlePatternEditEnd,
       onRulesChange: handleRulesChange,
       onAddRule: handleAddRule,
     }),
@@ -257,7 +260,7 @@ export function OpenCodePermissionsSection({
       draftPattern,
       editingRule,
       handleAddRule,
-      handlePatternEdit,
+      handlePatternEditEnd,
       handleRulesChange,
     ]
   )
@@ -266,69 +269,62 @@ export function OpenCodePermissionsSection({
   const customEntries = view.entries.filter((entry) => entry.custom)
 
   return (
-    <div className="space-y-3">
-      <AgentPanelCard
+    <SettingCard>
+      <SettingRow
         title={t("openCode.permissions.title")}
         description={t("openCode.permissions.description")}
         control={
           <BrowserLink
             href={DOCS_URL}
-            className="inline-flex shrink-0 items-center gap-1 text-2xs text-primary hover:underline"
+            className="inline-flex shrink-0 items-center gap-1 text-xs text-primary hover:underline"
           >
             {t("openCode.permissions.docsLink")}
-            <ExternalLink className="h-3 w-3" />
+            <ExternalLink className="size-3" aria-hidden="true" />
           </BrowserLink>
         }
       >
-        {!editable && (
-          <p className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5 text-2xs text-amber-500">
-            {t("openCode.permissions.unparsableConfig")}
-          </p>
+        {editable ? null : (
+          <Warning>{t("openCode.permissions.unparsableConfig")}</Warning>
         )}
-        {editable && view.invalid && (
-          <p className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5 text-2xs text-amber-500">
-            {t("openCode.permissions.invalidBlock")}
-          </p>
-        )}
-        {editable && !view.invalid && view.orderingUnsafe && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5">
-            <p className="min-w-0 flex-1 text-2xs text-amber-500">
+        {editable && view.invalid ? (
+          <Warning>{t("openCode.permissions.invalidBlock")}</Warning>
+        ) : null}
+        {editable && !view.invalid && view.orderingUnsafe ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Warning>
               {view.orderingFixable
                 ? t("openCode.permissions.orderingUnsafe")
                 : t("openCode.permissions.orderingUnsafeManual")}{" "}
               {t("openCode.permissions.orderingLocked")}
-            </p>
-            {view.orderingFixable && (
+            </Warning>
+            {view.orderingFixable ? (
               <Button
                 type="button"
                 size="xs"
                 variant="outline"
-                disabled={disabled}
-                onClick={() =>
-                  onChange(normalizeOpenCodePermissionOrder(configText))
-                }
+                onClick={() => onChange(normalizeOpenCodePermissionOrder)}
               >
                 {t("openCode.permissions.fixOrder")}
               </Button>
-            )}
+            ) : null}
           </div>
-        )}
-        {editable && view.agentOverrides.length > 0 && (
-          <p className="rounded-md border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5 text-2xs text-amber-500">
+        ) : null}
+        {editable && view.agentOverrides.length > 0 ? (
+          <Warning>
             {t("openCode.permissions.agentOverrides", {
               agents: view.agentOverrides.join(", "),
             })}
-          </p>
-        )}
-        {editable && !view.invalid && view.legacy && (
-          <p className="text-2xs text-muted-foreground">
+          </Warning>
+        ) : null}
+        {editable && !view.invalid && view.legacy ? (
+          <p className="text-xs text-muted-foreground">
             {t("openCode.permissions.legacyRules")}
           </p>
-        )}
-      </AgentPanelCard>
+        ) : null}
+      </SettingRow>
 
-      {/* ---- Auto-accept: the headline knob ---- */}
-      <AgentPanelCard
+      {/* The headline knob. */}
+      <SettingRow
         icon={ShieldCheck}
         title={t("openCode.permissions.autoAcceptTitle")}
         description={t("openCode.permissions.autoAcceptHint")}
@@ -339,38 +335,33 @@ export function OpenCodePermissionsSection({
             checked={view.autoAcceptAll}
             // Auto-accept replaces every rule, so it stays available while the
             // order is off (it is never on then: see `autoAcceptAll`).
-            disabled={disabled || !editable || view.invalid}
+            disabled={!editable || view.invalid}
             onCheckedChange={(checked) => {
               // Off only drops the global "*" — anything the user set per tool
               // survives, and a block that held nothing else disappears anyway.
-              onChange(
+              onChange((now) =>
                 checked
-                  ? applyOpenCodeAutoAccept(configText)
-                  : setOpenCodeGlobalPermission(configText, null)
+                  ? applyOpenCodeAutoAccept(now)
+                  : setOpenCodeGlobalPermission(now, null)
               )
             }}
-            aria-label={t("openCode.permissions.autoAcceptTitle")}
           />
         }
       />
 
-      <AgentPanelCard>
-        {/* ---- Global default ("*") ---- */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-2xs font-medium">
-              {t("openCode.permissions.globalLabel")}
-            </div>
-            <p className="mt-0.5 text-2xs text-muted-foreground">
-              {t("openCode.permissions.globalHint")}
-            </p>
-          </div>
+      <SettingRow
+        title={t("openCode.permissions.globalLabel")}
+        description={t("openCode.permissions.globalHint")}
+        control={
           <Select
             value={view.globalAction ?? UNSET}
             disabled={locked}
             onValueChange={handleGlobalChange}
           >
-            <SelectTrigger className="h-7 w-44 text-xs">
+            <SelectTrigger
+              className="w-44"
+              aria-label={t("openCode.permissions.globalLabel")}
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent align="end">
@@ -384,37 +375,68 @@ export function OpenCodePermissionsSection({
               ))}
             </SelectContent>
           </Select>
-        </div>
+        }
+      />
 
-        {/* ---- Per-tool grid ---- */}
-        <div className="space-y-2 border-t pt-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-xs font-medium">
-              {t("openCode.permissions.perToolTitle")}
-            </div>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              // Deliberately not gated on `view.invalid`: wiping the block is the
-              // one repair the visual editor can still offer for a broken one.
-              disabled={disabled || !editable || view.shape === "unset"}
-              onClick={() => onChange(clearOpenCodePermissions(configText))}
-            >
-              {t("openCode.permissions.reset")}
-            </Button>
-          </div>
+      <SettingRow
+        title={t("openCode.permissions.perToolTitle")}
+        control={
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            // Deliberately not gated on `view.invalid`: wiping the block is the
+            // one repair the visual editor can still offer for a broken one.
+            disabled={!editable || view.shape === "unset"}
+            onClick={() => onChange(clearOpenCodePermissions)}
+          >
+            {t("openCode.permissions.reset")}
+          </Button>
+        }
+      >
+        <div className="space-y-1">
+          {knownEntries.map((entry) => (
+            <PermissionRow
+              key={entry.key}
+              entry={entry}
+              label={entry.key}
+              hint={keyHints[entry.key] ?? ""}
+              fineGrained={FINE_GRAINED.get(entry.key)?.fineGrained ?? false}
+              patternExample={
+                FINE_GRAINED.get(entry.key)?.patternExample ?? "*"
+              }
+              inheritLabel={t("openCode.permissions.actionInherit", {
+                action: actionLabel(
+                  effectiveOpenCodeDefault(entry.key, view.globalAction)
+                ),
+              })}
+              actionLabel={actionLabel}
+              expanded={expandedKey === entry.key}
+              locked={locked}
+              ruleEditor={ruleEditor}
+              onToggleExpanded={toggleExpanded}
+              onActionChange={handleKeyChange}
+            />
+          ))}
+        </div>
+      </SettingRow>
+
+      {customEntries.length > 0 ? (
+        <SettingRow title={t("openCode.permissions.customKeys")}>
           <div className="space-y-1">
-            {knownEntries.map((entry) => (
+            {customEntries.map((entry) => (
               <PermissionRow
                 key={entry.key}
                 entry={entry}
                 label={entry.key}
-                hint={keyHints[entry.key] ?? ""}
-                fineGrained={FINE_GRAINED.get(entry.key)?.fineGrained ?? false}
-                patternExample={
-                  FINE_GRAINED.get(entry.key)?.patternExample ?? "*"
+                hint={
+                  entry.key === "*"
+                    ? t("openCode.permissions.allToolsResourcesHint")
+                    : t("openCode.permissions.customKeyHint")
                 }
+                fineGrained
+                patternExample="*"
+                baseEditable={entry.key !== "*"}
                 inheritLabel={t("openCode.permissions.actionInherit", {
                   action: actionLabel(
                     effectiveOpenCodeDefault(entry.key, view.globalAction)
@@ -429,45 +451,17 @@ export function OpenCodePermissionsSection({
               />
             ))}
           </div>
-        </div>
+        </SettingRow>
+      ) : null}
+    </SettingCard>
+  )
+}
 
-        {customEntries.length > 0 && (
-          <div className="space-y-2 border-t pt-3">
-            <div className="text-xs font-medium">
-              {t("openCode.permissions.customKeys")}
-            </div>
-            <div className="space-y-1">
-              {customEntries.map((entry) => (
-                <PermissionRow
-                  key={entry.key}
-                  entry={entry}
-                  label={entry.key}
-                  hint={
-                    entry.key === "*"
-                      ? t("openCode.permissions.allToolsResourcesHint")
-                      : t("openCode.permissions.customKeyHint")
-                  }
-                  fineGrained
-                  patternExample="*"
-                  baseEditable={entry.key !== "*"}
-                  inheritLabel={t("openCode.permissions.actionInherit", {
-                    action: actionLabel(
-                      effectiveOpenCodeDefault(entry.key, view.globalAction)
-                    ),
-                  })}
-                  actionLabel={actionLabel}
-                  expanded={expandedKey === entry.key}
-                  locked={locked}
-                  ruleEditor={ruleEditor}
-                  onToggleExpanded={toggleExpanded}
-                  onActionChange={handleKeyChange}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-      </AgentPanelCard>
-    </div>
+function Warning({ children }: { children: ReactNode }) {
+  return (
+    <p className="min-w-0 flex-1 text-xs leading-5 text-amber-600 dark:text-amber-400">
+      {children}
+    </p>
   )
 }
 
@@ -594,9 +588,7 @@ function PermissionRow({
                 </p>
               ) : (
                 entry.rules.map((rule, index) => (
-                  // Keyed by position, NOT by pattern: the pattern is what the
-                  // input edits, so keying on it would remount the row — and
-                  // blur the field — on every accepted keystroke.
+                  // Keyed by position: the pattern is what the input edits.
                   <div className="flex items-center gap-1.5" key={index}>
                     <Input
                       className={cn(
@@ -613,25 +605,28 @@ function PermissionRow({
                       }
                       placeholder={patternExample}
                       onChange={(event) =>
-                        ruleEditor.onPatternEdit(
-                          entry,
-                          index,
-                          event.target.value
-                        )
+                        ruleEditor.onPatternEdit(index, event.target.value)
                       }
-                      onBlur={ruleEditor.onPatternEditEnd}
+                      onBlur={() => ruleEditor.onPatternEditEnd(entry)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") event.currentTarget.blur()
+                      }}
                     />
                     <Select
                       value={rule.action}
                       disabled={locked}
-                      onValueChange={(value) => {
-                        const next = [...entry.rules]
-                        next[index] = {
-                          ...rule,
-                          action: value as OpenCodePermissionAction,
-                        }
-                        ruleEditor.onRulesChange(entry.key, next)
-                      }}
+                      onValueChange={(value) =>
+                        ruleEditor.onRulesChange(entry.key, (rules) =>
+                          rules.map((one) =>
+                            one.pattern === rule.pattern
+                              ? {
+                                  ...one,
+                                  action: value as OpenCodePermissionAction,
+                                }
+                              : one
+                          )
+                        )
+                      }
                     >
                       <SelectTrigger
                         className={cn(
@@ -655,13 +650,11 @@ function PermissionRow({
                       variant="ghost"
                       className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
                       disabled={locked}
-                      onClick={() => {
-                        ruleEditor.onPatternEditEnd()
-                        ruleEditor.onRulesChange(
-                          entry.key,
-                          entry.rules.filter((_, i) => i !== index)
+                      onClick={() =>
+                        ruleEditor.onRulesChange(entry.key, (rules) =>
+                          rules.filter((one) => one.pattern !== rule.pattern)
                         )
-                      }}
+                      }
                       aria-label={t("openCode.permissions.deleteRule", {
                         pattern: rule.pattern,
                       })}

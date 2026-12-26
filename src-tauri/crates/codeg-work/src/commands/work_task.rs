@@ -5,17 +5,20 @@
 //! generations live there); a process that does not hold the engine lock gets
 //! a clean "engine not running" error.
 
+use codeg_protocol::agent::AgentInstanceId;
+
 use crate::acp::chat_bridge::ChatChannelBridge;
 use crate::app_error::AppCommandError;
 use crate::commands::folders::get_folder_core;
 use crate::db::entities::work_task::WorkTaskStatus;
 use crate::db::error::DbError;
-use crate::db::service::work_task_service;
+use crate::db::service::personal_agent_service::stored_instance;
+use crate::db::service::{agent_instance_service, work_task_service};
 use crate::db::AppDatabase;
 use crate::models::{
-    FollowUpIntent, WorkTaskChangedFile, WorkTaskDraft, WorkTaskEventInfo, WorkTaskExtOrigin,
-    WorkTaskFolderSettings, WorkTaskInfo, WorkTaskTemplateDraft, WorkTaskTemplateInfo,
-    WorkTaskUncommittedFile,
+    AgentPick, FollowUpIntent, WorkTaskChangedFile, WorkTaskDraft, WorkTaskEventInfo,
+    WorkTaskExtOrigin, WorkTaskFolderSettings, WorkTaskInfo, WorkTaskTemplateDraft,
+    WorkTaskTemplateInfo, WorkTaskUncommittedFile,
 };
 use crate::web::event_bridge::{
     emit_event, EventEmitter, WorkTaskChange, WORK_TASK_CHANGED_EVENT,
@@ -130,7 +133,7 @@ async fn conversation_selection_of(
         serde_json::from_value(info.config.clone()).unwrap_or_default();
     let (task_agent, _, task_values) =
         work_task_service::resolve_agent_config(&db.conn, info.folder_id, &cfg).await?;
-    // By agent alone: a rerun stays on the conversation's account.
+    // By agent alone: a rerun stays on the conversation's source.
     let task_agent = task_agent.as_deref().map(work_task_service::agent_pick_kind);
     let replaces_conversation =
         task_agent.is_some() && task_agent != Some(row.agent_type.as_str());
@@ -144,11 +147,7 @@ async fn conversation_selection_of(
     Ok(Some(crate::models::work_task::WorkTaskConversationSelection {
         conversation_id: cid,
         folder_id: row.folder_id,
-        agent_instance: work_task_service::stored_agent_pick(
-            Some(row.agent_type.clone()),
-            row.agent_instance,
-        )
-        .and_then(|pick| pick.parse().ok()),
+        agent_instance: stored_instance(&row.agent_type, row.agent_instance.as_deref()),
         agent_type: row.agent_type,
         config_values,
         legacy,
@@ -203,7 +202,7 @@ async fn annotate_worktree_missing(
     Ok(())
 }
 
-/// Stamp `agent_type` and its account (`agent_instance`) on every row: the
+/// Stamp `agent_type` and its source (`agent_instance`) on every row: the
 /// agent that runs — or ran — this task, which both task views draw beside
 /// the title. The client cannot resolve it
 /// itself, because an inheriting task's agent lives in the folder's settings
@@ -226,10 +225,8 @@ async fn annotate_agent_type(db: &AppDatabase, infos: &mut [WorkTaskInfo]) -> Re
         return Ok(());
     }
 
-    // Every source read here comes to one pick: an agent's wire name
-    // ("claude_code", "custom:<id>"), with an account of it (`@slug`) or not.
     let conv_ids: BTreeSet<i32> = infos.iter().filter_map(|t| t.conversation_id).collect();
-    let conv_agents: HashMap<i32, String> = if conv_ids.is_empty() {
+    let conv_agents: HashMap<i32, (String, Option<AgentInstanceId>)> = if conv_ids.is_empty() {
         HashMap::new()
     } else {
         conversation::Entity::find()
@@ -237,9 +234,9 @@ async fn annotate_agent_type(db: &AppDatabase, infos: &mut [WorkTaskInfo]) -> Re
             .all(&db.conn)
             .await?
             .into_iter()
-            .filter_map(|c| {
-                work_task_service::stored_agent_pick(Some(c.agent_type), c.agent_instance)
-                    .map(|pick| (c.id, pick))
+            .map(|c| {
+                let ran_on = stored_instance(&c.agent_type, c.agent_instance.as_deref());
+                (c.id, (c.agent_type, ran_on))
             })
             .collect()
     };
@@ -250,10 +247,7 @@ async fn annotate_agent_type(db: &AppDatabase, infos: &mut [WorkTaskInfo]) -> Re
         .all(&db.conn)
         .await?
         .into_iter()
-        .filter_map(|f| {
-            work_task_service::stored_agent_pick(f.default_agent_type, f.default_agent_instance)
-                .map(|pick| (f.id, pick))
-        })
+        .filter_map(|f| f.default_agent_type.map(|agent| (f.id, agent)))
         .collect();
 
     // Every settings row the list can consult, in one query: the folders it
@@ -278,10 +272,13 @@ async fn annotate_agent_type(db: &AppDatabase, infos: &mut [WorkTaskInfo]) -> Re
         .collect();
 
     for info in infos.iter_mut() {
-        let from_conversation = info
-            .conversation_id
-            .and_then(|id| conv_agents.get(&id))
-            .cloned();
+        if let Some((agent, ran_on)) = info.conversation_id.and_then(|id| conv_agents.get(&id)) {
+            info.agent_type = Some(agent.clone());
+            info.agent_instance = ran_on.clone();
+            continue;
+        }
+        // The other layers name a pick: the agent's wire name ("claude_code",
+        // "custom:<id>"), with a source fixed for it (`@slug`) or not.
         let own_override = info
             .config
             .get("agent_type")
@@ -302,14 +299,16 @@ async fn annotate_agent_type(db: &AppDatabase, infos: &mut [WorkTaskInfo]) -> Re
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let pick = if frozen {
-            from_conversation.or(own_override)
+            own_override
         } else {
-            from_conversation
-                .or(own_override)
+            own_override
                 .or(from_settings)
                 .or_else(|| folder_defaults.get(&info.folder_id).cloned())
         };
-        info.agent_instance = pick.as_deref().and_then(|pick| pick.parse().ok());
+        info.agent_instance = pick
+            .as_deref()
+            .and_then(|pick| pick.parse::<AgentPick>().ok())
+            .and_then(|pick| pick.fixed);
         // The client keys its icon map on the agent alone.
         info.agent_type = pick.map(|pick| work_task_service::agent_pick_kind(&pick).to_owned());
     }
@@ -329,12 +328,26 @@ pub async fn work_task_attention_count_core(db: &AppDatabase) -> Result<u64, DbE
     work_task_service::attention_count(&db.conn).await
 }
 
+/// A task or template names its agent in its config.
+async fn let_go_in_config(
+    db: &AppDatabase,
+    config: &mut serde_json::Value,
+) -> Result<(), DbError> {
+    match config.get_mut("agent_type") {
+        Some(serde_json::Value::String(pick)) => {
+            agent_instance_service::let_go_in_pick(&db.conn, pick).await
+        }
+        _ => Ok(()),
+    }
+}
+
 #[codeg_macros::boxed_async]
 pub async fn work_task_create_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
-    draft: WorkTaskDraft,
+    mut draft: WorkTaskDraft,
 ) -> Result<WorkTaskInfo, DbError> {
+    let_go_in_config(db, &mut draft.config).await?;
     let info = work_task_service::create(&db.conn, draft).await?;
     announce_created(emitter, &info);
     Ok(info)
@@ -381,9 +394,10 @@ pub async fn work_task_update_core(
     db: &AppDatabase,
     chat_channel: &dyn ChatChannelBridge,
     id: i32,
-    draft: WorkTaskDraft,
+    mut draft: WorkTaskDraft,
     flags: work_task_service::WorkTaskUpdateFlags,
 ) -> Result<WorkTaskInfo, DbError> {
+    let_go_in_config(db, &mut draft.config).await?;
     // Read the pre-edit name first: a session this card already produced was
     // named after it (and locked), so a rename here should carry over — but only
     // while the two are still in sync, which only the OLD name can attest.
@@ -1228,8 +1242,11 @@ pub async fn work_task_settings_set_core(
     emitter: &EventEmitter,
     db: &AppDatabase,
     folder_id: i32,
-    settings: WorkTaskFolderSettings,
+    mut settings: WorkTaskFolderSettings,
 ) -> Result<(), DbError> {
+    if let Some(pick) = settings.default_agent_type.as_mut() {
+        agent_instance_service::let_go_in_pick(&db.conn, pick).await?;
+    }
     work_task_service::settings_set(&db.conn, folder_id, &settings).await?;
     emit_event(
         emitter,
@@ -1270,8 +1287,9 @@ pub async fn work_task_template_list_core(
 #[codeg_macros::boxed_async]
 pub async fn work_task_template_save_core(
     db: &AppDatabase,
-    draft: WorkTaskTemplateDraft,
+    mut draft: WorkTaskTemplateDraft,
 ) -> Result<WorkTaskTemplateInfo, DbError> {
+    let_go_in_config(db, &mut draft.config).await?;
     work_task_service::template_save(&db.conn, &draft).await
 }
 
@@ -1765,31 +1783,37 @@ mod tests {
         assert!(stamped.iter().all(|a| a.is_some()), "{stamped:?}");
     }
 
-    /// A task's account is stamped beside its agent, never inside it: its own
-    /// pick's or its folder's until it runs, then its conversation's — which a
-    /// rerun stays on, so a different one never reads as a changed agent.
+    /// A task's source is stamped beside its agent, never inside it: the one
+    /// its pick fixes until it runs, then its conversation's — which a rerun
+    /// stays on, so a different one never reads as a changed agent.
     #[tokio::test]
-    async fn the_account_is_stamped_beside_the_agent() {
+    async fn the_source_is_stamped_beside_the_agent() {
         use crate::db::entities::conversation;
         use sea_orm::{ActiveModelTrait, EntityTrait, Set};
 
         let db = fresh_in_memory_db().await;
-        let folder_id = seed_folder(&db, "/tmp/wt-agent-account").await;
-        folder_service::update_folder_default_agent_instance(
+        let folder_id = seed_folder(&db, "/tmp/wt-agent-source").await;
+        folder_service::update_folder_default_agent(
             &db.conn,
             folder_id,
-            Some("claude_code@team".parse().unwrap()),
+            Some(AgentType::ClaudeCode),
         )
         .await
         .unwrap();
         let stamped = |info: &WorkTaskInfo| {
             (
                 info.agent_type.clone().unwrap(),
-                info.agent_instance.as_ref().unwrap().to_string(),
+                info.agent_instance.as_ref().map(ToString::to_string),
             )
         };
-        let pair = |agent: &str, account: &str| (agent.to_string(), account.to_string());
+        let pair = |agent: &str, source: Option<&str>| {
+            (agent.to_string(), source.map(str::to_string))
+        };
 
+        let own_settings =
+            work_task_service::create(&db.conn, draft(folder_id, "d", Some("codex@own")))
+                .await
+                .unwrap();
         let own = work_task_service::create(&db.conn, draft(folder_id, "a", Some("codex@work")))
             .await
             .unwrap();
@@ -1800,14 +1824,15 @@ mod tests {
             .await
             .unwrap();
         for (id, expected) in [
-            (own.id, pair("codex", "codex@work")),
-            (plain.id, pair("codex", "codex")),
-            (inheriting.id, pair("claude_code", "claude_code@team")),
+            (own.id, pair("codex", Some("codex@work"))),
+            (own_settings.id, pair("codex", Some("codex"))),
+            (plain.id, pair("codex", None)),
+            (inheriting.id, pair("claude_code", None)),
         ] {
             assert_eq!(stamped(&work_task_get_core(&db, id).await.unwrap()), expected);
         }
 
-        // Its conversation runs on another account of the same agent.
+        // Its conversation runs on another source of the same agent.
         let conversation_id = seed_conversation(&db, folder_id, AgentType::Codex).await;
         let mut row: conversation::ActiveModel = conversation::Entity::find_by_id(conversation_id)
             .one(&db.conn)
@@ -1831,7 +1856,7 @@ mod tests {
                 .unwrap()
         );
         let ran = work_task_get_core(&db, own.id).await.unwrap();
-        assert_eq!(stamped(&ran), pair("codex", "codex@home"));
+        assert_eq!(stamped(&ran), pair("codex", Some("codex@home")));
         let selection = ran.conversation_selection.unwrap();
         assert_eq!(selection.agent_type, "codex");
         assert_eq!(selection.agent_instance.unwrap().to_string(), "codex@home");

@@ -17,8 +17,8 @@ export interface AcpActionsValue {
     workingDir?: string,
     sessionId?: string,
     conversationId?: number,
-    /** The account a draft starts on; omitted, the agent's default one.
-     *  Ignored with a `conversationId`: that conversation's row names it. */
+    /** The source picked by hand for a draft; omitted, one is picked by the
+     *  rules. Ignored with a `conversationId`: that one's row names it. */
     agentInstance?: AgentInstanceId
   ): Promise<void>
   /**

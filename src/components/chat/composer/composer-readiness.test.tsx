@@ -21,7 +21,7 @@ const api = vi.hoisted(() => ({
   getAgentInstallPlan: vi.fn(),
   chooseAgentBinary: vi.fn(),
   shouldOfferAgentGuide: vi.fn(),
-  listAgentInstances: vi.fn(),
+  listSources: vi.fn(),
   openWelcomePage: vi.fn(),
   reconnect: vi.fn(),
 }))
@@ -38,8 +38,9 @@ vi.mock("@/lib/api/onboarding", () => ({
   openWelcomePage: api.openWelcomePage,
   shouldOfferAgentGuide: api.shouldOfferAgentGuide,
 }))
-vi.mock("@/lib/api/agent-instances", () => ({
-  listAgentInstances: api.listAgentInstances,
+vi.mock("@/lib/api/sources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/sources")>()),
+  listSources: api.listSources,
 }))
 vi.mock("@/lib/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/platform")>()),
@@ -139,7 +140,7 @@ beforeEach(() => {
   api.listAgentReadiness.mockResolvedValue([needsSignIn("codex")])
   api.refreshAgentReadiness.mockResolvedValue([])
   api.shouldOfferAgentGuide.mockResolvedValue(false)
-  api.listAgentInstances.mockResolvedValue([])
+  api.listSources.mockResolvedValue([])
   api.reconnect.mockResolvedValue(true)
   api.subscribeAgentReadiness.mockImplementation(
     (cb: (snapshot: ReadinessSnapshot) => void) => {
@@ -150,7 +151,7 @@ beforeEach(() => {
 })
 afterEach(() => cleanup())
 
-describe("an account that can't run", () => {
+describe("a source that can't run", () => {
   it.each([
     ["on the desktop", (node: ReactNode) => node],
     [
@@ -164,6 +165,8 @@ describe("an account that can't run", () => {
       expect(line()).toHaveTextContent("Codex: Needs sign-in")
     )
     expect(held.blocked).toBe(true)
+    // The agent is there; what it runs on is not.
+    expect(held.agentMissing).toBe(false)
     await user.click(screen.getByRole("button", { name: "Sign in" }))
     expect(
       await screen.findByRole("dialog", { name: "Sign in to codex" })
@@ -177,6 +180,7 @@ describe("an account that can't run", () => {
       expect(line()).toHaveTextContent("Codex: Not installed")
     )
     expect(screen.getByRole("button", { name: "Install" })).toBeInTheDocument()
+    expect(held.agentMissing).toBe(true)
   })
 
   it("names the version one needs, and how to update it", async () => {
@@ -193,9 +197,10 @@ describe("an account that can't run", () => {
     expect(
       screen.getByRole("button", { name: "Use Codeg's copy" })
     ).toBeInTheDocument()
+    expect(held.agentMissing).toBe(true)
   })
 
-  it("opens the guided setup at that account", async () => {
+  it("opens the guided setup at that source", async () => {
     const user = userEvent.setup()
     api.listAgentReadiness.mockResolvedValue([needsSignIn("codex@work")])
     render(wrap(<Surface instance="codex@work" />))
@@ -230,13 +235,15 @@ describe("an account that can't run", () => {
     await waitFor(() => expect(held.blocked).toBe(true))
     await act(async () => {})
     expect(line()).toBeNull()
+    expect(held.guided).toBe(true)
     // With one agent ready the guide goes, and the line speaks for this one.
     act(() => emit(ready("pi")))
     rerender(wrap(<Surface welcome />))
     expect(line()).not.toBeNull()
+    expect(held.guided).toBe(false)
   })
 
-  it("connects once the account becomes ready", async () => {
+  it("connects once the source becomes ready", async () => {
     render(wrap(<Surface />))
     await waitFor(() => expect(line()).not.toBeNull())
     expect(onReady).not.toHaveBeenCalled()
@@ -245,7 +252,7 @@ describe("an account that can't run", () => {
     expect(onReady).toHaveBeenCalledTimes(1)
   })
 
-  it("doesn't take a switch to a ready account for a recovery", async () => {
+  it("doesn't take a switch to a ready source for a recovery", async () => {
     api.listAgentReadiness.mockResolvedValue([
       needsSignIn("codex"),
       ready("codex@work"),

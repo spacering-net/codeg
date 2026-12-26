@@ -628,8 +628,7 @@ fn load_pi_config_projects_custom_provider_models() {
 #[test]
 fn pi_files_are_read_past_a_byte_order_mark() {
     // pi strips a UTF-8 byte-order mark before parsing its files. Read as
-    // corrupt instead, the settings merge-write would replace every key
-    // the user had with codeg's three.
+    // corrupt instead, the page would show none of the user's settings.
     let tmp = tempfile::tempdir().expect("tempdir");
     let settings = tmp.path().join("settings.json");
     fs::write(

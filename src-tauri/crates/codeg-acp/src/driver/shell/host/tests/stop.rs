@@ -1,7 +1,6 @@
 //! Stops: a turn whose end doesn't come, and the background work (module
 //! docs, 2); what the log says of them.
 
-use codeg_protocol::agent::RetryStatus;
 use serde_json::json;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -12,7 +11,7 @@ use super::swap::{
     status_of, unfinished,
 };
 use super::*;
-use crate::driver::turn::{LimitPhase, LimitRelayHook};
+use crate::driver::turn::{HeldAs, HeldTurns, Rest};
 
 /// The turn of the prompt `text`, once `driver` has it.
 async fn turn_of(h: &Harness, driver: &FakeDriver, text: &str) -> TurnRef {
@@ -381,23 +380,19 @@ async fn a_stop_during_a_move_does_not_restart() {
     }
 }
 
-/// Leaves every usage limit to the test.
-struct Relay;
+/// Leaves every held turn to the test.
+struct Holder;
 
-impl LimitRelayHook for Relay {
-    fn usage_limit(&self, _turn: &TurnRef, _failure: &Failure, _phase: LimitPhase) {}
+impl HeldTurns for Holder {
+    fn held(&self, _turn: &TurnRef, _failure: &Failure, _how: HeldAs) {}
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_stop_of_a_turn_waiting_for_a_reset_asks_the_agent_nothing() {
+async fn a_stop_of_a_turn_that_rests_asks_the_agent_nothing() {
     for command in [ConnectionCommand::Cancel, ConnectionCommand::StopWork] {
         let (h, mut wire) = harness(every_capability());
-        assert!(h.shell.turns.set_relay(Arc::new(Relay)));
+        assert!(h.shell.turns.set_held_turns(Arc::new(Holder)));
         let host = h.shell.host(h.launch());
-        let shows_wait = || {
-            h.shell
-                .read_transcript(|transcript| transcript.session().retry.is_some())
-        };
         let test = async {
             let (driver, turn) = at_work(&h, &[StopVerdict::Restart]).await;
             let limit = Failure::new(FailureClass::UsageLimit, "You've hit your usage limit");
@@ -407,19 +402,10 @@ async fn a_stop_of_a_turn_waiting_for_a_reset_asks_the_agent_nothing() {
                 failure: Some(limit),
             };
             driver.play(vec![FakeStep::TurnEnded(limited)]).await;
-            let status = RetryStatus {
-                attempt: None,
-                max_attempts: None,
-                next_at: Some(Utc::now()),
-                message: None,
-                limit: None,
-            };
-            assert!(h.shell.turns.wait_for_reset(&turn, status));
-            assert!(shows_wait());
+            assert!(h.shell.turns.rest(&turn, Some(Rest::UntilTime)));
 
             h.tx.send(command).await.unwrap();
             eventually("the turn settles", || open_turn(&h).is_none()).await;
-            assert!(!shows_wait());
             tokio::time::sleep(CANCEL_GRACE * 2).await;
             let asked = driver.commands();
             let to_stop = |command: &FakeCommand| {

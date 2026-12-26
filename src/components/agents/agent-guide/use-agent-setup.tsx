@@ -3,12 +3,18 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { AgentSignInDialog } from "@/components/agents/sign-in"
+import { useSourceName } from "@/components/agents/source-picker"
 import {
+  instanceKind,
   isSettling,
   upsertSnapshot,
   upsertSnapshots,
 } from "@/components/agents/readiness-row/readiness-status"
 import { useAgentFixDialogs } from "@/components/settings/agents/install"
+import {
+  AddSourceDialog,
+  type AddStart,
+} from "@/components/settings/agents/sources"
 import {
   parseReadinessSnapshot,
   type AgentInstanceId,
@@ -23,6 +29,7 @@ import {
   subscribeAgentReadiness,
 } from "@/lib/api/agent-readiness"
 import { toErrorMessage } from "@/lib/app-error"
+import type { AgentType } from "@/lib/types"
 
 import { runSetUpAll } from "./set-up-all"
 
@@ -48,17 +55,27 @@ export interface AgentSetup {
   fix: (instance: AgentInstanceId, fix: ReadinessFix) => void
   /** Stops the running install of the instance's agent. */
   cancelInstall: (instance: AgentInstanceId) => void
+  /** "Add connection" for an agent, straight at signing in or at a key. */
+  connect: (kind: AgentType, start: AddStart) => void
+  /** Checks one instance again. */
+  recheck: (instance: AgentInstanceId) => void
   /** "Re-detect": checks every instance again. */
   refresh: () => Promise<void>
   /** "Set up all" over these instances. */
   setUpAll: (instances: readonly AgentInstanceId[]) => void
   stopSetUpAll: () => void
-  /** The sign-in, install and choose-binary dialogs; render them once. */
+  /** The sign-in, add, install and choose-binary dialogs; render them once. */
   dialogs: ReactNode
 }
 
 interface SignInTarget {
   instance: AgentInstanceId
+  open: boolean
+}
+
+interface ConnectTarget {
+  kind: AgentType
+  start: AddStart
   open: boolean
 }
 
@@ -101,6 +118,8 @@ export function useAgentSetup({
   const [refreshing, setRefreshing] = useState(false)
   const [settingUpAll, setSettingUpAll] = useState(false)
   const [signIn, setSignIn] = useState<SignInTarget | null>(null)
+  const [connecting, setConnecting] = useState<ConnectTarget | null>(null)
+  const sourceName = useSourceName()
 
   // The runner reads the latest snapshots between awaits, so they live in a
   // ref too; `commit` keeps both in step.
@@ -220,30 +239,48 @@ export function useAgentSetup({
     }
   }, [commit])
 
-  const apply = useCallback(
-    async (instance: AgentInstanceId, fix: ReadinessFix) => {
+  const whileBusy = useCallback(
+    async (instance: AgentInstanceId, work: () => Promise<void>) => {
       setBusy((prev) => new Set(prev).add(instance))
+      await work()
+      if (!aliveRef.current) return
+      setBusy((prev) => {
+        const next = new Set(prev)
+        next.delete(instance)
+        return next
+      })
+    },
+    []
+  )
+
+  const apply = useCallback(
+    (instance: AgentInstanceId, fix: ReadinessFix) => {
       setErrors((prev) => without(prev, instance))
-      try {
-        const next = parseReadinessSnapshot(
-          await applyReadinessFix(instance, fix)
-        )
-        if (next && aliveRef.current) upsert(next)
-      } catch (err) {
-        if (aliveRef.current) {
+      return whileBusy(instance, async () => {
+        try {
+          const next = parseReadinessSnapshot(
+            await applyReadinessFix(instance, fix)
+          )
+          if (next && aliveRef.current) upsert(next)
+        } catch (err) {
+          if (!aliveRef.current) return
           setErrors((prev) => ({ ...prev, [instance]: toErrorMessage(err) }))
         }
-      } finally {
-        if (aliveRef.current) {
-          setBusy((prev) => {
-            const next = new Set(prev)
-            next.delete(instance)
-            return next
-          })
-        }
-      }
+      })
     },
-    [upsert]
+    [upsert, whileBusy]
+  )
+
+  const recheck = useCallback(
+    (instance: AgentInstanceId) =>
+      void whileBusy(instance, () => refreshOne(instance)),
+    [refreshOne, whileBusy]
+  )
+
+  const connect = useCallback(
+    (kind: AgentType, start: AddStart) =>
+      setConnecting({ kind, start, open: true }),
+    []
   )
 
   const openSignIn = useCallback(
@@ -337,8 +374,25 @@ export function useAgentSetup({
       {signIn && (
         <AgentSignInDialog
           instance={signIn.instance}
+          name={
+            instanceKind(signIn.instance) === signIn.instance
+              ? undefined
+              : sourceName(signIn.instance)
+          }
           open={signIn.open}
           onOpenChange={onSignInOpenChange}
+        />
+      )}
+      {connecting && (
+        <AddSourceDialog
+          kind={connecting.kind}
+          start={connecting.start}
+          open={connecting.open}
+          onOpenChange={(open) => {
+            // Kept mounted, closed, so the dialog can animate out.
+            if (!open) setConnecting({ ...connecting, open: false })
+          }}
+          onAdded={() => void refreshOne(connecting.kind)}
         />
       )}
       {fixDialogs.dialogs}
@@ -355,6 +409,8 @@ export function useAgentSetup({
     settingUpAll,
     fix,
     cancelInstall,
+    connect,
+    recheck,
     refresh,
     setUpAll,
     stopSetUpAll,

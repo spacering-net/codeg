@@ -91,8 +91,8 @@ groups![
     group_01, group_02, group_03, group_04, group_05, group_06, group_07, group_08, group_09,
     group_10, group_11, group_12, group_13, group_14, group_15, group_16, group_17, group_18,
     group_19, group_20, group_21, group_22, group_23, group_24, extensions, relay, direct,
-    agent_instances, agent_readiness, agent_auth, agent_trust, conversation_move, onboarding,
-    transcript, history_transcript,
+    sources, agent_readiness, agent_auth, agent_trust, conversation_source, conversation_stop,
+    onboarding, transcript, history_transcript,
     voice,
 ];
 
@@ -295,6 +295,7 @@ mod group_06 {
         crate::commands::folders::update_folder_color,
         crate::commands::folders::update_folder_alias,
         crate::commands::folders::update_folder_default_agent,
+        crate::commands::folders::folder_set_source_limits,
         crate::commands::folders::add_folder_to_history,
         crate::commands::folders::remove_folder_from_history,
         crate::commands::folders::create_folder_directory,
@@ -451,6 +452,7 @@ mod group_10 {
         crate::commands::windows::resize_pet_panel,
         crate::commands::windows::focus_conversation,
         crate::commands::windows::open_personal_agent_page,
+        crate::commands::windows::open_new_conversation,
         crate::commands::windows::update_traffic_light_position,
         crate::commands::windows::update_appearance_mode,
         crate::commands::windows::set_tray_locale,
@@ -653,7 +655,6 @@ mod group_15 {
     command_group! {
         crate::commands::acp::acp_prepare_npx_agent,
         crate::commands::acp::acp_uninstall_agent,
-        crate::commands::acp::acp_update_agent_preferences,
         crate::commands::acp::acp_update_agent_env,
         crate::commands::acp::acp_update_agent_config,
         crate::commands::acp::acp_update_hermes_config,
@@ -675,8 +676,6 @@ mod group_15 {
         crate::commands::acp::codex_bundled_catalog,
         crate::commands::acp::opencode_add_plugin,
         crate::commands::acp::opencode_remove_plugin,
-        crate::commands::acp::codex_request_device_code,
-        crate::commands::acp::codex_poll_device_code,
     }
 }
 
@@ -1006,6 +1005,9 @@ mod group_23 {
         crate::commands::model_provider::create_model_provider,
         crate::commands::model_provider::update_model_provider,
         crate::commands::model_provider::delete_model_provider,
+        crate::commands::model_provider::model_provider_delete_impact,
+        crate::commands::model_provider::model_provider_reveal_key,
+        crate::commands::model_provider::model_provider_test,
         crate::commands::model_provider::list_provider_models,
     }
 }
@@ -1114,19 +1116,30 @@ mod direct {
     }
 }
 
-/// `crate::commands::agent_instances` (tasks B1, B4)
-mod agent_instances {
+/// `crate::commands::sources`
+mod sources {
     command_group! {
-        crate::commands::agent_instances::agent_instances_list,
-        crate::commands::agent_instances::agent_instances_create,
-        crate::commands::agent_instances::agent_instances_update,
-        crate::commands::agent_instances::agent_instances_set_backup_order,
-        crate::commands::agent_instances::agent_instances_delete,
-        crate::commands::agent_instances::agent_instances_repair_sharing,
-        crate::commands::agent_instances::agent_instances_get_env,
-        crate::commands::agent_instances::agent_instances_account_modes,
-        crate::commands::agent_instances::agent_instances_get_auto_switch,
-        crate::commands::agent_instances::agent_instances_set_auto_switch,
+        crate::commands::sources::sources_list,
+        crate::commands::sources::source_preview,
+        crate::commands::sources::source_get_env,
+        crate::commands::sources::source_built_in_providers,
+        crate::commands::sources::source_add_found,
+        crate::commands::sources::source_add_login,
+        crate::commands::sources::source_add_finish,
+        crate::commands::sources::source_add_cancel,
+        crate::commands::sources::source_add_key,
+        crate::commands::sources::source_add_provider,
+        crate::commands::sources::source_add_built_in,
+        crate::commands::sources::source_save_as_provider,
+        crate::commands::sources::source_use_in_terminal,
+        crate::commands::sources::source_update,
+        crate::commands::sources::sources_reorder,
+        crate::commands::sources::source_policy_set,
+        crate::commands::sources::source_repair_sharing,
+        crate::commands::sources::source_remove_impact,
+        crate::commands::sources::source_remove,
+        crate::commands::sources::source_upgrade_notes,
+        crate::commands::sources::source_upgrade_note_seen,
     }
 }
 
@@ -1150,6 +1163,7 @@ mod agent_auth {
         crate::commands::agent_auth::agent_auth_start,
         crate::commands::agent_auth::agent_auth_submit_code,
         crate::commands::agent_auth::agent_auth_cancel,
+        crate::commands::agent_auth::agent_auth_sign_out,
     }
 }
 
@@ -1161,13 +1175,22 @@ mod agent_trust {
     }
 }
 
-/// `crate::commands::conversation_move` (task B5)
-mod conversation_move {
+/// `crate::commands::conversation_source`
+mod conversation_source {
     command_group! {
-        crate::commands::conversation_move::conversation_move_facts,
-        crate::commands::conversation_move::conversation_switch_instance,
-        crate::commands::conversation_move::conversation_stays_on_account,
-        crate::commands::conversation_move::conversation_set_stay_on_account,
+        crate::commands::conversation_source::conversation_source_get,
+        crate::commands::conversation_source::source_switch_options,
+        crate::commands::conversation_source::source_switch,
+        crate::commands::conversation_source::conversation_set_stays,
+    }
+}
+
+/// `crate::commands::conversation_stop`
+mod conversation_stop {
+    command_group! {
+        crate::commands::conversation_stop::conversation_stop_get,
+        crate::commands::conversation_stop::conversation_stops_list,
+        crate::commands::conversation_stop::source_stop_answer,
     }
 }
 

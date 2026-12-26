@@ -8,9 +8,11 @@
 //!   another instance (a Transplant copies the files first). The segment goes
 //!   on: its instance, external id and store become the move's `to_*`, and a
 //!   `segment_boundary` marks the change inside it (an *inner* boundary).
-//! - `FreshWithHandoff` starts a new native session. The segment it leaves
-//!   ends at its final store; a new one opens, labelled `s<seq>`, its first
-//!   item that move's `segment_boundary`.
+//! - `FreshWithHistory` and `FreshWithHandoff` start a new native session. The
+//!   segment they leave ends at its final store; a new one opens, labelled
+//!   `s<seq>`, its first item that move's `segment_boundary`. What the session
+//!   was given of the earlier ones is theirs to show
+//!   (`AgentParser::get_segment`).
 //!
 //! Every segment, the original included, is read exactly once, from its final
 //! store: `A:x → Fresh B:y → Transplant C:y → Fresh D:z` reads A:x, C:y and
@@ -20,8 +22,8 @@
 //!
 //! [`segment_label`] is the `segment` string the history parsers
 //! (`AgentParser::read_events`) and the live drivers put in item ids: `s0` for
-//! the original segment, `s<seq>` for one the committed `FreshWithHandoff`
-//! move with that `seq` opened. A `segment_boundary` item is
+//! the original segment, `s<seq>` for one the committed move with that `seq`
+//! opened. A `segment_boundary` item is
 //! `<label>:move:<seq>` ([`Boundary::item_id`]), `<label>` being the segment it
 //! stands in.
 //!
@@ -46,7 +48,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use codeg_db_schema::db::entities::conversation_instance_move::{self, MoveStatus};
 use codeg_protocol::agent::{
-    AgentInstanceId, Item, ItemBody, ItemId, ItemStatus, MoveMethod, MoveReason,
+    AgentInstanceId, Item, ItemBody, ItemId, ItemStatus, MoveMethod, MoveReason, OutReason,
 };
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +56,7 @@ use crate::models::AgentType;
 use crate::parsers::AgentEnv;
 
 /// The segment label of the conversation's original segment (`None`) or of
-/// the one the committed `FreshWithHandoff` move `seq` opened.
+/// the one the committed move `seq` opened.
 pub fn segment_label(opened_by_move: Option<i32>) -> String {
     match opened_by_move {
         None => "s0".to_owned(),
@@ -299,7 +301,7 @@ impl SegmentStore {
     }
 }
 
-/// One instance change: a committed move row.
+/// One change of the instance or the session: a committed move row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Boundary {
     pub seq: i32,
@@ -307,6 +309,11 @@ pub struct Boundary {
     pub to_instance: AgentInstanceId,
     pub method: MoveMethod,
     pub reason: MoveReason,
+    /// What was the matter with `from_instance`, and the usage window it was.
+    pub because: Option<OutReason>,
+    pub window: Option<String>,
+    /// The model it goes on with, when that is another one.
+    pub model: Option<String>,
     /// The item the move happened after, as the move engine recorded it.
     pub anchor_item: Option<String>,
     /// When it committed (when it was written, for a row with no commit time).
@@ -333,8 +340,16 @@ impl Boundary {
                 to_instance: self.to_instance.clone(),
                 method: self.method,
                 reason: self.reason,
+                because: self.because,
+                window: self.window.clone(),
+                model: self.model.clone(),
             },
         }
+    }
+
+    /// The same session on the same instance: nothing to show.
+    fn is_reopening(&self) -> bool {
+        self.reason == MoveReason::Reopened && !self.method.is_fresh()
     }
 }
 
@@ -350,9 +365,10 @@ pub struct Segment {
     pub external_id: Option<String>,
     /// Its final store; `None` when no move names it (see the module docs).
     pub store: Option<SegmentStore>,
-    /// The `FreshWithHandoff` move that opened it; `None` for the original.
+    /// The move into a new session that opened it; `None` for the original.
     pub boundary_before: Option<Boundary>,
-    /// The `ResumeInGroup` / `Transplant` moves inside it, by `seq`.
+    /// The `ResumeInGroup` / `Transplant` moves inside it, by `seq`; not the
+    /// ones that only opened its session again.
     pub inner_boundaries: Vec<Boundary>,
 }
 
@@ -402,7 +418,7 @@ pub fn fold_segments(
         }
         let to_store =
             SegmentStore::from_json(boundary.to_instance.kind(), row.to_store.as_deref());
-        if boundary.method == MoveMethod::FreshWithHandoff {
+        if boundary.method.is_fresh() {
             let next = Segment {
                 label: segment_label(Some(row.seq)),
                 kind: boundary.to_instance.kind(),
@@ -420,7 +436,9 @@ pub fn fold_segments(
                 current.external_id = Some(external_id.clone());
             }
             current.store = to_store;
-            current.inner_boundaries.push(boundary);
+            if !boundary.is_reopening() {
+                current.inner_boundaries.push(boundary);
+            }
         }
     }
     segments.push(current);
@@ -463,8 +481,12 @@ pub fn segments_of(
     segments
 }
 
-/// A committed row as a boundary; `None` when an instance doesn't parse.
-fn boundary_of(row: &conversation_instance_move::Model, warned: &mut bool) -> Option<Boundary> {
+/// `row` as a boundary, committed or about to be; `None` when an instance
+/// doesn't parse.
+pub fn boundary_of(
+    row: &conversation_instance_move::Model,
+    warned: &mut bool,
+) -> Option<Boundary> {
     let from_instance = row.from_instance.parse::<AgentInstanceId>();
     let to_instance = row.to_instance.parse::<AgentInstanceId>();
     let (Ok(from_instance), Ok(to_instance)) = (from_instance, to_instance) else {
@@ -474,7 +496,7 @@ fn boundary_of(row: &conversation_instance_move::Model, warned: &mut bool) -> Op
             seq = row.seq,
             from_instance = %row.from_instance,
             to_instance = %row.to_instance,
-            "a committed move names an instance that doesn't parse; skipped"
+            "a move names an instance that doesn't parse; skipped"
         );
         return None;
     };
@@ -488,7 +510,7 @@ fn boundary_of(row: &conversation_instance_move::Model, warned: &mut bool) -> Op
             seq = row.seq,
             method = %row.method,
             reason = %row.reason,
-            "a committed move has a method or reason this build doesn't know; \
+            "a move has a method or reason this build doesn't know; \
              read as resume_in_group / manual"
         );
     }
@@ -498,6 +520,9 @@ fn boundary_of(row: &conversation_instance_move::Model, warned: &mut bool) -> Op
         to_instance,
         method: method.unwrap_or(MoveMethod::ResumeInGroup),
         reason: reason.unwrap_or(MoveReason::Manual),
+        because: row.failure_code.as_deref().and_then(wire),
+        window: row.window_id.clone(),
+        model: row.to_model.clone(),
         anchor_item: row.anchor_item.clone(),
         at: row.committed_at.unwrap_or(row.created_at),
     })
@@ -562,6 +587,9 @@ mod tests {
             failure_code: None,
             window_id: None,
             resets_at: None,
+            carried: None,
+            from_model: None,
+            to_model: None,
             created_at: at(i64::from(seq)),
             committed_at: (status == MoveStatus::Committed).then(|| at(i64::from(seq) + 100)),
             rolled_back_at: None,
@@ -591,7 +619,7 @@ mod tests {
             ),
             row(
                 3,
-                "fresh_with_handoff",
+                "fresh_with_history",
                 "claude_code@c",
                 "claude_code@d",
                 ("y", "z"),
@@ -656,7 +684,7 @@ mod tests {
         assert_eq!(inner, vec![(2, MoveMethod::Transplant, Some("anchor-2"))]);
 
         let last = segments[2].boundary_before.as_ref().expect("s3 opened by a move");
-        assert_eq!((last.seq, last.method), (3, MoveMethod::FreshWithHandoff));
+        assert_eq!((last.seq, last.method), (3, MoveMethod::FreshWithHistory));
         assert!(segments[2].inner_boundaries.is_empty());
     }
 
@@ -1140,9 +1168,53 @@ mod tests {
                 to_instance: id("claude_code@b"),
                 method: MoveMethod::FreshWithHandoff,
                 reason: MoveReason::Manual,
+                because: None,
+                window: None,
+                model: None,
             }
         );
         let inner = &segments[1].inner_boundaries[0];
         assert_eq!(inner.item_id(&segments[1].label).as_str(), "s1:move:2");
+    }
+
+    #[test]
+    fn a_boundary_says_what_was_the_matter_and_what_it_goes_on_with() {
+        let mut moves = example();
+        moves[0].reason = "switched".into();
+        moves[0].failure_code = Some("usage_limit".into());
+        moves[0].window_id = Some("five_hour".into());
+        moves[0].from_model = Some("opus".into());
+        moves[0].to_model = Some("glm-5.2".into());
+        // As an earlier build wrote it.
+        moves[2].reason = "usage_limit_manual".into();
+        let segments = fold_segments(id("claude_code"), Some("x".into()), &moves);
+        let opened = segments[1].boundary_before.as_ref().unwrap();
+        assert_eq!(opened.reason, MoveReason::Switched);
+        assert_eq!(opened.because, Some(OutReason::UsageLimit));
+        assert_eq!(opened.window.as_deref(), Some("five_hour"));
+        assert_eq!(opened.model.as_deref(), Some("glm-5.2"));
+        let last = segments[2].boundary_before.as_ref().unwrap();
+        assert_eq!((last.reason, last.because), (MoveReason::Answered, None));
+    }
+
+    #[test]
+    fn a_session_opened_again_where_it_was_shows_nothing() {
+        let again = |seq, reason: &str| conversation_instance_move::Model {
+            reason: reason.to_owned(),
+            ..row(
+                seq,
+                "resume_in_group",
+                "codex",
+                "codex",
+                ("t", "t"),
+                ("/homes/a", "/homes/a"),
+                MoveStatus::Committed,
+            )
+        };
+        let moves = [again(1, "reopened"), again(2, "source_changed")];
+        let segments = fold_segments(id("codex"), Some("t".into()), &moves);
+        assert_eq!(reads(&segments), vec!["s0 codex t /homes/a"]);
+        let shown: Vec<i32> = segments[0].inner_boundaries.iter().map(|b| b.seq).collect();
+        assert_eq!(shown, [2]);
     }
 }

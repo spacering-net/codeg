@@ -1,5 +1,5 @@
-//! Which limits an agent draws on (plan §5): its own subscription, the
-//! balance of the model provider it is bound to, or none codeg can read.
+//! Which limits a launch draws on: the agent's own subscription, the balance
+//! of the model provider it runs on, or none codeg can read.
 //!
 //! The rule is to show a subscription only when the traffic is known to go
 //! through the subscription login. Anything that may route it elsewhere — an
@@ -72,12 +72,15 @@ impl EffectiveEnv {
     }
 }
 
-/// A bound model provider, as `provider_binding::resolve` gives it.
+/// The model provider a launch runs on, its address the one the agent is
+/// given (`acp::provider_binding`).
 #[derive(Clone)]
 pub struct BindingView {
     pub provider_id: i32,
     pub provider_name: String,
     pub base_url: String,
+    /// The provider's own key, empty when it has none: never the placeholder
+    /// the agent is given then.
     pub api_key: String,
 }
 
@@ -177,11 +180,6 @@ fn unless(reason: Option<NotApplicable>, source: UsageSource) -> Ownership {
 
 fn provider_ownership(binding: &BindingView) -> Ownership {
     let name = binding.provider_name.clone();
-    if binding.api_key.trim().is_empty() {
-        return Ownership::NotApplicable(NotApplicable::ProviderWithoutKey {
-            provider_name: name,
-        });
-    }
     let Ok(url) = url::Url::parse(binding.base_url.trim()) else {
         return Ownership::NotApplicable(NotApplicable::ProviderWithoutBalance {
             provider_name: name,
@@ -197,6 +195,11 @@ fn provider_ownership(binding: &BindingView) -> Ownership {
             provider_name: name,
         });
     };
+    if binding.api_key.trim().is_empty() {
+        return Ownership::NotApplicable(NotApplicable::ProviderWithoutKey {
+            provider_name: name,
+        });
+    }
     // The key goes only where it may (§10): a provider configured over plain
     // HTTP or on another port gets no request at all.
     if url.scheme() != "https" || url.port().is_some() {
@@ -622,12 +625,15 @@ mod tests {
                 provider_name: "P".into()
             })
         );
-        assert_eq!(
-            decide_with(&binding("https://dashscope.aliyuncs.com/x", "k")),
-            Ownership::NotApplicable(NotApplicable::ProviderWithoutBalance {
-                provider_name: "P".into()
-            })
-        );
+        // One with no balance to read has none, key or no key.
+        for key in ["k", ""] {
+            assert_eq!(
+                decide_with(&binding("https://dashscope.aliyuncs.com/x", key)),
+                Ownership::NotApplicable(NotApplicable::ProviderWithoutBalance {
+                    provider_name: "P".into()
+                })
+            );
+        }
     }
 
     #[test]

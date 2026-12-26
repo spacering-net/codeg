@@ -1751,6 +1751,43 @@ async fn session_started_signal_is_single_shot_safe_against_replay() {
     assert!(matches!(result, Ok(Ok(()))));
 }
 
+/// A launch that may use one provider only is checked against it once its
+/// session is open: a connect goes on after that, or hears why it failed.
+#[tokio::test]
+async fn session_started_signal_waits_for_the_check_of_a_limited_launch() {
+    let limited = || {
+        let mut s = fresh_state();
+        let limit = serde_json::json!({
+            "provider": "mine", "name": "mine", "built_in": true, "model": null
+        });
+        s.opencode_limit = Some(serde_json::from_value(limit).expect("a limit"));
+        let rx = s.install_session_started_signal();
+        s.apply_event(&AcpEvent::SessionStarted {
+            session_id: "ext-1".into(),
+        });
+        assert!(s.session_started_tx.is_some(), "not checked yet");
+        (s, rx)
+    };
+
+    let (mut s, rx) = limited();
+    s.apply_event(&AcpEvent::SelectorsReady);
+    assert!(matches!(rx.await, Ok(())));
+
+    let (mut s, rx) = limited();
+    let told = Arc::clone(&s.start_failure);
+    s.apply_event(&AcpEvent::Error {
+        message: "OpenCode offers no model of mine".into(),
+        agent_type: "OpenCode".into(),
+        code: Some("source_not_in_effect".into()),
+        details: None,
+        terminal: true,
+    });
+    drop(s);
+    assert!(rx.await.is_err());
+    let failure = told.lock().unwrap().take().expect("why it failed");
+    assert_eq!(failure.code.as_deref(), Some("source_not_in_effect"));
+}
+
 #[tokio::test]
 async fn session_started_rx_aborts_when_state_drops_before_session_started() {
     // Mirrors the production "agent died before SessionStarted" path:

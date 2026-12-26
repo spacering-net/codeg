@@ -392,7 +392,7 @@ async fn establish_with(
                 &prefs,
                 initial.clone(),
             )
-            .await;
+            .await?;
             Ok(())
         })
         .await

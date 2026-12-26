@@ -12,7 +12,7 @@ import {
 import { useTabStore } from "@/contexts/tab-context"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import { instanceOf } from "@/components/agents/instance-picker"
+import { conversationSourceOf } from "@/components/agents/source-picker"
 import {
   projectRuntimeSessionDetails,
   resolveActiveSessionDetailsFromSnapshot,
@@ -79,7 +79,7 @@ export function SessionDetailsTab() {
       return { summary, stats: null, model }
     })
   )
-  const sessionAccount = useConversationRuntimeStore((s) =>
+  const sessionSource = useConversationRuntimeStore((s) =>
     activeRuntimeId != null
       ? (s.byConversationId.get(activeRuntimeId)?.transcript?.session
           .instance ?? null)
@@ -111,28 +111,31 @@ export function SessionDetailsTab() {
     runtimeDetails,
     conversations
   )
-  // The ask starts on the conversation's own account: what its session says,
-  // newer after a move, else its summary. Nothing is asked before either is
-  // read — a summary without one means the agent's default account.
-  const askAccount =
-    askAgentType != null && (sessionAccount != null || summary != null)
-      ? instanceOf(askAgentType, sessionAccount ?? summary?.agent_instance)
+  // The ask starts on the conversation's own source: what its session says,
+  // newer after a switch, else its summary. Nothing is asked before either is
+  // read — a summary without one means the agent's own settings.
+  const askSource =
+    askAgentType != null && (sessionSource != null || summary != null)
+      ? conversationSourceOf(
+          askAgentType,
+          sessionSource ?? summary?.agent_instance
+        )
       : null
   const askTarget = useMemo<SessionDetailsAskTarget | null>(
     () =>
       askAgentType != null &&
-      askAccount != null &&
+      askSource != null &&
       askFolderId != null &&
       askWorkingDir
         ? {
             agentType: askAgentType,
-            agentInstance: askAccount,
+            agentInstance: askSource,
             folderId: askFolderId,
             workingDir: askWorkingDir,
             title: askTitle,
           }
         : null,
-    [askAccount, askAgentType, askFolderId, askTitle, askWorkingDir]
+    [askSource, askAgentType, askFolderId, askTitle, askWorkingDir]
   )
 
   return (

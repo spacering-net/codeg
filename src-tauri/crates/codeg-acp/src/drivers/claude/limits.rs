@@ -30,6 +30,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::transport::ResultMessage;
+use crate::drivers::refuses_history;
 use crate::usage_limits::evidence::{self, Allowance};
 
 /// The native code of a turn parked on a usage limit.
@@ -394,8 +395,11 @@ pub fn classify_error(
     if matches!(status, Some(500 | 502 | 504)) || is_connection_text(&lower) {
         return with(FailureClass::Transport, "api_error", true);
     }
-    if status == Some(400) {
-        return with(FailureClass::Request, "invalid_request", false);
+    let history_incompatible = refuses_history(message);
+    if status == Some(400) || history_incompatible {
+        let mut failure = with(FailureClass::Request, "invalid_request", false);
+        failure.history_incompatible = history_incompatible;
+        return failure;
     }
     let code = terminal_reason.unwrap_or("error");
     with(FailureClass::Other, code, false)
@@ -895,6 +899,25 @@ mod tests {
             verdict(json!({"terminal_reason": "aborted_tools", "stop_reason": "tool_use"})),
             (StopReason::Cancelled, None)
         );
+    }
+
+    #[test]
+    fn thinking_another_account_signed_is_history_incompatible() {
+        let refused = failure(json!({
+            "is_error": true,
+            "terminal_reason": "api_error",
+            "api_error_status": 400,
+            "result": "API Error: 400 messages.1.content.0: Invalid `signature` in `thinking` block",
+        }));
+        assert_eq!(refused.class, FailureClass::Request);
+        assert!(refused.history_incompatible);
+        let other = failure(json!({
+            "is_error": true,
+            "terminal_reason": "api_error",
+            "api_error_status": 400,
+            "result": "API Error: 400 tools.0.name: String should match pattern",
+        }));
+        assert!(!other.history_incompatible);
     }
 
     #[test]

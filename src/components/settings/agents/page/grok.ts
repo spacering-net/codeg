@@ -1,12 +1,8 @@
-// Grok helpers: auth methods, reasoning efforts, structured config.
+// Grok's settings in config.toml: what the page shows and what it sends.
 
-import type { GrokStructuredConfig } from "@/lib/types"
+import type { GrokSettings, GrokStructuredConfig } from "@/lib/types"
 
 import { sameModelIds } from "./common"
-
-/** Sentinel for the Grok structured selects' "unset / use default" choice
- * (Radix Select forbids an empty-string item value). Maps to `null` on save. */
-export const GROK_UNSET = "__grok_unset__"
 
 /** Grok custom-model `api_backend` options (docs.x.ai). Default `responses` —
  * what Grok's own build models use; a BYO OpenAI-compatible proxy would pick
@@ -45,11 +41,6 @@ export function grokReasoningEffortChoices(levels: string[]): string[] {
   return [...GROK_REASONING_EFFORT_LEVELS, ...extra]
 }
 
-/** Whether two level lists are the same, entry for entry. */
-function sameGrokReasoningEfforts(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((level, i) => level === b[i])
-}
-
 /** Toggle one chip. Turning a level off drops every copy of it; turning one on
  * rebuilds the list in chip order (low→high, extras last), so the written list
  * reads like Grok's own — and its first level is where a session starts when
@@ -64,162 +55,124 @@ export function toggleGrokReasoningEffort(
   )
 }
 
-/** Grok's real credential env var (mirrors the backend `agent_env_keys(Grok)`
- * and `importantEnvKeysByAgent`). */
-const GROK_API_KEY_ENV = "XAI_API_KEY"
-
-/** codeg-side knob recording the chosen authentication method. Read by the
- * launch path (`apply_grok_env_policy`): in `subscription` mode it clears any
- * inherited XAI_API_KEY so the CLI uses the `grok login` browser credential.
- * The Grok binary itself ignores this var. Mirrors Cursor's CURSOR_AUTH_MODE. */
-const GROK_AUTH_MODE_ENV = "GROK_AUTH_MODE"
-
-/** The subscription sign-in command shown (and copied) in the auth card. Grok's
- * `login` is a root subcommand; a bare `grok login` matches the panel's existing
- * hint wording (codeg doesn't resolve the managed binary path here). */
-export const GROK_LOGIN_COMMAND = "grok login"
-
-/** Grok's three authentication methods:
- *  - `subscription` — sign in with `grok login` (SuperGrok / X Premium+),
- *    whose session lives in `~/.grok/auth.json` (untouched by codeg);
- *  - `api_key` — a non-interactive XAI_API_KEY from the xAI console;
- *  - `custom` — a bring-your-own endpoint: a custom `[model.<id>]` in
- *    ~/.grok/config.toml with its own base_url/api_key (the custom-model card). */
-export type GrokAuthMethod = "subscription" | "api_key" | "custom"
-
-/** Resolve the persisted Grok authentication method, tolerant of legacy rows:
- * an explicit `GROK_AUTH_MODE` wins; otherwise a configured custom model implies
- * `custom`, a saved XAI_API_KEY implies `api_key`, and an empty env means the
- * user relies on `grok login`. `hasCustomModel` reflects whether a codeg-managed
- * `[model.<id>]` is set (it lives in config.toml, not env). Mirrors
- * `inferCursorMode`. */
-export function inferGrokMode(
-  env: Record<string, string>,
-  hasCustomModel = false
-): GrokAuthMethod {
-  const explicit = (env[GROK_AUTH_MODE_ENV] ?? "").trim()
-  if (
-    explicit === "subscription" ||
-    explicit === "api_key" ||
-    explicit === "custom"
-  ) {
-    return explicit
+/** What config.toml holds, as a save sends it: every field of one is written,
+ *  so a change to one of them sends the others as they are. */
+export function grokConfigOf(
+  settings: GrokSettings | null
+): GrokStructuredConfig {
+  return {
+    permissionMode: settings?.permission_mode ?? null,
+    defaultReasoningEffort: settings?.default_reasoning_effort ?? null,
+    customModelId: settings?.custom_model_id ?? null,
+    customBaseUrl: settings?.custom_base_url ?? null,
+    customApiKey: settings?.custom_api_key ?? null,
+    customApiBackend: settings?.custom_api_backend ?? null,
+    customContextWindow: settings?.custom_context_window ?? null,
+    // `null` leaves them as they are.
+    customReasoningEfforts: null,
+    autoCompactThresholdPercent:
+      settings?.auto_compact_threshold_percent ?? null,
   }
-  if (hasCustomModel) return "custom"
-  return (env[GROK_API_KEY_ENV] ?? "").trim() ? "api_key" : "subscription"
 }
 
-/**
- * Build the Grok structured-config save payload from the draft's dropdown
- * fields. An empty draft field (the "unset / use default" choice) maps to
- * `null` — which the backend treats as "remove this key" — while a chosen value
- * passes through. This is the single seam that encodes the unset→remove contract
- * for the two managed keys.
- */
-export function buildGrokStructuredConfig(draft: {
-  grokAuthMode: GrokAuthMethod
-  grokPermissionMode: string
-  grokReasoningEffort: string
-  grokCustomModelId: string
-  grokCustomBaseUrl: string
-  grokCustomApiKey: string
-  grokCustomApiBackend: string
-  grokCustomContextWindow: string
-  grokCustomReasoningEfforts: string[]
-  grokCustomReasoningEffortsBaseline: string[]
-  grokCustomExtraModels?: string[]
-  grokCustomExtraModelsBaseline?: string[]
-  grokAutoCompactThreshold: string
-}): GrokStructuredConfig {
-  // The custom-model group applies only in the `custom` auth method; the
-  // subscription / api_key methods omit the codeg-managed [model.<id>] block
-  // (an empty id → the backend removes it). Permission mode, reasoning effort
-  // and compaction below stay independent of the auth method.
-  const modelId =
-    draft.grokAuthMode === "custom" ? draft.grokCustomModelId.trim() : ""
-  const positiveInt = (raw: string): number | null => {
-    const n = Number.parseInt(raw.trim(), 10)
-    return Number.isFinite(n) && n > 0 ? n : null
+const NOTHING_SET: GrokSettings = {
+  default_reasoning_effort: null,
+  permission_mode: null,
+  custom_model_id: null,
+  custom_base_url: null,
+  custom_api_key: null,
+  custom_api_backend: null,
+  custom_context_window: null,
+  custom_reasoning_efforts: [],
+  auto_compact_threshold_percent: null,
+}
+
+type GrokDefaults = Pick<
+  GrokSettings,
+  | "permission_mode"
+  | "default_reasoning_effort"
+  | "auto_compact_threshold_percent"
+>
+
+/** Changes the settings that are not about the endpoint: what is sent, and
+ *  what the page shows of it. */
+export function grokDefaultsChange(
+  held: GrokSettings | null,
+  patch: Partial<GrokDefaults>
+): { config: GrokStructuredConfig; shown: GrokSettings } {
+  const shown = { ...(held ?? NOTHING_SET), ...patch }
+  return { config: grokConfigOf(shown), shown }
+}
+
+/** A percentage as typed: empty is `null` (not set), anything that is no
+ *  number of 0 to 100 `undefined`. */
+export function parsePercent(text: string): number | null | undefined {
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  if (!/^\d+$/.test(trimmed)) return undefined
+  const percent = Number(trimmed)
+  return percent <= 100 ? percent : undefined
+}
+
+/** The endpoint of the user's own, as its form holds it. */
+export interface GrokEndpoint {
+  modelId: string
+  baseUrl: string
+  apiKey: string
+  apiBackend: string
+  contextWindow: string
+  reasoningEfforts: string[]
+  /** The endpoint's other models. */
+  extraModels: string[]
+}
+
+export function grokEndpointOf(settings: GrokSettings | null): GrokEndpoint {
+  return {
+    modelId: settings?.custom_model_id ?? "",
+    baseUrl: settings?.custom_base_url ?? "",
+    apiKey: settings?.custom_api_key ?? "",
+    apiBackend: settings?.custom_api_backend ?? GROK_DEFAULT_API_BACKEND,
+    contextWindow: settings?.custom_context_window?.toString() ?? "",
+    reasoningEfforts: settings?.custom_reasoning_efforts ?? [],
+    extraModels: settings?.custom_extra_models ?? [],
   }
-  const percent = (raw: string): number | null => {
-    const trimmed = raw.trim()
-    if (!trimmed) return null
-    const n = Number.parseInt(trimmed, 10)
-    return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : null
+}
+
+/** Stores the endpoint; without a model it is taken out. Levels and other
+ *  models are only sent once they moved: `null` leaves what the file has. */
+export function grokEndpointChange(
+  held: GrokSettings | null,
+  form: GrokEndpoint
+): GrokStructuredConfig {
+  const modelId = form.modelId.trim()
+  const kept = grokConfigOf(held)
+  if (!modelId) {
+    return {
+      ...kept,
+      customModelId: null,
+      customBaseUrl: null,
+      customApiKey: null,
+      customApiBackend: null,
+      customContextWindow: null,
+    }
   }
-  // Likewise only once the list moved; left out, the extras codeg added stay.
-  const extrasMoved =
-    modelId &&
-    !sameModelIds(
-      draft.grokCustomExtraModels ?? [],
-      draft.grokCustomExtraModelsBaseline ?? []
+  const stored = grokEndpointOf(held)
+  const contextWindow = Number.parseInt(form.contextWindow, 10)
+  return {
+    ...kept,
+    customModelId: modelId,
+    customBaseUrl: form.baseUrl.trim() || null,
+    customApiKey: form.apiKey.trim() || null,
+    customApiBackend: form.apiBackend || GROK_DEFAULT_API_BACKEND,
+    customContextWindow: contextWindow > 0 ? contextWindow : null,
+    customReasoningEfforts: sameModelIds(
+      form.reasoningEfforts,
+      stored.reasoningEfforts
     )
-  return {
-    ...(extrasMoved
-      ? { customExtraModels: draft.grokCustomExtraModels ?? [] }
-      : {}),
-    permissionMode: draft.grokPermissionMode || null,
-    defaultReasoningEffort: draft.grokReasoningEffort || null,
-    customModelId: modelId || null,
-    // The model-scoped fields only matter when a model id is set; the backend
-    // writes them inside the [model.<id>] block. api_backend defaults to
-    // `responses` (Grok's build backend) whenever a model is configured.
-    customBaseUrl: modelId ? draft.grokCustomBaseUrl.trim() || null : null,
-    customApiKey: modelId ? draft.grokCustomApiKey.trim() || null : null,
-    customApiBackend: modelId
-      ? draft.grokCustomApiBackend || GROK_DEFAULT_API_BACKEND
-      : null,
-    customContextWindow: modelId
-      ? positiveInt(draft.grokCustomContextWindow)
-      : null,
-    // Only once the chips moved off the list they were read as (an empty list
-    // then removes the key). Otherwise null — "leave it as it is" — like the
-    // Codex sandbox patch: the raw editor's text is the merge base and the
-    // structured values land on top, so re-sending what was read would revert
-    // levels the user typed there.
-    customReasoningEfforts:
-      modelId &&
-      !sameGrokReasoningEfforts(
-        draft.grokCustomReasoningEfforts,
-        draft.grokCustomReasoningEffortsBaseline
-      )
-        ? draft.grokCustomReasoningEfforts
-        : null,
-    // Compaction is session-global, independent of the custom model.
-    autoCompactThresholdPercent: percent(draft.grokAutoCompactThreshold),
-  }
-}
-
-/**
- * Build the Grok save `persistConfig` options from the draft. The structured
- * controls always merge; the raw config.toml text is only sent when the user
- * actually edited it (dirty) — otherwise the backend merges the structured
- * controls onto the CURRENT on-disk file (never a stale in-memory snapshot). One
- * save persists both surfaces together, so there is no independent save that
- * could discard the other surface's unsaved edits.
- */
-export function buildGrokSaveOptions(
-  draft: {
-    grokAuthMode: GrokAuthMethod
-    grokPermissionMode: string
-    grokReasoningEffort: string
-    grokCustomModelId: string
-    grokCustomBaseUrl: string
-    grokCustomApiKey: string
-    grokCustomApiBackend: string
-    grokCustomContextWindow: string
-    grokCustomReasoningEfforts: string[]
-    grokCustomReasoningEffortsBaseline: string[]
-    grokCustomExtraModels?: string[]
-    grokCustomExtraModelsBaseline?: string[]
-    grokAutoCompactThreshold: string
-    grokConfigTomlText: string
-  },
-  agentGrokConfigToml: string | null
-): { grokStructured: GrokStructuredConfig; grokConfigTomlText?: string } {
-  const rawDirty = draft.grokConfigTomlText !== (agentGrokConfigToml ?? "")
-  return {
-    grokStructured: buildGrokStructuredConfig(draft),
-    ...(rawDirty ? { grokConfigTomlText: draft.grokConfigTomlText } : {}),
+      ? null
+      : form.reasoningEfforts,
+    ...(sameModelIds(form.extraModels, stored.extraModels)
+      ? {}
+      : { customExtraModels: form.extraModels }),
   }
 }

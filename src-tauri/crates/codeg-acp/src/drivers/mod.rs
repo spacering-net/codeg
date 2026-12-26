@@ -22,6 +22,17 @@ pub(crate) mod unknown;
 
 use codex::pool::{CodexPool, PoolConfig};
 
+/// Whether a server's error text says it can't go on with what another account
+/// or endpoint wrote: thinking it didn't sign, reasoning or a summary encrypted
+/// for someone else.
+pub(crate) fn refuses_history(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    let has = |words: &str| text.contains(words);
+    has("encrypted_content")
+        || has("encrypted content")
+        || (has("signature") && (has("thinking") || has("reasoning")))
+}
+
 /// Register the three native drivers: from here on ConnectionShell hosts
 /// their kinds. Answers the pool the Codex driver takes its app-servers from,
 /// for the trust store, the sign-in and the sign-in probe to share.

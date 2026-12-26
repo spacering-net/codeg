@@ -10,22 +10,30 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use codeg_history::parsers::claude::find_session_file_in;
 use codeg_protocol::agent::MoveError;
 
 use super::{failed, mirrored, Collected};
 use crate::moves::files::{files_under, read_lines};
+use crate::moves::remember::{Remembered, Stamp};
 use crate::moves::store::NativeStore;
 
 /// What the transcript says about itself.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Scan {
     slug: Option<String>,
     version: Option<String>,
 }
 
+static SCANNED: LazyLock<Remembered<Stamp, Scan>> = LazyLock::new(Remembered::default);
+
 fn scan(file: &Path) -> Scan {
+    SCANNED.or_read(Stamp::of(file), || read_scan(file))
+}
+
+fn read_scan(file: &Path) -> Scan {
     let mut scan = Scan::default();
     for line in read_lines(file, None).unwrap_or_default() {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -111,6 +119,7 @@ pub(super) fn collect(
         current_dest: None,
         written_by: scan.version,
         provider: None,
+        history: Vec::new(),
         conflicts,
     })
 }

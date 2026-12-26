@@ -1,4 +1,5 @@
 pub use codeg_protocol::models::agent;
+pub mod agent_pick;
 pub mod assistant;
 pub mod automation;
 pub mod background;
@@ -22,6 +23,7 @@ pub mod token_usage;
 pub mod work_task;
 
 pub use agent::AgentType;
+pub use agent_pick::AgentPick;
 pub use assistant::{
     AssistantAgentConfig, AssistantAvatar, AssistantDraft, AssistantInfo, AssistantLabelSnapshot,
     AssistantOptionKind, AssistantOptionLabel, AssistantPatch, AssistantRunSnapshot,

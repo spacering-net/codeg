@@ -15,10 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { CirclePause } from "lucide-react"
 
-import { useAgentInstances } from "@/components/agents/instance-picker"
-import { accountHoldOf } from "@/components/chat/composer/composer-account"
 import { Button } from "@/components/ui/button"
-import type { AgentInstanceId } from "@/lib/agent-contract"
 import { subscribe } from "@/lib/platform"
 import {
   CONVERSATION_CHANGED_EVENT,
@@ -73,8 +70,6 @@ export interface ContinueCutOffOptions {
   /** Its row as the open conversation loaded it. */
   loadedRow: Pick<DbConversationSummary, "cut_off_at"> | null | undefined
   agentType: AgentType
-  /** The account it runs on; `null` until its row is read. */
-  account: AgentInstanceId | null
   /** The agent's session it goes on in. */
   sessionId: string | null | undefined
   /** This surface's own connection. */
@@ -82,7 +77,7 @@ export interface ContinueCutOffOptions {
   /** The connection takes a message now. */
   ready: boolean
   /** The surface has a reason of its own not to offer it: queued messages
-   *  about to go out, a history that didn't load. */
+   *  about to go out, a history that didn't load, nothing to run it on. */
   held: boolean
   /** Connects, as going into the input does. */
   connect: () => void
@@ -93,15 +88,13 @@ export interface ContinueCutOffOptions {
 /**
  * What "Continue" does, or `null` where it isn't offered: no cut-off turn, a
  * conversation that runs, connects or is somebody else's, an agent that can't
- * go on in its session, an account that is gone. Without a connection it
- * connects first, and sends once that is up; if it doesn't come up, the click
- * is over.
+ * go on in its session. Without a connection it connects first, and sends once
+ * that is up; if it doesn't come up, the click is over.
  */
 export function useContinueCutOff({
   conversationId,
   loadedRow,
   agentType,
-  account,
   sessionId,
   conn,
   ready,
@@ -111,7 +104,6 @@ export function useContinueCutOff({
 }: ContinueCutOffOptions): (() => void) | null {
   const t = useTranslations("Folder.chat.cutOffTurn")
   const mark = useCutOffMark(conversationId, loadedRow)
-  const { instances } = useAgentInstances()
   const draft = useMemo<PromptDraft>(() => {
     const text = t("message")
     return { blocks: [{ type: "text", text }], displayText: text }
@@ -123,9 +115,7 @@ export function useContinueCutOff({
     !conn.isViewer &&
     // It always starts a new session.
     agentType !== "cline" &&
-    Boolean(sessionId) &&
-    account !== null &&
-    accountHoldOf(agentType, account, instances) !== "removed"
+    Boolean(sessionId)
   const down =
     conn.status === null ||
     conn.status === "disconnected" ||

@@ -7,10 +7,7 @@ import {
   setConnectSelection,
 } from "@/lib/selector-prefs-storage"
 import { randomUUID } from "@/lib/utils"
-import {
-  dropDraftAccount,
-  setDraftAccount,
-} from "@/stores/draft-accounts-store"
+import { dropDraftSource, setDraftSource } from "@/stores/draft-sources-store"
 
 /** What the ask drawer shows. */
 export interface AskConversationDrawerTarget {
@@ -63,12 +60,12 @@ interface AskConversationDrawerState {
    *  refused. `configValues` are the config options the ask's composer
    *  showed: its connection starts from them (`setConnectSelection`) rather
    *  than from the agent's saved new-conversation default alone.
-   *  `agentInstance`: the account it runs on, changeable in the drawer until
-   *  it is sent. */
+   *  `agentInstance`: the source it runs on, changeable in the drawer until
+   *  it is sent; none: picked by the rules. */
   openNew: (args: {
     parentConversationId: number
     agentType: AgentType
-    agentInstance?: AgentInstanceId
+    agentInstance?: AgentInstanceId | null
     folderId: number
     workingDir: string | null
     initialSend: { draft: PromptDraft; modeId: string | null }
@@ -114,13 +111,13 @@ export const useAskConversationDrawerStore =
       return false
     }
     /** The target on show is going away: its surface unmounts with it, so the
-     *  one-off selection its connection started from, and its account pick,
+     *  one-off selection its connection started from, and its source pick,
      *  have nobody left to read them. */
     const release = () => {
       const current = get().target
       if (!current) return
       clearConnectSelection(current.contextKey)
-      dropDraftAccount(current.contextKey)
+      dropDraftSource(current.contextKey)
     }
     return {
       target: null,
@@ -148,7 +145,7 @@ export const useAskConversationDrawerStore =
         if (!mayLeave()) return false
         release()
         const contextKey = `ask-drawer-new-${randomUUID()}`
-        if (agentInstance) setDraftAccount(contextKey, agentInstance)
+        if (agentInstance) setDraftSource(contextKey, agentInstance)
         // Registered before the target is published, so it is in place
         // before the drawer's surface can connect.
         if (configValues) {

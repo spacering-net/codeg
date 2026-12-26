@@ -60,8 +60,8 @@ pub enum AgentEvent {
     /// step.
     #[serde(rename = "item.rebind")]
     ItemRebind { from: ItemId, to: ItemId },
-    /// A logical turn (or a new attempt of it, after a usage-limit relay)
-    /// started. Published by the TurnController only.
+    /// A logical turn started, or a new attempt of it, after its source stopped
+    /// working. Published by the TurnController only.
     #[serde(rename = "turn.started")]
     TurnStarted {
         turn_id: TurnId,
@@ -69,9 +69,9 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "TurnOrigin::is_prompt")]
         origin: TurnOrigin,
     },
-    /// The logical turn ended: exactly one per `(turn_id, attempt)`, and with
-    /// a relay only after the relay finished (§5C). This, not a process exit
-    /// or a move, is what lifecycle, push, inbox and haptics react to.
+    /// The logical turn ended: exactly one per turn, for its last attempt. This,
+    /// not a process exit or a move, is what lifecycle, push, inbox and haptics
+    /// react to.
     #[serde(rename = "turn.completed")]
     TurnCompleted {
         turn_id: TurnId,

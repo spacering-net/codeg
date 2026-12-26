@@ -6178,10 +6178,10 @@ describe("connect() is observable while it is still in flight", () => {
   })
 })
 
-describe("the account a draft connects on", () => {
+describe("the source a draft connects on", () => {
   const WORK = "claude_code@work"
 
-  async function connectDraftOn(account?: string) {
+  async function connectDraftOn(source?: string) {
     await act(async () => {
       await h.actions!.connect(
         TAB,
@@ -6189,12 +6189,12 @@ describe("the account a draft connects on", () => {
         "/tmp/x",
         undefined,
         undefined,
-        account
+        source
       )
     })
   }
 
-  it("goes with the connect, and nothing extra for the default one", async () => {
+  it("goes with the connect, and nothing extra without a pick", async () => {
     await mountProvider()
     await connectDraftOn(WORK)
     expect(h.acpConnect.mock.calls[0]).toHaveLength(7)
@@ -6517,6 +6517,24 @@ describe("connect failures land on the surface that asked", () => {
     // The banner's Reload.
     act(() => h.actions!.clearAcpLoadError(TAB))
     expect(h.store!.getConnectError(TAB)).toBeUndefined()
+  })
+
+  it("leaves a refusal for what the conversation runs on to the composer", async () => {
+    const refused = {
+      code: "source_gone",
+      message: "gone",
+      params: { instance: "claude_code@work", because: "removed" },
+    }
+    h.acpConnect.mockRejectedValueOnce(refused)
+    await mountProvider()
+    await act(async () => {
+      await expect(
+        h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
+      ).rejects.toBe(refused)
+    })
+    expect(h.store!.getConnectError(TAB)).toBeUndefined()
+    expect(h.toastError).not.toHaveBeenCalled()
+    expect(h.recordAlert).not.toHaveBeenCalled()
   })
 
   it("words a code the server answers with as that code's event", async () => {

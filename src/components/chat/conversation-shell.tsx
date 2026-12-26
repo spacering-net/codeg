@@ -90,6 +90,8 @@ interface ConversationShellProps {
   /** The prompt the agent predicts the user will send next; the empty
    *  composer offers it (see `MessageInput.promptSuggestion`). */
   promptSuggestion?: string | null
+  /** Pass-through: see `MessageInput.onSendHeld`. */
+  onSendHeld?: (send: () => void) => void
   attachmentTabId?: string | null
   /** Pass-through: see `MessageInput`. */
   folderPickerOverride?: ConversationFolderPickerOverride
@@ -203,6 +205,7 @@ export function ConversationShell({
   notices,
   availableCommands,
   promptSuggestion,
+  onSendHeld,
   attachmentTabId,
   folderPickerOverride,
   draftStorageKey,
@@ -363,6 +366,7 @@ export function ConversationShell({
               notices={notices}
               availableCommands={availableCommands}
               promptSuggestion={promptSuggestion}
+              onSendHeld={onSendHeld}
               attachmentTabId={attachmentTabId}
               folderPickerOverride={folderPickerOverride}
               draftStorageKey={draftStorageKey}

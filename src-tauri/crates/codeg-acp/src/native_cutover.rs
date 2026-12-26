@@ -1,6 +1,6 @@
-//! The native cut-over (DESIGN §9; task F1), the part that needs code: what
-//! was saved while Claude Code, Codex and Pi ran through ACP adapters, put the
-//! way their native drivers read it. The part SQL can do is the migration
+//! The native cut-over, the part that needs code: what was saved while Claude
+//! Code, Codex and Pi ran through ACP adapters, put the way their native
+//! drivers read it. The part SQL can do is the migration
 //! `m20261222_000002_native_cutover`.
 //!
 //! - **Programs** ([`Store::Programs`]). `CLAUDE_CODE_EXECUTABLE`,
@@ -13,9 +13,9 @@
 //!   is an option now. Claude's ids did not change. The names saved next to a
 //!   selection follow it. Every place one is stored is in [`ROWS`],
 //!   [`Store::DelegationDefaults`], [`Store::TextGeneration`] and
-//!   [`Store::VoicePolish`]. Not
-//!   `agent_instance.defaults_json` (only versions with native drivers write
-//!   it) and not the task board's event log (a record of what ran).
+//!   [`Store::VoicePolish`]. Not `agent_instance.default_model` (only versions
+//!   with native drivers write it) and not the task board's event log (a
+//!   record of what ran).
 //!
 //! What an existing database needs beyond that is done elsewhere: onboarding
 //! marks it done as the database opens (`onboarding_service::load_or_init`),

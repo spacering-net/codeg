@@ -60,7 +60,11 @@ vi.mock("@/stores/app-workspace-store", () => ({
   },
 }))
 
-import { notifyRequestOpened, requestDelegated } from "@/lib/request-notify"
+import {
+  notifyRequestOpened,
+  notifyStopAsks,
+  requestDelegated,
+} from "@/lib/request-notify"
 
 const common = { request_id: "req-1", response_route: "live" } as const
 
@@ -199,6 +203,32 @@ describe("notifyRequestOpened", () => {
         // No row, so no agent name to give.
         body: "Agent is waiting for your answer",
       })
+    )
+  })
+})
+
+describe("notifyStopAsks", () => {
+  it("asks as for a question, with the name only where content may show", () => {
+    notifyStopAsks(42, {
+      body: "Work reached its weekly limit",
+      redactedBody: "A conversation stopped",
+    })
+    expect(h.playSoundEvent).toHaveBeenCalledExactlyOnceWith("question_request")
+    expect(h.requestWindowAttention).toHaveBeenCalledExactlyOnceWith(
+      "question_request"
+    )
+    expect(h.sessionNotificationPayload).toHaveBeenCalledExactlyOnceWith(
+      "",
+      42,
+      null,
+      {
+        body: "Work reached its weekly limit",
+        redactedBody: "A conversation stopped",
+      }
+    )
+    expect(h.notifyDesktop).toHaveBeenCalledExactlyOnceWith(
+      "question_request",
+      expect.objectContaining({ title: "Fix the flaky upload test" })
     )
   })
 })

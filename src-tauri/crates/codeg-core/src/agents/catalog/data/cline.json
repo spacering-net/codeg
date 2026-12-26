@@ -5,7 +5,7 @@
   "install": [{ "type": "npm", "package": "cline", "min_node": "22.0.0" }],
   "tested_version": "3.0.77",
   "home_vars": [["CLINE_DATA_DIR", "CLINE_DIR"]],
-  "account_modes": ["separate_folder", "preset"],
+  "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],
   "login": { "args": ["auth"] },
   "static_caps": {
@@ -27,8 +27,7 @@
     "out_of_turn_activity": false
   },
   "settings_sections": [
-    "overview",
-    "accounts",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

@@ -32,6 +32,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use codeg_acp::sources::picker::{PickFor, PickRequest};
+use codeg_acp::sources::start::{self, Start};
+use codeg_acp::sources::stops;
+use codeg_protocol::agent::{AgentInstanceId, Picked};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, Notify};
 use tokio::time::MissedTickBehavior;
@@ -63,7 +67,7 @@ use crate::models::personal_agent::{
 use crate::models::system::{AppLocale, LanguageMode};
 use crate::models::personal_agent_bots::{BotAvatar, BotAvatarExt};
 use crate::models::personal_agent_prefs::TidyMode;
-use crate::models::{AgentType, AssistantAgentConfig, AssistantLabelSnapshot};
+use crate::models::{AgentPick, AgentType, AssistantAgentConfig, AssistantLabelSnapshot};
 use crate::web::event_bridge::{emit_event, EventEmitter};
 use crate::work_task::compact;
 
@@ -501,6 +505,8 @@ pub(super) struct EngineState {
     fence: HashMap<String, u64>,
     last_check: Option<CompactCheck>,
     pub(super) last_error: Option<String>,
+    /// When a delivery that found every connection used up is tried again.
+    pub(super) pump_at: Option<DateTime<Utc>>,
     /// Deliver the next batch without another compaction attempt.
     skip_compaction_once: bool,
     /// The segment whose notes were just taken, for the compaction they
@@ -1350,6 +1356,12 @@ impl PersonalAgentEngine {
         self.sweep_asks().await;
         // Its own session too: what it was asking the owner is gone.
         self.withdraw_dead_requests(None).await;
+        // Its messages are delivered again: a turn that waited for its
+        // connection doesn't go on besides.
+        let own = svc::open_segment(&self.db.conn, self.bot().await).await;
+        if let Some(conversation) = own.ok().flatten().and_then(|seg| seg.conversation_id) {
+            stops::moved_on(conversation).await;
+        }
     }
 
     /// Mark a delivery's owner messages interrupted and put its events back
@@ -2710,14 +2722,16 @@ impl PersonalAgentEngine {
             .map_err(|e| e.to_string())?;
         if let Some(open) = seg.as_ref() {
             if let Some(reason) = open.pending_reason {
+                let on = self.new_source(&config, folder_id).await?;
                 self.end_segment(open, reason).await;
-                let new = self.start_segment(&config, reason, Some(open)).await?;
-                return self.connect_fresh(row, &config, new, &workdir, folder_id).await;
+                let new = self.start_segment(&config, &on.instance, reason, Some(open)).await?;
+                return self.connect_fresh(row, &config, on, new, &workdir, folder_id).await;
             }
         }
         let Some(seg) = seg else {
-            let new = self.start_segment(&config, SegmentReason::First, None).await?;
-            return self.connect_fresh(row, &config, new, &workdir, folder_id).await;
+            let on = self.new_source(&config, folder_id).await?;
+            let new = self.start_segment(&config, &on.instance, SegmentReason::First, None).await?;
+            return self.connect_fresh(row, &config, on, new, &workdir, folder_id).await;
         };
 
         // The live connection of this segment, if there is one.
@@ -2762,17 +2776,48 @@ impl PersonalAgentEngine {
                     }
                     Err(e) => {
                         tracing::info!(target: "codeg_lib::personal_agent::engine", "[personal_agent] resume failed, new segment: {e}");
+                        let on = self.new_source(&config, folder_id).await?;
                         self.end_segment(&seg, SegmentReason::Recovery).await;
+                        let reason = SegmentReason::Recovery;
                         let new = self
-                            .start_segment(&config, SegmentReason::Recovery, Some(&seg))
+                            .start_segment(&config, &on.instance, reason, Some(&seg))
                             .await?;
-                        self.connect_fresh(row, &config, new, &workdir, folder_id).await
+                        self.connect_fresh(row, &config, on, new, &workdir, folder_id).await
                     }
                 }
             }
             // Never got as far as a session (its first delivery failed before
-            // the agent answered): start this same segment's session afresh.
-            None => self.connect_fresh(row, &config, seg, &workdir, folder_id).await,
+            // the agent answered): start this same segment's session afresh,
+            // on what can be used now.
+            None => {
+                let on = self.new_source(&config, folder_id).await?;
+                self.connect_fresh(row, &config, on, seg, &workdir, folder_id).await
+            }
+        }
+    }
+
+    /// The source a new session of the brain runs on, or why there is none.
+    /// While every one it may use is used up its messages stay queued, and go
+    /// out once one is back (`due_tick`).
+    async fn new_source(
+        &self,
+        config: &AssistantAgentConfig,
+        folder_id: i32,
+    ) -> Result<Picked, String> {
+        let pick = config.pick();
+        let request = PickRequest {
+            kind: pick.agent,
+            folder_id: Some(folder_id),
+            for_whom: PickFor::Background,
+            fixed: pick.fixed.as_ref(),
+        };
+        match start::start(&self.db, &self.data_dir, request).await {
+            Start::On(picked) => Ok(picked),
+            Start::Not { why } => Err(why),
+            Start::Later { at, why } => {
+                self.state.lock().await.pump_at = Some(at);
+                Err(why)
+            }
         }
     }
 
@@ -2819,14 +2864,17 @@ impl PersonalAgentEngine {
     async fn start_segment(
         &self,
         config: &AssistantAgentConfig,
+        instance: &AgentInstanceId,
         reason: SegmentReason,
         previous: Option<&segment_entity::Model>,
     ) -> Result<segment_entity::Model, String> {
         let snapshot = serde_json::to_string(config).map_err(|e| e.to_string())?;
+        // The segment keeps the source: its session is resumed on that one,
+        // whatever the brain is set to since.
         let seg = svc::create_segment(
             &self.db.conn,
             self.bot().await,
-            &config.instance().to_string(),
+            &instance.to_string(),
             snapshot,
             reason,
         )
@@ -2862,11 +2910,13 @@ impl PersonalAgentEngine {
             .ok_or_else(|| "segment vanished".to_string())
     }
 
-    /// A new session for `seg`: spawn, and give it its conversation row.
+    /// A new session for `seg` on `on`: spawn, and give it its conversation
+    /// row.
     async fn connect_fresh(
         &self,
         row: &agent_entity::Model,
         config: &AssistantAgentConfig,
+        on: Picked,
         seg: segment_entity::Model,
         workdir: &std::path::Path,
         folder_id: i32,
@@ -2881,8 +2931,12 @@ impl PersonalAgentEngine {
             self.prefs().await.cards,
             &skill_switches(row),
         );
-        // The brain's account.
-        let instance = config.instance();
+        let instance = on.instance;
+        if segment_source(&seg, agent_type) != instance {
+            svc::set_segment_source(&self.db.conn, seg.id, &instance)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         let launch = crate::commands::acp::resolve_for_spawn(
             &self.db,
             &instance,
@@ -2912,7 +2966,7 @@ impl PersonalAgentEngine {
         let conn_id = outcome.connection_id;
         let title = format!("Personal agent · {}", seg.seq);
         // A new conversation for extensions too (`conversation.created`, from
-        // the assistant), on the brain's account: its session is resumed
+        // the assistant), on the segment's source: its session is resumed
         // there.
         let conversation = crate::commands::conversation_ops::create_personal_conversation_core(
             &self.db.conn,
@@ -2925,6 +2979,12 @@ impl PersonalAgentEngine {
         .map_err(|e| e.to_string())?;
         let _ =
             crate::db::service::conversation_service::lock_title(&self.db.conn, conversation.id).await;
+        let _ = crate::db::service::conversation_source_service::set_reason(
+            &self.db.conn,
+            conversation.id,
+            Some(&on.reason),
+        )
+        .await;
         let _ = svc::set_segment_session(&self.db.conn, seg.id, Some(conversation.id), None).await;
         {
             let mut st = self.state.lock().await;
@@ -2962,10 +3022,9 @@ impl PersonalAgentEngine {
         self.resync_skill().await;
         // The segment's own agent, with the brain's current options: a change
         // that applies within a session is meant to survive a reconnect. A
-        // segment of another account (the brain switched since) runs on its
-        // own snapshot, as one of another agent does.
-        let same_instance = svc::segment_instance(seg).is_none_or(|i| i == config.instance());
-        let (mode_id, values) = if agent_type == config.agent_type && same_instance {
+        // segment of another source than the one fixed for the brain since
+        // runs on its own snapshot, as one of another agent does.
+        let (mode_id, values) = if runs_as(seg, &config) {
             (
                 config.agent_options.mode_id.clone(),
                 config.agent_options.config_values.clone(),
@@ -2977,8 +3036,7 @@ impl PersonalAgentEngine {
                 snap.map(|s| s.agent_options.config_values).unwrap_or_default(),
             )
         };
-        // The session lives in the account the segment ran on.
-        let instance = resume_instance(seg, agent_type);
+        let instance = segment_source(seg, agent_type);
         let launch = crate::commands::acp::resolve_for_spawn(
             &self.db,
             &instance,
@@ -5888,13 +5946,10 @@ impl PersonalAgentEngine {
             .as_deref()
             .map(super::templates::template_locale)
             .or(remembered);
-        // A selection that leaves the instance out keeps the account the
-        // brain is on while it stays on that agent (an option edit, or an
-        // editor that knows nothing of accounts).
-        let new_config = draft
-            .agent_config
-            .clone()
-            .map(|config| keep_instance(config, old_config.as_ref()));
+        let mut new_config = draft.agent_config.clone();
+        if let Some(config) = new_config.as_mut() {
+            self.let_go_if_removed(config).await?;
+        }
         let mut compact_cleared = false;
         if let Some(config) = new_config.as_ref() {
             crate::db::service::assistant_service::validate_agent_config(config)
@@ -5947,11 +6002,10 @@ impl PersonalAgentEngine {
                     .ok_or("pick the agent the personal agent runs on")?;
                 write.work = Some(svc::AgentColumns::of(&brain));
             }
-            Some(crate::models::personal_agent::WorkChoice::Config { config }) => {
+            Some(crate::models::personal_agent::WorkChoice::Config { mut config }) => {
                 crate::db::service::assistant_service::validate_agent_config(&config)
                     .map_err(|e| e.to_string())?;
-                let old_work = existing.as_ref().and_then(work_of_row);
-                let config = keep_instance(config, old_work.as_ref());
+                self.let_go_if_removed(&mut config).await?;
                 write.work = Some(svc::AgentColumns::of(&config));
             }
             None => {}
@@ -6105,10 +6159,13 @@ impl PersonalAgentEngine {
         let Ok(Some(seg)) = svc::open_segment(&self.db.conn, self.bot().await).await else {
             return;
         };
-        // Another agent, or another account of the same one: a new session
-        // (an account's sessions are its own). The open segment keeps its
-        // options snapshot — it ran, and resumes, on those.
-        if old.instance() != new.instance() {
+        // Another agent, or fixed to another source than the one it runs on: a
+        // new session (a source's sessions are its own). The open segment
+        // keeps its options snapshot — it ran, and resumes, on those. Set to
+        // be picked by the rules, or fixed to where it runs already, it goes
+        // on: only its next session is picked anew.
+        let moved = old.pick() != new.pick() && !runs_as(&seg, new);
+        if old.agent_type != new.agent_type || moved {
             let _ = svc::set_pending_reason(&self.db.conn, seg.id, Some(SegmentReason::Switch)).await;
             self.marker(
                 Some(seg.id),
@@ -6120,7 +6177,7 @@ impl PersonalAgentEngine {
                 serde_json::json!({
                     "reason": "switch",
                     "agent_type": new.agent_type,
-                    "agent_instance": new.instance(),
+                    "agent_instance": new.pick().fixed,
                     "agent": new.label_snapshot.agent,
                 }),
             )
@@ -6130,11 +6187,11 @@ impl PersonalAgentEngine {
         if old.agent_options == new.agent_options {
             return;
         }
-        // The open segment still on another account (a switch saved before,
+        // The open segment still on another source (a switch saved before,
         // waiting for the next delivery): it is not this config's session —
         // its snapshot and its live connection are left as they ran, and the
         // pending switch stands.
-        if svc::segment_instance(&seg).as_ref() != Some(&new.instance()) {
+        if !runs_as(&seg, new) {
             return;
         }
         // Same agent: options apply within the session.
@@ -6709,57 +6766,54 @@ pub fn skills_off(row: &agent_entity::Model) -> std::collections::BTreeSet<Strin
         .unwrap_or_default()
 }
 
-/// `config` as saved over `old`, the one it replaces: one that leaves its
-/// instance out keeps `old`'s while it is on the same agent — an option edit
-/// rebuilds the selection without it, and an editor that knows nothing of
-/// accounts never moves it off one. Named outright (the bare kind for the
-/// default), or on another agent, it is as given.
-pub(super) fn keep_instance(
-    mut config: AssistantAgentConfig,
+/// Whether a change asked for an agent selection says what it runs on. Only a
+/// whole selection can: `{agent_type, options}`, as the tools take it, and a
+/// card from before an agent had several sources do not.
+fn names_source(asked: &serde_json::Value) -> bool {
+    asked.get("label_snapshot").is_some() && asked.get("agent_instance").is_some()
+}
+
+/// `planned`, what the change `asked` came to over `old`: one that does not
+/// say what it runs on is a change of options, and stays on `old`'s source
+/// while it is on the same agent.
+pub(super) fn keep_source(
+    mut planned: AssistantAgentConfig,
+    asked: &serde_json::Value,
     old: Option<&AssistantAgentConfig>,
 ) -> AssistantAgentConfig {
-    if config.agent_instance.is_none() {
-        if let Some(old) = old.filter(|o| o.agent_type == config.agent_type) {
-            config.agent_instance = old.agent_instance.clone();
+    if !names_source(asked) {
+        if let Some(old) = old.filter(|o| o.agent_type == planned.agent_type) {
+            planned.agent_instance = old.agent_instance.clone();
         }
     }
-    config
+    planned
 }
 
-/// `config` with the instance it runs on named outright — the bare kind for
-/// the default one — as a settings plan records both sides of a change: a
-/// write of it is that instance (a reset to the default included, never a
-/// keep), and the default named and left out compare as one.
-pub(super) fn named_instance(mut config: AssistantAgentConfig) -> AssistantAgentConfig {
-    config.agent_instance = Some(config.instance());
-    config
-}
-
-/// A settings value as [`named_instance`] reads it, for comparing two: an
-/// agent selection (one recorded on a card from before instances, with none
-/// named, included) with its instance named — an absent one is the default;
-/// anything else as it is.
-pub(super) fn named_instance_value(value: &serde_json::Value) -> serde_json::Value {
-    if value.get("label_snapshot").is_none() {
-        return value.clone();
+/// A settings value for comparing two: an agent selection that does not say
+/// what it runs on (one on a card from before an agent had several sources)
+/// reads as by the rules; anything else as it is.
+pub(super) fn comparable(value: &serde_json::Value) -> serde_json::Value {
+    let mut value = value.clone();
+    if value.get("label_snapshot").is_some() {
+        if let Some(selection) = value.as_object_mut() {
+            selection
+                .entry("agent_instance")
+                .or_insert(serde_json::Value::Null);
+        }
     }
-    match serde_json::from_value::<AssistantAgentConfig>(value.clone()) {
-        Ok(config) => serde_json::to_value(named_instance(config)).unwrap_or_else(|_| value.clone()),
-        Err(_) => value.clone(),
-    }
+    value
 }
 
-/// The change as asked, for a card to replay on accept, when an agent
-/// selection was asked for with its instance left out: the planned
-/// selection with the instance left out again — accepted after the owner
-/// moved to another account of that agent, it lands on that one, not on the
-/// one it was planned on. `None` when the instance was named (or nothing was
-/// planned): the planned selection is what is applied.
-pub(super) fn instance_left_out_op(
+/// The change as asked, for a card to replay on accept, when it does not say
+/// what the agent runs on: the planned selection with that left out again —
+/// accepted after the owner moved to another source of that agent, it lands on
+/// that one, not on the one it was planned on. `None` when it was said (or
+/// nothing was planned): the planned selection is what is applied.
+pub(super) fn source_left_out_op(
     asked: &serde_json::Value,
     planned: &serde_json::Value,
 ) -> Option<serde_json::Value> {
-    if asked.get("agent_instance").is_some_and(|v| !v.is_null()) {
+    if names_source(asked) {
         return None;
     }
     let mut op = planned.clone();
@@ -6768,17 +6822,17 @@ pub(super) fn instance_left_out_op(
 }
 
 /// An agent with every option picked, out of the columns a row keeps one in
-/// (`instance`: its nullable instance column, NULL for the default one).
+/// (`instance`: its account column).
 fn agent_config_of(
     agent_type: &str,
     instance: Option<&str>,
     options: &str,
     labels: &str,
 ) -> Option<AssistantAgentConfig> {
-    let agent_instance = svc::stored_instance(agent_type, instance)?;
+    let pick = AgentPick::of_columns(agent_type, instance)?;
     Some(AssistantAgentConfig {
-        agent_type: agent_instance.kind(),
-        agent_instance: (!agent_instance.is_default()).then_some(agent_instance),
+        agent_type: pick.agent,
+        agent_instance: pick.fixed,
         agent_options: serde_json::from_str(options).unwrap_or_default(),
         label_snapshot: serde_json::from_str::<AssistantLabelSnapshot>(labels).unwrap_or_else(|_| {
             AssistantLabelSnapshot {
@@ -6801,16 +6855,25 @@ pub(super) fn brain_of(row: &agent_entity::Model) -> Option<AssistantAgentConfig
     )
 }
 
-/// The instance a segment's session is resumed on: the one the segment ran
-/// on when that is one of `agent_type` (the agent it is resumed with), else
-/// `agent_type`'s default instance.
-pub(super) fn resume_instance(
+/// The source a segment's session is started and resumed on: the one the
+/// segment was made on when that is one of `agent_type` (the agent it runs
+/// with), else `agent_type`'s own settings.
+pub(super) fn segment_source(
     seg: &segment_entity::Model,
     agent_type: AgentType,
 ) -> codeg_protocol::agent::AgentInstanceId {
     svc::segment_instance(seg)
         .filter(|instance| instance.kind() == agent_type)
         .unwrap_or_else(|| codeg_protocol::agent::AgentInstanceId::default_for(agent_type))
+}
+
+/// Whether `seg`'s session is one of `config`: its agent, on the source fixed
+/// for it when one is.
+fn runs_as(seg: &segment_entity::Model, config: &AssistantAgentConfig) -> bool {
+    let pick = config.pick();
+    svc::segment_instance(seg).is_some_and(|ran_on| {
+        ran_on.kind() == pick.agent && pick.fixed.is_none_or(|fixed| fixed == ran_on)
+    })
 }
 
 /// The agent an assistant's work runs on, as it stores it; `None` when it
@@ -6834,7 +6897,7 @@ pub(super) fn to_info(row: &agent_entity::Model, workdir: &std::path::Path) -> O
             color: "violet".into(),
         }),
         agent_type: brain.as_ref().map(|b| b.agent_type),
-        agent_instance: brain.as_ref().map(AssistantAgentConfig::instance),
+        agent_instance: brain.as_ref().and_then(|b| b.agent_instance.clone()),
         agent_options: brain.as_ref().map(|b| b.agent_options.clone()),
         label_snapshot: brain.map(|b| b.label_snapshot),
         work: work_of_row(row),

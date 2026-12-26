@@ -19,7 +19,6 @@
 //!   always comes back to "needs you" rather than to the pile it left.
 
 use chrono::Utc;
-use codeg_protocol::agent::AgentInstanceId;
 use sea_orm::ExprTrait;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -34,9 +33,11 @@ use crate::db::entities::{
     work_task_template,
 };
 use crate::db::error::DbError;
+use crate::db::service::conversation_stop_service;
 use crate::models::{
-    WorkTaskConfig, WorkTaskDraft, WorkTaskEventInfo, WorkTaskExtOrigin, WorkTaskFolderSettings,
-    WorkTaskInfo, WorkTaskMergeState, WorkTaskQueuedMerge,
+    AgentPick, WorkTaskConfig, WorkTaskDraft, WorkTaskEventInfo, WorkTaskExtOrigin,
+    WorkTaskFolderSettings, WorkTaskInfo, WorkTaskLimitWait, WorkTaskMergeState,
+    WorkTaskQueuedMerge,
 };
 
 // `WorkTaskPreflight` is referenced via `crate::models::` in its fns to keep
@@ -64,14 +65,20 @@ pub fn queued_merge(pending_merge: Option<&str>) -> Option<WorkTaskQueuedMerge> 
     pending_merge.and_then(|s| serde_json::from_str::<WorkTaskQueuedMerge>(s).ok())
 }
 
+/// `failure_reason` of a to-do task whose planned start is not the user's: it
+/// could not start before, as every connection it may use was used up.
+pub const WAITS_FOR_LIMIT: &str = "waits_for_limit";
+
 fn to_info(m: work_task::Model) -> WorkTaskInfo {
+    let postponed = m.status == WorkTaskStatus::Todo
+        && m.failure_reason.as_deref() == Some(WAITS_FOR_LIMIT);
     WorkTaskInfo {
         id: m.id,
         folder_id: m.folder_id,
         title: m.title,
         config: serde_json::from_str(&m.config).unwrap_or(serde_json::Value::Null),
         status: m.status,
-        failure_reason: m.failure_reason,
+        failure_reason: m.failure_reason.filter(|_| !postponed),
         last_error: m.last_error,
         run_seq: m.run_seq,
         sort_order: m.sort_order,
@@ -123,7 +130,9 @@ fn to_info(m: work_task::Model) -> WorkTaskInfo {
         latest_progress: None,
         compacting: false,
         background_wait: None,
-        limit_wait: None,
+        limit_wait: postponed.then_some(WorkTaskLimitWait {
+            until: m.scheduled_at,
+        }),
         conversation_selection: None,
         created_at: m.created_at,
         updated_at: m.updated_at,
@@ -672,8 +681,9 @@ pub async fn attention_count(conn: &DatabaseConnection) -> Result<u64, DbError> 
 // ── agent config ────────────────────────────────────────────────────────────
 
 /// A task's agent + mode + config option values. The agent — here, in a
-/// config's `agent_type` and in the task settings' `default_agent_type` — may
-/// name one of its accounts (`kind@slug`); the bare kind is its default one.
+/// config's `agent_type` and in the task settings' `default_agent_type` — is
+/// the text form of an [`AgentPick`]: the bare kind by the rules, `kind@slug`
+/// or `kind@own` on that source.
 pub type AgentTuple = (
     Option<String>,
     Option<String>,
@@ -725,41 +735,26 @@ pub async fn resolve_agent_config<C: ConnectionTrait>(
     let folder_default = folder::Entity::find_by_id(folder_id)
         .one(conn)
         .await?
-        .and_then(|f| stored_agent_pick(f.default_agent_type, f.default_agent_instance));
+        .and_then(|f| f.default_agent_type);
     Ok(layer_agent_config(cfg, &settings, folder_default))
 }
 
-/// The agent a pick names, without its account.
+/// The agent a pick names, without its source.
 pub fn agent_pick_kind(pick: &str) -> &str {
     pick.split_once('@').map_or(pick, |(kind, _)| kind)
 }
 
-/// Refuse a pick whose account part is no account id. Whether the account
-/// still exists is for the launch to say, by its name: a task is never moved
-/// to another account on its own.
+/// Refuse a pick whose source part is no source id. One that is removed is let
+/// go by the save (`agent_instance_service::let_go_in_pick`), and whether one
+/// can be used is for the launch to say.
 fn check_agent_pick(pick: Option<&str>) -> Result<(), DbError> {
     match pick.filter(|pick| pick.contains('@')) {
         Some(pick) => pick
-            .parse::<AgentInstanceId>()
+            .parse::<AgentPick>()
             .map(drop)
-            .map_err(|e| DbError::Validation(format!("{pick:?} names no account: {e}"))),
+            .map_err(|e| DbError::Validation(format!("{pick:?} names no connection: {e}"))),
         None => Ok(()),
     }
-}
-
-/// An agent and its account as a row stores them side by side (a folder's
-/// default agent, a conversation), as a task's agent pick names them: the
-/// account (`kind@slug`) when there is one of that agent, else the agent
-/// itself (its default account).
-pub fn stored_agent_pick(
-    agent_type: Option<String>,
-    agent_instance: Option<String>,
-) -> Option<String> {
-    let kind = agent_type?;
-    Some(match agent_instance {
-        Some(instance) if instance.split_once('@').is_some_and(|(of, _)| of == kind) => instance,
-        _ => kind,
-    })
 }
 
 /// Freeze a config that is not frozen yet: replace its selector tuple with
@@ -1614,8 +1609,8 @@ fn work_order_part(config: &serde_json::Value) -> serde_json::Value {
 ///
 /// - a task that already has a conversation keeps its AGENT — any edit that
 ///   would change it is rejected — and its tuple is kept verbatim: its
-///   account, model and options are changed in that conversation, and a rerun
-///   continues it on the conversation's account with its own selection. The
+///   source, model and options are changed in that conversation, and a rerun
+///   continues it on the conversation's source with its own selection. The
 ///   exception is a legacy task
 ///   whose agent was changed while bound (its conversation runs another
 ///   agent): its next run starts a new conversation with the task's tuple, so
@@ -2247,6 +2242,9 @@ pub async fn set_schedule(
     let txn = conn.begin().await?;
     let res = work_task::Entity::update_many()
         .col_expr(work_task::Column::ScheduledAt, Expr::value(at))
+        // The user's plan from here on, not a wait (`postpone_start`).
+        .col_expr(work_task::Column::FailureReason, Expr::value(None::<String>))
+        .col_expr(work_task::Column::LastError, Expr::value(None::<String>))
         .col_expr(work_task::Column::UpdatedAt, Expr::value(now))
         .filter(work_task::Column::Id.eq(id))
         .filter(work_task::Column::Status.eq(WorkTaskStatus::Todo))
@@ -2500,6 +2498,82 @@ pub async fn attach_worktree(
         .exec(conn)
         .await?;
     Ok(())
+}
+
+/// queued → todo, planned for `at`: every connection the task may use is used
+/// up until then, as `why` says. `claim_due_scheduled` starts it again, after
+/// a restart too, and the user can start, re-plan or un-plan it like any
+/// planned task. `false` when a cancel or a newer generation got there first.
+pub async fn postpone_start(
+    conn: &DatabaseConnection,
+    id: i32,
+    run_seq: i32,
+    at: chrono::DateTime<Utc>,
+    why: &str,
+) -> Result<bool, DbError> {
+    let txn = conn.begin().await?;
+    let res = work_task::Entity::update_many()
+        .col_expr(
+            work_task::Column::Status,
+            Expr::value(status_str(WorkTaskStatus::Todo)),
+        )
+        .col_expr(work_task::Column::ScheduledAt, Expr::value(at))
+        .col_expr(
+            work_task::Column::FailureReason,
+            Expr::value(WAITS_FOR_LIMIT),
+        )
+        .col_expr(work_task::Column::LastError, Expr::value(why))
+        .col_expr(work_task::Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(work_task::Column::Id.eq(id))
+        .filter(work_task::Column::Status.eq(WorkTaskStatus::Queued))
+        .filter(work_task::Column::RunSeq.eq(run_seq))
+        .filter(work_task::Column::DeletedAt.is_null())
+        .exec(&txn)
+        .await?;
+    if res.rows_affected != 1 {
+        txn.rollback().await?;
+        return Ok(false);
+    }
+    status_changed_event(
+        &txn,
+        id,
+        "engine",
+        Some(WorkTaskStatus::Queued),
+        WorkTaskStatus::Todo,
+        Some(serde_json::json!({ "waits_until": at, "error": why })),
+    )
+    .await?;
+    txn.commit().await?;
+    Ok(true)
+}
+
+/// A running generation goes on in its conversation on another connection: the
+/// one it had is gone. `false` when it is over.
+pub async fn go_on_live(
+    conn: &DatabaseConnection,
+    id: i32,
+    run_seq: i32,
+    conversation_id: i32,
+    connection_id: &str,
+) -> Result<bool, DbError> {
+    let res = work_task::Entity::update_many()
+        .col_expr(
+            work_task::Column::Status,
+            Expr::value(status_str(WorkTaskStatus::Running)),
+        )
+        .col_expr(work_task::Column::ConnectionId, Expr::value(connection_id))
+        .col_expr(work_task::Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(work_task::Column::Id.eq(id))
+        .filter(
+            work_task::Column::Status
+                .is_in([WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput]),
+        )
+        .filter(work_task::Column::RunSeq.eq(run_seq))
+        .filter(work_task::Column::ConversationId.eq(conversation_id))
+        .filter(work_task::Column::DeletedAt.is_null())
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected == 1)
 }
 
 /// queued → preparing for the given generation: the task leaves the queue and
@@ -4549,9 +4623,26 @@ pub async fn clear_worktree_by_folder(
     Ok(ids)
 }
 
+/// Whether a running task's conversation stopped because its connection can't
+/// be used, and goes on (or asks) by itself.
+pub async fn goes_on_later(
+    conn: &DatabaseConnection,
+    task: &work_task::Model,
+) -> Result<bool, DbError> {
+    let running = matches!(
+        task.status,
+        WorkTaskStatus::Running | WorkTaskStatus::AwaitingInput
+    );
+    match task.conversation_id.filter(|_| running) {
+        Some(id) => Ok(conversation_stop_service::get(conn, id).await?.is_some()),
+        None => Ok(false),
+    }
+}
+
 /// Boot recovery: a fresh process has no live connections, so every
 /// queued/running/awaiting_input task is an interruption → failed(interrupted)
-/// (retry is idempotent and reuses the worktree). Merging tasks are NOT touched
+/// (retry is idempotent and reuses the worktree), but for a running one whose
+/// conversation waits for its connection: it goes on. Merging tasks are NOT touched
 /// here — the engine recovers them from git truth. Only sound while this
 /// process provably owns the engine (the data-dir file lock).
 pub async fn boot_reconcile_interrupted(conn: &DatabaseConnection) -> Result<u64, DbError> {
@@ -4567,6 +4658,9 @@ pub async fn boot_reconcile_interrupted(conn: &DatabaseConnection) -> Result<u64
     .await?;
     let mut n = 0;
     for t in active {
+        if goes_on_later(conn, &t).await? {
+            continue;
+        }
         if fail(
             conn,
             t.id,
@@ -4769,7 +4863,7 @@ pub async fn template_delete(conn: &DatabaseConnection, id: i32) -> Result<(), D
 mod tests {
     use super::*;
     use crate::models::WorkTaskMergeOp;
-    use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
+    use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
 
     fn draft(folder_id: i32, title: &str) -> WorkTaskDraft {
         WorkTaskDraft {
@@ -5167,6 +5261,81 @@ mod tests {
             .filter_map(|e| e.payload.as_ref()?.get("action")?.as_str())
             .collect();
         assert_eq!(actions, vec!["schedule", "unschedule"]);
+    }
+
+    /// A task whose connections are all used up goes back to the board with a
+    /// start of its own, which reads as a wait until the user plans it anew.
+    #[tokio::test]
+    async fn a_postponed_task_waits_and_starts_again() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-postpone").await;
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        let claim = || claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user");
+        let seq = claim().await.unwrap().unwrap();
+        let reset = Utc::now() + chrono::Duration::hours(2);
+        let postpone = |seq| postpone_start(&db.conn, t.id, seq, reset, "used up");
+        assert!(!postpone(seq + 1).await.unwrap());
+        assert!(postpone(seq).await.unwrap());
+
+        let row = get(&db.conn, t.id).await.unwrap();
+        assert_eq!(row.status, WorkTaskStatus::Todo);
+        assert_eq!(row.failure_reason, None);
+        assert_eq!(row.scheduled_at, Some(reset));
+        assert_eq!(row.limit_wait.and_then(|wait| wait.until), Some(reset));
+        // It is planned, so nothing starts it before; a restart changes nothing.
+        assert_eq!(auto_claim_next(&db.conn, folder_id, 0).await.unwrap(), None);
+        assert_eq!(boot_reconcile_interrupted(&db.conn).await.unwrap(), 0);
+        assert!(claim_due_scheduled(&db.conn, Utc::now()).await.unwrap().is_empty());
+
+        // The user's own plan is no wait.
+        assert!(set_schedule(&db.conn, t.id, Some(reset)).await.unwrap());
+        assert_eq!(get(&db.conn, t.id).await.unwrap().limit_wait, None);
+
+        let claimed = claim_due_scheduled(&db.conn, reset).await.unwrap();
+        assert_eq!(claimed, vec![(t.id, folder_id)]);
+        assert!(postpone(seq + 1).await.unwrap());
+        assert_eq!(claim().await.unwrap(), Some(seq + 2));
+        assert_eq!(get(&db.conn, t.id).await.unwrap().limit_wait, None);
+    }
+
+    /// A running task whose conversation stopped goes on after a restart, on
+    /// another connection.
+    #[tokio::test]
+    async fn boot_leaves_a_task_that_waits_alone() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-boot-waits").await;
+        let kind = crate::models::AgentType::ClaudeCode;
+        let conversation = seed_conversation(&db, folder_id, kind).await;
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        let seq = claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user")
+            .await
+            .unwrap()
+            .unwrap();
+        start_running(&db.conn, t.id, seq, conversation, "gone").await.unwrap();
+        let stop = conversation_stop_service::NewStop {
+            conversation_id: conversation,
+            attempt_id: "turn/1".into(),
+            instance: "claude_code@work".parse().unwrap(),
+            reason: codeg_protocol::agent::OutReason::UsageLimit,
+            until: None,
+            state: conversation_stop_service::StopState::Waiting,
+            failure: None,
+            input: None,
+            evidence: None,
+            owner: None,
+            unattended: true,
+        };
+        conversation_stop_service::put(&db.conn, stop).await.unwrap();
+
+        assert_eq!(boot_reconcile_interrupted(&db.conn).await.unwrap(), 0);
+        assert!(!go_on_live(&db.conn, t.id, seq + 1, conversation, "new").await.unwrap());
+        assert!(go_on_live(&db.conn, t.id, seq, conversation, "new").await.unwrap());
+        let row = get_model(&db.conn, t.id).await.unwrap();
+        assert_eq!(row.connection_id.as_deref(), Some("new"));
+
+        conversation_stop_service::clear(&db.conn, conversation, None).await.unwrap();
+        assert_eq!(boot_reconcile_interrupted(&db.conn).await.unwrap(), 1);
+        assert!(!go_on_live(&db.conn, t.id, seq, conversation, "late").await.unwrap());
     }
 
     /// #649: start, cancel, requeue, start again used to land the task in
@@ -8104,34 +8273,23 @@ mod tests {
         assert_eq!(now.config_values.get("model").map(String::as_str), Some("gpt-a"));
     }
 
-    /// A task that inherits the folder's default agent runs on the account
-    /// picked for it there.
+    /// A task that inherits the folder's default agent is on that agent by the
+    /// rules: a folder names no source.
     #[tokio::test]
-    async fn an_inherited_folder_default_keeps_its_account() {
+    async fn an_inherited_folder_default_is_by_the_rules() {
         let db = fresh_in_memory_db().await;
-        let folder_id = seed_folder(&db, "/tmp/wt-folder-default-instance").await;
-        crate::db::service::folder_service::update_folder_default_agent_instance(
+        let folder_id = seed_folder(&db, "/tmp/wt-folder-default").await;
+        crate::db::service::folder_service::update_folder_default_agent(
             &db.conn,
             folder_id,
-            Some("codex@work".parse().unwrap()),
+            Some(crate::models::AgentType::Codex),
         )
         .await
         .unwrap();
         let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
         let cfg = cfg_of(&t);
         assert!(cfg.agent_config_frozen);
-        assert_eq!(cfg.agent_type.as_deref(), Some("codex@work"));
-
-        assert_eq!(
-            stored_agent_pick(Some("codex".into()), None).as_deref(),
-            Some("codex")
-        );
-        assert_eq!(
-            stored_agent_pick(Some("codex".into()), Some("claude_code@x".into()))
-                .as_deref(),
-            Some("codex")
-        );
-        assert_eq!(stored_agent_pick(None, Some("codex@work".into())), None);
+        assert_eq!(cfg.agent_type.as_deref(), Some("codex"));
     }
 
     fn draft_on(folder_id: i32, title: &str, agent: &str) -> WorkTaskDraft {
@@ -8140,15 +8298,15 @@ mod tests {
         d
     }
 
-    /// The account travels with the agent through every place a task's pick
+    /// The source travels with the agent through every place a task's pick
     /// comes from, and an edit moves it.
     #[tokio::test]
-    async fn a_task_carries_the_account_its_pick_names() {
+    async fn a_task_carries_the_source_its_pick_names() {
         let db = fresh_in_memory_db().await;
         let folder_id = seed_folder(&db, "/tmp/wt-account").await;
         let picked = |info: &WorkTaskInfo| cfg_of(info).agent_type;
 
-        // Its own pick, whether or not the account exists: the launch refuses
+        // Its own pick, whether or not the source exists: the launch refuses
         // one that is gone.
         let own = create(&db.conn, draft_on(folder_id, "own", "codex@gone"))
             .await
@@ -8160,8 +8318,9 @@ mod tests {
         let inherited = create(&db.conn, draft(folder_id, "inherited")).await.unwrap();
         assert_eq!(picked(&inherited).as_deref(), Some("codex@work"));
 
-        // An edit to another account, and back to the default one.
-        for agent in ["codex@team", "codex"] {
+        // An edit to another source, to the agent's own settings, and back to
+        // the rules.
+        for agent in ["codex@team", "codex@own", "codex"] {
             let edited = update(&db.conn, inherited.id, draft_on(folder_id, "inherited", agent))
                 .await
                 .unwrap();
@@ -8193,7 +8352,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pick_that_is_no_account_id_is_refused() {
+    async fn a_pick_that_is_no_source_id_is_refused() {
         let db = fresh_in_memory_db().await;
         let folder_id = seed_folder(&db, "/tmp/wt-account-bad").await;
         let bad = "codex@No Slug";
@@ -8215,11 +8374,11 @@ mod tests {
         assert!(refused(template_save(&db.conn, &template).await.map(drop)));
     }
 
-    /// A task on an added account is not mistaken for one whose agent changed
-    /// under its conversation; its account, like its model, is the
+    /// A task on a fixed source is not mistaken for one whose agent changed
+    /// under its conversation; its source, like its model, is the
     /// conversation's once it has one.
     #[tokio::test]
-    async fn a_bound_task_on_an_account_keeps_its_agent_and_tuple() {
+    async fn a_bound_task_on_a_fixed_source_keeps_its_agent_and_tuple() {
         use crate::models::AgentType;
         let db = fresh_in_memory_db().await;
         let folder_id = seed_folder(&db, "/tmp/wt-account-bound").await;
@@ -8227,8 +8386,8 @@ mod tests {
         let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
         let conversation = bind_conversation(&db, t.id, folder_id, AgentType::Codex).await;
 
-        // The bare agent, or another of its accounts: the same agent, kept.
-        for agent in ["codex", "codex@team"] {
+        // By the rules, or another of its sources: the same agent, kept.
+        for agent in ["codex", "codex@own", "codex@team"] {
             let u = update(&db.conn, t.id, draft_on(folder_id, "t2", agent))
                 .await
                 .unwrap();

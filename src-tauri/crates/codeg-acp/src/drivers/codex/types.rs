@@ -516,6 +516,8 @@ client_methods! {
     ThreadRead = "thread/read" (ThreadReadParams) -> ThreadReadResponse;
     ThreadTurnsList = "thread/turns/list" (ThreadTurnsListParams) -> ThreadTurnsListResponse;
     ThreadItemsList = "thread/items/list" (ThreadItemsListParams) -> ThreadItemsListResponse;
+    ThreadDelete = "thread/delete" (ThreadIdParams) -> Empty;
+    ThreadInjectItems = "thread/inject_items" (ThreadInjectItemsParams) -> Empty;
     ThreadCompactStart = "thread/compact/start" (ThreadIdParams) -> Empty;
     ThreadSettingsUpdate = "thread/settings/update" (ThreadSettingsUpdateParams) -> Empty;
     ThreadSetName = "thread/name/set" (ThreadSetNameParams) -> Empty;
@@ -532,6 +534,9 @@ client_methods! {
     ConfigValueWrite = "config/value/write" (ConfigValueWriteParams) -> ConfigWriteResponse;
     HooksList = "hooks/list" (HooksListParams) -> HooksListResponse;
     AccountRead = "account/read" (GetAccountParams) -> GetAccountResponse;
+    /// What requests carry, answered without the network, which
+    /// `account/read` asks first for a ChatGPT login.
+    GetAuthStatus = "getAuthStatus" (GetAuthStatusParams) -> GetAuthStatusResponse;
     AccountRateLimitsRead = "account/rateLimits/read" (()) -> GetAccountRateLimitsResponse;
     AccountLoginStart = "account/login/start" (LoginAccountParams) -> LoginAccountResponse;
     AccountLoginCancel = "account/login/cancel" (CancelLoginAccountParams) -> CancelLoginAccountResponse;
@@ -1577,7 +1582,8 @@ pub struct SleepItem {
 // ---------------------------------------------------------------------------
 
 /// Params that are only a thread id (`thread/unsubscribe`,
-/// `thread/unarchive`, `thread/compact/start`, `thread/goal/get`).
+/// `thread/unarchive`, `thread/delete`, `thread/compact/start`,
+/// `thread/goal/get`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadIdParams {
@@ -1590,6 +1596,14 @@ impl ThreadIdParams {
             thread_id: thread_id.into(),
         }
     }
+}
+
+/// Responses items to put into a thread's history, as the model gets them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadInjectItemsParams {
+    pub thread_id: String,
+    pub items: Vec<Value>,
 }
 
 /// `Debug` hides `config` (it can carry provider credentials).
@@ -2587,6 +2601,36 @@ open_string_enum! {
         PersonalAccessToken = "personalAccessToken",
         BedrockApiKey = "bedrockApiKey",
         BedrockAccessKeys = "bedrockAccessKeys",
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetAuthStatusParams {
+    pub include_token: Option<bool>,
+    pub refresh_token: Option<bool>,
+}
+
+/// `Debug` hides the token.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GetAuthStatusResponse {
+    /// `None`: nothing, or nothing the provider in use would take.
+    pub auth_method: Option<AuthMode>,
+    /// The key, or the ChatGPT access token. `None` beside
+    /// [`AuthMode::Chatgpt`]: the login ended and can't be refreshed.
+    pub auth_token: Option<String>,
+    /// Whether the provider in use takes OpenAI's login or key.
+    pub requires_openai_auth: Option<bool>,
+}
+
+impl fmt::Debug for GetAuthStatusResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GetAuthStatusResponse")
+            .field("auth_method", &self.auth_method)
+            .field("auth_token", &redacted(&self.auth_token))
+            .field("requires_openai_auth", &self.requires_openai_auth)
+            .finish()
     }
 }
 
@@ -3920,6 +3964,13 @@ mod tests {
             serde_json::to_value(&login).unwrap(),
             json!({"type": "apiKey", "apiKey": "sk-secret"})
         );
+        let status: GetAuthStatusResponse = serde_json::from_value(json!({
+            "authMethod": "apikey", "authToken": "sk-secret", "requiresOpenaiAuth": true
+        }))
+        .unwrap();
+        assert_eq!(status.auth_method, Some(AuthMode::ApiKey));
+        assert_eq!(status.auth_token.as_deref(), Some("sk-secret"));
+        assert!(!format!("{status:?}").contains("sk-secret"));
         let account = ChatgptAccount {
             email: Some("someone@example.invalid".to_owned()),
             plan_type: Some(json!("plus")),

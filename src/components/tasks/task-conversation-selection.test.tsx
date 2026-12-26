@@ -2,13 +2,20 @@ import { act, render, screen, waitFor } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
+import {
+  testSource,
+  testSources,
+} from "@/components/agents/source-picker/test-fixtures"
 import enMessages from "@/i18n/messages/en.json"
+import { listSources } from "@/lib/api/sources"
+import { resetSourcesForTest } from "@/stores/sources-store"
 
 import { TaskConversationSelection } from "./task-conversation-selection"
 
-const accounts = vi.hoisted(() => ({ listAgentInstances: vi.fn() }))
-vi.mock("@/lib/api/agent-instances", () => accounts)
+vi.mock("@/lib/api/sources", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/sources")>()),
+  listSources: vi.fn(),
+}))
 vi.mock("@/lib/platform", async (orig) => ({
   ...(await orig<typeof import("@/lib/platform")>()),
   subscribe: () => Promise.resolve(() => {}),
@@ -18,7 +25,7 @@ vi.mock("./use-open-task-conversation", () => ({
   useOpenTaskConversation: () => vi.fn(),
 }))
 
-async function show(agentInstance: string) {
+async function show(agentInstance: string | null) {
   render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <TaskConversationSelection
@@ -35,34 +42,41 @@ async function show(agentInstance: string) {
       />
     </NextIntlClientProvider>
   )
-  await waitFor(() => expect(accounts.listAgentInstances).toHaveBeenCalled())
+  await waitFor(() => expect(listSources).toHaveBeenCalled())
   await act(async () => {})
 }
 
 beforeEach(() => {
-  resetAgentInstancesForTest()
-  accounts.listAgentInstances.mockReset().mockResolvedValue([
-    { id: "codex", name: "Codex", enabled: true },
-    { id: "codex@work", name: "Work", enabled: true },
-  ])
+  resetSourcesForTest()
+  vi.mocked(listSources)
+    .mockReset()
+    .mockResolvedValue([
+      testSources("codex", [
+        testSource("codex"),
+        testSource("codex@work", "Work"),
+      ]),
+    ])
 })
 
-describe("TaskConversationSelection account", () => {
-  it("names the added account the conversation runs on, by its name", async () => {
+describe("TaskConversationSelection source", () => {
+  it("names the source the conversation is on", async () => {
     await show("codex@work")
     expect(screen.getByText("Codex")).toBeInTheDocument()
     expect(screen.getByText("Work")).toBeInTheDocument()
     expect(document.body.textContent).not.toContain("codex@work")
   })
 
-  it("names the agent alone on its default account", async () => {
-    await show("codex")
-    expect(screen.getAllByText("Codex")).toHaveLength(1)
-    expect(screen.queryByText("Work")).toBeNull()
+  it("names the agent's own settings when no source is recorded", async () => {
+    await show(null)
+    expect(screen.getByText("Its own settings")).toBeInTheDocument()
   })
 
-  it("says so when the account was removed", async () => {
-    await show("codex@gone")
-    expect(screen.getByText("Removed account")).toBeInTheDocument()
+  it("names the agent alone while it has one source", async () => {
+    vi.mocked(listSources).mockResolvedValue([
+      testSources("codex", [testSource("codex")]),
+    ])
+    await show("codex")
+    expect(screen.getByText("Codex")).toBeInTheDocument()
+    expect(screen.queryByText("Its own settings")).toBeNull()
   })
 })

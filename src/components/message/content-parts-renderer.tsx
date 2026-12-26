@@ -34,11 +34,8 @@ import { HtmlFilePreviews } from "./html-file-previews"
 import { PlainTextWithBadges } from "./plain-text-with-badges"
 import { PlanMarkdownCard } from "./plan-mode-card"
 import { TurnErrorPart } from "./turn-error-part"
-import {
-  ContinuationPart,
-  NoticePart,
-  SegmentBoundaryPart,
-} from "./transcript-line-parts"
+import { SegmentBoundaryPart } from "./segment-boundary-part"
+import { ContinuationPart, NoticePart } from "./transcript-line-parts"
 
 /**
  * Draws a turn's parts. An agent's reply goes to the activity timeline

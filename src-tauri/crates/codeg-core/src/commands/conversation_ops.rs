@@ -755,7 +755,7 @@ fn read_segment(
         return Ok(None);
     };
     let parser = build_agent_parser(segment.kind, env);
-    let error = match parser.get_conversation(external_id) {
+    let error = match parser.get_segment(external_id, &segment.label) {
         Ok(detail) => {
             // Claude `/clear` (and similar on-disk id changes) make the parser
             // resolve a different uuid than we asked for. Persist that so
@@ -770,7 +770,7 @@ fn read_segment(
             return Err(parse_error_to_app_error(error));
         }
         if let Some(new_ext_id) = fallback.find(&*parser) {
-            if let Ok(detail) = parser.get_conversation(&new_ext_id) {
+            if let Ok(detail) = parser.get_segment(&new_ext_id, &segment.label) {
                 return Ok(Some((detail, Some(new_ext_id))));
             }
         }
@@ -1508,14 +1508,11 @@ mod tests {
         )
         .await
         .expect("seed agent setting");
-        agent_setting_service::update(
+        agent_setting_service::update_preferences(
             &db.conn,
             agent_type,
-            agent_setting_service::AgentSettingsUpdate {
-                enabled: true,
-                env_json: Some(env_json.to_string()),
-                binding: crate::db::service::agent_setting_service::ProviderBindingColumns::none(),
-            },
+            true,
+            Some(env_json.to_string()),
         )
         .await
         .expect("save env_json");

@@ -4,7 +4,6 @@ import { NextIntlClientProvider } from "next-intl"
 import { afterEach, describe, expect, it, vi, beforeEach } from "vitest"
 
 import { SidebarConversationCard } from "./sidebar-conversation-card"
-import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
 import { formatRelative } from "./sidebar-conversation-grouping"
 import {
   resetAppWorkspaceStore,
@@ -20,7 +19,7 @@ import {
   type AttachSessionToSessionDetail,
 } from "@/lib/session-attachment-events"
 import type { DbConversationSummary } from "@/lib/types"
-import type { BlockingPromptKind } from "@/lib/blocking-prompts"
+import type { AttentionKind } from "@/lib/conversation-attention"
 import enMessages from "@/i18n/messages/en.json"
 import {
   resetAssistantsStore,
@@ -37,26 +36,6 @@ vi.mock("@/components/agent-icon", () => ({
     probe.agentIconRenders++
     return null
   },
-}))
-
-// The agents' accounts, for "Move to account…": none unless a test says.
-const accounts = vi.hoisted(() => ({
-  listAgentInstances: vi.fn(async (): Promise<unknown[]> => []),
-  getConversationMoveFacts: vi.fn(() => new Promise(() => {})),
-}))
-vi.mock("@/lib/api/agent-instances", () => ({
-  listAgentInstances: accounts.listAgentInstances,
-}))
-vi.mock("@/lib/api/conversation-move", () => ({
-  conversationStaysOnAccount: async () => false,
-  getConversationMoveFacts: accounts.getConversationMoveFacts,
-  setConversationStayOnAccount: vi.fn(),
-  switchConversationInstance: vi.fn(),
-}))
-vi.mock("@/lib/platform", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/platform")>()),
-  subscribe: () => Promise.resolve(() => {}),
-  onTransportReconnect: () => null,
 }))
 
 const MINUTE = 60_000
@@ -364,88 +343,6 @@ describe("SidebarConversationCard move to folder", () => {
   })
 })
 
-describe("SidebarConversationCard move to account", () => {
-  const twoAccounts = [
-    { id: "claude_code", name: "Claude Code", enabled: true },
-    { id: "claude_code@work", name: "Work", enabled: true },
-  ]
-  beforeEach(() => {
-    resetAgentInstancesForTest()
-    accounts.getConversationMoveFacts.mockClear()
-    accounts.listAgentInstances.mockResolvedValue(twoAccounts)
-  })
-  afterEach(() => {
-    cleanup()
-    resetAgentInstancesForTest()
-    accounts.listAgentInstances.mockResolvedValue([])
-  })
-
-  function openMenu(c: DbConversationSummary) {
-    renderWithIntl(<CardList conversations={[c]} now={NOW} />)
-    fireEvent.contextMenu(screen.getByText(`conv-${c.id}`))
-  }
-
-  it("opens the dialog with two accounts to choose from", async () => {
-    openMenu(conv(1))
-    // Nothing is checked before the dialog is open.
-    const entry = await screen.findByText("Move to account…")
-    expect(accounts.getConversationMoveFacts).not.toHaveBeenCalled()
-    fireEvent.click(entry)
-    expect(
-      await screen.findByRole("dialog", { name: "Move to another account" })
-    ).toBeInTheDocument()
-    expect(accounts.getConversationMoveFacts).toHaveBeenCalledWith(
-      1,
-      "claude_code@work"
-    )
-  })
-
-  it("keeps the dialog on the conversation it was opened for", async () => {
-    // The same card showing another conversation, as a reused row would.
-    const card = (c: DbConversationSummary) => (
-      <NextIntlClientProvider locale="en" messages={enMessages}>
-        <SidebarConversationCard
-          conversation={c}
-          isSelected={false}
-          timeLabel=""
-          onSelect={onSelect}
-          onRename={onRename}
-          onDelete={onDelete}
-          onStatusChange={onStatusChange}
-        />
-      </NextIntlClientProvider>
-    )
-    const { rerender } = render(card(conv(1)))
-    fireEvent.contextMenu(screen.getByText("conv-1"))
-    fireEvent.click(await screen.findByText("Move to account…"))
-    const dialog = await screen.findByRole("dialog", {
-      name: "Move to another account",
-    })
-    rerender(card(conv(2)))
-    expect(dialog).toBeInTheDocument()
-    expect(dialog).toHaveTextContent("conv-1")
-    expect(accounts.getConversationMoveFacts).not.toHaveBeenCalledWith(
-      2,
-      expect.anything()
-    )
-  })
-
-  it("is not offered with one account", async () => {
-    accounts.listAgentInstances.mockResolvedValue(twoAccounts.slice(0, 1))
-    openMenu(conv(1))
-    await act(async () => {})
-    expect(accounts.listAgentInstances).toHaveBeenCalled()
-    expect(screen.queryByText("Move to account…")).toBeNull()
-  })
-
-  it("is not offered on a delegated child", async () => {
-    openMenu({ ...conv(3), kind: "delegate", parent_id: 1 })
-    await act(async () => {})
-    expect(accounts.listAgentInstances).toHaveBeenCalled()
-    expect(screen.queryByText("Move to account…")).toBeNull()
-  })
-})
-
 describe("SidebarConversationCard command-line badge", () => {
   function renderCard(c: DbConversationSummary) {
     return renderWithIntl(
@@ -500,7 +397,11 @@ describe("SidebarConversationCard running badge", () => {
 })
 
 describe("SidebarConversationCard awaiting-answer mark", () => {
-  function renderCard(c: DbConversationSummary, awaiting?: BlockingPromptKind) {
+  function renderCard(
+    c: DbConversationSummary,
+    awaiting?: AttentionKind,
+    waitsUntil?: string
+  ) {
     return renderWithIntl(
       <SidebarConversationCard
         conversation={c}
@@ -512,6 +413,7 @@ describe("SidebarConversationCard awaiting-answer mark", () => {
         onDelete={onDelete}
         onStatusChange={onStatusChange}
         awaiting={awaiting ?? null}
+        waitsUntil={waitsUntil}
       />
     )
   }
@@ -541,11 +443,12 @@ describe("SidebarConversationCard awaiting-answer mark", () => {
     expect(view.queryByTitle("Running")).toBeNull()
   })
 
-  it("marks all three waits with one bare Hand, reason only in title and sr-only", () => {
+  it("marks every wait with one bare Hand, reason only in title and sr-only", () => {
     for (const [kind, label] of [
       ["permission", "Needs your permission"],
       ["question", "Needs your answer"],
       ["plan", "Needs your approval"],
+      ["source", "Asks how to go on"],
     ] as const) {
       const view = renderCard({ ...conv(2), status: "in_progress" }, kind)
       const mark = markOf(view, label)
@@ -557,7 +460,7 @@ describe("SidebarConversationCard awaiting-answer mark", () => {
       const icons = mark.querySelectorAll("svg")
       expect(icons).toHaveLength(1)
       const glyph = icons[0].getAttribute("class") ?? ""
-      // 三种等待共用同一个 Hand，不再按种类换图形。
+      // 几种等待共用同一个 Hand，不再按种类换图形。
       expect(glyph.split(/\s+/)).toContain("lucide-hand")
       expect(glyph).toContain("h-3.5")
       expect(glyph).toContain("w-3.5")
@@ -623,6 +526,21 @@ describe("SidebarConversationCard awaiting-answer mark", () => {
     )
     const dot = container.querySelector("[data-attention]")
     expect(dot?.getAttribute("data-attention")).toBe("plan")
+  })
+
+  it("says when a stopped one goes on by itself, instead of spinning", () => {
+    const until = new Date(Date.now() + 2 * 3_600_000).toISOString()
+    const view = renderCard(
+      { ...conv(1), status: "in_progress" },
+      undefined,
+      until
+    )
+    const mark = view.container.querySelector("[data-slot='waits-until']")
+    expect(mark?.getAttribute("title")).toMatch(/^Continues by itself at /)
+    expect(mark && visibleText(mark as HTMLElement)).toMatch(/\d:\d\d/)
+    expect(view.queryByTitle("Running")).toBeNull()
+    // Nobody has to do anything.
+    expect(view.container.querySelector("[data-attention]")).toBeNull()
   })
 
   it("leaves a healthy running session exactly as it was", () => {

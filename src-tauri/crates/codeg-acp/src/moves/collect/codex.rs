@@ -21,12 +21,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
-use codeg_protocol::agent::MoveError;
+use codeg_protocol::agent::{DestinationState, MoveError};
 
 use super::{failed, relative_to, Collected};
-use crate::moves::files::{read_lines, PlannedCopy};
+use crate::moves::files::{destination_state, open_decoded, read_lines, PlannedCopy};
+use crate::moves::remember::{Remembered, Stamp};
 use crate::moves::store::{NativeStore, CODEX_ROLLOUT_DIRS as ROLLOUT_DIRS};
 
 /// How far into a rollout its `session_meta` header may be (the parser's
@@ -91,6 +94,13 @@ fn text(value: Option<&serde_json::Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+static HEADERS: LazyLock<Remembered<Stamp, Header>> = LazyLock::new(Remembered::default);
+
+/// A rollout's header; those that didn't change are not read again.
+fn header_of(path: &Path) -> Header {
+    HEADERS.or_read(Stamp::of(path), || read_header(path))
+}
+
 fn read_header(path: &Path) -> Header {
     let lines = read_lines(path, Some(HEADER_LINES)).unwrap_or_default();
     let Some(payload) = lines.iter().find_map(|line| {
@@ -109,6 +119,30 @@ fn read_header(path: &Path) -> Header {
         cli_version: text(payload.get("cli_version")),
         model_provider: text(payload.get("model_provider")),
     }
+}
+
+static COMPACTIONS: LazyLock<Remembered<Stamp, bool>> = LazyLock::new(Remembered::default);
+
+/// Whether a rollout has a `compacted` record.
+pub(super) fn holds_compaction(path: &Path) -> bool {
+    COMPACTIONS.or_read(Stamp::of(path), || {
+        let Ok(mut rollout) = open_decoded(path) else {
+            return false;
+        };
+        let mut line = Vec::new();
+        while matches!(rollout.read_until(b'\n', &mut line), Ok(read) if read > 0) {
+            // Only a line that has the word is worth parsing.
+            let is_one = String::from_utf8_lossy(&line).contains("\"compacted\"")
+                && serde_json::from_slice::<serde_json::Value>(&line).is_ok_and(|record| {
+                    record.get("type").and_then(serde_json::Value::as_str) == Some("compacted")
+                });
+            if is_one {
+                return true;
+            }
+            line.clear();
+        }
+        false
+    })
 }
 
 /// Every rollout under `home`'s rollout directories.
@@ -169,6 +203,27 @@ fn thread_row(sqlite_home: &Path, thread_id: &str) -> Option<(Option<PathBuf>, O
     .flatten()
 }
 
+/// [`Index::newest_of`] among `rollouts`.
+fn newest_of<'a>(rollouts: &'a [Rollout], thread_id: &str) -> Option<&'a Rollout> {
+    rollouts
+        .iter()
+        .filter(|rollout| rollout.thread_id == thread_id)
+        .max_by(|a, b| {
+            (&a.timestamp, &a.rollout_id, !a.is_compressed())
+                .cmp(&(&b.timestamp, &b.rollout_id, !b.is_compressed()))
+        })
+}
+
+/// The model provider `thread_id` was started with: the database's, else its
+/// newest rollout's. Reads no other thread's file.
+pub(super) fn provider_of(home: &Path, sqlite_home: &Path, thread_id: &str) -> Option<String> {
+    if let Some((_, Some(provider))) = thread_row(sqlite_home, thread_id) {
+        return Some(provider);
+    }
+    let rollouts = list_rollouts(home);
+    read_header(&newest_of(&rollouts, thread_id)?.path).model_provider
+}
+
 /// The rollouts of a home, indexed for following a thread.
 struct Index {
     rollouts: Vec<Rollout>,
@@ -187,7 +242,7 @@ impl Index {
         ordered.sort_by_key(|rollout| rollout.is_compressed());
         for rollout in ordered {
             if !headers.contains_key(&rollout.plain_name) {
-                headers.insert(rollout.plain_name.clone(), read_header(&rollout.path));
+                headers.insert(rollout.plain_name.clone(), header_of(&rollout.path));
             }
         }
         Self { rollouts, headers }
@@ -211,15 +266,14 @@ impl Index {
     /// The thread's newest rollout by name (Codex's rule without its
     /// database), its plain form when both are there.
     fn newest_of(&self, thread_id: &str) -> Option<&Rollout> {
-        self.of_thread(thread_id).into_iter().max_by(|a, b| {
-            (&a.timestamp, &a.rollout_id, !a.is_compressed())
-                .cmp(&(&b.timestamp, &b.rollout_id, !b.is_compressed()))
-        })
+        newest_of(&self.rollouts, thread_id)
     }
 
-    /// The files of the thread, its ancestors and its subagents.
-    fn lineage(&self, thread_id: &str) -> BTreeSet<PathBuf> {
+    /// The files of the thread, its ancestors and its subagents; and those
+    /// its own history is in (no subagent's).
+    fn lineage(&self, thread_id: &str) -> (BTreeSet<PathBuf>, Vec<PathBuf>) {
         let mut files = BTreeSet::new();
+        let mut history = Vec::new();
         let mut threads: BTreeSet<String> = BTreeSet::new();
         let mut queue: VecDeque<String> = VecDeque::from([thread_id.to_owned()]);
         let mut seen_rollouts: HashSet<String> = HashSet::new();
@@ -246,6 +300,10 @@ impl Index {
                     pointers.extend(self.header(rollout).inherits_from);
                 }
             }
+            // The first round is the thread's own.
+            if threads.len() == 1 {
+                history.extend(files.iter().cloned());
+            }
             // Subagents this thread spawned.
             for rollout in &self.rollouts {
                 if self.header(rollout).parent_thread.as_deref() == Some(thread.as_str())
@@ -255,8 +313,22 @@ impl Index {
                 }
             }
         }
-        files
+        (files, history)
     }
+}
+
+/// Where the target still has the plain form of a rollout that is compressed
+/// by now. Codex reads that one, so it conflicts when it holds less.
+fn plain_twin(copy: &PlannedCopy) -> Option<PathBuf> {
+    let plain = |path: &Path| path.to_str()?.strip_suffix(".zst").map(PathBuf::from);
+    let (source, dest) = (plain(&copy.source)?, plain(&copy.dest)?);
+    let older = !source.exists()
+        && dest.exists()
+        && !matches!(
+            destination_state(&copy.source, &dest),
+            Ok(DestinationState::Identical)
+        );
+    older.then_some(dest)
 }
 
 pub(super) fn collect(
@@ -288,19 +360,21 @@ pub(super) fn collect(
         }
     };
     let current = from.join(&current_rel);
-    let header = read_header(&current);
+    let header = header_of(&current);
 
-    let copies = index
-        .lineage(thread_id)
+    let (files, history) = index.lineage(thread_id);
+    let copies: Vec<PlannedCopy> = files
         .into_iter()
         .filter_map(|path| {
             let rel = relative_to(&path, &from, &ROLLOUT_DIRS)?;
             Some(PlannedCopy {
                 source: from.join(&rel),
                 dest: to.join(rel),
+                rewritten: false,
             })
         })
         .collect();
+    let conflicts = copies.iter().filter_map(plain_twin).collect();
 
     Ok(Collected {
         copies,
@@ -310,7 +384,8 @@ pub(super) fn collect(
         provider: row
             .and_then(|(_, provider)| provider)
             .or(header.model_provider),
-        conflicts: Vec::new(),
+        history,
+        conflicts,
     })
 }
 
@@ -445,6 +520,75 @@ mod tests {
         );
         assert_eq!(collected.written_by.as_deref(), Some("0.179.0"));
         assert_eq!(collected.provider.as_deref(), Some("openai"));
+        assert_eq!(provider_of(&a, &a, THREAD).as_deref(), Some("openai"));
+        assert_eq!(provider_of(&a, &a, OTHER), None, "its header names none");
+        assert_eq!(provider_of(&b, &b, THREAD), None);
+    }
+
+    #[test]
+    fn a_compaction_counts_in_the_threads_history_not_in_a_sub_agents() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        fixture(&a);
+        let compacted = |home: &Path| {
+            collect(&store(home), &store(&b), THREAD)
+                .unwrap()
+                .compacted()
+        };
+        let append = |rel: String, line: serde_json::Value| {
+            use std::io::Write;
+            let path = a.join("sessions/2026/12").join(rel);
+            let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+            writeln!(file, "{line}").unwrap();
+        };
+        let record = serde_json::json!({
+            "timestamp": "2026-12-20T11:00:00.000Z", "type": "compacted",
+            "payload": {"message": ""}
+        });
+        append(
+            format!("21/rollout-2026-12-21T08-00-00-{CHILD}.jsonl"),
+            record.clone(),
+        );
+        append(
+            format!("20/rollout-2026-12-20T13-00-00-{OTHER}.jsonl"),
+            record.clone(),
+        );
+        append(
+            format!("20/rollout-2026-12-20T11-00-00-{THREAD}.jsonl"),
+            serde_json::json!({
+                "type": "event_msg",
+                "payload": {"type": "user_message", "message": "grep for \"compacted\""}
+            }),
+        );
+        assert!(!compacted(&a));
+        // In the thread it was forked from.
+        append(
+            format!("20/rollout-2026-12-20T09-00-00-{ROOT}.jsonl"),
+            record,
+        );
+        assert!(compacted(&a));
+    }
+
+    #[test]
+    fn an_older_plain_form_at_the_target_conflicts_with_a_compressed_rollout() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        fixture(&a);
+        let twin = b.join(format!(
+            "sessions/2026/12/20/rollout-2026-12-20T10-00-00-{PARENT}.jsonl"
+        ));
+        let whole = meta(serde_json::json!({"id": PARENT, "forked_from_id": ROOT}));
+        write(&twin, &whole);
+        let conflicts = || {
+            collect(&store(&a), &store(&b), THREAD)
+                .unwrap()
+                .conflicts
+        };
+        assert!(conflicts().is_empty(), "it holds the same");
+        write(&twin, &whole[..20]);
+        assert_eq!(conflicts(), std::slice::from_ref(&twin));
     }
 
     #[test]
@@ -482,6 +626,7 @@ mod tests {
         );
         assert_eq!(collected.provider.as_deref(), Some("codeg"));
         assert_eq!(collected.written_by.as_deref(), Some("0.178.0"));
+        assert_eq!(provider_of(&a, &sqlite, THREAD).as_deref(), Some("codeg"));
     }
 
     #[test]

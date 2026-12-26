@@ -202,18 +202,19 @@ impl SessionState {
                     self.remote_control = None;
                 }
                 self.external_id = Some(session_id.clone());
-                self.status = ConnectionStatus::Connected;
+                // A turn that waited for this session goes on in it.
+                if !(self.turn_in_flight && self.status == ConnectionStatus::Prompting) {
+                    self.status = ConnectionStatus::Connected;
+                }
                 // A new establishment begins: its selectors are transitional
                 // until the `SelectorsReady` that follows it.
                 self.selectors_settling = true;
-                // Fire the dedup waiter (if any). Take()-and-send is
-                // single-shot: a duplicate SessionStarted (replay, agent
-                // re-init) finds None here and is a no-op, which is
-                // exactly the desired idempotent behavior. send returns
-                // Err only when the receiver dropped (timeout already
-                // fired in spawn_agent) — also a no-op.
-                if let Some(tx) = self.session_started_tx.take() {
-                    let _ = tx.send(());
+                // One that may use a single provider only is still checked
+                // against it (`AcpDialect::source_refusal`): whoever waits
+                // hears of a refusal instead of being handed a connection
+                // that is about to end.
+                if self.opencode_limit.is_none() {
+                    self.tell_session_started();
                 }
             }
             AcpEvent::StatusChanged { status } => {
@@ -772,6 +773,7 @@ impl SessionState {
                 // already done — the event fires only once per connection.
                 self.selectors_ready = true;
                 self.selectors_settling = false;
+                self.tell_session_started();
             }
             AcpEvent::Error {
                 message,
@@ -1045,6 +1047,17 @@ impl SessionState {
             }
         }
         self.last_activity_at = Utc::now();
+    }
+
+    /// Fire the dedup waiter (if any). Take()-and-send is single-shot: a
+    /// duplicate SessionStarted (replay, agent re-init) finds None here and is
+    /// a no-op, which is exactly the desired idempotent behavior. send returns
+    /// Err only when the receiver dropped (timeout already fired in
+    /// spawn_agent) — also a no-op.
+    fn tell_session_started(&mut self) {
+        if let Some(tx) = self.session_started_tx.take() {
+            let _ = tx.send(());
+        }
     }
 
     /// Keep the session's latest error, and, while a connect still waits for

@@ -1,8 +1,10 @@
 //! `plan_move`: how a move continues the conversation, a pure function of the
-//! facts (§5B "Plans").
+//! facts (§5B "Plans"). The menu, the card and the move itself all read this
+//! one answer.
 
 use codeg_protocol::agent::{
-    AgentInstanceId, DestinationState, HandoffReason, MoveFacts, MovePlan, RefuseReason,
+    AgentInstanceId, DestinationState, HandoffReason, Issuer, MoveFacts, MoveMethod, MovePlan,
+    RefuseReason,
 };
 
 use crate::agents::catalog::Version;
@@ -28,14 +30,28 @@ pub fn transplant_supported(kind: AgentType) -> bool {
     matches!(kind, AgentType::ClaudeCode | AgentType::Codex | AgentType::Pi)
 }
 
-/// The plan for moving a conversation on `source` to `target`:
+/// Kinds whose driver gives a new session the conversation as it was
+/// (`OpenSession::history`).
+pub(crate) fn takes_history(kind: AgentType) -> bool {
+    kind == AgentType::Codex
+}
+
+/// The plan for moving a conversation on `source` to `target`, the first of
+/// these that holds:
 ///
 /// | Plan | When |
 /// |---|---|
-/// | `Refuse` | another kind (this release), a Codeg-transcript kind, the same instance, target not ready, another history group for a kind with no transplant |
-/// | `ResumeInGroup` | the same history group (Codex also needs the same `model_provider`) |
-/// | `Transplant` | the provider matches, the target's CLI is at least the writer's, every destination is absent or identical |
-/// | `FreshWithHandoff` | otherwise: provider mismatch, a differing destination, history the target can't read |
+/// | `Refuse` | another kind (this release), target not ready |
+/// | `ResumeInGroup` | the session can go on ([`native`]) and both read one store |
+/// | `Transplant` | it can go on, and its files can be copied |
+/// | `FreshWithHistory` | it can't, the kind's driver takes a history, and it fits the model |
+/// | `FreshWithHandoff` | otherwise |
+///
+/// A new session needs something to be given: with neither the session's files
+/// nor a saved transcript the move is refused.
+///
+/// On the source it is on, the session is opened again; only a Codex one can't
+/// always go on, where that source leads somewhere else since.
 ///
 /// Eligibility ([`super::move_eligibility`]) is checked on its own.
 pub fn plan_move(
@@ -44,45 +60,74 @@ pub fn plan_move(
     facts: &MoveFacts,
 ) -> MovePlan {
     let refuse = |reason| MovePlan::Refuse { reason };
-    let fresh = |why| MovePlan::FreshWithHandoff { why };
     let kind = source.kind();
     if kind != target.kind() {
         return refuse(RefuseReason::DifferentKind);
     }
-    if history_is_codeg_transcript(kind) {
-        return refuse(RefuseReason::CodegTranscript);
-    }
-    if source == target {
-        return refuse(RefuseReason::SameInstance);
-    }
     if !facts.target_ready {
         return refuse(RefuseReason::TargetNotReady);
     }
-    if facts.same_history_group {
-        if kind == AgentType::Codex && !facts.provider_matches {
-            return fresh(HandoffReason::ProviderMismatch);
-        }
+    if source == target && kind != AgentType::Codex {
         return MovePlan::ResumeInGroup;
     }
-    // Its sessions run over ACP, which no handoff goes through: refused here,
-    // before the move closes anything.
-    if !transplant_supported(kind) {
-        return refuse(RefuseReason::Other);
+    match native(kind, facts) {
+        Ok(plan) => plan,
+        Err(_) if facts.nothing_saved => refuse(RefuseReason::NoHistory),
+        Err(why) if takes_history(kind) && !facts.too_long => MovePlan::FreshWithHistory { why },
+        Err(_) if takes_history(kind) => MovePlan::FreshWithHandoff {
+            why: HandoffReason::TooLong,
+        },
+        Err(why) => MovePlan::FreshWithHandoff { why },
     }
-    if !facts.provider_matches {
-        return fresh(HandoffReason::ProviderMismatch);
+}
+
+/// How the agent's own session goes on under the target, or why it can't.
+fn native(kind: AgentType, facts: &MoveFacts) -> Result<MovePlan, HandoffReason> {
+    // Whether such an agent keeps its session at all, nobody knows.
+    if history_is_codeg_transcript(kind) || facts.files_missing {
+        return Err(HandoffReason::HistoryUnreadable);
     }
-    if target_too_old(facts) {
-        return fresh(HandoffReason::HistoryUnreadable);
+    // The copy there is the other conversation's.
+    if facts.held_on_target {
+        return Err(HandoffReason::DestinationDiffers);
+    }
+    // Only Codex sessions hold what no other account can read. Claude Code
+    // leaves foreign thinking out itself, Pi and OpenCode take a session over
+    // to another provider.
+    if kind == AgentType::Codex {
+        match facts.issuer {
+            Issuer::Same => {}
+            Issuer::OtherLogin if !facts.compacted => {}
+            Issuer::OtherLogin => return Err(HandoffReason::Compacted),
+            Issuer::Other => return Err(HandoffReason::ProviderMismatch),
+        }
+    }
+    if facts.same_history_group {
+        return Ok(MovePlan::ResumeInGroup);
+    }
+    if !transplant_supported(kind) || target_too_old(facts) {
+        return Err(HandoffReason::HistoryUnreadable);
     }
     if facts
         .destination_files
         .iter()
         .any(|file| file.state == DestinationState::Different)
     {
-        return fresh(HandoffReason::DestinationDiffers);
+        return Err(HandoffReason::DestinationDiffers);
     }
-    MovePlan::Transplant
+    Ok(MovePlan::Transplant)
+}
+
+/// The next level down from `method` for a session its account couldn't go on
+/// with; `None`: there is none.
+pub(crate) fn below(kind: AgentType, method: MoveMethod) -> Option<MoveMethod> {
+    match method {
+        MoveMethod::ResumeInGroup | MoveMethod::Transplant if takes_history(kind) => {
+            Some(MoveMethod::FreshWithHistory)
+        }
+        MoveMethod::FreshWithHandoff => None,
+        _ => Some(MoveMethod::FreshWithHandoff),
+    }
 }
 
 /// The target's CLI is older than the one that wrote the session. An unknown
@@ -104,6 +149,7 @@ mod tests {
     use super::*;
 
     const NATIVE: [AgentType; 3] = [AgentType::ClaudeCode, AgentType::Codex, AgentType::Pi];
+    const ISSUERS: [Issuer; 3] = [Issuer::Same, Issuer::OtherLogin, Issuer::Other];
 
     fn ids(kind: AgentType) -> (AgentInstanceId, AgentInstanceId) {
         (
@@ -112,38 +158,100 @@ mod tests {
         )
     }
 
-    fn transplantable() -> MoveFacts {
+    fn plan(kind: AgentType, facts: &MoveFacts) -> MovePlan {
+        let (a, b) = ids(kind);
+        plan_move(&a, &b, facts)
+    }
+
+    fn at(state: DestinationState) -> DestinationFile {
+        DestinationFile {
+            path: PathBuf::from(format!("/b/{state:?}.jsonl")),
+            state,
+        }
+    }
+
+    /// Another folder, where nothing is yet.
+    fn elsewhere() -> MoveFacts {
         MoveFacts {
             same_history_group: false,
-            provider_matches: true,
+            issuer: Issuer::Same,
+            compacted: false,
             session_written_by: Some("1.2.0".to_owned()),
             target_version: Some("1.2.0".to_owned()),
-            destination_files: vec![DestinationFile {
-                path: PathBuf::from("/b/x.jsonl"),
-                state: DestinationState::Absent,
-            }],
+            destination_files: vec![at(DestinationState::Absent)],
+            held_on_target: false,
+            files_missing: false,
+            nothing_saved: false,
+            too_long: false,
             target_ready: true,
             native_file_changed: false,
         }
     }
 
-    fn fresh(why: HandoffReason) -> MovePlan {
+    fn same_folder() -> MoveFacts {
+        MoveFacts {
+            same_history_group: true,
+            destination_files: Vec::new(),
+            ..elsewhere()
+        }
+    }
+
+    fn full(why: HandoffReason) -> MovePlan {
+        MovePlan::FreshWithHistory { why }
+    }
+
+    fn recent(why: HandoffReason) -> MovePlan {
         MovePlan::FreshWithHandoff { why }
+    }
+
+    /// One level below native: all of it for Codex, the latest for the others.
+    fn one_down(kind: AgentType, why: HandoffReason) -> MovePlan {
+        if kind == AgentType::Codex {
+            full(why)
+        } else {
+            recent(why)
+        }
     }
 
     fn refuse(reason: RefuseReason) -> MovePlan {
         MovePlan::Refuse { reason }
     }
 
+    /// The source it is on leads somewhere else since.
+    #[test]
+    fn on_its_own_source_only_a_codex_session_may_not_go_on() {
+        for kind in NATIVE {
+            let (a, _) = ids(kind);
+            for issuer in ISSUERS {
+                let facts = MoveFacts {
+                    issuer,
+                    ..same_folder()
+                };
+                let goes_on = kind != AgentType::Codex || issuer != Issuer::Other;
+                let expected = if goes_on {
+                    MovePlan::ResumeInGroup
+                } else {
+                    full(HandoffReason::ProviderMismatch)
+                };
+                assert_eq!(plan_move(&a, &a, &facts), expected, "{kind} {issuer:?}");
+            }
+        }
+        // What Codeg can't copy opens again all the same.
+        let gemini = AgentInstanceId::default_for(AgentType::Gemini);
+        assert_eq!(
+            plan_move(&gemini, &gemini, &elsewhere()),
+            MovePlan::ResumeInGroup
+        );
+    }
+
     #[test]
     fn refusals_for_every_native_kind() {
         for kind in NATIVE {
             let (a, b) = ids(kind);
-            let facts = transplantable();
-            assert_eq!(plan_move(&a, &a, &facts), refuse(RefuseReason::SameInstance));
+            let facts = elsewhere();
             let not_ready = MoveFacts {
                 target_ready: false,
-                ..transplantable()
+                ..elsewhere()
             };
             assert_eq!(
                 plan_move(&a, &b, &not_ready),
@@ -162,120 +270,197 @@ mod tests {
     }
 
     #[test]
-    fn codeg_transcript_kinds_are_refused() {
-        for kind in [AgentType::ZCode, AgentType::Trae, AgentType::CommandCode] {
-            let (a, b) = ids(kind);
-            assert_eq!(
-                plan_move(&a, &b, &transplantable()),
-                refuse(RefuseReason::CodegTranscript)
-            );
+    fn claude_and_pi_go_on_natively_whoever_wrote_the_session() {
+        for kind in [AgentType::ClaudeCode, AgentType::Pi, AgentType::OpenCode] {
+            for issuer in ISSUERS {
+                for compacted in [false, true] {
+                    let here = MoveFacts {
+                        issuer,
+                        compacted,
+                        ..same_folder()
+                    };
+                    assert_eq!(plan(kind, &here), MovePlan::ResumeInGroup);
+                    if kind == AgentType::OpenCode {
+                        continue;
+                    }
+                    let there = MoveFacts {
+                        issuer,
+                        compacted,
+                        ..elsewhere()
+                    };
+                    assert_eq!(plan(kind, &there), MovePlan::Transplant);
+                }
+            }
         }
     }
 
     #[test]
-    fn the_same_group_resumes_natively() {
-        for kind in NATIVE {
-            let (a, b) = ids(kind);
-            let facts = MoveFacts {
-                same_history_group: true,
-                ..transplantable()
-            };
-            assert_eq!(plan_move(&a, &b, &facts), MovePlan::ResumeInGroup);
+    fn codex_goes_on_natively_only_where_its_history_can_be_read() {
+        let natively = [
+            (same_folder(), MovePlan::ResumeInGroup),
+            (elsewhere(), MovePlan::Transplant),
+        ];
+        for (base, native) in natively {
+            for (issuer, compacted, expected) in [
+                (Issuer::Same, false, native.clone()),
+                (Issuer::Same, true, native.clone()),
+                (Issuer::OtherLogin, false, native.clone()),
+                (Issuer::OtherLogin, true, full(HandoffReason::Compacted)),
+                (Issuer::Other, false, full(HandoffReason::ProviderMismatch)),
+                (Issuer::Other, true, full(HandoffReason::ProviderMismatch)),
+            ] {
+                let facts = MoveFacts {
+                    issuer,
+                    compacted,
+                    ..base.clone()
+                };
+                assert_eq!(
+                    plan(AgentType::Codex, &facts),
+                    expected,
+                    "{issuer:?}, compacted: {compacted}"
+                );
+            }
         }
     }
 
     #[test]
-    fn the_same_codex_group_also_needs_the_same_provider() {
-        let mismatch = MoveFacts {
-            same_history_group: true,
-            provider_matches: false,
-            ..transplantable()
+    fn a_history_too_long_for_the_model_is_recorded_as_the_latest() {
+        let facts = MoveFacts {
+            issuer: Issuer::Other,
+            too_long: true,
+            ..elsewhere()
         };
-        let (a, b) = ids(AgentType::Codex);
         assert_eq!(
-            plan_move(&a, &b, &mismatch),
-            fresh(HandoffReason::ProviderMismatch)
+            plan(AgentType::Codex, &facts),
+            recent(HandoffReason::TooLong)
         );
-        for kind in [AgentType::ClaudeCode, AgentType::Pi] {
-            let (a, b) = ids(kind);
-            assert_eq!(plan_move(&a, &b, &mismatch), MovePlan::ResumeInGroup);
-        }
+        // Resumed, the CLI compacts it itself.
+        let native = MoveFacts {
+            issuer: Issuer::Same,
+            ..facts
+        };
+        assert_eq!(plan(AgentType::Codex, &native), MovePlan::Transplant);
     }
 
     #[test]
-    fn another_group_transplants_when_everything_fits() {
+    fn copies_that_are_there_already_are_no_conflict() {
         for kind in NATIVE {
-            let (a, b) = ids(kind);
-            assert_eq!(plan_move(&a, &b, &transplantable()), MovePlan::Transplant);
-            let identical = MoveFacts {
-                destination_files: vec![DestinationFile {
-                    path: PathBuf::from("/b/x.jsonl"),
-                    state: DestinationState::Identical,
-                }],
-                ..transplantable()
+            let known = MoveFacts {
+                destination_files: vec![
+                    at(DestinationState::Absent),
+                    at(DestinationState::Identical),
+                    at(DestinationState::Earlier),
+                ],
+                ..elsewhere()
             };
-            assert_eq!(plan_move(&a, &b, &identical), MovePlan::Transplant);
-            let unknown_versions = MoveFacts {
-                session_written_by: None,
-                target_version: None,
-                ..transplantable()
-            };
-            assert_eq!(plan_move(&a, &b, &unknown_versions), MovePlan::Transplant);
-        }
-    }
-
-    #[test]
-    fn another_group_starts_fresh_when_something_doesnt_fit() {
-        for kind in NATIVE {
-            let (a, b) = ids(kind);
-            let provider = MoveFacts {
-                provider_matches: false,
-                ..transplantable()
+            assert_eq!(plan(kind, &known), MovePlan::Transplant);
+            let differs = MoveFacts {
+                destination_files: vec![
+                    at(DestinationState::Earlier),
+                    at(DestinationState::Different),
+                ],
+                ..elsewhere()
             };
             assert_eq!(
-                plan_move(&a, &b, &provider),
-                fresh(HandoffReason::ProviderMismatch)
+                plan(kind, &differs),
+                one_down(kind, HandoffReason::DestinationDiffers)
             );
+        }
+    }
+
+    #[test]
+    fn what_keeps_a_session_from_going_on_costs_one_level() {
+        for kind in NATIVE {
             let older = MoveFacts {
                 session_written_by: Some("1.10.0".to_owned()),
                 target_version: Some("1.9.9".to_owned()),
-                ..transplantable()
+                ..elsewhere()
             };
             assert_eq!(
-                plan_move(&a, &b, &older),
-                fresh(HandoffReason::HistoryUnreadable)
+                plan(kind, &older),
+                one_down(kind, HandoffReason::HistoryUnreadable)
             );
-            let differs = MoveFacts {
-                destination_files: vec![
-                    DestinationFile {
-                        path: PathBuf::from("/b/x.jsonl"),
-                        state: DestinationState::Identical,
-                    },
-                    DestinationFile {
-                        path: PathBuf::from("/b/y.jsonl"),
-                        state: DestinationState::Different,
-                    },
-                ],
-                ..transplantable()
+            let unknown_versions = MoveFacts {
+                session_written_by: None,
+                target_version: None,
+                ..elsewhere()
             };
-            assert_eq!(
-                plan_move(&a, &b, &differs),
-                fresh(HandoffReason::DestinationDiffers)
-            );
+            assert_eq!(plan(kind, &unknown_versions), MovePlan::Transplant);
+            for base in [same_folder(), elsewhere()] {
+                let held = MoveFacts {
+                    held_on_target: true,
+                    ..base.clone()
+                };
+                assert_eq!(
+                    plan(kind, &held),
+                    one_down(kind, HandoffReason::DestinationDiffers)
+                );
+                let gone = MoveFacts {
+                    files_missing: true,
+                    ..base
+                };
+                assert_eq!(
+                    plan(kind, &gone),
+                    one_down(kind, HandoffReason::HistoryUnreadable)
+                );
+                let nothing = MoveFacts {
+                    nothing_saved: true,
+                    ..gone
+                };
+                assert_eq!(plan(kind, &nothing), refuse(RefuseReason::NoHistory));
+            }
         }
     }
 
     #[test]
-    fn kinds_without_a_transplant_stay_in_their_group() {
-        let (a, b) = ids(AgentType::Gemini);
+    fn other_kinds_go_on_natively_in_their_folder_only() {
+        for kind in [AgentType::Gemini, AgentType::OpenCode] {
+            assert_eq!(plan(kind, &same_folder()), MovePlan::ResumeInGroup);
+            assert_eq!(
+                plan(kind, &elsewhere()),
+                recent(HandoffReason::HistoryUnreadable)
+            );
+            let held = MoveFacts {
+                held_on_target: true,
+                ..same_folder()
+            };
+            assert_eq!(plan(kind, &held), recent(HandoffReason::DestinationDiffers));
+        }
+    }
+
+    #[test]
+    fn a_history_only_codeg_keeps_goes_along_as_text() {
+        for kind in [
+            AgentType::ZCode,
+            AgentType::Trae,
+            AgentType::CommandCode,
+            AgentType::MiniMaxCode,
+        ] {
+            for facts in [same_folder(), elsewhere()] {
+                assert_eq!(
+                    plan(kind, &facts),
+                    recent(HandoffReason::HistoryUnreadable)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_level_goes_down_one_at_a_time() {
+        for native in [MoveMethod::ResumeInGroup, MoveMethod::Transplant] {
+            assert_eq!(
+                below(AgentType::Codex, native),
+                Some(MoveMethod::FreshWithHistory)
+            );
+            assert_eq!(
+                below(AgentType::ClaudeCode, native),
+                Some(MoveMethod::FreshWithHandoff)
+            );
+        }
         assert_eq!(
-            plan_move(&a, &b, &transplantable()),
-            refuse(RefuseReason::Other)
+            below(AgentType::Codex, MoveMethod::FreshWithHistory),
+            Some(MoveMethod::FreshWithHandoff)
         );
-        let grouped = MoveFacts {
-            same_history_group: true,
-            ..transplantable()
-        };
-        assert_eq!(plan_move(&a, &b, &grouped), MovePlan::ResumeInGroup);
+        assert_eq!(below(AgentType::Codex, MoveMethod::FreshWithHandoff), None);
     }
 }

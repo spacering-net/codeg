@@ -1,6 +1,7 @@
 //! The file side of a `Transplant` (§5B step 3, "Rollback"): copy, never
 //! move; write each file as `*.codeg-tmp`, verify it, then publish it without
-//! replacing anything; roll back only what this move put there.
+//! replacing anything but an earlier version of itself; roll back only what
+//! this move put there.
 //!
 //! What a move plans and publishes is kept on its row (`planned_files`, a
 //! JSON array of [`PlannedFile`]) before each step that changes the disk, so
@@ -20,16 +21,30 @@
 //!    never written to: a crash leaves either nothing there or the whole,
 //!    synced file.
 //!
+//! A conversation that comes back to an account finds the copy it left there:
+//! an earlier version of the same file, whose bytes are the start of the ones
+//! it has now ([`DestinationState::Earlier`]). The whole file is renamed over
+//! it, in one step, if it still is what it was when the move was planned. A
+//! rollback leaves it: earlier or whole, it is a version of that session.
+//!
+//! A file the CLI writes anew each time (a plan) says nothing of the kind by
+//! its bytes. It is an earlier version when it still is what an earlier move
+//! of the conversation copied there or from there ([`Copied`]); one that
+//! somebody changed since stays, and the session goes on with it.
+//!
 //! Every destination is under the target store: a path read from a record
 //! or a database is taken only when all its components are plain names, and
 //! a destination whose existing parent resolves outside the store's write
 //! roots (`NativeStore::write_roots`, links followed) is refused
 //! ([`MaterializeError::Outside`]).
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::LazyLock;
 
 use codeg_history::models::{ContentBlock, TurnRole};
 use codeg_history::parsers::{build_agent_parser, AgentParser};
@@ -38,6 +53,7 @@ use codeg_protocol::agent::DestinationState;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::remember::{Remembered, Stamp};
 use crate::agents::history_group::normalized_real_path;
 use crate::models::agent::AgentType;
 
@@ -50,6 +66,9 @@ const TMP_SUFFIX: &str = "codeg-tmp";
 pub(crate) struct PlannedCopy {
     pub source: PathBuf,
     pub dest: PathBuf,
+    /// The CLI writes it anew each time instead of adding to it (a task list,
+    /// a plan), so an earlier version isn't its start.
+    pub rewritten: bool,
 }
 
 /// One destination of a move, as its row keeps it.
@@ -60,9 +79,13 @@ pub struct PlannedFile {
     /// Where it is copied from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<PathBuf>,
-    /// A file was there before this move (identical, so it is reused), or one
-    /// appeared while it ran. Never deleted.
+    /// A file was there before this move (identical, so it is reused, or an
+    /// earlier version), or one appeared while it ran. Never deleted.
     pub existed: bool,
+    /// The hash of the earlier version that is there, which this move
+    /// replaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
     /// This move's temp file for it; always cleaned up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmp: Option<PathBuf>,
@@ -148,38 +171,187 @@ pub(crate) fn identity_of(meta: &fs::Metadata) -> String {
     }
 }
 
-/// What is at `dest` compared with `source`.
-pub(crate) fn destination_state(source: &Path, dest: &Path) -> io::Result<DestinationState> {
+/// A file whose bytes are hashed as they are read.
+struct Hashed {
+    file: File,
+    hasher: Rc<RefCell<Sha256>>,
+}
+
+impl Read for Hashed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.file.read(buf)?;
+        self.hasher.borrow_mut().update(&buf[..read]);
+        Ok(read)
+    }
+}
+
+/// What is at a destination a move writes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Found {
+    pub state: DestinationState,
+    /// The hash of an earlier version, of the very bytes that made it one:
+    /// what is added after they were read isn't in it. `None` from a plan.
+    sha256: Option<String>,
+}
+
+impl From<DestinationState> for Found {
+    fn from(state: DestinationState) -> Self {
+        Self {
+            state,
+            sha256: None,
+        }
+    }
+}
+
+/// What is at `dest` compared with `source`: by content, a `.zst` file's
+/// decoded.
+fn compared(source: &Path, dest: &Path) -> io::Result<Found> {
     let dest_meta = match fs::symlink_metadata(dest) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(DestinationState::Absent)
+            return Ok(DestinationState::Absent.into())
         }
         Err(error) => return Err(error),
     };
-    if !dest_meta.is_file() || dest_meta.len() != fs::metadata(source)?.len() {
-        return Ok(DestinationState::Different);
+    if !dest_meta.is_file() {
+        return Ok(DestinationState::Different.into());
     }
-    Ok(if sha256_file(source)? == sha256_file(dest)? {
-        DestinationState::Identical
+    let plain = !is_compressed(source) && !is_compressed(dest);
+    if plain && dest_meta.len() > fs::metadata(source)?.len() {
+        return Ok(DestinationState::Different.into());
+    }
+    let hasher = Rc::new(RefCell::new(Sha256::new()));
+    let hashed = Hashed {
+        file: File::open(dest)?,
+        hasher: Rc::clone(&hasher),
+    };
+    let (mut whole, mut start) = (open_decoded(source)?, decoded(hashed, is_compressed(dest))?);
+    loop {
+        let (left, right) = (whole.fill_buf()?, start.fill_buf()?);
+        if right.is_empty() {
+            if left.is_empty() {
+                return Ok(DestinationState::Identical.into());
+            }
+            let read = hasher.borrow().clone();
+            return Ok(Found {
+                state: DestinationState::Earlier,
+                sha256: Some(hex(&read.finalize())),
+            });
+        }
+        let same = left.len().min(right.len());
+        if same == 0 || left[..same] != right[..same] {
+            return Ok(DestinationState::Different.into());
+        }
+        whole.consume(same);
+        start.consume(same);
+    }
+}
+
+/// [`compared`]'s state alone.
+pub(crate) fn destination_state(source: &Path, dest: &Path) -> io::Result<DestinationState> {
+    Ok(compared(source, dest)?.state)
+}
+
+/// Answers of [`destination_state`] by the two files they are about; `None`
+/// for one that failed.
+static COMPARED: LazyLock<Remembered<(Stamp, Stamp), Option<DestinationState>>> =
+    LazyLock::new(Remembered::default);
+
+/// [`destination_state`] for a plan, which only says what would happen: files
+/// that didn't change since are not read again.
+fn remembered_state(source: &Path, dest: &Path) -> io::Result<DestinationState> {
+    let pair = Stamp::of(source).zip(Stamp::of(dest));
+    match COMPARED.or_read(pair, || destination_state(source, dest).ok()) {
+        Some(state) => Ok(state),
+        None => destination_state(source, dest),
+    }
+}
+
+/// The versions of its files that the moves of a conversation copied, at both
+/// ends: either may be where the next one writes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Copied(HashSet<(PathBuf, String)>);
+
+impl Copied {
+    /// By `files`, whatever became of the moves that planned them (reads the
+    /// disk).
+    pub fn by(files: impl IntoIterator<Item = PlannedFile>) -> Self {
+        let mut copied = HashSet::new();
+        for file in files {
+            let Some(published) = file.publish else {
+                continue;
+            };
+            for path in [Some(file.path), file.source].into_iter().flatten() {
+                copied.insert((resolved_name(&path), published.sha256.clone()));
+            }
+        }
+        Self(copied)
+    }
+
+    fn holds(&self, path: &Path, sha256: &str) -> bool {
+        self.0.contains(&(resolved_name(path), sha256.to_owned()))
+    }
+}
+
+/// What is at each destination of `copies`; `None` for one that stays as it is:
+/// a file the CLI writes anew ([`PlannedCopy::rewritten`]) that differs, and
+/// isn't what an earlier move `copied`. `planning`: only to say what would
+/// happen ([`remembered_state`]).
+pub(crate) fn destinations(
+    copies: &[PlannedCopy],
+    copied: &Copied,
+    planning: bool,
+) -> Result<Vec<Option<Found>>, MaterializeError> {
+    copies
+        .iter()
+        .map(|copy| {
+            let found = if planning {
+                remembered_state(&copy.source, &copy.dest).map(Found::from)
+            } else {
+                compared(&copy.source, &copy.dest)
+            };
+            let failed = |error| MaterializeError::io(&copy.dest, error);
+            let found = found.map_err(failed)?;
+            let settled = matches!(
+                found.state,
+                DestinationState::Absent | DestinationState::Identical
+            );
+            if settled || !copy.rewritten {
+                return Ok(Some(found));
+            }
+            if !copy.dest.is_file() {
+                return Ok(None);
+            }
+            let sha256 = sha256_file(&copy.dest).map_err(failed)?;
+            Ok(copied.holds(&copy.dest, &sha256).then_some(Found {
+                state: DestinationState::Earlier,
+                sha256: Some(sha256),
+            }))
+        })
+        .collect()
+}
+
+fn is_compressed(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "zst")
+}
+
+/// A file's bytes, a `.zst` file's decoded.
+pub(crate) fn open_decoded(path: &Path) -> io::Result<Box<dyn BufRead>> {
+    decoded(File::open(path)?, is_compressed(path))
+}
+
+fn decoded(file: impl Read + 'static, compressed: bool) -> io::Result<Box<dyn BufRead>> {
+    Ok(if compressed {
+        Box::new(BufReader::new(zstd::stream::read::Decoder::new(file)?))
     } else {
-        DestinationState::Different
+        Box::new(BufReader::with_capacity(64 * 1024, file))
     })
 }
 
 /// A file's lines, stopping at the first that isn't UTF-8; a `.zst` file
 /// decoded. Reading a torn last line is fine: it fails to parse later.
 pub(crate) fn read_lines(path: &Path, limit: Option<usize>) -> io::Result<Vec<String>> {
-    let file = File::open(path)?;
-    let reader: Box<dyn BufRead> = if path
-        .file_name()
-        .is_some_and(|name| name.to_string_lossy().ends_with(".zst"))
-    {
-        Box::new(BufReader::new(zstd::stream::read::Decoder::new(file)?))
-    } else {
-        Box::new(BufReader::new(file))
-    };
-    let lines = reader.lines().map_while(Result::ok);
+    let lines = open_decoded(path)?.lines().map_while(Result::ok);
     Ok(match limit {
         Some(limit) => lines.take(limit).collect(),
         None => lines.collect(),
@@ -234,36 +406,36 @@ pub(crate) fn contained(path: &Path, roots: &[PathBuf]) -> Result<(), Materializ
 }
 
 /// Step 1: what move `move_id` will do at each destination, as things are
-/// now. A destination that differs stops it; one outside `roots` (the
-/// target store's write roots) fails it.
+/// now; one that stays as it is ([`destinations`]) has no part in it. A
+/// destination that differs stops it; one outside `roots` (the target store's
+/// write roots) fails it.
 pub(crate) fn plan_files(
     copies: &[PlannedCopy],
+    copied: &Copied,
     move_id: i32,
     roots: &[PathBuf],
 ) -> Result<Vec<PlannedFile>, MaterializeError> {
+    for copy in copies {
+        contained(&copy.dest, roots)?;
+    }
+    let found = destinations(copies, copied, false)?;
     copies
         .iter()
-        .map(|copy| {
-            contained(&copy.dest, roots)?;
-            let state = destination_state(&copy.source, &copy.dest)
-                .map_err(|error| MaterializeError::io(&copy.dest, error))?;
-            match state {
-                DestinationState::Different => Err(MaterializeError::Differs(copy.dest.clone())),
-                DestinationState::Identical => Ok(PlannedFile {
-                    path: copy.dest.clone(),
-                    source: Some(copy.source.clone()),
-                    existed: true,
-                    tmp: None,
-                    publish: None,
-                }),
-                DestinationState::Absent => Ok(PlannedFile {
-                    path: copy.dest.clone(),
-                    source: Some(copy.source.clone()),
-                    existed: false,
-                    tmp: Some(tmp_path(&copy.dest, move_id)),
-                    publish: None,
-                }),
+        .zip(found)
+        .filter_map(|(copy, found)| Some((copy, found?)))
+        .map(|(copy, Found { state, sha256 })| {
+            if state == DestinationState::Different {
+                return Err(MaterializeError::Differs(copy.dest.clone()));
             }
+            let writes = state != DestinationState::Identical;
+            Ok(PlannedFile {
+                path: copy.dest.clone(),
+                source: Some(copy.source.clone()),
+                existed: state != DestinationState::Absent,
+                replaces: sha256,
+                tmp: writes.then(|| tmp_path(&copy.dest, move_id)),
+                publish: None,
+            })
         })
         .collect()
 }
@@ -427,10 +599,10 @@ fn rename_exclusive(_from: &Path, _to: &Path) -> Option<io::Result<()>> {
     None
 }
 
-/// Step 3: put each staged file at its destination without replacing
-/// anything. Stops at a destination that appeared with other content
-/// ([`MaterializeError::Differs`]) or that resolves outside `roots`;
-/// `planned` says what was done so far.
+/// Step 3: put each staged file at its destination, replacing nothing but the
+/// earlier version it was planned over. Stops at a destination that appeared,
+/// or was written to, with other content ([`MaterializeError::Differs`]) or
+/// that resolves outside `roots`; `planned` says what was done so far.
 pub(crate) fn publish(
     planned: &mut [PlannedFile],
     roots: &[PathBuf],
@@ -453,6 +625,16 @@ fn publish_with(
             continue;
         };
         contained(&file.path, roots)?;
+        if let Some(earlier) = &file.replaces {
+            // Still the version it was planned over? One that is gone, or was
+            // brought up to date meanwhile, is dealt with below.
+            if file.path.is_file() && existing_matches(&file.path, earlier)? {
+                fs::rename(&tmp, &file.path)
+                    .map_err(|error| MaterializeError::io(&file.path, error))?;
+                file.tmp = None;
+                continue;
+            }
+        }
         let placed = match link(&tmp, &file.path) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
                 // No hard links here: the temp file itself becomes the
@@ -607,6 +789,7 @@ pub(crate) fn store_holds_message(
 
 #[cfg(test)]
 mod tests {
+    use super::super::remember::tests::settle;
     use super::*;
 
     fn write(path: &Path, text: &str) {
@@ -643,6 +826,201 @@ mod tests {
             destination_state(&source, &dest).unwrap(),
             DestinationState::Different
         );
+        // The source went on from there, or the other way round.
+        write(&source, "two\nthree\n");
+        assert_eq!(
+            destination_state(&source, &dest).unwrap(),
+            DestinationState::Earlier
+        );
+        assert_eq!(
+            destination_state(&dest, &source).unwrap(),
+            DestinationState::Different
+        );
+    }
+
+    #[test]
+    fn compressed_files_compare_by_what_they_hold() {
+        let root = tempfile::tempdir().unwrap();
+        let compressed = |name: &str, text: &str, level: i32| {
+            let path = root.path().join(name);
+            fs::write(&path, zstd::stream::encode_all(text.as_bytes(), level).unwrap()).unwrap();
+            path
+        };
+        let text = "a line that goes on for a while\n".repeat(500);
+        let whole = compressed("whole.jsonl.zst", &format!("{text}more\n"), 3);
+        let same = compressed("same.jsonl.zst", &format!("{text}more\n"), 19);
+        let start = compressed("start.jsonl.zst", &text, 3);
+        for (source, dest, state) in [
+            (&whole, &same, DestinationState::Identical),
+            (&whole, &start, DestinationState::Earlier),
+            (&start, &whole, DestinationState::Different),
+        ] {
+            assert_eq!(destination_state(source, dest).unwrap(), state);
+        }
+    }
+
+    #[test]
+    fn a_plan_remembers_what_it_compared_until_a_file_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let dest = root.path().join("dest");
+        write(&source, "one\n");
+        write(&dest, "one\n");
+        for path in [&source, &dest] {
+            settle(path);
+        }
+        let state = || remembered_state(&source, &dest).unwrap();
+        assert_eq!(state(), DestinationState::Identical);
+        assert_eq!(state(), DestinationState::Identical);
+        write(&dest, "two\n");
+        assert_eq!(state(), DestinationState::Different);
+    }
+
+    /// A session's transcript and its task list, gone on with in `a` since
+    /// they were copied to `b`; and what the move that did says of it.
+    fn went_on(root: &Path) -> (Vec<PlannedCopy>, PathBuf, Copied) {
+        let (a, b) = (root.join("a"), root.join("b"));
+        write(&b.join("x.jsonl"), "one\n");
+        write(&a.join("x.jsonl"), "one\ntwo\n");
+        write(&b.join("tasks/1.json"), r#"{"status":"pending"}"#);
+        write(&a.join("tasks/1.json"), r#"{"status":"completed"}"#);
+        let copies = [("x.jsonl", false), ("tasks/1.json", true)]
+            .map(|(name, rewritten)| PlannedCopy {
+                source: a.join(name),
+                dest: b.join(name),
+                rewritten,
+            })
+            .to_vec();
+        let copied = Copied::by(copies.iter().map(|copy| PlannedFile {
+            path: copy.dest.clone(),
+            source: Some(copy.source.clone()),
+            existed: false,
+            replaces: None,
+            tmp: None,
+            publish: Some(Published {
+                identity: "unix:1:2".to_owned(),
+                sha256: sha256_file(&copy.dest).unwrap(),
+            }),
+        }));
+        (copies, b, copied)
+    }
+
+    fn states(copies: &[PlannedCopy], copied: &Copied) -> Vec<Option<DestinationState>> {
+        let found = destinations(copies, copied, false).unwrap();
+        // What a plan says is what then happens.
+        let planned = destinations(copies, copied, true).unwrap();
+        let states = |all: Vec<Option<Found>>| -> Vec<_> {
+            all.into_iter().map(|found| found.map(|found| found.state)).collect()
+        };
+        let states = (states(found), states(planned));
+        assert_eq!(states.0, states.1);
+        states.0
+    }
+
+    #[test]
+    fn an_earlier_version_is_replaced_in_one_step_and_survives_a_rollback() {
+        let root = tempfile::tempdir().unwrap();
+        let (copies, b, copied) = went_on(root.path());
+        assert_eq!(states(&copies, &copied), [Some(DestinationState::Earlier); 2]);
+
+        let mut planned = plan_files(&copies, &copied, 8, &roots(&b)).unwrap();
+        stage(&mut planned, &roots(&b)).unwrap();
+        assert_eq!(fs::read_to_string(&copies[0].dest).unwrap(), "one\n");
+        publish(&mut planned, &roots(&b)).unwrap();
+        for copy in &copies {
+            assert_eq!(
+                fs::read_to_string(&copy.dest).unwrap(),
+                fs::read_to_string(&copy.source).unwrap()
+            );
+            assert!(!tmp_path(&copy.dest, 8).exists());
+        }
+        rollback(&planned, &none());
+        assert_eq!(fs::read_to_string(&copies[0].dest).unwrap(), "one\ntwo\n");
+        assert!(copies[1].dest.exists());
+    }
+
+    #[test]
+    fn a_file_written_to_since_it_was_planned_over_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let (copies, b, copied) = went_on(root.path());
+        let mut planned = plan_files(&copies, &copied, 8, &roots(&b)).unwrap();
+        stage(&mut planned, &roots(&b)).unwrap();
+        write(&copies[0].dest, "one\nsomeone else's\n");
+        assert!(matches!(
+            publish(&mut planned, &roots(&b)),
+            Err(MaterializeError::Differs(path)) if path == copies[0].dest
+        ));
+        rollback(&planned, &none());
+        assert_eq!(
+            fs::read_to_string(&copies[0].dest).unwrap(),
+            "one\nsomeone else's\n"
+        );
+        assert!(!tmp_path(&copies[0].dest, 8).exists());
+    }
+
+    #[test]
+    fn a_task_list_somebody_changed_since_it_was_copied_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let (copies, b, copied) = went_on(root.path());
+        let theirs = r#"{"status":"in_progress"}"#;
+        write(&copies[1].dest, theirs);
+        assert_eq!(
+            states(&copies, &copied),
+            [Some(DestinationState::Earlier), None]
+        );
+        let mut planned = plan_files(&copies, &copied, 8, &roots(&b)).unwrap();
+        stage(&mut planned, &roots(&b)).unwrap();
+        publish(&mut planned, &roots(&b)).unwrap();
+        // The session goes on there, with the list as it is.
+        assert_eq!(fs::read_to_string(&copies[0].dest).unwrap(), "one\ntwo\n");
+        assert_eq!(fs::read_to_string(&copies[1].dest).unwrap(), theirs);
+        rollback(&planned, &none());
+        assert_eq!(fs::read_to_string(&copies[1].dest).unwrap(), theirs);
+    }
+
+    #[test]
+    fn a_task_list_goes_back_over_the_one_it_was_copied_from() {
+        let root = tempfile::tempdir().unwrap();
+        let (copies, _, copied) = went_on(root.path());
+        let (a, b) = (&copies[1].source, &copies[1].dest);
+        let back = [PlannedCopy {
+            source: b.clone(),
+            dest: a.clone(),
+            rewritten: true,
+        }];
+        // It went on in `b`, and `a` still has what was copied from there.
+        fs::copy(b, a).unwrap();
+        write(b, r#"{"status":"completed"}"#);
+        assert_eq!(states(&back, &copied), [Some(DestinationState::Earlier)]);
+        // Nobody says that anything was copied.
+        assert_eq!(states(&back, &Copied::default()), [None]);
+    }
+
+    #[test]
+    fn a_task_list_cut_short_is_no_earlier_version_by_its_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let (copies, _, copied) = went_on(root.path());
+        write(&copies[1].dest, r#"{"status":"#);
+        assert_eq!(states(&copies, &copied)[1], None);
+    }
+
+    #[test]
+    fn what_guards_an_earlier_version_is_the_hash_of_the_bytes_compared() {
+        let root = tempfile::tempdir().unwrap();
+        let compress = |text: &str| zstd::stream::encode_all(text.as_bytes(), 3).unwrap();
+        let (whole, start) = ("one\ntwo\n", "one\n");
+        for (ext, whole, start) in [
+            ("jsonl", whole.as_bytes().to_vec(), start.as_bytes().to_vec()),
+            ("jsonl.zst", compress(whole), compress(start)),
+        ] {
+            let source = root.path().join(format!("whole.{ext}"));
+            let dest = root.path().join(format!("start.{ext}"));
+            fs::write(&source, whole).unwrap();
+            fs::write(&dest, start).unwrap();
+            let found = compared(&source, &dest).unwrap();
+            assert_eq!(found.state, DestinationState::Earlier);
+            assert_eq!(found.sha256, Some(sha256_file(&dest).unwrap()));
+        }
     }
 
     #[test]
@@ -654,8 +1032,9 @@ mod tests {
         let copies = vec![PlannedCopy {
             source: source.clone(),
             dest: b.join("deep/x.jsonl"),
+            rewritten: false,
         }];
-        let mut planned = plan_files(&copies, 7, &roots(&b)).unwrap();
+        let mut planned = plan_files(&copies, &Copied::default(), 7, &roots(&b)).unwrap();
         assert_eq!(planned[0].tmp, Some(b.join("deep/x.jsonl.7.codeg-tmp")));
         stage(&mut planned, &roots(&b)).unwrap();
         assert!(planned[0].tmp.as_ref().unwrap().exists());
@@ -680,9 +1059,10 @@ mod tests {
         let copies = vec![PlannedCopy {
             source: source.clone(),
             dest: dest.clone(),
+            rewritten: false,
         }];
 
-        let mut planned = plan_files(&copies, 1, &roots(&b)).unwrap();
+        let mut planned = plan_files(&copies, &Copied::default(), 1, &roots(&b)).unwrap();
         stage(&mut planned, &roots(&b)).unwrap();
         write(&dest, "line\n");
         publish(&mut planned, &roots(&b)).unwrap();
@@ -690,7 +1070,7 @@ mod tests {
         assert_eq!(planned[0].publish, None);
 
         fs::remove_file(&dest).unwrap();
-        let mut planned = plan_files(&copies, 2, &roots(&b)).unwrap();
+        let mut planned = plan_files(&copies, &Copied::default(), 2, &roots(&b)).unwrap();
         stage(&mut planned, &roots(&b)).unwrap();
         write(&dest, "someone else's\n");
         assert!(matches!(
@@ -714,9 +1094,10 @@ mod tests {
         let copies = vec![PlannedCopy {
             source,
             dest: dest.clone(),
+            rewritten: false,
         }];
         assert!(matches!(
-            plan_files(&copies, 1, &roots(&b)),
+            plan_files(&copies, &Copied::default(), 1, &roots(&b)),
             Err(MaterializeError::Differs(path)) if path == dest
         ));
     }
@@ -737,9 +1118,10 @@ mod tests {
             .map(|dest| PlannedCopy {
                 source: source.clone(),
                 dest: dest.clone(),
+                rewritten: false,
             })
             .collect();
-        let mut planned = plan_files(&copies, 3, &roots(&b)).unwrap();
+        let mut planned = plan_files(&copies, &Copied::default(), 3, &roots(&b)).unwrap();
         stage(&mut planned, &roots(&b)).unwrap();
         publish(&mut planned, &roots(&b)).unwrap();
         // Someone wrote to one after it was published.
@@ -768,7 +1150,9 @@ mod tests {
             &[PlannedCopy {
                 source,
                 dest: dest.clone(),
+                rewritten: false,
             }],
+            &Copied::default(),
             9,
             &roots(&b),
         )
@@ -804,9 +1188,10 @@ mod tests {
         let copies = vec![PlannedCopy {
             source,
             dest: dest.clone(),
+            rewritten: false,
         }];
         assert!(matches!(
-            plan_files(&copies, 1, &roots(&b)),
+            plan_files(&copies, &Copied::default(), 1, &roots(&b)),
             Err(MaterializeError::Outside(path)) if path == dest
         ));
         // A plan made before the link appeared is stopped at staging, with
@@ -815,6 +1200,7 @@ mod tests {
             path: dest.clone(),
             source: copies[0].source.clone().into(),
             existed: false,
+            replaces: None,
             tmp: Some(tmp_path(&dest, 1)),
             publish: None,
         }];
@@ -854,7 +1240,9 @@ mod tests {
             &[PlannedCopy {
                 source,
                 dest: dest.clone(),
+                rewritten: false,
             }],
+            &Copied::default(),
             4,
             &write_roots,
         )
@@ -892,7 +1280,9 @@ mod tests {
             &[PlannedCopy {
                 source: source.clone(),
                 dest: dest.clone(),
+                rewritten: false,
             }],
+            &Copied::default(),
             5,
             &write_roots,
         )
@@ -947,8 +1337,9 @@ mod tests {
         let copies = vec![PlannedCopy {
             source: source.clone(),
             dest: dest.clone(),
+            rewritten: false,
         }];
-        let mut planned = plan_files(&copies, 6, &roots(&b)).unwrap();
+        let mut planned = plan_files(&copies, &Copied::default(), 6, &roots(&b)).unwrap();
         stage(&mut planned, &roots(&b)).unwrap();
         // What the row holds when the publish starts.
         let recorded = planned.clone();
@@ -968,7 +1359,7 @@ mod tests {
         assert!(!dest.exists());
 
         // A destination that appeared meanwhile is never replaced.
-        let mut planned = plan_files(&copies, 7, &roots(&b)).unwrap();
+        let mut planned = plan_files(&copies, &Copied::default(), 7, &roots(&b)).unwrap();
         stage(&mut planned, &roots(&b)).unwrap();
         write(&dest, "someone else's\n");
         assert!(matches!(

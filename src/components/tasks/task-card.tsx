@@ -212,7 +212,8 @@ export function isLiveStatus(task: WorkTask): boolean {
 }
 
 /**
- * The italic line under a live card: what this generation is doing.
+ * The italic line under a live card: what this generation is doing, and under a
+ * to-do card whose start waits for a connection, until when.
  *
  * The compaction outranks the agent's own last milestone because it is the
  * more recent truth AND the more surprising one — a card that has sat in
@@ -227,13 +228,13 @@ export function isLiveStatus(task: WorkTask): boolean {
 export function useLiveNote(task: WorkTask, now: number): string | null {
   const t = useTranslations("Tasks")
   const locale = useLocale()
-  if (!isLiveStatus(task)) return null
   if (task.limit_wait) {
     const until = Date.parse(task.limit_wait.until ?? "")
     return Number.isNaN(until)
       ? t("limitWaitNoteUntimed")
       : t("limitWaitNote", { time: resetClock(until, now, locale) })
   }
+  if (!isLiveStatus(task)) return null
   if (task.compacting) return t("compactingNote")
   if (task.background_wait) {
     return t("backgroundWaitNote", {
@@ -376,7 +377,7 @@ export function TaskAgentMark({
   className?: string
 }) {
   const pick = task.agent_type ?? task.config?.agent_type ?? null
-  // The mark is the agent's, whichever of its accounts the pick names.
+  // The mark is the agent's, whichever of its sources the pick names.
   const agentType = pick ? agentPickKind(pick) : null
   if (!agentType) {
     return (
@@ -392,13 +393,16 @@ export function TaskAgentMark({
 }
 
 /**
- * The planned start of a to-do task. Primary-tinted rather than muted: it is
+ * The start the user planned for a to-do task; one that waits for a connection
+ * has the card's note instead. Primary-tinted rather than muted: it is
  * the one thing on a pending card that says something WILL happen, and it is
  * how a card that looks idle explains itself.
  */
 export function ScheduleChip({ task }: { task: WorkTask }) {
   const t = useTranslations("Tasks")
-  if (task.status !== "todo" || !task.scheduled_at) return null
+  if (task.status !== "todo" || !task.scheduled_at || task.limit_wait) {
+    return null
+  }
   return (
     <span
       className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-4xl bg-primary/10 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-primary"

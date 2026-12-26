@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::acp::dialect::selectors::{session_model_ids, update_option, MODEL_OPTION_ID};
-use crate::acp::dialect::{dialect_for, SelectorSource};
+use crate::acp::dialect::{dialect_for, SelectorFlag, SelectorSource};
 
 /// What a `SetMode` / `SetConfigOption` sent with a reply learned from the
 /// agent.
@@ -498,6 +498,9 @@ pub(super) async fn set_config_option_for_agent(
 /// reads it. `session_models` is its raw top-level `models`, `None` where none
 /// was captured; the standard pipeline reads it for
 /// [`session_model_list_offers`].
+///
+/// `Err`: the session doesn't run on the source it was started for
+/// ([`source_not_in_effect`]), and nothing may be sent on it.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn apply_and_emit_session_config_options(
     cx: &ConnectionTo<Agent>,
@@ -510,13 +513,14 @@ pub(super) async fn apply_and_emit_session_config_options(
     preferred_mode_id: Option<&str>,
     preferred_config_values: &BTreeMap<String, String>,
     initial_config_options: Vec<SessionConfigOption>,
-) {
+) -> Result<(), agent_client_protocol::Error> {
     // Every establishment starts from an empty ledger. `SessionState` outlives a
     // fork transition, so without this the child would inherit — and defend —
     // whatever the parent asserted, on paths that never write it back: Grok's
     // establishment, and the empty-preferences early return inside
     // `apply_preferred_session_options`. See `SessionState::asserted_config_values`.
     state.write().await.asserted_config_values.clear();
+    let dialect = dialect_for(agent_type);
     let host = ConnectionHost {
         cx,
         state,
@@ -531,17 +535,19 @@ pub(super) async fn apply_and_emit_session_config_options(
         preferred_config_values,
         initial_config_options: &initial_config_options,
     };
-    if let Some(establish) = dialect_for(agent_type).establish_selectors(&host, source) {
+    if let Some(establish) = dialect.establish_selectors(&host, source) {
         establish.await;
-        return;
+        return Ok(());
     }
+    let opened = map_session_config_options(&initial_config_options);
+    let preferences = dialect.preferences(&*state.read().await, preferred_config_values, &opened);
+    let preferred_config_values = preferences.as_ref().unwrap_or(preferred_config_values);
     // What the agent picked on its own, read before the replay below rewrites
     // any of it (see `SessionState::agent_chosen_config_values`). An option the
     // session was opened with holds the user's value already; the agent's own
     // is what a new session starts with.
     {
-        let mut chosen =
-            current_config_option_values(&map_session_config_options(&initial_config_options));
+        let mut chosen = current_config_option_values(&opened);
         let mut s = state.write().await;
         for id in &s.standard.sent_options {
             if let (Some(chosen), Some(fresh)) =
@@ -564,7 +570,13 @@ pub(super) async fn apply_and_emit_session_config_options(
         initial_config_options,
     )
     .await;
+    let settled = map_session_config_options(&updated);
+    let refusal = dialect.source_refusal(&*state.read().await, Ok(&settled));
+    if let Some(message) = refusal {
+        return Err(source_not_in_effect(agent_type, &message));
+    }
     emit_session_config_options_values(state, emitter, updated).await;
+    Ok(())
 }
 
 pub(super) async fn set_session_mode(
@@ -1017,6 +1029,7 @@ pub(super) async fn apply_preferred_session_options(
     };
     let never_replayed =
         |config_id: &str| config_option_never_replayed(agent_type, &pinned, config_id);
+    let always_sets_model = dialect_for(agent_type).selector_flag(SelectorFlag::AlwaysSetsModel);
     // When the agent's own mode selector is among the saved options, the replay
     // below restores the mode through it, and the saved legacy mode is not sent
     // as well: a row saved before the session followed that selector can hold
@@ -1077,6 +1090,7 @@ pub(super) async fn apply_preferred_session_options(
     // What went out as `configOptions` with the request that opened this
     // session, and is not set a second time (see `prepare_initial_options`).
     let sent = std::mem::take(&mut state.write().await.standard.sent_options);
+    let mut model_not_set: Option<&String> = None;
     for (config_id, value_id) in ordered {
         if never_replayed(config_id) {
             tracing::info!(target: "codeg_lib::acp::connection", 
@@ -1085,7 +1099,8 @@ pub(super) async fn apply_preferred_session_options(
             );
             continue;
         }
-        // Skip the round-trip when the agent's current value already matches.
+        // Skip the round-trip when the agent's current value already matches,
+        // unless its report can't be relied on (`SelectorFlag::AlwaysSetsModel`).
         // Note: codex-acp advertises "mode" as a config option (so the match
         // check below normally fires), but we still do NOT skip when a
         // requested config_id is absent from the advertised options — an agent
@@ -1096,7 +1111,10 @@ pub(super) async fn apply_preferred_session_options(
         let advertised = options.iter().find(|o| o.id.to_string() == *config_id);
         let already_matches =
             advertised.is_some_and(|o| config_option_already_holds(o, value_id.as_str()));
-        if already_matches {
+        let set_anyway = always_sets_model
+            && !sent.contains(config_id)
+            && advertised.is_some_and(is_model_config_option);
+        if already_matches && !set_anyway {
             continue;
         }
         // The agent had this one when it opened the session and left it out:
@@ -1140,10 +1158,17 @@ pub(super) async fn apply_preferred_session_options(
         let agent_type = state.read().await.agent_type;
         match set_session_config_option_inner(cx, session_id, agent_type, config_id.clone(), value).await {
             Ok(updated) => options = updated,
-            Err(e) => tracing::error!(target: "codeg_lib::acp::connection", 
-                "[ACP] failed to apply preferred config '{config_id}'='{value_id}' \
-                 on connect: {e}"
-            ),
+            Err(e) => {
+                tracing::error!(target: "codeg_lib::acp::connection", 
+                    "[ACP] failed to apply preferred config '{config_id}'='{value_id}' \
+                     on connect: {e}"
+                );
+                // The options may name this model all the same, but such an
+                // agent's report confirms nothing.
+                if set_anyway {
+                    model_not_set = Some(config_id);
+                }
+            }
         }
     }
 
@@ -1160,7 +1185,9 @@ pub(super) async fn apply_preferred_session_options(
     // refused once.
     state.write().await.asserted_config_values = preferred_config_values
         .iter()
-        .filter(|(config_id, value_id)| settled.get(*config_id) == Some(*value_id))
+        .filter(|(config_id, value_id)| {
+            settled.get(*config_id) == Some(*value_id) && model_not_set != Some(*config_id)
+        })
         .map(|(config_id, value_id)| (config_id.clone(), value_id.clone()))
         .collect();
 

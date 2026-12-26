@@ -11,7 +11,6 @@ use super::live::OpenCodeLiveCall;
 use super::*;
 use crate::acp::dialect::selectors::testing::FakeHost;
 use crate::acp::dialect::{dialect_for, LaunchChannel};
-use crate::acp::session_state::SessionState;
 
 fn state() -> SharedState {
     Arc::new(RwLock::new(SessionState::new(
@@ -387,6 +386,18 @@ fn turn_started_forgets_the_turns_calls_only() {
     assert!(memory.live.calls.is_empty());
     assert!(memory.frame_calls.is_empty());
     assert_eq!(memory.live.subagents.len(), 1);
+}
+
+/// The same model at another provider is the same model.
+#[test]
+fn a_model_is_named_without_its_provider() {
+    for (value, model) in [
+        ("codeg-0a1b2c3d4e/fake-1", "fake-1"),
+        ("openrouter/moonshotai/kimi-k3", "moonshotai/kimi-k3"),
+        ("fake-1", "fake-1"),
+    ] {
+        assert_eq!(OpenCode.model_name(value), model);
+    }
 }
 
 /// The 1.x refusal is the built-in agent's: a custom agent of the family is

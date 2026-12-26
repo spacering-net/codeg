@@ -6,9 +6,10 @@
     { "type": "npm", "package": "command-code", "min_node": "22.0.0" }
   ],
   "tested_version": "1.100.3",
-  "account_modes": ["preset"],
+  "account_modes": [],
   "sign_in": ["terminal"],
   "login": { "args": ["login"] },
+  "own_key": { "env": "COMMAND_CODE_API_KEY" },
   "static_caps": {
     "fork": "tip",
     "rewind": "none",
@@ -28,8 +29,7 @@
     "out_of_turn_activity": false
   },
   "settings_sections": [
-    "overview",
-    "accounts",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

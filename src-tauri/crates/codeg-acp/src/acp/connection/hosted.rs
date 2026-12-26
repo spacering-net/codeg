@@ -8,9 +8,9 @@
 //! ([`of`]); the manager asks it what an ACP connection's `SessionState` would
 //! say, since a hosted one's turns, requests, options and capabilities live
 //! in its shell. The free functions that take a `SessionState`
-//! ([`turn_in_flight`], [`turns_completed`]) answer for both. A move to
-//! another account replaces the session, and what [`Hosted`] says of it, under
-//! the same connection ([`swap`]).
+//! ([`turn_in_flight`], [`turns_completed`]) answer for both. What the
+//! connection has in common with an ACP one, a move to another account among
+//! it, is its [`SessionHost`]'s.
 //!
 //! A custom agent whose recipe launches one of these CLIs has a kind of its
 //! own and stays on ACP. A one-shot generation (`acp::one_shot`) is hosted
@@ -18,7 +18,9 @@
 //! is offered no MCP server and asked no trust question.
 
 use std::borrow::Cow;
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::ops::Deref;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use codeg_extension::hooks::Origin;
@@ -31,9 +33,10 @@ use codeg_protocol::agent::{
     UserMessageSource,
 };
 
+pub(crate) use super::session_host::{holds_session, moves_write, turn_in_flight};
+use super::session_host::{self, remember_models, Registration, Session, SessionHost};
 use super::*;
-use crate::acp::account_moves::AccountMoves;
-use crate::acp::ext_launch::LaunchExtensions;
+use crate::acp::ext_launch::{with_extension_env, LaunchExtensions};
 use crate::acp::manager::ConnectionBusy;
 use crate::acp::one_shot;
 use crate::acp::question::{redacted_outcome, QuestionAnswer, QuestionOutcome};
@@ -44,18 +47,14 @@ use crate::acp::types::{AgentOptionsSnapshot, AnswerOrigin, AnswerOutcome, Answe
 use crate::agents::history_group::{store_location, StoreLocation};
 use crate::driver::shell::{
     call_json, contract_origin, question_origin, question_specs, request_answer, selection_of,
-    HistorySource, HostError, HostLaunch, Reconnect, ReconnectError, SessionTarget, TrustPolicy,
-    ORIGINAL_SEGMENT,
+    HistorySource, HostError, HostLaunch, OpenSessionError, Reconnect, ReconnectError,
+    SessionTarget, TrustPolicy, ORIGINAL_SEGMENT,
 };
 use crate::driver::{DriverError, DriverFactory};
-use crate::drivers::runtime;
+use crate::drivers::runtime::{self, RunningCli};
 use crate::models::pet::PetPermissionSummary;
 use crate::models::ConversationSelection;
 use crate::parsers::{build_agent_parser, ParseError};
-
-pub(crate) mod swap;
-
-use self::swap::{remember_models, Moving, Session};
 
 // ---------------------------------------------------------------------------
 // The live hosted connections
@@ -64,29 +63,22 @@ use self::swap::{remember_models, Moving, Session};
 /// One connection a native driver hosts, from before its map entry exists
 /// until its thread ends.
 pub(crate) struct Hosted {
-    shell: Arc<ConnectionShell>,
-    /// What it runs on now.
-    session: Mutex<Session>,
+    pub(super) host: Arc<SessionHost>,
     declared: SessionCapabilities,
     /// The saved native session the connection was started on.
     started_on: Option<String>,
-    /// What the launch's extensions add to the process's environment, whatever
-    /// account it runs on.
-    extension_env: BTreeMap<String, String>,
-    /// Nobody watches it ([`trust_policy`]).
-    unattended: bool,
-    moving: Mutex<Moving>,
     /// The native session whose file the shell watches, once one is known.
     watched: Mutex<Option<String>>,
     /// What a write from outside Codeg still asks for, once its file is noted.
     owed: Mutex<Option<Owed>>,
-    state: Arc<RwLock<SessionState>>,
-    emitter: EventEmitter,
-    /// The connection's own ([`AgentConnection::prompt_lock`]): a prompt is
-    /// admitted, and the session restarted between turns, under it.
-    prompt_lock: Arc<tokio::sync::Mutex<()>>,
-    /// Its driver has closed, and its thread is done ([`Registration`]).
-    ended: CancellationToken,
+}
+
+impl Deref for Hosted {
+    type Target = SessionHost;
+
+    fn deref(&self) -> &SessionHost {
+        &self.host
+    }
 }
 
 /// What [`Hosted::reload_if_changed`] has left to do.
@@ -98,8 +90,6 @@ enum Owed {
     Show,
 }
 
-static HOSTED: LazyLock<Mutex<HashMap<String, Arc<Hosted>>>> = LazyLock::new(Default::default);
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -107,57 +97,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The hosted connection `connection_id`; `None` for an ACP one, and once its
 /// thread has ended.
 pub(crate) fn of(connection_id: &str) -> Option<Arc<Hosted>> {
-    lock(&HOSTED).get(connection_id).cloned()
-}
-
-/// Whether the conversation on `connection_id` is on the native session
-/// `session_id`, though another account's waits there for its next message.
-pub(crate) fn holds_session(connection_id: &str, session_id: &str) -> bool {
-    of(connection_id).is_some_and(|hosted| hosted.holds_session(session_id))
+    session_host::native(connection_id)
 }
 
 /// Whether `connection_id` was started on the saved session `session_id`,
 /// which `SessionState::external_id` names only once it is open.
 pub(crate) fn started_on(connection_id: &str, session_id: &str) -> bool {
     of(connection_id).is_some_and(|hosted| hosted.started_on.as_deref() == Some(session_id))
-}
-
-/// Whether the conversation's native session is an account move's to write
-/// ([`Hosted::opened_by_move`]), not whoever sees `session_id` start on
-/// `connection_id`.
-pub(crate) fn moves_write(connection_id: &str, session_id: &str) -> bool {
-    of(connection_id)
-        .is_some_and(|hosted| hosted.is_moving() || hosted.opened_by_move(session_id))
-}
-
-/// Keeps a connection in [`HOSTED`]; dropped after its teardown, which it
-/// tells whoever waits for it ([`Hosted::ended`]).
-struct Registration(String);
-
-impl Registration {
-    fn new(connection_id: &str, hosted: Arc<Hosted>) -> Self {
-        lock(&HOSTED).insert(connection_id.to_owned(), hosted);
-        Self(connection_id.to_owned())
-    }
-}
-
-impl Drop for Registration {
-    fn drop(&mut self) {
-        let hosted = lock(&HOSTED).remove(&self.0);
-        if let Some(hosted) = hosted {
-            hosted.ended.cancel();
-        }
-    }
-}
-
-/// Whether a turn runs on the connection of `state`, or one was admitted and
-/// is about to: `SessionState.turn_in_flight` for an ACP connection, the
-/// shell's turn status for a hosted one.
-pub(crate) fn turn_in_flight(state: &SessionState) -> bool {
-    match of(&state.connection_id) {
-        Some(hosted) => hosted.turn_in_flight(state),
-        None => state.turn_in_flight,
-    }
 }
 
 /// The status the session lists show: a hosted connection reads `Prompting`
@@ -182,42 +128,12 @@ pub(crate) fn turns_completed(state: &SessionState) -> u64 {
 }
 
 impl Hosted {
-    pub(crate) fn shell(&self) -> &Arc<ConnectionShell> {
-        &self.shell
-    }
-
     /// Whether it is on the native session `session_id`, or about to be.
     pub(crate) async fn is_on(&self, session_id: &str) -> bool {
         let open = self.state.read().await.external_id.clone();
         // Still opening it: a trust card may hold that back.
         let on = open.or_else(|| self.started_on.clone());
         on.as_deref() == Some(session_id) || self.holds_session(session_id)
-    }
-
-    /// Resolves once its driver has closed, and let the session go.
-    pub(crate) async fn ended(&self) {
-        self.ended.cancelled().await;
-    }
-
-    /// What the session runs on now: its account and credential.
-    pub(crate) fn launch(&self) -> ResolvedLaunch {
-        lock(&self.session).launch.clone()
-    }
-
-    /// See [`turn_in_flight`]. A prompt the manager admitted is in flight
-    /// before the loop starts its turn; `turns_completed` is stamped at the
-    /// admission, so once its turn settled the flag means nothing any more.
-    pub(crate) fn turn_in_flight(&self, state: &SessionState) -> bool {
-        let status = self.shell.turn_status();
-        status.open.is_some()
-            || (state.turn_in_flight && state.turns_completed == status.completed)
-    }
-
-    /// Whether the session is open: its options and capabilities are the
-    /// session's own from then on.
-    pub(crate) fn is_open(&self) -> bool {
-        self.shell
-            .read_transcript(|transcript| transcript.session().capabilities.is_some())
     }
 
     /// The session's effective capabilities; what its driver declares until
@@ -250,23 +166,6 @@ impl Hosted {
                 requests.len() - 1,
             ))
         })
-    }
-
-    pub(crate) fn has_background_work(&self, now: DateTime<Utc>) -> bool {
-        self.shell
-            .read_transcript(|transcript| transcript.has_active_background_work(now))
-    }
-
-    /// The names of the background work that still runs.
-    pub(crate) fn background_tasks(&self) -> Vec<String> {
-        if !self.has_background_work(Utc::now()) {
-            return Vec::new();
-        }
-        self.shell
-            .read_transcript(running_tasks)
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect()
     }
 
     /// The user handed the session to claude.ai/code or a phone (not a remote
@@ -409,12 +308,6 @@ impl Hosted {
         })
     }
 
-    fn options(&self) -> Vec<ConfigOption> {
-        self.shell
-            .read_transcript(|transcript| transcript.session().options.clone())
-            .unwrap_or_default()
-    }
-
     /// The option snapshot an agent probe answers with, once the session is
     /// open.
     pub(crate) fn options_snapshot(&self) -> Option<AgentOptionsSnapshot> {
@@ -475,6 +368,30 @@ impl Hosted {
             }
             tokio::time::sleep(POLL).await;
         }
+    }
+
+    /// The connection runs on another session now ([`SessionHost`]).
+    pub(super) async fn session_replaced(self: &Arc<Self>) {
+        let launch = self.launch();
+        // Both are about the other session's file.
+        *lock(&self.owed) = None;
+        *lock(&self.watched) = None;
+        if self.extension_env.is_empty() {
+            name_usage_report(&self.state, &self.emitter, &launch).await;
+        } else if runtime::installed().is_some()
+            && matches!(
+                launch.instance.kind(),
+                AgentType::ClaudeCode | AgentType::Codex
+            )
+        {
+            crate::driver::shell::bind_usage_limits(
+                &self.state,
+                &self.emitter,
+                launch.instance.kind(),
+                acp_spawn_env(&launch),
+            );
+        }
+        self.watch_native_file().await;
     }
 
     // ── Writes from outside Codeg (§16.8) ───────────────────────────────
@@ -649,7 +566,7 @@ impl Hosted {
 
 /// The background work that still runs: what it is, and when its output last
 /// grew. The agent's own turn is not listed (`turn_end_hold::running_work`).
-fn running_tasks(transcript: &Transcript) -> Vec<(String, Option<DateTime<Utc>>)> {
+pub(super) fn running_tasks(transcript: &Transcript) -> Vec<(String, Option<DateTime<Utc>>)> {
     transcript
         .items()
         .filter(|item| item.status == ItemStatus::InProgress)
@@ -897,9 +814,6 @@ pub(crate) struct HostedSpawn {
     pub delegation_injection: Option<DelegationInjection>,
     pub seed: SpawnSeed,
     pub selection: Arc<SelectionPersister>,
-    /// What moves the conversation to another account, on a usage limit too
-    /// (`acp::account_moves`).
-    pub moves: Option<Arc<AccountMoves>>,
 }
 
 /// Start a connection hosted by `factory`'s driver. As
@@ -925,7 +839,6 @@ pub(crate) async fn spawn_hosted_connection(
         delegation_injection,
         mut seed,
         selection,
-        moves,
     } = spawn;
     let agent_type = resolved.instance.kind();
     let instance = seed
@@ -951,6 +864,11 @@ pub(crate) async fn spawn_hosted_connection(
     // Every driver takes Codeg's instructions with the session.
     initial_state.ext_system_prompt_supported = true;
     let trust = trust_policy(&owner_window_label, &seed);
+    let asks_trust = if seed.moved_here {
+        TrustPolicy::Unattended
+    } else {
+        trust
+    };
     let one_shot = one_shot::is_one_shot_owner(&owner_window_label).then(one_shot::session);
     let state = Arc::new(RwLock::new(initial_state));
     emit_with_state(
@@ -993,32 +911,38 @@ pub(crate) async fn spawn_hosted_connection(
     shell.register();
     let prompt_lock = Arc::new(tokio::sync::Mutex::new(()));
     let hosted = Arc::new(Hosted {
-        shell: Arc::clone(&shell),
-        session: Mutex::new(Session {
-            launch: process.clone(),
-            segment: segment.clone(),
-            fingerprint: config_fingerprint.clone(),
-            running: None,
+        host: Arc::new(SessionHost {
+            shell: Arc::clone(&shell),
+            native: true,
+            session: Mutex::new(Session {
+                launch: process.clone(),
+                route: seed.route.take(),
+                segment: segment.clone(),
+                fingerprint: config_fingerprint.clone(),
+                running: None,
+            }),
+            open: Mutex::new(Arc::new(OpenSession::on(&instance))),
+            extension_env: match &process_env {
+                Cow::Owned(_) => launch.opened.env.clone(),
+                Cow::Borrowed(_) => BTreeMap::new(),
+            },
+            unattended: trust == TrustPolicy::Unattended,
+            moving: Mutex::default(),
+            state: Arc::clone(&state),
+            emitter: emitter.clone(),
+            prompt_lock: Arc::clone(&prompt_lock),
+            ended: CancellationToken::new(),
         }),
         declared: factory.declared(),
         started_on: session_id.clone(),
-        extension_env: match &process_env {
-            Cow::Owned(_) => launch.opened.env.clone(),
-            Cow::Borrowed(_) => BTreeMap::new(),
-        },
-        unattended: trust == TrustPolicy::Unattended,
-        moving: Mutex::default(),
         watched: Mutex::new(None),
         owed: Mutex::new(None),
-        state: Arc::clone(&state),
-        emitter: emitter.clone(),
-        prompt_lock: Arc::clone(&prompt_lock),
-        ended: CancellationToken::new(),
     });
-    let registration = Registration::new(&connection_id, Arc::clone(&hosted));
+    let registration = Registration::native(Arc::clone(&hosted));
+    hosted.tell_source();
     // A one-shot generation is over with its answer.
-    if let Some(moves) = moves.filter(|_| one_shot.is_none()) {
-        moves.relay().attach(&connection_id, shell.turns());
+    if one_shot.is_none() {
+        crate::sources::stops::attach(&connection_id, shell.turns());
     }
 
     connections.lock().await.insert(
@@ -1099,7 +1023,7 @@ pub(crate) async fn spawn_hosted_connection(
                 initial_options(agent_type, preferred_mode_id, preferred_config_values);
             host.mcp_servers = mcp_servers;
             host.instructions = instructions;
-            host.trust = trust;
+            host.trust = asks_trust;
             host.delegation = delegation_injection.clone();
             host.one_shot = one_shot;
 
@@ -1178,7 +1102,7 @@ pub(crate) async fn spawn_hosted_connection(
 /// Who answers the folder's trust questions (§6): nobody watches a run
 /// Codeg's assistants, the work board, an automation or another agent
 /// started, nor a probe of the agent's options or a one-shot generation.
-fn trust_policy(owner_window_label: &str, seed: &SpawnSeed) -> TrustPolicy {
+pub(super) fn trust_policy(owner_window_label: &str, seed: &SpawnSeed) -> TrustPolicy {
     let origin = crate::acp::ext_launch::launch_origin(owner_window_label);
     if seed.unattended
         || seed.personal_agent
@@ -1227,6 +1151,47 @@ fn process_launch(mut launch: ResolvedLaunch, env: &BTreeMap<String, String>) ->
     } = &mut launch;
     env_remove.retain(|name| !env_set.contains_key(name));
     launch
+}
+
+/// What a session under `launch` starts with when it takes the place of
+/// `host`'s, whose agent gets `runtime_env`: the launch as its process gets
+/// it, and the mark that keeps the CLI it runs from being cleaned up.
+pub(super) async fn prepare_swap(
+    host: &SessionHost,
+    launch: ResolvedLaunch,
+    runtime_env: &BTreeMap<String, String>,
+) -> (ResolvedLaunch, Option<Arc<RunningCli>>) {
+    let process_env = with_extension_env(runtime_env, &host.extension_env);
+    let process = process_launch(launch, &process_env);
+    let running = runtime::installed().map(|clis| {
+        static SWAPS: AtomicU64 = AtomicU64::new(0);
+        let nth = SWAPS.fetch_add(1, Ordering::Relaxed);
+        // The first session's copy is marked under the connection's id.
+        let key = format!("{}/{nth}", host.shell.connection_id());
+        Arc::new(clis.running(&key, &process.program))
+    });
+    if running.is_some() && process.instance.kind() == AgentType::Codex {
+        crate::acp::codex_catalog_refresh::before_launch(&process_env).await;
+    }
+    (process, running)
+}
+
+/// The session under `launch` didn't open: what that says about the CLI
+/// `running` and the account's sign-in.
+pub(super) fn swap_failed(
+    launch: &ResolvedLaunch,
+    running: Option<&RunningCli>,
+    error: &OpenSessionError,
+) {
+    let OpenSessionError::Host(error) = error else {
+        return;
+    };
+    if let Some(running) = running.filter(|_| process_went_away(error)) {
+        running.failed_to_start();
+    }
+    if is_auth_failure(error) {
+        crate::drivers::startup::report_auth_failure(&launch.instance);
+    }
 }
 
 /// Name the usage report the session's limits are shown from: the one of the

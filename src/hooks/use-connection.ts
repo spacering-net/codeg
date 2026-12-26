@@ -3,7 +3,7 @@
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react"
 import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { PromptRewindTarget } from "@/lib/api"
-import { accountArgument } from "@/contexts/acp/connection"
+import { sourceArgument } from "@/contexts/acp/connection"
 import {
   useAcpActions,
   useConnectionStore,
@@ -86,8 +86,8 @@ export interface UseConnectionReturn {
    *  not connected). Lets callers detect a connection that is mid-reconnect to a
    *  different cwd and avoid acting on the stale one. */
   connectedWorkingDir: string | null
-  /** The added account a draft's connection was asked for; absent or `null`
-   *  for the agent's default one. See `ConnectionState.agentInstance`. */
+  /** The source picked by hand a draft's connection was asked for; absent or
+   *  `null` without a pick. See `ConnectionState.agentInstance`. */
   agentInstance?: AgentInstanceId | null
   modes: SessionModeStateInfo | null
   configOptions: SessionConfigOptionInfo[] | null
@@ -375,7 +375,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
         workingDir,
         sessionId,
         conversationId,
-        ...accountArgument(agentInstance)
+        ...sourceArgument(agentInstance)
       ),
     [actions, contextKey]
   )

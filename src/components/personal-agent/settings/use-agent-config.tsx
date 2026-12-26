@@ -3,7 +3,7 @@
 /**
  * An agent picked with every option of it — an assistant's brain, or the
  * agent its work runs on — as the identity tab, the first setup and the
- * new-assistant box edit one: the agent and which of its accounts, the
+ * new-assistant box edit one: the agent and which of its sources, the
  * options it asks for (read from the agent itself), what changed from what
  * is saved, and the config to save. The editor's flow and validation; each
  * place lays it out its own way.
@@ -31,10 +31,6 @@ import {
   RequiredOptionsSection,
   useRequiredOptionsGate,
 } from "@/components/settings/required-agent-options"
-import {
-  instanceOf,
-  reconcileInstancePick,
-} from "@/components/agents/instance-picker"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import type { AgentInstanceId } from "@/lib/agent-contract"
 import { getAgentLabel } from "@/lib/custom-agents"
@@ -48,12 +44,12 @@ export type AgentConfigToSave =
 export interface AgentConfigEditor {
   agentType: AgentType | null
   pickAgent: (next: AgentType) => void
-  /** The account of `agentType` it runs on: `kind@slug`, or the bare kind
-   *  for the default one; `null` with no agent. */
-  instance: AgentInstanceId | null
-  /** Another account of the same agent: its options stay as they are. */
-  pickInstance: (next: AgentInstanceId) => void
-  /** The agent, its account or an option was changed here. */
+  /** The source of `agentType` it always runs on; `null`: picked by the
+   *  agent's rules. */
+  source: AgentInstanceId | null
+  /** Another source of the same agent: its options stay as they are. */
+  pickSource: (next: AgentInstanceId | null) => void
+  /** The agent, its source or an option was changed here. */
   touched: boolean
   /** The saved one, when it is still the agent picked. */
   saved: AssistantAgentConfig | null
@@ -107,12 +103,11 @@ export function useAgentConfig({
     stored ? selectionFromOptions(stored.agent_options) : EMPTY_SELECTION
   )
   const [touched, setTouched] = useState(false)
-  // The account picked here — another agent's default when the agent
-  // changed — or `null` for the one stored. Sent with a save only while
-  // `instanceTouched`: an edit of the options alone leaves it out, and the
-  // backend keeps the account it has.
-  const [instancePick, setInstancePick] = useState<AgentInstanceId | null>(null)
-  const [instanceTouched, setInstanceTouched] = useState(false)
+  // The source picked here; `undefined`: the one stored.
+  const [sourcePick, setSourcePick] = useState<
+    AgentInstanceId | null | undefined
+  >(undefined)
+  const [sourceTouched, setSourceTouched] = useState(false)
   // What the last save here answered, until what is stored catches up.
   const [acked, setAcked] = useState<AgentConfigAck | null>(null)
   const [pickedLabels, setPickedLabels] = useState<Record<string, string>>({})
@@ -123,13 +118,8 @@ export function useAgentConfig({
     acked && (revision ?? 0) < acked.revision ? acked.config : stored
   const saved: AssistantAgentConfig | null =
     current && current.agent_type === agentType ? current : null
-  // A pick of another agent's account is the default one.
-  const pending =
-    agentType === null ? null : reconcileInstancePick(agentType, instancePick)
-  const instance =
-    agentType === null
-      ? null
-      : instanceOf(agentType, pending ?? saved?.agent_instance)
+  const source =
+    sourcePick === undefined ? (saved?.agent_instance ?? null) : sourcePick
   const agentInfo = agents.find((a) => a.agent_type === agentType) ?? null
   const agentUnavailable =
     saved !== null &&
@@ -138,6 +128,7 @@ export function useAgentConfig({
     !(agentInfo?.enabled && agentInfo.available)
   const { gate, probe } = useRequiredOptionsGate({
     agentType,
+    source,
     selection,
     unavailable: agentUnavailable,
   })
@@ -185,9 +176,9 @@ export function useAgentConfig({
     if (next === agentType) return
     setAgentType(next)
     setTouched(true)
-    // Another agent starts on its default account: the bare kind says so.
-    setInstancePick(next)
-    setInstanceTouched(true)
+    // Another agent is picked for by its own rules.
+    setSourcePick(null)
+    setSourceTouched(true)
     setSelection(EMPTY_SELECTION)
     setPickedLabels({})
     setInvalidIds(new Set())
@@ -210,13 +201,13 @@ export function useAgentConfig({
     </OptionBlock>
   )
 
-  const pickInstance = (next: AgentInstanceId) => {
-    if (agentType === null || next === instance) return
-    setInstancePick(next)
-    setInstanceTouched(true)
+  const pickSource = (next: AgentInstanceId | null) => {
+    if (agentType === null || next === source) return
+    setSourcePick(next)
+    setSourceTouched(true)
   }
 
-  /** The agent and its options to save, the account aside. */
+  /** The agent and its options to save, the source aside. */
   const optionsToSave = (): AgentConfigToSave => {
     if (agentType === null) return { ok: false, error: ta("pickAgentFirst") }
     if (gate.kind === "ready") {
@@ -268,11 +259,14 @@ export function useAgentConfig({
 
   const toSave = (): AgentConfigToSave => {
     const result = optionsToSave()
-    if (!result.ok || !instanceTouched || instance === null) return result
-    // The account changed alone: the options as saved, on the one picked.
-    const config = result.config ?? saved
-    if (config === null) return result
-    return { ok: true, config: { ...config, agent_instance: instance } }
+    if (!result.ok) return result
+    // The source changed alone: the options as saved, on the one picked.
+    const config = result.config ?? (sourceTouched ? saved : null)
+    // Always said: a save that leaves it out leaves it to the rules.
+    return {
+      ok: true,
+      config: config && { ...config, agent_instance: source },
+    }
   }
 
   const options =
@@ -290,9 +284,9 @@ export function useAgentConfig({
   return {
     agentType,
     pickAgent,
-    instance,
-    pickInstance,
-    touched: touched || instanceTouched,
+    source,
+    pickSource,
+    touched: touched || sourceTouched,
     saved,
     options,
     missingHint: missing.length > 0 ? missingText(missing.length) : null,
@@ -305,11 +299,11 @@ export function useAgentConfig({
     toSave,
     settle: (ack) => {
       setTouched(false)
-      setInstanceTouched(false)
+      setSourceTouched(false)
       if (ack) {
-        // The answer holds the account now: later changes to it show.
+        // The answer holds the source now: later changes to it show.
         setAcked(ack)
-        setInstancePick(null)
+        setSourcePick(undefined)
       }
     },
   }

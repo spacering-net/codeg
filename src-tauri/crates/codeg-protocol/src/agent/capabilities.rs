@@ -46,7 +46,7 @@ pub struct SessionCapabilities {
     /// approval requests. Whether a request survives a restart is each
     /// request's `response_route`, not this.
     pub approval_enforcement: ApprovalEnforcement,
-    /// Read by `usage_limits` and LimitRelay: the session reports rate-limit
+    /// Read by `usage_limits`: the session reports rate-limit
     /// windows itself, so limit evidence arrives without a usage read.
     pub reports_rate_limits: bool,
     /// Read by the composer's context meter.

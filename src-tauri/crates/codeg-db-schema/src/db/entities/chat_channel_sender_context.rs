@@ -14,8 +14,8 @@ pub struct Model {
     pub auto_approve: bool,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
-    /// The instance of `current_agent_type` (`<agent_type>@<slug>`); `None`
-    /// = its default instance. See `m20261222_000001_agent_instances`.
+    /// The instance of `current_agent_type` chosen for this chat; `None` =
+    /// picked by the agent's rules when a session starts.
     pub current_agent_instance: Option<String>,
 }
 

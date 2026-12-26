@@ -1,19 +1,31 @@
-//! Moving a conversation to another instance (DESIGN §5B, §16.3, §16.8; task
-//! B5).
+//! Moving a conversation to another source, or into another session on its own.
 //!
-//! Three entry points share this module: the conversation menu's "Move to
-//! account…" (`commands::conversation_move`), rebinding the conversations of
-//! a deleted instance ([`rebind_removed_instance`]) and the usage-limit relay
-//! (§5C, `limit_relay`). They all go through the same four functions:
+//! `sources::switch` decides that a conversation moves and why; everything it
+//! does goes through these:
 //!
-//! - [`move_eligibility`]: the one eligibility rule for manual and automatic
-//!   moves.
+//! - [`move_eligibility`]: the one eligibility rule.
 //! - [`move_plan`]: how a move would go on, from the facts of now. Reads only
 //!   (stat, file headers, the provider, the CLI versions, what is at each
 //!   destination, the external-writer check).
 //! - [`plan_move`]: a pure function of the facts.
 //! - [`continue_under`]: takes the conversation's lock, re-checks eligibility
-//!   and the facts, then executes the plan.
+//!   and the facts, then executes the plan. To the source it is on it opens
+//!   the session again, on what that source is now.
+//! - [`one_level_down`]: another session on the same source, with less.
+//!
+//! # What goes along
+//!
+//! Three levels, the best that fits first ([`plan_move`]):
+//!
+//! 1. The session itself: resumed where it is (`ResumeInGroup`), or its files
+//!    copied (`Transplant`).
+//! 2. A new session that is given every message, tool call and result
+//!    (`FreshWithHistory`, for a CLI that takes them: Codex).
+//! 3. A new session with the latest of it (`FreshWithHandoff`): what fits, as
+//!    items or as text ahead of the first message.
+//!
+//! What the other source can't read (it says so to the first message) or turns
+//! out to have another version of goes one level down ([`one_level_down`]).
 //!
 //! # Execution (§5B steps 1–6)
 //!
@@ -24,41 +36,40 @@
 //!    withdrawn (cause `moved`).
 //! 3. `Transplant` only: copy the native files into B (never move them):
 //!    each is written as `*.codeg-tmp`, verified, then published without
-//!    replacing anything ([`files`]).
-//! 4. Resume under B ([`MoveRuntime::resume_under`]). A `FreshWithHandoff`
-//!    with no first message to send (a manual move, a rebind) stays `pending`
-//!    until the user's next send ([`commit_pending_handoff_on_send`], §16.8),
-//!    so moving back before that costs nothing. A fresh session commits only
-//!    once the handoff is `Accepted` **and** B's store holds the new session
+//!    replacing anything but an earlier version of itself ([`files`]).
+//! 4. Resume under B ([`MoveRuntime::resume_under`]). A new session with no
+//!    first message to send stays `pending` until the conversation's next
+//!    message ([`commit_pending_handoff_on_send`]), so moving back before that
+//!    costs nothing. One that gets a handoff commits
+//!    only once that is `Accepted` **and** B's store holds the new session
 //!    with that first message ([`MoveRuntime::confirm_in_store`]).
 //! 5. Commit in one transaction: the conversation's instance and external
-//!    id, the row, and the personal-agent segment / chat sender rows that
-//!    carry the instance for this conversation. A move by hand to another
-//!    account also ends "Stay on this account" (`instance_pinned`).
-//! 6. The first turn after a native resume is the real check:
-//!    [`first_turn_failed`].
+//!    id, why it is on that one now, the row, and the personal-agent segment /
+//!    chat sender rows that carry the instance for this conversation.
 //!
 //! Anything that fails before the commit rolls back ([`files::rollback`]):
 //! only files this move published, that weren't there before, are unchanged
 //! since and that no other committed or pending row refers to are deleted;
-//! this move's own temp files always go; nothing that existed is ever
-//! deleted or overwritten, and the database stays on A. Materializing,
+//! this move's own temp files always go; what was there before the move stays
+//! (an earlier version it brought up to date is still the same session), and
+//! the database stays on A. Materializing,
 //! committing and rolling back hold the destination store's lock. At
 //! startup [`recover_pending_moves`] rolls back every `pending` row the same
 //! way.
 //!
 //! The runtime side (the live connection, the drivers) is behind
 //! [`MoveRuntime`]; `acp::account_moves` implements it on the connection
-//! manager and installs it with [`set_move_runtime`]. Tests use
-//! [`FakeMoveRuntime`].
+//! manager. Tests use [`FakeMoveRuntime`].
 
 mod collect;
 mod eligibility;
 mod engine;
 pub mod files;
 mod handoff;
+mod history;
 mod plan;
 mod record;
+mod remember;
 pub mod runtime;
 mod store;
 
@@ -66,99 +77,88 @@ mod store;
 mod tests;
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use codeg_protocol::agent::{Failure, MoveActor, MoveError, MoveReason};
+use codeg_history::acp::types::PromptInputBlock;
+use codeg_protocol::agent::{Failure, MoveActor, MoveReason, OutReason};
 
 use crate::driver::TurnRef;
 
+pub(crate) use self::collect::codex_provider_of;
 pub use self::eligibility::{move_eligibility, ConvState, RowFacts};
 pub use self::engine::{
-    commit_pending_handoff_on_send, continue_under, first_turn_failed, fresh_under_current,
-    move_facts_and_plan, move_plan, rebind_removed_instance, recover_pending_moves,
-    start_fresh, FirstTurnVerdict, HandoffSend, MoveFactsAndPlan,
+    commit_pending_handoff_on_send, continue_under, move_plan, one_level_down,
+    recover_pending_moves, HandoffSend,
 };
 pub(crate) use self::engine::{drop_waiting_handoff, waiting_handoff};
 pub use self::files::{PlannedFile, Published};
 pub(crate) use self::handoff::{without_handoff, FOOTER as HANDOFF_FOOTER};
-pub use self::handoff::{build_handoff, estimate_tokens, HANDOFF_BUDGET_TOKENS};
+pub use self::handoff::{build_handoff, estimate_tokens};
 pub use self::plan::{history_is_codeg_transcript, plan_move, transplant_supported};
-pub(crate) use self::record::{last_boundary, set_stays_on_account, stays_on_account};
+pub(crate) use self::history::said_again;
+pub(crate) use self::record::{carried_by, last_boundary, last_left};
 #[cfg(any(test, feature = "test-utils"))]
 pub use self::runtime::{FakeMoveCall, FakeMoveRuntime, FakeState};
-pub use self::runtime::{InstanceView, LiveState, MoveRuntime, Released, ResumePlan, Resumed};
+pub use self::runtime::{
+    GoOnTurn, InstanceView, LiveState, MoveRuntime, OnModel, Released, ResumePlan, Resumed,
+};
 pub use self::store::NativeStore;
 
-/// How a move was asked for: why, by whom, and what it was offered against.
+/// How a move was asked for: why, by whom, what it was offered against, and
+/// what the conversation goes on with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MoveOpts {
     pub reason: MoveReason,
     pub actor: MoveActor,
-    /// The turn the request was made against (a usage-limit card's failed
-    /// attempt). That turn may still be running; another one is
-    /// `TurnRunning`, and a different latest turn makes the request
-    /// [`MoveError::Stale`]. `None`: no turn is expected (the menu).
+    /// The held turn that goes on there. That turn may still be open; another
+    /// one is `TurnRunning`, and a different latest turn makes the request
+    /// [`Stale`](codeg_protocol::agent::MoveError::Stale). `None`: between
+    /// turns.
     pub expected_turn: Option<TurnRef>,
-    /// The user agreed to "Stop background work and move?". An automatic
-    /// move stops it regardless and reports what it stopped.
+    /// Stop the conversation's background work and report it. Without it a
+    /// conversation that has some doesn't move.
     pub stop_background: bool,
-    /// What to send right away with a `FreshWithHandoff` (a relay's
-    /// continuation). `None`: a fresh plan waits for the next send.
-    pub first_message: Option<String>,
-    /// The failure behind a usage-limit move, recorded on the row
-    /// (`failure_code`, `window_id`, `resets_at`).
+    /// What a new session is told first, and so isn't given with the
+    /// conversation: right away, as the next attempt of `expected_turn`, or,
+    /// without one, as the next message, which it waits for. `None`: that one
+    /// isn't known yet.
+    pub first_message: Option<Vec<PromptInputBlock>>,
+    /// A new session that waits on the target already was opened on what the
+    /// target isn't any more: open another in its place.
+    pub outdated: bool,
+    /// What was the matter with the source it leaves, and the failure that
+    /// said so: kept on the row.
+    pub because: Option<OutReason>,
     pub failure: Option<Failure>,
+    /// The model it was on, and the one it is opened with.
+    pub from_model: Option<String>,
+    pub model: OnModel,
+    /// The model it goes on with, when that is another one: kept on the row.
+    pub other_model: Option<String>,
+    /// Whose connection a new session waits on when nobody has the
+    /// conversation open ([`ResumePlan::NewSession`]).
+    pub owner: Option<String>,
 }
 
 impl MoveOpts {
-    /// The conversation menu's "Move to account…".
-    pub fn manual(stop_background: bool) -> Self {
+    /// For `reason`, by whoever watches the conversation, between turns, on
+    /// the model it was on.
+    pub fn new(reason: MoveReason) -> Self {
         Self {
-            reason: MoveReason::Manual,
+            reason,
             actor: MoveActor::Interactive,
             expected_turn: None,
-            stop_background,
+            stop_background: false,
             first_message: None,
+            outdated: false,
+            because: None,
             failure: None,
+            from_model: None,
+            model: OnModel::AsItWas,
+            other_model: None,
+            owner: None,
         }
     }
-
-    /// Rebinding the conversations of a deleted instance.
-    pub fn instance_removed() -> Self {
-        Self {
-            reason: MoveReason::InstanceRemoved,
-            actor: MoveActor::Unattended,
-            expected_turn: None,
-            stop_background: true,
-            first_message: None,
-            failure: None,
-        }
-    }
-}
-
-/// Whether `reason` is a move a person asked for (the menu, the usage-limit
-/// card). The others (a relay on its own, a rebind) are automatic.
-pub fn is_manual(reason: MoveReason) -> bool {
-    matches!(reason, MoveReason::Manual | MoveReason::UsageLimitManual)
-}
-
-// ---------------------------------------------------------------------------
-// The runtime the engine drives
-// ---------------------------------------------------------------------------
-
-static RUNTIME: OnceLock<Arc<dyn MoveRuntime>> = OnceLock::new();
-
-/// Install the runtime moves drive (the manager, task W1). The first call
-/// wins (one per process).
-pub fn set_move_runtime(runtime: Arc<dyn MoveRuntime>) {
-    let _ = RUNTIME.set(runtime);
-}
-
-/// The installed runtime; moves are refused until there is one.
-pub fn move_runtime() -> Result<Arc<dyn MoveRuntime>, MoveError> {
-    RUNTIME.get().cloned().ok_or_else(|| MoveError::Failed {
-        message: "moving conversations isn't available yet".to_owned(),
-    })
 }
 
 // ---------------------------------------------------------------------------
@@ -186,6 +186,16 @@ static STORE_LOCKS: LazyLock<Mutex<HashMap<String, AsyncLock>>> =
 /// it to settle the connection, outside its calls from the engine.
 pub(crate) fn conversation_lock(conversation_id: i32) -> AsyncLock {
     lock_for(&CONVERSATION_LOCKS, &conversation_id)
+}
+
+static DECISION_LOCKS: LazyLock<Mutex<HashMap<i32, AsyncLock>>> =
+    LazyLock::new(Default::default);
+
+/// Held from looking at which source a conversation is to go on with until it
+/// is on it, so that whoever comes next finds that decided. Taken before
+/// [`conversation_lock`].
+pub(crate) fn decision_lock(conversation_id: i32) -> AsyncLock {
+    lock_for(&DECISION_LOCKS, &conversation_id)
 }
 
 /// Moves into one store are serialized: materializing, committing and

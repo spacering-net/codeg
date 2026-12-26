@@ -44,10 +44,11 @@ import {
   useFolderTabsStore,
 } from "@/stores/folder-tabs-store"
 import {
-  refreshAgentInstances,
-  resetAgentInstancesForTest,
-} from "@/components/agents/instance-picker/use-agent-instances"
-import type { InstanceSummary } from "@/lib/agent-contract"
+  testSource,
+  testSources,
+} from "@/components/agents/source-picker/test-fixtures"
+import type { KindSources } from "@/lib/agent-contract"
+import { refreshSources, resetSourcesForTest } from "@/stores/sources-store"
 
 // ── Probes ────────────────────────────────────────────────────────────────
 // AgentIcon renders once per card body → counts card re-renders. The Folder /
@@ -298,6 +299,7 @@ type FolderDialogProbe = {
 const folderDialogs = vi.hoisted(() => ({
   clone: null as FolderDialogProbe | null,
   browser: null as FolderDialogProbe | null,
+  connections: null as { folderId: number } | null,
 }))
 vi.mock("@/components/layout/clone-dialog", () => ({
   CloneDialog: (props: FolderDialogProbe) => {
@@ -319,15 +321,23 @@ vi.mock("@/components/shared/directory-browser-dialog", () => ({
   DirectoryBrowserDialog: () => null,
 }))
 
-// The agents' accounts: never read unless a test says (a list landing would
-// re-render every folder header under the render-count probes).
-const accounts = vi.hoisted(() => {
-  /** A read of the accounts that never answers. */
-  const unread = () => new Promise<InstanceSummary[]>(() => {})
-  return { unread, listAgentInstances: vi.fn(unread) }
+vi.mock("./folder-connections-dialog", () => ({
+  FolderConnectionsDialog: (props: { folderId: number }) => {
+    folderDialogs.connections = props
+    return null
+  },
+}))
+
+// The agents' sources: never read unless a test says (a list landing would
+// re-render the sidebar under the render-count probes).
+const sources = vi.hoisted(() => {
+  /** A read of the sources that never answers. */
+  const unread = () => new Promise<KindSources[]>(() => {})
+  return { unread, listSources: vi.fn(unread) }
 })
-vi.mock("@/lib/api/agent-instances", () => ({
-  listAgentInstances: accounts.listAgentInstances,
+vi.mock("@/lib/api/sources", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/sources")>()),
+  listSources: sources.listSources,
 }))
 const folderApi = vi.hoisted(() => ({
   updateFolderDefaultAgent: vi.fn(async () => ({})),
@@ -2572,19 +2582,12 @@ describe("SidebarConversationList — Recent time grouping", () => {
   })
 })
 
-describe("SidebarConversationList — a folder's default agent's account", () => {
-  const CLAUDE_DEFAULT: InstanceSummary = {
-    id: "claude_code",
-    name: "Claude Code",
-    enabled: true,
-  }
-  const CLAUDE_WORK: InstanceSummary = {
-    id: "claude_code@work",
-    name: "Work",
-    color: "#2563eb",
-    enabled: true,
-    account_mode: "separate_folder",
-  }
+describe("SidebarConversationList — a folder's agent and connections", () => {
+  const ONE = testSources("claude_code", [testSource("claude_code")])
+  const TWO = testSources("claude_code", [
+    testSource("claude_code"),
+    testSource("claude_code@work", "Work"),
+  ])
 
   function seed(over: Partial<FolderDetail>) {
     const folders = [{ ...folder(1, "Folder 1"), ...over } as FolderDetail]
@@ -2595,116 +2598,69 @@ describe("SidebarConversationList — a folder's default agent's account", () =>
     })
   }
 
-  async function openAgentMenu() {
+  async function openMenu(kinds: KindSources[]) {
+    sources.listSources.mockResolvedValue(kinds)
     render(tree())
     // Read now, and waited for.
-    await act(() => refreshAgentInstances())
+    await act(() => refreshSources())
     act(() => {
       fireEvent.click(document.querySelector('[aria-label="More options"]')!)
     })
+  }
+
+  beforeEach(() => {
+    resetSourcesForTest()
+    store.activeTabId = null
+    store.tabSpec = []
+    stableAgents.sortedTypes = ["claude_code"]
+    folderDialogs.connections = null
+  })
+
+  afterEach(() => {
+    resetSourcesForTest()
+    sources.listSources.mockImplementation(sources.unread)
+    folderApi.updateFolderDefaultAgent.mockClear()
+  })
+
+  it("sets the default agent by its kind, whatever connections it has", async () => {
+    seed({ default_agent_type: null })
+    await openMenu([TWO])
     act(() => {
       fireEvent.click(
         screen.getByRole("menuitem", { name: "Set default agent" })
       )
     })
-  }
-
-  beforeEach(() => {
-    resetAgentInstancesForTest()
-    accounts.listAgentInstances.mockClear()
-    store.activeTabId = null
-    store.tabSpec = []
-    stableAgents.sortedTypes = ["claude_code"]
-  })
-
-  afterEach(() => {
-    resetAgentInstancesForTest()
-    accounts.listAgentInstances.mockImplementation(accounts.unread)
-    folderApi.updateFolderDefaultAgent.mockClear()
-  })
-
-  it("lists an agent with one account as before, and sets it by its kind", async () => {
-    accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT])
-    seed({ default_agent_type: null })
-    await openAgentMenu()
-    expect(
-      document.querySelector('[data-folder-default-agent="claude_code"]')
-    ).toBeNull()
     act(() => {
       fireEvent.click(screen.getByRole("menuitem", { name: "Claude Code" }))
     })
-    // Another agent than the folder's: its default account, by the bare kind.
     await waitFor(() =>
       expect(folderApi.updateFolderDefaultAgent).toHaveBeenCalledWith(
         1,
-        "claude_code",
         "claude_code"
       )
     )
   })
 
-  it("offers the accounts of an agent with two in a submenu of its own, and sets the one picked", async () => {
-    accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT, CLAUDE_WORK])
-    seed({ default_agent_type: "claude_code" })
-    await openAgentMenu()
+  it("opens the folder's connections once an agent has two", async () => {
+    seed({})
+    await openMenu([TWO])
     act(() => {
-      fireEvent.click(
-        document.querySelector('[data-folder-default-agent="claude_code"]')!
-      )
+      fireEvent.click(screen.getByRole("menuitem", { name: "Connections…" }))
     })
-    const work = await waitFor(() => {
-      const item = document.querySelector<HTMLElement>(
-        '[data-folder-default-instance="claude_code@work"]'
-      )
-      expect(item).not.toBeNull()
-      return item!
-    })
-    // By name and colour, never `kind@slug`.
-    expect(work.textContent).toBe("Work")
-    act(() => {
-      fireEvent.click(work)
-    })
-    await waitFor(() =>
-      expect(folderApi.updateFolderDefaultAgent).toHaveBeenCalledWith(
-        1,
-        "claude_code",
-        "claude_code@work"
-      )
-    )
+    await waitFor(() => expect(folderDialogs.connections?.folderId).toBe(1))
   })
 
-  it("marks an account removed since as such, the default one there to pick", async () => {
-    accounts.listAgentInstances.mockResolvedValue([CLAUDE_DEFAULT])
-    seed({
-      default_agent_type: "claude_code",
-      default_agent_instance: "claude_code@gone",
-    })
-    await openAgentMenu()
-    act(() => {
-      fireEvent.click(
-        document.querySelector('[data-folder-default-agent="claude_code"]')!
-      )
-    })
-    const gone = await waitFor(() => {
-      const item = document.querySelector<HTMLElement>(
-        '[data-folder-default-instance="claude_code@gone"]'
-      )
-      expect(item).not.toBeNull()
-      return item!
-    })
-    expect(gone.textContent).toBe("Removed account")
-    expect(gone).toHaveAttribute("data-disabled")
-    act(() => {
-      fireEvent.click(
-        document.querySelector('[data-folder-default-instance="claude_code"]')!
-      )
-    })
-    await waitFor(() =>
-      expect(folderApi.updateFolderDefaultAgent).toHaveBeenCalledWith(
-        1,
-        "claude_code",
-        "claude_code"
-      )
-    )
+  it("has no connections to choose with one each", async () => {
+    seed({})
+    await openMenu([ONE])
+    expect(screen.queryByRole("menuitem", { name: "Connections…" })).toBeNull()
+  })
+
+  it("keeps a limit in reach when one connection is left", async () => {
+    seed({ source_limits: { claude_code: ["claude_code@gone"] } })
+    await openMenu([ONE])
+    expect(
+      screen.getByRole("menuitem", { name: "Connections…" })
+    ).toBeInTheDocument()
   })
 })

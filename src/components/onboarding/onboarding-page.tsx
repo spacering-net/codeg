@@ -7,9 +7,9 @@ import { Loader2 } from "lucide-react"
 
 import { useAgentSetup } from "@/components/agents/agent-guide"
 import {
+  agentReadiness,
   defaultReadyInstance,
   instanceKind,
-  instanceLabel,
   isReady,
 } from "@/components/agents/readiness-row"
 import { Button } from "@/components/ui/button"
@@ -20,6 +20,8 @@ import {
   setOnboardingStep,
 } from "@/lib/api/onboarding"
 import { toErrorMessage } from "@/lib/app-error"
+import { getAgentLabel } from "@/lib/custom-agents"
+import { useSources } from "@/stores/sources-store"
 
 import { AgentsSection } from "./agents-section"
 import { DoneSection } from "./done-section"
@@ -37,7 +39,7 @@ import { WelcomeSection } from "./welcome-section"
 export interface OnboardingPageProps {
   /** `?section=`: unlocked up to and scrolled to on open. */
   initialSection?: OnboardingStep | null
-  /** `?agent=`: the row a readiness link points at. */
+  /** `?agent=`: what a readiness link points at. */
   focusInstance?: string | null
   /** Leaves for the workspace once onboarding is finished. */
   onExit: () => void
@@ -124,14 +126,18 @@ export function OnboardingPage({
     onExit()
   }, [onExit, stopSetUpAll])
 
-  const snapshots = setup.snapshots
-  // History is per agent, not per account: each ready kind named once.
-  const readyNames = useMemo(() => {
-    const names = (snapshots ?? [])
-      .filter(isReady)
-      .map((s) => instanceLabel(instanceKind(s.instance)))
-    return [...new Set(names)]
-  }, [snapshots])
+  const { kinds } = useSources()
+  const snapshots = useMemo(
+    () => setup.snapshots && agentReadiness(setup.snapshots, kinds),
+    [setup.snapshots, kinds]
+  )
+  const readyNames = useMemo(
+    () =>
+      (snapshots ?? [])
+        .filter(isReady)
+        .map((s) => getAgentLabel(instanceKind(s.instance))),
+    [snapshots]
+  )
   const defaultAgent = useMemo(
     () => defaultReadyInstance(snapshots ?? []),
     [snapshots]
@@ -140,7 +146,7 @@ export function OnboardingPage({
   // Done's Start: into the chosen folder with a new conversation, or with
   // none, the workspace as it opens. A folder that won't open keeps the page
   // here, saying why, rather than leaving for somewhere else.
-  const defaultKind = defaultAgent ? instanceKind(defaultAgent.instance) : null
+  const defaultKind = defaultAgent?.instance ?? null
   const start = useCallback(
     async (folder: string | null) => {
       setStartError(null)
@@ -199,6 +205,7 @@ export function OnboardingPage({
           />
           <AgentsSection
             setup={setup}
+            snapshots={snapshots}
             locked={reached < stepRank("agents")}
             focusInstance={focusInstance}
             showContinue={reached === stepRank("agents")}

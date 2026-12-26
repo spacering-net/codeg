@@ -3,10 +3,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
-import type {
-  AdaptedNoticePart,
-  AdaptedSegmentBoundaryPart,
-} from "@/lib/adapters/ai-elements-adapter"
+import type { AdaptedNoticePart } from "@/lib/adapters/ai-elements-adapter"
 
 const { openInSystemBrowser, reconnect } = vi.hoisted(() => ({
   openInSystemBrowser: vi.fn<(url: string) => Promise<void>>(async () => {}),
@@ -16,10 +13,11 @@ vi.mock("@/lib/link-open", () => ({ openInSystemBrowser }))
 vi.mock("@/contexts/acp-connections-context", () => ({
   useAcpActions: () => ({ reconnect }),
 }))
-// The accounts name themselves; here none is read, so an added one keeps
+// The sources name themselves; here none is read, so an added one keeps
 // what its id says.
-vi.mock("@/lib/api/agent-instances", () => ({
-  listAgentInstances: () => new Promise(() => {}),
+vi.mock("@/lib/api/sources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/sources")>()),
+  listSources: () => new Promise(() => {}),
 }))
 vi.mock("@/lib/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/platform")>()),
@@ -40,11 +38,7 @@ import {
   OwnConnectionProvider,
   type OwnConnection,
 } from "./own-connection-context"
-import {
-  ContinuationPart,
-  NoticePart,
-  SegmentBoundaryPart,
-} from "./transcript-line-parts"
+import { ContinuationPart, NoticePart } from "./transcript-line-parts"
 
 function notice(over: Partial<AdaptedNoticePart> = {}): AdaptedNoticePart {
   return {
@@ -54,19 +48,6 @@ function notice(over: Partial<AdaptedNoticePart> = {}): AdaptedNoticePart {
     detail: null,
     code: null,
     params: null,
-    ...over,
-  }
-}
-
-function boundary(
-  over: Partial<AdaptedSegmentBoundaryPart> = {}
-): AdaptedSegmentBoundaryPart {
-  return {
-    type: "segment-boundary",
-    fromInstance: "claude_code",
-    toInstance: "codex@work",
-    method: "transplant",
-    reason: "manual",
     ...over,
   }
 }
@@ -105,48 +86,22 @@ describe("NoticePart", () => {
     expect(openInSystemBrowser).toHaveBeenCalledWith(url)
   })
 
-  it("words one of Codeg's own notices from its code and params", () => {
-    // The params as the backend sends them: instance ids.
+  it("says which one a conversation couldn't switch to, and why", () => {
+    // The params as the backend sends them: a source's id.
     renderEn(
       <NoticePart
         part={notice({
-          text: "account switched",
-          code: "account_switched",
-          params: { from: "claude_code@work", to: "claude_code" },
+          severity: "warning",
+          text: "not switched",
+          code: "not_switched",
+          params: { to: "claude_code@work", error: "it didn't start" },
         })}
       />
     )
     expect(screen.getByRole("note")).toHaveTextContent(
-      "Claude Code (work) reached its usage limit. This conversation continues on Claude Code."
+      "Couldn't switch to work, so the conversation stayed where it was: it didn't start"
     )
     expect(screen.getByRole("note").textContent).not.toContain("@")
-  })
-
-  it("words a reason it knows, and a generic one for any other", () => {
-    const { rerender } = renderEn(
-      <NoticePart
-        part={notice({
-          code: "account_not_switched",
-          params: { reason: "all_exhausted" },
-        })}
-      />
-    )
-    expect(screen.getByRole("note")).toHaveTextContent(
-      "Didn't switch accounts: every account has reached its usage limit"
-    )
-    rerender(
-      <NextIntlClientProvider locale="en" messages={enMessages}>
-        <NoticePart
-          part={notice({
-            code: "account_not_switched",
-            params: { reason: "solar_flare" },
-          })}
-        />
-      </NextIntlClientProvider>
-    )
-    expect(screen.getByRole("note")).toHaveTextContent(
-      "Didn't switch accounts: something went wrong"
-    )
   })
 
   it("shows the text as sent for a code it doesn't word", () => {
@@ -185,7 +140,7 @@ describe("a request Codeg declined", () => {
   it("says who asked, for what, and what may help", () => {
     renderEn(<NoticePart part={declined} />)
     expect(screen.getByRole("note").textContent).toBe(
-      "Codex (work) asked for something this version of Codeg doesn't support (item/newThing/request), so it was declined. Updating Codeg may help."
+      "Codex asked for something this version of Codeg doesn't support (item/newThing/request), so it was declined. Updating Codeg may help."
     )
   })
 
@@ -246,7 +201,7 @@ describe("a stop the agent didn't answer", () => {
       <NoticePart part={restarted({ instance: "codex@work" })} />
     )
     expect(screen.getByRole("note").textContent).toBe(
-      "Codex (work) didn't respond to Stop, so Codeg restarted it. The conversation can go on."
+      "Codex didn't respond to Stop, so Codeg restarted it. The conversation can go on."
     )
     rerender(
       <NextIntlClientProvider locale="en" messages={enMessages}>
@@ -267,7 +222,7 @@ describe("a stop the agent didn't answer", () => {
     )
     renderWaiting(own)
     expect(screen.getByRole("note")).toHaveTextContent(
-      "Codex (work) is still finishing this turn. Your next message goes out once it ends."
+      "Codex is still finishing this turn. Your next message goes out once it ends."
     )
     // What the connection popover says before it interrupts an agent at work.
     expect(screen.getByText(copy.reconnectInterrupts)).toBeInTheDocument()
@@ -282,62 +237,22 @@ describe("a stop the agent didn't answer", () => {
     act(() => applyFixtureEvents(7, ...completeTurnEvents("t1")))
     expect(screen.queryByRole("button")).toBeNull()
     expect(screen.queryByText(copy.reconnectInterrupts)).toBeNull()
-    expect(screen.getByRole("note")).toHaveTextContent("Codex (work)")
+    expect(screen.getByRole("note")).toHaveTextContent(/^Codex is still/)
   })
 
   it("offers nothing where the connection isn't this surface's", () => {
     renderWaiting(null)
     expect(screen.getByRole("note")).toHaveTextContent(
-      "Codex (work) is still finishing this turn."
+      "Codex is still finishing this turn."
     )
     expect(screen.queryByRole("button")).toBeNull()
-  })
-})
-
-describe("SegmentBoundaryPart", () => {
-  it("names both instances the way people call them, never as raw ids", () => {
-    renderEn(<SegmentBoundaryPart part={boundary()} />)
-    const line = screen.getByRole("separator")
-    expect(line).toHaveTextContent("Moved from Claude Code to Codex (work)")
-    expect(line.textContent).not.toContain("codex@work")
-  })
-
-  it("says why when a usage limit or a removal moved it", () => {
-    const { rerender } = renderEn(
-      <SegmentBoundaryPart part={boundary({ reason: "usage_limit_auto" })} />
-    )
-    expect(screen.getByRole("separator")).toHaveTextContent(
-      "Claude Code reached its usage limit. Continued on Codex (work)"
-    )
-    rerender(
-      <NextIntlClientProvider locale="en" messages={enMessages}>
-        <SegmentBoundaryPart part={boundary({ reason: "instance_removed" })} />
-      </NextIntlClientProvider>
-    )
-    expect(screen.getByRole("separator")).toHaveTextContent(
-      "Claude Code was removed. Continued on Codex (work)"
-    )
-  })
-
-  it("says a new session started when the account stayed the same", () => {
-    renderEn(
-      <SegmentBoundaryPart
-        part={boundary({
-          fromInstance: "codex@work",
-          method: "fresh_with_handoff",
-        })}
-      />
-    )
-    expect(screen.getByRole("separator")).toHaveTextContent(
-      "New session on Codex (work), with a summary of the conversation so far"
-    )
   })
 })
 
 describe("ContinuationPart", () => {
   it("is a divider without the text the agent was sent", () => {
     renderEn(<ContinuationPart />)
-    expect(screen.getByRole("separator")).toHaveTextContent(
+    expect(screen.getByRole("note")).toHaveTextContent(
       /^Continuing where it stopped$/
     )
   })

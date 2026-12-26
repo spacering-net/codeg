@@ -154,7 +154,8 @@ pub(super) fn load_mcp_servers_for_agent_with_env(
 ///
 /// Optional because some test paths spin up `run_connection` without a
 /// full delegation stack — those just skip injection.
-/// Injection-time lookup of which agents the user has disabled in settings.
+/// Injection-time lookup of which agents the user has disabled in settings, or
+/// that have no source to run on.
 ///
 /// `delegate_to_agent`'s advertised targets must track the live toggle: a
 /// disabled agent cannot spawn anyway (`build_session_runtime_env` rejects it
@@ -164,15 +165,16 @@ pub(super) fn load_mcp_servers_for_agent_with_env(
 /// gate for those.
 #[async_trait::async_trait]
 pub trait AgentAvailabilityLookup: Send + Sync {
-    /// Wire slugs (`AgentType::as_wire`) of the agents disabled in settings.
+    /// Wire slugs (`AgentType::as_wire`) of the agents disabled in settings,
+    /// or without a source that is turned on.
     async fn disabled_agent_wire_slugs(&self) -> Vec<String>;
 }
 
 /// [`AgentAvailabilityLookup`] over the live `AppDatabase`: `agent_setting`
-/// rows with `enabled = false`. An absent row means enabled (the settings
-/// default). A read error fails OPEN — the enum then lists everything rather
-/// than taking the whole companion injection down, and the spawn-time
-/// disabled check still enforces.
+/// rows with `enabled = false`, or whose agent has no source turned on. An
+/// absent row means enabled (the settings default). A read error fails OPEN —
+/// the enum then lists everything rather than taking the whole companion
+/// injection down, and the spawn-time disabled check still enforces.
 pub struct DbAgentAvailabilityLookup {
     pub db: Arc<crate::db::AppDatabase>,
 }
@@ -180,12 +182,30 @@ pub struct DbAgentAvailabilityLookup {
 #[async_trait::async_trait]
 impl AgentAvailabilityLookup for DbAgentAvailabilityLookup {
     async fn disabled_agent_wire_slugs(&self) -> Vec<String> {
-        match crate::db::service::agent_setting_service::list(&self.db.conn).await {
+        let conn = &self.db.conn;
+        let sources = crate::db::service::agent_instance_service::list_rows(conn, None, false)
+            .await
+            .inspect_err(|e| {
+                tracing::warn!(target: "codeg_lib::acp::connection",
+                    "[delegation] reading the agents' sources failed ({e}); \
+                     agents without one are offered this launch"
+                )
+            })
+            .ok();
+        let can_run = |agent_type: &str| {
+            sources.as_ref().is_none_or(|rows| {
+                rows.iter()
+                    .any(|row| row.enabled && row.agent_type == agent_type)
+            })
+        };
+        match crate::db::service::agent_setting_service::list(conn).await {
             Ok(rows) => rows
                 .into_iter()
-                .filter(|row| !row.enabled)
-                .filter_map(|row| serde_json::from_str::<AgentType>(&row.agent_type).ok())
-                .map(|agent_type| agent_type.as_wire().into_owned())
+                .filter_map(|row| {
+                    let agent_type = serde_json::from_str::<AgentType>(&row.agent_type).ok()?;
+                    let wire = agent_type.as_wire().into_owned();
+                    (!row.enabled || !can_run(&wire)).then_some(wire)
+                })
                 .collect(),
             Err(e) => {
                 tracing::warn!(target: "codeg_lib::acp::connection", 

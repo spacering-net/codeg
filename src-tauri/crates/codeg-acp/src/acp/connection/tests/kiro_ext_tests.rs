@@ -565,7 +565,7 @@ async fn kiro_establishment_records_the_agents_own_picks() {
                 &prefs,
                 Vec::new(),
             )
-            .await;
+            .await?;
             Ok(())
         })
         .await

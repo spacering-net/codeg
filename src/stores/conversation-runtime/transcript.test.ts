@@ -17,6 +17,7 @@ import {
   type EventEnvelope,
   type Item,
   type ItemStatus,
+  type MoveMethod,
   type StopReason,
   type TextChannel,
   type TranscriptPage,
@@ -1343,7 +1344,7 @@ describe("contract fixtures", () => {
 describe("accountLeftWith", () => {
   const move = (
     id: string,
-    method: "resume_in_group" | "transplant" | "fresh_with_handoff",
+    method: MoveMethod,
     from: string,
     to: string
   ): Item => ({
@@ -1356,7 +1357,7 @@ describe("accountLeftWith", () => {
     reason: "manual",
   })
 
-  it("is the account a session was on when another one took over", () => {
+  it("is the source a session was on when another one took over", () => {
     const t = transcriptFromSnapshot(
       {
         seq: 1,
@@ -1367,8 +1368,10 @@ describe("accountLeftWith", () => {
           toolCall("c2"),
           move("m2", "fresh_with_handoff", "codex@b", "codex@c"),
           toolCall("c3"),
-          move("m3", "resume_in_group", "codex@c", "codex@d"),
+          move("m3", "fresh_with_history", "codex@c", "codex@b"),
           toolCall("c4"),
+          move("m4", "resume_in_group", "codex@b", "codex@d"),
+          toolCall("c5"),
         ],
       },
       null
@@ -1376,9 +1379,10 @@ describe("accountLeftWith", () => {
     // The first move took the session along, so it was left on `codex@b`.
     expect(accountLeftWith(t, "c1")).toBe("codex@b")
     expect(accountLeftWith(t, "c2")).toBe("codex@b")
+    expect(accountLeftWith(t, "c3")).toBe("codex@c")
     // In the session it runs now.
-    expect(accountLeftWith(t, "c3")).toBeNull()
     expect(accountLeftWith(t, "c4")).toBeNull()
+    expect(accountLeftWith(t, "c5")).toBeNull()
     expect(accountLeftWith(t, "not loaded")).toBeNull()
   })
 })

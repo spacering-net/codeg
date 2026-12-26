@@ -72,6 +72,19 @@ vi.mock("@/hooks/use-connection", () => {
   }
 })
 
+const refreshed = vi.hoisted(() => ({
+  sources: vi.fn(),
+  conversation: vi.fn(),
+}))
+vi.mock("@/stores/sources-store", async (orig) => ({
+  ...(await orig<typeof import("@/stores/sources-store")>()),
+  refreshSources: refreshed.sources,
+}))
+vi.mock("@/stores/conversation-source-store", async (orig) => ({
+  ...(await orig<typeof import("@/stores/conversation-source-store")>()),
+  refreshConversationSource: refreshed.conversation,
+}))
+
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
 
 function renderDraft() {
@@ -108,6 +121,21 @@ describe("useConnectionLifecycle autoConnectError", () => {
       )
     })
     logged.mockRestore()
+  })
+
+  it("leaves a refusal for what it runs on to the composer, read again", async () => {
+    conn.rejection = {
+      code: "source_gone",
+      message: "gone",
+      params: { instance: "codex@work", because: "turned_off" },
+    }
+    const { result } = renderDraft()
+    await vi.waitFor(() =>
+      expect(refreshed.sources).toHaveBeenCalledWith("codex")
+    )
+    expect(result.current.autoConnectError).toBeNull()
+    // A draft has no source of its own to read.
+    expect(refreshed.conversation).not.toHaveBeenCalled()
   })
 
   it("reports why an agent quit before its session came up", () => {

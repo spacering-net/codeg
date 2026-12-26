@@ -17,8 +17,8 @@ pub enum MoveStatus {
     RolledBack,
 }
 
-/// One move of a conversation to another instance (§5B): a manual move, a
-/// rebind after an instance was deleted, or a usage-limit relay (§5C).
+/// One move of a conversation to another instance, or into another session on
+/// the one it is on: by hand, by the rules, or by the answer to a stop.
 /// Committed rows, folded by `seq`, are the conversation's segments. See
 /// `m20261222_000001_agent_instances`; goes with its conversation.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
@@ -47,11 +47,11 @@ pub struct Model {
     #[sea_orm(column_type = "Text", nullable)]
     pub to_store: Option<String>,
     /// `MoveMethod`'s wire form (`resume_in_group`, `transplant`,
-    /// `fresh_with_handoff`).
+    /// `fresh_with_history`, `fresh_with_handoff`).
     #[sea_orm(column_type = "Text")]
     pub method: String,
-    /// `MoveReason`'s wire form (`manual`, `usage_limit_auto`,
-    /// `usage_limit_manual`, `instance_removed`).
+    /// `MoveReason`'s wire form (`manual`, `switched`, `answered`, …; what
+    /// earlier builds wrote reads as one of these).
     #[sea_orm(column_type = "Text")]
     pub reason: String,
     /// `MoveActor`'s wire form (`interactive`, `unattended`).
@@ -66,12 +66,23 @@ pub struct Model {
     /// The item the move happened after.
     #[sea_orm(column_type = "Text", nullable)]
     pub anchor_item: Option<String>,
-    /// A usage-limit relay: the failure that moved it.
+    /// What was the matter with the source it left (`OutReason`'s wire form);
+    /// of a move that was rolled back, what stopped it.
     #[sea_orm(column_type = "Text", nullable)]
     pub failure_code: Option<String>,
     #[sea_orm(column_type = "Text", nullable)]
     pub window_id: Option<String>,
     pub resets_at: Option<DateTimeUtc>,
+    /// The model it was on, as the source it left calls it; and the one it
+    /// goes on with, as the other calls it, when that is another model.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub from_model: Option<String>,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub to_model: Option<String>,
+    /// How much of the conversation went along (`Carried`'s wire form:
+    /// `native`, `full`, `recent`). `None` on rows from before it was kept.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub carried: Option<String>,
     pub created_at: DateTimeUtc,
     pub committed_at: Option<DateTimeUtc>,
     pub rolled_back_at: Option<DateTimeUtc>,

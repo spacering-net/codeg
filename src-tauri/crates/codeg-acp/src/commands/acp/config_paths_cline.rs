@@ -427,7 +427,7 @@ pub(super) fn persist_cline_provider_settings_at(
         validate_cline_base_url(base_url)?;
     }
 
-    let mut root = read_json_object(providers_path).unwrap_or_else(|| serde_json::json!({}));
+    let mut root = serde_json::Value::Object(json_to_change(providers_path)?);
     let root_obj = root
         .as_object_mut()
         .ok_or_else(|| AcpError::protocol("cline providers.json root must be an object"))?;
@@ -509,8 +509,10 @@ pub(super) fn persist_cline_provider_settings_at(
         }),
     );
 
-    write_json_pretty(providers_path, &root, "cline providers.json")?;
-    persist_cline_models_catalog_at(models_path, provider, model, base_url, table)
+    // The catalogue first: one that refuses the change leaves both files as
+    // they were.
+    persist_cline_models_catalog_at(models_path, provider, model, base_url, table)?;
+    write_json_pretty(providers_path, &root, "cline providers.json")
 }
 
 /// Register the chosen model id in `models.json` so `session/new` can actually
@@ -543,7 +545,7 @@ pub(super) fn persist_cline_models_catalog_at(
         return Ok(());
     };
 
-    let mut root = read_json_object(models_path).unwrap_or_else(|| serde_json::json!({}));
+    let mut root = serde_json::Value::Object(json_to_change(models_path)?);
     let root_obj = root
         .as_object_mut()
         .ok_or_else(|| AcpError::protocol("cline models.json root must be an object"))?;

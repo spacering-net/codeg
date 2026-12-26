@@ -9,6 +9,11 @@
     <string name="push_permission_request_generic">Um agente precisa da sua permissão</string>
     <string name="push_question_request">%1$s está aguardando sua resposta</string>
     <string name="push_question_request_generic">Um agente está aguardando sua resposta</string>
+    <string name="push_stop_limit">%1$s atingiu o limite de uso. Escolha como continuar</string>
+    <string name="push_stop_balance">%1$s está sem saldo. Escolha como continuar</string>
+    <string name="push_stop_sign_in">%1$s precisa que você entre novamente</string>
+    <string name="push_stop_unusable">Não dá para usar %1$s agora. Escolha como continuar</string>
+    <string name="push_stop_generic">Uma conversa parou. Escolha como continuar</string>
     <string name="push_error">%1$s encontrou um erro</string>
     <string name="push_error_generic">Um agente encontrou um erro</string>
     <string name="push_test">As notificações push estão funcionando</string>

@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use codeg_protocol::agent::{
-    AgentInstanceId, BinaryOrigin, BinarySource, ReadinessFix, ResolvedLaunch,
+    AgentInstanceId, AuthState, BinaryOrigin, BinarySource, OwnSettings, ReadinessFix,
+    ResolvedLaunch, SourceType,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -24,9 +25,12 @@ use crate::commands::acp::{
     resolve_launch_for_instance, resolve_launchable_binary_for, resolve_npx_command_for,
     resolve_system_agent_binary_for, resolve_uvx_command,
 };
+use crate::db::entities::agent_instance;
 use crate::db::error::DbError;
 use crate::db::service::onboarding_service::{self, AgentFact, AgentPlan};
+use crate::db::service::{agent_instance_service, model_provider_service};
 use crate::db::AppDatabase;
+use crate::driver::AuthReport;
 use crate::models::agent::AgentType;
 use crate::runtime_store::{
     self, claude_adapter_binaries, login_shell_path, ClaudeChannel, Cli, CliCandidate, CliOrigin,
@@ -34,12 +38,13 @@ use crate::runtime_store::{
     InstallPhase, InstallPlan, InstallPlanRoute, InstallPrerequisite, Platform, Resolved,
     RuntimeStore, UpgradeDecision,
 };
+use crate::sources::{credential_fingerprint, own};
 use crate::web::event_bridge::EventEmitter;
 
 use super::seams::{
     shared_folders, AcpRuntime, AgentSettler, CompatView, Detected, InstallFailure,
-    LaunchResolver, MissingRuntime, NativeRuntime, SharedFolders, UpdateRun, UpdateTerminal,
-    UsedCopy,
+    LaunchResolver, MissingRuntime, NativeRuntime, SharedFolders, SourceAuth, UpdateRun,
+    UpdateTerminal, UsedCopy,
 };
 use super::settings::BinarySettings;
 use super::ReadinessError;
@@ -744,15 +749,110 @@ impl AcpRuntime for ExistingAcp {
 // The resolver (B2) and onboarding's agent pass (B13)
 // ---------------------------------------------------------------------------
 
-/// `commands::acp::resolve_launch_for_instance` on the app's database.
+/// `commands::acp::resolve_launch_for_instance` on the app's database, and
+/// what its sources say of their sign-in.
 pub struct DbLaunchResolver {
     db: AppDatabase,
     data_dir: PathBuf,
+    emitter: EventEmitter,
 }
 
 impl DbLaunchResolver {
-    pub fn new(db: AppDatabase, data_dir: PathBuf) -> Self {
-        Self { db, data_dir }
+    pub fn new(db: AppDatabase, data_dir: PathBuf, emitter: EventEmitter) -> Self {
+        Self {
+            db,
+            data_dir,
+            emitter,
+        }
+    }
+
+    /// What `kind`'s CLI is set up with by itself. Looking also puts it in the
+    /// list, the first time there is something.
+    async fn own_auth(&self, kind: AgentType, used: &UsedCopy) -> SourceAuth {
+        let looked =
+            own::settle_asking(&self.db, &self.data_dir, &self.emitter, kind, Some(used)).await;
+        let settled = match looked {
+            Ok(settled) => settled,
+            Err(error) => {
+                tracing::warn!(target: "codeg_lib::readiness::production",
+                    %kind, %error, "what the agent is set up with was not kept");
+                return SourceAuth::Probe;
+            }
+        };
+        if let Some(report) = settled.asked {
+            return SourceAuth::Known {
+                report,
+                credential: None,
+            };
+        }
+        match settled.read.settings {
+            OwnSettings::Nothing => known(AuthState::SignedOut, None),
+            OwnSettings::Key { .. } => {
+                let route = settled.read.route.unwrap_or_default();
+                match route.credential {
+                    Some(key) => {
+                        let address = route.base_url.unwrap_or_default();
+                        known(AuthState::SignedIn, Some(format!("{address} {key}")))
+                    }
+                    // No key, one a command hands out, or a login sent there.
+                    None => SourceAuth::Probe,
+                }
+            }
+            _ => SourceAuth::Probe,
+        }
+    }
+
+    async fn added_auth(&self, row: &agent_instance::Model) -> Result<SourceAuth, DbError> {
+        let conn = &self.db.conn;
+        Ok(match agent_instance_service::source_type_of(row) {
+            SourceType::Provider => {
+                let provider = match row.model_provider_id {
+                    Some(id) => model_provider_service::get_by_id(conn, id).await?,
+                    None => None,
+                };
+                let Some(provider) = provider else {
+                    return Ok(known(AuthState::SignedOut, None));
+                };
+                let key = model_provider_service::key_of(&provider);
+                let state = if provider.no_key || key.is_some() {
+                    AuthState::SignedIn
+                } else {
+                    AuthState::SignedOut
+                };
+                let runs_on = format!(
+                    "{} {} {} {}",
+                    provider.id,
+                    provider.api_url,
+                    provider.endpoints_json,
+                    key.unwrap_or_default()
+                );
+                known(state, Some(runs_on))
+            }
+            // Its provider is signed in to in the CLI, which doesn't say.
+            SourceType::BuiltIn => known(AuthState::Unknown, None),
+            SourceType::Login | SourceType::Own => {
+                let id = agent_instance_service::id_of(row)?;
+                let env = agent_instance_service::env_of(conn, &id).await?;
+                let key = catalog::own_key(id.kind())
+                    .and_then(|form| env.get(&form.env))
+                    .filter(|key| !key.trim().is_empty());
+                match key {
+                    Some(key) => known(AuthState::SignedIn, Some(key.clone())),
+                    None => SourceAuth::Probe,
+                }
+            }
+        })
+    }
+}
+
+/// `state`, told without a probe; `runs_on` names the key and where it goes.
+fn known(state: AuthState, runs_on: Option<String>) -> SourceAuth {
+    SourceAuth::Known {
+        report: AuthReport {
+            state,
+            ..AuthReport::default()
+        },
+        credential: runs_on.as_deref().map(credential_fingerprint),
     }
 }
 
@@ -776,6 +876,22 @@ impl LaunchResolver for DbLaunchResolver {
         )
         .await
         .map_err(|error| error.to_string())
+    }
+
+    async fn auth(&self, instance: &AgentInstanceId, used: &UsedCopy) -> SourceAuth {
+        if instance.is_default() {
+            return self.own_auth(instance.kind(), used).await;
+        }
+        let told = match agent_instance_service::get_row(&self.db.conn, instance).await {
+            Ok(Some(row)) => self.added_auth(&row).await,
+            Ok(None) => Ok(SourceAuth::Probe),
+            Err(error) => Err(error),
+        };
+        told.unwrap_or_else(|error| {
+            tracing::warn!(target: "codeg_lib::readiness::production",
+                %instance, %error, "what the source runs on was not read");
+            SourceAuth::Probe
+        })
     }
 }
 

@@ -76,6 +76,7 @@ use crate::acp::types::{
     SessionNotice,
 };
 use crate::acp::zcode_turn::TurnMetrics;
+use crate::agents::home_view;
 use crate::models::agent::AgentType;
 
 pub mod antigravity;
@@ -483,6 +484,9 @@ pub enum SelectorFlag {
     /// The session's flat model list offers values its model selector no longer
     /// lists (`session_model_list_offers`).
     ModelListOffersValues,
+    /// A saved model is set also when the session already reports it: until
+    /// one is set, the next turn may run on another than the one reported.
+    AlwaysSetsModel,
 }
 
 // ---------------------------------------------------------------------------
@@ -667,6 +671,11 @@ pub enum TurnFlag {
     /// A Stop is held until the agent finishes cancelling, and the next prompt
     /// waits for it (`PendingPromptCancel`).
     HoldsCancel,
+    /// A prompt is refused while a stopped one still winds down, so the next
+    /// prompt waits for that one's answer (`PendingPromptCancel`).
+    RefusesWhileStopping,
+    /// A prompt that fails (a used-up account) stays in the agent's session.
+    KeepsFailedPrompt,
     /// The turn's last few reply chunks are kept, for matching a failure read
     /// off the agent's store against what was streamed.
     KeepsReplyTail,
@@ -852,6 +861,34 @@ pub trait AcpDialect: Send + Sync {
     /// identity).
     fn never_replays_option(&self, agent: AgentType, config_id: &str) -> bool {
         false
+    }
+
+    /// The choices to replay on a session that opened with `options`, for a
+    /// launch that needs others than the `saved` ones.
+    fn preferences(
+        &self,
+        state: &SessionState,
+        saved: &BTreeMap<String, String>,
+        options: &[SessionConfigOptionInfo],
+    ) -> Option<BTreeMap<String, String>> {
+        None
+    }
+
+    /// Why a session doesn't run on what its launch says it does, as a message
+    /// for the user: `opened` is what it settled on, or why it didn't open.
+    /// `Some`: no message is sent on it.
+    fn source_refusal(
+        &self,
+        state: &SessionState,
+        opened: Result<&[SessionConfigOptionInfo], &agent_client_protocol::Error>,
+    ) -> Option<String> {
+        None
+    }
+
+    /// What names the model in a `value` of the agent's model option: the same
+    /// for the same model on each of its sources.
+    fn model_name<'a>(&self, value: &'a str) -> &'a str {
+        value
     }
 
     /// Establish the session's selectors this agent's way, emitting them
@@ -1190,6 +1227,18 @@ impl std::fmt::Debug for dyn AcpDialect + '_ {
 pub struct Generic;
 
 impl AcpDialect for Generic {}
+
+/// Point the agent's home variable at the view its launch runs in
+/// ([`home_view`]), when it runs in one: what [`AcpDialect::launch_env`] does
+/// for the kinds that have views and find their folder by a variable.
+fn run_in_view(launch: &Launch<'_>, home_var: &str, env: &mut Vec<(String, String)>) -> bool {
+    let Some(view) = home_view::of_launch(launch.runtime_env) else {
+        return false;
+    };
+    env.retain(|(name, _)| name != home_var && name != home_view::LAUNCH_KEY);
+    env.push((home_var.to_string(), view.to_string()));
+    true
+}
 
 /// The dialect `agent_type` speaks: its own kind's for a built-in, its launch
 /// command's family's for a custom agent, [`Generic`] for the kinds that no
@@ -1610,6 +1659,11 @@ mod tests {
             preferred_config_values: &prefs,
             initial_config_options: &[],
         };
+        assert!(d.preferences(&state, &prefs, &[]).is_none());
+        assert!(d.source_refusal(&state, Ok(&[])).is_none());
+        let refused = agent_client_protocol::Error::internal_error();
+        assert!(d.source_refusal(&state, Err(&refused)).is_none());
+        assert_eq!(d.model_name("some/model"), "some/model");
         assert!(d.establish_selectors(&host, source).is_none());
         assert!(d.set_config_option(&host, "s1", "model", "fast").is_none());
         assert!(d
@@ -1623,6 +1677,7 @@ mod tests {
             SelectorFlag::NoModeReplayAfterGate,
             SelectorFlag::ModeAlsoViaSetMode,
             SelectorFlag::ModelListOffersValues,
+            SelectorFlag::AlwaysSetsModel,
         ] {
             assert!(!d.selector_flag(flag), "{flag:?}");
         }
@@ -1735,6 +1790,8 @@ mod tests {
             TurnFlag::ResendsWhenBusy,
             TurnFlag::StopLeavesTail,
             TurnFlag::HoldsCancel,
+            TurnFlag::RefusesWhileStopping,
+            TurnFlag::KeepsFailedPrompt,
             TurnFlag::KeepsReplyTail,
             TurnFlag::TracksLastReplyChunk,
             TurnFlag::ReadsTurnFailure,

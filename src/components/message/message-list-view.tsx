@@ -76,15 +76,7 @@ import { UserImageAttachments } from "./user-image-attachments"
 import { AgentPlanOverlay } from "@/components/chat/agent-plan-overlay"
 import { SubAgentOverlay } from "@/components/chat/sub-agent-overlay"
 import { CutOffTurn } from "@/components/chat/cut-off-turn"
-import {
-  LimitCard,
-  limitedTurnOf,
-  type LimitCardProps,
-} from "@/components/chat/limit-card"
-import { movedByHand } from "@/components/chat/move-accounts"
-import { RelayStatusLine } from "@/components/chat/relay-notice"
 import { SessionViewerHost } from "@/components/message/session-viewer-host"
-import { CardedFailureProvider } from "@/components/usage-limits/limit-reset-hint"
 import {
   ExtensionSurfaceVisibleProvider,
   ExtensionTimelineItems,
@@ -307,12 +299,11 @@ interface MessageListViewProps {
    */
   liveRuns?: LiveRunsSource | null
   /**
-   * Offer to go on with another account under a turn that ended on a usage
-   * limit. Set it where the person drives the conversation; a read-only
-   * transcript leaves it unset, and a conversation that runs unattended
-   * never shows it (`movedByHand`).
+   * The conversation is stopped by what it runs on, which a card over the
+   * composer tells: its turn, open until that is settled, isn't shown as
+   * working.
    */
-  offerLimitSwitch?: boolean
+  stopped?: boolean
   /**
    * Offer, under the last turn, to go on with one that Codeg's closing cut
    * off (`useContinueCutOff`, which says when). Left unset where the person
@@ -426,16 +417,9 @@ export type ThreadRenderItem =
       conversationId: number
     }
   | {
-      // The offer to go on with another account, under a last turn that ended
-      // on a usage limit. Like the extensions' block it is appended after the
-      // thread's flags are computed: never a turn, never the tail.
-      key: string
-      kind: "limit-card"
-      card: LimitCardProps
-    }
-  | {
-      // The offer to go on with a last turn that Codeg's closing cut off;
-      // appended the same way.
+      // The offer to go on with a last turn that Codeg's closing cut off.
+      // Like the extensions' block it is appended after the thread's flags
+      // are computed: never a turn, never the tail.
       key: string
       kind: "cut-off-turn"
       onContinue: () => void
@@ -1880,7 +1864,7 @@ export function MessageListView({
   onForkFromTurn,
   onEditUserTurn,
   liveRuns = null,
-  offerLimitSwitch = false,
+  stopped = false,
   onContinueCutOff = null,
 }: MessageListViewProps) {
   const t = useTranslations("Folder.chat.messageList")
@@ -2246,70 +2230,20 @@ export function MessageListView({
     loadedTurns,
     lastAssistantRunning,
   } = threadState
-  // The account the conversation runs on: the session's word, else its row's.
-  const account =
-    session?.transcript?.session.instance ??
-    detail?.summary.agent_instance ??
-    agentType
-  const relayMoving = session?.transcript?.session.relay?.state === "moving"
-  const openRequestCount = session?.transcript?.openRequests.length ?? 0
   // A message on its way; one that never went out waits for nothing.
   const awaitingSend =
     session?.optimisticTurns.some(
       (turn) => !session.unsentOptimisticIds?.includes(turn.id)
     ) ?? false
-  // Whose conversation it is isn't known while its row is still being read.
-  const switchable =
-    offerLimitSwitch &&
-    (detail !== null
-      ? movedByHand(detail.summary.kind)
-      : session?.detailLoading !== true)
   const transcript = session?.transcript ?? null
-  const limitedTurn = useMemo(
-    () => (switchable ? limitedTurnOf(transcript, awaitingSend) : null),
-    [switchable, transcript, awaitingSend]
-  )
-  const savedConversationId = turnAgent.conversationId
-  const limitCard = useMemo<ThreadRenderItem | null>(
-    () =>
-      limitedTurn && savedConversationId !== null
-        ? {
-            key: "limit-card",
-            kind: "limit-card",
-            card: {
-              conversationId: savedConversationId,
-              agentType,
-              account,
-              turn: limitedTurn,
-              relaying: relayMoving,
-              revision: openRequestCount,
-            },
-          }
-        : null,
-    [
-      limitedTurn,
-      savedConversationId,
-      agentType,
-      account,
-      relayMoving,
-      openRequestCount,
-    ]
-  )
-  // The failure whose reset the card says, so its own line leaves it out.
-  const transcriptTurns = transcript?.turns
-  const cardedFailure =
-    limitCard && limitedTurn?.resetsAt
-      ? (transcriptTurns?.[transcriptTurns.length - 1]?.failure?.message ??
-        null)
-      : null
-  // Gone while a message is on its way, as the card is.
-  const continueCutOff = awaitingSend ? null : onContinueCutOff
-  // What the virtualized thread draws: the thread, then the usage-limit card
-  // of its last turn or the offer to go on with it, then — while extensions
-  // are on, for a saved conversation with something in it — the extensions'
-  // timeline items (an empty thread shows them under its empty state,
-  // `renderedEmptyState`). Everything else (tail, navigation, checks, jumps)
-  // reads `threadItems`, whose indexes this leaves as they are.
+  // Gone while a message is on its way. A stopped one goes on from its card.
+  const continueCutOff = awaitingSend || stopped ? null : onContinueCutOff
+  // What the virtualized thread draws: the thread, then the offer to go on
+  // with its last turn, then — while extensions are on, for a saved
+  // conversation with something in it — the extensions' timeline items (an
+  // empty thread shows them under its empty state, `renderedEmptyState`).
+  // Everything else (tail, navigation, checks, jumps) reads `threadItems`,
+  // whose indexes this leaves as they are.
   const extensionsShown = useExtensionUiEnabled()
   const extensionTimelineId =
     dbConversationId ?? (conversationId > 0 ? conversationId : null)
@@ -2322,7 +2256,6 @@ export function MessageListView({
   const renderedThreadItems = useMemo<ThreadRenderItem[]>(() => {
     if (threadItems.length === 0) return threadItems
     const appended: ThreadRenderItem[] = []
-    if (limitCard) appended.push(limitCard)
     if (continueCutOff) {
       appended.push({
         key: "cut-off-turn",
@@ -2338,13 +2271,7 @@ export function MessageListView({
       })
     }
     return appended.length > 0 ? [...threadItems, ...appended] : threadItems
-  }, [
-    limitCard,
-    continueCutOff,
-    extensionTimelineShown,
-    extensionTimelineId,
-    threadItems,
-  ])
+  }, [continueCutOff, extensionTimelineShown, extensionTimelineId, threadItems])
 
   // See `ReplyFoldState`. Derived during render rather than in an effect so a
   // send and the fold it causes land in the same commit — an effect would paint
@@ -2477,8 +2404,6 @@ export function MessageListView({
           )
         case "extension-timeline":
           return <ExtensionTimelineItems conversationId={item.conversationId} />
-        case "limit-card":
-          return <LimitCard {...item.card} />
         case "cut-off-turn":
           return <CutOffTurn onContinue={item.onContinue} />
         default:
@@ -2900,7 +2825,8 @@ export function MessageListView({
       delegationBindings,
     ]
   )
-  const activityShown = turnLive || liveRunList.count > 0
+  const working = turnLive && !stopped
+  const activityShown = working || liveRunList.count > 0
   // Slides in over the composer as a turn starts or work starts running past
   // one, so the transcript above eases up instead of jumping. Goes at once
   // when neither is left, in the same commit the composer turns idle: a slide
@@ -2910,22 +2836,15 @@ export function MessageListView({
   // what runs is the connection's, not the transcript's, and its stop must not
   // wait on the history loading.
   const activityRow = (
-    <>
-      {/* Moving to another account, or waiting for a limit to reset: the
-          connection's state, so a history transcript has none. */}
-      {transcript !== null && transcript.connectionId !== null ? (
-        <RelayStatusLine session={transcript.session} account={account} />
-      ) : null}
-      <SlideSlot className="shrink-0" show={activityShown} closeAtOnce>
-        <LiveActivityBar
-          turn={turnLive ? liveView : null}
-          runs={liveRunList}
-          onStopAsyncTask={liveRuns?.onStopAsyncTask}
-          agentName={liveRuns?.agentName}
-          paused={!surfaceVisible}
-        />
-      </SlideSlot>
-    </>
+    <SlideSlot className="shrink-0" show={activityShown} closeAtOnce>
+      <LiveActivityBar
+        turn={working ? liveView : null}
+        runs={liveRunList}
+        onStopAsyncTask={liveRuns?.onStopAsyncTask}
+        agentName={liveRuns?.agentName}
+        paused={!surfaceVisible}
+      />
+    </SlideSlot>
   )
 
   const hasRenderableContent = threadItems.length > 0
@@ -3113,13 +3032,11 @@ export function MessageListView({
           >
             <RunningBackgroundAgentsProvider value={runningBackgroundAgents}>
               <TurnAgentProvider value={turnAgent}>
-                <CardedFailureProvider value={cardedFailure}>
-                  <KnownInvocationsProvider value={knownInvocations}>
-                    <ExtensionSurfaceVisibleProvider visible={surfaceVisible}>
-                      {thread}
-                    </ExtensionSurfaceVisibleProvider>
-                  </KnownInvocationsProvider>
-                </CardedFailureProvider>
+                <KnownInvocationsProvider value={knownInvocations}>
+                  <ExtensionSurfaceVisibleProvider visible={surfaceVisible}>
+                    {thread}
+                  </ExtensionSurfaceVisibleProvider>
+                </KnownInvocationsProvider>
               </TurnAgentProvider>
             </RunningBackgroundAgentsProvider>
           </MessageChecksProvider>

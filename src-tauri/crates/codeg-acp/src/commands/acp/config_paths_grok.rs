@@ -16,18 +16,14 @@ pub(super) fn load_grok_config_toml_raw(env: &BTreeMap<String, String>) -> Optio
 }
 
 /// Read `~/.grok/config.toml` for use as the base of a structured merge. A
-/// missing file yields an empty base (the merge then creates it), but any OTHER
-/// read error is propagated rather than collapsed to `""` — collapsing would let
-/// a transient failure clobber the user's real config with a 2-key file.
+/// missing file yields an empty base (the merge then creates it); one that
+/// can't be read or isn't TOML refuses the save.
 pub(super) fn read_grok_config_or_empty(env: &BTreeMap<String, String>) -> Result<String, AcpError> {
     let path = native_path_for_write(AgentType::Grok, grok_config_toml_path(env))?;
-    match fs::read_to_string(&path) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(AcpError::protocol(format!(
-            "read grok config.toml failed: {e}"
-        ))),
-    }
+    let text = text_to_change(&path)?;
+    text.parse::<toml_edit::Document>()
+        .map_err(|e| not_changed(&path, "valid TOML", toml_place(&text, e.span())))?;
+    Ok(text)
 }
 
 /// Persist the Grok settings panel's edited `~/.grok/config.toml` back to disk.
@@ -39,8 +35,10 @@ pub(super) fn persist_grok_native_config_files(
     grok_config_toml: Option<&str>,
 ) -> Result<(), AcpError> {
     if let Some(raw_toml) = grok_config_toml {
-        toml::from_str::<toml::Table>(raw_toml)
-            .map_err(|e| AcpError::protocol(format!("invalid grok config.toml: {e}")))?;
+        toml::from_str::<toml::Table>(raw_toml).map_err(|e| {
+            let fault = toml_fault(raw_toml, e.span(), e.message());
+            AcpError::protocol(format!("invalid grok config.toml: {fault}"))
+        })?;
         let path = native_path_for_write(AgentType::Grok, grok_config_toml_path(env))?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -220,9 +218,10 @@ pub(super) fn apply_grok_structured_config(
     base_toml: &str,
     settings: &GrokStructuredConfig,
 ) -> Result<String, AcpError> {
-    let mut doc = base_toml
-        .parse::<toml_edit::Document>()
-        .map_err(|e| AcpError::protocol(format!("invalid grok config.toml: {e}")))?;
+    let mut doc = base_toml.parse::<toml_edit::Document>().map_err(|e| {
+        let fault = toml_fault(base_toml, e.span(), e.message());
+        AcpError::protocol(format!("invalid grok config.toml: {fault}"))
+    })?;
     set_or_remove_grok_key(
         &mut doc,
         "ui",

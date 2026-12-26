@@ -224,14 +224,14 @@ pub struct PersonalAgentInfo {
     /// before there was a primary to copy one from (it can be @-mentioned,
     /// not talked to).
     pub agent_type: Option<AgentType>,
-    /// The instance of `agent_type` the brain runs on (`agent_type` itself
-    /// unless an added one was picked); `None` with no brain.
+    /// The source of `agent_type` fixed for the brain, `agent_type` itself for
+    /// the agent's own settings; `null` = by the rules (and with no brain).
     pub agent_instance: Option<AgentInstanceId>,
     pub agent_options: Option<AgentDelegationDefaults>,
     pub label_snapshot: Option<AssistantLabelSnapshot>,
-    /// The agent its work runs on, with every option picked (its instance in
-    /// `agent_instance`, absent for the default one); `None` when
-    /// what is stored names no agent codeg knows.
+    /// The agent its work runs on, with every option picked (the source fixed
+    /// for it in `agent_instance`, `null` = by the rules); `None` when what is
+    /// stored names no agent codeg knows.
     pub work: Option<AssistantAgentConfig>,
     /// What every session its work runs in is told first; "" for none.
     pub work_instructions: String,
@@ -378,7 +378,8 @@ pub struct SegmentInfo {
     pub id: i32,
     pub seq: i32,
     pub agent_type: AgentType,
-    /// The instance of `agent_type` the segment ran on.
+    /// The source the segment ran on, `agent_type` itself for the agent's own
+    /// settings.
     pub agent_instance: AgentInstanceId,
     /// The agent's display name and option labels when the segment started.
     pub label_snapshot: AssistantLabelSnapshot,

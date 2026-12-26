@@ -43,6 +43,7 @@ pub mod readiness;
 pub mod request;
 pub mod session;
 pub mod snapshot;
+pub mod source;
 pub mod trust;
 
 pub use capabilities::*;
@@ -59,4 +60,5 @@ pub use readiness::*;
 pub use request::*;
 pub use session::*;
 pub use snapshot::*;
+pub use source::*;
 pub use trust::*;

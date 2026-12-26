@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl"
 import { CheckCircle2, Loader2, XCircle } from "lucide-react"
 
 import { AgentIcon } from "@/components/agent-icon"
-import { instanceKind, instanceLabel } from "@/components/agents/readiness-row"
+import { instanceKind } from "@/components/agents/readiness-row"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -23,6 +23,7 @@ import {
 } from "@/lib/agent-contract"
 import { chooseAgentBinary } from "@/lib/api/agent-readiness"
 import { toErrorMessage } from "@/lib/app-error"
+import { getAgentLabel } from "@/lib/custom-agents"
 
 import { BinaryPathInput } from "./binary-path-input"
 import type { InstallT } from "./install-labels"
@@ -56,8 +57,8 @@ export function ChooseBinaryDialog({
   onSnapshot,
 }: ChooseBinaryDialogProps) {
   const t = useTranslations("AgentInstall")
-  const agent = instanceLabel(instance)
   const kind = instanceKind(instance)
+  const agent = getAgentLabel(kind)
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">

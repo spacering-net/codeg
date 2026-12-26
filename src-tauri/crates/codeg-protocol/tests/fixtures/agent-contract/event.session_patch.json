@@ -12,11 +12,7 @@
     "context_usage": { "used": 51200, "size": 200000 },
     "credential_binding": "claude:9c1e",
     "instance": "claude_code@work",
-    "relay": {
-      "state": "moving",
-      "to": "claude_code@backup",
-      "reason": "usage_limit_auto"
-    },
+    "picked": { "type": "rule", "rule": "most_left" },
     "retry": null,
     "prompt_suggestion": "run the tests again",
     "remote_control": { "session_url": "https://claude.ai/code/abc" },

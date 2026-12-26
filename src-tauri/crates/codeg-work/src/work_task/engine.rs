@@ -21,8 +21,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use codeg_acp::driver::shell::shell_of;
-use codeg_protocol::agent::AgentInstanceId;
+use async_trait::async_trait;
+use codeg_acp::sources::before::before_open;
+use codeg_acp::sources::picker::{PickFor, PickRequest};
+use codeg_acp::sources::start::{self, Start};
+use codeg_acp::sources::stops::{self, StopOwners};
+use codeg_protocol::agent::{AgentInstanceId, Picked, StopOwner};
 use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{oneshot, Mutex, Notify};
@@ -50,7 +54,10 @@ use crate::db::entities::conversation::{self, ConversationStatus};
 use crate::db::entities::work_task::WorkTaskStatus;
 use crate::db::entities::{folder, folder_command};
 use crate::db::service::work_task_service::DeliveryRecord;
-use crate::db::service::{conversation_service, work_task_service};
+use crate::db::service::{
+    conversation_service, conversation_source_service, conversation_stop_service,
+    work_task_service,
+};
 use crate::db::AppDatabase;
 use crate::forge::deliver::{
     adopt_pull_request, issues_pull_request_body, local_pull_request_body, pull_request_body,
@@ -63,9 +70,9 @@ use crate::forge::{
 };
 use crate::logging::throttle::{LagLogThrottle, LAG_LOG_WINDOW};
 use crate::models::{
-    AgentType, FollowUpIntent, WorkTaskConfig, WorkTaskExtSource, WorkTaskFolderSettings,
-    WorkTaskInfo, WorkTaskLimitWait, WorkTaskMergeOp, WorkTaskMergeState, WorkTaskPreflight,
-    WorkTaskQueuedMerge, DELIVERABLE_REPORT, STAGE_PROMPT_ALL,
+    AgentPick, AgentType, FollowUpIntent, WorkTaskConfig, WorkTaskExtSource,
+    WorkTaskFolderSettings, WorkTaskInfo, WorkTaskLimitWait, WorkTaskMergeOp, WorkTaskMergeState,
+    WorkTaskPreflight, WorkTaskQueuedMerge, DELIVERABLE_REPORT, STAGE_PROMPT_ALL,
 };
 use crate::web::event_bridge::{
     emit_event, EventEmitter, WorkTaskChange, WORK_TASK_CHANGED_EVENT,
@@ -1259,6 +1266,12 @@ impl TaskEngine {
         // the row still carries it).
         self.kill_setup_child(task_id, run_seq).await;
         self.abort_compaction(task_id, run_seq).await;
+        // Its wait for its connection too, before the lock: going on takes it.
+        if let Ok(task) = work_task_service::get_model(&self.db.conn, task_id).await {
+            if let Some(conversation) = task.conversation_id.filter(|_| task.run_seq == run_seq) {
+                stops::moved_on(conversation).await;
+            }
+        }
 
         // Serialize the teardown with a possibly in-flight launch: the launch
         // holds the task lock across spawn → prompt, and its status gates
@@ -1527,7 +1540,11 @@ impl TaskEngine {
             // `preparing`, and a cancel still has a kill slot to write to.
             engine.release_setup_slot(task_id, launched_seq.get()).await;
             engine.release_launch_slot(task_id, token).await;
-            if errored {
+            let postponed = matches!(
+                work_task_service::get_model(&engine.db.conn, task_id).await,
+                Ok(task) if task.status == WorkTaskStatus::Todo
+            );
+            if errored || postponed {
                 // A slot may have opened up (or this task left the queue) —
                 // keep draining.
                 engine.pump_folder(folder_id).await;
@@ -1536,6 +1553,42 @@ impl TaskEngine {
     }
 
     // ── launch ──────────────────────────────────────────────────────────────
+
+    /// The source a new conversation of `task` starts on. `None`: every one it
+    /// may use is used up, and the task is back on the board, planned for when
+    /// one is back. A round someone asked for by hand (a send-back, a merge)
+    /// says so instead.
+    async fn source_for(
+        &self,
+        task: &crate::db::entities::work_task::Model,
+        pick: &AgentPick,
+        mode: &LaunchMode,
+    ) -> Result<Option<Picked>, String> {
+        let request = PickRequest {
+            kind: pick.agent,
+            folder_id: Some(task.folder_id),
+            for_whom: PickFor::Background,
+            fixed: pick.fixed.as_ref(),
+        };
+        let (at, why) = match start::start(&self.db, &self.data_dir, request).await {
+            Start::On(picked) => return Ok(Some(picked)),
+            Start::Not { why } => return Err(why),
+            Start::Later { at, why } => (at, why),
+        };
+        if !matches!(mode, LaunchMode::Fresh | LaunchMode::Retry) {
+            return Err(why);
+        }
+        tracing::info!(target: "codeg_lib::work_task::engine",
+            "[work_task] task {} waits until {at}: {why}", task.id);
+        let conn = &self.db.conn;
+        if work_task_service::postpone_start(conn, task.id, task.run_seq, at, &why)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            self.emit_upsert(task.id);
+        }
+        Ok(None)
+    }
 
     /// `dispatched` is fired once the generation is LIVE — the agent answered,
     /// the conversation is bound and the row carries both coordinates — which
@@ -1589,14 +1642,49 @@ impl TaskEngine {
         let agent_str = agent_str.ok_or_else(|| {
             "no agent configured: set a task agent or a folder default".to_string()
         })?;
-        let instance = parse_task_agent(&agent_str)?;
-        let agent_type = instance.kind();
+        let pick = parse_task_agent(&agent_str)?;
+        let agent_type = pick.agent;
 
         // Cheap validation before any side effects; the full prompt is composed
         // after the spawn, once we know whether the session actually resumed.
         if matches!(mode, LaunchMode::Fresh) && cfg.prompt_blocks.is_empty() {
             return Err("prompt is empty".to_string());
         }
+
+        // Resume the previous session for retry/return/merge when we have one
+        // — only when it runs the task's agent: a legacy task whose agent was
+        // changed while bound keeps its launch mode but starts a new
+        // conversation (the `resumed = false` fallback composes the full
+        // prompt), leaving the old one intact.
+        let mut previous_conversation = match mode {
+            LaunchMode::Fresh => None,
+            LaunchMode::Retry | LaunchMode::Return { .. } | LaunchMode::Merge { .. } => {
+                match task.conversation_id {
+                    // A conversation the user deleted is not one to continue:
+                    // whatever the run added would land in a row no surface
+                    // shows any more. The run takes a new conversation instead,
+                    // with the full prompt (the `resumed = false` fallback).
+                    Some(conv_id) => conversation::Entity::find_by_id(conv_id)
+                        .one(&self.db.conn)
+                        .await
+                        .ok()
+                        .flatten()
+                        .filter(|c| c.deleted_at.is_none()),
+                    None => None,
+                }
+            }
+        };
+        // Before any setup: a task that has to wait goes back to the board
+        // with nothing made for it.
+        let continued = continued_instance(agent_type, previous_conversation.as_ref());
+        let agent_matches_previous = continued.is_some();
+        let (mut instance, picked_by) = match continued {
+            Some(instance) => (instance, None),
+            None => match self.source_for(&task, &pick, &mode).await? {
+                Some(picked) => (picked.instance, Some(picked.reason)),
+                None => return Ok(()),
+            },
+        };
 
         // Out of the queue: from here the task holds its slot and does real
         // work (worktree, init command, agent spawn), so the board must stop
@@ -1662,31 +1750,21 @@ impl TaskEngine {
             emit_folder_upsert(&self.emitter, detail);
         }
 
-        // Resume the previous session for retry/return/merge when we have one
-        // — only when it runs the task's agent: a legacy task whose agent was
-        // changed while bound keeps its launch mode but starts a new
-        // conversation (the `resumed = false` fallback composes the full
-        // prompt), leaving the old one intact.
-        let previous_conversation = match mode {
-            LaunchMode::Fresh => None,
-            LaunchMode::Retry | LaunchMode::Return { .. } | LaunchMode::Merge { .. } => {
-                match task.conversation_id {
-                    // A conversation the user deleted is not one to continue:
-                    // whatever the run added would land in a row no surface
-                    // shows any more. The run takes a new conversation instead,
-                    // with the full prompt (the `resumed = false` fallback).
-                    Some(conv_id) => conversation::Entity::find_by_id(conv_id)
-                        .one(&self.db.conn)
-                        .await
-                        .ok()
-                        .flatten()
-                        .filter(|c| c.deleted_at.is_none()),
-                    None => None,
-                }
+        // A rerun goes on where the user wants the conversation's next message
+        // to go. That can move the conversation, so it is read again.
+        let mut there = None;
+        if let Some(prev) = previous_conversation.as_mut().filter(|_| agent_matches_previous) {
+            there = self.open_for_next(prev.id, &wt.path).await?;
+            let now = conversation::Entity::find_by_id(prev.id)
+                .one(&self.db.conn)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(now) = now {
+                *prev = now;
             }
-        };
-        let (instance, agent_matches_previous) =
-            launch_instance(instance, previous_conversation.as_ref());
+            instance = continued_instance(agent_type, Some(prev)).unwrap_or(instance);
+        }
+
         let _ = work_task_service::record_event(
             &self.db.conn,
             task_id,
@@ -1741,69 +1819,80 @@ impl TaskEngine {
             None => (mode_id.clone(), config_values.clone()),
         };
 
-        let launch =
-            resolve_for_spawn(&self.db, &instance, resume_session_id.as_deref(), &self.data_dir)
+        let mut resumed = there.is_some() || resume_session_id.is_some();
+        let conn_id = match &there {
+            Some(open) => open.clone(),
+            None => {
+                let launch = resolve_for_spawn(
+                    &self.db,
+                    &instance,
+                    resume_session_id.as_deref(),
+                    &self.data_dir,
+                )
                 .await
                 .map_err(|e| e.to_string())?;
-        verify_agent_installed(agent_type)
-            .await
-            .map_err(|e| e.to_string())?;
+                verify_agent_installed(agent_type)
+                    .await
+                    .map_err(|e| e.to_string())?;
 
-        // Cancel gate before spawning the CLI.
-        if !still_expected(&self.db.conn, task_id, run_seq, mode.in_flight_status()).await {
-            return Ok(());
-        }
+                // Cancel gate before spawning the CLI.
+                if !still_expected(&self.db.conn, task_id, run_seq, mode.in_flight_status()).await {
+                    return Ok(());
+                }
 
-        let mut resumed = resume_session_id.is_some();
-        let conn_id = match self
-            .manager
-            .spawn_agent(
-                crate::acp::ext_launch::LaunchPurpose::Session,
-                instance.clone(),
-                Some(wt.path.clone()),
-                resume_session_id.clone(),
-                launch.clone(),
-                "work_task".to_string(),
-                self.emitter.clone(),
-                spawn_mode_id.clone(),
-                spawn_config_values.clone(),
-            )
-            .await
-        {
-            Ok(id) => id,
-            Err(e) if resumed => {
-                // Resume failed (e.g. the agent lost the session) → fall back
-                // to a fresh session in the same worktree, recorded on the
-                // timeline.
-                tracing::info!(target: "codeg_lib::work_task::engine", "[work_task] resume failed for task {task_id}: {e}; falling back");
-                let _ = work_task_service::record_event(
-                    &self.db.conn,
-                    task_id,
-                    "resume_fallback",
-                    "engine",
-                    Some(serde_json::json!({ "error": e.to_string() })),
-                )
-                .await;
-                resumed = false;
-                // The new conversation starts from the old one's selection
-                // (its stored one, else the task's tuple — what
-                // `resume_selection` resolved).
-                self.manager
+                match self
+                    .manager
                     .spawn_agent(
                         crate::acp::ext_launch::LaunchPurpose::Session,
                         instance.clone(),
                         Some(wt.path.clone()),
-                        None,
-                        launch,
+                        resume_session_id.clone(),
+                        launch.clone(),
                         "work_task".to_string(),
                         self.emitter.clone(),
                         spawn_mode_id.clone(),
                         spawn_config_values.clone(),
                     )
                     .await
-                    .map_err(|e| e.to_string())?
+                {
+                    Ok(id) => id,
+                    Err(e) if resumed => {
+                        // Resume failed (e.g. the agent lost the session) → fall back
+                        // to a fresh session in the same worktree, recorded on the
+                        // timeline.
+                        tracing::info!(target: "codeg_lib::work_task::engine",
+                            "[work_task] resume failed for task {task_id}: {e}; falling back"
+                        );
+                        let _ = work_task_service::record_event(
+                            &self.db.conn,
+                            task_id,
+                            "resume_fallback",
+                            "engine",
+                            Some(serde_json::json!({ "error": e.to_string() })),
+                        )
+                        .await;
+                        resumed = false;
+                        // The new conversation starts from the old one's selection
+                        // (its stored one, else the task's tuple — what
+                        // `resume_selection` resolved).
+                        self.manager
+                            .spawn_agent(
+                                crate::acp::ext_launch::LaunchPurpose::Session,
+                                instance.clone(),
+                                Some(wt.path.clone()),
+                                None,
+                                launch,
+                                "work_task".to_string(),
+                                self.emitter.clone(),
+                                spawn_mode_id.clone(),
+                                spawn_config_values.clone(),
+                            )
+                            .await
+                            .map_err(|e| e.to_string())?
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
             }
-            Err(e) => return Err(e.to_string()),
         };
         // An agent that can neither resume nor load a session opens a NEW one
         // inside the handshake and still hands back a working connection. A
@@ -1815,8 +1904,9 @@ impl TaskEngine {
         // session's transcript back to the old one, so the same row goes on
         // showing (and accounting) the whole history. A second row would show
         // it twice.
+        // The one in `there` goes on, or was handed the earlier rounds.
         let mut session_has_context = resumed;
-        if resumed {
+        if resumed && there.is_none() {
             if let Some(state) = self.manager.get_state(&conn_id).await {
                 let actual = state.read().await.external_id.clone();
                 if actual.is_some() && actual != resume_session_id {
@@ -1890,6 +1980,25 @@ impl TaskEngine {
                     "[work_task] task {task_id}: could not lock conversation {id} title: {e}"
                 );
             }
+            let conn = &self.db.conn;
+            let reason = match (picked_by, &previous_conversation) {
+                (None, Some(prev)) => conversation_source_service::get(conn, prev.id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|row| conversation_source_service::reason_of(&row)),
+                (picked_by, _) => picked_by,
+            };
+            if let Some(reason) = &reason {
+                if let Err(e) =
+                    conversation_source_service::set_reason(conn, id, Some(reason)).await
+                {
+                    tracing::warn!(target: "codeg_lib::work_task::engine",
+                        "[work_task] task {task_id}: could not keep why conversation {id} is on \
+                         its connection: {e}"
+                    );
+                }
+            }
             id
         };
         emit_conversation_upsert(&self.emitter, &self.db.conn, conversation_id).await;
@@ -1952,8 +2061,12 @@ impl TaskEngine {
         // A resumed session carries every earlier round's context. Give the
         // folder's threshold (when set) a chance to shrink it BEFORE this
         // round's prompt goes in — see `compact_before_prompt` for why this
-        // sits ahead of the index insert.
-        if session_has_context {
+        // sits ahead of the index insert. Not when a source is picked for the
+        // next message: that one is this round's prompt.
+        if session_has_context
+            && there.is_none()
+            && !self.has_next(conversation_id).await.unwrap_or(false)
+        {
             self.compact_before_prompt(CompactRequest {
                 task_id,
                 run_seq,
@@ -2209,6 +2322,35 @@ impl TaskEngine {
                 Err(e.to_string())
             }
         }
+    }
+
+    /// The connection in `dir` that conversation `conversation_id` goes on with
+    /// when a source is picked for its next message: a new session waits there
+    /// for it, or the message takes the open one over to that source. `None`:
+    /// open it where it is on now.
+    async fn open_for_next(
+        &self,
+        conversation_id: i32,
+        dir: &str,
+    ) -> Result<Option<String>, String> {
+        let waits = before_open(&self.manager, conversation_id, "work_task")
+            .await
+            .map_err(|e| e.to_string())?;
+        if waits.is_none() && !self.has_next(conversation_id).await? {
+            return Ok(None);
+        }
+        Ok(self
+            .manager
+            .find_connection_by_conversation_id_in(conversation_id, None, Some(dir))
+            .await)
+    }
+
+    /// Whether a source is picked for the conversation's next message.
+    async fn has_next(&self, conversation_id: i32) -> Result<bool, String> {
+        let row = conversation_source_service::get(&self.db.conn, conversation_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(row.as_ref().and_then(conversation_source_service::next_of).is_some())
     }
 
     /// Resolve (and if needed create) the task's worktree. On creation the base
@@ -7425,6 +7567,10 @@ impl TaskEngine {
             // asked for. Nothing below re-reads the connection.
             self.retire_connection(conn_id, task_id).await;
         }
+        // Git says what became of the merge; its session doesn't go on.
+        if let Some(conversation) = task.conversation_id {
+            stops::moved_on(conversation).await;
+        }
         let Some(state) = task
             .merge_state
             .as_deref()
@@ -7782,6 +7928,12 @@ impl TaskEngine {
             // Connection gone. If the produced conversation reached a terminal
             // status the TurnComplete was merely dropped — settle from it.
             self.retire_connection(&conn_id, task.id).await;
+            if work_task_service::goes_on_later(&self.db.conn, &task)
+                .await
+                .unwrap_or(true)
+            {
+                continue; // once its connection is back (`StopOwners::go_on`)
+            }
             let conv_status = match task.conversation_id {
                 Some(cid) => self.conversation_status(cid).await,
                 None => None,
@@ -7923,17 +8075,18 @@ impl TaskEngine {
         self.announce_limit_waits().await;
     }
 
-    /// The live runs whose open turn waits for a usage limit to reset, by
-    /// task: what their sessions say now.
+    /// The tasks whose conversation waits for its connection to be back.
     async fn limit_waits_now(&self) -> HashMap<i32, WorkTaskLimitWait> {
-        let runs = self.index.lock().await.clone();
-        runs.into_iter()
-            .filter_map(|(conn_id, (task_id, _))| {
-                let retry = shell_of(&conn_id)?
-                    .read_transcript(|transcript| transcript.session().retry.clone())?;
-                retry.limit?;
-                let until = retry.next_at;
-                Some((task_id, WorkTaskLimitWait { until }))
+        let waiting = conversation_stop_service::waiting(&self.db.conn)
+            .await
+            .unwrap_or_default();
+        waiting
+            .iter()
+            .filter_map(|stop| match conversation_stop_service::owner_of(stop)? {
+                StopOwner::WorkTask { task_id } => {
+                    Some((task_id, WorkTaskLimitWait { until: stop.until }))
+                }
+                _ => None,
             })
             .collect()
     }
@@ -7955,7 +8108,10 @@ impl TaskEngine {
     pub async fn stamp_limit_waits(&self, infos: &mut [WorkTaskInfo]) {
         let waits = self.limit_waits_now().await;
         for info in infos {
-            info.limit_wait = waits.get(&info.id).cloned();
+            // One that hasn't started says so itself.
+            if let Some(wait) = waits.get(&info.id) {
+                info.limit_wait = Some(wait.clone());
+            }
         }
     }
 
@@ -8909,14 +9065,9 @@ fn effective_agent_config(
             cfg.config_values.clone(),
         );
     }
-    // On the account the folder picked for its default agent.
-    let folder_default = root.default_agent_type.map(|kind| {
-        root.default_agent_instance
-            .clone()
-            .filter(|instance| instance.kind() == kind)
-            .unwrap_or_else(|| AgentInstanceId::default_for(kind))
-            .to_string()
-    });
+    let folder_default = root
+        .default_agent_type
+        .map(|kind| kind.as_wire().into_owned());
     work_task_service::layer_agent_config(cfg, settings, folder_default)
 }
 
@@ -9949,32 +10100,26 @@ fn tail_chars(s: &str, n: usize) -> String {
     trimmed.chars().skip(count - n).collect()
 }
 
-/// The instance a task's agent pick names: an agent (`codex`, its default
-/// instance) or one of its added accounts (`codex@work`).
-fn parse_task_agent(s: &str) -> Result<AgentInstanceId, String> {
-    s.parse::<AgentInstanceId>()
+/// What a task's agent pick says: the agent, by the rules (`codex`) or on a
+/// source fixed for it (`codex@work`, `codex@own`).
+fn parse_task_agent(s: &str) -> Result<AgentPick, String> {
+    s.parse::<AgentPick>()
         .map_err(|_| format!("unknown agent type: {s}"))
 }
 
-/// The account a launch runs on, and whether it continues `previous`. A rerun
-/// of the task's agent stays on the account its conversation runs on — the
-/// session lives there, wherever the conversation was moved since — whatever
-/// the task's pick names; any other launch is a new conversation, on the pick.
-fn launch_instance(
-    picked: AgentInstanceId,
+/// The source `previous` runs on, when a launch of `kind` continues it: a rerun
+/// of the task's agent stays there — the session lives there, wherever the
+/// conversation was moved since — whatever the task's pick says. `None`: the
+/// launch is a new conversation, on what the pick gives.
+fn continued_instance(
+    kind: AgentType,
     previous: Option<&conversation::Model>,
-) -> (AgentInstanceId, bool) {
-    let kind = picked.kind();
-    match previous.filter(|c| c.agent_type == kind.as_wire()) {
-        Some(c) => (
-            crate::acp::delegation::instances::conversation_instance(
-                kind,
-                c.agent_instance.as_deref(),
-            ),
-            true,
-        ),
-        None => (picked, false),
-    }
+) -> Option<AgentInstanceId> {
+    let previous = previous.filter(|c| c.agent_type == kind.as_wire())?;
+    Some(crate::acp::delegation::instances::conversation_instance(
+        kind,
+        previous.agent_instance.as_deref(),
+    ))
 }
 
 fn first_chars(s: &str, n: usize) -> String {
@@ -10075,6 +10220,127 @@ fn expand_home(path: &str, home: Option<&Path>) -> PathBuf {
     }
 }
 
+#[async_trait]
+impl StopOwners for TaskEngine {
+    fn owns(&self, owner: &StopOwner) -> bool {
+        matches!(owner, StopOwner::WorkTask { .. })
+    }
+
+    async fn go_on(
+        &self,
+        owner: &StopOwner,
+        conversation_id: i32,
+        on: &AgentInstanceId,
+        message: &str,
+    ) -> Result<bool, String> {
+        let StopOwner::WorkTask { task_id } = owner else {
+            return Ok(false);
+        };
+        let task_id = *task_id;
+        // A cancel waits for the message to be out.
+        let lock = self.task_lock(task_id).await;
+        let _guard = lock.lock().await;
+        let Ok(task) = work_task_service::get_model(&self.db.conn, task_id).await else {
+            return Ok(false);
+        };
+        let runs = task.deleted_at.is_none()
+            && matches!(
+                task.status,
+                WorkTaskStatus::Running | WorkTaskStatus::AwaitingInput
+            );
+        if !runs || task.conversation_id != Some(conversation_id) {
+            return Ok(false);
+        }
+        let run_seq = task.run_seq;
+        let cfg: WorkTaskConfig = serde_json::from_str(&task.config).unwrap_or_default();
+        let conversation = conversation_service::get_by_id(&self.db.conn, conversation_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let conn_id = start::open_again(
+            &self.manager,
+            &self.db,
+            &self.data_dir,
+            conversation_id,
+            on,
+            "work_task",
+            self.emitter.clone(),
+            cfg.mode_id,
+            cfg.config_values,
+        )
+        .await?;
+        // Before the message, as in `launch`: its turn can end at once. What
+        // the run started from is not known any more, so its diff is judged by
+        // the worktree as it is (`TurnSignal`).
+        self.index
+            .lock()
+            .await
+            .insert(conn_id.clone(), (task_id, run_seq));
+        let live = work_task_service::go_on_live(
+            &self.db.conn,
+            task_id,
+            run_seq,
+            conversation_id,
+            &conn_id,
+        )
+        .await;
+        let sent = match live {
+            Ok(true) => self
+                .manager
+                .send_prompt_linked_with_message_id(
+                    &self.db,
+                    &conn_id,
+                    vec![PromptInputBlock::Text {
+                        text: message.to_string(),
+                    }],
+                    Some(conversation.folder_id),
+                    Some(conversation_id),
+                    None,
+                    None,
+                    crate::acp::prompt_admission::PromptSource::task().going_on(),
+                )
+                .await
+                .and_then(crate::acp::types::PromptSendOutcome::into_result)
+                .map(|_| true)
+                .map_err(|e| e.to_string()),
+            Ok(false) => Ok(false),
+            Err(e) => Err(e.to_string()),
+        };
+        if !matches!(sent, Ok(true)) {
+            self.forget_connection(&conn_id).await;
+            let _ = self.manager.disconnect(&conn_id).await;
+        }
+        self.emit_upsert(task_id);
+        sent
+    }
+
+    async fn gave_up(&self, owner: &StopOwner, conversation_id: i32, failure: &str) {
+        let StopOwner::WorkTask { task_id } = owner else {
+            return;
+        };
+        let conn = &self.db.conn;
+        let Ok(task) = work_task_service::get_model(conn, *task_id).await else {
+            return;
+        };
+        if task.conversation_id != Some(conversation_id) {
+            return;
+        }
+        let failed = work_task_service::fail(
+            conn,
+            task.id,
+            &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
+            Some(task.run_seq),
+            "agent_error",
+            Some(failure.to_string()),
+        )
+        .await
+        .unwrap_or(false);
+        if failed {
+            self.cancel_conversation(conversation_id).await;
+            self.emit_upsert(task.id);
+        }
+    }
+}
+
 /// codeg-mcp `task_progress` / `task_complete` access handed to the delegation
 /// listener at boot. Resolves the process-global engine at CALL time — the
 /// listener is constructed before the engine, and a process that never wins the
@@ -10118,24 +10384,26 @@ mod tests {
     #[cfg(not(windows))]
     const ABS_PREFIX: &str = "";
 
-    /// A task's agent pick runs on what it names: the agent's default account,
-    /// or one of its added ones.
+    /// A task's agent pick is by the rules, on the agent's own settings, or on
+    /// another of its sources.
     #[test]
-    fn a_task_runs_on_the_instance_its_agent_pick_names() {
+    fn a_task_runs_on_what_its_agent_pick_says() {
         assert_eq!(
             parse_task_agent("codex").unwrap(),
-            AgentInstanceId::default_for(AgentType::Codex)
+            AgentPick::by_rules(AgentType::Codex)
         );
-        let work = parse_task_agent("codex@work").unwrap();
-        assert_eq!(work.kind(), AgentType::Codex);
-        assert_eq!(work.slug(), Some("work"));
+        for (pick, fixed) in [("codex@own", "codex"), ("codex@work", "codex@work")] {
+            let pick = parse_task_agent(pick).unwrap();
+            assert_eq!(pick.agent, AgentType::Codex);
+            assert_eq!(pick.fixed, Some(fixed.parse().unwrap()));
+        }
         assert!(parse_task_agent("no_such_agent").is_err());
     }
 
-    /// A rerun follows its conversation's account, moved or not; a new
-    /// conversation starts on the task's pick.
+    /// A rerun follows its conversation's source, moved or not; another agent's
+    /// conversation is replaced, not continued.
     #[tokio::test]
-    async fn a_rerun_stays_on_its_conversations_account() {
+    async fn a_rerun_stays_on_its_conversations_source() {
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let folder = crate::db::test_helpers::seed_folder(&db, "/tmp/wt-rerun-account").await;
         let id = crate::db::test_helpers::seed_conversation(&db, folder, AgentType::Codex).await;
@@ -10144,23 +10412,17 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let launch = |picked: &str, previous: Option<&conversation::Model>| {
-            let (instance, continues) = launch_instance(parse_task_agent(picked).unwrap(), previous);
-            (instance.to_string(), continues)
+        let continued = |kind, previous: Option<&conversation::Model>| {
+            continued_instance(kind, previous).map(|id| id.to_string())
         };
 
-        assert_eq!(launch("codex@work", None), ("codex@work".to_string(), false));
-        assert_eq!(launch("codex@work", Some(&previous)), ("codex".to_string(), true));
+        assert_eq!(continued(AgentType::Codex, None), None);
+        let codex = Some("codex".to_string());
+        assert_eq!(continued(AgentType::Codex, Some(&previous)), codex);
         previous.agent_instance = Some("codex@home".to_owned());
-        assert_eq!(
-            launch("codex@work", Some(&previous)),
-            ("codex@home".to_string(), true)
-        );
-        // Another agent's conversation is replaced, not continued.
-        assert_eq!(
-            launch("claude_code@work", Some(&previous)),
-            ("claude_code@work".to_string(), false)
-        );
+        let home = Some("codex@home".to_string());
+        assert_eq!(continued(AgentType::Codex, Some(&previous)), home);
+        assert_eq!(continued(AgentType::ClaudeCode, Some(&previous)), None);
     }
 
     /// The stderr shapes below are what git and the forges actually print. A
@@ -12414,6 +12676,7 @@ mod tests {
             folder_id,
             conversation_id: Some(conversation_id),
             agent_type: AgentType::ClaudeCode,
+            agent_instance: None,
             position,
             is_active: false,
             is_pinned: false,
@@ -12755,16 +13018,39 @@ mod tests {
         }
     }
 
-    /// A turn that waits for a usage limit says until when on its card, and
+    /// The task's conversation stopped, and goes on at `until`.
+    async fn waits(
+        engine: &TaskEngine,
+        task_id: i32,
+        until: chrono::DateTime<chrono::Utc>,
+    ) -> i32 {
+        let task = work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("task row");
+        let conversation = task.conversation_id.expect("its conversation");
+        let stop = conversation_stop_service::NewStop {
+            conversation_id: conversation,
+            attempt_id: "turn/1".into(),
+            instance: "claude_code@work".parse().unwrap(),
+            reason: codeg_protocol::agent::OutReason::UsageLimit,
+            until: Some(until),
+            state: conversation_stop_service::StopState::Waiting,
+            failure: None,
+            input: None,
+            evidence: None,
+            owner: Some(StopOwner::WorkTask { task_id }),
+            unattended: true,
+        };
+        conversation_stop_service::put(&engine.db.conn, stop)
+            .await
+            .expect("stop");
+        conversation
+    }
+
+    /// A run that waits for its connection says until when on its card, and
     /// the board is told once when the wait begins and once when it is over.
     #[tokio::test]
-    async fn a_run_waiting_for_a_usage_limit_says_until_when() {
-        use codeg_acp::driver::shell::ConnectionShell;
-        use codeg_protocol::agent::{
-            AgentEvent, CredentialBinding, LimitHit, LimitKind, LimitScope, RetryStatus,
-            SessionPatch,
-        };
-
+    async fn a_run_waiting_for_its_connection_says_until_when() {
         use crate::web::event_bridge::WebEventBroadcaster;
 
         async fn wait_of(engine: &TaskEngine) -> Option<WorkTaskLimitWait> {
@@ -12775,8 +13061,6 @@ mod tests {
             infos.remove(0).limit_wait
         }
 
-        // Its own name: a shell is found by its connection id process-wide.
-        const CONN: &str = "conn-limit-wait";
         let (mut engine, task_id) = running_task().await;
         let broadcaster = Arc::new(WebEventBroadcaster::new());
         let mut told = broadcaster.subscribe();
@@ -12792,42 +13076,12 @@ mod tests {
                 EventEmitter::Noop,
             )
             .await;
-        let run = engine.index.lock().await.remove(PARENT_CONN).expect("run");
-        engine.index.lock().await.insert(CONN.into(), run);
-        let (_commands, receiver) = tokio::sync::mpsc::channel(1);
-        let shell: Arc<ConnectionShell> = Arc::new(ConnectionShell::new(CONN, receiver));
-        shell.register();
-        let show = |retry: RetryStatus| {
-            let patch = SessionPatch {
-                retry: Some(Some(retry)),
-                ..Default::default()
-            };
-            shell.event_sink(&EventEmitter::Noop).emit(
-                shell.current(),
-                AgentEvent::SessionPatch {
-                    patch: Box::new(patch),
-                },
-            );
-        };
 
         engine.reconcile_once().await;
         assert!(told.try_recv().is_err(), "nothing waits yet");
 
         let reset = chrono::Utc::now() + chrono::Duration::hours(2);
-        let parked = RetryStatus {
-            attempt: None,
-            max_attempts: None,
-            next_at: Some(reset),
-            message: None,
-            limit: Some(LimitHit {
-                kind: LimitKind::Window,
-                scope: LimitScope::Account,
-                window_id: Some("five_hour".into()),
-                credential_binding: CredentialBinding::new("claude:test"),
-                provider: "anthropic".into(),
-            }),
-        };
-        show(parked.clone());
+        let conversation = waits(&engine, task_id, reset).await;
         engine.reconcile_once().await;
         engine.reconcile_once().await;
         let change = told.try_recv().expect("the board is told");
@@ -12837,14 +13091,166 @@ mod tests {
         let until = Some(reset);
         assert_eq!(wait_of(&engine).await, Some(WorkTaskLimitWait { until }));
 
-        // It went on, and its agent now retries for another reason.
-        show(RetryStatus {
-            limit: None,
-            ..parked
-        });
+        conversation_stop_service::clear(&engine.db.conn, conversation, None)
+            .await
+            .unwrap();
         engine.reconcile_once().await;
         assert!(told.try_recv().is_ok(), "the board is told that it goes on");
         assert_eq!(wait_of(&engine).await, None);
+    }
+
+    /// A restart, or a connection that closed, doesn't end a run that waits.
+    /// It ends when its stop does without going on.
+    #[tokio::test]
+    async fn a_run_that_waits_outlives_its_connection() {
+        let (engine, task_id) = running_task().await;
+        let conversation = waits(&engine, task_id, chrono::Utc::now()).await;
+        let row = || work_task_service::get_model(&engine.db.conn, task_id);
+
+        engine.reconcile_once().await;
+        assert_eq!(row().await.unwrap().status, WorkTaskStatus::Running);
+
+        let on: AgentInstanceId = "claude_code@work".parse().unwrap();
+        let mine = StopOwner::WorkTask { task_id };
+        assert!(engine.owns(&mine));
+        // Another conversation is the task's by now: this one is over.
+        let other = engine.go_on(&mine, conversation + 1, &on, "Go on").await;
+        assert_eq!(other, Ok(false));
+        engine.gave_up(&mine, conversation + 1, "no balance left").await;
+        assert_eq!(row().await.unwrap().status, WorkTaskStatus::Running);
+
+        engine.gave_up(&mine, conversation, "no balance left").await;
+        let row = row().await.unwrap();
+        assert_eq!(row.status, WorkTaskStatus::Failed);
+        assert_eq!(row.last_error.as_deref(), Some("no balance left"));
+        let over = engine.go_on(&mine, conversation, &on, "Go on").await;
+        assert_eq!(over, Ok(false));
+    }
+
+    /// A queued task and what it is started with.
+    async fn queued_task(db: &AppDatabase) -> crate::db::entities::work_task::Model {
+        let folder = crate::db::test_helpers::seed_folder(db, "/tmp/wt-sources").await;
+        let draft = crate::models::WorkTaskDraft {
+            folder_id: folder,
+            title: "fix login".to_string(),
+            config: serde_json::json!({
+                "display_text": "fix login",
+                "prompt_blocks": [{ "type": "text", "text": "fix login" }],
+            }),
+        };
+        let task = work_task_service::create(&db.conn, draft).await.unwrap();
+        work_task_service::claim_for_run(&db.conn, task.id, WorkTaskStatus::Todo, "test")
+            .await
+            .unwrap()
+            .expect("claimed");
+        work_task_service::get_model(&db.conn, task.id).await.unwrap()
+    }
+
+    /// By the rules, or the one the task names; without one, the reason.
+    #[tokio::test]
+    async fn a_task_starts_on_a_picked_source_or_says_why_not() {
+        use codeg_acp::sources::testing;
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let task = queued_task(&db).await;
+        let engine = test_engine(db);
+        let source = |pick: &str| {
+            let pick = parse_task_agent(pick).unwrap();
+            let (engine, task) = (engine.clone(), task.clone());
+            async move { engine.source_for(&task, &pick, &LaunchMode::Fresh).await }
+        };
+
+        let why = source("codex").await.unwrap_err();
+        assert!(why.contains("no connection yet"), "{why}");
+        let work = testing::add(&engine.db, AgentType::Codex, "work").await;
+        let home = testing::add(&engine.db, AgentType::Codex, "home").await;
+        let on = |picked: Option<Picked>| picked.expect("picked").instance;
+        assert_eq!(on(source("codex").await.unwrap()), work);
+        assert_eq!(on(source("codex@home").await.unwrap()), home);
+        testing::turn_off(&engine.db, &home).await;
+        let why = source("codex@home").await.unwrap_err();
+        assert!(why.contains("(home) is turned off"), "{why}");
+        testing::turn_off(&engine.db, &work).await;
+        let why = source("codex").await.unwrap_err();
+        assert!(why.contains("turned off"), "{why}");
+    }
+
+    /// With a source picked for the conversation's next message a rerun goes
+    /// on in the connection that is open, whose message takes it there; else
+    /// it is opened where the conversation is.
+    #[tokio::test]
+    async fn a_rerun_goes_where_the_next_message_goes() {
+        const DIR: &str = "/tmp/wt-next";
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let folder = crate::db::test_helpers::seed_folder(&db, DIR).await;
+        let conversation =
+            crate::db::test_helpers::seed_conversation(&db, folder, AgentType::Codex).await;
+        let engine = test_engine(db);
+        let _rx = engine
+            .manager
+            .insert_test_connection_live(
+                "open",
+                AgentType::Codex,
+                Some(PathBuf::from(DIR)),
+                EventEmitter::Noop,
+            )
+            .await;
+        let state = engine.manager.get_state("open").await.expect("open");
+        state.write().await.conversation_id = Some(conversation);
+
+        assert_eq!(engine.open_for_next(conversation, DIR).await, Ok(None));
+        let next = conversation_source_service::NextSource {
+            instance: "codex@work".parse().unwrap(),
+            model: None,
+        };
+        conversation_source_service::set_next(&engine.db.conn, conversation, Some(&next))
+            .await
+            .unwrap();
+        let there = engine.open_for_next(conversation, DIR).await;
+        assert_eq!(there, Ok(Some("open".to_string())));
+        // Not one that works somewhere else.
+        assert_eq!(engine.open_for_next(conversation, "/tmp/wt-moved").await, Ok(None));
+    }
+
+    /// Everything used up: the task goes back to the board and starts when a
+    /// connection is back. A round asked for by hand says so instead.
+    #[tokio::test]
+    async fn a_task_waits_on_the_board_until_a_connection_is_back() {
+        use codeg_acp::sources::testing;
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let task = queued_task(&db).await;
+        let engine = test_engine(db);
+        let conn = &engine.db.conn;
+        let work = testing::add(&engine.db, AgentType::Codex, "work").await;
+        let until = testing::take_down(&engine.db, &engine.data_dir, &work).await;
+        let pick = parse_task_agent("codex").unwrap();
+
+        let sent_back = LaunchMode::Return {
+            intent: FollowUpIntent::default(),
+            feedback: "again".into(),
+            attachments: Vec::new(),
+        };
+        let why = engine.source_for(&task, &pick, &sent_back).await.unwrap_err();
+        assert!(why.contains("can be used until"), "{why}");
+        let row = work_task_service::get(conn, task.id).await.unwrap();
+        assert_eq!(row.status, WorkTaskStatus::Queued);
+
+        let waits = engine.source_for(&task, &pick, &LaunchMode::Fresh).await;
+        assert_eq!(waits, Ok(None));
+        let row = work_task_service::get(conn, task.id).await.unwrap();
+        assert_eq!(row.status, WorkTaskStatus::Todo);
+        assert_eq!(
+            row.limit_wait.and_then(|wait| wait.until).map(|at| at.timestamp()),
+            Some(until.timestamp())
+        );
+
+        testing::bring_back(&engine.db, &engine.data_dir, &work).await;
+        let due = work_task_service::claim_due_scheduled(conn, until).await.unwrap();
+        assert_eq!(due, vec![(task.id, task.folder_id)]);
+        let task = work_task_service::get_model(conn, task.id).await.unwrap();
+        let picked = engine.source_for(&task, &pick, &LaunchMode::Fresh).await;
+        assert_eq!(picked.unwrap().expect("picked").instance, work);
     }
 
     // -- runs held open for their agent's background work -------------------

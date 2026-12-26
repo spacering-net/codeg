@@ -15,6 +15,9 @@
 //! - **Questions** come as `elicitation/create` forms and are answered on the
 //!   stream by the call itself; **goals** arrive as `_meta["opencode/goal"]`
 //!   with no control request; **retries** as `_meta["opencode/retry"]`.
+//! - A **model** counts only once it is set: until then a session may run on
+//!   another than the one it reports. A launch limited to one provider is
+//!   checked against it after every open (`acp::opencode_source`).
 //! - A **1.x binary** is refused for the built-in agent, and a session OpenCode
 //!   has no record of is "not found", not a reason for `session/new`.
 
@@ -36,11 +39,15 @@ use self::tools::{
 use super::{
     AcpDialect, BoxFuture, ChunkEdit, ChunkFrame, ChunkStream, ClientCapabilityExtras,
     CodegToolSpelling, ConnectionFrame, DialectState, GoalReport, HandshakeFlag, InitInfo, Launch,
-    OpenFailure, RawFrame, SessionEvents, SessionInfoEdit, SharedState, ToolEdit, ToolFrame,
+    OpenFailure, RawFrame, SelectorFlag, SessionEvents, SessionInfoEdit, SharedState, Spawn,
+    ToolEdit, ToolFrame, TurnFlag,
 };
+use crate::acp::dialect::selectors::MODEL_OPTION_ID;
 use crate::acp::error::AcpError;
+use crate::acp::opencode_source::Limit;
 use crate::acp::question::ElicitationPeer;
-use crate::acp::types::AcpEvent;
+use crate::acp::session_state::SessionState;
+use crate::acp::types::{AcpEvent, SessionConfigOptionInfo};
 use crate::models::agent::AgentType;
 
 pub(crate) mod live;
@@ -145,6 +152,11 @@ impl AcpDialect for OpenCode {
         }))
     }
 
+    fn seed_session_state(&self, spawn: &Spawn<'_>, state: &mut SessionState) -> bool {
+        state.opencode_limit = Limit::of(spawn.runtime_env, spawn.session_id.is_some());
+        state.opencode_limit.is_some()
+    }
+
     // -- handshake ---------------------------------------------------------
 
     fn client_capabilities(&self, extras: &mut ClientCapabilityExtras) {
@@ -208,6 +220,55 @@ impl AcpDialect for OpenCode {
             HandshakeFlag::ReadsOwnMcpConfig => true,
             _ => false,
         }
+    }
+
+    // -- sessions and selectors --------------------------------------------
+
+    /// OpenCode reads a session's model from what was set on it, then from the
+    /// agent's `model` in its config, then from the last step, then from the
+    /// default (`core/src/session/runner/model.ts`, 2.6.7), and reports the
+    /// default for a session nothing was set on. The turn then goes to
+    /// another model than the one shown, with that one's key.
+    fn selector_flag(&self, flag: SelectorFlag) -> bool {
+        matches!(flag, SelectorFlag::AlwaysSetsModel)
+    }
+
+    /// A launch limited to one provider always has a model to set, one of that
+    /// provider's.
+    fn preferences(
+        &self,
+        state: &SessionState,
+        saved: &BTreeMap<String, String>,
+        options: &[SessionConfigOptionInfo],
+    ) -> Option<BTreeMap<String, String>> {
+        let limit = state.opencode_limit.as_ref()?;
+        let mut preferences = saved.clone();
+        let saved_model = preferences.remove(MODEL_OPTION_ID);
+        if let Some(model) = limit.opens_on(saved_model.as_deref(), options) {
+            preferences.insert(MODEL_OPTION_ID.to_string(), model);
+        }
+        Some(preferences)
+    }
+
+    /// Beside the provider the session reports, the model must have been set and
+    /// confirmed: the report alone doesn't say what the next turn runs on (see
+    /// `selector_flag`).
+    fn source_refusal(
+        &self,
+        state: &SessionState,
+        opened: Result<&[SessionConfigOptionInfo], &agent_client_protocol::Error>,
+    ) -> Option<String> {
+        let limit = state.opencode_limit.as_ref()?;
+        limit.refusal(opened).or_else(|| {
+            let set = state.asserted_config_values.contains_key(MODEL_OPTION_ID);
+            (opened.is_ok() && !set).then(|| limit.model_not_set())
+        })
+    }
+
+    /// OpenCode's values are `<provider>/<model>`, and each source of codeg's is
+    /// a provider of its own there.
+    fn model_name<'a>(&self, value: &'a str) -> &'a str {
+        value.split_once('/').map_or(value, |(_, model)| model)
     }
 
     // -- updates and tools -------------------------------------------------
@@ -441,6 +502,17 @@ impl AcpDialect for OpenCode {
         let memory = memory.get_or_default::<OpenCodeMemory>();
         memory.live.turn_started();
         memory.frame_calls.clear();
+    }
+
+    /// OpenCode (2.6.7) refuses a prompt while the session's last one is not
+    /// answered, also when that one is being cancelled: "Session already has
+    /// an active ACP prompt". One it did take is in its store before the model
+    /// is asked, and stays there when that fails.
+    fn turn_flag(&self, flag: TurnFlag) -> bool {
+        matches!(
+            flag,
+            TurnFlag::RefusesWhileStopping | TurnFlag::KeepsFailedPrompt
+        )
     }
 
     // -- errors ------------------------------------------------------------

@@ -1,0 +1,497 @@
+"use client"
+
+import { useEffect, useId, useMemo, useState, type CSSProperties } from "react"
+import { ArrowRight, ChevronDown, Loader2 } from "lucide-react"
+import { useTranslations } from "next-intl"
+import { toast } from "sonner"
+
+import {
+  listedAs,
+  useSourceChoices,
+  useSourceName,
+} from "@/components/agents/source-picker"
+import { COMPOSER_HOVER_PILL } from "@/components/chat/composer/composer-frame"
+import { StatusDot } from "@/components/settings/agents/sources/source-status"
+import type { SourceItem } from "@/components/settings/agents/sources/source-view"
+import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
+import type {
+  AgentInstanceId,
+  KindSources,
+  OutReason,
+  SwitchOption,
+} from "@/lib/agent-contract"
+import { openSettingsWindow } from "@/lib/api"
+import { getSwitchOptions } from "@/lib/api/conversation-source"
+import { toErrorMessage } from "@/lib/app-error"
+import { findSource, sourceStatus, type SourceStatus } from "@/lib/source-label"
+import type { AgentType } from "@/lib/types"
+import { useNow } from "@/lib/usage-limits/use-now"
+import { cn } from "@/lib/utils"
+import { changeConversationStays } from "@/stores/conversation-source-store"
+import { useSources } from "@/stores/sources-store"
+import { useUsageLimitsStore } from "@/stores/usage-limits-store"
+
+import { SourceRows, switchChoice, type SourceRow } from "./source-options"
+import { SourcePopover } from "./source-popover"
+import { isAllowed } from "./source-state"
+import { useSourceWords } from "./source-words"
+import type { ComposerSourceMenu } from "./use-composer-source"
+import { useSourceItems } from "./use-source-items"
+import { useSwitchSource } from "./use-switch-source"
+
+export interface SourceMenuChipProps {
+  agentType: AgentType | null
+  menu: ComposerSourceMenu
+  /** It can't start as it is: signed out, or its agent isn't installed. */
+  blocked?: boolean
+  /** On one line with the text, which needs its room. */
+  brief?: boolean
+  /** The dot only: no room for a name. */
+  iconOnly?: boolean
+  className?: string
+  style?: CSSProperties
+}
+
+/**
+ * The chip beside the composer's agent settings: which of the agent's sources
+ * this conversation runs on, and the menu to change it. Nothing while the
+ * agent has a single one. A control of its own, never inside the settings
+ * popover: nested layers lose their selection on WebKit.
+ */
+export function SourceMenuChip({
+  agentType,
+  className,
+  style,
+  ...props
+}: SourceMenuChipProps) {
+  const { conversationId, value, next } = props.menu
+  const { shown } = useSourceChoices(agentType, value)
+  // One picked for the next message can be taken back, however few are left.
+  const isNeeded = shown || next !== null
+  // No chip rather than a guess, until the conversation says what it is on.
+  const isUnread = conversationId !== null && value === null
+  if (agentType === null || !isNeeded || isUnread) return null
+  return (
+    <div className={cn("flex min-w-0", className)} style={style}>
+      <Chip agentType={agentType} {...props} />
+    </div>
+  )
+}
+
+/** How the one in use stands, for the dot: from what is known without
+ *  reading anything. */
+function useDotStatus(
+  { value, gone }: ComposerSourceMenu,
+  kinds: KindSources[] | null,
+  blocked: boolean
+): SourceStatus {
+  const ensure = useUsageLimitsStore((state) => state.ensure)
+  useEffect(() => ensure(), [ensure])
+  const usage = useUsageLimitsStore((state) => state.snapshot)
+  const now = useNow(60_000)
+  const source = value === null ? null : findSource(kinds, value)
+  const known = source ? sourceStatus(source, null, usage, now) : null
+  if (known?.type === "no_address") return known
+  if (value === null || gone !== null) return { type: "off" }
+  if (blocked) return { type: "signed_out" }
+  return known?.type === "used_up" ? known : { type: "ready" }
+}
+
+function Chip({
+  agentType,
+  menu,
+  blocked = false,
+  brief = false,
+  iconOnly = false,
+}: Omit<SourceMenuChipProps, "agentType" | "className" | "style"> & {
+  agentType: AgentType
+}) {
+  const t = useTranslations("Sources.picker")
+  const tMenu = useTranslations("SourceMenu")
+  const tStatus = useTranslations("Sources.status")
+  const nameOf = useSourceName()
+  const words = useSourceWords(agentType)
+  const { kinds } = useSources(agentType)
+  const status = useDotStatus(menu, kinds, blocked)
+  const switcher = useSwitchSource(menu.conversationId)
+  const [open, setOpen] = useState(false)
+
+  const { value, next, nextGone, gone } = menu
+  const name = value === null ? t("label") : nameOf(value)
+  const nextName = next ? nameOf(next.instance) : null
+  const nextStands = nextGone ? words.out(nextGone, 0) : tMenu("fromNext")
+  const going = switcher.switching
+  let stands: string | null = null
+  if (gone !== null && status.type === "off") stands = words.out(gone, 0)
+  else if (value !== null && status.type !== "ready") {
+    stands = tStatus(status.type)
+  }
+  const label = going
+    ? tMenu("switching", { name: nameOf(going) })
+    : [
+        value === null ? name : `${t("label")}: ${name}`,
+        stands,
+        nextName && `${nextName} · ${nextStands}`,
+      ]
+        .filter(Boolean)
+        .join(", ")
+
+  const pick = (id: AgentInstanceId, option: SwitchOption | undefined) => {
+    setOpen(false)
+    if (menu.conversationId === null) {
+      menu.onDraftPick(id)
+      return
+    }
+    if (option) switcher.pick(option)
+    // The one in use: what was picked instead is taken back. By its own id,
+    // which may be listed as another.
+    else if (next && value !== null) switcher.stay(value)
+  }
+
+  return (
+    <>
+      <SourcePopover
+        open={open}
+        onOpenChange={setOpen}
+        title={t("label")}
+        trigger={
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-slot="source-menu"
+            aria-label={label}
+            title={label}
+            disabled={menu.locked || going !== null}
+            className={cn(
+              COMPOSER_HOVER_PILL,
+              "h-8 min-w-0 gap-1.5 px-2 text-xs font-normal",
+              nextName && !brief ? "max-w-60" : "max-w-40"
+            )}
+          >
+            {going ? (
+              <Loader2 aria-hidden className="size-3.5 animate-spin" />
+            ) : (
+              <StatusDot status={status} />
+            )}
+            {iconOnly ? null : (
+              <>
+                <span className="truncate">{name}</span>
+                {nextName ? (
+                  <>
+                    <ArrowRight
+                      aria-hidden
+                      className="size-3 shrink-0 rtl:rotate-180"
+                    />
+                    <span
+                      className={cn(
+                        "truncate",
+                        nextGone ? "text-destructive" : "text-foreground"
+                      )}
+                    >
+                      {nextName}
+                    </span>
+                  </>
+                ) : null}
+                <ChevronDown aria-hidden className="size-3.5 shrink-0" />
+              </>
+            )}
+          </Button>
+        }
+      >
+        <SourceMenuBody
+          kind={agentType}
+          menu={menu}
+          onPick={pick}
+          onClose={() => setOpen(false)}
+        />
+      </SourcePopover>
+      {switcher.dialogs}
+    </>
+  )
+}
+
+type Options =
+  | { state: "reading" }
+  | { state: "read"; options: SwitchOption[] }
+  | { state: "failed"; message: string }
+
+/** How the conversation would go on with each of the others, asked as the
+ *  menu opens. A draft has nothing to carry over. */
+function useSwitchOptions(conversationId: number | null): Options | null {
+  const [read, setRead] = useState<Options>({ state: "reading" })
+  useEffect(() => {
+    if (conversationId === null) return
+    let live = true
+    getSwitchOptions(conversationId).then(
+      (options) => {
+        if (live) setRead({ state: "read", options })
+      },
+      (error: unknown) => {
+        if (live) setRead({ state: "failed", message: toErrorMessage(error) })
+      }
+    )
+    return () => {
+      live = false
+    }
+  }, [conversationId])
+  return conversationId === null ? null : read
+}
+
+function SourceMenuBody({
+  kind,
+  menu,
+  onPick,
+  onClose,
+}: {
+  kind: AgentType
+  menu: ComposerSourceMenu
+  onPick: (id: AgentInstanceId, option: SwitchOption | undefined) => void
+  onClose: () => void
+}) {
+  const t = useTranslations("SourceMenu")
+  const phone = useMobileUi()
+  const words = useSourceWords(kind)
+  const { current, items, now } = useSourceItems(kind)
+  const asked = useSwitchOptions(menu.conversationId)
+  const options = asked?.state === "read" ? asked.options : null
+  const listed = (id: AgentInstanceId) => (current ? listedAs(current, id) : id)
+  const inUse = menu.value === null ? null : listed(menu.value)
+  const next = menu.next ? listed(menu.next.instance) : null
+  const rows = useMenuRows({ kind, menu, items, asked, inUse, next, now })
+  const why = menu.reason && !menu.next ? words.why(menu.reason) : null
+
+  const pick = (id: AgentInstanceId) => {
+    // Already what the next message goes to. In a draft it only was picked by
+    // the rules, and from here on it is by hand.
+    if (menu.conversationId !== null && id === (next ?? inUse)) onClose()
+    else
+      onPick(
+        id,
+        options?.find(({ instance }) => instance === id)
+      )
+  }
+
+  return (
+    <div className="flex flex-col">
+      {why ? (
+        <p className="px-2.5 pt-1 pb-1.5 text-xs text-muted-foreground">
+          {why}
+        </p>
+      ) : null}
+      <SourceRows
+        rows={rows}
+        selected={next ?? inUse}
+        onPick={pick}
+        phone={phone}
+      />
+      {asked?.state === "failed" ? (
+        <p
+          role="alert"
+          className="px-2.5 py-1.5 text-xs break-words text-destructive"
+        >
+          {t("unread", { error: asked.message })}
+        </p>
+      ) : null}
+      <div aria-hidden className="mx-2.5 my-1.5 h-px bg-border" />
+      {menu.conversationId !== null ? (
+        <Stays
+          conversationId={menu.conversationId}
+          stays={menu.stays}
+          phone={phone}
+        />
+      ) : null}
+      <button
+        type="button"
+        className={actionRow(phone)}
+        onClick={() => {
+          onClose()
+          openSettingsWindow("agents", {
+            agentType: kind,
+            ...(inUse ? { source: inUse } : {}),
+          }).catch((error: unknown) => toast.error(toErrorMessage(error)))
+        }}
+      >
+        <span className="col-start-2">{t("manage")}</span>
+      </button>
+    </div>
+  )
+}
+
+/** A row under the list, its text in line with the names. */
+function actionRow(phone: boolean): string {
+  return cn(
+    "grid w-full cursor-pointer grid-cols-[0.75rem_minmax(0,1fr)] items-center gap-x-2 rounded-xl px-2.5 text-start text-sm transition-colors outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50",
+    phone ? "min-h-11 py-2.5" : "py-1.5"
+  )
+}
+
+/** The rows of the menu: every source turned on, and the one in use and the
+ *  one picked for the next message whatever became of them. */
+function useMenuRows({
+  kind,
+  menu,
+  items,
+  asked,
+  inUse,
+  next,
+  now,
+}: {
+  kind: AgentType
+  menu: ComposerSourceMenu
+  items: readonly SourceItem[]
+  asked: Options | null
+  inUse: AgentInstanceId | null
+  next: AgentInstanceId | null
+  now: number
+}): SourceRow[] {
+  const t = useTranslations("SourceMenu")
+  const tStatus = useTranslations("Sources.status")
+  const words = useSourceWords(kind)
+  const nameOf = useSourceName()
+  const { current } = useSources(kind)
+
+  return useMemo(() => {
+    const options = asked?.state === "read" ? asked.options : []
+    const draftRow = (item: SourceItem): SourceRow => {
+      const { id, no_address: isLost } = item.source
+      const allowed = current === null || isAllowed(current, id, menu.limits)
+      return {
+        id,
+        name: item.name,
+        standing:
+          allowed || isLost
+            ? words.standing(item, now)
+            : words.out("not_in_this_folder", now),
+        detail: item.sub,
+        disabled: !allowed || isLost === true,
+      }
+    }
+    const goneRow = (
+      item: SourceItem | null,
+      id: AgentInstanceId,
+      why: OutReason
+    ): SourceRow => ({
+      id,
+      name: item?.name ?? nameOf(id),
+      standing: item?.source.no_address
+        ? words.standing(item, now)
+        : words.out(why, now),
+      detail: null,
+      disabled: true,
+    })
+    const optionRow = (item: SourceItem): SourceRow => {
+      const id = item.source.id
+      if (id === next && menu.nextGone !== null) {
+        return goneRow(item, id, menu.nextGone)
+      }
+      const option = options.find(({ instance }) => instance === id)
+      const model = id === next ? menu.next?.model : undefined
+      const choice = switchChoice(
+        words,
+        option && model ? { ...option, model } : option,
+        item,
+        now
+      )
+      const detail =
+        !option && asked?.state === "reading"
+          ? tStatus("checking")
+          : choice.detail
+      if (id !== next) return { id, name: item.name, ...choice, detail }
+      return {
+        id,
+        name: item.name,
+        standing: choice.standing,
+        detail: [detail, t("fromNext")].filter(Boolean).join(" · "),
+        disabled: false,
+      }
+    }
+    const inUseRow = (
+      item: SourceItem | null,
+      id: AgentInstanceId
+    ): SourceRow => {
+      if (menu.gone !== null) return goneRow(item, id, menu.gone)
+      return {
+        id,
+        name: item?.name ?? nameOf(id),
+        standing: item ? words.standing(item, now) : "",
+        detail: next !== null ? t("keep") : null,
+        disabled: false,
+      }
+    }
+    const isDraft = asked === null
+    const rows = items
+      .filter(
+        ({ source: { id, enabled } }) =>
+          enabled === true || id === inUse || id === next
+      )
+      .map((item) => {
+        const { id } = item.source
+        if (id === inUse && (!isDraft || menu.gone !== null)) {
+          return inUseRow(item, id)
+        }
+        return isDraft ? draftRow(item) : optionRow(item)
+      })
+    const isListed = (id: AgentInstanceId) =>
+      items.some(({ source }) => source.id === id)
+    // Removed since: still what the conversation is on, or goes to next.
+    if (next !== null && menu.nextGone !== null && !isListed(next)) {
+      rows.unshift(goneRow(null, next, menu.nextGone))
+    }
+    if (inUse !== null && !isListed(inUse)) {
+      rows.unshift(inUseRow(null, inUse))
+    }
+    return rows
+  }, [
+    asked,
+    current,
+    inUse,
+    items,
+    menu.gone,
+    menu.limits,
+    menu.next,
+    menu.nextGone,
+    nameOf,
+    next,
+    now,
+    t,
+    tStatus,
+    words,
+  ])
+}
+
+/** "Don't switch this conversation automatically". */
+function Stays({
+  conversationId,
+  stays,
+  phone,
+}: {
+  conversationId: number
+  stays: boolean
+  phone: boolean
+}) {
+  const t = useTranslations("SourceMenu")
+  const id = useId()
+  return (
+    <label
+      htmlFor={id}
+      className={cn(actionRow(phone), "grid-cols-[1rem_minmax(0,1fr)]")}
+    >
+      <Checkbox
+        id={id}
+        checked={stays}
+        onCheckedChange={(checked) => {
+          changeConversationStays(conversationId, checked === true).catch(
+            (error: unknown) =>
+              toast.error(t("staysFailed"), {
+                description: toErrorMessage(error),
+              })
+          )
+        }}
+      />
+      <span>{t("stays")}</span>
+    </label>
+  )
+}

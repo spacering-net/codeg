@@ -18,9 +18,8 @@ pub struct AutomationInfo {
     pub timezone: String,
     pub next_run_at: Option<DateTime<Utc>>,
     pub agent_type: String,
-    /// The instance of `agent_type` it runs on: `agent_type` itself (its
-    /// default instance) unless an added one was picked; `None` when
-    /// `agent_type` names no agent codeg knows.
+    /// The source of `agent_type` fixed for its runs, `agent_type` itself for
+    /// the agent's own settings; `null` = picked by the rules at each run.
     pub agent_instance: Option<AgentInstanceId>,
     pub root_folder_id: Option<i32>,
     pub isolation: IsolationMode,
@@ -47,6 +46,9 @@ pub struct AutomationRunInfo {
     pub trigger: String,
     pub scheduled_for: Option<DateTime<Utc>>,
     pub started_at: Option<DateTime<Utc>>,
+    /// The run waits for a usage limit to reset until then, before it starts
+    /// or in the middle.
+    pub waits_until: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
     pub conversation_id: Option<i32>,
     pub worktree_folder_id: Option<i32>,
@@ -66,10 +68,9 @@ pub struct AutomationDraft {
     pub cron: Option<String>,
     pub timezone: String,
     pub agent_type: String,
-    /// The instance of `agent_type` to run on (`<agent_type>@<slug>`, or the
-    /// bare `<agent_type>` for its default one). Absent: an update keeps the
-    /// instance the automation has while `agent_type` stays the same; a new
-    /// automation, or one moved to another agent, is on the default.
+    /// The source of `agent_type` to fix (`<agent_type>@<slug>`, or the bare
+    /// `<agent_type>` for the agent's own settings); `null` or absent = by the
+    /// rules.
     #[serde(default)]
     pub agent_instance: Option<AgentInstanceId>,
     pub root_folder_id: Option<i32>,

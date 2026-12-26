@@ -9,9 +9,8 @@ const h = vi.hoisted(() => ({
   updateConversationPinned: vi.fn(),
   updateConversationStatus: vi.fn(),
   toastError: vi.fn(),
-  accounts: [] as InstanceSummary[],
   offerGuide: false,
-  movePlan: vi.fn(),
+  stops: [] as ConversationStop[],
 }))
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
@@ -22,15 +21,13 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   updateConversationStatus: h.updateConversationStatus,
 }))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
-// The accounts the agents have, for "Move to account…".
-vi.mock("@/components/agents/instance-picker/use-agent-instances", () => ({
-  useAgentInstances: () => ({ instances: h.accounts, refresh: vi.fn() }),
+vi.mock("@/lib/api/sources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/sources")>()),
+  listSources: async () => [],
 }))
-vi.mock("@/lib/api/conversation-move", () => ({
-  conversationStaysOnAccount: async () => false,
-  getConversationMoveFacts: h.movePlan,
-  setConversationStayOnAccount: vi.fn(),
-  switchConversationInstance: vi.fn(),
+vi.mock("@/lib/api/conversation-stop", () => ({
+  getConversationStop: async () => null,
+  listConversationStops: async () => h.stops,
 }))
 vi.mock("@/lib/api/onboarding", () => ({
   shouldOfferAgentGuide: async () => h.offerGuide,
@@ -52,8 +49,9 @@ vi.mock("@/lib/api/agent-readiness", () => ({
 
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
-import type { InstanceSummary } from "@/lib/agent-contract"
+import type { ConversationStop } from "@/lib/agent-contract"
 import type { DbConversationSummary, InboxItem } from "@/lib/types"
+import { resetConversationStopsForTest } from "@/stores/conversation-stops-store"
 import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
@@ -165,9 +163,9 @@ beforeEach(() => {
   h.updateConversationPinned.mockReset()
   h.updateConversationStatus.mockReset()
   h.toastError.mockReset()
-  h.accounts = []
   h.offerGuide = false
-  h.movePlan.mockReset()
+  h.stops = []
+  resetConversationStopsForTest()
   window.history.replaceState(null, "", "/mobile")
 })
 
@@ -473,58 +471,36 @@ describe("ConversationsScreen", () => {
     )
   })
 
-  describe("Move to account…", () => {
-    const move = enMessages.ConversationMove
-    const account = (id: string, name: string): InstanceSummary => ({
-      id,
-      name,
-      enabled: true,
-    })
-    const openMenu = async (patch: Partial<DbConversationSummary> = {}) => {
-      act(() =>
-        useAppWorkspaceStore.setState({ conversations: [conv(9, patch)] })
-      )
-      renderConversations()
-      publish([item(9)])
-      fireEvent.contextMenu(
-        screen.getByRole("button", { name: /Conversation 9/ })
-      )
-      await screen.findByRole("button", { name: I.open })
-    }
-
-    it("opens the move dialog, which a back closes", async () => {
-      h.accounts = [account("codex", "Codex"), account("codex@work", "Work")]
-      h.movePlan.mockResolvedValue({ facts: {}, plan: { type: "transplant" } })
-      window.history.replaceState(null, "", "/mobile?tab=conversations")
-      await openMenu()
-      fireEvent.click(screen.getByRole("button", { name: move.menuLabel }))
-      const dialog = await screen.findByRole("dialog", { name: move.title })
-      expect(
-        await within(dialog).findByRole("radio", { name: "Work" })
-      ).toBeTruthy()
-      expect(h.movePlan).toHaveBeenCalledWith(9, "codex@work")
-      await act(async () => {
-        const popped = new Promise((resolve) =>
-          window.addEventListener("popstate", resolve, { once: true })
-        )
-        window.history.back()
-        await popped
-      })
-      expect(screen.queryByRole("dialog", { name: move.title })).toBeNull()
-      expect(window.location.search).toBe("?tab=conversations")
-    })
-
-    it("is not offered with one account", async () => {
-      h.accounts = [account("codex", "Codex"), account("pi@work", "Work")]
-      await openMenu()
-      expect(screen.queryByRole("button", { name: move.menuLabel })).toBeNull()
-    })
-
-    it("is not offered for a delegated child", async () => {
-      h.accounts = [account("codex", "Codex"), account("codex@work", "Work")]
-      await openMenu({ kind: "delegate", parent_id: 1 })
-      expect(screen.queryByRole("button", { name: move.menuLabel })).toBeNull()
-    })
+  it("tells the stopped ones apart: which asks, which goes on by itself", async () => {
+    h.stops = [
+      {
+        conversation_id: 2,
+        attempt_id: "a1",
+        instance: "codex@work",
+        reason: "usage_limit",
+        phase: "waiting",
+        until: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+      },
+    ]
+    act(() =>
+      useAppWorkspaceStore.setState({ conversations: [conv(1), conv(2)] })
+    )
+    renderConversations()
+    publish([
+      item(1, {
+        bucket: "needs_you",
+        blocking: {
+          kind: "source",
+          preview: "Work",
+          since: "2026-12-16T00:00:00Z",
+        },
+      }),
+      item(2, { bucket: "running", running_since: "2026-12-16T00:00:00Z" }),
+    ])
+    expect(await screen.findByText(M.row.waiting)).toBeTruthy()
+    expect(
+      within(region(I.groups.needs_you)).getByText(M.row.needs.source)
+    ).toBeTruthy()
   })
 
   it("fetches the list again when the backend refuses", async () => {

@@ -7,9 +7,10 @@
   ],
   "tested_version": "2026.12.15-99da7c2",
   "home_vars": [["CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME"]],
-  "account_modes": ["separate_folder", "preset"],
+  "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],
   "login": { "args": ["login"] },
+  "own_key": { "env": "CURSOR_API_KEY" },
   "static_caps": {
     "fork": "tip",
     "rewind": "none",
@@ -28,5 +29,5 @@
     "resumes_after_background_work": false,
     "out_of_turn_activity": false
   },
-  "settings_sections": ["overview", "accounts", "defaults", "mcp", "advanced"]
+  "settings_sections": ["sources", "defaults", "mcp", "advanced"]
 }

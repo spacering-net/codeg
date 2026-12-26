@@ -1,9 +1,9 @@
-//! Agent instances (DESIGN §5): one kind, several accounts.
+//! Agent instance ids (DESIGN §5): one kind, several sources
+//! ([`super::source`]).
 
 use std::fmt;
 use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::models::agent::AgentType;
@@ -11,10 +11,11 @@ use crate::models::agent::AgentType;
 /// The longest instance slug, in bytes.
 pub const MAX_INSTANCE_SLUG_LEN: usize = 40;
 
-/// An instance id: `"<kind>"` for the kind's default instance (so every
-/// stored `agent_type` value is already a valid id) and `"<kind>@<slug>"` for
-/// an added one. `<kind>` is the [`AgentType`] wire form, which never contains
-/// `@`. Serialized as that string.
+/// An instance id: `"<kind>"` for the source the CLI's own settings make, the
+/// kind's default instance (so every stored `agent_type` value is already a
+/// valid id), and `"<kind>@<slug>"` for an added one. `<kind>` is the
+/// [`AgentType`] wire form, which never contains `@`. Serialized as that
+/// string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AgentInstanceId {
     kind: AgentType,
@@ -112,29 +113,8 @@ impl<'de> Deserialize<'de> for AgentInstanceId {
     }
 }
 
-/// An instance as lists and pickers show it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InstanceSummary {
-    pub id: AgentInstanceId,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub enabled: bool,
-    /// "Use as a backup account" for usage-limit switching (§5C).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub use_as_backup: bool,
-    /// How an added instance keeps its account; absent for the default one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account_mode: Option<AccountMode>,
-    /// Set once deleted: the row stays as a tombstone, its id never reused,
-    /// its conversations still readable (§5).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub removed_at: Option<DateTime<Utc>>,
-}
-
-/// The "add account" choices (§5, §5A); which ones a kind offers is catalog
-/// data.
+/// How an instance keeps its login: which directory it runs in. The ones a
+/// kind offers for a login of its own are catalog data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountMode {
@@ -143,8 +123,10 @@ pub enum AccountMode {
     /// Shares history and settings with another instance (Codex shadow home,
     /// Pi shared session directory).
     ShareHistory,
-    /// Same directory as another instance, different env / model provider.
-    Preset,
+    /// Runs in the directory of another instance (the kind's own unless it
+    /// names one), with a key or a provider of its own. Never offered for a
+    /// login: it is what a source that brings its key runs with.
+    SameFolder,
 }
 
 #[cfg(test)]

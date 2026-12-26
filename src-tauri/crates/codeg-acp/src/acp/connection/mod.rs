@@ -56,6 +56,7 @@ use crate::acp::file_system_runtime::{
     FileSystemRuntime, FileSystemRuntimeError, FsAccessPolicy, FS_POLICY_ENV,
 };
 use crate::acp::host_tools_policy::{HostToolsPolicy, HOST_TOOLS_ENV};
+use crate::acp::items::MODE_OPTION_ID;
 use crate::acp::registry::{self, AgentDistribution};
 use crate::acp::session_state::SessionState;
 use crate::acp::stderr_tail::{summarize_parser_error, StderrTail, TailScope};
@@ -78,9 +79,10 @@ use crate::parsers::COMPACTION_SUMMARY_META_KEY;
 use crate::acp::emit::{emit_with_state, emit_with_state_built};
 use crate::acp::mirror::Mirror;
 use crate::driver::shell::{
-    ConnectionCleanupGuard, ConnectionEnd, ConnectionShell, HistoryAt, LaneCommand,
-    NativeFileCheck, Take,
+    AcpOrder, ConnectionCleanupGuard, ConnectionEnd, ConnectionShell, HistoryAt, LaneCommand,
+    NativeFileCheck, SessionSwap, SessionTarget, Take, TrustPolicy,
 };
+use crate::sources::open::OpenSession;
 use crate::web::event_bridge::EventEmitter;
 
 mod dispatch;
@@ -88,13 +90,16 @@ mod errors;
 mod ext;
 mod fork_rewind;
 mod handshake;
+mod held_turn;
 pub(crate) mod hosted;
 mod launch;
 mod mcp;
 mod permissions;
+mod process;
 mod prompt;
 mod raw_request;
 mod selectors;
+pub(crate) mod session_host;
 mod session_open;
 mod standard;
 mod steering;
@@ -107,12 +112,15 @@ use self::errors::*;
 use self::ext::*;
 use self::fork_rewind::*;
 use self::handshake::*;
+use self::held_turn::{Failed, HeldTurn};
 use self::launch::*;
 use self::mcp::*;
 use self::permissions::*;
+use self::process::{session_opened, AgentThread, Opens, Recipe};
 use self::prompt::*;
 use self::raw_request::*;
 use self::selectors::*;
+use self::session_host::{Registration, Session, SessionHost};
 use self::session_open::*;
 use self::standard::*;
 use self::steering::*;
@@ -161,6 +169,7 @@ pub use self::selectors::{
 // What the dialects build their own selectors from.
 pub(crate) use self::selectors::{map_session_config_options, visible_config_options};
 pub use self::session_open::{build_resume_session_request, send_capturing_models};
+pub(crate) use self::standard::service_of;
 pub use self::standard::StandardSession;
 pub(crate) use self::standard::{rejection_record_class, PROBE_OWNER};
 
@@ -483,6 +492,11 @@ pub struct SpawnSeed {
     /// Nobody watches this session (a delegated child, an options probe): it
     /// asks no trust question. Natively hosted connections only.
     pub unattended: bool,
+    /// Opened for a conversation nobody has open to move into: there is no one
+    /// yet to answer a trust question.
+    pub moved_here: bool,
+    /// Where the source leads now (`Session::route`). The manager's to set.
+    pub route: Option<codeg_protocol::agent::LastRoute>,
     /// The driver that hosts the connection, whatever its kind; `None` asks
     /// the driver registry. Tests hand one in.
     pub driver: Option<Arc<dyn crate::driver::DriverFactory>>,
@@ -493,6 +507,9 @@ pub struct SpawnSeed {
     /// Where the connection says why it ended before its session opened. The
     /// manager keeps the other end.
     pub start_failure: crate::acp::session_state::StartFailure,
+    /// Stands in for each process of an ACP agent.
+    #[cfg(test)]
+    pub(crate) scripted: Option<process::ScriptedAgent>,
 }
 
 /// Spawn an ACP agent process and run the connection loop in a background task.
@@ -556,60 +573,33 @@ pub async fn spawn_agent_connection(
         &mut seed,
     );
     initial_state.start_failure = std::mem::take(&mut seed.start_failure);
-    // The built-in CLI this launch runs: `agent_type` itself for a built-in,
-    // the product a custom agent's recipe launches for a custom one (see
-    // `acp::agent_family`). The knob decisions below read it; everything that
-    // identifies the AGENT (`agent_type`, the scratch dir, the settings row)
-    // keeps the custom identity.
-    let family = crate::acp::agent_family::builtin_family(agent_type);
-    let dialect = crate::acp::dialect::dialect_for_family(family);
-    // The same knob view `build_agent` launches with (the recipe's env plus the
-    // row for a custom agent, `runtime_env` itself for a built-in), so what
-    // the handshake assumes matches what the child was started with.
-    //
-    // For a custom agent that view starts from the env `build_agent` is handed
-    // (the row plus the launch's extension overrides, `ext_launch::agent_env`),
-    // so the auth method the handshake asks for is the one the child was
-    // started with.
-    let knob_env = if agent_type.is_custom() {
-        let meta = registry::get_agent_meta(agent_type);
-        let launch_env = crate::acp::ext_launch::agent_env(&runtime_env, &seed.launch);
-        launch_knob_env(agent_type, family, &meta.distribution, &launch_env).into_owned()
-    } else {
-        runtime_env.clone()
-    };
-    // Record what this launch's environment freezes before the state is shared:
-    // the emit path and the preference replay both read it, and both run after
-    // this point.
-    initial_state.env_pinned_config_option_ids =
-        env_pinned_config_option_ids(agent_type, &knob_env);
-    // Whose sign-in, quota and limits the agent will tell about. A custom agent
-    // that is Claude Code's adapter was bound to the Claude login its row names,
-    // which the recipe's own env (in `knob_env`) can change. Any other custom
-    // agent is bound to itself, recipe included.
-    let started = if crate::acp::reported_usage::is_official_claude_adapter(
+    // Shared cell that receives the agent process's OS pid the instant it
+    // spawns, and 0 once it is gone. Stored on the `AgentConnection` so the
+    // shutdown path can `kill_tree` the process tree synchronously. 0 = not
+    // spawned yet / unknown.
+    let child_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let one_shot = crate::acp::one_shot::is_one_shot_owner(&owner_window_label);
+    let unattended = hosted::trust_policy(&owner_window_label, &seed) == TrustPolicy::Unattended;
+    let mut extensions = seed.launch;
+    // Extension seam (§7.2): the relay credentials of the launch's MCP
+    // servers live as long as the connection (released when dropped, also
+    // when the thread fails to spawn): the agent may start those servers
+    // again at any time.
+    let launch_credentials = std::mem::take(&mut extensions.mcp_credentials);
+    let extension_env = extensions.opened.env.clone();
+    let recipe = Recipe {
         agent_type,
-        &registry::get_agent_meta(agent_type).distribution,
-    ) {
-        std::borrow::Cow::Borrowed(&knob_env)
-    } else {
-        crate::acp::ext_launch::agent_env(&runtime_env, &seed.launch)
+        cwd: launch_cwd,
+        extensions,
+        wants_prompt_suggestions: initial_state.wants_prompt_suggestions,
+        child_pid: Arc::clone(&child_pid),
+        stderr_tail: Arc::new(StderrTail::new()),
+        #[cfg(test)]
+        scripted: seed.scripted.take(),
     };
-    initial_state.standard.launch = Some(LaunchIdentity::of(&resolved, &runtime_env, &started));
-    let spawn = crate::acp::dialect::Spawn {
-        agent: agent_type,
-        family,
-        knob_env: &knob_env,
-        runtime_env: &runtime_env,
-        cwd: &launch_cwd,
-        session_id: session_id.as_deref(),
-    };
-    // The dialect's launch facts (the sign-in it asks for, the store its
-    // history lives in).
-    dialect.seed_session_state(&spawn, &mut initial_state);
-    // Fixed by the owner at creation; an adapter reads it from its launch
-    // environment (`apply_prompt_suggestion_env_policy`).
-    let wants_prompt_suggestions = initial_state.wants_prompt_suggestions;
+    // Recorded before the state is shared: the emit path and the preference
+    // replay both read it, and both run after this point.
+    recipe.note_launch(&resolved, session_id.as_deref(), &mut initial_state);
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<ConnectionCommand>(32);
     // The connection's shell takes the other end: the loops take their
@@ -621,7 +611,12 @@ pub async fn spawn_agent_connection(
         conversation_id: initial_state.known_conversation_id(),
         session: None,
     };
-    let mirror = Mirror::new(shell.publisher(&emitter), resolved, segment, history);
+    let mirror = Mirror::new(
+        shell.publisher(&emitter),
+        resolved.clone(),
+        segment.clone(),
+        history,
+    );
     initial_state.mirror = Some(Arc::clone(&mirror));
 
     let session_state = Arc::new(RwLock::new(initial_state));
@@ -635,140 +630,13 @@ pub async fn spawn_agent_connection(
     )
     .await;
 
-    // The dialect's own pre-launch work (Hermes aligns its `.env` with its
-    // config). Best-effort; never blocks launch.
-    if let Some(work) = dialect.before_spawn(&spawn) {
-        work.await;
-    }
-
-    // Shared cell that receives the agent process's OS pid the instant it
-    // spawns (via `on_spawn` below). Stored on the `AgentConnection` so the
-    // shutdown path can `kill_tree` the process tree synchronously as a
-    // backstop when the connection driver thread is torn down by process exit
-    // before `ChildGuard::drop` can run. 0 = not spawned yet / unknown.
-    let child_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    // Connection-scoped ring buffer of the agent's stderr, populated by the
-    // `with_debug` callback `build_agent` installs and read at turn end when a
-    // turn is diagnosed as silently empty. Created here so both the spawn side
-    // and the conversation loop share the same buffer.
-    let stderr_tail = Arc::new(StderrTail::new());
-    // Per-launch temp directory, created BEFORE the spawn because it has to
-    // exist by the time the child looks: a self-extracting agent binary creates
-    // only its own leaf under whatever `TMP` names, so pointing at a directory
-    // that is not there yet is a failed launch rather than a graceful fallback.
-    // `None` (isolation off, not applied to this agent on this platform, or the
-    // directory could not be created) means the child inherits the ambient
-    // temp dir exactly as it did before.
-    let scratch = crate::acp::scratch_dir::create(agent_type);
-    let agent = match build_agent(
-        agent_type,
-        // Extension seam (§7.2, D7): the launch's extension env reaches the
-        // process here; the config fingerprint below stays on `runtime_env`.
-        &crate::acp::ext_launch::agent_env(&runtime_env, &seed.launch),
-        &launch_cwd,
-        &stderr_tail,
-        scratch.as_ref().map(|s| s.path()),
-        wants_prompt_suggestions,
-    )
-    .await
-    {
-        Ok(agent) => agent,
-        Err(e) => {
-            // No process was spawned, so nothing will ever fire `on_exit` for
-            // it. Hand the directory back here or it waits for a sweep.
-            if let Some(scratch) = scratch {
-                scratch.release();
-            }
-            return Err(e);
-        }
-    };
-    // A custom agent that is the official claude-agent-acp reports its
-    // account's rate limits as it goes: note which usage report they belong
-    // to and the login it starts on. Off the launch path — it reads the
-    // keychain.
-    // An extension's agent is left out: its declaration's own env (which can
-    // name another login) is applied inside `ext_agent`, out of sight here,
-    // and the usage page lists no extension agents anyway.
-    let reports_rate_limits = !agent_type.is_extension_agent()
-        && crate::acp::reported_usage::is_official_claude_adapter(
-            agent_type,
-            &registry::get_agent_meta(agent_type).distribution,
-        );
-    if reports_rate_limits {
-        // The env the process actually got (extension env on top), so the
-        // binding reads the login the agent itself uses.
-        crate::driver::shell::bind_usage_limits(
-            &session_state,
-            &emitter,
-            agent_type,
-            crate::acp::ext_launch::agent_env(&runtime_env, &seed.launch).into_owned(),
-        );
-    }
-    let agent = agent
-        .on_spawn({
-            let child_pid = Arc::clone(&child_pid);
-            move |pid| child_pid.store(pid, std::sync::atomic::Ordering::SeqCst)
-        })
-        // Paired with `on_spawn`: publish 0 again once the process has been
-        // reaped, so the shutdown backstop can never `kill_tree` a pid the OS
-        // has already handed to someone else. Fires ONLY on a real reap — a
-        // connection that merely ended keeps its pid published, because
-        // `driver::process`'s `ChildGuard` signals the tree without waiting
-        // and the agent may still be running.
-        //
-        // That "only on a real reap" is also why the scratch directory is
-        // released HERE and not from `ConnectionCleanupGuard`: the guard drops
-        // when the driver thread unwinds, which can be well before the agent is
-        // actually gone. Even so a reaped parent does not prove its descendants
-        // let go of the extracted files, so `release` retries on a ladder rather
-        // than deleting once and hoping.
-        //
-        // If this callback is instead DROPPED without ever firing — a
-        // connection that never reported a reap — `LaunchScratch`'s own `Drop`
-        // performs the same cleanup and logs that it had to. Nothing here is
-        // the last line of defence.
-        .on_exit({
-            let child_pid = Arc::clone(&child_pid);
-            // `on_exit` is `Fn`, so the one-shot move needs interior mutability.
-            let scratch = std::sync::Mutex::new(scratch);
-            move || {
-                child_pid.store(0, std::sync::atomic::Ordering::SeqCst);
-                if let Ok(mut held) = scratch.lock() {
-                    if let Some(scratch) = held.take() {
-                        scratch.release();
-                    }
-                }
-            }
-        });
-
-    // Path policy for the ACP `fs/*` channel. Built HERE rather than inside
-    // `run_connection` because it needs the full `runtime_env` (only the git
-    // credential keys survive into `terminal_base_env` below), and a per-agent
-    // relocation like `GROK_HOME` must move the allowed root along with the
-    // agent's state. Uses the same `launch_cwd` the process and ACP session get.
-    let fs_policy = FsAccessPolicy::from_env(&launch_cwd, agent_type, &runtime_env);
-
-    // Whether codeg hosts the `fs/*` + `terminal/*` channels at all, or hands
-    // them back to the agent so the agent's OWN sandbox covers them (#436).
-    // Resolved here for the same reason as `fs_policy`: it reads the full
-    // per-agent `runtime_env`, which does not survive into `run_connection`.
-    let host_tools = HostToolsPolicy::from_env(&runtime_env);
-
-    // Where this launch's agent keeps its MCP servers, for the same reason: a
-    // `CODEX_HOME` or `CLAUDE_CONFIG_DIR` in the per-agent env moves the file.
-    let mcp_env = crate::parsers::AgentEnv::from_overrides(runtime_env.clone());
-
-    let mut terminal_base_env = terminal_env_from_runtime(&runtime_env);
-    // Also surface a codeg-installed OfficeCLI on the terminal's PATH: agents run
-    // office skills' `officecli …` through this `terminal/create` tool, not as a
-    // child of the agent process, so the agent-env injection alone wouldn't reach
-    // them right after install (before install.ps1's User-PATH change lands).
-    prepend_officecli_path(&mut terminal_base_env);
-    prepend_own_cli_path(&mut terminal_base_env);
+    let process = recipe
+        .start(&resolved, session_id.as_deref(), &session_state, &emitter)
+        .await?;
 
     shell.register();
     // The diagnostics report shows it, also while the agent hangs.
-    crate::drivers::error_output::share(&shell.event_sink(&emitter), &stderr_tail);
+    crate::drivers::error_output::share(&shell.event_sink(&emitter), &recipe.stderr_tail);
     // A conversation that was opened before: its transcript starts with what
     // is saved of it (`run_conversation_loop` waits for it).
     if session_id.is_some() || history_at.conversation_id.is_some() {
@@ -780,17 +648,60 @@ pub async fn spawn_agent_connection(
     }
     let handshake = CancellationToken::new();
     let conn_id = connection_id.clone();
-    let emitter_clone = emitter.clone();
     let cleanup_connections = connections.clone();
     let cleanup_connection_id = connection_id.clone();
-    let state_clone = Arc::clone(&session_state);
 
     // Canonical config fingerprint of what this process is launching with.
     // Derived from the same `runtime_env` we hand the agent (minus per-launch
     // volatile keys) plus the agent's native config file content, so a later
     // settings save can be compared against it to detect a stale running session.
-    let config_fingerprint =
-        crate::commands::acp::fingerprint_config(agent_type, &runtime_env);
+    let config_fingerprint = crate::commands::acp::fingerprint_config(agent_type, &runtime_env);
+
+    let prompt_lock = Arc::new(tokio::sync::Mutex::new(()));
+    let host = Arc::new(SessionHost {
+        shell: Arc::clone(&shell),
+        native: false,
+        session: std::sync::Mutex::new(Session {
+            launch: resolved.clone(),
+            route: seed.route.take(),
+            segment: segment.clone(),
+            fingerprint: config_fingerprint.clone(),
+            running: None,
+        }),
+        open: std::sync::Mutex::new(Arc::new(OpenSession::on(&instance))),
+        extension_env,
+        unattended,
+        moving: Default::default(),
+        state: Arc::clone(&session_state),
+        emitter: emitter.clone(),
+        prompt_lock: Arc::clone(&prompt_lock),
+        ended: CancellationToken::new(),
+    });
+    let registration = Registration::acp(Arc::clone(&host));
+    host.tell_source();
+    let opens = Opens {
+        session_id,
+        mode_id: preferred_mode_id,
+        config_values: preferred_config_values,
+    };
+    // A one-shot generation is over with its answer.
+    if !one_shot {
+        shell.serve_swaps(SessionSwap {
+            launch: resolved,
+            session: match &opens.session_id {
+                Some(session_id) => SessionTarget::Resume {
+                    session_id: session_id.clone(),
+                    store: None,
+                },
+                None => SessionTarget::New,
+            },
+            segment,
+            history: Vec::new(),
+            initial_options: opens.options(),
+            boundary: None,
+        });
+        crate::sources::stops::attach(&connection_id, shell.turns());
+    }
 
     // Insert the entry BEFORE spawning the background task so that a
     // fast-failing `run_connection` can never remove it before it was
@@ -804,9 +715,9 @@ pub async fn spawn_agent_connection(
             owner_window_label,
             cmd_tx,
             handshake: handshake.clone(),
-            state: Arc::clone(&session_state),
-            emitter: emitter.clone(),
-            prompt_lock: Arc::new(tokio::sync::Mutex::new(())),
+            state: session_state,
+            emitter,
+            prompt_lock,
             last_observed_fingerprint: config_fingerprint.clone(),
             config_fingerprint,
             child_pid,
@@ -818,12 +729,15 @@ pub async fn spawn_agent_connection(
     // task: its debug poll frame is too big for a default ~2 MiB worker stack
     // and was aborting the process under `tauri dev`.
     let connection_rt = tokio::runtime::Handle::current();
-    let mut launch = seed.launch;
-    // Extension seam (§7.2): the relay credentials of the launch's MCP
-    // servers live as long as the connection (released when dropped, also
-    // when the thread fails to spawn): the agent may start those servers
-    // again at any time.
-    let launch_credentials = std::mem::take(&mut launch.mcp_credentials);
+    let mut thread = AgentThread {
+        recipe,
+        working_dir,
+        host,
+        mirror,
+        handshake,
+        terminal_shell_config,
+        delegation: delegation_injection,
+    };
     // RAII guard built OUTSIDE the thread body and moved in: on a normal exit
     // or panic unwind its Drop removes the manager map entry, AND if the thread
     // fails to spawn the dropped closure runs the same Drop — so the entry is
@@ -838,42 +752,27 @@ pub async fn spawn_agent_connection(
         connection_rt,
         cleanup_guard,
         move || async move {
-            let delegation_for_cleanup = delegation_injection.clone();
-            let result = run_connection(
-                agent,
-                conn_id,
-                agent_type,
-                working_dir,
-                session_id,
-                &shell,
-                handshake,
-                emitter_clone.clone(),
-                Arc::clone(&state_clone),
-                terminal_base_env,
-                terminal_shell_config,
-                preferred_mode_id,
-                preferred_config_values,
-                delegation_injection,
-                fs_policy,
-                host_tools,
-                mcp_env,
-                stderr_tail,
-                launch,
-            )
-            .await;
+            // After the teardown below, which still reads it.
+            let _registration = registration;
+            let result = thread.run(process, opens).await;
+            thread.settle().await;
             shell
                 .finish(
                     ConnectionEnd {
                         agent_type,
-                        state: state_clone,
-                        emitter: emitter_clone,
+                        state: Arc::clone(&thread.host.state),
+                        emitter: thread.host.emitter.clone(),
                         selection,
-                        delegation: delegation_for_cleanup,
+                        delegation: thread.delegation.take(),
                         launch_credentials,
                     },
                     result,
                 )
                 .await;
+            // Before what waits for the conversation: a move may hold it until
+            // the session it asked for is open, or is known never to be.
+            shell.stop_serving();
+            thread.host.connection_ended().await;
             // Connection loop ended; `block_on` returns and the cleanup guard
             // drops next, removing the manager map entry — same as on a
             // panic unwind.
@@ -934,7 +833,7 @@ async fn run_connection(
     stderr_tail: Arc<StderrTail>,
     // The extensions' part of this launch (`ext_launch`); neutral when they
     // had none.
-    launch: crate::acp::ext_launch::LaunchExtensions,
+    launch: &crate::acp::ext_launch::LaunchExtensions,
 ) -> Result<(), AcpError> {
     // The agent's ACP dialect (`acp::dialect`): its hooks run at the sites
     // below next to the agent branches they replace.
@@ -1672,7 +1571,7 @@ async fn run_connection(
                 // gates codeg-mcp's injection passes (one-shot and
                 // `supports_mcp` above, Cline's wire delivery here).
                 if agent_delivers_wire_mcp(agent_type) {
-                    crate::acp::ext_launch::merge_mcp_servers(&mut servers, &launch);
+                    crate::acp::ext_launch::merge_mcp_servers(&mut servers, launch);
                 }
                 servers
                     .into_iter()
@@ -1830,7 +1729,7 @@ async fn run_connection(
                 crate::acp::ext_launch::deliver_instructions(
                     &state,
                     &emitter_clone,
-                    &launch,
+                    launch,
                     supports_system_prompt,
                 )
                 .await
@@ -1856,18 +1755,25 @@ async fn run_connection(
             )
             .await;
 
+            // A session that takes another's place: whoever moves the
+            // conversation decides what becomes of it when it doesn't open.
+            let swapped_in = shell.opens_swap();
             // Emit connected status early so the frontend can show cached
             // selectors and enable sending while the session initialises.
             // Prompts sent before run_conversation_loop are buffered in
             // the shell's command queue and processed as soon as the loop starts.
-            emit_with_state(
-                &state,
-                &emitter_clone,
-                AcpEvent::StatusChanged {
-                    status: ConnectionStatus::Connected,
-                },
-            )
-            .await;
+            // One swapped in finds the connection as it was, its turn running
+            // or not.
+            if !swapped_in {
+                emit_with_state(
+                    &state,
+                    &emitter_clone,
+                    AcpEvent::StatusChanged {
+                        status: ConnectionStatus::Connected,
+                    },
+                )
+                .await;
+            }
 
             // One startup-retry budget for the whole resume → load → new
             // chain below (see `retry_session_establishment`).
@@ -1974,7 +1880,7 @@ async fn run_connection(
                                     initial_config_options.unwrap_or_default(),
                                 ),
                             )
-                            .await?;
+                            .await??;
                             emit_selectors_ready(&state, &emitter_clone).await;
 
                             let loop_result = run_conversation_loop(
@@ -2286,7 +2192,7 @@ async fn run_connection(
                                 initial_config_options.unwrap_or_default(),
                             ),
                         )
-                        .await?;
+                        .await??;
                         emit_selectors_ready(&state, &emitter_clone).await;
 
                         let loop_result = run_conversation_loop(
@@ -2354,6 +2260,14 @@ async fn run_connection(
                         if let Some(tagged) = tag_cursor_workspace_untrusted(&e, agent_type) {
                             return Err(tagged);
                         }
+                        // Nor is an agent that offers nothing of this launch's
+                        // source going to open a new one.
+                        if dialect
+                            .source_refusal(&*state.read().await, Err(&e))
+                            .is_some()
+                        {
+                            return Err(e);
+                        }
                         // The same holds for a Claude Code that refused to
                         // start on this machine (see `claude_refused_to_start`):
                         // its error carries the CLI's own sentence about what
@@ -2390,6 +2304,13 @@ async fn run_connection(
                         };
                         let recovers_locally =
                             recovers_load_failure_locally(agent_type, forgotten_session);
+                        // A new session has nothing of the conversation. Only
+                        // one the conversation was on already may start over
+                        // here, where every reopening of it does.
+                        let starts_over = !attempted_load || recovers_locally;
+                        if swapped_in && !(shell.goes_back() && starts_over) {
+                            return Err(e);
+                        }
                         if let Some(code) = forgotten_session.filter(|_| !recovers_locally) {
                             tracing::warn!(target: "codeg_lib::acp::connection", 
                                 "[ACP] session/load failed ({err_str}); surfacing as session_load_failed={code}"
@@ -2441,7 +2362,7 @@ async fn run_connection(
                         // credentials have expired (e.g. Gemini CLI) — skip
                         // session/new too since it will also fail.
                         if err_str.contains("Authentication required") {
-                            return Ok(());
+                            return if swapped_in { Err(e) } else { Ok(()) };
                         }
                         // An agent that simply forgot a session codeg recorded
                         // itself is the expected steady state after a restart,
@@ -2546,7 +2467,7 @@ async fn run_connection(
                                 initial_config_options.unwrap_or_default(),
                             ),
                         )
-                        .await?;
+                        .await??;
                         emit_selectors_ready(&state, &emitter_clone).await;
 
                         let loop_result = run_conversation_loop(
@@ -2657,7 +2578,7 @@ async fn run_connection(
                         initial_config_options.unwrap_or_default(),
                     ),
                 )
-                .await?;
+                .await??;
                 emit_selectors_ready(&state, &emitter_clone).await;
 
                 let loop_result = run_conversation_loop(
@@ -2721,7 +2642,11 @@ async fn run_connection(
             tracing::info!(target: "codeg_lib::acp::connection", "[ACP] disconnected during the handshake; stopped it there");
             Ok(())
         }
-        ended => ended.map_err(connection_failure),
+        Err(err) => {
+            let err = tag_source_not_in_effect(err, agent_type, &state).await;
+            Err(connection_failure(err))
+        }
+        Ok(()) => Ok(()),
     }
 }
 
@@ -2791,9 +2716,18 @@ async fn run_conversation_loop(
 ) -> Result<Option<ForkExitInfo>, agent_client_protocol::Error> {
     // The conversation's saved turns come before its next one.
     let mirror = state.read().await.mirror.clone();
-    if let Some(mirror) = mirror {
+    if let Some(mirror) = &mirror {
         mirror.history_read().await;
     }
+    let mut late_options =
+        session_opened(session, shell, state, emitter, mirror.as_deref()).await;
+    let held_turn = HeldTurn {
+        shell,
+        state,
+        emitter,
+        agent_type,
+        delegation: delegation_injection,
+    };
     // The agent's ACP dialect (`acp::dialect`); its memory lives in
     // `cb_state.dialect_state`.
     let dialect = crate::acp::dialect::dialect_for(agent_type);
@@ -2831,8 +2765,8 @@ async fn run_conversation_loop(
     // Options an agent push reverted after codeg asserted them at establishment.
     // Queued rather than re-asserted in place because the select below borrows
     // `session` for `read_update`, and the re-assert needs its connection;
-    // drained immediately after the select, still inside the idle loop (the
-    // OUTER loop only advances on a command, which may never come).
+    // drained ahead of the next select, still inside the idle loop (the OUTER
+    // loop only advances on a command, which may never come).
     let mut config_drift_to_reassert: Vec<(String, String)> = Vec::new();
     // The idle loop can end an agent-initiated turn while `read_update`
     // borrows the session. A fork restarts the loop with the new session ID.
@@ -2887,12 +2821,51 @@ async fn run_conversation_loop(
     // control commands only and reads no updates, as when it was awaited
     // inline; it may outlive the turn it was sent in.
     let mut in_flight: Option<dispatch::Dispatching<'_>> = None;
+    // The turn that waited goes on with this: it is the next prompt.
+    let mut attempt: Option<crate::driver::Dispatch> = None;
+    let client = session.connection();
     loop {
         // Wait for either a user command or a session update (e.g. available_commands_update)
         let cmd = loop {
+            if in_flight.is_none() {
+                config_drift_to_reassert.extend(late_options.offered(state).await);
+            }
+            for (config_id, value_id) in std::mem::take(&mut config_drift_to_reassert) {
+                tracing::info!(target: "codeg_lib::acp::connection", 
+                    "[ACP] re-asserting '{config_id}'='{value_id}' — the agent reverted it \
+                     after codeg applied it at session establishment, or offers it only now"
+                );
+                let cx = session.connection();
+                let sid = session.session_id().clone();
+                // The agent's own channel, like a pick of the user's: TRAE's
+                // setter re-sends the max variant a model or effort change may
+                // have dropped.
+                let reasserted = set_config_option_for_agent(
+                    agent_type,
+                    &cx,
+                    &sid,
+                    state,
+                    emitter,
+                    config_id.clone(),
+                    value_id,
+                )
+                .await;
+                if let Err(e) = reasserted {
+                    // Advisory: the agent is running what it pushed and has already
+                    // told the frontend so. Failing the connection over a selector
+                    // would be far worse than the value not being restored.
+                    tracing::warn!(target: "codeg_lib::acp::connection", "[ACP] failed to re-assert '{config_id}' after a revert: {e}");
+                }
+            }
             // Busy: a dispatch is out, or a prompt is held. What is queued
-            // after either waits its turn, control commands aside (§16.8).
-            let take = Take::when_busy(in_flight.is_some() || held_prompt.is_some());
+            // after either waits its turn, control commands aside (§16.8). So
+            // does the next prompt while a turn waits to go on, which only its
+            // own stop passes.
+            let take = if shell.holds_turn() {
+                Take::StopFirst
+            } else {
+                Take::when_busy(in_flight.is_some() || held_prompt.is_some())
+            };
             tokio::select! {
                 biased;
                 () = async {
@@ -2912,6 +2885,32 @@ async fn run_conversation_loop(
                     in_flight = None;
                     if let Some(fork) = done {
                         return Ok(Some(fork));
+                    }
+                }
+                order = shell.next_order(), if in_flight.is_none() && held_prompt.is_none() => {
+                    match order {
+                        // As on a disconnect; the connection stays.
+                        AcpOrder::Release(release) => {
+                            shell.begin_release(release);
+                            drain_permissions(perms, state, emitter).await;
+                            break None;
+                        }
+                        AcpOrder::Attempt(dispatch) => {
+                            let blocks = dispatch.input.clone();
+                            attempt = Some(dispatch);
+                            break Some(ConnectionCommand::Prompt {
+                                blocks,
+                                user_message: None,
+                                internal_suffix: Vec::new(),
+                                reply_token: None,
+                                receipt: None,
+                                extension_frames: Vec::new(),
+                                origin: None,
+                            });
+                        }
+                        AcpOrder::Settled(record, held) => held_turn.settled(*record, held).await,
+                        // Only asked for while no session is open.
+                        AcpOrder::Open(_) => {}
                     }
                 }
                 cmd = shell.next_command(take) => {
@@ -3080,34 +3079,12 @@ async fn run_conversation_loop(
                         }
                     }
                 }
-            }
-            // Reached on the update arm, or right after a prompt was held (the
-            // other arms break out), so `session` is free again here.
-            for (config_id, value_id) in std::mem::take(&mut config_drift_to_reassert) {
-                tracing::info!(target: "codeg_lib::acp::connection", 
-                    "[ACP] re-asserting '{config_id}'='{value_id}' — the agent reverted it \
-                     after codeg applied it at session establishment"
-                );
-                let cx = session.connection();
-                let sid = session.session_id().clone();
-                // The agent's own channel, like a pick of the user's: TRAE's
-                // setter re-sends the max variant a model or effort change may
-                // have dropped.
-                let reasserted = set_config_option_for_agent(
-                    agent_type,
-                    &cx,
-                    &sid,
-                    state,
-                    emitter,
-                    config_id.clone(),
-                    value_id,
-                )
-                .await;
-                if let Err(e) = reasserted {
-                    // Advisory: the agent is running what it pushed and has already
-                    // told the frontend so. Failing the connection over a selector
-                    // would be far worse than the value not being restored.
-                    tracing::warn!(target: "codeg_lib::acp::connection", "[ACP] failed to re-assert '{config_id}' after a revert: {e}");
+                // The agent exited by itself, and everything it said is read.
+                // The runtime ends a connection only for an exit that failed,
+                // and gets the time to report that one.
+                () = client.incoming_closed(), if in_flight.is_none() => {
+                    tokio::time::sleep(CONNECTION_LOSS_GRACE).await;
+                    return Ok(None);
                 }
             }
         };
@@ -3121,6 +3098,7 @@ async fn run_conversation_loop(
                 extension_frames,
                 origin,
             }) => {
+                let attempt = attempt.take();
                 // Establishment is over the moment the user speaks: from here a
                 // config push is attributable to the prompt (`/model` typed in
                 // chat is one), so codeg stops arbitrating and the agent owns
@@ -3167,15 +3145,16 @@ async fn run_conversation_loop(
                     &pending_instructions,
                     extension_frames,
                 );
-                let prompt_blocks = prepare_agent_bound_prompt(
-                    agent_type,
-                    blocks,
-                    delegation_enabled,
-                    crate::acp::prompt_admission::agent_bound_suffix(
-                        internal_suffix,
-                        extension_frames,
-                    ),
+                let suffix = crate::acp::prompt_admission::agent_bound_suffix(
+                    internal_suffix,
+                    extension_frames,
                 );
+                // What a relay sends again when nothing came of it.
+                let input: Option<Vec<PromptInputBlock>> = shell
+                    .serves_swaps()
+                    .then(|| blocks.iter().chain(&suffix).cloned().collect());
+                let prompt_blocks =
+                    prepare_agent_bound_prompt(agent_type, blocks, delegation_enabled, suffix);
                 if prompt_blocks.is_empty() {
                     // Defensive: the manager rejects empty prompts before the
                     // concurrency gate is set / the command is enqueued (see
@@ -3250,21 +3229,44 @@ async fn run_conversation_loop(
                     cancel_agent_initiated_turn_asks(delegation_injection, conn_id).await;
                 }
 
+                // Another attempt of the turn that waited: for everybody but
+                // the transcript, that turn just runs on.
+                let mut sent_before = false;
+                let mut runs_on = false;
+                if let Some(attempt) = attempt {
+                    sent_before = shell
+                        .last_dispatch()
+                        .is_some_and(|last| last.op_id == attempt.op_id);
+                    if let Some(mirror) = &mirror {
+                        let said = crate::acp::user_blocks_from_prompt(&attempt.input);
+                        let said = (attempt.op_id.as_str(), said.as_slice());
+                        mirror.next_attempt(&attempt.turn, (!sent_before).then_some(said));
+                    }
+                    let mut s = state.write().await;
+                    runs_on = std::mem::replace(&mut s.turn_in_flight, true)
+                        && s.status == ConnectionStatus::Prompting;
+                }
+
                 // The personal agent's reply to this prompt starts with this
                 // prompt's own turn — not at the command, which Grok's turn
                 // closed just above can precede — and in the same critical
                 // section, so no event of another turn falls in between.
-                emit_with_state_built(state, emitter, |s| {
-                    if let Some(token) = reply_token {
-                        if s.personal_agent {
-                            s.reply_turns.open(token);
+                if !runs_on {
+                    emit_with_state_built(state, emitter, |s| {
+                        if let Some(token) = reply_token {
+                            if s.personal_agent {
+                                s.reply_turns.open(token);
+                            }
                         }
-                    }
-                    Some(AcpEvent::StatusChanged {
-                        status: ConnectionStatus::Prompting,
+                        Some(AcpEvent::StatusChanged {
+                            status: ConnectionStatus::Prompting,
+                        })
                     })
-                })
-                .await;
+                    .await;
+                }
+                if let Some(input) = input {
+                    shell.note_input(input);
+                }
 
                 // Broadcast the user's prompt to cross-client viewers BEFORE
                 // issuing the agent request. Emitting here (rather than at the
@@ -3323,7 +3325,10 @@ async fn run_conversation_loop(
                 // order matches the wire order even if the agent replies
                 // instantly — and awaited, so the replay gate can never see
                 // this conversation as transcript-less (see `record_prompt`).
-                record_prompt(agent_type, &sid.0, &prompt_blocks).await;
+                // One that is sent again is recorded already.
+                if !sent_before {
+                    record_prompt(agent_type, &sid.0, &prompt_blocks).await;
+                }
                 // Drain a native reply that finished between the last poll and
                 // this user prompt before handing the foreground to the wire.
                 if let Some(watch) = &agy_watch {
@@ -3439,6 +3444,8 @@ async fn run_conversation_loop(
                 terminal_poll_interval
                     .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 let mut disconnect_requested = false;
+                // Its end is held back: the turn is still open.
+                let mut turn_held = false;
                 // What this turn was observed to produce. When an agent reports
                 // `EndTurn` having produced no real output, we synthesize an
                 // `"empty"` stop reason so the user gets an error toast instead
@@ -3493,6 +3500,23 @@ async fn run_conversation_loop(
                         }, if in_flight.is_some() => {
                             in_flight = None;
                         }
+                        order = shell.next_order() => match order {
+                            // This turn goes with the session, as on a
+                            // disconnect.
+                            AcpOrder::Release(release) => {
+                                shell.begin_release(release);
+                                shell.put_back(ConnectionCommand::Disconnect);
+                            }
+                            AcpOrder::Settled(record, held) => {
+                                held_turn.settled(*record, held).await;
+                            }
+                            AcpOrder::Attempt(_) | AcpOrder::Open(_) => {
+                                tracing::warn!(target: "codeg_lib::acp::connection",
+                                    "[ACP][{conn_id}] an order that only waits between prompts \
+                                     came while one runs"
+                                );
+                            }
+                        },
                         _ = agy_poll.tick(), if agy_watch.is_some() && in_flight.is_none() => {
                             if let Some(watch) = &agy_watch {
                                 watch.refresh(state, emitter, true).await;
@@ -3903,14 +3927,12 @@ async fn run_conversation_loop(
                                                 turn_started_at_ms,
                                             )
                                         });
-                                    if let Some(record) = &terminal_failure {
-                                        emit_with_state(
-                                            state,
-                                            emitter,
-                                            AcpEvent::SessionFailure { record: record.clone() },
-                                        )
-                                        .await;
-                                    }
+                                    let mut told: Vec<AcpEvent> = terminal_failure
+                                        .iter()
+                                        .map(|record| AcpEvent::SessionFailure {
+                                            record: record.clone(),
+                                        })
+                                        .collect();
                                     let reported_by_record = terminal_failure
                                         .as_ref()
                                         .is_some_and(|record| record.severity == "error");
@@ -3949,8 +3971,29 @@ async fn run_conversation_loop(
                                             terminal: false,
                                         })
                                     };
-                                    if let Some(err_event) = err_event {
-                                        emit_with_state(state, emitter, err_event).await;
+                                    told.extend(err_event);
+                                    // Nobody hears of a turn's end that a relay
+                                    // may carry it past.
+                                    let held = held_turn
+                                        .hold(
+                                            perms,
+                                            Failed::of_rejection(
+                                                failure,
+                                                terminal_failure.as_ref(),
+                                                launch.as_ref(),
+                                                reason_str,
+                                                &sid.0,
+                                                turn_started_at_ms,
+                                                told,
+                                            ),
+                                        )
+                                        .await;
+                                    let Err(told) = held else {
+                                        turn_held = true;
+                                        break;
+                                    };
+                                    for event in told {
+                                        emit_with_state(state, emitter, event).await;
                                     }
                                     // Not journaled (that is `end_turn` only),
                                     // but still recorded: the transcript's turn
@@ -4110,7 +4153,17 @@ async fn run_conversation_loop(
                                         Some(antigravity_turn_failure(&sid.0, round, &probe));
                                 }
                             }
-                            if let Some(record) = &terminal_failure {
+                            // Unless the turn's end is held back below, with
+                            // everything that tells of it.
+                            let launch = state.read().await.standard.launch.clone();
+                            let relayed = terminal_failure
+                                .as_ref()
+                                .filter(|record| record.severity == "error")
+                                .map(|record| classify_record(record, launch.as_ref()))
+                                .filter(|failure| held_turn.would_hold(failure));
+                            if let Some(record) =
+                                terminal_failure.as_ref().filter(|_| relayed.is_none())
+                            {
                                 emit_with_state(
                                     state,
                                     emitter,
@@ -4173,6 +4226,36 @@ async fn run_conversation_loop(
                             }
                             let raw_reason_str = dialect_reason
                                 .unwrap_or_else(|| stop_reason_to_str(response.stop_reason));
+                            if let (Some(failure), Some(record)) = (relayed, &terminal_failure) {
+                                if let Some(watch) = &agy_watch {
+                                    watch.before_turn_complete(state, emitter).await;
+                                }
+                                let failure_event = AcpEvent::SessionFailure {
+                                    record: record.clone(),
+                                };
+                                let error =
+                                    turn_failure_error_event(raw_reason_str, agent_type, None);
+                                let held = held_turn
+                                    .hold(
+                                        perms,
+                                        Failed {
+                                            failure,
+                                            noted: false,
+                                            stop_reason: raw_reason_str,
+                                            session_id: &sid.0,
+                                            started_at_ms: turn_started_at_ms,
+                                            events: std::iter::once(failure_event.clone())
+                                                .chain(error)
+                                                .collect(),
+                                        },
+                                    )
+                                    .await;
+                                if held.is_ok() {
+                                    turn_held = true;
+                                    break;
+                                }
+                                emit_with_state(state, emitter, failure_event).await;
+                            }
                             // Pure: resolves the reason and (for an empty
                             // turn) its diagnosis; every side effect stays
                             // below, in the order this exit needs it.
@@ -4359,6 +4442,8 @@ async fn run_conversation_loop(
                                     let _ = reply.send(settled);
                                 }
                                 Some(ConnectionCommand::SetMode { mode_id, reply }) => {
+                                    shell.note_picked(MODE_OPTION_ID);
+                                    late_options.forget(MODE_OPTION_ID);
                                     in_flight = Some(dispatch::set_mode(
                                         cx.clone(),
                                         sid.clone(),
@@ -4374,6 +4459,8 @@ async fn run_conversation_loop(
                                     value_id,
                                     reply,
                                 }) => {
+                                    shell.note_picked(&config_id);
+                                    late_options.forget(&config_id);
                                     in_flight = Some(dispatch::set_config_option(
                                         cx.clone(),
                                         sid.clone(),
@@ -4615,14 +4702,19 @@ async fn run_conversation_loop(
                                     // `session/cancel` above — a second
                                     // cancellation of the same turn. For a
                                     // dialect that holds a Stop (CodeBuddy's)
-                                    // the answer also times the hold on the
-                                    // next prompt (see
+                                    // or refuses a prompt until then
+                                    // (OpenCode's) the answer also times the
+                                    // hold on the next prompt (see
                                     // `CODEBUDDY_CANCEL_BARRIER`).
                                     after_antigravity_cancel = state.read().await.native_steering
                                         == Some(NativeSteering::MidTurnPrompt(
                                             crate::acp::feedback::MidTurnAdapter::AntigravityCli,
                                         ));
-                                    let after_answer = if after_antigravity_cancel {
+                                    let after_answer = if after_antigravity_cancel
+                                        || dialect.turn_flag(
+                                            crate::acp::dialect::TurnFlag::RefusesWhileStopping,
+                                        )
+                                    {
                                         Some(std::time::Duration::ZERO)
                                     } else {
                                         dialect
@@ -4722,14 +4814,16 @@ async fn run_conversation_loop(
                     break;
                 }
 
-                emit_with_state(
-                    state,
-                    emitter,
-                    AcpEvent::StatusChanged {
-                        status: ConnectionStatus::Connected,
-                    },
-                )
-                .await;
+                if !turn_held {
+                    emit_with_state(
+                        state,
+                        emitter,
+                        AcpEvent::StatusChanged {
+                            status: ConnectionStatus::Connected,
+                        },
+                    )
+                    .await;
+                }
             }
             Some(ConnectionCommand::RespondPermission {
                 request_id,
@@ -4762,6 +4856,8 @@ async fn run_conversation_loop(
                 let _ = reply.send(settled);
             }
             Some(ConnectionCommand::SetMode { mode_id, reply }) => {
+                shell.note_picked(MODE_OPTION_ID);
+                late_options.forget(MODE_OPTION_ID);
                 in_flight = Some(dispatch::set_mode(
                     session.connection(),
                     session.session_id().clone(),
@@ -4777,6 +4873,8 @@ async fn run_conversation_loop(
                 value_id,
                 reply,
             }) => {
+                shell.note_picked(&config_id);
+                late_options.forget(&config_id);
                 in_flight = Some(dispatch::set_config_option(
                     session.connection(),
                     session.session_id().clone(),
@@ -4831,10 +4929,18 @@ async fn run_conversation_loop(
                 );
                 in_flight = Some(dispatch::rewind(session.connection(), sid, cursor_id, reply));
             }
-            // No prompt turn runs: the one it was aimed at is over.
-            Some(ConnectionCommand::CancelTurn { .. }) => {}
+            // No prompt turn runs: the one it was aimed at is over, or waits to
+            // go on.
+            Some(command @ ConnectionCommand::CancelTurn { .. }) => {
+                if shell.holds_turn() {
+                    held_turn.stop(command).await;
+                }
+            }
             Some(command @ (ConnectionCommand::Cancel | ConnectionCommand::StopWork)) => {
                 let stop_work = matches!(command, ConnectionCommand::StopWork);
+                if shell.holds_turn() {
+                    held_turn.stop(command).await;
+                }
                 let cx = session.connection();
                 let sid = session.session_id().clone();
                 let _ = cx.send_notification_to(Agent, CancelNotification::new(sid.clone()));

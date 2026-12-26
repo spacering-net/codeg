@@ -47,9 +47,9 @@ use chrono::{DateTime, Utc};
 use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
     AgentEvent, ApprovalSubject, AuthState, CancelCause, ConfigOption, DispatchOutcome, Failure,
-    GoalAction, InitialOption, InitialOptionResult, ItemId, OptionValue, Request, RequestAnswer,
-    RequestId, ResolvedLaunch, SessionCapabilities, SetterOutcome, SignInInteraction,
-    SteerOutcome, StopReason, TrustRecord, TurnId,
+    GoalAction, InitialOption, InitialOptionResult, Item, ItemId, OptionValue, Request,
+    RequestAnswer, RequestId, ResolvedLaunch, SessionCapabilities, SetterOutcome,
+    SignInInteraction, SteerOutcome, StopReason, TrustRecord, TurnId,
 };
 
 use self::capabilities::CapabilityError;
@@ -59,7 +59,7 @@ use self::capabilities::CapabilityError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Fence(pub u64);
 
-/// One attempt of a logical turn. A usage-limit relay continues the same
+/// One attempt of a logical turn. A held turn that goes on continues the same
 /// `turn_id` with the next `attempt` (§5C).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TurnRef {
@@ -97,7 +97,7 @@ pub trait TurnHandle: Send + Sync {
     /// The running turn consumed the steer `op_id`.
     fn steer_consumed(&self, fence: Fence, op_id: &str);
     /// The native turn ended. The controller de-duplicates by
-    /// `(turn_id, attempt)`, runs LimitRelay on a usage-limit failure, and
+    /// `(turn_id, attempt)`, holds one that ended on its connection, and
     /// publishes the one logical `turn.completed`.
     fn turn_ended(&self, fence: Fence, end: TurnEnd);
     /// Hold the turn open (`Some`) or release it (`None`).
@@ -143,10 +143,9 @@ pub struct TurnEnd {
 /// Why a turn stays open although the agent isn't streaming.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnHold {
-    /// Parked on a usage limit (Claude ≥2.1.348 `api_retry{usage_limit}`,
-    /// §16.2): LimitRelay may interrupt and relay; otherwise the turn waits
-    /// for the reset, exempt from the idle sweep and from delegation / PA /
-    /// work-board timeouts.
+    /// Parked on a usage limit (Claude ≥2.1.348 `api_retry{usage_limit}`):
+    /// Codeg takes the turn over and goes on with it, now or at the reset; the
+    /// delegation, assistant and work-board timeouts don't count it.
     UsageLimit { failure: Failure },
 }
 
@@ -187,9 +186,14 @@ pub struct OpenSession {
     pub cwd: PathBuf,
     /// The transcript segment the session's items are keyed under
     /// (`codeg_history::segments::segment_label`): `s0` for a conversation's
-    /// original segment, `s<move seq>` after a `FreshWithHandoff` move. Live
-    /// item ids must use it so they equal the history ids of that segment.
+    /// original segment, `s<move seq>` after a move into a new session
+    /// (`MoveMethod::is_fresh`). Live item ids must use it so they equal the
+    /// history ids of that segment.
     pub segment: String,
+    /// The conversation a new session is given before its first message, as
+    /// if it had happened there (Codex). The clients have these items from the
+    /// segments before: the driver reports none of them.
+    pub history: Vec<Item>,
     pub mcp_servers: Vec<McpServer>,
     /// Applied as the session opens; each gets an [`InitialOptionResult`].
     pub initial_options: Vec<InitialOption>,
@@ -572,7 +576,7 @@ impl DriverError {
 pub struct AuthReport {
     pub state: AuthState,
     /// Who is signed in, when the probe can tell. Two homes signed into the
-    /// same account are the same account for LimitRelay (§16.8).
+    /// same account are the same account when one is used up.
     pub account: Option<AccountIdentity>,
     /// When the credential expires (a readiness advisory).
     pub expires_at: Option<DateTime<Utc>>,

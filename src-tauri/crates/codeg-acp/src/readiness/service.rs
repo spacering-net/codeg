@@ -42,7 +42,7 @@ use super::production::{
 };
 use super::seams::{
     AcpRuntime, AgentSettler, AuthProbes, CompatView, Detected, InstallFailure, LaunchResolver,
-    MissingRuntime, NativeRuntime, SharedFolders, UpdateTerminal, UsedCopy,
+    MissingRuntime, NativeRuntime, SharedFolders, SourceAuth, UpdateTerminal, UsedCopy,
 };
 use super::settings::{self, BinarySettings};
 use super::update_run::{build_run, split_command, update_terminal_id, PtyUpdateTerminal};
@@ -117,6 +117,8 @@ struct Entry {
     detected_by: u64,
     auth_by: u64,
     auth: Option<AuthReport>,
+    /// What it runs on instead of a login ([`SourceAuth::Known`]).
+    credential: Option<String>,
     auth_failed: bool,
     shared_conflict: bool,
     /// The user chose the copy the last detection looked for.
@@ -135,6 +137,7 @@ impl Entry {
             detected_by: 0,
             auth_by: 0,
             auth: None,
+            credential: None,
             auth_failed: false,
             shared_conflict: false,
             source_chosen: false,
@@ -145,8 +148,9 @@ impl Entry {
 
 #[derive(Default)]
 struct State {
-    /// The instances in list order.
+    /// The listed instances, in list order.
     order: Vec<AgentInstanceId>,
+    /// Theirs, and those of the sources still being signed in to.
     entries: HashMap<AgentInstanceId, Entry>,
     /// Install jobs by kind: every instance of a kind runs the same binary.
     installs: HashMap<AgentType, InstallState>,
@@ -325,7 +329,11 @@ impl ReadinessService {
             kinds: Arc::new(registry::all_acp_agents),
             natives: Arc::new(RuntimeNatives::new(store, compat.clone())),
             acp: Arc::new(ExistingAcp::new(db_handle(), emitter.clone())),
-            resolver: Arc::new(DbLaunchResolver::new(db_handle(), data_dir.to_path_buf())),
+            resolver: Arc::new(DbLaunchResolver::new(
+                db_handle(),
+                data_dir.to_path_buf(),
+                emitter.clone(),
+            )),
             probes: AuthProbes::global(),
             compat: Arc::new(compat),
             terminal: Arc::new(PtyUpdateTerminal::new(terminals, emitter)),
@@ -417,33 +425,37 @@ impl ReadinessService {
         Ok(self.snapshots_of(&ids))
     }
 
-    /// Detect again and probe sign-in again: `instance`, or every one. The
-    /// answer is the snapshots of what was refreshed. An auth failure
-    /// reported earlier is forgotten: the user asked to look again.
+    /// Detect again and probe sign-in again: `instance`, which may be one
+    /// still being signed in to, or every one. The answer is the snapshots of
+    /// what was refreshed. An auth failure reported earlier is forgotten: the
+    /// user asked to look again. With every one looked at, a key that was
+    /// refused stays refused.
     pub async fn refresh(
         &self,
         instance: Option<&AgentInstanceId>,
     ) -> Result<Vec<ReadinessSnapshot>, ReadinessError> {
         let ids = self.sync_instances().await?;
         let targets = match instance {
-            Some(id) if ids.contains(id) => vec![id.clone()],
+            Some(id) if self.lock().entries.contains_key(id) => vec![id.clone()],
             Some(id) => return Err(ReadinessError::UnknownInstance(id.clone())),
             None => ids,
         };
+        // One is somebody's to wait for; all of them are a pass.
+        let asked = instance.is_some();
         // The user may have installed something meanwhile, on a new PATH.
         crate::runtime_store::forget_login_shell_path().await;
         {
             let mut state = self.lock();
             for id in &targets {
                 if let Some(entry) = state.entries.get_mut(id) {
-                    entry.auth_failed = false;
+                    if asked || entry.credential.is_none() {
+                        entry.auth_failed = false;
+                    }
                 }
             }
         }
         self.mark_checking(&targets);
         self.publish(&targets);
-        // One is somebody's to wait for; all of them are a pass.
-        let asked = instance.is_some();
         join_all(targets.iter().map(|id| self.run_check(id, true, asked))).await;
         Ok(self.snapshots_of(&targets))
     }
@@ -464,7 +476,8 @@ impl ReadinessService {
 
     /// Probe the checked instances of `kind` again under its new settings.
     /// What they show stands until the answer is there; an auth failure
-    /// reported under the old settings is forgotten.
+    /// reported under the old settings is forgotten, a refused key's once
+    /// there is another one.
     pub(crate) async fn settings_changed(&self, kind: AgentType) {
         let checked: Vec<AgentInstanceId> = {
             let mut state = self.lock();
@@ -472,7 +485,9 @@ impl ReadinessService {
             of_kind
                 .filter(|(_, entry)| entry.detected.is_some())
                 .map(|(id, entry)| {
-                    entry.auth_failed = false;
+                    if entry.credential.is_none() {
+                        entry.auth_failed = false;
+                    }
                     id.clone()
                 })
                 .collect()
@@ -481,8 +496,8 @@ impl ReadinessService {
     }
 
     /// A launch failed to authenticate: the instance reads signed out (and
-    /// needs a sign-in) until a probe finds it signed in or the user
-    /// refreshes it. For the shell and the drivers.
+    /// needs a sign-in) until a probe finds it signed in, its key is another
+    /// one, or the user refreshes it. For the shell and the drivers.
     pub fn report_auth_failure(&self, instance: &AgentInstanceId) {
         self.lock()
             .entries
@@ -495,7 +510,8 @@ impl ReadinessService {
     /// An agent that tells its own sign-in told it (ACP `auth/status`): the
     /// answer of the instance's sign-in probe until the next one. Signed in
     /// also ends an auth failure reported before. An instance that isn't
-    /// listed has no readiness to change.
+    /// listed has no readiness to change, and one that runs on a key has no
+    /// login the agent could speak of.
     pub fn report_auth(&self, instance: &AgentInstanceId, auth: AuthState) {
         {
             let mut state = self.lock();
@@ -504,6 +520,9 @@ impl ReadinessService {
             let Some(entry) = state.entries.get_mut(instance) else {
                 return;
             };
+            if entry.credential.is_some() {
+                return;
+            }
             if auth == AuthState::SignedIn {
                 entry.auth_failed = false;
             }
@@ -523,10 +542,19 @@ impl ReadinessService {
         self.publish(&ids);
     }
 
-    /// The current snapshot of `instance`, if it is listed.
+    /// The current snapshot of `instance`, if it is listed or being signed in
+    /// to.
     pub fn snapshot(&self, instance: &AgentInstanceId) -> Option<ReadinessSnapshot> {
         let state = self.lock();
         self.snapshot_locked(&state, instance)
+    }
+
+    /// Whether `kind` is installed, by the last look at it; `None` before the
+    /// first.
+    pub fn installed(&self, kind: AgentType) -> Option<bool> {
+        let state = self.lock();
+        let entry = state.entries.get(&AgentInstanceId::default_for(kind))?;
+        entry.detected.as_ref().map(Detected::installed)
     }
 
     // -----------------------------------------------------------------------
@@ -608,7 +636,8 @@ impl ReadinessService {
         }
     }
 
-    /// Turn `instance` and its agent on.
+    /// Turn `instance` and its agent on. The agent's own settings stay in or
+    /// out of its list as they are.
     async fn switch_on(&self, instance: &AgentInstanceId) -> Result<(), ReadinessError> {
         let conn = &self.deps.db.conn;
         let kind = instance.kind();
@@ -1223,9 +1252,10 @@ impl ReadinessService {
     // Internals
     // -----------------------------------------------------------------------
 
-    /// The listed instances, from the database: every kind's default
-    /// instance (created as the agent list creates them) and the added ones
-    /// that aren't deleted. Entries are kept for the listed ones only.
+    /// The listed instances, from the database: every kind's own settings,
+    /// whether or not they are in its list (created as the agent list creates
+    /// them), and the added sources that aren't deleted. Entries are kept for
+    /// these and for the sources still being signed in to.
     async fn sync_instances(&self) -> Result<Vec<AgentInstanceId>, ReadinessError> {
         let conn = &self.deps.db.conn;
         let kinds = (self.deps.kinds)();
@@ -1239,27 +1269,34 @@ impl ReadinessService {
             })
             .collect();
         agent_setting_service::ensure_defaults(conn, &defaults).await?;
-        let summaries = agent_instance_service::list(conn, false).await?;
+        let settings = agent_setting_service::list(conn).await?;
+        let added = agent_instance_service::added_rows(conn, None, false).await?;
         let known: HashSet<AgentType> = kinds.into_iter().collect();
-        let kind_enabled: HashMap<AgentType, bool> = summaries
-            .iter()
-            .filter(|summary| summary.id.is_default())
-            .map(|summary| (summary.id.kind(), summary.enabled))
-            .collect();
-        let listed: Vec<(AgentInstanceId, bool)> = summaries
-            .into_iter()
-            .filter(|summary| known.contains(&summary.id.kind()) && summary.removed_at.is_none())
-            .map(|summary| {
-                let kind_on = kind_enabled.get(&summary.id.kind()).copied().unwrap_or(true);
-                let enabled = summary.enabled && (summary.id.is_default() || kind_on);
-                (summary.id, enabled)
-            })
-            .collect();
-        let ids: Vec<AgentInstanceId> = listed.iter().map(|(id, _)| id.clone()).collect();
-        let keep: HashSet<&AgentInstanceId> = ids.iter().collect();
+        let mut ids: Vec<AgentInstanceId> = Vec::new();
+        let mut enabled_by_id: HashMap<AgentInstanceId, bool> = HashMap::new();
+        for setting in &settings {
+            let Ok(kind) = serde_json::from_str::<AgentType>(&setting.agent_type) else {
+                continue;
+            };
+            if !known.contains(&kind) {
+                continue;
+            }
+            let own = AgentInstanceId::default_for(kind);
+            enabled_by_id.insert(own.clone(), setting.enabled);
+            ids.push(own);
+            for row in added.iter().filter(|row| row.agent_type == *kind.as_wire()) {
+                let Ok(id) = agent_instance_service::id_of(row) else {
+                    continue;
+                };
+                enabled_by_id.insert(id.clone(), row.enabled && setting.enabled);
+                if !row.pending {
+                    ids.push(id);
+                }
+            }
+        }
         let mut state = self.lock();
-        state.entries.retain(|id, _| keep.contains(id));
-        for (id, enabled) in listed {
+        state.entries.retain(|id, _| enabled_by_id.contains_key(id));
+        for (id, enabled) in enabled_by_id {
             state
                 .entries
                 .entry(id)
@@ -1271,7 +1308,8 @@ impl ReadinessService {
     }
 
     async fn known_instance(&self, instance: &AgentInstanceId) -> Result<(), ReadinessError> {
-        if self.sync_instances().await?.contains(instance) {
+        self.sync_instances().await?;
+        if self.lock().entries.contains_key(instance) {
             Ok(())
         } else {
             Err(ReadinessError::UnknownInstance(instance.clone()))
@@ -1399,8 +1437,8 @@ impl ReadinessService {
             .entries
             .get(instance)
             .map_or((false, false), |entry| (entry.enabled, entry.auth.is_some()));
-        let report = match detected.used.as_ref() {
-            Some(used) if enabled && (probe_again || !probed) => self.probe(instance, used).await,
+        let told = match detected.used.as_ref() {
+            Some(used) if enabled && (probe_again || !probed) => self.auth(instance, used).await,
             _ => None,
         };
         drop(permit);
@@ -1413,12 +1451,17 @@ impl ReadinessService {
                     entry.shared_conflict = shared_conflict;
                     entry.source_chosen = source_chosen;
                 }
-                if let Some(report) = report.filter(|_| number > entry.auth_by) {
+                if let Some((report, credential)) = told.filter(|_| number > entry.auth_by) {
                     entry.auth_by = number;
-                    if report.state == AuthState::SignedIn {
+                    // A login the probe finds is a new answer; a key that is
+                    // still there is the one that was refused.
+                    let changed = entry.auth.is_some() && entry.credential != credential;
+                    let signed_in = credential.is_none() && report.state == AuthState::SignedIn;
+                    if changed || signed_in {
                         entry.auth_failed = false;
                     }
                     entry.auth = Some(report);
+                    entry.credential = credential;
                 }
                 if number == entry.newest_check {
                     entry.checking = false;
@@ -1426,6 +1469,22 @@ impl ReadinessService {
             }
         }
         self.publish(std::slice::from_ref(instance));
+    }
+
+    /// Whether `instance` is signed in, and the key it runs on when that is
+    /// what tells it.
+    async fn auth(
+        &self,
+        instance: &AgentInstanceId,
+        used: &UsedCopy,
+    ) -> Option<(AuthReport, Option<String>)> {
+        match self.deps.resolver.auth(instance, used).await {
+            SourceAuth::Known { report, credential } => Some((report, credential)),
+            SourceAuth::Probe => {
+                let report = self.probe(instance, used).await?;
+                Some((report, None))
+            }
+        }
     }
 
     /// The kind's `AuthProbe` under the instance's `ResolvedLaunch`; the
@@ -1444,10 +1503,7 @@ impl ReadinessService {
                 return None;
             }
         };
-        for (name, value) in &used.extra_env {
-            launch.env_remove.retain(|removed| removed != name);
-            launch.env_set.insert(name.clone(), value.clone());
-        }
+        used.start_with(&mut launch);
         let report = self.deps.probes.get(instance.kind()).probe(&launch).await;
         crate::usage_limits::service::note_account(
             &launch.credential_binding,

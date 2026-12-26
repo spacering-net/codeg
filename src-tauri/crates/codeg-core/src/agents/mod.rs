@@ -1,8 +1,9 @@
-//! Agent catalog, instance resolution, history groups / shadow homes and the
-//! compatibility manifest (DESIGN §4, §5, §5A, §8.8).
+//! Agent catalog, source resolution, history groups / shadow homes, views of
+//! an agent's folder and the compatibility manifest.
 
 pub mod catalog;
 pub mod history_group;
+pub mod home_view;
 pub mod manifest;
 pub mod resolver;
 pub mod shadow_home;

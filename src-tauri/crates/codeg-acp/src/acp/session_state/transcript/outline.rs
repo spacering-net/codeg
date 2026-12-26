@@ -34,8 +34,8 @@ use codeg_protocol::agent::{
 };
 
 use super::{StaleCursor, Transcript};
-use crate::limit_relay::{CONTINUATION_MESSAGE, RESET_MESSAGE};
 use crate::moves::without_handoff;
+use crate::sources::stops::{CONTINUATION_MESSAGE, RESET_MESSAGE};
 
 impl Transcript {
     /// The turns before `cursor`, all of them, with their items cut down to

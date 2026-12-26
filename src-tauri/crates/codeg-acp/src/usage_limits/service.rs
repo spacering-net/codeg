@@ -14,7 +14,7 @@ use std::sync::{LazyLock, Mutex};
 use chrono::{DateTime, Duration, Utc};
 use codeg_extension::mounts::ExtensionUsageSourceRef;
 use codeg_protocol::agent::{
-    AgentInstanceId, CredentialBinding, Failure as AgentFailure, FailureClass,
+    AgentInstanceId, CredentialBinding, Failure as AgentFailure, FailureClass, FoundIn,
     LimitHit as AgentLimitHit,
 };
 use serde_json::Value;
@@ -25,6 +25,8 @@ use crate::db::service::{agent_instance_service, agent_setting_service};
 use crate::db::AppDatabase;
 use crate::driver::AccountIdentity;
 use crate::models::agent::AgentType;
+use crate::models::model_provider::host_of;
+use crate::sources::{own, route};
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
 use super::backoff::Gate;
@@ -34,8 +36,8 @@ use super::evidence::{
 };
 use super::model::{
     AgentUsageRow, AgentUsageStatus, ExtensionUsageOrigin, LimitHit, NotApplicable, RefreshMode,
-    UsageFigures, UsageLimitsSettings, UsageLimitsSnapshot, UsageProblem, UsageReport, UsageSource,
-    UsageState,
+    UsageBalance, UsageFigures, UsageLimitsSettings, UsageLimitsSnapshot, UsageProblem,
+    UsageReport, UsageSource, UsageState,
 };
 use super::ownership::{self, BindingView, DiskFacts, EffectiveEnv, Ownership, ProviderTarget};
 use super::passive::{merge_window, PassiveBinding, REJECTIONS_KEPT};
@@ -103,6 +105,7 @@ pub(crate) struct Discovered {
     refresh: RefreshMode,
     provider_name: Option<String>,
     agents: Vec<AgentType>,
+    sources: Vec<AgentInstanceId>,
 }
 
 impl Discovered {
@@ -161,6 +164,7 @@ impl Entry {
                 account_label: None,
                 plan_label: None,
                 agents: found.agents,
+                sources: found.sources,
                 state: UsageState::NotFetched,
                 checked_at: None,
                 succeeded_at: None,
@@ -293,7 +297,7 @@ fn emit(emitter: &EventEmitter) {
 // ─── Discovery ──────────────────────────────────────────────────────────
 
 /// Every enabled built-in agent, with the report it draws on or why none,
-/// and the reports of its added accounts.
+/// and the reports of its other sources.
 async fn discover(
     db: &AppDatabase,
     data_dir: &Path,
@@ -344,35 +348,19 @@ async fn discover(
     (found, rows)
 }
 
-/// Adds the accounts of `agent` to `found`: its default one, then the added
-/// ones that are turned on, two that draw on one login or provider as one
-/// report. Answers with what the agent's row shows: the default account's
-/// report, else the first added account's, else why the default has none.
+/// Adds what the sources of `agent` draw on to `found`, two that draw on one
+/// login or key as one report. Answers with what the agent's row shows: the
+/// first source's report that has one, else why the first has none.
 async fn discover_accounts(
     db: &AppDatabase,
     data_dir: &Path,
     agent: AgentType,
     found: &mut Vec<Discovered>,
 ) -> AgentUsageStatus {
-    let mut accounts = vec![AgentInstanceId::default_for(agent)];
-    match agent_instance_service::list_rows(&db.conn, Some(agent), false).await {
-        Ok(rows) => accounts.extend(
-            rows.iter()
-                .filter(|row| row.enabled)
-                .filter_map(|row| row.id.parse::<AgentInstanceId>().ok()),
-        ),
-        Err(error) => {
-            tracing::warn!(target: "codeg_lib::usage_limits::service",
-                %agent,
-                %error,
-                "usage limits: the added accounts could not be read; only the default one is shown"
-            );
-        }
-    }
     let mut report_id = None;
     let mut why_none = None;
-    for account in &accounts {
-        match crate::commands::acp::usage_account_of(db, account, data_dir).await {
+    for Drawn { account, sources } in drawn_on(db, data_dir, agent).await {
+        match crate::commands::acp::usage_account_of(db, &account, data_dir).await {
             Ok(item) => {
                 report_id.get_or_insert_with(|| item.id.clone());
                 match found.iter_mut().find(|known| known.id == item.id) {
@@ -380,8 +368,9 @@ async fn discover_accounts(
                         if !known.agents.contains(&agent) {
                             known.agents.push(agent);
                         }
+                        known.sources.extend(sources);
                     }
-                    None => found.push(item),
+                    None => found.push(Discovered { sources, ..item }),
                 }
             }
             Err(reason) => {
@@ -395,6 +384,58 @@ async fn discover_accounts(
             reason: why_none.unwrap_or(NotApplicable::NoSource),
         },
     }
+}
+
+/// One of an agent's accounts to read.
+struct Drawn {
+    account: AgentInstanceId,
+    /// The sources that draw on it.
+    sources: Vec<AgentInstanceId>,
+}
+
+/// The accounts the sources of `agent` that are turned on draw on: its own
+/// settings, then the added ones. Its own settings are read before they are a
+/// source too, but not once the user took them out, and not beside an added
+/// source that is the same: then that one stands for both.
+async fn drawn_on(db: &AppDatabase, data_dir: &Path, agent: AgentType) -> Vec<Drawn> {
+    let own = AgentInstanceId::default_for(agent);
+    let rows = match agent_instance_service::list_rows(&db.conn, Some(agent), true).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(target: "codeg_lib::usage_limits::service",
+                %agent,
+                %error,
+                "usage limits: the agent's sources could not be read; only its own settings are"
+            );
+            Vec::new()
+        }
+    };
+    let own_row = rows.iter().find(|row| row.slug.is_none());
+    let same = match own_row {
+        Some(row) if row.removed_at.is_none() => route::own_as(db, data_dir, agent).await,
+        _ => None,
+    };
+    let mut accounts = Vec::new();
+    if same.is_none() && own_row.is_none_or(|row| row.removed_at.is_none() && row.enabled) {
+        accounts.push(Drawn {
+            sources: own_row.map(|_| own.clone()).into_iter().collect(),
+            account: own.clone(),
+        });
+    }
+    for row in &rows {
+        if row.slug.is_none() || row.removed_at.is_some() || !row.enabled {
+            continue;
+        }
+        let Ok(account) = row.id.parse::<AgentInstanceId>() else {
+            continue;
+        };
+        let mut sources = vec![account.clone()];
+        if same.as_ref() == Some(&account) {
+            sources.push(own.clone());
+        }
+        accounts.push(Drawn { account, sources });
+    }
+    accounts
 }
 
 /// One location per usage source of the active extensions (extensions plan
@@ -413,6 +454,7 @@ pub(in crate::usage_limits) fn extension_discovered(
             target: Target::Extension(ExtensionTarget(source)),
             refresh: RefreshMode::Auto,
             agents: Vec::new(),
+            sources: Vec::new(),
         })
         .collect()
 }
@@ -434,29 +476,28 @@ pub(crate) struct LaunchAccount<'a> {
     pub instance: &'a AgentInstanceId,
     /// The env the child gets over Codeg's own; an empty value removes.
     pub env: BTreeMap<String, String>,
-    /// The arguments the account adds to its CLI's.
+    /// The arguments the source adds to its CLI's.
     pub args: &'a [String],
     /// The model provider it is bound to.
     pub bound: Option<&'a BindingView>,
-    /// A member of a Codex shadow group: it picks its provider on argv,
-    /// whatever the shared `config.toml` names.
-    pub codex_group: bool,
 }
 
 /// The subscription login or model provider `launch`'s turns draw on, or why
 /// Codeg can read no limits of it. Decided once, here: what a launch is bound
-/// to and what the page reads are the same account by the same rules.
+/// to and what the page reads are the same account by the same rules. The
+/// answer names no source: the caller knows which draw on it.
 pub(crate) async fn account_of(launch: LaunchAccount<'_>) -> Result<Discovered, NotApplicable> {
     let LaunchAccount {
         instance,
         env,
         args,
         bound,
-        codex_group,
     } = launch;
     let agent = instance.kind();
     let env = EffectiveEnv::new(env);
-    let disk = disk_facts(agent, &env, codex_group).await;
+    // An added Codex source picks its provider on argv, whatever the
+    // `config.toml` of its folder names.
+    let disk = disk_facts(agent, &env, !instance.is_default()).await;
     // The official claude-agent-acp as a custom agent is Claude Code by
     // another name: the same login rules and location.
     let as_agent = if is_official_claude_adapter(agent) {
@@ -464,7 +505,11 @@ pub(crate) async fn account_of(launch: LaunchAccount<'_>) -> Result<Discovered, 
     } else {
         agent
     };
-    match ownership::decide(as_agent, &env, bound, &disk) {
+    let mut owner = ownership::decide(as_agent, &env, bound, &disk);
+    if instance.is_default() && bound.is_none() {
+        owner = by_own_settings(as_agent, &env, owner).await;
+    }
+    match owner {
         Ownership::NotApplicable(reason) => Err(reason),
         Ownership::Provider(target) => Ok(Discovered {
             id: sources::providers::provider_report_id(&target),
@@ -473,6 +518,7 @@ pub(crate) async fn account_of(launch: LaunchAccount<'_>) -> Result<Discovered, 
             target: Target::Provider(target),
             refresh: RefreshMode::Auto,
             agents: vec![agent],
+            sources: Vec::new(),
         }),
         Ownership::Subscription(source) => {
             let (id, target, refresh) = match source {
@@ -583,14 +629,46 @@ pub(crate) async fn account_of(launch: LaunchAccount<'_>) -> Result<Discovered, 
                 refresh,
                 provider_name: None,
                 agents: vec![agent],
+                sources: Vec::new(),
             })
         }
     }
 }
 
-/// What [`ownership::decide`] needs from disk. `codex_group`: see
-/// [`LaunchAccount`].
-async fn disk_facts(agent: AgentType, env: &EffectiveEnv, codex_group: bool) -> DiskFacts {
+/// `owner` of a launch on the agent's own settings, with what its CLI's files
+/// say on top: a key in them is what it runs on, not the login beside it, and
+/// one for a service with a balance is read as a model provider's is.
+async fn by_own_settings(agent: AgentType, env: &EffectiveEnv, owner: Ownership) -> Ownership {
+    let own::Uses::Endpoint(endpoint) = own::look(agent, env).await.uses else {
+        return owner;
+    };
+    if let (Some(base_url), Some(api_key)) = (endpoint.base_url, endpoint.key) {
+        let provider = BindingView {
+            provider_id: 0,
+            provider_name: host_of(&base_url).unwrap_or_default(),
+            base_url,
+            api_key,
+        };
+        let read = ownership::decide(agent, env, Some(&provider), &DiskFacts::default());
+        if matches!(read, Ownership::Provider(_)) {
+            return read;
+        }
+    }
+    match owner {
+        Ownership::NotApplicable(_) => owner,
+        _ => Ownership::NotApplicable(NotApplicable::ApiKey {
+            var: match endpoint.found_in {
+                FoundIn::Variable { name } => name,
+                FoundIn::File { path } => path,
+                _ => String::new(),
+            },
+        }),
+    }
+}
+
+/// What [`ownership::decide`] needs from disk. `added_codex`: a Codex source
+/// of its own, not the kind's own settings.
+async fn disk_facts(agent: AgentType, env: &EffectiveEnv, added_codex: bool) -> DiskFacts {
     let mut facts = DiskFacts::default();
     match agent {
         AgentType::Codex => {
@@ -601,7 +679,7 @@ async fn disk_facts(agent: AgentType, env: &EffectiveEnv, codex_group: bool) -> 
                     .await
                     .ok()
                     .map(|raw| {
-                        if codex_group {
+                        if added_codex {
                             with_built_in_provider(&raw)
                         } else {
                             raw
@@ -621,16 +699,15 @@ async fn disk_facts(agent: AgentType, env: &EffectiveEnv, codex_group: bool) -> 
     facts
 }
 
-/// `config.toml` as an unbound Codex shadow group member runs it: on OpenAI's
-/// own provider, which it picks on argv over the shared file's
-/// (`resolver::route_codex_launch`), and which the file's `openai_base_url`
-/// doesn't move (its `chatgpt_base_url` still applies). A file that doesn't
-/// parse stays as it is: Codex can't load it either.
+/// `config.toml` as a Codex login of its own runs it: on OpenAI's own
+/// provider at OpenAI's own addresses, which it picks on argv over the file's.
+/// A file that doesn't parse stays as it is: Codex can't load it either.
 fn with_built_in_provider(raw: &str) -> String {
     let Ok(mut table) = raw.parse::<toml::Table>() else {
         return raw.to_owned();
     };
     table.remove("openai_base_url");
+    table.remove("chatgpt_base_url");
     table.insert(
         "model_provider".to_owned(),
         toml::Value::String(CODEX_BUILT_IN_PROVIDER.to_owned()),
@@ -686,6 +763,7 @@ pub(in crate::usage_limits) fn sync_entries(state: &mut State, found: Vec<Discov
                 entry.listed = true;
                 entry.target = item.target;
                 entry.report.agents = item.agents;
+                entry.report.sources = item.sources;
                 entry.report.provider_name = item.provider_name;
                 entry.report.refresh = item.refresh;
             }
@@ -1377,7 +1455,7 @@ fn undated_reading_sets_back(
 
 // ─── Limit evidence (DESIGN §5C) ────────────────────────────────────────
 //
-// What LimitRelay and readiness decide on, keyed by `(credential_binding,
+// What `sources` and readiness decide on, keyed by `(credential_binding,
 // provider)`. A binding is a report id, so the evidence of a credential and
 // the figures of its report meet here: one source of truth for the page, the
 // reset line under a failed turn and the latch.
@@ -1513,6 +1591,17 @@ pub fn is_exhausted(
     exhaustion_in(&lock(), binding, provider, model, Utc::now())
 }
 
+/// Whether a read of `binding` after `since` found money left with a service
+/// paid as you go.
+pub fn has_balance_since(binding: &CredentialBinding, since: DateTime<Utc>) -> bool {
+    observation_of(&lock(), binding).is_some_and(|observed| {
+        let left = |balance: &UsageBalance| balance.remaining.is_some_and(|left| left > 0.0);
+        observed.source.is_provider()
+            && observed.read_at.is_some_and(|read| read > since)
+            && observed.figures.balances.iter().any(left)
+    })
+}
+
 /// The room `binding` has left for `model`, in percent, when its figures
 /// say; candidates with known room sort first.
 pub fn headroom(binding: &CredentialBinding, provider: &str, model: Option<&str>) -> Option<f64> {
@@ -1525,6 +1614,48 @@ pub fn headroom(binding: &CredentialBinding, provider: &str, model: Option<&str>
         model,
         Utc::now(),
     )
+}
+
+/// When the window [`headroom`] goes by starts over, if that is ahead.
+pub fn tightest_reset(
+    binding: &CredentialBinding,
+    provider: &str,
+    model: Option<&str>,
+) -> Option<DateTime<Utc>> {
+    let state = lock();
+    let observed = observation_of(&state, binding);
+    evidence::tightest_reset(
+        state.evidence.get(binding, provider),
+        observed.as_ref(),
+        provider,
+        model,
+        Utc::now(),
+    )
+}
+
+/// When the longest window that meters `model` starts over, if that is ahead.
+pub fn longest_reset(
+    binding: &CredentialBinding,
+    provider: &str,
+    model: Option<&str>,
+) -> Option<DateTime<Utc>> {
+    let state = lock();
+    let observed = observation_of(&state, binding);
+    evidence::longest_reset(observed.as_ref(), provider, model, Utc::now())
+}
+
+/// The report of the source `id`, as last known; nothing is read. `None`:
+/// nothing is known of its usage.
+pub fn report_of(id: &AgentInstanceId) -> Option<UsageReport> {
+    report_in(&lock(), id)
+}
+
+fn report_in(state: &State, id: &AgentInstanceId) -> Option<UsageReport> {
+    state
+        .entries
+        .values()
+        .find(|entry| entry.listed && entry.report.sources.contains(id))
+        .map(|entry| entry.report.clone())
 }
 
 /// Whether two bindings are one account (§5C, §16.8): the same credential,
@@ -1789,12 +1920,16 @@ pub(in crate::usage_limits) fn test_codex_found() -> Discovered {
         refresh: RefreshMode::Auto,
         provider_name: None,
         agents: vec![AgentType::Codex],
+        sources: vec![AgentInstanceId::default_for(AgentType::Codex)],
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::service::agent_setting_service::ProviderBindingColumns;
+    use crate::db::service::model_provider_service;
+    use crate::models::model_provider::ProviderProtocol;
     use crate::usage_limits::model::{UsageWindow, WindowKind};
     use crate::usage_limits::sources::{Failure, Fetched};
     use codeg_protocol::agent::AccountMode;
@@ -1817,6 +1952,7 @@ mod tests {
             refresh: RefreshMode::Auto,
             provider_name: None,
             agents: vec![AgentType::Codex],
+            sources: vec![AgentInstanceId::default_for(AgentType::Codex)],
         })
     }
 
@@ -1833,10 +1969,11 @@ mod tests {
             refresh: RefreshMode::Auto,
             provider_name: None,
             agents: vec![AgentType::ClaudeCode],
+            sources: vec![AgentInstanceId::default_for(AgentType::ClaudeCode)],
         })
     }
 
-    /// The kind's row, enabled, with `env` for its default account.
+    /// The kind's row, enabled, with `env` for all its sources.
     async fn add_kind(db: &AppDatabase, kind: AgentType, env: &[(&str, &str)]) {
         agent_setting_service::ensure_defaults(
             &db.conn,
@@ -1865,14 +2002,10 @@ mod tests {
         agent_instance_service::create(
             &db.conn,
             agent_instance_service::NewInstance {
-                kind,
-                slug: slug.to_owned(),
                 name: format!("Account {slug}"),
-                color: None,
                 account_mode,
                 home_dir: home.map(|home| home.display().to_string()),
-                share_with: None,
-                env: BTreeMap::new(),
+                ..agent_instance_service::NewInstance::login(kind, slug)
             },
         )
         .await
@@ -1880,10 +2013,10 @@ mod tests {
         AgentInstanceId::new(kind, slug).unwrap()
     }
 
-    /// An added Codex account sharing the default one's history signs in on
-    /// its own: its report is its home's, read by its own codex with the
-    /// arguments its sessions get, whatever provider the shared `config.toml`
-    /// names.
+    /// An added Codex account sharing the history of the kind's own folder
+    /// signs in on its own: its report is its home's, read by its own codex
+    /// with the arguments its sessions get, whatever provider the shared
+    /// `config.toml` names.
     #[tokio::test]
     async fn an_added_codex_account_has_a_report_read_the_way_it_launches() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1942,6 +2075,7 @@ mod tests {
             .find(|item| item.id == report(&shadow_home))
             .expect("the added account's report");
         assert_eq!(item.agents, [AgentType::Codex]);
+        assert_eq!(item.sources, std::slice::from_ref(&shadow));
         let Target::Codex(location) = &item.target else {
             panic!("not a Codex login: {item:?}");
         };
@@ -1959,8 +2093,8 @@ mod tests {
         assert!(!found.iter().any(|item| item.id == report(&off_home)));
     }
 
-    /// The agent's row shows an added account's login when the default one
-    /// has none to show.
+    /// The agent's row shows an added account's login when its own settings
+    /// have none to show.
     #[tokio::test]
     async fn an_agents_row_falls_back_to_an_added_accounts_report() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2009,6 +2143,151 @@ mod tests {
             panic!("not a Claude login: {:?}", found[0]);
         };
         assert_eq!(location.config_dir, work_home);
+    }
+
+    /// Claude Code with `settings` as its own, in a folder under `tmp`.
+    async fn claude_with(tmp: &Path, settings: &str) -> AppDatabase {
+        let home = tmp.join("claude");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("settings.json"), settings).unwrap();
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let home = home.display().to_string();
+        add_kind(
+            &db,
+            AgentType::ClaudeCode,
+            &[("CLAUDE_CONFIG_DIR", home.as_str())],
+        )
+        .await;
+        db
+    }
+
+    /// The agent's own settings and a model provider with the same key are one
+    /// report, which names both.
+    #[tokio::test]
+    async fn one_key_is_one_report_of_every_source_that_has_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let db = claude_with(
+            tmp.path(),
+            r#"{"env": {
+                "ANTHROPIC_BASE_URL": "https://api.deepseek.com/anthropic/",
+                "ANTHROPIC_AUTH_TOKEN": "sk-ds"
+            }}"#,
+        )
+        .await;
+        let kind = AgentType::ClaudeCode;
+        let own = AgentInstanceId::default_for(kind);
+
+        // Read before they are a source, for none.
+        let mut found = Vec::new();
+        discover_accounts(&db, &data, kind, &mut found).await;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].source, UsageSource::DeepSeek);
+        assert!(found[0].sources.is_empty());
+        let report = found[0].id.clone();
+
+        agent_instance_service::put_own(&db.conn, kind, true)
+            .await
+            .unwrap();
+        found.clear();
+        discover_accounts(&db, &data, kind, &mut found).await;
+        assert_eq!(found[0].sources, std::slice::from_ref(&own));
+
+        let provider = model_provider_service::create_single(
+            &db.conn,
+            "DeepSeek",
+            ProviderProtocol::AnthropicMessages,
+            "https://api.deepseek.com/anthropic",
+            "sk-ds",
+        )
+        .await;
+        let binding = ProviderBindingColumns {
+            provider_id: Some(provider.id),
+            protocol: Some("anthropic_messages".to_owned()),
+            model: None,
+        };
+        let new = agent_instance_service::NewInstance::provider(kind, "ds", binding);
+        agent_instance_service::create(&db.conn, new).await.unwrap();
+        let added = AgentInstanceId::new(kind, "ds").unwrap();
+        found.clear();
+        let status = discover_accounts(&db, &data, kind, &mut found).await;
+        assert_eq!(
+            status,
+            AgentUsageStatus::Report {
+                report_id: report.clone()
+            }
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].id, report);
+        assert_eq!(found[0].provider_name.as_deref(), Some("DeepSeek"));
+        assert_eq!(found[0].sources, [added.clone(), own.clone()]);
+
+        // Taken out of the list, neither is read.
+        for id in [&added, &own] {
+            agent_instance_service::tombstone(&db.conn, id).await.unwrap();
+        }
+        found.clear();
+        let status = discover_accounts(&db, &data, kind, &mut found).await;
+        assert_eq!(
+            status,
+            AgentUsageStatus::NotApplicable {
+                reason: NotApplicable::NoSource
+            }
+        );
+        assert!(found.is_empty());
+    }
+
+    /// A key in the CLI's settings is what it runs on; the login beside it has
+    /// limits that say nothing about it. The page names the variable that is
+    /// set there, or the file where none is (a command hands the key out).
+    #[tokio::test]
+    async fn a_key_in_the_own_settings_is_no_login_to_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("claude").join("settings.json");
+        let db = claude_with(tmp.path(), "{}").await;
+        let data = tmp.path().join("data");
+        for (settings, named) in [
+            (
+                r#"{"env": {
+                    "ANTHROPIC_BASE_URL": "https://gw.example",
+                    "ANTHROPIC_AUTH_TOKEN": "sk-gw"
+                }}"#,
+                "ANTHROPIC_AUTH_TOKEN".to_owned(),
+            ),
+            (r#"{"apiKeyHelper": "/bin/key"}"#, file.display().to_string()),
+        ] {
+            std::fs::write(&file, settings).unwrap();
+            let mut found = Vec::new();
+            let status = discover_accounts(&db, &data, AgentType::ClaudeCode, &mut found).await;
+            assert_eq!(
+                status,
+                AgentUsageStatus::NotApplicable {
+                    reason: NotApplicable::ApiKey { var: named }
+                }
+            );
+            assert!(found.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_report_names_the_sources_it_is_of() {
+        let work = AgentInstanceId::new(AgentType::Codex, "work").unwrap();
+        let mut state = State::default();
+        let found = || found_of(&codex_entry());
+        sync_entries(&mut state, vec![found()]);
+        let own = AgentInstanceId::default_for(AgentType::Codex);
+        assert_eq!(report_in(&state, &own).unwrap().id, "codex:1");
+        assert!(report_in(&state, &work).is_none());
+        // Another source came to the same login.
+        let both = Discovered {
+            sources: vec![own.clone(), work.clone()],
+            ..found()
+        };
+        sync_entries(&mut state, vec![both]);
+        assert_eq!(report_in(&state, &work).unwrap().sources, [own, work.clone()]);
+        // No longer there.
+        sync_entries(&mut state, Vec::new());
+        assert!(report_in(&state, &work).is_none());
     }
 
     fn window(id: &str, used: f64) -> UsageWindow {
@@ -2255,6 +2534,7 @@ mod tests {
             refresh: entry.report.refresh,
             provider_name: entry.report.provider_name.clone(),
             agents: entry.report.agents.clone(),
+            sources: entry.report.sources.clone(),
         }
     }
 

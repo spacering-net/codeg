@@ -75,6 +75,19 @@ vi.mock("@/hooks/use-connection", () => ({
   }),
 }))
 
+const refreshed = vi.hoisted(() => ({
+  sources: vi.fn(),
+  conversation: vi.fn(),
+}))
+vi.mock("@/stores/sources-store", async (orig) => ({
+  ...(await orig<typeof import("@/stores/sources-store")>()),
+  refreshSources: refreshed.sources,
+}))
+vi.mock("@/stores/conversation-source-store", async (orig) => ({
+  ...(await orig<typeof import("@/stores/conversation-source-store")>()),
+  refreshConversationSource: refreshed.conversation,
+}))
+
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
 
 function draft() {
@@ -84,12 +97,13 @@ function draft() {
   }
 }
 
-function renderLifecycle() {
+function renderLifecycle(conversationId?: number) {
   return renderHook(() =>
     useConnectionLifecycle({
       contextKey: "ctx-1",
       agentType: "claude_code",
       isActive: true,
+      conversationId,
     })
   )
 }
@@ -183,6 +197,28 @@ describe("useConnectionLifecycle send-failure surfacing", () => {
     expect(toastError).not.toHaveBeenCalled()
     expect(onSendFailed).toHaveBeenCalledExactlyOnceWith(error)
     consoleError.mockRestore()
+  })
+
+  it("raises no toast when it is refused for what the conversation runs on", async () => {
+    const error = {
+      code: "source_gone",
+      message: "gone",
+      params: { instance: "claude_code@work", because: "removed" },
+    }
+    sendPrompt.mockRejectedValue(error)
+    const onSendFailed = vi.fn()
+
+    const { result } = renderLifecycle(5)
+    await act(async () => {
+      result.current.handleSend(draft(), null, { onSendFailed })
+      await flush()
+    })
+
+    expect(toastError).not.toHaveBeenCalled()
+    expect(onSendFailed).toHaveBeenCalledExactlyOnceWith(error)
+    // What the composer says of it is read again.
+    expect(refreshed.sources).toHaveBeenCalledWith("claude_code")
+    expect(refreshed.conversation).toHaveBeenCalledWith(5)
   })
 
   it("routes TurnBusyError to onTurnInProgress with no toast and no onSendFailed", async () => {

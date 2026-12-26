@@ -59,6 +59,14 @@ const ROUTES: Readonly<Record<string, AcpErrorRoute>> = {
     rawAsDetail: true,
     opensAgentSettings: true,
   },
+  // The session is not on the connection it was started for, so nothing was
+  // sent. The backend's message names what to look at.
+  source_not_in_effect: {
+    kind: "session",
+    level: "error",
+    rawAsDetail: true,
+    opensAgentSettings: true,
+  },
   // The answer to the folder's trust question the user was just asked: the
   // composer says what to do next, and nobody needs calling back for it.
   workspace_trust_declined: {

@@ -1,14 +1,21 @@
-//! Sign-in flows (DESIGN §8A; task B8): start, hand over a pasted code,
-//! cancel. Each command is a `_core` fn over the [`SignInService`], shared by
-//! its Tauri command (the desktop webview: a local client) and its web
-//! handler (`web::handlers::agent_auth`, which tells local from remote by the
+//! Signing a source in (start, hand over a pasted code, cancel) and out. Each
+//! command is a `_core` fn over the [`SignInService`], shared by its Tauri
+//! command (the desktop webview: a local client) and its web handler
+//! (`web::handlers::agent_auth`, which tells local from remote by the
 //! request); the frontend calls them through `src/lib/api/agent-auth.ts` and
 //! follows the `agent-sign-in-flow` event.
 
+use std::path::Path;
+
 use codeg_protocol::agent::{AgentInstanceId, SignInFlow, SignInInteraction};
 
+use crate::agent_auth::service::launch_to_sign_out;
 use crate::agent_auth::{ClientOrigin, SignInError, SignInService};
 use crate::app_error::AppCommandError;
+use crate::commands::sources::check_sign_out;
+use crate::db::AppDatabase;
+use crate::sources::announce;
+use crate::web::event_bridge::EventEmitter;
 
 fn command_error(err: SignInError) -> AppCommandError {
     match err {
@@ -17,6 +24,7 @@ fn command_error(err: SignInError) -> AppCommandError {
         SignInError::NoCode(_) => AppCommandError::invalid_input(err.to_string()),
         SignInError::Code(_) => AppCommandError::authentication_failed(err.to_string()),
         SignInError::CodeInFlight(_) => AppCommandError::invalid_input(err.to_string()),
+        SignInError::SignOut(message) => AppCommandError::task_execution_failed(message),
     }
 }
 
@@ -59,6 +67,27 @@ pub fn agent_auth_cancel_core(
     Ok(())
 }
 
+/// Sign a login out; the source stays. Only one with a folder of its own that
+/// no other source runs in: nothing else is signed out with it.
+#[codeg_macros::boxed_async]
+pub async fn agent_auth_sign_out_core(
+    service: &SignInService,
+    db: &AppDatabase,
+    data_dir: &Path,
+    emitter: &EventEmitter,
+    instance: AgentInstanceId,
+) -> Result<(), AppCommandError> {
+    check_sign_out(db, data_dir, &instance).await?;
+    let launch = launch_to_sign_out(db, data_dir, &instance)
+        .await
+        .map_err(AppCommandError::configuration_invalid)?;
+    let done = service.sign_out(&launch).await.map_err(command_error);
+    // One that failed may have been half way.
+    service.look_again(&instance).await;
+    announce(emitter, instance.kind());
+    done
+}
+
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn agent_auth_start(
@@ -88,6 +117,25 @@ pub async fn agent_auth_cancel(
     agent_auth_cancel_core(&service, instance)
 }
 
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn agent_auth_sign_out(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, AppDatabase>,
+    service: tauri::State<'_, std::sync::Arc<SignInService>>,
+    instance: AgentInstanceId,
+) -> Result<(), AppCommandError> {
+    let data_dir = crate::commands::sources::app_data_dir(&app);
+    agent_auth_sign_out_core(
+        &service,
+        &db,
+        &data_dir,
+        &EventEmitter::from_app(&app),
+        instance,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,6 +154,8 @@ mod tests {
         assert!(matches!(in_flight.code, AppErrorCode::InvalidInput));
         let refused = command_error(SignInError::Code("expired".into()));
         assert!(matches!(refused.code, AppErrorCode::AuthenticationFailed));
+        let signed_out = command_error(SignInError::SignOut("codex could not sign out".into()));
+        assert!(matches!(signed_out.code, AppErrorCode::TaskExecutionFailed));
     }
 
     /// What `src/lib/api/agent-auth.ts` sends reads as the arguments.

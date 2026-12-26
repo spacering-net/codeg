@@ -13,7 +13,7 @@
 //! ([`crate::acp::session_state::only_in_process`]).
 //!
 //! - **Turns.** A logical turn is one `StatusChanged{Prompting}` and one
-//!   `TurnComplete`, however many attempts, moves or relays it took; what it
+//!   `TurnComplete`, however many attempts and moves it took; what it
 //!   said comes before its end, its failure right before it.
 //! - **Items** are told while their turn runs, as the differences to what was
 //!   told already. Background tasks, notices and compactions are told

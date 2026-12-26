@@ -24,6 +24,7 @@ mod opencode_skills_tests;
 mod settings;
 mod settings_auth;
 mod skills;
+mod unreadable_files;
 mod zcode_skills_tests;
 
 /// Set a field: `Some(Some(v))`. Clear it: `Some(None)`. Leave it exactly as

@@ -143,6 +143,25 @@ impl ItemMapper {
         );
     }
 
+    /// The process that said all this is gone.
+    pub(super) fn leave_facts(&mut self, out: &mut Vec<AgentEvent>) {
+        let suggesting = std::mem::take(&mut self.facts.suggesting);
+        let remote = std::mem::take(&mut self.facts.remote);
+        // The options stay on screen until the next process says its own.
+        self.facts.modes = None;
+        self.facts.options.clear();
+        if suggesting || remote {
+            patch(
+                SessionPatch {
+                    prompt_suggestion: suggesting.then_some(None),
+                    remote_control: remote.then_some(None),
+                    ..Default::default()
+                },
+                out,
+            );
+        }
+    }
+
     pub(super) fn status_changed(&mut self, status: &ConnectionStatus, out: &mut Vec<AgentEvent>) {
         match status {
             // The next prompt is written; the prediction of it is done.
@@ -205,7 +224,7 @@ impl ItemMapper {
         }
     }
 
-    fn show_options(&mut self, out: &mut Vec<AgentEvent>) {
+    pub(super) fn show_options(&mut self, out: &mut Vec<AgentEvent>) {
         let options = if self.facts.options.is_empty() {
             self.facts
                 .modes
@@ -263,7 +282,8 @@ fn mode_option(modes: &SessionModeStateInfo) -> Option<ConfigOption> {
     })
 }
 
-fn config_options(options: &[SessionConfigOptionInfo]) -> Vec<ConfigOption> {
+/// An agent's options as the contract has them.
+pub(crate) fn config_options(options: &[SessionConfigOptionInfo]) -> Vec<ConfigOption> {
     // The model choices say which effort levels they take.
     let model_levels: BTreeMap<String, Vec<String>> = options
         .iter()

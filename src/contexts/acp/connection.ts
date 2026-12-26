@@ -7,9 +7,9 @@ import type { AgentType } from "@/lib/types"
 
 export type ConnectRequest = {
   agentType: AgentType
-  /** The account a draft starts on; absent, the agent's default one. A
-   *  conversation with a row runs on the account its row names, whatever is
-   *  asked here (see `requestedAccount`). */
+  /** The source picked by hand for a draft; absent, the backend picks one by
+   *  the rules. A conversation with a row runs on the one its row names,
+   *  whatever is asked here (see `requestedSource`). */
   agentInstance?: AgentInstanceId
   workingDir?: string
   sessionId?: string
@@ -23,53 +23,44 @@ export type ConnectRequest = {
 export function sameConnectRequest(a: ConnectRequest, b: ConnectRequest) {
   return (
     a.agentType === b.agentType &&
-    requestedAccount(a) === requestedAccount(b) &&
+    requestedSource(a) === requestedSource(b) &&
     (a.workingDir ?? null) === (b.workingDir ?? null) &&
     (a.sessionId ?? null) === (b.sessionId ?? null)
   )
 }
 
 /**
- * The account a connect asks the backend for: only a draft's pick, and only
- * when it is not the agent's default account. `undefined` for a conversation
- * with a row, which the backend opens on the account the row names.
+ * The source a connect asks the backend for: only a draft's pick by hand.
+ * `undefined` for a conversation with a row, which the backend opens on the
+ * one the row names.
  */
-export function requestedAccount(
-  request: Pick<
-    ConnectRequest,
-    "agentType" | "agentInstance" | "conversationId"
-  >
+export function requestedSource(
+  request: Pick<ConnectRequest, "agentInstance" | "conversationId">
 ): AgentInstanceId | undefined {
   if (request.conversationId != null && request.conversationId > 0) {
     return undefined
   }
-  const { agentInstance } = request
-  return agentInstance && agentInstance !== request.agentType
-    ? agentInstance
-    : undefined
+  return request.agentInstance
 }
 
 /**
- * Whether a live connection runs on the account `request` asks for. One a
+ * Whether a live connection was opened for what `request` asks for. One a
  * conversation's row decides is always the right one.
  */
-export function connectionOnRequestedAccount(
-  conn: { agentType: AgentType; agentInstance?: AgentInstanceId | null },
+export function connectionOnRequestedSource(
+  conn: { agentInstance?: AgentInstanceId | null },
   request: ConnectRequest
 ): boolean {
   if (request.conversationId != null && request.conversationId > 0) return true
-  return (
-    (requestedAccount(request) ?? request.agentType) ===
-    (conn.agentInstance ?? conn.agentType)
-  )
+  return requestedSource(request) === (conn.agentInstance ?? undefined)
 }
 
 /**
- * The account to ask for when a connection is rebuilt without its
+ * The source to ask for when a connection is rebuilt without its
  * conversation's id. Once a prompt went out, the session has a row, which the
- * backend finds by the session's id and whose account rules.
+ * backend finds by the session's id and whose source rules.
  */
-export function accountToReopen(conn: {
+export function sourceToReopen(conn: {
   agentInstance?: AgentInstanceId | null
   hasPrompted: boolean
   sessionId: string | null
@@ -78,11 +69,11 @@ export function accountToReopen(conn: {
   return conn.agentInstance ?? undefined
 }
 
-/** `account` as a trailing argument: none at all for the default account. */
-export function accountArgument(
-  account: AgentInstanceId | undefined
+/** `source` as a trailing argument: none at all without a pick. */
+export function sourceArgument(
+  source: AgentInstanceId | undefined
 ): [] | [AgentInstanceId] {
-  return account ? [account] : []
+  return source ? [source] : []
 }
 
 /**

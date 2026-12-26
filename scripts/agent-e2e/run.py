@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Runs a built codeg-server against the official Claude Code, Codex and Pi
-CLIs, in throwaway homes, with a scripted model and no network. See README.md.
+"""Runs a built codeg-server against the official Claude Code, Codex, Pi and
+OpenCode CLIs, in throwaway homes, with a scripted model and no network. See
+README.md.
 
     python3 -I scripts/agent-e2e/run.py --server DIR [--agent all]
         [--suite all] [--cli tested|latest|<version>|<folder>] [--work DIR]
@@ -10,11 +11,15 @@ macOS and Linux.
 """
 
 import argparse
+import hashlib
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
+import tarfile
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -25,36 +30,84 @@ sys.dont_write_bytecode = True
 from harness import PROGRAM, Run  # noqa: E402
 from suites import SUITES  # noqa: E402
 
-MANIFEST = HERE.parents[1] / "src-tauri/crates/codeg-core/src/agents/manifest/bundled.json"
+CORE = HERE.parents[1] / "src-tauri/crates/codeg-core/src"
+MANIFEST = CORE / "agents/manifest/bundled.json"
+REGISTRY = CORE / "acp/registry.rs"
 PACKAGE = {
     "claude_code": "@anthropic-ai/claude-code",
     "codex": "@openai/codex",
     "pi": "@earendil-works/pi-coding-agent",
 }
+OPENCODE = "https://github.com/anomalyco/opencode/releases"
 
 
 def tested(agent):
     """The version Codeg installs."""
+    if agent == "open_code":
+        return re.search(re.escape(OPENCODE) + r"/download/v(\d+\.\d+\.\d+)/", REGISTRY.read_text()).group(1)
     return json.loads(MANIFEST.read_text())["agents"][agent][0]["tested"]
 
 
+def download_env():
+    """Not the caller's whole environment: it may hold credentials."""
+    keep = ("PATH", "HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
+    return {k: os.environ[k] for k in keep if k in os.environ}
+
+
 def install(agent, version, work):
-    """The CLI from npm, which checks every package against the registry's
-    integrity; install scripts don't run. Returns its folder."""
+    """Downloads the CLI and returns its folder."""
     folder = work / "cli" / f"{agent}-{version}"
     folder.mkdir(parents=True, exist_ok=True)
-    # Not the caller's whole environment: it may hold credentials.
-    keep = ("PATH", "HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
-    env = {k: os.environ[k] for k in keep if k in os.environ}
-    env["npm_config_cache"] = str(work / "npm-cache" / agent)
-    spec = f"{PACKAGE[agent]}@{version}"
-    flags = ["--ignore-scripts", "--no-audit", "--no-fund", "--registry", "https://registry.npmjs.org/"]
-    subprocess.run(["npm", "install", "--prefix", str(folder), *flags, spec], env=env, check=True)
+    if agent == "open_code":
+        opencode_release(version, folder)
+    else:
+        npm_package(agent, version, folder, work)
     return folder
 
 
+def opencode_release(version, folder):
+    """OpenCode's build for this computer, checked against the sums released
+    with it."""
+    system = "darwin" if sys.platform == "darwin" else "linux"
+    machine = "arm64" if platform.machine() in ("arm64", "aarch64") else "x64"
+    name = f"opencode-{system}-{machine}" + (".zip" if system == "darwin" else ".tar.gz")
+    release = "latest/download" if version == "latest" else f"download/v{version}"
+    for file in (name, "SHA256SUMS"):
+        curl = ["curl", "-fsSL", "--retry", "3", "-o", str(folder / file), f"{OPENCODE}/{release}/{file}"]
+        subprocess.run(curl, env=download_env(), check=True)
+    sums = dict(reversed(line.split()) for line in (folder / "SHA256SUMS").read_text().splitlines() if line.strip())
+    archive = folder / name
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != sums[name]:
+        raise SystemExit(f"{name} isn't what OpenCode released")
+    # Only the program itself, wherever in the archive it is.
+    if system == "darwin":
+        with zipfile.ZipFile(archive) as z:
+            data = z.read(next(n for n in z.namelist() if Path(n).name == "opencode"))
+    else:
+        with tarfile.open(archive) as t:
+            data = t.extractfile(next(m for m in t if m.isfile() and Path(m.name).name == "opencode")).read()
+    binary = folder / "opencode"
+    binary.write_bytes(data)
+    binary.chmod(0o755)
+
+
+def npm_package(agent, version, folder, work):
+    """From npm, which checks every package against the registry's integrity;
+    install scripts don't run."""
+    env = {**download_env(), "npm_config_cache": str(work / "npm-cache" / agent)}
+    spec = f"{PACKAGE[agent]}@{version}"
+    flags = ["--ignore-scripts", "--no-audit", "--no-fund", "--registry", "https://registry.npmjs.org/"]
+    subprocess.run(["npm", "install", "--prefix", str(folder), *flags, spec], env=env, check=True)
+
+
 def program(agent, folder):
-    """The program of an npm install in `folder`, and its version."""
+    """The program installed in `folder`, and its version."""
+    if agent == "open_code":
+        path = folder / "opencode"
+        # The home of its own that a run gives it isn't there yet.
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(folder)}
+        said = subprocess.run([str(path), "--version"], env=env, capture_output=True, text=True, check=True).stdout
+        return path, re.search(r"\d+\.\d+\.\d+", said).group()
     modules = folder / "node_modules"
     said = json.loads((modules / PACKAGE[agent] / "package.json").read_text())["version"]
     if agent != "claude_code":

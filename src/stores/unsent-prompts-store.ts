@@ -350,8 +350,6 @@ export function sentPromptVerdict(
   ) {
     return "waiting"
   }
-  // Another account is taking it over: the move answers for the message.
-  if (transcript.session.relay?.state === "moving") return "waiting"
   const holdsMessage = transcript.items.some(
     (item) => item.type === "user_message" && item.turn_id === turn.turn_id
   )

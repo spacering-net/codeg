@@ -2,11 +2,15 @@
 
 use super::*;
 
-use codeg_protocol::agent::AgentInstanceId;
+use codeg_protocol::agent::{AgentInstanceId, PickReason};
+use serde_json::{json, Value};
 
+use crate::db::service::agent_instance_service::{self, InstancePatch};
 use crate::db::service::conversation_service;
-use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
+use crate::db::service::conversation_source_service::{self, NextSource};
+use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
 use crate::models::ConversationSelection;
+use crate::sources::testing as sources;
 
 fn client() -> (Option<String>, BTreeMap<String, String>) {
     let mut v = BTreeMap::new();
@@ -373,4 +377,174 @@ async fn a_connect_is_held_to_the_account_the_row_was_created_with() {
             .unwrap(),
         default
     );
+}
+
+// ── Where a person's connect opens a conversation ───────────────────────
+
+const CLAUDE: AgentType = AgentType::ClaudeCode;
+
+/// A person opens `conversation_id`, or a new conversation, on `requested`
+/// when they picked one.
+async fn opens(
+    db: &AppDatabase,
+    conversation_id: Option<i32>,
+    requested: Option<&AgentInstanceId>,
+) -> Result<ConnectOn, AcpError> {
+    let data_dir = tempfile::tempdir().unwrap();
+    resolve_connect(
+        &ConnectionManager::new(),
+        db,
+        data_dir.path(),
+        &EventEmitter::Noop,
+        CLAUDE,
+        conversation_id,
+        None,
+        requested.cloned(),
+        None,
+        "main",
+    )
+    .await
+}
+
+fn begins(instance: &AgentInstanceId, reason: PickReason) -> ConnectOn {
+    ConnectOn::New {
+        instance: instance.clone(),
+        reason: Some(reason),
+    }
+}
+
+/// What a client is told of a connect with nothing to open on.
+fn refused(opened: Result<ConnectOn, AcpError>) -> (Value, Value) {
+    match opened {
+        Err(AcpError::NoSource(refused)) => {
+            let refused = *refused;
+            let params = refused.params.map(|params| *params);
+            (json!(refused.code), params.unwrap_or_default())
+        }
+        opened => panic!("{opened:?}"),
+    }
+}
+
+/// Whether the user is known to have picked `on`.
+async fn was_chosen(db: &AppDatabase, on: &AgentInstanceId) -> bool {
+    let row = agent_instance_service::get_row(&db.conn, on).await.unwrap();
+    row.expect("its row").last_chosen_at.is_some()
+}
+
+#[tokio::test]
+async fn a_new_conversation_opens_where_the_rules_say_or_where_it_was_picked() {
+    let db = fresh_in_memory_db().await;
+    let work = sources::add(&db, CLAUDE, "work").await;
+    let opened = opens(&db, None, None).await.unwrap();
+    assert_eq!(opened, begins(&work, PickReason::Only));
+
+    let spare = sources::add(&db, CLAUDE, "spare").await;
+    let opened = opens(&db, None, None).await.unwrap();
+    let ConnectOn::New { reason, .. } = &opened else {
+        panic!("{opened:?}");
+    };
+    assert!(matches!(reason, Some(PickReason::Rule { .. })), "{reason:?}");
+    assert!(!was_chosen(&db, &work).await);
+
+    let opened = opens(&db, None, Some(&spare)).await.unwrap();
+    assert_eq!(opened, begins(&spare, PickReason::ByHand));
+    assert!(was_chosen(&db, &spare).await);
+}
+
+#[tokio::test]
+async fn a_new_conversation_with_nothing_to_open_on_says_what_is_the_matter() {
+    let db = fresh_in_memory_db().await;
+    let (code, params) = refused(opens(&db, None, None).await);
+    assert_eq!(code, json!("no_source"));
+    assert!(!params["why"].is_null(), "{params}");
+
+    let work = sources::add(&db, CLAUDE, "work").await;
+    let by_hand_only = InstancePatch {
+        auto_use: Some(false),
+        ..InstancePatch::default()
+    };
+    agent_instance_service::update(&db.conn, &work, by_hand_only)
+        .await
+        .unwrap();
+    let asks = (json!("source_ask"), json!({ "candidates": [work] }));
+    assert_eq!(refused(opens(&db, None, None).await), asks);
+
+    // The one picked isn't replaced by another.
+    sources::add(&db, CLAUDE, "spare").await;
+    sources::turn_off(&db, &work).await;
+    let gone = json!({ "instance": work, "because": "turned_off" });
+    let opened = opens(&db, None, Some(&work)).await;
+    assert_eq!(refused(opened), (json!("source_gone"), gone));
+
+    let codex = AgentInstanceId::default_for(AgentType::Codex);
+    let opened = opens(&db, None, Some(&codex)).await;
+    assert!(
+        matches!(&opened, Err(error) if !matches!(error, AcpError::NoSource(_))),
+        "{opened:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_conversation_that_has_not_begun_is_picked_for_until_it_does() {
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, "/tmp/codeg-connect-not-begun").await;
+    let id = seed_conversation(&db, folder, CLAUDE).await;
+    let work = sources::add(&db, CLAUDE, "work").await;
+    let recorded = || async {
+        let row = conversation_service::get_by_id(&db.conn, id).await.unwrap();
+        let remembered = conversation_source_service::get(&db.conn, id).await.unwrap();
+        let remembered = remembered.expect("its row");
+        (
+            row.agent_instance,
+            conversation_source_service::reason_of(&remembered),
+            conversation_source_service::next_of(&remembered),
+        )
+    };
+    let opened = opens(&db, Some(id), None).await.unwrap();
+    assert_eq!(opened, begins(&work, PickReason::Only));
+    let on = (Some(work.clone()), Some(PickReason::Only), None);
+    assert_eq!(recorded().await, on);
+
+    // What was picked before is no longer there.
+    let spare = sources::add(&db, CLAUDE, "spare").await;
+    sources::turn_off(&db, &work).await;
+    let opened = opens(&db, Some(id), None).await.unwrap();
+    assert_eq!(opened, begins(&spare, PickReason::Only));
+
+    // The user picks one in it.
+    let other = sources::add(&db, CLAUDE, "other").await;
+    let next = NextSource {
+        instance: other.clone(),
+        model: None,
+    };
+    conversation_source_service::set_next(&db.conn, id, Some(&next))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let opened = opens(&db, Some(id), None).await.unwrap();
+        assert_eq!(opened, begins(&other, PickReason::ByHand));
+        let on = (Some(other.clone()), Some(PickReason::ByHand), None);
+        assert_eq!(recorded().await, on);
+    }
+    assert!(was_chosen(&db, &other).await);
+    sources::turn_off(&db, &other).await;
+    let (code, _) = refused(opens(&db, Some(id), None).await);
+    assert_eq!(code, json!("source_gone"));
+}
+
+#[tokio::test]
+async fn a_conversation_that_has_begun_opens_on_its_own_source() {
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, "/tmp/codeg-connect-begun").await;
+    let id = seed_conversation(&db, folder, CLAUDE).await;
+    let work = sources::add(&db, CLAUDE, "work").await;
+    let spare = sources::add(&db, CLAUDE, "spare").await;
+    mark_conversation(&db, id, Some(&spare.to_string()), Some("s-1")).await;
+    let on = ConnectOn::New {
+        instance: spare.clone(),
+        reason: None,
+    };
+    assert_eq!(opens(&db, Some(id), None).await.unwrap(), on);
+    assert_eq!(opens(&db, Some(id), Some(&spare)).await.unwrap(), on);
+    assert!(opens(&db, Some(id), Some(&work)).await.is_err());
 }

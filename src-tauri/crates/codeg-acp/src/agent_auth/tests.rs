@@ -15,7 +15,7 @@ use codeg_protocol::agent::{
 use codeg_protocol::models::agent::AgentType;
 use tokio::sync::Notify;
 
-use super::hooks::{CredentialsChanged, ReadinessRefresh};
+use super::hooks::{CredentialsChanged, ReadinessRefresh, SignedIn};
 use super::origin::{is_loopback, ClientOrigin};
 use super::service::{FlowListener, LaunchResolver, SignInError, SignInParts, SignInService};
 use super::terminal::{
@@ -174,6 +174,30 @@ impl ReadinessRefresh for FakeReadiness {
     }
 }
 
+/// The sources: who got a login.
+#[derive(Default)]
+struct FakeSources {
+    signed_in: Mutex<Vec<AgentInstanceId>>,
+    broken: AtomicBool,
+}
+
+impl FakeSources {
+    fn signed_in(&self) -> Vec<AgentInstanceId> {
+        self.signed_in.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl SignedIn for FakeSources {
+    async fn signed_in(&self, instance: &AgentInstanceId) -> Result<(), String> {
+        self.signed_in.lock().unwrap().push(instance.clone());
+        if self.broken.load(Ordering::SeqCst) {
+            return Err("the database is locked".to_owned());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct FakeCredentials {
     changed: Mutex<Vec<CredentialBinding>>,
@@ -328,6 +352,7 @@ struct Harness {
     service: SignInService,
     terminal: Arc<FakeTerminal>,
     recorder: Arc<Recorder>,
+    sources: Arc<FakeSources>,
     readiness: Arc<FakeReadiness>,
     credentials: Arc<FakeCredentials>,
 }
@@ -335,12 +360,14 @@ struct Harness {
 fn harness(resolver: FakeResolver) -> Harness {
     let terminal = Arc::new(FakeTerminal::default());
     let recorder = Arc::new(Recorder::default());
+    let sources = Arc::new(FakeSources::default());
     let readiness = Arc::new(FakeReadiness::default());
     let credentials = Arc::new(FakeCredentials::default());
     let service = SignInService::with_parts(SignInParts {
         resolver: Arc::new(resolver),
         terminal: terminal.clone(),
         listener: recorder.clone(),
+        sources: sources.clone(),
         readiness: readiness.clone(),
         credentials: credentials.clone(),
         terminal_cwd: PathBuf::from("/fixture/data"),
@@ -349,6 +376,7 @@ fn harness(resolver: FakeResolver) -> Harness {
         service,
         terminal,
         recorder,
+        sources,
         readiness,
         credentials,
     }
@@ -499,6 +527,7 @@ async fn paste_code_flow_succeeds_and_runs_the_hooks_once() {
             SignInPhase::Succeeded,
         ]
     );
+    assert_eq!(h.sources.signed_in(), vec![instance.clone()]);
     assert_eq!(h.readiness.calls(), vec![instance.clone()]);
     assert_eq!(h.credentials.changed(), vec![CredentialBinding::new("claude:work")]);
     assert!(h.terminal.spawned().is_empty(), "no terminal for an in-app login");
@@ -587,7 +616,27 @@ async fn a_failed_login_fails_the_flow_without_restarting_anything() {
     let flow = h.service.flow(&instance).unwrap();
     assert_eq!(flow.error.as_deref(), Some("the session is closed"));
     assert_eq!(h.readiness.calls(), vec![instance]);
+    assert!(h.sources.signed_in().is_empty());
     assert!(h.credentials.changed().is_empty());
+}
+
+/// Signed in, but the source couldn't be put in the list: that is no success.
+#[tokio::test]
+async fn a_source_that_could_not_be_settled_fails_the_flow() {
+    let instance = id("claude_code@work");
+    let h = harness(FakeResolver::default().with(launch("claude_code@work", "claude:work")));
+    h.sources.broken.store(true, Ordering::SeqCst);
+    let login = FakeLogin::offering(paste_code());
+    h.service.register(AgentType::ClaudeCode, login.clone());
+
+    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Waiting).await;
+    login.attempt(0).finish(Ok(AuthState::SignedIn));
+    until_phase(&h, &instance, SignInPhase::Failed).await;
+    let flow = h.service.flow(&instance).unwrap();
+    assert_eq!(flow.error.as_deref(), Some("the database is locked"));
+    // The login is there all the same.
+    until("the credentials hook", || !h.credentials.changed().is_empty()).await;
 }
 
 #[tokio::test]
@@ -627,6 +676,55 @@ async fn cancel_cancels_the_attempt() {
         h.service.submit_code(&instance, "late").await,
         Err(SignInError::NotRunning(_))
     ));
+}
+
+/// Whoever removes the account's folder waits for the sign-in to be out of
+/// it, the look at it afterwards included.
+#[tokio::test]
+async fn cancel_and_wait_returns_once_nothing_runs() {
+    let instance = id("claude_code@work");
+    let h = harness(FakeResolver::default().with(launch("claude_code@work", "claude:work")));
+    // None was ever started.
+    h.service.cancel_and_wait(&instance).await;
+
+    let login = FakeLogin::offering(paste_code());
+    h.service.register(AgentType::ClaudeCode, login.clone());
+    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Waiting).await;
+    assert!(h.service.under_way(&instance));
+    h.service.cancel_and_wait(&instance).await;
+    assert!(!h.service.under_way(&instance));
+    assert!(login.attempt(0).cancelled.load(Ordering::SeqCst));
+    assert_eq!(h.readiness.calls(), vec![instance.clone()]);
+    // It ended already.
+    h.service.cancel_and_wait(&instance).await;
+    assert!(h.sources.signed_in().is_empty());
+}
+
+/// A sign-in of the same account that is going on ends first, and what runs
+/// on the credential hears of it.
+#[tokio::test]
+async fn signing_out_ends_the_sign_in_and_removes_the_login() {
+    let home = tempfile::tempdir().unwrap();
+    let login_file = home.path().join("auth.json");
+    std::fs::write(&login_file, "login").unwrap();
+    let mut account = pi_launch();
+    account.home = BTreeMap::from([(
+        "PI_CODING_AGENT_DIR".to_owned(),
+        home.path().to_path_buf(),
+    )]);
+    let instance = id("pi@work");
+    let h = harness(FakeResolver::default().with(account.clone()));
+    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Waiting).await;
+
+    h.service.sign_out(&account).await.expect("signed out");
+    assert_eq!(
+        h.service.flow(&instance).unwrap().phase,
+        SignInPhase::Cancelled
+    );
+    assert!(!login_file.exists());
+    assert_eq!(h.credentials.changed(), vec![CredentialBinding::new("pi:work")]);
 }
 
 #[tokio::test]

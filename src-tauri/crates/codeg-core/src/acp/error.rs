@@ -1,5 +1,11 @@
 use serde::Serialize;
 
+use crate::app_error::{AppCommandError, AppErrorCode};
+
+/// The code of [`AcpError::SourceNotInEffect`], and the `native_code` of a
+/// driver's failure that means the same.
+pub const SOURCE_NOT_IN_EFFECT: &str = "source_not_in_effect";
+
 #[derive(Debug, thiserror::Error)]
 pub enum AcpError {
     #[error("agent process failed to spawn: {0}")]
@@ -92,6 +98,13 @@ pub enum AcpError {
     /// headline.
     #[error("{0}")]
     AgentRuntimeOutdated(String),
+    /// The agent opened its session, or could only open it, on something else
+    /// than the source it was started for, as when its own configuration
+    /// leaves that provider out. The session is closed before anything is sent
+    /// on it. Says what decides it, shown as the notification's detail under
+    /// the localized headline.
+    #[error("{0}")]
+    SourceNotInEffect(String),
     /// cursor-agent (from 2026.12.14-b001b4d) refused to open a session in a
     /// folder it does not trust: signed in, `session/new` and `session/load`
     /// answer -32600 "Workspace Trust Required" with the folder in
@@ -139,6 +152,12 @@ pub enum AcpError {
         message: String,
         code: Option<String>,
     },
+    /// Nothing was sent or opened: what the conversation's agent runs on is the
+    /// user's to choose first. Clients get the error inside as it is, on both
+    /// transports, and ask by its code (`source_gone`, `source_ask`,
+    /// `no_source`, `source_not_switched`).
+    #[error("{0}")]
+    NoSource(Box<AppCommandError>),
 }
 
 impl AcpError {
@@ -195,10 +214,17 @@ impl AcpError {
             Self::McpRejectedByAgent(_) => Some("mcp_rejected_by_agent"),
             Self::AgentAuthRequired(_) => Some("agent_auth_required"),
             Self::AgentRuntimeOutdated(_) => Some("agent_runtime_outdated"),
+            Self::SourceNotInEffect(_) => Some(SOURCE_NOT_IN_EFFECT),
             Self::CursorWorkspaceTrustRequired { .. } => Some("cursor_workspace_trust_required"),
             Self::ConversationMoved { .. } => Some("conversation_moved"),
             Self::RewindRefused(_) => Some("rewind_refused"),
             Self::AlreadyContinued => Some("already_continued"),
+            Self::NoSource(refused) => Some(match refused.code {
+                AppErrorCode::SourceGone => "source_gone",
+                AppErrorCode::SourceAsk => "source_ask",
+                AppErrorCode::SourceNotSwitched => "source_not_switched",
+                _ => "no_source",
+            }),
             Self::SessionNotOpened { .. } | Self::Protocol(_) => None,
         }
     }
@@ -218,7 +244,10 @@ impl Serialize for AcpError {
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&self.to_string())
+        match self {
+            Self::NoSource(refused) => refused.serialize(serializer),
+            _ => serializer.serialize_str(&self.to_string()),
+        }
     }
 }
 
@@ -303,6 +332,28 @@ mod tests {
         let rejected = AcpError::PromptHandleRejected("already used".into());
         assert_eq!(rejected.code(), Some("prompt_handle_rejected"));
         assert_eq!(rejected.to_string(), "prompt handle rejected: already used");
+    }
+
+    #[test]
+    fn a_source_to_choose_reaches_clients_with_what_they_ask_by() {
+        let refused = AppCommandError::new(AppErrorCode::SourceGone, "choose another one")
+            .with_params(serde_json::json!({ "because": "removed" }));
+        let error = AcpError::NoSource(Box::new(refused));
+        assert_eq!(error.code(), Some("source_gone"));
+        assert_eq!(error.to_string(), "choose another one");
+        assert_eq!(
+            serde_json::to_value(&error).unwrap(),
+            serde_json::json!({
+                "code": "source_gone",
+                "message": "choose another one",
+                "params": { "because": "removed" },
+            })
+        );
+        // Every other one stays its text.
+        assert_eq!(
+            serde_json::to_value(AcpError::TurnInProgress).unwrap(),
+            "turn already in progress for this connection"
+        );
     }
 
     #[test]

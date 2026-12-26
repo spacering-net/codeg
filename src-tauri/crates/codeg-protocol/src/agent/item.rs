@@ -12,6 +12,7 @@ use super::ids::{ItemId, RequestId, TurnId};
 use super::instance::AgentInstanceId;
 use super::moves::{MoveMethod, MoveReason};
 use super::request::{AnswerOrigin, OptionIntent};
+use super::source::OutReason;
 
 /// The most an [`ItemBody::Unmodelled`] item keeps of a native frame, in bytes
 /// of serialized JSON. A longer frame is dropped and `truncated` is set.
@@ -186,15 +187,25 @@ pub enum ItemBody {
     Error {
         failure: Failure,
     },
-    /// The conversation changed instance here (§5B). Only `FreshWithHandoff`
+    /// The conversation changed instance here, or its session (the two are the
+    /// same then). Only a move into a new session (`MoveMethod::is_fresh`)
     /// opens a new transcript segment; native resume and `Transplant` only
     /// mark the change. Segments carry their own instance, so the contract
-    /// never assumes one kind per conversation (§16.8).
+    /// never assumes one kind per conversation.
     SegmentBoundary {
         from_instance: AgentInstanceId,
         to_instance: AgentInstanceId,
         method: MoveMethod,
         reason: MoveReason,
+        /// What was the matter with `from_instance`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        because: Option<OutReason>,
+        /// The allowance that ran out: a usage window's id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<String>,
+        /// The model it goes on with, when that is another one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// A native frame no item models, kept visible. `payload` is at most
     /// [`UNMODELLED_PAYLOAD_CAP`] bytes of JSON; a larger one is dropped (a
@@ -475,24 +486,10 @@ pub enum NoticeSeverity {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum NoticeCode {
-    /// "{from} reached its {window} limit (resets {resets_at}). This
-    /// conversation continues on {to} with {model}." (§5C) Params: `from`,
-    /// `to` (instance ids), `window`, `resets_at` (RFC 3339), `model`; each
-    /// optional except `from` and `to`.
-    AccountSwitched,
-    /// "Why not switched" (§5C). Params: `reason` (`no_backup`,
-    /// `all_exhausted`, `sign_in_needed`, `no_model`, `max_tries`,
-    /// `move_failed`; `pinned`: the conversation is set to stay on its
-    /// account; `archived`; `unconfirmed`: whether the agent got the last
-    /// message can't be told, and it is never sent twice), plus
-    /// `earliest_reset`, `model`, `tries` or `error` as the reason needs.
-    AccountNotSwitched,
-    /// The first turn after a move failed because the account it moved to
-    /// can't read the conversation's history (§5B). Params: `instance`; and
-    /// either `fresh_ready` (`true`: a new session is set up, the next
-    /// message starts it), or `turn_id` and `attempt`, the turn
-    /// `SwitchAction::StartFresh` is asked for.
-    HistoryUnreadable,
+    /// The conversation couldn't go on with another source and stayed where it
+    /// was, though nobody asked for that. Params: `to` (an instance id),
+    /// `error`.
+    NotSwitched,
     /// Requests that outlive the turn were withdrawn by a move (§5B).
     /// Params: `count`.
     RequestsWithdrawn,

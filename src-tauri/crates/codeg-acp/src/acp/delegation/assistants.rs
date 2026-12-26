@@ -17,7 +17,7 @@ use codeg_protocol::agent::AgentInstanceId;
 
 use crate::acp::delegation::types::{AgentDelegationDefaults, DelegationAssistant};
 use crate::models::personal_agent_bots::BotAvatar;
-use crate::models::AgentType;
+use crate::models::{AgentPick, AgentType};
 
 pub use codeg_protocol::acp::delegation::assistants::*;
 
@@ -32,9 +32,9 @@ pub struct DelegatableAssistant {
     pub persona: String,
     /// The agent its work runs on, with every option picked.
     pub agent_type: AgentType,
-    /// The added instance of `agent_type` its work runs on; `None` for the
-    /// default one. A delegation that runs as this assistant runs on that
-    /// account, and is refused while it is switched off or deleted.
+    /// The source of `agent_type` fixed for its work, the bare kind for the
+    /// agent's own settings; `None` = by the rules. A delegation that runs as
+    /// this assistant runs on a fixed one, and is refused while it is gone.
     pub agent_instance: Option<AgentInstanceId>,
     pub agent_options: AgentDelegationDefaults,
     /// Its work's standing instructions.
@@ -47,14 +47,9 @@ pub struct DelegatableAssistant {
 }
 
 impl DelegatableAssistant {
-    /// The instance its work runs on: its added instance when that is one of
-    /// `agent_type`, else `agent_type`'s default.
-    pub fn instance(&self) -> AgentInstanceId {
-        self.agent_instance
-            .as_ref()
-            .filter(|id| id.kind() == self.agent_type)
-            .cloned()
-            .unwrap_or_else(|| AgentInstanceId::default_for(self.agent_type))
+    /// What its work runs on; a source of another agent is by the rules.
+    pub fn pick(&self) -> AgentPick {
+        AgentPick::new(self.agent_type, self.agent_instance.clone())
     }
 }
 
@@ -166,7 +161,7 @@ mod tests {
     }
 
     #[test]
-    fn an_assistant_runs_on_its_works_instance_of_its_own_agent_only() {
+    fn an_assistant_runs_on_its_works_source_of_its_own_agent_only() {
         let on = |agent_instance: Option<&str>| DelegatableAssistant {
             id: 1,
             uid: "u1".to_string(),
@@ -179,9 +174,10 @@ mod tests {
             avatar: BotAvatar::default_for("x"),
             legacy_id: None,
         };
-        let default = AgentInstanceId::default_for(AgentType::Codex);
-        assert_eq!(on(None).instance(), default);
-        assert_eq!(on(Some("codex@work")).instance().to_string(), "codex@work");
-        assert_eq!(on(Some("claude_code@work")).instance(), default);
+        let by_rules = AgentPick::by_rules(AgentType::Codex);
+        assert_eq!(on(None).pick(), by_rules);
+        assert_eq!(on(Some("codex@work")).pick().to_string(), "codex@work");
+        assert_eq!(on(Some("codex")).pick().to_string(), "codex@own");
+        assert_eq!(on(Some("claude_code@work")).pick(), by_rules);
     }
 }

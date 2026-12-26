@@ -9,8 +9,8 @@ use codeg_history::history_events::NATIVE_CALL_ID_KEY;
 use codeg_history::models::{ConversationDetail, ConversationSummary};
 use codeg_history::segments::Boundary;
 use codeg_protocol::agent::{
-    AccountMode, MoveMethod, MoveReason, StopReason, ToolCall, ToolCanonical, TurnOrigin,
-    TRANSCRIPT_TAIL_TURNS,
+    MoveMethod, MoveReason, StopReason, ToolCall, ToolCanonical, TurnOrigin, UserBlock,
+    UserMessageSource, TRANSCRIPT_TAIL_TURNS,
 };
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, EntityTrait, IntoActiveModel, Set, TransactionTrait,
@@ -89,6 +89,9 @@ fn boundary(seq: i32, method: MoveMethod, anchor: Option<&str>) -> Boundary {
         to_instance: instance("codex@b"),
         method,
         reason: MoveReason::Manual,
+        because: None,
+        window: None,
+        model: None,
         anchor_item: anchor.map(str::to_owned),
         at: Utc.with_ymd_and_hms(2026, 12, 22, 9, 0, 0).unwrap(),
     }
@@ -223,6 +226,50 @@ fn a_segment_that_read_nothing_still_shows_its_boundary() {
         shape(&stitched),
         vec!["item:s1:move:1@-", "start:t0", "item:s1:t0@t0", "done:t0"]
     );
+}
+
+/// Nobody answered the message, and a new session began with it.
+#[test]
+fn a_message_said_again_in_the_next_segment_shows_there_only() {
+    let said = |id: &str, turn: &str, message: &str| AgentEvent::ItemUpsert {
+        item: Item {
+            id: ItemId::from(id),
+            turn_id: Some(TurnId::from(turn)),
+            parent_id: None,
+            status: ItemStatus::Completed,
+            at: None,
+            body: ItemBody::UserMessage {
+                source: UserMessageSource::Prompt,
+                content: vec![UserBlock::Text {
+                    text: message.to_owned(),
+                }],
+                op_id: None,
+            },
+        },
+    };
+    let shown = |again: &str| -> Vec<String> {
+        let mut first = turn("s0", "t0");
+        first.extend([
+            started("t1"),
+            said("s0:u1", "t1", "and the tests"),
+            completed("t1"),
+        ]);
+        let mut second = turn("s1", "t0");
+        second.insert(1, said("s1:u0", "t0", again));
+        let fresh = boundary(1, MoveMethod::FreshWithHandoff, None);
+        let stitched = stitch(vec![
+            (segment("s0", None, Vec::new()), first),
+            (segment("s1", Some(fresh), Vec::new()), second),
+        ]);
+        replay(&stitched)
+            .items()
+            .filter(|item| item.status != ItemStatus::Retracted)
+            .filter(|item| matches!(item.body, ItemBody::UserMessage { .. }))
+            .map(|item| item.id.to_string())
+            .collect()
+    };
+    assert_eq!(shown("and the tests"), ["s1:u0"]);
+    assert_eq!(shown("another one"), ["s0:u1", "s1:u0"]);
 }
 
 /// A tool call item `id`, its native call id recorded as the history
@@ -708,6 +755,9 @@ async fn record_move(db: &AppDatabase, conversation_id: i32, m: Move<'_>) {
         created_at: Set(created_at),
         committed_at: Set((m.status == MoveStatus::Committed).then_some(created_at)),
         rolled_back_at: Set(None),
+        from_model: Set(None),
+        to_model: Set(None),
+        carried: Set(None),
     }
     .insert(&db.conn)
     .await
@@ -905,6 +955,9 @@ async fn a_moved_conversation_reads_each_segment_once_from_its_own_store() {
             to_instance: instance("claude_code@b"),
             method: MoveMethod::Transplant,
             reason: MoveReason::Manual,
+            because: None,
+            window: None,
+            model: None,
         }
     );
     assert_eq!(
@@ -914,6 +967,9 @@ async fn a_moved_conversation_reads_each_segment_once_from_its_own_store() {
             to_instance: instance("claude_code@c"),
             method: MoveMethod::FreshWithHandoff,
             reason: MoveReason::Manual,
+            because: None,
+            window: None,
+            model: None,
         }
     );
     // y has 125 turns in C (D's single-turn y was never read).
@@ -1136,14 +1192,8 @@ async fn detail_reads_the_accounts_own_store() {
     agent_instance_service::create(
         &db.conn,
         NewInstance {
-            kind: AgentType::ClaudeCode,
-            slug: "work".into(),
-            name: "Work".into(),
-            color: None,
-            account_mode: AccountMode::SeparateFolder,
             home_dir: Some(work_home.to_str().expect("a UTF-8 temp dir").to_owned()),
-            share_with: None,
-            env: BTreeMap::new(),
+            ..NewInstance::login(AgentType::ClaudeCode, "work")
         },
     )
     .await

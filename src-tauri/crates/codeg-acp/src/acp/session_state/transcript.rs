@@ -894,7 +894,7 @@ impl Transcript {
 
     fn turn_started(&mut self, summary: TurnSummary) {
         match self.turn_index(&summary.turn_id) {
-            // A new attempt (a usage-limit relay) reopens the turn.
+            // A new attempt (it went on after a stop) reopens the turn.
             Some(index) => {
                 self.turns[index].summary = summary;
                 self.turns[index].seq = self.seq;
@@ -1239,8 +1239,8 @@ fn apply_session_patch(view: &mut SessionView, patch: &SessionPatch) {
     if let Some(instance) = &patch.instance {
         view.instance = Some(instance.clone());
     }
-    if let Some(relay) = &patch.relay {
-        view.relay = relay.clone();
+    if let Some(picked) = &patch.picked {
+        view.picked = Some(picked.clone());
     }
     if let Some(retry) = &patch.retry {
         view.retry = retry.clone();

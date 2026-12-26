@@ -4,10 +4,7 @@ import { useState } from "react"
 import { Sparkles } from "lucide-react"
 import { useTranslations } from "next-intl"
 
-import {
-  instanceOf,
-  useAgentInstanceChoices,
-} from "@/components/agents/instance-picker"
+import { useSourceName } from "@/components/agents/source-picker"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import { SettingsSection } from "@/components/shared/settings-section"
 import {
@@ -23,6 +20,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { agentPickOf } from "@/lib/agent-pick"
 import { MODEL_CONFIG_OPTION_ID } from "@/lib/model-config-groups"
 import type { AssistantAgentConfig } from "@/lib/types"
 import type { VoicePolishSettings, VoiceSettings } from "@/lib/voice/types"
@@ -42,25 +40,19 @@ function modelLabel(agent: AssistantAgentConfig): string | null {
   )
 }
 
-/** What the user agrees to: this agent, on this account. */
+/** What the user agrees to: this agent, on this source or by its rules. */
 function consentOf(agent: AssistantAgentConfig): string {
-  return instanceOf(agent.agent_type, agent.agent_instance)
+  return agentPickOf(agent.agent_type, agent.agent_instance ?? null)
 }
 
-/** The agent's name, and which account of it when that is an added one. */
+/** The agent's name, and the source fixed for it. */
 function useAgentName(agent: AssistantAgentConfig | null): string {
-  const { options, selected } = useAgentInstanceChoices(
-    agent?.agent_type ?? null,
-    agent?.agent_instance
-  )
+  const sourceName = useSourceName()
   if (agent === null) return ""
-  const account = options.find((choice) => choice.id === selected)
-  return [
-    agent.label_snapshot.agent,
-    account && !account.isDefault ? account.name : null,
-  ]
-    .filter(Boolean)
-    .join(" · ")
+  const { agent: name } = agent.label_snapshot
+  return agent.agent_instance
+    ? `${name} · ${sourceName(agent.agent_instance)}`
+    : name
 }
 
 export function PolishSection({ settings }: { settings: VoiceSettings }) {

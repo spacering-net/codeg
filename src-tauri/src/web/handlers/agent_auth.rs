@@ -35,6 +35,7 @@ pub fn routes() -> Router {
         .route("/agent_auth_start", post(agent_auth_start))
         .route("/agent_auth_submit_code", post(agent_auth_submit_code))
         .route("/agent_auth_cancel", post(agent_auth_cancel))
+        .route("/agent_auth_sign_out", post(agent_auth_sign_out))
 }
 
 /// Headers a reverse proxy adds when it passes a request on.
@@ -88,7 +89,7 @@ pub struct SubmitCodeParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CancelParams {
+pub struct InstanceParams {
     pub instance: AgentInstanceId,
 }
 
@@ -117,9 +118,24 @@ pub async fn agent_auth_submit_code(
 
 pub async fn agent_auth_cancel(
     Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<CancelParams>,
+    Json(params): Json<InstanceParams>,
 ) -> Result<Json<()>, AppCommandError> {
     commands::agent_auth_cancel_core(&state.sign_in, params.instance).map(Json)
+}
+
+pub async fn agent_auth_sign_out(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<InstanceParams>,
+) -> Result<Json<()>, AppCommandError> {
+    commands::agent_auth_sign_out_core(
+        &state.sign_in,
+        &state.db,
+        &state.data_dir,
+        &state.emitter,
+        params.instance,
+    )
+    .await
+    .map(Json)
 }
 
 #[cfg(test)]

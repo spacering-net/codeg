@@ -255,11 +255,10 @@ async fn a_codex_save_with_no_locatable_home_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let env = env_over(&home, &[("CODEX_HOME", "codex-b")]);
-    let db = crate::db::test_helpers::fresh_in_memory_db().await;
     let change = crate::commands::codex_catalog::CodexUserChange::reapply(
         crate::acp::codex_catalog_commit::FetchPolicy::Never,
     );
-    let err = commit_codex_change(&db, &env, &change)
+    let err = commit_codex_change(&env, &change)
         .await
         .expect_err("no home to write");
     assert!(err.to_string().contains("cannot locate"), "{err}");

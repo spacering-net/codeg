@@ -1,6 +1,8 @@
 //! Hermes' native config: .env, config.yaml, providers, setup commands, config update.
 
+use super::settings::unmask_config;
 use super::*;
+use crate::sources::mask::{is_masked, unmask};
 
 // ---------------------------------------------------------------------------
 // Hermes config helpers
@@ -357,7 +359,7 @@ pub(super) fn parse_env_file(raw: &str) -> BTreeMap<String, String> {
 /// `~/.hermes/.env` with override semantics, so an explicit empty line both
 /// clears a stored credential AND masks an inherited process-env value of the
 /// same name (e.g. a stale `OPENAI_API_KEY` exported in the shell).
-pub(super) fn patch_env_text(existing: &str, updates: &[(&str, &str)]) -> String {
+pub(crate) fn patch_env_text(existing: &str, updates: &[(&str, &str)]) -> String {
     let mut applied = vec![false; updates.len()];
     let mut out_lines: Vec<String> = Vec::new();
 
@@ -1078,6 +1080,20 @@ pub fn write_hermes_secret_file(
     Ok(())
 }
 
+/// `config.yaml` as the text a structured save merges into: a mapping, or
+/// nothing but comments.
+fn hermes_config_to_change(path: &Path) -> Result<String, AcpError> {
+    let text = text_to_change(path)?;
+    match serde_yaml::from_str(&text) {
+        Ok(serde_yaml::Value::Null | serde_yaml::Value::Mapping(_)) => Ok(text),
+        Ok(_) => Err(not_changed(path, "a YAML mapping", None)),
+        Err(e) => {
+            let place = e.location().map(|at| (at.line(), at.column()));
+            Err(not_changed(path, "valid YAML", place))
+        }
+    }
+}
+
 /// Write a Hermes config update to `~/.hermes/.env` (the active provider's API
 /// key) and `~/.hermes/config.yaml` (the `model:` section, or a verbatim raw
 /// document in advanced mode).
@@ -1101,11 +1117,37 @@ pub fn acp_update_hermes_config_core(
     // Build + validate everything BEFORE any write, so an invalid document or a
     // crafted key never half-applies (the secret in particular).
     let config_path = hermes_config_yaml_path();
-    let existing = if raw_config_yaml.is_none() {
+    // A whole document takes the file's place, whatever state that is in.
+    let on_disk = if raw_config_yaml.is_some() {
         fs::read_to_string(&config_path).ok()
     } else {
-        None
+        Some(hermes_config_to_change(&config_path)?)
     };
+    // The key that is there. Left out, it stays; a masked one has to be its
+    // mask. The inline one is written again then, one in `.env` left as it is.
+    let inlined = hermes_inlines_api_key(&provider);
+    let inline_key = on_disk
+        .as_deref()
+        .map(hermes_model_projection)
+        .filter(|shown| inlined && shown.provider.as_deref() == Some(provider.as_str()))
+        .and_then(|shown| shown.api_key);
+    let api_key = match api_key.as_deref().map(str::trim) {
+        None => inline_key,
+        // The document that is written instead has its own.
+        Some(_) if raw_config_yaml.is_some() => None,
+        Some(key) if is_masked(key) => {
+            let env = fs::read_to_string(hermes_env_path()).unwrap_or_default();
+            let env = parse_env_file(&env);
+            let (stored, _) =
+                project_hermes_key_and_base(&provider, &env, None, inline_key.as_deref());
+            let key = unmask("The API key", key, stored.as_deref())
+                .map_err(|e| AcpError::protocol(e.message))?;
+            inlined.then_some(key)
+        }
+        Some(key) => Some(key.to_string()),
+    };
+    let raw_config_yaml = unmask_config(raw_config_yaml, || on_disk.clone())?;
+    let existing = on_disk.filter(|_| raw_config_yaml.is_none());
     let model_trimmed = model.as_deref().map(str::trim).unwrap_or_default();
     let (config_yaml, env_updates) = plan_hermes_write(
         &provider,
@@ -1116,16 +1158,20 @@ pub fn acp_update_hermes_config_core(
         existing.as_deref(),
     )?;
 
+    let env_path = hermes_env_path();
+    let patched_env = if env_updates.is_empty() {
+        None
+    } else {
+        let updates: Vec<(&str, &str)> =
+            env_updates.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        Some(patch_env_text(&text_to_change(&env_path)?, &updates))
+    };
+
     // Write config.yaml first, then `.env` — a config-write failure must never
     // leave the stored credential changed. Both are owner-only (they can carry
     // secrets: the `.env` key, and a raw config.yaml in advanced mode).
     write_hermes_secret_file(&config_path, &config_yaml, "config.yaml")?;
-    if !env_updates.is_empty() {
-        let env_path = hermes_env_path();
-        let existing_env = fs::read_to_string(&env_path).unwrap_or_default();
-        let updates: Vec<(&str, &str)> =
-            env_updates.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let patched = patch_env_text(&existing_env, &updates);
+    if let Some(patched) = patched_env {
         write_hermes_secret_file(&env_path, &patched, ".env")?;
     }
 
@@ -1415,8 +1461,14 @@ pub async fn acp_update_hermes_config(
     model: Option<String>,
     base_url: Option<String>,
     raw_config_yaml: Option<String>,
+    db: State<'_, AppDatabase>,
     app: tauri::AppHandle,
 ) -> Result<(), AcpError> {
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map(|p| crate::paths::resolve_effective_data_dir(&p))
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
     let emitter = EventEmitter::from_app(&app);
     acp_update_hermes_config_core(
         HermesConfigUpdate {
@@ -1427,7 +1479,9 @@ pub async fn acp_update_hermes_config(
             raw_config_yaml,
         },
         &emitter,
-    )
+    )?;
+    own_settings_changed(AgentType::Hermes, &db, &data_dir, &emitter).await;
+    Ok(())
 }
 
 /// Launch Hermes's interactive setup in the OS terminal. `kind` selects the

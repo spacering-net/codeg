@@ -24,7 +24,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use codeg_protocol::agent::{AgentInstanceId, ResolvedLaunch};
+use chrono::Utc;
+use codeg_acp::sources::picker::{PickFor, PickRequest};
+use codeg_acp::sources::start::{self, Start};
+use codeg_protocol::agent::{AgentInstanceId, Picked, ResolvedLaunch};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, watch, Mutex, Notify, RwLock};
 
@@ -40,10 +43,13 @@ use crate::acp::types::{
 };
 use crate::acp::{InternalEventBus, SessionState};
 use crate::db::entities::conversation::{self, ConversationStatus};
-use crate::db::service::{assistant_service, conversation_service, folder_service};
+use crate::db::service::{
+    assistant_service, conversation_service, conversation_source_service, folder_service,
+};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::models::assistant::AssistantInfo;
+use crate::models::AgentPick;
 use crate::web::event_bridge::EventEmitter;
 
 use super::events;
@@ -77,10 +83,12 @@ const MAX_EVENTS_PER_RUN: usize = 10_000;
 /// Longest a poll waits for something new.
 const MAX_POLL_WAIT: Duration = Duration::from_secs(25);
 
-
 /// How long the launch waits for the agent's initial selectors before it
 /// checks explicit selections against them.
 const SELECTORS_WAIT: Duration = Duration::from_secs(30);
+/// How often a launch that waits for a connection looks at the clock (a
+/// computer that slept goes on when it is time) and for a stop.
+const CONNECTION_LOOK: Duration = Duration::from_secs(2);
 /// How long one explicit selection may wait for the agent's answer.
 const SETTER_WAIT: Duration = Duration::from_secs(15);
 /// How long the run waits, after its result is fixed, for the lifecycle worker
@@ -119,9 +127,11 @@ pub trait SessionOpener: Send + Sync {
 /// ([`ManagerLauncher`]); tests stand in a scripted connection.
 #[async_trait::async_trait]
 pub trait AgentLauncher: Send + Sync {
-    /// How the agent runs on `instance` (its account). Fails when the agent
-    /// or the account is turned off, or the agent is not installed — never
-    /// installs it.
+    /// The source a run starts on.
+    async fn source(&self, request: PickRequest<'_>) -> Result<Start, CliError>;
+
+    /// How the agent runs on `instance`. Fails when the agent or that source is
+    /// turned off, or the agent is not installed — never installs it.
     async fn environment(&self, instance: &AgentInstanceId) -> Result<ResolvedLaunch, CliError>;
 
     /// The run's root connection, on `seed.instance` and marked with `seed`
@@ -146,23 +156,21 @@ pub struct ManagerLauncher {
 
 #[async_trait::async_trait]
 impl AgentLauncher for ManagerLauncher {
+    async fn source(&self, request: PickRequest<'_>) -> Result<Start, CliError> {
+        let start = start::start(&self.db, &self.data_dir, request).await;
+        if matches!(start, Start::Not { .. }) {
+            // One that isn't installed has none either: say that.
+            installed(request.kind).await?;
+        }
+        Ok(start)
+    }
+
     async fn environment(&self, instance: &AgentInstanceId) -> Result<ResolvedLaunch, CliError> {
-        let agent = instance.kind();
         let launch =
             crate::commands::acp::resolve_for_spawn(&self.db, instance, None, &self.data_dir)
                 .await
                 .map_err(|e| CliError::execution("agent_unavailable", e.to_string()))?;
-        // The same check, and the same "no install" rule, as a UI connect.
-        crate::commands::acp::verify_agent_installed(agent)
-            .await
-            .map_err(|e| {
-                CliError::execution("agent_not_installed", e.to_string()).with_next_steps([
-                    format!(
-                        "codeg-cli agents   (shows how to install {})",
-                        agent.as_wire()
-                    ),
-                ])
-            })?;
+        installed(instance.kind()).await?;
         Ok(launch)
     }
 
@@ -190,6 +198,19 @@ impl AgentLauncher for ManagerLauncher {
             .await
             .map_err(|e| CliError::execution("agent_spawn_failed", e.to_string()))
     }
+}
+
+/// The same check, and the same "no install" rule, as a UI connect.
+async fn installed(agent: AgentType) -> Result<(), CliError> {
+    crate::commands::acp::verify_agent_installed(agent)
+        .await
+        .map_err(|e| {
+            CliError::execution("agent_not_installed", e.to_string()).with_next_steps([format!(
+                "codeg-cli agents   (shows how to install {})",
+                agent.as_wire()
+            )])
+        })?;
+    Ok(())
 }
 
 /// The waits of a run. Fixed in production; shortened by tests.
@@ -380,6 +401,8 @@ struct Run {
     changed: Notify,
     /// The launch's outcome, for a repeated `start` of the same run.
     started: watch::Sender<Option<Result<StartResponse, CliError>>>,
+    /// Why the launch waits for a connection, while it does.
+    waits: watch::Sender<Option<String>>,
 }
 
 impl Run {
@@ -637,6 +660,7 @@ impl CliRunService {
                         )),
                         changed: Notify::new(),
                         started: watch::channel(None).0,
+                        waits: watch::channel(None).0,
                     });
                     // Taken here, in the same critical section that turns the
                     // reservation into the run, so a cancel can never get the
@@ -708,18 +732,65 @@ impl CliRunService {
     }
 
     /// A repeated `start` (its first answer was lost): the first launch's
-    /// outcome, once it has one.
+    /// outcome, once it has one. A launch that waits for a connection is told
+    /// at once: that can take hours.
     async fn await_start(run: &Arc<Run>) -> Result<StartResponse, CliError> {
         let mut rx = run.started.subscribe();
+        let mut waits = run.waits.subscribe();
         loop {
             if let Some(outcome) = rx.borrow().clone() {
                 return outcome;
             }
-            if rx.changed().await.is_err() {
+            if let Some(why) = waits.borrow().clone() {
+                return Err(CliError::execution(wire::WAITING_FOR_CONNECTION, why));
+            }
+            let launched = tokio::select! {
+                launched = rx.changed() => launched,
+                _ = waits.changed() => Ok(()),
+            };
+            if launched.is_err() {
                 return Err(CliError::execution(
                     "run_lost",
                     "the run's launch went away",
                 ));
+            }
+        }
+    }
+
+    /// The source the run starts on. While every one it may use is used up it
+    /// waits, when its caller `waits` too; a stop ends that.
+    async fn source_for(
+        &self,
+        run: &Run,
+        pick: &AgentPick,
+        folder_id: i32,
+        waits: bool,
+    ) -> Result<Picked, CliError> {
+        let request = PickRequest {
+            kind: pick.agent,
+            folder_id: Some(folder_id),
+            for_whom: PickFor::Background,
+            fixed: pick.fixed.as_ref(),
+        };
+        loop {
+            let (at, why) = match self.launcher.source(request).await? {
+                Start::On(picked) => {
+                    run.waits.send_replace(None);
+                    return Ok(picked);
+                }
+                Start::Later { at, why } if waits => (at, why),
+                Start::Later { why, .. } | Start::Not { why } => {
+                    return Err(CliError::execution("no_connection", why))
+                }
+            };
+            run.waits.send_replace(Some(why));
+            loop {
+                self.check_stopped(run).await?;
+                let left = (at - Utc::now()).to_std().unwrap_or_default();
+                tokio::time::sleep(left.min(CONNECTION_LOOK)).await;
+                if left.is_zero() {
+                    break;
+                }
             }
         }
     }
@@ -778,17 +849,12 @@ impl CliRunService {
             Some(key) => Some(self.resolve_assistant(key).await?),
             None => None,
         };
-        // The account it runs on: the assistant's, else the workspace
-        // default's for its default agent; `--agent` names an agent, run on
-        // its default account.
-        let instance = match (&assistant, req.agent.as_deref()) {
-            (Some(a), _) => assistant_instance(a.agent_type, &a.agent_instance),
-            (None, Some(slug)) => {
-                AgentInstanceId::default_for(self.resolve_agent_slug(slug).await?)
-            }
-            (None, None) => self.folder_default_agent(folder.id).await?,
+        let pick = match (&assistant, req.agent.as_deref()) {
+            (Some(a), _) => AgentPick::new(a.agent_type, a.agent_instance.clone()),
+            (None, Some(named)) => self.resolve_agent(named).await?,
+            (None, None) => AgentPick::by_rules(self.folder_default_agent(folder.id).await?),
         };
-        let agent_type = instance.kind();
+        let agent_type = pick.agent;
         let assistant_ref = assistant.as_ref().map(|a| AssistantRef {
             id: a.id,
             name: a.name.clone(),
@@ -834,6 +900,8 @@ impl CliRunService {
         }
         let assistant_selects = !config_prefs.is_empty() || mode_pref.is_some();
 
+        let picked = self.source_for(run, &pick, folder.id, req.waits).await?;
+        let instance = picked.instance;
         let launch = self.launcher.environment(&instance).await?;
         self.check_stopped(run).await?;
 
@@ -931,7 +999,7 @@ impl CliRunService {
         };
         // Created by `codeg-cli`: said with the extensions' `conversation.created`
         // (the `source` written below may come after the event is read). On
-        // the account the run's agent runs on: its prompt goes out there.
+        // the source the run's agent runs on: its prompt goes out there.
         let conversation_id = crate::commands::conversations::create_conversation_core_on(
             &self.db.conn,
             folder_id,
@@ -946,6 +1014,18 @@ impl CliRunService {
             if let Err(e) = conversation_service::lock_title(&self.db.conn, conversation_id).await {
                 tracing::warn!("[cli] run {}: could not lock the title: {e}", run.id);
             }
+        }
+        if let Err(e) = conversation_source_service::set_reason(
+            &self.db.conn,
+            conversation_id,
+            Some(&picked.reason),
+        )
+        .await
+        {
+            tracing::warn!(
+                "[cli] run {}: could not keep why it is on its connection: {e}",
+                run.id
+            );
         }
         // Marked as the command line's, for the sidebar.
         if let Err(e) = conversation_service::set_source(
@@ -1253,15 +1333,18 @@ impl CliRunService {
         }
     }
 
-    async fn resolve_agent_slug(&self, slug: &str) -> Result<AgentType, CliError> {
-        if let Some(agent) = AgentType::from_wire(slug) {
+    /// What `--agent` names: an agent (`codex`), or one of its connections
+    /// (`codex@work`, `codex@own` for its own settings).
+    async fn resolve_agent(&self, slug: &str) -> Result<AgentPick, CliError> {
+        if let Ok(pick) = slug.parse::<AgentPick>() {
             // A custom agent's slug is well formed whether or not it is
             // registered; one that is not would only fail at spawn.
-            if agent
+            if pick
+                .agent
                 .custom_id()
                 .is_none_or(crate::acp::custom_registry::is_registered)
             {
-                return Ok(agent);
+                return Ok(pick);
             }
         }
         // `--agent code-reviewer` in the issue's own example: a role, which
@@ -1282,16 +1365,12 @@ impl CliRunService {
         )
     }
 
-    /// The workspace's default agent, on the instance it picked for it.
-    async fn folder_default_agent(&self, folder_id: i32) -> Result<AgentInstanceId, CliError> {
+    async fn folder_default_agent(&self, folder_id: i32) -> Result<AgentType, CliError> {
         let detail = crate::commands::folders::get_folder_core(&self.db, folder_id)
             .await
             .map_err(|e| CliError::execution("workspace_unavailable", e.to_string()))?;
         if let Some(agent) = detail.default_agent_type {
-            return Ok(detail
-                .default_agent_instance
-                .filter(|instance| instance.kind() == agent)
-                .unwrap_or_else(|| AgentInstanceId::default_for(agent)));
+            return Ok(agent);
         }
         let enabled: Vec<String> = self
             .agents()
@@ -3081,16 +3160,6 @@ fn prompt_blocks(blocks: &[PromptBlock]) -> Result<Vec<PromptInputBlock>, CliErr
 
 /// The workspace exactly as given, checked by THIS machine's rules — it may
 /// come from a client on another OS.
-/// The instance an assistant's run starts on: its own (`picked`), when that
-/// is one of its agent (`agent_type`); else its agent's default instance.
-fn assistant_instance(agent_type: AgentType, picked: &AgentInstanceId) -> AgentInstanceId {
-    if picked.kind() == agent_type {
-        picked.clone()
-    } else {
-        AgentInstanceId::default_for(agent_type)
-    }
-}
-
 fn validate_workspace(raw: &str) -> Result<String, CliError> {
     let path = Path::new(raw);
     if raw.is_empty() || !path.is_absolute() {
@@ -3276,6 +3345,7 @@ mod tests {
     use crate::acp::connection::ConnectionCommand;
     use crate::acp::types::{SessionConfigSelectInfo, SessionConfigSelectOptionInfo};
     use crate::acp::EventBusMetrics;
+    use codeg_protocol::agent::PickReason;
     use crate::db::test_helpers;
     use crate::acp::emit::emit_with_state;
     use crate::web::event_bridge::WebEventBroadcaster;
@@ -3302,6 +3372,8 @@ mod tests {
         result_tool: bool,
         /// The instance each spawn ran on, in order.
         instances: StdMutex<Vec<String>>,
+        /// Until when every connection is used up.
+        used_up: StdMutex<Option<chrono::DateTime<Utc>>>,
     }
 
     fn describe(cmd: &ConnectionCommand) -> String {
@@ -3341,6 +3413,23 @@ mod tests {
 
     #[async_trait::async_trait]
     impl AgentLauncher for ScriptedLauncher {
+        async fn source(&self, request: PickRequest<'_>) -> Result<Start, CliError> {
+            if let Some(at) = self.used_up.lock().unwrap().filter(|at| *at > Utc::now()) {
+                return Ok(Start::Later {
+                    at,
+                    why: "used up".into(),
+                });
+            }
+            Ok(Start::On(Picked {
+                instance: request
+                    .fixed
+                    .cloned()
+                    .unwrap_or_else(|| AgentInstanceId::default_for(request.kind)),
+                model: None,
+                reason: PickReason::Only,
+            }))
+        }
+
         async fn environment(
             &self,
             instance: &AgentInstanceId,
@@ -3473,6 +3562,7 @@ mod tests {
                 dead_on_arrival: script.dead_on_arrival,
                 result_tool: script.result_tool,
                 instances: StdMutex::new(Vec::new()),
+                used_up: StdMutex::new(None),
             });
             let svc = CliRunService::with_launcher(
                 &db,
@@ -3519,6 +3609,7 @@ mod tests {
                 open: false,
                 worktree: None,
                 output_schema: None,
+                waits: false,
             }
         }
 
@@ -4667,58 +4758,114 @@ mod tests {
         assert!(h.launcher.spawned.lock().unwrap().is_empty());
     }
 
-    /// A run with no `--agent` runs the workspace's default agent on the
-    /// instance the workspace picked for it; `--agent` runs on the agent's
-    /// default instance.
+    /// While every connection is used up the run waits, and says until when to
+    /// a caller that asks again; one that doesn't gets the failure.
     #[tokio::test]
-    async fn a_run_launches_on_the_workspace_default_instance() {
+    async fn a_run_waits_for_a_connection_to_be_back() {
+        let h = Harness::new().await;
+        let used_up = |until| *h.launcher.used_up.lock().unwrap() = until;
+        used_up(Some(Utc::now() + chrono::Duration::seconds(1)));
+
+        let run_id = h.svc.reserve().unwrap().run_id;
+        let err = h
+            .svc
+            .start(h.request(&run_id, PermissionPolicy::Deny))
+            .await
+            .expect_err("nobody asks again");
+        assert_eq!(err.body.error.code, "no_connection");
+
+        let run_id = h.svc.reserve().unwrap().run_id;
+        let mut req = h.request(&run_id, PermissionPolicy::Deny);
+        req.waits = true;
+        let err = h.svc.start(req.clone()).await.expect_err("it waits");
+        assert_eq!(err.body.error.code, wire::WAITING_FOR_CONNECTION);
+        assert_eq!(err.body.error.message, "used up");
+        assert!(h.launcher.spawned.lock().unwrap().is_empty());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let started = loop {
+            match h.svc.start(req.clone()).await {
+                Ok(started) => break started,
+                Err(err) => assert_eq!(err.body.error.code, wire::WAITING_FOR_CONNECTION),
+            }
+            assert!(Instant::now() < deadline, "the run never started");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let source = conversation_source_service::get(&h.db.conn, started.conversation_id)
+            .await
+            .unwrap()
+            .expect("why it is on its connection is kept");
+        assert_eq!(
+            conversation_source_service::reason_of(&source),
+            Some(PickReason::Only)
+        );
+
+        used_up(Some(Utc::now() + chrono::Duration::hours(3)));
+        let run_id = h.svc.reserve().unwrap().run_id;
+        let mut req = h.request(&run_id, PermissionPolicy::Deny);
+        req.waits = true;
+        h.svc.start(req).await.expect_err("it waits");
+        h.svc
+            .cancel(&run_id, CancelReason::Interrupt)
+            .await
+            .unwrap();
+        let result = result_of(&h.drain(&run_id).await);
+        assert_eq!(result.subtype, Subtype::ErrorInterrupted);
+        assert_eq!(h.launcher.spawned.lock().unwrap().len(), 1);
+    }
+
+    /// `--agent` can name one of an agent's connections: the run is launched on
+    /// it, and its conversation written on it.
+    #[tokio::test]
+    async fn a_run_launches_on_the_connection_named() {
+        use sea_orm::EntityTrait;
+        let h = Harness::new().await;
+        for (named, launched, stored) in [
+            ("claude_code", "claude_code", None),
+            ("claude_code@own", "claude_code", None),
+            ("claude_code@work", "claude_code@work", Some("claude_code@work")),
+        ] {
+            let run_id = h.svc.reserve().unwrap().run_id;
+            let mut req = h.request(&run_id, PermissionPolicy::Deny);
+            req.agent = Some(named.into());
+            let started = h.svc.start(req).await.expect("the run starts");
+            assert_eq!(started.agent, "claude_code", "{named}");
+            assert_eq!(
+                h.launcher.instances.lock().unwrap().last().map(String::as_str),
+                Some(launched),
+                "{named}"
+            );
+            let row = conversation::Entity::find_by_id(started.conversation_id)
+                .one(&h.db.conn)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.agent_instance.as_deref(), stored, "{named}");
+        }
+    }
+
+    /// A run with no `--agent` runs the workspace's default agent.
+    #[tokio::test]
+    async fn a_run_launches_the_workspace_default_agent() {
         let h = Harness::new().await;
         let workspace =
             validate_workspace(&h.workspace.path().to_string_lossy()).expect("a workspace");
         let folder = folder_service::ensure_folder_for_path(&h.db.conn, &workspace)
             .await
             .unwrap();
-        folder_service::update_folder_default_agent_instance(
+        folder_service::update_folder_default_agent(
             &h.db.conn,
             folder.id,
-            Some("claude_code@work".parse().unwrap()),
+            Some(AgentType::ClaudeCode),
         )
         .await
         .unwrap();
-
         let run_id = h.svc.reserve().unwrap().run_id;
         let mut req = h.request(&run_id, PermissionPolicy::Deny);
         req.agent = None;
-        let on_work = h.svc.start(req).await.expect("the run starts");
-        let run_id = h.svc.reserve().unwrap().run_id;
-        let on_default = h
-            .svc
-            .start(h.request(&run_id, PermissionPolicy::Deny))
-            .await
-            .expect("the run starts");
+        h.svc.start(req).await.expect("the run starts");
         assert_eq!(
             *h.launcher.instances.lock().unwrap(),
-            vec!["claude_code@work".to_owned(), "claude_code".to_owned()]
-        );
-        // Each run's conversation was written on the account it ran on.
-        use sea_orm::EntityTrait;
-        for (started, instance) in [(on_work, Some("claude_code@work")), (on_default, None)] {
-            let row = conversation::Entity::find_by_id(started.conversation_id)
-                .one(&h.db.conn)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(row.agent_instance.as_deref(), instance);
-        }
-    }
-
-    #[test]
-    fn an_assistant_runs_on_its_own_instance() {
-        let work: AgentInstanceId = "codex@work".parse().unwrap();
-        assert_eq!(assistant_instance(AgentType::Codex, &work), work);
-        assert_eq!(
-            assistant_instance(AgentType::ClaudeCode, &work),
-            AgentInstanceId::default_for(AgentType::ClaudeCode)
+            vec!["claude_code".to_owned()]
         );
     }
 
@@ -5075,6 +5222,7 @@ mod tests {
             inner: Mutex::new(RunInner::new(PermissionPolicy::Deny, false)),
             changed: Notify::new(),
             started: watch::channel(None).0,
+            waits: watch::channel(None).0,
         };
         let mut inner = RunInner::new(PermissionPolicy::Deny, false);
         inner.reporting = true;

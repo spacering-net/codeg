@@ -33,10 +33,10 @@ describe("ConversationTabView agent picker", () => {
     expect(picker?.match(/\blocked: ([^,\n]*),/g)).toEqual([
       "locked: !isWelcomeMode,",
     ])
-    // The account beside it, from the first send on (a bound conversation's
-    // is locked by its `conversationId`).
-    const account = panel.match(/useComposerAccount\(\{[\s\S]*?\n {2}\}\)/)?.[0]
-    expect(account?.match(/\blocked: ([^,\n]*),/g)).toEqual([
+    // The source beside it, from the first send until the conversation is
+    // there: then it can be changed again.
+    const source = panel.match(/useComposerSource\(\{[\s\S]*?\n {2}\}\)/)?.[0]
+    expect(source?.match(/\blocked: ([^,\n]*),/g)).toEqual([
       "locked: hasSentMessage,",
     ])
     // The welcome composer's and the docked one's.

@@ -61,7 +61,7 @@ import {
  *  agent, in its folder — where the ask's row is created. */
 export interface SessionDetailsAskTarget {
   agentType: AgentType
-  /** The conversation's own account; the bare agent for the default one. */
+  /** The conversation's own source; the bare agent for its own settings. */
   agentInstance: AgentInstanceId
   folderId: number
   workingDir: string

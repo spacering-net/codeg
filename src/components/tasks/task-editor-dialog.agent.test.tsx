@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
-import type { InstanceSummary } from "@/lib/agent-contract"
 import type { workTaskTemplateSave } from "@/lib/api"
 import type {
   AcpAgentInfo,
@@ -21,7 +20,6 @@ const inheritance = vi.hoisted(() => ({
   settingsModeId: null as string | null,
   settingsConfig: {} as Record<string, string>,
   folderDefault: null as string | null,
-  folderDefaultInstance: null as string | null,
 }))
 const templates = vi.hoisted(() => ({ list: [] as unknown[] }))
 const templateSave = vi.hoisted(() => vi.fn())
@@ -32,9 +30,11 @@ const probeSelections = vi.hoisted(() => ({
   composer: [] as unknown[],
 }))
 
-// The accounts the pickers offer: the default ones alone unless a test says.
-const accounts = vi.hoisted(() => ({ listAgentInstances: vi.fn() }))
-vi.mock("@/lib/api/agent-instances", () => accounts)
+// The sources the pickers offer: the agents' own settings unless a test says.
+vi.mock("@/lib/api/sources", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/sources")>()),
+  listSources: vi.fn(),
+}))
 vi.mock("@/lib/platform", async (orig) => ({
   ...(await orig<typeof import("@/lib/platform")>()),
   subscribe: () => Promise.resolve(() => {}),
@@ -157,7 +157,6 @@ vi.mock("@/stores/app-workspace-store", () => {
           kind: "regular",
           path: "/tmp/proj",
           default_agent_type: inheritance.folderDefault,
-          default_agent_instance: inheritance.folderDefaultInstance,
         },
       ]
     },
@@ -167,31 +166,22 @@ vi.mock("@/stores/app-workspace-store", () => {
   return { useAppWorkspaceStore: useStore }
 })
 
-import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
+import {
+  testSource,
+  testSources,
+} from "@/components/agents/source-picker/test-fixtures"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
+import { listSources } from "@/lib/api/sources"
+import { resetSourcesForTest } from "@/stores/sources-store"
 import { TaskEditorDialog } from "./task-editor-dialog"
 
 const INHERITED_HINT = enMessages.Tasks.agentInheritedHint
 const NO_DEFAULT_HINT = enMessages.Tasks.agentNoDefaultHint
 
-const CLAUDE: InstanceSummary = {
-  id: "claude_code",
-  name: "Claude Code",
-  enabled: true,
-}
-const CLAUDE_WORK: InstanceSummary = {
-  id: "claude_code@work",
-  name: "Work",
-  enabled: true,
-  account_mode: "separate_folder",
-}
-const CODEX: InstanceSummary = { id: "codex", name: "Codex", enabled: true }
-const CODEX_WORK: InstanceSummary = {
-  id: "codex@work",
-  name: "Codex work",
-  enabled: true,
-  account_mode: "separate_folder",
-}
+const CLAUDE = testSource("claude_code")
+const CLAUDE_WORK = testSource("claude_code@work", "Work")
+const CODEX = testSource("codex")
+const CODEX_WORK = testSource("codex@work", "Codex work")
 
 function agent(
   agentType: AgentType,
@@ -222,11 +212,9 @@ function agent(
     codex_sandbox_settings: null,
     grok_config_toml: null,
     grok_settings: null,
-    cline_secrets_json: null,
     hermes_config_yaml: null,
     cursor_cli_config_json: null,
     cursor_settings: null,
-    model_provider_id: null,
     icon_url: null,
     ...overrides,
   }
@@ -329,10 +317,14 @@ beforeEach(() => {
   inheritance.settingsModeId = null
   inheritance.settingsConfig = {}
   inheritance.folderDefault = null
-  inheritance.folderDefaultInstance = null
   templates.list = []
-  resetAgentInstancesForTest()
-  accounts.listAgentInstances.mockReset().mockResolvedValue([CLAUDE, CODEX])
+  resetSourcesForTest()
+  vi.mocked(listSources)
+    .mockReset()
+    .mockResolvedValue([
+      testSources("claude_code", [CLAUDE]),
+      testSources("codex", [CODEX]),
+    ])
   templateSave.mockReset().mockResolvedValue(undefined)
   probeSelections.bar = []
   probeSelections.composer = []
@@ -526,15 +518,15 @@ describe("TaskEditorDialog agent", () => {
   })
 })
 
-describe("TaskEditorDialog account", () => {
-  const account = () => screen.queryByRole("combobox", { name: "Account" })
-  const shownAccount = (name: string) =>
-    waitFor(() => expect(account()).toHaveTextContent(name))
-  async function pickAccount(
+describe("TaskEditorDialog source", () => {
+  const source = () => screen.queryByRole("combobox", { name: "Connection" })
+  const shownSource = (name: string) =>
+    waitFor(() => expect(source()).toHaveTextContent(name))
+  async function pickSource(
     user: ReturnType<typeof userEvent.setup>,
-    name: string | RegExp
+    name: string
   ) {
-    await user.click(account()!)
+    await user.click(source()!)
     await user.click(await screen.findByRole("option", { name }))
   }
   const taskOn = (agentType: string): WorkTask => {
@@ -544,33 +536,33 @@ describe("TaskEditorDialog account", () => {
 
   beforeEach(() => {
     registry(agent("claude_code"), agent("codex"))
-    accounts.listAgentInstances.mockResolvedValue([
-      CLAUDE,
-      CLAUDE_WORK,
-      CODEX,
-      CODEX_WORK,
+    vi.mocked(listSources).mockResolvedValue([
+      testSources("claude_code", [CLAUDE, CLAUDE_WORK]),
+      testSources("codex", [CODEX, CODEX_WORK]),
     ])
   })
 
-  it("offers none while the agent has one account", async () => {
-    accounts.listAgentInstances.mockResolvedValue([CLAUDE, CODEX])
+  it("offers none while the agent has one source", async () => {
+    vi.mocked(listSources).mockResolvedValue([
+      testSources("claude_code", [CLAUDE]),
+      testSources("codex", [CODEX]),
+    ])
     inheritance.settingsAgent = "claude_code"
     const user = userEvent.setup()
     const onSubmit = renderEditor()
     await shownAgent("Claude Code")
-    await waitFor(() => expect(accounts.listAgentInstances).toHaveBeenCalled())
+    await waitFor(() => expect(listSources).toHaveBeenCalled())
     const config = await saveBrief(user, onSubmit)
-    expect(account()).toBeNull()
+    expect(source()).toBeNull()
     expect(config.agent_type).toBe("claude_code")
   })
 
-  it("saves the account picked with the agent, as the task's own choice", async () => {
+  it("saves the source picked with the agent, as the task's own choice", async () => {
     inheritance.settingsAgent = "claude_code"
     const user = userEvent.setup()
     const onSubmit = renderEditor()
-    // The default account, named after its agent.
-    await shownAccount("Claude Code")
-    await pickAccount(user, "Work")
+    await shownSource("Automatic")
+    await pickSource(user, "Work")
     expect(
       screen.getByRole("button", { name: "Reset to inherited" })
     ).toBeInTheDocument()
@@ -580,55 +572,67 @@ describe("TaskEditorDialog account", () => {
     expect(config.label_snapshot?.agent_label).toBe("Claude Code")
   })
 
-  it("inherits the account of the task settings' agent", async () => {
+  it("keeps the agent's own settings apart from leaving it to the rules", async () => {
+    inheritance.settingsAgent = "claude_code"
+    const user = userEvent.setup()
+    const onSubmit = renderEditor()
+    await shownSource("Automatic")
+    await pickSource(user, "Its own settings")
+    await shownSource("Its own settings")
+
+    const config = await saveBrief(user, onSubmit)
+    expect(config.agent_type).toBe("claude_code@own")
+  })
+
+  it("inherits the source of the task settings' agent", async () => {
     inheritance.settingsAgent = "codex@work"
     const user = userEvent.setup()
     const onSubmit = renderEditor()
     await shownAgent("Codex")
-    await shownAccount("Codex work")
+    await shownSource("Codex work")
     expect(await screen.findByText(INHERITED_HINT)).toBeInTheDocument()
 
     const config = await saveBrief(user, onSubmit)
     expect(config.agent_type).toBe("codex@work")
   })
 
-  it("inherits the account of the folder's default agent", async () => {
+  it("leaves the folder's default agent to the rules", async () => {
     inheritance.folderDefault = "codex"
-    inheritance.folderDefaultInstance = "codex@work"
     const user = userEvent.setup()
     const onSubmit = renderEditor()
-    await shownAccount("Codex work")
+    await shownAgent("Codex")
+    await shownSource("Automatic")
 
     const config = await saveBrief(user, onSubmit)
-    expect(config.agent_type).toBe("codex@work")
+    expect(config.agent_type).toBe("codex")
   })
 
-  it("starts another agent on its default account", async () => {
+  it("leaves another agent picked to its rules", async () => {
     inheritance.settingsAgent = "codex@work"
     const user = userEvent.setup()
     const onSubmit = renderEditor()
-    await shownAccount("Codex work")
+    await shownSource("Codex work")
     await user.click(screen.getByRole("button", { pressed: false }))
     await shownAgent("Claude Code")
-    await shownAccount("Claude Code")
+    await shownSource("Automatic")
 
     const config = await saveBrief(user, onSubmit)
     expect(config.agent_type).toBe("claude_code")
   })
 
-  it("shows an account removed since as such, with the default to fall back to", async () => {
+  it("shows a source removed since as such, with the rules to go back to", async () => {
     const user = userEvent.setup()
     const onSubmit = renderEditor(taskOn("claude_code@gone"))
     await shownAgent("Claude Code")
-    await shownAccount("Removed account")
-    await pickAccount(user, /Claude Code/)
+    await shownSource("gone")
+    await pickSource(user, "Automatic")
 
     await user.click(screen.getByRole("button", { name: "Save" }))
     await waitFor(() => expect(onSubmit).toHaveBeenCalled())
     expect(onSubmit.mock.calls[0][0].config.agent_type).toBe("claude_code")
   })
 
-  it("applies a template with its account, and saves one with the account shown", async () => {
+  it("applies a template with its source, and saves one with the source shown", async () => {
     templates.list = [
       {
         id: 3,
@@ -648,7 +652,7 @@ describe("TaskEditorDialog account", () => {
     await user.click(screen.getByRole("button", { name: "Templates" }))
     await user.click(await screen.findByRole("button", { name: /Release/ }))
     await shownAgent("Codex")
-    await shownAccount("Codex work")
+    await shownSource("Codex work")
 
     await user.click(screen.getByRole("button", { name: "Templates" }))
     await user.click(

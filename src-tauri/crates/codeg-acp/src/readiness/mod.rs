@@ -1,10 +1,12 @@
 //! Agent readiness (DESIGN §8, §16.5; task B7): one [`ReadinessSnapshot`]
-//! per agent instance — can it launch, and if not, the one fix — kept current
-//! and published as `agent-readiness-changed`.
+//! per source — can it launch, and if not, the one fix — kept current and
+//! published as `agent-readiness-changed`.
 //!
-//! - **Which instances.** Every kind's default instance (the agent list's
-//!   `ensure_defaults` set: the built-ins, then the custom agents) and the
-//!   added instances that aren't deleted.
+//! - **Which sources.** Every kind's own settings, whether or not they are in
+//!   its list: their snapshot is also the agent's, with what is installed
+//!   (the agent list's `ensure_defaults` set: the built-ins, then the custom
+//!   agents). And the added sources that aren't deleted; one still being
+//!   signed in to is checked when asked for, and in no list.
 //! - **What is looked at.** For Claude Code, Codex and Pi, B6's runtime
 //!   store and detection; for every other agent, the existing ACP status,
 //!   preflight and install pipeline. The floor and tested versions come from
@@ -17,6 +19,9 @@
 //! - **Installing turns an agent on** that wasn't there before, in the
 //!   install job itself: a page closed meanwhile doesn't leave it installed
 //!   and off.
+//! - **Sign-in.** A source with a key is signed in while the key is there; no
+//!   login is looked for ([`SourceAuth`]). A kind whose own settings hold
+//!   nothing is signed out. The others are asked by their kind's probe.
 //! - **Sign-in probes** run on demand only: an instance's first check, a
 //!   refresh, after an install. An ACP agent with `auth/status` tells its
 //!   sign-in whenever it is connected ([`report_auth`]); a probe can't ask it
@@ -61,7 +66,7 @@ pub use production::{
 pub use seams::{
     install_shared_folders, register_auth_probe, AcpRuntime, AgentSettler, AuthProbes,
     CompatView, Detected, InstallFailure, LaunchResolver, MissingRuntime, NativeRuntime,
-    NoSharedFolders, SharedFolders, UpdateRun, UpdateTerminal, UsedCopy,
+    NoSharedFolders, SharedFolders, SourceAuth, UpdateRun, UpdateTerminal, UsedCopy,
 };
 pub(crate) use service::{agent_installed, agent_replacing, report_auth, settings_changed};
 pub use service::{

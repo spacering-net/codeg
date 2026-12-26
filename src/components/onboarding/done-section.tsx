@@ -5,12 +5,13 @@ import { useTranslations } from "next-intl"
 import { ArrowRight, FolderOpen, Loader2 } from "lucide-react"
 
 import { AgentIcon } from "@/components/agent-icon"
-import { instanceKind, instanceLabel } from "@/components/agents/readiness-row"
+import { instanceKind } from "@/components/agents/readiness-row"
 import { DirectoryPathInput } from "@/components/shared/directory-path-input"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { loadFolderHistory, openSettingsWindow } from "@/lib/api"
 import type { ReadinessSnapshot } from "@/lib/agent-contract"
+import { getAgentLabel } from "@/lib/custom-agents"
 import type { FolderHistoryEntry } from "@/lib/types"
 
 import { OnboardingSection } from "./onboarding-section"
@@ -79,7 +80,7 @@ export function DoneSection({
             </span>
             <span>
               {t("defaultAgent", {
-                agent: instanceLabel(defaultAgent.instance),
+                agent: getAgentLabel(instanceKind(defaultAgent.instance)),
               })}
             </span>
             <Button

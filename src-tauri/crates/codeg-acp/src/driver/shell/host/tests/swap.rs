@@ -29,7 +29,7 @@ pub(super) async fn limited(h: &Harness) -> (Arc<FakeDriver>, TurnRef) {
     (driver, turn)
 }
 
-/// Release the session for a relay.
+/// Release the session, as a move does.
 pub(super) async fn release(h: &Harness) -> ReleasedSession {
     h.shell
         .release_session(SessionEnd::Continued, CancelCause::Moved)
@@ -53,6 +53,7 @@ pub(super) fn on_backup() -> SessionSwap {
             store: None,
         },
         segment: ORIGINAL_SEGMENT.to_string(),
+        history: Vec::new(),
         initial_options: vec![InitialOption {
             id: "model".to_string(),
             value: OptionValue::String("fast".to_string()),
@@ -71,7 +72,10 @@ fn afresh_on_backup(seq: i32) -> SessionSwap {
             from_instance: launch().instance,
             to_instance: backup().instance,
             method: MoveMethod::FreshWithHandoff,
-            reason: MoveReason::UsageLimitAuto,
+            reason: MoveReason::Switched,
+            because: None,
+            window: None,
+            model: None,
             anchor_item: None,
             at: Utc::now(),
         }),
@@ -87,7 +91,7 @@ fn attempt_of(turn: &TurnRef, op_id: &str) -> Dispatch {
     }
 }
 
-/// Begin `turn`'s next attempt and send it, as a relay does.
+/// Begin `turn`'s next attempt and send it.
 async fn carry_on(h: &Harness, turn: &TurnRef) -> TurnRef {
     let next = h
         .shell
@@ -565,9 +569,9 @@ async fn an_attempt_takes_the_prompts_place() {
     let host = h.shell.host(h.launch());
     let test = async {
         let (driver, turn) = limited(&h).await;
-        assert!(h.shell.turns.take_for_relay(&turn));
+        assert!(h.shell.turns.take_parked(&turn));
         let next = h.shell.turns.begin_attempt(&turn, Some("op-2"));
-        let next = next.expect("the relay holds the turn");
+        let next = next.expect("the turn is held");
         driver.script(FakeCall::Prompt, held_call());
         let meanwhile = async {
             eventually("the attempt is out", || prompts(&driver).len() == 2).await;
@@ -601,9 +605,9 @@ async fn an_attempt_stopped_first_writes_nothing() {
     let host = h.shell.host(h.launch());
     let test = async {
         let (driver, turn) = limited(&h).await;
-        assert!(h.shell.turns.take_for_relay(&turn));
+        assert!(h.shell.turns.take_parked(&turn));
         let next = h.shell.turns.begin_attempt(&turn, Some("op-2"));
-        let next = next.expect("the relay holds the turn");
+        let next = next.expect("the turn is held");
         assert_eq!(h.shell.turns.request_cancel(None), Some(next.clone()));
         let outcome = h.shell.dispatch_attempt(attempt_of(&next, "op-2")).await;
         assert!(
@@ -636,9 +640,9 @@ async fn an_attempt_whose_session_goes_is_unknown_and_one_without_is_rejected() 
     let host = h.shell.host(h.launch());
     let test = async {
         let (driver, turn) = limited(&h).await;
-        assert!(h.shell.turns.take_for_relay(&turn));
+        assert!(h.shell.turns.take_parked(&turn));
         let next = h.shell.turns.begin_attempt(&turn, Some("op-2"));
-        let next = next.expect("the relay holds the turn");
+        let next = next.expect("the turn is held");
         driver.script(FakeCall::Prompt, held_call());
         let meanwhile = async {
             eventually("the attempt is out", || prompts(&driver).len() == 2).await;

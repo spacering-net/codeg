@@ -90,7 +90,8 @@ interface Props {
    *  read by it, ahead of the session id. */
   conversationId?: number | null
   agentType: AgentType
-  /** The account the session is kept on; absent for the agent's default. */
+  /** The source the session is kept on; absent for the agent's own
+   *  settings. */
   instance?: AgentInstanceId
   /** The sub-agent's declared type ("general-purpose", "explore", …) — the
    *  dialog's subtitle, since a child session has no user-set title. */

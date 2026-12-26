@@ -4,16 +4,16 @@ import { describe, expect, it } from "vitest"
 
 import {
   formatAgentInstanceId,
-  type InstanceSummary,
   itemRenderKind,
   parseAgentInstanceId,
   parseConfigOption,
+  parseConversationSource,
+  parseConversationStop,
   parseDispatchOutcome,
   parseEventEnvelope,
   parseFailure,
   parseItem,
-  parseMoveError,
-  parseMovePlan,
+  parsePickOutcome,
   parseReadinessSnapshot,
   parseRequest,
   parseSessionCapabilities,
@@ -22,6 +22,7 @@ import {
   parseTranscriptPage,
   parseTranscriptSnapshot,
   parseTrustRecord,
+  type SourceSummary,
 } from "./index"
 
 // The golden fixtures the Rust side round-trips
@@ -65,24 +66,29 @@ const PARSERS: Record<string, (value: unknown) => unknown> = {
   readiness: parseReadinessSnapshot,
   sign_in: parseSignInFlow,
   trust_record: parseTrustRecord,
-  move_plan: parseMovePlan,
-  move_error: parseMoveError,
   option: parseConfigOption,
+  pick: parsePickOutcome,
+  stop: parseConversationStop,
+  conversation_source: parseConversationSource,
   capabilities: parseSessionCapabilities,
   dispatch: parseDispatchOutcome,
   transcript_snapshot: parseTranscriptSnapshot,
   transcript_page: parseTranscriptPage,
 }
 
-/** Contracts the frontend only sends, or that have no open tags: types only. */
+/** Contracts the frontend only sends, that have no open tags, or that never
+ *  leave the backend: nothing to parse. */
 const TYPES_ONLY = new Set([
   "answer",
-  "switch",
   "initial_option",
   "initial_option_result",
   "setter",
-  "instance_summary",
+  "source",
+  "source_policy",
+  "switch_option",
   "onboarding",
+  "move_plan",
+  "move_error",
   "move_facts",
   "move_outcome",
 ])
@@ -140,8 +146,8 @@ const UNKNOWN_CASES: Record<string, (value: unknown) => void> = {
       fix: "unknown",
     })
   },
-  "move_plan.unknown": (value) => {
-    expect(parseMovePlan(value)).toEqual({ type: "unknown" })
+  "pick.unknown": (value) => {
+    expect(parsePickOutcome(value)).toEqual({ type: "unknown" })
   },
   "dispatch.unknown": (value) => {
     expect(parseDispatchOutcome(value)).toEqual({ type: "unknown" })
@@ -173,7 +179,9 @@ describe("agent contract fixtures", () => {
 
   it("reads every unknown variant into its catch-all", () => {
     for (const [name, value] of fixtures) {
-      if (!isUnknownCase(name)) continue
+      if (!isUnknownCase(name) || TYPES_ONLY.has(contractAndCase(name)[0])) {
+        continue
+      }
       const check = UNKNOWN_CASES[name]
       expect(check, `${name}: no expectation for it here`).toBeDefined()
       check(value)
@@ -182,8 +190,8 @@ describe("agent contract fixtures", () => {
 
   it("splits every fixture instance id into kind and slug", () => {
     for (const [name, value] of fixtures) {
-      if (contractAndCase(name)[0] !== "instance_summary") continue
-      const { id } = value as InstanceSummary
+      if (contractAndCase(name)[0] !== "source") continue
+      const { id } = value as SourceSummary
       const parsed = defined(parseAgentInstanceId(id))
       expect(formatAgentInstanceId(parsed.kind, parsed.slug), name).toBe(id)
     }
@@ -244,4 +252,32 @@ describe("parseSessionPatch", () => {
       prompt_suggestion: "run it",
     })
   })
+
+  it("reads why a source was picked, one it doesn't know included", () => {
+    expect(
+      parseSessionPatch({ picked: { type: "rule", rule: "most_left" } })
+    ).toEqual({ picked: { type: "rule", rule: "most_left" } })
+    expect(parseSessionPatch({ picked: { type: "by_dice" } })).toEqual({
+      picked: { type: "unknown" },
+    })
+  })
+})
+
+it("reads what was the matter with the source before, new ones as another", () => {
+  const boundary = {
+    id: "seg",
+    status: "completed",
+    type: "segment_boundary",
+    from_instance: "codex",
+    to_instance: "codex@work",
+    method: "transplant",
+    reason: "switched",
+  }
+  expect(parseItem({ ...boundary, because: "eaten" })).toEqual({
+    ...boundary,
+    because: "other",
+  })
+  expect(parseItem({ ...boundary, reason: "manual" })).not.toHaveProperty(
+    "because"
+  )
 })

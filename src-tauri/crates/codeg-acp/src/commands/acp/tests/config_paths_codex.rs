@@ -539,19 +539,3 @@ wire_api = "chat"
     // Malformed TOML must not panic — yields an empty projection.
     assert!(codex_config_projection_from_toml("model_provider = ").is_empty());
 }
-
-#[test]
-fn the_managed_provider_list_is_read_as_codex_reads_it() {
-    let list = |names: &[&str]| -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
-    };
-    assert_eq!(
-        allowed_model_providers("allowed_model_providers = [\"openai\", \"azure\"]\n"),
-        Some(list(&["openai", "azure"]))
-    );
-    // A policy that lists none forbids every provider; one without the key
-    // restricts none.
-    assert_eq!(allowed_model_providers("allowed_model_providers = []\n"), Some(Vec::new()));
-    assert_eq!(allowed_model_providers("allowed_sandbox_modes = [\"read-only\"]\n"), None);
-    assert_eq!(allowed_model_providers("not toml = ="), None);
-}

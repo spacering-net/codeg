@@ -26,29 +26,26 @@
 //! - A hold ([`TurnHold`]) keeps the turn open: a native end reported while
 //!   it is set is held back (the latest one wins) and goes out when the hold
 //!   is released.
-//! - A usage-limit end, when a [`LimitRelayHook`] is installed and the turn
-//!   was not stopped, is deferred: the turn stays open, the relay is told,
-//!   and it answers with [`TurnController::begin_attempt`] (same `turn_id`,
-//!   `attempt + 1`) or [`TurnController::release_deferred`] (the original
-//!   failure goes out, once). An attempt a relay continued has no terminal
-//!   of its own: the logical turn has one, published when the relay finished
-//!   (§2.3). Two more ends are deferred the same way: a `rate_limited` one,
-//!   which one usage read may prove to be a usage limit
-//!   ([`TurnController::reclassify_deferred`]), and a continued attempt that
-//!   can't go on from the native history ([`LimitPhase::HistoryRefused`]).
-//! - A deferred turn may wait for the limit to reset
-//!   ([`TurnController::wait_for_reset`]): the session shows it, and stops
-//!   showing it in the step that ends the turn or begins its next attempt.
-//! - A continued attempt remembers the end it carries the turn on from. When
-//!   the move it was sent in fails, that end goes out instead of its own
-//!   ([`TurnController::abandon_relay`]).
-//! - A session closed by a move or a relay is not a turn end
+//! - An end on something another connection, or time, may get past (a usage
+//!   limit, a refused key, a service that is down), when a [`HeldTurns`] is
+//!   installed and the turn was not stopped, is deferred: the turn stays open,
+//!   the hook is told, and it answers with [`TurnController::continue_held`]
+//!   (same `turn_id`, `attempt + 1`) or [`TurnController::release_deferred`]
+//!   (the original failure goes out, once). An attempt that was continued has
+//!   no terminal of its own: the logical turn has one, published when it is
+//!   really over. A `rate_limited` end may prove to be a usage limit
+//!   ([`TurnController::reclassify_deferred`]); an attempt that can't go on
+//!   from the native history is deferred too ([`HeldAs::HistoryRefused`]).
+//! - A deferred turn may rest ([`TurnController::rest`]): nothing is done to it
+//!   until someone answers, or until a moment comes.
+//! - A continued attempt remembers the end it carries the turn on from: it goes
+//!   out when the attempt is cut off with its session.
+//! - A session closed by a move is not a turn end
 //!   ([`SessionEnd::Continued`]); any other close settles the open turn.
-//! - A stopped turn ([`TurnController::request_cancel`]) is not held,
-//!   relayed or continued: a deferred one ends `cancelled` at once, a session
-//!   end settles it `cancelled`, and neither
-//!   [`TurnController::begin_attempt`] nor [`TurnController::take_for_relay`]
-//!   takes it.
+//! - A stopped turn ([`TurnController::request_cancel`]) is not held or
+//!   continued: a deferred one ends `cancelled` at once, a session end settles
+//!   it `cancelled`, and neither [`TurnController::begin_attempt`] nor
+//!   [`TurnController::take_parked`] takes it.
 //! - Nothing starts on a dead generation: after
 //!   [`TurnController::session_ended`] no turn or attempt begins until
 //!   [`TurnController::set_fence`] names the next one.
@@ -61,14 +58,14 @@
 //!
 //! Delivery: nothing is called out while the state lock is held. A step that
 //! publishes (any method that may start or settle a turn, or tell the
-//! observer or the relay something) decides under the state lock and queues
+//! observer or the hook something) decides under the state lock and queues
 //! what it decided (turn events with the fence of the moment, observer and
-//! relay callbacks) in an outbox; then, with the state lock released, it
+//! hook callbacks) in an outbox; then, with the state lock released, it
 //! delivers the outbox in order. A gate lets one thread at a time take such
 //! steps and deliver, so events go out in the order the steps were taken,
 //! each before its caller returns: a concurrent caller waits at the gate
 //! while another delivers. A callback that calls back into the controller
-//! (the sink, the observer or the relay hook, on the delivering thread)
+//! (the sink, the observer or the hook, on the delivering thread)
 //! passes the gate at once: it sees the state already moved on, and what it
 //! queues goes out right after the callbacks queued before it. Callbacks must
 //! not block on another thread that is itself calling the controller.
@@ -83,8 +80,8 @@ use std::thread::ThreadId;
 
 use chrono::{DateTime, Utc};
 use codeg_protocol::agent::{
-    AgentEvent, DispatchOutcome, Failure, FailureClass, RetryStatus, SessionPatch, SteerOutcome,
-    StopReason, TurnId, TurnOrigin,
+    AgentEvent, DispatchOutcome, Failure, FailureClass, SteerOutcome, StopReason, TurnId,
+    TurnOrigin,
 };
 
 use super::{DispatchUpdate, EventSink, Fence, TurnEnd, TurnHandle, TurnHold, TurnRef};
@@ -148,7 +145,7 @@ pub struct SteerRecord {
 pub struct OpenTurn {
     pub turn: TurnRef,
     pub origin: TurnOrigin,
-    /// `None` for a turn the agent started, or a relay attempt that sent
+    /// `None` for a turn the agent started, or a continued attempt that sent
     /// nothing.
     pub dispatch: Option<DispatchRecord>,
     /// The steers sent into this turn, in order.
@@ -157,17 +154,17 @@ pub struct OpenTurn {
     /// The native end, reported while the hold kept the turn open; published
     /// when the hold is released.
     pub ended: Option<TurnOutcome>,
-    /// Set while LimitRelay or a continuation owns the turn: what goes out if
-    /// it gives up ([`TurnController::release_deferred`]). Reports of the old
-    /// session are dropped meanwhile.
+    /// Set while a stop or a move owns the turn: what goes out if it gives up
+    /// ([`TurnController::release_deferred`]). Reports of the old session are
+    /// dropped meanwhile.
     pub deferred: Option<TurnOutcome>,
-    /// The deferred turn waits for a usage limit to reset, and the session
-    /// shows it ([`TurnController::wait_for_reset`]).
-    pub awaits_reset: bool,
+    /// What the deferred turn rests on ([`TurnController::rest`]); `None` while
+    /// something is done to it.
+    pub rest: Option<Rest>,
     /// The end this attempt carries the turn on from
     /// ([`TurnController::begin_attempt`]); `None` for a first attempt.
-    pub relayed: Option<TurnOutcome>,
-    /// Someone asked to stop it: no hold, no relay, no next attempt.
+    pub carried_from: Option<TurnOutcome>,
+    /// Someone asked to stop it: no hold, no next attempt.
     pub cancel_requested: bool,
     /// When the logical turn began, its first attempt that is.
     pub started_at: DateTime<Utc>,
@@ -186,8 +183,8 @@ impl OpenTurn {
             hold: None,
             ended: None,
             deferred: None,
-            awaits_reset: false,
-            relayed: None,
+            rest: None,
+            carried_from: None,
             cancel_requested: false,
             started_at: Utc::now(),
         }
@@ -208,9 +205,9 @@ pub struct TerminalRecord {
     /// lands here.
     pub dispatch: Option<DispatchRecord>,
     pub cancel_requested: bool,
-    /// It ended as it waited for a usage limit to reset: its agent had
-    /// nothing left to stop.
-    pub awaited_reset: bool,
+    /// It ended as it rested ([`TurnController::rest`]): its agent had nothing
+    /// left to stop.
+    pub rested: bool,
     /// [`OpenTurn::started_at`].
     pub started_at: DateTime<Utc>,
     /// When it was published.
@@ -218,7 +215,7 @@ pub struct TerminalRecord {
 }
 
 /// What the controller knows, read in one go: the state `turn_end_hold`,
-/// the idle sweeps, the steer and cancel guards and LimitRelay read.
+/// the idle sweeps, the steer and cancel guards and the stops read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnStatus {
     pub open: Option<OpenTurn>,
@@ -230,14 +227,20 @@ pub struct TurnStatus {
 }
 
 impl TurnStatus {
-    /// The open turn waits on a usage limit: parked until the reset, or
-    /// handed to LimitRelay or a continuation. Such a turn just takes longer:
-    /// the idle sweep and the delegation / PA / work-board timeouts don't
-    /// count it (§16.2).
+    /// The open turn waits on its connection: parked until a limit resets, or
+    /// held while a stop is decided or a move carries it over. Such a turn just
+    /// takes longer: the delegation, assistant and work-board timeouts don't
+    /// count it.
     pub fn waiting_on_limit(&self) -> bool {
         self.open.as_ref().is_some_and(|open| {
             open.deferred.is_some() || held_on_limit(open.hold.as_ref()).is_some()
         })
+    }
+
+    /// The open turn does nothing until someone answers.
+    pub fn waits_for_answer(&self) -> bool {
+        let open = self.open.as_ref();
+        open.is_some_and(|open| open.rest == Some(Rest::ForAnswer))
     }
 }
 
@@ -251,9 +254,8 @@ pub enum SessionEnd {
     /// back, or deferred) settles as it ended; a turn being stopped settles
     /// `cancelled`.
     Closed { failure: Option<Failure> },
-    /// Closed by the move engine or a relay. Not a turn end (§2.3): the open
-    /// turn is deferred until the continuation calls
-    /// [`TurnController::begin_attempt`] or
+    /// Closed by a move. Not a turn end: the open turn is deferred until the
+    /// continuation calls [`TurnController::begin_attempt`] or
     /// [`TurnController::release_deferred`]. A turn being stopped is not
     /// continued: it settles `cancelled`.
     Continued,
@@ -265,33 +267,41 @@ pub enum SessionEnd {
     Restarting,
 }
 
-/// Where a usage limit met the turn.
+/// What a deferred turn rests on, while nothing is done to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum LimitPhase {
-    /// The attempt ended on the limit. Its terminal is deferred: the relay
-    /// must answer with [`TurnController::begin_attempt`] or
-    /// [`TurnController::release_deferred`]. A failure of class
-    /// `rate_limited` is an ambiguous one: whether it was a usage limit is
-    /// the relay's to confirm.
+pub enum Rest {
+    /// An answer. The connection may be closed for being idle: whoever answers
+    /// opens the conversation again.
+    ForAnswer,
+    /// A moment, when it goes on by itself.
+    UntilTime,
+}
+
+/// How a turn came to be held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeldAs {
+    /// The attempt ended. Its terminal is deferred: the hook must answer with
+    /// [`TurnController::continue_held`] or
+    /// [`TurnController::release_deferred`]. A failure of class `rate_limited`
+    /// is an ambiguous one: whether it was a usage limit is the hook's to
+    /// confirm.
     Ended,
-    /// The attempt is parked on the limit and still running (Claude ≥2.1.348
-    /// `api_retry{usage_limit}`). Nothing is deferred: the relay calls
-    /// [`TurnController::take_for_relay`] to interrupt and relay it, or lets
-    /// it wait for the reset.
+    /// The attempt is parked on a usage limit and still running (Claude ≥2.1.348
+    /// `api_retry{usage_limit}`). Nothing is deferred: the hook calls
+    /// [`TurnController::take_parked`] to interrupt it.
     Parked,
-    /// An attempt that continued the turn ended because its account can't go
-    /// on from the native history (`Failure::history_incompatible`, §5B step
-    /// 6). Deferred like [`Self::Ended`].
+    /// The attempt ended because its connection can't go on from the native
+    /// history another one wrote (`Failure::history_incompatible`). Deferred
+    /// like [`Self::Ended`].
     HistoryRefused,
 }
 
-/// LimitRelay's seam (`limit_relay`). Installed, it makes the controller defer
-/// a usage-limit end instead of publishing it. A turn stopped meanwhile settles
-/// `cancelled`, and [`TurnController::begin_attempt`] then refuses it. Called
-/// outside the controller's lock; it may call back (see "Delivery" in the
-/// module docs).
-pub trait LimitRelayHook: Send + Sync {
-    fn usage_limit(&self, turn: &TurnRef, failure: &Failure, phase: LimitPhase);
+/// Who looks at a turn that ended on its connection before anyone hears of the
+/// end (`sources::stops`). A turn stopped meanwhile settles `cancelled`, and
+/// [`TurnController::begin_attempt`] then refuses it. Called outside the
+/// controller's lock; it may call back (see "Delivery" in the module docs).
+pub trait HeldTurns: Send + Sync {
+    fn held(&self, turn: &TurnRef, failure: &Failure, how: HeldAs);
 
     /// `turn.completed` went out for `record.turn`, after the observer heard
     /// it.
@@ -318,7 +328,7 @@ pub struct TurnController {
     gate: Gate,
     /// What publishing steps decided and nobody delivered yet, in order.
     outbox: Mutex<VecDeque<Outgoing>>,
-    relay: OnceLock<Arc<dyn LimitRelayHook>>,
+    held_turns: OnceLock<Arc<dyn HeldTurns>>,
     observer: OnceLock<Arc<dyn TurnObserver>>,
 }
 
@@ -359,10 +369,10 @@ enum Outgoing {
         outcome: DispatchOutcome,
     },
     Settled(Box<TerminalRecord>),
-    UsageLimit {
+    Held {
         turn: TurnRef,
         failure: Failure,
-        phase: LimitPhase,
+        how: HeldAs,
     },
     /// [`TurnController::set_fence`]: the next generation, installed once
     /// what was queued before it went out.
@@ -370,7 +380,7 @@ enum Outgoing {
 }
 
 /// A lock its holder passes again: the thread delivering the outbox may call
-/// back into the controller (from the sink, the observer or the relay hook)
+/// back into the controller (from the sink, the observer or the hook)
 /// without waiting on itself.
 #[derive(Default)]
 struct Gate {
@@ -425,7 +435,7 @@ impl Drop for GateGuard<'_> {
 struct Txn<'a> {
     state: MutexGuard<'a, State>,
     out: Vec<Outgoing>,
-    relay_installed: bool,
+    may_hold: bool,
     gate: GateGuard<'a>,
 }
 
@@ -445,14 +455,14 @@ impl TurnController {
             }),
             gate: Gate::default(),
             outbox: Mutex::new(VecDeque::new()),
-            relay: OnceLock::new(),
+            held_turns: OnceLock::new(),
             observer: OnceLock::new(),
         }
     }
 
-    /// Install LimitRelay's hook. `false` when one is installed already.
-    pub fn set_relay(&self, relay: Arc<dyn LimitRelayHook>) -> bool {
-        self.relay.set(relay).is_ok()
+    /// Install who looks at held turns. `false` when someone does already.
+    pub fn set_held_turns(&self, held_turns: Arc<dyn HeldTurns>) -> bool {
+        self.held_turns.set(held_turns).is_ok()
     }
 
     /// Install the shell's observer. `false` when one is installed already.
@@ -535,12 +545,11 @@ impl TurnController {
 
     /// Someone asked to stop the open turn; `expect` names the turn a cancel
     /// is aimed at (today's `CancelTurn`), and any other turn is left alone.
-    /// The turn won't be held, relayed or continued any more: an end a hold
-    /// held back goes out now, and a turn deferred to a relay or a
-    /// continuation settles `cancelled` now (so the turn returned may already
-    /// have settled). The shell then cancels the driver, and waits for its
-    /// end or settles the turn itself ([`Self::settle_cancelled`]). `None`
-    /// when there was nothing to stop.
+    /// The turn won't be held or continued any more: an end a hold held back
+    /// goes out now, and a deferred turn settles `cancelled` now (so the turn
+    /// returned may already have settled). The shell then cancels the driver,
+    /// and waits for its end or settles the turn itself
+    /// ([`Self::settle_cancelled`]). `None` when there was nothing to stop.
     pub fn request_cancel(&self, expect: Option<&TurnRef>) -> Option<TurnRef> {
         let mut txn = self.begin();
         let cancelled = txn.request_cancel(expect);
@@ -577,12 +586,12 @@ impl TurnController {
         self.finish(txn, ())
     }
 
-    /// LimitRelay takes `turn`, parked on a usage limit: its terminal is
-    /// deferred (the limit's failure, or the end a hold held back), and what
-    /// the old session reports from now on (the interrupt it is about to
-    /// get) is dropped. `false` unless the turn is open, parked on a limit,
-    /// not stopping and not taken already.
-    pub fn take_for_relay(&self, turn: &TurnRef) -> bool {
+    /// Take `turn`, parked on a usage limit: its terminal is deferred (the
+    /// limit's failure, or the end a hold held back), and what the old session
+    /// reports from now on (the interrupt it is about to get) is dropped.
+    /// `false` unless the turn is open, parked on a limit, not stopping and not
+    /// taken already.
+    pub fn take_parked(&self, turn: &TurnRef) -> bool {
         let mut state = self.locked();
         let Some(open) = state.open_turn(turn) else {
             return false;
@@ -605,8 +614,8 @@ impl TurnController {
     /// Continue the logical turn `turn` with its next attempt (same
     /// `turn_id`, `attempt + 1`), publishing `turn.started` for it; `op_id`
     /// is the dispatch the attempt is sent with, if any. Allowed while the
-    /// turn is deferred (a relay, a continuation), whose attempt then gets no
-    /// terminal of its own, or when it is the last turn that settled, with a
+    /// turn is deferred, whose attempt then gets no terminal of its own, or
+    /// when it is the last turn that settled, with a
     /// failure, and nothing is open (`ContinueFailedTurn`). Never for a turn
     /// someone stopped, nor while no session is up (after
     /// [`Self::session_ended`], until [`Self::set_fence`]). `None` otherwise.
@@ -616,11 +625,10 @@ impl TurnController {
         self.finish(txn, started)
     }
 
-    /// [`Self::begin_attempt`] for a relay nobody asked for: only while `turn`
-    /// is still deferred to it. One whose end went out meanwhile (the agent's
-    /// process exited while the conversation moved) is over for everyone who
-    /// waited on it, and only the user continues it.
-    pub fn begin_relayed_attempt(&self, turn: &TurnRef, op_id: Option<&str>) -> Option<TurnRef> {
+    /// [`Self::begin_attempt`] only while `turn` is still deferred. One whose
+    /// end went out meanwhile (the agent's process exited while the
+    /// conversation moved) is over for everyone who waited on it.
+    pub fn continue_held(&self, turn: &TurnRef, op_id: Option<&str>) -> Option<TurnRef> {
         let mut txn = self.begin();
         let held = txn
             .state
@@ -634,8 +642,8 @@ impl TurnController {
         self.finish(txn, started)
     }
 
-    /// The relay or continuation gave up on `turn`: publish its deferred
-    /// outcome, once. `false` when it isn't open and deferred.
+    /// Nothing goes on with `turn`: publish its deferred outcome, once.
+    /// `false` when it isn't open and deferred.
     pub fn release_deferred(&self, turn: &TurnRef) -> bool {
         let mut txn = self.begin();
         let outcome = txn
@@ -649,9 +657,9 @@ impl TurnController {
         self.finish(txn, released)
     }
 
-    /// The relay found out what the deferred end of `turn` really was (a
-    /// throttling error that is a usage limit): `failure` goes out instead if
-    /// it gives up. `false` when it isn't open and deferred.
+    /// What the deferred end of `turn` really was (a throttling error that is a
+    /// usage limit): `failure` goes out instead when nothing goes on with it.
+    /// `false` when it isn't open and deferred.
     pub fn reclassify_deferred(&self, turn: &TurnRef, failure: Failure) -> bool {
         let mut state = self.locked();
         let Some(deferred) = state
@@ -664,47 +672,53 @@ impl TurnController {
         true
     }
 
-    /// The relay keeps `turn`, deferred to it, until the limit resets:
-    /// `status` is the session's `retry` for as long, and goes with the turn's
-    /// end or its next attempt. `false` when it isn't open and deferred.
-    pub fn wait_for_reset(&self, turn: &TurnRef, status: RetryStatus) -> bool {
-        let mut txn = self.begin();
-        let deferred = txn
-            .state
+    /// The deferred `turn` rests on `on`; `None`: something is done to it again.
+    /// `false` when it isn't open and deferred.
+    pub fn rest(&self, turn: &TurnRef, on: Option<Rest>) -> bool {
+        let mut state = self.locked();
+        let deferred = state
             .open_turn(turn)
             .filter(|open| open.deferred.is_some());
-        let waits = deferred.is_some();
-        if let Some(open) = deferred {
-            open.awaits_reset = true;
-            txn.show_retry(Some(status));
-        }
-        self.finish(txn, waits)
+        let Some(open) = deferred else {
+            return false;
+        };
+        open.rest = on;
+        true
     }
 
-    /// The relay or continuation that took `turn` failed: publish how `turn`
-    /// ended, once, whether or not a next attempt began meanwhile (a fresh
-    /// session's first message that didn't take; that attempt then ends with
-    /// the outcome it carried on from). `false` when the logical turn is
-    /// settled already, or `turn` runs on and nobody took it.
-    pub fn abandon_relay(&self, turn: &TurnRef) -> bool {
+    /// Whether the open turn, ending on `failure` now, would be deferred.
+    pub(crate) fn would_defer(&self, failure: &Failure) -> bool {
+        let ending = TurnOutcome::failed(failure.clone());
+        self.held_turns.get().is_some()
+            && self.locked().open.as_ref().is_some_and(|open| {
+                open.deferred.is_none() && !open.cancel_requested && holdable(&ending).is_some()
+            })
+    }
+
+    /// [`TurnHandle::turn_ended`] for an end everybody has heard of already:
+    /// it isn't held.
+    pub(crate) fn turn_over(&self, fence: Fence, end: TurnEnd) {
         let mut txn = self.begin();
-        let outcome = txn.state.open.as_ref().and_then(|open| {
-            if open.turn == *turn {
-                open.deferred.clone()
-            } else if open.turn.turn_id == turn.turn_id && open.turn.attempt > turn.attempt {
-                open.relayed.clone()
-            } else {
-                None
-            }
-        });
-        let abandoned = outcome.is_some();
-        if let Some(outcome) = outcome {
-            txn.settle(outcome);
+        let TurnEnd {
+            turn,
+            stop_reason,
+            failure,
+        } = end;
+        let ends = txn.state.accepts(fence)
+            && txn
+                .state
+                .open_turn(&turn)
+                .is_some_and(|open| open.deferred.is_none());
+        if ends {
+            txn.settle(TurnOutcome {
+                stop_reason,
+                failure,
+            });
         }
-        self.finish(txn, abandoned)
+        self.finish(txn, ())
     }
 
-    /// Whether `turn` is open and waits for a relay or a continuation.
+    /// Whether `turn` is open and its end is held back.
     pub fn is_deferred(&self, turn: &TurnRef) -> bool {
         self.locked()
             .open_turn(turn)
@@ -736,7 +750,7 @@ impl TurnController {
         Txn {
             state: self.locked(),
             out: Vec::new(),
-            relay_installed: self.relay.get().is_some(),
+            may_hold: self.held_turns.get().is_some(),
             gate,
         }
     }
@@ -793,17 +807,13 @@ impl TurnController {
                 if let Some(observer) = self.observer.get() {
                     observer.turn_settled(&record);
                 }
-                if let Some(relay) = self.relay.get() {
-                    relay.settled(&record);
+                if let Some(held_turns) = self.held_turns.get() {
+                    held_turns.settled(&record);
                 }
             }
-            Outgoing::UsageLimit {
-                turn,
-                failure,
-                phase,
-            } => {
-                if let Some(relay) = self.relay.get() {
-                    relay.usage_limit(&turn, &failure, phase);
+            Outgoing::Held { turn, failure, how } => {
+                if let Some(held_turns) = self.held_turns.get() {
+                    held_turns.held(&turn, &failure, how);
                 }
             }
             Outgoing::Fence(fence) => {
@@ -892,16 +902,6 @@ impl Txn<'_> {
         });
     }
 
-    /// Queue the session's `retry` (`None`: it goes away).
-    fn show_retry(&mut self, retry: Option<RetryStatus>) {
-        self.publish(AgentEvent::SessionPatch {
-            patch: Box::new(SessionPatch {
-                retry: Some(retry),
-                ..SessionPatch::default()
-            }),
-        });
-    }
-
     /// Open `turn` and publish its `turn.started`.
     fn start(&mut self, turn: TurnRef, origin: TurnOrigin, op_id: Option<&str>) {
         self.publish(AgentEvent::TurnStarted {
@@ -917,9 +917,6 @@ impl Txn<'_> {
         let Some(open) = self.state.open.take() else {
             return;
         };
-        if open.awaits_reset {
-            self.show_retry(None);
-        }
         self.publish(AgentEvent::TurnCompleted {
             turn_id: open.turn.turn_id.clone(),
             attempt: open.turn.attempt,
@@ -933,7 +930,7 @@ impl Txn<'_> {
             outcome,
             dispatch: open.dispatch,
             cancel_requested: open.cancel_requested,
-            awaited_reset: open.awaits_reset,
+            rested: open.rest.is_some(),
             started_at: open.started_at,
             at: Utc::now(),
         };
@@ -942,24 +939,20 @@ impl Txn<'_> {
         self.out.push(Outgoing::Settled(Box::new(record)));
     }
 
-    /// The open turn's attempt ended with `outcome`: published, unless it is
-    /// LimitRelay's to look at, which defers it.
+    /// The open turn's attempt ended with `outcome`: published, unless the hook
+    /// is to look at it first, which defers it.
     fn end(&mut self, outcome: TurnOutcome) {
-        let relay = self.relay_installed;
+        let may_hold = self.may_hold;
         let Some(open) = self.state.open.as_mut() else {
             return;
         };
-        match relayable(&outcome, open.relayed.is_some()) {
-            Some((failure, phase)) if relay && !open.cancel_requested => {
+        match holdable(&outcome) {
+            Some((failure, how)) if may_hold && !open.cancel_requested => {
                 open.hold = None;
                 open.ended = None;
                 open.deferred = Some(outcome);
                 let turn = open.turn.clone();
-                self.out.push(Outgoing::UsageLimit {
-                    turn,
-                    failure,
-                    phase,
-                });
+                self.out.push(Outgoing::Held { turn, failure, how });
             }
             _ => self.settle(outcome),
         }
@@ -971,8 +964,8 @@ impl Txn<'_> {
             return;
         };
         if open.deferred.is_some() {
-            // The relay or the continuation owns the turn: what its old
-            // session says now is not the logical end.
+            // A stop or a move owns the turn: what its old session says now is
+            // not the logical end.
             return;
         }
         if open.hold.is_some() {
@@ -991,7 +984,7 @@ impl Txn<'_> {
         }
         match hold {
             Some(hold) => {
-                // The relay hears of a limit once, as the turn parks on it.
+                // The hook hears of a limit once, as the turn parks on it.
                 let parked = if held_on_limit(open.hold.as_ref()).is_none() {
                     held_on_limit(Some(&hold)).cloned()
                 } else {
@@ -1000,10 +993,10 @@ impl Txn<'_> {
                 open.hold = Some(hold);
                 if let Some(failure) = parked {
                     let turn = open.turn.clone();
-                    self.out.push(Outgoing::UsageLimit {
+                    self.out.push(Outgoing::Held {
                         turn,
                         failure,
-                        phase: LimitPhase::Parked,
+                        how: HeldAs::Parked,
                     });
                 }
             }
@@ -1088,8 +1081,8 @@ impl Txn<'_> {
         }
         open.cancel_requested = true;
         open.hold = None;
-        // A stopped turn is not carried on: one a relay or a continuation
-        // holds ends `cancelled` now, and nothing begins its next attempt.
+        // A stopped turn is not carried on: a deferred one ends `cancelled` now,
+        // and nothing begins its next attempt.
         let was_deferred = open.deferred.take().is_some();
         let held_back = open.ended.take();
         let turn = open.turn.clone();
@@ -1124,7 +1117,7 @@ impl Txn<'_> {
             .or_else(|| parked.map(TurnOutcome::failed))
             // A continued attempt cut off with its session: the turn still
             // ends the way it was carried on from.
-            .or_else(|| open.relayed.clone())
+            .or_else(|| open.carried_from.clone())
             .unwrap_or_else(TurnOutcome::cancelled);
         open.hold = None;
         open.deferred = Some(outcome);
@@ -1180,12 +1173,9 @@ impl Txn<'_> {
         // A deferred attempt folds into the logical turn: no terminal of its
         // own.
         let deferred = self.state.open.take();
-        if deferred.as_ref().is_some_and(|open| open.awaits_reset) {
-            self.show_retry(None);
-        }
         self.start(next.clone(), origin, op_id);
         if let Some(open) = self.state.open.as_mut() {
-            open.relayed = Some(carried_from);
+            open.carried_from = Some(carried_from);
             if let Some(deferred) = deferred {
                 open.started_at = deferred.started_at;
             }
@@ -1205,17 +1195,23 @@ fn is_final(outcome: &DispatchOutcome) -> bool {
     )
 }
 
-/// What LimitRelay looks at before an attempt's end goes out: a usage limit,
-/// throttling that may be one, and a `continued` attempt that can't go on
-/// from the native history.
-fn relayable(outcome: &TurnOutcome, continued: bool) -> Option<(Failure, LimitPhase)> {
+/// What is looked at before an attempt's end goes out: what its connection
+/// can't do any more, throttling that may be a usage limit, and a native
+/// history it can't go on from.
+fn holdable(outcome: &TurnOutcome) -> Option<(Failure, HeldAs)> {
     let failure = outcome.failure.as_ref()?;
-    let phase = match failure.class {
-        FailureClass::UsageLimit | FailureClass::RateLimited => LimitPhase::Ended,
-        _ if continued && failure.history_incompatible => LimitPhase::HistoryRefused,
+    let how = match failure.class {
+        _ if failure.history_incompatible => HeldAs::HistoryRefused,
+        FailureClass::UsageLimit
+        | FailureClass::RateLimited
+        | FailureClass::Auth
+        | FailureClass::Overloaded => HeldAs::Ended,
+        // One that trying again can't help is no service that is down: the
+        // agent's own process, or a file it writes.
+        FailureClass::Transport if failure.retryable => HeldAs::Ended,
         _ => return None,
     };
-    Some((failure.clone(), phase))
+    Some((failure.clone(), how))
 }
 
 /// The usage limit a hold parks the turn on.
@@ -1325,31 +1321,31 @@ mod tests {
         }
     }
 
-    /// A LimitRelay stand-in that only records what it is told.
+    /// Holds every turn it is told of, and only records them.
     #[derive(Default)]
-    struct Relay {
-        calls: Mutex<Vec<(TurnRef, Failure, LimitPhase)>>,
+    struct Holder {
+        calls: Mutex<Vec<(TurnRef, Failure, HeldAs)>>,
     }
 
-    impl Relay {
-        fn calls(&self) -> Vec<(TurnRef, Failure, LimitPhase)> {
+    impl Holder {
+        fn calls(&self) -> Vec<(TurnRef, Failure, HeldAs)> {
             self.calls.lock().unwrap().clone()
         }
     }
 
-    impl LimitRelayHook for Relay {
-        fn usage_limit(&self, turn: &TurnRef, failure: &Failure, phase: LimitPhase) {
+    impl HeldTurns for Holder {
+        fn held(&self, turn: &TurnRef, failure: &Failure, how: HeldAs) {
             self.calls
                 .lock()
                 .unwrap()
-                .push((turn.clone(), failure.clone(), phase));
+                .push((turn.clone(), failure.clone(), how));
         }
     }
 
-    fn with_relay(turns: &TurnController) -> Arc<Relay> {
-        let relay = Arc::new(Relay::default());
-        assert!(turns.set_relay(relay.clone()));
-        relay
+    fn with_holder(turns: &TurnController) -> Arc<Holder> {
+        let holder = Arc::new(Holder::default());
+        assert!(turns.set_held_turns(holder.clone()));
+        holder
     }
 
     /// The shell's observer, recording.
@@ -1702,9 +1698,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_relay_continues_the_same_turn_with_the_next_attempt() {
+    async fn a_held_turn_continues_with_its_next_attempt() {
         let (host, turns, driver) = setup(Fence(1));
-        let relay = with_relay(&turns);
+        let holder = with_holder(&turns);
         let turn = turns.begin_prompt("op1").expect("idle");
         driver.script(
             FakeCall::Prompt,
@@ -1717,8 +1713,8 @@ mod tests {
         let dispatched = driver.prompt(Fence(1), dispatch("op1", &turn)).await;
         turns.record_dispatch("op1", &turn, dispatched);
 
-        // Deferred: nothing published, the relay told.
-        assert_eq!(relay.calls(), vec![(turn.clone(), limit(), LimitPhase::Ended)]);
+        // Deferred: nothing published, the holder told.
+        assert_eq!(holder.calls(), vec![(turn.clone(), limit(), HeldAs::Ended)]);
         assert_eq!(events(&host), vec![started(&turn, TurnOrigin::Prompt)]);
         let open = turns.status().open.expect("deferred");
         let began = open.started_at;
@@ -1726,18 +1722,18 @@ mod tests {
             open.deferred,
             Some(outcome(StopReason::Error, Some(limit())))
         );
-        // What the dispatch got is there for the relay to decide on.
+        // What the dispatch got is there to decide on.
         assert_eq!(
             open.dispatch.and_then(|dispatch| dispatch.outcome),
             Some(DispatchOutcome::Accepted)
         );
 
-        // The relay moves the conversation: the session closes as continued
+        // The conversation moves: the session closes as continued
         // and the next generation carries the turn on.
         turns.session_ended(SessionEnd::Continued);
         reconnect(&host, &turns, Fence(2));
         let next = turns
-            .begin_attempt(&turn, Some("op1-relay"))
+            .begin_attempt(&turn, Some("op1-again"))
             .expect("deferred turn continues");
         assert_eq!(next.turn_id, turn.turn_id);
         assert_eq!(next.attempt, 2);
@@ -1749,8 +1745,8 @@ mod tests {
             FakeCall::Prompt,
             vec![FakeStep::TurnEnded(ended(&next, StopReason::EndTurn, None))],
         );
-        let dispatched = driver.prompt(Fence(2), dispatch("op1-relay", &next)).await;
-        turns.record_dispatch("op1-relay", &next, dispatched);
+        let dispatched = driver.prompt(Fence(2), dispatch("op1-again", &next)).await;
+        turns.record_dispatch("op1-again", &next, dispatched);
 
         // One logical terminal: the first attempt has none of its own.
         assert_eq!(
@@ -1762,17 +1758,17 @@ mod tests {
             ]
         );
         assert_eq!(turns.begin_attempt(&turn, None), None);
-        assert_eq!(relay.calls().len(), 1);
+        assert_eq!(holder.calls().len(), 1);
         // It took as long as both.
         let last = turns.status().last_terminal.expect("settled");
         assert_eq!(last.started_at, began);
     }
 
     #[test]
-    fn a_relay_that_gives_up_publishes_the_original_failure_once() {
+    fn a_released_turn_publishes_the_original_failure_once() {
         let host = FakeHost::new(Fence(1));
         let turns = TurnController::new(host.clone(), Fence(1));
-        let relay = with_relay(&turns);
+        let holder = with_holder(&turns);
         let turn = turns.begin_prompt("op1").expect("idle");
         // Refused on the limit before it ran (Codex `turn/start`).
         turns.record_dispatch(
@@ -1780,7 +1776,7 @@ mod tests {
             &turn,
             DispatchOutcome::Rejected { failure: limit() },
         );
-        assert_eq!(relay.calls(), vec![(turn.clone(), limit(), LimitPhase::Ended)]);
+        assert_eq!(holder.calls(), vec![(turn.clone(), limit(), HeldAs::Ended)]);
         assert_eq!(events(&host), vec![started(&turn, TurnOrigin::Prompt)]);
         // What the old session says meanwhile changes nothing.
         turns.turn_ended(
@@ -1816,13 +1812,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_parked_limit_is_offered_to_the_relay_which_may_take_it() {
+    async fn a_parked_limit_is_told_and_may_be_taken() {
         let (host, turns, driver) = setup(Fence(1));
-        let relay = with_relay(&turns);
+        let holder = with_holder(&turns);
         let turn = turns.begin_prompt("op1").expect("idle");
         let hold = TurnHold::UsageLimit { failure: limit() };
 
-        // Parked, with the retry repeating: the relay hears it once.
+        // Parked, with the retry repeating: it is told once.
         driver
             .play(vec![
                 FakeStep::Hold(turn.clone(), Some(hold.clone())),
@@ -1830,14 +1826,14 @@ mod tests {
             ])
             .await;
         assert_eq!(
-            relay.calls(),
-            vec![(turn.clone(), limit(), LimitPhase::Parked)]
+            holder.calls(),
+            vec![(turn.clone(), limit(), HeldAs::Parked)]
         );
         assert!(turns.status().open.expect("open").deferred.is_none());
 
-        assert!(turns.take_for_relay(&turn));
-        assert!(!turns.take_for_relay(&turn));
-        // The interrupt the relay sends is its own doing, not the turn's end.
+        assert!(turns.take_parked(&turn));
+        assert!(!turns.take_parked(&turn));
+        // The interrupt it then gets is not the turn's end.
         driver
             .play(vec![FakeStep::TurnEnded(ended(
                 &turn,
@@ -1858,7 +1854,7 @@ mod tests {
     #[tokio::test]
     async fn a_cancel_settles_only_the_turn_it_aims_at_and_only_once() {
         let (host, turns, driver) = setup(Fence(1));
-        let relay = with_relay(&turns);
+        let holder = with_holder(&turns);
         let turn = turns.begin_prompt("op1").expect("idle");
         let earlier = TurnRef {
             turn_id: TurnId::new("an-earlier-turn"),
@@ -1887,16 +1883,16 @@ mod tests {
                 completed(&turn, TurnOrigin::Prompt, StopReason::Cancelled, None),
             ]
         );
-        assert!(relay.calls().is_empty());
+        assert!(holder.calls().is_empty());
         let status = turns.status();
         assert_eq!(status.cancel_applied_for, Some(turn));
         assert!(status.last_terminal.expect("settled").cancel_requested);
     }
 
     #[tokio::test]
-    async fn a_stopped_turn_ending_on_a_limit_is_not_relayed() {
+    async fn a_stopped_turn_ending_on_a_limit_is_not_held() {
         let (host, turns, driver) = setup(Fence(1));
-        let relay = with_relay(&turns);
+        let holder = with_holder(&turns);
         let turn = turns.begin_prompt("op1").expect("idle");
 
         assert_eq!(turns.request_cancel(None), Some(turn.clone()));
@@ -1915,7 +1911,7 @@ mod tests {
                 completed(&turn, TurnOrigin::Prompt, StopReason::Error, Some(limit())),
             ]
         );
-        assert!(relay.calls().is_empty());
+        assert!(holder.calls().is_empty());
         // Not aimed: nothing for an aimed cancel's sender to claim.
         assert_eq!(turns.status().cancel_applied_for, None);
         // Its failure is not one to continue: the turn was stopped.
@@ -1926,14 +1922,13 @@ mod tests {
     fn a_cancel_ends_a_deferred_turn_and_nothing_carries_it_on() {
         let host = FakeHost::new(Fence(1));
         let turns = TurnController::new(host.clone(), Fence(1));
-        let relay = with_relay(&turns);
+        let holder = with_holder(&turns);
         let turn = turns.begin_prompt("op1").expect("idle");
         turns.turn_ended(Fence(1), ended(&turn, StopReason::Error, Some(limit())));
-        assert_eq!(relay.calls(), vec![(turn.clone(), limit(), LimitPhase::Ended)]);
+        assert_eq!(holder.calls(), vec![(turn.clone(), limit(), HeldAs::Ended)]);
         assert!(turns.status().waiting_on_limit());
 
-        // Stopped while the relay works on it: it ends cancelled at once, not
-        // on the limit.
+        // Stopped while it is held: it ends cancelled at once, not on the limit.
         assert_eq!(turns.request_cancel(None), Some(turn.clone()));
         assert_eq!(
             events(&host),
@@ -1942,23 +1937,23 @@ mod tests {
                 completed(&turn, TurnOrigin::Prompt, StopReason::Cancelled, None),
             ]
         );
-        // The relay comes back too late: nothing carries the turn on, and a
+        // Who held it comes back too late: nothing carries the turn on, and a
         // session end doesn't publish the limit after all.
-        assert_eq!(turns.begin_attempt(&turn, Some("op1-relay")), None);
+        assert_eq!(turns.begin_attempt(&turn, Some("op1-again")), None);
         assert!(!turns.release_deferred(&turn));
-        assert!(!turns.take_for_relay(&turn));
+        assert!(!turns.take_parked(&turn));
         turns.session_ended(SessionEnd::Closed { failure: None });
         assert_eq!(events(&host).len(), 2);
         let last = turns.status().last_terminal.expect("settled");
         assert!(last.cancel_requested);
         assert_eq!(last.outcome, outcome(StopReason::Cancelled, None));
 
-        // Taken for relay while parked, then stopped: the same.
+        // Taken while parked, then stopped: the same.
         reconnect(&host, &turns, Fence(2));
         let parked = turns.begin_prompt("op2").expect("idle");
         let hold = TurnHold::UsageLimit { failure: limit() };
         turns.set_hold(Fence(2), &parked, Some(hold));
-        assert!(turns.take_for_relay(&parked));
+        assert!(turns.take_parked(&parked));
         assert_eq!(turns.request_cancel(Some(&parked)), Some(parked.clone()));
         assert_eq!(turns.begin_attempt(&parked, None), None);
         assert_eq!(
@@ -1971,94 +1966,60 @@ mod tests {
         assert!(turns.current().is_none());
     }
 
+    /// What a deferred turn rests on is known until it goes on or ends, and
+    /// its end says that its agent had nothing left to do.
     #[test]
-    fn a_wait_for_the_reset_shows_until_the_turn_goes_on_or_ends() {
-        let shows = |retry| AgentEvent::SessionPatch {
-            patch: Box::new(SessionPatch {
-                retry: Some(retry),
-                ..SessionPatch::default()
-            }),
-        };
-        let status = RetryStatus {
-            attempt: None,
-            max_attempts: None,
-            next_at: Some(Utc::now()),
-            message: Some("waiting".to_string()),
-            limit: None,
-        };
-        let goes_on = |turns: &TurnController, turn: &TurnRef| {
-            let next = turns.begin_relayed_attempt(turn, None).expect("held");
-            started(&next, TurnOrigin::Prompt)
-        };
-        let released = |turns: &TurnController, turn: &TurnRef| {
-            assert!(turns.release_deferred(turn));
-            completed(turn, TurnOrigin::Prompt, StopReason::Error, Some(limit()))
-        };
-        let stopped = |turns: &TurnController, turn: &TurnRef| {
-            assert_eq!(turns.request_cancel(None), Some(turn.clone()));
-            completed(turn, TurnOrigin::Prompt, StopReason::Cancelled, None)
-        };
-        let closed = |turns: &TurnController, turn: &TurnRef| {
-            turns.session_ended(SessionEnd::Closed { failure: None });
-            completed(turn, TurnOrigin::Prompt, StopReason::Error, Some(limit()))
-        };
-        type Step<'a> = &'a dyn Fn(&TurnController, &TurnRef) -> AgentEvent;
-        let steps: [Step<'_>; 4] = [&goes_on, &released, &stopped, &closed];
-        for step in steps {
-            let host = FakeHost::new(Fence(1));
-            let turns = TurnController::new(host.clone(), Fence(1));
-            let _relay = with_relay(&turns);
-            let turn = turns.begin_prompt("op1").expect("idle");
-            // It runs: there is nothing to wait for.
-            assert!(!turns.wait_for_reset(&turn, status.clone()));
-            turns.turn_ended(Fence(1), ended(&turn, StopReason::Error, Some(limit())));
-            assert!(turns.wait_for_reset(&turn, status.clone()));
-            assert!(turns.status().waiting_on_limit());
-
-            let last = step(&turns, &turn);
-            assert_eq!(
-                events(&host),
-                vec![
-                    started(&turn, TurnOrigin::Prompt),
-                    shows(Some(status.clone())),
-                    shows(None),
-                    last,
-                ]
-            );
-            // Whatever comes after it takes nothing away.
-            turns.request_cancel(None);
-            turns.session_ended(SessionEnd::Closed { failure: None });
-            assert!(!turns.wait_for_reset(&turn, status.clone()));
-            let patches = events(&host)
-                .iter()
-                .filter(|event| matches!(event, AgentEvent::SessionPatch { .. }))
-                .count();
-            assert_eq!(patches, 2);
-        }
-    }
-
-    #[test]
-    fn an_abandoned_relay_ends_the_turn_the_way_it_was_carried_on_from() {
+    fn a_deferred_turn_rests_until_it_goes_on_or_ends() {
         let host = FakeHost::new(Fence(1));
         let turns = TurnController::new(host.clone(), Fence(1));
-        let _relay = with_relay(&turns);
+        let _holder = with_holder(&turns);
         let turn = turns.begin_prompt("op1").expect("idle");
-        // It runs: there is nothing to abandon.
-        assert!(!turns.abandon_relay(&turn));
+        // It runs: there is nothing to rest on.
+        assert!(!turns.rest(&turn, Some(Rest::UntilTime)));
         turns.turn_ended(Fence(1), ended(&turn, StopReason::Error, Some(limit())));
-        assert!(turns.is_deferred(&turn));
+        assert!(turns.rest(&turn, Some(Rest::UntilTime)));
+        assert!(turns.status().waiting_on_limit());
+        assert!(!turns.status().waits_for_answer());
+        assert!(turns.rest(&turn, Some(Rest::ForAnswer)));
+        assert!(turns.status().waits_for_answer());
 
-        // The move opened a session, whose first message didn't take: the
-        // session is closed again and the relay gives up on the turn.
+        let next = turns.continue_held(&turn, None).expect("held");
+        assert!(!turns.status().waits_for_answer());
+        turns.turn_ended(Fence(1), ended(&next, StopReason::Error, Some(limit())));
+        assert!(turns.rest(&next, Some(Rest::ForAnswer)));
+        assert!(turns.rest(&next, None), "someone answered");
+        assert!(!turns.status().waits_for_answer());
+        assert!(turns.release_deferred(&next));
+        assert!(!turns.status().last_terminal.expect("settled").rested);
+
+        let third = turns.begin_prompt("op2").expect("idle");
+        turns.turn_ended(Fence(1), ended(&third, StopReason::Error, Some(limit())));
+        assert!(turns.rest(&third, Some(Rest::UntilTime)));
+        assert_eq!(turns.request_cancel(None), Some(third));
+        assert!(turns.status().last_terminal.expect("settled").rested);
+    }
+
+    /// An attempt cut off with its session ends the turn the way it was carried
+    /// on from.
+    #[test]
+    fn a_continued_attempt_cut_off_ends_on_the_failure_it_went_on_from() {
+        let host = FakeHost::new(Fence(1));
+        let turns = TurnController::new(host.clone(), Fence(1));
+        let _holder = with_holder(&turns);
+        let turn = turns.begin_prompt("op1").expect("idle");
+        turns.turn_ended(Fence(1), ended(&turn, StopReason::Error, Some(limit())));
+
+        // The move opened a session, whose first message didn't take.
         turns.session_ended(SessionEnd::Continued);
         reconnect(&host, &turns, Fence(2));
         let next = turns
-            .begin_attempt(&turn, Some("op1-relay"))
+            .continue_held(&turn, Some("op1-again"))
             .expect("deferred");
         assert!(!turns.is_deferred(&next));
         turns.session_ended(SessionEnd::Continued);
-        assert!(turns.abandon_relay(&turn));
-        assert!(!turns.abandon_relay(&turn));
+        assert!(turns.is_deferred(&next));
+        assert!(!turns.release_deferred(&turn), "that attempt is over");
+        assert!(turns.release_deferred(&next));
 
         assert_eq!(
             events(&host),
@@ -2070,34 +2031,72 @@ mod tests {
         );
     }
 
+    /// What a connection can't do any more is held; what is wrong with the
+    /// request, or with the agent's own process, is not.
     #[test]
-    fn a_relay_only_goes_on_with_a_turn_it_still_holds() {
+    fn what_another_connection_may_get_past_is_held() {
+        let retryable = |class| Failure {
+            retryable: true,
+            ..Failure::new(class, "it failed")
+        };
+        let holds = |failure: Failure| {
+            let host = FakeHost::new(Fence(1));
+            let turns = TurnController::new(host.clone(), Fence(1));
+            let _holder = with_holder(&turns);
+            let turn = turns.begin_prompt("op1").expect("idle");
+            let would = turns.would_defer(&failure);
+            turns.turn_ended(Fence(1), ended(&turn, StopReason::Error, Some(failure)));
+            assert_eq!(turns.is_deferred(&turn), would);
+            would
+        };
+        for class in [
+            FailureClass::UsageLimit,
+            FailureClass::RateLimited,
+            FailureClass::Auth,
+            FailureClass::Overloaded,
+        ] {
+            assert!(holds(Failure::new(class, "it failed")), "{class:?}");
+        }
+        assert!(holds(retryable(FailureClass::Transport)));
+        assert!(!holds(Failure::new(FailureClass::Transport, "it failed")));
+        for class in [
+            FailureClass::Context,
+            FailureClass::Request,
+            FailureClass::Policy,
+            FailureClass::Other,
+        ] {
+            assert!(!holds(retryable(class)), "{class:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_turn_still_held_continues() {
         let host = FakeHost::new(Fence(1));
         let turns = TurnController::new(host.clone(), Fence(1));
-        let _relay = with_relay(&turns);
+        let _holder = with_holder(&turns);
         let turn = turns.begin_prompt("op1").expect("idle");
-        assert_eq!(turns.begin_relayed_attempt(&turn, Some("op2")), None);
+        assert_eq!(turns.continue_held(&turn, Some("op2")), None);
         turns.turn_ended(Fence(1), ended(&turn, StopReason::Error, Some(limit())));
 
         // The process goes while the conversation moves: the failure is out,
         // and only the user goes on from it.
         turns.session_ended(SessionEnd::Closed { failure: None });
         reconnect(&host, &turns, Fence(2));
-        assert_eq!(turns.begin_relayed_attempt(&turn, Some("op2")), None);
+        assert_eq!(turns.continue_held(&turn, Some("op2")), None);
         let next = turns.begin_attempt(&turn, Some("op2")).expect("failed last");
 
         turns.turn_ended(Fence(2), ended(&next, StopReason::Error, Some(limit())));
         let third = turns
-            .begin_relayed_attempt(&next, Some("op3"))
+            .continue_held(&next, Some("op3"))
             .expect("deferred");
         assert_eq!(third.attempt, 3);
     }
 
     #[test]
-    fn throttling_is_deferred_until_the_relay_says_what_it_was() {
+    fn throttling_is_deferred_until_it_is_known_what_it_was() {
         let host = FakeHost::new(Fence(1));
         let turns = TurnController::new(host.clone(), Fence(1));
-        let relay = with_relay(&turns);
+        let holder = with_holder(&turns);
         let throttled = Failure::new(FailureClass::RateLimited, "429");
         let turn = turns.begin_prompt("op1").expect("idle");
         assert!(!turns.reclassify_deferred(&turn, limit()));
@@ -2105,7 +2104,7 @@ mod tests {
             Fence(1),
             ended(&turn, StopReason::Error, Some(throttled.clone())),
         );
-        assert_eq!(relay.calls(), vec![(turn.clone(), throttled, LimitPhase::Ended)]);
+        assert_eq!(holder.calls(), vec![(turn.clone(), throttled, HeldAs::Ended)]);
         assert!(turns.reclassify_deferred(&turn, limit()));
         assert!(turns.release_deferred(&turn));
         assert_eq!(
@@ -2120,20 +2119,23 @@ mod tests {
     }
 
     #[test]
-    fn only_a_continued_attempt_that_cannot_read_its_history_is_deferred() {
+    fn a_turn_that_cannot_read_its_history_is_deferred() {
         let host = FakeHost::new(Fence(1));
         let turns = TurnController::new(host.clone(), Fence(1));
-        let relay = with_relay(&turns);
+        let holder = with_holder(&turns);
         let mut unreadable = Failure::new(FailureClass::Request, "invalid_encrypted_content");
         unreadable.history_incompatible = true;
 
-        // An ordinary turn's: its own meaning.
+        // The first turn after a move by hand.
         let plain = turns.begin_prompt("op1").expect("idle");
+        assert!(turns.would_defer(&unreadable));
         turns.turn_ended(
             Fence(1),
             ended(&plain, StopReason::Error, Some(unreadable.clone())),
         );
-        assert!(relay.calls().is_empty());
+        assert!(turns.is_deferred(&plain));
+        assert!(!turns.would_defer(&unreadable), "it is already");
+        assert!(turns.release_deferred(&plain));
 
         let turn = turns.begin_prompt("op2").expect("idle");
         turns.turn_ended(Fence(1), ended(&turn, StopReason::Error, Some(limit())));
@@ -2143,10 +2145,28 @@ mod tests {
             ended(&next, StopReason::Error, Some(unreadable.clone())),
         );
         assert!(turns.is_deferred(&next));
-        assert_eq!(
-            relay.calls()[1..],
-            [(next, unreadable, LimitPhase::HistoryRefused)]
-        );
+        let refused = |turn| (turn, unreadable.clone(), HeldAs::HistoryRefused);
+        let calls = holder.calls();
+        assert_eq!(calls[0], refused(plain));
+        assert_eq!(calls[2..], [refused(next)]);
+    }
+
+    #[test]
+    fn an_end_everybody_heard_of_is_not_deferred() {
+        let host = FakeHost::new(Fence(1));
+        let turns = TurnController::new(host.clone(), Fence(1));
+        let holder = with_holder(&turns);
+        let turn = turns.begin_prompt("op1").expect("idle");
+        turns.turn_over(Fence(1), ended(&turn, StopReason::Error, Some(limit())));
+        assert!(turns.current().is_none());
+        assert!(holder.calls().is_empty());
+        assert_eq!(turns.status().completed, 1);
+
+        // One that is held stays held.
+        let turn = turns.begin_prompt("op2").expect("idle");
+        turns.turn_ended(Fence(1), ended(&turn, StopReason::Error, Some(limit())));
+        turns.turn_over(Fence(1), ended(&turn, StopReason::Error, Some(limit())));
+        assert!(turns.is_deferred(&turn));
     }
 
     #[test]
@@ -2222,7 +2242,7 @@ mod tests {
         );
     }
 
-    /// The shell's sink, observer and relay hook all at once, calling back
+    /// The shell's sink, observer and holder all at once, calling back
     /// into the controller as they are told things.
     struct Reentrant {
         host: Arc<FakeHost>,
@@ -2274,9 +2294,9 @@ mod tests {
         }
     }
 
-    impl LimitRelayHook for Reentrant {
-        fn usage_limit(&self, turn: &TurnRef, _failure: &Failure, phase: LimitPhase) {
-            assert_eq!(phase, LimitPhase::Ended);
+    impl HeldTurns for Reentrant {
+        fn held(&self, turn: &TurnRef, _failure: &Failure, how: HeldAs) {
+            assert_eq!(how, HeldAs::Ended);
             let turns = self.turns();
             assert!(turns.status().waiting_on_limit());
             assert!(turns.release_deferred(turn));
@@ -2295,7 +2315,7 @@ mod tests {
         let turns = Arc::new(TurnController::new(shell.clone(), Fence(1)));
         assert!(shell.turns.set(Arc::downgrade(&turns)).is_ok());
         assert!(turns.set_observer(shell.clone()));
-        assert!(turns.set_relay(shell.clone()));
+        assert!(turns.set_held_turns(shell.clone()));
 
         // The sink stops the first turn as its `turn.started` goes out, and
         // the observer sends the next prompt as the first one settles.
@@ -2303,7 +2323,7 @@ mod tests {
         let second = turns.current().expect("the observer's prompt");
         assert_ne!(second.turn_id, first.turn_id);
 
-        // The relay hook gives up on a limit from inside its callback.
+        // The holder releases a limit from inside its callback.
         turns.record_dispatch(
             "op2",
             &second,

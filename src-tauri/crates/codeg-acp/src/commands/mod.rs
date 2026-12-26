@@ -2,13 +2,14 @@
 
 pub mod acp;
 pub mod agent_auth;
-pub mod agent_instances;
 pub mod agent_readiness;
 pub mod agent_trust;
 pub mod codex_catalog;
 pub use codeg_core::commands::config_sync;
 pub use codeg_core::commands::conversation_ops;
-pub mod conversation_move;
+pub mod conversation_source;
+#[cfg(feature = "tauri-runtime")]
+pub mod conversation_stop;
 pub use codeg_core::commands::folders;
 pub mod history_transcript;
 pub mod inbox;
@@ -19,6 +20,7 @@ pub mod model_provider;
 pub mod onboarding;
 pub use codeg_core::commands::officecli;
 pub mod opencode_credentials;
+pub mod sources;
 #[cfg(feature = "tauri-runtime")]
 pub use codeg_core::commands::notification;
 pub use codeg_core::commands::system_settings_store;

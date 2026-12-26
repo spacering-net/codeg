@@ -19,6 +19,7 @@ use codeg_protocol::agent::{CredentialBinding, Failure, FailureClass, LimitHit, 
 use codeg_protocol::models::agent::AgentType;
 
 use crate::agents::catalog;
+use crate::drivers::refuses_history;
 
 /// What the failed request ran on.
 #[derive(Debug, Clone, Copy)]
@@ -59,10 +60,7 @@ pub fn classify(message: &str, cx: &FailureContext<'_>) -> Failure {
 
     let lower = message.to_ascii_lowercase();
     let has = |needle: &str| lower.contains(needle);
-    failure.class = if has("signature") && (has("thinking") || has("reasoning") || has("invalid"))
-        || has("encrypted content")
-        || has("encrypted_content")
-    {
+    failure.class = if refuses_history(message) {
         // The history carries a signed block this provider / model can't
         // verify: continuing it fails every time (§5B step 6).
         failure.history_incompatible = true;

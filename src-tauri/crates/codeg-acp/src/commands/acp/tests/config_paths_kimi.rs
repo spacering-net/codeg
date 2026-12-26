@@ -1,6 +1,7 @@
 //! Tests of the `config_paths_kimi` area.
 
 use super::*;
+use crate::sources::mask::mask;
 
 #[test]
 fn kimi_managed_block_writes_provider_model_and_default() {
@@ -589,4 +590,63 @@ fn kimi_remove_if_ours_deletes_synthetic_but_keeps_real() {
     std::fs::write(&path, r#"{"access_token":"real-oauth-abc"}"#).unwrap();
     remove_kimi_synthetic_credential_if_ours_at(&path).expect("remove");
     assert!(path.exists(), "a real login token must not be removed");
+}
+
+#[test]
+fn kimi_keys_are_shown_masked_and_come_back_whole() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let env = BTreeMap::from([(
+        "KIMI_CODE_HOME".to_string(),
+        home.path().to_string_lossy().into_owned(),
+    )]);
+    let file = r#"
+default_model = "codeg-managed"
+[providers.codeg]
+type = "openai"
+base_url = "https://gw.example/v1"
+api_key = "sk-test-0000a1b2"
+[providers.mine]
+type = "openai"
+api_key = "sk-test-0000c3d4"
+[models.codeg-managed]
+provider = "codeg"
+model = "deepseek-chat"
+"#;
+    fs::write(home.path().join("config.toml"), file).expect("write config.toml");
+
+    let shown = mask_kimi_projection(&load_kimi_code_config_json(&env).expect("projected"));
+    assert!(!shown.contains("sk-test"), "{shown}");
+    let shown: serde_json::Value = serde_json::from_str(&shown).expect("json");
+    assert_eq!(shown["baseUrl"], "https://gw.example/v1");
+    assert_eq!(shown["key"], mask("sk-test-0000a1b2"));
+
+    let field = |name: &str| shown[name].as_str().map(str::to_string);
+    let mut update = KimiCodeConfigUpdate {
+        mode: "apikey".to_string(),
+        interface_type: field("interfaceType"),
+        auth_type: field("authType"),
+        base_url: field("baseUrl"),
+        api_key: field("key"),
+        model: field("model"),
+        max_context_size: None,
+        vertex_project: None,
+        vertex_location: None,
+        raw_config_toml: field("rawConfigToml"),
+        reasoning_enabled: None,
+        always_thinking: None,
+        support_efforts: None,
+        default_effort: None,
+    };
+    unmask_kimi_update(&mut update, &env).expect("the file is as it was shown");
+    assert_eq!(update.api_key.as_deref(), Some("sk-test-0000a1b2"));
+    assert_eq!(update.raw_config_toml.as_deref(), Some(file));
+
+    // The mask of a key that is there no longer.
+    update.api_key = Some(mask("sk-test-0000ffff"));
+    assert!(unmask_kimi_update(&mut update, &env).is_err());
+
+    // A key typed anew is the one that is written.
+    update.api_key = Some("sk-new".to_string());
+    unmask_kimi_update(&mut update, &env).expect("nothing is masked");
+    assert_eq!(update.api_key.as_deref(), Some("sk-new"));
 }

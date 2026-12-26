@@ -4,15 +4,12 @@
 
 use codeg_protocol::agent::{Item, ItemBody, ItemStatus, UserBlock};
 
-/// The handoff's budget, in estimated tokens.
-pub const HANDOFF_BUDGET_TOKENS: usize = 16_000;
-
 /// The most of one tool result that goes into a handoff, in characters.
-const TOOL_OUTPUT_CHARS: usize = 2_000;
+pub(super) const TOOL_OUTPUT_CHARS: usize = 2_000;
 
 const HEADER: &str = "This conversation continues from an earlier session (another \
 account). The conversation so far, for context:";
-const OMITTED: &str = "[earlier messages omitted]";
+pub(super) const OMITTED: &str = "[earlier messages omitted]";
 /// Ends a handoff: what the message says itself comes after it.
 pub(crate) const FOOTER: &str = "[end of the earlier conversation]";
 
@@ -28,13 +25,14 @@ pub(crate) fn without_handoff(text: &str) -> &str {
     }
 }
 
-/// A rough token count: four characters a token. The repository has no
-/// tokenizer-backed estimator to reuse.
+/// A rough token count: four bytes a token, which is about right for English
+/// and code, and for scripts that take three bytes a character. The
+/// repository has no tokenizer-backed estimator to reuse.
 pub fn estimate_tokens(text: &str) -> usize {
-    text.chars().count().div_ceil(4)
+    text.len().div_ceil(4)
 }
 
-fn truncated(text: &str, limit: usize) -> String {
+pub(super) fn truncated(text: &str, limit: usize) -> String {
     let mut chars = text.chars();
     let head: String = chars.by_ref().take(limit).collect();
     if chars.next().is_some() {
@@ -55,7 +53,9 @@ fn entry(item: &Item) -> Option<String> {
             let parts: Vec<String> = content
                 .iter()
                 .map(|block| match block {
-                    UserBlock::Text { text } => text.trim().to_owned(),
+                    // Not the handoff it was sent behind itself: those
+                    // messages are in the transcript.
+                    UserBlock::Text { text } => without_handoff(text).trim().to_owned(),
                     UserBlock::Image { .. } => "[image]".to_owned(),
                 })
                 .filter(|part| !part.is_empty())
@@ -142,6 +142,8 @@ mod tests {
 
     use super::*;
 
+    const BUDGET: usize = 16_000;
+
     fn item(id: &str, status: ItemStatus, body: ItemBody) -> Item {
         Item {
             id: ItemId::new(id),
@@ -205,7 +207,7 @@ mod tests {
             tool("t2", ItemStatus::InProgress, "still going"),
             assistant("a1", "Fixed it."),
         ];
-        let handoff = build_handoff(&items, HANDOFF_BUDGET_TOKENS, 0);
+        let handoff = build_handoff(&items, BUDGET, 0);
         assert!(handoff.starts_with(HEADER));
         assert!(handoff.contains("User: Fix the build"));
         assert!(handoff.contains("Tool Bash (completed):\nerror: missing semicolon"));
@@ -232,7 +234,7 @@ mod tests {
     #[test]
     fn a_long_tool_result_is_truncated() {
         let items = vec![tool("t", ItemStatus::Failed, &"y".repeat(10_000))];
-        let handoff = build_handoff(&items, HANDOFF_BUDGET_TOKENS, 0);
+        let handoff = build_handoff(&items, BUDGET, 0);
         assert!(handoff.contains("Tool Bash (failed):"));
         assert!(handoff.contains("… [truncated]"));
         assert!(handoff.len() < 3_000);
@@ -253,7 +255,7 @@ mod tests {
         };
         let items = [user("u", "Fix the build"), assistant("a", "On it.")];
         let known = UserBlock::Text {
-            text: build_handoff(&items, HANDOFF_BUDGET_TOKENS, 0),
+            text: build_handoff(&items, BUDGET, 0),
         };
         assert_eq!(content.first(), Some(&known));
 
@@ -267,17 +269,31 @@ mod tests {
 
     #[test]
     fn nothing_to_hand_off_is_empty() {
-        assert_eq!(build_handoff(&[], HANDOFF_BUDGET_TOKENS, 0), "");
+        assert_eq!(build_handoff(&[], BUDGET, 0), "");
         assert_eq!(
-            build_handoff(&[user("u", "hi")], HANDOFF_BUDGET_TOKENS, HANDOFF_BUDGET_TOKENS),
+            build_handoff(&[user("u", "hi")], BUDGET, BUDGET),
             ""
         );
     }
 
     #[test]
-    fn tokens_are_estimated_at_four_characters() {
+    fn tokens_are_estimated_at_four_bytes() {
         assert_eq!(estimate_tokens(""), 0);
         assert_eq!(estimate_tokens("abcd"), 1);
         assert_eq!(estimate_tokens("abcde"), 2);
+        assert_eq!(estimate_tokens("四个汉字"), 3);
+    }
+
+    #[test]
+    fn an_earlier_handoff_isnt_handed_on_again() {
+        let earlier = build_handoff(&[user("u1", "Fix the build")], BUDGET, 0);
+        let mut sent = user("u2", "Go on");
+        if let ItemBody::UserMessage { content, .. } = &mut sent.body {
+            content.insert(0, UserBlock::Text { text: earlier });
+        }
+        let handoff = build_handoff(&[user("u1", "Fix the build"), sent], BUDGET, 0);
+        assert_eq!(handoff.matches("User: Fix the build").count(), 1);
+        assert!(handoff.contains("User: Go on"));
+        assert_eq!(handoff.matches(FOOTER).count(), 1);
     }
 }

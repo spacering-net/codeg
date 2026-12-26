@@ -2,7 +2,7 @@
 
 import { Clock } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
-import { createContext, useContext, useEffect, useState } from "react"
+import { useEffect, useState } from "react"
 
 import { useTurnAgent } from "@/components/message/turn-agent-context"
 import { useRemoteConnection } from "@/contexts/remote-connection-context"
@@ -13,24 +13,17 @@ import { limitResetFor, looksLikeLimit } from "@/lib/usage-limits/limit-reset"
 import { recentTurnFailure } from "@/lib/usage-limits/turn-failures"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
 
-/** The failure text whose reset time the limit card under it already says. */
-const CardedFailureContext = createContext<string | null>(null)
-
-export const CardedFailureProvider = CardedFailureContext.Provider
-
 /**
  * Under a turn that hit a usage limit in this window: when the limit resets,
  * and a way to the limits page (plan §8). Shown only, never acted on — no
- * automatic retry. Nothing when no reliable reset time is known, when the
- * limit card says it, and for a failure from an earlier run.
+ * automatic retry. Nothing when no reliable reset time is known, and for a
+ * failure from an earlier run.
  */
 export function LimitResetHint({ message }: { message: string }) {
-  const carded = useContext(CardedFailureContext)
   // Failures of this window, noted when they arrived (`noteTurnFailure`):
   // the live line and its redraw from the transcript read the same note.
   const recent = recentTurnFailure(message)
   if (!recent || !(recent.limit || looksLikeLimit(message))) return null
-  if (carded !== null && carded.trim() === message.trim()) return null
   return <ResetLine message={message} failedAt={recent.at} />
 }
 

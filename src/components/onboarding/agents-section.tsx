@@ -5,13 +5,13 @@ import { useTranslations } from "next-intl"
 import { ChevronRight, Loader2, Plus, RefreshCw, Sparkles } from "lucide-react"
 
 import {
+  AgentSetupRow,
   SET_UP_ALL_AGENTS,
   type AgentSetup,
 } from "@/components/agents/agent-guide"
 import {
-  ReadinessRow,
   groupReadiness,
-  instanceLabel,
+  instanceKind,
   isReady,
   readinessRowId,
 } from "@/components/agents/readiness-row"
@@ -29,8 +29,10 @@ import { OnboardingSection } from "./onboarding-section"
 
 interface AgentsSectionProps {
   setup: AgentSetup
+  /** One per agent (`agentReadiness`); `null` until the first list. */
+  snapshots: readonly ReadinessSnapshot[] | null
   locked: boolean
-  /** The row a deep link points at (`?agent=`). */
+  /** What a deep link points at (`?agent=`): the row of its agent. */
   focusInstance: string | null
   /** Shows "Continue" (the history section isn't unlocked yet). */
   showContinue: boolean
@@ -40,12 +42,12 @@ interface AgentsSectionProps {
 function RowList({
   snapshots,
   setup,
-  focusInstance,
+  focused,
   label,
 }: {
   snapshots: readonly ReadinessSnapshot[]
   setup: AgentSetup
-  focusInstance: string | null
+  focused: string | null
   label: string
 }) {
   if (snapshots.length === 0) return null
@@ -53,14 +55,10 @@ function RowList({
     <ul aria-label={label} className="space-y-2">
       {snapshots.map((snapshot) => (
         <li key={snapshot.instance}>
-          <ReadinessRow
+          <AgentSetupRow
+            setup={setup}
             snapshot={snapshot}
-            name={instanceLabel(snapshot.instance)}
-            busy={setup.busy.has(snapshot.instance)}
-            error={setup.errors[snapshot.instance]}
-            highlighted={snapshot.instance === focusInstance}
-            onFix={(fix) => setup.fix(snapshot.instance, fix)}
-            onCancelInstall={() => setup.cancelInstall(snapshot.instance)}
+            highlighted={snapshot.instance === focused}
           />
         </li>
       ))}
@@ -74,34 +72,35 @@ function RowList({
  */
 export function AgentsSection({
   setup,
+  snapshots,
   locked,
   focusInstance,
   showContinue,
   onContinue,
 }: AgentsSectionProps) {
   const t = useTranslations("Onboarding.agents")
-  const snapshots = setup.snapshots
+  const focused = focusInstance && instanceKind(focusInstance)
   const groups = useMemo(() => groupReadiness(snapshots ?? []), [snapshots])
   const readyCount = (snapshots ?? []).filter(isReady).length
   const toSetUp = groups.featured.filter((s) =>
     SET_UP_ALL_AGENTS.includes(s.instance)
   )
   const needsSetUp = toSetUp.some((s) => !isReady(s) && s.fix !== undefined)
-  const focusInMore = groups.more.some((s) => s.instance === focusInstance)
+  const focusInMore = groups.more.some((s) => s.instance === focused)
   const [moreChoice, setMoreChoice] = useState<boolean | null>(null)
   const moreOpen = moreChoice ?? focusInMore
 
   // A deep link lands on its row once the rows are there.
   const focusedRef = useRef(false)
   useEffect(() => {
-    if (locked || !focusInstance || !snapshots || focusedRef.current) return
+    if (locked || !focused || !snapshots || focusedRef.current) return
     focusedRef.current = true
     requestAnimationFrame(() => {
       document
-        .getElementById(readinessRowId(focusInstance))
+        .getElementById(readinessRowId(focused))
         ?.scrollIntoView({ behavior: "smooth", block: "center" })
     })
-  }, [locked, focusInstance, snapshots])
+  }, [locked, focused, snapshots])
 
   const aside = setup.settingUpAll ? (
     <Button
@@ -132,7 +131,11 @@ export function AgentsSection({
         type="button"
         size="sm"
         disabled={!needsSetUp}
-        onClick={() => setup.setUpAll(toSetUp.map((s) => s.instance))}
+        onClick={() =>
+          setup.setUpAll(
+            toSetUp.filter((s) => !isReady(s)).map((s) => s.instance)
+          )
+        }
       >
         <Sparkles aria-hidden />
         {t("setUpAll")}
@@ -175,13 +178,13 @@ export function AgentsSection({
         <RowList
           snapshots={groups.featured}
           setup={setup}
-          focusInstance={focusInstance}
+          focused={focused}
           label={t("featuredLabel")}
         />
         <RowList
           snapshots={groups.detected}
           setup={setup}
-          focusInstance={focusInstance}
+          focused={focused}
           label={t("detectedLabel")}
         />
         {snapshots !== null && (
@@ -202,7 +205,7 @@ export function AgentsSection({
               <RowList
                 snapshots={groups.more}
                 setup={setup}
-                focusInstance={focusInstance}
+                focused={focused}
                 label={t("moreLabel")}
               />
               <Button

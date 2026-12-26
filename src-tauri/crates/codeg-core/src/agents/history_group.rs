@@ -14,14 +14,14 @@
 //! Groups are computed from the instance definitions as the resolver
 //! (`agents::resolver`) lays them out, never stored. Members:
 //!
-//! - presets of any kind (they run in the home they share);
+//! - the sources of any kind that run in another one's folder (`same_folder`);
 //! - a Codex shadow home and its base: the shadow's `sessions` (under its
 //!   own `CODEX_HOME`) is a link to the base's (`agents::shadow_home`), so
 //!   both name one directory;
 //! - a Pi instance sharing another's session dir
 //!   (`PI_CODING_AGENT_SESSION_DIR`, [`pi_session_dir`]).
 //!
-//! Claude has no shared-history mode: only its presets group.
+//! Claude has no shared-history mode: only sources of one folder group.
 //!
 //! The history scan reads each group's store once and gives each session to
 //! the first enabled member ([`owner_for_store`], §5 "History").
@@ -48,7 +48,7 @@ pub enum StoreLocation {
     /// One directory, literal.
     Dir(PathBuf),
     /// Wherever the kind keeps them: a kind with no home variable, whose
-    /// instances are all presets of its default one.
+    /// instances all run in its default folder.
     KindOwn,
     /// No one directory (kept under each workspace, or unlocatable): the
     /// instance shares its history with nobody.
@@ -209,8 +209,8 @@ pub fn members_of(groups: &[HistoryGroup], instance: &AgentInstanceId) -> Vec<Ag
         .unwrap_or_default()
 }
 
-/// Where `launch`'s native sessions are (the resolver's output, so a preset
-/// names its owner's home, a Pi sharer its owner's session dir):
+/// Where `launch`'s native sessions are (the resolver's output, so a source in
+/// another's folder names that home, a Pi sharer its owner's session dir):
 ///
 /// - Codex: `sessions` under its `CODEX_HOME`, never `CODEX_SQLITE_HOME`
 ///   (which moves only the databases); a shadow's is a link to its base's,
@@ -265,7 +265,7 @@ pub fn pi_session_dir(launch: &ResolvedLaunch) -> Option<&Path> {
 
 /// The live accounts that share `instance`'s history through it (§5
 /// "Deleting an instance"): every `share_history` row not deleted that names
-/// it, or whose target's home leads to it through presets and shares. While
+/// it, or whose target's home leads to it through shared folders and shares. While
 /// there are any, `instance` (a Codex shadow's base, a Pi session-dir owner)
 /// is not deleted. `rows` are the kind's added instances, deleted ones
 /// included.
@@ -275,9 +275,7 @@ pub fn sharers_of(
 ) -> Vec<AgentInstanceId> {
     let mut out = Vec::new();
     for row in rows {
-        if row.removed_at.is_some()
-            || parse_account_mode(&row.account_mode) != Some(AccountMode::ShareHistory)
-        {
+        if row.removed_at.is_some() || mode_of(row) != Some(AccountMode::ShareHistory) {
             continue;
         }
         let Ok(id) = row.id.parse::<AgentInstanceId>() else {
@@ -297,17 +295,15 @@ pub fn sharers_of(
     out
 }
 
-/// The live presets that run in `instance`'s home: every `preset` row not
-/// deleted whose chain of presets ends at it. `rows` as for [`sharers_of`].
-pub fn presets_on(
+/// The live sources that run in `instance`'s folder: every `same_folder` row
+/// not deleted whose chain of them ends at it. `rows` as for [`sharers_of`].
+pub fn in_folder_of(
     rows: &[agent_instance::Model],
     instance: &AgentInstanceId,
 ) -> Vec<AgentInstanceId> {
     let mut out = Vec::new();
     for row in rows {
-        if row.removed_at.is_some()
-            || parse_account_mode(&row.account_mode) != Some(AccountMode::Preset)
-        {
+        if row.removed_at.is_some() || mode_of(row) != Some(AccountMode::SameFolder) {
             continue;
         }
         let Ok(id) = row.id.parse::<AgentInstanceId>() else {
@@ -331,7 +327,7 @@ pub fn presets_on(
             current = rows
                 .iter()
                 .find(|row| row.id == key)
-                .filter(|row| parse_account_mode(&row.account_mode) == Some(AccountMode::Preset))
+                .filter(|row| mode_of(row) == Some(AccountMode::SameFolder))
                 .and_then(|row| target_of(row, id.kind()));
         }
     }
@@ -340,45 +336,28 @@ pub fn presets_on(
 
 /// The instance whose home is the base of the Codex shadow `shadow` (a live
 /// or deleted `share_history` row): its share target followed through
-/// presets and shares, the resolver's rule. `None` for any other row, or
-/// rows that lead nowhere.
+/// shared folders and shares, the resolver's rule. `None` for any other row,
+/// or rows that lead nowhere.
 pub fn shadow_base_owner(
     rows: &[agent_instance::Model],
     shadow: &AgentInstanceId,
 ) -> Option<AgentInstanceId> {
     let key = shadow.to_string();
     let row = rows.iter().find(|row| row.id == key)?;
-    if parse_account_mode(&row.account_mode) != Some(AccountMode::ShareHistory) {
+    if mode_of(row) != Some(AccountMode::ShareHistory) {
         return None;
     }
     let target = target_of(row, shadow.kind())?;
     home_owner(rows, &target, &mut vec![shadow.clone()])
 }
 
-/// Whether `owner`'s home is the base of a live Codex shadow group: some
-/// `share_history` row not deleted leads to it ([`shadow_base_owner`]).
-/// `rows` are the Codex added instances, deleted ones included. This, from
-/// the database, is what Codeg's config writer goes by
-/// (`codex_catalog_commit`), never anything in the files.
-pub fn is_codex_group_base(rows: &[agent_instance::Model], owner: &AgentInstanceId) -> bool {
-    if owner.kind() != AgentType::Codex {
-        return false;
-    }
-    rows.iter().any(|row| {
-        row.removed_at.is_none()
-            && row
-                .id
-                .parse::<AgentInstanceId>()
-                .ok()
-                .filter(|id| id.kind() == AgentType::Codex)
-                .and_then(|id| shadow_base_owner(rows, &id))
-                .as_ref()
-                == Some(owner)
-    })
+/// How `row` keeps its account; `None` for the kind's own settings.
+pub(crate) fn mode_of(row: &agent_instance::Model) -> Option<AccountMode> {
+    row.account_mode.as_deref().and_then(parse_account_mode)
 }
 
-/// The instance a preset or share row leads to; its kind's default one when
-/// it names none.
+/// The instance a `same_folder` or `share_history` row leads to; its kind's
+/// default one when it names none.
 fn target_of(row: &agent_instance::Model, kind: AgentType) -> Option<AgentInstanceId> {
     match row.share_with.as_deref() {
         None => Some(AgentInstanceId::default_for(kind)),
@@ -386,8 +365,8 @@ fn target_of(row: &agent_instance::Model, kind: AgentType) -> Option<AgentInstan
     }
 }
 
-/// The instance whose own home `id` runs in, followed through presets and
-/// shares (the resolver's rule); `None` when the rows lead nowhere.
+/// The instance whose own home `id` runs in, followed through shared folders
+/// and shares (the resolver's rule); `None` when the rows lead nowhere.
 fn home_owner(
     rows: &[agent_instance::Model],
     id: &AgentInstanceId,
@@ -402,9 +381,9 @@ fn home_owner(
     seen.push(id.clone());
     let key = id.to_string();
     let row = rows.iter().find(|row| row.id == key)?;
-    match parse_account_mode(&row.account_mode)? {
+    match mode_of(row)? {
         AccountMode::SeparateFolder => Some(id.clone()),
-        AccountMode::Preset | AccountMode::ShareHistory => {
+        AccountMode::SameFolder | AccountMode::ShareHistory => {
             let target = target_of(row, id.kind())?;
             home_owner(rows, &target, seen)
         }
@@ -506,7 +485,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use chrono::{DateTime, Utc};
-    use codeg_protocol::agent::CredentialBinding;
+    use codeg_protocol::agent::{CredentialBinding, SourceType};
 
     use super::*;
 
@@ -550,10 +529,18 @@ mod tests {
         agent_instance::Model {
             id: id.to_owned(),
             agent_type: parsed.kind().as_wire().into_owned(),
-            slug: parsed.slug().unwrap().to_owned(),
+            slug: parsed.slug().map(str::to_owned),
+            source_type: SourceType::Login.as_str().to_owned(),
             name: "Work".to_owned(),
             color: None,
-            account_mode: mode.to_owned(),
+            enabled: true,
+            pending: false,
+            sort_order: 0,
+            auto_use: true,
+            fallback_model: None,
+            last_started_at: None,
+            last_chosen_at: None,
+            account_mode: Some(mode.to_owned()),
             home_dir: None,
             share_with: share.map(str::to_owned),
             env_json: None,
@@ -561,12 +548,8 @@ mod tests {
             model_provider_id: None,
             model_provider_protocol: None,
             model_provider_model: None,
-            enabled: true,
-            use_as_backup: true,
-            backup_order: 1,
-            defaults_json: None,
-            favorite_models_json: None,
-            instance_pinned_default: false,
+            native_provider: None,
+            default_model: None,
             created_at: DateTime::<Utc>::UNIX_EPOCH,
             updated_at: DateTime::<Utc>::UNIX_EPOCH,
             removed_at: removed.then_some(DateTime::<Utc>::UNIX_EPOCH),
@@ -712,25 +695,17 @@ mod tests {
         let rows = [
             row("codex@shadow", "share_history", None, false),
             row("codex@solo", "separate_folder", None, false),
-            row("codex@solo-preset", "preset", Some("codex@solo"), false),
-            row("codex@on-preset", "share_history", Some("codex@solo-preset"), false),
+            row("codex@solo-key", "same_folder", Some("codex@solo"), false),
+            row("codex@on-key", "share_history", Some("codex@solo-key"), false),
             row("codex@second", "share_history", Some("codex@shadow"), false),
-            row("codex@lonely", "separate_folder", None, false),
-            row("codex@gone", "share_history", Some("codex@lonely"), true),
         ];
         assert_eq!(shadow_base_owner(&rows, &id("codex@shadow")), Some(id("codex")));
         assert_eq!(shadow_base_owner(&rows, &id("codex@second")), Some(id("codex")));
         assert_eq!(
-            shadow_base_owner(&rows, &id("codex@on-preset")),
+            shadow_base_owner(&rows, &id("codex@on-key")),
             Some(id("codex@solo"))
         );
         assert_eq!(shadow_base_owner(&rows, &id("codex@solo")), None);
-        assert!(is_codex_group_base(&rows, &id("codex")));
-        assert!(is_codex_group_base(&rows, &id("codex@solo")));
-        // Only a deleted shadow leads there; a preset isn't a base.
-        assert!(!is_codex_group_base(&rows, &id("codex@lonely")));
-        assert!(!is_codex_group_base(&rows, &id("codex@solo-preset")));
-        assert!(!is_codex_group_base(&rows, &id("pi")));
     }
 
     /// The Pi share env (the resolver's, `a_pi_account_sharing_sessions_keeps_its_own_agent_dir`):
@@ -791,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_groups_its_presets_by_config_dir() {
+    fn claude_groups_by_config_dir() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join(".claude");
         let default = launch("claude_code", &[("CLAUDE_CONFIG_DIR", &home)], &[]);
@@ -810,8 +785,8 @@ mod tests {
         let rows = [
             row("codex@shadow", "share_history", None, false),
             row("codex@solo", "separate_folder", None, false),
-            row("codex@solo-preset", "preset", Some("codex@solo"), false),
-            row("codex@on-preset", "share_history", Some("codex@solo-preset"), false),
+            row("codex@solo-key", "same_folder", Some("codex@solo"), false),
+            row("codex@on-key", "share_history", Some("codex@solo-key"), false),
             row("codex@second", "share_history", Some("codex@shadow"), false),
             row("codex@gone", "share_history", Some("codex@solo"), true),
         ];
@@ -819,13 +794,13 @@ mod tests {
             sharers_of(&rows, &id("codex")),
             [id("codex@shadow"), id("codex@second")]
         );
-        assert_eq!(sharers_of(&rows, &id("codex@solo")), [id("codex@on-preset")]);
-        // A shadow named by another shadow can't go first either, nor a
-        // preset a share names.
+        assert_eq!(sharers_of(&rows, &id("codex@solo")), [id("codex@on-key")]);
+        // A shadow named by another shadow can't go first either, nor one in
+        // another's folder a share names.
         assert_eq!(sharers_of(&rows, &id("codex@shadow")), [id("codex@second")]);
         assert_eq!(
-            sharers_of(&rows, &id("codex@solo-preset")),
-            [id("codex@on-preset")]
+            sharers_of(&rows, &id("codex@solo-key")),
+            [id("codex@on-key")]
         );
         assert!(sharers_of(&rows, &id("codex@second")).is_empty());
 
@@ -838,23 +813,23 @@ mod tests {
     }
 
     #[test]
-    fn presets_on_follow_preset_chains_only() {
+    fn in_folder_of_follows_shared_folders_only() {
         let rows = [
             row("codex@solo", "separate_folder", None, false),
-            row("codex@first", "preset", Some("codex@solo"), false),
-            row("codex@chained", "preset", Some("codex@first"), false),
-            row("codex@gone", "preset", Some("codex@solo"), true),
+            row("codex@first", "same_folder", Some("codex@solo"), false),
+            row("codex@chained", "same_folder", Some("codex@first"), false),
+            row("codex@gone", "same_folder", Some("codex@solo"), true),
             row("codex@shadow", "share_history", Some("codex@solo"), false),
-            row("codex@on-default", "preset", None, false),
+            row("codex@on-default", "same_folder", None, false),
         ];
         assert_eq!(
-            presets_on(&rows, &id("codex@solo")),
+            in_folder_of(&rows, &id("codex@solo")),
             [id("codex@first"), id("codex@chained")]
         );
-        assert_eq!(presets_on(&rows, &id("codex@first")), [id("codex@chained")]);
-        // A share isn't a preset; one on the default leads only there.
-        assert!(presets_on(&rows, &id("codex@shadow")).is_empty());
-        assert_eq!(presets_on(&rows, &id("codex")), [id("codex@on-default")]);
+        assert_eq!(in_folder_of(&rows, &id("codex@first")), [id("codex@chained")]);
+        // A share has a folder of its own; one on the default leads only there.
+        assert!(in_folder_of(&rows, &id("codex@shadow")).is_empty());
+        assert_eq!(in_folder_of(&rows, &id("codex")), [id("codex@on-default")]);
     }
 
     #[test]

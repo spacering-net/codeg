@@ -68,7 +68,7 @@ export function selectOpenRequests(
   return requests && requests.length > 0 ? requests : EMPTY_REQUESTS
 }
 
-/** The session state the transcript carries (relay, retry, …), or null. */
+/** The session state the transcript carries (retry, title, …), or null. */
 export function selectSessionView(
   state: ConversationRuntimeState,
   conversationId: number

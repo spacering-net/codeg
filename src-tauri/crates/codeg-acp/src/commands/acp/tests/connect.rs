@@ -380,13 +380,29 @@ async fn find_connection_for_conversation_core_holds_to_the_conversations_accoun
     .is_none());
 }
 
-/// An options probe runs as the account the caller names, the kind's default
-/// without one, and never as another kind's.
-#[test]
-fn an_options_probe_runs_as_the_account_named() {
+/// An options probe runs on the source the caller names, never on another
+/// kind's; without one on what a session there would start on.
+#[tokio::test]
+async fn an_options_probe_runs_where_a_session_would() {
+    use crate::sources::testing;
+
     let id = |raw: &str| -> codeg_protocol::agent::AgentInstanceId { raw.parse().unwrap() };
-    let probed = |instance| probed_instance(AgentType::Codex, instance);
-    assert_eq!(probed(None).unwrap(), id("codex"));
-    assert_eq!(probed(Some(id("codex@work"))).unwrap(), id("codex@work"));
-    assert!(probed(Some(id("pi@work"))).is_err());
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    let dir = tempfile::tempdir().unwrap();
+    let probed = |instance, new_session| {
+        probed_instance(&db, dir.path(), AgentType::Codex, instance, None, new_session)
+    };
+    assert_eq!(probed(Some(id("codex@x")), true).await.unwrap(), id("codex@x"));
+    assert!(probed(Some(id("pi@x")), true).await.is_err());
+    let none = probed(None, false).await.unwrap_err().to_string();
+    assert!(none.contains("has no connection yet"), "{none}");
+
+    let work = testing::add(&db, AgentType::Codex, "work").await;
+    let spare = testing::add(&db, AgentType::Codex, "spare").await;
+    assert_eq!(probed(None, true).await.unwrap(), work);
+    testing::turn_off(&db, &work).await;
+    assert_eq!(probed(None, true).await.unwrap(), spare);
+    // Used up is no reason not to say what it offers.
+    testing::take_down(&db, dir.path(), &spare).await;
+    assert_eq!(probed(None, false).await.unwrap(), spare);
 }

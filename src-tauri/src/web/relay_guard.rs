@@ -6,7 +6,8 @@
 //! further devices or approve pairings, change the relays or the SpaceRing
 //! account this computer is registered with, or read or change the other ways
 //! in (the direct-access token, command-line access) — any of which would let
-//! it keep a way in after the person at this computer removes it.
+//! it keep a way in after the person at this computer removes it. Nor does it
+//! read a stored key, which would be of use without this computer.
 //!
 //! The one sanctioned exception: the Codeg app may add direct access for
 //! itself (`POST /api/native/direct-route`, `web::handlers::native_routes`),
@@ -81,6 +82,8 @@ pub const RELAY_FORBIDDEN_ROUTES: &[&str] = &[
     // Command-line access: turning it on opens a loopback listener and
     // publishes a token for it; its status names where that token is.
     "/api/cli_access_*",
+    // A model provider's key as it is stored. Every other answer masks keys.
+    "/api/model_provider_reveal_key",
 ];
 
 /// Paths a [`RELAY_FORBIDDEN_ROUTES`] prefix would match that are allowed
@@ -204,6 +207,7 @@ mod tests {
         assert!(is_relay_forbidden("/api/update_web_service_config"));
         assert!(is_relay_forbidden("/api/web_service_online_clients"));
         assert!(is_relay_forbidden("/api/cli_access_set_enabled"));
+        assert!(is_relay_forbidden("/api/model_provider_reveal_key"));
         for name in [
             "direct_devices_list",
             "direct_devices_register",
@@ -245,6 +249,9 @@ mod tests {
             "/api/acp_prompt",
             "/api/upload_attachment",
             "/api/cli_run_start",
+            "/api/list_model_providers",
+            "/api/model_provider_test",
+            "/api/model_provider_delete_impact",
             // Web Push is a relayed device's own business: only a tunnel
             // carries the device id it needs.
             "/api/push_get_status",
@@ -325,11 +332,12 @@ mod tests {
     /// manage agents and read conversations, not who may reach this computer
     /// (DESIGN §8A "Phone and relay").
     const REACHABLE_ROUTE_MODULES: &[&str] = &[
-        "agent_instances",
+        "sources",
         "agent_readiness",
         "agent_auth",
         "agent_trust",
-        "conversation_move",
+        "conversation_source",
+        "conversation_stop",
         "history_transcript",
         "onboarding",
         "transcript",
@@ -405,9 +413,9 @@ mod tests {
             routes.extend(routes_of_module(module));
         }
         for expected in [
-            "/api/agent_instances_create",
+            "/api/source_add_login",
             "/api/agent_readiness_run_update",
-            "/api/agent_auth_start",
+            "/api/agent_auth_sign_out",
             "/api/agent_trust_revoke",
             "/api/conversation_history_transcript",
             "/api/onboarding_state",
@@ -497,6 +505,7 @@ mod tests {
             "/api/get_web_server_status",
             "/api/get_web_service_config",
             "/api/cli_access_status",
+            "/api/model_provider_reveal_key",
             "/api/web_service_online_clients",
             "/api/direct_devices_list",
             "/api/direct_devices_register",

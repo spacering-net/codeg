@@ -55,6 +55,7 @@ use crate::acp::chat_authoring::{AuthoringContext, AuthoringOutcome, ChatAuthori
 use crate::acp::result_tool::ResultToolAccess;
 use crate::acp::session_info::{SessionInfo, SessionInfoAccess};
 use crate::acp::work_task_tools::{TaskReportAck, WorkTaskToolAccess};
+use crate::models::AgentPick;
 use serde_json::Value;
 
 /// Hard ceiling on a *positive* `get_delegation_status` long-poll, so a single
@@ -1538,25 +1539,30 @@ impl DelegationListener {
                 );
             }
         };
-        // A target runs on an agent instance: an agent target names it
-        // (`kind` or `kind@slug`), an assistant's is the one its work runs
-        // on. The broker refuses one that cannot run before it spawns
-        // anything.
-        let (instance, assistant) = match &asked {
-            DelegationTarget::Agent(instance) => (instance.clone(), None),
+        // An agent target names the agent (`kind`), which leaves its source
+        // open, or one source of it (`kind@slug`); an assistant runs on what
+        // its work is set to. The broker refuses a source that cannot run
+        // before it spawns anything.
+        let (pick, assistant) = match &asked {
+            DelegationTarget::Agent(id) => {
+                let named = Some(id.clone()).filter(|id| !id.is_default());
+                (AgentPick::new(id.kind(), named), None)
+            }
             DelegationTarget::Bot(uid) => match self.broker.resolve_bot(uid).await {
-                Some((instance, assistant)) => (instance, Some(assistant)),
+                Some((pick, assistant)) => (pick, Some(assistant)),
                 None => return self.assistant_not_found(uid).await,
             },
             DelegationTarget::Assistant(id) => {
                 match self.broker.resolve_legacy_assistant(*id).await {
-                    Some((instance, assistant)) => (instance, Some(assistant)),
+                    Some((pick, assistant)) => (pick, Some(assistant)),
                     None => return self.assistant_not_found(&id.to_string()).await,
                 }
             }
         };
-        let agent_type = instance.kind();
-        let agent_instance = (!instance.is_default()).then_some(instance);
+        let AgentPick {
+            agent: agent_type,
+            fixed: agent_instance,
+        } = pick;
         let task = match req.input.get("task").and_then(|v| v.as_str()) {
             Some(s) if !s.trim().is_empty() => s.to_string(),
             _ => {

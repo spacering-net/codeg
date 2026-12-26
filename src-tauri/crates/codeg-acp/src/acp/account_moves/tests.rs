@@ -1,71 +1,103 @@
-//! Account moves on hosted connections (task E1): the engine, the relay, the
-//! manager and the shell as they are, on FakeDriver, between accounts that
-//! exist only here.
+//! Changes of source on live connections: the engine, the switch, the stops,
+//! the manager and the shell as they are, between sources whose launches exist
+//! only here. The agents are FakeDrivers, or over ACP the scripted processes of
+//! [`acp`]. What is looked at before a message is in [`before`], what clients
+//! ask for in [`commands`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::atomic::AtomicUsize;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use codeg_protocol::agent::{
-    AccountMode, ConfigOption, LimitHit, LimitKind, LimitScope, OptionApply, OptionCategory,
-    OptionKind, ProviderBinding, StopReason, TurnId, TurnSummary, ValueSource,
+    AccountMode, BackgroundTaskKind, Carried, ConfigOption, CredentialBinding, LimitHit,
+    LimitKind, LimitScope, MoveReason, OptionApply, OptionCategory, OptionKind, OutReason,
+    PickReason, ProviderBinding, SourcePolicy, StopReason, TurnId, TurnSummary, UserBlock,
+    UserMessageSource, ValueSource, WhenOut,
 };
 use sea_orm::{ActiveModelTrait, ColumnTrait, IntoActiveModel, QueryFilter, QueryOrder, Set};
-use tokio::sync::Semaphore;
 
 use super::*;
-use crate::acp::ext_launch::LaunchPurpose;
 use crate::acp::prompt_admission::PromptSource;
 use crate::db::entities::conversation_instance_move;
-use crate::db::service::agent_instance_service::{self, NewInstance};
+use crate::db::service::agent_instance_service::{InstancePatch, NewInstance};
+use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
+use crate::db::service::conversation_source_service::NextSource;
 use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
 use crate::driver::fake::{FakeCall, FakeCommand, FakeDriver, FakeStep};
 use crate::driver::shell::testing::{eventually, every_capability, launch, FakeFactory};
 use crate::driver::{DriverError, TurnEnd};
 use crate::drivers::codex::pool::{CodexPool, PoolConfig};
-use crate::limit_relay::testing::{calm, default_instance, instance, model_choice, text, MODEL};
-use crate::limit_relay::CONTINUATION_MESSAGE;
+use crate::sources::stops::{LiveStops, Stops, CONTINUATION_MESSAGE};
+use crate::sources::switch::{self, SwitchError, SwitchRequest, Switched};
+use crate::sources::testing as sources;
+
+mod acp;
+mod before;
+mod commands;
 
 const SESSION: &str = "5d0f4c1e-0000-4000-8000-0000000000a1";
-const OTHER_SESSION: &str = "5d0f4c1e-0000-4000-8000-0000000000a2";
-/// The native session a move opens afresh.
+/// The native session a move opens afresh, and one opened after that.
 const FRESH: &str = "5d0f4c1e-0000-4000-8000-0000000000f1";
-/// What the second account calls the model.
-const WORK_MODEL: &str = "opus-at-work";
+const FRESH_AGAIN: &str = "5d0f4c1e-0000-4000-8000-0000000000f2";
+/// The model, what the first source calls it, and what every other one does.
+const MODEL: &str = "claude-opus-5-5-20261101";
+const OPUS: &str = "opus";
+const OPUS_THERE: &str = "opus-at-work";
+/// Another model of theirs.
+const SMALL: &str = "small";
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+fn text(text: &str) -> Vec<PromptInputBlock> {
+    vec![PromptInputBlock::Text {
+        text: text.to_owned(),
+    }]
 }
 
-fn work() -> AgentInstanceId {
-    instance("work")
+/// Long enough for whatever would still happen.
+async fn calm() {
+    tokio::time::sleep(Duration::from_millis(60)).await;
 }
 
-/// The accounts: how each launches and the models it offers.
+/// The variable that names the folder of an agent hosted natively here.
+fn home_var(kind: AgentType) -> Option<&'static str> {
+    match kind {
+        AgentType::ClaudeCode => Some("CLAUDE_CONFIG_DIR"),
+        AgentType::Codex => Some("CODEX_HOME"),
+        _ => None,
+    }
+}
+
+/// The sources: how each launches, where it leads and what it offers.
 struct FakeAccounts {
     launches: Mutex<HashMap<AgentInstanceId, ResolvedLaunch>>,
-    /// One permit lets one account say what it offers.
-    asking: Semaphore,
-    asked: AtomicUsize,
+    /// Where one leads that isn't here can't be told.
+    routes: Mutex<HashMap<AgentInstanceId, LastRoute>>,
+    offers: Vec<ConfigChoice>,
 }
 
 impl FakeAccounts {
-    fn of(&self, instance: &AgentInstanceId) -> ResolvedLaunch {
-        lock(&self.launches)[instance].clone()
+    fn add(&self, on: &AgentInstanceId) {
+        let mut resolved = launch();
+        // What is known of an account is kept by its credential, for the whole
+        // process.
+        let own = uuid::Uuid::new_v4();
+        resolved.credential_binding = CredentialBinding::new(format!("moves:{own}"));
+        resolved.instance = on.clone();
+        lock(&self.launches).insert(on.clone(), resolved);
     }
 
-    fn change(&self, instance: &AgentInstanceId, change: impl FnOnce(&mut ResolvedLaunch)) {
-        change(lock(&self.launches).get_mut(instance).unwrap());
+    fn all(&self) -> Vec<AgentInstanceId> {
+        lock(&self.launches).keys().cloned().collect()
     }
 
-    /// Accounts don't say what they offer until [`Self::answer`].
-    fn hold(&self) {
-        self.asking.forget_permits(self.asking.available_permits());
+    fn of(&self, on: &AgentInstanceId) -> ResolvedLaunch {
+        lock(&self.launches)[on].clone()
     }
 
-    fn answer(&self) {
-        self.asking.add_permits(1);
+    fn change(&self, on: &AgentInstanceId, change: impl FnOnce(&mut ResolvedLaunch)) {
+        change(lock(&self.launches).get_mut(on).unwrap());
+    }
+
+    fn leads_to(&self, on: &AgentInstanceId, route: LastRoute) {
+        lock(&self.routes).insert(on.clone(), route);
     }
 }
 
@@ -83,28 +115,31 @@ impl Accounts for FakeAccounts {
         Ok(self.of(instance))
     }
 
-    fn readiness(&self, _instance: &AgentInstanceId) -> (AccountState, Option<String>) {
-        (AccountState::Ready, None)
+    fn readiness(&self, _instance: &AgentInstanceId) -> (Standing, Option<String>) {
+        (Standing::Ready, None)
+    }
+
+    async fn route(&self, instance: &AgentInstanceId) -> Option<LastRoute> {
+        lock(&self.routes).get(instance).cloned()
     }
 
     async fn ask_models(&self, _instance: &AgentInstanceId) -> Vec<ConfigChoice> {
-        self.asked.fetch_add(1, Ordering::SeqCst);
-        self.asking.acquire().await.unwrap().forget();
-        let value = WORK_MODEL.to_owned();
-        vec![ConfigChoice {
-            value,
-            ..model_choice(Some(MODEL))
-        }]
+        self.offers.clone()
     }
 }
 
-/// A manager whose conversations move between Claude's default account and
-/// `work`. Both keep their sessions in one folder until [`Rig::set_apart`].
+/// A manager whose conversations move between an agent's own settings and other
+/// sources of it, `work` first. They keep their sessions in one folder until
+/// [`Rig::set_apart`].
 struct Rig {
+    kind: AgentType,
     manager: ConnectionManager,
     db: AppDatabase,
     folder: i32,
+    /// What runs an agent that is hosted natively.
     factory: Arc<FakeFactory>,
+    /// What runs the other agents.
+    agents: Arc<acp::Agents>,
     accounts: Arc<FakeAccounts>,
     moves: Arc<AccountMoves>,
     home: tempfile::TempDir,
@@ -112,31 +147,31 @@ struct Rig {
 
 struct Live {
     connection_id: String,
-    hosted: Arc<Hosted>,
+    host: Arc<SessionHost>,
 }
 
 impl Live {
     /// `count` turns are over, and none runs.
     async fn settled(&self, count: u64) {
         eventually("the turn settles", || {
-            let status = self.hosted.shell().turn_status();
+            let status = self.host.shell().turn_status();
             status.completed == count && status.open.is_none()
         })
         .await;
     }
 
     async fn settled_move(&self) {
-        eventually("the move is settled", || !self.hosted.is_moving()).await;
+        eventually("the move is settled", || !self.host.is_moving()).await;
     }
 
     fn turns(&self) -> Vec<TurnSummary> {
-        self.hosted
+        self.host
             .shell()
             .read_transcript(|transcript| transcript.turns().cloned().collect())
     }
 
     fn items(&self) -> Vec<Item> {
-        self.hosted.shell().read_transcript(|transcript| {
+        self.host.shell().read_transcript(|transcript| {
             transcript
                 .items()
                 .filter(|item| item.status != ItemStatus::Retracted)
@@ -145,39 +180,62 @@ impl Live {
         })
     }
 
-    /// The accounts of every divider shown.
-    fn dividers(&self) -> Vec<(AgentInstanceId, AgentInstanceId)> {
+    /// Every divider shown: from where, to where, and why.
+    fn dividers(&self) -> Vec<(AgentInstanceId, AgentInstanceId, MoveReason)> {
         self.items()
             .into_iter()
             .filter_map(|item| match item.body {
                 ItemBody::SegmentBoundary {
                     from_instance,
                     to_instance,
+                    reason,
                     ..
-                } => Some((from_instance, to_instance)),
+                } => Some((from_instance, to_instance, reason)),
                 _ => None,
             })
             .collect()
     }
 
-    /// The params of every notice `code`.
-    fn notices(&self, code: NoticeCode) -> Vec<BTreeMap<String, String>> {
+    /// The messages of the user's shown.
+    fn messages(&self) -> Vec<String> {
+        self.items()
+            .into_iter()
+            .filter_map(|item| match item.body {
+                ItemBody::UserMessage { content, .. } => Some(content),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|block| match block {
+                UserBlock::Text { text } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Where it was said that the conversation didn't go.
+    fn told_stays(&self) -> Vec<String> {
         self.items()
             .into_iter()
             .filter_map(|item| match item.body {
                 ItemBody::Notice {
-                    code: Some(told),
+                    code: Some(NoticeCode::NotSwitched),
                     params,
                     ..
-                } if told == code => Some(params),
+                } => params.get("to").cloned(),
                 _ => None,
             })
             .collect()
     }
 }
 
-fn session_file(home: &Path, session: &str) -> PathBuf {
-    home.join(format!("projects/-work-demo/{session}.jsonl"))
+/// The file of `session` in a folder of `kind`'s.
+fn session_file(kind: AgentType, home: &Path, session: &str) -> PathBuf {
+    home.join(match kind {
+        AgentType::Codex => {
+            format!("sessions/2026/12/20/rollout-2026-12-20T09-00-00-{session}.jsonl")
+        }
+        _ => format!("projects/-work-demo/{session}.jsonl"),
+    })
 }
 
 fn write(path: &Path, text: &str) {
@@ -185,17 +243,38 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// A session file that holds one message of the user's.
-fn write_session(home: &Path, session: &str, message: &str) {
-    let line = serde_json::json!({
-        "type": "user",
-        "sessionId": session,
-        "version": "2.1.0",
-        "message": {"role": "user", "content": message}
-    });
-    write(&session_file(home, session), &format!("{line}\n"));
+/// A saved session that holds `message` of the user's, or nothing said yet.
+fn saved_session(kind: AgentType, session: &str, message: Option<&str>) -> String {
+    let at = "2026-12-20T09:00:00.000Z";
+    let mut lines = Vec::new();
+    if kind == AgentType::Codex {
+        let meta = serde_json::json!({
+            "id": session, "timestamp": at, "cwd": "/work/demo", "model_provider": "openai"
+        });
+        lines.push(serde_json::json!({
+            "timestamp": at, "type": "session_meta", "payload": meta
+        }));
+        lines.extend(message.map(|message| {
+            let said = serde_json::json!({"type": "user_message", "message": message});
+            serde_json::json!({"timestamp": at, "type": "event_msg", "payload": said})
+        }));
+    } else {
+        lines.push(match message {
+            Some(message) => serde_json::json!({
+                "type": "user",
+                "sessionId": session,
+                "version": "2.1.0",
+                "message": {"role": "user", "content": message}
+            }),
+            None => serde_json::json!({
+                "type": "mode", "sessionId": session, "version": "2.1.0"
+            }),
+        });
+    }
+    lines.iter().map(|line| format!("{line}\n")).collect()
 }
 
+/// The model a FakeDriver runs on, and what else it has.
 fn model_config() -> ConfigOption {
     ConfigOption {
         id: "model".to_owned(),
@@ -203,8 +282,8 @@ fn model_config() -> ConfigOption {
         description: None,
         category: OptionCategory::Model,
         kind: OptionKind::Select {
-            value: Some("opus".to_owned()),
-            choices: vec![model_choice(Some(MODEL))],
+            value: Some(OPUS.to_owned()),
+            choices: vec![choice(OPUS, Some(MODEL), Some(200_000))],
         },
         apply: OptionApply::Live,
         recommended: None,
@@ -215,41 +294,56 @@ fn model_config() -> ConfigOption {
     }
 }
 
+fn choice(value: &str, model_id: Option<&str>, window: Option<u64>) -> ConfigChoice {
+    ConfigChoice {
+        value: value.to_owned(),
+        name: value.to_owned(),
+        description: None,
+        model_id: model_id.map(str::to_owned),
+        context_window: window,
+    }
+}
+
 impl Rig {
     async fn new() -> Self {
+        Self::of(AgentType::ClaudeCode).await
+    }
+
+    async fn of(kind: AgentType) -> Self {
         let home = tempfile::tempdir().unwrap();
         let db = fresh_in_memory_db().await;
         let folder = seed_folder(&db, &home.path().to_string_lossy()).await;
-        let new = NewInstance {
-            kind: AgentType::ClaudeCode,
-            slug: "work".to_owned(),
-            name: "Work".to_owned(),
-            color: None,
-            account_mode: AccountMode::SeparateFolder,
-            home_dir: None,
-            share_with: None,
-            env: Default::default(),
+        let listed = AgentDefaultInput {
+            agent_type: kind,
+            registry_id: kind.as_wire().into_owned(),
+            default_sort_order: 0,
         };
-        agent_instance_service::create(&db.conn, new).await.unwrap();
-        agent_instance_service::set_auto_switch_on_limit(&db.conn, true)
+        agent_setting_service::ensure_defaults(&db.conn, &[listed])
             .await
             .unwrap();
-
-        // The evidence of a limit is kept by credential for the whole process:
-        // each test has its own.
-        let run = uuid::Uuid::new_v4();
-        let mut launches = HashMap::new();
-        for on in [default_instance(), work()] {
-            let mut resolved = launch();
-            resolved.credential_binding =
-                CredentialBinding::from(format!("account-moves-test:{run}:{on}"));
-            resolved.instance = on.clone();
-            launches.insert(on, resolved);
-        }
+        // Whoever looks at the agent's own settings looks here.
+        let env = home_var(kind).map(|var| {
+            let dir = home.path().join("home").to_string_lossy().into_owned();
+            serde_json::json!({ var: dir }).to_string()
+        });
+        agent_setting_service::update_preferences(&db.conn, kind, true, env)
+            .await
+            .unwrap();
+        let offers = if home_var(kind).is_some() {
+            vec![
+                choice(OPUS_THERE, Some(MODEL), Some(200_000)),
+                choice(SMALL, Some("claude-small"), Some(200_000)),
+            ]
+        } else {
+            // All an ACP agent says of a model.
+            ["sonnet", OPUS, "haiku"]
+                .map(|model| choice(model, Some(model), None))
+                .to_vec()
+        };
         let accounts = Arc::new(FakeAccounts {
-            launches: Mutex::new(launches),
-            asking: Semaphore::new(1_000),
-            asked: AtomicUsize::new(0),
+            launches: Mutex::default(),
+            routes: Mutex::default(),
+            offers,
         });
         let manager = ConnectionManager::new();
         let factory = FakeFactory::new(every_capability());
@@ -263,81 +357,206 @@ impl Rig {
             seam,
         );
         let rig = Self {
+            kind,
             manager,
             db,
             folder,
             factory,
+            agents: Arc::default(),
             accounts,
             moves,
             home,
         };
-        rig.keep_sessions_in(&default_instance(), "claude");
-        rig.keep_sessions_in(&work(), "claude");
+        rig.accounts.add(&rig.here());
+        rig.keep_sessions_in(&rig.here(), "home");
+        if home_var(kind).is_some() {
+            rig.add("work").await;
+        } else {
+            let login = NewInstance {
+                account_mode: AccountMode::SameFolder,
+                ..NewInstance::login(kind, "work")
+            };
+            agent_instance_service::create(&rig.db.conn, login)
+                .await
+                .unwrap();
+            rig.accounts.add(&rig.there());
+        }
         rig
+    }
+
+    /// Another source, last in the list, whose sessions are where the others'
+    /// are.
+    async fn add(&self, slug: &str) -> AgentInstanceId {
+        let id = sources::add(&self.db, self.kind, slug).await;
+        self.accounts.add(&id);
+        self.keep_sessions_in(&id, "home");
+        id
+    }
+
+    /// The agent's own settings.
+    fn here(&self) -> AgentInstanceId {
+        AgentInstanceId::default_for(self.kind)
+    }
+
+    /// `work`.
+    fn there(&self) -> AgentInstanceId {
+        AgentInstanceId::new(self.kind, "work").unwrap()
     }
 
     fn dir(&self, name: &str) -> PathBuf {
         self.home.path().join(name)
     }
 
-    fn keep_sessions_in(&self, instance: &AgentInstanceId, name: &str) {
+    fn data_dir(&self) -> PathBuf {
+        self.dir("data")
+    }
+
+    fn keep_sessions_in(&self, on: &AgentInstanceId, name: &str) {
+        let Some(var) = home_var(self.kind) else {
+            return;
+        };
         let dir = self.dir(name);
-        self.accounts.change(instance, |launch| {
-            let var = "CLAUDE_CONFIG_DIR".to_owned();
-            launch
-                .env_set
-                .insert(var.clone(), dir.to_string_lossy().into_owned());
-            launch.home.insert(var, dir);
+        self.accounts.change(on, |launch| {
+            let value = dir.to_string_lossy().into_owned();
+            launch.env_set.insert(var.to_owned(), value);
+            launch.home.insert(var.to_owned(), dir);
         });
     }
 
     /// `work` keeps its sessions in a folder of its own from now on, where
     /// another file is in the way of `session`: moving there starts fresh.
     fn set_apart(&self, session: &str) {
-        self.keep_sessions_in(&work(), "claude-work");
-        write_session(&self.dir("claude"), session, "fix the build");
+        self.keep_sessions_in(&self.there(), "home-work");
+        self.save_in("home", session, Some("fix the build"));
         write(
-            &session_file(&self.dir("claude-work"), session),
+            &session_file(self.kind, &self.dir("home-work"), session),
             "somebody else's\n",
         );
     }
 
-    /// A conversation on the default account, its native session open.
-    async fn open(&self, session: &str) -> (Live, i32) {
-        let id = seed_conversation(&self.db, self.folder, AgentType::ClaudeCode).await;
-        let mut row = self.row(id).await.into_active_model();
-        row.external_id = Set(Some(session.to_owned()));
-        row.update(&self.db.conn).await.unwrap();
-        (self.connect(Some(session), Some(id)).await, id)
+    /// `session` is saved in the folder `name`.
+    fn save_in(&self, name: &str, session: &str, message: Option<&str>) {
+        write(
+            &session_file(self.kind, &self.dir(name), session),
+            &saved_session(self.kind, session, message),
+        );
     }
 
-    async fn connect(&self, session: Option<&str>, conversation_id: Option<i32>) -> Live {
+    /// What is done when a source stops working, and once it is back.
+    async fn policy(&self, policy: SourcePolicy) {
+        agent_instance_service::set_policy(&self.db.conn, self.kind, &policy)
+            .await
+            .unwrap();
+    }
+
+    async fn switches_by_itself(&self) {
+        self.policy(SourcePolicy {
+            when_out: WhenOut::SwitchInOrder,
+            ..SourcePolicy::default()
+        })
+        .await;
+    }
+
+    /// "Use automatically" is off for `on`.
+    async fn by_hand_only(&self, on: &AgentInstanceId) {
+        let by_hand_only = InstancePatch {
+            auto_use: Some(false),
+            ..InstancePatch::default()
+        };
+        agent_instance_service::update(&self.db.conn, on, by_hand_only)
+            .await
+            .unwrap();
+    }
+
+    /// A conversation on the agent's own settings, its session open.
+    async fn open(&self, session: &str) -> (Live, i32) {
+        self.open_for(&self.here(), session).await
+    }
+
+    /// A conversation on `on`, its session open.
+    async fn open_for(&self, on: &AgentInstanceId, session: &str) -> (Live, i32) {
+        let id = self.saved(on, session).await;
+        (self.connect(on, Some(session), Some(id)).await, id)
+    }
+
+    /// A conversation on `on` that nobody has open.
+    async fn saved(&self, on: &AgentInstanceId, session: &str) -> i32 {
+        let id = seed_conversation(&self.db, self.folder, self.kind).await;
+        let mut row = self.row(id).await.into_active_model();
+        row.external_id = Set(Some(session.to_owned()));
+        row.agent_instance = Set((!on.is_default()).then(|| on.to_string()));
+        row.update(&self.db.conn).await.unwrap();
+        let file = session_file(self.kind, &self.dir("home"), session);
+        if home_var(self.kind).is_some() && !file.exists() {
+            self.save_in("home", session, None);
+        }
+        id
+    }
+
+    /// A connection whose session is open.
+    async fn connect(
+        &self,
+        on: &AgentInstanceId,
+        session: Option<&str>,
+        conversation_id: Option<i32>,
+    ) -> Live {
+        let live = self.start(on, session, conversation_id).await;
+        eventually("the session is open", || live.host.is_open()).await;
+        live
+    }
+
+    async fn start(
+        &self,
+        on: &AgentInstanceId,
+        session: Option<&str>,
+        conversation_id: Option<i32>,
+    ) -> Live {
+        let mut seed = SpawnSeed {
+            conversation_id,
+            ..SpawnSeed::default()
+        };
+        if home_var(self.kind).is_some() {
+            seed.driver = Some(self.factory.clone());
+        } else {
+            seed.scripted = Some(self.agents.scripted());
+        }
         let outcome = self
             .manager
             .spawn_agent_seeded(
                 LaunchPurpose::Session,
-                default_instance(),
+                on.clone(),
                 Some(self.cwd()),
                 session.map(str::to_owned),
-                self.accounts.of(&default_instance()),
+                self.accounts.of(on),
                 "main".to_owned(),
                 EventEmitter::Noop,
                 Some("plan".to_owned()),
-                BTreeMap::from([("model".to_owned(), "opus".to_owned())]),
-                crate::acp::connection::SpawnSeed {
-                    driver: Some(self.factory.clone()),
-                    conversation_id,
-                    ..Default::default()
-                },
+                BTreeMap::from([(MODEL_OPTION.to_owned(), OPUS.to_owned())]),
+                seed,
             )
             .await
             .expect("the connection starts");
-        let hosted = hosted::of(&outcome.connection_id).expect("a driver hosts it");
-        eventually("the session is open", || hosted.is_open()).await;
+        let host = session_host::of(&outcome.connection_id).expect("it is live");
         Live {
             connection_id: outcome.connection_id,
-            hosted,
+            host,
         }
+    }
+
+    /// Look at the ends of the connection's turns, as `stops::attach` does in
+    /// the app.
+    fn watch(&self, live: &Live) {
+        let db = || AppDatabase {
+            conn: self.db.conn.clone(),
+        };
+        let runtime = LiveStops::new(
+            self.manager.clone_ref(),
+            db(),
+            self.data_dir(),
+            EventEmitter::Noop,
+        );
+        let stops = Stops::new(db(), self.data_dir(), EventEmitter::Noop, Arc::new(runtime));
+        stops.attach(&live.connection_id, live.host.shell().turns());
     }
 
     fn cwd(&self) -> String {
@@ -351,19 +570,25 @@ impl Rig {
             .expect("admitted");
     }
 
-    async fn move_by_hand(&self, conversation_id: i32) -> MoveOutcome {
-        let (conn, opts) = (&self.db.conn, MoveOpts::manual(false));
-        moves::continue_under(conn, &*self.moves, conversation_id, &work(), opts)
+    /// Switch the conversation by hand, between turns.
+    async fn switch(&self, id: i32, to: &AgentInstanceId) -> Switched {
+        self.try_switch(SwitchRequest::new(id, to.clone(), PickReason::ByHand))
             .await
-            .expect("it moves")
+            .expect("it switches")
+    }
+
+    async fn try_switch(&self, request: SwitchRequest) -> Result<Switched, SwitchError> {
+        switch::switch(&self.manager, request).await
     }
 
     async fn row(&self, id: i32) -> conversation::Model {
-        conversation::Entity::find_by_id(id)
-            .one(&self.db.conn)
-            .await
-            .unwrap()
-            .unwrap()
+        self.moves.row(id).await.unwrap()
+    }
+
+    /// Why the conversation is on the source it is on.
+    async fn reason(&self, id: i32) -> Option<PickReason> {
+        let row = conversation_source_service::get(&self.db.conn, id).await;
+        conversation_source_service::reason_of(&row.unwrap()?)
     }
 
     /// How each move of the conversation ended.
@@ -393,57 +618,39 @@ impl Rig {
     async fn agrees(&self, live: &Live, id: i32, on: &AgentInstanceId, session: &str) {
         let binding = self.accounts.of(on).credential_binding;
         let row = self.row(id).await;
-        let stored = stored_instance(&row.agent_type, row.agent_instance.as_deref());
-        assert_eq!(stored.as_ref(), Some(on), "the row");
+        assert_eq!(source_of(&row).as_ref(), Ok(on), "the row");
         assert_eq!(row.external_id.as_deref(), Some(session), "the row");
-        assert!(!live.hosted.is_moving());
-        let runs_on = live.hosted.launch();
+        assert!(!live.host.is_moving());
+        let runs_on = live.host.launch();
         assert_eq!(runs_on.instance, *on, "the connection");
         assert_eq!(runs_on.credential_binding, binding, "the connection");
-        let shown = live.hosted.shell().read_transcript(|transcript| {
+        let shown = live.host.shell().read_transcript(|transcript| {
             let session = transcript.session();
             (session.instance.clone(), session.credential_binding.clone())
         });
         assert_eq!(shown, (Some(on.clone()), Some(binding)), "the session view");
-        let holding = self.holding(on, session).await;
-        assert_eq!(holding.as_ref(), Some(&live.connection_id), "the manager");
-        let other = if on.is_default() {
-            work()
-        } else {
-            default_instance()
-        };
-        assert_eq!(self.holding(&other, session).await, None, "the manager");
-    }
-
-    fn hit(&self, on: &AgentInstanceId) -> LimitHit {
-        LimitHit {
-            kind: LimitKind::Window,
-            scope: LimitScope::Account,
-            window_id: Some("five_hour".to_owned()),
-            credential_binding: self.accounts.of(on).credential_binding,
-            provider: usage_limits::evidence::ANTHROPIC.to_owned(),
+        for held in self.accounts.all() {
+            let holding = self.holding(&held, session).await;
+            let expected = (held == *on).then_some(&live.connection_id);
+            assert_eq!(holding.as_ref(), expected, "the manager, for {held}");
         }
     }
 
     /// The failure of a turn that hit the limit of `on`.
     fn limit(&self, on: &AgentInstanceId) -> Failure {
+        let launch = self.accounts.of(on);
+        let hit = LimitHit {
+            kind: LimitKind::Window,
+            scope: LimitScope::Account,
+            window_id: Some("five_hour".to_owned()),
+            provider: evidence_provider(&launch, None, None),
+            credential_binding: launch.credential_binding,
+        };
         Failure {
             reset_at: Some(Utc::now() + chrono::Duration::days(2)),
-            limit: Some(self.hit(on)),
+            limit: Some(hit),
             ..Failure::new(FailureClass::UsageLimit, "the limit is reached")
         }
-    }
-
-    /// `on` is at its limit already.
-    fn exhaust(&self, on: &AgentInstanceId) {
-        usage_limits::record_hit(
-            &self.accounts.of(on).credential_binding,
-            usage_limits::evidence::ANTHROPIC,
-            self.hit(on),
-            Some(Utc::now() + chrono::Duration::days(2)),
-            None,
-            &EventEmitter::Noop,
-        );
     }
 }
 
@@ -478,20 +685,21 @@ async fn succeed(driver: &FakeDriver, turn: TurnRef) {
     driver.play(ended(turn, StopReason::EndTurn, None)).await;
 }
 
-fn item(id: &str, turn: Option<&TurnId>, body: ItemBody) -> FakeStep {
+fn item(id: &str, turn: Option<&TurnId>, status: ItemStatus, body: ItemBody) -> FakeStep {
     FakeStep::Emit(AgentEvent::ItemUpsert {
         item: Item {
             id: ItemId::new(id),
             turn_id: turn.cloned(),
             parent_id: None,
-            status: ItemStatus::Completed,
+            status,
             at: None,
             body,
         },
     })
 }
 
-fn said(id: &str, message: &str) -> FakeStep {
+/// A message of the user's.
+fn said(id: &str, turn: Option<&TurnId>, message: &str) -> FakeStep {
     let body = ItemBody::UserMessage {
         source: UserMessageSource::Prompt,
         content: vec![UserBlock::Text {
@@ -499,7 +707,7 @@ fn said(id: &str, message: &str) -> FakeStep {
         }],
         op_id: None,
     };
-    item(id, None, body)
+    item(id, turn, ItemStatus::Completed, body)
 }
 
 /// The native session `driver` resumed, and its options.
@@ -514,235 +722,77 @@ fn resumed(driver: &FakeDriver) -> Option<(String, Vec<(String, OptionValue)>)> 
     })
 }
 
-/// The segment of the session `driver` opened afresh.
-fn opened_segment(driver: &FakeDriver) -> Option<String> {
+/// The segment of the session `driver` opened afresh, and the messages of the
+/// conversation it was given.
+fn opened_afresh(driver: &FakeDriver) -> Option<(String, Vec<Item>)> {
     driver.commands().into_iter().find_map(|command| match command {
-        FakeCommand::NewSession(open) => Some(open.segment),
+        FakeCommand::NewSession(open) => Some((open.segment, open.history)),
         _ => None,
     })
 }
 
-// ── On a usage limit ────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn a_turn_goes_on_under_the_next_account_on_the_same_connection() {
-    let rig = Rig::new().await;
-    let (live, id) = rig.open(SESSION).await;
-    let first = rig.factory.driver(0).await;
-    first.push_outcome(DispatchOutcome::Rejected {
-        failure: rig.limit(&default_instance()),
-    });
-    rig.prompt(&live, "fix it").await;
-
-    let next = rig.factory.driver(1).await;
-    let again = prompted(&next).await;
-    let refused = prompted(&first).await;
-    // It was not consumed: the same message, as the turn's next attempt.
-    assert_eq!(again.input, refused.input);
-    assert_eq!(again.turn.turn_id, refused.turn.turn_id);
-    assert_eq!(again.turn.attempt, 2);
-    assert!(first.commands().contains(&FakeCommand::Close));
-    let (session, options) = resumed(&next).expect("resumed");
-    assert_eq!(session, SESSION);
-    let value = |value: &str| OptionValue::String(value.to_owned());
-    assert!(options.contains(&("mode".to_owned(), value("plan"))));
-    // Its own name for the same model.
-    assert!(options.contains(&("model".to_owned(), value(WORK_MODEL))));
-    rig.agrees(&live, id, &work(), SESSION).await;
-
-    succeed(&next, again.turn).await;
-    live.settled(1).await;
-    let turns = live.turns();
-    assert_eq!(turns.len(), 1, "one turn, whoever ran it");
-    assert_eq!(turns[0].stop_reason, Some(StopReason::EndTurn));
-    assert_eq!(turns[0].failure, None);
-    assert_eq!(live.dividers(), [(default_instance(), work())]);
-    assert_eq!(live.notices(NoticeCode::AccountSwitched).len(), 1);
-    assert_eq!(rig.moved(id).await, [MoveStatus::Committed]);
+/// The arguments that have Codex run on `provider`.
+fn on_provider(provider: &str) -> Vec<String> {
+    vec!["-c".to_owned(), format!("model_provider=\"{provider}\"")]
 }
 
-#[tokio::test]
-async fn a_turn_that_did_some_work_is_told_to_go_on() {
-    let rig = Rig::new().await;
-    let (live, id) = rig.open(SESSION).await;
-    let first = rig.factory.driver(0).await;
-    rig.prompt(&live, "fix it").await;
-    let turn = prompted(&first).await.turn;
-    let reply = ItemBody::AssistantText {
-        text: "On it.".to_owned(),
+fn value(value: &str) -> OptionValue {
+    OptionValue::String(value.to_owned())
+}
+
+/// The agent holds what the user said, and the shell knows its file: one it
+/// doesn't know reads as written by someone else.
+async fn is_watched(live: &Live) {
+    eventually("its file is watched", || {
+        live.host.shell().check_native_file() == Some(NativeFileCheck::Unchanged)
+    })
+    .await;
+}
+
+/// The agent of a connection's first session leaves something running. Returns
+/// its name.
+async fn works_beside(rig: &Rig, live: &Live) -> String {
+    let name = "npm run dev";
+    let task = ItemBody::BackgroundTask {
+        task_id: "t1".to_owned(),
+        kind: BackgroundTaskKind::Shell,
+        name: name.to_owned(),
+        description: None,
+        can_stop: false,
+        summary: None,
+        output_path: None,
+        tool_call: None,
+        phase: None,
+        current_agent: None,
+        last_tool: None,
     };
-    first.play(vec![item("a1", Some(&turn.turn_id), reply)]).await;
-    let limit = rig.limit(&default_instance());
-    first
-        .play(ended(turn.clone(), StopReason::Error, Some(limit)))
-        .await;
-
-    let next = rig.factory.driver(1).await;
-    let again = prompted(&next).await;
-    assert_eq!(again.input, text(CONTINUATION_MESSAGE));
-    assert_eq!(again.turn.turn_id, turn.turn_id);
-    rig.agrees(&live, id, &work(), SESSION).await;
-}
-
-#[tokio::test]
-async fn an_account_that_does_not_open_leaves_everything_on_the_old_one() {
-    let rig = Rig::new().await;
-    let (live, id) = rig.open(SESSION).await;
     let first = rig.factory.driver(0).await;
-    let limit = rig.limit(&default_instance());
-    first.push_outcome(DispatchOutcome::Rejected {
-        failure: limit.clone(),
-    });
-    rig.factory.prepare_next(|driver| {
-        let failure = Failure::new(FailureClass::Transport, "it didn't start");
-        driver.fail_next(FakeCall::ResumeSession, DriverError::failed(failure));
-    });
-    rig.prompt(&live, "fix it").await;
-
-    live.settled(1).await;
-    calm().await;
-    // Back on what was let go of, with the turn's own failure, told once.
-    assert_eq!(rig.factory.created(), 3);
-    let back = rig.factory.driver(2).await;
-    assert_eq!(resumed(&back).expect("resumed").0, SESSION);
-    assert!(prompts(&back).is_empty());
-    rig.agrees(&live, id, &default_instance(), SESSION).await;
-    let turns = live.turns();
-    assert_eq!(turns.len(), 1);
-    assert_eq!(turns[0].failure, Some(limit));
-    assert_eq!(live.hosted.shell().turn_status().completed, 1);
-    let told = live.notices(NoticeCode::AccountNotSwitched);
-    assert_eq!(told.len(), 1);
-    assert_eq!(told[0]["reason"], "move_failed");
-    assert!(live.dividers().is_empty());
-    assert_eq!(rig.moved(id).await, [MoveStatus::RolledBack]);
-
-    // And it takes the next message.
-    rig.prompt(&live, "try again").await;
-    assert_eq!(prompted(&back).await.input, text("try again"));
-}
-
-#[tokio::test]
-async fn a_conversation_set_to_stay_ends_on_its_limit() {
-    let rig = Rig::new().await;
-    let (live, id) = rig.open(SESSION).await;
-    let mut row = rig.row(id).await.into_active_model();
-    row.instance_pinned = Set(true);
-    row.update(&rig.db.conn).await.unwrap();
-    let first = rig.factory.driver(0).await;
-    let limit = rig.limit(&default_instance());
-    first.push_outcome(DispatchOutcome::Rejected {
-        failure: limit.clone(),
-    });
-    rig.prompt(&live, "fix it").await;
-
-    live.settled(1).await;
-    calm().await;
-    assert_eq!(live.turns()[0].failure, Some(limit));
-    assert_eq!(live.hosted.shell().turn_status().completed, 1);
-    let told = live.notices(NoticeCode::AccountNotSwitched);
-    assert_eq!(told[0]["reason"], "pinned");
-    assert_eq!(rig.factory.created(), 1);
-    assert!(rig.moved(id).await.is_empty());
-}
-
-#[tokio::test]
-async fn two_conversations_that_fail_at_once_both_go_on_once() {
-    let rig = Rig::new().await;
-    let (one, first_id) = rig.open(SESSION).await;
-    let (two, second_id) = rig.open(OTHER_SESSION).await;
-    for index in 0..2 {
-        let driver = rig.factory.driver(index).await;
-        driver.push_outcome(DispatchOutcome::Rejected {
-            failure: rig.limit(&default_instance()),
-        });
-    }
-    tokio::join!(rig.prompt(&one, "one"), rig.prompt(&two, "two"));
-
-    let (third, fourth) = (rig.factory.driver(2).await, rig.factory.driver(3).await);
-    let mut went_out = Vec::new();
-    for driver in [&third, &fourth] {
-        let dispatch = prompted(driver).await;
-        went_out.push((resumed(driver).expect("resumed").0, dispatch.input));
-        succeed(driver, dispatch.turn).await;
-    }
-    went_out.sort_by(|a, b| a.0.cmp(&b.0));
-    let sent = |session: &str, message: &str| (session.to_owned(), text(message));
-    assert_eq!(went_out, [sent(SESSION, "one"), sent(OTHER_SESSION, "two")]);
-    one.settled(1).await;
-    two.settled(1).await;
-    calm().await;
-    assert_eq!(rig.factory.created(), 4);
-    rig.agrees(&one, first_id, &work(), SESSION).await;
-    rig.agrees(&two, second_id, &work(), OTHER_SESSION).await;
-}
-
-#[tokio::test]
-async fn a_turn_stopped_while_an_account_is_looked_for_stays_stopped() {
-    let rig = Rig::new().await;
-    let (live, id) = rig.open(SESSION).await;
-    rig.accounts.hold();
-    let first = rig.factory.driver(0).await;
-    first.push_outcome(DispatchOutcome::Rejected {
-        failure: rig.limit(&default_instance()),
-    });
-    rig.prompt(&live, "fix it").await;
-    eventually("the other account is asked", || {
-        rig.accounts.asked.load(Ordering::SeqCst) == 1
-    })
-    .await;
-
-    let stopped = rig.manager.cancel(&rig.db.conn, &live.connection_id).await;
-    stopped.expect("the stop is taken");
-    live.settled(1).await;
-    rig.accounts.answer();
-    calm().await;
-    assert_eq!(live.turns()[0].stop_reason, Some(StopReason::Cancelled));
-    assert_eq!(live.hosted.shell().turn_status().completed, 1);
-    assert_eq!(rig.factory.created(), 1, "nothing moved");
-    assert!(rig.moved(id).await.is_empty());
-}
-
-#[tokio::test]
-async fn an_agent_that_exits_while_an_account_is_looked_for_is_not_brought_back() {
-    let rig = Rig::new().await;
-    let (live, id) = rig.open(SESSION).await;
-    rig.accounts.hold();
-    let first = rig.factory.driver(0).await;
-    first.push_outcome(DispatchOutcome::Rejected {
-        failure: rig.limit(&default_instance()),
-    });
-    rig.prompt(&live, "fix it").await;
-    eventually("the other account is asked", || {
-        rig.accounts.asked.load(Ordering::SeqCst) == 1
-    })
-    .await;
-
-    first.exit(Failure::new(FailureClass::Transport, "claude went away"));
-    let connection_id = live.connection_id.as_str();
-    eventually("the connection ends", || hosted::of(connection_id).is_none()).await;
-    rig.accounts.answer();
-    calm().await;
-    assert_eq!(live.hosted.shell().turn_status().completed, 1);
-    assert_eq!(rig.factory.created(), 1);
-    assert!(rig.moved(id).await.is_empty());
-    assert_eq!(rig.row(id).await.agent_instance, None);
+    first.play(vec![item("t1", None, ItemStatus::InProgress, task)]).await;
+    eventually("it is seen", || !live.host.background_tasks().is_empty()).await;
+    name.to_owned()
 }
 
 // ── By hand ─────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn a_move_from_the_menu_takes_the_connection_along() {
+async fn a_switch_takes_the_connection_along() {
     let rig = Rig::new().await;
     let (live, id) = rig.open(SESSION).await;
-    let before = rig.accounts.of(&default_instance()).credential_binding;
+    let first = rig.factory.driver(0).await;
+    let before = rig.accounts.of(&rig.here()).credential_binding;
 
-    let outcome = rig.move_by_hand(id).await;
-    assert_eq!(outcome.method, MoveMethod::ResumeInGroup);
-    assert!(!outcome.pending);
-    rig.agrees(&live, id, &work(), SESSION).await;
-    assert_eq!(live.dividers(), [(default_instance(), work())]);
+    let switched = rig.switch(id, &rig.there()).await;
+    assert_eq!(switched.carried, Carried::Native);
+    rig.agrees(&live, id, &rig.there(), SESSION).await;
+    assert_eq!(live.dividers(), [(rig.here(), rig.there(), MoveReason::Manual)]);
+    assert_eq!(rig.reason(id).await, Some(PickReason::ByHand));
+    assert!(first.commands().contains(&FakeCommand::Close));
     let next = rig.factory.driver(1).await;
+    let (session, options) = resumed(&next).expect("resumed");
+    assert_eq!(session, SESSION);
+    assert!(options.contains(&("mode".to_owned(), value("plan"))));
+    // Its own name for the same model.
+    assert!(options.contains(&("model".to_owned(), value(OPUS_THERE))));
     rig.prompt(&live, "go on").await;
     let sent = prompted(&next).await;
     assert_eq!(sent.input, text("go on"));
@@ -754,29 +804,145 @@ async fn a_move_from_the_menu_takes_the_connection_along() {
     rig.manager.credentials_changed(&before, &pool);
     calm().await;
     assert_eq!(rig.factory.created(), 2, "not its account any more");
-    let now = rig.accounts.of(&work()).credential_binding;
+    let now = rig.accounts.of(&rig.there()).credential_binding;
     rig.manager.credentials_changed(&now, &pool);
     eventually("it starts again", || rig.factory.created() == 3).await;
 }
 
-/// A conversation whose move to `work` opened a fresh session, which waits
+#[tokio::test]
+async fn a_switch_that_fails_leaves_everything_as_it_was() {
+    let rig = Rig::new().await;
+    let (live, id) = rig.open(SESSION).await;
+    rig.factory.prepare_next(|driver| {
+        let failure = Failure::new(FailureClass::Transport, "it didn't start");
+        driver.fail_next(FakeCall::ResumeSession, DriverError::failed(failure));
+    });
+    let request = SwitchRequest::new(id, rig.there(), PickReason::ByHand);
+    let refused = rig.try_switch(request).await;
+    let Err(SwitchError::Failed { message, sent, .. }) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(message.contains("it didn't start"), "{message}");
+    assert!(!sent);
+    // Back on what was let go of.
+    let back = rig.factory.driver(2).await;
+    assert_eq!(resumed(&back).expect("resumed").0, SESSION);
+    rig.agrees(&live, id, &rig.here(), SESSION).await;
+    assert!(live.dividers().is_empty());
+    assert_eq!(rig.reason(id).await, None);
+    assert_eq!(rig.moved(id).await, [MoveStatus::RolledBack]);
+
+    // And it takes the next message.
+    rig.prompt(&live, "try again").await;
+    assert_eq!(prompted(&back).await.input, text("try again"));
+}
+
+/// Nobody agreed to another model than the one that was picked.
+#[tokio::test]
+async fn a_model_that_was_picked_is_the_one_it_starts_on() {
+    let rig = Rig::new().await;
+    let (live, id) = rig.open(SESSION).await;
+    let on = |model: &str| SwitchRequest {
+        model: Some(model.to_owned()),
+        ..SwitchRequest::new(id, rig.there(), PickReason::ByHand)
+    };
+    rig.factory
+        .prepare_next(|driver| driver.ignore_initial_option("model"));
+    let refused = rig.try_switch(on(SMALL)).await;
+    assert!(matches!(refused, Err(SwitchError::Failed { .. })), "{refused:?}");
+    rig.agrees(&live, id, &rig.here(), SESSION).await;
+
+    rig.try_switch(on(SMALL)).await.expect("it switches");
+    rig.agrees(&live, id, &rig.there(), SESSION).await;
+    let next = rig.factory.driver(3).await;
+    let (_, options) = resumed(&next).expect("resumed");
+    assert!(options.contains(&("model".to_owned(), value(SMALL))));
+}
+
+#[tokio::test]
+async fn a_conversation_nobody_has_open_switches_too() {
+    let rig = Rig::new().await;
+    let id = rig.saved(&rig.here(), SESSION).await;
+    let conn = &rig.db.conn;
+    let saved = crate::models::ConversationSelection {
+        config_values: BTreeMap::from([(MODEL_OPTION.to_owned(), OPUS_THERE.to_owned())]),
+        ..Default::default()
+    };
+    conversation_service::set_selector_state(conn, id, &saved)
+        .await
+        .unwrap();
+
+    let switched = rig.switch(id, &rig.there()).await;
+    assert_eq!(switched.carried, Carried::Native);
+    assert_eq!(switched.model.as_deref(), Some(OPUS_THERE));
+    let row = rig.row(id).await;
+    assert_eq!(source_of(&row), Ok(rig.there()));
+    assert_eq!(row.external_id.as_deref(), Some(SESSION));
+    assert_eq!(rig.reason(id).await, Some(PickReason::ByHand));
+    assert_eq!(rig.factory.created(), 0, "whoever opens it starts it");
+    let after = conversation_service::get_selector_state(conn, id).await.unwrap();
+    assert_eq!(after, Some(saved));
+}
+
+#[tokio::test]
+async fn nothing_switches_while_a_turn_runs() {
+    let rig = Rig::new().await;
+    let (live, id) = rig.open(SESSION).await;
+    rig.prompt(&live, "fix it").await;
+    let turn = prompted(&*rig.factory.driver(0).await).await.turn;
+    let request = SwitchRequest::new(id, rig.there(), PickReason::ByHand);
+    let refused = rig.try_switch(request).await;
+    assert_eq!(refused.unwrap_err(), SwitchError::TurnRunning);
+    assert_eq!(rig.factory.created(), 1);
+    assert_eq!(live.host.shell().turn_status().open.map(|open| open.turn), Some(turn));
+}
+
+#[tokio::test]
+async fn background_work_is_stopped_only_when_that_was_asked_for() {
+    let rig = Rig::new().await;
+    let (live, id) = rig.open(SESSION).await;
+    let tasks = vec![works_beside(&rig, &live).await];
+
+    let request = SwitchRequest::new(id, rig.there(), PickReason::ByHand);
+    let refused = rig.try_switch(request.clone()).await;
+    assert_eq!(refused.unwrap_err(), SwitchError::Busy { tasks: tasks.clone() });
+    rig.agrees(&live, id, &rig.here(), SESSION).await;
+
+    let request = SwitchRequest {
+        stop_background: true,
+        ..request
+    };
+    let switched = rig.try_switch(request).await.expect("it switches");
+    assert_eq!(switched.stopped_tasks, tasks);
+    rig.agrees(&live, id, &rig.there(), SESSION).await;
+    assert!(live.host.background_tasks().is_empty());
+}
+
+// ── In a fresh session ──────────────────────────────────────────────────
+
+/// A conversation that is to go on with `work` in a new session, which waits
 /// for the next message.
 async fn waiting(rig: &Rig) -> (Live, i32) {
     rig.set_apart(SESSION);
     let (live, id) = rig.open(SESSION).await;
-    // Its file is noted first: one it doesn't know reads as written outside.
-    eventually("its file is watched", || {
-        live.hosted.shell().check_native_file() == Some(NativeFileCheck::Unchanged)
-    })
-    .await;
+    is_watched(&live).await;
     let first = rig.factory.driver(0).await;
-    first.play(vec![said("u1", "fix the build")]).await;
+    first.play(vec![said("u1", None, "fix the build")]).await;
     rig.factory
         .prepare_next(|driver| driver.set_session_id(FRESH));
-    let outcome = rig.move_by_hand(id).await;
-    assert_eq!(outcome.method, MoveMethod::FreshWithHandoff);
-    assert!(outcome.pending);
+    let switched = rig.switch(id, &rig.there()).await;
+    assert_eq!(switched.carried, Carried::Recent);
+    assert!(live.host.is_moving());
     (live, id)
+}
+
+/// The conversation so far, told ahead of the message `sent` begins with.
+fn told_so_far(sent: &Dispatch) -> &str {
+    assert_eq!(sent.input.len(), 2, "{:?}", sent.input);
+    let PromptInputBlock::Text { text } = &sent.input[0] else {
+        panic!("the conversation so far comes first");
+    };
+    text
 }
 
 #[tokio::test]
@@ -785,34 +951,29 @@ async fn a_fresh_session_takes_the_conversation_over_with_the_next_message() {
     let (live, id) = waiting(&rig).await;
     // The new session is open, and the conversation is still on the old one.
     let next = rig.factory.driver(1).await;
-    assert_eq!(opened_segment(&next).as_deref(), Some("s1"));
-    assert!(live.hosted.is_moving());
-    assert_eq!(live.dividers(), [(default_instance(), work())]);
+    assert_eq!(opened_afresh(&next).map(|(segment, _)| segment), Some("s1".to_owned()));
+    assert_eq!(live.dividers(), [(rig.here(), rig.there(), MoveReason::Manual)]);
     let row = rig.row(id).await;
     assert_eq!(row.agent_instance, None);
     assert_eq!(row.external_id.as_deref(), Some(SESSION));
     assert!(hosted::moves_write(&live.connection_id, FRESH));
-    let holding = rig.holding(&default_instance(), SESSION).await;
+    let holding = rig.holding(&rig.here(), SESSION).await;
     assert_eq!(holding.as_ref(), Some(&live.connection_id));
 
-    write_session(&rig.dir("claude-work"), FRESH, "and the tests");
+    rig.save_in("home-work", FRESH, Some("and the tests"));
     rig.prompt(&live, "and the tests").await;
     let sent = prompted(&next).await;
-    assert_eq!(sent.input.len(), 2);
-    let PromptInputBlock::Text { text: handoff } = &sent.input[0] else {
-        panic!("the conversation so far comes first");
-    };
-    assert!(handoff.contains("User: fix the build"));
+    assert!(told_so_far(&sent).contains("User: fix the build"));
     assert_eq!(sent.input[1..], text("and the tests"));
     live.settled_move().await;
-    rig.agrees(&live, id, &work(), FRESH).await;
+    rig.agrees(&live, id, &rig.there(), FRESH).await;
     assert_eq!(rig.moved(id).await, [MoveStatus::Committed]);
 
     succeed(&next, sent.turn).await;
     live.settled(1).await;
     // From here on messages go out as they are. (The file held a message the
     // fake agent never showed.)
-    let file = session_file(&rig.dir("claude-work"), FRESH);
+    let file = session_file(rig.kind, &rig.dir("home-work"), FRESH);
     std::fs::remove_file(file).unwrap();
     rig.prompt(&live, "thanks").await;
     eventually("the next prompt goes out", || prompts(&next).len() == 2).await;
@@ -831,16 +992,29 @@ async fn a_first_message_that_is_not_taken_leaves_the_conversation_where_it_was(
 
     live.settled(1).await;
     live.settled_move().await;
-    rig.agrees(&live, id, &default_instance(), SESSION).await;
+    rig.agrees(&live, id, &rig.here(), SESSION).await;
     assert_eq!(rig.moved(id).await, [MoveStatus::RolledBack]);
-    assert!(live.dividers().is_empty(), "it didn't move");
-    eventually("it is said", || {
-        live.notices(NoticeCode::AccountNotSwitched).len() == 1
-    })
-    .await;
+    assert!(live.dividers().is_empty(), "it didn't go");
+    let there = [rig.there().to_string()];
+    eventually("it is said", || live.told_stays() == there).await;
     let back = rig.factory.driver(2).await;
     assert_eq!(resumed(&back).expect("resumed").0, SESSION);
     assert!(prompts(&back).is_empty(), "nothing is sent twice unasked");
+}
+
+/// Nothing was said there yet.
+#[tokio::test]
+async fn a_fresh_session_that_waits_is_let_go_of_on_the_way_back() {
+    let rig = Rig::new().await;
+    let (live, id) = waiting(&rig).await;
+    let next = rig.moves.next(id).await;
+    assert_eq!(next.map(|next| next.instance), Some(rig.there()));
+    let back = rig.switch(id, &rig.here()).await;
+    assert_eq!(back.carried, Carried::Native);
+    rig.agrees(&live, id, &rig.here(), SESSION).await;
+    assert!(live.dividers().is_empty());
+    assert_eq!(rig.moved(id).await, [MoveStatus::RolledBack]);
+    assert_eq!(rig.moves.next(id).await, None);
 }
 
 #[tokio::test]
@@ -848,6 +1022,11 @@ async fn a_fresh_session_that_waits_goes_with_its_connection() {
     let rig = Rig::new().await;
     let (live, id) = waiting(&rig).await;
     rig.manager.disconnect(&live.connection_id).await.unwrap();
+    is_taken_back(&rig, id).await;
+}
+
+/// The conversation's move is taken back: its row stays where it was.
+async fn is_taken_back(rig: &Rig, id: i32) {
     for _ in 0..1000 {
         if rig.moved(id).await == [MoveStatus::RolledBack] {
             let row = rig.row(id).await;
@@ -857,74 +1036,186 @@ async fn a_fresh_session_that_waits_goes_with_its_connection() {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    panic!("the move still waits");
+    panic!("the move isn't taken back");
 }
 
 #[tokio::test]
-async fn a_new_session_on_the_same_account_takes_over_as_well() {
+async fn a_new_session_with_less_takes_over_on_the_same_source_as_well() {
     let rig = Rig::new().await;
     let (live, id) = rig.open(SESSION).await;
     let first = rig.factory.driver(0).await;
     rig.prompt(&live, "fix it").await;
     let turn = prompted(&first).await.turn;
     let unreadable = Failure::new(FailureClass::Request, "invalid signature");
-    first
-        .play(ended(turn.clone(), StopReason::Error, Some(unreadable)))
-        .await;
+    first.play(ended(turn, StopReason::Error, Some(unreadable))).await;
     live.settled(1).await;
 
     rig.factory
         .prepare_next(|driver| driver.set_session_id(FRESH));
-    let on = default_instance();
-    let outcome = moves::start_fresh(&rig.db.conn, &*rig.moves, id, &on, turn)
-        .await
-        .unwrap();
-    assert!(outcome.pending);
-    write_session(&rig.dir("claude"), FRESH, "fix it now");
+    let switched = switch::carry_less(&rig.manager, id, None, None, None, false).await;
+    let carried = switched.expect("it goes on").map(|switched| switched.carried);
+    assert_eq!(carried, Some(Carried::Recent));
+    assert!(live.host.is_moving());
+    rig.save_in("home", FRESH, Some("fix it now"));
     rig.prompt(&live, "fix it now").await;
     let next = rig.factory.driver(1).await;
     // Nothing of the conversation was shown yet: there is nothing to sum up.
     assert_eq!(prompted(&next).await.input, text("fix it now"));
     live.settled_move().await;
-    rig.agrees(&live, id, &on, FRESH).await;
+    rig.agrees(&live, id, &rig.here(), FRESH).await;
+    // There is nothing below that.
+    let turn = prompted(&next).await.turn;
+    succeed(&next, turn).await;
+    live.settled(2).await;
+    let less = switch::carry_less(&rig.manager, id, None, None, None, false).await;
+    assert_eq!(less, Ok(None));
 }
 
-// ── Before a prompt ─────────────────────────────────────────────────────
+// ── A source that stops working ─────────────────────────────────────────
 
 #[tokio::test]
-async fn a_prompt_to_an_account_at_its_limit_goes_to_the_next_one() {
+async fn a_turn_goes_on_with_the_next_source_on_the_same_connection() {
     let rig = Rig::new().await;
+    rig.switches_by_itself().await;
     let (live, id) = rig.open(SESSION).await;
-    rig.exhaust(&default_instance());
+    rig.watch(&live);
+    let first = rig.factory.driver(0).await;
+    first.push_outcome(DispatchOutcome::Rejected {
+        failure: rig.limit(&rig.here()),
+    });
     rig.prompt(&live, "fix it").await;
 
     let next = rig.factory.driver(1).await;
-    let sent = prompted(&next).await;
-    assert_eq!(sent.input, text("fix it"));
-    assert_eq!(sent.turn.attempt, 1);
-    assert!(prompts(&*rig.factory.driver(0).await).is_empty());
-    rig.agrees(&live, id, &work(), SESSION).await;
-    assert_eq!(live.notices(NoticeCode::AccountSwitched).len(), 1);
+    let again = prompted(&next).await;
+    let refused = prompted(&first).await;
+    // It was not consumed: the same message, as the turn's next attempt.
+    assert_eq!(again.input, refused.input);
+    assert_eq!(again.turn.turn_id, refused.turn.turn_id);
+    assert_eq!(again.turn.attempt, 2);
+    assert_eq!(resumed(&next).expect("resumed").0, SESSION);
+    rig.agrees(&live, id, &rig.there(), SESSION).await;
+
+    succeed(&next, again.turn).await;
+    live.settled(1).await;
+    let turns = live.turns();
+    assert_eq!(turns.len(), 1, "one turn, whoever ran it");
+    assert_eq!(turns[0].stop_reason, Some(StopReason::EndTurn));
+    assert_eq!(turns[0].failure, None);
+    assert_eq!(live.dividers(), [(rig.here(), rig.there(), MoveReason::Switched)]);
+    let because = OutReason::UsageLimit;
+    let from = rig.here();
+    assert_eq!(rig.reason(id).await, Some(PickReason::Switched { from, because }));
+    assert_eq!(rig.moved(id).await, [MoveStatus::Committed]);
 }
 
 #[tokio::test]
-async fn a_new_chat_on_an_account_at_its_limit_starts_on_the_next_one() {
+async fn a_turn_that_did_some_work_is_told_to_go_on() {
     let rig = Rig::new().await;
-    let live = rig.connect(None, None).await;
-    rig.exhaust(&default_instance());
-    rig.prompt(&live, "hello").await;
+    rig.switches_by_itself().await;
+    let (live, id) = rig.open(SESSION).await;
+    rig.watch(&live);
+    let first = rig.factory.driver(0).await;
+    rig.prompt(&live, "fix it").await;
+    let turn = prompted(&first).await.turn;
+    let reply = ItemBody::AssistantText {
+        text: "On it.".to_owned(),
+    };
+    let reply = item("a1", Some(&turn.turn_id), ItemStatus::Completed, reply);
+    first.play(vec![reply]).await;
+    let limit = rig.limit(&rig.here());
+    first
+        .play(ended(turn.clone(), StopReason::Error, Some(limit)))
+        .await;
 
     let next = rig.factory.driver(1).await;
-    assert_eq!(prompted(&next).await.input, text("hello"));
-    assert!(opened_segment(&next).is_some());
-    assert!(prompts(&*rig.factory.driver(0).await).is_empty());
-    assert_eq!(live.hosted.launch().instance, work());
-    assert!(!live.hosted.is_moving());
-    assert!(live.dividers().is_empty(), "there is nothing before it");
-    assert_eq!(live.notices(NoticeCode::AccountSwitched).len(), 1);
+    let again = prompted(&next).await;
+    assert_eq!(again.input, text(CONTINUATION_MESSAGE));
+    assert_eq!(again.turn.turn_id, turn.turn_id);
+    rig.agrees(&live, id, &rig.there(), SESSION).await;
 }
 
-// ── What an account is ──────────────────────────────────────────────────
+/// The new session gets the message nobody answered as its first one: it isn't
+/// in what the session is told of the conversation too, and shows once.
+#[tokio::test]
+async fn a_message_nobody_answered_is_said_once_in_a_fresh_session() {
+    let rig = Rig::new().await;
+    rig.switches_by_itself().await;
+    rig.set_apart(SESSION);
+    let (live, id) = rig.open(SESSION).await;
+    is_watched(&live).await;
+    rig.watch(&live);
+    let message = "and the tests";
+    let first = rig.factory.driver(0).await;
+    first.play(vec![said("u1", None, "fix the build")]).await;
+    first.script(FakeCall::Prompt, vec![said("u2", None, message)]);
+    first.push_outcome(DispatchOutcome::Rejected {
+        failure: rig.limit(&rig.here()),
+    });
+    rig.factory.prepare_next(move |driver| {
+        driver.set_session_id(FRESH);
+        driver.script(FakeCall::Prompt, vec![said("u3", None, message)]);
+    });
+    rig.save_in("home-work", FRESH, Some(message));
+    rig.prompt(&live, message).await;
+
+    let next = rig.factory.driver(1).await;
+    let sent = prompted(&next).await;
+    let so_far = told_so_far(&sent);
+    assert!(so_far.contains("User: fix the build"), "{so_far}");
+    assert!(!so_far.contains(message), "{so_far}");
+    assert_eq!(sent.input[1..], text(message));
+    eventually("it is over there", || !live.host.is_moving()).await;
+    rig.agrees(&live, id, &rig.there(), FRESH).await;
+    let shown = live.messages().into_iter().filter(|shown| shown == message);
+    assert_eq!(shown.count(), 1);
+}
+
+/// A new session is given the whole conversation, and refuses it at its first
+/// message: it goes on there with less, not back where it was.
+#[tokio::test]
+async fn a_conversation_that_is_refused_as_it_is_given_goes_on_with_less() {
+    let rig = Rig::of(AgentType::Codex).await;
+    rig.accounts
+        .change(&rig.there(), |launch| launch.args = on_provider("codeg-p1"));
+    let (live, id) = rig.open(SESSION).await;
+    rig.watch(&live);
+    let first = rig.factory.driver(0).await;
+    first.play(vec![said("u1", None, "fix the build")]).await;
+    rig.factory.prepare_next(|driver| {
+        driver.set_session_id(FRESH);
+        driver.push_outcome(DispatchOutcome::Rejected {
+            failure: Failure {
+                history_incompatible: true,
+                ..Failure::new(FailureClass::Request, "invalid encrypted content")
+            },
+        });
+    });
+    let switched = rig.switch(id, &rig.there()).await;
+    assert_eq!(switched.carried, Carried::Full);
+    let given = rig.factory.driver(1).await;
+    let (segment, history) = opened_afresh(&given).expect("a new session");
+    assert_eq!(segment, "s1");
+    assert!(!history.is_empty());
+
+    rig.factory
+        .prepare_next(|driver| driver.set_session_id(FRESH_AGAIN));
+    rig.save_in("home", FRESH_AGAIN, Some("and the tests"));
+    rig.prompt(&live, "and the tests").await;
+    let less = rig.factory.driver(2).await;
+    let sent = prompted(&less).await;
+    assert!(told_so_far(&sent).contains("User: fix the build"));
+    assert_eq!(sent.input[1..], text("and the tests"));
+    assert_eq!(opened_afresh(&less), Some(("s2".to_owned(), Vec::new())));
+    live.settled_move().await;
+    rig.agrees(&live, id, &rig.there(), FRESH_AGAIN).await;
+    assert_eq!(rig.moved(id).await, [MoveStatus::Committed; 2]);
+    succeed(&less, sent.turn).await;
+    live.settled(1).await;
+    assert!(live.told_stays().is_empty());
+    assert_eq!(live.turns().len(), 1);
+}
+
+// ── What a source is ──────────────────────────────────────────────────
 
 #[test]
 fn codex_says_its_provider_in_its_last_argument_for_it() {
@@ -966,6 +1257,34 @@ fn evidence_is_kept_under_the_provider_the_driver_names() {
     let model = Some("openrouter/some/model");
     assert_eq!(evidence_provider(&pi, None, model), "openrouter");
     assert_eq!(evidence_provider(&pi, Some("zai"), model), "zai");
+}
+
+/// OpenCode's own settings can have one model from two services, each with its
+/// own bill: a conversation comes back to the one it was on, and where nobody
+/// knows which that was, to neither.
+#[test]
+fn a_model_two_services_have_is_the_one_it_was_on() {
+    let own = [
+        choice("personal/m", Some("m"), None),
+        choice("work/m", Some("m"), None),
+        choice("work/n", Some("n"), None),
+    ];
+    let goes = |value: &str, left: Option<&str>, model: &str| {
+        let model = ModelInUse {
+            model_id: Some(model.to_owned()),
+            context_window: None,
+            by_id_only: true,
+        };
+        same_model(value, left, &model, &own)
+    };
+    let work = Some("work/m".to_owned());
+    assert_eq!(goes("work/m", Some("personal/m"), "m"), work);
+    assert_eq!(goes("codeg-1a/m", Some("work/m"), "m"), work);
+    assert_eq!(goes("codeg-1a/m", None, "m"), None);
+    // It was on another model there.
+    assert_eq!(goes("codeg-1a/m", Some("work/n"), "m"), None);
+    let only = Some("work/n".to_owned());
+    assert_eq!(goes("codeg-1a/n", Some("work/m"), "n"), only);
 }
 
 #[test]

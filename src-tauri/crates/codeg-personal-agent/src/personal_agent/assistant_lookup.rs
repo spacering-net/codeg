@@ -41,7 +41,7 @@ impl DbAssistantLookup {
                 ROSTER_DESCRIPTION_CAP,
             ),
             agent_type: work.agent_type,
-            agent_instance: Some(work.instance()).filter(|id| !id.is_default()),
+            agent_instance: work.pick().fixed,
             agent_options: work.agent_options,
             instructions: row.work_instructions.clone().unwrap_or_default(),
             avatar: BotAvatar::parse(&row.avatar),
@@ -211,11 +211,10 @@ mod tests {
         }
     }
 
-    /// An assistant is delegated to on the account its work runs on — the
-    /// broker refuses that account while it is switched off — and one on the
-    /// agent's default account carries none.
+    /// An assistant is delegated to on the source fixed for its work, the
+    /// agent's own settings too, and one by the rules carries none.
     #[tokio::test]
-    async fn an_assistant_is_delegated_to_on_the_account_its_work_runs_on() {
+    async fn an_assistant_is_delegated_to_on_the_source_fixed_for_its_work() {
         let db = Arc::new(crate::db::test_helpers::fresh_in_memory_db().await);
         let on_x = pa::create_worker(
             &db.conn,
@@ -224,6 +223,18 @@ mod tests {
                 "{}".into(),
                 codex(None),
                 codex(Some("codex@x")),
+                "{}".into(),
+            ),
+        )
+        .await
+        .unwrap();
+        let own = pa::create_worker(
+            &db.conn,
+            NewWorker::made(
+                "Docs".into(),
+                "{}".into(),
+                codex(None),
+                codex(Some("codex")),
                 "{}".into(),
             ),
         )
@@ -241,17 +252,18 @@ mod tests {
             data_dir: data.path().to_path_buf(),
         };
 
-        let dev = lookup
-            .by_uid(on_x.uid.as_deref().unwrap())
-            .await
-            .expect("delegatable");
-        assert_eq!(dev.agent_type, crate::models::AgentType::Codex);
-        assert_eq!(dev.instance().to_string(), "codex@x");
+        for (row, source) in [(&on_x, "codex@x"), (&own, "codex")] {
+            let found = lookup
+                .by_uid(row.uid.as_deref().unwrap())
+                .await
+                .expect("delegatable");
+            assert_eq!(found.agent_type, crate::models::AgentType::Codex);
+            assert_eq!(found.agent_instance, Some(source.parse().unwrap()));
+        }
         let ops = lookup
             .by_uid(plain.uid.as_deref().unwrap())
             .await
             .expect("delegatable");
         assert_eq!(ops.agent_instance, None);
-        assert!(ops.instance().is_default());
     }
 }

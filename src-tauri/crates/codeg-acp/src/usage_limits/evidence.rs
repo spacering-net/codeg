@@ -1,5 +1,5 @@
 //! Limit evidence per credential (DESIGN §5C, §16.2, §16.3, §16.5, §16.8):
-//! what LimitRelay and readiness decide on when they ask "can this
+//! what `sources` and readiness decide on when they ask "can this
 //! credential serve this model right now?".
 //!
 //! Evidence is keyed by `(credential_binding, provider)`, never by agent kind:
@@ -13,7 +13,8 @@
 //! - **Readings**: the usage report's windows. A window in scope at 100 % with
 //!   a reset still ahead exhausts the credential unless extra credits carry it.
 //!   A spend window (`monthly_spend`) at 100 % only means the extra credits are
-//!   spent; it never exhausts the plan (§16.8).
+//!   spent; it never exhausts the plan (§16.8). A pay-as-you-go service has no
+//!   windows: its balance at 0 exhausts it.
 //! - **Allowance**: what the provider says outright (Codex
 //!   `ordinaryUsageAllowed`, Claude's overage status), which beats a raw
 //!   percentage read before it.
@@ -31,7 +32,7 @@ use serde_json::Value;
 
 use crate::driver::AccountIdentity;
 
-use super::model::{UsageFigures, UsageSource, UsageWindow};
+use super::model::{UsageFigures, UsageSource, UsageWindow, WindowKind};
 
 /// A hit without a reset time stays latched this long (orca's cooldown).
 pub const DEFAULT_LATCH_HOURS: i64 = 5;
@@ -358,7 +359,8 @@ impl Verdict {
 /// Exhausted when an unexpired hit covers the scope, or a window in scope is
 /// at 100 % with a reset still ahead (or the provider says plan usage is not
 /// served) **and** no extra credits carry it. A spend window at 100 % only
-/// spends the extra credits.
+/// spends the extra credits. A service paid as you go is exhausted when its
+/// balance is, until it is topped up.
 pub fn exhaustion(
     evidence: Option<&Evidence>,
     observed: Option<&Observation<'_>>,
@@ -402,6 +404,16 @@ pub fn exhaustion(
                 None => {}
             }
         }
+        if balance_spent(observed) {
+            let paid_since = evidence
+                .and_then(|evidence| evidence.succeeded_at)
+                .is_some_and(|success| observed.read_at.is_none_or(|read| success > read));
+            if paid_since {
+                verdict.conclusive = true;
+            } else {
+                verdict.exhaust(None);
+            }
+        }
     }
     if let Some((allowance, at)) = evidence.and_then(|evidence| evidence.allowance) {
         match allowance.plan_allowed {
@@ -440,22 +452,94 @@ pub fn headroom(
     if exhaustion(evidence, observed, provider, model, now).is_exhausted() {
         return Some(0.0);
     }
+    let (_, used) = fullest(evidence, observed?, provider, model, now)?;
+    Some((100.0 - used).clamp(0.0, 100.0))
+}
+
+/// The fullest window that meters `model`, with what is used of it, in
+/// percent: a period that is over counts as empty. Of two as full, the one
+/// that resets last.
+fn fullest<'a>(
+    evidence: Option<&Evidence>,
+    observed: &Observation<'a>,
+    provider: &str,
+    model: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<(&'a UsageWindow, f64)> {
+    let figures = observed.figures;
+    figures
+        .windows
+        .iter()
+        .filter(|window| {
+            meters_plan(observed, provider, window, model)
+                && !neutralized(evidence, observed, window)
+        })
+        .map(|window| {
+            let over = window.resets_at.is_some_and(|reset| reset <= now);
+            (window, if over { 0.0 } else { window.used_percent })
+        })
+        .max_by(|(a, a_used), (b, b_used)| {
+            a_used
+                .total_cmp(b_used)
+                .then_with(|| a.resets_at.cmp(&b.resets_at))
+        })
+}
+
+/// When the window [`headroom`] goes by starts over; `None` when that is not
+/// known or not ahead.
+pub fn tightest_reset(
+    evidence: Option<&Evidence>,
+    observed: Option<&Observation<'_>>,
+    provider: &str,
+    model: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let (window, _) = fullest(evidence, observed?, provider, model, now)?;
+    window.resets_at.filter(|reset| *reset > now)
+}
+
+/// When the longest window that meters `model` starts over; `None` when that
+/// is not known or not ahead.
+pub fn longest_reset(
+    observed: Option<&Observation<'_>>,
+    provider: &str,
+    model: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
     let observed = observed?;
-    let mut fullest: Option<f64> = None;
-    for window in &observed.figures.windows {
-        if !meters_plan(observed, provider, window, model)
-            || neutralized(evidence, observed, window)
-        {
-            continue;
-        }
-        let used = if window.resets_at.is_some_and(|reset| reset <= now) {
-            0.0
-        } else {
-            window.used_percent
-        };
-        fullest = Some(fullest.map_or(used, |known| known.max(used)));
-    }
-    fullest.map(|used| (100.0 - used).clamp(0.0, 100.0))
+    observed
+        .figures
+        .windows
+        .iter()
+        .filter(|window| meters_plan(observed, provider, window, model))
+        .max_by_key(|window| (length_mins(window), window.resets_at))?
+        .resets_at
+        .filter(|reset| *reset > now)
+}
+
+/// How long `window` runs, by its kind when its figures don't say.
+fn length_mins(window: &UsageWindow) -> u32 {
+    const DAY: u32 = 24 * 60;
+    window.duration_mins.unwrap_or(match window.kind {
+        WindowKind::Monthly => 30 * DAY,
+        WindowKind::Weekly => 7 * DAY,
+        WindowKind::Session => 5 * 60,
+        WindowKind::Other => 0,
+    })
+}
+
+/// Whether a service paid as you go has nothing left. A plan's extra credits
+/// at 0 say nothing about the plan.
+fn balance_spent(observed: &Observation<'_>) -> bool {
+    let UsageFigures {
+        windows, balances, ..
+    } = observed.figures;
+    observed.source.is_provider()
+        && windows.is_empty()
+        && !balances.is_empty()
+        && balances
+            .iter()
+            .all(|balance| balance.remaining.is_some_and(|left| left <= 0.0))
 }
 
 /// Whether `model` is one `scope` covers: the scope's words appear in order
@@ -1371,6 +1455,112 @@ mod tests {
             ),
             Some(0.0)
         );
+    }
+
+    #[test]
+    fn resets_are_those_of_the_fullest_and_of_the_longest_window() {
+        let reported = HashMap::new();
+        let long = |window: UsageWindow, mins: u32| UsageWindow {
+            duration_mins: Some(mins),
+            ..window
+        };
+        let monthly = UsageWindow {
+            kind: WindowKind::Monthly,
+            ..window("monthly", 5.0, Some(900_000))
+        };
+        let read = figures(
+            vec![
+                long(window("five_hour", 80.0, Some(3_600)), 300),
+                long(window("weekly", 20.0, Some(86_400)), 10_080),
+                long(
+                    model_window("weekly_model:fable", "fable", 90.0, Some(80_000)),
+                    10_080,
+                ),
+                window("monthly_spend", 100.0, Some(950_000)),
+            ],
+            vec![],
+        );
+        let observed = |figures| Observation {
+            source: UsageSource::Claude,
+            figures,
+            read_at: Some(at(0)),
+            reported: &reported,
+        };
+        let seen = observed(&read);
+        let tightest = |model, now| tightest_reset(None, Some(&seen), ANTHROPIC, model, at(now));
+        let longest = |model, now| longest_reset(Some(&seen), ANTHROPIC, model, at(now));
+        assert_eq!(tightest(Some(OPUS), 10), Some(at(3_600)));
+        assert_eq!(tightest(Some(FABLE), 10), Some(at(80_000)));
+        assert_eq!(longest(Some(OPUS), 10), Some(at(86_400)));
+        // Its session is over, so the week is what is left to go by.
+        assert_eq!(tightest(Some(OPUS), 4_000), Some(at(86_400)));
+        // Nothing is ahead.
+        assert_eq!(tightest(Some(OPUS), 90_000), None);
+        assert_eq!(longest(Some(OPUS), 90_000), None);
+        assert_eq!(tightest_reset(None, None, ANTHROPIC, None, at(0)), None);
+        assert_eq!(longest_reset(None, ANTHROPIC, None, at(0)), None);
+
+        // A window that doesn't say how long it runs goes by its kind; of two
+        // as full the later one holds.
+        let read = figures(
+            vec![long(window("weekly", 5.0, Some(86_400)), 10_080), monthly],
+            vec![],
+        );
+        let seen = observed(&read);
+        assert_eq!(
+            longest_reset(Some(&seen), ANTHROPIC, None, at(10)),
+            Some(at(900_000))
+        );
+        assert_eq!(
+            tightest_reset(None, Some(&seen), ANTHROPIC, None, at(10)),
+            Some(at(900_000))
+        );
+    }
+
+    #[test]
+    fn a_spent_balance_exhausts_only_a_service_paid_as_you_go() {
+        let a = binding("deepseek:a");
+        let mut book = EvidenceBook::default();
+        let reported = HashMap::new();
+        let judge = |book: &EvidenceBook, source, figures: &UsageFigures, now| {
+            let observed = Observation {
+                source,
+                figures,
+                read_at: Some(at(0)),
+                reported: &reported,
+            };
+            exhaustion(book.get(&a, "deepseek"), Some(&observed), "deepseek", None, at(now))
+        };
+        let spent = figures(
+            vec![],
+            vec![credits("balance:CNY", 0.0), credits("balance:USD", -0.2)],
+        );
+        assert_eq!(
+            judge(&book, UsageSource::DeepSeek, &spent, 10),
+            Exhaustion::Exhausted { until: None }
+        );
+        // One currency with money in it is enough.
+        let some = figures(vec![], vec![credits("balance:CNY", 0.0), credits("balance:USD", 3.0)]);
+        assert_eq!(judge(&book, UsageSource::DeepSeek, &some, 10), Exhaustion::Unknown);
+        // A balance nobody knows, none at all, or a coding plan's windows.
+        let mut unread = credits("spend_daily", 0.0);
+        unread.remaining = None;
+        for figures in [
+            figures(vec![], vec![credits("balance:USD", 0.0), unread]),
+            figures(vec![], vec![]),
+            figures(
+                vec![window("five_hour", 10.0, Some(3_600))],
+                vec![credits("balance:USD", 0.0)],
+            ),
+        ] {
+            assert!(!judge(&book, UsageSource::Zhipu, &figures, 10).is_exhausted());
+        }
+        // A plan goes on without its extra credits.
+        let plan = figures(vec![], vec![credits("credits", 0.0)]);
+        assert_eq!(judge(&book, UsageSource::Codex, &plan, 10), Exhaustion::Unknown);
+        // Topped up since the read.
+        book.clear_on_success(&a, "deepseek", None, at(20));
+        assert_eq!(judge(&book, UsageSource::DeepSeek, &spent, 30), Exhaustion::Available);
     }
 
     #[test]

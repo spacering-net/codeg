@@ -65,6 +65,12 @@ vi.mock("@/lib/api/agent-readiness", () => ({
 vi.mock("@/lib/api", () => ({
   openSettingsWindow: api.openSettingsWindow,
 }))
+vi.mock("@/stores/sources-store", () => ({
+  useSources: () => ({ kinds: null, current: null }),
+}))
+vi.mock("@/components/settings/agents/sources", () => ({
+  AddSourceDialog: () => null,
+}))
 vi.mock("@/components/agents/sign-in", () => ({
   AgentSignInDialog: ({
     instance,

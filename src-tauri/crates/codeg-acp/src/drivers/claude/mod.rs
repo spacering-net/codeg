@@ -82,7 +82,6 @@ use self::transport::{
     StdoutFrame, Transport,
 };
 use self::turn::{TurnSetup, TurnState};
-use crate::acp::claude_model_picker;
 use crate::acp::stderr_tail::StderrTail;
 use crate::driver::shell::SessionTarget;
 use crate::driver::{
@@ -761,10 +760,6 @@ impl ClaudeDriver {
             mcp_servers: open.mcp_servers.clone(),
             allowed_tools: codeg_mcp_allowed_tools(&open.mcp_servers),
             unanswered_mcpjson_servers: unanswered,
-            model_picker: claude_model_picker::launch_settings(
-                &self.launch.env_set,
-                self.launch.home.get(CONFIG_DIR_VAR).map(PathBuf::as_path),
-            ),
             one_shot: open.one_shot.is_some(),
         };
         let args = plan
@@ -1310,6 +1305,7 @@ mod tests {
     };
     use super::transport::ClaudeIo;
     use super::*;
+    use crate::acp::claude_model_picker;
     use crate::driver::fake::FakeHost;
     use crate::driver::TrustDecision;
     use crate::drivers::unknown::testing::Heard;
@@ -1336,6 +1332,7 @@ mod tests {
         OpenSession {
             cwd: PathBuf::from("/work/repo"),
             segment: "s0".to_string(),
+            history: Vec::new(),
             mcp_servers,
             initial_options: vec![
                 InitialOption {

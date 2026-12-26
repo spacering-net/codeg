@@ -23,15 +23,14 @@ use crate::agent_auth::hooks::{
 use crate::agent_auth::SignInService;
 use crate::agents::manifest::ManifestStore;
 use crate::agents::shadow_home;
-use crate::commands::agent_instances::{
-    agent_instances_repair_sharing_core, shadow_layout_of, shadow_pair,
-};
+use crate::commands::sources::{self, shadow_layout_of, shadow_pair, source_repair_sharing_core};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::readiness::{
     install_shared_folders, register_auth_probe, ReadinessService, SharedFolders,
 };
 use crate::runtime_store::{Cli, RuntimeStore};
+use crate::sources::stops::{self, LiveStops, Stops};
 use crate::trust::{self, TrustStores};
 use crate::web::event_bridge::EventEmitter;
 
@@ -102,7 +101,8 @@ pub fn install(startup: Startup<'_>) {
     register_auth_probe(AgentType::ClaudeCode, super::claude::auth::auth_probe());
 
     manager.install_history(db.conn.clone(), data_dir.clone());
-    // Moving conversations between accounts, on a usage limit too.
+    // Moving conversations between accounts, and what happens to one whose
+    // source stops working.
     account_moves::install(
         manager.clone_ref(),
         &db.conn,
@@ -110,6 +110,24 @@ pub fn install(startup: Startup<'_>) {
         emitter.clone(),
         Arc::clone(readiness),
     );
+    let live = LiveStops::new(
+        manager.clone_ref(),
+        AppDatabase {
+            conn: db.conn.clone(),
+        },
+        data_dir.clone(),
+        emitter.clone(),
+    );
+    stops::install(Stops::new(
+        AppDatabase {
+            conn: db.conn.clone(),
+        },
+        data_dir.clone(),
+        emitter.clone(),
+        Arc::new(live),
+    ));
+    // Removing a source: its sessions, and what the last run left of one.
+    sources::install(db, manager.clone_ref(), sign_in.clone(), data_dir.clone());
 
     // Readiness and sign-in, over the live connections.
     let _ = READINESS.set(Arc::clone(readiness));
@@ -212,13 +230,8 @@ impl SharedFolders for CodexShadows {
     }
 
     async fn repair(&self, instance: &AgentInstanceId) -> Result<(), String> {
-        agent_instances_repair_sharing_core(
-            &self.db,
-            &self.emitter,
-            &self.data_dir,
-            instance.clone(),
-        )
-        .await
-        .map_err(|error| error.message)
+        source_repair_sharing_core(&self.db, &self.emitter, &self.data_dir, instance.clone())
+            .await
+            .map_err(|error| error.message)
     }
 }

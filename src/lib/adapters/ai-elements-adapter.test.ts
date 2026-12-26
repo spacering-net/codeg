@@ -2237,7 +2237,10 @@ describe("adaptTimelineTurn — lines that are not the reply", () => {
       from_instance: "claude_code",
       to_instance: "codex@work",
       method: "transplant",
-      reason: "manual",
+      reason: "switched",
+      because: "usage_limit",
+      window: "five_hour",
+      model: "gpt-5",
     }
     const line = only(adaptTimelineTurn(view([boundary]), CTX))
     expect(line.role).toBe("system")
@@ -2248,9 +2251,58 @@ describe("adaptTimelineTurn — lines that are not the reply", () => {
         fromInstance: "claude_code",
         toInstance: "codex@work",
         method: "transplant",
+        reason: "switched",
+        because: "usage_limit",
+        window: "five_hour",
+        model: "gpt-5",
+      },
+    ])
+  })
+
+  it("leaves a later switch out of how long the reply ran", () => {
+    const turn = view([
+      { ...user("u", "fix it"), at: "2026-12-26T08:00:00Z" },
+      { ...say("a", "done"), at: "2026-12-26T08:00:05Z" },
+      {
+        id: "seg",
+        status: "completed",
+        at: "2026-12-26T18:30:00Z",
+        type: "segment_boundary",
+        from_instance: "codex",
+        to_instance: "codex@work",
+        method: "transplant",
         reason: "manual",
       },
     ])
+    turn.turn = { turn_id: TURN, attempt: 1, stop_reason: "end_turn" }
+    const reply = adaptTimelineTurn(turn, CTX)[1]
+    expect(reply?.duration_ms).toBe(5000)
+    expect(reply?.completed_at).toBe("2026-12-26T08:00:05Z")
+  })
+
+  it("says of a switch by hand that nothing was the matter", () => {
+    const line = only(
+      adaptTimelineTurn(
+        view([
+          {
+            id: "seg",
+            turn_id: TURN,
+            status: "completed",
+            type: "segment_boundary",
+            from_instance: "codex",
+            to_instance: "codex@work",
+            method: "transplant",
+            reason: "manual",
+          },
+        ]),
+        CTX
+      )
+    )
+    expect(line.content[0]).toMatchObject({
+      because: null,
+      window: null,
+      model: null,
+    })
   })
 
   it("draws a notice and a failure as system lines between replies", () => {
@@ -2309,9 +2361,9 @@ describe("adaptTimelineTurn — lines that are not the reply", () => {
           status: "completed",
           type: "notice",
           severity: "info",
-          text: "Switched account",
-          code: "account_switched",
-          params: { from: "work", to: "home" },
+          text: "Not switched",
+          code: "not_switched",
+          params: { to: "codex@work", error: "it didn't start" },
         },
       ]),
       CTX
@@ -2320,10 +2372,10 @@ describe("adaptTimelineTurn — lines that are not the reply", () => {
       {
         type: "notice",
         severity: "info",
-        text: "Switched account",
+        text: "Not switched",
         detail: null,
-        code: "account_switched",
-        params: { from: "work", to: "home" },
+        code: "not_switched",
+        params: { to: "codex@work", error: "it didn't start" },
         itemId: "n",
       },
     ])

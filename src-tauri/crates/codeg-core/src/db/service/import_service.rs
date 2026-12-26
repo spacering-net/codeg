@@ -3,15 +3,13 @@ use std::path::Path;
 
 use codeg_protocol::agent::AgentInstanceId;
 
-use crate::agents::history_group::{
-    self, HistoryGroup, InstanceStore, StoreIdentity, StoreKey, StoreLocation,
-};
+use crate::agents::history_group;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, DatabaseConnection, EntityTrait,
     QueryFilter, Set,
 };
 
-use crate::db::entities::{agent_instance, agent_setting, conversation, conversation_instance_move};
+use crate::db::entities::{agent_instance, conversation, conversation_instance_move};
 use crate::db::error::DbError;
 use crate::db::service::personal_agent_service::stored_instance;
 use crate::db::service::{agent_setting_service, conversation_service};
@@ -678,11 +676,8 @@ async fn import_one_with(
 
     let created_at = summary.started_at;
     let updated_at = summary.ended_at.unwrap_or(created_at);
-    // I4: the scanned store's owner; with none (every instance reading it
-    // is off) the session is skipped.
-    let Some(agent_instance) = rules.owner_column(&at_str) else {
-        return Ok(ImportOutcome::Skipped);
-    };
+    // I4: a source that reads the scanned store.
+    let agent_instance = rules.owner_column(&at_str);
     let conv = conversation::ActiveModel {
         id: NotSet,
         folder_id: Set(folder_id),
@@ -724,65 +719,111 @@ async fn import_one_with(
 }
 
 // ---------------------------------------------------------------------------
-// Moved conversations (DESIGN §5B "Import scanner")
+// The source a session belongs to
 // ---------------------------------------------------------------------------
 
-/// What the scanner obeys for conversations that moved between instances
-/// (DESIGN §5B, I1–I4). The scan reads each kind's default store (the
-/// `agent_setting` env), which is the store of the default's history group
-/// (`agents::history_group`): the default, the presets on it and the
-/// accounts sharing its history, followed through each other
-/// ([`history_group::presets_on`], [`history_group::sharers_of`]). So:
+/// What the scanner obeys now that a kind has several sources, some with a
+/// history of their own, and conversations move between them. The scan reads
+/// the history of each kind's own folder. Besides the kind's own settings,
+/// the sources in that folder and the logins that share its history read it
+/// too, followed through each other ([`history_group::in_folder_of`],
+/// [`history_group::sharers_of`]). So:
 ///
-/// - I1: an existing row is refreshed only when its instance is in that
-///   group. A row moved elsewhere has its summary in its own store; the copy
+/// - I1: an existing row is refreshed only when its source reads that
+///   history. A conversation moved elsewhere has its summary there; the copy
 ///   here is stale.
-/// - I2: an existing row's instance never changes here: nothing writes it.
+/// - I2: an existing row's source never changes here: nothing writes it.
 /// - I3: a session the move table names, held by no row, is never imported
 ///   (a fresh session's predecessor, the session of a move that didn't
 ///   commit).
-/// - I4: a new row binds to the store's owner
-///   ([`history_group::owner_for_store`]: the group's first enabled member in
-///   the Accounts order, the default first among equals). With none enabled
-///   the session is skipped.
+/// - I4: a new row goes to the kind's own settings: a session no conversation
+///   has was begun outside Codeg. Where those are turned off or not in the
+///   list, it goes to the first source in the list that reads the history and
+///   is turned on, so that it can go on. A Codex session keeps to the provider
+///   it began with, which needn't be that source's: it gets none, and is
+///   asked about when it goes on on another.
 #[derive(Debug, Clone, Default)]
 pub struct ImportRules {
-    /// Per kind (the `conversation.agent_type` form): its live instances'
-    /// history groups as the scan sees them, the scanned store's group keyed
-    /// [`StoreIdentity::KindOwn`], every other instance a group of its own.
-    groups: HashMap<String, Vec<HistoryGroup>>,
+    /// Per kind (the `conversation.agent_type` form). A kind without sources
+    /// has only its own settings.
+    scanned: HashMap<String, ScannedHistory>,
     /// `(agent_type, session id)` every move row names, on either side.
     moved: HashSet<(String, String)>,
 }
 
-/// The key of the store the scan reads for `kind`.
-fn scanned_store(kind: AgentType) -> StoreKey {
-    StoreKey {
-        kind,
-        identity: StoreIdentity::KindOwn,
+/// The history the scan reads for a kind.
+#[derive(Debug, Clone)]
+struct ScannedHistory {
+    /// The sources that read it, turned off and removed ones too: that doesn't
+    /// move what they wrote.
+    readers: Vec<AgentInstanceId>,
+    /// `conversation.agent_instance` of a new row.
+    owner: Option<String>,
+}
+
+impl ScannedHistory {
+    fn of(kind: AgentType, sources: Vec<agent_instance::Model>) -> Self {
+        let kept: Vec<agent_instance::Model> = sources
+            .iter()
+            .cloned()
+            .map(|row| agent_instance::Model {
+                removed_at: None,
+                ..row
+            })
+            .collect();
+        let mut readers = vec![AgentInstanceId::default_for(kind)];
+        let mut at = 0;
+        while at < readers.len() {
+            let found: Vec<AgentInstanceId> = history_group::in_folder_of(&kept, &readers[at])
+                .into_iter()
+                .chain(history_group::sharers_of(&kept, &readers[at]))
+                .collect();
+            for id in found {
+                if !readers.contains(&id) {
+                    readers.push(id);
+                }
+            }
+            at += 1;
+        }
+
+        // The list, as `agent_instance_service::list_rows` has it.
+        let mut listed = sources;
+        listed.retain(|row| row.removed_at.is_none() && row.enabled && !row.pending);
+        listed.sort_by(|a, b| {
+            (a.sort_order, a.created_at, &a.id).cmp(&(b.sort_order, b.created_at, &b.id))
+        });
+        let usable: Vec<AgentInstanceId> = listed
+            .iter()
+            .filter_map(|row| row.id.parse::<AgentInstanceId>().ok())
+            .filter(|id| readers.contains(id))
+            .collect();
+        let by_own = kind == AgentType::Codex || usable.iter().any(AgentInstanceId::is_default);
+        let owner = usable
+            .first()
+            .filter(|_| !by_own)
+            .map(AgentInstanceId::to_string);
+        Self { readers, owner }
     }
 }
 
 impl ImportRules {
-    /// The rules as the database says now: the instances (deleted ones
-    /// included, for following presets and shares), the default accounts'
-    /// settings and every move row.
+    /// The rules as the database says now: the sources, removed ones included,
+    /// and every move row.
     pub async fn load(conn: &DatabaseConnection) -> Result<Self, DbError> {
-        let instances = agent_instance::Entity::find().all(conn).await?;
-        let settings = agent_setting::Entity::find().all(conn).await?;
+        let sources = agent_instance::Entity::find().all(conn).await?;
         let moves = conversation_instance_move::Entity::find().all(conn).await?;
-        Ok(Self::from_rows(&instances, &settings, &moves))
+        Ok(Self::from_rows(sources, &moves))
     }
 
-    /// [`Self::load`] for a best-effort pass: unreadable rules are the
-    /// default's (only default rows refresh, new rows go to the default).
+    /// [`Self::load`] for a best-effort pass: unreadable rules are those of
+    /// kinds without sources.
     pub async fn load_or_default(conn: &DatabaseConnection) -> Self {
         match Self::load(conn).await {
             Ok(rules) => rules,
             Err(e) => {
                 tracing::warn!(target: "codeg_lib::db::service::import_service",
                     error = %e,
-                    "import: the move rules couldn't be read"
+                    "import: the sources and the moves couldn't be read"
                 );
                 Self::default()
             }
@@ -790,8 +831,7 @@ impl ImportRules {
     }
 
     fn from_rows(
-        instances: &[agent_instance::Model],
-        settings: &[agent_setting::Model],
+        sources: Vec<agent_instance::Model>,
         moves: &[conversation_instance_move::Model],
     ) -> Self {
         let mut rules = Self::default();
@@ -810,104 +850,28 @@ impl ImportRules {
             }
         }
 
-        let setting_of = |kind: AgentType| {
-            settings
-                .iter()
-                .find(|s| AgentType::from_wire(s.agent_type.trim_matches('"')) == Some(kind))
-        };
         let mut by_kind: HashMap<AgentType, Vec<agent_instance::Model>> = HashMap::new();
-        for setting in settings {
-            if let Some(kind) = AgentType::from_wire(setting.agent_type.trim_matches('"')) {
-                by_kind.entry(kind).or_default();
-            }
-        }
-        for row in instances {
+        for row in sources {
             if let Some(kind) = AgentType::from_wire(&row.agent_type) {
-                by_kind.entry(kind).or_default().push(row.clone());
+                by_kind.entry(kind).or_default().push(row);
             }
         }
         for (kind, rows) in by_kind {
-            let default = AgentInstanceId::default_for(kind);
-            // Who reads the default's store.
-            let mut members = vec![default.clone()];
-            let mut at = 0;
-            while at < members.len() {
-                let found: Vec<AgentInstanceId> = history_group::presets_on(&rows, &members[at])
-                    .into_iter()
-                    .chain(history_group::sharers_of(&rows, &members[at]))
-                    .collect();
-                for id in found {
-                    if !members.contains(&id) {
-                        members.push(id);
-                    }
-                }
-                at += 1;
-            }
-
-            // The Accounts order: by place, the default first among equals,
-            // then the added ones as `agent_instance_service::list_rows`.
-            let setting = setting_of(kind);
-            let mut live: Vec<&agent_instance::Model> = rows
-                .iter()
-                .filter(|row| row.removed_at.is_none())
-                .collect();
-            live.sort_by(|a, b| {
-                (a.backup_order, a.created_at, &a.id).cmp(&(b.backup_order, b.created_at, &b.id))
-            });
-            let mut entries: Vec<(i32, InstanceStore)> = vec![(
-                setting.map_or(0, |s| s.backup_order),
-                InstanceStore {
-                    instance: default.clone(),
-                    enabled: setting.is_none_or(|s| s.enabled),
-                    store: StoreLocation::KindOwn,
-                },
-            )];
-            for row in live {
-                let Ok(id) = row.id.parse::<AgentInstanceId>() else {
-                    continue;
-                };
-                if id.kind() != kind || id.is_default() {
-                    continue;
-                }
-                let store = if members.contains(&id) {
-                    StoreLocation::KindOwn
-                } else {
-                    StoreLocation::Unshared
-                };
-                entries.push((
-                    row.backup_order,
-                    InstanceStore {
-                        instance: id,
-                        enabled: row.enabled,
-                        store,
-                    },
-                ));
-            }
-            // Stable: the default stays first among equal places.
-            entries.sort_by_key(|entry| entry.0);
-            let stores: Vec<InstanceStore> = entries.into_iter().map(|(_, store)| store).collect();
             rules
-                .groups
-                .insert(agent_type_db_str(&kind), history_group::groups(&stores));
+                .scanned
+                .insert(agent_type_db_str(&kind), ScannedHistory::of(kind, rows));
         }
         rules
     }
 
-    /// The scanned store's group of `kind`, when the rules know the kind.
-    fn scanned_group(&self, agent_type: &str) -> Option<&HistoryGroup> {
-        self.groups
-            .get(agent_type)?
-            .iter()
-            .find(|group| group.key.identity == StoreIdentity::KindOwn)
-    }
-
-    /// I1: whether `row`'s instance reads the scanned (default) store.
+    /// I1: whether `row`'s source reads the scanned history.
     pub(super) fn may_refresh(&self, row: &conversation::Model) -> bool {
         match stored_instance(&row.agent_type, row.agent_instance.as_deref()) {
             Some(id) if id.is_default() => true,
             Some(id) => self
-                .scanned_group(&row.agent_type)
-                .is_some_and(|group| group.contains(&id)),
+                .scanned
+                .get(&row.agent_type)
+                .is_some_and(|history| history.readers.contains(&id)),
             // A kind this build doesn't know: as before.
             None => true,
         }
@@ -919,16 +883,9 @@ impl ImportRules {
             .contains(&(agent_type.to_owned(), session_id.to_owned()))
     }
 
-    /// I4: the new row's `agent_instance` (`Some(None)`: the default);
-    /// `None` when the scanned store has no owner. A kind the rules don't
-    /// know: the default.
-    fn owner_column(&self, agent_type: &str) -> Option<Option<String>> {
-        let Some(groups) = self.groups.get(agent_type) else {
-            return Some(None);
-        };
-        let kind = self.scanned_group(agent_type)?.key.kind;
-        let owner = history_group::owner_for_store(groups, &scanned_store(kind))?;
-        Some((!owner.is_default()).then(|| owner.to_string()))
+    /// I4: the new row's `agent_instance`; `None` is the kind's own settings.
+    fn owner_column(&self, agent_type: &str) -> Option<String> {
+        self.scanned.get(agent_type)?.owner.clone()
     }
 }
 
@@ -1966,21 +1923,31 @@ mod move_rule_tests {
         }
     }
 
+    /// A source; the bare kind is its own settings.
     fn instance(
         id: &str,
         mode: &str,
         share_with: Option<&str>,
         enabled: bool,
-        backup_order: i32,
+        sort_order: i32,
     ) -> agent_instance::Model {
         let parsed: AgentInstanceId = id.parse().unwrap();
+        let own = parsed.is_default();
         agent_instance::Model {
             id: id.to_owned(),
             agent_type: parsed.kind().as_wire().into_owned(),
-            slug: parsed.slug().unwrap_or_default().to_owned(),
+            slug: parsed.slug().map(str::to_owned),
+            source_type: if own { "own" } else { "login" }.to_owned(),
             name: id.to_owned(),
             color: None,
-            account_mode: mode.to_owned(),
+            enabled,
+            pending: false,
+            sort_order,
+            auto_use: true,
+            fallback_model: None,
+            last_started_at: None,
+            last_chosen_at: None,
+            account_mode: (!own).then(|| mode.to_owned()),
             home_dir: None,
             share_with: share_with.map(str::to_owned),
             env_json: None,
@@ -1988,65 +1955,23 @@ mod move_rule_tests {
             model_provider_id: None,
             model_provider_protocol: None,
             model_provider_model: None,
-            enabled,
-            use_as_backup: true,
-            backup_order,
-            defaults_json: None,
-            favorite_models_json: None,
-            instance_pinned_default: false,
+            native_provider: None,
+            default_model: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
             removed_at: None,
         }
     }
 
-    fn setting(kind: AgentType, enabled: bool, backup_order: i32) -> agent_setting::Model {
-        agent_setting::Model {
-            id: 1,
-            agent_type: serde_json::to_string(&kind).unwrap(),
-            registry_id: String::new(),
-            enabled,
-            sort_order: 0,
-            installed_version: None,
-            env_json: None,
-            model_provider_id: None,
-            model_provider_protocol: None,
-            model_provider_model: None,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-            use_as_backup: true,
-            backup_order,
-        }
+    fn own(kind: AgentType, enabled: bool, sort_order: i32) -> agent_instance::Model {
+        instance(&kind.as_wire(), "", None, enabled, sort_order)
     }
 
     async fn insert_instance(conn: &DatabaseConnection, row: agent_instance::Model) {
-        agent_instance::ActiveModel {
-            id: Set(row.id),
-            agent_type: Set(row.agent_type),
-            slug: Set(row.slug),
-            name: Set(row.name),
-            color: Set(row.color),
-            account_mode: Set(row.account_mode),
-            home_dir: Set(row.home_dir),
-            share_with: Set(row.share_with),
-            env_json: Set(row.env_json),
-            secret_refs_json: Set(row.secret_refs_json),
-            model_provider_id: Set(row.model_provider_id),
-            model_provider_protocol: Set(row.model_provider_protocol),
-            model_provider_model: Set(row.model_provider_model),
-            enabled: Set(row.enabled),
-            use_as_backup: Set(row.use_as_backup),
-            backup_order: Set(row.backup_order),
-            defaults_json: Set(row.defaults_json),
-            favorite_models_json: Set(row.favorite_models_json),
-            instance_pinned_default: Set(row.instance_pinned_default),
-            created_at: Set(row.created_at),
-            updated_at: Set(row.updated_at),
-            removed_at: Set(row.removed_at),
-        }
-        .insert(conn)
-        .await
-        .unwrap();
+        agent_instance::Entity::insert(row.into_active_model().reset_all())
+            .exec_without_returning(conn)
+            .await
+            .unwrap();
     }
 
     async fn row_of(conn: &DatabaseConnection, external_id: &str) -> Option<conversation::Model> {
@@ -2194,12 +2119,12 @@ mod move_rule_tests {
     }
 
     #[tokio::test]
-    async fn a_conversation_on_a_preset_of_the_default_is_refreshed_and_keeps_its_instance() {
+    async fn a_conversation_on_a_source_in_the_same_folder_is_refreshed_and_keeps_its_source() {
         let db = fresh_in_memory_db().await;
         let conn = &db.conn;
         let folder = seed_folder(&db, FOLDER).await;
         import(conn, folder, &summary("s1", "old")).await;
-        insert_instance(conn, instance("claude_code@alt", "preset", None, true, 1)).await;
+        insert_instance(conn, instance("claude_code@alt", "same_folder", None, true, 1)).await;
         let mut row = row_of(conn, "s1").await.unwrap().into_active_model();
         row.agent_instance = Set(Some("claude_code@alt".to_owned()));
         row.update(conn).await.unwrap();
@@ -2260,104 +2185,88 @@ mod move_rule_tests {
     }
 
     #[test]
-    fn new_sessions_bind_to_the_first_enabled_instance_of_the_default_store() {
+    fn new_sessions_are_the_own_settings_or_the_first_usable_source_in_their_folder() {
         let kind = AgentType::ClaudeCode;
         let key = agent_type_db_str(&kind);
+        let mut signing_in = instance("claude_code@soon", "same_folder", None, true, 0);
+        signing_in.pending = true;
         let rows = [
-            instance("claude_code@own", "separate_folder", None, true, 0),
-            instance("claude_code@alt", "preset", None, true, 2),
-            instance("claude_code@chained", "preset", Some("claude_code@alt"), true, 1),
-            instance("claude_code@off", "preset", None, false, 0),
+            instance("claude_code@apart", "separate_folder", None, true, 0),
+            instance("claude_code@alt", "same_folder", None, true, 2),
+            instance("claude_code@chained", "same_folder", Some("claude_code@alt"), true, 1),
+            instance("claude_code@off", "same_folder", None, false, 0),
+            signing_in,
         ];
+        let with = |more: Option<agent_instance::Model>| {
+            let sources = rows.iter().cloned().chain(more).collect();
+            ImportRules::from_rows(sources, &[]).owner_column(&key)
+        };
 
-        // The default is enabled and first in the list.
-        let rules = ImportRules::from_rows(&rows, &[setting(kind, true, 0)], &[]);
-        assert_eq!(rules.owner_column(&key), Some(None));
+        // The own settings, wherever they are in the list.
+        assert_eq!(with(Some(own(kind, true, 9))), None);
+        // Without them the first that is on, whatever shares through whom; a
+        // separate folder never.
+        let first = Some("claude_code@chained".to_owned());
+        assert_eq!(with(Some(own(kind, false, 0))), first);
+        assert_eq!(with(None), first);
+        let mut removed = own(kind, true, 0);
+        removed.removed_at = Some(Utc::now());
+        assert_eq!(with(Some(removed)), first);
 
-        // Disabled: the first enabled member, whatever shares through whom;
-        // a separate folder and a disabled preset never.
-        let rules = ImportRules::from_rows(&rows, &[setting(kind, false, 0)], &[]);
-        assert_eq!(
-            rules.owner_column(&key),
-            Some(Some("claude_code@chained".to_owned()))
-        );
-        let group = rules.scanned_group(&key).unwrap();
-        assert!(group.contains(&"claude_code@alt".parse().unwrap()));
-        assert!(group.contains(&"claude_code@chained".parse().unwrap()));
-        assert!(group.contains(&"claude_code@off".parse().unwrap()));
-        assert!(!group.contains(&"claude_code@own".parse().unwrap()));
-
-        // Nobody enabled: the store has no owner, and the session is skipped.
-        let rules = ImportRules::from_rows(&rows[..1], &[setting(kind, false, 0)], &[]);
+        // Nobody else reads the folder, or there are no sources at all.
+        let rules = ImportRules::from_rows(rows[..1].to_vec(), &[]);
         assert_eq!(rules.owner_column(&key), None);
-        // Rules that know nothing of the kind: the default.
-        assert_eq!(ImportRules::default().owner_column(&key), Some(None));
+        assert_eq!(ImportRules::default().owner_column(&key), None);
+    }
+
+    /// A Codex session keeps to the provider it began with, which may be none
+    /// of the listed ones.
+    #[test]
+    fn a_new_codex_session_is_given_to_no_other_source() {
+        let kind = AgentType::Codex;
+        let rows = vec![
+            instance("codex@relay", "same_folder", None, true, 0),
+            own(kind, false, 1),
+        ];
+        let rules = ImportRules::from_rows(rows, &[]);
+        assert_eq!(rules.owner_column(&agent_type_db_str(&kind)), None);
     }
 
     #[test]
-    fn accounts_sharing_the_defaults_history_are_in_its_group() {
+    fn sources_that_share_the_folder_or_its_history_read_it() {
         let kind = AgentType::Codex;
         let key = agent_type_db_str(&kind);
-        let mut gone = instance("codex@gone", "preset", None, true, 0);
+        let mut gone = instance("codex@gone", "same_folder", None, true, 0);
         gone.removed_at = Some(Utc::now());
-        let rows = [
-            // A shadow home of the default, and a preset on the shadow.
+        let rows = vec![
+            // A shadow home of the own folder, and a source in the shadow's.
             instance("codex@shadow", "share_history", None, true, 1),
-            instance("codex@on-shadow", "preset", Some("codex@shadow"), true, 2),
-            instance("codex@sep", "separate_folder", None, true, 0),
+            instance("codex@on-shadow", "same_folder", Some("codex@shadow"), true, 2),
+            instance("codex@off", "same_folder", None, false, 3),
+            instance("codex@apart", "separate_folder", None, true, 0),
+            // Its conversations stay where they are.
             gone,
         ];
-        let rules = ImportRules::from_rows(&rows, &[setting(kind, false, 0)], &[]);
-        let group = rules.scanned_group(&key).unwrap();
-        for member in ["codex", "codex@shadow", "codex@on-shadow"] {
-            assert!(group.contains(&member.parse().unwrap()), "{member}");
+        let rules = ImportRules::from_rows(rows, &[]);
+        let readers = &rules.scanned[&key].readers;
+        for id in ["codex", "codex@shadow", "codex@on-shadow", "codex@off", "codex@gone"] {
+            assert!(readers.contains(&id.parse().unwrap()), "{id}");
         }
-        for other in ["codex@sep", "codex@gone"] {
-            assert!(!group.contains(&other.parse().unwrap()), "{other}");
-        }
-        // The default is off; the separate folder comes first but reads
-        // another store.
-        assert_eq!(
-            rules.owner_column(&key),
-            Some(Some("codex@shadow".to_owned()))
-        );
+        assert!(!readers.contains(&"codex@apart".parse().unwrap()));
     }
 
     #[tokio::test]
-    async fn a_session_whose_store_has_no_enabled_owner_is_skipped() {
+    async fn a_new_session_is_imported_onto_a_source_it_can_go_on_with() {
         let db = fresh_in_memory_db().await;
         let conn = &db.conn;
         let folder = seed_folder(&db, FOLDER).await;
-        let kind = AgentType::ClaudeCode;
-        let rules = ImportRules::from_rows(&[], &[setting(kind, false, 0)], &[]);
-        let outcome = import_one_with(
-            conn,
-            folder,
-            &kind,
-            &summary("s-off", "x"),
-            DeletedPolicy::Skip,
-            &HashSet::new(),
-            &rules,
-        )
-        .await
-        .unwrap();
-        assert_eq!(outcome, ImportOutcome::Skipped);
-        assert!(row_of(conn, "s-off").await.is_none());
-    }
+        insert_instance(conn, instance("claude_code@alt", "same_folder", None, true, 0)).await;
+        import(conn, folder, &summary("s1", "x")).await;
+        insert_instance(conn, own(AgentType::ClaudeCode, true, 1)).await;
+        import(conn, folder, &summary("s2", "x")).await;
 
-    #[tokio::test]
-    async fn a_new_session_is_imported_onto_the_owner() {
-        let db = fresh_in_memory_db().await;
-        let conn = &db.conn;
-        let folder = seed_folder(&db, FOLDER).await;
-        insert_instance(conn, instance("claude_code@alt", "preset", None, true, -1)).await;
-        assert_eq!(
-            import(conn, folder, &summary("s1", "x")).await,
-            ImportOutcome::Imported
-        );
-        assert_eq!(
-            row_of(conn, "s1").await.unwrap().agent_instance.as_deref(),
-            Some("claude_code@alt")
-        );
+        let source = |row: Option<conversation::Model>| row.unwrap().agent_instance;
+        assert_eq!(source(row_of(conn, "s1").await).as_deref(), Some("claude_code@alt"));
+        assert_eq!(source(row_of(conn, "s2").await), None);
     }
 }

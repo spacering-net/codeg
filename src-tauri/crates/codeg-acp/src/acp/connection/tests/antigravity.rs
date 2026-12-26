@@ -5,6 +5,7 @@ use super::*;
 use crate::acp::dialect::antigravity::antigravity_turn_compaction;
 use crate::acp::dialect::antigravity::launch::*;
 use crate::acp::dialect::antigravity::tools::{antigravity_launch_ack, AntigravityMemory};
+use crate::agents::home_view;
 
 /// Whether `agent_type`'s connection bridges `interaction_<hex>` questions,
 /// read the way `run_connection` pins it: the dialect's flag, else the
@@ -457,6 +458,44 @@ fn antigravity_gateway_launch_authenticates_only_to_leave_another_cached_method(
             "{method} with {cached}"
         );
     }
+}
+
+/// A launch in a view opens the view and reads the method it used last there;
+/// the CLI never sees where Codeg wrote that down.
+#[test]
+fn an_antigravity_launch_in_a_view_opens_the_view() {
+    let root = tempfile::tempdir().unwrap();
+    let (own, view) = (root.path().join("own"), root.path().join("view"));
+    let cache = own.join("antigravity-cli").join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("acp-auth-state.json"),
+        r#"{"methodId":"gemini-api-key"}"#,
+    )
+    .unwrap();
+    let mut runtime = antigravity_runtime("oauth-personal");
+    runtime.insert("GEMINI_HOME".into(), own.to_string_lossy().into_owned());
+    assert_eq!(
+        antigravity_handshake_auth_method_for_env(&runtime),
+        Some("oauth-personal"),
+        "the folder's own method is another"
+    );
+
+    let view = view.to_string_lossy().into_owned();
+    runtime.insert(home_view::LAUNCH_KEY.into(), view.clone());
+    assert_eq!(antigravity_handshake_auth_method_for_env(&runtime), None);
+    let mut at_gateway = runtime.clone();
+    at_gateway.insert(ANTIGRAVITY_GATEWAY_URL_ENV.into(), "https://gw/v1".into());
+    assert_eq!(antigravity_handshake_auth_method_for_env(&at_gateway), None);
+    let mut args = vec!["acp".to_string()];
+    antigravity_launch_args(&mut args, &runtime);
+    assert_eq!(args, ["acp", "--gemini-dir", view.as_str()]);
+    let mut merged: Vec<(String, String)> = runtime.clone().into_iter().collect();
+    apply_antigravity_env_policy(&mut merged, &runtime);
+    assert!(
+        !merged.iter().any(|(name, _)| name == home_view::LAUNCH_KEY),
+        "{merged:?}"
+    );
 }
 
 /// A var the method READS but the panel did not store must still be cleared.
@@ -1203,7 +1242,7 @@ async fn establish_with_saved_antigravity_model(
                 &preferred,
                 initial,
             )
-            .await;
+            .await?;
             Ok(())
         })
         .await

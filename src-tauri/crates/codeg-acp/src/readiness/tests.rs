@@ -10,17 +10,19 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use codeg_protocol::agent::{
-    AccountMode, Advisory, AgentInstanceId, AuthState, BinaryOrigin, BinarySource, BlockReason,
+    Advisory, AgentInstanceId, AuthState, BinaryOrigin, BinarySource, BlockReason,
     CredentialBinding, InstallState, LaunchState, ReadinessFix, ReadinessSnapshot, ResolvedLaunch,
 };
 use tokio::sync::{broadcast, watch, Notify};
 use tokio_util::sync::CancellationToken;
 
 use super::classify::{classify, Known, CREDENTIAL_EXPIRY_WARNING_DAYS};
-use super::production::{acp_detected, missing_runtime, native_detected, AcpParts, NativeParts};
+use super::production::{
+    acp_detected, missing_runtime, native_detected, AcpParts, DbLaunchResolver, NativeParts,
+};
 use super::seams::{
     AcpRuntime, AgentSettler, AuthProbes, CompatView, Detected, InstallFailure, LaunchResolver,
-    MissingRuntime, NativeRuntime, SharedFolders, UpdateRun, UpdateTerminal, UsedCopy,
+    MissingRuntime, NativeRuntime, SharedFolders, SourceAuth, UpdateRun, UpdateTerminal, UsedCopy,
 };
 use super::settings::{self, BinarySettings};
 use super::update_run::{split_command, update_terminal_id};
@@ -30,11 +32,13 @@ use crate::agents::catalog;
 use crate::agents::manifest::{Compat, CompatManifest};
 use crate::db::error::DbError;
 use crate::db::service::agent_instance_service::{self, NewInstance};
-use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
+use crate::db::service::agent_setting_service::{self, AgentDefaultInput, ProviderBindingColumns};
+use crate::db::service::model_provider_service::{self, ProviderPatch};
 use crate::db::service::onboarding_service::{AgentFact, AgentPlan};
 use crate::db::test_helpers::fresh_in_memory_db;
 use crate::driver::{AuthProbe, AuthReport};
 use crate::models::agent::AgentType;
+use crate::models::model_provider::ProviderProtocol;
 use crate::runtime_store::{
     Cli, CliCandidate, CliOrigin, CliVerdict, InstallPhase, InstallPlan, InstallPlanRoute,
     SourceSetting,
@@ -374,10 +378,28 @@ struct FakeResolver {
     programs: Mutex<Vec<PathBuf>>,
     /// Every resolution fails (an instance whose home is gone, …).
     fail: AtomicBool,
+    /// The sources whose sign-in is told without the probe.
+    told: Mutex<HashMap<AgentInstanceId, SourceAuth>>,
+}
+
+impl FakeResolver {
+    /// `id` runs on `key` now, which is there.
+    fn has_key(&self, id: &AgentInstanceId, key: &str) {
+        let told = SourceAuth::Known {
+            report: report(AuthState::SignedIn),
+            credential: Some(key.to_owned()),
+        };
+        self.told.lock().unwrap().insert(id.clone(), told);
+    }
 }
 
 #[async_trait]
 impl LaunchResolver for FakeResolver {
+    async fn auth(&self, instance: &AgentInstanceId, _used: &UsedCopy) -> SourceAuth {
+        let told = self.told.lock().unwrap().get(instance).cloned();
+        told.unwrap_or(SourceAuth::Probe)
+    }
+
     async fn resolve(
         &self,
         instance: &AgentInstanceId,
@@ -608,6 +630,7 @@ async fn harness_with(kinds: Vec<AgentType>) -> Harness {
         home: dir.path().join("claude-home"),
         programs: Mutex::new(Vec::new()),
         fail: AtomicBool::new(false),
+        told: Mutex::new(HashMap::new()),
     });
     let compat = Arc::new(StaticCompat::default());
     let terminal = Arc::new(FakeTerminal::default());
@@ -1350,8 +1373,7 @@ async fn an_agent_tells_its_own_sign_in() {
     assert!(h.published().is_empty());
 }
 
-/// An agent bound to a provider needs no sign-in any more, without the user
-/// asking to look again.
+/// Signed in under its new settings, without the user asking to look again.
 #[tokio::test]
 async fn saved_settings_are_probed_again() {
     let h = harness().await;
@@ -1368,6 +1390,36 @@ async fn saved_settings_are_probed_again() {
     let snapshot = h.service.snapshot(&claude()).unwrap();
     assert_eq!(snapshot.auth, AuthState::SignedIn);
     assert_eq!(snapshot.launch, LaunchState::Ready);
+}
+
+/// A source with a key has no login to ask for. A key that was refused stays
+/// refused until another one is there or the user looks at that source again.
+#[tokio::test]
+async fn a_refused_key_holds_until_there_is_another() {
+    let h = harness().await;
+    h.natives.set(Cli::Claude, claude_installed());
+    h.resolver.has_key(&claude(), "one");
+    assert_eq!(h.snapshot(&claude()).await.auth, AuthState::SignedIn);
+    assert_eq!(h.probe.calls(), 0);
+    let auth = || h.service.snapshot(&claude()).unwrap().auth;
+
+    // The login beside it says nothing about the key.
+    h.service.report_auth(&claude(), AuthState::SignedOut);
+    assert_eq!(auth(), AuthState::SignedIn);
+
+    h.service.report_auth_failure(&claude());
+    assert_eq!(auth(), AuthState::SignedOut);
+    h.service.refresh(None).await.unwrap();
+    assert_eq!(auth(), AuthState::SignedOut);
+    h.service.settings_changed(CLAUDE).await;
+    assert_eq!(auth(), AuthState::SignedOut);
+    h.resolver.has_key(&claude(), "two");
+    h.service.settings_changed(CLAUDE).await;
+    assert_eq!(auth(), AuthState::SignedIn);
+
+    h.service.report_auth_failure(&claude());
+    assert_eq!(h.snapshot(&claude()).await.auth, AuthState::SignedIn);
+    assert_eq!(h.probe.calls(), 0);
 }
 
 #[tokio::test]
@@ -2317,14 +2369,9 @@ async fn added_instances_are_listed_and_deleted_ones_are_not() {
     let added = agent_instance_service::create(
         &h.db.conn,
         NewInstance {
-            kind: AgentType::Codex,
-            slug: "work".to_owned(),
             name: "Work".to_owned(),
-            color: None,
-            account_mode: AccountMode::SeparateFolder,
             home_dir: Some(home.to_string_lossy().into_owned()),
-            share_with: None,
-            env: BTreeMap::new(),
+            ..NewInstance::login(AgentType::Codex, "work")
         },
     )
     .await
@@ -2351,6 +2398,158 @@ async fn added_instances_are_listed_and_deleted_ones_are_not() {
         .map(|s| s.instance)
         .collect();
     assert_eq!(ids, vec![AgentInstanceId::default_for(AgentType::Codex)]);
+}
+
+/// A sign-in ends in a look at the source it was for, which is in no list
+/// until then.
+#[tokio::test]
+async fn a_source_being_signed_in_to_is_checked_and_not_listed() {
+    let h = harness().await;
+    h.natives.set(Cli::Claude, claude_installed());
+    let new = NewInstance {
+        pending: true,
+        ..NewInstance::login(CLAUDE, "work")
+    };
+    let work = agent_instance_service::create(&h.db.conn, new)
+        .await
+        .unwrap()
+        .id;
+    let listed = |snapshots: Vec<ReadinessSnapshot>| {
+        snapshots
+            .into_iter()
+            .map(|snapshot| snapshot.instance)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        listed(h.service.list().await.unwrap()),
+        vec![claude(), gemini()]
+    );
+    assert_eq!(h.snapshot(&work).await.auth, AuthState::SignedIn);
+    assert_eq!(
+        listed(h.service.refresh(None).await.unwrap()),
+        vec![claude(), gemini()]
+    );
+    assert!(h.service.snapshot(&work).is_some());
+
+    agent_instance_service::settle_pending(&h.db.conn, &work)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(h.service.list().await.unwrap()),
+        vec![claude(), work, gemini()]
+    );
+}
+
+#[tokio::test]
+async fn whether_an_agent_is_installed_is_known_once_it_was_looked_at() {
+    let h = harness().await;
+    h.natives.set(Cli::Claude, claude_installed());
+    assert_eq!(h.service.installed(CLAUDE), None);
+    h.service.refresh(None).await.unwrap();
+    assert_eq!(h.service.installed(CLAUDE), Some(true));
+    assert_eq!(h.service.installed(GEMINI), Some(false));
+}
+
+/// The resolver the app runs on, over the harness's database.
+fn resolver_of(h: &Harness) -> DbLaunchResolver {
+    let db = crate::db::AppDatabase {
+        conn: h.db.conn.clone(),
+    };
+    DbLaunchResolver::new(db, h.dir.path().join("data"), EventEmitter::Noop)
+}
+
+fn state_of(told: &SourceAuth) -> Option<AuthState> {
+    match told {
+        SourceAuth::Known { report, .. } => Some(report.state),
+        SourceAuth::Probe => None,
+    }
+}
+
+#[tokio::test]
+async fn a_source_with_a_key_is_signed_in_while_the_key_is_there() {
+    let h = harness().await;
+    let conn = &h.db.conn;
+    let resolver = resolver_of(&h);
+    let used = claude_installed().used.unwrap();
+    let provider = model_provider_service::create_single(
+        conn,
+        "DeepSeek",
+        ProviderProtocol::AnthropicMessages,
+        "https://api.deepseek.com/anthropic",
+        "sk-one",
+    )
+    .await;
+    let binding = ProviderBindingColumns {
+        provider_id: Some(provider.id),
+        protocol: Some("anthropic_messages".to_owned()),
+        model: None,
+    };
+    let new = NewInstance::provider(CLAUDE, "ds", binding);
+    let added = agent_instance_service::create(conn, new).await.unwrap().id;
+    let set_key = |key: &str| ProviderPatch {
+        api_key: Some(key.to_owned()),
+        ..ProviderPatch::default()
+    };
+
+    let first = resolver.auth(&added, &used).await;
+    assert_eq!(state_of(&first), Some(AuthState::SignedIn));
+    model_provider_service::update(conn, provider.id, set_key("sk-two"))
+        .await
+        .unwrap();
+    let second = resolver.auth(&added, &used).await;
+    assert_eq!(state_of(&second), Some(AuthState::SignedIn));
+    assert_ne!(first, second);
+    assert!(!format!("{second:?}").contains("sk-two"));
+
+    model_provider_service::update(conn, provider.id, set_key(""))
+        .await
+        .unwrap();
+    let missing = resolver.auth(&added, &used).await;
+    assert_eq!(state_of(&missing), Some(AuthState::SignedOut));
+    let takes_none = ProviderPatch {
+        no_key: Some(true),
+        ..ProviderPatch::default()
+    };
+    model_provider_service::update(conn, provider.id, takes_none)
+        .await
+        .unwrap();
+    let none_needed = resolver.auth(&added, &used).await;
+    assert_eq!(state_of(&none_needed), Some(AuthState::SignedIn));
+
+    // The vendor's own key; a login is what the probe is for.
+    let env = BTreeMap::from([("XAI_API_KEY".to_owned(), "sk-xai".to_owned())]);
+    let new = NewInstance::key(AgentType::Grok, "key", env);
+    let keyed = agent_instance_service::create(conn, new).await.unwrap().id;
+    let told = resolver.auth(&keyed, &used).await;
+    assert_eq!(state_of(&told), Some(AuthState::SignedIn));
+    let new = NewInstance::login(CLAUDE, "work");
+    let login = agent_instance_service::create(conn, new).await.unwrap().id;
+    assert_eq!(resolver.auth(&login, &used).await, SourceAuth::Probe);
+}
+
+/// What an agent's own settings hold is a source from the first look on, and
+/// nothing in them is signed out.
+#[tokio::test]
+async fn the_own_settings_are_a_source_once_there_is_something_in_them() {
+    let h = harness().await;
+    let resolver = resolver_of(&h);
+    let home = h.dir.path().join("gemini");
+    std::fs::create_dir_all(home.join(".gemini")).unwrap();
+    let env = serde_json::json!({ "GEMINI_CLI_HOME": home }).to_string();
+    agent_setting_service::update_preferences(&h.db.conn, GEMINI, true, Some(env))
+        .await
+        .unwrap();
+    let used = gemini_installed().used.unwrap();
+    let rows = || agent_instance_service::list_rows(&h.db.conn, Some(GEMINI), false);
+
+    let told = resolver.auth(&gemini(), &used).await;
+    assert_eq!(state_of(&told), Some(AuthState::SignedOut));
+    assert!(rows().await.unwrap().is_empty());
+
+    std::fs::write(home.join(".gemini/.env"), "GEMINI_API_KEY=sk-gem\n").unwrap();
+    let told = resolver.auth(&gemini(), &used).await;
+    assert_eq!(state_of(&told), Some(AuthState::SignedIn));
+    assert_eq!(rows().await.unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -695,26 +695,14 @@ fn resolve_settings_route(section: Option<&str>) -> &'static str {
     }
 }
 
-fn normalize_agent_query(agent_type: Option<&str>) -> Option<String> {
-    let raw = agent_type?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    if raw
-        .chars()
-        .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
-    {
-        return Some(raw.to_string());
-    }
-    None
-}
-
-fn resolve_settings_target(section: Option<&str>, agent_type: Option<&str>) -> String {
+fn resolve_settings_target(
+    section: Option<&str>,
+    agent_type: Option<&str>,
+    source: Option<&str>,
+) -> String {
     let route = resolve_settings_route(section);
     if route == "settings/agents" {
-        if let Some(agent) = normalize_agent_query(agent_type) {
-            return format!("{route}?agent={agent}");
-        }
+        return crate::web::handlers::folders::agents_settings_path(route, agent_type, source);
     }
     route.to_string()
 }
@@ -1027,6 +1015,7 @@ pub async fn open_settings_window(
     db: tauri::State<'_, AppDatabase>,
     section: Option<String>,
     agent_type: Option<String>,
+    source: Option<String>,
     locale: Option<crate::models::system::AppLocale>,
     remote_connection_id: Option<i32>,
     state: tauri::State<'_, SettingsWindowState>,
@@ -1050,7 +1039,11 @@ pub async fn open_settings_window(
                 register_remote_window_cleanup(&app, &existing, remote_window_id);
             }
             let target_route = append_remote_context(
-                resolve_settings_target(section.as_deref(), agent_type.as_deref()),
+                resolve_settings_target(
+                    section.as_deref(),
+                    agent_type.as_deref(),
+                    source.as_deref(),
+                ),
                 remote_connection_id,
                 remote_window_id,
             );
@@ -1074,7 +1067,11 @@ pub async fn open_settings_window(
 
     let titles = resolve_window_titles(&db.conn, locale).await;
     let (target_route, remote_window_id) = route_with_new_remote_window(
-        resolve_settings_target(section.as_deref(), agent_type.as_deref()),
+        resolve_settings_target(
+            section.as_deref(),
+            agent_type.as_deref(),
+            source.as_deref(),
+        ),
         remote_connection_id,
     );
     let url = WebviewUrl::App(target_route.into());
@@ -2457,11 +2454,30 @@ pub async fn resize_pet_panel(app: AppHandle, height: f64) -> Result<(), AppComm
     Ok(())
 }
 
-/// From the settings window: bring the workspace window it was opened from
-/// to the front, on the assistants page with its settings open at `page`
-/// (the executor configs, from Collaboration's "moved to the assistants
-/// page"). An event, not a reload, so the workspace keeps its state; the
-/// workspace's `PersonalAgentOpenBridge` takes it.
+/// From the settings window: bring the workspace window it was opened from to
+/// the front and send it `event`. An event, not a reload, so the workspace
+/// keeps its state.
+#[cfg(feature = "tauri-runtime")]
+fn tell_owning_workspace(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    state: &SettingsWindowState,
+    event: &str,
+    payload: serde_json::Value,
+) -> Result<(), AppCommandError> {
+    let owner = state
+        .owner_of(window.label())
+        .filter(|label| app.get_webview_window(label).is_some())
+        .unwrap_or_else(|| "main".to_string());
+    show_and_focus_window(app, &owner);
+    app.emit_to(owner.as_str(), event, payload).map_err(|e| {
+        AppCommandError::window("Failed to signal the workspace window", e.to_string())
+    })
+}
+
+/// The assistants page with its settings open at `page` (the executor configs,
+/// from Collaboration's "moved to the assistants page"). The workspace's
+/// `PersonalAgentOpenBridge` takes it.
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn open_personal_agent_page(
@@ -2470,18 +2486,32 @@ pub async fn open_personal_agent_page(
     state: tauri::State<'_, SettingsWindowState>,
     page: String,
 ) -> Result<(), AppCommandError> {
-    let owner = state
-        .owner_of(window.label())
-        .filter(|label| app.get_webview_window(label).is_some())
-        .unwrap_or_else(|| "main".to_string());
-    show_and_focus_window(&app, &owner);
-    app.emit_to(
-        owner.as_str(),
+    tell_owning_workspace(
+        &app,
+        &window,
+        &state,
         "workspace://open-personal-agent",
         serde_json::json!({ "page": page }),
     )
-    .map_err(|e| AppCommandError::window("Failed to signal the workspace window", e.to_string()))?;
-    Ok(())
+}
+
+/// A new conversation with an agent, from the agents page. The workspace's
+/// `NewConversationBridge` takes it.
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn open_new_conversation(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, SettingsWindowState>,
+    agent_type: String,
+) -> Result<(), AppCommandError> {
+    tell_owning_workspace(
+        &app,
+        &window,
+        &state,
+        "workspace://new-conversation",
+        serde_json::json!({ "agentType": agent_type }),
+    )
 }
 
 /// Bring the main workspace to the foreground and ask it to focus a specific

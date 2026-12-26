@@ -10,9 +10,10 @@
   ],
   "update_command": "kiro-cli update --non-interactive",
   "home_vars": [["KIRO_HOME"]],
-  "account_modes": ["separate_folder", "preset"],
+  "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],
   "login": { "args": ["login"] },
+  "own_key": { "env": "KIRO_API_KEY" },
   "static_caps": {
     "fork": "tip",
     "rewind": "none",
@@ -32,8 +33,7 @@
     "out_of_turn_activity": false
   },
   "settings_sections": [
-    "overview",
-    "accounts",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

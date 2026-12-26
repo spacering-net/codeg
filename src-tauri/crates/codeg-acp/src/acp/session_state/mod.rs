@@ -525,6 +525,11 @@ pub struct SessionState {
     ///
     /// Backend-internal — not serialized, not carried on `to_snapshot()`.
     pub env_pinned_config_option_ids: Vec<String>,
+    /// The one provider this OpenCode launch may use, when its source is one
+    /// (`acp::opencode_source`); every session it opens is checked against it.
+    ///
+    /// Backend-internal — not serialized, not carried on `to_snapshot()`.
+    pub opencode_limit: Option<crate::acp::opencode_source::Limit>,
     /// TRAE CLI only: whether this launch carries a personal access token
     /// (`acp::trae::pat_sign_in_requested`), so the handshake signs in with
     /// TRAE's PAT auth method before it opens a session. TRAE CLI does not
@@ -646,15 +651,16 @@ pub struct SessionState {
     pub last_error: Option<SessionLastError>,
 
     /// Single-fire signal that fires when `SessionStarted` applies (i.e.
-    /// `external_id` transitioned from None → Some). `ConnectionManager::
+    /// `external_id` transitioned from None → Some), or, for a launch with an
+    /// `opencode_limit`, at the `SelectorsReady` after it. `ConnectionManager::
     /// spawn_agent` holds the per-(agent, working_dir, session_id) dedup
     /// lock until this fires (or times out), so a concurrent acp_connect
     /// for the same logical session sees the populated `external_id` and
     /// reuses instead of spawning a duplicate. `Some` immediately after
-    /// `install_session_started_signal()`; `take()`'d in `apply_event::
-    /// SessionStarted`; `None` thereafter (the signal is one-shot per
-    /// connection). Lives only on the in-memory `SessionState`; not
-    /// transmitted on the wire (`LiveSessionSnapshot` doesn't include it).
+    /// `install_session_started_signal()`; `take()`'d in `apply_event` as it
+    /// fires; `None` thereafter (the signal is one-shot per connection).
+    /// Lives only on the in-memory `SessionState`; not transmitted on the
+    /// wire (`LiveSessionSnapshot` doesn't include it).
     pub session_started_tx: Option<tokio::sync::oneshot::Sender<()>>,
 
     /// See [`StartFailure`]; written only while `session_started_tx` is
@@ -1178,6 +1184,7 @@ impl SessionState {
             asserted_config_values: BTreeMap::new(),
             agent_chosen_config_values: BTreeMap::new(),
             env_pinned_config_option_ids: Vec::new(),
+            opencode_limit: None,
             trae_pat_sign_in: false,
             antigravity_auth_method: None,
             usage_limits_binding: None,

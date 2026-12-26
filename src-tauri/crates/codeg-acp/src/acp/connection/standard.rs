@@ -80,8 +80,7 @@ pub(crate) struct LaunchIdentity {
     /// `None` when the process may run on another login than the one the
     /// launch was bound to: its limits are then nobody's evidence.
     pub(crate) binding: Option<CredentialBinding>,
-    /// Whom the credential is for: the model provider the instance is bound
-    /// to, else the agent's own service, under its registry id.
+    /// Whom the credential is for ([`service_of`]).
     pub(crate) provider: String,
 }
 
@@ -100,12 +99,19 @@ impl LaunchIdentity {
         Self {
             instance: launch.instance.clone(),
             binding: as_bound.then(|| launch.credential_binding.clone()),
-            provider: launch.provider_binding.as_ref().map_or_else(
-                || registry::registry_id_for(launch.instance.kind()).to_string(),
-                |bound| bound.provider.clone(),
-            ),
+            provider: service_of(launch),
         }
     }
+}
+
+/// Whom the credential of an ACP agent's `launch` is for: the model provider
+/// it is bound to, else the agent's own service, under its registry id.
+pub(crate) fn service_of(launch: &codeg_protocol::agent::ResolvedLaunch) -> String {
+    let bound = launch.provider_binding.as_ref().map(|bound| bound.provider.as_str());
+    bound
+        .filter(|provider| !provider.is_empty())
+        .unwrap_or_else(|| registry::registry_id_for(launch.instance.kind()))
+        .to_string()
 }
 
 /// What this module keeps on the connection's `SessionState`.
@@ -702,23 +708,36 @@ pub(super) fn classify_rejection(
         }
         failure
     });
-    if failure.class == FailureClass::UsageLimit && failure.limit.is_none() {
-        failure.limit = launch.and_then(|launch| {
-            Some(LimitHit {
-                kind: LimitKind::Window,
-                scope: LimitScope::Account,
-                window_id: e
-                    .data
-                    .as_ref()
-                    .and_then(|data| data.get("meterId"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                credential_binding: launch.binding.clone()?,
-                provider: launch.provider.clone(),
-            })
-        });
-    }
+    let meter = e.data.as_ref().and_then(|data| data.get("meterId")).and_then(Value::as_str);
+    name_limit(&mut failure, launch, meter);
     failure
+}
+
+/// The failure `record` ends a turn with, which the agent answered as if it
+/// had gone well.
+pub(super) fn classify_record(
+    record: &SessionFailureRecord,
+    launch: Option<&LaunchIdentity>,
+) -> Failure {
+    let mut failure = crate::acp::items::recorded_failure(record);
+    name_limit(&mut failure, launch, None);
+    failure
+}
+
+/// Whose limit a usage limit is, unless the failure says it.
+fn name_limit(failure: &mut Failure, launch: Option<&LaunchIdentity>, meter: Option<&str>) {
+    if failure.class != FailureClass::UsageLimit || failure.limit.is_some() {
+        return;
+    }
+    failure.limit = launch.and_then(|launch| {
+        Some(LimitHit {
+            kind: LimitKind::Window,
+            scope: LimitScope::Account,
+            window_id: meter.map(str::to_string),
+            credential_binding: launch.binding.clone()?,
+            provider: launch.provider.clone(),
+        })
+    });
 }
 
 /// What codeg's own failure records of a rejected prompt start with, before

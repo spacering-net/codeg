@@ -58,7 +58,7 @@
 //!    native session the connection is on now. A fork replaces the session on
 //!    the same fence, and the transcript with the fork's history.
 //! 4. **End.** The close cause is recorded first; then the session ends (a
-//!    move or a relay hands its open turn over instead of ending it) and the
+//!    move hands its open turn over instead of ending it) and the
 //!    driver is closed. The caller runs [`ConnectionShell::finish`] after.
 //!    Whenever the loop waits on a live driver it also waits for its process
 //!    to go by itself ([`AgentDriver::exited`]): the connection then ends with
@@ -106,7 +106,7 @@ use crate::acp::connection::{
     SteerOutcome,
 };
 use crate::acp::emit::emit_with_state;
-use crate::acp::error::AcpError;
+use crate::acp::error::{AcpError, SOURCE_NOT_IN_EFFECT};
 use crate::acp::ext_permission::{DecisionSettlement, PermissionSettlement};
 use crate::acp::prompt_admission::{agent_bound_suffix, steer_wire_blocks};
 use crate::acp::prompt_receipt::{PromptReceipt, PromptReceiptSink, ReceiptVia};
@@ -141,7 +141,7 @@ const STOP_RECHECK: Duration = Duration::from_secs(1);
 /// last one that didn't open. Longer than a move takes (copying the native
 /// files, waiting for another move into the same store): whoever released it
 /// is gone by then.
-const RELEASED_GRACE: Duration = Duration::from_secs(10 * 60);
+pub(super) const RELEASED_GRACE: Duration = Duration::from_secs(10 * 60);
 
 // ---------------------------------------------------------------------------
 // What a host is started with
@@ -296,6 +296,12 @@ impl HostError {
                 Some("agent_runtime_outdated")
             }
             Self::Driver {
+                source: DriverError::Failed(failure),
+                ..
+            } if failure.native_code.as_deref() == Some(SOURCE_NOT_IN_EFFECT) => {
+                Some(SOURCE_NOT_IN_EFFECT)
+            }
+            Self::Driver {
                 source: DriverError::Closed,
                 ..
             }
@@ -329,7 +335,7 @@ impl HostError {
 #[derive(Debug, Clone)]
 pub struct Reconnect {
     /// How the old session's open turn ends: [`SessionEnd::Continued`] when
-    /// the conversation goes on in the new one (a move, a relay).
+    /// the conversation goes on in the new one (a move).
     pub end: SessionEnd,
     /// Why the old session's open requests are withdrawn.
     pub withdraw: CancelCause,
@@ -384,6 +390,9 @@ pub struct SessionSwap {
     pub session: SessionTarget,
     /// The transcript segment its item ids are keyed under.
     pub segment: String,
+    /// What a new session is given before its first message
+    /// ([`OpenSession::history`]).
+    pub history: Vec<Item>,
     pub initial_options: Vec<InitialOption>,
     /// The move that opens `segment`, when that is another one than the
     /// connection is on: its `segment_boundary` shows once the session is
@@ -410,6 +419,9 @@ pub enum OpenSessionError {
     /// The session didn't open. The connection is still released.
     #[error(transparent)]
     Host(HostError),
+    /// The same, on an ACP connection.
+    #[error(transparent)]
+    Agent(AcpError),
 }
 
 // ---------------------------------------------------------------------------
@@ -657,6 +669,8 @@ struct Host<'a> {
     segment: String,
     mcp_servers: Vec<McpServer>,
     instructions: Option<String>,
+    /// What the session was given of the conversation as it opened.
+    given: Vec<Item>,
     initial_options: Vec<InitialOption>,
     /// The options changed on this connection, by id: the next generation
     /// opens with them as they are then ([`Host::carry_options`]).
@@ -774,6 +788,7 @@ impl<'a> Host<'a> {
             segment,
             mcp_servers,
             instructions,
+            given: Vec::new(),
             initial_options,
             picked: HashSet::new(),
             trust,
@@ -862,7 +877,7 @@ impl<'a> Host<'a> {
             })?;
         // As the ACP loop does after its handshake: the composer shows the
         // cached selectors and takes prompts, queued until the session is up.
-        // A turn that goes on in the new session (a relay) is still running.
+        // A turn that goes on in the new session is still running.
         shell.published.fed().await;
         if shell.turns.current().is_none() {
             emit_with_state(
@@ -892,6 +907,7 @@ impl<'a> Host<'a> {
         let open = OpenSession {
             cwd: self.cwd.clone(),
             segment: self.segment.clone(),
+            history: self.given.clone(),
             mcp_servers: self.mcp_servers.clone(),
             initial_options: self.initial_options.clone(),
             instructions: self.instructions.clone(),
@@ -1658,7 +1674,7 @@ impl<'a> Host<'a> {
                         // nothing to stop: the turn settles now, recorded as
                         // never sent, and the prompt sees it and never goes.
                         settle_unsent(shell, &op_id, &turn);
-                    } else if !waited_for_reset(shell, &turn) {
+                    } else if !rested(shell, &turn) {
                         ops.push(cancel_turn(driver, fence, turn, stop_work));
                     }
                 }
@@ -2078,23 +2094,7 @@ impl<'a> Host<'a> {
     /// values. An option that waits for a new session keeps the value picked
     /// for it.
     fn carry_options(&mut self) {
-        for option in self.options() {
-            let ours = self.picked.contains(&option.id)
-                || self.initial_options.iter().any(|own| own.id == option.id);
-            if !ours || option.apply == OptionApply::NewSession {
-                continue;
-            }
-            let value = match option.kind {
-                OptionKind::Select { value, .. } => value.map(OptionValue::String),
-                OptionKind::Boolean { value } => Some(OptionValue::Bool(value)),
-            };
-            let Some(value) = value else { continue };
-            self.initial_options.retain(|own| own.id != option.id);
-            self.initial_options.push(InitialOption {
-                id: option.id,
-                value,
-            });
-        }
+        carry_options(self.options(), &self.picked, &mut self.initial_options);
     }
 
     /// The option a mode change sets: the session's mode option.
@@ -2311,6 +2311,7 @@ impl<'a> Host<'a> {
             launch: launch.unwrap_or_else(|| self.launch.clone()),
             session,
             segment: self.segment.clone(),
+            history: self.given.clone(),
             initial_options: self.initial_options.clone(),
             boundary: None,
         };
@@ -2398,6 +2399,7 @@ impl<'a> Host<'a> {
             launch: self.launch.clone(),
             session: SessionTarget::Resume { session_id, store },
             segment: self.segment.clone(),
+            history: self.given.clone(),
             initial_options: self.initial_options.clone(),
             boundary: None,
         })
@@ -2412,6 +2414,7 @@ impl<'a> Host<'a> {
             launch,
             session,
             segment,
+            history,
             initial_options,
             boundary,
         } = swap;
@@ -2424,12 +2427,14 @@ impl<'a> Host<'a> {
         // (3) Only then the new driver.
         let launch = std::mem::replace(&mut self.launch, launch);
         let segment = std::mem::replace(&mut self.segment, segment);
+        let given = std::mem::replace(&mut self.given, history);
         let options = std::mem::replace(&mut self.initial_options, initial_options);
         let initial_options = match self.start(fence, session).await {
             Ok(initial_options) => initial_options,
             Err(halt) => {
                 self.launch = launch;
                 self.segment = segment;
+                self.given = given;
                 self.initial_options = options;
                 return Err(halt);
             }
@@ -2476,21 +2481,9 @@ impl<'a> Host<'a> {
 
     /// The connection is on another segment ([`SessionSwap::boundary`]).
     fn mark_segment(&mut self, fence: Fence, boundary: Option<Boundary>) {
-        let event = match boundary {
-            Some(boundary) => {
-                let item = boundary.item(&self.segment);
-                self.boundary = Some(item.id.clone());
-                AgentEvent::ItemUpsert { item }
-            }
-            None => {
-                let Some(item_id) = self.boundary.take() else {
-                    return;
-                };
-                let status = ItemStatus::Retracted;
-                AgentEvent::ItemClose { item_id, status }
-            }
-        };
-        self.shell.published.emit(fence, event);
+        if let Some(event) = segment_event(boundary, &self.segment, &mut self.boundary) {
+            self.shell.published.emit(fence, event);
+        }
     }
 
     /// [`ConnectionShell::dispatch_attempt`]: the dispatch that hands it to
@@ -2510,17 +2503,7 @@ impl<'a> Host<'a> {
             async move {
                 // In the same step as the write: a stop that came first means
                 // it never goes.
-                let open = shell.turns.status().open.filter(|open| open.turn == turn);
-                let stopped = open.as_ref().is_some_and(|open| open.cancel_requested);
-                let runs = open.is_some_and(|open| open.deferred.is_none());
-                if stopped {
-                    shell.turns.settle_cancelled(&turn);
-                }
-                if stopped || !runs {
-                    let failure = Failure::new(
-                        FailureClass::Request,
-                        "The message was not sent: its turn was stopped first",
-                    );
+                if let Err(failure) = shell.admit_attempt(&turn) {
                     reply.send(DispatchOutcome::Rejected { failure });
                     return Done::Idle;
                 }
@@ -2539,7 +2522,7 @@ impl<'a> Host<'a> {
     /// Module docs, 4.
     async fn teardown(&mut self, result: &Result<(), HostError>) {
         let shell = self.shell;
-        // Recorded before anything ends: a move or a relay recorded its own.
+        // Recorded before anything ends: a move recorded its own.
         let cause = shell.mark_closing(if result.is_err() {
             CloseCause::Exited
         } else {
@@ -2579,6 +2562,53 @@ impl<'a> Host<'a> {
         }
         lock(self.receipts.as_ref()).clear();
     }
+}
+
+/// Have `initial`, what a session opened with, open the next one with the
+/// options as they are now: `options` as last published, those in `initial`
+/// or `picked` since. An option that waits for a new session keeps the value
+/// picked for it.
+pub(super) fn carry_options(
+    options: Vec<ConfigOption>,
+    picked: &HashSet<String>,
+    initial: &mut Vec<InitialOption>,
+) {
+    for option in options {
+        let ours = picked.contains(&option.id) || initial.iter().any(|own| own.id == option.id);
+        if !ours || option.apply == OptionApply::NewSession {
+            continue;
+        }
+        let value = match option.kind {
+            OptionKind::Select { value, .. } => value.map(OptionValue::String),
+            OptionKind::Boolean { value } => Some(OptionValue::Bool(value)),
+        };
+        let Some(value) = value else { continue };
+        initial.retain(|own| own.id != option.id);
+        initial.push(InitialOption {
+            id: option.id,
+            value,
+        });
+    }
+}
+
+/// What shows that the connection went to `segment`: the boundary of the move
+/// that opened it, noted in `shown`; or, going back, that boundary gone.
+pub(super) fn segment_event(
+    boundary: Option<Boundary>,
+    segment: &str,
+    shown: &mut Option<ItemId>,
+) -> Option<AgentEvent> {
+    Some(match boundary {
+        Some(boundary) => {
+            let item = boundary.item(segment);
+            *shown = Some(item.id.clone());
+            AgentEvent::ItemUpsert { item }
+        }
+        None => AgentEvent::ItemClose {
+            item_id: shown.take()?,
+            status: ItemStatus::Retracted,
+        },
+    })
 }
 
 /// What a [`HistorySource`] is asked for: the conversation `state` is on now
@@ -2749,11 +2779,11 @@ async fn startup_control(
     }
 }
 
-/// Whether `turn` was stopped as it waited for a usage limit to reset: the
-/// agent ended its part in it when it hit the limit.
-fn waited_for_reset(shell: &ConnectionShell, turn: &TurnRef) -> bool {
+/// Whether `turn` was stopped as it rested, held for an answer or a reset: the
+/// agent had ended its part in it.
+fn rested(shell: &ConnectionShell, turn: &TurnRef) -> bool {
     let last = shell.turns.status().last_terminal;
-    last.is_some_and(|last| last.awaited_reset && last.turn == *turn)
+    last.is_some_and(|last| last.rested && last.turn == *turn)
 }
 
 /// Cancel the driver's turn (with `all`, [`AgentDriver::cancel_all`]), and say

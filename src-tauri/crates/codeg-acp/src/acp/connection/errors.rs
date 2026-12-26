@@ -26,6 +26,47 @@ pub(super) const AUTH_REQUIRED_SENTINEL: &str = "__codeg_auth_required__";
 /// payload, and the rendered message would JSON-escape it.
 pub(super) const CURSOR_UNTRUSTED_SENTINEL: &str = "__codeg_cursor_workspace_untrusted__";
 
+/// Prefix of the `data` string of the error a connection ends with when its
+/// session doesn't run on its source ([`source_not_in_effect`]), followed by
+/// the message for the user. Same trick as [`CURSOR_UNTRUSTED_SENTINEL`].
+pub(super) const SOURCE_NOT_IN_EFFECT_SENTINEL: &str = "__codeg_source_not_in_effect__";
+
+/// The error for a session that doesn't run on what its launch says it does
+/// (`AcpDialect::source_refusal`): the connection ends with it, since the next
+/// message would go to another provider, with another key.
+pub(super) fn source_not_in_effect(
+    agent_type: AgentType,
+    message: &str,
+) -> agent_client_protocol::Error {
+    tracing::warn!(target: "codeg_lib::acp::connection", "[ACP][{agent_type}] {message}");
+    agent_client_protocol::util::internal_error(format!(
+        "{SOURCE_NOT_IN_EFFECT_SENTINEL}{message}"
+    ))
+}
+
+/// A failure to open a session as [`source_not_in_effect`], when the dialect
+/// says the launch's source is why; any other error as it came.
+pub(super) async fn tag_source_not_in_effect(
+    err: agent_client_protocol::Error,
+    agent_type: AgentType,
+    state: &Arc<RwLock<SessionState>>,
+) -> agent_client_protocol::Error {
+    let refusal = crate::acp::dialect::dialect_for(agent_type)
+        .source_refusal(&*state.read().await, Err(&err));
+    match refusal {
+        Some(message) => source_not_in_effect(agent_type, &message),
+        None => err,
+    }
+}
+
+/// The message a [`source_not_in_effect`] error carries.
+pub(super) fn source_not_in_effect_message(err: &agent_client_protocol::Error) -> Option<&str> {
+    err.data
+        .as_ref()?
+        .as_str()?
+        .strip_prefix(SOURCE_NOT_IN_EFFECT_SENTINEL)
+}
+
 /// An agent's refusal to open a session in a folder it does not trust (the
 /// dialect's [`crate::acp::dialect::OpenFailure::WorkspaceUntrusted`]: Cursor's
 /// trust gate), carried out of the typed inner future on
@@ -135,6 +176,9 @@ pub(super) fn connection_failure(err: agent_client_protocol::Error) -> AcpError 
         return AcpError::CursorWorkspaceTrustRequired {
             path: path.to_string(),
         };
+    }
+    if let Some(message) = source_not_in_effect_message(&err) {
+        return AcpError::SourceNotInEffect(message.to_string());
     }
     let raw = err.to_string();
     if raw.contains(INIT_TIMEOUT_SENTINEL) {

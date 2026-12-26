@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from "react"
 
-import { instanceOf } from "@/components/agents/instance-picker/instance-choices"
+import { conversationSourceOf } from "@/components/agents/source-picker/source-choices"
 import type { AgentInstanceId, ItemId } from "@/lib/agent-contract"
 import type { AgentType } from "@/lib/types"
 
@@ -14,7 +14,7 @@ import type { AgentType } from "@/lib/types"
 export interface TurnAgent {
   agentType: AgentType | null
   conversationId: number | null
-  /** The account that keeps the native session the item `itemId` is in. */
+  /** The source that keeps the native session the item `itemId` is in. */
   accountOf?: (itemId: ItemId) => AgentInstanceId | null
 }
 
@@ -30,12 +30,12 @@ export function useTurnAgent(): TurnAgent {
 }
 
 /** Where the session of a sub-agent of `kind` that the call `itemId` started
- *  is read, as the read takes it: absent for the agent's default account. */
+ *  is read, as the read takes it: absent for the agent's own settings. */
 export function childAccountOf(
   thread: TurnAgent,
   itemId: ItemId,
   kind: AgentType
 ): AgentInstanceId | undefined {
-  const account = instanceOf(kind, thread.accountOf?.(itemId))
-  return account === kind ? undefined : account
+  const source = conversationSourceOf(kind, thread.accountOf?.(itemId))
+  return source === kind ? undefined : source
 }

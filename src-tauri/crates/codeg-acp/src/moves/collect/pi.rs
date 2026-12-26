@@ -7,18 +7,26 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use codeg_protocol::agent::MoveError;
 
 use super::{failed, normal, Collected};
 use crate::moves::files::{read_lines, PlannedCopy};
+use crate::moves::remember::{Remembered, Stamp};
 use crate::moves::store::NativeStore;
 
 /// How deep session files sit under the session directory.
 const MAX_DEPTH: usize = 3;
 
+static HEADERS: LazyLock<Remembered<Stamp, Option<String>>> = LazyLock::new(Remembered::default);
+
 /// The session's id from its header (`{"type":"session","id":…}`, line 1).
 fn header_id(path: &Path) -> Option<String> {
+    HEADERS.or_read(Stamp::of(path), || read_header_id(path))
+}
+
+fn read_header_id(path: &Path) -> Option<String> {
     let lines = read_lines(path, Some(4)).ok()?;
     let line = lines.iter().find(|line| !line.trim().is_empty())?;
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -66,26 +74,6 @@ fn find_session(dir: &Path, id: &str) -> Option<PathBuf> {
     by_name
 }
 
-/// The provider the session ran under last: a `model_change`, else an
-/// assistant message's (Pi writes no `model_change` after a fallback).
-fn last_provider(path: &Path) -> Option<String> {
-    let mut provider = None;
-    for line in read_lines(path, None).unwrap_or_default() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-            continue;
-        };
-        let found = match value.get("type").and_then(serde_json::Value::as_str) {
-            Some("model_change") => value.get("provider"),
-            Some("message") => value.pointer("/message/provider"),
-            _ => None,
-        };
-        if let Some(found) = found.and_then(serde_json::Value::as_str) {
-            provider = Some(found.to_owned());
-        }
-    }
-    provider
-}
-
 pub(super) fn collect(
     source: &NativeStore,
     target: &NativeStore,
@@ -110,12 +98,11 @@ pub(super) fn collect(
         copies: vec![PlannedCopy {
             source: file.clone(),
             dest: dest.clone(),
+            rewritten: false,
         }],
-        provider: last_provider(&file),
         current: Some(file),
         current_dest: Some(dest),
-        written_by: None,
-        conflicts: Vec::new(),
+        ..Collected::default()
     })
 }
 
@@ -147,10 +134,8 @@ mod tests {
         write(
             &file,
             &format!(
-                "{}\n{}\n{}\n",
+                "{}\n",
                 serde_json::json!({"type": "session", "version": 3, "id": id, "cwd": "/Users/demo/app"}),
-                serde_json::json!({"type": "model_change", "provider": "anthropic", "modelId": "m"}),
-                serde_json::json!({"type": "message", "message": {"role": "assistant", "provider": "openrouter"}}),
             ),
         );
         write(
@@ -165,12 +150,12 @@ mod tests {
             collected.copies,
             vec![PlannedCopy {
                 source: file.clone(),
-                dest: dest.clone()
+                dest: dest.clone(),
+                rewritten: false,
             }]
         );
         assert_eq!(collected.current, Some(file));
         assert_eq!(collected.current_dest, Some(dest));
-        assert_eq!(collected.provider.as_deref(), Some("openrouter"));
     }
 
     #[test]

@@ -799,6 +799,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::folders::update_folder_default_agent),
         )
         .route(
+            "/folder_set_source_limits",
+            post(handlers::folders::folder_set_source_limits),
+        )
+        .route(
             "/list_folder_links",
             post(handlers::folder_links::list_folder_links),
         )
@@ -1656,10 +1660,6 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::acp::acp_clear_binary_cache),
         )
         .route(
-            "/acp_update_agent_preferences",
-            post(handlers::acp::acp_update_agent_preferences),
-        )
-        .route(
             "/acp_update_agent_env",
             post(handlers::acp::acp_update_agent_env),
         )
@@ -1870,14 +1870,6 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/opencode_remove_plugin",
             post(handlers::acp::opencode_remove_plugin),
-        )
-        .route(
-            "/codex_request_device_code",
-            post(handlers::acp::codex_request_device_code),
-        )
-        .route(
-            "/codex_poll_device_code",
-            post(handlers::acp::codex_poll_device_code),
         )
         // ─── Experts ───
         .route("/experts_list", post(handlers::experts::experts_list))
@@ -2344,6 +2336,19 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/delete_model_provider",
             post(handlers::model_provider::delete_model_provider),
+        )
+        .route(
+            "/model_provider_delete_impact",
+            post(handlers::model_provider::model_provider_delete_impact),
+        )
+        // Relay-forbidden: it answers a key.
+        .route(
+            "/model_provider_reveal_key",
+            post(handlers::model_provider::model_provider_reveal_key),
+        )
+        .route(
+            "/model_provider_test",
+            post(handlers::model_provider::model_provider_test),
         )
         .route(
             "/list_provider_models",
@@ -2940,13 +2945,14 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/extensions_timeline_items",
             post(handlers::extensions::extensions_timeline_items),
         )
-        // Agent management (native drivers): each module brings its routes.
-        // None of them is relay-forbidden (DESIGN §8A "Phone and relay").
-        .merge(handlers::agent_instances::routes())
+        // Agent management: each module brings its routes. None of them is
+        // relay-forbidden (`REACHABLE_ROUTE_MODULES` in `web::relay_guard`).
+        .merge(handlers::sources::routes())
         .merge(handlers::agent_readiness::routes())
         .merge(handlers::agent_auth::routes())
         .merge(handlers::agent_trust::routes())
-        .merge(handlers::conversation_move::routes())
+        .merge(handlers::conversation_source::routes())
+        .merge(handlers::conversation_stop::routes())
         .merge(handlers::history_transcript::routes())
         .merge(handlers::onboarding::routes())
         .merge(handlers::transcript::routes())

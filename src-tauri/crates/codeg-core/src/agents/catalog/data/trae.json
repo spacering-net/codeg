@@ -9,9 +9,13 @@
     }
   ],
   "update_command": "traecli update",
-  "account_modes": ["preset"],
+  "account_modes": [],
   "sign_in": ["terminal"],
   "login": { "args": ["login"] },
+  "own_key": {
+    "env": "TRAECLI_PERSONAL_ACCESS_TOKEN",
+    "extra": ["TRAECLI_HOST"]
+  },
   "static_caps": {
     "fork": "tip",
     "rewind": "none",
@@ -31,8 +35,7 @@
     "out_of_turn_activity": false
   },
   "settings_sections": [
-    "overview",
-    "accounts",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

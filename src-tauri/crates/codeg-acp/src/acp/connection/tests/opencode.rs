@@ -8,7 +8,9 @@ use crate::acp::dialect::opencode::{
     opencode_child_update_as_session_update, opencode_goal_marker, opencode_goal_value,
     opencode_retry_event, OpenCodeMemory, OPENCODE_CHILD_UPDATE_METHOD,
 };
-use crate::acp::dialect::{dialect_for, OpenFailure};
+use crate::acp::dialect::{dialect_for, OpenFailure, Spawn};
+use crate::acp::opencode_source::limit_env;
+use crate::acp::provider_binding::OnlyProvider;
 
 /// The OpenCode dialect's live memory of a connection.
 fn oc_live(cb: &CodeBuddyLiveState) -> &OpenCodeLiveState {
@@ -1948,4 +1950,261 @@ fn subagent_detects_opencode_with_subagent_type_regardless_of_title() {
     // triggers regardless of the title shape.
     let input = Some(r#"{"subagent_type":"researcher","prompt":"x"}"#.to_string());
     assert!(is_subagent_invocation(AgentType::OpenCode, &input));
+}
+
+// ─── the model a session runs on ────────────────────────────
+
+/// The state of an OpenCode connection launched with `env`.
+fn launched_with(env: &BTreeMap<String, String>) -> Arc<RwLock<SessionState>> {
+    let mut state = SessionState::new(
+        "conn-opencode".to_string(),
+        AgentType::OpenCode,
+        None,
+        "win".to_string(),
+        None,
+    );
+    dialect_for(AgentType::OpenCode).seed_session_state(
+        &Spawn {
+            agent: AgentType::OpenCode,
+            family: AgentType::OpenCode,
+            knob_env: env,
+            runtime_env: env,
+            cwd: Path::new("/work/project"),
+            session_id: None,
+        },
+        &mut state,
+    );
+    Arc::new(RwLock::new(state))
+}
+
+/// The model OpenCode is on after it was told to use the given one.
+type TakesModel = fn(String) -> Result<String, agent_client_protocol::Error>;
+
+/// Open a session that reports `reported` as its model and offers `offered`,
+/// with the model `saved`; `takes` answers a set. Gives the models codeg set on
+/// it, and how it ended.
+async fn establish_on_model(
+    state: &Arc<RwLock<SessionState>>,
+    reported: &'static str,
+    offered: &'static [&'static str],
+    saved: Option<&str>,
+    takes: TakesModel,
+) -> (Vec<String>, Result<(), AcpError>) {
+    use agent_client_protocol::schema::v1::SetSessionConfigOptionResponse;
+
+    fn options(model: &str, offered: &[&str]) -> Vec<SessionConfigOption> {
+        let offered: Vec<serde_json::Value> = offered
+            .iter()
+            .map(|value| serde_json::json!({"value": value, "name": value}))
+            .collect();
+        serde_json::from_value(serde_json::json!([{
+            "type": "select",
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "currentValue": model,
+            "options": offered,
+        }]))
+        .expect("parses")
+    }
+
+    let received: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let set = Arc::clone(&received);
+    let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+    let agent = tokio::spawn(async move {
+        let _ = Agent
+            .builder()
+            .on_receive_request(
+                async move |req: SetSessionConfigOptionRequest,
+                            responder: Responder<SetSessionConfigOptionResponse>,
+                            _cx: ConnectionTo<Client>| {
+                    let wire = serde_json::to_value(&req).expect("serializes");
+                    let value = wire["value"].as_str().unwrap_or_default().to_string();
+                    set.lock().unwrap().push(value.clone());
+                    match takes(value) {
+                        Ok(model) => responder.respond(SetSessionConfigOptionResponse::new(
+                            options(&model, offered),
+                        )),
+                        Err(refused) => responder.respond_with_error(refused),
+                    }
+                },
+                on_receive_request!(),
+            )
+            .connect_with(agent_end, async |_cx: ConnectionTo<Client>| {
+                std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+            })
+            .await;
+    });
+    let state = Arc::clone(state);
+    let preferred: BTreeMap<String, String> = saved
+        .map(|model| ("model".to_string(), model.to_string()))
+        .into_iter()
+        .collect();
+    let ended = Client
+        .builder()
+        .connect_with(client_end, async move |cx: ConnectionTo<Agent>| {
+            let initial = options(reported, offered);
+            let response =
+                NewSessionResponse::new(SessionId::new("s1")).config_options(initial.clone());
+            let session = AgentSession::attach(&cx, response)?;
+            apply_and_emit_session_config_options(
+                &cx,
+                &session,
+                &state,
+                &EventEmitter::Noop,
+                AgentType::OpenCode,
+                None,
+                None,
+                None,
+                &preferred,
+                initial,
+            )
+            .await
+        })
+        .await;
+    agent.abort();
+    let received = received.lock().unwrap().clone();
+    (received, ended.map_err(connection_failure))
+}
+
+/// OpenCode reports the default model for a session nothing was set on, and
+/// then runs the turn on another one. So a saved model is set also when it is
+/// the one reported.
+#[tokio::test]
+async fn opencode_is_told_the_saved_model_even_when_it_reports_it() {
+    const OFFERED: &[&str] = &["alpha/m1", "beta/m1"];
+    let state = launched_with(&BTreeMap::new());
+    let (set, ended) =
+        establish_on_model(&state, "alpha/m1", OFFERED, Some("alpha/m1"), Ok).await;
+    assert!(ended.is_ok(), "{ended:?}");
+    assert_eq!(set, ["alpha/m1"]);
+
+    // Nothing saved is nothing to set, and a model that is gone isn't sent.
+    for saved in [None, Some("gone/m1")] {
+        let state = launched_with(&BTreeMap::new());
+        let (set, ended) = establish_on_model(&state, "alpha/m1", OFFERED, saved, Ok).await;
+        assert!(ended.is_ok(), "{ended:?}");
+        assert!(set.is_empty(), "{saved:?}: {set:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_session_of_one_provider_opens_on_a_model_of_that_provider() {
+    let mut env = BTreeMap::new();
+    limit_env(&mut env, OnlyProvider::BuiltIn("beta"), Some("m2"));
+    for (saved, expected) in [
+        (None, "beta/m2"),
+        (Some("beta/m1"), "beta/m1"),
+        (Some("alpha/m1"), "beta/m1"),
+        (Some("alpha/m9"), "beta/m2"),
+    ] {
+        let state = launched_with(&env);
+        let (set, ended) =
+            establish_on_model(&state, "beta/m2", &["beta/m1", "beta/m2"], saved, Ok).await;
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(set, [expected], "{saved:?}");
+    }
+}
+
+/// The user's own `enabled_providers` outranks what the launch passes: only
+/// another provider is there. The connection ends before anything is sent.
+#[tokio::test]
+async fn a_session_on_another_provider_than_the_source_s_ends() {
+    let mut env = BTreeMap::new();
+    limit_env(&mut env, OnlyProvider::BuiltIn("beta"), Some("m2"));
+    let state = launched_with(&env);
+    let (set, ended) =
+        establish_on_model(&state, "alpha/m1", &["alpha/m1"], Some("alpha/m1"), Ok).await;
+    let error = ended.expect_err("nothing of the source is there");
+    assert_eq!(error.code(), Some("source_not_in_effect"));
+    assert!(error.to_string().starts_with("OpenCode offers no model of beta"), "{error}");
+    assert!(set.is_empty(), "{set:?}");
+    assert!(state.read().await.config_options.is_none(), "no selectors to pick from");
+}
+
+/// A model of the source's provider is reported, but OpenCode refused the set
+/// or answered with another model: the next turn could run elsewhere.
+#[tokio::test]
+async fn a_source_s_session_ends_when_its_model_is_not_confirmed() {
+    const OFFERED: &[&str] = &["beta/m1", "beta/m2"];
+    let refuses: TakesModel = |_| Err(agent_client_protocol::util::internal_error("locked"));
+    let stays: TakesModel = |_| Ok("beta/m1".to_string());
+    let mut env = BTreeMap::new();
+    limit_env(&mut env, OnlyProvider::BuiltIn("beta"), Some("m2"));
+    for takes in [refuses, stays] {
+        let state = launched_with(&env);
+        let (set, ended) = establish_on_model(&state, "beta/m2", OFFERED, None, takes).await;
+        assert_eq!(set, ["beta/m2"]);
+        let error = ended.expect_err("the model isn't confirmed");
+        assert_eq!(error.code(), Some("source_not_in_effect"));
+        assert!(error.to_string().contains("didn't confirm the model"), "{error}");
+        assert!(state.read().await.config_options.is_none(), "no selectors to pick from");
+    }
+
+    // OpenCode's own settings name no provider to keep to: the session opens.
+    let own = launched_with(&BTreeMap::new());
+    let (set, ended) =
+        establish_on_model(&own, "beta/m2", OFFERED, Some("beta/m2"), refuses).await;
+    assert_eq!(set, ["beta/m2"]);
+    assert!(ended.is_ok(), "{ended:?}");
+}
+
+/// The same when OpenCode has nothing at all to offer and opens no session;
+/// a launch without a limit keeps OpenCode's own words.
+#[tokio::test]
+async fn a_source_without_any_model_is_named_when_no_session_opens() {
+    let refused = || agent_client_protocol::util::internal_error("No models are available");
+    let mut env = BTreeMap::new();
+    let own = launched_with(&env);
+    let error = tag_source_not_in_effect(refused(), AgentType::OpenCode, &own).await;
+    assert_eq!(connection_failure(error).code(), None);
+
+    limit_env(&mut env, OnlyProvider::BuiltIn("beta"), None);
+    let limited = launched_with(&env);
+    let error = tag_source_not_in_effect(refused(), AgentType::OpenCode, &limited).await;
+    assert!(source_not_in_effect_message(&error).is_some());
+    assert_eq!(connection_failure(error).code(), Some("source_not_in_effect"));
+}
+
+/// OpenCode refuses a prompt while the stopped one is not answered yet, so a
+/// message sent right after a Stop goes out once it is.
+#[tokio::test]
+async fn a_prompt_right_after_a_stop_waits_for_the_stopped_one_s_answer() {
+    let home = tempfile::tempdir().unwrap();
+    let home_str = home.path().to_string_lossy().into_owned();
+    temp_env::async_with_vars([("CODEG_HOME", Some(home_str.as_str()))], async {
+        let mut lp = CustomLoop::start_for(
+            AgentType::OpenCode,
+            vec![vec![custom_text("working, ")], vec![custom_text("second")]],
+        )
+        .await;
+        lp.open_turn("one", "working, ").await;
+        lp.cmd_tx.send(ConnectionCommand::Cancel).await.unwrap();
+        let stopped = lp
+            .until("cancelled", |e| {
+                matches!(e, AcpEvent::TurnComplete { stop_reason, .. } if stop_reason == "cancelled")
+            })
+            .await;
+        lp.state.write().await.turn_in_flight = true;
+        lp.cmd_tx.send(prompt_command("two")).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        lp.agent_sends(vec![grok_barrier()]);
+        let read = lp.until_barrier().await;
+        assert!(!lp.seen[stopped..read].iter().any(|e| matches!(
+            e,
+            AcpEvent::StatusChanged {
+                status: ConnectionStatus::Prompting
+            }
+        )));
+
+        lp.respond.notify_one();
+        lp.until_text("second").await;
+        lp.close_turn().await;
+        assert!(matches!(
+            lp.seen.last(),
+            Some(AcpEvent::TurnComplete { stop_reason, .. }) if stop_reason == "end_turn"
+        ));
+        lp.shutdown().await;
+    })
+    .await;
 }

@@ -18,7 +18,7 @@ use super::*;
 use crate::acp::connection::ConnectionCommand;
 use crate::acp::question::{QuestionAnswer, QuestionAnswerItem, REDACTED_SECRET};
 use crate::driver::fake::FakeStep;
-use crate::driver::turn::{LimitPhase, LimitRelayHook};
+use crate::driver::turn::{HeldAs, HeldTurns};
 use crate::driver::{EventSink, Fence, TurnEnd, TurnRef};
 
 /// An event as ACP gives it.
@@ -484,17 +484,17 @@ async fn a_cancelled_turn_takes_its_open_request_with_it() {
     playing.abort();
 }
 
-/// Takes every usage limit, and lets the test go on with the turn.
-struct Takes;
+/// Leaves every held turn to the test.
+struct Holder;
 
-impl LimitRelayHook for Takes {
-    fn usage_limit(&self, _turn: &TurnRef, _failure: &Failure, _phase: LimitPhase) {}
+impl HeldTurns for Holder {
+    fn held(&self, _turn: &TurnRef, _failure: &Failure, _how: HeldAs) {}
 }
 
 #[tokio::test]
-async fn a_relayed_turn_ends_once() {
+async fn a_continued_turn_ends_once() {
     let (hosted, tx, state) = hosted().await;
-    assert!(hosted.shell.turns.set_relay(Arc::new(Takes)));
+    assert!(hosted.shell.turns.set_held_turns(Arc::new(Holder)));
     let seen = hosted.told().await.len();
     tx.send(prompt("work")).await.unwrap();
     let turn = hosted.turn().await;

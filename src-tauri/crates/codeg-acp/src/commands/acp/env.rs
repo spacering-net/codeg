@@ -1,33 +1,38 @@
 //! The env funnel: the runtime env a spawned agent gets
-//! (`build_runtime_env_for_agent` and its helpers), and the launch an agent
-//! instance resolves to (`resolve_launch_for_instance`), which runs the funnel
-//! over the instance as `agents::resolver` overlays it on its kind.
+//! (`build_runtime_env_for_agent` and its helpers), and the launch a source
+//! resolves to (`resolve_launch_for_instance`), which runs the funnel over the
+//! source as `agents::resolver` overlays it on its kind.
 
 use super::*;
 
 use codeg_history::segments::SegmentStore;
-use codeg_protocol::agent::{AgentInstanceId, CredentialBinding, ProviderBinding, ResolvedLaunch};
+use codeg_protocol::agent::{
+    AgentInstanceId, CredentialBinding, LastRoute, ProviderBinding, ResolvedLaunch, SourceType,
+};
 
+use crate::acp::dialect::antigravity::launch::ANTIGRAVITY_AUTH_METHOD_ENV;
+use crate::acp::provider_binding::{OnlyProvider, ResolvedBinding, PLACEHOLDER_KEY};
+use crate::agents::home_view;
 use crate::agents::resolver::{
-    self, Availability, CodexProviderRoute, InstancePlan, InstanceRows, LaunchCommand, LaunchEnv,
-    LaunchEnvironment, RootDirError, CODEX_BUILT_IN_PROVIDER, CODEX_SQLITE_HOME_VAR,
+    self, Availability, CodexModels, CodexProvider, InstancePlan, InstanceRows, LaunchCommand,
+    LaunchEnv, LaunchEnvironment, RootDirError, CODEX_PROVIDER_KEY_VAR, CODEX_SQLITE_HOME_VAR,
 };
 use crate::db::service::agent_instance_service;
+use crate::models::model_provider::host_of;
 use crate::usage_limits::model::NotApplicable;
 use crate::usage_limits::ownership::BindingView;
 use crate::usage_limits::service::{account_of, Discovered, LaunchAccount};
 use crate::usage_limits::sources;
 
 /// Primary env var keys for each agent type: (api_base_url, api_key, model).
-/// Shared by runtime env resolution, model-provider cascade, and config patching.
+/// Shared by the launch env (a model provider's address and key, the generic
+/// local-config mapping) and config patching.
 ///
-/// Deliberately keyed on the built-in type and NOT family-resolved: every
-/// caller pairs it with `agent_local_config_path`, which has no entry for a
-/// custom agent — the cascade and the generic local-config mapping never reach
-/// one, and the same table decides model-provider binding
-/// (`acp::provider_binding`, mirrored by the frontend), which a custom agent
-/// does not take part in.
-pub(super) fn agent_env_keys(agent_type: AgentType) -> (&'static str, &'static str, &'static str) {
+/// Deliberately keyed on the built-in type and NOT family-resolved: the
+/// generic local-config mapping never reaches a custom agent, which has no
+/// `agent_local_config_path`, and neither does a model provider
+/// (`acp::provider_binding`).
+pub(crate) fn agent_env_keys(agent_type: AgentType) -> (&'static str, &'static str, &'static str) {
     match agent_type {
         AgentType::ClaudeCode => (
             "ANTHROPIC_BASE_URL",
@@ -87,7 +92,7 @@ pub(super) fn agent_env_keys(agent_type: AgentType) -> (&'static str, &'static s
             "QODER_PERSONAL_ACCESS_TOKEN",
             "QODER_MODEL",
         ),
-        // The url and key slots are a bound model provider's: `agy acp` sends
+        // The url and key slots are a model provider's: `agy acp` sends
         // every model call — the `/v1beta/models` list and `streamGenerateContent`
         // — to `AGY_LLM_GATEWAY_URL` with `AGY_LLM_GATEWAY_API_KEY` as a Bearer
         // token once the URL is set, ahead of a Google sign-in and with none at
@@ -210,8 +215,8 @@ pub(super) fn apply_cline_launch_env(config_json: Option<&str>, merged: &mut BTr
     // an empty string, so an actually-empty `CLINE_PROVIDER` would become the
     // provider id. Mirrors Cursor/Grok subscription mode.
     //
-    // Re-applied after every later env overlay (see `build_session_runtime_env`),
-    // because a model-provider binding writes the same two keys.
+    // Applied again once the login shell's variables are laid under
+    // (`runtime_env_of`), which may hold a key as well.
     if cline_provider_is_agent_managed(&provider) {
         merged.insert("CLINE_API_KEY".to_string(), String::new());
         merged.insert("CLINE_PROVIDER".to_string(), String::new());
@@ -291,57 +296,130 @@ pub fn build_runtime_env_from_setting(
     merged
 }
 
-/// Resolve the bound model provider's endpoint and key into runtime env vars.
-/// Only an agent that takes a codeg model provider gets them
-/// ([`crate::acp::provider_binding`]): MiniMax Code and OpenCode keep their own
-/// providers (OpenCode's `openai` integration would otherwise pick up the key
-/// from the `OPENAI_*` env), and a binding stored for one is ignored here.
-pub async fn apply_model_provider_env(
+/// What a `provider` source adds to its launch: the provider's address, its key
+/// and the models set for it, over the source's own env (`own_env`).
+///
+/// Codex takes its provider on argv (`resolver::route_codex_launch`), OpenCode
+/// and Pi in a definition of their own (`limit_to_one_provider`).
+fn apply_model_provider_env(
     agent_type: AgentType,
-    setting: Option<&crate::db::entities::agent_setting::Model>,
+    binding: &ResolvedBinding,
+    default_model: Option<&str>,
+    own_env: &BTreeMap<String, String>,
     runtime_env: &mut BTreeMap<String, String>,
-    conn: &sea_orm::DatabaseConnection,
 ) {
-    let Some(binding) = crate::acp::provider_binding::resolve(conn, agent_type, setting).await
-    else {
+    if matches!(
+        agent_type,
+        AgentType::Codex | AgentType::OpenCode | AgentType::Pi
+    ) {
         return;
-    };
-    let (url_key, key_key, _) = agent_env_keys(agent_type);
-    if !binding.base_url.trim().is_empty() {
-        runtime_env.insert(url_key.to_string(), binding.base_url.clone());
     }
-    if !binding.api_key.trim().is_empty() {
+    let (url_key, key_key, _) = agent_env_keys(agent_type);
+    runtime_env.insert(url_key.to_string(), binding.base_url.clone());
+    if agent_type == AgentType::ClaudeCode {
+        let (used, other) = claude_key_vars(&binding.base_url, own_env);
+        runtime_env.insert(used.to_string(), binding.api_key.clone());
+        runtime_env.insert(other.to_string(), String::new());
+    } else {
         runtime_env.insert(key_key.to_string(), binding.api_key.clone());
-    } else if agent_type == AgentType::Antigravity {
-        // A keyless provider: the empty value strips a gateway key the codeg
-        // process itself inherited (`acp::agent_process`), which `agy acp`
-        // would otherwise send to this provider's endpoint.
-        runtime_env.insert(key_key.to_string(), String::new());
+    }
+    for (name, model) in super::settings::parse_provider_model(agent_type, binding.model.as_deref())
+    {
+        if let Some(model) = model {
+            runtime_env.insert(name, model);
+        }
     }
     if agent_type == AgentType::Antigravity {
         use crate::acp::antigravity_gateway as gateway;
-        // The format is the binding's, whatever the raw env says.
+        // The format is the source's, whatever the raw env says.
         runtime_env.insert(
             gateway::GATEWAY_WIRE_PROTOCOL_ENV.to_string(),
             gateway::wire_protocol(binding.protocol).to_string(),
         );
         // Declared reasoning levels: the whole list, as level variants. With
         // none declared the gateway's own list (or one the raw env names)
-        // stands.
-        if let Some(models) = gateway::gateway_models(&gateway::parse(binding.model.as_deref())) {
+        // stands. The CLI starts on the first one listed.
+        let mut models = gateway::parse(binding.model.as_deref());
+        if let Some(model) = default_model {
+            models.default = Some(model.to_owned());
+        }
+        if let Some(models) = gateway::gateway_models(&models) {
             runtime_env.insert(gateway::GATEWAY_MODELS_ENV.to_string(), models);
         }
     }
 }
 
+/// The variable a provider's key goes to Claude Code in, and the one that must
+/// stay empty: with both set it sends both. `ANTHROPIC_API_KEY` goes out as
+/// `x-api-key`, which is what Anthropic's own service takes a key in;
+/// `ANTHROPIC_AUTH_TOKEN` as a bearer token, which nearly every other service
+/// takes. A service that wants the first says so by an empty second in the
+/// source's own env.
+pub(crate) fn claude_key_vars(
+    base_url: &str,
+    own_env: &BTreeMap<String, String>,
+) -> (&'static str, &'static str) {
+    const API_KEY: &str = "ANTHROPIC_API_KEY";
+    const AUTH_TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
+    let anthropic = host_of(base_url).as_deref() == Some("api.anthropic.com");
+    let asked = own_env
+        .get(AUTH_TOKEN)
+        .is_some_and(|value| value.trim().is_empty());
+    if anthropic || asked {
+        (API_KEY, AUTH_TOKEN)
+    } else {
+        (AUTH_TOKEN, API_KEY)
+    }
+}
+
+/// The variable `agent_type` reads the model of a new session from; `None` for
+/// one that has none (its model is chosen in the session), and for one that
+/// takes it in another way (Codex on argv, OpenCode and Pi with the provider).
+/// Kimi Code's is part of a set that replaces its login.
+fn default_model_var(agent_type: AgentType) -> Option<&'static str> {
+    matches!(
+        agent_type,
+        AgentType::ClaudeCode
+            | AgentType::Gemini
+            | AgentType::Antigravity
+            | AgentType::DeepSeek
+            | AgentType::Grok
+            | AgentType::Qoder
+            | AgentType::Cline
+    )
+    .then(|| agent_env_keys(agent_type).2)
+}
+
+/// Limit an OpenCode or Pi launch to the one provider its source is.
+fn limit_to_one_provider(
+    plan: &InstancePlan,
+    bound: Option<&ResolvedBinding>,
+    runtime_env: &mut BTreeMap<String, String>,
+) {
+    let only = match (bound, plan.native_provider.as_deref()) {
+        (Some(binding), _) => OnlyProvider::Model(binding),
+        (None, Some(id)) => OnlyProvider::BuiltIn(id),
+        (None, None) => return,
+    };
+    let default_model = plan.default_model.as_deref();
+    match plan.instance.kind() {
+        AgentType::OpenCode => {
+            crate::acp::opencode_source::limit_env(runtime_env, only, default_model)
+        }
+        AgentType::Pi => crate::drivers::pi::source::limit_env(runtime_env, only, default_model),
+        _ => {}
+    }
+}
+
 /// The `/model` picker ids codeg adds to a Claude launch
-/// ([`crate::acp::claude_model_picker`]): the bound provider's, else the ones
-/// kept for the unbound panel — and only for a launch against a gateway
-/// (`ANTHROPIC_BASE_URL`), where Anthropic's own API would refuse them.
+/// ([`crate::acp::claude_model_picker`]): the source's provider's, or the ones
+/// kept for Claude Code's own settings, and only for a launch with an address
+/// of its own (`ANTHROPIC_BASE_URL`): Anthropic's own API would refuse them.
 /// Whatever the per-agent env put under the launch key is dropped first, so
 /// the stored ids are the only source.
 pub(super) async fn apply_claude_model_picker_env(
-    setting: Option<&crate::db::entities::agent_setting::Model>,
+    source_type: SourceType,
+    bound: Option<&ResolvedBinding>,
     runtime_env: &mut BTreeMap<String, String>,
     conn: &sea_orm::DatabaseConnection,
 ) {
@@ -353,19 +431,17 @@ pub(super) async fn apply_claude_model_picker_env(
     {
         return;
     }
-    let ids = match setting.and_then(|s| s.model_provider_id) {
-        Some(_) => match crate::acp::provider_binding::resolve(conn, AgentType::ClaudeCode, setting)
-            .await
-        {
-            Some(binding) => picker::provider_ids(binding.model.as_deref()),
-            None => Vec::new(),
-        },
-        None => crate::db::service::app_metadata_service::get_value(conn, picker::METADATA_KEY)
-            .await
-            .ok()
-            .flatten()
-            .map(|raw| picker::decode(&raw))
-            .unwrap_or_default(),
+    let ids = match (source_type, bound) {
+        (_, Some(binding)) => picker::provider_ids(binding.model.as_deref()),
+        (SourceType::Own, None) => {
+            crate::db::service::app_metadata_service::get_value(conn, picker::METADATA_KEY)
+                .await
+                .ok()
+                .flatten()
+                .map(|raw| picker::decode(&raw))
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
     };
     if let Some(encoded) = picker::encode(&ids) {
         runtime_env.insert(picker::LAUNCH_KEY.to_string(), encoded);
@@ -406,11 +482,9 @@ pub async fn build_session_runtime_env(
 /// Reuse the exact launch environment, bypassing only the connection permission
 /// gate; this path starts no ACP session and sends no prompt.
 ///
-/// The env of the agent's default instance as [`resolve_launch_for_instance`]
+/// The env of the agent's own settings as [`resolve_launch_for_instance`]
 /// resolves it, in the spawn layer's single-map form (an empty value removes
-/// the variable). Env only: a launch that needs the instance's arguments too
-/// (the provider a Codex shadow group's base picks on argv) resolves it with
-/// [`resolve_launch_for_instance`].
+/// the variable).
 pub async fn build_runtime_env_for_agent(
     db: &AppDatabase,
     agent_type: AgentType,
@@ -431,13 +505,14 @@ pub async fn build_runtime_env_for_agent(
     Ok(resolved.launch_env.to_runtime_env())
 }
 
-/// How `instance`'s CLI runs (DESIGN §5, `agents::resolver`): `command` with
-/// the instance's own arguments after it, the env set and removed for it, its
-/// directories, whose account it draws on and the model provider it is bound
-/// to. Every spawn of an agent CLI goes through this, and sign-in, usage
-/// reads, the settings page and option probes read the same value. A disabled
-/// agent, or an account turned off or deleted, is refused unless
-/// `allow_disabled` (a read that starts no session).
+/// How `instance`'s CLI runs (`agents::resolver`): `command` with the source's
+/// own arguments after it, the env set and removed for it, its directories,
+/// whose account it draws on and the model provider it runs on. Every spawn of
+/// an agent CLI goes through this, and sign-in, usage reads, the settings page
+/// and option probes read the same value. A disabled agent, one whose settings
+/// are not converted yet, a source that is turned off or deleted, and one whose
+/// provider's key is missing are refused unless `allow_disabled` (a read that
+/// starts no session).
 #[codeg_macros::boxed_async]
 pub async fn resolve_launch_for_instance(
     db: &AppDatabase,
@@ -483,27 +558,39 @@ pub(super) async fn resolve_launch_with(
         environment,
     )
     .await?;
-    let credential_binding =
-        credential_binding(&plan, &launch_env, bound.as_ref().map(|(view, _)| view)).await;
+    let view = bound.as_ref().map(|bound| &bound.view);
+    let credential_binding = credential_binding(&plan, &launch_env, view).await;
+    let provider = match bound {
+        Some(Bound { binding, .. }) => Some(ProviderBinding {
+            provider: binding.id,
+            base_url: Some(binding.base_url),
+        }),
+        None => plan.native_provider.clone().map(|provider| ProviderBinding {
+            provider,
+            base_url: None,
+        }),
+    };
     Ok(resolver::assemble(
         &plan,
         command,
         launch_env,
         environment,
         credential_binding,
-        bound.map(|(_, binding)| binding),
+        provider,
     ))
 }
 
 /// The launch an agent connection of `instance` starts with: its kind's
 /// command ([`spawn_command`]) resolved for `instance`
-/// ([`resolve_launch_for_instance`]), refused when the agent or the account
-/// is turned off. What every caller of `ConnectionManager::spawn_agent` and
-/// its siblings hands the manager; `session_id` is the session it resumes.
+/// ([`resolve_launch_for_instance`]), refused when the agent or the source is
+/// turned off. What every caller of `ConnectionManager::spawn_agent` and its
+/// siblings hands the manager; `session_id` is the session it resumes. What
+/// the launch runs in is made here: a shared Codex home, a view of the
+/// agent's folder.
 ///
-/// A kind a native driver hosts runs its CLI itself: the copy the instance's
-/// binary settings choose (`drivers::runtime`), with only the instance's own
-/// arguments, over a shared Codex home laid out first.
+/// A kind a native driver hosts runs its CLI itself: the copy the kind's
+/// binary settings choose (`drivers::runtime`), with only the source's own
+/// arguments.
 #[codeg_macros::boxed_async]
 pub async fn resolve_for_spawn(
     db: &AppDatabase,
@@ -512,7 +599,7 @@ pub async fn resolve_for_spawn(
     data_dir: &Path,
 ) -> Result<ResolvedLaunch, AcpError> {
     if let Some(clis) = crate::drivers::runtime::for_kind(instance.kind()) {
-        // The instance first: a turned-off account says so, whether or not
+        // The source first: one that is turned off says so, whether or not
         // its CLI is there.
         let mut launch = resolve_for_spawn_with(
             db,
@@ -547,7 +634,7 @@ async fn lay_out_shared_home(
     instance: &AgentInstanceId,
     data_dir: &Path,
 ) -> Result<(), AcpError> {
-    use crate::commands::agent_instances::{shadow_layout_of, shadow_pair};
+    use crate::commands::sources::{shadow_layout_of, shadow_pair};
 
     if instance.is_default() {
         return Ok(());
@@ -577,6 +664,39 @@ async fn lay_out_shared_home(
     }
 }
 
+/// Lay out the view of its agent's folder `launch` runs in, when it runs in
+/// one (`agents::home_view`). Without it the launch's key could go elsewhere,
+/// so nothing starts when it can't be made.
+async fn make_home_view(launch: &ResolvedLaunch) -> Result<(), AcpError> {
+    let Some(view) = launch.env_set.get(home_view::LAUNCH_KEY) else {
+        return Ok(());
+    };
+    let kind = launch.instance.kind();
+    let folder = root_of(kind, 0, &launch.home).cloned().ok_or_else(|| {
+        AcpError::protocol(format!(
+            "cannot locate the directory of {} from its environment",
+            launch.instance
+        ))
+    })?;
+    let (view, env) = (PathBuf::from(view), launch.env_set.clone());
+    tokio::task::spawn_blocking(move || home_view::make(kind, &folder, &view, &env))
+        .await
+        .map_err(|e| AcpError::protocol(e.to_string()))?
+        .map_err(|e| {
+            AcpError::protocol(format!(
+                "{} can't start beside what is set up in {kind}'s own folder: {e}",
+                launch.instance
+            ))
+        })
+}
+
+/// The directory of root `root` of `kind` among `homes`, as
+/// `resolver::home_dirs` keys them.
+fn root_of(kind: AgentType, root: usize, homes: &BTreeMap<String, PathBuf>) -> Option<&PathBuf> {
+    let vars = crate::agents::catalog::record(kind)?.home_vars.get(root)?;
+    homes.get(vars.first()?)
+}
+
 /// [`resolve_for_spawn`] with the command and what the resolver reads from
 /// outside handed in.
 pub(super) async fn resolve_for_spawn_with(
@@ -587,7 +707,7 @@ pub(super) async fn resolve_for_spawn_with(
     data_dir: &Path,
     environment: &dyn LaunchEnvironment,
 ) -> Result<ResolvedLaunch, AcpError> {
-    resolve_launch_with(
+    let launch = resolve_launch_with(
         db,
         instance,
         command,
@@ -596,7 +716,9 @@ pub(super) async fn resolve_for_spawn_with(
         false,
         environment,
     )
-    .await
+    .await?;
+    make_home_view(&launch).await?;
+    Ok(launch)
 }
 
 /// The command a connection of `kind` launches, as the connection launch
@@ -623,12 +745,20 @@ pub(super) fn spawn_command(kind: AgentType) -> LaunchCommand {
     }
 }
 
-/// An instance resolved up to its environment: its plan (the arguments it
-/// adds included), its launch env and the model provider it is bound to.
+/// A source resolved up to its environment: its plan (the arguments it adds
+/// included), its launch env and the model provider it runs on.
 struct InstanceEnv {
     plan: InstancePlan,
     launch_env: LaunchEnv,
-    bound: Option<(BindingView, ProviderBinding)>,
+    bound: Option<Bound>,
+}
+
+/// The model provider of a `provider` source.
+struct Bound {
+    binding: ResolvedBinding,
+    /// As the usage reader sees it: with the key the provider really has, so
+    /// nothing is asked with a stand-in.
+    view: BindingView,
 }
 
 /// Where `instance` keeps its sessions: the folders its launch would name,
@@ -640,21 +770,65 @@ pub(crate) async fn resolve_history_store(
     instance: &AgentInstanceId,
     data_dir: &Path,
 ) -> Result<Option<SegmentStore>, AcpError> {
-    let InstanceEnv {
-        launch_env: LaunchEnv {
-            env_set,
-            env_remove,
-        },
-        ..
-    } = unrouted_instance_env(db, instance, None, data_dir, true, &ProcessEnvironment).await?;
+    let environment = &ProcessEnvironment;
+    let plan = plan_of(db, instance, data_dir, environment).await?;
+    let runtime_env = runtime_env_of(db, &plan, None, None, data_dir, environment).await;
+    let LaunchEnv {
+        env_set,
+        env_remove,
+    } = resolver::split_env(&plan, runtime_env, environment);
     let kind = instance.kind();
     let runtime_env = resolver::runtime_env(&env_set, &env_remove);
-    let home = resolver::home_dirs(kind, &runtime_env, &ProcessEnvironment);
+    let home = resolver::home_dirs(kind, &runtime_env, environment);
     Ok(SegmentStore::from_home(kind, &home, &env_set, &env_remove))
 }
 
-/// [`unrouted_instance_env`] with a Codex launch's model providers defined
-/// and, for a shadow group member, picked (`resolver::route_codex_launch`).
+/// `instance` overlaid on its kind (`resolver::plan`).
+async fn plan_of(
+    db: &AppDatabase,
+    instance: &AgentInstanceId,
+    data_dir: &Path,
+    environment: &dyn LaunchEnvironment,
+) -> Result<InstancePlan, AcpError> {
+    let kind = instance.kind();
+    let kind_row = agent_setting_service::get_by_agent_type(&db.conn, kind)
+        .await
+        .map_err(|e| AcpError::protocol(e.to_string()))?;
+    let added = agent_instance_service::added_rows(&db.conn, Some(kind), true)
+        .await
+        .map_err(|e| AcpError::protocol(e.to_string()))?;
+    // The variables a provider's address and key go in: a source takes them
+    // from its own env or its provider, never from its kind's env or from
+    // Codeg's. The model variable is a provider source's as well: what the
+    // kind has there is another service's name. A custom agent's env is its
+    // owner's recipe.
+    let (url_key, key_key, model_key) = agent_env_keys(kind);
+    let all = [url_key, key_key, model_key];
+    let on_provider = added
+        .iter()
+        .find(|row| row.id == instance.to_string())
+        .is_some_and(|row| agent_instance_service::source_type_of(row) == SourceType::Provider);
+    let slots = match (kind.is_custom(), on_provider) {
+        (true, _) => &all[..0],
+        (false, true) => &all[..],
+        (false, false) => &all[..2],
+    };
+    resolver::plan(
+        instance,
+        InstanceRows {
+            kind_row: kind_row.as_ref(),
+            added: &added,
+        },
+        data_dir,
+        slots,
+        environment,
+    )
+    .map_err(|e| AcpError::protocol(e.to_string()))
+}
+
+/// The plan, what it runs on, the env funnel over both split into what the
+/// child gets set and removed, and what the kinds that share a folder with a
+/// terminal need on top: Codex's route on argv, a view of the folder.
 async fn resolve_instance_env(
     db: &AppDatabase,
     instance: &AgentInstanceId,
@@ -663,89 +837,30 @@ async fn resolve_instance_env(
     allow_disabled: bool,
     environment: &dyn LaunchEnvironment,
 ) -> Result<InstanceEnv, AcpError> {
-    let InstanceEnv {
-        mut plan,
-        mut launch_env,
-        bound,
-    } = unrouted_instance_env(
-        db,
-        instance,
-        session_id,
-        data_dir,
-        allow_disabled,
-        environment,
-    )
-    .await?;
-    let route = bound.as_ref().map(|(view, _)| CodexProviderRoute {
-        provider_id: view.provider_id,
-        base_url: &view.base_url,
-        api_key: &view.api_key,
-    });
-    let rows = codex_provider_rows(db, instance.kind()).await;
-    let providers: Vec<CodexProviderRoute<'_>> = rows
-        .iter()
-        .map(|(provider_id, base_url, api_key)| CodexProviderRoute {
-            provider_id: *provider_id,
-            base_url,
-            api_key,
-        })
-        .collect();
-    resolver::route_codex_launch(&mut plan, &mut launch_env, route, &providers, environment)
-        .map_err(|e| AcpError::protocol(e.to_string()))?;
-    Ok(InstanceEnv {
-        plan,
-        launch_env,
-        bound,
-    })
-}
-
-/// The instance overlaid on its kind (`resolver::plan`), then the env funnel
-/// over the result, split into what the child gets set and removed.
-async fn unrouted_instance_env(
-    db: &AppDatabase,
-    instance: &AgentInstanceId,
-    session_id: Option<&str>,
-    data_dir: &Path,
-    allow_disabled: bool,
-    environment: &dyn LaunchEnvironment,
-) -> Result<InstanceEnv, AcpError> {
-    let kind = instance.kind();
-    let kind_row = agent_setting_service::get_by_agent_type(&db.conn, kind)
-        .await
-        .map_err(|e| AcpError::protocol(e.to_string()))?;
-    // Every instance reads its kind's added ones: a preset or a shared
-    // history leads to one, and the default instance's home may be the base
-    // of a Codex shadow home.
-    let added = agent_instance_service::list_rows(&db.conn, Some(kind), true)
-        .await
-        .map_err(|e| AcpError::protocol(e.to_string()))?;
-    // The credential slots the funnel fills for a built-in: an added instance
-    // takes them from its own env, secrets or provider, never from its kind's
-    // env or from Codeg's. A custom agent's env is its owner's recipe.
-    let (url_key, key_key, _) = agent_env_keys(kind);
-    let kind_slots = [url_key, key_key];
-    let secret_slots: &[&str] = if kind.is_custom() { &[] } else { &kind_slots };
-    let mut plan = resolver::plan(
-        instance,
-        InstanceRows {
-            kind_row: kind_row.as_ref(),
-            added: &added,
-        },
-        data_dir,
-        secret_slots,
-        environment,
-    )
-    .map_err(|e| AcpError::protocol(e.to_string()))?;
+    let mut plan = plan_of(db, instance, data_dir, environment).await?;
     if !allow_disabled {
         if let Some(refusal) = unavailable(&plan) {
             return Err(refusal);
         }
     }
-    let bound = bound_provider(db, kind, plan.setting.as_ref()).await;
-    let bound_id = bound.as_ref().map(|(view, _)| view.provider_id);
-    settle_codex_route(&mut plan, bound_id, environment);
-    let runtime_env = runtime_env_for_setting(db, &plan, session_id, data_dir, environment).await;
-    let launch_env = resolver::split_env(&plan, runtime_env, environment);
+    let bound = bound_provider(db, &plan, allow_disabled).await?;
+    let binding = bound.as_ref().map(|bound| &bound.binding);
+    let runtime_env = runtime_env_of(db, &plan, binding, session_id, data_dir, environment).await;
+    let mut launch_env = resolver::split_env(&plan, runtime_env, environment);
+    if plan.source_type != SourceType::Own && instance.kind() == AgentType::Codex {
+        route_codex(
+            db,
+            &mut plan,
+            &mut launch_env,
+            binding,
+            session_id,
+            data_dir,
+            allow_disabled,
+            environment,
+        )
+        .await;
+    }
+    plan_home_view(&plan, &mut launch_env, data_dir, environment);
     Ok(InstanceEnv {
         plan,
         launch_env,
@@ -753,79 +868,129 @@ async fn unrouted_instance_env(
     })
 }
 
-/// Settle whether a Codex launch from the group base's own folder, or the
-/// default account's, picks its provider on argv
-/// (`InstancePlan::codex_group`), by the `config.toml` it reads. A shadow
-/// always does.
-///
-/// - A base bound to no provider whose file routes it (the panel's endpoint,
-///   a table of the user's own, `openai_base_url`) runs as before the group:
-///   the login in its folder is that endpoint's, not OpenAI's.
-/// - The default account, bound to `bound`, in no group, whose file names no
-///   provider picks its own, as it did in the group: Codeg takes its routing
-///   out when a group is made (`codex_catalog_commit::settle_group_base`),
-///   and putting it back once the group is gone may have failed.
-fn settle_codex_route(
+/// Put what a Codex source runs on, and its models, on argv
+/// (`resolver::route_codex_launch`). Only a launch has its model list built;
+/// a read (`reads_only`) takes the one that is there.
+#[allow(clippy::too_many_arguments)]
+async fn route_codex(
+    db: &AppDatabase,
     plan: &mut InstancePlan,
-    bound: Option<i32>,
+    launch_env: &mut LaunchEnv,
+    binding: Option<&ResolvedBinding>,
+    session_id: Option<&str>,
+    data_dir: &Path,
+    reads_only: bool,
     environment: &dyn LaunchEnvironment,
 ) {
+    use crate::acp::codex_source_catalog::{as_built, for_launch, LaunchModels};
+
     let kind = plan.instance.kind();
-    if kind != AgentType::Codex || plan.home_set.contains_key(CODEX_SQLITE_HOME_VAR) {
-        return;
-    }
-    let config = environment
-        .root_dir(kind, 0, &setting_env_overlay(plan.setting.as_ref()))
-        .ok()
-        .and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
-        .and_then(|raw| raw.parse::<toml::Table>().ok())
-        .unwrap_or_default();
-    let named = |key: &str| config.get(key).and_then(toml::Value::as_str).unwrap_or("");
-    let provider = named("model_provider");
-    if plan.codex_group {
-        let unbound = plan.codex_config_provider.is_none()
-            && plan
-                .setting
-                .as_ref()
-                .is_none_or(|setting| setting.model_provider_id.is_none());
-        let routed = !["", CODEX_BUILT_IN_PROVIDER].contains(&provider)
-            || !named("openai_base_url").trim().is_empty();
-        plan.codex_group = !(unbound && routed);
-    } else if plan.instance.is_default() && bound.is_some() && provider.is_empty() {
-        plan.codex_group = true;
-        plan.codex_config_provider = bound;
-    }
+    let runtime_env = launch_env.to_runtime_env();
+    let homes = resolver::home_dirs(kind, &runtime_env, environment);
+    let home = root_of(kind, 0, &homes);
+    let models = match home {
+        Some(home) if reads_only => as_built(db, data_dir, &plan.instance, home).await,
+        Some(home) => for_launch(db, data_dir, &plan.instance, home).await,
+        None => LaunchModels::default(),
+    };
+    let recorded = match (session_id, home) {
+        (Some(thread), Some(home)) => thread_provider(thread, home, &runtime_env).await,
+        _ => None,
+    };
+    let default_model = plan.default_model.clone().or(models.default_model);
+    resolver::route_codex_launch(
+        plan,
+        launch_env,
+        binding.map(|binding| CodexProvider {
+            id: &binding.id,
+            name: &binding.name,
+            base_url: &binding.base_url,
+            api_key: &binding.api_key,
+        }),
+        CodexModels {
+            catalog: models.file.as_deref(),
+            default_model: default_model.as_deref(),
+        },
+        recorded.as_deref(),
+        environment,
+    );
 }
 
-/// Every model provider row a Codex launch defines
-/// (`resolver::route_codex_launch`): its id, its endpoint in the format Codex
-/// talks, and its key; a row with no such endpoint is left out. Empty for
-/// another kind, and when the rows can't be read (a bound member's own row
-/// is read on its own, [`bound_provider`]).
-async fn codex_provider_rows(db: &AppDatabase, kind: AgentType) -> Vec<(i32, String, String)> {
-    let codex = crate::agents::catalog::record(kind).map(|record| record.protocol)
-        == Some(crate::agents::catalog::Protocol::NativeCodex);
-    if !codex {
-        return Vec::new();
-    }
-    let providers = match model_provider_service::list_all(&db.conn).await {
-        Ok(providers) => providers,
-        Err(error) => {
-            tracing::warn!(target: "codeg_lib::commands::acp",
-                %error,
-                "codex launch: the model providers could not be read; none is defined"
-            );
-            return Vec::new();
-        }
+/// The model provider the Codex thread `thread` in `home` was started with.
+async fn thread_provider(
+    thread: &str,
+    home: &Path,
+    runtime_env: &BTreeMap<String, String>,
+) -> Option<String> {
+    let named = crate::acp::file_system_runtime::child_env_value(
+        runtime_env,
+        CODEX_SQLITE_HOME_VAR,
+        false,
+    );
+    let sqlite_home = named
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| home.to_path_buf());
+    let (thread, home) = (thread.to_owned(), home.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        crate::moves::codex_provider_of(&home, &sqlite_home, &thread)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Have `plan`'s launch run in a view of its agent's folder where a file there
+/// would lead it elsewhere (`agents::home_view`). Decided here, so that a
+/// launch resolved again compares equal; the view itself is made when one
+/// starts ([`make_home_view`]). A login in a folder of its own is at home in
+/// it.
+///
+/// Nothing else names a view, for any launch: one is cleared of sign-in files,
+/// and an env, a config file or a shell could name the user's own folder.
+fn plan_home_view(
+    plan: &InstancePlan,
+    launch_env: &mut LaunchEnv,
+    data_dir: &Path,
+    environment: &dyn LaunchEnvironment,
+) {
+    let names_view = |name: &String| name.eq_ignore_ascii_case(home_view::LAUNCH_KEY);
+    launch_env.env_set.retain(|name, _| !names_view(name));
+    launch_env.env_remove.retain(|name| !names_view(name));
+    launch_env
+        .env_remove
+        .extend(environment.inherited_names().into_iter().filter(names_view));
+
+    let kind = plan.instance.kind();
+    let at_home = match plan.source_type {
+        SourceType::Own | SourceType::BuiltIn => true,
+        SourceType::Login => !plan.owner_home,
+        SourceType::Provider => false,
     };
-    providers
-        .into_iter()
-        .filter_map(|provider| {
-            let protocol = crate::acp::provider_binding::default_protocol(kind, &provider)?;
-            let base_url = crate::models::model_provider::endpoint_url(&provider, protocol)?;
-            Some((provider.id, base_url, provider.api_key))
-        })
-        .collect()
+    if at_home || !home_view::has_view(kind) {
+        return;
+    }
+    let homes = resolver::home_dirs(kind, &launch_env.to_runtime_env(), environment);
+    // A folder that can't be located can't be looked into; the start says so.
+    let needed = root_of(kind, 0, &homes)
+        .is_none_or(|folder| home_view::needed(kind, folder, &launch_env.env_set));
+    if !needed {
+        return;
+    }
+    let view = resolver::managed_home_dir(data_dir, &plan.instance);
+    let mut set = BTreeMap::from([(home_view::LAUNCH_KEY.to_owned(), view)]);
+    // A store with a variable of its own stays where it is.
+    let record = crate::agents::catalog::record(kind);
+    for vars in record.iter().flat_map(|record| record.home_vars.iter().skip(1)) {
+        if let Some((var, dir)) = vars.first().and_then(|var| Some((var, homes.get(var)?))) {
+            set.insert(var.clone(), dir.clone());
+        }
+    }
+    launch_env.env_remove.retain(|name| !set.contains_key(name));
+    launch_env.env_set.extend(
+        set.into_iter()
+            .map(|(name, dir)| (name, dir.to_string_lossy().into_owned())),
+    );
 }
 
 /// Why `plan` may not launch, as the error the caller shows.
@@ -835,53 +1000,134 @@ fn unavailable(plan: &InstancePlan) -> Option<AcpError> {
         Availability::Enabled => return None,
         Availability::KindDisabled => format!("{kind} is disabled in settings"),
         Availability::InstanceDisabled => {
-            format!("the {kind} account {} is turned off", plan.instance)
+            format!("the {kind} connection {} is turned off", plan.instance)
         }
-        Availability::Removed => format!("the {kind} account {} was deleted", plan.instance),
+        Availability::Removed => format!("the {kind} connection {} was deleted", plan.instance),
+        Availability::NotConverted => format!(
+            "the settings {kind} had in the last version of Codeg are not converted yet. Restart \
+             Codeg to try again; its log says why."
+        ),
     };
     Some(AcpError::protocol(message))
 }
 
-/// The env funnel over the plan's settings row, in the spawn layer's
-/// single-map form: the row's env and the agent's own config file, the bound
-/// model provider, Claude's `/model` picker, cline's sign-in policy, the git
-/// credential helper and OpenClaw's reset flag. For an added instance the row
-/// is the one `resolver::plan` overlays (its env, home and provider binding),
-/// so its own config file is the one in its home. A member of a Codex shadow
-/// group takes no routing from the group's shared config
-/// ([`without_shared_routing`]).
-async fn runtime_env_for_setting(
+/// The model provider `plan` runs on; `None` for a source of another type. One
+/// that says no provider, or one that is gone or talks nothing the agent does,
+/// is an error: the launch would run on whatever else is set up. A deleted
+/// source still resolves without it (its history is read).
+async fn bound_provider(
     db: &AppDatabase,
     plan: &InstancePlan,
+    allow_disabled: bool,
+) -> Result<Option<Bound>, AcpError> {
+    let (kind, instance) = (plan.instance.kind(), &plan.instance);
+    let refuse = |why: String| match plan.availability {
+        Availability::Removed => Ok(None),
+        _ => Err(AcpError::protocol(why)),
+    };
+    let planned = match plan.source_type {
+        SourceType::Own | SourceType::Login => return Ok(None),
+        SourceType::BuiltIn if plan.native_provider.is_some() => return Ok(None),
+        SourceType::BuiltIn => {
+            return refuse(format!("the {kind} connection {instance} names no provider"));
+        }
+        SourceType::Provider => plan.provider.as_ref(),
+    };
+    let row = match planned {
+        Some(planned) => model_provider_service::get_by_id(&db.conn, planned.id)
+            .await
+            .map_err(|e| AcpError::protocol(e.to_string()))?
+            .map(|row| (planned, row)),
+        None => None,
+    };
+    let Some((planned, row)) = row else {
+        return refuse(format!(
+            "the model provider of the {kind} connection {instance} is gone"
+        ));
+    };
+    let (protocol, model) = (planned.protocol.as_deref(), planned.model.as_deref());
+    let Some(binding) = ResolvedBinding::of(kind, protocol, model, &row) else {
+        return refuse(format!(
+            "the model provider {} has no address {kind} can use",
+            row.name
+        ));
+    };
+    let api_key = model_provider_service::key_of(&row).unwrap_or_default().to_owned();
+    if api_key.is_empty() && !row.no_key && !allow_disabled {
+        return Err(AcpError::protocol(format!(
+            "the model provider {} has no key",
+            row.name
+        )));
+    }
+    Ok(Some(Bound {
+        view: BindingView {
+            provider_id: row.id,
+            provider_name: row.name,
+            base_url: binding.base_url.clone(),
+            api_key,
+        },
+        binding,
+    }))
+}
+
+/// The env funnel over the plan's settings row, in the spawn layer's
+/// single-map form (an empty value removes the variable): the row's env and
+/// the agent's own config file, what the login shell exports, the source's
+/// model provider and default model, Claude's `/model` picker, cline's
+/// sign-in policy, the git credential helper and OpenClaw's reset flag. For a
+/// source with a slug the row is the one `resolver::plan` overlays (its env
+/// and home), so the config file is the one in its home; what that file says
+/// about where a launch goes counts only when [`takes_routing_of_file`].
+async fn runtime_env_of(
+    db: &AppDatabase,
+    plan: &InstancePlan,
+    bound: Option<&ResolvedBinding>,
     session_id: Option<&str>,
     data_dir: &Path,
     environment: &dyn LaunchEnvironment,
 ) -> BTreeMap<String, String> {
     let agent_type = plan.instance.kind();
     let setting = plan.setting.as_ref();
-    let mut local_config_json =
-        load_agent_local_config_json(agent_type, &setting_env_overlay(setting));
-    if plan.codex_group {
-        local_config_json = local_config_json.and_then(|raw| {
-            without_shared_routing(agent_type, &raw, environment.case_insensitive())
-        });
+    let own_env = setting_env_overlay(setting);
+    let mut local_config_json = load_agent_local_config_json(agent_type, &own_env);
+    if !takes_routing_of_file(plan) {
+        local_config_json = local_config_json
+            .and_then(|raw| without_routing(plan, &raw, environment.case_insensitive()));
     }
     let mut runtime_env =
         build_runtime_env_from_setting(agent_type, setting, local_config_json.as_deref());
-    apply_model_provider_env(agent_type, setting, &mut runtime_env, &db.conn).await;
+    if resolver::keeps_routing(plan.source_type) {
+        lay_under(&mut runtime_env, environment.shell_vars());
+    }
+    let default_model = plan.default_model.as_deref();
+    if let Some(binding) = bound {
+        apply_model_provider_env(
+            agent_type,
+            binding,
+            default_model,
+            &own_env,
+            &mut runtime_env,
+        );
+    }
+    if let (Some(model), Some(var)) = (default_model, default_model_var(agent_type)) {
+        runtime_env.insert(var.to_string(), model.to_string());
+    }
+    limit_to_one_provider(plan, bound, &mut runtime_env);
+    if agent_type == AgentType::Antigravity
+        && bound.is_none()
+        && !resolver::keeps_routing(plan.source_type)
+    {
+        name_antigravity_method(&mut runtime_env);
+    }
     // Deliberately the built-in type: this REPLACES whatever the agent's env
     // held under the launch key with the ids codeg stored, which is right for
     // the built-in Claude panel but would silently drop a knob a custom agent's
     // owner wrote into its own env row.
     if agent_type == AgentType::ClaudeCode {
-        apply_claude_model_picker_env(setting, &mut runtime_env, &db.conn).await;
+        apply_claude_model_picker_env(plan.source_type, bound, &mut runtime_env, &db.conn).await;
     }
-    // `apply_model_provider_env` writes this agent's generic credential trio —
-    // for cline that is `CLINE_BASE_URL`/`CLINE_API_KEY`/`CLINE_MODEL` — so a
-    // model-provider binding left over from a BYO setup would put a key back
-    // after the sign-in scrub already cleared it, silently rerouting a ClinePass
-    // or ChatGPT session onto Cline's own billing. Run cline's policy last; it
-    // is idempotent, so the BYO path is unchanged.
+    // Cline's policy ran over the config file and the row already; a key the
+    // login shell exports needs the provider beside it as well. Idempotent.
     //
     // Built-in only, for the same reason: this reads the agent's own
     // `providers.json`, and a custom agent has no local config path
@@ -890,13 +1136,6 @@ async fn runtime_env_for_setting(
     if agent_type == AgentType::Cline {
         apply_cline_launch_env(local_config_json.as_deref(), &mut runtime_env);
     }
-
-    // codex resume no longer needs a `MODEL_PROVIDER` pin: codex-acp 1.0.1
-    // (#224) resolves the resumed provider from `~/.codex/config.toml` via
-    // `config/read`, matching new sessions (which pass `null` so codex reads the
-    // config's own `model_provider`). The 1.0.0 workaround that injected
-    // `MODEL_PROVIDER` to stop resumed sessions falling back to "openai" is now
-    // redundant and was removed.
 
     if let Some(cred_env) = crate::commands::terminal::prepare_credential_env(data_dir) {
         for (key, value) in cred_env {
@@ -916,35 +1155,85 @@ async fn runtime_env_for_setting(
     runtime_env
 }
 
-/// A Codex shadow group member's config projection
-/// (`load_codex_local_config_json`) without what would route it: the
-/// endpoint of the shared `config.toml`'s provider, the key in `auth.json`,
-/// and the credential and routing variables of the shared file's `env` table.
-/// The provider the member uses is the one its launch picks
-/// (`resolver::route_codex_launch`). `None` when the projection doesn't parse.
-fn without_shared_routing(
-    agent_type: AgentType,
-    raw: &str,
-    case_insensitive: bool,
-) -> Option<String> {
+/// Antigravity signs in by the method the launch names: with a key alone it
+/// refuses the session, and with no method it takes the one its folder used
+/// last. A source that names none gets the one its key is for.
+fn name_antigravity_method(env: &mut BTreeMap<String, String>) {
+    let set = |name: &str| env.get(name).is_some_and(|value| !value.trim().is_empty());
+    if set(ANTIGRAVITY_AUTH_METHOD_ENV) {
+        return;
+    }
+    let method = if set("GEMINI_API_KEY") {
+        "gemini-api-key"
+    } else if set("GOOGLE_API_KEY") {
+        "agent-platform"
+    } else {
+        "oauth-personal"
+    };
+    env.insert(ANTIGRAVITY_AUTH_METHOD_ENV.to_string(), method.to_string());
+}
+
+/// Add the `vars` that `env` neither sets nor removes.
+fn lay_under(env: &mut BTreeMap<String, String>, vars: BTreeMap<String, String>) {
+    for (name, value) in vars {
+        env.entry(name).or_insert(value);
+    }
+}
+
+/// Whether what the agent's own config file says about where a launch goes
+/// (an address, a key, a provider) is part of `plan`: for the agent's own
+/// settings, and for a login in a folder of its own, whose file is its own
+/// too. Not for Claude Code's and Codex's: those are logins to one service,
+/// whatever their folder says.
+fn takes_routing_of_file(plan: &InstancePlan) -> bool {
+    match plan.source_type {
+        SourceType::Own | SourceType::BuiltIn => true,
+        SourceType::Login => {
+            !plan.owner_home
+                && !matches!(
+                    plan.instance.kind(),
+                    AgentType::ClaudeCode | AgentType::Codex
+                )
+        }
+        SourceType::Provider => false,
+    }
+}
+
+/// An agent's config projection (`load_agent_local_config_json`) without what
+/// would decide what `plan` runs on: the address, the key, the provider, the
+/// `env` entries that name one, and for a provider source the model, another
+/// service's. `None` when the projection doesn't parse.
+fn without_routing(plan: &InstancePlan, raw: &str, case_insensitive: bool) -> Option<String> {
     let serde_json::Value::Object(mut config) =
         serde_json::from_str::<serde_json::Value>(raw).ok()?
     else {
         return None;
     };
-    for key in ["apiBaseUrl", "api_base_url", "apiKey", "api_key"] {
+    for key in [
+        "apiBaseUrl",
+        "api_base_url",
+        "apiKey",
+        "api_key",
+        "apiProvider",
+    ] {
         config.remove(key);
     }
+    if plan.source_type == SourceType::Provider {
+        config.remove("model");
+    }
+    let is_slot = |name: &str| {
+        plan.credential_slots.iter().any(|slot| {
+            if case_insensitive {
+                name.eq_ignore_ascii_case(slot)
+            } else {
+                name == slot
+            }
+        })
+    };
     if let Some(serde_json::Value::Object(env)) = config.get_mut("env") {
         env.retain(|name, _| {
-            !resolver::is_credential_var(agent_type, name, case_insensitive)
-                && !resolver::CODEX_GROUP_ROUTE_VARS.iter().any(|var| {
-                    if case_insensitive {
-                        name.eq_ignore_ascii_case(var)
-                    } else {
-                        name == var
-                    }
-                })
+            !is_slot(name)
+                && !resolver::is_routing_var(plan.instance.kind(), name, case_insensitive)
         });
     }
     serde_json::to_string(&serde_json::Value::Object(config)).ok()
@@ -982,14 +1271,14 @@ impl LaunchEnvironment for ProcessEnvironment {
         crate::keyring_store::get_secret(id).unwrap_or_else(|error| {
             tracing::warn!(target: "codeg_lib::commands::acp",
                 %error,
-                "agent instance: the keyring could not be read; launched without the secret"
+                "a connection's launch: the keyring could not be read; started without the secret"
             );
             None
         })
     }
 
-    fn codex_allowed_model_providers(&self) -> Option<Vec<String>> {
-        codex_managed_allowed_providers()
+    fn shell_vars(&self) -> BTreeMap<String, String> {
+        codeg_base::login_shell::vars().clone()
     }
 }
 
@@ -1155,10 +1444,12 @@ pub fn launch_env_map(launch: &ResolvedLaunch) -> BTreeMap<String, String> {
 
 /// A fingerprint of everything the spawned process gets: its env and the
 /// agent's own config files ([`fingerprint_config`]; for Pi the files it reads
-/// its providers and defaults from when it starts, in the instance's own agent
+/// its providers and defaults from when it starts, in the source's own agent
 /// dir, [`PI_LAUNCH_FILES`]), its program and its arguments. Editing what
-/// never reaches the process (an account's name or colour, its backup order)
-/// leaves it equal, so no live session restarts for it (§16.8).
+/// never reaches the process (a source's name, colour or order) leaves it
+/// equal, so no live session restarts for it. Two launches compare only when
+/// both were resolved for the same session: a Codex one defines the provider
+/// the thread it resumes was started with.
 pub fn launch_fingerprint(launch: &ResolvedLaunch) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -1212,39 +1503,56 @@ fn launch_file_text(path: &Path) -> Option<String> {
     )
 }
 
-/// The model provider `setting` binds the agent to: as the usage reader sees
-/// it, and as the launch reports it.
-async fn bound_provider(
-    db: &AppDatabase,
-    kind: AgentType,
-    setting: Option<&crate::db::entities::agent_setting::Model>,
-) -> Option<(BindingView, ProviderBinding)> {
-    if !crate::acp::provider_binding::accepts_provider(kind) {
-        return None;
-    }
-    let setting = setting?;
-    let provider = model_provider_service::get_by_id(&db.conn, setting.model_provider_id?)
-        .await
-        .ok()??;
-    let resolved = crate::acp::provider_binding::ResolvedBinding::of(kind, setting, &provider)?;
-    let binding = ProviderBinding {
-        provider: provider.id.to_string(),
-        base_url: Some(resolved.base_url.clone()).filter(|url| !url.trim().is_empty()),
+/// Where `launch` goes and with what, to compare it with another source's or
+/// with what a conversation's last turn ran on: what the launch itself says,
+/// not what a file of the agent's does. The account isn't in it: whose login
+/// a folder holds takes a look inside.
+pub fn route_of_launch(launch: &ResolvedLaunch) -> LastRoute {
+    let kind = launch.instance.kind();
+    let set = |name: &str| {
+        launch
+            .env_set
+            .get(name)
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
     };
-    Some((
-        BindingView {
-            provider_id: provider.id,
-            provider_name: provider.name,
-            base_url: resolved.base_url,
-            api_key: resolved.api_key,
-        },
-        binding,
-    ))
+    let (url_key, key_key, _) = agent_env_keys(kind);
+    let own_key = crate::agents::catalog::own_key(kind).map(|form| form.env.as_str());
+    let keys = match kind {
+        AgentType::ClaudeCode => resolver::CLAUDE_KEY_VARS.to_vec(),
+        AgentType::Codex => vec![
+            CODEX_PROVIDER_KEY_VAR,
+            "CODEX_API_KEY",
+            resolver::CODEX_OPENAI_KEY_VAR,
+        ],
+        AgentType::OpenCode => vec![crate::acp::opencode_source::KEY_VAR],
+        AgentType::Pi => vec![crate::drivers::pi::source::KEY_VAR],
+        AgentType::Antigravity => vec![key_key, "GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        _ => vec![own_key.unwrap_or(key_key)],
+    };
+    let url = match kind {
+        AgentType::OpenCode | AgentType::Pi => None,
+        AgentType::CodeBuddy => set("CODEBUDDY_BASE_URL"),
+        _ => set(url_key),
+    };
+    let binding = launch.provider_binding.as_ref();
+    LastRoute {
+        provider: binding.map(|binding| binding.provider.clone()),
+        base_url: binding
+            .and_then(|binding| binding.base_url.clone())
+            .or_else(|| url.map(str::to_owned)),
+        account: None,
+        credential: keys
+            .iter()
+            .find_map(|name| set(name))
+            .filter(|key| *key != PLACEHOLDER_KEY)
+            .map(crate::sources::credential_fingerprint),
+    }
 }
 
 /// The login or model provider a launch of `instance` draws on, with where its
-/// limits are read (`usage_limits`), or why Codeg can read none. Turned-off
-/// accounts resolve too: nothing is started here.
+/// limits are read (`usage_limits`), or why Codeg can read none. One that is
+/// turned off resolves too: nothing is started here.
 pub(crate) async fn usage_account_of(
     db: &AppDatabase,
     instance: &AgentInstanceId,
@@ -1260,11 +1568,12 @@ pub(crate) async fn usage_account_of(
         tracing::debug!(target: "codeg_lib::commands::acp",
             %instance,
             %error,
-            "usage limits: the account's launch could not be resolved"
+            "usage limits: the connection's launch could not be resolved"
         );
         NotApplicable::NoSource
     })?;
-    launch_account(&plan, &launch_env, bound.as_ref().map(|(view, _)| view)).await
+    let view = bound.as_ref().map(|bound| &bound.view);
+    launch_account(&plan, &launch_env, view).await
 }
 
 async fn launch_account(
@@ -1272,20 +1581,33 @@ async fn launch_account(
     launch_env: &LaunchEnv,
     bound: Option<&BindingView>,
 ) -> Result<Discovered, NotApplicable> {
+    if !limits_are_its_own(plan) {
+        return Err(NotApplicable::NoSource);
+    }
     account_of(LaunchAccount {
         instance: &plan.instance,
         env: launch_env.to_runtime_env(),
         args: &plan.args,
         bound,
-        codex_group: plan.codex_group,
     })
     .await
 }
 
+/// Whether the limits read for `plan`'s agent can be those of what it runs on.
+/// OpenCode and Pi keep several providers side by side, and only these have
+/// limits to read (`usage_limits::sources::{opencode, pi}`).
+fn limits_are_its_own(plan: &InstancePlan) -> bool {
+    match (plan.instance.kind(), plan.native_provider.as_deref()) {
+        (AgentType::OpenCode, Some(provider)) => provider == "opencode-go",
+        (AgentType::Pi, Some(provider)) => matches!(provider, "anthropic" | "openai-codex"),
+        _ => true,
+    }
+}
+
 /// Whose account a launch draws on, named as the usage reader names its
-/// report: [`launch_account`]'s. A launch on none it can read (an API key, a
-/// gateway, an agent with no login Codeg reads) gets an id of its own
-/// instance, so evidence never crosses accounts.
+/// report: [`launch_account`]'s. A launch on none it can read (an API key,
+/// another service, an agent with no login Codeg reads) gets an id of its own
+/// source, so evidence never crosses accounts.
 async fn credential_binding(
     plan: &InstancePlan,
     launch_env: &LaunchEnv,
@@ -1311,7 +1633,7 @@ fn binding_of(
 /// binding alone.
 ///
 /// A launch on a model provider stays bound to it. So does one whose API key
-/// an extension swaps for another: both are the instance's own.
+/// an extension swaps for another: both are the source's own.
 pub(crate) async fn rebind_credentials(
     launch: &mut ResolvedLaunch,
     resolved: &BTreeMap<String, String>,
@@ -1329,13 +1651,11 @@ pub(crate) async fn rebind_credentials(
 
 /// The login `launch` would run on with `env`, no model provider bound.
 async fn env_binding(launch: &ResolvedLaunch, env: &BTreeMap<String, String>) -> CredentialBinding {
-    let picks_provider = |arg: &String| arg.starts_with("model_provider=");
     let account = account_of(LaunchAccount {
         instance: &launch.instance,
         env: env.clone(),
         args: &launch.args,
         bound: None,
-        codex_group: launch.args.iter().any(picks_provider),
     });
     binding_of(&launch.instance, account.await)
 }

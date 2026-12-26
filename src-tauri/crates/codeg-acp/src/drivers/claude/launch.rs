@@ -12,7 +12,8 @@
 //! What this module never does: read `agent_setting`, the database, the
 //! keyring or the environment for credentials. The instance's credential and
 //! routing variables arrive in `ResolvedLaunch::env_set` / `env_remove` (B2's
-//! resolver, §5 / §16.2) and are applied as they are.
+//! resolver, §5 / §16.2) and are applied as they are, to the environment and,
+//! for a source of the user's, to the `--settings` file ([`source_settings`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -25,7 +26,7 @@ use serde_json::{json, Map, Value};
 
 use super::options::{mode_name, MODES};
 use crate::acp::claude_model_picker;
-use crate::agents::resolver::is_credential_var;
+use crate::agents::resolver::{is_credential_var, CLAUDE_ROUTED_VARS};
 use crate::driver::process::LaunchSpec;
 use crate::driver::McpServer;
 use crate::usage_limits::model::UsageSource;
@@ -425,9 +426,6 @@ pub struct ClaudeSessionPlan {
     /// to the `--settings` file's `disabledMcpjsonServers`: in headless mode
     /// the CLI would otherwise start them without asking (R2).
     pub unanswered_mcpjson_servers: Vec<String>,
-    /// The models Codeg adds to the picker, as settings
-    /// ([`claude_model_picker::launch_settings`]) for the `--settings` file.
-    pub model_picker: Option<Value>,
     /// The session writes one text and ends ([`ONE_SHOT_ARGS`]).
     pub one_shot: bool,
 }
@@ -446,7 +444,6 @@ impl fmt::Debug for ClaudeSessionPlan {
             )
             .field("allowed_tools", &self.allowed_tools)
             .field("unanswered_mcpjson_servers", &self.unanswered_mcpjson_servers)
-            .field("model_picker", &self.model_picker)
             .field("one_shot", &self.one_shot)
             .finish()
     }
@@ -558,8 +555,9 @@ pub fn codeg_mcp_allowed_tools(servers: &[McpServer]) -> Vec<String> {
         .collect()
 }
 
-/// One file a launch needs on disk. `Debug` leaves the contents out: the MCP
-/// config carries the servers' env and headers.
+/// One file a launch needs on disk. `Debug` leaves the contents out: the
+/// settings carry a provider's key, the MCP config the servers' env and
+/// headers.
 #[derive(Clone, PartialEq, Eq)]
 pub struct LaunchFile {
     pub path: PathBuf,
@@ -638,14 +636,7 @@ impl ClaudeLaunch {
         }
 
         let mut files = Vec::new();
-        if let Some(settings) = settings_file(plan) {
-            let path = files_dir.join(SETTINGS_FILE);
-            args.extend(["--settings".to_string(), path_arg(&path)]);
-            files.push(LaunchFile {
-                path,
-                contents: settings,
-            });
-        }
+        add_settings(session_settings(launch, plan), files_dir, &mut args, &mut files);
         if !plan.mcp_servers.is_empty() {
             let path = files_dir.join(MCP_CONFIG_FILE);
             args.extend(["--mcp-config".to_string(), path_arg(&path)]);
@@ -677,8 +668,9 @@ impl ClaudeLaunch {
     /// The pre-session catalog probe (§3.3): `initialize` only, run in
     /// `neutral_dir` (an empty directory of Codeg's) with the user's settings
     /// only, so no folder's settings, MCP servers or instructions take part
-    /// (Kettu `claude/connection.ts`, hidden sessions). No session flags, no
-    /// files.
+    /// (Kettu `claude/connection.ts`, hidden sessions). No session flags; a
+    /// `--settings` file, in `neutral_dir`, only for what every session of the
+    /// launch is given too ([`launch_settings`]).
     pub fn probe(
         launch: &ResolvedLaunch,
         neutral_dir: &Path,
@@ -691,6 +683,32 @@ impl ClaudeLaunch {
             "--setting-sources".to_string(),
             PROBE_SETTING_SOURCES.to_string(),
         ]);
+        Self::outside_a_session(launch, args, &[], neutral_dir, inherited_entrypoint)
+    }
+
+    /// `claude <subcommand>`, run in `neutral_dir` with what the launch's
+    /// sessions run on.
+    pub fn subcommand(
+        launch: &ResolvedLaunch,
+        subcommand: &[&str],
+        neutral_dir: &Path,
+        inherited_entrypoint: Option<&str>,
+    ) -> Self {
+        let args = launch.args.clone();
+        Self::outside_a_session(launch, args, subcommand, neutral_dir, inherited_entrypoint)
+    }
+
+    /// `args`, the launch's settings, then `subcommand`.
+    fn outside_a_session(
+        launch: &ResolvedLaunch,
+        mut args: Vec<String>,
+        subcommand: &[&str],
+        neutral_dir: &Path,
+        inherited_entrypoint: Option<&str>,
+    ) -> Self {
+        let mut files = Vec::new();
+        add_settings(launch_settings(launch), neutral_dir, &mut args, &mut files);
+        args.extend(subcommand.iter().map(|arg| (*arg).to_string()));
         Self {
             spec: LaunchSpec {
                 program: launch.program.clone(),
@@ -699,24 +717,9 @@ impl ClaudeLaunch {
                 current_dir: Some(neutral_dir.to_path_buf()),
             },
             session_id: None,
-            files_dir: None,
-            files: Vec::new(),
+            files_dir: (!files.is_empty()).then(|| neutral_dir.to_path_buf()),
+            files,
         }
-    }
-
-    /// This launch, a probe, with `settings` in a `--settings` file under
-    /// `files_dir`.
-    pub fn with_settings(mut self, settings: &Value, files_dir: &Path) -> Self {
-        let path = files_dir.join(SETTINGS_FILE);
-        self.spec
-            .args
-            .extend(["--settings".to_string(), path_arg(&path)]);
-        self.files.push(LaunchFile {
-            path,
-            contents: settings.to_string(),
-        });
-        self.files_dir = Some(files_dir.to_path_buf());
-        self
     }
 }
 
@@ -816,12 +819,65 @@ fn path_arg(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// The `--settings` file, when the plan has anything for it.
-fn settings_file(plan: &ClaudeSessionPlan) -> Option<String> {
-    let mut settings = match &plan.model_picker {
-        Some(Value::Object(picker)) => picker.clone(),
+/// Point the launch at `settings`, in a file in `dir`, when there are any.
+fn add_settings(
+    settings: Map<String, Value>,
+    dir: &Path,
+    args: &mut Vec<String>,
+    files: &mut Vec<LaunchFile>,
+) {
+    if settings.is_empty() {
+        return;
+    }
+    let path = dir.join(SETTINGS_FILE);
+    args.extend(["--settings".to_string(), path_arg(&path)]);
+    files.push(LaunchFile {
+        path,
+        contents: Value::Object(settings).to_string(),
+    });
+}
+
+/// The settings every process of `launch` is given: the models Codeg adds to
+/// the picker ([`claude_model_picker::launch_settings`]), and what a source of
+/// the user's runs on. The agent's own settings run on what is in them.
+fn launch_settings(launch: &ResolvedLaunch) -> Map<String, Value> {
+    let config_dir = launch.home.get(CONFIG_DIR_VAR).map(PathBuf::as_path);
+    let mut settings = match claude_model_picker::launch_settings(&launch.env_set, config_dir) {
+        Some(Value::Object(picker)) => picker,
         _ => Map::new(),
     };
+    if !launch.instance.is_default() {
+        settings.extend(source_settings(&launch.env_set));
+    }
+    settings
+}
+
+/// What keeps a source on its own login or provider. The user's settings files
+/// may name another address, key or model, and their `env` outranks the
+/// process environment: every variable that decides that is said here, the
+/// source's own value or empty, which Claude Code reads as not set. Never
+/// `null`: it skips the whole file when a helper is one.
+fn source_settings(env_set: &BTreeMap<String, String>) -> Map<String, Value> {
+    let own = |name: &str| env_set.get(name).map_or("", String::as_str);
+    let env: Map<String, Value> = CLAUDE_ROUTED_VARS
+        .iter()
+        .map(|name| ((*name).to_string(), Value::from(own(name))))
+        .collect();
+    let mut settings = Map::new();
+    settings.insert("env".to_string(), Value::Object(env));
+    for helper in ["apiKeyHelper", "customHeadersHelper"] {
+        settings.insert(helper.to_string(), Value::from(""));
+    }
+    let model = own("ANTHROPIC_MODEL").trim();
+    if !model.is_empty() {
+        settings.insert("model".to_string(), Value::from(model));
+    }
+    settings
+}
+
+/// The settings of a session: its launch's, and what its plan adds.
+fn session_settings(launch: &ResolvedLaunch, plan: &ClaudeSessionPlan) -> Map<String, Value> {
+    let mut settings = launch_settings(launch);
     if !plan.unanswered_mcpjson_servers.is_empty() {
         settings.insert(
             "disabledMcpjsonServers".to_string(),
@@ -834,7 +890,7 @@ fn settings_file(plan: &ClaudeSessionPlan) -> Option<String> {
             json!({ "deny": plan.deny_rules }),
         );
     }
-    (!settings.is_empty()).then(|| Value::Object(settings).to_string())
+    settings
 }
 
 /// The `--mcp-config` file: `{"mcpServers": {<name>: <config>}}`. A name
@@ -957,9 +1013,7 @@ impl LaunchFiles {
         let files = Self { dir: Some(dir) };
         if let Some(dir) = files.dir.as_deref() {
             create_private_dir(dir)?;
-            for file in &launch.files {
-                write_private_file(&file.path, &file.contents)?;
-            }
+            write_files(launch)?;
         }
         Ok(files)
     }
@@ -993,6 +1047,14 @@ impl Drop for LaunchFiles {
     fn drop(&mut self) {
         self.remove_now();
     }
+}
+
+/// Write `launch.files` into their directory, which is there.
+pub(super) fn write_files(launch: &ClaudeLaunch) -> std::io::Result<()> {
+    launch
+        .files
+        .iter()
+        .try_for_each(|file| write_private_file(&file.path, &file.contents))
 }
 
 pub(super) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
@@ -1064,7 +1126,6 @@ mod tests {
             mcp_servers: Vec::new(),
             allowed_tools: Vec::new(),
             unanswered_mcpjson_servers: Vec::new(),
-            model_picker: None,
             one_shot: false,
         }
     }
@@ -1662,21 +1723,20 @@ mod tests {
     #[test]
     fn the_added_models_go_in_the_settings_file() {
         let picker = json!({ "modelPicker": { "options": [{ "model": "glm-5.2" }] } });
+        let instance = resolved(&[(claude_model_picker::LAUNCH_KEY, "[\"glm-5.2\"]")], &[]);
         let mut plan = plan(SessionStart::New {
             session_id: SESSION.to_string(),
         });
-        plan.model_picker = Some(picker.clone());
         plan.deny_rules = strings(&["Bash(rm:*)"]);
         let start = plan.start.resolve(&Known(&[]));
-        let launch = ClaudeLaunch::session(&resolved(&[], &[]), &plan, &start, &files_dir(), None);
+        let launch = ClaudeLaunch::session(&instance, &plan, &start, &files_dir(), None);
         let settings: Value = serde_json::from_str(&launch.files[0].contents).unwrap();
         assert_eq!(settings["modelPicker"], picker["modelPicker"]);
         assert_eq!(settings["permissions"]["deny"], json!(["Bash(rm:*)"]));
 
         let dir = Path::new("/data/probe");
-        let probe = ClaudeLaunch::probe(&resolved(&[], &[]), dir, None);
-        let bare = probe.spec.args.clone();
-        let probe = probe.with_settings(&picker, dir);
+        let bare = ClaudeLaunch::probe(&resolved(&[], &[]), dir, None).spec.args;
+        let probe = ClaudeLaunch::probe(&instance, dir, None);
         let path = dir.join("settings.json");
         assert_eq!(
             probe.spec.args,
@@ -1690,6 +1750,66 @@ mod tests {
             }]
         );
         assert_eq!(probe.files_dir.as_deref(), Some(dir));
+    }
+
+    #[test]
+    fn a_source_says_in_its_settings_what_it_runs_on() {
+        let source = |env_set: &[(&str, &str)]| ResolvedLaunch {
+            instance: "claude_code@work".parse().unwrap(),
+            ..resolved(env_set, &[])
+        };
+        let settings_of = |launch: &ClaudeLaunch| -> Value {
+            serde_json::from_str(&launch.files[0].contents).unwrap()
+        };
+        let plan = plan(SessionStart::New {
+            session_id: SESSION.to_string(),
+        });
+        let start = plan.start.resolve(&Known(&[]));
+        let dir = Path::new("/data/probe");
+        let path = path_arg(&dir.join("settings.json"));
+
+        // A login: nothing of the settings files' own, a helper included.
+        let login = source(&[("CLAUDE_CONFIG_DIR", "/homes/work")]);
+        let session = ClaudeLaunch::session(&login, &plan, &start, &files_dir(), None);
+        let settings = settings_of(&session);
+        let env = settings["env"].as_object().unwrap();
+        assert_eq!(env.len(), CLAUDE_ROUTED_VARS.len());
+        assert!(env.values().all(|value| value == ""), "{env:?}");
+        assert!(CLAUDE_ROUTED_VARS.iter().all(|name| env.contains_key(*name)));
+        assert_eq!(settings["apiKeyHelper"], "");
+        assert_eq!(settings["customHeadersHelper"], "");
+        assert!(settings.get("model").is_none());
+
+        // The sign-in and the status read run on the same.
+        let status = ClaudeLaunch::subcommand(&login, &["auth", "status"], dir, None);
+        assert_eq!(status.spec.args, ["--settings", path.as_str(), "auth", "status"]);
+        assert_eq!(settings_of(&status), settings);
+        assert_eq!(settings_of(&ClaudeLaunch::probe(&login, dir, None)), settings);
+
+        // A provider: its address, key and models, and nothing else.
+        let provided = [
+            ("ANTHROPIC_BASE_URL", "https://gateway.invalid"),
+            ("ANTHROPIC_AUTH_TOKEN", "sk-provider"),
+            ("ANTHROPIC_MODEL", "glm-5.2"),
+        ];
+        let provider = source(&provided);
+        let session = ClaudeLaunch::session(&provider, &plan, &start, &files_dir(), None);
+        let settings = settings_of(&session);
+        for (name, value) in settings["env"].as_object().unwrap() {
+            let given = provided.iter().find(|(var, _)| var == name);
+            assert_eq!(value, given.map_or("", |(_, value)| *value), "{name}");
+        }
+        assert_eq!(settings["model"], "glm-5.2");
+        assert!(!session.spec.args.iter().any(|arg| arg.contains("sk-provider")));
+        assert!(!format!("{session:?}").contains("sk-provider"));
+    }
+
+    #[test]
+    fn the_agents_own_settings_are_left_to_themselves() {
+        let own = resolved(&[("ANTHROPIC_BASE_URL", "https://gateway.invalid")], &[]);
+        let status = ClaudeLaunch::subcommand(&own, &["auth", "status"], &files_dir(), None);
+        assert_eq!(status.spec.args, ["auth", "status"]);
+        assert!(status.files.is_empty() && status.files_dir.is_none());
     }
 
     #[test]

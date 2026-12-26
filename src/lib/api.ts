@@ -36,7 +36,7 @@ import {
   readPermissionSettlement,
   readPromptOutcome,
 } from "./extensions/acp-compat"
-import type { ItemId, TurnId } from "./agent-contract"
+import type { AgentInstanceId, ItemId, TurnId } from "./agent-contract"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
 import type {
@@ -283,11 +283,6 @@ import type {
   ChannelStatusInfo,
   ChatChannelMessageLog,
   WebhookConfig,
-  ModelProviderInfo,
-  ProviderEndpoint,
-  ProviderModelEntry,
-  ProviderProtocol,
-  UpdateModelProviderResult,
   OpencodePluginList,
   OpenCodeCatalogProvider,
   OpenCodeConnectKeyRequest,
@@ -352,9 +347,9 @@ export async function acpConnect(
    *  stored selection then wins over the preferences above, which are only
    *  the new-conversation default (codeg#1179). */
   conversationId?: number | null,
-  /** The account (`kind` or `kind@slug`) a new conversation starts on. A
-   *  conversation that has a row runs on the one it recorded, and a
-   *  different one is refused; omitted, the agent's default account. */
+  /** The source (`kind` or `kind@slug`) a new conversation starts on; none:
+   *  the one the rules pick. A conversation that has a row runs on the one it
+   *  recorded, and a different one is refused. */
   agentInstance?: string | null
 ): Promise<string> {
   return getTransport().call("acp_connect", {
@@ -826,54 +821,22 @@ export async function acpUninstallAgent(
   return getTransport().call("acp_uninstall_agent", { agentType, taskId })
 }
 
-export async function acpUpdateAgentPreferences(
-  agentType: AgentType,
-  params: {
-    enabled: boolean
-    env: Record<string, string>
-    config_json?: string | null
-    codex_auth_json?: string | null
-    codex_config_toml?: string | null
-  }
-): Promise<number> {
-  return getTransport().call("acp_update_agent_preferences", {
-    agentType,
-    enabled: params.enabled,
-    env: params.env,
-    configJson: params.config_json ?? null,
-    codexAuthJson: params.codex_auth_json ?? null,
-    codexConfigToml: params.codex_config_toml ?? null,
-  })
-}
-
-/** Returns the number of running sessions left on stale config by this save
- *  (for the settings-side "N sessions need restart" toast). */
+/** Whether an agent is offered, and its own env, passed to whatever it runs
+ *  on. A masked value keeps the one stored. Returns the number of running
+ *  sessions left on stale config by this save (for the settings-side "N
+ *  sessions need restart" toast). */
 export async function acpUpdateAgentEnv(
   agentType: AgentType,
   params: {
     enabled: boolean
     env: Record<string, string>
-    /** The provider to bind; absent or null unbinds. */
-    binding?: ProviderBindingArgs | null
   }
 ): Promise<number> {
   return getTransport().call("acp_update_agent_env", {
     agentType,
     enabled: params.enabled,
     env: params.env,
-    modelProviderId: params.binding?.modelProviderId ?? null,
-    modelProviderProtocol: params.binding?.modelProviderProtocol ?? null,
-    modelProviderModel: params.binding?.modelProviderModel ?? null,
   })
-}
-
-/** A provider binding as `acp_update_agent_env` takes it: the provider, the
- *  format to talk it in (the agent's first one it serves when null), and the
- *  agent's own model value for it. */
-export interface ProviderBindingArgs {
-  modelProviderId: number
-  modelProviderProtocol: ProviderProtocol | null
-  modelProviderModel: string | null
 }
 
 /** Returns the number of running sessions left on stale config by this save
@@ -1517,32 +1480,6 @@ export async function acpCurrentPlatform(): Promise<string> {
   return getTransport().call("acp_current_platform", {})
 }
 
-export async function codexRequestDeviceCode(): Promise<{
-  userCode: string
-  verificationUrl: string
-  deviceAuthId: string
-  interval: number
-}> {
-  return getTransport().call("codex_request_device_code", {})
-}
-
-export async function codexPollDeviceCode(params: {
-  deviceAuthId: string
-  userCode: string
-}): Promise<{
-  status: "pending" | "success" | "error"
-  message?: string
-  idToken?: string
-  accessToken?: string
-  refreshToken?: string
-  accountId?: string
-}> {
-  return getTransport().call("codex_poll_device_code", {
-    deviceAuthId: params.deviceAuthId,
-    userCode: params.userCode,
-  })
-}
-
 export async function acpPreflight(
   agentType: AgentType,
   forceRefresh?: boolean
@@ -1637,15 +1574,24 @@ export async function codexEndpointCatalogCached(
   return getTransport().call("codex_endpoint_catalog_cached", { params })
 }
 
-/** What is published under codeg's CODEX_HOME, and how refreshing it goes. */
-export async function codexEndpointCatalogStatus(): Promise<CodexCatalogStatus> {
-  return getTransport().call("codex_endpoint_catalog_status", {})
+/** What is published for a connection (absent: Codex's own settings), and how
+ *  refreshing it goes. */
+export async function codexEndpointCatalogStatus(
+  source?: AgentInstanceId
+): Promise<CodexCatalogStatus> {
+  return getTransport().call("codex_endpoint_catalog_status", {
+    source: source ?? null,
+  })
 }
 
 /** "Refresh now": fetch the provider list whatever its age and publish what
  *  the current settings make of it. */
-export async function codexRefreshEndpointCatalog(): Promise<CodexCatalogStatus> {
-  return getTransport().call("codex_refresh_endpoint_catalog", {})
+export async function codexRefreshEndpointCatalog(
+  source?: AgentInstanceId
+): Promise<CodexCatalogStatus> {
+  return getTransport().call("codex_refresh_endpoint_catalog", {
+    source: source ?? null,
+  })
 }
 
 /** Declare `spec` in OpenCode's `plugins`; OpenCode installs a package plugin
@@ -3502,19 +3448,27 @@ export async function updateFolderAlias(
   return getTransport().call("update_folder_alias", { folderId, alias })
 }
 
-/** `defaultAgentInstance` picks an instance of the agent: an added one
- *  (`<agent>@<slug>`), or the bare agent for its default one. Omitted, the
- *  folder keeps the instance it has while the agent stays the same; another
- *  agent runs on its default instance. */
 export async function updateFolderDefaultAgent(
   folderId: number,
-  defaultAgentType: AgentType | null,
-  defaultAgentInstance?: string | null
+  defaultAgentType: AgentType | null
 ): Promise<FolderDetail> {
   return getTransport().call("update_folder_default_agent", {
     folderId,
     defaultAgentType,
-    defaultAgentInstance: defaultAgentInstance ?? null,
+  })
+}
+
+/** Limits a folder to `ids` of an agent's sources; none lifts the limit. A
+ *  worktree has its repository's limits: that folder is set, and returned. */
+export async function setFolderSourceLimits(
+  folderId: number,
+  kind: AgentType,
+  ids: AgentInstanceId[]
+): Promise<FolderDetail> {
+  return getTransport().call("folder_set_source_limits", {
+    folderId,
+    kind,
+    ids,
   })
 }
 
@@ -4158,8 +4112,8 @@ export async function gitGenerateCommitMessage(params: {
   folderId: number | null
   files: string[]
   draft: string | null
-  /** The session's agent, used when the settings name none: `<agent>`, or one
-   *  of its accounts (`<agent>@<slug>`). */
+  /** The session's agent on its source (`lib/agent-pick`), used when the
+   *  settings name none. */
   fallbackAgent: AgentType | null
 }): Promise<GeneratedCommitMessage> {
   return getTransport().call(
@@ -4592,30 +4546,35 @@ export type SettingsSection =
   | "remote-access"
 
 interface OpenSettingsWindowOptions {
+  /** The agent to open, on the agents page. */
   agentType?: AgentType | null
+  /** The connection of that agent to open. */
+  source?: AgentInstanceId | null
 }
 
 export async function openSettingsWindow(
   section?: SettingsSection,
   options?: OpenSettingsWindowOptions
 ): Promise<void> {
+  const target = {
+    section: section ?? null,
+    agentType: options?.agentType ?? null,
+    source: options?.source ?? null,
+  }
   const locale = getCurrentEffectiveAppLocale()
   if (isDesktop()) {
     return getShellTransport().call("open_settings_window", {
-      section: section ?? null,
-      agentType: options?.agentType ?? null,
+      ...target,
       locale,
       remoteConnectionId: getActiveRemoteConnectionId(),
     })
   }
   // The phone UI has no Settings window: its Settings tab opens the page.
-  const agentType = options?.agentType ?? null
-  if (openInMobileSettings({ section: section ?? null, agentType })) return
+  if (openInMobileSettings(target)) return
   // Web mode: open in new window
   return openAppWindow(`settings-${section ?? "general"}`, () =>
     getTransport().call<{ path: string }>("open_settings_window", {
-      section: section ?? null,
-      agentType: options?.agentType ?? null,
+      ...target,
       locale,
     })
   )
@@ -4751,9 +4710,8 @@ export async function createConversation(
   folderId: number,
   agentType: AgentType,
   title?: string,
-  /** The account (`kind` or `kind@slug`) the draft's connection runs on,
-   *  written with the row: its first prompt goes out only on that account.
-   *  Omitted, the agent's default account. */
+  /** The source (`kind` or `kind@slug`) the draft's connection runs on,
+   *  written with the row: its first prompt goes out only on that one. */
   agentInstance?: string | null
 ): Promise<number> {
   return getTransport().call("create_conversation", {
@@ -4785,7 +4743,7 @@ export async function createAskConversation(
   folderId: number,
   agentType: AgentType,
   title?: string,
-  /** The account the ask's connection runs on; omitted, the default one. */
+  /** The source the ask's connection runs on. */
   agentInstance?: string | null
 ): Promise<CreateAskConversationResult> {
   return getTransport().call("create_ask_conversation", {
@@ -4836,7 +4794,7 @@ export async function createChatConversation(
   // Reuse a scratch dir already minted by `createChatDir` (eager connect) so the
   // ACP cwd never moves across the first send; omit to let the backend mint one.
   existingDir?: string,
-  /** The account the draft's connection runs on; omitted, the default one. */
+  /** The source the draft's connection runs on. */
   agentInstance?: string | null
 ): Promise<CreateChatConversationResult> {
   return getTransport().call("create_chat_conversation", {
@@ -6942,48 +6900,6 @@ export async function weixinCheckQrcode(
 // Model Providers
 // ---------------------------------------------------------------------------
 
-export async function listModelProviders(): Promise<ModelProviderInfo[]> {
-  return getTransport().call("list_model_providers")
-}
-
-export interface ModelProviderInput {
-  name: string
-  apiKey: string
-  endpoints: ProviderEndpoint[]
-  models?: ProviderModelEntry[]
-  presetId?: string | null
-}
-
-export async function createModelProvider(
-  input: ModelProviderInput
-): Promise<ModelProviderInfo> {
-  return getTransport().call("create_model_provider", {
-    input: {
-      name: input.name,
-      apiKey: input.apiKey,
-      endpoints: input.endpoints,
-      models: input.models ?? [],
-      presetId: input.presetId ?? null,
-    },
-  })
-}
-
-/** An edit; an omitted field is left as it is. `presetId: ""` clears it. */
-export async function updateModelProvider(input: {
-  id: number
-  name?: string
-  apiKey?: string
-  endpoints?: ProviderEndpoint[]
-  models?: ProviderModelEntry[]
-  presetId?: string
-}): Promise<UpdateModelProviderResult> {
-  return getTransport().call("update_model_provider", { input })
-}
-
-export async function deleteModelProvider(id: number): Promise<void> {
-  return getTransport().call("delete_model_provider", { id })
-}
-
 /** Keep the /model picker ids codeg adds for an unbound Claude agent; returns
  *  how many running sessions now need a restart. */
 export async function acpUpdateClaudeModelPicker(
@@ -7102,8 +7018,7 @@ export interface DelegationSettings {
   completed_cache_max_mb: number
   /** Optional per-agent overrides applied when codeg-mcp spawns a subagent.
    * Keyed by `agent_type`. Missing entries mean "use agent defaults."
-   * Leaving an entry out of a save removes it, its account included; an entry
-   * without `agent_instance` keeps the account saved for that agent. */
+   * Leaving an entry out of a save removes it. */
   agent_defaults?: Partial<Record<AgentType, DelegationAgentDefaults>>
 }
 
@@ -7414,9 +7329,12 @@ export async function describeAgentOptions(
    *  (what it runs when left unset), so a "Default" label keeps naming the
    *  agent's model rather than the selection. */
   configValues?: Record<string, string> | null,
-  /** The account to probe as: accounts can offer different models. The
-   *  agent's default account without it. */
-  agentInstance?: string | null
+  /** The source to probe: sources can offer different models. None: the one
+   *  the rules pick. */
+  agentInstance?: string | null,
+  /** For a session the user starts; else the rules for work nobody watches
+   *  pick. */
+  newSession = false
 ): Promise<AgentOptionsSnapshot> {
   // The backend probe has its own 60s timeout (`ConnectionManager::
   // probe_agent_options`) plus 500ms grace + poll/serialization
@@ -7431,6 +7349,7 @@ export async function describeAgentOptions(
       workingDir: workingDir ?? null,
       configValues: configValues ?? null,
       agentInstance: agentInstance ?? null,
+      newSession,
     },
     { timeoutMs: 70_000 }
   )

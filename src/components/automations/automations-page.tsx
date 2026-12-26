@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   CalendarClock,
@@ -100,7 +100,10 @@ import {
   automationSetEnabled,
   automationUpdate,
 } from "@/lib/api"
+import { CONVERSATION_STOP_CHANGED_EVENT } from "@/lib/api/sources"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
+import { resetClock } from "@/lib/usage-limits/format"
+import { useNow } from "@/lib/usage-limits/use-now"
 import { cn } from "@/lib/utils"
 import {
   clearAutomationsFocus,
@@ -1301,6 +1304,9 @@ function RunHistory({
   onConversationOpened?: () => void
 }) {
   const t = useTranslations("Automations")
+  const tTasks = useTranslations("Tasks")
+  const locale = useLocale()
+  const now = useNow(60_000)
   const { openTab } = useTabActions()
   const { openConversations } = useWorkbenchRoute()
   const [runs, setRuns] = useState<AutomationRun[]>([])
@@ -1325,14 +1331,20 @@ function RunHistory({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loading flag for the fetch + subscription below
     setLoading(true)
     void load()
-    let unsub: (() => void) | undefined
+    const unsubs: (() => void)[] = []
     let cancelled = false
-    void subscribe(AUTOMATION_CHANGED_EVENT, () => {
-      void load()
-    }).then((u: () => void) => {
-      if (cancelled) u()
-      else unsub = u
-    })
+    // The second: a run's conversation begins to wait, or goes on.
+    for (const event of [
+      AUTOMATION_CHANGED_EVENT,
+      CONVERSATION_STOP_CHANGED_EVENT,
+    ]) {
+      void subscribe(event, () => {
+        void load()
+      }).then((u: () => void) => {
+        if (cancelled) u()
+        else unsubs.push(u)
+      })
+    }
     // A run that settled while the WS was disconnected drops its event (the
     // broadcaster skips when receiver_count == 0), so re-load on reconnect to
     // clear a stale "running" row. No-op on desktop IPC.
@@ -1341,7 +1353,7 @@ function RunHistory({
     })
     return () => {
       cancelled = true
-      unsub?.()
+      for (const unsub of unsubs) unsub()
       offReconnect?.()
     }
   }, [load])
@@ -1471,7 +1483,13 @@ function RunHistory({
                     ) : null}
                   </span>
                 </div>
-                {r.error ? (
+                {r.waits_until ? (
+                  <span className="truncate text-[0.6875rem] text-muted-foreground">
+                    {tTasks("limitWaitNote", {
+                      time: resetClock(Date.parse(r.waits_until), now, locale),
+                    })}
+                  </span>
+                ) : r.error ? (
                   <span className="truncate text-[0.6875rem] text-destructive">
                     {r.error}
                   </span>

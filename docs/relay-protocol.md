@@ -1132,7 +1132,15 @@ The plaintext is UTF-8 JSON of at most 1 KiB:
 
 - `kind`: `turn_complete`, `permission_request`, `question_request`,
   `error`, or `test` (a test push; `conversationId` is not used).
-- `title` and `agent` are left out when the Device chose to hide content.
+- `reason` and `source`, on a `question_request` only: the conversation
+  stopped because what it ran on (`source`, its name) can't be used, and
+  waits for a choice of what to go on with. `reason` is `usage_limit`,
+  `no_balance`, `signed_out`, `key_refused`, `service_down`, `removed`,
+  `turned_off`, `not_in_this_folder` or `other`; a Device words one it does
+  not know as `other`, and one that knows neither field shows an ordinary
+  question.
+- `title`, `agent` and `source` are left out when the Device chose to hide
+  content.
 - The service worker writes the notification text itself, in the Shell's
   language; the Host does not know the Device's language.
 

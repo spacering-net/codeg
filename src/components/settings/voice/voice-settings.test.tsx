@@ -43,11 +43,15 @@ vi.mock("@/lib/voice/capture", async (original) => ({
 }))
 
 const api = vi.hoisted(() => ({ listModelProviders: vi.fn() }))
-vi.mock("@/lib/api", () => api)
-vi.mock("@/lib/api/agent-instances", () => ({
-  listAgentInstances: async () => [
-    { id: "codex", name: "Codex", enabled: true },
-    { id: "codex@work", name: "Work", enabled: true },
+vi.mock("@/lib/api", () => ({}))
+vi.mock("@/lib/api/model-providers", () => api)
+vi.mock("@/lib/api/sources", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/sources")>()),
+  listSources: async () => [
+    testSources("codex", [
+      testSource("codex"),
+      testSource("codex@work", "Work"),
+    ]),
   ],
 }))
 const push = vi.hoisted(() => vi.fn())
@@ -71,6 +75,10 @@ vi.mock("./polish-agent-dialog", () => ({
 
 vi.setConfig({ testTimeout: 20_000 })
 
+import {
+  testSource,
+  testSources,
+} from "@/components/agents/source-picker/test-fixtures"
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
 import { readVoiceDevicePrefs } from "@/lib/voice/device-prefs"
@@ -647,7 +655,7 @@ describe("polishing", () => {
     )
   })
 
-  it("asks again before another account of the agent takes over", async () => {
+  it("asks again before another source of the agent takes over", async () => {
     settings.polish = {
       ...settings.polish,
       enabled: true,

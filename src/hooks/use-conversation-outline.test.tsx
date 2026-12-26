@@ -175,7 +175,7 @@ describe("useConversationOutline", () => {
     expect(history).toHaveBeenCalledTimes(1)
   })
 
-  // A rewind, a reset, a move to another account: fewer turns above the
+  // A rewind, a reset, a switch to another source: fewer turns above the
   // window, and not known to be the ones outlined.
   it("fetches again for a transcript loaded again elsewhere", async () => {
     history.mockResolvedValueOnce(outlineOf(4))

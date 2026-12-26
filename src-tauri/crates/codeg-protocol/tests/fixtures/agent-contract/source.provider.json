@@ -1,0 +1,17 @@
+{
+  "id": "claude_code@zhipu",
+  "source_type": "provider",
+  "enabled": true,
+  "host": "open.bigmodel.cn",
+  "key_hint": "a1b2",
+  "provider": {
+    "id": 7,
+    "name": "Zhipu GLM",
+    "preset_id": "zhipu",
+    "billing": "metered",
+    "protocol": "anthropic_messages",
+    "model": "glm-5.2"
+  },
+  "default_model": "glm-5.2",
+  "fallback_model": "glm-5.2"
+}

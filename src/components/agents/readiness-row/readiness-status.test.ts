@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  claude,
+  source,
+} from "@/components/settings/agents/sources/test-fixtures"
+import type { PickOutcome } from "@/lib/agent-contract"
+
+import {
   FEATURED_AGENT_KINDS,
+  agentReadiness,
   defaultReadyInstance,
   groupReadiness,
   instanceKind,
-  instanceLabel,
   isDetected,
   isReady,
   isSettling,
@@ -98,11 +104,9 @@ describe("readiness predicates", () => {
     ).toBe(false)
   })
 
-  it("splits instance ids into kind and label", () => {
+  it("takes the agent out of an instance id", () => {
     expect(instanceKind("codex@work")).toBe("codex")
     expect(instanceKind("claude_code")).toBe("claude_code")
-    expect(instanceLabel("claude_code")).toBe("Claude Code")
-    expect(instanceLabel("codex@work")).toBe("Codex (work)")
   })
 })
 
@@ -157,6 +161,67 @@ describe("groupReadiness", () => {
     ])
     expect(featured.map((s) => s.instance)).toEqual(["codex"])
     expect(detected.map((s) => s.instance)).toEqual(["codex@work"])
+  })
+})
+
+describe("agentReadiness", () => {
+  it("is one snapshot per agent, as it is while its sources aren't known", () => {
+    const own = needsSignIn("claude_code")
+    expect(
+      agentReadiness([own, ready("claude_code@work"), ready("codex")], null)
+    ).toEqual([own, ready("codex")])
+  })
+
+  it("is ready on a model provider, signed in or not", () => {
+    const [agent] = agentReadiness(
+      [needsSignIn("claude_code")],
+      [claude([source("claude_code@glm", { source_type: "provider" })])]
+    )
+    expect(isReady(agent)).toBe(true)
+    expect(agent.fix).toBeUndefined()
+  })
+
+  it("has nothing to start on without a source, or while they need a sign-in", () => {
+    const removed = agentReadiness([ready("claude_code")], [claude([])])[0]
+    expect(readinessStatus(removed)).toBe("needs_sign_in")
+    expect(removed.fix).toBe("sign_in")
+    const signedOut = claude([source("claude_code")], {
+      next: { type: "no_source", why: { type: "sign_in_needed" } },
+    })
+    expect(
+      isReady(agentReadiness([ready("claude_code")], [signedOut])[0])
+    ).toBe(false)
+  })
+
+  // Which one to turn on again is the user's to say.
+  it("isn't ready while all of its sources are off, and no fix does it", () => {
+    const off = claude([source("claude_code", { enabled: false })], {
+      next: { type: "no_source", why: { type: "all_off" } },
+    })
+    for (const own of [ready("claude_code"), needsSignIn("claude_code")]) {
+      const [agent] = agentReadiness([own], [off])
+      expect(isReady(agent)).toBe(false)
+      expect(agent.fix).toBeUndefined()
+    }
+  })
+
+  it("stays set up while its allowance is used up, or it has to be asked", () => {
+    const outcomes: PickOutcome[] = [
+      { type: "no_source", why: { type: "all_out" } },
+      { type: "ask_user", candidates: ["claude_code"] },
+    ]
+    for (const next of outcomes) {
+      const kinds = [claude([source("claude_code")], { next })]
+      const [agent] = agentReadiness([ready("claude_code")], kinds)
+      expect(isReady(agent)).toBe(true)
+    }
+  })
+
+  it("leaves what is wrong with the agent itself", () => {
+    const missing = notInstalled("claude_code")
+    expect(
+      agentReadiness([missing], [claude([source("claude_code")])])
+    ).toEqual([missing])
   })
 })
 

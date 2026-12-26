@@ -152,20 +152,20 @@ describe("resolveActiveSessionDetails", () => {
     expect(result.summary?.created_at).toBe(loaded.created_at)
   })
 
-  it("takes the account from the live workspace row, else from the detail", () => {
+  it("takes the source from the live workspace row, else from the detail", () => {
     const loaded = summary({ id: 5, agent_instance: "claude_code@old" })
-    const accountWith = (listed: DbConversationSummary[]) =>
+    const sourceWith = (listed: DbConversationSummary[]) =>
       resolveActiveSessionDetails(
         { conversationId: 5 },
         () => ({ detail: detail({ summary: loaded }), sessionStats: null }),
         listed
       ).summary?.agent_instance
     expect(
-      accountWith([summary({ id: 5, agent_instance: "claude_code@work" })])
+      sourceWith([summary({ id: 5, agent_instance: "claude_code@work" })])
     ).toBe("claude_code@work")
-    // Moved to the default account: its row names none.
-    expect(accountWith([summary({ id: 5 })])).toBeUndefined()
-    expect(accountWith([])).toBe("claude_code@old")
+    // Switched to the agent's own settings: its row names none.
+    expect(sourceWith([summary({ id: 5 })])).toBeUndefined()
+    expect(sourceWith([])).toBe("claude_code@old")
   })
 
   // A sub-agent's conversation isn't in the workspace list; the tab's status

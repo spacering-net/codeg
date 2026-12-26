@@ -1,7 +1,5 @@
 import type { AgentType } from "@/lib/types"
 
-import type { Timestamp } from "./ids"
-
 /**
  * An agent instance id: `"<kind>"` for the kind's default instance (so every
  * stored `agent_type` is already one) and `"<kind>@<slug>"` for an added one.
@@ -47,18 +45,9 @@ export function formatAgentInstanceId(
   return slug ? `${kind}@${slug}` : kind
 }
 
-/** An instance as lists and pickers show it. */
-export interface InstanceSummary {
-  id: AgentInstanceId
-  name: string
-  color?: string
-  enabled?: boolean
-  /** "Use as a backup account" for usage-limit switching. */
-  use_as_backup?: boolean
-  /** How an added instance keeps its account; absent for the default one. */
-  account_mode?: AccountMode
-  /** Set once deleted: the row stays as a tombstone. */
-  removed_at?: Timestamp
-}
-
-export type AccountMode = "separate_folder" | "share_history" | "preset"
+/**
+ * How a login keeps its account: a home of its own, the kind's home with a
+ * login of its own, or the kind's home and login both. No login is added the
+ * last way any more; the ones that are stay as they are.
+ */
+export type AccountMode = "separate_folder" | "share_history" | "same_folder"

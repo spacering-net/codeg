@@ -49,8 +49,8 @@ string_id!(
 );
 
 string_id!(
-    /// A logical turn's id, minted by the TurnController. A usage-limit relay
-    /// continues the same turn with the next `attempt` (§5C).
+    /// A logical turn's id, minted by the TurnController. One that goes on after
+    /// its source stopped working is the same turn, with the next `attempt`.
     TurnId
 );
 

@@ -3,7 +3,7 @@
 //! Codex).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -18,9 +18,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::hooks::{
     CredentialsChanged, ExecutableLocator, InstalledCredentials, InstalledLocator,
-    InstalledReadiness, ReadinessRefresh,
+    InstalledReadiness, ReadinessRefresh, SignedIn,
 };
 use super::origin::ClientOrigin;
+use super::sign_out;
 use super::terminal::{PtyTerminal, SignInCommand, TerminalExit, TerminalSpawner};
 use crate::agents::catalog;
 use crate::agents::resolver::LaunchCommand;
@@ -64,6 +65,9 @@ pub enum SignInError {
     /// Another pasted code is being checked right now.
     #[error("a code for {0} is being checked already")]
     CodeInFlight(AgentInstanceId),
+    /// The account couldn't be signed out, or not everywhere.
+    #[error("{0}")]
+    SignOut(String),
 }
 
 /// How an instance's CLI runs, for signing it in.
@@ -88,8 +92,8 @@ impl FlowListener for EventEmitter {
 
 /// The resolver over the database: B2's instance-aware
 /// `resolve_launch_for_instance` with the instance's executable as the
-/// locator finds it, else the catalog's command name. A disabled agent or an
-/// account turned off or deleted is refused, as readiness offers `Enable`
+/// locator finds it, else the catalog's command name. A disabled agent or a
+/// source turned off or removed is refused, as readiness offers `Enable`
 /// before `SignIn`.
 pub struct DbLaunchResolver {
     db: AppDatabase,
@@ -100,26 +104,61 @@ pub struct DbLaunchResolver {
 #[async_trait]
 impl LaunchResolver for DbLaunchResolver {
     async fn resolve(&self, instance: &AgentInstanceId) -> Result<ResolvedLaunch, String> {
-        let kind = instance.kind();
-        let program = match self.locator.locate(instance).await {
-            Some(program) => program,
-            None => catalog::record(kind)
-                .map(|record| PathBuf::from(&record.command))
-                .ok_or_else(|| no_sign_in(kind))?,
-        };
-        resolve_launch_for_instance(
-            &self.db,
-            instance,
-            LaunchCommand {
-                program,
-                args: Vec::new(),
-            },
-            None,
-            &self.data_dir,
-            false,
-        )
-        .await
-        .map_err(|err| err.to_string())
+        resolve(&self.db, &self.data_dir, self.locator.as_ref(), instance, false).await
+    }
+}
+
+async fn resolve(
+    db: &AppDatabase,
+    data_dir: &Path,
+    locator: &dyn ExecutableLocator,
+    instance: &AgentInstanceId,
+    allow_disabled: bool,
+) -> Result<ResolvedLaunch, String> {
+    let kind = instance.kind();
+    let program = match locator.locate(instance).await {
+        Some(program) => program,
+        None => catalog::record(kind)
+            .map(|record| PathBuf::from(&record.command))
+            .ok_or_else(|| no_sign_in(kind))?,
+    };
+    resolve_launch_for_instance(
+        db,
+        instance,
+        LaunchCommand {
+            program,
+            args: Vec::new(),
+        },
+        None,
+        data_dir,
+        allow_disabled,
+    )
+    .await
+    .map_err(|err| err.to_string())
+}
+
+/// What [`SignInService::sign_out`] signs `instance` out with; also one that
+/// is turned off.
+pub(crate) async fn launch_to_sign_out(
+    db: &AppDatabase,
+    data_dir: &Path,
+    instance: &AgentInstanceId,
+) -> Result<ResolvedLaunch, String> {
+    resolve(db, data_dir, &InstalledLocator, instance, true).await
+}
+
+/// The sources in the database (`commands::sources`).
+struct DbSources {
+    db: AppDatabase,
+    emitter: EventEmitter,
+}
+
+#[async_trait]
+impl SignedIn for DbSources {
+    async fn signed_in(&self, instance: &AgentInstanceId) -> Result<(), String> {
+        crate::commands::sources::signed_in(&self.db, &self.emitter, instance)
+            .await
+            .map_err(|err| err.to_string())
     }
 }
 
@@ -129,6 +168,7 @@ pub struct SignInParts {
     pub resolver: Arc<dyn LaunchResolver>,
     pub terminal: Arc<dyn TerminalSpawner>,
     pub listener: Arc<dyn FlowListener>,
+    pub sources: Arc<dyn SignedIn>,
     pub readiness: Arc<dyn ReadinessRefresh>,
     pub credentials: Arc<dyn CredentialsChanged>,
     /// The terminal sign-in's working folder.
@@ -179,6 +219,8 @@ struct FlowEntry {
     method: Method,
     flow: SignInFlow,
     cancel: CancellationToken,
+    /// Cancelled once nothing of the flow runs any more, its hooks included.
+    ended: CancellationToken,
     /// The in-app attempt, while it waits.
     attempt: Option<Arc<dyn LoginAttempt>>,
 }
@@ -220,6 +262,12 @@ impl SignInService {
         terminals: TerminalManager,
         emitter: EventEmitter,
     ) -> Self {
+        let sources = DbSources {
+            db: AppDatabase {
+                conn: db.conn.clone(),
+            },
+            emitter: emitter.clone(),
+        };
         let service = Self::with_parts(SignInParts {
             resolver: Arc::new(DbLaunchResolver {
                 db,
@@ -228,6 +276,7 @@ impl SignInService {
             }),
             terminal: Arc::new(PtyTerminal::new(terminals, emitter.clone())),
             listener: Arc::new(emitter),
+            sources: Arc::new(sources),
             readiness: Arc::new(InstalledReadiness),
             credentials: Arc::new(InstalledCredentials),
             terminal_cwd: data_dir,
@@ -235,8 +284,8 @@ impl SignInService {
         for kind in EXCLUSIVE_KINDS {
             service.exclusive(*kind);
         }
-        // D3 / D9 / D5: the Codex, Claude and Pi drivers `register` their
-        // `AccountLogin` on this service at startup.
+        // The drivers `register` their `AccountLogin` on this service at
+        // startup.
         service
     }
 
@@ -281,7 +330,7 @@ impl SignInService {
     /// sign-in picks the method for `origin`. A remote client is never given
     /// `Browser`, and [`IN_APP_ONLY`] kinds are never given a terminal.
     ///
-    /// Sign-ins on one credential (presets sharing a directory) run one after
+    /// Sign-ins on one credential (sources in one folder) run one after
     /// another: a second one waits in `Starting` until the first ended, then
     /// runs. So do all sign-ins of an [`Self::exclusive`] kind.
     #[codeg_macros::boxed_async]
@@ -295,6 +344,9 @@ impl SignInService {
         let remote = !origin.is_local() || method == Method::Code;
         let generation = self.inner.next_generation.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = CancellationToken::new();
+        let ended = CancellationToken::new();
+        // Whichever way it ends, a start that is given up on included.
+        let ends = ended.clone().drop_guard();
         let starting = SignInFlow {
             instance: instance.clone(),
             phase: SignInPhase::Starting,
@@ -320,6 +372,7 @@ impl SignInService {
                     method,
                     flow: starting.clone(),
                     cancel: cancel.clone(),
+                    ended,
                     attempt: None,
                 },
             );
@@ -343,6 +396,7 @@ impl SignInService {
             .unwrap_or(starting);
         let inner = self.inner.clone();
         tokio::spawn(async move {
+            let _ends = ends;
             inner.run(generation, launch, method, remote, cancel).await;
         });
         Ok(flow)
@@ -385,6 +439,46 @@ impl SignInService {
                 entry.cancel.cancel();
             }
         }
+    }
+
+    /// [`Self::cancel`], and wait until the sign-in has let go of the
+    /// account's folder: whoever removes that does so after it.
+    #[codeg_macros::boxed_async]
+    pub async fn cancel_and_wait(&self, instance: &AgentInstanceId) {
+        self.cancel(instance);
+        let ended = self
+            .inner
+            .flows()
+            .get(instance)
+            .map(|entry| entry.ended.clone());
+        if let Some(ended) = ended {
+            ended.cancelled().await;
+        }
+    }
+
+    /// Whether a sign-in of `instance` is going on.
+    pub fn under_way(&self, instance: &AgentInstanceId) -> bool {
+        self.flow(instance)
+            .is_some_and(|flow| !is_final(flow.phase))
+    }
+
+    /// Sign the account of `launch` out, a sign-in it has going on cancelled
+    /// first. What runs on the credential restarts, as after a sign-in.
+    pub(crate) async fn sign_out(&self, launch: &ResolvedLaunch) -> Result<(), SignInError> {
+        self.cancel(&launch.instance);
+        let gate = self.inner.credential_gate(&launch.credential_binding);
+        let _turn = gate.lock_owned().await;
+        let done = sign_out::sign_out(launch).await;
+        self.inner
+            .parts
+            .credentials
+            .on_credentials_changed(&launch.credential_binding);
+        done.map_err(SignInError::SignOut)
+    }
+
+    /// Have readiness look at `instance` again.
+    pub(crate) async fn look_again(&self, instance: &AgentInstanceId) {
+        self.inner.parts.readiness.refresh(instance).await;
     }
 }
 
@@ -465,6 +559,14 @@ impl Inner {
             (Outcome::Cancelled, false)
         };
         let succeeded = matches!(outcome, Outcome::Succeeded);
+        // First, so that whoever hears of it finds the source in the list.
+        let outcome = match outcome {
+            Outcome::Succeeded => match self.parts.sources.signed_in(&instance).await {
+                Ok(()) => Outcome::Succeeded,
+                Err(message) => Outcome::Failed(message),
+            },
+            outcome => outcome,
+        };
         let updated = self.update(&instance, generation, |entry| {
             entry.attempt = None;
             let (phase, error) = match outcome {
@@ -502,12 +604,16 @@ impl Inner {
             Some(gate) => Some(acquire(gate, cancel).await?),
             None => None,
         };
-        let binding_gate = lock(&self.bindings)
-            .entry(launch.credential_binding.clone())
-            .or_default()
-            .clone();
-        let binding_turn = acquire(binding_gate, cancel).await?;
+        let gate = self.credential_gate(&launch.credential_binding);
+        let binding_turn = acquire(gate, cancel).await?;
         Some((kind_turn, binding_turn))
+    }
+
+    fn credential_gate(&self, binding: &CredentialBinding) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.bindings)
+            .entry(binding.clone())
+            .or_default()
+            .clone()
     }
 
     /// The flow, once its turn came, up to its outcome; and whether

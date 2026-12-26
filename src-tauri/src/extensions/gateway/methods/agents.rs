@@ -200,8 +200,7 @@ mod tests {
             model_provider_model: ActiveValue::Set(None),
             created_at: ActiveValue::Set(now),
             updated_at: ActiveValue::Set(now),
-            use_as_backup: ActiveValue::Set(true),
-            backup_order: ActiveValue::Set(0),
+            source_policy_json: ActiveValue::Set(None),
         })
         .exec(&conn)
         .await

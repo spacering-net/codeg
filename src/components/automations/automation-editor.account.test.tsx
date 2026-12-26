@@ -12,22 +12,23 @@ import {
 } from "vitest"
 
 import {
-  refreshAgentInstances,
-  resetAgentInstancesForTest,
-} from "@/components/agents/instance-picker/use-agent-instances"
+  testSource,
+  testSources,
+} from "@/components/agents/source-picker/test-fixtures"
 import enMessages from "@/i18n/messages/en.json"
-import type { InstanceSummary } from "@/lib/agent-contract"
-import { listAgentInstances } from "@/lib/api/agent-instances"
+import { listSources } from "@/lib/api/sources"
 import type { Automation, AutomationDraft, FolderDetail } from "@/lib/types"
 import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
 } from "@/stores/app-workspace-store"
+import { refreshSources, resetSourcesForTest } from "@/stores/sources-store"
 
 import { AutomationEditor } from "./automation-editor"
 
-vi.mock("@/lib/api/agent-instances", () => ({
-  listAgentInstances: vi.fn(),
+vi.mock("@/lib/api/sources", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/sources")>()),
+  listSources: vi.fn(),
 }))
 vi.mock("@/lib/platform", async (orig) => ({
   ...(await orig<typeof import("@/lib/platform")>()),
@@ -129,24 +130,12 @@ vi.mock("@/components/shared/folder-select", () => ({
   FolderSelect: () => null,
 }))
 
-const CLAUDE: InstanceSummary = {
-  id: "claude_code",
-  name: "Claude Code",
-  enabled: true,
-}
-const CLAUDE_WORK: InstanceSummary = {
-  id: "claude_code@work",
-  name: "Work",
-  enabled: true,
-  account_mode: "separate_folder",
-}
-const CODEX: InstanceSummary = { id: "codex", name: "Codex", enabled: true }
-const CODEX_WORK: InstanceSummary = {
-  id: "codex@work",
-  name: "Codex work",
-  enabled: true,
-  account_mode: "separate_folder",
-}
+const CLAUDE = testSource("claude_code", "", { account: "me@example.com" })
+const CLAUDE_WORK = testSource("claude_code@work", "Work")
+const CODEX = testSources("codex", [
+  testSource("codex"),
+  testSource("codex@work", "Codex work"),
+])
 
 const REPO = {
   id: 1,
@@ -156,7 +145,7 @@ const REPO = {
   kind: "regular",
 } as unknown as FolderDetail
 
-const listed = vi.mocked(listAgentInstances)
+const listed = vi.mocked(listSources)
 
 type Submit = Mock<(draft: AutomationDraft) => Promise<void>>
 
@@ -176,15 +165,15 @@ async function mount(automation: Automation | null = null) {
   fireEvent.change(screen.getByLabelText("Name"), {
     target: { value: "Nightly checks" },
   })
-  await act(() => refreshAgentInstances())
+  await act(() => refreshSources())
   return onSubmit
 }
 
-const account = () => screen.queryByRole("combobox", { name: "Account" })
+const source = () => screen.queryByRole("combobox", { name: "Connection" })
 
-async function pickAccount(name: string) {
+async function pickSource(name: string) {
   const user = userEvent.setup()
-  await user.click(account()!)
+  await user.click(source()!)
   await user.click(await screen.findByRole("option", { name }))
 }
 
@@ -195,21 +184,52 @@ async function saved(onSubmit: Submit) {
 }
 
 beforeEach(() => {
-  resetAgentInstancesForTest()
+  resetSourcesForTest()
   resetAppWorkspaceStore()
   useAppWorkspaceStore.setState({ folders: [REPO], allFolders: [REPO] })
-  listed.mockResolvedValue([CLAUDE, CLAUDE_WORK, CODEX, CODEX_WORK])
+  listed.mockResolvedValue([
+    testSources("claude_code", [CLAUDE, CLAUDE_WORK]),
+    CODEX,
+  ])
 })
 
 afterEach(() => {
   vi.clearAllMocks()
-  resetAgentInstancesForTest()
+  resetSourcesForTest()
 })
 
-describe("the automation editor's account", () => {
-  it("saves the account picked for a session it launches", async () => {
+const STORED = {
+  id: 7,
+  name: "Nightly checks",
+  enabled: true,
+  trigger_kind: "manual",
+  cron: null,
+  timezone: "UTC",
+  agent_type: "claude_code",
+  agent_instance: "claude_code@work",
+  root_folder_id: 1,
+  isolation: "worktree_per_run",
+  branch: null,
+  is_remote_branch: false,
+  config: {
+    action: "launch_session",
+    prompt_blocks: [{ type: "text", text: "Run the checks" }],
+    display_text: "Run the checks",
+    config_values: {},
+  },
+} as unknown as Automation
+
+describe("the automation editor's connection", () => {
+  it("is picked by the rules unless one is chosen", async () => {
     const onSubmit = await mount()
-    await pickAccount("Work")
+    expect(source()).toHaveTextContent("Automatic")
+    const draft = await saved(onSubmit)
+    expect(draft.agent_instance).toBeNull()
+  })
+
+  it("saves the one picked for a session it launches", async () => {
+    const onSubmit = await mount()
+    await pickSource("Work")
     const draft = await saved(onSubmit)
     expect(draft).toMatchObject({
       agent_type: "claude_code",
@@ -217,65 +237,58 @@ describe("the automation editor's account", () => {
     })
   })
 
-  it("saves the account picked for a task it enqueues", async () => {
+  it("saves the agent's own settings as a fixed pick for a task it enqueues", async () => {
     const onSubmit = await mount()
     fireEvent.click(screen.getByRole("button", { name: "Enqueue task" }))
-    await pickAccount("Work")
+    await pickSource("me@example.com")
     const draft = await saved(onSubmit)
     expect(draft.config.action).toBe("enqueue_task")
-    expect(draft).toMatchObject({
-      agent_type: "claude_code",
-      agent_instance: "claude_code@work",
-    })
-  })
-
-  it("never sends another agent's account once the agent shown is swapped for one that can run", async () => {
-    const onSubmit = await mount()
-    fireEvent.click(screen.getByRole("button", { name: "pick codex" }))
-    await pickAccount("Codex work")
-    // Codex turned off meanwhile: Claude Code is shown instead.
-    fireEvent.click(screen.getByRole("button", { name: "fall back to claude" }))
-    expect(account()).toHaveTextContent("Claude Code")
-    const draft = await saved(onSubmit)
-    expect(draft.agent_type).toBe("claude_code")
     expect(draft.agent_instance).toBe("claude_code")
   })
 
-  it("keeps the account picked when it is deleted before the save, shown as removed until another is picked", async () => {
+  it("never sends another agent's once the agent shown is swapped for one that can run", async () => {
     const onSubmit = await mount()
-    await pickAccount("Work")
-    listed.mockResolvedValue([CLAUDE, CODEX])
-    await act(() => refreshAgentInstances())
-    expect(account()).toHaveTextContent("Removed account")
+    fireEvent.click(screen.getByRole("button", { name: "pick codex" }))
+    await pickSource("Codex work")
+    // Codex turned off meanwhile: Claude Code is shown instead.
+    fireEvent.click(screen.getByRole("button", { name: "fall back to claude" }))
+    expect(source()).toHaveTextContent("Automatic")
+    const draft = await saved(onSubmit)
+    expect(draft.agent_type).toBe("claude_code")
+    expect(draft.agent_instance).toBeNull()
+  })
+
+  it("keeps the saved agent's own while a substitute is shown", async () => {
+    const onSubmit = await mount({
+      ...STORED,
+      agent_type: "codex",
+      agent_instance: "codex@work",
+    })
+    fireEvent.click(screen.getByRole("button", { name: "fall back to claude" }))
+    expect(source()).toHaveTextContent("Automatic")
+    const draft = await saved(onSubmit)
+    expect(draft).toMatchObject({
+      agent_type: "codex",
+      agent_instance: "codex@work",
+    })
+  })
+
+  it("keeps a stored one that was removed since, shown as removed", async () => {
+    listed.mockResolvedValue([
+      testSources("claude_code", [CLAUDE], {
+        removed: [{ ...CLAUDE_WORK, removed_at: "2026-12-20T10:00:00Z" }],
+      }),
+    ])
+    const onSubmit = await mount(STORED)
+    expect(source()).toHaveTextContent("Work")
     const draft = await saved(onSubmit)
     expect(draft.agent_instance).toBe("claude_code@work")
   })
 
-  it("leaves a stored account out of a save that didn't touch it, even one deleted", async () => {
-    listed.mockResolvedValue([CLAUDE, CODEX])
-    const onSubmit = await mount({
-      id: 7,
-      name: "Nightly checks",
-      enabled: true,
-      trigger_kind: "manual",
-      cron: null,
-      timezone: "UTC",
-      agent_type: "claude_code",
-      agent_instance: "claude_code@gone",
-      root_folder_id: 1,
-      isolation: "worktree_per_run",
-      branch: null,
-      is_remote_branch: false,
-      config: {
-        action: "launch_session",
-        prompt_blocks: [{ type: "text", text: "Run the checks" }],
-        display_text: "Run the checks",
-        config_values: {},
-      },
-    } as unknown as Automation)
-    expect(account()).toHaveTextContent("Removed account")
+  it("goes back to the rules when Automatic is picked", async () => {
+    const onSubmit = await mount(STORED)
+    await pickSource("Automatic")
     const draft = await saved(onSubmit)
-    expect(draft.agent_type).toBe("claude_code")
-    expect(draft).not.toHaveProperty("agent_instance")
+    expect(draft.agent_instance).toBeNull()
   })
 })

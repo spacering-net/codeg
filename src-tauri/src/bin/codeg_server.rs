@@ -131,6 +131,10 @@ fn main() -> ExitCode {
     // on a graceful exit.
     let _log_guard = codeg_lib::logging::init::init_server();
 
+    // What the agents' CLIs would read from the environment in a terminal of
+    // this user. PATH stays the one this process was given.
+    codeg_base::login_shell::init_keep_path(&codeg_acp::sources::own::shell_names());
+
     // `CODEG_HOME` overrides `CODEG_DATA_DIR` for uploads/pets inside
     // `paths::codeg_*_root` (legacy `~/.codeg/` layout). If both are set
     // and resolve to different roots, the database and uploads land on
@@ -331,6 +335,7 @@ async fn async_main(
         .await
         .expect("Failed to initialize database");
     codeg_lib::native_cutover::run(&db.conn).await;
+    codeg_lib::source_conversion::run(&db.conn, &data_dir).await;
     // Where each account keeps its history (mirrors lib.rs setup).
     codeg_lib::commands::conversations::install_history_source(Arc::new(
         codeg_lib::commands::history_transcript::StoredSegments::new(data_dir.clone()),
@@ -781,7 +786,7 @@ async fn async_main(
 
     // Automation engine (mirrors lib.rs setup): manual + scheduled fires,
     // event-bus completion, reconcile, boot recovery. One per process.
-    if let Some(engine) = codeg_lib::automation::build_engine(
+    let automations = codeg_lib::automation::build_engine(
         codeg_lib::db::AppDatabase {
             conn: state.db.conn.clone(),
         },
@@ -789,8 +794,10 @@ async fn async_main(
         state.emitter.clone(),
         state.acp_event_bus.clone(),
         state.data_dir.clone(),
-    ) {
-        tokio::spawn(codeg_lib::automation::run_automation_engine(engine));
+    );
+    if let Some(engine) = &automations {
+        codeg_acp::sources::stops::install_owners(engine.clone());
+        tokio::spawn(codeg_lib::automation::run_automation_engine(engine.clone()));
     }
 
     // Headless `codeg-cli` runs (mirrors lib.rs setup): the policy backstop
@@ -800,7 +807,7 @@ async fn async_main(
 
     // Work-task engine (mirrors lib.rs setup): manual pipeline, event-bus
     // settlement, merging git-truth recovery. One per process.
-    if let Some(engine) = codeg_lib::work_task::build_task_engine(
+    let tasks = codeg_lib::work_task::build_task_engine(
         codeg_lib::db::AppDatabase {
             conn: state.db.conn.clone(),
         },
@@ -808,8 +815,11 @@ async fn async_main(
         state.emitter.clone(),
         state.acp_event_bus.clone(),
         state.data_dir.clone(),
-    ) {
-        tokio::spawn(codeg_lib::work_task::run_task_engine(engine));
+    );
+    let mut assistants = None;
+    if let Some(engine) = &tasks {
+        codeg_acp::sources::stops::install_owners(engine.clone());
+        tokio::spawn(codeg_lib::work_task::run_task_engine(engine.clone()));
         // The personal agent (mirrors lib.rs setup): next to the task engine
         // whose tasks it dispatches.
         if let Some(host) = codeg_lib::personal_agent::host::build(
@@ -821,6 +831,7 @@ async fn async_main(
             state.acp_event_bus.clone(),
             state.data_dir.clone(),
         ) {
+            assistants = Some(host.clone());
             tokio::spawn(codeg_lib::personal_agent::host::run(host));
         }
         // Repository-panel auto-processing (mirrors lib.rs setup): only where
@@ -834,6 +845,18 @@ async fn async_main(
             tokio::spawn(codeg_lib::forge::auto::run(processor));
         }
     }
+
+    // Conversations that wait for their connection go on (mirrors lib.rs
+    // setup), once the work a restart interrupted is settled.
+    tokio::spawn(async move {
+        if let Some(engine) = automations {
+            engine.booted().await;
+        }
+        if let Some(host) = assistants {
+            host.booted().await;
+        }
+        codeg_acp::sources::stops::start().await;
+    });
 
     // Config-sync uploader (mirrors lib.rs setup): sleeps a minute, then
     // compares the configuration's hash every interval and uploads only when
@@ -857,6 +880,7 @@ async fn async_main(
         codeg_lib::db::AppDatabase {
             conn: state.db.conn.clone(),
         },
+        state.data_dir.clone(),
     ) {
         tokio::spawn(codeg_lib::acp::codex_catalog_refresh::run(scheduler));
     }

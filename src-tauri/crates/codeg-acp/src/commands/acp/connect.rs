@@ -2,10 +2,14 @@
 
 use super::*;
 
-use codeg_protocol::agent::{AgentInstanceId, ResolvedLaunch};
+use codeg_protocol::agent::{AgentInstanceId, NoSource, PickOutcome, PickReason, ResolvedLaunch};
 
 use crate::acp::delegation::instances::conversation_of_session;
 use crate::acp::stderr_tail::sanitize_diagnostic;
+use crate::db::service::{agent_instance_service, conversation_source_service};
+use crate::sources::before::{self, SourceError};
+use crate::sources::picker::{self, PickFor, PickRequest};
+use crate::sources::{announce, start};
 
 /// grok's real `--permission-mode` enum (docs.x.ai / verified against the
 /// 0.2.99 binary). codeg historically wrote a codeg-invented
@@ -219,12 +223,157 @@ pub(super) async fn resolve_connect_selection_tx(
     Ok(selection)
 }
 
+/// Where a person's connect opens a conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConnectOn {
+    /// It is open on this connection.
+    Open(String),
+    New {
+        instance: AgentInstanceId,
+        /// Why it begins there, of one that hasn't begun
+        /// ([`ConnectionManager::note_picked`]).
+        reason: Option<PickReason>,
+    },
+}
+
+/// Where the conversation a person opens goes on, or a new one begins: on
+/// `requested`, their pick, else where the rules say. An error when that is
+/// theirs to choose first (`AcpError::NoSource`). `owner`: the label of the
+/// connection they open.
+#[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
+pub async fn resolve_connect(
+    manager: &ConnectionManager,
+    db: &AppDatabase,
+    data_dir: &Path,
+    emitter: &EventEmitter,
+    agent_type: AgentType,
+    conversation_id: Option<i32>,
+    session_id: Option<&str>,
+    requested: Option<AgentInstanceId>,
+    working_dir: Option<&str>,
+    owner: &str,
+) -> Result<ConnectOn, AcpError> {
+    let conn = &db.conn;
+    let unread = |e: String| AcpError::protocol(e);
+    let row = conversation_row_for_connect(
+        conn,
+        agent_type,
+        conversation_id,
+        session_id,
+        requested.as_ref(),
+    )
+    .await
+    .map_err(|e| unread(e.to_string()))?;
+    if let Some(row) = row.as_ref().filter(|row| before::has_session(row)) {
+        if let Some(open) = before::before_open(manager, row.id, owner).await? {
+            return Ok(ConnectOn::Open(open));
+        }
+        let instance =
+            resolve_connect_instance(conn, agent_type, Some(row.id), session_id, requested)
+                .await?;
+        return Ok(ConnectOn::New {
+            instance,
+            reason: None,
+        });
+    }
+
+    let folder_id = match &row {
+        Some(row) => Some(row.folder_id),
+        None => draft_folder_id(conn, working_dir).await,
+    };
+    let by_hand = requested.is_some();
+    let mut next = None;
+    // The source it is to begin on already, and why.
+    let named = match &row {
+        Some(row) => {
+            let remembered = conversation_source_service::get(conn, row.id)
+                .await
+                .map_err(|e| unread(e.to_string()))?;
+            next = remembered
+                .as_ref()
+                .and_then(conversation_source_service::next_of);
+            let undecided = before::undecided(conn, row)
+                .await
+                .map_err(|e| unread(e.to_string()))?;
+            if let Some(next) = &next {
+                Some((next.instance.clone(), Some(PickReason::ByHand)))
+            } else if undecided {
+                requested.map(|requested| (requested, Some(PickReason::ByHand)))
+            } else {
+                let instance =
+                    resolve_connect_instance(conn, agent_type, Some(row.id), None, requested)
+                        .await?;
+                match remembered
+                    .as_ref()
+                    .and_then(conversation_source_service::reason_of)
+                {
+                    // The rules are asked again until it begins.
+                    Some(PickReason::Rule { .. } | PickReason::Only) => None,
+                    reason => Some((instance, reason)),
+                }
+            }
+        }
+        None => requested.map(|requested| (requested, Some(PickReason::ByHand))),
+    };
+    let (instance, reason) = match named {
+        Some((instance, reason)) => {
+            if instance.kind() != agent_type {
+                return Err(AcpError::protocol(format!(
+                    "{instance} is not a connection of {agent_type}"
+                )));
+            }
+            let gone = picker::gone(db, data_dir, &instance, folder_id)
+                .await
+                .map_err(|e| unread(e.to_string()))?;
+            if let Some(because) = gone {
+                return Err(SourceError::Gone { instance, because }.into());
+            }
+            (instance, reason)
+        }
+        None => {
+            let request = PickRequest {
+                kind: agent_type,
+                folder_id,
+                for_whom: PickFor::User,
+                fixed: None,
+            };
+            let outcome = start::pick(db, data_dir, request)
+                .await
+                .map_err(|e| unread(e.to_string()))?;
+            match outcome {
+                PickOutcome::Picked(picked) => (picked.instance, Some(picked.reason)),
+                outcome => {
+                    let nothing = before::nothing_picked(conn, agent_type, outcome).await;
+                    return Err(nothing.into());
+                }
+            }
+        }
+    };
+
+    let written = async {
+        if let (Some(row), Some(reason)) = (&row, &reason) {
+            before::write_first_source(conn, row.id, &instance, reason).await?;
+            if let Some(next) = &next {
+                conversation_source_service::clear_next(conn, row.id, next).await?;
+            }
+        }
+        if by_hand || next.is_some() {
+            agent_instance_service::mark_chosen(conn, &instance, chrono::Utc::now()).await?;
+            announce(emitter, agent_type);
+        }
+        Ok::<_, crate::db::error::DbError>(())
+    };
+    written.await.map_err(|e| unread(e.to_string()))?;
+    Ok(ConnectOn::New { instance, reason })
+}
+
 /// The instance a connection to a conversation of `agent_type` runs on: the
 /// one its row was written with (NULL: the kind's default one), the row found
 /// by `conversation_id` or else by the session it holds (`session_id`), as
 /// [`resolve_connect_selection`] finds it. A `requested` instance (the
 /// client's pick) other than the row's is refused: moving a conversation to
-/// another account is not a connect. A draft with no row yet starts on
+/// another source is not a connect. A draft with no row yet starts on
 /// `requested`, else on the default one. `requested` of another kind is
 /// refused.
 #[codeg_macros::boxed_async]
@@ -430,7 +579,7 @@ pub async fn spawn_and_bind_conversation_selection(
         Some(folder_id) => Some(folder_id),
         None => draft_folder_id(db, working_dir.as_deref()).await,
     };
-    // The row this connect opens runs on the account it was written with
+    // The row this connect opens runs on the source it was written with
     // (NULL: the default one), checked before its agent starts: a connect on
     // another is refused, and nothing is written (`check_launch_instance`).
     if let Some(row_id) = selection.row_id {
@@ -504,9 +653,8 @@ pub async fn acp_connect(
     preferred_mode_id: Option<String>,
     preferred_config_values: Option<BTreeMap<String, String>>,
     conversation_id: Option<i32>,
-    // The account a new conversation starts on; a conversation that has a
-    // row runs on the one it was written with, and another is refused
-    // (`resolve_connect_instance`).
+    // The source the user picked for a new conversation; one that has begun
+    // runs on its own, and another is refused (`resolve_connect`).
     agent_instance: Option<AgentInstanceId>,
     manager: State<'_, ConnectionManager>,
     db: State<'_, AppDatabase>,
@@ -523,22 +671,30 @@ pub async fn acp_connect(
         .app_data_dir()
         .map(|p| crate::paths::resolve_effective_data_dir(&p))
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let instance = resolve_connect_instance(
-        &db.conn,
-        agent_type,
-        conversation_id,
-        session_id.as_deref(),
-        agent_instance,
-    )
-    .await?;
-    let launch = resolve_for_spawn(&db, &instance, session_id.as_deref(), &app_data_dir).await?;
-
     // Guard: the session page must never trigger a download or install.
     // If the agent isn't ready, return SdkNotInstalled here so the frontend
     // can prompt the user to install it from Agent Settings.
     verify_agent_installed(agent_type).await?;
 
     let emitter = EventEmitter::from_app(&app_handle);
+    let on = resolve_connect(
+        &manager,
+        &db,
+        &app_data_dir,
+        &emitter,
+        agent_type,
+        conversation_id,
+        session_id.as_deref(),
+        agent_instance,
+        working_dir.as_deref(),
+        window.label(),
+    )
+    .await?;
+    let (instance, reason) = match on {
+        ConnectOn::Open(connection_id) => return Ok(connection_id),
+        ConnectOn::New { instance, reason } => (instance, reason),
+    };
+    let launch = resolve_for_spawn(&db, &instance, session_id.as_deref(), &app_data_dir).await?;
     let spawned = spawn_and_bind_conversation_selection(
         &manager,
         &db.conn,
@@ -560,6 +716,9 @@ pub async fn acp_connect(
             "[ACP] connection {} ended before its conversation could be bound: {e}",
             spawned.connection_id
         );
+    }
+    if let Some(reason) = reason {
+        manager.note_picked(&spawned.connection_id, reason);
     }
     Ok(spawned.connection_id)
 }
@@ -738,18 +897,53 @@ pub async fn acp_goal_control(
     manager.goal_control(&connection_id, action).await
 }
 
-/// The account an options probe of `agent_type` runs as: the one named, else
-/// the kind's default. Another kind's is refused.
-pub(super) fn probed_instance(
+/// The source an options probe of `agent_type` runs on: the one named (another
+/// kind's is refused), else the one a session in `folder_id` starts on, a
+/// user's new one or one nobody watches.
+pub(super) async fn probed_instance(
+    db: &AppDatabase,
+    data_dir: &Path,
     agent_type: AgentType,
     instance: Option<AgentInstanceId>,
+    folder_id: Option<i32>,
+    new_session: bool,
 ) -> Result<AgentInstanceId, AcpError> {
     match instance {
-        Some(instance) if instance.kind() != agent_type => Err(AcpError::protocol(format!(
-            "{instance} is not an account of {agent_type}"
-        ))),
-        Some(instance) => Ok(instance),
-        None => Ok(AgentInstanceId::default_for(agent_type)),
+        Some(instance) if instance.kind() != agent_type => {
+            return Err(AcpError::protocol(format!(
+                "{instance} is not a connection of {agent_type}"
+            )))
+        }
+        Some(instance) => return Ok(instance),
+        None => {}
+    }
+    let request = PickRequest {
+        kind: agent_type,
+        folder_id,
+        for_whom: if new_session {
+            PickFor::User
+        } else {
+            PickFor::Background
+        },
+        fixed: None,
+    };
+    let outcome = start::pick(db, data_dir, request)
+        .await
+        .map_err(|error| AcpError::protocol(error.to_string()))?;
+    let found = match &outcome {
+        PickOutcome::Picked(picked) => Some(&picked.instance),
+        // What these offer can be read all the same.
+        PickOutcome::AskUser { candidates } => candidates.first(),
+        PickOutcome::NoSource {
+            why: NoSource::AllOut { instance, .. },
+        } => instance.as_ref(),
+        _ => None,
+    };
+    match found {
+        Some(instance) => Ok(instance.clone()),
+        None => Err(AcpError::protocol(
+            start::why_not(&db.conn, agent_type, &outcome).await,
+        )),
     }
 }
 
@@ -757,12 +951,14 @@ pub(super) fn probed_instance(
 /// read whatever `SessionConfigOptions` / `SessionModes` the agent advertises,
 /// and tear it down. The returned snapshot drives the delegation-settings UI
 /// so the user picks from the exact option set the agent will accept when
-/// codeg-mcp later spawns a subagent. `instance` is the account it runs as,
-/// where the caller knows one: accounts can offer different models.
+/// codeg-mcp later spawns a subagent. `instance` is the source it runs on,
+/// where one is chosen: sources can offer different models. Without one it is
+/// the source a session would start on (see [`probed_instance`]).
 ///
 /// Does NOT touch the chat-side `selectorsCache`, `localStorage` preferences,
 /// or any active connection state — see `ConnectionManager::probe_agent_options`
 /// for the isolation guarantees.
+#[allow(clippy::too_many_arguments)]
 #[codeg_macros::boxed_async]
 pub async fn acp_describe_agent_options_core(
     manager: &ConnectionManager,
@@ -770,11 +966,14 @@ pub async fn acp_describe_agent_options_core(
     data_dir: &Path,
     agent_type: AgentType,
     instance: Option<AgentInstanceId>,
+    new_session: bool,
     working_dir: Option<String>,
     preferred_config_values: BTreeMap<String, String>,
 ) -> Result<crate::acp::types::AgentOptionsSnapshot, AcpError> {
-    let instance = probed_instance(agent_type, instance)?;
     verify_agent_installed(agent_type).await?;
+    let folder_id = draft_folder_id(&db.conn, working_dir.as_deref()).await;
+    let instance =
+        probed_instance(db, data_dir, agent_type, instance, folder_id, new_session).await?;
     // Build the same runtime env delegation/acp_connect would build so
     // probe sees exactly what `delegate_to_agent` will see at runtime.
     // Without this, the settings UI could show options that the agent
@@ -788,6 +987,7 @@ pub async fn acp_describe_agent_options_core(
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
 pub async fn acp_describe_agent_options(
     agent_type: AgentType,
     working_dir: Option<String>,
@@ -795,6 +995,8 @@ pub async fn acp_describe_agent_options(
     // snapshot — callers pass the model so per-model option lists match.
     config_values: Option<BTreeMap<String, String>>,
     agent_instance: Option<AgentInstanceId>,
+    // For a session the user starts; else for work nobody watches.
+    new_session: Option<bool>,
     manager: State<'_, ConnectionManager>,
     db: State<'_, AppDatabase>,
     app_handle: tauri::AppHandle,
@@ -810,6 +1012,7 @@ pub async fn acp_describe_agent_options(
         &app_data_dir,
         agent_type,
         agent_instance,
+        new_session.unwrap_or_default(),
         working_dir,
         config_values.unwrap_or_default(),
     )

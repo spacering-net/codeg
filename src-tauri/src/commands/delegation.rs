@@ -4,7 +4,7 @@
 //!   * `delegation.enabled` — feature kill switch (default false)
 //!   * `delegation.depth_limit` — max chain depth a child is allowed to sit at
 //!   * `delegation.agent_defaults` — per-agent spawn overrides (JSON blob):
-//!     options, and the account a call for the agent alone runs on
+//!     options, and the source fixed for a call that names the agent alone
 //!   * `delegation.completed_cache_max_mb` — per-parent byte budget (in MB) for
 //!     the broker's in-memory cache of completed result text (`0` = unlimited)
 //!
@@ -29,7 +29,7 @@ use serde_json::{Map, Value};
 use crate::acp::delegation::broker::{DelegationBroker, DelegationConfig};
 use crate::acp::delegation::types::DelegationAgentDefaults;
 use crate::app_error::AppCommandError;
-use crate::db::service::app_metadata_service;
+use crate::db::service::{agent_instance_service, app_metadata_service};
 use crate::models::AgentType;
 use crate::web::event_bridge::{emit_event, EventEmitter, DELEGATION_SETTINGS_CHANGED_EVENT};
 
@@ -65,10 +65,9 @@ pub struct DelegationSettings {
     pub depth_limit: u32,
     /// Per-agent default overrides applied by the delegation broker when
     /// codeg-mcp spawns a subagent. Empty map → no overrides anywhere,
-    /// which is the pre-existing behavior. An entry's account
-    /// (`agent_instance`) is saved as every account pick is: left out, the
-    /// entry keeps the one it has (an editor that knows nothing of accounts
-    /// never moves it off one); the bare kind resets it to the default one.
+    /// which is the pre-existing behavior. An entry's `agent_instance` is the
+    /// source fixed for it (the bare kind: the agent's own settings); without
+    /// one the child's source is picked by the rules.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_defaults: BTreeMap<AgentType, DelegationAgentDefaults>,
     /// Per-parent byte budget (in MB) for the broker's in-memory cache of
@@ -99,9 +98,8 @@ impl DelegationSettings {
                 .agent_defaults
                 .into_iter()
                 .map(|(kind, mut entry)| {
-                    // Kept only for an added account of the entry's agent.
-                    entry.agent_instance =
-                        Some(entry.instance_of(kind)).filter(|id| !id.is_default());
+                    // Kept only for a source of the entry's agent.
+                    entry.agent_instance = entry.agent_instance.filter(|id| id.kind() == kind);
                     (kind, entry)
                 })
                 .filter(|(_, v)| !v.is_empty())
@@ -112,25 +110,14 @@ impl DelegationSettings {
         }
     }
 
-    /// Settle the accounts of a save over the `saved` settings: an entry that
-    /// leaves its account out keeps the one saved for that agent, and an
-    /// account of another agent is refused.
-    fn settle_accounts(&mut self, saved: &DelegationSettings) -> Result<(), AppCommandError> {
-        for (kind, entry) in &mut self.agent_defaults {
-            match &entry.agent_instance {
-                Some(id) if id.kind() != *kind => {
-                    return Err(AppCommandError::invalid_input(format!(
-                        "the account {id} is not one of {}",
-                        kind.as_wire()
-                    )));
-                }
-                Some(_) => {}
-                None => {
-                    entry.agent_instance = saved
-                        .agent_defaults
-                        .get(kind)
-                        .and_then(|saved| saved.agent_instance.clone());
-                }
+    /// Refuse a save that fixes an agent to a source of another one.
+    fn check_sources(&self) -> Result<(), AppCommandError> {
+        for (kind, entry) in &self.agent_defaults {
+            if let Some(id) = entry.agent_instance.as_ref().filter(|id| id.kind() != *kind) {
+                return Err(AppCommandError::invalid_input(format!(
+                    "the connection {id} is not one of {}",
+                    kind.as_wire()
+                )));
             }
         }
         Ok(())
@@ -186,7 +173,7 @@ pub async fn load_delegation_settings(conn: &DatabaseConnection) -> DelegationSe
 }
 
 /// A stored [`KEY_DELEGATION_AGENT_DEFAULTS`] value as a config snapshot
-/// carries it: without its accounts, which exist on one computer only. A value
+/// carries it: without its sources, which exist on one computer only. A value
 /// that does not read is passed through.
 pub(crate) fn agent_defaults_without_accounts(raw: &str) -> String {
     let Ok(mut entries) = serde_json::from_str::<Map<String, Value>>(raw) else {
@@ -202,7 +189,7 @@ pub(crate) fn agent_defaults_without_accounts(raw: &str) -> String {
 }
 
 /// A snapshot's [`KEY_DELEGATION_AGENT_DEFAULTS`] value as this computer
-/// stores it: the snapshot's options on the accounts picked here (`local`, the
+/// stores it: the snapshot's options on the sources fixed here (`local`, the
 /// value it replaces).
 pub(crate) fn agent_defaults_on_local_accounts(incoming: &str, local: Option<&str>) -> String {
     let incoming = agent_defaults_without_accounts(incoming);
@@ -272,11 +259,14 @@ pub async fn set_delegation_settings_core(
     conn: &DatabaseConnection,
     broker: &DelegationBroker,
     emitter: &EventEmitter,
-    mut desired: DelegationSettings,
+    desired: DelegationSettings,
 ) -> Result<DelegationSettings, AppCommandError> {
     let _guard = DELEGATION_WRITE_LOCK.lock().await;
-    desired.settle_accounts(&load_delegation_settings(conn).await)?;
-    let clamped = desired.clamped();
+    desired.check_sources()?;
+    let mut clamped = desired.clamped();
+    for entry in clamped.agent_defaults.values_mut() {
+        agent_instance_service::let_go_if_removed(conn, &mut entry.agent_instance).await?;
+    }
     app_metadata_service::upsert_value(conn, KEY_DELEGATION_ENABLED, &clamped.enabled.to_string())
         .await
         .map_err(AppCommandError::from)?;
@@ -295,7 +285,7 @@ pub async fn set_delegation_settings_core(
     .await
     .map_err(AppCommandError::from)?;
     // Whole-blob replace semantics: save mirrors what the UI sent, an agent
-    // it left out losing its account too. Empty map serializes to "{}" —
+    // or a source it left out being gone. Empty map serializes to "{}" —
     // still write it so a user can clear all overrides back to the agent
     // defaults.
     let agent_defaults_json = serde_json::to_string(&clamped.agent_defaults).map_err(|e| {
@@ -454,17 +444,17 @@ mod tests {
         assert_eq!(entry.options.config_values, claude_cfg);
     }
 
-    fn account(raw: &str) -> codeg_protocol::agent::AgentInstanceId {
+    fn source(raw: &str) -> codeg_protocol::agent::AgentInstanceId {
         raw.parse().expect("a valid instance id")
     }
 
-    /// Settings whose only defaults are codex's: this mode, on this account.
+    /// Settings whose only defaults are codex's: this mode, on this source.
     fn codex_on(mode: Option<&str>, agent_instance: Option<&str>) -> DelegationSettings {
         DelegationSettings {
             agent_defaults: BTreeMap::from([(
                 AgentType::Codex,
                 DelegationAgentDefaults {
-                    agent_instance: agent_instance.map(account),
+                    agent_instance: agent_instance.map(source),
                     options: AgentDelegationDefaults {
                         mode_id: mode.map(str::to_owned),
                         config_values: BTreeMap::new(),
@@ -475,10 +465,13 @@ mod tests {
         }
     }
 
-    /// An account is saved as every other pick is: kept while left out, reset
-    /// by the bare kind, gone with its entry; another agent's is refused.
+    /// A save says what each agent is fixed to: a source, its own settings
+    /// (the bare kind) or, left out, the rules, as is one removed meanwhile;
+    /// another agent's is refused.
     #[tokio::test]
-    async fn an_agents_default_account_is_kept_until_reset() {
+    async fn an_agents_source_is_what_the_save_says() {
+        use codeg_acp::sources::testing;
+
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let broker = make_broker();
         let emitter = EventEmitter::Noop;
@@ -486,38 +479,38 @@ mod tests {
             set_delegation_settings_core(&db.conn, &broker, &emitter, settings)
         };
         let codex = AgentType::Codex;
+        let work = testing::add(&db, codex, "work").await;
+        testing::own(&db, codex).await;
 
-        // An account alone is a default worth keeping.
-        let saved = save(codex_on(None, Some("codex@work"))).await.unwrap();
-        assert_eq!(saved.agent_defaults[&codex].agent_instance, Some(account("codex@work")));
-        let applied = broker.config_snapshot().await;
-        assert_eq!(applied.agent_defaults, saved.agent_defaults);
+        // A source alone is a default worth keeping, the bare kind too.
+        for fixed in ["codex@work", "codex"] {
+            let saved = save(codex_on(None, Some(fixed))).await.unwrap();
+            assert_eq!(saved.agent_defaults[&codex].agent_instance, Some(source(fixed)));
+            let loaded = load_delegation_settings(&db.conn).await;
+            assert_eq!(loaded.agent_defaults, saved.agent_defaults);
+            let applied = broker.config_snapshot().await;
+            assert_eq!(applied.agent_defaults, saved.agent_defaults);
+        }
 
-        // An option edit that leaves the account out.
-        let saved = save(codex_on(Some("auto"), None)).await.unwrap();
-        assert_eq!(saved.agent_defaults[&codex].agent_instance, Some(account("codex@work")));
-        assert_eq!(saved.agent_defaults[&codex].options.mode_id.as_deref(), Some("auto"));
-
-        // Another agent's account: refused, nothing written.
+        // Another agent's source: refused, nothing written.
         assert!(save(codex_on(Some("auto"), Some("claude_code@work"))).await.is_err());
         let loaded = load_delegation_settings(&db.conn).await;
-        assert_eq!(loaded.agent_defaults, saved.agent_defaults);
+        assert_eq!(loaded.agent_defaults[&codex].agent_instance, Some(source("codex")));
 
-        // The bare kind: back on the default account, options kept.
-        let saved = save(codex_on(Some("auto"), Some("codex"))).await.unwrap();
+        // Left out: by the rules, options kept.
+        let saved = save(codex_on(Some("auto"), None)).await.unwrap();
         assert_eq!(saved.agent_defaults[&codex].agent_instance, None);
         assert_eq!(saved.agent_defaults[&codex].options.mode_id.as_deref(), Some("auto"));
 
-        // An entry left out goes whole, its account included.
-        save(codex_on(None, Some("codex@work"))).await.unwrap();
-        save(DelegationSettings::default()).await.unwrap();
-        assert!(load_delegation_settings(&db.conn).await.agent_defaults.is_empty());
+        testing::remove(&db, &work).await;
+        let saved = save(codex_on(Some("auto"), Some("codex@work"))).await.unwrap();
+        assert_eq!(saved.agent_defaults[&codex].agent_instance, None);
     }
 
-    /// A snapshot carries no account, and one applied here leaves the accounts
-    /// picked here.
+    /// A snapshot carries no source, and one applied here leaves the sources
+    /// fixed here.
     #[test]
-    fn a_config_snapshot_carries_no_account() {
+    fn a_config_snapshot_carries_no_source() {
         let stored = r#"{"codex":{"agent_instance":"codex@work","mode_id":"auto"},"pi":{"agent_instance":"pi@two"}}"#;
         assert_eq!(agent_defaults_without_accounts(stored), r#"{"codex":{"mode_id":"auto"}}"#);
         assert_eq!(agent_defaults_without_accounts("not json"), "not json");
@@ -529,9 +522,9 @@ mod tests {
         let applied: BTreeMap<AgentType, DelegationAgentDefaults> =
             serde_json::from_str(&applied).unwrap();
         let codex = &applied[&AgentType::Codex];
-        assert_eq!(codex.agent_instance, Some(account("codex@work")));
+        assert_eq!(codex.agent_instance, Some(source("codex@work")));
         assert_eq!(codex.options.mode_id.as_deref(), Some("plan"));
-        assert_eq!(applied[&AgentType::Pi].agent_instance, Some(account("pi@two")));
+        assert_eq!(applied[&AgentType::Pi].agent_instance, Some(source("pi@two")));
         assert_eq!(applied[&AgentType::Grok].agent_instance, None);
         assert_eq!(
             agent_defaults_on_local_accounts(r#"{"codex":{"mode_id":"plan"}}"#, None),

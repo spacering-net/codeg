@@ -6,7 +6,7 @@
 //!   with every session opened after the first; the handles drop whatever a
 //!   stale generation sends.
 //! - **Why the connection closed** ([`CloseCause`]), recorded before the
-//!   teardown runs. A session closed by a move or a relay is not a turn end
+//!   teardown runs. A session closed by a move is not a turn end
 //!   (§2.3), and lifecycle reads the cause to tell.
 //! - **The command lanes.** Everything sent on `AgentConnection::cmd_tx`
 //!   queues here and comes out in arrival order, except that control commands
@@ -14,7 +14,7 @@
 //!   dispatch the loop has outstanding or a turn start that waits (§16.8):
 //!   the loop asks for [`Take::Control`] while it is busy, and dispatch
 //!   commands stay queued in order behind the one that is out.
-//! - **Parking** (§5B). The move engine and LimitRelay stop the loop taking
+//! - **Parking** (§5B). The move engine stops the loop taking
 //!   queued dispatch commands, take them out for the new instance, and resume.
 //! - **The external-writer check** (§16.8): what the connection last saw of
 //!   the agent's native session file, and whether someone wrote it since.
@@ -36,7 +36,9 @@
 //!
 //! What talks to the agent (the handshake, the session requests, the update
 //! loop) stays with the driver: `acp::connection` for ACP; a native driver is
-//! hosted by [`ConnectionShell::host`] (`host`).
+//! hosted by [`ConnectionShell::host`] (`host`). Both let another session take
+//! the place of the running one ([`ConnectionShell::release_session`],
+//! [`ConnectionShell::open_session`]; `acp` for an ACP agent's process).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
@@ -57,6 +59,7 @@ use codeg_protocol::agent::{
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::{mpsc, oneshot, RwLock};
 
+use self::acp::Acp;
 use self::feed::Feed;
 use super::broker::{AnswerError, AnswerRoute, Claim, Delivery, RequestBroker};
 use super::turn::{SessionEnd, TerminalRecord, TurnController, TurnObserver, TurnStatus};
@@ -70,6 +73,7 @@ use crate::acp::types::{AcpEvent, ConnectionStatus};
 use crate::models::agent::AgentType;
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
+mod acp;
 mod feed;
 mod history;
 mod host;
@@ -78,6 +82,7 @@ pub mod on_fake;
 #[cfg(test)]
 pub(crate) mod testing;
 
+pub(crate) use self::acp::{AcpOrder, HeldEnd};
 pub(crate) use self::feed::{
     contract_origin, contract_permission_origin, question_answer, question_origin, question_specs,
     request_answer,
@@ -114,15 +119,13 @@ pub enum CloseCause {
     /// The move engine closed it to continue the conversation under another
     /// instance (§5B).
     Move,
-    /// LimitRelay closed it to continue the turn under another account (§5C).
-    Relay,
 }
 
 impl CloseCause {
     /// Closed so the conversation goes on elsewhere: no status write, no
     /// push, no unread mark, no phone tap for it (§2.3).
     pub fn continues_elsewhere(self) -> bool {
-        matches!(self, Self::Move | Self::Relay)
+        matches!(self, Self::Move)
     }
 }
 
@@ -545,7 +548,7 @@ impl Publisher {
     }
 }
 
-/// What the host loop hears from the TurnController.
+/// What the loop hears from the TurnController.
 enum Signal {
     /// The recorded outcome of the dispatch `op_id` changed: its prompt
     /// receipt may fire.
@@ -558,10 +561,10 @@ enum Signal {
 }
 
 /// The shell's [`TurnObserver`]: a settled turn ends its turn-scoped
-/// requests, and the host loop is told.
+/// requests, and the loop is told.
 struct ShellObserver {
     requests: Arc<RequestBroker>,
-    /// The running host loop's signal channel.
+    /// The running loop's signal channel.
     listener: Mutex<Option<mpsc::UnboundedSender<Signal>>>,
 }
 
@@ -610,7 +613,7 @@ struct Hosting {
     driver: Option<(Fence, Arc<dyn AgentDriver>)>,
 }
 
-/// What the host loop is asked to do with its session, and who waits for it.
+/// What the loop is asked to do with its session, and who waits for it.
 /// A reply dropped unsent says the connection ended.
 enum SessionOrder {
     Reconnect {
@@ -628,7 +631,7 @@ enum SessionOrder {
     },
 }
 
-/// An attempt the host loop hands the driver.
+/// An attempt the loop hands the driver.
 struct AttemptOrder {
     dispatch: Dispatch,
     reply: AttemptReply,
@@ -772,6 +775,9 @@ pub struct ConnectionShell<C = ConnectionCommand> {
     requests: Arc<RequestBroker>,
     observer: Arc<ShellObserver>,
     hosting: Mutex<Option<Hosting>>,
+    /// Where the session of an ACP agent stands, once its connection's thread
+    /// takes orders.
+    acp: Mutex<Option<Acp>>,
     /// See [`Self::last_dispatch`].
     dispatched: Mutex<Option<Dispatch>>,
 }
@@ -802,6 +808,7 @@ impl<C: LaneCommand> ConnectionShell<C> {
             requests,
             observer,
             hosting: Mutex::new(None),
+            acp: Mutex::new(None),
             dispatched: Mutex::new(None),
         }
     }
@@ -888,8 +895,8 @@ impl<C> ConnectionShell<C> {
     }
 
     /// Record why the connection is closing, before tearing it down. The
-    /// first cause wins: the move engine and LimitRelay record theirs before
-    /// they disconnect, and the teardown's own record leaves it alone.
+    /// first cause wins: the move engine records its own before it
+    /// disconnects, and the teardown's own record leaves it alone.
     /// Returns the cause in effect.
     pub fn mark_closing(&self, cause: CloseCause) -> CloseCause {
         *lock(&self.close_cause).get_or_insert(cause)
@@ -1027,14 +1034,14 @@ impl<C> ConnectionShell<C> {
         self.turns.status()
     }
 
-    /// The connection's controller, which every generation shares: what a
-    /// usage-limit relay goes on with a turn through.
+    /// The connection's controller, which every generation shares: what a held
+    /// turn goes on through.
     pub(crate) fn turns(&self) -> &Arc<TurnController> {
         &self.turns
     }
 
-    /// The prompt last handed to a driver, word for word: what a relay sends
-    /// again when the agent never took it.
+    /// The prompt last handed to a driver, word for word: what is sent again
+    /// when the agent never took it.
     pub(crate) fn last_dispatch(&self) -> Option<Dispatch> {
         lock(&self.dispatched).clone()
     }
@@ -1263,19 +1270,26 @@ impl<C> ConnectionShell<C> {
     /// Replace the hosted session with a new generation in one go (a
     /// restart): [`Self::release_session`], then [`Self::open_session`], with
     /// nothing of the caller's between them. Returns the new fence once its
-    /// session is open. A session that doesn't open ends the connection.
+    /// session is open. A session that doesn't open ends the connection. Not
+    /// for an ACP one ([`ReconnectError::NotHosted`]).
     pub async fn reconnect(&self, request: Reconnect) -> Result<Fence, ReconnectError> {
+        if !self.is_hosting() {
+            return Err(ReconnectError::NotHosted);
+        }
         let (reply, done) = oneshot::channel();
         let request = Box::new(request);
         self.order(SessionOrder::Reconnect { request, reply })?;
         done.await.map_err(|_| ReconnectError::Ended)
     }
 
-    /// The first half of a swap (a move, a usage-limit relay): the session
+    /// The first half of a swap: the session
     /// ends as `end` says, its requests are withdrawn with `withdraw`, and
     /// this returns once the driver's `close` confirmed that its writer has
     /// stopped. What the open turn left unfinished closes `cancelled`: an
     /// attempt carried on elsewhere gets no `turn.completed` of its own.
+    ///
+    /// On an ACP connection the agent's process is what ends, and the fence of
+    /// the next session is the same.
     ///
     /// The connection stays up without a session: prompts queue, a cancel
     /// settles the turn waiting to be carried on (whatever is queued before
@@ -1325,12 +1339,29 @@ impl<C> ConnectionShell<C> {
 
     fn order(&self, order: SessionOrder) -> Result<(), ReconnectError> {
         match lock(&self.hosting).as_ref() {
-            None => Err(ReconnectError::NotHosted),
+            None => self.order_acp(order),
             Some(hosting) => hosting
                 .orders
                 .send(order)
                 .map_err(|_| ReconnectError::Ended),
         }
+    }
+
+    /// Whether the attempt `turn` may be written now. Not when it was stopped
+    /// first, which settles it `cancelled`, nor when it isn't the open one.
+    #[allow(clippy::result_large_err)]
+    fn admit_attempt(&self, turn: &TurnRef) -> Result<(), Failure> {
+        let open = self.turns.status().open.filter(|open| open.turn == *turn);
+        let stopped = open.as_ref().is_some_and(|open| open.cancel_requested);
+        if stopped {
+            self.turns.settle_cancelled(turn);
+        } else if open.is_some_and(|open| open.deferred.is_none()) {
+            return Ok(());
+        }
+        Err(Failure::new(
+            FailureClass::Request,
+            "The message was not sent: its turn was stopped first",
+        ))
     }
 
     /// Hand `dispatch` to the current driver, for a turn that is open already
@@ -1355,7 +1386,7 @@ impl<C> ConnectionShell<C> {
         // An order that can't be sent is dropped, which answers it.
         match lock(&self.hosting).as_ref() {
             Some(hosting) => drop(hosting.attempts.send(order)),
-            None => drop(order),
+            None => self.attempt_acp(order),
         }
         done.await.unwrap_or(DispatchOutcome::Unknown)
     }
@@ -1390,7 +1421,22 @@ impl<C> ConnectionShell<C> {
     /// Whether a driver runs the connection's session, or opens it: not while
     /// it is released ([`Self::release_session`]).
     pub(crate) fn has_session(&self) -> bool {
-        self.driver_for(self.current()).is_some()
+        self.driver_for(self.current()).is_some() || self.has_acp_session()
+    }
+
+    /// Have the agent stop what it is at, though Codeg has no turn of it open:
+    /// the one it was parked in was taken from it.
+    pub(crate) async fn interrupt(&self) {
+        let fence = self.current();
+        let Some(driver) = self.driver_for(fence) else {
+            return;
+        };
+        if let Err(error) = driver.cancel(fence).await {
+            tracing::info!(target: "codeg_lib::driver::shell",
+                "[shell][{}] the agent couldn't be stopped: {error}",
+                self.connection_id()
+            );
+        }
     }
 
     /// The hosted driver of generation `fence`, if it is the current one.
@@ -1909,17 +1955,15 @@ mod tests {
     }
 
     #[test]
-    fn a_move_or_relay_recorded_first_survives_the_teardown() {
-        for cause in [CloseCause::Move, CloseCause::Relay] {
-            let (_tx, rx) = mpsc::channel::<Cmd>(1);
-            let shell = ConnectionShell::new("conn", rx);
-            assert_eq!(shell.mark_closing(cause), cause);
-            // The disconnect it triggers, or the process exiting under it.
-            assert_eq!(shell.record_end(false), cause);
-            assert_eq!(shell.record_end(true), cause);
-            assert_eq!(shell.close_cause(), Some(cause));
-            assert!(cause.continues_elsewhere());
-        }
+    fn a_move_recorded_first_survives_the_teardown() {
+        let (_tx, rx) = mpsc::channel::<Cmd>(1);
+        let shell = ConnectionShell::new("conn", rx);
+        assert_eq!(shell.mark_closing(CloseCause::Move), CloseCause::Move);
+        // The disconnect it triggers, or the process exiting under it.
+        assert_eq!(shell.record_end(false), CloseCause::Move);
+        assert_eq!(shell.record_end(true), CloseCause::Move);
+        assert_eq!(shell.close_cause(), Some(CloseCause::Move));
+        assert!(CloseCause::Move.continues_elsewhere());
         assert!(!CloseCause::Disconnect.continues_elsewhere());
         assert!(!CloseCause::Exited.continues_elsewhere());
     }

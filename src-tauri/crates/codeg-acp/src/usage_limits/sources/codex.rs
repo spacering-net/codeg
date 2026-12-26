@@ -31,7 +31,8 @@ use crate::usage_limits::model::{
 use crate::usage_limits::ownership::EffectiveEnv;
 
 use super::{
-    clamp_percent, digest, number, report_id, time, title_case, Attempt, Failure, Fetched,
+    clamp_percent, digest, jwt_claims, number, report_id, time, title_case, Attempt, Failure,
+    Fetched,
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(10);
@@ -102,12 +103,7 @@ pub struct AuthFile {
 /// claim, else `sub`, else the e-mail. Read locally, never verified — it only
 /// keys cached figures.
 pub(crate) fn id_token_user(token: &str) -> Option<String> {
-    use base64::Engine;
-    let payload = token.split('.').nth(1)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload.trim_end_matches('='))
-        .ok()?;
-    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    let claims = jwt_claims(token)?;
     let text = |value: Option<&Value>| {
         value
             .and_then(Value::as_str)

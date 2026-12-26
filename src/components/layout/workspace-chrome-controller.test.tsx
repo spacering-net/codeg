@@ -7,11 +7,17 @@ import {
 } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import type { ClosedWorkspaceTab } from "@/lib/closed-tab-stack"
 import { DEFAULT_SHORTCUTS } from "@/lib/keyboard-shortcuts"
 import {
   CLOSE_SHORTCUT_EVENT,
   type CloseShortcutPayload,
 } from "@/lib/menu-close-shortcut"
+import {
+  resetDraftSourcesForTest,
+  setDraftSource,
+  useDraftSourcesStore,
+} from "@/stores/draft-sources-store"
 
 import { WorkspaceChromeController } from "./workspace-chrome-controller"
 
@@ -25,6 +31,8 @@ const state = vi.hoisted(() => ({
   desktop: true,
   shortcuts: {} as Record<string, string>,
   listeners: new Map<string, (payload: unknown) => void>(),
+  closed: null as ClosedWorkspaceTab | null,
+  draftIsBlank: true,
 }))
 
 const spies = vi.hoisted(() => ({
@@ -35,6 +43,7 @@ const spies = vi.hoisted(() => ({
   closeAllFileTabs: vi.fn(),
   setActivePane: vi.fn(),
   closeCurrentWindow: vi.fn(() => Promise.resolve()),
+  openNewConversationTab: vi.fn(() => ({ tabId: "draft-2" })),
   subscribe: vi.fn(),
 }))
 
@@ -57,12 +66,13 @@ vi.mock("@/contexts/terminal-context", () => ({
   useTerminalContext: () => ({ toggle: vi.fn() }),
 }))
 vi.mock("@/stores/tab-store", () => ({
+  isBlankDraftTab: () => state.draftIsBlank,
   useVisibleConversationTabs: () =>
     state.activeTabId ? [{ id: state.activeTabId }] : [],
 }))
 vi.mock("@/contexts/tab-context", () => ({
   useTabActions: () => ({
-    openNewConversationTab: vi.fn(),
+    openNewConversationTab: spies.openNewConversationTab,
     openTab: vi.fn(),
     switchTab: spies.switchTab,
     closeTab: spies.closeTab,
@@ -108,7 +118,9 @@ vi.mock("@/stores/app-workspace-store", () => ({
   isConversationDeleted: () => false,
   useAppWorkspaceStore: { getState: () => ({ getFolder: () => null }) },
 }))
-vi.mock("@/lib/closed-tab-stack", () => ({ popClosedTab: () => null }))
+vi.mock("@/lib/closed-tab-stack", () => ({
+  popClosedTab: () => state.closed,
+}))
 vi.mock("@/components/conversations/search-command-dialog", () => ({
   SearchCommandDialog: () => null,
 }))
@@ -311,6 +323,57 @@ describe("WorkspaceChromeController — ⌘W from the app menu", () => {
     state.desktop = false
     render(<WorkspaceChromeController />)
     expect(spies.subscribe).not.toHaveBeenCalled()
+  })
+})
+
+describe("WorkspaceChromeController — reopening a closed draft", () => {
+  const picks = () => useDraftSourcesStore.getState().picks
+  const reopen = (source?: string) => {
+    state.closed = {
+      kind: "conversation",
+      key: "draft-1",
+      index: 1,
+      folderId: 1,
+      conversationId: null,
+      agentType: "codex",
+      ...(source ? { source } : {}),
+      title: "",
+      workingDir: "/repo",
+      isPinned: true,
+    }
+    render(<WorkspaceChromeController />)
+    fireEvent.keyDown(document, { key: "t", metaKey: true, shiftKey: true })
+  }
+  beforeEach(() => {
+    resetDraftSourcesForTest()
+    spies.openNewConversationTab.mockClear()
+  })
+  afterEach(() => {
+    state.closed = null
+    state.draftIsBlank = true
+  })
+
+  it("brings its agent and the source picked for it back", () => {
+    reopen("codex@work")
+    expect(spies.openNewConversationTab).toHaveBeenCalledWith(1, "/repo", {
+      index: 1,
+      forceAgent: "codex",
+    })
+    expect(picks()).toEqual({ "draft-2": "codex@work" })
+  })
+
+  it("leaves one that had no pick to the rules", () => {
+    // The group's own draft, which it is reopened in.
+    setDraftSource("draft-2", "codex@home")
+    reopen()
+    expect(picks()).toEqual({})
+  })
+
+  it("leaves a draft with something in it on the source picked there", () => {
+    state.draftIsBlank = false
+    setDraftSource("draft-2", "codex@home")
+    reopen("codex@work")
+    expect(picks()).toEqual({ "draft-2": "codex@home" })
   })
 })
 

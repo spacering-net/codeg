@@ -56,7 +56,7 @@ use codeg_protocol::agent::{
 use crate::db::begin_write;
 use crate::db::entities::{agent_setting, app_metadata, conversation, folder};
 use crate::db::error::DbError;
-use crate::db::service::app_metadata_service;
+use crate::db::service::{agent_instance_service, app_metadata_service};
 use crate::models::agent::AgentType;
 
 /// The `app_metadata` key of the onboarding record. Device-local: never add
@@ -368,18 +368,19 @@ fn env_customized(env_json: Option<&str>) -> bool {
 }
 
 /// Whether the settings row carries a choice the user made: turned off (every
-/// built-in starts on), an env, or a model provider.
+/// built-in starts on), or an env.
 ///
 /// Not counted: `installed_version`, which the status probes mirror (a
 /// detection, not a choice; an agent Codeg installed is installed, so the pass
 /// keeps it on anyway), and `sort_order`, because dragging one agent rewrites
 /// every row's order, so it says nothing about any one agent.
 fn customized(row: &agent_setting::Model) -> bool {
-    !row.enabled || row.model_provider_id.is_some() || env_customized(row.env_json.as_deref())
+    !row.enabled || env_customized(row.env_json.as_deref())
 }
 
-/// The kinds the user has used: any conversation (deleted ones included), or
-/// a customized settings row (see `customized`).
+/// The kinds the user has used: any conversation (deleted ones included), a
+/// customized settings row (see `customized`), or a source they added (what a
+/// CLI is set up with by itself is found, not chosen).
 pub async fn used_agents<C: ConnectionTrait>(conn: &C) -> Result<HashSet<AgentType>, DbError> {
     let kinds: Vec<String> = conversation::Entity::find()
         .select_only()
@@ -399,6 +400,9 @@ pub async fn used_agents<C: ConnectionTrait>(conn: &C) -> Result<HashSet<AgentTy
         if let Ok(kind) = serde_json::from_str::<AgentType>(&row.agent_type) {
             used.insert(kind);
         }
+    }
+    for row in agent_instance_service::added_rows(conn, None, false).await? {
+        used.extend(AgentType::from_wire(&row.agent_type));
     }
     Ok(used)
 }
@@ -479,10 +483,11 @@ pub async fn settle_agents(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
-    use crate::db::service::agent_setting_service::{
-        self, AgentDefaultInput, AgentSettingsUpdate, ProviderBindingColumns,
-    };
+    use crate::db::service::agent_instance_service::NewInstance;
+    use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
     use crate::db::service::folder_service;
     use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
     use codeg_protocol::agent::{AgentInstanceId, BlockReason, InstallState};
@@ -839,18 +844,13 @@ mod tests {
         agent_setting_service::update_preferences(&db.conn, AgentType::Gemini, false, None)
             .await
             .unwrap();
-        agent_setting_service::update(
+        agent_instance_service::create(
             &db.conn,
-            AgentType::Pi,
-            AgentSettingsUpdate {
-                enabled: true,
-                env_json: None,
-                binding: ProviderBindingColumns {
-                    provider_id: Some(7),
-                    protocol: None,
-                    model: None,
-                },
-            },
+            NewInstance::key(
+                AgentType::Pi,
+                "key",
+                BTreeMap::from([("PI_API_KEY".to_string(), "sk-test".to_string())]),
+            ),
         )
         .await
         .unwrap();

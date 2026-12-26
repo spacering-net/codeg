@@ -85,9 +85,8 @@ pub struct AcpConnectParams {
     /// clients omit it and fall back to the session-id lookup.
     #[serde(default)]
     pub conversation_id: Option<i32>,
-    /// The account a new conversation starts on; a conversation that has a
-    /// row runs on the one it was written with, and another is refused.
-    /// Omitted: the kind's default.
+    /// The source the user picked for a new conversation; one that has begun
+    /// runs on its own, and another is refused. Omitted: by the rules.
     #[serde(default)]
     pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 }
@@ -97,6 +96,10 @@ pub struct AcpConnectParams {
 /// an `error` or `session_load_failed` event) as `i18n_key`
 /// `acpConnect.<code>`.
 fn connect_error(error: AcpError) -> AppCommandError {
+    let error = match error {
+        AcpError::NoSource(refused) => return *refused,
+        error => error,
+    };
     let told = AppCommandError::task_execution_failed(error.to_string());
     match error.told_code() {
         Some(code) => told.with_i18n(format!("acpConnect.{code}"), BTreeMap::new()),
@@ -111,15 +114,32 @@ pub async fn acp_connect(
     let db = &state.db;
     let manager = &state.connection_manager;
 
-    let instance = acp_commands::resolve_connect_instance(
-        &db.conn,
+    // Guard: the session page must never trigger a download or install.
+    // If the agent isn't ready, return SdkNotInstalled here so the frontend
+    // can prompt the user to install it from Agent Settings.
+    acp_commands::verify_agent_installed(params.agent_type)
+        .await
+        .map_err(connect_error)?;
+
+    let emitter = state.emitter.clone();
+    let on = acp_commands::resolve_connect(
+        manager,
+        db,
+        &state.data_dir,
+        &emitter,
         params.agent_type,
         params.conversation_id,
         params.session_id.as_deref(),
         params.agent_instance,
+        params.working_dir.as_deref(),
+        "web",
     )
     .await
     .map_err(connect_error)?;
+    let (instance, reason) = match on {
+        acp_commands::ConnectOn::Open(connection_id) => return Ok(Json(connection_id)),
+        acp_commands::ConnectOn::New { instance, reason } => (instance, reason),
+    };
     let launch = acp_commands::resolve_for_spawn(
         db,
         &instance,
@@ -129,14 +149,6 @@ pub async fn acp_connect(
     .await
     .map_err(connect_error)?;
 
-    // Guard: the session page must never trigger a download or install.
-    // If the agent isn't ready, return SdkNotInstalled here so the frontend
-    // can prompt the user to install it from Agent Settings.
-    acp_commands::verify_agent_installed(params.agent_type)
-        .await
-        .map_err(connect_error)?;
-
-    let emitter = state.emitter.clone();
     let connection_id = acp_commands::spawn_with_conversation_selection(
         manager,
         &db.conn,
@@ -152,6 +164,9 @@ pub async fn acp_connect(
     )
     .await
     .map_err(connect_error)?;
+    if let Some(reason) = reason {
+        manager.note_picked(&connection_id, reason);
+    }
 
     Ok(Json(connection_id))
 }
@@ -315,6 +330,8 @@ pub async fn acp_prompt(
         // frontend re-queues the draft. Other errors stay 500.
         match e {
             AcpError::TurnInProgress => AppCommandError::new(AppErrorCode::TurnInProgress, message),
+            // The source is the user's to choose first: nothing was sent.
+            AcpError::NoSource(refused) => *refused,
             // An edited message's rewind was declined: expected, nothing
             // changed, and the client keeps its editor open.
             AcpError::RewindRefused(_) => AppCommandError::new(AppErrorCode::InvalidInput, message),
@@ -613,9 +630,12 @@ pub struct AcpDescribeAgentOptionsParams {
     /// snapshot — callers pass the model so per-model option lists match.
     #[serde(default)]
     pub config_values: Option<std::collections::BTreeMap<String, String>>,
-    /// The account to probe as; the agent's default one without it.
+    /// The source to probe on; without it the one a session would start on.
     #[serde(default)]
     pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
+    /// For a session the user starts; else for work nobody watches.
+    #[serde(default)]
+    pub new_session: bool,
 }
 
 pub async fn acp_describe_agent_options(
@@ -628,6 +648,7 @@ pub async fn acp_describe_agent_options(
         &state.data_dir,
         params.agent_type,
         params.agent_instance,
+        params.new_session,
         params.working_dir,
         params.config_values.unwrap_or_default(),
     )
@@ -860,49 +881,10 @@ pub async fn acp_find_connection_for_conversation(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AcpUpdateAgentPreferencesParams {
-    pub agent_type: AgentType,
-    pub enabled: bool,
-    pub env: BTreeMap<String, String>,
-    pub config_json: Option<String>,
-    pub codex_auth_json: Option<String>,
-    pub codex_config_toml: Option<String>,
-}
-
-pub async fn acp_update_agent_preferences(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpUpdateAgentPreferencesParams>,
-) -> Result<Json<usize>, AppCommandError> {
-    let db = &state.db;
-    let emitter = state.emitter.clone();
-    let affected = acp_commands::acp_update_agent_preferences_and_refresh(
-        params.agent_type,
-        params.enabled,
-        params.env,
-        params.config_json,
-        params.codex_auth_json,
-        params.codex_config_toml,
-        db,
-        &state.connection_manager,
-        &state.data_dir,
-        &emitter,
-    )
-    .await
-    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(affected))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AcpUpdateAgentEnvParams {
     pub agent_type: AgentType,
     pub enabled: bool,
     pub env: BTreeMap<String, String>,
-    pub model_provider_id: Option<i32>,
-    #[serde(default)]
-    pub model_provider_protocol: Option<crate::models::model_provider::ProviderProtocol>,
-    #[serde(default)]
-    pub model_provider_model: Option<String>,
 }
 
 pub async fn acp_update_agent_env(
@@ -915,11 +897,6 @@ pub async fn acp_update_agent_env(
         params.agent_type,
         params.enabled,
         params.env,
-        acp_commands::ProviderBindingRequest::from_args(
-            params.model_provider_id,
-            params.model_provider_protocol,
-            params.model_provider_model,
-        ),
         db,
         &state.connection_manager,
         &state.data_dir,
@@ -1052,6 +1029,8 @@ pub async fn acp_update_hermes_config(
         &emitter,
     )
     .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    acp_commands::own_settings_changed(AgentType::Hermes, &state.db, &state.data_dir, &emitter)
+        .await;
     Ok(Json(()))
 }
 
@@ -1179,6 +1158,7 @@ pub async fn acp_update_pi_config(
     )
     .await
     .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    acp_commands::own_settings_changed(AgentType::Pi, &state.db, &state.data_dir, &emitter).await;
     Ok(Json(()))
 }
 
@@ -1563,44 +1543,75 @@ pub async fn codex_fetch_endpoint_catalog(
     Extension(state): Extension<Arc<AppState>>,
     Json(body): Json<CodexCatalogRequestBody>,
 ) -> Result<Json<crate::commands::codex_catalog::CodexEndpointCatalogView>, AppCommandError> {
-    crate::commands::codex_catalog::codex_fetch_endpoint_catalog_core(&state.db, body.params)
-        .await
-        .map(Json)
+    crate::commands::codex_catalog::codex_fetch_endpoint_catalog_core(
+        &state.db,
+        &state.data_dir,
+        body.params,
+    )
+    .await
+    .map(Json)
 }
 
 pub async fn codex_endpoint_catalog_published(
     Extension(state): Extension<Arc<AppState>>,
     Json(body): Json<CodexCatalogRequestBody>,
 ) -> Result<Json<crate::commands::codex_catalog::CatalogLookup>, AppCommandError> {
-    crate::commands::codex_catalog::codex_endpoint_catalog_published_core(&state.db, body.params)
-        .await
-        .map(Json)
+    crate::commands::codex_catalog::codex_endpoint_catalog_published_core(
+        &state.db,
+        &state.data_dir,
+        body.params,
+    )
+    .await
+    .map(Json)
 }
 
 pub async fn codex_endpoint_catalog_cached(
     Extension(state): Extension<Arc<AppState>>,
     Json(body): Json<CodexCatalogRequestBody>,
 ) -> Result<Json<crate::commands::codex_catalog::CatalogLookup>, AppCommandError> {
-    crate::commands::codex_catalog::codex_endpoint_catalog_cached_core(&state.db, body.params)
-        .await
-        .map(Json)
+    crate::commands::codex_catalog::codex_endpoint_catalog_cached_core(
+        &state.db,
+        &state.data_dir,
+        body.params,
+    )
+    .await
+    .map(Json)
+}
+
+/// Which model list is meant: a source's, or the one of the CLI's own settings
+/// without an id.
+#[derive(Deserialize)]
+pub struct CodexCatalogListParams {
+    #[serde(default)]
+    pub source: Option<codeg_protocol::agent::AgentInstanceId>,
 }
 
 pub async fn codex_endpoint_catalog_status(
     Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<CodexCatalogListParams>,
 ) -> Result<Json<crate::commands::codex_catalog::CodexCatalogStatus>, AppCommandError> {
-    crate::commands::codex_catalog::codex_endpoint_catalog_status_core(&state.db)
-        .await
-        .map(Json)
+    crate::commands::codex_catalog::codex_endpoint_catalog_status_core(
+        &state.db,
+        &state.data_dir,
+        params.source,
+    )
+    .await
+    .map(Json)
 }
 
 pub async fn codex_refresh_endpoint_catalog(
     Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<CodexCatalogListParams>,
 ) -> Result<Json<crate::commands::codex_catalog::CodexCatalogStatus>, AppCommandError> {
     let emitter = state.emitter.clone();
-    crate::commands::codex_catalog::codex_refresh_endpoint_catalog_core(&state.db, &emitter)
-        .await
-        .map(Json)
+    crate::commands::codex_catalog::codex_refresh_endpoint_catalog_core(
+        &state.db,
+        &state.data_dir,
+        &emitter,
+        params.source,
+    )
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -1622,30 +1633,6 @@ pub async fn opencode_remove_plugin(
     Json(params): Json<OpencodePluginSpecParams>,
 ) -> Result<Json<PluginList>, AppCommandError> {
     let result = acp_commands::opencode_remove_plugin_core(params.spec)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(result))
-}
-
-pub async fn codex_request_device_code(
-) -> Result<Json<acp_commands::CodexDeviceCodeResponse>, AppCommandError> {
-    let result = acp_commands::codex_request_device_code_core()
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(result))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexPollDeviceCodeParams {
-    pub device_auth_id: String,
-    pub user_code: String,
-}
-
-pub async fn codex_poll_device_code(
-    Json(params): Json<CodexPollDeviceCodeParams>,
-) -> Result<Json<acp_commands::CodexDeviceCodePollResult>, AppCommandError> {
-    let result = acp_commands::codex_poll_device_code_core(params.device_auth_id, params.user_code)
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(result))
@@ -1805,6 +1792,14 @@ mod tests {
         let db = fresh_in_memory_db().await;
         let folder_id = seed_folder(&db, &folder).await;
         let conversation = seed_conversation(&db, folder_id, agent.agent_type).await;
+        crate::db::service::conversation_service::bind_external_id(
+            &db.conn,
+            conversation,
+            "s-held",
+            &[],
+        )
+        .await
+        .expect("the conversation has a session");
         let state = Arc::new(AppState::new_for_test(db, tmp.path().join("data")));
         let params = serde_json::from_value(serde_json::json!({
             "agentType": agent.agent_type,

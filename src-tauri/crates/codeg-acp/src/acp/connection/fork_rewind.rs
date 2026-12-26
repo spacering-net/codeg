@@ -268,7 +268,7 @@ pub(super) async fn handle_fork_or_exit(
         &inherited_config_values,
         initial_config_options.unwrap_or_default(),
     )
-    .await;
+    .await?;
     tracing::info!(target: "codeg_lib::acp::connection", 
         "[ACP] Fork selectors after restore: mode={:?} model={:?}",
         state.read().await.current_mode,

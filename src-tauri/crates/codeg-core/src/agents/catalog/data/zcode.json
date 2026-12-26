@@ -6,7 +6,7 @@
     { "type": "npm", "package": "zcode-acp-server", "min_node": "22.0.0" }
   ],
   "tested_version": "0.118.5",
-  "account_modes": ["preset"],
+  "account_modes": [],
   "sign_in": ["terminal"],
   "login": { "program": "zcode-acp", "args": ["setup"] },
   "static_caps": {
@@ -28,8 +28,7 @@
     "out_of_turn_activity": false
   },
   "settings_sections": [
-    "overview",
-    "accounts",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

@@ -65,6 +65,7 @@ pub async fn list_all_tabs<C: ConnectionTrait>(conn: &C) -> Result<Vec<OpenedTab
                 folder_id: r.folder_id,
                 conversation_id: r.conversation_id,
                 agent_type,
+                agent_instance: r.agent_instance.and_then(|id| id.parse().ok()),
                 position: r.position,
                 is_active: r.is_active,
                 is_pinned: r.is_pinned,
@@ -131,6 +132,7 @@ pub async fn save_all_tabs<C: ConnectionTrait>(
             position: Set(item.position),
             is_active: Set(is_active),
             is_pinned: Set(item.is_pinned),
+            agent_instance: Set(item.agent_instance.map(|id| id.to_string())),
             created_at: Set(now),
             updated_at: Set(now),
         };

@@ -1,11 +1,15 @@
-// Native config JSON text: parsing, env lookup and the merge payload.
+// A CLI's settings file as JSON text: parsing it, reading its `env`, and the
+// change that turns one text into another.
 
 import { toErrorMessage } from "@/lib/app-error"
+import type { AcpAgentInfo } from "@/lib/types"
 
 import { acpText } from "./common"
 
+export type JsonObject = Record<string, unknown>
+
 interface ConfigParseResult {
-  config: Record<string, unknown>
+  config: JsonObject
   error: string | null
 }
 
@@ -15,7 +19,8 @@ export function parseConfigJsonText(configText: string): ConfigParseResult {
 
   try {
     const parsed = JSON.parse(trimmed) as unknown
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    const config = asObjectRecord(parsed)
+    if (!config) {
       return {
         config: {},
         error: acpText(
@@ -24,7 +29,7 @@ export function parseConfigJsonText(configText: string): ConfigParseResult {
         ),
       }
     }
-    return { config: parsed as Record<string, unknown>, error: null }
+    return { config, error: null }
   } catch (err) {
     const message = toErrorMessage(err)
     return {
@@ -38,21 +43,14 @@ export function parseConfigJsonText(configText: string): ConfigParseResult {
   }
 }
 
-export function asObjectRecord(value: unknown): Record<string, unknown> | null {
+export function asObjectRecord(value: unknown): JsonObject | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
-  return value as Record<string, unknown>
+  return value as JsonObject
 }
 
-export function envFromConfig(
-  config: Record<string, unknown>
-): Record<string, string> {
-  const raw = config.env
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return {}
-  }
-
+export function envFromConfig(config: JsonObject): Record<string, string> {
   const map: Record<string, string> = {}
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+  for (const [key, value] of Object.entries(asObjectRecord(config.env) ?? {})) {
     if (typeof value !== "string") continue
     const trimmedKey = key.trim()
     const trimmedValue = value.trim()
@@ -63,7 +61,7 @@ export function envFromConfig(
 }
 
 export function pickFirstString(
-  source: Record<string, unknown>,
+  source: JsonObject,
   keys: string[]
 ): string | null {
   for (const key of keys) {
@@ -75,82 +73,76 @@ export function pickFirstString(
   return null
 }
 
-export function findEnvValue(
-  env: Record<string, string>,
-  keys: string[]
-): string {
-  for (const key of keys) {
-    const value = env[key]
-    if (!value) continue
-    const trimmed = value.trim()
-    if (trimmed) return trimmed
+/** The variables of an agent whose settings file has some too: that file's win,
+ *  as when the agent is started. */
+export function variablesOf(
+  agent: Pick<AcpAgentInfo, "env" | "config_json">
+): Record<string, string> {
+  return {
+    ...agent.env,
+    ...envFromConfig(parseConfigJsonText(agent.config_json ?? "").config),
   }
-  return ""
+}
+
+/** The first of `keys` that has a value. */
+export function findVariable(
+  env: Record<string, string>,
+  ...keys: string[]
+): string {
+  return pickFirstString(env, keys) ?? ""
 }
 
 /**
- * Compare original and current config objects. For any key present in
- * original but missing in current, set it to `null` in the result so
- * the backend merge can delete it from the file on disk.
+ * What to write so that a file holding `from` holds `to`: only what differs,
+ * `null` for a key to remove (the backend merges it into the file as it is
+ * then, so a key another program changed meanwhile is left alone). `null` when
+ * nothing differs.
  */
-function markRemovedKeysNull(
-  original: Record<string, unknown>,
-  current: Record<string, unknown>
-): Record<string, unknown> {
-  const result: Record<string, unknown> = { ...current }
-  for (const key of Object.keys(original)) {
-    if (!(key in result)) {
-      result[key] = null
+export function configChange(
+  from: JsonObject,
+  to: JsonObject
+): JsonObject | null {
+  const change: JsonObject = {}
+  for (const key of Object.keys(from)) {
+    if (!(key in to)) change[key] = null
+  }
+  for (const [key, value] of Object.entries(to)) {
+    const held = from[key]
+    const heldObject = asObjectRecord(held)
+    const nextObject = asObjectRecord(value)
+    if (heldObject && nextObject) {
+      const inner = configChange(heldObject, nextObject)
+      if (inner) change[key] = inner
     } else if (
-      original[key] &&
-      typeof original[key] === "object" &&
-      !Array.isArray(original[key]) &&
-      result[key] &&
-      typeof result[key] === "object" &&
-      !Array.isArray(result[key])
+      !(key in from) ||
+      JSON.stringify(held) !== JSON.stringify(value)
     ) {
-      result[key] = markRemovedKeysNull(
-        original[key] as Record<string, unknown>,
-        result[key] as Record<string, unknown>
-      )
+      change[key] = value
     }
   }
-  return result
+  return Object.keys(change).length > 0 ? change : null
 }
 
-/**
- * Build the `config_json` payload for a merge-strategy agent save (Claude Code /
- * Gemini / OpenClaw). Diffs the current config against the original so removed
- * keys become explicit `null`s the backend merge deletes from disk — crucially
- * even when the current config emptied to "" (e.g. the last env flag toggled
- * off), which would otherwise serialize to a null `config_json` no-op and leave
- * the stale key on disk. Returns `null` when both sides are empty (nothing to
- * write, no empty file created). Pure — shared by `persistConfig` and tests.
- */
-export function buildMergeConfigPayload(
-  currentConfigText: string,
-  originalConfigText: string | null | undefined
-): string | null {
-  const currentConfig = parseConfigJsonText(currentConfigText).config
-  const originalConfig = originalConfigText
-    ? parseConfigJsonText(originalConfigText).config
-    : {}
-  if (
-    Object.keys(currentConfig).length === 0 &&
-    Object.keys(originalConfig).length === 0
-  ) {
-    return null
+/** `config` with `change` merged into it, as the backend does. */
+export function withConfigChange(
+  config: JsonObject,
+  change: JsonObject
+): JsonObject {
+  const next: JsonObject = { ...config }
+  for (const [key, value] of Object.entries(change)) {
+    if (value === null) {
+      delete next[key]
+      continue
+    }
+    const inner = asObjectRecord(value)
+    if (!inner) {
+      next[key] = value
+      continue
+    }
+    const held = asObjectRecord(next[key])
+    const merged = withConfigChange(held ?? {}, inner)
+    // Removing from what isn't there leaves it out.
+    if (held || Object.keys(merged).length > 0) next[key] = merged
   }
-  return JSON.stringify(
-    markRemovedKeysNull(originalConfig, currentConfig),
-    null,
-    2
-  )
-}
-
-export function normalizeConfigText(configText: string): string {
-  const parseResult = parseConfigJsonText(configText)
-  if (parseResult.error) return configText.trim()
-  if (Object.keys(parseResult.config).length === 0) return ""
-  return JSON.stringify(parseResult.config, null, 2)
+  return next
 }

@@ -10,7 +10,7 @@
   ],
   "tested_version": "1.6.4",
   "home_vars": [["GEMINI_HOME"]],
-  "account_modes": ["separate_folder", "preset"],
+  "account_modes": ["separate_folder"],
   "sign_in": ["paste_code", "terminal"],
   "login": { "args": ["login"], "remote_args": ["--no-browser"] },
   "static_caps": {
@@ -32,9 +32,7 @@
     "out_of_turn_activity": true
   },
   "settings_sections": [
-    "overview",
-    "accounts",
-    "model_provider",
+    "sources",
     "defaults",
     "instructions",
     "mcp",

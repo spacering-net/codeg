@@ -10,9 +10,9 @@ import type { AgentInstanceId } from "./instance"
 import { type Item, parseItem } from "./item"
 import { type ConfigOption, parseConfigOption } from "./option"
 import { type AgentRequest, parseRequest } from "./request"
+import { parsePickReason, type PickReason } from "./source"
 import type {
   ContextUsage,
-  RelayStatus,
   RemoteControl,
   RetryStatus,
   SlashCommand,
@@ -65,7 +65,8 @@ export interface TranscriptPage {
 /** One logical turn and how it ended. */
 export interface TurnSummary {
   turn_id: TurnId
-  /** The latest attempt (a usage-limit relay starts the next one). */
+  /** The latest attempt (going on after its source stopped working starts the
+   *  next one). */
   attempt: number
   /** Absent means `prompt`. */
   origin?: TurnOrigin
@@ -89,7 +90,7 @@ export interface SessionView {
   context_usage?: ContextUsage
   credential_binding?: CredentialBinding
   instance?: AgentInstanceId
-  relay?: RelayStatus
+  picked?: PickReason
   retry?: RetryStatus
   prompt_suggestion?: string
   remote_control?: RemoteControl
@@ -177,5 +178,6 @@ function parseSessionView(value: unknown): SessionView {
   if (value.capabilities !== undefined) {
     view.capabilities = parseSessionCapabilities(value.capabilities)
   }
+  if (value.picked !== undefined) view.picked = parsePickReason(value.picked)
   return view
 }

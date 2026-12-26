@@ -1,8 +1,8 @@
 //! claude driver: `auth` (task D9).
 //!
 //! Sign-in state and in-app sign-in, each through the CLI itself under the
-//! instance's [`ResolvedLaunch`] (DESIGN §8A, §16.2), in an empty folder of
-//! Codeg's:
+//! instance's [`ResolvedLaunch`] (DESIGN §8A, §16.2) and with the settings its
+//! sessions get, in a folder of Codeg's with nothing else in it:
 //!
 //! - [`ClaudeAuthProbe`] runs `claude auth status --json`. Its answer is
 //!   read whole and its exit code ignored (it is 1 when signed out);
@@ -40,11 +40,10 @@ use tokio::sync::{watch, Notify};
 use super::control::{
     check_version, ControlChannel, ControlError, InitializeRequest, NoHandler, CONTROL_TIMEOUT,
 };
-use super::launch::{create_private_dir, launch_env, ClaudeLaunch, ENTRYPOINT_VAR};
+use super::launch::{create_private_dir, write_files, ClaudeLaunch, ENTRYPOINT_VAR};
 use super::options::ProbeRouter;
 use super::transport::{ClaudeIo, ClaudeSpawner, Outbox, ProcessSpawner, Transport};
 use super::{default_files_root, lock};
-use crate::driver::process::LaunchSpec;
 use crate::driver::{
     AccountIdentity, AccountLogin, AuthProbe, AuthReport, DriverError, LoginAttempt, LoginStart,
 };
@@ -109,8 +108,8 @@ impl Cli {
     }
 }
 
-/// An empty folder a process runs in, so no folder's settings take part;
-/// removed when dropped.
+/// A folder of its own a process runs in, so no folder's settings take part;
+/// removed when dropped, with the files its launch has there.
 struct NeutralDir(PathBuf);
 
 impl NeutralDir {
@@ -178,19 +177,13 @@ async fn probe(cli: &Cli, launch: &ResolvedLaunch) -> AuthReport {
 /// time.
 async fn read_status(cli: &Cli, launch: &ResolvedLaunch) -> Option<Value> {
     let dir = cli.neutral_dir().ok()?;
-    let mut args = launch.args.clone();
-    args.extend(["auth", "status", "--json"].map(str::to_string));
-    let command = ClaudeLaunch {
-        spec: LaunchSpec {
-            program: launch.program.clone(),
-            args,
-            env: launch_env(launch, cli.inherited_entrypoint.as_deref()),
-            current_dir: Some(dir.path().to_path_buf()),
-        },
-        session_id: None,
-        files_dir: None,
-        files: Vec::new(),
-    };
+    let command = ClaudeLaunch::subcommand(
+        launch,
+        &["auth", "status", "--json"],
+        dir.path(),
+        cli.inherited_entrypoint.as_deref(),
+    );
+    write_files(&command).ok()?;
     let ClaudeIo {
         stdin,
         stdout,
@@ -325,7 +318,7 @@ impl AccountLogin for ClaudeAccountLogin {
         launch: &ResolvedLaunch,
         remote: bool,
     ) -> Result<LoginStart, DriverError> {
-        let dir = self.cli.neutral_dir().map_err(|error| {
+        let no_folder = |error: io::Error| {
             DriverError::failed(Failure::new(
                 FailureClass::Other,
                 format!(
@@ -333,12 +326,14 @@ impl AccountLogin for ClaudeAccountLogin {
                     self.cli.files_root.display()
                 ),
             ))
-        })?;
+        };
+        let dir = self.cli.neutral_dir().map_err(no_folder)?;
         let command = ClaudeLaunch::probe(
             launch,
             dir.path(),
             self.cli.inherited_entrypoint.as_deref(),
         );
+        write_files(&command).map_err(no_folder)?;
         let io = self.cli.spawner.spawn(&command).map_err(|error| {
             DriverError::failed(Failure::new(
                 FailureClass::Transport,
@@ -651,6 +646,21 @@ mod tests {
             .as_ref()
             .unwrap()
             .starts_with(rig.files_root()));
+
+        // A login beside the agent's own settings reads its own state, not
+        // that of a key those settings name.
+        let source = ResolvedLaunch {
+            instance: "claude_code@work".parse().unwrap(),
+            ..launch.clone()
+        };
+        assert_eq!(rig.probed(&source, signed_in(), 0).await.state, AuthState::SignedIn);
+        let started = rig.spawner.launches().pop().unwrap();
+        let settings = started.files[0].path.to_string_lossy().into_owned();
+        assert_eq!(
+            started.spec.args,
+            ["--settings", settings.as_str(), "auth", "status", "--json"]
+        );
+        assert!(started.files[0].path.starts_with(rig.files_root()));
 
         // The same account from another home is the same identity.
         let mut again = signed_in();

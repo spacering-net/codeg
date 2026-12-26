@@ -1153,7 +1153,7 @@ async fn establishment_keeps_the_agents_own_picks_from_before_the_preference_rep
                 &preferred,
                 initial,
             )
-            .await;
+            .await?;
             Ok(())
         })
         .await

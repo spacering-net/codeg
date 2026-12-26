@@ -653,20 +653,12 @@ pub(crate) fn merge_from(
             codex_config_toml: None,
             codex_model_catalog: None,
             codex_sandbox_settings: None,
-            cline_secrets_json: None,
             hermes_config_yaml: None,
             grok_config_toml: None,
             grok_settings: None,
             cursor_cli_config_json: None,
             cursor_settings: None,
             claude_model_picker: None,
-            model_provider_id: setting.and_then(|row| row.model_provider_id),
-            model_provider_protocol: setting.and_then(|row| {
-                row.model_provider_protocol
-                    .as_deref()
-                    .and_then(crate::models::model_provider::ProviderProtocol::parse)
-            }),
-            model_provider_model: setting.and_then(|row| row.model_provider_model.clone()),
             icon_url: None,
             extension: Some(entry.activation.instance.to_string()),
         });

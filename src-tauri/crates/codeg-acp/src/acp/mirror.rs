@@ -22,6 +22,10 @@
 //!   permissions that wait behind the one shown are open too, for the card to
 //!   count ([`Mirror::permissions_waiting`]). An answer goes to the manager's
 //!   answer paths, never through here (`commands::transcript`).
+//! - **Another process** under the same connection: what the one before ran
+//!   ends with it ([`Mirror::process_gone`]). A turn whose end a relay holds
+//!   back stays open across that ([`Mirror::tell_failure`],
+//!   [`Mirror::next_attempt`]).
 //! - **History**: a connection opened for a conversation reads what is saved
 //!   of it, as a host does ([`HistorySource`]), and so does one that moved to
 //!   a fork. What the agent replays itself is outside a turn, where the mapper
@@ -35,10 +39,10 @@ use agent_client_protocol::schema::v1::ToolCallContent;
 use chrono::{DateTime, Utc};
 use codeg_protocol::acp::question::QuestionSpec;
 use codeg_protocol::agent::{
-    AgentEvent, AnswerOrigin, ApprovalOption, ApprovalSubject, CancelCause, Failure, FailureClass,
-    IntentAction, IntentScope, Item, ItemBody, ItemId, OptionIntent, QuestionReply, Request,
-    RequestAnswer, RequestId, RequestPayload, ResolvedLaunch, ResponseRoute, SessionCapabilities,
-    SessionPatch, StopReason, TurnId,
+    AgentEvent, AnswerOrigin, ApprovalOption, ApprovalSubject, CancelCause, DispatchOutcome,
+    Failure, FailureClass, IntentAction, IntentScope, Item, ItemBody, ItemId, OptionIntent,
+    QuestionReply, Request, RequestAnswer, RequestId, RequestPayload, ResolvedLaunch,
+    ResponseRoute, SessionCapabilities, SessionPatch, StopReason, TurnId,
 };
 use serde_json::Value;
 use tokio::task::JoinHandle;
@@ -53,14 +57,14 @@ use crate::acp::question::QuestionOutcome;
 use crate::acp::session_state::{extract_tool_call_id, SessionState};
 use crate::acp::types::{
     AcpEvent, AnswerResolution, ConnectionStatus, EventEnvelope, PermissionOptionInfo,
-    PlanPermission, TurnCompletionOrigin,
+    PlanPermission, TurnCompletionOrigin, UserMessageBlock,
 };
 use crate::driver::broker::{AnswerRoute, Delivery};
 use crate::driver::shell::{
     contract_origin, contract_permission_origin, HistoryAt, HistorySource, LiveSession, Publisher,
 };
 use crate::driver::turn::SessionEnd;
-use crate::driver::{BrokerHandle, TurnEnd, TurnHandle};
+use crate::driver::{BrokerHandle, TurnEnd, TurnHandle, TurnRef};
 
 /// The one option of a plan approval; the other two answers are declining it,
 /// with notes or without.
@@ -70,7 +74,8 @@ pub(crate) const APPROVE_PLAN: &str = "approve";
 pub(crate) struct Mirror {
     publisher: Publisher,
     history: Option<Arc<dyn HistorySource>>,
-    launch: ResolvedLaunch,
+    /// What the agent's process runs on now.
+    launch: Mutex<ResolvedLaunch>,
     /// Applied to the session and not yet published, in order.
     heard: Mutex<VecDeque<Heard>>,
     script: Mutex<Script>,
@@ -92,6 +97,9 @@ struct Script {
     capabilities: Option<SessionCapabilities>,
     /// The running turn's failure, as its error item tells it.
     failure: Option<Failure>,
+    /// Something came of the running attempt's prompt: output, a call that
+    /// only started, a question.
+    worked: bool,
     /// Why the connection broke, for the turn it takes with it.
     lost: Option<Failure>,
     /// The permission requests opened while they waited, and still waiting.
@@ -125,10 +133,11 @@ impl Mirror {
                 mapper: ItemMapper::new(launch.instance.kind(), segment),
                 capabilities: None,
                 failure: None,
+                worked: false,
                 lost: None,
                 waiting: Vec::new(),
             }),
-            launch,
+            launch: Mutex::new(launch),
             reading: Mutex::default(),
         })
     }
@@ -188,6 +197,7 @@ impl Mirror {
                 status: ConnectionStatus::Prompting,
             } => {
                 script.failure = None;
+                script.worked = false;
                 if heard.by_agent {
                     turns.agent_turn_started(fence);
                 } else {
@@ -228,7 +238,7 @@ impl Mirror {
                         stop_reason,
                         failure,
                     };
-                    turns.turn_ended(fence, end);
+                    turns.turn_over(fence, end);
                 }
             }
             AcpEvent::PermissionRequest {
@@ -265,7 +275,7 @@ impl Mirror {
                 let payload = RequestPayload::Question {
                     questions: questions.clone(),
                 };
-                self.open(question_id, turn_id, None, payload);
+                self.open(script, question_id, turn_id, None, payload);
             }
             AcpEvent::QuestionResolved {
                 question_id,
@@ -290,7 +300,10 @@ impl Mirror {
                 approval_id,
                 plan_markdown,
                 ..
-            } => self.open(approval_id, turn_id, None, plan_payload(plan_markdown)),
+            } => {
+                let payload = plan_payload(plan_markdown);
+                self.open(script, approval_id, turn_id, None, payload);
+            }
             AcpEvent::PlanApprovalResolved {
                 approval_id,
                 resolution,
@@ -321,6 +334,103 @@ impl Mirror {
             {
                 script.failure = Some(failure.clone());
             }
+            if turn.is_some_and(|turn| is_work_on(turn, &event)) {
+                self.note_work(script);
+            }
+            self.publisher.emit(event);
+        }
+    }
+
+    /// Something came of the running attempt: the agent has its prompt.
+    fn note_work(&self, script: &mut Script) {
+        if std::mem::replace(&mut script.worked, true) {
+            return;
+        }
+        let turns = &self.publisher.turns;
+        let Some(open) = turns.status().open else {
+            return;
+        };
+        if let Some(dispatch) = open.dispatch {
+            turns.record_dispatch(&dispatch.op_id, &open.turn, DispatchOutcome::Accepted);
+        }
+    }
+
+    // ── Attempts and processes ──────────────────────────────────────────
+
+    /// The running attempt failed on `failure`, and nobody is to hear yet that
+    /// its turn is over: `told` says so in the transcript only. The failure as
+    /// it is shown there.
+    pub(crate) fn tell_failure(&self, told: &[AcpEvent], mut failure: Failure) -> Failure {
+        self.publish();
+        let mut script = lock(&self.script);
+        let turn = self.publisher.turns.current();
+        let turn_id = turn.as_ref().map(|turn| &turn.turn_id);
+        let now = Utc::now();
+        for event in told {
+            for mut event in script.mapper.map(event, turn_id, now) {
+                if let AgentEvent::ItemUpsert { item } = &mut event {
+                    if let ItemBody::Error { failure: shown } = &mut item.body {
+                        // In the agent's words, with what Codeg knows of it.
+                        failure.message = std::mem::take(&mut shown.message);
+                        *shown = failure.clone();
+                    }
+                }
+                self.publisher.emit(event);
+            }
+        }
+        script.failure = None;
+        failure
+    }
+
+    /// The turn goes on with `attempt`, and with the message `said` when that
+    /// is another one than the attempt before it had.
+    pub(crate) fn next_attempt(
+        &self,
+        attempt: &TurnRef,
+        said: Option<(&str, &[UserMessageBlock])>,
+    ) {
+        self.publish();
+        let mut script = lock(&self.script);
+        script.failure = None;
+        script.worked = false;
+        script.mapper.next_attempt(&attempt.turn_id, attempt.attempt);
+        if let Some((message_id, blocks)) = said {
+            let turn_id = Some(&attempt.turn_id);
+            for event in script.mapper.message(message_id, blocks, turn_id, Utc::now()) {
+                self.publisher.emit(event);
+            }
+        }
+    }
+
+    /// Whether anything came of the running, or last, attempt's prompt.
+    pub(crate) fn worked(&self) -> bool {
+        self.publish();
+        lock(&self.script).worked
+    }
+
+    /// The agent's process is gone, and the connection stays for another.
+    pub(crate) fn process_gone(&self) {
+        self.publish();
+        let mut script = lock(&self.script);
+        for event in script.mapper.leave_process() {
+            self.publisher.emit(event);
+        }
+        // The next one's are told whatever they are.
+        script.capabilities = None;
+    }
+
+    /// Another process starts under `launch`, whose items belong to `segment`.
+    pub(crate) fn process_starts(&self, launch: &ResolvedLaunch, segment: &str) {
+        self.publish();
+        *lock(&self.launch) = launch.clone();
+        lock(&self.script).mapper.set_segment(segment);
+    }
+
+    /// Its session is open: what it offers is known.
+    pub(crate) fn process_ready(&self) {
+        self.publish();
+        let mut script = lock(&self.script);
+        for event in script.mapper.settle_process() {
             self.publisher.emit(event);
         }
     }
@@ -366,16 +476,18 @@ impl Mirror {
         now: DateTime<Utc>,
     ) {
         let (item_id, payload) = self.approval(script, tool_call, options, turn, now);
-        self.open(id, turn, item_id, payload);
+        self.open(script, id, turn, item_id, payload);
     }
 
     fn open(
         &self,
+        script: &mut Script,
         id: &str,
         turn_id: Option<&TurnId>,
         item_id: Option<ItemId>,
         payload: RequestPayload,
     ) {
+        self.note_work(script);
         let request = Request {
             request_id: RequestId::new(id),
             turn_id: turn_id.cloned(),
@@ -533,7 +645,7 @@ impl Mirror {
     pub(crate) fn live_session(&self, session_id: String) -> LiveSession {
         LiveSession {
             session_id,
-            launch: self.launch.clone(),
+            launch: lock(&self.launch).clone(),
         }
     }
 
@@ -566,6 +678,32 @@ impl Mirror {
     pub(crate) fn truncate(&self, item_id: ItemId) {
         self.publisher.emit(AgentEvent::ThreadTruncate { item_id });
     }
+}
+
+/// Whether `event` shows that the agent works on `turn`.
+fn is_work_on(turn: &TurnId, event: &AgentEvent) -> bool {
+    match event {
+        AgentEvent::ItemUpsert { item } => {
+            item.turn_id.as_ref() == Some(turn) && is_work(&item.body)
+        }
+        _ => false,
+    }
+}
+
+/// Whether an item of `body` is an agent's work on a turn, not what a person
+/// or Codeg said in it.
+pub(crate) fn is_work(body: &ItemBody) -> bool {
+    matches!(
+        body,
+        ItemBody::AssistantText { .. }
+            | ItemBody::Reasoning { .. }
+            | ItemBody::ToolCall(_)
+            | ItemBody::Plan { .. }
+            | ItemBody::Todo { .. }
+            | ItemBody::ImageGeneration { .. }
+            | ItemBody::Subagent { .. }
+            | ItemBody::BackgroundTask { .. }
+    )
 }
 
 /// How the contract says a turn ended with `stop_reason`. An agent that

@@ -4,7 +4,6 @@ import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
-import type { InstanceSummary } from "@/lib/agent-contract"
 import type { WorkTaskFolderSettings } from "@/lib/types"
 
 const getMock = vi.fn()
@@ -13,9 +12,11 @@ const setMock = vi.fn().mockResolvedValue(undefined)
 const deleteMock = vi.fn().mockResolvedValue(undefined)
 const commandsMock = vi.fn()
 
-// The accounts the pickers offer: the default ones alone unless a test says.
-const accounts = vi.hoisted(() => ({ listAgentInstances: vi.fn() }))
-vi.mock("@/lib/api/agent-instances", () => accounts)
+// The sources the pickers offer: the agents' own settings unless a test says.
+vi.mock("@/lib/api/sources", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/sources")>()),
+  listSources: vi.fn(),
+}))
 vi.mock("@/lib/platform", async (orig) => ({
   ...(await orig<typeof import("@/lib/platform")>()),
   subscribe: () => Promise.resolve(() => {}),
@@ -61,7 +62,6 @@ vi.mock("@/components/automations/use-agent-options", () => ({
 vi.mock("@/lib/custom-agents", () => ({
   getAgentLabel: (agent: string) => agent,
 }))
-const folderDefault = vi.hoisted(() => ({ instance: null as string | null }))
 vi.mock("@/stores/app-workspace-store", () => {
   const state = {
     folders: [
@@ -73,9 +73,6 @@ vi.mock("@/stores/app-workspace-store", () => {
         kind: "regular",
         path: "/tmp/proj",
         default_agent_type: "claude_code",
-        get default_agent_instance() {
-          return folderDefault.instance
-        },
       },
     ],
   }
@@ -84,20 +81,21 @@ vi.mock("@/stores/app-workspace-store", () => {
   return { useAppWorkspaceStore: useStore }
 })
 
-import { resetAgentInstancesForTest } from "@/components/agents/instance-picker/use-agent-instances"
+import {
+  testSource,
+  testSources,
+} from "@/components/agents/source-picker/test-fixtures"
+import { listSources } from "@/lib/api/sources"
+import { resetSourcesForTest } from "@/stores/sources-store"
 import { TaskSettingsDialog, TaskSettingsPage } from "./task-settings-dialog"
 
-const CLAUDE: InstanceSummary = {
-  id: "claude_code",
-  name: "Claude Code",
-  enabled: true,
-}
-const CLAUDE_WORK: InstanceSummary = {
-  id: "claude_code@work",
-  name: "Work",
-  enabled: true,
-  account_mode: "separate_folder",
-}
+const ONE = [testSources("claude_code", [testSource("claude_code")])]
+const TWO = [
+  testSources("claude_code", [
+    testSource("claude_code"),
+    testSource("claude_code@work", "Work"),
+  ]),
+]
 
 function settings(
   overrides?: Partial<WorkTaskFolderSettings>
@@ -167,9 +165,8 @@ beforeEach(() => {
   setMock.mockClear()
   deleteMock.mockClear()
   commandsMock.mockReset().mockResolvedValue([])
-  folderDefault.instance = null
-  resetAgentInstancesForTest()
-  accounts.listAgentInstances.mockReset().mockResolvedValue([CLAUDE])
+  resetSourcesForTest()
+  vi.mocked(listSources).mockReset().mockResolvedValue(ONE)
 })
 
 describe("TaskSettingsDialog stage prompts", () => {
@@ -542,59 +539,61 @@ describe("TaskSettingsPage", () => {
   })
 })
 
-describe("TaskSettingsDialog account", () => {
-  const account = () => screen.queryByRole("combobox", { name: "Account" })
+describe("TaskSettingsDialog source", () => {
+  const source = () => screen.queryByRole("combobox", { name: "Connection" })
   const savedAgent = async () => {
     await waitFor(() => expect(setMock).toHaveBeenCalled())
     const [, saved] = setMock.mock.calls[0] as [number, WorkTaskFolderSettings]
     return saved.default_agent_type
   }
 
-  it("offers none while the agent has one account", async () => {
+  it("offers none while the agent has one source", async () => {
     const user = userEvent.setup()
     renderDialog(1)
     const save = await saveButton()
-    await waitFor(() => expect(accounts.listAgentInstances).toHaveBeenCalled())
+    await waitFor(() => expect(listSources).toHaveBeenCalled())
     await user.click(save)
     expect(await savedAgent()).toBe("claude_code")
-    expect(account()).toBeNull()
+    expect(source()).toBeNull()
   })
 
-  it("saves the account picked with the default agent", async () => {
-    accounts.listAgentInstances.mockResolvedValue([CLAUDE, CLAUDE_WORK])
+  it("saves the source picked with the default agent", async () => {
+    vi.mocked(listSources).mockResolvedValue(TWO)
     const user = userEvent.setup()
     renderDialog(1)
     const save = await saveButton()
-    await waitFor(() => expect(account()).not.toBeNull())
-    await user.click(account()!)
+    await waitFor(() => expect(source()).toHaveTextContent("Automatic"))
+    await user.click(source()!)
     await user.click(await screen.findByRole("option", { name: "Work" }))
     await user.click(save)
     expect(await savedAgent()).toBe("claude_code@work")
   })
 
-  it("starts from the folder's default account, and another agent from its own", async () => {
-    accounts.listAgentInstances.mockResolvedValue([CLAUDE, CLAUDE_WORK])
-    folderDefault.instance = "claude_code@work"
+  it("leaves another agent picked to its rules", async () => {
+    vi.mocked(listSources).mockResolvedValue(TWO)
+    getOwnMock.mockResolvedValue(
+      settings({ default_agent_type: "claude_code@work" })
+    )
     const user = userEvent.setup()
     renderDialog(1)
     const save = await saveButton()
-    await waitFor(() => expect(account()).toHaveTextContent("Work"))
+    await waitFor(() => expect(source()).toHaveTextContent("Work"))
     await user.click(screen.getByRole("button", { name: "pick codex" }))
     await user.click(save)
     expect(await savedAgent()).toBe("codex")
   })
 
-  it("shows an account removed since as such", async () => {
+  it("still shows a source removed since", async () => {
     getOwnMock.mockResolvedValue(
       settings({ default_agent_type: "claude_code@gone" })
     )
     renderDialog(1)
     await saveButton()
-    await waitFor(() => expect(account()).toHaveTextContent("Removed account"))
+    await waitFor(() => expect(source()).toHaveTextContent("gone"))
   })
 
   it("offers the same on the phone's page", async () => {
-    accounts.listAgentInstances.mockResolvedValue([CLAUDE, CLAUDE_WORK])
+    vi.mocked(listSources).mockResolvedValue(TWO)
     getMock.mockResolvedValue(
       settings({ default_agent_type: "claude_code@work" })
     )
@@ -607,7 +606,7 @@ describe("TaskSettingsDialog account", () => {
       </NextIntlClientProvider>
     )
     const save = await saveButton()
-    await waitFor(() => expect(account()).toHaveTextContent("Work"))
+    await waitFor(() => expect(source()).toHaveTextContent("Work"))
     await user.click(save)
     expect(await savedAgent()).toBe("claude_code@work")
   })

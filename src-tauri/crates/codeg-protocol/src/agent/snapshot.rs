@@ -23,7 +23,8 @@ use super::instance::AgentInstanceId;
 use super::item::Item;
 use super::option::ConfigOption;
 use super::request::Request;
-use super::session::{ContextUsage, RelayStatus, RemoteControl, RetryStatus, SlashCommand};
+use super::session::{ContextUsage, RemoteControl, RetryStatus, SlashCommand};
+use super::source::PickReason;
 
 /// The most recent turns a [`TranscriptSnapshot`] carries (the frontend's
 /// `TAIL_TURNS_DEFAULT`).
@@ -83,7 +84,8 @@ pub struct TranscriptPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnSummary {
     pub turn_id: TurnId,
-    /// The latest attempt (a usage-limit relay starts the next one, §5C).
+    /// The latest attempt (going on after its source stopped working starts the
+    /// next one).
     pub attempt: u32,
     #[serde(default, skip_serializing_if = "TurnOrigin::is_prompt")]
     pub origin: TurnOrigin,
@@ -125,7 +127,7 @@ pub struct SessionView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<AgentInstanceId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay: Option<RelayStatus>,
+    pub picked: Option<PickReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetryStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

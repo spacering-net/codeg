@@ -37,8 +37,7 @@ pub(super) const DIAG_SAFE_ENV_KEYS: &[&str] = &[
 
 /// Mask a value that may contain a secret, keyed on the env var *name*. If the
 /// name looks credential-bearing the value is partially masked; otherwise it is
-/// returned verbatim. Multibyte-safe (masks by `char`, mirroring the approach in
-/// `models::model_provider::mask_api_key`) so it never panics on a UTF-8 value.
+/// returned verbatim. Masks by `char`, so it never panics on a UTF-8 value.
 pub(super) fn redact_secret(key: &str, value: &str) -> String {
     let lower = key.to_ascii_lowercase();
     let secretish = ["key", "token", "secret", "password", "passwd", "auth", "credential"]
@@ -709,12 +708,15 @@ pub(super) fn build_report(
         diag_check("os / arch", &format!("{} / {}", inp.os, inp.arch), DiagLevel::Info, None),
         diag_check("app version", &inp.app_version, DiagLevel::Info, None),
     ];
-    let fix_failed = inp.path_logs.iter().any(|l| l.contains("fix_path_env failed"));
+    let shell_failed = inp
+        .path_logs
+        .iter()
+        .any(|l| l.contains("reading the login shell's environment failed"));
     runtime.push(diag_check(
-        "fix_path_env",
-        if fix_failed { "failed at startup" } else { "no failure logged" },
-        if fix_failed { DiagLevel::Warn } else { DiagLevel::Info },
-        Some("app imports the login-shell PATH at startup; a failure leaves a narrow GUI PATH"),
+        "login shell",
+        if shell_failed { "could not be read at startup" } else { "no failure logged" },
+        if shell_failed { DiagLevel::Warn } else { DiagLevel::Info },
+        Some("PATH and exported keys are read from the login shell at startup; a failure leaves a narrow GUI PATH"),
     ));
     for (k, v) in &inp.safe_env {
         runtime.push(diag_check(k, v, DiagLevel::Info, None));

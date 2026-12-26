@@ -6,6 +6,7 @@ import {
   createConversation,
   gitGenerateCommitMessage,
   setDelegationSettings,
+  setFolderSourceLimits,
 } from "./api"
 
 const { call } = vi.hoisted(() => ({ call: vi.fn() }))
@@ -13,10 +14,10 @@ vi.mock("@/lib/transport", () => ({
   getTransport: () => ({ call }),
 }))
 
-describe("agent account on the wire", () => {
+describe("a source on the wire", () => {
   beforeEach(() => call.mockReset().mockResolvedValue(1))
 
-  it("creates a conversation with the account its connection runs on", async () => {
+  it("creates a conversation with the source its connection runs on", async () => {
     await createConversation(7, "codex", "Title", "codex@work")
     expect(call).toHaveBeenCalledExactlyOnceWith("create_conversation", {
       folderId: 7,
@@ -26,7 +27,7 @@ describe("agent account on the wire", () => {
     })
   })
 
-  it("sends no account when none is given: the agent's default one", async () => {
+  it("sends null when none is given", async () => {
     await createConversation(7, "codex")
     expect(call).toHaveBeenCalledExactlyOnceWith("create_conversation", {
       folderId: 7,
@@ -36,7 +37,7 @@ describe("agent account on the wire", () => {
     })
   })
 
-  it("creates a chat and an ask with their account", async () => {
+  it("creates a chat and an ask with their source", async () => {
     await createChatConversation("codex", "Title", "/chat", "codex@work")
     expect(call).toHaveBeenLastCalledWith("create_chat_conversation", {
       agentType: "codex",
@@ -56,7 +57,16 @@ describe("agent account on the wire", () => {
     expect(call.mock.lastCall?.[1].agentInstance).toBeNull()
   })
 
-  it("connects on the account it was given", async () => {
+  it("limits a folder to some of an agent's sources", async () => {
+    await setFolderSourceLimits(7, "codex", ["codex", "codex@work"])
+    expect(call).toHaveBeenCalledExactlyOnceWith("folder_set_source_limits", {
+      folderId: 7,
+      kind: "codex",
+      ids: ["codex", "codex@work"],
+    })
+  })
+
+  it("connects on the source it was given", async () => {
     await acpConnect(
       "codex",
       "/repo",
@@ -70,7 +80,7 @@ describe("agent account on the wire", () => {
     expect(call.mock.calls[0][1].agentInstance).toBe("codex@work")
   })
 
-  it("saves the account a sub-agent runs on by default", async () => {
+  it("saves the source a sub-agent runs on by default", async () => {
     const settings = {
       enabled: true,
       depth_limit: 1,
@@ -85,7 +95,7 @@ describe("agent account on the wire", () => {
     })
   })
 
-  it("names the session's account to the commit message", async () => {
+  it("names the source to fall back to for the commit message", async () => {
     await gitGenerateCommitMessage({
       requestId: "r",
       path: "/repo",

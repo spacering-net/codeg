@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest"
 
 import type {
   Item,
-  SessionView,
   TranscriptSnapshot,
   TurnSummary,
 } from "@/lib/agent-contract"
@@ -56,12 +55,8 @@ function userMessage(turnId: string, opId?: string): Item {
   }
 }
 
-function show(
-  turns: TurnSummary[],
-  items: Item[] = [],
-  view: SessionView = {}
-): void {
-  const snapshot: TranscriptSnapshot = { seq: 1, turns, items, session: view }
+function show(turns: TurnSummary[], items: Item[] = []): void {
+  const snapshot: TranscriptSnapshot = { seq: 1, turns, items, session: {} }
   runtime().actions.setTranscript(5, transcriptFromSnapshot(snapshot, "conn-1"))
 }
 
@@ -174,11 +169,6 @@ describe("sentPromptVerdict", () => {
     )
     // One the agent started by itself.
     show([DONE, { ...FAILED, origin: "agent" }])
-    expect(sentPromptVerdict(session(), sent)).toBe("waiting")
-    // Another account is taking the turn over.
-    show([DONE, FAILED], [], {
-      relay: { state: "moving", to: "codex@work", reason: "usage_limit_auto" },
-    })
     expect(sentPromptVerdict(session(), sent)).toBe("waiting")
   })
 })

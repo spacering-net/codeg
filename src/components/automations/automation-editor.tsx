@@ -6,11 +6,7 @@ import { ArrowLeft, Globe, Wand2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { AgentSelector } from "@/components/chat/agent-selector"
-import {
-  AgentInstanceSelect,
-  instanceOf,
-  reconcileInstancePick,
-} from "@/components/agents/instance-picker"
+import { SourceSelect, sourceOfKind } from "@/components/agents/source-picker"
 import {
   RichComposer,
   type RichComposerHandle,
@@ -100,18 +96,12 @@ export function AutomationEditor({
   const [agentType, setAgentType] = useState<AgentType>(
     automation?.agent_type ?? "claude_code"
   )
-  // The account picked here — another agent's default once the agent is
-  // changed — or `null` for the one stored. Sent only once picked: an edit
-  // of anything else leaves it out, and the backend keeps the account.
-  const [instancePick, setInstancePick] = useState<string | null>(null)
-  // Read against the agent shown: a pick of another agent's account (the
-  // shown one swapped for one that can run) is that agent's default account.
-  const pendingInstance = reconcileInstancePick(agentType, instancePick)
-  const instance = instanceOf(
-    agentType,
-    pendingInstance ??
-      (automation?.agent_type === agentType ? automation.agent_instance : null)
+  // The source fixed for its runs; `null`: picked by the rules at each run.
+  const [sourcePick, setSourcePick] = useState(
+    automation?.agent_instance ?? null
   )
+  // Read against the agent shown, which may be a substitute for the saved one.
+  const source = sourceOfKind(agentType, sourcePick)
   // Mirrors the composer's plain text for live validation; the authoritative
   // value is read from the editor ref at submit (so a prefilled edit validates
   // even before the user types — defaultText applies without firing onChange).
@@ -169,11 +159,16 @@ export function AutomationEditor({
     () =>
       `automation:${automation && "id" in automation ? automation.id : randomUUID()}`
   )
-  const folderName = folders.find((f) => f.id === folderId)?.name
+  // Its limits count, also while the project isn't open in the workspace.
+  const voiceFolder = useAppWorkspaceStore((s) =>
+    folderId === null ? undefined : s.getFolder(folderId)
+  )
+  const folderName = voiceFolder?.name
   const voice = useComposerVoice({
     editorRef,
     ownerKey: voiceOwner,
     hints: folderName ? [folderName] : [],
+    folderPath: voiceFolder?.path ?? null,
   })
   useVoiceShortcut(voice, composerBoxRef)
 
@@ -215,7 +210,9 @@ export function AutomationEditor({
     agentType,
     folderPath,
     true,
-    configValues
+    configValues,
+    [],
+    source
   )
   const booleanLabels = useBooleanOptionLabels()
   const invocations = useComposerInvocations({
@@ -313,10 +310,6 @@ export function AutomationEditor({
       const persistedAgentType = fellBackToSubstitute
         ? automation.agent_type
         : agentType
-      const sendInstance =
-        pendingInstance !== null &&
-        !fellBackToSubstitute &&
-        instanceOf(persistedAgentType, pendingInstance) === pendingInstance
       const label_snapshot = {
         agent_label: getAgentLabel(agentType) ?? agentType,
         ...(folderName ? { folder_label: folderName } : {}),
@@ -335,7 +328,7 @@ export function AutomationEditor({
         cron: trigger === "schedule" ? cron.trim() : null,
         timezone,
         agent_type: persistedAgentType,
-        ...(sendInstance ? { agent_instance: pendingInstance } : {}),
+        agent_instance: sourceOfKind(persistedAgentType, sourcePick),
         root_folder_id: folderId,
         isolation: enqueue ? "worktree_per_run" : isolation,
         branch:
@@ -405,8 +398,7 @@ export function AutomationEditor({
             // Switching agents changes the option universe — reset overrides.
             userChoseAgentRef.current = true
             setAgentType(a)
-            // Another agent starts on its default account.
-            if (a !== agentType) setInstancePick(a)
+            if (a !== agentType) setSourcePick(null)
             setModeId(null)
             setConfigValues({})
           }}
@@ -414,12 +406,12 @@ export function AutomationEditor({
           // must NOT be treated as a user choice that wipes the saved config.
           onFallback={setAgentType}
         />
-        <AgentInstanceSelect
+        <SourceSelect
           kind={agentType}
-          value={instance}
+          value={source}
           onChange={(next) => {
-            // An account of the substitute shown picks that agent, as the
-            // agent list would have.
+            // A source of the substitute shown picks that agent, as the agent
+            // list would have.
             if (
               !userChoseAgentRef.current &&
               automation &&
@@ -429,7 +421,7 @@ export function AutomationEditor({
               setModeId(null)
               setConfigValues({})
             }
-            setInstancePick(next)
+            setSourcePick(next)
           }}
           className="w-auto max-w-56"
         />

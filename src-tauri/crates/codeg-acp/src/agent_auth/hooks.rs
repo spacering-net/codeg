@@ -19,6 +19,15 @@ pub trait ReadinessRefresh: Send + Sync {
     async fn refresh(&self, instance: &AgentInstanceId) -> AuthState;
 }
 
+/// The kinds' sources as the sign-in service reaches them.
+#[async_trait]
+pub trait SignedIn: Send + Sync {
+    /// `instance` has its login: one that was added for it is a source like
+    /// any other from here on, and one in the kind's own folder makes those
+    /// settings one.
+    async fn signed_in(&self, instance: &AgentInstanceId) -> Result<(), String>;
+}
+
 /// The live agent processes as the sign-in service reaches them.
 pub trait CredentialsChanged: Send + Sync {
     /// The credential behind `binding` changed (a sign-in succeeded). Every

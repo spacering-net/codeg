@@ -1,40 +1,37 @@
-//! Codex's model list, from the settings page's side: every user change to
+//! Codex's model lists, from the settings page's side: every user change to
 //! codex's files funnels through [`commit_user_change_at`], and the commands
-//! here fetch, refresh and describe the provider list.
+//! here fetch, refresh and describe a provider's list.
 //!
-//! A user's change takes the intent, the endpoint and the key from whoever
-//! owns them right now — the bound model provider's row, or the Codex panel
-//! (the sidecar, auth.json) — and re-reads that owner under the `CODEX_HOME`
-//! lock before it commits, so a bind or a provider edit that landed while it
-//! was fetching sends it round once more instead of being overwritten.
-//!
-//! Whether the home is the base of a live Codex shadow group comes from the
-//! accounts ([`shadow_group_base`]): there the save writes neither the bound
-//! provider's endpoint nor its key (`codex_catalog_commit`'s module docs).
+//! The page edits two kinds of list. That of the CLI's own settings is in
+//! `CODEX_HOME`, with the address and the key codex itself uses. That of a
+//! provider source is on the source, with the address and the key of its model
+//! provider (`acp::codex_source_catalog`): the commands take its id as
+//! `source`, and touch no file of codex's.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::AgentInstanceId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::acp::codex_catalog_commit::{
-    self as commit, AuthInput, Binding, CatalogError, CatalogMeta, CommitError, CommitOutcome,
-    CurrentIntent, FetchPolicy, Origin, PrepareInput, Published, ReleaseModel, TomlEdit, TomlInput,
+    self as commit, CatalogError, CatalogMeta, CommitError, CommitOutcome, FetchPolicy, FileEdits,
+    Origin, PrepareInput, Published,
 };
-use crate::acp::codex_catalog_refresh as refresh;
+use crate::acp::codex_catalog_refresh::{self as refresh, RefreshOutcome};
 use crate::acp::codex_endpoint_catalog::{
     self as endpoint, CatalogCounts, CatalogDiff, EndpointCache, EndpointRequest, EndpointSnapshot,
     SynthTemplate,
 };
-use crate::acp::codex_model_catalog::{self as catalog, CatalogFormat, CodexCatalogIntent};
+use crate::acp::codex_model_catalog::{CatalogFormat, CodexCatalogIntent, CodexModelConfig};
 use crate::acp::codex_runtime::{self, JudgeError};
+use crate::acp::codex_source_catalog as source_catalog;
 use crate::acp::error::AcpError;
 use crate::acp::types::CodexSandboxStructuredConfig;
 use crate::app_error::AppCommandError;
-use crate::agents::history_group;
-use crate::db::service::{agent_instance_service, agent_setting_service, model_provider_service};
+use crate::db::service::model_provider_service;
 use crate::db::AppDatabase;
 use crate::models::AgentType;
 use crate::web::event_bridge::EventEmitter;
@@ -55,62 +52,11 @@ pub fn to_acp_error(e: CatalogError) -> AcpError {
 
 // ─── A user's change ────────────────────────────────────────────────────
 
-/// Who decides codex's model list, endpoint and key right now.
-#[derive(Debug, Clone, PartialEq)]
-enum Owner {
-    /// The Codex panel: the sidecar's intent, auth.json's key.
-    Panel,
-    /// A model provider bound to Codex: its row.
-    Provider {
-        id: i32,
-        api_url: String,
-        api_key: String,
-        model: Option<String>,
-    },
-}
-
-async fn current_owner(db: &AppDatabase) -> Result<Owner, CatalogError> {
-    let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Codex)
-        .await
-        .map_err(db_error)?;
-    let Some(setting) = setting.filter(|s| s.model_provider_id.is_some()) else {
-        return Ok(Owner::Panel);
-    };
-    let id = setting.model_provider_id.unwrap_or_default();
-    let provider = model_provider_service::get_by_id(&db.conn, id)
-        .await
-        .map_err(db_error)?
-        .ok_or_else(|| {
-            err(
-                "provider_not_found",
-                format!("model provider not found: {id}"),
-            )
-            .with_param("id", id.to_string())
-        })?;
-    // Codex talks the provider's Responses endpoint; its model list is the
-    // binding's own.
-    let binding =
-        crate::acp::provider_binding::ResolvedBinding::of(AgentType::Codex, &setting, &provider)
-            .ok_or_else(|| {
-                err(
-                    "provider_endpoint_missing",
-                    format!("model provider {id} has no OpenAI Responses endpoint"),
-                )
-                .with_param("id", id.to_string())
-            })?;
-    Ok(Owner::Provider {
-        id,
-        api_url: binding.base_url,
-        api_key: binding.api_key,
-        model: binding.model,
-    })
-}
-
-/// What a user's save, bind, provider edit or refresh asks for.
+/// What a user's save or refresh of the Codex panel asks for.
 #[derive(Debug, Clone)]
 pub struct CodexUserChange {
     /// The panel's model list intent (`Some("")` clears it); `None` keeps the
-    /// published one. A bound provider's own list wins over it.
+    /// published one.
     pub panel_intent: Option<String>,
     /// config.toml as submitted (raw editor, panel draft); `None` starts from
     /// disk.
@@ -125,8 +71,7 @@ pub struct CodexUserChange {
 }
 
 impl CodexUserChange {
-    /// The current settings as they are, applied again: a bind, a provider
-    /// edit, "Refresh now".
+    /// The current settings as they are, applied again: "Refresh now".
     pub fn reapply(fetch: FetchPolicy) -> Self {
         Self {
             panel_intent: None,
@@ -137,117 +82,23 @@ impl CodexUserChange {
             fetch,
         }
     }
-}
 
-/// A change made concrete for one owner and one published state.
-struct Resolved {
-    binding: Binding,
-    intent_raw: Option<String>,
-    toml: TomlInput,
-    auth: AuthInput,
-    release_model: ReleaseModel,
-}
-
-/// Whether the home these commands manage, the default Codex account's, is
-/// the base of a live shadow group: some Codex `share_history` account not
-/// deleted shares it (`history_group::is_codex_group_base`).
-async fn shadow_group_base(db: &AppDatabase) -> Result<bool, CatalogError> {
-    let rows = agent_instance_service::list_rows(&db.conn, Some(AgentType::Codex), true)
-        .await
-        .map_err(db_error)?;
-    Ok(history_group::is_codex_group_base(
-        &rows,
-        &codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
-    ))
-}
-
-fn resolve(
-    owner: &Owner,
-    change: &CodexUserChange,
-    published: &Published,
-    group_base: bool,
-) -> Resolved {
-    let mut edits = Vec::new();
-    if let Some(sandbox) = &change.sandbox {
-        edits.push(TomlEdit::Sandbox(sandbox.clone()));
-    }
-    let toml = |edits| TomlInput {
-        base: change.toml_base.clone(),
-        baseline: change.toml_baseline.clone(),
-        edits,
-        shadow_group_base: group_base,
-    };
-    match owner {
-        Owner::Panel => Resolved {
-            binding: Binding::Panel,
-            intent_raw: change
-                .panel_intent
-                .clone()
-                .or_else(|| published.sidecar.clone()),
-            toml: toml(edits),
-            auth: change
-                .auth_text
-                .clone()
-                .map(AuthInput::Text)
-                .unwrap_or(AuthInput::Keep),
-            release_model: ReleaseModel::Keep,
-        },
-        Owner::Provider {
-            id,
-            api_url,
-            api_key,
-            model,
-        } => {
-            edits.push(TomlEdit::ProviderEndpoint {
-                base_url: api_url.clone(),
-            });
-            let release_model = match crate::commands::acp::provider_codex_model_action(
-                AgentType::Codex,
-                model.as_deref(),
-            ) {
-                crate::commands::acp::CodexModelAction::Set(slug) => ReleaseModel::Set(slug),
-                crate::commands::acp::CodexModelAction::Clear => ReleaseModel::Clear,
-                crate::commands::acp::CodexModelAction::NoOp => ReleaseModel::Keep,
-            };
-            let auth = AuthInput::SetKey {
-                base: change.auth_text.clone(),
-                key: api_key.clone(),
-            };
-            Resolved {
-                binding: Binding::Provider(*id),
-                intent_raw: model.clone(),
-                toml: toml(edits),
-                // Endpoint and key come together or not at all: a group's
-                // base gets neither (the launch routes each member).
-                auth: if group_base {
-                    commit::auth_for_group_base(&auth)
-                } else {
-                    auth
-                },
-                release_model,
-            }
+    fn edits(&self) -> FileEdits {
+        FileEdits {
+            toml: self.toml_base.clone(),
+            toml_baseline: self.toml_baseline.clone(),
+            sandbox: self.sandbox.clone(),
+            auth: self.auth_text.clone(),
         }
     }
-}
 
-/// A bound provider's list is fetched with that provider's key. Without one,
-/// the key already in auth.json — perhaps the user's own, for another
-/// endpoint — would go to the provider's `/models` instead, so the save stops.
-fn refuse_keyless_provider_source(owner: &Owner) -> Result<(), CatalogError> {
-    let Owner::Provider { api_key, model, .. } = owner else {
-        return Ok(());
-    };
-    if api_key.trim().is_empty()
-        && catalog::parse_model_config(model.as_deref())
-            .catalog
-            .is_some()
-    {
-        return Err(err(
-            "missing_api_key",
-            "the bound model provider has no API key, so its model list cannot be fetched",
-        ));
+    /// The intent it publishes over what is there, with `config` as the
+    /// config.toml it makes.
+    fn intent(&self, published: &Published, config: &str) -> Option<String> {
+        self.panel_intent
+            .clone()
+            .or_else(|| published.settings_for(config))
     }
-    Ok(())
 }
 
 /// What a user's change published.
@@ -259,70 +110,46 @@ pub struct UserCommit {
     pub fetch_error: Option<CatalogError>,
 }
 
-/// The home the page's commands work on: the default account's.
+/// The `CODEX_HOME` of the CLI's own settings.
 async fn page_home(db: &AppDatabase) -> Result<PathBuf, CatalogError> {
     crate::commands::acp::default_codex_home(db)
         .await
         .map_err(|e| err("codex_home", e.to_string()))
 }
 
-/// Prepare and commit a user's change. A result built on something that
-/// changed before the commit (a bind, a provider edit, another codeg
-/// publishing) is prepared once more; a second miss is reported.
+/// Prepare and commit a user's change to `CODEX_HOME`. A result built on
+/// something that changed before the commit (another codeg publishing) is
+/// prepared once more; a second miss is reported.
 pub async fn commit_user_change_at(
-    db: &AppDatabase,
     home: &Path,
     cache: &EndpointCache,
     change: &CodexUserChange,
 ) -> Result<UserCommit, CatalogError> {
+    let edits = change.edits();
     let mut fetch = change.fetch;
     for _ in 0..2 {
-        let owner = current_owner(db).await?;
-        let group_base = shadow_group_base(db).await?;
-        if !group_base {
-            // A group's base fetches nothing: no endpoint is written there.
-            refuse_keyless_provider_source(&owner)?;
-        }
         let published = Published::read(home)?;
-        let plan = resolve(&owner, change, &published, group_base);
-        let config = commit::compose_toml(&plan.toml, published.config_text())?;
-        let auth = commit::compose_auth(&plan.auth, published.auth_text())?;
+        let config = edits.config_toml(published.config_text())?;
+        let auth = edits.auth_json(published.auth_text())?;
+        let intent = change.intent(&published, &config);
+        let ask = commit::ask_of(intent.as_deref(), &config, &auth)?;
         let prepared = commit::prepare(PrepareInput {
             origin: Origin::User,
-            binding: plan.binding.clone(),
-            intent_raw: plan.intent_raw.clone(),
-            toml_text: &config,
-            auth_text: &auth,
+            ask: &ask,
             published: &published,
             fetch,
             cache,
+            lists: home,
         })
         .await?;
         if prepared.fetched {
-            refresh::note_user_fetch(prepared.fetch_error.as_ref());
+            refresh::note_user_fetch(&refresh::own_list(), prepared.fetch_error.as_ref());
         }
 
         let locked = commit::lock_home(home).await?;
-        let now = resolve(
-            &current_owner(db).await?,
-            change,
-            locked.published(),
-            shadow_group_base(db).await?,
-        );
-        let current = CurrentIntent {
-            binding: now.binding.clone(),
-            intent_raw: now.intent_raw.clone(),
-        };
-        match locked
-            .commit(
-                &prepared,
-                &current,
-                &now.toml,
-                &now.auth,
-                &now.release_model,
-            )
-            .await
-        {
+        let config = edits.config_toml(locked.published().config_text())?;
+        let intent_now = change.intent(locked.published(), &config);
+        match locked.commit(&prepared, intent_now.as_deref(), &edits).await {
             Ok(outcome) => {
                 drop(locked);
                 if !prepared.warnings.is_empty() {
@@ -355,8 +182,8 @@ pub async fn commit_user_change_at(
 
 // ─── The provider list, before anything is published ────────────────────
 
-/// Where the key for a fetch comes from. The backend enforces who may use
-/// which: a bound provider's key never comes from auth.json.
+/// Where the key for a fetch comes from. A stored key never goes to the page:
+/// it names where the key is.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(
     tag = "kind",
@@ -366,13 +193,14 @@ pub async fn commit_user_change_at(
 pub enum KeySource {
     /// Typed into the dialog (a provider not saved yet).
     Inline { api_key: String },
-    /// A saved provider; a key typed into its dialog wins over the stored one.
+    /// A model provider of the list; a key typed into its dialog wins over the
+    /// stored one.
     Provider {
         provider_id: i32,
         #[serde(default)]
         api_key: Option<String>,
     },
-    /// The Codex panel's own key (auth.json), with no provider bound.
+    /// The key codex itself uses for the provider in its config.toml.
     CodexAuth,
 }
 
@@ -384,8 +212,13 @@ pub struct CodexCatalogRequestParams {
     #[serde(default)]
     pub catalog_url: Option<String>,
     pub key_source: KeySource,
-    /// The panel's config.toml draft, for the provider table's
-    /// `query_params` and `http_headers`; the file on disk when absent.
+    /// The source whose list this is; absent for one still being added, and
+    /// for the CLI's own settings.
+    #[serde(default)]
+    pub source: Option<AgentInstanceId>,
+    /// `CodexAuth` only: the panel's config.toml draft, for the provider
+    /// entry's key, `query_params` and `http_headers`; the file on disk when
+    /// absent.
     #[serde(default)]
     pub config_toml: Option<String>,
     /// Only a list in this shape counts, when given.
@@ -393,20 +226,70 @@ pub struct CodexCatalogRequestParams {
     pub format: Option<CatalogFormat>,
 }
 
-async fn draft_request(
-    db: &AppDatabase,
-    published: &Published,
+/// What the page's requests work on.
+struct PageCx<'a> {
+    db: &'a AppDatabase,
+    /// The `CODEX_HOME` of the CLI's own settings.
+    home: &'a Path,
+    data_dir: &'a Path,
+    cache: &'a EndpointCache,
+}
+
+/// A request the page has in mind, and what there is for it already.
+struct Draft {
+    request: EndpointRequest,
+    published: Published,
+    /// The ids picked so far, of an OpenAI list.
+    selected: Vec<String>,
+    /// The home whose request counter and cached answers it goes by.
+    lists: PathBuf,
+}
+
+fn selected_of(settings: Option<CodexModelConfig>) -> Vec<String> {
+    settings
+        .and_then(|settings| settings.catalog)
+        .map(|source| source.selected)
+        .unwrap_or_default()
+}
+
+async fn draft_of(
+    cx: &PageCx<'_>,
     params: &CodexCatalogRequestParams,
-) -> Result<EndpointRequest, CatalogError> {
-    let key = match &params.key_source {
-        KeySource::Inline { api_key } => api_key.clone(),
+) -> Result<Draft, CatalogError> {
+    let (base_url, catalog_url) = (params.base_url.as_str(), params.catalog_url.as_deref());
+    let request = match &params.key_source {
+        KeySource::CodexAuth => {
+            let published = Published::read(cx.home)?;
+            let toml_text = params
+                .config_toml
+                .as_deref()
+                .unwrap_or_else(|| published.config_text());
+            let parts = commit::codeg_provider_parts(toml_text).unwrap_or_default();
+            let key = commit::codeg_provider_key(toml_text, published.auth_text());
+            let request = EndpointRequest::new(
+                base_url,
+                catalog_url,
+                &parts.query_params,
+                &parts.headers,
+                &key.unwrap_or_default(),
+            )?;
+            return Ok(Draft {
+                request,
+                selected: selected_of(published.intent()),
+                published,
+                lists: cx.home.to_path_buf(),
+            });
+        }
+        KeySource::Inline { api_key } => {
+            EndpointRequest::new(base_url, catalog_url, &[], &[], api_key)?
+        }
         KeySource::Provider {
             provider_id,
             api_key,
-        } => match api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
-            Some(typed) => typed.to_string(),
+        } => match api_key.as_deref().filter(|key| !key.trim().is_empty()) {
+            Some(typed) => EndpointRequest::new(base_url, catalog_url, &[], &[], typed)?,
             None => {
-                model_provider_service::get_by_id(&db.conn, *provider_id)
+                let provider = model_provider_service::get_by_id(&cx.db.conn, *provider_id)
                     .await
                     .map_err(db_error)?
                     .ok_or_else(|| {
@@ -414,32 +297,24 @@ async fn draft_request(
                             "provider_not_found",
                             format!("model provider not found: {provider_id}"),
                         )
-                    })?
-                    .api_key
+                    })?;
+                source_catalog::request_to(&provider, base_url, catalog_url)?
             }
         },
-        KeySource::CodexAuth => {
-            if current_owner(db).await? != Owner::Panel {
-                return Err(err(
-                    "key_source_not_allowed",
-                    "a bound provider's list is fetched with the provider's own key",
-                ));
-            }
-            commit::auth_api_key(published.auth_text()).unwrap_or_default()
-        }
     };
-    let toml_text = params
-        .config_toml
-        .as_deref()
-        .unwrap_or_else(|| published.config_text());
-    let parts = commit::codeg_provider_parts(toml_text).unwrap_or_default();
-    EndpointRequest::new(
-        &params.base_url,
-        params.catalog_url.as_deref(),
-        &parts.query_params,
-        &parts.headers,
-        &key,
-    )
+    let (published, settings) = match &params.source {
+        Some(id) => (
+            Published::read_source(&source_catalog::folder(cx.data_dir, id))?,
+            source_catalog::settings(cx.db, id).await?,
+        ),
+        None => (Published::default(), None),
+    };
+    Ok(Draft {
+        request,
+        published,
+        selected: selected_of(settings),
+        lists: source_catalog::root(cx.data_dir),
+    })
 }
 
 /// One OpenAI-list id, with the template codeg would build it from.
@@ -542,33 +417,37 @@ fn view_of(
 #[codeg_macros::boxed_async]
 pub async fn codex_fetch_endpoint_catalog_core(
     db: &AppDatabase,
+    data_dir: &Path,
     params: CodexCatalogRequestParams,
 ) -> Result<CodexEndpointCatalogView, AppCommandError> {
     let home = page_home(db).await?;
-    Ok(fetch_at(db, &home, &EndpointCache::default(), &params).await?)
+    let cx = PageCx {
+        db,
+        home: &home,
+        data_dir,
+        cache: &EndpointCache::default(),
+    };
+    Ok(fetch_at(&cx, &params).await?)
 }
 
-pub async fn fetch_at(
-    db: &AppDatabase,
-    home: &Path,
-    cache: &EndpointCache,
+async fn fetch_at(
+    cx: &PageCx<'_>,
     params: &CodexCatalogRequestParams,
 ) -> Result<CodexEndpointCatalogView, CatalogError> {
-    let published = Published::read(home)?;
-    let request = draft_request(db, &published, params).await?;
+    let Draft {
+        request,
+        published,
+        selected,
+        lists,
+    } = draft_of(cx, params).await?;
     let runtime = codex_runtime::current().await;
-    let seq = commit::lock::take_seq(home).await?;
+    let seq = commit::lock::take_seq(&lists).await?;
     let outcome = endpoint::fetch(&request, &runtime.version).await?;
     let previous_last_seen = published
         .upstream
         .as_ref()
         .filter(|u| u.url == request.url())
         .map(|u| u.last_seen.clone())
-        .unwrap_or_default();
-    let selected = published
-        .intent()
-        .and_then(|i| i.catalog)
-        .map(|c| c.selected)
         .unwrap_or_default();
     let mut snapshot = endpoint::snapshot_of(
         &request,
@@ -595,7 +474,7 @@ pub async fn fetch_at(
             warnings.push("no_usable_models".to_string());
         }
     }
-    if let Err(e) = cache.store(home, &mut snapshot) {
+    if let Err(e) = cx.cache.store(&lists, &mut snapshot) {
         tracing::warn!(target: "codeg_lib::commands::codex_catalog", "[codex-catalog] could not cache the provider list: {e}");
     }
     let officials = commit::officials_for(&runtime).await;
@@ -622,21 +501,29 @@ impl CatalogLookup {
 }
 
 /// The published provider list, when it answers the page's request.
+#[codeg_macros::boxed_async]
 pub async fn codex_endpoint_catalog_published_core(
     db: &AppDatabase,
+    data_dir: &Path,
     params: CodexCatalogRequestParams,
 ) -> Result<CatalogLookup, AppCommandError> {
     let home = page_home(db).await?;
-    Ok(published_at(db, &home, &params).await?)
+    let cx = PageCx {
+        db,
+        home: &home,
+        data_dir,
+        cache: &EndpointCache::default(),
+    };
+    Ok(published_at(&cx, &params).await?)
 }
 
-pub async fn published_at(
-    db: &AppDatabase,
-    home: &Path,
+async fn published_at(
+    cx: &PageCx<'_>,
     params: &CodexCatalogRequestParams,
 ) -> Result<CatalogLookup, CatalogError> {
-    let published = Published::read(home)?;
-    let request = draft_request(db, &published, params).await?;
+    let Draft {
+        request, published, ..
+    } = draft_of(cx, params).await?;
     if published.upstream.is_none() {
         return Ok(CatalogLookup::mismatch("none"));
     }
@@ -655,24 +542,32 @@ pub async fn published_at(
 
 /// The cached answer to exactly the page's request, under the codex that
 /// would run. Never fetches.
+#[codeg_macros::boxed_async]
 pub async fn codex_endpoint_catalog_cached_core(
     db: &AppDatabase,
+    data_dir: &Path,
     params: CodexCatalogRequestParams,
 ) -> Result<CatalogLookup, AppCommandError> {
     let home = page_home(db).await?;
-    Ok(cached_at(db, &home, &EndpointCache::default(), &params).await?)
+    let cx = PageCx {
+        db,
+        home: &home,
+        data_dir,
+        cache: &EndpointCache::default(),
+    };
+    Ok(cached_at(&cx, &params).await?)
 }
 
-pub async fn cached_at(
-    db: &AppDatabase,
-    home: &Path,
-    cache: &EndpointCache,
+async fn cached_at(
+    cx: &PageCx<'_>,
     params: &CodexCatalogRequestParams,
 ) -> Result<CatalogLookup, CatalogError> {
-    let published = Published::read(home)?;
-    let request = draft_request(db, &published, params).await?;
+    let Draft { request, lists, .. } = draft_of(cx, params).await?;
     let runtime = codex_runtime::current().await;
-    let Some(hit) = cache.exact(home, &request, &runtime.version, params.format) else {
+    let hit = cx
+        .cache
+        .exact(&lists, &request, &runtime.version, params.format);
+    let Some(hit) = hit else {
         return Ok(CatalogLookup::mismatch("none"));
     };
     let officials = commit::officials_for(&runtime).await;
@@ -737,22 +632,19 @@ pub struct RuntimeView {
     pub confirmed: bool,
 }
 
-/// The configuration published under codeg's `CODEX_HOME`, for the status
-/// line.
+/// What is published of a list — that of the CLI's own settings, or of a
+/// source — for the status line.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexCatalogStatus {
     pub meta: Option<CatalogMeta>,
-    /// The published intent's provider source, when it has one.
+    /// The provider list the settings take their models from, when they do.
     pub source: Option<CodexCatalogIntent>,
-    /// config.toml points codex at codeg's catalog file.
+    /// codex is pointed at codeg's catalog file.
     pub publishes_catalog: bool,
     pub refresh: refresh::RefreshStatus,
     /// The age limit, in hours; `None` when that trigger is off.
     pub refresh_hours: Option<f64>,
-    /// The database (a bound provider) says something the published
-    /// configuration does not, yet: "Apply" or "Refresh now" publishes it.
-    pub pending_local_changes: bool,
     /// The active provider has a `model_catalog_url` the user wrote.
     pub catalog_url_hint: bool,
     /// The active provider when it is not codeg's (the user's config.toml
@@ -778,84 +670,47 @@ fn active_provider(toml_text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The active provider's `base_url`.
-fn active_base_url(toml_text: &str) -> Option<String> {
-    let value = toml_text.parse::<toml::Table>().ok()?;
-    let active = value.get("model_provider")?.as_str()?.trim().to_string();
-    value
-        .get("model_providers")?
-        .get(&active)?
-        .get("base_url")?
-        .as_str()
-        .map(|s| s.trim().to_string())
-}
-
-/// Whether the published configuration lags behind the bound provider's
-/// row (config-sync changed it, or applying it failed). A shadow group's
-/// base holds no endpoint or key of the provider's, so those never lag there.
-fn lags_behind(owner: &Owner, published: &Published, group_base: bool) -> bool {
-    let Owner::Provider {
-        id, api_key, model, ..
-    } = owner
-    else {
-        return false;
-    };
-    let plan = resolve(
-        owner,
-        &CodexUserChange::reapply(FetchPolicy::Never),
-        published,
-        group_base,
-    );
-    let (Ok(config), Ok(auth)) = (
-        commit::compose_toml(&plan.toml, published.config_text()),
-        commit::compose_auth(&plan.auth, published.auth_text()),
-    ) else {
-        return true;
-    };
-    let endpoint_moved = active_base_url(published.config_text()) != active_base_url(&config);
-    let key_moved = !group_base
-        && !api_key.trim().is_empty()
-        && commit::auth_api_key(published.auth_text()).as_deref() != Some(api_key.trim());
-    let mut intent = catalog::parse_model_config(model.as_deref());
-    if intent.catalog.is_some() && commit::codeg_provider_parts(&config).is_none() {
-        intent.catalog = None;
-    }
-    let intent_moved = match &published.meta {
-        Some(meta) => {
-            meta.binding() != Binding::Provider(*id)
-                || meta.intent_hash != commit::intent_hash(&intent)
-                || (intent.catalog.is_some()
-                    && commit::request_for(&intent, &config, &auth)
-                        .ok()
-                        .flatten()
-                        .map(|r| r.fingerprint())
-                        != meta.request_fingerprint)
-        }
-        None => {
-            intent.catalog.is_some()
-                || !intent.customs.is_empty()
-                || !intent.excluded_officials.is_empty()
-        }
-    };
-    endpoint_moved || key_moved || intent_moved
+/// The id of the list the page names: a source's, or that of the CLI's own
+/// settings.
+fn list_of(source: Option<AgentInstanceId>) -> AgentInstanceId {
+    source.unwrap_or_else(refresh::own_list)
 }
 
 #[codeg_macros::boxed_async]
 pub async fn codex_endpoint_catalog_status_core(
     db: &AppDatabase,
+    data_dir: &Path,
+    source: Option<AgentInstanceId>,
 ) -> Result<CodexCatalogStatus, AppCommandError> {
-    let home = page_home(db).await?;
-    Ok(status_at(db, &home).await?)
+    Ok(status_of(db, data_dir, &list_of(source)).await?)
 }
 
-pub async fn status_at(
+async fn status_of(
     db: &AppDatabase,
-    home: &Path,
+    data_dir: &Path,
+    list: &AgentInstanceId,
 ) -> Result<CodexCatalogStatus, CatalogError> {
+    if list.is_default() {
+        return own_status_at(&page_home(db).await?).await;
+    }
+    let published = Published::read_source(&source_catalog::folder(data_dir, list))?;
+    let settings = source_catalog::settings(db, list).await?;
+    Ok(describe(list, &published, settings).await)
+}
+
+async fn own_status_at(home: &Path) -> Result<CodexCatalogStatus, CatalogError> {
     let published = Published::read(home)?;
-    let owner = current_owner(db).await?;
+    let settings = published.intent();
+    Ok(describe(&refresh::own_list(), &published, settings).await)
+}
+
+async fn describe(
+    list: &AgentInstanceId,
+    published: &Published,
+    settings: Option<CodexModelConfig>,
+) -> CodexCatalogStatus {
     let runtime = codex_runtime::current().await;
-    let source = published.intent().and_then(|i| i.catalog);
+    let source = settings.and_then(|settings| settings.catalog);
     let config = published.config_text();
     let foreign_provider = active_provider(config).filter(|p| p != commit::CODEG_PROVIDER);
     let (missing_selected, new_ids) = match (&source, &published.upstream) {
@@ -880,14 +735,13 @@ pub async fn status_at(
         }
         _ => (Vec::new(), Vec::new()),
     };
-    Ok(CodexCatalogStatus {
-        pending_local_changes: lags_behind(&owner, &published, shadow_group_base(db).await?),
+    CodexCatalogStatus {
         publishes_catalog: published.references_codeg_catalog(),
         catalog_url_hint: commit::active_provider_has_catalog_url(config),
         foreign_provider,
         meta: published.meta.clone(),
         source,
-        refresh: refresh::status(),
+        refresh: refresh::status(list),
         refresh_hours: refresh::refresh_ttl().map(|d| d.num_minutes() as f64 / 60.0),
         missing_selected,
         new_ids,
@@ -896,34 +750,67 @@ pub async fn status_at(
             confirmed: runtime.confirmed,
         },
         fetch_error: None,
-    })
+    }
 }
 
-/// "Refresh now" (and "Apply"): fetch the provider list whatever its age and
-/// publish what the current settings make of it.
+/// "Refresh now": fetch the provider list whatever its age and publish what
+/// the current settings make of it.
 #[codeg_macros::boxed_async]
 pub async fn codex_refresh_endpoint_catalog_core(
     db: &AppDatabase,
+    data_dir: &Path,
     emitter: &EventEmitter,
+    source: Option<AgentInstanceId>,
 ) -> Result<CodexCatalogStatus, AppCommandError> {
-    let home = page_home(db).await?;
-    let done = commit_user_change_at(
-        db,
-        &home,
-        &EndpointCache::default(),
-        &CodexUserChange::reapply(FetchPolicy::Force),
-    )
-    .await?;
-    if !done.outcome.changed.is_empty() {
-        crate::commands::acp::emit_acp_agents_updated(
-            emitter,
-            "config_updated",
-            Some(AgentType::Codex),
-        );
-    }
-    let mut status = status_at(db, &home).await?;
-    status.fetch_error = done.fetch_error;
+    let list = list_of(source);
+    let cache = EndpointCache::default();
+    let fetch_error = if list.is_default() {
+        let change = CodexUserChange::reapply(FetchPolicy::Force);
+        let done = commit_user_change_at(&page_home(db).await?, &cache, &change).await?;
+        if !done.outcome.changed.is_empty() {
+            crate::commands::acp::emit_acp_agents_updated(
+                emitter,
+                "config_updated",
+                Some(AgentType::Codex),
+            );
+        }
+        done.fetch_error
+    } else {
+        refresh_source_at(db, data_dir, &cache, emitter, &list).await?
+    };
+    let mut status = status_of(db, data_dir, &list).await?;
+    status.fetch_error = fetch_error;
     Ok(status)
+}
+
+/// "Refresh now" of a source's list. Returns why its endpoint could not be
+/// asked, when what is published stayed or a stand-in went out.
+async fn refresh_source_at(
+    db: &AppDatabase,
+    data_dir: &Path,
+    cache: &EndpointCache,
+    emitter: &EventEmitter,
+    id: &AgentInstanceId,
+) -> Result<Option<CatalogError>, CatalogError> {
+    let force = FetchPolicy::Force;
+    let result = source_catalog::refresh(db, data_dir, id, Origin::User, force, cache).await;
+    let error = match &result {
+        Ok(report) => report.fetch_error.clone(),
+        Err(e) => Some(e.clone()),
+    };
+    refresh::note_user_fetch(id, error.as_ref());
+    match result?.outcome {
+        RefreshOutcome::Published(_) => crate::sources::announce(emitter, AgentType::Codex),
+        RefreshOutcome::Dropped(_) => {
+            return Err(err(
+                "config_changed",
+                "the settings of this source changed while refreshing; try again",
+            ))
+        }
+        RefreshOutcome::Unchanged | RefreshOutcome::Skipped(_) => {}
+    }
+    refresh::kick(refresh::Kick::Published);
+    Ok(error)
 }
 
 // ─── Tauri commands ─────────────────────────────────────────────────────
@@ -938,12 +825,22 @@ pub async fn codex_catalog_plan_preview(
 }
 
 #[cfg(feature = "tauri-runtime")]
+fn data_dir_of(app: &tauri::AppHandle) -> PathBuf {
+    use tauri::Manager;
+    app.path()
+        .app_data_dir()
+        .map(|p| crate::paths::resolve_effective_data_dir(&p))
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+#[cfg(feature = "tauri-runtime")]
 #[tauri::command]
 pub async fn codex_fetch_endpoint_catalog(
     params: CodexCatalogRequestParams,
     db: tauri::State<'_, AppDatabase>,
+    app: tauri::AppHandle,
 ) -> Result<CodexEndpointCatalogView, AppCommandError> {
-    codex_fetch_endpoint_catalog_core(&db, params).await
+    codex_fetch_endpoint_catalog_core(&db, &data_dir_of(&app), params).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -951,8 +848,9 @@ pub async fn codex_fetch_endpoint_catalog(
 pub async fn codex_endpoint_catalog_published(
     params: CodexCatalogRequestParams,
     db: tauri::State<'_, AppDatabase>,
+    app: tauri::AppHandle,
 ) -> Result<CatalogLookup, AppCommandError> {
-    codex_endpoint_catalog_published_core(&db, params).await
+    codex_endpoint_catalog_published_core(&db, &data_dir_of(&app), params).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -960,26 +858,30 @@ pub async fn codex_endpoint_catalog_published(
 pub async fn codex_endpoint_catalog_cached(
     params: CodexCatalogRequestParams,
     db: tauri::State<'_, AppDatabase>,
+    app: tauri::AppHandle,
 ) -> Result<CatalogLookup, AppCommandError> {
-    codex_endpoint_catalog_cached_core(&db, params).await
+    codex_endpoint_catalog_cached_core(&db, &data_dir_of(&app), params).await
 }
 
 #[cfg(feature = "tauri-runtime")]
 #[tauri::command]
 pub async fn codex_endpoint_catalog_status(
+    source: Option<AgentInstanceId>,
     db: tauri::State<'_, AppDatabase>,
+    app: tauri::AppHandle,
 ) -> Result<CodexCatalogStatus, AppCommandError> {
-    codex_endpoint_catalog_status_core(&db).await
+    codex_endpoint_catalog_status_core(&db, &data_dir_of(&app), source).await
 }
 
 #[cfg(feature = "tauri-runtime")]
 #[tauri::command]
 pub async fn codex_refresh_endpoint_catalog(
+    source: Option<AgentInstanceId>,
     db: tauri::State<'_, AppDatabase>,
     app: tauri::AppHandle,
 ) -> Result<CodexCatalogStatus, AppCommandError> {
     let emitter = EventEmitter::from_app(&app);
-    codex_refresh_endpoint_catalog_core(&db, &emitter).await
+    codex_refresh_endpoint_catalog_core(&db, &data_dir_of(&app), &emitter, source).await
 }
 
 #[cfg(test)]

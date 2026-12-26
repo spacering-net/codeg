@@ -606,7 +606,7 @@ pub fn repair(
 }
 
 /// `<path><mark><time>` beside `path`, made unique.
-fn aside_path(path: &Path, mark: &str) -> PathBuf {
+pub(super) fn aside_path(path: &Path, mark: &str) -> PathBuf {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -816,7 +816,7 @@ fn create_file_link(_target: &Path, _link: &Path) -> io::Result<()> {
 
 /// Remove the link at `path` itself, never what it leads to. On Windows a
 /// directory symlink is removed as a directory.
-fn remove_link(path: &Path) -> io::Result<()> {
+pub(super) fn remove_link(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::FileTypeExt;
@@ -828,13 +828,13 @@ fn remove_link(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn make_private(dir: &Path) -> io::Result<()> {
+pub(super) fn make_private(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
 }
 
 #[cfg(not(unix))]
-fn make_private(_dir: &Path) -> io::Result<()> {
+pub(super) fn make_private(_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 

@@ -522,6 +522,17 @@ describe("TaskCard live note", () => {
     ).toBeTruthy()
   })
 
+  it("says it for a start that waits, instead of a planned time", () => {
+    const until = "2026-08-01T03:00:00Z"
+    renderCard(
+      task({ status: "todo", scheduled_at: until, limit_wait: { until } })
+    )
+    expect(
+      screen.getByText(/^Waiting for the usage limit, continues/)
+    ).toBeTruthy()
+    expect(screen.queryByTitle(/^Scheduled to start/)).toBeNull()
+  })
+
   it("shows this generation's milestone once the compaction is over", () => {
     renderCard(
       task({

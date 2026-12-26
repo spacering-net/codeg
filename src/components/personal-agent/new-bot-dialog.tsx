@@ -19,7 +19,7 @@
 import { useMemo, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 
-import { AgentInstanceSelect } from "@/components/agents/instance-picker"
+import { SourceSelect } from "@/components/agents/source-picker"
 import { AgentSelect } from "@/components/settings/agent-options-editor"
 import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import { Button } from "@/components/ui/button"
@@ -256,10 +256,10 @@ function NewBotBody({
                 )}
                 disabled={busy}
               />
-              <AgentInstanceSelect
+              <SourceSelect
                 kind={work.agentType}
-                value={work.instance}
-                onChange={work.pickInstance}
+                value={work.source}
+                onChange={work.pickSource}
                 disabled={busy}
               />
               {work.options ? (

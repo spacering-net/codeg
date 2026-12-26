@@ -2,13 +2,10 @@
 
 import { parse as parseTomlDocument } from "smol-toml"
 import type { CodexModelConfig } from "@/lib/types"
-import { toErrorMessage } from "@/lib/app-error"
 
-import { acpText } from "./common"
-import { pickFirstString } from "./config-json"
+import { parseConfigJsonText } from "./config-json"
 import {
   parseTomlStringAssignment,
-  parseTomlAssignmentKey,
   parseTomlNamedBooleanAssignment,
   parseTomlBooleanAssignment,
   isTomlSectionHeader,
@@ -24,7 +21,6 @@ import {
 interface CodexTomlImportantValues {
   model: string
   modelProvider: string
-  providerNames: string[]
   providerBaseUrls: Record<string, string>
   providerSupportsWebsockets: Record<string, boolean>
   featureDefaultModeRequestUserInput: boolean
@@ -32,26 +28,15 @@ interface CodexTomlImportantValues {
 }
 
 interface CodexImportantValues {
-  apiBaseUrl: string
-  apiKey: string | null
   model: string
+  apiBaseUrl: string
   modelProvider: string
-  providerOptions: string[]
   supportsWebsockets: boolean
   defaultModeRequestUserInput: boolean
   suppressUnstableFeaturesWarning: boolean
 }
 
-export const CODEX_DEFAULT_MODEL_PROVIDER = "codeg"
-
-/** `text` with root `model` as `baseline` has it; untouched when the two
- *  already agree, so formatting and comments stay. */
-export function withRootModelOf(text: string, baseline: string): string {
-  const loaded = extractCodexTomlImportantValues(baseline).model
-  return extractCodexTomlImportantValues(text).model === loaded
-    ? text
-    : updateTomlRootStringKey(text, "model", loaded)
-}
+const CODEX_DEFAULT_MODEL_PROVIDER = "codeg"
 
 /** Whether codeg publishes a catalog for this list, and so owns
  *  `model_catalog_json` and root `model` in config.toml. */
@@ -81,30 +66,57 @@ const CODEX_BUILT_IN_PROVIDER_IDS: ReadonlySet<string> = new Set([
   "lmstudio",
 ])
 
+/** What Codex runs on with its own settings. */
+interface CodexRoute {
+  /** The provider config.toml describes; `null`: one Codex brings itself. */
+  provider: string | null
+  /** It is used with a key (or needs none), not with a ChatGPT sign-in. */
+  byKey: boolean
+}
+
 /**
- * Whether the panel's WebSocket switch means anything for this auth mode and
- * active provider.
+ * Worked out in Codex's order: a provider of config.toml brings its own key,
+ * or asks for what auth.json has; Codex's own providers use auth.json.
  *
- * Since codex 0.116.0 the Responses-over-WebSocket transport is decided by the
- * active provider's `supports_websockets` alone (the `responses_websockets*`
- * feature flags are `Stage::Removed` no-ops). The switch writes that key onto
- * `[model_providers.<active>]`, which only a configured provider reads.
- *
- * Official Subscription runs on the built-in OpenAI provider, which already
- * declares `supports_websockets: true` and cannot be overridden. Worse, the
- * write path pins `model_provider` before it writes, so the switch used to
- * move a subscription onto a `[model_providers.codeg]` with an empty
- * `base_url` — after which every turn failed with "builder error". A
- * hand-written `model_provider` naming another built-in provider is the same
- * dead end (see {@link CODEX_BUILT_IN_PROVIDER_IDS}).
+ * The WebSocket switch needs a provider of config.toml. Since codex 0.116.0
+ * the transport is decided by the active provider's `supports_websockets`
+ * alone, and only a `[model_providers.<id>]` table of the user's is asked for
+ * it: the built-in OpenAI provider already declares it and can't be changed.
  */
-export function codexWebsocketSwitchApplies(
-  authMode: CodexAuthMode,
-  activeProvider: string
-): boolean {
+export function codexRouteOf(
+  configTomlText: string,
+  authJsonText: string
+): CodexRoute {
+  const id = extractCodexTomlImportantValues(configTomlText).modelProvider
+  const read = readCodexProviderTable(configTomlText, id)
+  const table = read.status === "ok" ? read.table : null
+  if (!table || CODEX_BUILT_IN_PROVIDER_IDS.has(id.trim())) {
+    return { provider: null, byKey: keyInAuthJson(authJsonText) }
+  }
+  return {
+    provider: id.trim(),
+    byKey:
+      bringsItsKey(table) ||
+      table.requires_openai_auth !== true ||
+      keyInAuthJson(authJsonText),
+  }
+}
+
+/** Whether auth.json has a key, and Codex uses it rather than the ChatGPT
+ *  account there. */
+function keyInAuthJson(authJsonText: string): boolean {
+  const auth = parseConfigJsonText(authJsonText).config
   return (
-    authMode !== "chatgpt_subscription" &&
-    !CODEX_BUILT_IN_PROVIDER_IDS.has(activeProvider.trim())
+    auth.auth_mode !== "chatgpt" &&
+    auth.OPENAI_API_KEY !== undefined &&
+    auth.OPENAI_API_KEY !== null
+  )
+}
+
+/** The provider says itself where its key comes from. */
+function bringsItsKey(table: Record<string, unknown>): boolean {
+  return ["env_key", "experimental_bearer_token", "auth"].some(
+    (key) => table[key] !== undefined && table[key] !== ""
   )
 }
 
@@ -148,38 +160,11 @@ const CODEX_SUPPRESS_UNSTABLE_FEATURES_WARNING_KEY =
  */
 const CODEX_ACTOR_AUTHORIZATION_HEADER = "x-openai-actor-authorization"
 
-export const CODEX_AUTH_MODES = [
-  "api_key",
-  "chatgpt_subscription",
-  "model_provider",
-] as const
-export type CodexAuthMode = (typeof CODEX_AUTH_MODES)[number]
-
-function buildCodexProviderOptions(
-  activeProvider: string,
-  providerNames: string[]
-): string[] {
-  const result: string[] = []
-  const seen = new Set<string>()
-  for (const raw of [
-    activeProvider,
-    ...providerNames,
-    CODEX_DEFAULT_MODEL_PROVIDER,
-  ]) {
-    const provider = raw.trim()
-    if (!provider || seen.has(provider)) continue
-    seen.add(provider)
-    result.push(provider)
-  }
-  return result
-}
-
 function extractCodexTomlImportantValues(
   configTomlText: string
 ): CodexTomlImportantValues {
   const providerBaseUrls: Record<string, string> = {}
   const providerSupportsWebsockets: Record<string, boolean> = {}
-  const providerNames = new Set<string>()
   let model = ""
   let modelProvider = ""
   let featureDefaultModeRequestUserInput = false
@@ -208,7 +193,6 @@ function extractCodexTomlImportantValues(
       if (providerName) {
         currentProviderSection = providerName
         inFeaturesSection = false
-        providerNames.add(providerName)
       } else {
         currentProviderSection = null
         inFeaturesSection = headerName === "features"
@@ -217,21 +201,15 @@ function extractCodexTomlImportantValues(
     }
 
     const assignment = parseTomlStringAssignment(rawLine)
-    // Root table only, which is where the writers put these two. The same keys
-    // inside `[profiles.<name>]` apply to that profile alone, yet a later
-    // profile used to override the root value here. Every patch writes the
-    // model it reads back to the root, and the WebSocket switch and the API
-    // URL field write back the provider, so one edit copied the profile's
-    // values over the user's root keys.
-    if (assignment && inRootTable) {
-      if (assignment.key === "model") {
-        model = assignment.value
-        continue
-      }
-      if (assignment.key === "model_provider") {
-        modelProvider = assignment.value
-        continue
-      }
+    // Root table only: the same key inside `[profiles.<name>]` applies to that
+    // profile alone, and the WebSocket switch writes back what is read here.
+    if (inRootTable && assignment?.key === "model") {
+      model = assignment.value
+      continue
+    }
+    if (inRootTable && assignment?.key === "model_provider") {
+      modelProvider = assignment.value
+      continue
     }
 
     // Root table only — the writer only ever edits the root spelling, and
@@ -255,7 +233,6 @@ function extractCodexTomlImportantValues(
       ) {
         providerSupportsWebsockets[currentProviderSection] =
           boolAssignment.value
-        providerNames.add(currentProviderSection.trim())
         continue
       }
       if (
@@ -269,9 +246,8 @@ function extractCodexTomlImportantValues(
         /^model_providers\.([A-Za-z0-9_-]+)\.supports_websockets$/
       )
       if (dottedProviderWebsocketMatch && dottedProviderWebsocketMatch[1]) {
-        const providerName = dottedProviderWebsocketMatch[1].trim()
-        providerNames.add(providerName)
-        providerSupportsWebsockets[providerName] = boolAssignment.value
+        providerSupportsWebsockets[dottedProviderWebsocketMatch[1]] =
+          boolAssignment.value
         continue
       }
       // The dotted `features.*` spelling is ROOT-scoped on purpose. Inside
@@ -291,20 +267,12 @@ function extractCodexTomlImportantValues(
 
     if (!assignment) continue
 
-    const rawAssignmentKey = parseTomlAssignmentKey(rawLine)
-    const dottedProviderMatch = rawAssignmentKey?.match(
-      /^model_providers\.([A-Za-z0-9_-]+)\./
-    )
-    if (dottedProviderMatch && dottedProviderMatch[1]) {
-      providerNames.add(dottedProviderMatch[1].trim())
-    }
     if (
       currentProviderSection &&
       assignment.key === "base_url" &&
       assignment.value
     ) {
       providerBaseUrls[currentProviderSection] = assignment.value
-      providerNames.add(currentProviderSection.trim())
       continue
     }
     const dottedMatch = assignment.key.match(
@@ -312,23 +280,11 @@ function extractCodexTomlImportantValues(
     )
     if (dottedMatch && assignment.value) {
       providerBaseUrls[dottedMatch[1]] = assignment.value
-      providerNames.add(dottedMatch[1].trim())
     }
   }
-  if (modelProvider.trim()) {
-    providerNames.add(modelProvider.trim())
-  }
-  providerNames.add(CODEX_DEFAULT_MODEL_PROVIDER)
-  for (const providerName of Object.keys(providerBaseUrls)) {
-    if (providerName.trim()) {
-      providerNames.add(providerName.trim())
-    }
-  }
-
   return {
     model,
     modelProvider,
-    providerNames: Array.from(providerNames),
     providerBaseUrls,
     providerSupportsWebsockets,
     featureDefaultModeRequestUserInput,
@@ -336,79 +292,12 @@ function extractCodexTomlImportantValues(
   }
 }
 
-function parseCodexAuthJsonObject(authJsonText: string): {
-  authObject: Record<string, unknown> | null
-  error: string | null
-} {
-  const trimmed = authJsonText.trim()
-  if (!trimmed) return { authObject: {}, error: null }
-  try {
-    const parsed = JSON.parse(trimmed) as unknown
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {
-        authObject: null,
-        error: acpText(
-          "errors.authMustBeObject",
-          "auth.json must be a JSON object"
-        ),
-      }
-    }
-    return { authObject: parsed as Record<string, unknown>, error: null }
-  } catch (err) {
-    const message = toErrorMessage(err)
-    return {
-      authObject: null,
-      error: acpText(
-        "errors.authInvalid",
-        "auth.json format error: {message}",
-        {
-          message,
-        }
-      ),
-    }
-  }
-}
-
-export function parseCodexAuthJsonText(authJsonText: string): string | null {
-  return parseCodexAuthJsonObject(authJsonText).error
-}
-
-export function inferCodexAuthMode(authJsonText: string): CodexAuthMode {
-  const { authObject } = parseCodexAuthJsonObject(authJsonText)
-  if (authObject) {
-    // 官网订阅：auth_mode 为 chatgpt，或没有 OPENAI_API_KEY，或值为 null
-    if (
-      authObject.auth_mode === "chatgpt" ||
-      !("OPENAI_API_KEY" in authObject) ||
-      authObject.OPENAI_API_KEY === null
-    ) {
-      return "chatgpt_subscription"
-    }
-  }
-  return "api_key"
-}
-
-export function hasCodexChatgptTokens(authJsonText: string): boolean {
-  const { authObject } = parseCodexAuthJsonObject(authJsonText)
-  if (!authObject) return false
-  const tokens = authObject.tokens as Record<string, unknown> | undefined
-  if (tokens && typeof tokens === "object") {
-    return (
-      typeof tokens.access_token === "string" && tokens.access_token.length > 0
-    )
-  }
-  return false
-}
-
-/** Exported so tests can assert the reader and
- * {@link patchCodexConfigTomlText} agree on every key — the two halves are what
- * make a toggle round-trip through config.toml instead of snapping back. */
+/** What the switches read from config.toml. It agrees with
+ *  {@link patchCodexConfigTomlText} on every key, so a switch keeps the side
+ *  it was put on. */
 export function extractCodexImportantValues(
-  authJsonText: string,
   configTomlText: string
 ): CodexImportantValues {
-  const parsedAuth = parseCodexAuthJsonObject(authJsonText)
-  const authObject = parsedAuth.authObject ?? {}
   const toml = extractCodexTomlImportantValues(configTomlText)
   const hasExplicitProvider = Boolean(toml.modelProvider.trim())
   const activeProvider = hasExplicitProvider
@@ -426,69 +315,13 @@ export function extractCodexImportantValues(
   const providerSupportsWebsockets =
     toml.providerSupportsWebsockets[activeProvider] ?? false
   return {
-    apiBaseUrl: providerBaseUrl,
-    apiKey:
-      parsedAuth.error === null
-        ? (pickFirstString(authObject, [
-            "OPENAI_API_KEY",
-            "OPENAI_API_TOKEN",
-            "API_KEY",
-          ]) ?? "")
-        : null,
     model: toml.model,
+    apiBaseUrl: providerBaseUrl,
     modelProvider: activeProvider,
-    providerOptions: buildCodexProviderOptions(
-      activeProvider,
-      toml.providerNames
-    ),
     supportsWebsockets: providerSupportsWebsockets,
     defaultModeRequestUserInput: toml.featureDefaultModeRequestUserInput,
     suppressUnstableFeaturesWarning: toml.suppressUnstableFeaturesWarning,
   }
-}
-
-function patchCodexProviderBaseUrl(
-  configTomlText: string,
-  provider: string,
-  apiBaseUrl: string
-): string {
-  const trimmedProvider = provider.trim()
-  if (!trimmedProvider) return configTomlText.trim()
-
-  const nextApiBaseUrl = apiBaseUrl.trim()
-  const lines = configTomlText.split(/\r?\n/)
-  const section = findCodexProviderSectionRange(lines, trimmedProvider)
-
-  if (section) {
-    const { start: sectionStart, end: sectionEnd } = section
-    const baseUrlIndex = findTomlKeyInRange(
-      lines,
-      sectionStart + 1,
-      sectionEnd,
-      "base_url"
-    )
-    if (!nextApiBaseUrl) {
-      if (baseUrlIndex >= 0) {
-        lines.splice(baseUrlIndex, 1)
-      }
-      return lines.join("\n").trim()
-    }
-
-    const lineText = `base_url = ${JSON.stringify(nextApiBaseUrl)}`
-    if (baseUrlIndex >= 0) {
-      lines[baseUrlIndex] = lineText
-    } else {
-      lines.splice(sectionEnd, 0, lineText)
-    }
-    return lines.join("\n").trim()
-  }
-
-  if (!nextApiBaseUrl) return configTomlText.trim()
-
-  const appended = configTomlText.trimEnd()
-  const sectionText = `[model_providers.${trimmedProvider}]\nbase_url = ${JSON.stringify(nextApiBaseUrl)}`
-  if (!appended) return sectionText
-  return `${appended}\n\n${sectionText}`.trim()
 }
 
 /**
@@ -660,7 +493,8 @@ function ensureCodexProviderDefaults(
   // requires `!requires_openai_auth`, so forcing true silently disables the
   // actor-authorization path. Supply codeg's default only when the provider
   // does not already declare it — true is right for a provider *we* created
-  // (key in auth.json, no env_key), never for one the user configured.
+  // whose key is in auth.json, never for one the user configured or one that
+  // brings its key: codex would ask for a ChatGPT sign-in first.
   // Read the original text: the three patches above never touch
   // `requires_openai_auth` or `http_headers`, and the original is what the
   // user actually authored.
@@ -676,7 +510,11 @@ function ensureCodexProviderDefaults(
         providerTable,
         "requires_openai_auth"
       ))
-  if (!alreadyDeclared && !codexProviderUsesActorAuthorization(providerTable)) {
+  if (
+    !alreadyDeclared &&
+    !(providerTable && bringsItsKey(providerTable)) &&
+    !codexProviderUsesActorAuthorization(providerTable)
+  ) {
     next = patchCodexProviderField(
       next,
       CODEX_DEFAULT_MODEL_PROVIDER,
@@ -687,59 +525,13 @@ function ensureCodexProviderDefaults(
   return next
 }
 
-export function patchCodexAuthJsonText(
-  authJsonText: string,
-  patch: { apiKey?: string; authMode?: "chatgpt" | null }
-): {
-  authJsonText: string
-  recoveredFromInvalid: boolean
-} {
-  const parsed = parseCodexAuthJsonObject(authJsonText)
-  const authObject =
-    parsed.error === null && parsed.authObject ? { ...parsed.authObject } : {}
-  if (typeof patch.apiKey === "string") {
-    const apiKey = patch.apiKey.trim()
-    if (apiKey) {
-      authObject.OPENAI_API_KEY = apiKey
-      delete authObject.API_KEY
-    } else {
-      delete authObject.OPENAI_API_KEY
-      delete authObject.OPENAI_API_TOKEN
-      delete authObject.API_KEY
-    }
-  }
-  if ("authMode" in patch) {
-    if (patch.authMode === "chatgpt") {
-      authObject.auth_mode = "chatgpt"
-      authObject.OPENAI_API_KEY = null
-    } else {
-      delete authObject.auth_mode
-    }
-  }
-  return {
-    authJsonText:
-      Object.keys(authObject).length === 0
-        ? ""
-        : JSON.stringify(authObject, null, 2),
-    recoveredFromInvalid: Boolean(parsed.error),
-  }
-}
-
 /**
- * Apply the panel's structured Codex controls to a config.toml draft.
- *
- * Touches only the keys a patch names (plus the provider defaults
- * `ensureCodexProviderDefaults` supplies). It deliberately writes nothing on
- * its own initiative: the panel used to force `disable_response_storage =
- * true` and re-derive `[features].responses_websockets_v2` on every patch,
- * and current codex reads neither (the first was removed in 0.30.0, the
- * second has been a no-op since 0.116.0).
+ * Applies the Codex switches to config.toml. Touches only the keys a patch
+ * names, plus the provider defaults `ensureCodexProviderDefaults` supplies.
  */
 export function patchCodexConfigTomlText(
   configTomlText: string,
   patch: {
-    apiBaseUrl?: string
-    model?: string
     modelProvider?: string
     supportsWebsockets?: boolean
     defaultModeRequestUserInput?: boolean
@@ -756,29 +548,6 @@ export function patchCodexConfigTomlText(
       )
       nextTomlText = ensureCodexProviderDefaults(nextTomlText, modelProvider)
     }
-  }
-  if (typeof patch.model === "string") {
-    nextTomlText = updateTomlRootStringKey(nextTomlText, "model", patch.model)
-  }
-  if (typeof patch.apiBaseUrl === "string") {
-    const tomlValues = extractCodexTomlImportantValues(nextTomlText)
-    const modelProvider =
-      patch.modelProvider?.trim() ||
-      tomlValues.modelProvider.trim() ||
-      CODEX_DEFAULT_MODEL_PROVIDER
-    if (!tomlValues.modelProvider.trim() && patch.apiBaseUrl.trim()) {
-      nextTomlText = updateTomlRootStringKey(
-        nextTomlText,
-        "model_provider",
-        modelProvider
-      )
-    }
-    nextTomlText = patchCodexProviderBaseUrl(
-      nextTomlText,
-      modelProvider,
-      patch.apiBaseUrl
-    )
-    nextTomlText = ensureCodexProviderDefaults(nextTomlText, modelProvider)
   }
   if (typeof patch.supportsWebsockets === "boolean") {
     const tomlValues = extractCodexTomlImportantValues(nextTomlText)
@@ -811,14 +580,6 @@ export function patchCodexConfigTomlText(
         )
     nextTomlText = ensureCodexProviderDefaults(nextTomlText, modelProvider)
   }
-  const normalizedTomlValues = extractCodexTomlImportantValues(nextTomlText)
-  if (normalizedTomlValues.model.trim()) {
-    nextTomlText = updateTomlRootStringKey(
-      nextTomlText,
-      "model",
-      normalizedTomlValues.model
-    )
-  }
   if (typeof patch.defaultModeRequestUserInput === "boolean") {
     // Upstream default is false, so "off" removes the key instead of writing
     // `= false`, which keeps config.toml free of a flag the user never opted
@@ -838,11 +599,9 @@ export function patchCodexConfigTomlText(
  * Turn the root `suppress_unstable_features_warning` key on (`= true`) or off
  * (removed — upstream default is false).
  *
- * Deliberately NOT a {@link patchCodexConfigTomlText} option: that function
- * re-serializes the root `model` on every call, which can rewrite a model ID
- * written with escapes or an inline comment. A cosmetic switch must leave
- * every other line exactly as the user wrote it, down to whitespace and line
- * endings.
+ * Deliberately NOT a {@link patchCodexConfigTomlText} option: that one trims
+ * the text. A cosmetic switch must leave every other line exactly as the user
+ * wrote it, down to whitespace and line endings.
  */
 export function patchCodexSuppressUnstableFeaturesWarning(
   configTomlText: string,

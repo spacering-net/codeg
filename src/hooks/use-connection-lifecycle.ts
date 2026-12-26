@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
-import { accountArgument } from "@/contexts/acp/connection"
+import { sourceArgument } from "@/contexts/acp/connection"
 import { useAcpActions } from "@/contexts/acp-connections-context"
 import { useTaskContext } from "@/contexts/task-context"
 import { useConnection, type UseConnectionReturn } from "@/hooks/use-connection"
 import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
 import { notify } from "@/lib/notify"
+import { parseSourceError } from "@/lib/source-error"
 import {
   isConnectionBusy,
   type ConnectionWork,
@@ -24,6 +25,8 @@ import {
 import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { PromptRewindTarget } from "@/lib/api"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { refreshConversationSource } from "@/stores/conversation-source-store"
+import { refreshSources } from "@/stores/sources-store"
 import {
   type AgentType,
   type PromptDraft,
@@ -35,8 +38,8 @@ interface UseConnectionLifecycleOptions {
   contextKey: string
   agentType: AgentType
   /**
-   * The added account a draft starts on; `undefined` for the agent's default
-   * one. A conversation with a row always runs on the account its row names,
+   * The source picked by hand for a draft; `undefined` to have one picked by
+   * the rules. A conversation with a row always runs on the one its row names,
    * so it matters only until then.
    */
   agentInstance?: AgentInstanceId
@@ -196,7 +199,26 @@ export function shouldDisconnectOnUnmount(
 
 function isExpectedConnectError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false
+  if (parseSourceError(error)) return true
   return (error as { alerted?: unknown }).alerted === true
+}
+
+/**
+ * Whether a connect or a message was refused for what the conversation runs
+ * on. The composer says so by what the sources say, not by the error, so they
+ * are read again.
+ */
+function refusedForSource(
+  error: unknown,
+  agentType: AgentType,
+  conversationId: number | undefined
+): boolean {
+  if (!parseSourceError(error)) return false
+  void refreshSources(agentType)
+  if (conversationId !== undefined) {
+    void refreshConversationSource(conversationId)
+  }
+  return true
 }
 
 export function useConnectionLifecycle({
@@ -322,10 +344,10 @@ export function useConnectionLifecycle({
   // Auto-connect when tab becomes active and workingDir is available.
   // Depends on isActive + workingDir + agentType so that connections wait
   // for folder info to load (workingDir transitions from undefined →
-  // folder.path), and so that changing folders, agents or a draft's account
+  // folder.path), and so that changing folders, agents or a draft's source
   // on an already-connected tab triggers a reconnect. The context's connect()
   // dedups same-param calls and disconnects+reconnects when workingDir,
-  // agentType or the account differs. Status changes must NOT re-trigger this
+  // agentType or the source differs. Status changes must NOT re-trigger this
   // to avoid infinite reconnect loops on transient errors.
   useEffect(() => {
     if (!isActive) return
@@ -337,7 +359,7 @@ export function useConnectionLifecycle({
         workingDir,
         sessionIdRef.current,
         conversationIdRef.current,
-        ...accountArgument(agentInstance)
+        ...sourceArgument(agentInstance)
       )
       .then(() => {
         if (!cancelled) {
@@ -345,7 +367,12 @@ export function useConnectionLifecycle({
         }
       })
       .catch((e: unknown) => {
-        if (!cancelled) {
+        const refused = refusedForSource(
+          e,
+          agentType,
+          conversationIdRef.current
+        )
+        if (!cancelled && !refused) {
           setLastAutoConnectError({
             contextKey: contextKeyRef.current,
             agentType,
@@ -542,8 +569,9 @@ export function useConnectionLifecycle({
         workingDir,
         sessionId,
         conversationId,
-        ...accountArgument(agentInstance)
+        ...sourceArgument(agentInstance)
       ).catch((e: unknown) => {
+        refusedForSource(e, agentType, conversationId)
         if (!isExpectedConnectError(e)) {
           console.error("[ConnLifecycle] connect:", e)
         }
@@ -700,6 +728,10 @@ export function useConnectionLifecycle({
           onSendFailed?.(e)
           return
         }
+        if (refusedForSource(e, agentType, conversationIdRef.current)) {
+          onSendFailed?.(e)
+          return
+        }
         console.error("[ConnLifecycle] sendPrompt:", e)
         // The composer already cleared itself (sends are fire-and-forget), so
         // without a toast a failed send — an oversized body 413'd by the
@@ -725,7 +757,7 @@ export function useConnectionLifecycle({
         onSendFailed?.(e)
       })
     },
-    [connSetMode, sendPrompt, contextKey, touchActivity, t]
+    [agentType, connSetMode, sendPrompt, contextKey, touchActivity, t]
   )
 
   const handleCancel = useCallback(() => {

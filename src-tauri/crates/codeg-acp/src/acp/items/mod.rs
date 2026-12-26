@@ -39,8 +39,9 @@
 //! `<segment>:<kind>:<session>:<ref>` with `<ref>` = `tool:<call>`,
 //! `task:<task>`, or `live:<turn>:<n>` for what has no id of its own; a
 //! call's derived items append `:subagent` / `:delegation`, and a call id an
-//! agent uses again in a later turn gets `@<n>`. From the connection's second
-//! session on, `<session>` ends in `#<n>`. They are deterministic and unique
+//! agent uses again in a later turn gets `@<n>`, and so does the failure of a
+//! turn's later attempt. From the connection's second session, or second
+//! process, on, `<session>` ends in `#<n>`. They are deterministic and unique
 //! within the connection, not equal to history's. OpenCode's follow
 //! `item_ids::opencode`: its provisional prompt and error ids are rebound by
 //! whoever reads its store at the turn's end.
@@ -81,6 +82,7 @@ use self::calls::{Call, CallFrame, PastCall, PastTask, Task};
 use self::recent::Recent;
 use self::session::SessionFacts;
 
+pub(crate) use self::session::config_options;
 pub use self::session::MODE_OPTION_ID;
 
 /// See the module docs.
@@ -89,12 +91,15 @@ pub struct ItemMapper {
     segment: String,
     /// The agent's session id; empty until it says one.
     session: String,
-    /// How many sessions the connection has been on.
+    /// How many sessions the connection has been on, the same one in another
+    /// process counted again.
     sessions: u64,
     /// The turn whose output is being mapped.
     turn: Option<Turn>,
     /// The turn that completed last: what still arrives under its id is late.
     ended: Option<TurnId>,
+    /// The turn that goes on after a failed attempt, and its attempt by now.
+    going_on: Option<(TurnId, u32)>,
     /// How many turns began.
     turns: u64,
     /// How many `live:` ids were handed out.
@@ -192,6 +197,7 @@ impl ItemMapper {
             sessions: 0,
             turn: None,
             ended: None,
+            going_on: None,
             turns: 0,
             ordinal: 0,
             prompt: None,
@@ -524,6 +530,62 @@ impl ItemMapper {
 
     fn turn_id(&self) -> Option<TurnId> {
         self.turn.as_ref().map(|turn| turn.id.clone())
+    }
+
+    /// `turn` goes on with `attempt`: how the attempts before it failed stays
+    /// where it is told.
+    pub(crate) fn next_attempt(&mut self, turn: &TurnId, attempt: u32) {
+        self.ended = None;
+        self.going_on = Some((turn.clone(), attempt));
+        if let Some(turn) = self.turn.as_mut() {
+            turn.error = None;
+        }
+    }
+
+    /// A message of `turn` that no event tells: what Codeg has the turn go on
+    /// with.
+    pub(crate) fn message(
+        &mut self,
+        message_id: &str,
+        blocks: &[UserMessageBlock],
+        turn: Option<&TurnId>,
+        now: DateTime<Utc>,
+    ) -> Vec<AgentEvent> {
+        let mut out = Vec::new();
+        self.follow_turn(turn, &mut out);
+        self.user_message(message_id, blocks, now, &mut out);
+        out
+    }
+
+    // --- The agent's process ----------------------------------------------
+
+    /// The agent's process is gone and another takes the conversation on:
+    /// what it ran ends with it, and what it offered means nothing any more.
+    pub(crate) fn leave_process(&mut self) -> Vec<AgentEvent> {
+        let mut out = Vec::new();
+        self.end_turn(true, &mut out);
+        // The turn may go on in the next one.
+        self.ended = None;
+        self.leave_session(&mut out);
+        // Its call and task ids may come again, also in the same session.
+        if !self.session.is_empty() {
+            self.sessions += 1;
+        }
+        self.leave_facts(&mut out);
+        out
+    }
+
+    /// What comes from now on is in `segment`.
+    pub(crate) fn set_segment(&mut self, segment: &str) {
+        segment.clone_into(&mut self.segment);
+    }
+
+    /// The new process said what it offers: what the one before had and this
+    /// one doesn't is gone.
+    pub(crate) fn settle_process(&mut self) -> Vec<AgentEvent> {
+        let mut out = Vec::new();
+        self.show_options(&mut out);
+        out
     }
 
     // --- Ids --------------------------------------------------------------
@@ -917,21 +979,7 @@ impl ItemMapper {
                 if let Some(echo) = record.echo() {
                     self.cut_echo(echo, false, out);
                 }
-                let message = match (title, details) {
-                    ("", Some(details)) => details,
-                    ("", None) => "The agent reported a failure without saying what went wrong.",
-                    (title, _) => title,
-                };
-                let mut failure = Failure::new(failure_class(&record.category), message);
-                // A rejection codeg read off a standard error code names it.
-                if let Some((class, code)) =
-                    crate::acp::connection::rejection_record_class(&record.id)
-                {
-                    failure.class = class;
-                    failure.native_code = Some(code);
-                }
-                failure.retryable = record.actions.iter().any(|action| action == "retry");
-                self.turn_error(failure, true, now, out);
+                self.turn_error(recorded_failure(record), true, now, out);
             }
             // An advisory, not a retry of the turn.
             "warning" if record.category == "unknown" => {
@@ -965,13 +1013,19 @@ impl ItemMapper {
         let Some(turn) = self.turn.as_ref() else {
             return;
         };
+        // Each attempt's failure stands where it happened.
+        let attempt = match &self.going_on {
+            Some((going_on, attempt)) if *going_on == turn.id => format!("@{attempt}"),
+            _ => String::new(),
+        };
         let id = match &turn.error {
             Some(told) if told.by_agent && !by_agent => return,
             Some(told) => told.id.clone(),
             None if scheme => {
-                opencode::provisional_error_id(&self.segment, &self.session, turn.id.as_str())
+                let turn = format!("{}{attempt}", turn.id);
+                opencode::provisional_error_id(&self.segment, &self.session, &turn)
             }
-            None => self.id(&format!("live:{}:error", turn.id)),
+            None => self.id(&format!("live:{}:error{attempt}", turn.id)),
         };
         out.push(AgentEvent::ItemUpsert {
             item: Item {
@@ -1072,6 +1126,29 @@ fn user_blocks(blocks: &[UserMessageBlock]) -> Vec<UserBlock> {
             },
         })
         .collect()
+}
+
+/// The failure a terminal `record` of the agent's stands for.
+pub(crate) fn recorded_failure(record: &SessionFailureRecord) -> Failure {
+    let title = record.title.trim();
+    let details = record
+        .details
+        .as_deref()
+        .map(str::trim)
+        .filter(|details| !details.is_empty());
+    let message = match (title, details) {
+        ("", Some(details)) => details,
+        ("", None) => "The agent reported a failure without saying what went wrong.",
+        (title, _) => title,
+    };
+    let mut failure = Failure::new(failure_class(&record.category), message);
+    // A rejection codeg read off a standard error code names it.
+    if let Some((class, code)) = crate::acp::connection::rejection_record_class(&record.id) {
+        failure.class = class;
+        failure.native_code = Some(code);
+    }
+    failure.retryable = record.actions.iter().any(|action| action == "retry");
+    failure
 }
 
 /// A failure record's category (`connection|access|limit|request|service|

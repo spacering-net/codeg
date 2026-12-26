@@ -1059,7 +1059,8 @@ fn read_codex_root_toml() -> Result<toml::Value, AppCommandError> {
         return Ok(toml::Value::Table(toml::map::Map::new()));
     };
     let parsed = raw.parse::<toml::Value>().map_err(|e| {
-        mcp_configuration_invalid(format!("invalid TOML at {}: {e}", path.display()))
+        let fault = crate::commands::acp::toml_fault(&raw, e.span(), e.message());
+        mcp_configuration_invalid(format!("invalid TOML at {}: {fault}", path.display()))
     })?;
 
     if !parsed.is_table() {
@@ -4119,7 +4120,8 @@ fn read_grok_root_toml_at(path: &Path) -> Result<toml::Value, AppCommandError> {
         return Ok(toml::Value::Table(toml::map::Map::new()));
     };
     let parsed = raw.parse::<toml::Value>().map_err(|e| {
-        mcp_configuration_invalid(format!("invalid TOML at {}: {e}", path.display()))
+        let fault = crate::commands::acp::toml_fault(&raw, e.span(), e.message());
+        mcp_configuration_invalid(format!("invalid TOML at {}: {fault}", path.display()))
     })?;
     if !parsed.is_table() {
         return Err(mcp_configuration_invalid(format!(
@@ -5679,8 +5681,9 @@ fn upsert_hermes_server(id: &str, spec: &Value) -> Result<(), AppCommandError> {
     // A permission / invalid-UTF-8 read error must NOT silently discard the
     // user's real config.yaml by overwriting it with a near-empty document.
     let mut root: Yaml = match fs::read_to_string(&path) {
-        Ok(raw) if !raw.trim().is_empty() => serde_yaml::from_str(&raw)
-            .map_err(|e| mcp_configuration_invalid(format!("invalid hermes config.yaml: {e}")))?,
+        Ok(raw) if !raw.trim().is_empty() => serde_yaml::from_str(&raw).map_err(|e| {
+            mcp_configuration_invalid(format!("invalid YAML at {}: {e}", path.display()))
+        })?,
         Ok(_) => Yaml::Mapping(Mapping::new()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Yaml::Mapping(Mapping::new()),
         Err(e) => {
@@ -5689,10 +5692,16 @@ fn upsert_hermes_server(id: &str, spec: &Value) -> Result<(), AppCommandError> {
             )));
         }
     };
-    if !root.is_mapping() {
+    // Nothing but comments.
+    if root.is_null() {
         root = Yaml::Mapping(Mapping::new());
     }
-    let root_map = root.as_mapping_mut().expect("root is a mapping");
+    let root_map = root.as_mapping_mut().ok_or_else(|| {
+        mcp_configuration_invalid(format!(
+            "invalid YAML root at {}: expected mapping",
+            path.display()
+        ))
+    })?;
     let servers_key = Yaml::String("mcp_servers".to_string());
     if !root_map
         .get(&servers_key)
@@ -9128,6 +9137,32 @@ mod tests {
         )
         .expect("seed valid");
         let servers = read_hermes_servers_at(&broken).expect("valid");
+        assert!(servers.contains_key("ctx7"), "{servers:?}");
+    }
+
+    #[test]
+    fn a_hermes_server_is_not_written_over_a_config_that_is_no_mapping() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("config.yaml");
+        let add = || {
+            temp_env::with_var("HERMES_HOME", Some(dir.path()), || {
+                upsert_hermes_server("ctx7", &json!({"type": "stdio", "command": "npx"}))
+            })
+        };
+        for kept in ["- kept\n", "mcp_servers: [kept\n"] {
+            std::fs::write(&config, kept).expect("seed");
+            let err = add().expect_err("refused");
+            assert!(
+                err.message.contains(&config.display().to_string()),
+                "{:?}",
+                err.message
+            );
+            assert_eq!(std::fs::read_to_string(&config).expect("read"), kept);
+        }
+
+        std::fs::write(&config, "# nothing set yet\n").expect("seed");
+        add().expect("only a comment");
+        let servers = read_hermes_servers_at(&config).expect("valid");
         assert!(servers.contains_key("ctx7"), "{servers:?}");
     }
 

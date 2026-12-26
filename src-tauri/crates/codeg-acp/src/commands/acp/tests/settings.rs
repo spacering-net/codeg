@@ -1,6 +1,7 @@
 //! Tests of the `settings` area.
 
 use super::*;
+use crate::sources::mask::{mask, mask_env, mask_text};
 
 #[test]
 fn parse_provider_model_emits_claude_custom_model_option_trio() {
@@ -194,486 +195,217 @@ fn kimi_parse_provider_model_uses_kimi_model_name() {
     assert!(!out.contains_key("OPENAI_MODEL"));
 }
 
-// Model providers are not offered for MiniMax Code, but the API accepts one
-// for any agent type; binding it would persist OPENAI_MODEL.
-#[tokio::test]
-async fn minimax_code_refuses_a_model_provider_binding() {
-    let db = crate::db::test_helpers::fresh_in_memory_db().await;
-    let provider = crate::db::service::model_provider_service::create_single(
-        &db.conn,
-        "p",
-        crate::models::model_provider::ProviderProtocol::OpenaiChat,
-        "https://example.test/v1",
-        "k",
-    )
-    .await;
-    let err = acp_update_agent_env_core(
-        AgentType::MiniMaxCode,
-        true,
-        BTreeMap::new(),
-        Some(ProviderBindingRequest {
-            provider_id: provider.id,
-            protocol: None,
-            model: Some("unexpected-model".to_string()),
-        }),
-        &db,
-        &EventEmitter::Noop,
-    )
-    .await
-    .expect_err("the bind is refused");
-    assert!(err.to_string().contains("cannot be bound"), "{err}");
-    let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::MiniMaxCode)
-        .await
-        .unwrap()
-        .expect("the defaults row exists");
-    assert_eq!(setting.model_provider_id, None);
-    assert!(
-        !setting
-            .env_json
-            .as_deref()
-            .unwrap_or_default()
-            .contains("OPENAI_MODEL"),
-        "{:?}",
-        setting.env_json
-    );
-}
-
-/// Antigravity binds a provider's OpenAI Chat endpoint first, its Gemini
-/// one when asked: the launch points `agy acp`'s model gateway at it in
-/// that format, the binding's default model is the CLI's, and declared
-/// reasoning levels become the gateway's model list.
-#[tokio::test]
-async fn antigravity_binds_a_provider_as_its_model_gateway() {
-    use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
-    let db = crate::db::test_helpers::fresh_in_memory_db().await;
-    let gw = crate::db::service::model_provider_service::create(
-        &db.conn,
-        crate::db::service::model_provider_service::ProviderFields {
-            name: "GW".into(),
-            api_key: "sk-gw".into(),
-            endpoints: vec![
-                ProviderEndpoint {
-                    protocol: ProviderProtocol::Gemini,
-                    base_url: "https://gw/gemini".into(),
-                },
-                ProviderEndpoint {
-                    protocol: ProviderProtocol::OpenaiChat,
-                    base_url: "https://gw/v1".into(),
-                },
-                ProviderEndpoint {
-                    protocol: ProviderProtocol::OpenaiResponses,
-                    base_url: "https://gw/responses".into(),
-                },
-            ],
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    let bind = |protocol: Option<ProviderProtocol>, model: &str| {
-        let db = &db;
-        let model = model.to_string();
-        async move {
-            acp_update_agent_env_core(
-                AgentType::Antigravity,
-                true,
-                BTreeMap::from([("AGY_AUTH_METHOD".to_string(), "gemini-api-key".to_string())]),
-                Some(ProviderBindingRequest {
-                    provider_id: gw.id,
-                    protocol,
-                    model: Some(model),
-                }),
-                db,
-                &EventEmitter::Noop,
-            )
-            .await
-        }
-    };
-    let launch_of = |setting: crate::db::entities::agent_setting::Model| {
-        let db = &db;
-        async move {
-            let mut launch: BTreeMap<String, String> =
-                serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
-            apply_model_provider_env(
-                AgentType::Antigravity,
-                Some(&setting),
-                &mut launch,
-                &db.conn,
-            )
-            .await;
-            launch
-        }
-    };
-    let stored = || async {
-        agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
-            .await
-            .unwrap()
-            .unwrap()
-    };
-
-    let err = bind(Some(ProviderProtocol::OpenaiResponses), "")
-        .await
-        .expect_err("antigravity does not talk Responses");
-    assert!(err.to_string().contains("cannot talk"), "{err}");
-    let err = bind(None, r#"{"models":[{"id":"a","levels":["minimal"]}]}"#)
-        .await
-        .expect_err("agy groups no such level");
-    assert!(err.to_string().contains("reasoning level"), "{err}");
-
-    // OpenAI Chat when none is named, with the declared levels.
-    bind(
-        None,
-        r#"{"default":"gemini-3.8-flash","models":[
-                {"id":"gemini-4-hydrogen","levels":["low","high"],"defaultLevel":"high"},
-                {"id":"gemini-3.8-flash"}
-            ]}"#,
-    )
-    .await
-    .unwrap();
-    let setting = stored().await;
-    assert_eq!(
-        setting.model_provider_protocol.as_deref(),
-        Some("openai_chat")
-    );
-    let env: BTreeMap<String, String> =
-        serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
-    assert_eq!(
-        env.get("AGY_ACP_DEFAULT_MODEL").map(String::as_str),
-        Some("gemini-3.8-flash")
-    );
-    assert!(!env.contains_key("OPENAI_MODEL"), "{env:?}");
-    let launch = launch_of(setting).await;
-    for (key, value) in [
-        ("AGY_LLM_GATEWAY_URL", "https://gw/v1"),
-        ("AGY_LLM_GATEWAY_API_KEY", "sk-gw"),
-        ("AGY_LLM_GATEWAY_WIRE_PROTOCOL", "openai"),
-        (
-            "AGY_LLM_GATEWAY_MODELS",
-            "gemini-3.8-flash,gemini-4-hydrogen-high,gemini-4-hydrogen-low",
+/// An agent as the backend has read it, its files and env full of keys.
+fn agent_with_keys(kind: AgentType, config_json: serde_json::Value) -> AcpAgentInfo {
+    AcpAgentInfo {
+        agent_type: kind,
+        skills_capable: false,
+        registry_id: "agent".to_string(),
+        registry_version: None,
+        supports_custom_version: false,
+        name: "Agent".to_string(),
+        description: String::new(),
+        available: true,
+        distribution_type: "npx".to_string(),
+        is_acp_adapter: false,
+        install_url: None,
+        supports_self_update: false,
+        custom_source: None,
+        enabled: true,
+        sort_order: 0,
+        installed_version: None,
+        env: BTreeMap::from([
+            ("MY_API_KEY".to_string(), "sk-test-0000a1b2".to_string()),
+            ("HTTPS_PROXY".to_string(), "http://proxy".to_string()),
+        ]),
+        host_tools_agent_mode: false,
+        config_json: Some(config_json.to_string()),
+        config_file_path: None,
+        system_instructions_file_path: None,
+        system_instructions_content: None,
+        codex_auth_json: Some(
+            r#"{"OPENAI_API_KEY":null,"tokens":{"id_token":"sk-test-1","access_token":"sk-test-2","refresh_token":"sk-test-3"}}"#
+                .to_string(),
         ),
-    ] {
-        assert_eq!(launch.get(key).map(String::as_str), Some(value), "{key}");
+        codex_config_toml: Some("experimental_bearer_token = \"sk-test-0000a1b2\"".to_string()),
+        codex_model_catalog: None,
+        codex_sandbox_settings: None,
+        hermes_config_yaml: Some("model:\n  api_key: sk-test-0000a1b2\n".to_string()),
+        grok_config_toml: Some("[model.glm]\napi_key = \"sk-test-0000a1b2\"\n".to_string()),
+        grok_settings: Some(GrokSettings {
+            custom_api_key: Some("sk-test-0000a1b2".to_string()),
+            ..Default::default()
+        }),
+        cursor_cli_config_json: Some(r#"{"token":"sk-test-0000a1b2"}"#.to_string()),
+        cursor_settings: None,
+        claude_model_picker: None,
+        icon_url: None,
+        extension: None,
     }
-    // The Google key slot is the panel's, never the provider's.
-    assert!(!launch.contains_key("GEMINI_API_KEY"), "{launch:?}");
-
-    // The Gemini endpoint when asked; no level declared leaves the
-    // gateway's list alone, and the binding's format beats the raw env's.
-    bind(Some(ProviderProtocol::Gemini), "gemini-4-hydrogen")
-        .await
-        .unwrap();
-    let mut setting = stored().await;
-    let mut env: BTreeMap<String, String> =
-        serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
-    env.insert("AGY_LLM_GATEWAY_WIRE_PROTOCOL".into(), "openai".into());
-    setting.env_json = Some(serde_json::to_string(&env).unwrap());
-    let launch = launch_of(setting).await;
-    assert_eq!(
-        launch.get("AGY_LLM_GATEWAY_URL").map(String::as_str),
-        Some("https://gw/gemini")
-    );
-    assert_eq!(
-        launch
-            .get("AGY_LLM_GATEWAY_WIRE_PROTOCOL")
-            .map(String::as_str),
-        Some("genai")
-    );
-    assert!(!launch.contains_key("AGY_LLM_GATEWAY_MODELS"), "{launch:?}");
-    assert_eq!(
-        launch.get("AGY_ACP_DEFAULT_MODEL").map(String::as_str),
-        Some("gemini-4-hydrogen")
-    );
-
-    // A moved endpoint reaches the saved env the same way.
-    crate::commands::model_provider::update_model_provider_core(
-        &db,
-        crate::commands::model_provider::ModelProviderUpdateInput {
-            id: gw.id,
-            endpoints: Some(vec![ProviderEndpoint {
-                protocol: ProviderProtocol::Gemini,
-                base_url: "https://gw2/gemini".into(),
-            }]),
-            ..Default::default()
-        },
-        &EventEmitter::Noop,
-    )
-    .await
-    .unwrap();
-    let env: BTreeMap<String, String> =
-        serde_json::from_str(stored().await.env_json.as_deref().unwrap()).unwrap();
-    assert_eq!(
-        env.get("AGY_LLM_GATEWAY_URL").map(String::as_str),
-        Some("https://gw2/gemini")
-    );
-    assert_eq!(
-        env.get("AGY_LLM_GATEWAY_API_KEY").map(String::as_str),
-        Some("sk-gw")
-    );
-    assert_eq!(
-        env.get("AGY_AUTH_METHOD").map(String::as_str),
-        Some("gemini-api-key")
-    );
-
-    // Moving the endpoint and clearing the key in one edit: the old key
-    // must not follow the binding to the new endpoint.
-    crate::commands::model_provider::update_model_provider_core(
-        &db,
-        crate::commands::model_provider::ModelProviderUpdateInput {
-            id: gw.id,
-            api_key: Some(String::new()),
-            endpoints: Some(vec![ProviderEndpoint {
-                protocol: ProviderProtocol::Gemini,
-                base_url: "https://gw3/gemini".into(),
-            }]),
-            ..Default::default()
-        },
-        &EventEmitter::Noop,
-    )
-    .await
-    .unwrap();
-    let setting = stored().await;
-    let env: BTreeMap<String, String> =
-        serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
-    assert_eq!(
-        env.get("AGY_LLM_GATEWAY_URL").map(String::as_str),
-        Some("https://gw3/gemini")
-    );
-    assert!(!env.contains_key("AGY_LLM_GATEWAY_API_KEY"), "{env:?}");
-    // The launch strips an inherited key rather than letting it through.
-    let launch = launch_of(setting).await;
-    assert_eq!(
-        launch.get("AGY_LLM_GATEWAY_API_KEY").map(String::as_str),
-        Some("")
-    );
-
-    // Turning the Gemini endpoint into an OpenAI Chat one at the same URL
-    // leaves Antigravity a format it talks: the edit goes through, and
-    // the binding moves to that format (and its declared levels stay).
-    bind(
-        Some(ProviderProtocol::Gemini),
-        r#"{"models":[{"id":"gemini-4-hydrogen","levels":["high"]}]}"#,
-    )
-    .await
-    .unwrap();
-    crate::commands::model_provider::update_model_provider_core(
-        &db,
-        crate::commands::model_provider::ModelProviderUpdateInput {
-            id: gw.id,
-            endpoints: Some(vec![ProviderEndpoint {
-                protocol: ProviderProtocol::OpenaiChat,
-                base_url: "https://gw3/gemini".into(),
-            }]),
-            ..Default::default()
-        },
-        &EventEmitter::Noop,
-    )
-    .await
-    .expect("antigravity still talks the provider");
-    let setting = stored().await;
-    assert_eq!(
-        setting.model_provider_protocol.as_deref(),
-        Some("openai_chat")
-    );
-    assert_eq!(
-        setting.model_provider_model.as_deref(),
-        Some(r#"{"models":[{"id":"gemini-4-hydrogen","levels":["high"]}]}"#)
-    );
-    let launch = launch_of(setting).await;
-    assert_eq!(
-        launch
-            .get("AGY_LLM_GATEWAY_WIRE_PROTOCOL")
-            .map(String::as_str),
-        Some("openai")
-    );
-    assert_eq!(
-        launch.get("AGY_LLM_GATEWAY_MODELS").map(String::as_str),
-        Some("gemini-4-hydrogen-high")
-    );
-
-    // Leaving it no format it talks is still refused.
-    let err = crate::commands::model_provider::update_model_provider_core(
-        &db,
-        crate::commands::model_provider::ModelProviderUpdateInput {
-            id: gw.id,
-            endpoints: Some(vec![ProviderEndpoint {
-                protocol: ProviderProtocol::OpenaiResponses,
-                base_url: "https://gw3/responses".into(),
-            }]),
-            ..Default::default()
-        },
-        &EventEmitter::Noop,
-    )
-    .await
-    .expect_err("no format antigravity talks is left");
-    assert_eq!(err.message, "PROVIDER_ENDPOINT_IN_USE:Google Antigravity");
 }
 
-/// A binding talks a format both sides have: the agent talks it and the
-/// provider serves it. The agent's own model value is stored on the
-/// binding and reaches its env; the provider's URL and key reach the
-/// launch env for that format.
+#[test]
+fn an_agent_leaves_the_backend_without_a_key() {
+    let file = serde_json::json!({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-test-0000a1b2"}});
+    // Kimi's is a projection: its key is named `key`, and the whole file is
+    // one string in it.
+    let projection = serde_json::json!({
+        "key": "sk-test-0000a1b2",
+        "rawConfigToml": "api_key = \"sk-test-0000a1b2\"\n",
+    });
+    for (kind, config_json) in [
+        (AgentType::ClaudeCode, file),
+        (AgentType::KimiCode, projection),
+    ] {
+        let agent = without_keys(agent_with_keys(kind, config_json));
+        let shown = serde_json::to_string(&agent).unwrap();
+        assert!(!shown.contains("sk-test"), "{shown}");
+        assert!(agent.env["MY_API_KEY"].ends_with("a1b2"));
+        assert_eq!(agent.env["HTTPS_PROXY"], "http://proxy");
+    }
+}
+
+/// What the page sends back untouched keeps the stored key.
 #[tokio::test]
-async fn a_binding_talks_a_format_the_agent_and_the_provider_share() {
-    use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
+async fn a_masked_key_saves_as_the_stored_one() {
     let db = crate::db::test_helpers::fresh_in_memory_db().await;
-    let gw = crate::db::service::model_provider_service::create(
-        &db.conn,
-        crate::db::service::model_provider_service::ProviderFields {
-            name: "GW".into(),
-            api_key: "sk-gw".into(),
-            endpoints: vec![
-                ProviderEndpoint {
-                    protocol: ProviderProtocol::OpenaiChat,
-                    base_url: "https://gw/v1".into(),
-                },
-                ProviderEndpoint {
-                    protocol: ProviderProtocol::AnthropicMessages,
-                    base_url: "https://gw/anthropic".into(),
-                },
-            ],
-            ..Default::default()
-        },
+    let home = tempfile::tempdir().unwrap();
+    let settings_path = home.path().join("settings.json");
+    fs::write(
+        &settings_path,
+        r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"sk-test-file-a1b2","HTTPS_PROXY":"http://proxy"}}"#,
     )
-    .await
     .unwrap();
-    let bind = |agent: AgentType, protocol: Option<ProviderProtocol>| {
-        let db = &db;
-        async move {
-            acp_update_agent_env_core(
-                agent,
-                true,
-                BTreeMap::new(),
-                Some(ProviderBindingRequest {
-                    provider_id: gw.id,
-                    protocol,
-                    model: Some(" deepseek-v4 ".to_string()),
-                }),
-                db,
-                &EventEmitter::Noop,
-            )
+    let env = BTreeMap::from([
+        (
+            "CLAUDE_CONFIG_DIR".to_string(),
+            home.path().display().to_string(),
+        ),
+        ("MY_API_KEY".to_string(), "sk-test-env-c3d4".to_string()),
+    ]);
+    for (enabled, sent) in [(true, env.clone()), (false, mask_env(&env))] {
+        acp_update_agent_env_core(
+            AgentType::ClaudeCode,
+            enabled,
+            sent,
+            &db,
+            &EventEmitter::Noop,
+        )
+        .await
+        .unwrap();
+    }
+    let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::ClaudeCode)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!setting.enabled);
+    assert_eq!(setting_env_overlay(Some(&setting)), env);
+
+    // Of a key replaced since, or under another name: nothing is stored.
+    for (name, key) in [("MY_API_KEY", "sk-test-old-ffff"), ("MY_TOKEN", "sk-test-env-c3d4")] {
+        let sent = BTreeMap::from([(name.to_string(), mask(key))]);
+        let err =
+            acp_update_agent_env_core(AgentType::ClaudeCode, true, sent, &db, &EventEmitter::Noop)
+                .await
+                .unwrap_err();
+        assert!(err.to_string().contains("Enter the value again"), "{err}");
+        let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::ClaudeCode)
             .await
-        }
+            .unwrap();
+        assert_eq!(setting_env_overlay(setting.as_ref()), env);
+    }
+
+    let shown = mask_text(&load_agent_local_config_json(AgentType::ClaudeCode, &env).unwrap());
+    assert!(!shown.contains("sk-test"), "{shown}");
+    let edited = shown.replace("http://proxy", "http://other");
+    save_config(&db, AgentType::ClaudeCode, Some(edited), None)
+        .await
+        .unwrap();
+    let file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    assert_eq!(file["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-test-file-a1b2");
+    assert_eq!(file["env"]["HTTPS_PROXY"], "http://other");
+
+    // The key of the file changed since: the page's mask is of another one.
+    fs::write(
+        &settings_path,
+        r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"sk-test-file-ffff"}}"#,
+    )
+    .unwrap();
+    let err = save_config(&db, AgentType::ClaudeCode, Some(shown), None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("changed since"), "{err}");
+}
+
+async fn save_config(
+    db: &AppDatabase,
+    kind: AgentType,
+    config_json: Option<String>,
+    grok_structured: Option<GrokStructuredConfig>,
+) -> Result<(), AcpError> {
+    acp_update_agent_config_core(
+        kind,
+        config_json,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        grok_structured,
+        None,
+        None,
+        db,
+        &EventEmitter::Noop,
+    )
+    .await
+}
+
+/// Grok's custom model keeps its key when its form is saved with the mask.
+#[tokio::test]
+async fn a_masked_key_of_groks_custom_model_is_the_stored_one() {
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.toml");
+    fs::write(
+        &path,
+        "[models]\ndefault = \"glm\"\n\n[model.glm]\nmodel = \"glm\"\n\
+         base_url = \"https://gw/v1\"\napi_key = \"sk-test-0000a1b2\"\n",
+    )
+    .unwrap();
+    acp_update_agent_env_core(
+        AgentType::Grok,
+        true,
+        BTreeMap::from([("GROK_HOME".to_string(), home.path().display().to_string())]),
+        &db,
+        &EventEmitter::Noop,
+    )
+    .await
+    .unwrap();
+    let structured = GrokStructuredConfig {
+        custom_model_id: Some("glm".to_string()),
+        custom_base_url: Some("https://gw2/v1".to_string()),
+        custom_api_key: Some(mask("sk-test-0000a1b2")),
+        ..Default::default()
     };
-
-    // Gemini talks only Gemini, which this provider does not serve.
-    let err = bind(AgentType::Gemini, None).await.expect_err("no shared format");
-    assert!(err.to_string().contains("serves no API format"), "{err}");
-    let err = bind(AgentType::DeepSeek, Some(ProviderProtocol::OpenaiChat))
+    save_config(&db, AgentType::Grok, None, Some(structured.clone()))
         .await
-        .expect_err("deepseek does not talk chat");
-    assert!(err.to_string().contains("cannot talk"), "{err}");
-
-    // DeepSeek talks Anthropic Messages, picked when none is named.
-    bind(AgentType::DeepSeek, None).await.unwrap();
-    let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::DeepSeek)
-        .await
-        .unwrap()
         .unwrap();
-    assert_eq!(setting.model_provider_id, Some(gw.id));
-    assert_eq!(
-        setting.model_provider_protocol.as_deref(),
-        Some("anthropic_messages")
-    );
-    assert_eq!(setting.model_provider_model.as_deref(), Some("deepseek-v4"));
-    let env: BTreeMap<String, String> =
-        serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
-    assert_eq!(env.get("DEEPSEEK_ACP_MODEL").map(String::as_str), Some("deepseek-v4"));
+    let written = fs::read_to_string(&path).unwrap();
+    let saved = parse_grok_settings(&written);
+    assert_eq!(saved.custom_base_url.as_deref(), Some("https://gw2/v1"));
+    assert_eq!(saved.custom_api_key.as_deref(), Some("sk-test-0000a1b2"));
 
-    let mut launch = BTreeMap::new();
-    apply_model_provider_env(AgentType::DeepSeek, Some(&setting), &mut launch, &db.conn).await;
-    assert_eq!(
-        launch.get("DEEPSEEK_BASE_URL").map(String::as_str),
-        Some("https://gw/anthropic")
-    );
-    assert_eq!(launch.get("DEEPSEEK_API_KEY").map(String::as_str), Some("sk-gw"));
-
-    // The endpoint a binding talks cannot be removed from the provider.
-    let err = crate::commands::model_provider::update_model_provider_core(
-        &db,
-        crate::commands::model_provider::ModelProviderUpdateInput {
-            id: gw.id,
-            endpoints: Some(vec![ProviderEndpoint {
-                protocol: ProviderProtocol::OpenaiChat,
-                base_url: "https://gw/v1".into(),
-            }]),
-            ..Default::default()
-        },
-        &EventEmitter::Noop,
-    )
-    .await
-    .expect_err("the bound endpoint stays");
-    assert!(
-        err.message.starts_with("PROVIDER_ENDPOINT_IN_USE:"),
-        "{}",
-        err.message
-    );
-
-    // Moving the endpoint reaches the binding's saved env too.
-    crate::commands::model_provider::update_model_provider_core(
-        &db,
-        crate::commands::model_provider::ModelProviderUpdateInput {
-            id: gw.id,
-            endpoints: Some(vec![ProviderEndpoint {
-                protocol: ProviderProtocol::AnthropicMessages,
-                base_url: "https://gw2/anthropic".into(),
-            }]),
-            ..Default::default()
-        },
-        &EventEmitter::Noop,
-    )
-    .await
-    .unwrap();
-    let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::DeepSeek)
+    // The mask of a key that is there no longer.
+    let structured = GrokStructuredConfig {
+        custom_api_key: Some(mask("sk-test-0000ffff")),
+        ..structured
+    };
+    save_config(&db, AgentType::Grok, None, Some(structured))
         .await
-        .unwrap()
-        .unwrap();
-    let env: BTreeMap<String, String> =
-        serde_json::from_str(setting.env_json.as_deref().unwrap()).unwrap();
-    assert_eq!(
-        env.get("DEEPSEEK_BASE_URL").map(String::as_str),
-        Some("https://gw2/anthropic")
-    );
-    assert_eq!(env.get("DEEPSEEK_ACP_MODEL").map(String::as_str), Some("deepseek-v4"));
-
-    // An edit to another format leaves an agent bound through this one
-    // alone: its saved env is not rewritten.
-    agent_setting_service::update(
-        &db.conn,
-        AgentType::DeepSeek,
-        agent_setting_service::AgentSettingsUpdate {
-            enabled: true,
-            env_json: Some(r#"{"DEEPSEEK_BASE_URL":"untouched"}"#.to_string()),
-            binding: agent_setting_service::ProviderBindingColumns::of(&setting),
-        },
-    )
-    .await
-    .unwrap();
-    crate::commands::model_provider::update_model_provider_core(
-        &db,
-        crate::commands::model_provider::ModelProviderUpdateInput {
-            id: gw.id,
-            endpoints: Some(vec![
-                ProviderEndpoint {
-                    protocol: ProviderProtocol::AnthropicMessages,
-                    base_url: "https://gw2/anthropic".into(),
-                },
-                ProviderEndpoint {
-                    protocol: ProviderProtocol::OpenaiChat,
-                    base_url: "https://gw2/v1".into(),
-                },
-            ]),
-            ..Default::default()
-        },
-        &EventEmitter::Noop,
-    )
-    .await
-    .unwrap();
-    let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::DeepSeek)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        setting.env_json.as_deref(),
-        Some(r#"{"DEEPSEEK_BASE_URL":"untouched"}"#)
-    );
+        .unwrap_err();
+    assert_eq!(fs::read_to_string(&path).unwrap(), written);
 }

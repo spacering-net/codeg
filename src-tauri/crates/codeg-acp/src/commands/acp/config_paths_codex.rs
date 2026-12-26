@@ -412,9 +412,10 @@ pub fn apply_codex_sandbox_config(
     base_toml: &str,
     settings: &CodexSandboxStructuredConfig,
 ) -> Result<String, AcpError> {
-    let mut doc = base_toml
-        .parse::<toml_edit::Document>()
-        .map_err(|e| AcpError::protocol(format!("invalid codex config.toml: {e}")))?;
+    let mut doc = base_toml.parse::<toml_edit::Document>().map_err(|e| {
+        let fault = toml_fault(base_toml, e.span(), e.message());
+        AcpError::protocol(format!("invalid codex config.toml: {fault}"))
+    })?;
 
     // `approval_policy` is one externally tagged key, so the preset and the
     // granular table travel together: either both absent (leave the key alone)
@@ -567,94 +568,4 @@ pub fn apply_codex_sandbox_config(
     }
 
     Ok(doc.to_string())
-}
-
-/// The model providers Codex's managed policy allows: `allowed_model_providers`
-/// in the managed `requirements.toml` Codex reads, from the system file
-/// (`/etc/codex/requirements.toml`, `%ProgramData%\OpenAI\Codex\requirements.toml`
-/// on Windows) and, on macOS, an administrator's forced preference
-/// (`com.openai.codex`, `requirements_toml_base64`), which Codex layers over
-/// the system file (`load_requirements_from_sources`: a later layer's key
-/// wins). `None` when neither lists them. The requirements a ChatGPT
-/// workspace delivers from the cloud aren't read: Codex keeps them only in a
-/// signed cache of the signed-in account's own.
-pub(super) fn codex_managed_allowed_providers() -> Option<Vec<String>> {
-    let system = fs::read_to_string(codex_system_requirements_path()).ok();
-    let forced = codex_forced_requirements();
-    forced
-        .as_deref()
-        .and_then(allowed_model_providers)
-        .or_else(|| system.as_deref().and_then(allowed_model_providers))
-}
-
-/// `allowed_model_providers` of a `requirements.toml`, if it has one.
-pub(super) fn allowed_model_providers(raw: &str) -> Option<Vec<String>> {
-    let table = raw.parse::<toml::Table>().ok()?;
-    let list = table.get("allowed_model_providers")?.as_array()?;
-    Some(
-        list.iter()
-            .filter_map(toml::Value::as_str)
-            .map(str::to_owned)
-            .collect(),
-    )
-}
-
-fn codex_system_requirements_path() -> PathBuf {
-    if cfg!(windows) {
-        let program_data = std::env::var_os("ProgramData")
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-        program_data
-            .join("OpenAI")
-            .join("Codex")
-            .join("requirements.toml")
-    } else {
-        PathBuf::from("/etc/codex/requirements.toml")
-    }
-}
-
-/// The `requirements.toml` a macOS administrator forces on Codex through a
-/// configuration profile: the managed preferences of `com.openai.codex`, the
-/// user's over the computer's, as `CFPreferences` reads a forced value.
-/// `plutil` runs only when such a profile is installed.
-#[cfg(target_os = "macos")]
-fn codex_forced_requirements() -> Option<String> {
-    use base64::Engine;
-
-    const MANAGED: &str = "/Library/Managed Preferences";
-    const PLIST: &str = "com.openai.codex.plist";
-    let user = std::env::var("USER").ok().filter(|user| !user.is_empty());
-    let mut plists: Vec<PathBuf> = user
-        .map(|user| Path::new(MANAGED).join(user).join(PLIST))
-        .into_iter()
-        .collect();
-    plists.push(Path::new(MANAGED).join(PLIST));
-    plists
-        .into_iter()
-        .filter(|plist| plist.is_file())
-        .find_map(|plist| {
-            let output = crate::process::std_command("/usr/bin/plutil")
-                .args(["-extract", "requirements_toml_base64", "raw", "-o", "-"])
-                .arg(&plist)
-                .stderr(std::process::Stdio::null())
-                .output()
-                .ok()?;
-            if !output.status.success() {
-                return None;
-            }
-            let encoded: String = String::from_utf8_lossy(&output.stdout)
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect();
-            let decoded = base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .ok()?;
-            String::from_utf8(decoded).ok()
-        })
-}
-
-#[cfg(not(target_os = "macos"))]
-fn codex_forced_requirements() -> Option<String> {
-    None
 }

@@ -19,6 +19,9 @@ use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use codeg_acp::sources::before::before_open;
+use codeg_acp::sources::picker::{PickFor, PickRequest};
+use codeg_acp::sources::start::{self, Start};
 use codeg_extension::api::conversations::{
     truncate_utf8, CancelConversationParams, CancelConversationResult, Conversation,
     ConversationKind, ConversationList, ConversationMessage, ConversationStatus,
@@ -35,6 +38,7 @@ use codeg_extension::hooks::{
 use codeg_extension::ids::{ActivationRef, InstanceId};
 use codeg_extension::protocol::MAX_MESSAGE_BYTES;
 use codeg_extension::{ExtError, ExtResult};
+use codeg_protocol::agent::AgentInstanceId;
 use sea_orm::{ActiveEnum, ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 
 use crate::acp::error::AcpError;
@@ -50,11 +54,11 @@ use crate::commands::acp::{
     verify_agent_installed,
 };
 use crate::commands::conversation_ops::get_folder_conversation_core;
-use crate::commands::conversation_ops::{create_conversation_core_from, emit_conversation_upsert};
+use crate::commands::conversation_ops::{create_conversation_core_on, emit_conversation_upsert};
 use crate::commands::turn_window::resolve_page_bounds;
 use crate::db::entities::{conversation, extension_conversation_origin};
 use crate::db::error::DbError;
-use crate::db::service::{conversation_service, folder_service};
+use crate::db::service::{conversation_service, conversation_source_service, folder_service};
 use crate::extensions::gateway::MethodContext;
 use crate::extensions::HostServices;
 use crate::models::folder::FolderDetail;
@@ -277,7 +281,7 @@ async fn history_turns(
 // conversations:write
 // ---------------------------------------------------------------------------
 
-/// `conversations/create`. Creates a saved conversation with `create_conversation_core_from`, origin `extension:<instance>` (deltas D4, D65).
+/// `conversations/create`. Creates a saved conversation with `create_conversation_core_on`, origin `extension:<instance>` (deltas D4, D65).
 ///
 /// The row, its locked title, its model and mode (stored as the
 /// conversation's selection, which the first connection reads) and its
@@ -293,7 +297,7 @@ pub async fn create(
     let agent = AgentType::from_wire(&params.agent)
         .ok_or_else(|| ExtError::invalid_params(format!("unknown agent `{}`", params.agent)))?;
     let services = Arc::clone(&cx.deps.services);
-    // `create_conversation_core` inserts a row for any folder id.
+    // `create_conversation_core_on` inserts a row for any folder id.
     ensure_folder(&services.db.conn, folder_id).await?;
     let instance = cx.instance().clone();
     let task = tokio::spawn(async move {
@@ -864,13 +868,19 @@ async fn create_conversation(
         .map(str::trim)
         .filter(|title| !title.is_empty())
         .map(str::to_owned);
+    let picked = match source_for(services, folder_id, agent).await {
+        Start::On(picked) => Some(picked),
+        // The first prompt looks again, and says why.
+        Start::Later { .. } | Start::Not { .. } => None,
+    };
     // The origin goes in with the row: `conversation.created` is projected
     // asynchronously and may read the row before the origin row below is
     // written (CCR W1-1). That row stays, for the gateway's own lookups.
-    let id = create_conversation_core_from(
+    let id = create_conversation_core_on(
         conn,
         folder_id,
         agent,
+        picked.as_ref().map(|picked| &picked.instance),
         title.clone(),
         Some(codeg_extension::hooks::Origin::Extension {
             instance: instance.clone(),
@@ -878,6 +888,11 @@ async fn create_conversation(
     )
     .await
     .map_err(app_failure)?;
+    if let Some(picked) = &picked {
+        conversation_source_service::set_reason(conn, id, Some(&picked.reason))
+            .await
+            .map_err(db_failure)?;
+    }
     if title.is_some() {
         conversation_service::lock_title(conn, id)
             .await
@@ -898,6 +913,18 @@ async fn create_conversation(
     .map_err(db_failure)?;
     emit_conversation_upsert(&services.emitter, conn, id).await;
     Ok(id)
+}
+
+/// The source a conversation of an extension starts on: by the rules for work
+/// nobody watches.
+async fn source_for(services: &HostServices, folder_id: i32, agent: AgentType) -> Start {
+    let request = PickRequest {
+        kind: agent,
+        folder_id: Some(folder_id),
+        for_whom: PickFor::Background,
+        fixed: None,
+    };
+    start::start(&services.db, &services.data_dir, request).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1018,16 +1045,55 @@ fn launch_error(error: AcpError) -> ExtError {
     ExtError::unavailable(error.to_string())
 }
 
+/// The source of a conversation that never ran. The one it was created on may
+/// be gone or used up since: it is picked again, unless the user chose it.
+async fn first_source(
+    services: &HostServices,
+    launch: &LaunchRequest,
+    on: AgentInstanceId,
+) -> ExtResult<AgentInstanceId> {
+    let conn = &services.db.conn;
+    let id = launch.conversation_id;
+    let source = conversation_source_service::get(conn, id)
+        .await
+        .map_err(db_failure)?;
+    let reason = source.and_then(|row| conversation_source_service::reason_of(&row));
+    if reason.is_some_and(|reason| reason.by_hand()) {
+        return Ok(on);
+    }
+    let picked = match source_for(services, launch.folder_id, launch.agent).await {
+        Start::On(picked) => picked,
+        Start::Later { why, .. } | Start::Not { why } => return Err(ExtError::unavailable(why)),
+    };
+    if picked.instance != on {
+        conversation_service::set_first_instance(conn, id, &picked.instance)
+            .await
+            .map_err(db_failure)?;
+    }
+    conversation_source_service::set_reason(conn, id, Some(&picked.reason))
+        .await
+        .map_err(db_failure)?;
+    emit_conversation_upsert(&services.emitter, conn, id).await;
+    Ok(picked.instance)
+}
+
 /// Starts a connection for `launch` the way the session page's connect does,
 /// minus its window (deltas D3): the conversation's instance and its launch →
 /// installed check → spawn with the conversation's stored selection.
 /// `session.open.before` runs inside the spawn (`LaunchPurpose::Session`). `note_owner_prompt` is not called: no
 /// window owns this connection.
 async fn open_connection(services: &HostServices, launch: &LaunchRequest) -> ExtResult<String> {
-    let instance =
+    let open = before_open(&services.connections, launch.conversation_id, &launch.owner).await;
+    if let Some(connection_id) = open.map_err(|e| launch_error(e.into()))? {
+        return Ok(connection_id);
+    }
+    let mut instance =
         instance_of_conversation(&services.db.conn, launch.conversation_id, launch.agent)
             .await
             .map_err(launch_error)?;
+    if launch.external_id.is_none() {
+        instance = first_source(services, launch, instance).await?;
+    }
     let resolved = resolve_for_spawn(
         &services.db,
         &instance,
@@ -2060,6 +2126,9 @@ mod tests {
             Some("opus")
         );
 
+        // Nothing to run on yet: that is said when a prompt is sent.
+        assert_eq!(row.agent_instance, None);
+
         // The sidebar heard of it.
         let event = events.try_recv().expect("an upsert");
         assert_eq!(event.channel, CONVERSATION_CHANGED_EVENT);
@@ -2123,6 +2192,51 @@ mod tests {
             ),
             ExtErrorCode::InvalidParams
         );
+    }
+
+    /// A conversation is made on a picked source; one that never ran moves on
+    /// when that one can't be used any more, unless the user chose it.
+    #[tokio::test]
+    async fn methods_conversations_start_on_a_picked_source() {
+        use codeg_acp::sources::testing;
+        use codeg_protocol::agent::PickReason;
+
+        let fx = fixture().await;
+        let db = &fx.state.db;
+        let folder = seed_folder(db, "/tmp/ext-source").await;
+        let services = Arc::clone(&fx.gateway.deps().services);
+        let work = testing::add(db, AgentType::Codex, "work").await;
+        let spare = testing::add(db, AgentType::Codex, "spare").await;
+        let activation = activate(&fx);
+        let call = fx.call(&activation);
+        let cx = fx.method_cx(&call);
+        let params = CreateConversationParams {
+            folder_id: folder.to_string(),
+            agent: "codex".to_owned(),
+            model: None,
+            mode: None,
+            title: None,
+        };
+        let created = create(&cx, params).await.expect("created");
+        let id: i32 = created.id.parse().expect("a decimal id");
+        let summary = conversation_service::get_by_id(&db.conn, id).await.unwrap();
+        assert_eq!(summary.agent_instance.as_ref(), Some(&work));
+        let launch = launch_request(&summary, "/tmp/ext-source", &instance(EXT));
+
+        testing::turn_off(db, &work).await;
+        let on = first_source(&services, &launch, work.clone()).await.unwrap();
+        assert_eq!(on, spare);
+        let summary = conversation_service::get_by_id(&db.conn, id).await.unwrap();
+        assert_eq!(summary.agent_instance.as_ref(), Some(&spare));
+
+        testing::turn_off(db, &spare).await;
+        let none = first_source(&services, &launch, spare.clone()).await;
+        assert_eq!(code_of(none), ExtErrorCode::Unavailable);
+        conversation_source_service::set_reason(&db.conn, id, Some(&PickReason::ByHand))
+            .await
+            .unwrap();
+        let on = first_source(&services, &launch, spare.clone()).await.unwrap();
+        assert_eq!(on, spare);
     }
 
     #[tokio::test]

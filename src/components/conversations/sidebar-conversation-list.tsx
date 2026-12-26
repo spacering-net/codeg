@@ -42,6 +42,7 @@ import {
   MonitorCloud,
   MoreHorizontal,
   Palette,
+  Plug,
   Rocket,
   Settings,
   SquarePen,
@@ -52,6 +53,11 @@ import {
 } from "lucide-react"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import {
+  useStoppedConversations,
+  waitsUntil,
+} from "@/stores/conversation-stops-store"
+import { useSources } from "@/stores/sources-store"
 import { useTabActions, useTabStore } from "@/contexts/tab-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useTerminalContext } from "@/contexts/terminal-context"
@@ -81,12 +87,6 @@ import type {
   FolderGroupDetail,
 } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
-import type { InstanceSummary } from "@/lib/agent-contract"
-import {
-  AgentInstanceLabel,
-  instanceChoices,
-  useAgentInstances,
-} from "@/components/agents/instance-picker"
 import {
   loadFolderExpanded,
   saveFolderExpanded,
@@ -217,6 +217,8 @@ import {
 } from "@/components/ui/alert-dialog"
 import { cn } from "@/lib/utils"
 import { FolderAliasLabel } from "./folder-alias-label"
+import { FolderConnectionsDialog } from "./folder-connections-dialog"
+import { hasSourceChoice } from "./folder-connections"
 import { toErrorMessage } from "@/lib/app-error"
 import {
   ExtensionWorkspaceBadge,
@@ -290,10 +292,9 @@ const FolderHeader = memo(function FolderHeader({
   themeColor,
   appThemeColor,
   currentDefaultAgent,
-  currentDefaultInstance,
   availableAgents,
   availableAgentsFresh,
-  agentInstances,
+  hasConnections,
   onToggle,
   onRemoveFromWorkspace,
   onNewConversation,
@@ -301,6 +302,7 @@ const FolderHeader = memo(function FolderHeader({
   onManageConversations,
   onManageLinks,
   onManageTags,
+  onManageConnections,
   onChangeColor,
   onSetAlias,
   onSetDefaultAgent,
@@ -344,9 +346,6 @@ const FolderHeader = memo(function FolderHeader({
   themeColor: FolderThemeColor
   appThemeColor: ThemeColor
   currentDefaultAgent: AgentType | null
-  /** The account of `currentDefaultAgent` new sessions start on; `null`
-   *  for its default one. */
-  currentDefaultInstance: string | null
   availableAgents: AgentType[]
   /**
    * False while `useSortedAvailableAgents` is still serving the
@@ -357,10 +356,8 @@ const FolderHeader = memo(function FolderHeader({
    * usable since clearing a default doesn't depend on the live list.
    */
   availableAgentsFresh: boolean
-  /** Every agent's accounts, `null` until read: an agent with two or more
-   *  offers them in a submenu of its own. Must be referentially stable to
-   *  preserve the memo. */
-  agentInstances: readonly InstanceSummary[] | null
+  /** There are connections to choose between, or a limit on them to lift. */
+  hasConnections: boolean
   onToggle: (folderId: number) => void
   onRemoveFromWorkspace: (folderId: number) => void
   onNewConversation: (folderId: number) => void
@@ -370,16 +367,11 @@ const FolderHeader = memo(function FolderHeader({
   /** Open the tag manager on this folder's own tags (its repo's, for a
    *  worktree). */
   onManageTags: (folderId: number) => void
+  /** Open the dialog that limits which connections this folder uses. */
+  onManageConnections: (folderId: number) => void
   onChangeColor: (folderId: number, color: FolderThemeColor) => void
   onSetAlias: (folderId: number, alias: string | null) => void
-  /** `instance` names the account (`kind@slug`, or the bare kind for the
-   *  default one); absent, the folder keeps the one it has while the agent
-   *  stays the same. */
-  onSetDefaultAgent: (
-    folderId: number,
-    agentType: AgentType | null,
-    instance?: string
-  ) => void
+  onSetDefaultAgent: (folderId: number, agentType: AgentType | null) => void
   onOpenInSystemExplorer: (folderId: number) => void
   onOpenInTerminal: (folderId: number) => void
   onOpenInCode: (folderId: number) => void
@@ -822,6 +814,12 @@ const FolderHeader = memo(function FolderHeader({
             <Tags className="h-4 w-4" />
             {tTags("manageTags")}
           </ContextMenuItem>
+          {hasConnections ? (
+            <ContextMenuItem onSelect={() => onManageConnections(folderId)}>
+              <Plug className="h-4 w-4" />
+              {t("folderHeaderMenu.connections")}
+            </ContextMenuItem>
+          ) : null}
           <ContextMenuSub>
             <ContextMenuSubTrigger>
               <Bot className="h-4 w-4" />
@@ -844,63 +842,10 @@ const FolderHeader = memo(function FolderHeader({
                 <>
                   {availableAgents.map((agent) => {
                     const active = currentDefaultAgent === agent
-                    const accounts = instanceChoices(
-                      agent,
-                      agentInstances,
-                      active ? currentDefaultInstance : null
-                    )
-                    if (accounts.shown) {
-                      // Two accounts or more: the agent's own submenu, each
-                      // account by its colour and name.
-                      return (
-                        <ContextMenuSub key={agent}>
-                          <ContextMenuSubTrigger
-                            className="gap-2"
-                            data-folder-default-agent={agent}
-                          >
-                            <span className="min-w-0 flex-1 truncate">
-                              {getAgentLabel(agent)}
-                            </span>
-                            {active ? (
-                              <Check className="h-3.5 w-3.5 shrink-0" />
-                            ) : null}
-                          </ContextMenuSubTrigger>
-                          <ContextMenuSubContent className="min-w-[12rem]">
-                            {accounts.options.map((choice) => (
-                              <ContextMenuItem
-                                key={choice.id}
-                                disabled={choice.removed || choice.off}
-                                onSelect={() =>
-                                  onSetDefaultAgent(folderId, agent, choice.id)
-                                }
-                                className="gap-2"
-                                data-folder-default-instance={choice.id}
-                              >
-                                <AgentInstanceLabel
-                                  choice={choice}
-                                  className="flex-1"
-                                />
-                                {active && accounts.selected === choice.id ? (
-                                  <Check className="h-3.5 w-3.5 shrink-0" />
-                                ) : null}
-                              </ContextMenuItem>
-                            ))}
-                          </ContextMenuSubContent>
-                        </ContextMenuSub>
-                      )
-                    }
-                    // Another agent starts on its default account; the
-                    // same one keeps the account it has.
                     return (
                       <ContextMenuItem
                         key={agent}
-                        onSelect={() =>
-                          onSetDefaultAgent(
-                            folderId,
-                            agent,
-                            active ? undefined : agent
-                          )
-                        }
+                        onSelect={() => onSetDefaultAgent(folderId, agent)}
                         className="gap-2"
                       >
                         <span className="min-w-0 flex-1 truncate">
@@ -1201,6 +1146,7 @@ export function SidebarConversationList({
   // ONE subscription for the whole list: each card is then handed a plain value
   // and a re-render touches only the rows whose mark actually changed.
   const attention = useConversationAttentionIndex()
+  const stops = useStoppedConversations()
 
   const activeTabId = useTabStore((s) => s.activeTabId)
   const tabs = useTabStore((s) => s.tabs)
@@ -1222,7 +1168,6 @@ export function SidebarConversationList({
         path: string
         color: string
         defaultAgentType: AgentType | null
-        defaultAgentInstance: string | null
         gitBranch: string | null
       }
     >()
@@ -1233,7 +1178,6 @@ export function SidebarConversationList({
         path: f.path,
         color: f.color,
         defaultAgentType: f.default_agent_type,
-        defaultAgentInstance: f.default_agent_instance ?? null,
         gitBranch: f.git_branch,
       })
     return map
@@ -1275,7 +1219,20 @@ export function SidebarConversationList({
 
   const { sortedTypes: availableAgents, fresh: availableAgentsFresh } =
     useSortedAvailableAgents()
-  const { instances: agentInstances } = useAgentInstances()
+  const { kinds: sourceKinds } = useSources()
+  const sourcesToChoose = hasSourceChoice(sourceKinds)
+  // The folders with a limit on some agent's connections; a worktree has its
+  // repository's.
+  const limitedFolders = useMemo(() => {
+    const own = new Set(
+      allFolders
+        .filter((f) => Object.keys(f.source_limits ?? {}).length > 0)
+        .map((f) => f.id)
+    )
+    return new Set(
+      allFolders.filter((f) => own.has(f.parent_id ?? f.id)).map((f) => f.id)
+    )
+  }, [allFolders])
   const [folderExpanded, setFolderExpanded] = useState<Record<number, boolean>>(
     {}
   )
@@ -1416,6 +1373,9 @@ export function SidebarConversationList({
   } = useRemoteWorkspaceConnections()
   // Folder whose links are being managed (context menu -> Linked folders).
   const [linksFolder, setLinksFolder] = useState<FolderDetail | null>(null)
+  const [connectionsFolderId, setConnectionsFolderId] = useState<number | null>(
+    null
+  )
   // What is being dragged: a folder or a whole group. `null` = no drag. Widened
   // from a bare folder id when groups arrived, since a group reorders as one
   // unit (its members travel with it and never appear on the drag surface).
@@ -1565,13 +1525,9 @@ export function SidebarConversationList({
   )
 
   const handleChangeFolderDefaultAgent = useCallback(
-    async (
-      folderId: number,
-      agentType: AgentType | null,
-      instance?: string
-    ) => {
+    async (folderId: number, agentType: AgentType | null) => {
       try {
-        await updateFolderDefaultAgent(folderId, agentType, instance)
+        await updateFolderDefaultAgent(folderId, agentType)
         await refreshFolder(folderId)
       } catch (err) {
         const msg = toErrorMessage(err)
@@ -3323,10 +3279,9 @@ export function SidebarConversationList({
         themeColor={folderThemeColor(folderId)}
         appThemeColor={appThemeColor}
         currentDefaultAgent={folderEntry?.defaultAgentType ?? null}
-        currentDefaultInstance={folderEntry?.defaultAgentInstance ?? null}
         availableAgents={availableAgents}
         availableAgentsFresh={availableAgentsFresh}
-        agentInstances={agentInstances}
+        hasConnections={sourcesToChoose || limitedFolders.has(folderId)}
         onToggle={
           opts.onToggle ?? (isRootGroup ? toggleRootGroup : toggleFolder)
         }
@@ -3336,6 +3291,7 @@ export function SidebarConversationList({
         onManageConversations={handleManageConversations}
         onManageLinks={handleManageFolderLinks}
         onManageTags={handleManageFolderTags}
+        onManageConnections={setConnectionsFolderId}
         onChangeColor={handleChangeFolderColor}
         onSetAlias={handleSetFolderAlias}
         onSetDefaultAgent={handleChangeFolderDefaultAgent}
@@ -3788,6 +3744,7 @@ export function SidebarConversationList({
         expanded={conversationExpanded.has(conv.id)}
         onToggleExpand={toggleConversation}
         awaiting={attention?.get(conv.id) ?? null}
+        waitsUntil={waitsUntil(stops[conv.id])}
       />
     )
   }
@@ -4238,6 +4195,12 @@ export function SidebarConversationList({
           open
           onOpenChange={(o) => !o && setLinksFolder(null)}
           folder={linksFolder}
+        />
+      )}
+      {connectionsFolderId !== null && (
+        <FolderConnectionsDialog
+          folderId={connectionsFolderId}
+          onClose={() => setConnectionsFolderId(null)}
         />
       )}
     </div>
