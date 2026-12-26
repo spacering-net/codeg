@@ -304,16 +304,21 @@ export function ThreePaneMergeEditor({
           // a rule where the text would go, below the last line at the end
           const atEnd = resultOffset >= currentLines.length
           const line = atEnd ? currentLines.length : resultOffset + 1
+          // The end column puts it below the last row of a wrapped line
+          const column = atEnd ? currentLines[line - 1].length + 1 : 1
           decorations.push({
             range: {
               startLineNumber: line,
-              startColumn: 1,
+              startColumn: column,
               endLineNumber: line,
-              endColumn: 1,
+              endColumn: column,
             },
             options: {
               blockClassName: "merge-hunk-conflict-insertion",
               blockIsAfterEnd: atEnd,
+              // The editor does not scroll past the last line: keep the 2px
+              // rule inside it
+              blockPadding: atEnd ? [2, 0, 0, 0] : null,
             },
           })
         }
@@ -423,7 +428,7 @@ export function ThreePaneMergeEditor({
       if (appliedHunks.has(hunk.id) || ignoredHunks.has(hunk.id)) continue
 
       const range = hunkToEditorRange(
-        hunk.leftHunk,
+        firstChange(hunk, hunk.leftHunk, leftDiffs),
         leftDiffs,
         oursLines.length
       )
@@ -446,7 +451,7 @@ export function ThreePaneMergeEditor({
       if (appliedHunks.has(hunk.id) || ignoredHunks.has(hunk.id)) continue
 
       const range = hunkToEditorRange(
-        hunk.rightHunk,
+        firstChange(hunk, hunk.rightHunk, rightDiffs),
         rightDiffs,
         theirsLines.length
       )
@@ -771,6 +776,19 @@ function ArrowGutter({
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * The first line change of one side inside a merge hunk. A conflict's text for
+ * a side can start with lines that side left alone; an arrow placed there could
+ * cover the arrow of the hunk before it.
+ */
+function firstChange(
+  hunk: MergeHunk,
+  sideHunk: DiffHunk,
+  sideDiffs: DiffHunk[]
+): DiffHunk {
+  return sideDiffs.find((d) => d.baseStart >= hunk.baseStart) ?? sideHunk
+}
 
 /**
  * Convert a DiffHunk to an editor range in the modified file,

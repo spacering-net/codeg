@@ -46,7 +46,11 @@ vi.mock("next/dynamic", () => ({
           getPosition: () => null,
           getScrollTop: () => 0,
           getScrollLeft: () => 0,
-          getScrolledVisiblePosition: () => ({ top: 0, left: 0, height: 18 }),
+          getScrolledVisiblePosition: (at: { lineNumber: number }) => ({
+            top: at.lineNumber * 18,
+            left: 0,
+            height: 18,
+          }),
           onDidScrollChange: () => nothing,
           onDidChangeModelContent: () => nothing,
           onDidDispose: () => nothing,
@@ -122,7 +126,7 @@ describe("ThreePaneMergeEditor result pane", () => {
     renderEditor(text("a", "b"), text("a", "b", "x"), text("a", "b", "y"))
     expect(resultDecorations()).toMatchObject([
       {
-        range: { startLineNumber: 2, endLineNumber: 2 },
+        range: { startLineNumber: 2, startColumn: 2, endColumn: 2 },
         options: {
           blockClassName: "merge-hunk-conflict-insertion",
           blockIsAfterEnd: true,
@@ -130,4 +134,31 @@ describe("ThreePaneMergeEditor result pane", () => {
       },
     ])
   })
+})
+
+describe("ThreePaneMergeEditor arrows", () => {
+  beforeEach(() => {
+    panes.length = 0
+  })
+
+  // One side deletes a and b, then changes only the second line of the next
+  // conflict: its text for that conflict starts with the c it left alone.
+  const base = text("a", "b", "c", "d", "e")
+  const deleting = text("c", "D", "e")
+  const other = text("A", "b", "C", "Z", "e")
+
+  it.each([
+    ["local", deleting, other, enMessages.MergePage.acceptLocal],
+    ["remote", other, deleting, enMessages.MergePage.acceptRemote],
+  ])(
+    "gives each conflict its own arrow on the %s side",
+    async (_side, ours, theirs, title) => {
+      const onContentChange = renderEditor(base, ours, theirs)
+      const arrows = await screen.findAllByTitle(title)
+      expect(arrows.map((arrow) => arrow.style.top)).toEqual(["18px", "36px"])
+
+      fireEvent.click(arrows[0])
+      expect(onContentChange).toHaveBeenLastCalledWith(text("c", "d", "e"))
+    }
+  )
 })
