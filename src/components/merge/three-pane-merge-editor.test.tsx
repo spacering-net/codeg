@@ -161,4 +161,10 @@ describe("ThreePaneMergeEditor arrows", () => {
       expect(onContentChange).toHaveBeenLastCalledWith(text("c", "d", "e"))
     }
   )
+
+  it("keeps apart two arrows that point at the last line", async () => {
+    renderEditor(text("a", "b", "c", "d"), text("a", "c"), text("A", "B", "c"))
+    const arrows = await screen.findAllByTitle(enMessages.MergePage.acceptLocal)
+    expect(arrows.map((arrow) => arrow.style.top)).toEqual(["36px", "45px"])
+  })
 })
