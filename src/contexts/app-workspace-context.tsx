@@ -127,10 +127,11 @@ export function AppWorkspaceProvider({ children }: AppWorkspaceProviderProps) {
     }
   }, [])
 
-  // Subscribe to the global `folder://changed` side-channel so a folder created
-  // headlessly (e.g. an automation per-run worktree) lands in this client's
-  // workspace list in real time — without it, a conversation produced in that
-  // worktree has no known folder to group under and never renders in the sidebar.
+  // Subscribe to the global `folder://changed` side-channel so a folder opened on
+  // another client, or created headlessly (e.g. an automation per-run worktree),
+  // lands in this client's workspace list in real time — without it, a
+  // conversation produced in that folder has no known folder to group under and
+  // never renders in the sidebar.
   // `deleted` closes the loop: a task worktree removed after its merge vanishes
   // from the sidebar right away instead of lingering until the next reload.
   // Only syncs the list (+ seeds branches); unlike WorkspaceOpenFolderListener

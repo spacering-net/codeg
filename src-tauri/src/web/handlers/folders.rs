@@ -624,7 +624,8 @@ pub async fn add_folder_to_history(
     Json(params): Json<AddFolderParams>,
 ) -> Result<Json<FolderHistoryEntry>, AppCommandError> {
     Ok(Json(
-        folder_commands::add_folder_to_history_core(&state.db, params.path).await?,
+        folder_commands::add_folder_to_history_core(&state.emitter, &state.db, params.path)
+            .await?,
     ))
 }
 

@@ -526,6 +526,76 @@ describe("applyFolderRemove — in-flight fetch resurrection guard", () => {
   })
 })
 
+describe("upsertFolder — in-flight fetch must not drop an opened folder", () => {
+  /** Both list reads answer `snapshot`, but only once `release` is called. */
+  function gateSnapshot(snapshot: FolderDetail[]): () => void {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const answer = async () => {
+      await gate
+      return snapshot
+    }
+    mockListOpenFolders.mockImplementation(answer)
+    mockListAllFolders.mockImplementation(answer)
+    return release
+  }
+  const ids = (list: FolderDetail[]) => list.map((f) => f.id)
+
+  it("keeps a folder opened after the snapshot was requested", async () => {
+    const release = gateSnapshot([makeFolder({ id: 1 })])
+    const store = useAppWorkspaceStore.getState()
+
+    const inFlight = store.fetchFolders()
+    store.upsertFolder(makeFolder({ id: 2 }))
+    store.upsertFolder(makeFolder({ id: 3, kind: "chat" }))
+    release()
+    await inFlight
+
+    const after = useAppWorkspaceStore.getState()
+    expect(ids(after.folders)).toEqual([1, 2])
+    expect(ids(after.allFolders)).toEqual([1, 2, 3])
+  })
+
+  it("keeps the snapshot's row for a folder it does list", async () => {
+    const release = gateSnapshot([makeFolder({ id: 1, name: "snapshot" })])
+    const store = useAppWorkspaceStore.getState()
+
+    const inFlight = store.fetchFolders()
+    store.upsertFolder(makeFolder({ id: 1, name: "event" }))
+    release()
+    await inFlight
+
+    const { folders } = useAppWorkspaceStore.getState()
+    expect(folders.map((f) => f.name)).toEqual(["snapshot"])
+  })
+
+  it("does not bring back a folder removed after its upsert", async () => {
+    const release = gateSnapshot([makeFolder({ id: 1 })])
+    const store = useAppWorkspaceStore.getState()
+
+    const inFlight = store.fetchFolders()
+    store.upsertFolder(makeFolder({ id: 2 }))
+    store.applyFolderRemove(2)
+    release()
+    await inFlight
+
+    expect(ids(useAppWorkspaceStore.getState().folders)).toEqual([1])
+    expect(ids(useAppWorkspaceStore.getState().allFolders)).toEqual([1])
+  })
+
+  it("trusts a snapshot requested after the upsert", async () => {
+    // Closed or removed elsewhere since: the newer snapshot is the truth.
+    useAppWorkspaceStore.getState().upsertFolder(makeFolder({ id: 2 }))
+    const release = gateSnapshot([makeFolder({ id: 1 })])
+    release()
+    await useAppWorkspaceStore.getState().fetchFolders()
+
+    expect(ids(useAppWorkspaceStore.getState().folders)).toEqual([1])
+  })
+})
+
 const {
   applySidebarLayout,
   createFolderGroup,

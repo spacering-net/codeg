@@ -1623,6 +1623,11 @@ impl TaskEngine {
         // window between reading the branch and creating the worktree). A merge
         // generation never creates one — merging a fresh empty worktree would
         // "land" as a no-op tree match.
+        //
+        // Either way the worktree folder is announced once, as it is resolved,
+        // so every client can group the conversation upserted further down. Not
+        // again after the init command: that can run for minutes, and a second
+        // upsert would put a folder the user closed meanwhile back on screen.
         let wt = if matches!(mode, LaunchMode::Merge { .. }) {
             self.existing_worktree(&task).await?
         } else {
@@ -1660,12 +1665,6 @@ impl TaskEngine {
             })),
         )
         .await;
-
-        // Announce the worktree folder before any conversation upsert so every
-        // client can group the conversation (idempotent re-broadcast).
-        if let Ok(detail) = get_folder_core(&self.db, wt.folder_id).await {
-            emit_folder_upsert(&self.emitter, detail);
-        }
 
         // Resume the previous session for retry/return/merge when we have one
         // — only when it runs the task's agent: a legacy task whose agent was
@@ -2214,6 +2213,7 @@ impl TaskEngine {
         if let Some(wt_id) = task.worktree_folder_id {
             if let Ok(detail) = get_folder_core(&self.db, wt_id).await {
                 if Path::new(&detail.path).exists() {
+                    emit_folder_upsert(&self.emitter, detail.clone());
                     return Ok(WorktreeRef {
                         folder_id: detail.id,
                         path: detail.path,
@@ -2661,6 +2661,7 @@ impl TaskEngine {
         if !Path::new(&detail.path).exists() {
             return Err("the task worktree no longer exists on disk".to_string());
         }
+        emit_folder_upsert(&self.emitter, detail.clone());
         Ok(WorktreeRef {
             folder_id: detail.id,
             path: detail.path,
@@ -18316,6 +18317,58 @@ mod tests {
             "the merge lands back onto the branch the task was created for"
         );
         assert_eq!(after.base_sha.as_deref(), Some(feature_tip.as_str()));
+        drop(home);
+    }
+
+    /// Every way a launch gets its worktree — a fresh one, the recorded one, a
+    /// merge's — tells the clients about the folder, and tells them once: the
+    /// launch does not announce it again after the init command.
+    #[tokio::test]
+    async fn a_launch_announces_its_worktree_folder_once_however_it_got_it() {
+        use crate::web::event_bridge::{WebEventBroadcaster, FOLDER_CHANGED_EVENT};
+
+        let (engine, task_id, home, _feature_tip, _main_tip) =
+            branch_choice_fixture(serde_json::json!({})).await;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let engine = test_engine_full(
+            AppDatabase {
+                conn: engine.db.conn.clone(),
+            },
+            Arc::new(crate::forge::deliver::ForgeDelivery),
+            EventEmitter::test_web_only(broadcaster),
+        );
+        let mut announced = || {
+            let mut ids = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                if ev.channel == FOLDER_CHANGED_EVENT {
+                    assert_eq!(ev.payload["kind"], "upsert");
+                    ids.push(ev.payload["folder"]["id"].as_i64().expect("folder id"));
+                }
+            }
+            ids
+        };
+        let settings = WorkTaskFolderSettings::default();
+        let task = row(&engine, task_id).await;
+        let root = get_folder_core(&engine.db, task.folder_id).await.expect("root");
+
+        let fresh = engine
+            .ensure_worktree(&task, &root, &settings)
+            .await
+            .expect("fresh worktree");
+        let expected = vec![i64::from(fresh.folder_id)];
+        assert_eq!(announced(), expected, "a fresh worktree");
+
+        let task = row(&engine, task_id).await;
+        let reused = engine
+            .ensure_worktree(&task, &root, &settings)
+            .await
+            .expect("recorded worktree");
+        assert_eq!(reused.folder_id, fresh.folder_id);
+        assert_eq!(announced(), expected, "the recorded worktree");
+
+        engine.existing_worktree(&task).await.expect("merge worktree");
+        assert_eq!(announced(), expected, "a merge's worktree");
         drop(home);
     }
 

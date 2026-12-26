@@ -503,8 +503,8 @@ describe("AppWorkspaceProvider folder://changed sync", () => {
       folder: makeFolder({ id: 12, git_branch: null }),
     })
 
-    expect(screen.getByTestId("folder-ids")).toHaveTextContent("12")
-    expect(screen.getByTestId("all-folder-ids")).toHaveTextContent("12")
+    expect(screen.getByTestId("folder-ids").textContent).toBe("12")
+    expect(screen.getByTestId("all-folder-ids").textContent).toBe("12")
     expect(useAppWorkspaceStore.getState().getBranch(12)).toBe("main")
   })
 })

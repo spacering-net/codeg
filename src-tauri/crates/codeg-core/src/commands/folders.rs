@@ -639,11 +639,20 @@ pub async fn load_folder_history_core(
         .map_err(AppCommandError::from)
 }
 
+/// Adding a folder to the history also opens it (`add_folder` sets
+/// `is_open`), so it is announced like every other way of opening one.
+#[codeg_macros::boxed_async]
 pub async fn add_folder_to_history_core(
+    emitter: &EventEmitter,
     db: &AppDatabase,
     path: String,
 ) -> Result<FolderHistoryEntry, DbError> {
-    folder_service::add_folder(&db.conn, &path).await
+    let entry = folder_service::add_folder(&db.conn, &path).await?;
+    // Best-effort: the folder is stored, whether or not it can be read back.
+    if let Ok(Some(detail)) = folder_service::get_folder_by_id(&db.conn, entry.id).await {
+        emit_folder_upsert(emitter, detail);
+    }
+    Ok(entry)
 }
 
 pub async fn remove_folder_from_history_core(
@@ -1147,10 +1156,11 @@ pub async fn load_folder_history(
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn add_folder_to_history(
+    app: tauri::AppHandle,
     db: tauri::State<'_, AppDatabase>,
     path: String,
 ) -> Result<FolderHistoryEntry, DbError> {
-    add_folder_to_history_core(&db, path).await
+    add_folder_to_history_core(&EventEmitter::from_app(&app), &db, path).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -8028,7 +8038,7 @@ mod tests {
     #[tokio::test]
     async fn add_folder_to_history_core_derives_name_from_path() {
         let db = fresh_in_memory_db().await;
-        let entry = add_folder_to_history_core(&db, "/tmp/codeg-test-project".into())
+        let entry = add_folder_to_history_core(&EventEmitter::Noop, &db, "/tmp/codeg-test-project".into())
             .await
             .expect("add folder");
         assert_eq!(entry.name, "codeg-test-project");
@@ -8039,10 +8049,10 @@ mod tests {
     async fn add_folder_to_history_core_upserts_on_duplicate_path() {
         let db = fresh_in_memory_db().await;
         let path = "/tmp/codeg-dup-test".to_string();
-        let first = add_folder_to_history_core(&db, path.clone())
+        let first = add_folder_to_history_core(&EventEmitter::Noop, &db, path.clone())
             .await
             .expect("add 1st");
-        let second = add_folder_to_history_core(&db, path.clone())
+        let second = add_folder_to_history_core(&EventEmitter::Noop, &db, path.clone())
             .await
             .expect("add 2nd");
         assert_eq!(first.id, second.id, "duplicate path must reuse id");
@@ -8059,7 +8069,7 @@ mod tests {
     async fn remove_folder_from_history_core_soft_deletes() {
         let db = fresh_in_memory_db().await;
         let path = "/tmp/codeg-remove-test".to_string();
-        add_folder_to_history_core(&db, path.clone())
+        add_folder_to_history_core(&EventEmitter::Noop, &db, path.clone())
             .await
             .expect("add");
         remove_folder_from_history_core(&db, path.clone())
@@ -8108,6 +8118,28 @@ mod tests {
         assert_eq!(evt.payload["folder"]["id"], opened.id);
         assert_eq!(evt.payload["folder"]["path"], opened.path);
         assert_eq!(evt.payload["folder"]["kind"], "regular");
+        assert!(rx.try_recv().is_err(), "exactly one broadcast expected");
+    }
+
+    #[tokio::test]
+    async fn add_folder_to_history_core_broadcasts_folder_upsert() {
+        use crate::web::event_bridge::{WebEventBroadcaster, FOLDER_CHANGED_EVENT};
+
+        let db = fresh_in_memory_db().await;
+        let broadcaster = std::sync::Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let entry = add_folder_to_history_core(&emitter, &db, "/tmp/codeg-history-add".into())
+            .await
+            .expect("add folder");
+
+        let evt = rx
+            .try_recv()
+            .expect("add_folder_to_history_core must broadcast folder://changed");
+        assert_eq!(evt.channel, FOLDER_CHANGED_EVENT);
+        assert_eq!(evt.payload["kind"], "upsert");
+        assert_eq!(evt.payload["folder"]["id"], entry.id);
         assert!(rx.try_recv().is_err(), "exactly one broadcast expected");
     }
 
@@ -9135,7 +9167,7 @@ branch refs/heads/main";
     #[tokio::test]
     async fn update_folder_color_core_roundtrips() {
         let db = fresh_in_memory_db().await;
-        let entry = add_folder_to_history_core(&db, "/tmp/codeg-color-test".into())
+        let entry = add_folder_to_history_core(&EventEmitter::Noop, &db, "/tmp/codeg-color-test".into())
             .await
             .expect("add");
         let updated = update_folder_color_core(&db, entry.id, "#ff8800".into())
@@ -9152,7 +9184,7 @@ branch refs/heads/main";
         use std::sync::Arc;
 
         let db = fresh_in_memory_db().await;
-        let entry = add_folder_to_history_core(&db, "/tmp/codeg-agent-test".into())
+        let entry = add_folder_to_history_core(&EventEmitter::Noop, &db, "/tmp/codeg-agent-test".into())
             .await
             .expect("add");
         let broadcaster = Arc::new(WebEventBroadcaster::new());
