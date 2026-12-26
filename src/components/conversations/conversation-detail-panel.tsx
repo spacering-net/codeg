@@ -1395,6 +1395,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       setDbConversationId(effectiveConversationId, dbConversationId)
     }
     void refetchDetail(effectiveConversationId, {
+      manualReload: true,
       // A live reply can arrive before its prompt is persisted. Check at
       // response time so a turn completed during the read is not kept twice.
       preserveLive: () =>

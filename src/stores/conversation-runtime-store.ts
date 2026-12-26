@@ -4076,6 +4076,33 @@ function reducer(
 // Store wiring
 // ─────────────────────────────────────────────────────────────────────────
 
+function completedSingleSend(
+  session: ConversationRuntimeSession,
+  current: ConversationRuntimeSession | undefined
+): boolean {
+  return (
+    session.syncState === "awaiting_persist" &&
+    session.localTurns.length === 0 &&
+    session.optimisticTurns.length === 1 &&
+    current?.lastTurnOwned === true &&
+    current.syncState === "idle" &&
+    current.localTurns.length === 2 &&
+    current.liveMessage === null &&
+    current.optimisticTurns.length === 0 &&
+    current.localTurns[0]?.id === session.optimisticTurns[0]?.id &&
+    current.localTurns[1]?.role === "assistant" &&
+    current.dbConversationId === session.dbConversationId &&
+    session.externalId != null &&
+    current.externalId === session.externalId
+  )
+}
+
+interface RefetchDetailOptions {
+  preserveLive?: boolean | (() => boolean)
+  dropLiveTurnIds?: string[]
+  manualReload?: boolean
+}
+
 export interface RuntimeActions {
   fetchDetail: (conversationId: number) => void
   /** Resolves once the fetch has landed (or failed, or been superseded) —
@@ -4083,10 +4110,7 @@ export interface RuntimeActions {
    *  place, such as the send after an edited message's rewind. */
   refetchDetail: (
     conversationId: number,
-    options?: {
-      preserveLive?: boolean | (() => boolean)
-      dropLiveTurnIds?: string[]
-    }
+    options?: RefetchDetailOptions
   ) => Promise<void>
   /**
    * Load one page of older history above the current window and prepend it
@@ -5451,10 +5475,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
 
   const refetchDetail = (
     conversationId: number,
-    options?: {
-      preserveLive?: boolean | (() => boolean)
-      dropLiveTurnIds?: string[]
-    }
+    options?: RefetchDetailOptions
   ): Promise<void> => {
     // The session key is not always a fetchable DB id: a conversation started
     // as a new-chat draft keeps its virtual (negative) key for the tab's whole
@@ -5471,6 +5492,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     return fetchDetailWindowed(fetchId, session?.detail ?? null)
       .then((detail) => {
         if (!isLatestGeneration(conversationId, generation)) return
+        const current = get().byConversationId.get(conversationId)
         dispatch({
           type: "FETCH_DETAIL_SUCCESS",
           conversationId,
@@ -5481,6 +5503,47 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
               : (options?.preserveLive ?? false),
           dropLiveTurnIds: options?.dropLiveTurnIds,
         })
+
+        // A manual read can parse the previous round, then arrive after our
+        // reply finished. Confirm once from storage, never splice a local
+        // reply onto what might instead be a fork or an intentional rewind.
+        if (
+          options?.manualReload &&
+          session?.detail &&
+          isWindowedDetail(detail) &&
+          completedSingleSend(session, current) &&
+          detail.summary.external_id === session.externalId &&
+          detail.in_flight_user_turn_id == null &&
+          detail.turns_total === turnsTotalOf(session.detail)
+        ) {
+          const loaded = get().byConversationId.get(conversationId)
+          if (loaded?.detail !== detail || !isPureViewerSession(loaded)) return
+          // An optional check for growth, not a second authoritative reload.
+          // Never retry a changed seam or replace an edit of the same length.
+          void getFolderConversation(fetchId, {
+            fromIndex: detail.turns_offset,
+          })
+            .then((fresh) => {
+              if (
+                isLatestGeneration(conversationId, generation) &&
+                get().byConversationId.get(conversationId) === loaded &&
+                isWindowedDetail(fresh) &&
+                fresh.summary.external_id === detail.summary.external_id &&
+                fresh.turns_offset === detail.turns_offset &&
+                fresh.prefix_hash === detail.prefix_hash &&
+                fresh.turns_total > detail.turns_total
+              ) {
+                dispatch({
+                  type: "FETCH_DETAIL_SUCCESS",
+                  conversationId,
+                  detail: fresh,
+                })
+              }
+            })
+            .catch(() => {
+              // Keep the successful manual load if the follow-up fails.
+            })
+        }
       })
       .catch((error: unknown) => {
         if (!isLatestGeneration(conversationId, generation)) return
