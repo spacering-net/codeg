@@ -582,7 +582,7 @@ function parseOutcomeJson(output: string): AskQuestionOutcome | null {
  *
  * Fallback shape — the companion's human-readable text, for any CLI that keeps
  * `content` instead of `structuredContent` (see `render_ask_result`):
- *   "The user dismissed the question(s) …"  (declined)
+ *   "No answer was chosen for the question(s). …" (declined)
  *   "The user answered your question(s):\n1. [Header] Question\n   → a, b\n…"
  * qodercli / claude-code's native AskUserQuestion persists yet another shape —
  * plain sentences ("Your questions have been answered: …" / "The user did not
@@ -614,10 +614,13 @@ export function parseAskQuestionOutcome(
   const fromSentence = parseAnsweredSentence(body, questions)
   if (fromSentence) return fromSentence
 
-  // The decline sentences ride one arm: the companion's dismissal wording and
+  // The decline sentences ride one arm: the companion's "No answer was chosen",
+  // the dismissal wording it used before (older transcripts keep it), and
   // qodercli's "did not answer" sentence (an unanswered native ask), which is
-  // the whole result. Anywhere else it is just text, e.g. a typed answer.
+  // the whole result. Anywhere else that one is just text, e.g. a typed answer.
+  // The companion's own two are matched anywhere: a CLI may wrap its text.
   if (
+    /\bNo answer was chosen for the question\(s\)\./.test(body) ||
     /\bdismissed the question/i.test(body) ||
     DID_NOT_ANSWER_RE.test(body.trim())
   ) {

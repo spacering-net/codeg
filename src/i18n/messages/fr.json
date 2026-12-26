@@ -4455,7 +4455,7 @@
         "title": "Question",
         "answeredLabel": "Question et réponse :",
         "awaiting": "En attente de ta réponse…",
-        "declined": "Tu as ignoré cette question — l’agent a utilisé son propre jugement.",
+        "declined": "Aucune réponse n’a été choisie — l’agent a utilisé son propre jugement.",
         "noSelection": "Aucune sélection"
       },
       "configStale": {
