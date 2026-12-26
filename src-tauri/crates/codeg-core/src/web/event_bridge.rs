@@ -331,16 +331,17 @@ pub enum ConversationChange {
 
 /// Global side-channel for cross-client folder list sync. Mirrors
 /// [`CONVERSATION_CHANGED_EVENT`]: a single [`emit_event`] reaches the Tauri
-/// webview and every WebSocket client. A folder created headlessly (e.g. the
-/// automation engine minting a per-run worktree) is otherwise invisible to every
-/// client until the next full `fetchFolders` — so without this broadcast a
-/// conversation produced in that worktree can't be placed in the sidebar
-/// (grouping renders rows only under known/open folders).
+/// webview and every WebSocket client. A folder opened on another client (e.g.
+/// mobile/web opening a folder or creating a chat-mode conversation) or created
+/// headlessly (e.g. the automation engine minting a per-run worktree) is
+/// otherwise invisible to peer clients until the next full `fetchFolders` — so
+/// without this broadcast conversations in that folder can't be placed in the
+/// sidebar or resolve their working directory.
 ///
 /// Distinct from [`"folder://open-in-workspace"`] (the project launcher's
 /// hand-off, whose listener also opens + focuses a new conversation tab): this
 /// channel ONLY upserts the folder into the workspace list, so a background
-/// emitter never steals the user's focus.
+/// emitter or peer client never steals the user's focus.
 pub const FOLDER_CHANGED_EVENT: &str = "folder://changed";
 
 /// Payload for [`FOLDER_CHANGED_EVENT`]. The full [`FolderDetail`] rides on the

@@ -2054,6 +2054,26 @@ pub struct CreateChatDirResult {
     pub path: String,
 }
 
+/// Create a folderless chat conversation (and its backing hidden `kind = "chat"`
+/// folder) and broadcast both across all clients. The folder upsert is emitted
+/// strictly before the conversation upsert so peer clients already have the
+/// hidden folder in `allFolders` (resolving `workingDir`) by the time the
+/// conversation arrives. Shared by the Tauri command and the web handler.
+pub async fn create_chat_conversation_and_broadcast_core(
+    emitter: &EventEmitter,
+    conn: &sea_orm::DatabaseConnection,
+    data_dir: &std::path::Path,
+    agent_type: AgentType,
+    title: Option<String>,
+    existing_dir: Option<&str>,
+) -> Result<CreateChatConversationResult, AppCommandError> {
+    let result =
+        create_chat_conversation_core(conn, data_dir, agent_type, title, existing_dir).await?;
+    crate::commands::folders::emit_folder_upsert(emitter, result.folder.clone());
+    emit_conversation_upsert(emitter, conn, result.conversation_id).await;
+    Ok(result)
+}
+
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn create_chat_conversation(
@@ -2069,16 +2089,15 @@ pub async fn create_chat_conversation(
         .app_data_dir()
         .map(|p| crate::paths::resolve_effective_data_dir(&p))
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let result = create_chat_conversation_core(
+    create_chat_conversation_and_broadcast_core(
+        &EventEmitter::from_app(&app),
         &db.conn,
         &data_dir,
         agent_type,
         title,
         existing_dir.as_deref(),
     )
-    .await?;
-    emit_conversation_upsert(&EventEmitter::from_app(&app), &db.conn, result.conversation_id).await;
-    Ok(result)
+    .await
 }
 
 /// Eagerly create a chat-mode scratch directory (no DB rows) and return its
@@ -3123,6 +3142,53 @@ mod tests {
         .await
         .expect("list");
         assert!(rows.iter().any(|c| c.id == result.conversation_id));
+    }
+
+    #[tokio::test]
+    async fn create_chat_conversation_and_broadcast_emits_folder_before_conversation() {
+        use crate::web::event_bridge::{
+            WebEventBroadcaster, CONVERSATION_CHANGED_EVENT, FOLDER_CHANGED_EVENT,
+        };
+
+        let db = fresh_in_memory_db().await;
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let broadcaster = std::sync::Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let result = create_chat_conversation_and_broadcast_core(
+            &emitter,
+            &db.conn,
+            data_dir.path(),
+            AgentType::ClaudeCode,
+            Some("hello cross-client chat".into()),
+            None,
+        )
+        .await
+        .expect("create chat conversation");
+
+        let first = rx
+            .try_recv()
+            .expect("folder upsert must broadcast first");
+        assert_eq!(first.channel, FOLDER_CHANGED_EVENT);
+        assert_eq!(first.payload["kind"], "upsert");
+        assert_eq!(first.payload["folder"]["id"], result.folder_id);
+        assert_eq!(first.payload["folder"]["kind"], "chat");
+        assert_eq!(first.payload["folder"]["path"], result.folder.path);
+
+        let second = rx
+            .try_recv()
+            .expect("conversation upsert must follow folder upsert");
+        assert_eq!(second.channel, CONVERSATION_CHANGED_EVENT);
+        assert_eq!(second.payload["kind"], "upsert");
+        assert_eq!(second.payload["summary"]["id"], result.conversation_id);
+        assert_eq!(second.payload["summary"]["folder_id"], result.folder_id);
+        assert_eq!(second.payload["summary"]["kind"], "chat");
+
+        assert!(
+            rx.try_recv().is_err(),
+            "no extra events expected after folder + conversation upserts"
+        );
     }
 
     /// Deleting a conversation ends the agent working on it. A view's teardown

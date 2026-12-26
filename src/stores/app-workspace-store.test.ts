@@ -37,12 +37,18 @@ const {
   listAllFolderDetails,
   listOpenFolderDetails,
   listFolderGroups: readFolderGroups,
+  openFolder: apiOpenFolder,
+  openFolderById: apiOpenFolderById,
+  openWorktreeFolder: apiOpenWorktreeFolder,
 } = await import("@/lib/api")
 const mockGetFolder = vi.mocked(getFolder)
 const mockGetGitHead = vi.mocked(getGitHead)
 const mockListAllFolders = vi.mocked(listAllFolderDetails)
 const mockListOpenFolders = vi.mocked(listOpenFolderDetails)
 const mockListFolderGroups = vi.mocked(readFolderGroups)
+const mockOpenFolder = vi.mocked(apiOpenFolder)
+const mockOpenFolderById = vi.mocked(apiOpenFolderById)
+const mockOpenWorktreeFolder = vi.mocked(apiOpenWorktreeFolder)
 
 function makeSummary(
   overrides: Partial<DbConversationSummary> & { id: number }
@@ -348,6 +354,48 @@ describe("refreshFolder — branch null-guard", () => {
   })
 })
 
+describe("openFolder / openWorktreeFolder / addFolderToWorkspaceById — branch null-guard", () => {
+  it("preserves an already-resolved branch when openFolder returns git_branch: null", async () => {
+    useAppWorkspaceStore.getState().setBranch(1, "feature/live")
+    mockOpenFolder.mockResolvedValue(makeFolder({ id: 1, git_branch: null }))
+
+    await useAppWorkspaceStore.getState().openFolder("/tmp/f-1")
+
+    expect(useAppWorkspaceStore.getState().branches.get(1)).toBe("feature/live")
+  })
+
+  it("preserves an already-resolved branch when openWorktreeFolder returns git_branch: null", async () => {
+    useAppWorkspaceStore.getState().setBranch(2, "wt/branch")
+    mockOpenWorktreeFolder.mockResolvedValue(
+      makeFolder({ id: 2, parent_id: 1, git_branch: null })
+    )
+
+    await useAppWorkspaceStore.getState().openWorktreeFolder("/tmp/f-2", 1)
+
+    expect(useAppWorkspaceStore.getState().branches.get(2)).toBe("wt/branch")
+  })
+
+  it("preserves an already-resolved branch when addFolderToWorkspaceById returns git_branch: null", async () => {
+    useAppWorkspaceStore.getState().setBranch(3, "release/1")
+    mockOpenFolderById.mockResolvedValue(
+      makeFolder({ id: 3, git_branch: null })
+    )
+
+    await useAppWorkspaceStore.getState().addFolderToWorkspaceById(3)
+
+    expect(useAppWorkspaceStore.getState().branches.get(3)).toBe("release/1")
+  })
+
+  it("adopts a non-null git_branch returned by openFolder", async () => {
+    useAppWorkspaceStore.getState().setBranch(4, "old")
+    mockOpenFolder.mockResolvedValue(makeFolder({ id: 4, git_branch: "main" }))
+
+    await useAppWorkspaceStore.getState().openFolder("/tmp/f-4")
+
+    expect(useAppWorkspaceStore.getState().branches.get(4)).toBe("main")
+  })
+})
+
 describe("applyFolderRemove", () => {
   it("drops the folder and its branch/HEAD entries from every list", () => {
     const store = useAppWorkspaceStore.getState()
@@ -475,6 +523,76 @@ describe("applyFolderRemove — in-flight fetch resurrection guard", () => {
     expect(useAppWorkspaceStore.getState().folders.map((f) => f.id)).toEqual([
       1,
     ])
+  })
+})
+
+describe("upsertFolder — in-flight fetch must not drop an opened folder", () => {
+  /** Both list reads answer `snapshot`, but only once `release` is called. */
+  function gateSnapshot(snapshot: FolderDetail[]): () => void {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const answer = async () => {
+      await gate
+      return snapshot
+    }
+    mockListOpenFolders.mockImplementation(answer)
+    mockListAllFolders.mockImplementation(answer)
+    return release
+  }
+  const ids = (list: FolderDetail[]) => list.map((f) => f.id)
+
+  it("keeps a folder opened after the snapshot was requested", async () => {
+    const release = gateSnapshot([makeFolder({ id: 1 })])
+    const store = useAppWorkspaceStore.getState()
+
+    const inFlight = store.fetchFolders()
+    store.upsertFolder(makeFolder({ id: 2 }))
+    store.upsertFolder(makeFolder({ id: 3, kind: "chat" }))
+    release()
+    await inFlight
+
+    const after = useAppWorkspaceStore.getState()
+    expect(ids(after.folders)).toEqual([1, 2])
+    expect(ids(after.allFolders)).toEqual([1, 2, 3])
+  })
+
+  it("keeps the snapshot's row for a folder it does list", async () => {
+    const release = gateSnapshot([makeFolder({ id: 1, name: "snapshot" })])
+    const store = useAppWorkspaceStore.getState()
+
+    const inFlight = store.fetchFolders()
+    store.upsertFolder(makeFolder({ id: 1, name: "event" }))
+    release()
+    await inFlight
+
+    const { folders } = useAppWorkspaceStore.getState()
+    expect(folders.map((f) => f.name)).toEqual(["snapshot"])
+  })
+
+  it("does not bring back a folder removed after its upsert", async () => {
+    const release = gateSnapshot([makeFolder({ id: 1 })])
+    const store = useAppWorkspaceStore.getState()
+
+    const inFlight = store.fetchFolders()
+    store.upsertFolder(makeFolder({ id: 2 }))
+    store.applyFolderRemove(2)
+    release()
+    await inFlight
+
+    expect(ids(useAppWorkspaceStore.getState().folders)).toEqual([1])
+    expect(ids(useAppWorkspaceStore.getState().allFolders)).toEqual([1])
+  })
+
+  it("trusts a snapshot requested after the upsert", async () => {
+    // Closed or removed elsewhere since: the newer snapshot is the truth.
+    useAppWorkspaceStore.getState().upsertFolder(makeFolder({ id: 2 }))
+    const release = gateSnapshot([makeFolder({ id: 1 })])
+    release()
+    await useAppWorkspaceStore.getState().fetchFolders()
+
+    expect(ids(useAppWorkspaceStore.getState().folders)).toEqual([1])
   })
 })
 

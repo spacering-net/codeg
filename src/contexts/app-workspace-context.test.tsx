@@ -467,4 +467,44 @@ describe("AppWorkspaceProvider folder://changed sync", () => {
     expect(h.folderDisposeSpy).toHaveBeenCalledTimes(1)
     expect(h.folderReconnectUnsubSpy).toHaveBeenCalledTimes(1)
   })
+
+  it("places a chat folder upsert only in allFolders ahead of its conversation upsert", async () => {
+    await mountProvider()
+    emitFolder({
+      kind: "upsert",
+      folder: makeFolder({
+        id: 55,
+        kind: "chat",
+        path: "/data/chat-sessions/2026-12-25/abc",
+      }),
+    })
+    emit({
+      kind: "upsert",
+      summary: makeSummary({ id: 901, folder_id: 55, kind: "chat" }),
+    })
+
+    expect(screen.getByTestId("folder-ids")).toHaveTextContent("")
+    expect(screen.getByTestId("all-folder-ids")).toHaveTextContent("55")
+    expect(screen.getByTestId("ids")).toHaveTextContent("901")
+    expect(useAppWorkspaceStore.getState().getFolder(55)?.path).toBe(
+      "/data/chat-sessions/2026-12-25/abc"
+    )
+  })
+
+  it("preserves an already-polled branch and stays idempotent on repeat folder upserts with null git_branch", async () => {
+    await mountProvider()
+    useAppWorkspaceStore.getState().setBranch(12, "main")
+    emitFolder({
+      kind: "upsert",
+      folder: makeFolder({ id: 12, git_branch: null }),
+    })
+    emitFolder({
+      kind: "upsert",
+      folder: makeFolder({ id: 12, git_branch: null }),
+    })
+
+    expect(screen.getByTestId("folder-ids").textContent).toBe("12")
+    expect(screen.getByTestId("all-folder-ids").textContent).toBe("12")
+    expect(useAppWorkspaceStore.getState().getBranch(12)).toBe("main")
+  })
 })

@@ -265,6 +265,42 @@ function rememberRemovedFolder(folderId: number): void {
   }
 }
 
+// Folder upserts, stamped on the same sequence for the opposite reason: a
+// snapshot already in flight when a folder was opened does not list it, and
+// replacing both lists with that snapshot would take the folder off screen until
+// the next refetch. Only a folder MISSING from the snapshot is put back; one it
+// does list keeps the snapshot's row.
+const upsertedFolderSeq = new Map<number, number>()
+
+function rememberUpsertedFolder(folderId: number): void {
+  folderMutationSeq += 1
+  // Re-inserted, so the eviction below drops the least recently upserted.
+  upsertedFolderSeq.delete(folderId)
+  upsertedFolderSeq.set(folderId, folderMutationSeq)
+  if (upsertedFolderSeq.size > DELETED_TOMBSTONE_CAP) {
+    const oldest = upsertedFolderSeq.keys().next().value
+    if (oldest !== undefined) upsertedFolderSeq.delete(oldest)
+  }
+}
+
+/**
+ * `snapshot` (requested at `seq`) plus the folders of `current` upserted since
+ * then that it lacks. A folder removed or closed after its upsert has already
+ * left `current`, so it is not brought back.
+ */
+function withFoldersUpsertedSince(
+  snapshot: FolderDetail[],
+  current: FolderDetail[],
+  seq: number
+): FolderDetail[] {
+  const missing = current.filter(
+    (f) =>
+      (upsertedFolderSeq.get(f.id) ?? 0) > seq &&
+      !snapshot.some((s) => s.id === f.id)
+  )
+  return missing.length === 0 ? snapshot : [...snapshot, ...missing]
+}
+
 // Group deletions, stamped the same way and for the same reason: `fetchFolders`
 // replaces `folderGroups` wholesale, so a snapshot already in flight when a
 // delete landed would put the band straight back on screen — and nothing would
@@ -400,8 +436,16 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
           removedFolderSeq.size === 0
             ? list
             : list.filter((f) => !removedSince(f.id, seqAtRequest))
-        const openList = live(openRaw)
-        const allList = live(allRaw)
+        const openList = withFoldersUpsertedSince(
+          live(openRaw),
+          get().folders,
+          seqAtRequest
+        )
+        const allList = withFoldersUpsertedSince(
+          live(allRaw),
+          get().allFolders,
+          seqAtRequest
+        )
         // Same subtraction for groups deleted after this snapshot was requested.
         const groupList =
           deletedGroupSeq.size === 0
@@ -623,6 +667,7 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       // The folder exists again (a retried task re-creating its worktree revives
       // the very same row/id) — drop any tombstone so refetches keep it.
       forgetRemovedFolder(detail.id)
+      rememberUpsertedFolder(detail.id)
       const upsert = (prev: FolderDetail[]) => {
         const idx = prev.findIndex((f) => f.id === detail.id)
         if (idx >= 0) {
@@ -684,7 +729,13 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       const detail = await apiOpenFolder(path)
       const { upsertFolder, setBranch, refreshConversations } = get()
       upsertFolder(detail)
-      setBranch(detail.id, detail.git_branch ?? null)
+      // Same null-guard as `refreshFolder` and the `folder://changed` handler:
+      // `folder://changed` can arrive before this response (or the folder may
+      // already be open with a live polled branch), so a null DB `git_branch`
+      // must not clobber the resolved branch.
+      if (detail.git_branch != null) {
+        setBranch(detail.id, detail.git_branch)
+      }
       void refreshConversations()
       return detail
     },
@@ -693,7 +744,9 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       const detail = await apiOpenWorktreeFolder(path, sourceFolderId)
       const { upsertFolder, setBranch, refreshConversations } = get()
       upsertFolder(detail)
-      setBranch(detail.id, detail.git_branch ?? null)
+      if (detail.git_branch != null) {
+        setBranch(detail.id, detail.git_branch)
+      }
       void refreshConversations()
       return detail
     },
@@ -702,7 +755,9 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       const detail = await apiOpenFolderById(folderId)
       const { upsertFolder, setBranch, refreshConversations } = get()
       upsertFolder(detail)
-      setBranch(detail.id, detail.git_branch ?? null)
+      if (detail.git_branch != null) {
+        setBranch(detail.id, detail.git_branch)
+      }
       void refreshConversations()
       return detail
     },
@@ -973,6 +1028,7 @@ export function resetAppWorkspaceStore() {
   // would need per-store fetch epochs. See `RemoteConnectionGate`.
   deletedIds.clear()
   removedFolderSeq.clear()
+  upsertedFolderSeq.clear()
   deletedGroupSeq.clear()
   gitHeadInFlight.clear()
   folderMutationSeq = 0

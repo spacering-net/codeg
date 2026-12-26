@@ -743,7 +743,7 @@ impl AutomationEngine {
                 // The add returned: the hook result is used.
                 drop(admitted.guard);
 
-                let wt = open_worktree_folder_core(&self.db, wt_path, root_folder_id)
+                let wt = open_worktree_folder_core(&self.emitter, &self.db, wt_path, root_folder_id)
                     .await
                     .map_err(|e| e.to_string())?;
                 // `worktree.created` (plan §6.4, §7.6). The branch is the

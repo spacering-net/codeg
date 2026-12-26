@@ -1154,7 +1154,7 @@ mod tests {
         assert!(backend_events_enabled());
 
         let path = "/tmp/codeg-w1-emit".to_owned();
-        let opened = super::super::folders::open_folder_core(&db, path.clone())
+        let opened = super::super::folders::open_folder_core(&EventEmitter::Noop, &db, path.clone())
             .await
             .expect("opened");
         let conversation_id = super::super::conversation_ops::create_conversation_core(
@@ -1172,7 +1172,7 @@ mod tests {
         )
         .await
         .expect("closed");
-        super::super::folders::open_folder_by_id_core(&db, opened.id)
+        super::super::folders::open_folder_by_id_core(&EventEmitter::Noop, &db, opened.id)
             .await
             .expect("reopened");
         super::super::folders::remove_folder_from_history_core(&db, path.clone())
@@ -1218,7 +1218,7 @@ mod tests {
     async fn ext_workspace_concurrent_history_removals_archive_once() {
         let db = fresh_in_memory_db().await;
         let path = "/tmp/codeg-int2a-archive-once".to_owned();
-        let opened = super::super::folders::open_folder_core(&db, path.clone())
+        let opened = super::super::folders::open_folder_core(&EventEmitter::Noop, &db, path.clone())
             .await
             .expect("opened");
         let (events, _capture) = capture::record();

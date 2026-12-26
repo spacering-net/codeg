@@ -693,10 +693,10 @@ export interface MoveConversationsResult {
   skipped: { conversationId: number; reason: MoveSkipReason }[]
 }
 
-/** Payload for the global `folder://changed` side-channel. A folder created or
- *  updated headlessly — e.g. the automation engine minting a per-run worktree —
- *  reaches every client's workspace list so a conversation produced inside it can
- *  be grouped/rendered in the sidebar. `deleted` is its mirror image: a folder
+/** Payload for the global `folder://changed` side-channel. A folder opened on
+ *  another client, or created headlessly — e.g. the automation engine minting a
+ *  per-run worktree — reaches every client's workspace list so a conversation
+ *  produced inside it can be grouped/rendered in the sidebar. `deleted` is its mirror image: a folder
  *  row that is gone for good (a work task's worktree, once removed from disk) is
  *  dropped from the list without waiting for a full refetch. Mirrors the Rust
  *  `FolderChange` enum (serde `tag = "kind"`). Distinct from

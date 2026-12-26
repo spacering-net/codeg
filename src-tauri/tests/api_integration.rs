@@ -921,3 +921,117 @@ async fn harness_commands_refuse_a_malformed_address_before_asking_the_catalog()
     })
     .await;
 }
+
+// ────────────────────────────────────────────────────────────────────────────
+// Cross-client folder & chat-folder broadcast sync
+// ────────────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn folder_open_endpoints_broadcast_folder_upsert() {
+    use codeg_lib::web::event_bridge::FOLDER_CHANGED_EVENT;
+
+    let (server, state, _data, _static) = build_test_server_with_state().await;
+    let mut rx = state.event_broadcaster.subscribe();
+
+    // 1. POST /api/open_folder broadcasts folder://changed Upsert.
+    let open_resp = server
+        .post("/api/open_folder")
+        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .json(&json!({ "path": "/tmp/codeg-api-open-folder" }))
+        .await;
+    assert_eq!(open_resp.status_code(), 200, "body: {}", open_resp.text());
+    let root: Value = open_resp.json();
+    let root_id = root["id"].as_i64().expect("root folder id");
+
+    let evt = rx
+        .try_recv()
+        .expect("POST /api/open_folder must broadcast folder://changed");
+    assert_eq!(evt.channel, FOLDER_CHANGED_EVENT);
+    assert_eq!(evt.payload["kind"], "upsert");
+    assert_eq!(evt.payload["folder"]["id"], root_id);
+    assert_eq!(evt.payload["folder"]["path"], "/tmp/codeg-api-open-folder");
+
+    // 2. POST /api/open_worktree_folder broadcasts folder://changed Upsert with parent_id.
+    let wt_resp = server
+        .post("/api/open_worktree_folder")
+        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .json(&json!({
+            "path": "/tmp/codeg-api-open-worktree",
+            "sourceFolderId": root_id,
+        }))
+        .await;
+    assert_eq!(wt_resp.status_code(), 200, "body: {}", wt_resp.text());
+    let wt: Value = wt_resp.json();
+    let wt_id = wt["id"].as_i64().expect("worktree folder id");
+
+    let evt = rx
+        .try_recv()
+        .expect("POST /api/open_worktree_folder must broadcast folder://changed");
+    assert_eq!(evt.channel, FOLDER_CHANGED_EVENT);
+    assert_eq!(evt.payload["kind"], "upsert");
+    assert_eq!(evt.payload["folder"]["id"], wt_id);
+    assert_eq!(evt.payload["folder"]["parent_id"], root_id);
+
+    // 3. Close then reopen via POST /api/open_folder_by_id broadcasts folder://changed Upsert.
+    codeg_lib::db::service::folder_service::set_folder_open(&state.db.conn, root_id as i32, false)
+        .await
+        .expect("close root");
+    let reopen_resp = server
+        .post("/api/open_folder_by_id")
+        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .json(&json!({ "folderId": root_id }))
+        .await;
+    assert_eq!(
+        reopen_resp.status_code(),
+        200,
+        "body: {}",
+        reopen_resp.text()
+    );
+
+    let evt = rx
+        .try_recv()
+        .expect("POST /api/open_folder_by_id must broadcast folder://changed");
+    assert_eq!(evt.channel, FOLDER_CHANGED_EVENT);
+    assert_eq!(evt.payload["kind"], "upsert");
+    assert_eq!(evt.payload["folder"]["id"], root_id);
+}
+
+#[tokio::test]
+async fn create_chat_conversation_endpoint_broadcasts_folder_before_conversation() {
+    use codeg_lib::web::event_bridge::{CONVERSATION_CHANGED_EVENT, FOLDER_CHANGED_EVENT};
+
+    let (server, state, _data, _static) = build_test_server_with_state().await;
+    let mut rx = state.event_broadcaster.subscribe();
+
+    let resp = server
+        .post("/api/create_chat_conversation")
+        .add_header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .json(&json!({
+            "agentType": "claude_code",
+            "title": "Mobile chat",
+        }))
+        .await;
+    assert_eq!(resp.status_code(), 200, "body: {}", resp.text());
+    let body: Value = resp.json();
+    let folder_id = body["folderId"].as_i64().expect("folderId");
+    let conversation_id = body["conversationId"].as_i64().expect("conversationId");
+
+    let first = rx
+        .try_recv()
+        .expect("folder://changed must precede conversation://changed");
+    assert_eq!(first.channel, FOLDER_CHANGED_EVENT);
+    assert_eq!(first.payload["kind"], "upsert");
+    assert_eq!(first.payload["folder"]["id"], folder_id);
+    assert_eq!(first.payload["folder"]["kind"], "chat");
+
+    let second = rx
+        .try_recv()
+        .expect("conversation://changed must follow folder://changed");
+    assert_eq!(second.channel, CONVERSATION_CHANGED_EVENT);
+    assert_eq!(second.payload["kind"], "upsert");
+    assert_eq!(second.payload["summary"]["id"], conversation_id);
+    assert_eq!(second.payload["summary"]["folder_id"], folder_id);
+    assert_eq!(second.payload["summary"]["kind"], "chat");
+
+    assert!(rx.try_recv().is_err(), "no unexpected trailing events");
+}

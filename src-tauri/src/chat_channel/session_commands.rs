@@ -91,6 +91,7 @@ struct CommandSessionRef {
 
 pub async fn handle_folder(
     db: &DatabaseConnection,
+    emitter: &EventEmitter,
     args: &str,
     channel_id: i32,
     sender_id: &str,
@@ -107,7 +108,7 @@ pub async fn handle_folder(
     }
 
     // Treat as path
-    select_folder_by_path(db, args, channel_id, sender_id, lang).await
+    select_folder_by_path(db, emitter, args, channel_id, sender_id, lang).await
 }
 
 pub async fn handle_folder_picker(
@@ -251,6 +252,7 @@ async fn select_folder_by_id(
 
 async fn select_folder_by_path(
     db: &DatabaseConnection,
+    emitter: &EventEmitter,
     path: &str,
     channel_id: i32,
     sender_id: &str,
@@ -262,6 +264,10 @@ async fn select_folder_by_path(
             return RichMessage::error(format!("{}{e}", i18n::failed_to_add_folder_label(lang)));
         }
     };
+
+    if let Ok(Some(detail)) = folder_service::get_folder_by_id(db, entry.id).await {
+        crate::commands::folders::emit_folder_upsert(emitter, detail);
+    }
 
     let _ = sender_context_service::update_folder(db, channel_id, sender_id, Some(entry.id)).await;
 
@@ -2753,6 +2759,59 @@ mod tests {
                 "{}no tickets in prompts",
                 i18n::prompt_denied_label(Lang::En)
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_folder_path_broadcasts_folder_upsert() {
+        use crate::web::event_bridge::{WebEventBroadcaster, FOLDER_CHANGED_EVENT};
+
+        let db = fresh_in_memory_db().await;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let reply = handle_folder(
+            &db.conn,
+            &emitter,
+            "/tmp/codeg-chat-channel-folder",
+            1,
+            "sender-1",
+            Lang::En,
+            "/",
+        )
+        .await;
+        assert_eq!(reply.level, MessageLevel::Info);
+
+        let evt = rx
+            .try_recv()
+            .expect("adding a folder by path must broadcast folder://changed");
+        assert_eq!(evt.channel, FOLDER_CHANGED_EVENT);
+        assert_eq!(evt.payload["kind"], "upsert");
+        assert_eq!(evt.payload["folder"]["path"], "/tmp/codeg-chat-channel-folder");
+    }
+
+    #[tokio::test]
+    async fn handle_folder_index_selection_does_not_broadcast_closed_folder() {
+        use crate::web::event_bridge::WebEventBroadcaster;
+
+        let db = fresh_in_memory_db().await;
+        let added = folder_service::add_folder(&db.conn, "/tmp/codeg-chat-channel-closed")
+            .await
+            .expect("seed folder");
+        folder_service::set_folder_open(&db.conn, added.id, false)
+            .await
+            .expect("close folder");
+
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster);
+
+        let reply = handle_folder(&db.conn, &emitter, "1", 1, "sender-1", Lang::En, "/").await;
+        assert_eq!(reply.level, MessageLevel::Info);
+        assert!(
+            rx.try_recv().is_err(),
+            "selecting an existing closed folder by index must not reopen or broadcast it"
         );
     }
 }
