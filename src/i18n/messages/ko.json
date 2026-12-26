@@ -4870,6 +4870,8 @@
     },
     "advanced": {
       "title": "고급",
+      "useProxy": "네트워크 프록시로 릴레이에 연결",
+      "useProxyHint": "릴레이 연결은 '시스템' 설정의 네트워크 프록시를 사용합니다. 끄면 릴레이에 직접 연결합니다.",
       "identity": "원격 액세스 ID",
       "reset": "ID 재설정",
       "resetTitle": "원격 액세스 ID를 재설정할까요?",

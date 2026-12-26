@@ -4870,6 +4870,8 @@
     },
     "advanced": {
       "title": "Erweitert",
+      "useProxy": "Relays über den Netzwerk-Proxy erreichen",
+      "useProxyHint": "Relay-Verbindungen nutzen den Netzwerk-Proxy aus den Systemeinstellungen von Codeg. Ausgeschaltet verbinden sie sich direkt.",
       "identity": "Fernzugriffs-Identität",
       "reset": "Identität zurücksetzen",
       "resetTitle": "Fernzugriffs-Identität zurücksetzen?",

@@ -4870,6 +4870,8 @@
     },
     "advanced": {
       "title": "Advanced",
+      "useProxy": "Reach relays through the network proxy",
+      "useProxyHint": "Relay connections use the network proxy set in System settings. Turn this off to connect to relays directly.",
       "identity": "Remote access identity",
       "reset": "Reset identity",
       "resetTitle": "Reset the remote access identity?",

@@ -3,8 +3,8 @@
 // Settings → Remote access: using this computer's Codeg from a phone or
 // another computer. A status card, then the connection methods — SpaceRing's
 // hosted relay, self-hosted relays and direct access, each on its own switch
-// and usable together — then the devices that can reach it, and resetting
-// this computer's identity.
+// and usable together — then the devices that can reach it, and the
+// advanced settings (the proxy to relays, this computer's identity).
 //
 // Where the page is shown:
 // - the desktop app's own windows: everything, editable;
@@ -38,7 +38,7 @@ import { StatusCard } from "./overview-card"
 import { ConfirmDialog, Section } from "./parts"
 import {
   AddOwnRelayRow,
-  IdentitySection,
+  AdvancedSection,
   OwnRelayRow,
   SrnRelayRow,
 } from "./relay-access-card"
@@ -122,10 +122,12 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
   const anyOn = directOn || srnOn || own.some((link) => link.enabled)
 
   // With SpaceRing on, the region picker's latencies are measured as the
-  // page opens, in the background, so they are there when it is opened.
+  // page opens, in the background, so they are there when it is opened — and
+  // again when relays are reached the other way (through the proxy or not).
+  const useProxy = relayStatus?.useProxy
   useEffect(() => {
     if (srnOn) void measureRegionsQuietly()
-  }, [srnOn])
+  }, [srnOn, useProxy])
   const devicesInUse =
     (relayStatus?.onlineDevices ?? 0) + (directOn ? (directClients ?? 0) : 0)
   const devicesAdded = (devices?.length ?? 0) + (directDevices?.length ?? 0)
@@ -194,7 +196,9 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
         onAdd={() => setConnectOpen(true)}
       />
 
-      {relayStatus?.hostId ? <IdentitySection refresh={refreshRelay} /> : null}
+      {relayStatus ? (
+        <AdvancedSection status={relayStatus} refresh={refreshRelay} />
+      ) : null}
 
       <ConnectDeviceDialog
         open={connectOpen}

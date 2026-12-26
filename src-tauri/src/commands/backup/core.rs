@@ -761,7 +761,7 @@ mod tests {
         };
         use crate::agents::resolver::managed_home_dir;
         use crate::db::service::agent_instance_service::{self, NewInstance};
-        use crate::db::service::{app_metadata_service, onboarding_service};
+        use crate::db::service::{app_metadata_service, onboarding_service, relay_service};
         use crate::db::test_helpers::{seed_conversation, seed_folder};
         use crate::models::AgentType;
         use crate::readiness::BINARY_SETTINGS_KEY;
@@ -840,6 +840,9 @@ mod tests {
         app_metadata_service::upsert_value(&db.conn, BINARY_SETTINGS_KEY, "there")
             .await
             .unwrap();
+        relay_service::set_relay_use_proxy(&db.conn, true)
+            .await
+            .unwrap();
         sign_in(src_dir.path(), &work, "there");
 
         let dest = src_dir.path().join("backup.codeg.zip");
@@ -871,6 +874,9 @@ mod tests {
                 .await
                 .unwrap();
             app_metadata_service::upsert_value(&here.conn, BINARY_SETTINGS_KEY, "here")
+                .await
+                .unwrap();
+            relay_service::set_relay_use_proxy(&here.conn, false)
                 .await
                 .unwrap();
             snapshot_db_to(&here.conn, &live_db).await.unwrap();
@@ -942,6 +948,7 @@ mod tests {
                 .as_deref(),
             Some("here")
         );
+        assert!(!relay_service::get_relay_use_proxy(&restored).await.unwrap());
         assert_eq!(std::fs::read_to_string(own_sign_in).unwrap(), "here");
     }
 

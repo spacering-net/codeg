@@ -4870,6 +4870,8 @@
     },
     "advanced": {
       "title": "Avancé",
+      "useProxy": "Joindre les relais via le proxy réseau",
+      "useProxyHint": "Les connexions aux relais utilisent le proxy réseau des réglages Système. Désactivez pour vous y connecter directement.",
       "identity": "Identité d’accès à distance",
       "reset": "Réinitialiser l’identité",
       "resetTitle": "Réinitialiser l’identité d’accès à distance ?",

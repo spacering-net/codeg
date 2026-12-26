@@ -4870,6 +4870,8 @@
     },
     "advanced": {
       "title": "高级",
+      "useProxy": "中继连接走网络代理",
+      "useProxyHint": "中继连接使用“系统”设置里的网络代理。关闭后直接连接中继。",
       "identity": "远程访问身份",
       "reset": "重置身份",
       "resetTitle": "重置远程访问身份？",

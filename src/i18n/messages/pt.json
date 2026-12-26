@@ -4870,6 +4870,8 @@
     },
     "advanced": {
       "title": "Avançado",
+      "useProxy": "Acessar os relays pelo proxy de rede",
+      "useProxyHint": "As conexões com os relays usam o proxy de rede das configurações de Sistema. Desative para conectar diretamente.",
       "identity": "Identidade do acesso remoto",
       "reset": "Redefinir identidade",
       "resetTitle": "Redefinir a identidade do acesso remoto?",

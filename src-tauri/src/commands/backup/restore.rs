@@ -1119,14 +1119,16 @@ const ACCESS_TABLES: &[&str] = &[
 const ACCESS_METADATA_PREFIXES: &[&str] = &["web_service_", "relay_srn_"];
 
 /// `app_metadata` keys about this computer itself, carried with the access
-/// settings: where its onboarding stands, and which program each agent runs
-/// (paths on this disk). A key this computer has no value for is dropped from
+/// settings: where its onboarding stands, which program each agent runs
+/// (paths on this disk), and whether its relays are reached through its
+/// proxy. A key this computer has no value for is dropped from
 /// the restored database, so what the backup's computer decided never applies
-/// here: onboarding classifies the database again, and the programs are
-/// detected.
+/// here: onboarding classifies the database again, the programs are
+/// detected, and relays follow the proxy settings.
 const COMPUTER_METADATA_KEYS: &[&str] = &[
     crate::db::service::onboarding_service::ONBOARDING_STATE_KEY,
     crate::readiness::BINARY_SETTINGS_KEY,
+    crate::db::service::relay_service::RELAY_USE_PROXY_KEY,
 ];
 
 /// `tokens.json` entries carried the same way (codeg-server; the desktop keeps

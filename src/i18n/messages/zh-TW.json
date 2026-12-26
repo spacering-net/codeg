@@ -4870,6 +4870,8 @@
     },
     "advanced": {
       "title": "進階",
+      "useProxy": "中繼連線走網路代理",
+      "useProxyHint": "中繼連線使用「系統」設定裡的網路代理。關閉後直接連線至中繼。",
       "identity": "遠端存取身分",
       "reset": "重設身分",
       "resetTitle": "重設遠端存取身分？",

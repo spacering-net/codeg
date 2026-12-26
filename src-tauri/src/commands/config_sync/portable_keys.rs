@@ -62,6 +62,8 @@ pub const FORBIDDEN_PREFERENCE_KEYS: &[&str] = &[
     // Relay access: whether this computer accepts devices through a relay is
     // decided on the computer itself, never by a snapshot from another one.
     crate::db::service::relay_service::RELAY_SRN_ENABLED_KEY,
+    // Goes with this computer's own proxy settings.
+    crate::db::service::relay_service::RELAY_USE_PROXY_KEY,
     // Agents on this computer: how far its onboarding got, which program each
     // agent runs (paths on this disk), and whether it switches between its
     // accounts, none of which a snapshot carries.

@@ -2158,6 +2158,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/relay_set_srn_account_auto_approve",
             post(handlers::relay::relay_set_srn_account_auto_approve),
         )
+        .route(
+            "/relay_set_use_proxy",
+            post(handlers::relay::relay_set_use_proxy),
+        )
         .route("/relay_add_own", post(handlers::relay::relay_add_own))
         .route("/relay_update_own", post(handlers::relay::relay_update_own))
         .route("/relay_remove_own", post(handlers::relay::relay_remove_own))
@@ -3272,6 +3276,7 @@ mod tests {
             ("relay", "relay_measure_srn_regions"),
             ("relay", "relay_get_srn_account_auto_approve"),
             ("relay", "relay_set_srn_account_auto_approve"),
+            ("relay", "relay_set_use_proxy"),
         ];
         assert_routed(&routes);
         for (_, name) in routes {

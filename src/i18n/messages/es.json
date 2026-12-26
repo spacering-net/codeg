@@ -4870,6 +4870,8 @@
     },
     "advanced": {
       "title": "Avanzado",
+      "useProxy": "Conectar a los relés por el proxy de red",
+      "useProxyHint": "Las conexiones con los relés usan el proxy de red de los ajustes de Sistema. Desactívalo para conectar directamente.",
       "identity": "Identidad de acceso remoto",
       "reset": "Restablecer identidad",
       "resetTitle": "¿Restablecer la identidad de acceso remoto?",
