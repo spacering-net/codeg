@@ -8,6 +8,7 @@ use sea_orm::{
     IntoActiveModel, QueryFilter, QueryOrder, Set, Statement,
 };
 
+use crate::db::begin_write;
 use crate::db::entities::agent_setting;
 use crate::db::error::DbError;
 use crate::models::agent::AgentType;
@@ -20,7 +21,7 @@ pub struct AgentDefaultInput {
     pub default_sort_order: i32,
 }
 
-/// The model provider an agent is bound to, as its settings row stores it.
+/// The model provider a source runs on, as its row stores it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProviderBindingColumns {
     pub provider_id: Option<i32>,
@@ -31,27 +32,11 @@ pub struct ProviderBindingColumns {
 }
 
 impl ProviderBindingColumns {
-    /// What `setting` holds now — for a write that must leave it as it is.
-    pub fn of(setting: &agent_setting::Model) -> Self {
-        Self {
-            provider_id: setting.model_provider_id,
-            protocol: setting.model_provider_protocol.clone(),
-            model: setting.model_provider_model.clone(),
-        }
-    }
-
-    /// No provider bound. A protocol or model left without a provider means
-    /// nothing, so they are cleared with it.
+    /// No provider. A protocol or model left without one means nothing, so
+    /// they are cleared with it.
     pub fn none() -> Self {
         Self::default()
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct AgentSettingsUpdate {
-    pub enabled: bool,
-    pub env_json: Option<String>,
-    pub binding: ProviderBindingColumns,
 }
 
 fn default_enabled(agent_type: AgentType) -> bool {
@@ -125,6 +110,7 @@ pub async fn ensure_defaults(
             model_provider_model: Set(None),
             created_at: Set(now),
             updated_at: Set(now),
+            source_policy_json: Set(None),
         };
         match active.insert(conn).await {
             Ok(_) => {}
@@ -177,10 +163,8 @@ pub async fn get_by_agent_type(
 /// what a history parser needs to look where the agent actually writes (see
 /// [`AgentEnv`]).
 ///
-/// Only `env_json`: the launch also folds in the agent's own config file and
-/// provider credentials (`commands::acp::build_session_runtime_env`), but
-/// those carry API settings rather than a relocated home, and reading them on
-/// every history read would mean reading credential files.
+/// Only `env_json`: a launch adds the address and key of its source
+/// (`commands::acp::build_session_runtime_env`), which name no other home.
 ///
 /// A settings read that fails costs only the overrides: the caller still gets
 /// codeg's own environment, which is where every history read looked before
@@ -217,37 +201,8 @@ pub async fn load_agent_envs(conn: &DatabaseConnection) -> AgentEnvs {
     envs
 }
 
-pub async fn update(
-    conn: &DatabaseConnection,
-    agent_type: AgentType,
-    patch: AgentSettingsUpdate,
-) -> Result<(), DbError> {
-    let agent_type_str = serde_json::to_string(&agent_type)
-        .map_err(|e| DbError::Migration(format!("agent_type serialize failed: {e}")))?;
-    let model = agent_setting::Entity::find()
-        .filter(agent_setting::Column::AgentType.eq(agent_type_str.clone()))
-        .one(conn)
-        .await?
-        .ok_or_else(|| DbError::Migration(format!("agent setting not found: {agent_type_str}")))?;
-
-    let mut active = model.into_active_model();
-    active.enabled = Set(patch.enabled);
-    active.env_json = Set(patch.env_json);
-    let binding = if patch.binding.provider_id.is_some() {
-        patch.binding
-    } else {
-        ProviderBindingColumns::none()
-    };
-    active.model_provider_id = Set(binding.provider_id);
-    active.model_provider_protocol = Set(binding.protocol);
-    active.model_provider_model = Set(binding.model);
-    active.updated_at = Set(Utc::now());
-    active.update(conn).await?;
-    Ok(())
-}
-
-/// Update the enabled flag and env alone, in one statement that leaves the
-/// model provider column out — a binding made meanwhile is never undone.
+/// Save the agent's own env and whether it is offered, in one statement: the
+/// rest of the row (its order, its default source) is written elsewhere.
 pub async fn update_preferences(
     conn: &DatabaseConnection,
     agent_type: AgentType,
@@ -317,7 +272,9 @@ pub async fn reorder(conn: &DatabaseConnection, agent_types: &[AgentType]) -> Re
     }
 }
 
+/// All of them or none: of two orders asked for at once, one is the result.
 async fn reorder_once(conn: &DatabaseConnection, agent_types: &[AgentType]) -> Result<(), DbError> {
+    let txn = begin_write(conn).await?;
     let now = Utc::now();
     for (index, agent_type) in agent_types.iter().enumerate() {
         let agent_type_str = serde_json::to_string(agent_type)
@@ -325,7 +282,7 @@ async fn reorder_once(conn: &DatabaseConnection, agent_types: &[AgentType]) -> R
 
         if let Some(model) = agent_setting::Entity::find()
             .filter(agent_setting::Column::AgentType.eq(agent_type_str))
-            .one(conn)
+            .one(&txn)
             .await?
         {
             // Skip unchanged rows to reduce write pressure when repeatedly dragging.
@@ -335,21 +292,11 @@ async fn reorder_once(conn: &DatabaseConnection, agent_types: &[AgentType]) -> R
             let mut active = model.into_active_model();
             active.sort_order = Set(index as i32);
             active.updated_at = Set(now);
-            active.update(conn).await?;
+            active.update(&txn).await?;
         }
     }
+    txn.commit().await?;
     Ok(())
-}
-
-pub async fn find_by_model_provider_id(
-    conn: &DatabaseConnection,
-    model_provider_id: i32,
-) -> Result<Vec<agent_setting::Model>, DbError> {
-    let rows = agent_setting::Entity::find()
-        .filter(agent_setting::Column::ModelProviderId.eq(Some(model_provider_id)))
-        .all(conn)
-        .await?;
-    Ok(rows)
 }
 
 fn is_sqlite_full_error(err: &DbError) -> bool {
@@ -411,5 +358,26 @@ mod tests {
         let changed = get_by_agent_type(&db.conn, agent).await.unwrap().unwrap();
         assert_eq!(changed.installed_version.as_deref(), Some("1.0.1"));
         assert!(changed.updated_at > before.updated_at);
+    }
+
+    #[tokio::test]
+    async fn two_orders_at_once_leave_one_of_them() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let one = &crate::models::agent::BUILTIN_AGENT_TYPES[..6];
+        let two: Vec<AgentType> = one.iter().rev().copied().collect();
+        let defaults: Vec<AgentDefaultInput> = one.iter().copied().map(default_for).collect();
+        ensure_defaults(&db.conn, &defaults).await.unwrap();
+
+        let (first, second) = tokio::join!(reorder(&db.conn, one), reorder(&db.conn, &two));
+        first.unwrap();
+        second.unwrap();
+        let mut stored = Vec::new();
+        for agent in one {
+            let row = get_by_agent_type(&db.conn, *agent).await.unwrap().unwrap();
+            stored.push((row.sort_order, *agent));
+        }
+        stored.sort_by_key(|(place, _)| *place);
+        let stored: Vec<AgentType> = stored.into_iter().map(|(_, agent)| agent).collect();
+        assert!(stored == one || stored == two, "{stored:?}");
     }
 }

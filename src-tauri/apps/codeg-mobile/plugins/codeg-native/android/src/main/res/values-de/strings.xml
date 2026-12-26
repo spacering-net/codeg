@@ -9,6 +9,11 @@
     <string name="push_permission_request_generic">Ein Agent benötigt deine Erlaubnis</string>
     <string name="push_question_request">%1$s wartet auf deine Antwort</string>
     <string name="push_question_request_generic">Ein Agent wartet auf deine Antwort</string>
+    <string name="push_stop_limit">%1$s hat das Nutzungslimit erreicht. Wähle, wie es weitergeht</string>
+    <string name="push_stop_balance">%1$s hat kein Guthaben mehr. Wähle, wie es weitergeht</string>
+    <string name="push_stop_sign_in">Bei %1$s musst du dich neu anmelden</string>
+    <string name="push_stop_unusable">%1$s ist gerade nicht nutzbar. Wähle, wie es weitergeht</string>
+    <string name="push_stop_generic">Eine Unterhaltung wurde angehalten. Wähle, wie es weitergeht</string>
     <string name="push_error">%1$s ist auf einen Fehler gestoßen</string>
     <string name="push_error_generic">Ein Agent ist auf einen Fehler gestoßen</string>
     <string name="push_test">Push-Benachrichtigungen funktionieren</string>

@@ -36,6 +36,7 @@ import { VoiceBar, VoiceButton } from "@/components/chat/composer/voice"
 import { ServerFileBrowserDialog } from "@/components/shared/server-file-browser-dialog"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useTranslations } from "next-intl"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import { basenameOf } from "@/lib/folder-links"
 import type {
   AgentType,
@@ -128,6 +129,8 @@ export interface TaskMessageComposerProps {
    *  selections to share the host's probe instead of spawning the agent a
    *  second time. Omit where the composer is the only one probing. */
   probeConfigValues?: Record<string, string> | null
+  /** The source the host probes on, for the same reason. */
+  probeSource?: AgentInstanceId | null
   /** Sizing for the editor surface itself. */
   editorClassName?: string
 }
@@ -168,6 +171,7 @@ export function TaskMessageComposer({
   onDictation,
   bottomBarExtra,
   probeConfigValues,
+  probeSource = null,
   editorClassName = "max-h-[12rem] min-h-[4.5rem]",
 }: TaskMessageComposerProps) {
   const t = useTranslations("Folder.chat.messageInput")
@@ -179,6 +183,7 @@ export function TaskMessageComposer({
     editorRef,
     ownerKey: voiceOwner ?? "",
     hints: folderPath ? [basenameOf(folderPath)] : [],
+    folderPath,
     active: voiceOwner !== null,
   })
   useVoiceShortcut(voice, containerRef)
@@ -208,7 +213,9 @@ export function TaskMessageComposer({
     agentType,
     folderPath,
     true,
-    probeConfigValues
+    probeConfigValues,
+    [],
+    probeSource
   )
   const availableCommands: AvailableCommandInfo[] =
     agentOptions.snapshot?.available_commands ?? []

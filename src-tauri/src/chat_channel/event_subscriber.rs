@@ -2031,6 +2031,7 @@ mod permission_push_tests {
                         avatar: None,
                     },
                 }),
+                agent_instance: None,
             }),
         )
         .await

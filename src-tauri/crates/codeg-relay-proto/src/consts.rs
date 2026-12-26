@@ -144,13 +144,9 @@ pub const PAIR_TICKET_JTI_MAX_LEN: usize = 64;
 pub const SRN_ISSUER: &str = "https://spacering.net";
 /// JWKS path on the issuer.
 pub const SRN_JWKS_PATH: &str = "/.well-known/codeg-relay/jwks.json";
-/// SpaceRing relay hosts (region nodes, `shellDomain`s and the page origins
-/// under them) end with this, and SRN tokens are only sent to relays whose
-/// host does. Kept apart from SpaceRing's own site so no page a relay serves
-/// is same-site with it.
-pub const SRN_RELAY_HOST_SUFFIX: &str = ".relay.codeg.app";
 /// A region's SpaceRing API origin (`api`), when not the main site, ends
-/// with this.
+/// with this; no relay does (region nodes, `shellDomain`s), so that no page
+/// a relay serves is same-site with SpaceRing's own site.
 pub const SRN_API_HOST_SUFFIX: &str = ".spacering.net";
 /// Clock skew allowed on `iat`/`exp`.
 pub const TOKEN_CLOCK_SKEW_SECS: i64 = 60;

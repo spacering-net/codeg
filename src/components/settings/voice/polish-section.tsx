@@ -4,6 +4,7 @@ import { useState } from "react"
 import { Sparkles } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { useSourceName } from "@/components/agents/source-picker"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import { SettingsSection } from "@/components/shared/settings-section"
 import {
@@ -19,6 +20,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { agentPickOf } from "@/lib/agent-pick"
 import { MODEL_CONFIG_OPTION_ID } from "@/lib/model-config-groups"
 import type { AssistantAgentConfig } from "@/lib/types"
 import type { VoicePolishSettings, VoiceSettings } from "@/lib/voice/types"
@@ -38,6 +40,21 @@ function modelLabel(agent: AssistantAgentConfig): string | null {
   )
 }
 
+/** What the user agrees to: this agent, on this source or by its rules. */
+function consentOf(agent: AssistantAgentConfig): string {
+  return agentPickOf(agent.agent_type, agent.agent_instance ?? null)
+}
+
+/** The agent's name, and the source fixed for it. */
+function useAgentName(agent: AssistantAgentConfig | null): string {
+  const sourceName = useSourceName()
+  if (agent === null) return ""
+  const { agent: name } = agent.label_snapshot
+  return agent.agent_instance
+    ? `${name} · ${sourceName(agent.agent_instance)}`
+    : name
+}
+
 export function PolishSection({ settings }: { settings: VoiceSettings }) {
   const t = useTranslations("VoiceSettings.polish")
   const ta = useTranslations("AcpAgentSettings.multiAgent.assistants")
@@ -49,11 +66,13 @@ export function PolishSection({ settings }: { settings: VoiceSettings }) {
   const [picking, setPicking] = useState(false)
   /** The agent the user is being asked to send their words through. */
   const [asking, setAsking] = useState<AssistantAgentConfig | null>(null)
+  const agentName = useAgentName(agent)
+  const askingName = useAgentName(asking)
 
   const change = (patch: Partial<VoicePolishSettings>) =>
     save((s) => ({ ...s, polish: { ...s.polish, ...patch } }))
   const agreedTo = (config: AssistantAgentConfig) =>
-    polish.consentedAgent === config.agent_type
+    polish.consentedAgent === consentOf(config)
 
   const setEnabled = (enabled: boolean) => {
     if (enabled && agent && !agreedTo(agent)) setAsking(agent)
@@ -108,9 +127,7 @@ export function PolishSection({ settings }: { settings: VoiceSettings }) {
             >
               <span className="truncate">
                 {agent
-                  ? [agent.label_snapshot.agent, model]
-                      .filter(Boolean)
-                      .join(" · ")
+                  ? [agentName, model].filter(Boolean).join(" · ")
                   : ta("agentPlaceholder")}
               </span>
             </Button>
@@ -147,11 +164,11 @@ export function PolishSection({ settings }: { settings: VoiceSettings }) {
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
-                {t("consentTitle", { agent: asking.label_snapshot.agent })}
+                {t("consentTitle", { agent: askingName })}
               </AlertDialogTitle>
               <AlertDialogDescription>
                 {t("consentDescription", {
-                  agent: asking.label_snapshot.agent,
+                  agent: askingName,
                   model: modelLabel(asking) ?? t("consentDefaultModel"),
                 })}
               </AlertDialogDescription>
@@ -163,7 +180,7 @@ export function PolishSection({ settings }: { settings: VoiceSettings }) {
                   void change({
                     enabled: true,
                     agent: asking,
-                    consentedAgent: asking.agent_type,
+                    consentedAgent: consentOf(asking),
                   })
                 }
               >

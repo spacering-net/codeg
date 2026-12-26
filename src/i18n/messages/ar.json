@@ -814,31 +814,36 @@
     "selectLeftMcp": "اختر MCP من الجهة اليسرى."
   },
   "AcpAgentSettings": {
-    "title": "إدارة Agent SDK",
-    "description": "أدر اتصال SDK والحالة ومتغيرات البيئة والإعدادات وفحص الإصدار المسبق لكل وكيل.",
-    "loadingAgents": "جارٍ تحميل قائمة الوكلاء...",
-    "agentList": "قائمة الوكلاء",
-    "emptyNoAgent": "لا يوجد وكيل متاح.",
-    "configManagement": "إدارة الإعدادات",
+    "title": "الوكلاء",
+    "setUpAgents": "إعداد الوكلاء",
+    "sections": {
+      "defaults": "القيم الافتراضية",
+      "instructions": "التعليمات",
+      "tools": "MCP والأدوات",
+      "trust": "الثقة",
+      "installation": "التثبيت",
+      "advanced": "متقدم",
+      "sources": "الاتصالات"
+    },
+    "saveBar": {
+      "discard": "تجاهل التغييرات"
+    },
+    "loadingAgents": "جارٍ تحميل الوكلاء…",
+    "emptyNoAgent": "لا يوجد وكلاء.",
     "envVars": "متغيرات البيئة",
     "systemInstructions": {
       "label": "تعليمات النظام",
       "hint": "تعليمات عامة لهذا الوكيل، تُحفظ في ملف تعليماته العام.",
       "placeholder": "أدخل تعليمات النظام العامة بتنسيق Markdown، مثل تعريف الدور والإرشادات ومعايير البرمجة...",
-      "filePath": "مسار الملف",
-      "unsaved": "تغييرات غير محفوظة",
-      "discard": "تجاهل التغييرات",
       "copyPath": "نسخ مسار الملف",
       "pathCopied": "تم نسخ مسار الملف"
     },
     "hostTools": {
       "label": "دع الوكيل يتولى الملفات والأوامر بنفسه",
-      "description": "تستخدم عمليات الملفات والطرفية أذونات الوكيل نفسه. لا يوفّر codeg بيئة العزل ويُعطِّل التفويض. فعّل هذا الخيار فقط إذا كانت بيئة العزل مهيّأة للوكيل."
+      "description": "تستخدم عمليات الملفات والطرفية أذونات الوكيل نفسه. لا يوفّر codeg بيئة العزل ويُعطِّل التفويض. فعّل هذا الخيار فقط إذا كانت بيئة العزل مهيّأة للوكيل.",
+      "nativeDescription": "يتولى {agent} دائمًا ملفاته وأوامره بنفسه. عند تفعيل هذا الخيار، لا يمنحه Codeg أيضًا أدوات التفويض ولا أدوات الإضافات، لأنها تعمل خارج بيئة عزله."
     },
     "nativeJsonConfig": "إعداد JSON أصلي",
-    "modelHintDefault": "اتركه فارغًا لاستخدام النموذج الافتراضي للنظام.",
-    "generalConfigDescriptionClaude": "اضبط API URL وAPI Key ونماذج Claude؛ متزامن مع إعداد JSON الأصلي.",
-    "generalConfigDescriptionDefault": "اضبط API URL وAPI Key وModel، وأدر إعداد JSON الأصلي.",
     "multiAgent": {
       "title": "تعاون متعدد الوكلاء",
       "description": "اسمح للوكلاء النشطين بتفويض المهام الفرعية إلى وكلاء آخرين.",
@@ -958,61 +963,24 @@
       "assistantsMovedOpen": "فتح"
     },
     "actions": {
-      "saveSystemInstructions": "حفظ تعليمات النظام",
       "dragSort": "اسحب لإعادة الترتيب",
       "dragSortAgent": "اسحب لإعادة ترتيب {name}",
-      "refreshCheck": "تحديث الفحص",
-      "refreshCheckAgent": "تحديث فحص {name}",
-      "clickEnable": "انقر لتفعيل {name}",
-      "clickDisable": "انقر لتعطيل {name}",
       "install": "تثبيت",
       "upgrade": "ترقية",
       "uninstall": "إزالة التثبيت",
       "installGuide": "دليل التثبيت",
-      "uninstalling": "جارٍ إزالة التثبيت...",
-      "saveEnvVars": "حفظ متغيرات البيئة",
       "saving": "جارٍ الحفظ...",
-      "saveGrokConfig": "حفظ إعدادات Grok",
-      "saveCodexConfig": "حفظ إعداد Codex",
-      "saveGeminiConfig": "حفظ إعداد Gemini",
-      "saveOpenCodeConfig": "حفظ إعداد OpenCode",
-      "saveOpenClawConfig": "حفظ إعداد OpenClaw",
-      "saveConfigManagement": "حفظ إدارة الإعدادات",
-      "saveCurrentProvider": "حفظ المزود الحالي",
-      "showApiKey": "إظهار مفتاح API",
-      "hideApiKey": "إخفاء مفتاح API",
       "showKey": "إظهار المفتاح",
       "hideKey": "إخفاء المفتاح",
-      "showToken": "إظهار الرمز",
-      "hideToken": "إخفاء الرمز",
       "cancel": "إلغاء",
       "delete": "حذف",
-      "deleting": "جارٍ الحذف...",
       "confirmDelete": "تأكيد الحذف",
       "confirmUninstall": "تأكيد إزالة التثبيت",
-      "saveClineConfig": "حفظ تكوين Cline",
-      "saveHermesConfig": "حفظ تكوين Hermes",
-      "saveCodeBuddyConfig": "حفظ إعدادات CodeBuddy",
-      "saveKimiCodeConfig": "حفظ إعدادات Kimi Code",
       "customInstall": "تثبيت مخصص",
       "upgradeToLatest": "الترقية إلى أحدث إصدار غير مُراجَع {version}",
-      "saveKimiCodeRawConfig": "Save config.toml",
-      "saveDeepSeekConfig": "حفظ إعدادات DeepSeek",
       "diagnose": "تشخيص"
     },
-    "status": {
-      "enabled": "مفعّل",
-      "disabled": "معطّل",
-      "unchecked": "غير مفحوص",
-      "agentEnabledAria": "{name} مفعّل",
-      "agentEnabledSwitch": "مفتاح تفعيل {name}"
-    },
-    "preflight": {
-      "count": "عناصر الفحص المسبق: {count}",
-      "notRun": "لم يتم تشغيل الفحوصات بعد."
-    },
     "grok": {
-      "configDescription": "تُدمج في ~/.grok/config.toml مع الحفاظ على مفاتيحك وتعليقاتك الأخرى. سجّل الدخول عبر XAI_API_KEY أو `grok login`.",
       "permissionModeLabel": "وضع الأذونات",
       "permissionDefault": "السؤال في كل مرة",
       "permissionAcceptEdits": "الموافقة التلقائية على التعديلات",
@@ -1024,58 +992,27 @@
       "effortHigh": "مرتفع",
       "effortXhigh": "الأقصى",
       "optionDefault": "استخدام الافتراضي",
-      "authTitle": "المصادقة",
-      "authMode": "طريقة المصادقة",
-      "authModeApiKey": "مفتاح XAI API",
-      "authModeApiKeyHint": "XAI_API_KEY من وحدة تحكم xAI للتشغيل بدون واجهة؛ يُخزَّن في بيئة هذا الوكيل.",
-      "authModeCustom": "نقطة نهاية مخصّصة",
-      "authModeCustomHint": "عرّف في الأسفل نموذجًا مخصّصًا بعنوان URL أساسي ومفتاح API خاصين به؛ ويصبح النموذج الافتراضي لـ Grok.",
-      "subscriptionHint": "سجّل الدخول باستخدام `grok login` (SuperGrok / X Premium+). لا يُخزَّن أي مفتاح API.",
-      "loginHint": "نفّذ هذا في الطرفية لتسجيل الدخول، ثم أعد فتح هذه الإعدادات:",
-      "commandCopied": "تم نسخ الأمر إلى الحافظة",
-      "copyCommand": "نسخ الأمر",
-      "authKeyConfigured": "XAI_API_KEY مُهيَّأ.",
-      "authKeyMissing": "لم يتم تعيين XAI_API_KEY.",
-      "advancedToggle": "متقدم (config.toml الخام)",
       "configTomlNative": "config.toml (أصلي)",
       "configTomlHint": "يستبدل ملف ~/.grok/config.toml بالكامل؛ ويُرفض TOML غير الصالح.",
-      "configTomlPlaceholder": "# مفاتيح غير عناصر التحكم أعلاه، مثل\n# [mcp_servers.*] و[cli] وقواعد [permission].",
-      "customModelTitle": "نموذج مخصّص (نقطة نهاية خاصة)",
-      "customModelHint": "وجِّه Grok إلى نقطة نهاية مخصّصة أو مستضافة ذاتيًا لتصبح الافتراضية. أفرغ معرّف النموذج لإزالتها.",
+      "configTomlPlaceholder": "# مفاتيح ليس لها عنصر تحكم خاص، مثل\n# [mcp_servers.*], [cli], [permission]",
       "customModelIdLabel": "معرّف النموذج",
       "customModelIdPlaceholder": "grok-4.5",
       "customModelIdHint": "يُرسَل إلى الـ API كاسم للنموذج؛ ويُضبط أيضًا كـ `[models].default`.",
-      "customBaseUrlLabel": "عنوان URL الأساسي",
       "customBaseUrlPlaceholder": "https://api.x.ai/v1 (الافتراضي)",
       "customApiBackendLabel": "الواجهة الخلفية لـ API",
       "backendResponses": "Responses",
       "backendChatCompletions": "Chat Completions",
       "backendMessages": "Messages (Anthropic)",
-      "customApiKeyLabel": "مفتاح API",
       "customApiKeyHint": "يُخزَّن ضمن `[model.*].api_key`، مقصورًا على نقطة النهاية هذه.",
       "customContextWindowLabel": "نافذة السياق (رموز)",
       "customContextWindowHint": "اختياري. يحدّد توقيت الضغط التلقائي؛ اتركه فارغًا لاستخدام القيمة الافتراضية لنقطة النهاية.",
       "customReasoningEffortsLabel": "مستويات جهد الاستدلال",
       "customReasoningEffortsEmptyHint": "لا مستويات: ما لم يعرف Grok معرّف هذا النموذج، فلن يعرض صندوق الإدخال محدِّد جهد الاستدلال.",
-      "customReasoningEffortsHint": "تُرسَل إلى نقطة النهاية كما هي، فاختر ما تقبله فقط. إذا كان أعلاه «استخدام الافتراضي» تبدأ الجلسات بأول مستوى.",
+      "customReasoningEffortsHint": "تُرسَل إلى نقطة الوصول كما هي، فاختر ما تقبله فقط. إن لم يُحدَّد جهد افتراضي تبدأ المحادثات بأول مستوى.",
       "autoCompactLabel": "عتبة الضغط التلقائي (%)",
       "autoCompactHint": "يضغط المحادثة عندما يبلغ استخدام السياق هذه النسبة (الافتراضي في Grok هو 85)."
     },
     "cursor": {
-      "configDescription": "اختر طريقة المصادقة (اشتراك أو مفتاح API) والنموذج وقواعد الأذونات وبيئة العزل. تُحفظ في ~/.cursor/cli-config.json بالمشاركة مع cursor-agent.",
-      "authTitle": "المصادقة",
-      "authChecking": "جارٍ التحقق…",
-      "authNotInstalled": "cursor-agent غير مثبّت",
-      "authLoggedIn": "تم تسجيل الدخول",
-      "authNotLoggedIn": "غير مسجّل الدخول",
-      "authUnverified": "تم تسجيل الدخول — تعذّر التحقق من بيانات الاعتماد",
-      "authUnverifiedHint": "تعذّر التحقق من تسجيل دخول Cursor المحفوظ. إذا ظهرت في الجلسات رسالة \"Authentication required\"، فسجّل الدخول من جديد.",
-      "authUnverifiedHintApiKey": "تعذّر التحقق من مفتاح API المحفوظ لـ Cursor. إذا ظهرت في الجلسات رسالة \"Authentication required\"، فاحفظ مفتاحًا صالحًا بالأسفل.",
-      "loginHint": "شغّل هذا الأمر في الطرفية لتسجيل الدخول (سيفتح المتصفح)، ثم اضغط تحديث:",
-      "loginHintRemote": "شغّل هذا الأمر على مضيف codeg وليس على هذا الجهاز، ثم اضغط تحديث. مع NO_OPEN_BROWSER=1 يطبع رابط تسجيل دخول تفتحه في متصفحك. للخادم غير المراقَب اختر مفتاح API أعلاه.",
-      "apiKeyLabel": "مفتاح Cursor API",
-      "apiKeyPlaceholder": "المفتاح من cursor.com/dashboard",
-      "apiKeyHint": "CURSOR_API_KEY — مفتاح حساب من لوحة تحكم Cursor للأجهزة بدون واجهة أو الخوادم. ليس مفتاحًا خارجيًا أو من OpenAI.",
       "modelTitle": "النموذج الافتراضي",
       "loadModels": "جلب النماذج",
       "modelsUnavailable": "قائمة النماذج غير متاحة",
@@ -1085,8 +1022,6 @@
       "modelFastLabel": "Fast",
       "variantOn": "تشغيل",
       "variantOff": "إيقاف",
-      "modelVariantHint": "يختار معرّف نموذج Cursor المناسب. يحدد القيمة الافتراضية عند البدء؛ ويمكن تغيير النموذج والتفكير وFast في أي وقت من صندوق الكتابة.",
-      "permissionsTitle": "الأذونات ووضع الحماية",
       "permissionsDescription": "القواعد المسموحة تُنفَّذ دون تأكيد؛ والمرفوضة تُحظر دائمًا.",
       "permissionModeLabel": "وضع الأذونات",
       "permissionModeDefault": "السؤال قبل التنفيذ (افتراضي)",
@@ -1099,50 +1034,16 @@
       "sandboxDisabled": "معطّل",
       "allowRulesLabel": "قواعد السماح",
       "denyRulesLabel": "قواعد الرفض",
-      "addRule": "إضافة قاعدة",
       "rulesSyntaxHint": "الصيغة: Shell(أمر)، Read(مسار/نمط)، Write(مسار/نمط)، WebFetch(نطاق)، Mcp(خادم:أداة). الرفض له الأولوية.",
-      "saveConfig": "حفظ الإعدادات",
-      "advancedToggle": "متقدم: cli-config.json الخام",
-      "advancedHint": "ملف ‎~/.cursor/cli-config.json كاملًا، يُحفظ كما هو؛ وعناصر التحكم أعلاه تُدمج فيه.",
-      "saveRawConfig": "حفظ الملف",
-      "authMode": "طريقة المصادقة",
-      "subscriptionHint": "سجّل الدخول بحساب Cursor واستخدم نماذج Cursor.",
-      "customApiKeyRequired": "مفتاح Cursor API مطلوب.",
-      "authModeApiKey": "مفتاح Cursor API (بدون واجهة/خادم)",
-      "authModeApiKeyHint": "مفتاح حساب من لوحة تحكم Cursor للأجهزة بدون واجهة أو الخوادم. لا يصلح لنقاط النهاية المتوافقة مع OpenAI؛ استخدم وكيل Codex لذلك.",
-      "modelPickerPlaceholder": "ابحث عن النماذج…",
+      "advancedHint": "ملف ~/.cursor/cli-config.json كاملًا، يُحفظ كما هو. إعدادات Cursor الأخرى في هذه الصفحة موجودة في الملف نفسه.",
       "modelNoMatch": "لا يوجد نموذج مطابق",
-      "modelsNeedAuth": "سجّل الدخول لتحميل قائمة النماذج.",
       "modelDefaultBadge": "افتراضي"
     },
     "qoder": {
-      "configDescription": "سجّل الدخول من هنا. البقية في $QODER_CONFIG_DIR/settings.json (الافتراضي ~/.qoder) المشترك مع واجهة qoder، ويُحرَّر حرفيًا في الأسفل. يُضبط النموذج وقوة الاستدلال لكل جلسة من مربع الإدخال.",
-      "authTitle": "الحساب",
-      "authChecking": "جارٍ التحقق…",
-      "authNotInstalled": "qoder غير مثبّت",
-      "authUnknown": "الحالة غير متاحة",
-      "authLoggedIn": "تم تسجيل الدخول",
-      "authNotLoggedIn": "لم يتم تسجيل الدخول",
-      "loginHint": "نفِّذ هذا الأمر في الطرفية لتسجيل الدخول (سيُفتح المتصفح)، ثم اضغط تحديث:",
-      "authMethodLabel": "طريقة المصادقة",
-      "tokenLabel": "رمز الوصول الشخصي",
-      "tokenPlaceholder": "لأجهزة بلا واجهة أو الخوادم",
-      "tokenHint": "QODER_PERSONAL_ACCESS_TOKEN — للأجهزة التي يتعذّر فيها تسجيل الدخول عبر المتصفح. اتركه فارغًا لاستخدام تسجيل دخول حساب qoder.",
-      "saveToken": "حفظ الرمز",
-      "advancedToggle": "متقدم: ملف settings.json الخام",
-      "advancedHint": "ملف settings.json كاملًا، يُحفظ حرفيًا؛ وهو السبيل الوحيد لحذف مفتاح.",
-      "saveRawConfig": "حفظ الملف"
+      "advancedHint": "ملف settings.json كاملًا، يُحفظ حرفيًا؛ وهو السبيل الوحيد لحذف مفتاح."
     },
     "antigravity": {
-      "configDescription": "يدير Antigravity CLI تسجيل الدخول بنفسه. يشغّل codeg الأمر `agy acp` مباشرة؛ يحدّد هذا الخيار طريقة المصادقة فقط: تعيد طرق Google استخدام تسجيل الدخول المخزّن مؤقتًا في CLI (استخدم تسجيل الدخول دون متصفح أدناه عند عدم توفر متصفح على هذا الجهاز)، وتقرأ طرق مفتاح API بيانات الاعتماد المُدخلة هنا. النموذج ووضع الجلسة ليسا هنا: يبلّغ Antigravity عنهما عبر ACP، وتتولى محددات المحرر إدارتهما لكل جلسة.",
-      "methodLabel": "Authentication method",
-      "sourceLabel": "مصدر النماذج",
-      "sourceGoogle": "تسجيل الدخول عبر Google أو مفتاح Google API",
-      "providerHint": "ترسل الجلسات قائمة النماذج وكل دورة إلى نقطة هذا المزوّد، مع مفتاحه كرمز Bearer. تُحفظ إعدادات مصادقة Google وتعود للعمل عند الرجوع إليها.",
-      "geminiFormatHint": "في صيغة Gemini يرسل Antigravity كائن labels بأسلوب Vertex ومفتاحه كرمز Bearer، وترفض ذلك معظم البوابات المتوافقة مع Gemini. استخدم OpenAI Chat Completions ما لم تكن البوابة مصممة لـ Antigravity.",
       "levels": {
-        "title": "مستويات الاستدلال",
-        "description": "لا يقدّم Antigravity مستوى استدلال إلا للنماذج المدرجة كمتغيرات حسب المستوى، بينما تُدرج البوابات معرّفات بلا مستوى. حدّد المستويات التي يدعمها كل نموذج: بمجرد أن يكون لأي نموذج مستوى، تستخدم الجلسات هذه القائمة بدل قائمة البوابة.",
         "models": "النماذج",
         "empty": "لا توجد نماذج بعد. اجلب نماذج المزوّد أو أضف نموذجًا.",
         "defaultLevel": "الافتراضي",
@@ -1157,27 +1058,23 @@
         }
       },
       "methods": {
-        "oauth-personal": "Sign in with Google",
-        "gemini-api-key": "Gemini API key",
+        "gemini-api-key": "مفتاح Gemini API",
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "حسابك على Google، على أي خطة Antigravity: المجانية أو المدفوعة أو خطة أعمال Gemini Enterprise التي يطلب منك Antigravity CLI اختيارها بعد تسجيل الدخول. يخزّن Antigravity CLI تسجيل الدخول مؤقتًا ويعيد استخدامه لـ agy acp. لا يوجد متصفح على هذا الجهاز؟ استخدم تسجيل الدخول دون متصفح أدناه.",
-        "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
+        "gemini-api-key": "مفتاح لواجهة Gemini Developer API، يُمرَّر إلى الوكيل باسم GEMINI_API_KEY.",
         "agent-platform": "استخدم مفتاح API، أو مشروعًا وموقعًا مع بيانات الاعتماد الافتراضية للتطبيق. شغّل gcloud auth application-default login عند الحاجة."
       },
-      "geminiApiKeyLabel": "Gemini API key",
-      "googleApiKeyLabel": "Google API key",
+      "geminiApiKeyLabel": "مفتاح Gemini API",
+      "googleApiKeyLabel": "مفتاح Google API",
       "googleApiKeyHint": "اختياري. عند تعيينه يُتجاهل المشروع والموقع أدناه؛ وإن تُرك فارغًا تُستخدم بيانات الاعتماد الافتراضية للتطبيق.",
-      "gcpProjectLabel": "GCP project",
-      "gcpLocationLabel": "GCP location",
-      "missingGeminiApiKey": "Enter a Gemini API key, or pick a different authentication method — sessions will fail to start without it.",
-      "missingAgentPlatformConfig": "Enter an API key, or both a project and a location — sessions will fail to start without one of the two.",
+      "gcpProjectLabel": "مشروع GCP",
+      "gcpLocationLabel": "موقع GCP",
+      "missingGeminiApiKey": "أدخل مفتاح Gemini API، أو اختر Gemini Enterprise Agent Platform أعلاه.",
+      "missingAgentPlatformConfig": "أدخل مفتاح API، أو المشروع والموقع معًا.",
       "settingsFileHint": "ملف الإعدادات الخاص بـ Antigravity CLI. لا يكتب codeg فيه سوى إعداد أرصدة الذكاء الاصطناعي.",
       "aiCreditsLabel": "استخدام أرصدة الذكاء الاصطناعي",
       "aiCreditsHint": "عند نفاد حصة الخطة، تتم المتابعة بأرصدة الذكاء الاصطناعي الموجودة في حسابك. هذا يستهلك الأرصدة. لخطتي Google AI Pro وUltra الشخصيتين. يستخدم `agy` في الطرفية الإعداد نفسه.",
-      "save": "Save",
-      "permissionsTitle": "الأذونات",
       "permissionModeLabel": "وضع الأذونات",
       "permissionModeDefault": "اتباع وضع الجلسة (افتراضي)",
       "permissionModeTurbo": "Turbo (--dangerously-skip-permissions)",
@@ -1186,98 +1083,26 @@
       "sandboxLabel": "بيئة معزولة للطرفية",
       "sandboxHint": "يشغّل `agy acp --sandbox`: تُنفَّذ أوامر الطرفية التي يشغّلها الوكيل ضمن قيود البيئة المعزولة في CLI. يسري على الجلسات الجديدة.",
       "telemetryTitle": "تعطيل القياس عن بُعد",
-      "telemetryHint": "يشغّل `agy acp --disable-telemetry` فلا ترسل CLI أي بيانات قياس للاستخدام. يسري على الجلسات الجديدة.",
-      "headless": {
-        "title": "تسجيل الدخول دون متصفح على هذا الجهاز",
-        "description": "يطبع Antigravity CLI رابط تسجيل دخول Google وينتظر رمز التفويض. يعمل هذا دون متصفح على هذا الجهاز: افتح الرابط على أي جهاز، وافق على الوصول، ثم الصق رمز التفويض (أو العنوان الكامل الذي وصلت إليه) هنا. يسجّل هذا الدخول بحساب Google شخصي؛ ولاستخدام خطة Gemini Enterprise شغّل agy login --no-browser في طرفية على هذا الجهاز واختر الخطة هناك.",
-        "start": "الحصول على رابط تسجيل الدخول",
-        "saveFirst": "احفظ أولاً — يستخدم تسجيل الدخول الإعدادات المحفوظة، وليس ما كُتب أعلاه.",
-        "step1": "1. افتح هذا الرابط وسجّل الدخول إلى Google.",
-        "step2": "2. افتح الرابط أعلاه ووافق على الوصول. ستنتقل إلى {redirectUri}؛ الصق رمز التفويض (أو ذلك العنوان الكامل) هنا.",
-        "copyLink": "نسخ الرابط",
-        "openLink": "فتح في علامة تبويب جديدة",
-        "complete": "إتمام تسجيل الدخول",
-        "cancel": "إلغاء",
-        "signedIn": "تم تسجيل الدخول. ستستخدم الجلسات الجديدة هذا الحساب.",
-        "failed": "لم يكتمل تسجيل الدخول.",
-        "startFailed": "تعذّر بدء تسجيل الدخول"
-      },
-      "signOut": {
-        "title": "هل سجّلت الدخول بحساب خاطئ؟",
-        "description": "يعيد Antigravity استخدام الحساب المخزَّن بصمت، لذا لا يغيّر تسجيل الدخول مجددًا الحساب. يحذف تسجيل الخروج بيانات الاعتماد ويُنهي أولاً جلسات Antigravity الجارية.",
-        "action": "تسجيل الخروج",
-        "done": "تم تسجيل الخروج. سجّل الدخول مرة أخرى لاختيار حساب آخر.",
-        "failed": "تعذّر تسجيل الخروج"
-      }
+      "telemetryHint": "يشغّل `agy acp --disable-telemetry` فلا ترسل CLI أي بيانات قياس للاستخدام. يسري على الجلسات الجديدة."
     },
     "kiro": {
-      "configManagement": "إدارة الإعدادات",
-      "configDescription": "تُحفظ بيانات تسجيل الدخول والوكلاء وخوادم MCP في ‎~/.kiro. يُضبط النموذج والوكيل والتفكير ومستوى الجهد لكل جلسة من مربع الإدخال.",
-      "permissionsTitle": "الأذونات",
       "permissionModeLabel": "وضع الأذونات",
       "permissionModeAsk": "السؤال قبل تشغيل الأدوات (الافتراضي)",
       "permissionModeTrustAll": "الوثوق بكل الأدوات (‎--trust-all-tools)",
       "permissionModeAskHint": "يسأل قبل استدعاءات الأدوات التي تحتاج إلى موافقة (الأوامر، كتابة الملفات، …)؛ أدوات القراءة فقط تعمل دون سؤال.",
-      "permissionModeTrustAllHint": "يبدأ مع ‎--trust-all-tools: يعمل كل استدعاء أداة دون تأكيد، بما في ذلك الأوامر وكتابة الملفات.",
-      "apiKeyLabel": "مفتاح API (اختياري)",
-      "apiKeyHint": "يُمرَّر باسم KIRO_API_KEY. لا يلزم إلا حيث يتعذر تسجيل الدخول بالمتصفح (الخوادم، Docker)؛ اتركه فارغاً لاستخدام kiro-cli login.",
-      "saveConfig": "حفظ إعدادات Kiro"
-    },
-    "trae": {
-      "configManagement": "إدارة الإعدادات",
-      "configDescription": "يتطلب TRAE CLI 2.0 الخطة الرئيسية من TRAE Enterprise. تُحفظ بيانات تسجيل الدخول والمهارات وخوادم MCP في ~/.trae؛ ويُضبط النموذج والوضع ومستوى الاستدلال لكل جلسة من المحرّر.",
-      "signInTitle": "تسجيل الدخول",
-      "signInHint": "شغّل هذا الأمر مرة واحدة في الطرفية لتسجيل الدخول عبر SSO الخاص بمؤسستك.",
-      "copyCommand": "نسخ الأمر",
-      "commandCopied": "تم نسخ الأمر",
-      "patLabel": "رمز الوصول الشخصي (اختياري)",
-      "patHint": "يُمرَّر باسم TRAECLI_PERSONAL_ACCESS_TOKEN للأجهزة التي يتعذر فيها تسجيل الدخول بالمتصفح (الخوادم، Docker). اتركه فارغاً لاستخدام traecli login.",
-      "hostLabel": "عنوان API الخاص بالمؤسسة (اختياري)",
-      "hostHint": "فقط إذا كانت مؤسستك تشغّل TRAE على نطاقها الخاص (TRAECLI_HOST). اتركه فارغاً لخدمة TRAE نفسها.",
-      "saveConfig": "حفظ إعدادات TRAE CLI"
-    },
-    "commandCode": {
-      "configManagement": "إدارة الإعدادات",
-      "configDescription": "يُحفظ تسجيل الدخول والمهارات وخوادم MCP في ~/.commandcode. يُختار النموذج والوضع ومستوى الاستدلال من المحرّر.",
-      "signInTitle": "تسجيل الدخول",
-      "signInHint": "شغّله مرة في الطرفية لتسجيل الدخول؛ تعيد جلسات Codeg استخدامه.",
-      "copyCommand": "نسخ الأمر",
-      "commandCopied": "تم نسخ الأمر",
-      "apiKeyLabel": "مفتاح API (اختياري)",
-      "apiKeyHint": "للخوادم/Docker دون تسجيل دخول بالمتصفح. يُمرَّر باسم COMMAND_CODE_API_KEY ويتقدّم على command-code login. فارغ = استخدام ذلك الدخول.",
-      "saveConfig": "حفظ إعدادات Command Code"
-    },
-    "deepseek": {
-      "configManagement": "إعدادات DeepSeek Harness",
-      "configDescription": "نقطة النهاية والمفتاح متغيّرا بيئة يُقرآن عند الإقلاع. اختر النموذج ومستوى الاستدلال من حقل الإدخال.",
-      "baseUrlLabel": "نقطة نهاية API",
-      "baseUrlHint": "اتركه فارغًا للنقطة الرسمية. يجب أن توفّر النقطة المخصّصة واجهة Messages API من DeepSeek المتوافقة مع Anthropic.",
-      "baseUrlInvalid": "أدخل عنوان http(s) كاملًا وبدون سلسلة استعلام، مثل https://api.deepseek.com/anthropic",
-      "apiKeyLabel": "مفتاح API",
-      "apiKeyHint": "يُمرَّر باسم DEEPSEEK_API_KEY. المفتاح المحفوظ عبر deepseek-acp --setup له الأسبقية؛ ولتغييره سجّل الدخول مجددًا من هناك.",
-      "sourceLabel": "الاتصال"
+      "permissionModeTrustAllHint": "يبدأ مع ‎--trust-all-tools: يعمل كل استدعاء أداة دون تأكيد، بما في ذلك الأوامر وكتابة الملفات."
     },
     "codex": {
-      "configDescription": "إعداد سريع لعنوان API ومفتاحها والنموذج، متزامن مع `auth.json` / `config.toml`.",
-      "authMode": "طريقة المصادقة",
-      "chatgptSubscription": "اشتراك رسمي",
-      "chatgptSubscriptionHint": "تسجيل الدخول باشتراك ChatGPT الرسمي، لا حاجة لـ API Key",
-      "apiKeyHint": "الاتصال باستخدام API Key بخدمات OpenAI أو الخدمات المتوافقة",
-      "selectProvider": "اختر المزود",
-      "modelName": "اسم النموذج",
       "enableWebsocket": "تفعيل WebSocket",
-      "enableWebsocketAria": "تفعيل WebSocket لـ Codex Provider",
       "enableWebsocketHint": "فقط لنقاط نهاية تدعم Responses API عبر WebSocket، وإلا قد تفشل الجولات.",
       "enableDefaultModeRequestUserInput": "السماح بالأسئلة في وضع Default",
-      "enableDefaultModeRequestUserInputAria": "السماح لـ Codex بطرح الأسئلة في وضع Default",
       "enableDefaultModeRequestUserInputHint": "قيد التطوير: يتيح لـ codex طرح الأسئلة خارج وضع Plan.",
       "suppressUnstableFeaturesWarning": "إخفاء تحذير الميزات قيد التطوير",
-      "suppressUnstableFeaturesWarningAria": "إخفاء تحذير Codex الخاص بالميزات قيد التطوير",
       "suppressUnstableFeaturesWarningHint": "يُخفي إشعار \"Under-development features enabled\" في codex.",
       "sandboxGroupTitle": "بيئة العزل والموافقات",
-      "sandboxGroupHint": "قيم افتراضية للسلاسل في ملف ~/.codex/config.toml العام، مشتركة مع codex CLI وIDE. تتبع الطلبات العادية، و/goal منذ codex-acp 2.17.0، إعداد مربع الكتابة، ومنذ 2.16.1 يحتفظ فيه «Workspace access» و«Auto review» بالمجلدات الإضافية القابلة للكتابة والوصول إلى الشبكة المضبوطة هنا. أعد تشغيل الجلسة لتطبيقها.",
+      "sandboxGroupHint": "قيم افتراضية للسلاسل في ملف ~/.codex/config.toml العام، مشتركة مع codex CLI وIDE. وضع مربع الكتابة هو الغالب، ويحتفظ فيه «Default» و«Auto-review» بالمجلدات الإضافية القابلة للكتابة والوصول إلى الشبكة المضبوطة هنا. أعد تشغيل الجلسة لتطبيقها.",
       "sandboxShadowedWarning": "يضبط config.toml قيمة default_permissions، لذا يستخدم codex ملف الصلاحيات ذاك ويتجاهل sandbox_mode. احذف default_permissions لاستخدام الخيارات أدناه.",
-      "sandboxPermissionsTableWarning": "يحتوي config.toml على ملفات [permissions] دون default_permissions، لذا لا يبدأ codex. اضبط default_permissions في المحرر الخام أدناه.",
+      "sandboxPermissionsTableWarning": "يحتوي config.toml على ملفات [permissions] دون default_permissions، لذا لا يبدأ codex. اضبط default_permissions في config.toml ضمن «متقدم».",
       "approvalPolicyLabel": "سياسة الموافقة",
       "approvalPolicyUnset": "غير محددة (افتراضي codex: عند الطلب)",
       "approvalPolicy_on-request": "عند الطلب — النموذج يقرر متى يسأل",
@@ -1296,68 +1121,32 @@
       "sandboxMode_read-only": "قراءة فقط",
       "sandboxMode_workspace-write": "الكتابة في مساحة العمل",
       "sandboxMode_danger-full-access": "وصول كامل (بدون عزل)",
-      "sandboxModeReadOnlyAcpWarning": "لا يوفّر codex-acp 1.7–1.13 بيئة عزل للقراءة فقط: تعمل جلسات codeg بصلاحية الكتابة في مساحة العمل، مع استمرار وصول كل طلب تصعيد إليك. حدّث إلى codex-acp 2.0 أو أحدث. يلتزم codex CLI وIDE دائماً بالقراءة فقط.",
       "sandboxModeHint": "على Windows، تُخفَّض الكتابة في مساحة العمل إلى قراءة فقط ما لم تُفعَّل بيئة العزل التجريبية الخاصة بـ codex.",
-      "sandboxModeSeedsPresetHint": "يحدد أيضاً إعداد الموافقة الذي تبدأ به الجلسة، فيؤثر على الطلبات العادية: القراءة فقط ← «Read-only». ومع سياسة never: الوصول الكامل ← «Full access»، والكتابة في مساحة العمل ← «Auto review» (يمرّر نموذجٌ إليك فقط طلبات التصعيد التي يراها غير آمنة). وفي غير ذلك كلاهما ← «Workspace access» (يصلك كل طلب تصعيد؛ «Auto review» قبل codex-acp 2.0). sandbox_mode دون ضبط ← «Auto review»؛ ومنذ codex-acp 2.16.1 ما يحدده codex لمساحة العمل (يمكن أن يضبطه ملف .codex/config.toml الخاص بالمشروع)، وإلا «Auto review». ويظل إعداد مربع الكتابة هو الغالب دائماً.",
+      "sandboxModeSeedsPresetHint": "يحدد أيضاً الوضع الذي تبدأ به الجلسة، فيؤثر على الطلبات العادية: القراءة فقط ← «Read Only»، والكتابة في مساحة العمل ← «Default» (أو «Auto-review» إذا كان approvals_reviewer هو auto_review)، والوصول الكامل ← «Full Access». دون ضبط ← ما يحدده codex لمساحة العمل. ويظل وضع مربع الكتابة هو الغالب دائماً.",
       "writableRootsLabel": "مجلدات إضافية قابلة للكتابة",
       "writableRootsHint": "مسار مطلق واحد في كل سطر، إضافةً إلى مجلد العمل.",
       "sandboxRootsRelativeError": "يجب أن يكون مسارًا مطلقًا — يحسم codex المسارات النسبية داخل ~/.codex: {path}",
       "networkAccessLabel": "السماح بالوصول إلى الشبكة",
       "excludeTmpdirLabel": "استبعاد TMPDIR من الجذور القابلة للكتابة",
       "excludeSlashTmpLabel": "استبعاد /tmp من الجذور القابلة للكتابة",
-      "authJsonNative": "auth.json (أصلي)",
       "configTomlNative": "config.toml (أصلي)",
-      "loginButton": "تسجيل الدخول باستخدام ChatGPT",
-      "loginRequesting": "جارٍ طلب رمز تسجيل الدخول...",
-      "loginStep1": "افتح الرابط التالي في متصفحك:",
-      "loginStep2": "أدخل الرمز أدناه:",
-      "loginPolling": "في انتظار التفويض...",
-      "loginCancel": "إلغاء",
-      "loginSuccess": "تم تسجيل الدخول بنجاح، تم حفظ الإعدادات!",
-      "loginFailed": "فشل تسجيل الدخول: {message}",
-      "loginRetry": "إعادة المحاولة",
-      "loginCodeCopied": "تم نسخ الرمز",
-      "loggedIn": "تم تسجيل الدخول",
-      "loginRelogin": "إعادة تسجيل الدخول / تبديل الحساب",
-      "loginTimeout": "انتهت مهلة تسجيل الدخول، يرجى المحاولة مرة أخرى",
-      "loginSaveFailed": "تم تسجيل الدخول بنجاح ولكن فشل حفظ الإعدادات",
-      "apiUrlLabel": "عنوان API",
-      "apiKeyLabel": "مفتاح API",
-      "managedKeysHint": "أثناء نشر codeg لقائمة النماذج يدير model_catalog_json وmodel في الجذر؛ عدّلهما من قائمة النماذج أعلاه."
+      "managedKeysHint": "أثناء نشر Codeg لقائمة النماذج، يكتب model_catalog_json والمفتاح الجذري model بنفسه. عدّلهما في قائمة النماذج ضمن «القيم الافتراضية»."
     },
     "gemini": {
-      "authConfig": "إعداد مصادقة Gemini",
-      "authConfigDescription": "يدعم endpoint مخصصًا وتسجيل دخول Google وGemini API Key وVertex AI ‏(ADC / حساب خدمة / API Key).",
-      "authMode": "وضع المصادقة",
-      "selectAuthMode": "اختر وضع المصادقة",
       "viewAuthDoc": "عرض وثائق المصادقة",
-      "mode": {
-        "custom": "Endpoint مخصص",
-        "loginGoogle": "تسجيل دخول Google (OAuth)",
-        "vertexServiceAccount": "Vertex AI (حساب خدمة)"
-      },
       "hint": {
-        "custom": "تُربط بـ GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY / GEMINI_MODEL.",
-        "loginGoogle": "شغّل gemini في الطرفية وأكمل تسجيل دخول Google أولًا؛ لا حاجة إلى API key.",
-        "geminiApiKey": "أدخل GEMINI_API_KEY عند استخدام Gemini API.",
         "vertexAdc": "استخدم gcloud ADC؛ ويوصى بتعيين GOOGLE_CLOUD_PROJECT وGOOGLE_CLOUD_LOCATION.",
         "vertexServiceAccount": "عيّن مسار JSON لحساب الخدمة في GOOGLE_APPLICATION_CREDENTIALS.",
         "vertexApiKey": "أدخل GOOGLE_API_KEY عند استخدام مفتاح Vertex AI API."
       }
     },
     "openCode": {
-      "configManagement": "إدارة إعداد OpenCode",
-      "configDescription": "يدير إعدادات OpenCode 2 ومخزن بيانات اعتماده، متزامنة مع JSON الأصلي أدناه.",
-      "providerManagement": "إدارة المزودات",
-      "providerCount": "{count} مزودات",
       "emptyProvider": "لا توجد مزودات مخصصة بعد. انقر على «إضافة مزود مخصص» لإنشاء واحد.",
       "providerEnabledState": "حالة تفعيل {providerId}",
-      "selectProviderNpm": "اختر provider.npm",
       "modelManagement": "إدارة النماذج",
       "modelCount": "{count} نماذج",
-      "modelDescription": "يغطي التحرير السريع معرّف النموذج و`name`؛ وتُحرَّر حقول `models` الأخرى في JSON أدناه.",
+      "modelDescription": "معرّف النموذج واسمه المعروض. يمكن تعديل حقوله الأخرى في ملف الإعدادات ضمن «متقدم».",
       "addModel": "إضافة نموذج",
-      "emptyModel": "لا يوجد نموذج بعد. أدخل model id ثم انقر \"إضافة نموذج\".",
       "modelId": "معرّف النموذج",
       "modelName": "اسم النموذج",
       "deleteModel": "حذف النموذج {modelId}",
@@ -1382,7 +1171,7 @@
       "keyStored": "المفتاح محفوظ في OpenCode",
       "keyMissing": "لا يوجد مفتاح محفوظ",
       "setApiKey": "تعيين مفتاح API",
-      "credentialsNeedInstall": "ثبّت OpenCode أولًا من الأعلى — تُحفظ مفاتيح المزوّدين في مخزن بيانات اعتماده.",
+      "credentialsNeedInstall": "ثبّت OpenCode أولًا: تُحفظ مفاتيح المزودين في مخزن بيانات الاعتماد الخاص به.",
       "connect": {
         "title": "ربط مزود",
         "description": "اختر مزوّدًا يعرفه OpenCode. يُحفظ المفتاح في مخزن بيانات اعتماد OpenCode.",
@@ -1420,8 +1209,8 @@
         "title": "الأذونات",
         "description": "حدّد الإجراءات التي تُنفَّذ تلقائيًا، والتي تطلب موافقتك أولًا، والتي تُحظر.",
         "docsLink": "توثيق الأذونات",
-        "unparsableConfig": "تعذّر تحليل JSON الأصلي أدناه، لذا أُوقف المحرِّر المرئي مؤقتًا. صحّح JSON للمتابعة.",
-        "invalidBlock": "قواعد أذونات غير معروفة. حرّرها في JSON الأصلي أدناه، أو استخدم «إعادة الضبط».",
+        "unparsableConfig": "ملف إعدادات OpenCode ليس JSON صالحًا، لذا لا يمكن التغيير هنا. أصلحه ضمن «متقدم».",
+        "invalidBlock": "قواعد الأذونات هذه غير معروفة. عدّلها في ملف الإعدادات ضمن «متقدم»، أو أعد ضبطها.",
         "orderingUnsafe": "القواعد ليست بالترتيب المعروض، لذا يطبّق OpenCode بعضها بخلاف هذه الصفوف. يعيد «تصحيح الترتيب» ترتيبها دون تغيير القيم.",
         "orderingUnsafeManual": "قاعدة محجوبة بنمط أعمّ بعدها فلا تُطبَّق أبدًا. أعد الترتيب في JSON الأصلي بحيث يأتي الأعمّ أولًا.",
         "orderingLocked": "يتوقف التحرير مؤقتًا حتى يُصحَّح الترتيب.",
@@ -1505,7 +1294,6 @@
       }
     },
     "openClaw": {
-      "gatewayConfig": "إعداد Gateway",
       "gatewayDescription": "قم بإعداد اتصال OpenClaw Gateway. يدعم gateway محليًا أو بعيدًا.",
       "gatewayUrlHint": "اتركه فارغًا لاستخدام gateway.remote.url من إعداد openclaw المحلي.",
       "gatewayTokenPlaceholder": "رمز مصادقة Gateway",
@@ -1513,8 +1301,6 @@
       "sessionKeyHint": "اختياري. حدّد مفتاح جلسة gateway؛ واتركه فارغًا للتعيين التلقائي لجلسة معزولة."
     },
     "hermes": {
-      "configManagement": "تكوين Hermes",
-      "configDescription": "اختر مزوّدًا ثم عيّن مفتاح API والنموذج؛ وسيكتب codeg الملفين ~/.hermes/.env و config.yaml.",
       "providerLabel": "المزوّد",
       "providerHint": "يحدّد متغيّر مفتاح API و model.provider في Hermes. لمزوّدات OAuth استخدم إعداد الطرفية أدناه.",
       "groupApiKey": "مزودو مفاتيح API",
@@ -1523,75 +1309,27 @@
       "apiKeyHint": "يُحفظ في ~/.hermes/.env ويقرؤه Hermes بنفسه؛ ولا يُحقَن أبدًا في العملية.",
       "modelName": "النموذج",
       "oauthHint": "يستخدم هذا المزوّد OAuth. شغّل الإعداد أدناه للمصادقة في طرفيتك.",
-      "awsHint": "يستخدم Bedrock بيانات اعتماد AWS من بيئتك أو الإعداد المشترك؛ حدّد معرّف النموذج أعلاه.",
-      "unsupportedProvider": "لا يمكن تحرير هذا المزوّد بالحقول؛ استخدم محرر config.yaml أدناه أو الإعداد عبر الطرفية.",
+      "awsHint": "يستخدم Bedrock بيانات اعتماد AWS من بيئتك أو من الإعداد المشترك. أدخل معرّف نموذج من Bedrock.",
+      "unsupportedProvider": "لا يمكن تعديل هذا المزود عبر الحقول. استخدم إعداد Hermes نفسه، أو config.yaml ضمن «متقدم».",
       "setupTitle": "إعداد ذاتي الإدارة",
       "setupHint": "يحتاج الإعداد التفاعلي إلى طرفية: شغّله أدناه أو انسخ الأمر.",
       "runSetup": "تشغيل إعداد Hermes",
       "configureModel": "تهيئة النموذج",
       "openConfigFolder": "فتح ~/.hermes",
-      "copyCommand": "نسخ الأمر",
-      "commandCopied": "تم نسخ الأمر إلى الحافظة",
-      "advancedTitle": "متقدّم: تحرير config.yaml",
-      "rawConfigHint": "حرّر ~/.hermes/config.yaml مباشرةً. الحفظ هنا يستبدل الملف حرفيًا.",
-      "saveRawConfig": "حفظ config.yaml"
-    },
-    "codebuddy": {
-      "configManagement": "تكوين CodeBuddy",
-      "configDescription": "يصادق بمفتاح API. تتطلب إصدارات الصين ضبط البيئة على «الصين (internal)»، وإصدارات iOA على «iOA»؛ ويتركها الإصدار الخارجي غير مضبوطة.",
-      "apiKeyLabel": "مفتاح API",
-      "apiKeyHint": "يُحفظ باسم CODEBUDDY_API_KEY لهذا الوكيل. أو سجّل الدخول عبر واجهة CodeBuddy في الطرفية.",
-      "apiKeyHintSelfHosted": "يُحفظ باسم CODEBUDDY_API_KEY لهذا الوكيل. استخدم مفتاح نشرك الخاص.",
-      "environmentLabel": "البيئة",
-      "environmentHint": "يضبط CODEBUDDY_INTERNET_ENVIRONMENT. تتطلب الصين «الصين (internal)»؛ والإصدار الخارجي: غير مضبوط.",
-      "envOverseas": "الخارجي (افتراضي)",
-      "envChina": "الصين (internal)",
-      "envIoa": "iOA",
-      "envSelfHosted": "استضافة ذاتية (نشر خاص)",
-      "baseUrlLabel": "عنوان URL للنشر",
-      "baseUrlPlaceholder": "https://codebuddy.your-company.com",
-      "baseUrlHint": "يُحفظ باسم CODEBUDDY_BASE_URL ويوجّه إلى نقطة النهاية الخاصة بك. يبقى إعداد الشبكة غير مضبوط.",
-      "baseUrlInvalid": "أدخل عنوان URL صالحًا بصيغة http(s).",
-      "loginHint": "لا تملك مفتاح API؟ شغّل «codebuddy» في الطرفية لتسجيل الدخول عبر Tencent."
-    },
-    "minimaxCode": {
-      "title": "إعداد MiniMax Code",
-      "description": "يستخدم بيانات اعتماد mcode ومزوّده؛ اضبط مفتاح API في mcode وليس هنا. لا يتطلب BYOK تسجيل دخول إضافياً.",
-      "loginHint": "لاشتراك MiniMax (منطقة الصين)، نفّذ في الطرفية على جهاز codeg:",
-      "globalHint": "للحساب العالمي، استخدم:",
-      "modelHint": "أعد التوصيل بعد الإعداد. يوفّر mcode النماذج وأوضاع الأذونات في المحادثة."
+      "rawConfigHint": "حرّر ~/.hermes/config.yaml مباشرةً. الحفظ هنا يستبدل الملف حرفيًا."
     },
     "kimiCode": {
-      "configManagement": "إعدادات Kimi Code",
       "configDescription": "يتطلب `kimi acp` تسجيل دخول مخزَّنًا، لذا يكتب codeg مزوّدًا مُدارًا ورمز بوابة محليًا — ويظل الاستدلال بمفتاحك أنت.",
-      "statusUnconfigured": "لم يُضبط بعد",
-      "statusDirty": "تغييرات غير محفوظة",
-      "summaryLabel": "المطبَّق حاليًا",
-      "gateReadyApiKey": "تمت كتابة مفتاح API في config.toml",
-      "gateReadyLogin": "تم تسجيل الدخول بحساب Kimi",
-      "revealConfig": "إظهار في المجلد",
       "envOverrideWarning": "المتغير {keys} مضبوط وله أولوية على config.toml. الحفظ هنا يزيله.",
-      "authModeLabel": "طريقة المصادقة",
-      "authModeApiKey": "مفتاح API",
-      "authModeLogin": "تسجيل الدخول بحساب Kimi (اشتراك)",
-      "authModeApiKeyHint": "يكتب مزوّدًا مُدارًا ورمز بوابة في config.toml لتتمكن الجلسات من الفتح.",
-      "loginHint": "يعيد codeg استخدام تسجيل دخول Kimi المحفوظ. شغّل `kimi login` لتسجيل الدخول باشتراك Kimi (من 0.39.0: أضف `--region global` لـ kimi.ai). الحفظ هنا يزيل رمز بوابة مفتاح API الخاص بـ codeg.",
-      "credentialTitle": "بيانات الاعتماد",
       "interfaceTypeLabel": "نوع المزوّد",
       "interfaceTypeHint": "بروتوكول المزوّد (الحقل `type` في config.toml). مفاتيح Moonshot أو platform.kimi.com تستخدم Kimi / Moonshot.",
       "endpointLabel": "نقطة النهاية",
       "endpointCustom": "مخصّص (متوافق مع OpenAI)",
-      "endpointHint": "دولي = api.moonshot.ai؛ الصين (platform.kimi.com) = api.moonshot.cn؛ المخصّص = أي عنوان متوافق مع OpenAI.",
       "regionInternational": "دولي (api.moonshot.ai)",
       "regionChina": "الصين (api.moonshot.cn)",
-      "baseUrlLabel": "عنوان URL الأساسي",
       "baseUrlHint": "اتركه فارغًا لاستخدام القيمة الافتراضية لحزمة SDK الخاصة بالمزوّد.",
-      "apiKeyLabel": "مفتاح API",
       "apiKeyHint": "يُحفظ في config.toml للاستدلال. احصل عليه من platform.kimi.com أو platform.kimi.ai.",
-      "vertexProjectLabel": "مشروع GCP‏ (GOOGLE_CLOUD_PROJECT)",
-      "vertexLocationLabel": "منطقة GCP‏ (GOOGLE_CLOUD_LOCATION)",
       "vertexHint": "يستخدم Vertex AI بيانات الاعتماد الافتراضية للتطبيق دون مفتاح API. شغّل `gcloud auth application-default login` عند الحاجة.",
-      "modelTitle": "النموذج",
       "modelLabel": "النموذج",
       "modelHint": "معرّف النموذج. افتح القائمة في الحقل لمعرفة النماذج التي يصل إليها مفتاحك.",
       "maxContextLabel": "أقصى حجم للسياق",
@@ -1601,7 +1339,6 @@
       "fetchModelsFailed": "فشل الاختبار",
       "modelNotInList": "هذا النموذج ليس ضمن القائمة التي يستطيع مفتاحك الوصول إليها — سيفشل Kimi برسالة «النموذج غير موجود».",
       "reasoningTitle": "الاستدلال",
-      "reasoningEnableLabel": "تفعيل",
       "reasoningDescription": "يعلن عن الاستدلال كي يعرض Kimi محدِّد «Thinking» في صندوق الإدخال.",
       "effortsLabel": "المستويات المتاحة",
       "effortsHint": "مستويات محدِّد «Thinking». يمرّرها Kimi إلى المزوّد كما هي، فاختر ما يقبله نموذجك.",
@@ -1611,7 +1348,6 @@
       "defaultEffortLabel": "المستوى الافتراضي",
       "defaultEffortAuto": "اترك الاختيار لـ Kimi",
       "alwaysThinkingLabel": "النموذج يستدل دائمًا — أزل خيار Off من المحدِّد",
-      "fixErrorsFirst": "صحّح الحقول المميّزة أولًا",
       "errorModelRequired": "النموذج حقل مطلوب",
       "errorMaxContextRequired": "أقصى حجم للسياق حقل مطلوب",
       "errorMaxContextInvalid": "يجب أن يكون عددًا صحيحًا موجبًا",
@@ -1621,27 +1357,14 @@
       "errorBaseUrlInvalid": "يجب أن يبدأ بـ http:// أو https://",
       "errorVertexProjectRequired": "مشروع GCP حقل مطلوب",
       "errorDefaultEffortUnlisted": "اختر أحد المستويات المحددة أعلاه",
-      "advancedTitle": "خيارات متقدمة",
       "authTypeLabel": "موضع كتابة بيانات الاعتماد",
       "authTypeApiKey": "‏api_key مضمَّن",
       "authTypeEnv": "جدول env الفرعي للمزوّد",
       "authTypeHint": "الموضع الذي يُكتب فيه مفتاح API داخل config.toml.",
-      "rawEditorLabel": "تحرير config.toml مباشرة",
-      "rawEditorWarning": "الحفظ هنا يستبدل الملف بأكمله حرفيًا، ويحل محل الإعدادات المنظَّمة أعلاه.",
+      "rawEditorWarning": "عند الحفظ يُستبدل الملف كله بهذا النص، بما في ذلك ما كتبته الإعدادات الأخرى.",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
-    "authModeOfficialSubscription": "الاشتراك الرسمي",
-    "authModeCustomEndpoint": "نقطة نهاية مخصصة",
-    "authModeCustomEndpointHint": "تكوين عنوان API ومفتاح API يدوياً لنقطة نهاية مخصصة.",
-    "authModeModelProvider": "مزود النموذج",
-    "modelProvider": "مزود النموذج",
-    "modelProviderHint": "يستخدم نقطة الوصول ومفتاح API لمزوّد نماذج مُعدّ. تُضبط النماذج هنا.",
-    "selectModelProvider": "اختر مزود النموذج",
-    "noModelProviderAvailable": "لا يوجد مزوّد يقدّم صيغة رسائل يستخدمها هذا الوكيل. أضف واحدًا في مزوّدي النماذج.",
     "claude": {
-      "authMode": "وضع المصادقة",
-      "officialSubscription": "الاشتراك الرسمي",
-      "officialSubscriptionHint": "استخدم اشتراك Anthropic الرسمي، لا حاجة لمفتاح API.",
       "mainModel": "النموذج الرئيسي",
       "reasoningModel": "نموذج الاستدلال (thinking)",
       "haikuDefaultModel": "نموذج Haiku الافتراضي",
@@ -1653,18 +1376,14 @@
       "customModelOptionDescription": "وصف النموذج المخصّص",
       "customModelOptionHint": "يضيف عنصرًا واحدًا إلى محدِّد نماذج Claude (مثل نموذج عبر بوابة)؛ الاسم والوصف اختياريان.",
       "sendAttributionHeader": "إرسال معرّف الإسناد/الفوترة إلى الواجهة",
-      "sendAttributionHeaderAria": "إرسال معرّف الإسناد/الفوترة الخاص بـ Claude Code إلى الواجهة",
       "disableNonessentialTraffic": "تعطيل القياس عن بُعد أو طلبات الشبكة غير الضرورية",
-      "disableNonessentialTrafficAria": "تعطيل القياس عن بُعد أو طلبات الشبكة غير الضرورية في Claude Code",
-      "promptCacheMode": "وضع ذاكرة التخزين المؤقت",
       "promptCacheMain": "ذاكرة تخزين مؤقت لمدة ساعة للوكيل الرئيسي",
       "promptCacheSubagent": "ذاكرة تخزين مؤقت لمدة ساعة للوكلاء الفرعيين",
       "promptCacheHint": "تبقى ذاكرة الساعة صالحة بعد التوقفات الطويلة، لكن كتابتها تُحتسب بسعر أعلى من ذاكرة الدقائق الخمس.",
       "gatewayDiscovery": "السماح لـ Claude بسرد نماذج Claude في البوابة",
-      "gatewayDiscoveryAria": "السماح لـ Claude Code بسرد نماذج Claude في البوابة",
       "gatewayDiscoveryHint": "يستعلم Claude من عنوان API ويُبقي معرّفات النماذج التي تحتوي «claude» أو «anthropic».",
       "thinkingSummaries": "عرض ملخصات تفكير Claude",
-      "thinkingSummariesHint": "لا يستهلك رموزًا إضافية، ويتطلب claude-agent-acp 0.99.0 أو أحدث."
+      "thinkingSummariesHint": "لا يستهلك رموزًا إضافية."
     },
     "dialogs": {
       "confirmDeleteProvider": "حذف المزود {providerId}؟",
@@ -1677,27 +1396,20 @@
       "customInstallInvalid": "أدخل رقم إصدار صالحًا، مثل 1.2.3.",
       "customInstallSubmit": "تثبيت",
       "confirmUpgradeToLatest": "ترقية {name} إلى الإصدار غير المُراجَع {version}؟",
-      "confirmUpgradeToLatestDescription": "لم يراجع codeg هذا الإصدار، وقد يعطّل {name} في codeg، بل قد يكون الإصدار معروفًا بأنه معطوب أحيانًا. للرجوع، استخدم التثبيت المخصص لإعادة تثبيت الإصدار الموصى به {recommendedVersion}."
+      "confirmUpgradeToLatestDescription": "لم يراجع codeg هذا الإصدار، وقد يعطّل {name} في codeg، بل قد يكون الإصدار معروفًا بأنه معطوب أحيانًا. للرجوع، استخدم التثبيت المخصص لإعادة تثبيت الإصدار الموصى به {recommendedVersion}.",
+      "ownUpdateTitle": "هل تريد تحديث {name}؟",
+      "ownUpdateDescription": "سيُشغَّل برنامج التحديث الخاص بـ {name}، وسيثبّت إصدارًا أحدث إن وُجد. الطرفية تستخدم النسخة نفسها، لذا ستتغير هناك أيضًا."
     },
     "errors": {
       "windowsFileLocked": "ملفات {name} قيد الاستخدام بواسطة جلسة قيد التشغيل، لذا لا يمكن لـ Windows استبدالها. أغلق جميع جلسات {name} ثم حاول مرة أخرى.",
       "nativeJsonMustBeObject": "يجب أن يكون إعداد JSON الأصلي كائنًا",
       "nativeJsonInvalid": "خطأ في تنسيق إعداد JSON الأصلي: {message}",
       "openCodeConfigUnreadable": "يحتوي ملف إعدادات OpenCode على خطأ في الصياغة. أصلحه أولًا في محرر JSON الأصلي.",
-      "authMustBeObject": "يجب أن يكون auth.json كائن JSON",
-      "authInvalid": "خطأ في تنسيق auth.json: {message}",
       "providerIdPattern": "يدعم معرّف المزود الأحرف والأرقام والشرطة السفلية والنقطة والشرطة فقط",
       "providerExists": "المزوّد {providerId} موجود بالفعل",
-      "modelIdPattern": "يدعم معرّف النموذج الأحرف والأرقام والشرطة السفلية والنقطة والنقطتين والشرطة فقط",
       "modelExists": "النموذج {modelId} موجود بالفعل"
     },
-    "warnings": {
-      "nativeJsonRecoveredStructured": "إعداد JSON الأصلي غير صالح؛ تمت إعادة التعيين إلى إعداد مُهيكل",
-      "authRecoveredStructured": "ملف auth.json غير صالح؛ تمت إعادة التعيين إلى إعداد مُهيكل"
-    },
     "toasts": {
-      "systemInstructionsSaved": "تم حفظ تعليمات النظام",
-      "saveSystemInstructionsFailed": "تعذر حفظ تعليمات النظام",
       "agentActionCompleted": "اكتمل {action} لـ {name}",
       "agentActionFailed": "فشل {action} لـ {name}",
       "localVersion": "الإصدار المحلي: {version}",
@@ -1706,70 +1418,15 @@
       "uninstallFailed": "فشلت إزالة تثبيت {name}",
       "localVersionRemoved": "تمت إزالة الإصدار المحلي",
       "saveAgentOrderFailed": "فشل حفظ ترتيب Agent",
-      "saveAgentSwitchFailed": "فشل حفظ مفتاح Agent",
-      "saveEnvFailed": "فشل حفظ متغيرات البيئة",
-      "grokSaved": "تم حفظ إعدادات Grok",
-      "saveGrokNativeFailed": "فشل حفظ إعدادات Grok الأصلية",
-      "saveGrokApiKeyFailed": "تم حفظ الإعدادات، لكن تعذّر حفظ مفتاح API",
-      "cursorSaved": "تم حفظ إعدادات Cursor",
-      "saveCursorConfigFailed": "فشل حفظ إعدادات Cursor",
-      "codexSaved": "تم حفظ إعداد Codex",
-      "saveCodexNativeFailed": "فشل حفظ إعداد Codex الأصلي",
-      "geminiSaved": "تم حفظ إعداد Gemini",
-      "saveGeminiFailed": "فشل حفظ إعداد Gemini",
-      "providerDeleted": "تم حذف المزود {providerId}",
-      "providerDeleteFailed": "فشل حذف المزود {providerId}",
-      "providerSaved": "تم حفظ المزود {providerId}",
-      "saveProviderFailed": "فشل حفظ المزود {providerId}",
-      "openCodeConfigSynced": "تمت مزامنة إعداد OpenCode وauth JSON.",
-      "openCodeSaved": "تم حفظ إعداد OpenCode",
-      "saveOpenCodeFailed": "فشل حفظ إعداد OpenCode",
-      "openClawSaved": "تم حفظ إعداد OpenClaw",
-      "saveOpenClawFailed": "فشل حفظ إعداد OpenClaw",
       "configSaved": "تم حفظ الإعداد",
       "configSavedHint": "يجب إعادة فتح الجلسات الحالية لتطبيق التغييرات",
-      "saveConfigManagementFailed": "فشل حفظ إدارة الإعدادات",
-      "clineSaved": "تم حفظ تكوين Cline",
-      "saveClineFailed": "فشل في حفظ تكوين Cline",
-      "hermesSaved": "تم حفظ تكوين Hermes",
-      "saveHermesFailed": "فشل في حفظ تكوين Hermes",
-      "codeBuddySaved": "تم حفظ إعدادات CodeBuddy",
-      "saveCodeBuddyFailed": "فشل حفظ إعدادات CodeBuddy",
-      "kimiCodeSaved": "تم حفظ إعدادات Kimi Code",
-      "saveKimiCodeFailed": "فشل حفظ إعدادات Kimi Code",
-      "deepseekSaved": "تم حفظ إعدادات DeepSeek",
-      "saveDeepSeekFailed": "تعذّر حفظ إعدادات DeepSeek",
-      "modelProviderRequired": "يرجى اختيار مزود نموذج قبل الحفظ.",
       "affectedRunningSessions": "{count} جلسة نشطة تحتاج إلى إعادة الاتصال لتطبيق التغيير",
       "providerConnected": "تم ربط {providerId}",
-      "connectFailed": "فشل ربط {providerId}",
       "providerDisconnected": "تم قطع اتصال {providerId}",
       "disconnectFailed": "فشل قطع اتصال {providerId}",
       "catalogRefreshed": "تم تحديث الكتالوج — {count} مزودًا",
       "catalogRefreshFailed": "فشل تحديث الكتالوج",
-      "piSaved": "تم حفظ إعدادات Pi",
-      "savePiFailed": "فشل حفظ إعدادات Pi",
-      "piRuntimeSaved": "تم حفظ وقت تشغيل Pi",
-      "savePiRuntimeFailed": "فشل حفظ وقت تشغيل Pi",
-      "piBinaryInstalled": "تم تثبيت pi",
-      "piBinaryInstallFailed": "فشل تثبيت pi",
-      "piBinaryUninstalled": "تم إلغاء تثبيت pi",
-      "piBinaryUninstallFailed": "فشل إلغاء تثبيت pi",
-      "savePiTrustFailed": "فشل حفظ الثقة بمساحة العمل",
-      "qoderSaved": "تم حفظ إعدادات Qoder",
-      "saveQoderConfigFailed": "تعذّر حفظ إعدادات Qoder",
-      "antigravitySaved": "Antigravity config saved",
-      "saveAntigravityConfigFailed": "Failed to save Antigravity config",
-      "kiroSaved": "تم حفظ إعدادات Kiro",
-      "saveKiroFailed": "تعذّر حفظ إعدادات Kiro",
-      "traeSaved": "تم حفظ إعدادات TRAE CLI",
-      "saveTraeFailed": "تعذّر حفظ إعدادات TRAE CLI",
-      "commandCodeSaved": "تم حفظ إعدادات Command Code",
-      "saveCommandCodeFailed": "تعذّر حفظ إعدادات Command Code",
       "systemAgentAlreadyLatest": "{name} محدَّث بالفعل ({version})"
-    },
-    "distribution": {
-      "system": "المثبّت الرسمي"
     },
     "version": {
       "statusLabel": "حالة الإصدار",
@@ -1780,10 +1437,11 @@
       "localInstalled": "{versionText}. مثبت.",
       "systemInstalled": "{versionText}. يديره مثبّته الرسمي، ويشغّله Codeg كما هو.",
       "systemInstalledUpdatable": "{versionText}. تثبيت رسمي؛ يشغّل «ترقية» أداة التحديث الخاصة به.",
+      "ownInstall": "{versionText}. هذه نسختك التي ثبّتّها بنفسك في {path}، ويشغّلها Codeg كما هي.",
       "systemMissing": "غير موجود على هذا الجهاز. ثبّته باستخدام المثبّت الرسمي ثم حدّث الصفحة.",
       "platformUnsupported": "{versionText}. المنصة الحالية لا تدعم هذا الوكيل.",
-      "uvxNotReady": "{versionText}. uv غير مثبّت — ثبّته من فحص uv بالأسفل.",
-      "clickInstall": "{versionText}. انقر تثبيت في الجهة اليمنى.",
+      "uvxNotReady": "{versionText}. لم يُثبَّت uv بعد؛ ثبّته من فحص uv.",
+      "clickInstall": "{versionText}. ثبّته لاستخدام الوكيل.",
       "localUnrecognized": "{versionText}. الإصدار المحلي غير قابل للمقارنة؛ جرّب الترقية لإعادة التثبيت.",
       "upgradeAvailable": "{versionText}. تتوفر ترقية.",
       "openCodeV1Unsupported": "{versionText}. لم يعد OpenCode 1.x مدعومًا؛ قم بالترقية إلى OpenCode 2 لفتح الجلسات.",
@@ -1792,14 +1450,8 @@
       "unreviewedAvailable": "{versionText}. يتوفر إصدار أحدث غير مُراجَع."
     },
     "adapter": {
-      "label": "محوّل ACP",
-      "badge": "محوّل ACP",
-      "badgeHint": "يثبّت Codeg محوّل ACP وليس واجهة الأوامر الرسمية. الاثنان مستقلان ويتشاركان الإعدادات.",
-      "learnMore": "معرفة المزيد",
-      "missingWithNative": "تم العثور على {nativeLabel} في {nativePath}، لكنها لا تدعم ACP، لذا يحتاج Codeg إلى المحوّل {adapterPackage}. لا يعدّل {nativeCmd} ويتشارك تسجيل الدخول والإعدادات في {configDir}. ثبّته من الأسفل.",
-      "missing": "{nativeLabel} لا تدعم ACP، لذا يحتاج Codeg إلى المحوّل {adapterPackage}. يأتي ببيئة تشغيل خاصة به فلا حاجة إلى {nativeCmd}؛ وإن وُجد فالاثنان يستخدمان تسجيل الدخول والإعدادات نفسها في {configDir}. ثبّته من الأسفل.",
-      "readyWithNative": "المحوّل {adapterCmd} مثبّت؛ يشغّله Codeg وليس {nativeCmd} الخاص بك في {nativePath}. كلاهما يستخدم تسجيل الدخول والإعدادات نفسها في {configDir}.",
-      "ready": "المحوّل {adapterCmd} مثبّت ويشغّله Codeg. لا حاجة إلى {nativeLabel}؛ وإن ثبّتها فالاثنان يتشاركان {configDir}."
+      "label": "المحوّل",
+      "learnMore": "معرفة المزيد"
     },
     "cline": {
       "configDescription": "مزود API وبيانات اعتماد Cline، تُحفظ في ~/.cline/data/.",
@@ -1831,12 +1483,11 @@
       "remove": "إزالة",
       "refresh": "تحديث",
       "loadFailed": "تعذّرت قراءة إعدادات OpenCode: {message}",
-      "updateFailed": "تعذّر تحديث إعدادات OpenCode: {message}"
+      "updateFailed": "تعذّر تحديث إعدادات OpenCode: {message}",
+      "manage": "إدارة الإضافات"
     },
     "pi": {
-      "configManagement": "إعدادات Pi",
-      "configDescription": "يصادق Pi عبر مفتاح API لمزوّد النموذج، ويُخزَّن في ~/.pi/agent/auth.json.",
-      "providerLabel": "المزوّد",
+      "configDescription": "سجّل الدخول بالأمر pi auth login في الطرفية، أو احفظ هنا مفتاح API لمزوّد النموذج. كلاهما يُحفظ في ~/.pi/agent/auth.json.",
       "modelLabel": "النموذج",
       "thinkingLabel": "التفكير",
       "thinking": {
@@ -1848,55 +1499,22 @@
         "xhigh": "مرتفع جدًا",
         "max": "أقصى"
       },
-      "apiKeyLabel": "مفتاح API",
       "apiKeyHint": "يُحفظ في ~/.pi/agent/auth.json للمزوّد المحدد.",
       "apiKeySetPlaceholder": "•••••• (محفوظ — اتركه فارغًا للإبقاء عليه)",
-      "saveConfig": "حفظ إعدادات Pi",
       "providerModelRequired": "المزوّد والنموذج مطلوبان",
-      "runtimeTitle": "وقت التشغيل",
-      "runtimeDescription": "اختر أي ملف pi يعمل. استخدم الافتراضي أو أشِر إلى بناء pi الخاص بك.",
-      "modeDefault": "pi الافتراضي",
-      "modeDefaultHint": "محوّل pi-acp المدمج مع pi من PATH. التثبيت: npm install -g @earendil-works/pi-coding-agent",
-      "modeCustom": "pi مخصّص",
-      "modeCustomHint": "شغّل بناء pi أو تثبيته أو غلافه الخاص بك.",
-      "commandLabel": "أمر pi أو مساره",
-      "commandHint": "استخدم مساراً مطلقاً أو اسم أمر في PATH.",
-      "relativeCommandPath": "استخدم مساراً مطلقاً لأمر Pi أو اسم أمر في PATH.",
+      "runtimeDescription": "المكان الذي يحفظ فيه pi إعداداته وجلساته. اتركه فارغًا لاستخدام مجلدات pi الخاصة.",
       "relativeAgentDir": "استخدم مساراً مطلقاً لمجلد وكيل Pi أو ~/...؛ تختلف المسارات النسبية حسب مجلد العمل.",
-      "commandNotFound": "الأمر غير موجود",
-      "validate": "تحقّق",
-      "advanced": "متقدّم",
       "configDirLabel": "دليل الإعدادات (PI_CODING_AGENT_DIR)",
       "sessionDirLabel": "دليل الجلسات (PI_CODING_AGENT_SESSION_DIR)",
-      "flagsHint": "لا يمرّر pi-acp رايات pi المخصّصة (‎--approve، ‎-e، …) — وجّه الأمر إلى نص مغلِّف.",
-      "customIncomplete": "أدخل أمر pi للحفظ",
-      "saveRuntime": "حفظ وقت التشغيل",
       "providerPlaceholder": "اختر مزوّدًا",
       "customProvider": "مزوّد مخصّص…",
       "providerIdLabel": "معرّف المزوّد",
       "apiProtocolLabel": "بروتوكول API",
-      "baseUrlLabel": "نقطة نهاية API (عنوان URL الأساسي)",
       "customProviderHint": "يضيف نقطة النهاية كمزوّد في models.json. تستخدم معظم الخوادم الذاتية الاستضافة أو الوسيطة openai-completions.",
       "baseUrlRequired": "نقطة نهاية API (عنوان URL الأساسي) مطلوبة",
-      "binaryTitle": "ثنائي pi (pi-coding-agent)",
-      "binaryDescription": "ثنائي pi الذي يشغّله pi-acp. ثبّته هنا، أو استخدم نسختك الخاصة أدناه.",
-      "binaryInstalled": "مثبَّت",
-      "binaryMissing": "غير مثبَّت",
-      "binaryChecking": "جارٍ التحقق…",
-      "installBinary": "تثبيت pi",
-      "installing": "جارٍ التثبيت…",
-      "recheck": "إعادة التحقق",
       "configDirSkillsNote": "مع دليل إعدادات مخصص لا تنطبق مهارات وخبراء وأدوات مكتب هندسة Harness — أدِر المهارات هناك.",
       "dirHistoryNote": "لا يستخدم هذين الدليلين إلا pi؛ ولن تظهر الجلسات المكتوبة في دليل مخصص ضمن سجل codeg.",
-      "projectTrustTitle": "ثقة المشروع",
-      "projectTrustDescription": "المجلدات التي يمكن لـ pi تحميل ملفات المشروع منها. الوثوق بمجلد يتيح لملفات ‎.pi/extensions فيه تنفيذ التعليمات البرمجية عند بدء pi — بما في ذلك المجلدات الفرعية والطرفية.",
-      "projectTrustLoading": "جارٍ التحميل…",
-      "projectTrustEmpty": "لم يتم اتخاذ قرار بشأن أي مجلد بعد.",
-      "projectTrustTrusted": "موثوق",
-      "projectTrustDenied": "غير موثوق",
-      "projectTrustRevoke": "إلغاء",
       "reasoningTitle": "الاستدلال",
-      "reasoningEnableLabel": "تفعيل",
       "reasoningDescription": "لا يرسل pi مستوى الاستدلال إلا للنماذج التي تعلن عنه؛ وإلا تُخفَّض كل المستويات إلى Off.",
       "levelsLabel": "المستويات المتاحة",
       "levelsHint": "خيارات محدِّد الاستدلال في صندوق الإدخال. اختر ما تقبله نقطة النهاية؛ يرفض pi أي مستوى غير مدرج.",
@@ -1909,8 +1527,7 @@
       "levelClamped": "لا يوفّر {model} المستوى {level}، لذا يشغّله Pi بالمستوى {effective}. تظل النماذج التي توفّر {level} تستخدمه.",
       "modelNotListed": "لا يعرض Pi هذا النموذج لهذا المزوّد. تحقّق من معرّف النموذج — لا يعرض Pi إلا المزوّدين الذين لديه مفتاح API أو تسجيل دخول لهم.",
       "catalogUnavailable": "تعذّر سؤال Pi عن مستويات التفكير التي يوفّرها هذا النموذج.",
-      "configLoadFailed": "تعذّرت قراءة إعدادات Pi: {message}",
-      "runtimeTooOld": "إصدار Pi هذا قديم جدًا: يحتاج Codeg إلى Pi {min} أو أحدث. حدّثه أولًا."
+      "configLoadFailed": "تعذّرت قراءة إعدادات Pi: {message}"
     },
     "addCustomAgent": "إضافة وكيل مخصص",
     "addCustomAgentHint": "سجّل أي وكيل متوافق مع ACP من سجل ACP العام، أو الصق مدخل السجل الخاص به.",
@@ -1927,23 +1544,22 @@
     "customAgentIdLabel": "معرّف السجل",
     "customAgentNameLabel": "الاسم المعروض",
     "customAgentVersionLabel": "الإصدار",
-    "customAgentSpecLabel": "التوزيع (JSON)",
-    "customAgentSpecHint": "بصيغة distribution في سجل ACP (npx وuvx وbinary)، أو الصق مدخل سجل كاملًا. في npx/uvx عيّن cmd إذا اختلف الملف التنفيذي عن الافتراضي المشتق من الحزمة؛ ويُنظَّم binary حسب مفتاح المنصة ({platform})، وcmd هو المسار داخل الأرشيف، وsha256 اختياري.",
+    "customAgentSpecLabel": "إعدادات التشغيل (JSON)",
+    "customAgentSpecHint": "طريقة تشغيل Codeg للوكيل: npx أو uvx أو binary بصيغة سجل ACP، أو الصق مدخل سجل كاملًا. في npx/uvx عيّن cmd إذا اختلف الملف التنفيذي عن الافتراضي المشتق من الحزمة؛ ويُنظَّم binary حسب مفتاح المنصة ({platform})، وcmd هو المسار داخل الأرشيف، وsha256 اختياري.",
     "customAgentTemplateLabel": "قوالب",
     "customAgentKindLabel": "التشغيل عبر",
     "customAgentInvalidJson": "JSON غير صالح",
-    "customAgentNoDistribution": "لم يتم العثور على توزيع npx أو uvx أو binary",
+    "customAgentNoDistribution": "لم يتم العثور على طريقة تشغيل npx أو uvx أو binary",
     "customAgentCancel": "إلغاء",
     "customAgentSave": "إضافة الوكيل",
     "customAgentSaveChanges": "حفظ التغييرات",
     "customAgentEdit": "تحرير الوكيل",
-    "customAgentEditHint": "عدّل الاسم والأيقونة والتوزيع والمهارات. لا يمكن تغيير معرّف الوكيل.",
+    "customAgentEditHint": "عدّل الاسم والأيقونة وإعدادات التشغيل والمهارات. لا يمكن تغيير معرّف الوكيل.",
     "customAgentEditNotFound": "لم يُعثر على الوكيل المخصص {id}",
     "customAgentSaved": "تم حفظ {name}",
     "customAgentVersionProbeLabel": "أمر الاستعلام عن الإصدار (اختياري)",
     "customAgentVersionProbeHint": "أمر يطبع الإصدار المثبت. عند تركه فارغًا يُشغَّل أمر الوكيل مع ‎--version.",
     "customAgentRemove": "إزالة الوكيل",
-    "customAgentRemoveHint": "يحذف تعريف الوكيل؛ وتحتفظ المحادثات الحالية بسجلها.",
     "customAgentIconLabel": "الأيقونة (اختياري)",
     "customAgentIconUpload": "رفع",
     "customAgentIconReplace": "استبدال",
@@ -1959,13 +1575,128 @@
     "customAgentIconTooLarge": "يجب أن يكون حجم الأيقونة أقل من {limit} كيلوبايت.",
     "customAgentIconReadFailed": "تعذّرت قراءة تلك الصورة.",
     "customAgentRemoveConfirm": "إزالة {name}؟ ستبقى المحادثات الحالية، لكن لن يمكن تشغيل الوكيل بعد الآن.",
-    "customAgentRemoveWithData": "حذف سجل المحادثات المسجل أيضًا",
     "customAgentRemoved": "تمت إزالة {name}",
-    "customAgentBadge": "مخصص",
-    "customAgentNotLaunchable": "لا يمكن تشغيل هذا الوكيل هنا: {reason}",
     "zcode": {
       "adapterInfo": "يشغّل Codeg الحزمة {adapterPackage} كجسر ACP. ثبّت ZCode الرسمي وسجّل الدخول أولاً؛ يستخدم بيئته وإعداداته الحالية.",
       "runtimeHint": "ثبّت ZCode الرسمي وسجّل الدخول أولاً؛ يثبّت Codeg جسر ACP فقط. إذا فشل الاكتشاف، حدّد ZCODE_BIN (CLI) وZCODE_NODE (Node.js)."
+    },
+    "list": {
+      "columns": {
+        "agent": "الوكيل",
+        "state": "الحالة",
+        "connection": "الاتصال"
+      },
+      "used": "الوكلاء المستخدمون",
+      "unused": "غير مستخدمة ({count})",
+      "unusedLabel": "الوكلاء غير المستخدمين",
+      "custom": "مخصص",
+      "running": "{count, plural, one {محادثة واحدة قيد التشغيل} two {محادثتان قيد التشغيل} few {# محادثات قيد التشغيل} many {# محادثة قيد التشغيل} other {# محادثة قيد التشغيل}}",
+      "newer": "إصدار جديد {version}",
+      "left": "متبقٍ {percent}%",
+      "metered": "الدفع حسب الاستخدام",
+      "others": "{count, plural, one {اتصال آخر} two {اتصالان آخران} few {# اتصالات أخرى} many {# اتصالًا آخر} other {# اتصال آخر}}",
+      "more": "المزيد لـ {name}",
+      "enable": "تشغيل {name}",
+      "actionAria": "{action}: {name}",
+      "action": {
+        "install": "تثبيت",
+        "install_guide": "دليل التثبيت",
+        "cancel_install": "إلغاء التثبيت",
+        "update": "تحديث",
+        "connect": "اتصال",
+        "sign_in": "تسجيل الدخول",
+        "retry": "إعادة المحاولة"
+      },
+      "state": {
+        "removing": "جارٍ إزالة التثبيت…",
+        "not_installed": "غير مثبّت",
+        "too_old": "الإصدار قديم جدًا",
+        "install_failed": "فشل التثبيت",
+        "needs_runtime": "يحتاج إلى Node.js",
+        "broken": "يتعذّر التشغيل",
+        "off": "متوقف",
+        "not_set_up": "غير متصل",
+        "all_off": "كل الاتصالات متوقفة",
+        "sign_in_needed": "يلزم تسجيل الدخول",
+        "used_up": "نفدت الحصة",
+        "used_up_until": "نفدت الحصة، تُعاد في {time}",
+        "none_automatic": "لا اتصال يُستخدم تلقائيًا",
+        "ready": "جاهز",
+        "checking": "جارٍ التحقق…"
+      },
+      "settingsOf": "إعدادات {name}",
+      "program": "البرنامج",
+      "installLog": "سجل التثبيت",
+      "hint": "اسحب لإعادة الترتيب؛ وتظهر بالترتيب نفسه في المحادثات الجديدة.",
+      "recheckAll": "إعادة اكتشاف الكل"
+    },
+    "menu": {
+      "settings": "فتح الإعدادات",
+      "recheck": "إعادة الاكتشاف",
+      "update": "التحديث إلى {version}",
+      "checkUpdate": "التحقق من التحديثات",
+      "toFront": "نقل إلى البداية",
+      "ownUpdate": "التحديث ببرنامج التثبيت الخاص به"
+    },
+    "leave": {
+      "title": "نص غير محفوظ",
+      "description": "إذا غادرت، ستفقد ما لم تحفظه.",
+      "discard": "تجاهل التغييرات",
+      "stay": "البقاء"
+    },
+    "saves": {
+      "save": "حفظ",
+      "failed": "تعذّر حفظ التغيير",
+      "changedMeanwhile": "تغيّر هذا المحتوى في مكان آخر أثناء الكتابة.",
+      "loadNew": "تحميل المحتوى الجديد"
+    },
+    "fields": {
+      "notAPercentage": "أدخل عددًا صحيحًا من 0 إلى 100.",
+      "notANumber": "أدخل عددًا صحيحًا.",
+      "badLines": "هذه الأسطر ليست بصيغة NAME=value: {lines}",
+      "empty": "لا يمكن أن يكون فارغًا.",
+      "tooSmall": "أصغر قيمة هي {min}.",
+      "notANumberOrShare": "أدخل عددًا صحيحًا، أو نسبة من 1% إلى 99%."
+    },
+    "ownModels": {
+      "title": "نماذج إعداداته الخاصة",
+      "one": "نموذج إعداداته الخاصة",
+      "description": "يُستخدم عند تشغيله بإعداداته الخاصة. لكل اتصال آخر نماذجه.",
+      "none": "يقرره {name}"
+    },
+    "configFile": "ملف الإعدادات",
+    "showInFolder": "إظهار في المجلد",
+    "ways": {
+      "remove": "إزالة",
+      "close": "إغلاق",
+      "keepKey": "{key} · اتركه فارغًا للاحتفاظ به",
+      "clearKey": "مسح المفتاح المحفوظ",
+      "copyCommand": "نسخ الأمر",
+      "commandCopied": "تم نسخ الأمر",
+      "key": "مفتاح API",
+      "address": "العنوان",
+      "provider": "المزود",
+      "project": "مشروع Google Cloud",
+      "location": "الموقع",
+      "needsKey": "أدخل مفتاح API.",
+      "needsModel": "أدخل معرّف نموذج.",
+      "ownProviders": "مزودو {name} الخاصون",
+      "gemini": {
+        "mode": "تسجيل الدخول باستخدام",
+        "adc": "بيانات الاعتماد التلقائية للتطبيق (ADC)",
+        "serviceAccount": "ملف حساب الخدمة",
+        "apiKey": "مفتاح API",
+        "credentials": "مسار ملف حساب الخدمة",
+        "needsCredentials": "أدخل مسار ملف حساب الخدمة."
+      },
+      "antigravity": {
+        "title": "مفتاح Gemini API أو Agent Platform",
+        "kind": "النوع"
+      },
+      "grok": {
+        "title": "نموذج على نقطة وصولك",
+        "description": "يُكتب في config.toml الخاص بـ Grok، ويصبح هذا النموذج الافتراضي لديه."
+      }
     }
   },
   "AgentVocabulary": {
@@ -2362,7 +2093,8 @@
       "statusAwaiting": {
         "permission": "بانتظار إذنك",
         "question": "بانتظار إجابتك",
-        "plan": "بانتظار موافقتك"
+        "plan": "بانتظار موافقتك",
+        "source": "بانتظار اختيارك لكيفية المتابعة"
       },
       "originalWorkingDir": "دليل العمل الأصلي",
       "cliBadge": "بدأت من سطر الأوامر",
@@ -2386,7 +2118,8 @@
         "setAliasPlaceholder": "أدخل اسمًا مستعارًا (اتركه فارغًا للمسح)",
         "setAliasSave": "حفظ",
         "setAliasCancel": "إلغاء",
-        "removeFromWorkspace": "إزالة من مساحة العمل"
+        "removeFromWorkspace": "إزالة من مساحة العمل",
+        "connections": "الاتصالات…"
       },
       "manageConversations": {
         "title": "إدارة المحادثات",
@@ -2467,7 +2200,17 @@
       "sectionAssistants": "المساعدون",
       "timeGroupPrioritiesTooltip": "يتضمن الجلسات قيد التشغيل حاليًا",
       "recentGroupingModeTime": "التبديل إلى التجميع حسب الوقت",
-      "recentGroupingModeFlat": "التبديل إلى قائمة بسيطة"
+      "recentGroupingModeFlat": "التبديل إلى قائمة بسيطة",
+      "folderConnections": {
+        "title": "الاتصالات",
+        "description": "الاتصالات التي يستخدمها هذا المجلد. تلتزم بها المحادثات الجديدة والتبديل التلقائي والمهام في الخلفية. وتتبع شجرة العمل إعداد مستودعها.",
+        "any": "بلا قيود",
+        "ticked": "المحدَّدة فقط",
+        "nothing": "لا يوجد وكيل لديه اتصالان للاختيار بينهما.",
+        "loading": "جارٍ تحميل الاتصالات…",
+        "loadFailed": "تعذّرت قراءة الاتصالات: {message}",
+        "saveFailed": "تعذّر حفظ اتصالات المجلد: {message}"
+      }
     },
     "conversation": {
       "reloadFailed": "فشل إعادة تحميل المحادثة: {message}",
@@ -2682,7 +2425,8 @@
       "alerts": {
         "title": "التنبيهات",
         "empty": "لا توجد تنبيهات",
-        "details": "التفاصيل"
+        "details": "التفاصيل",
+        "dismiss": "تجاهل"
       },
       "stats": {
         "conversations": "{count} محادثة",
@@ -2704,7 +2448,8 @@
         "title": "إجراءات سريعة",
         "openProject": "فتح مشروع",
         "browserTab": "فتح علامة تبويب المتصفح",
-        "showPet": "إظهار الحيوان الأليف"
+        "showPet": "إظهار الحيوان الأليف",
+        "welcome": "الترحيب والإعداد"
       },
       "mcp": {
         "title": "خدمة codeg-mcp",
@@ -3642,7 +3387,7 @@
           "missingConfig": "تعذر قراءة إعدادات الوكيل الحالية.",
           "disabled": "{agent} معطّل في إعدادات الوكلاء. قم بتمكينه قبل الاتصال.",
           "unavailable": "{agent} غير متاح على المنصة الحالية.",
-          "sdkMissing": "لم يتم تثبيت SDK الخاص بـ {agent}",
+          "sdkMissing": "{agent} غير مثبّت",
           "adapterMissing": "محوّل ACP الخاص بـ {agent} غير مثبّت"
         },
         "backendErrors": {
@@ -3654,7 +3399,7 @@
           "sessionLoadResourceNotFound": "فشل تحميل جلسة {agent}. أعد التحميل لإعادة المحاولة، أو ابدأ محادثة جديدة.",
           "sessionLoadUnavailable": "تعذّر على {agent} استعادة هذه الجلسة، فقد تكون انتهت أو توقّف الوكيل. أعد التحميل لإعادة المحاولة، أو ابدأ محادثة جديدة.",
           "sessionLoadBusy": "هذه الجلسة مفتوحة في مكان آخر. إن كان عميل {agent} آخر (التطبيق أو واجهة سطر الأوامر أو إضافة IDE) يفتحها، فأغلقها هناك أو أنهِ ذلك العميل ثم أعد التحميل. وإن كنت قد فرّعتها للتو، فأعد التحميل بعد دقيقة تقريبًا.",
-          "sessionLoadProviderMismatch": "بدأت هذه المحادثة بمزوّد نماذج مختلف عن الذي يستخدمه {agent} الآن، ولا يتابع {agent} المحادثة إلا على مزوّدها الأصلي. عُد إلى ذلك المزوّد في إعدادات {agent} ثم أعد التحميل، أو ابدأ محادثة جديدة. ({detail})",
+          "sessionLoadProviderMismatch": "لا يستطيع {agent} إعادة فتح هذه المحادثة عبر الاتصال المستخدم الآن، لأنها كانت تستخدم مزوّد نماذج آخر. اختر الاتصال الذي كانت تستخدمه من القائمة أسفل مربع النص ثم أعد التحميل، أو ابدأ محادثة جديدة. ({detail})",
           "sessionLoadPermissionsMismatch": "لا يستطيع {agent} إعادة فتح هذه المحادثة: الأذونات التي حُفظت بها لا تطابق أيًّا من الأوضاع التي يوفّرها {agent} الآن، مثلًا لأن سياسة مُدارة أزالت ذلك الوضع. اختر وضع صندوق حماية في إعدادات {agent} ثم أعد التحميل، أو ابدأ محادثة جديدة.",
           "sessionArchived": "تمت أرشفة الجلسة السابقة من جهة {agent}. شغّل {command} في الطرفية لاستعادتها وإعادة تحميلها، أو ابدأ محادثة جديدة.",
           "turnFailedRefusal": "رفض {agent} متابعة هذه الجولة. يدل ذلك غالبًا على خطأ في الخلفية أو البوابة. يرجى مراجعة سجلات الوكيل.",
@@ -3665,6 +3410,7 @@
           "turnFailedAuthRequired": "يحتاج {agent} إلى تسجيل دخولك من جديد قبل تنفيذ هذه الجولة. سجّل الدخول من الإعدادات ثم أعد إرسال الرسالة.",
           "agentAuthRequired": "تعذّر على {agent} بدء جلسة: لا توجد بيانات اعتماد صالحة للاستخدام. سجّل الدخول من جديد عبر الإعدادات ← الوكلاء ← {agent}، ثم أعد فتح هذه المحادثة.",
           "agentRuntimeOutdated": "{agent} قديم جدًا بالنسبة إلى هذا الإصدار من Codeg. حدّثه، ثم أعد فتح هذه المحادثة.",
+          "workspaceTrustDeclined": "لم يبدأ {agent}: اخترتَ عدم الوثوق بهذا المجلد ({path}).",
           "cursorWorkspaceTrustRequired": "لن يفتح {agent} هذا المجلد حتى تثق به: {path}",
           "cursorWorkspaceTrustRequiredDetail": "عند الوثوق بالمجلد يحمّل {agent} إعدادات .cursor الخاصة بالمجلد (القواعد وخوادم MCP وإعدادات CLI)، لذا لا تثق إلا بالمجلدات التي تثق بمحتواها. في وضع «تشغيل كل شيء» يتخطى {agent} هذا التحقق.",
           "grokModelSwitchIncompatibleAgent": "لا يمكن لـ {agent} التبديل إلى هذا النموذج في محادثة قائمة. ابدأ جلسة جديدة لاستخدامه.",
@@ -3676,7 +3422,7 @@
           "turnFailedEmpty": "أنهى {agent} الجولة دون إنتاج أي رد.",
           "turnFailedEmptyProtocol": "أنتج {agent} مخرجات تعذّر على codeg تحليلها — قد لا يتوافق إصدار الوكيل مع البروتوكول.",
           "turnFailedEmptyMetadata": "أرسل {agent} تحديثات حالة فقط في هذه الجولة (الخطة / الوضع / الاستخدام) دون أي رد.",
-          "turnFailedEmptyHook": "أوقف خطاف {agent} قبل أن يرد."
+          "sourceNotInEffect": "لا يعمل {agent} على الاتصال الذي تستخدمه هذه المحادثة، لذلك لم يُرسَل أي شيء."
         },
         "cursorTrust": {
           "trusted": "أصبح {agent} يثق بـ {path}",
@@ -3686,7 +3432,6 @@
         },
         "unableReadAgentConfig": "تعذر قراءة إعدادات الوكيل: {message}",
         "connectFailedTitle": "فشل اتصال {agent}",
-        "toolFallbackTitle": "أداة",
         "notificationTurnComplete": "{agent} أنهى الاستجابة",
         "notificationError": "{agent} خطأ: {message}",
         "notificationQuestion": "{agent} ينتظر إجابتك",
@@ -3705,8 +3450,7 @@
           "httpStatus": " (HTTP {status})"
         },
         "configOptionAdjusted": "ضبط {agent} {option} على {actual} بدلاً من {requested}",
-        "noticeTitle": "{agent}: {title}",
-        "pluginLoadFailedTitle": "تعذّر على {agent} تحميل {count} من الإضافات"
+        "noticeTitle": "{agent}: {title}"
       },
       "connectionLifecycle": {
         "tasks": {
@@ -3816,6 +3560,26 @@
         "promptSuggestionHint": "المسافة للاستخدام",
         "writeWhileOffline": "اكتب الآن وأرسل بعد الاتصال"
       },
+      "composerNotices": {
+        "agentStatus": "{agent}: {status}",
+        "setUp": "إعداد",
+        "trustAskAgain": "السؤال مجددًا",
+        "signInForModels": "سجّل الدخول لعرض النماذج",
+        "lock": {
+          "afterTurn": "يمكن تغييره بعد انتهاء هذا الدور",
+          "modelsLoading": "جارٍ تحميل النماذج…",
+          "sessionStart": "يُحدَّد عند بدء المحادثة",
+          "other": "لا يمكن تغييره الآن"
+        },
+        "notSentList": "رسائل لم تُرسل",
+        "notSent": "لم تُرسل",
+        "maybeNotArrived": "ربما لم تصل هذه الرسالة. راجع المحادثة قبل إرسالها مجددًا.",
+        "sendAgain": "إعادة الإرسال",
+        "sendAgainLater": "يتاح عندما يصبح الوكيل جاهزًا",
+        "dismiss": "تجاهل",
+        "putBack": "إعادتها إلى مربع الرسائل",
+        "attachmentLost": "كان أحد المرفقات أكبر من أن يُحفظ. أرفقه مجددًا إذا كانت الرسالة تحتاج إليه."
+      },
       "messageQueue": {
         "addToQueue": "إضافة للقائمة",
         "saveEdit": "حفظ",
@@ -3866,7 +3630,7 @@
           "subSessions": "عندما يفوّض وكيل مهمة، تظهر الجلسة الفرعية متداخلة تحته في الشريط الجانبي — وسّع الصف لتتابع ما فعلته كل واحدة.",
           "liveFeedback": "تُدرج «ملاحظات مباشرة» في قائمة + ملاحظةً داخل الدور الذي ينفّذه الوكيل بالفعل، دون مقاطعته.",
           "skillPacks": "تجمع هندسة Harness › حزم المهارات خبراء البرمجة والبحث العلمي ومهارات المكتب — فعّلها لكل وكيل على حدة.",
-          "modelProviders": "تقبل الإعدادات ← مزودو النماذج مفتاح API أو نقطة نهاية خاصة بك، ثم تختار النموذج مباشرة من حقل الإدخال.",
+          "modelProviders": "من الإعدادات ← الوكلاء يمكنك ربط وكيل واحد بعدة حسابات ومفاتيح API، ثم التبديل بينها مباشرة من حقل الإدخال.",
           "workspaceBackground": "تحدّد الإعدادات ← المظهر صورة خلفية لمساحة العمل، وشفافية اللوحات، وخطوط التطبيق."
         },
         "quickActions": {
@@ -3930,26 +3694,13 @@
       },
       "permissionDialog": {
         "subtitle": "يطلب الوكيل إذنًا لمتابعة هذا الدور.",
-        "networkRequest": "طلب شبكة خارج بيئة العزل",
-        "networkQuestion": "هل تسمح بهذا الاتصال؟",
-        "networkHost": "المضيف",
         "queuedCount": "+{count} في الانتظار",
         "kindFallbackTool": "أداة",
-        "kindNetwork": "شبكة",
         "command": "أمر",
         "cwd": "دليل العمل: {cwd}",
         "filesSummary": "الملفات: {count}",
         "moreFiles": "+{count} ملف إضافي",
         "plan": "الخطة",
-        "allowedActions": "الإجراءات المسموح بها",
-        "targetMode": "وضع الهدف: {mode}",
-        "optionGrants": "ما يمنحه كل خيار",
-        "changeScopeSession": "هذه الجلسة",
-        "changeScopeProcess": "هذا التشغيل",
-        "changeScopeUser": "محفوظ في إعدادات المستخدم",
-        "changeScopeProject": "محفوظ في إعدادات المشروع",
-        "changeScopeProjectLocal": "محفوظ في إعدادات المشروع المحلية",
-        "changeScopePersistent": "محفوظ بشكل دائم",
         "respondFailed": "لم يتم إرسال الرد. حاول مرة أخرى."
       },
       "questionDialog": {
@@ -4007,7 +3758,6 @@
       },
       "messageList": {
         "loading": "جارٍ التحميل...",
-        "loadBackgroundActivity": "تحميل نشاط الخلفية",
         "loadEarlier": "تحميل الرسائل السابقة",
         "loadingEarlier": "جارٍ تحميل الرسائل السابقة…",
         "errorTitle": "فشل تحميل الجلسة",
@@ -4206,10 +3956,6 @@
       },
       "activity": {
         "oauth": {
-          "waiting": "بانتظار تفويض {server}",
-          "reconnecting": "جارٍ إعادة الاتصال بـ {server}…",
-          "open": "فتح التفويض في متصفح النظام",
-          "verify": "بعد إعادة الاتصال، تحقق من الوصول باستدعاء فعلي لأداة MCP. فتح المتصفح لا يؤكد نجاح التفويض.",
           "openFailed": "تعذر فتح المتصفح. استخدم رابط التفويض للمحاولة مجددًا."
         },
         "header": {
@@ -4468,35 +4214,6 @@
         "dismiss": "تجاهل",
         "applied": "تم تطبيق الإعدادات الجديدة"
       },
-      "piProjectTrust": {
-        "title": "يتضمّن هذا المشروع موارد pi",
-        "description": "لا يقوم pi بتحميل ملفات ‎.pi الخاصة بالمستودع. راجعها لتقرّر.",
-        "descriptionExecutable": "يتضمّن المستودع إضافات pi تُنفّذ التعليمات البرمجية عند بدء التشغيل. لا يقوم pi بتحميلها. راجعها قبل أن تقرّر.",
-        "review": "مراجعة…",
-        "dismiss": "تجاهل",
-        "dialogTitle": "هل تثق بموارد pi في هذا المشروع؟",
-        "dialogDescription": "لا يحمّل pi ملفات ‎.pi الخاصة بالمستودع إلا إذا وثقت بالمجلد. لا تمنح الثقة إلا إذا كنت تثق بمحتوى هذا المستودع.",
-        "executionWarning": "الإضافات هي تعليمات برمجية. الوثوق بهذا المجلد يتيح للمستودع تشغيلها عند بدء pi بصلاحياتك، وقبل أن ترسل أي رسالة.",
-        "scopeNote": "يُحفظ القرار في ملف trust.json الخاص بـ pi لهذا المجلد، ويسري على كل المجلدات داخله، ويُستخدم أيضًا عند تشغيلك pi بنفسك في الطرفية. يمكنك تغييره لاحقًا من الإعدادات ← الوكلاء ← Pi.",
-        "trust": "الوثوق بالمشروع",
-        "decline": "إبقاؤها غير محمّلة",
-        "disabledDuringTurn": "متاح بعد انتهاء الدور الحالي",
-        "trustedToast": "تم الوثوق بالمشروع — أُعيد الاتصال ليحمّل pi موارده",
-        "declinedToast": "تبقى موارد المشروع غير محمّلة",
-        "saveFailed": "تعذّر حفظ قرار الثقة بالمشروع",
-        "grantTitle": "هذا المشروع موثوق بالفعل",
-        "grantDescription": "يحمّل pi ملفات ‎.pi الخاصة بهذا المستودع. راجع ما الذي يسمح به ذلك.",
-        "grantInheritedDescription": "أحد المجلدات الأعلى موثوق، لذا يحمّل pi ملفات ‎.pi الخاصة بهذا المستودع. راجع ما الذي يسمح به ذلك.",
-        "grantDialogTitle": "موارد pi في هذا المشروع موثوقة",
-        "grantDialogDescription": "يُسمح لـ pi بتحميل ملفات ‎.pi الخاصة بهذا المستودع. كانت إصدارات codeg السابقة تمنح ذلك تلقائيًا عند فتحك لمجلد، لذا ربما لم يُطلب رأيك مطلقًا.",
-        "grantExecutionWarning": "الإضافات هي تعليمات برمجية. يشغّلها المستودع عند بدء pi بصلاحياتك، قبل أن ترسل أي رسالة.",
-        "inheritedFrom": "الثقة موروثة من",
-        "revoke": "إلغاء الثقة",
-        "keepTrusted": "الإبقاء على الثقة",
-        "revokedToast": "أُلغيت الثقة — أُعيد الاتصال ليتوقف pi عن تحميل موارد المشروع",
-        "trustedNoReconnect": "تم الوثوق بالمشروع — سيسري عند بدء pi في المرة القادمة",
-        "revokedNoReconnect": "أُلغيت الثقة — ستسري عند بدء pi في المرة القادمة"
-      },
       "collabAgent": {
         "title": "وكيل فرعي",
         "opSpawn": "بدء تشغيل الوكيل الفرعي",
@@ -4560,6 +4277,7 @@
         "scheduledTask": "مهمة مجدولة"
       },
       "liveRuns": {
+        "stopAll": "إيقاف الكل",
         "count": "{count} قيد التشغيل",
         "awaiting": "وكيل فرعي ينتظر ردك",
         "groupDelegations": "المهام المفوَّضة",
@@ -4585,6 +4303,11 @@
       "blockingCard": {
         "expand": "توسيع",
         "collapse": "طي"
+      },
+      "cutOffTurn": {
+        "text": "أُغلق Codeg قبل انتهاء هذا الدور.",
+        "continue": "متابعة",
+        "message": "أُعيد تشغيل Codeg وانقطع الدور الأخير. قبل تكرار أي شيء، تحقق مما نُفِّذ بالفعل، ثم أكمل الباقي. إذا كنت تنتظر إجابة أو موافقة، فاسأل مرة أخرى."
       }
     },
     "diffPreview": {
@@ -4909,6 +4632,8 @@
     },
     "advanced": {
       "title": "متقدم",
+      "useProxy": "الوصول إلى المُرحِّلات عبر وكيل الشبكة",
+      "useProxyHint": "تستخدم اتصالات المُرحِّلات وكيل الشبكة المضبوط في إعدادات النظام. أوقف هذا الخيار للاتصال بها مباشرة.",
       "identity": "هوية الوصول عن بُعد",
       "reset": "إعادة تعيين الهوية",
       "resetTitle": "إعادة تعيين هوية الوصول عن بُعد؟",
@@ -5338,9 +5063,9 @@
   },
   "ModelProviderSettings": {
     "sectionTitle": "مزودو النماذج",
-    "sectionDescription": "أضف كل مزوّد API مرة واحدة فقط، مع نقطة الوصول لكل صيغة رسائل يقدّمها. يمكن لأي وكيل يستخدم إحدى هذه الصيغ أن يستخدمه.",
+    "sectionDescription": "تُحفظ العناوين والمفاتيح مرة واحدة ويتشاركها وكلاؤك. وما تُدخله في صفحة الوكلاء يظهر هنا أيضًا.",
     "filterAll": "الكل",
-    "addProvider": "إضافة مزود",
+    "addProvider": "مزود نماذج جديد",
     "editProvider": "تعديل المزود",
     "noProviders": "لم يتم تكوين أي مزود نماذج بعد.",
     "providerName": "الاسم",
@@ -5353,15 +5078,10 @@
     "createSuccess": "تم إنشاء المزود.",
     "editSuccess": "تم تحديث المزود.",
     "deleteSuccess": "تم حذف المزود.",
-    "deleteConfirmTitle": "حذف المزود",
-    "deleteConfirmMessage": "سيتم حذف المزود \"{name}\" نهائياً. هل أنت متأكد؟",
-    "deleteBlockedByAgent": "{agents} يستخدم هذا المزود. يرجى إلغاء الربط قبل الحذف.",
     "cancel": "إلغاء",
     "delete": "حذف",
-    "create": "إنشاء",
     "save": "حفظ",
-    "affectedRunningSessions": "{count} جلسة نشطة تحتاج إلى إعادة الاتصال لتطبيق التغيير",
-    "preset": "قالب",
+    "preset": "المزود",
     "presetCustom": "مخصّص",
     "presetWithRegion": "{name} ({region})",
     "presetRegion": {
@@ -5394,9 +5114,48 @@
     "models": "النماذج",
     "modelsHint": "النماذج التي يقدّمها هذا المزوّد، تُعرض كاقتراحات في صفحة إعدادات كل وكيل.",
     "endpointRequired": "يلزم وجود نقطة وصول واحدة على الأقل بعنوان URL أساسي.",
-    "endpointInUse": "بعد هذا التغيير لن يبقى لـ {agents} أي صيغة رسائل يمكنه استخدامها لدى هذا المزوّد. اربطه أولًا بمزوّد آخر من إعداداته.",
+    "endpointInUse": "قيد الاستخدام لدى {agents}: لا يمكن حذف هذه الصيغة أو استبدالها. ويمكن تغيير العنوان.",
     "filterByProtocol": "التصفية حسب صيغة الرسائل",
-    "usedBy": "قيد الاستخدام لدى"
+    "usedBy": "يستخدمه {agents}",
+    "newProvider": "جديد",
+    "listSeparator": "، ",
+    "useFor": "استخدامه مع",
+    "useForOpen": "استخدامه مع…",
+    "useForTitle": "استخدام «{name}» مع",
+    "useForHint": "يحصل كل وكيل تحدده على اتصال به. أما النماذج التي يستخدمها فتُضبط في صفحة الوكيل.",
+    "useForAdd": "إضافة",
+    "useForDone": "أصبح «{name}» متاحًا الآن لـ {agents}.",
+    "inUse": "مستخدم",
+    "apiKeyKeep": "اتركه فارغًا للاحتفاظ بالمفتاح المحفوظ.",
+    "noKey": "هذه الخدمة لا تحتاج إلى مفتاح",
+    "keyHint": "المفتاح …{hint}",
+    "keySaved": "المفتاح محفوظ",
+    "keyMissing": "المفتاح مفقود",
+    "keyNotNeeded": "لا يحتاج إلى مفتاح",
+    "test": "اختبار",
+    "testOk": "يعمل.",
+    "testLineOk": "{protocol}: يعمل",
+    "testLineFailed": "{protocol}: {message}",
+    "testNoReason": "لا توجد استجابة",
+    "testFailedHint": "لا يمكن اختبار بعض الخدمات بهذه الطريقة. يمكنك الحفظ على أي حال.",
+    "terminalUpdated": "كانت الطرفية تستخدم العنوان والمفتاح القديمين أيضًا: {agents}. وقد حصلت الآن على الجديدين.",
+    "billing": "طريقة الدفع",
+    "billingMetered": "الدفع حسب الاستخدام",
+    "billingPlan": "باقة",
+    "billingUnset": "غير محدد",
+    "balance": "الرصيد {amount}",
+    "deleteTitle": "حذف «{name}»؟",
+    "deleteChecking": "جارٍ التحقق مما يستخدمه…",
+    "deleteUnused": "لا يستخدمه أي وكيل.",
+    "deleteInUse": "{count, plural, =0 {قيد الاستخدام لدى {agents}. سيُزال هذا الاتصال معه.} other {قيد الاستخدام لدى {agents}، وعدد المحادثات المرتبطة به: {count}. يبقى سجلها محفوظًا، ولمتابعتها ستختار اتصالًا آخر.}}",
+    "deleteSpeech": "يستخدمه التعرف على الكلام السحابي أيضًا. اختر بعد ذلك مزودًا آخر من إعدادات الصوت.",
+    "retry": "إعادة المحاولة",
+    "loadingProvider": "جارٍ تحميل المزود…",
+    "providerGone": "تم حذف هذا المزود.",
+    "choose": "المزود",
+    "choosePlaceholder": "اختر واحدًا",
+    "chooseExisting": "مضافة من قبل",
+    "apiKeyAgain": "لقد غيّرت الخدمة أو عنوانها. أدخل المفتاح الخاص بها."
   },
   "SkillMatrix": {
     "loading": "جارٍ التحميل…",
@@ -5951,7 +5710,7 @@
     "export": {
       "description": "يحزم بيانات codeg على هذا الجهاز — قاعدة البيانات والملفات المرفوعة — في أرشيف واحد.",
       "includeExternal": "تضمين محتوى المحادثات",
-      "includeExternalHint": "يؤرشف أيضًا سجلات محادثات أدوات CLI (Claude وCodex وGemini …). يزيد الحجم.",
+      "includeExternalHint": "يؤرشف أيضًا سجلات محادثات أدوات CLI (Claude وCodex وGemini …). لا يشمل الاتصالات ذات المجلد المنفصل. يزيد الحجم.",
       "passphrase": "عبارة المرور (اختياري)",
       "passphrasePlaceholder": "اتركها فارغة للحصول على أرشيف غير مشفّر",
       "passphraseConfirm": "تأكيد عبارة المرور",
@@ -6049,7 +5808,7 @@
     "scopeExcludedTitle": "غير مشمول",
     "scopeIncluded": {
       "providers": "مزوّدو النماذج (مع مفاتيح API)",
-      "agentSettings": "إعدادات الوكلاء",
+      "agentSettings": "إعدادات الوكلاء، بما فيها الاتصالات بمزوّدي النماذج وترتيبها وقواعدها",
       "customAgents": "الوكلاء المخصصون",
       "quickMessages": "الرسائل السريعة",
       "taskTemplates": "قوالب المهام",
@@ -6238,7 +5997,7 @@
     "permissionDismissed": "لم يُمنح إذن الإشعارات.",
     "noServiceWorker": "لا تحتوي هذه الصفحة على Service Worker لاستقبال الإشعارات الفورية. أعد تحميلها وحاول مرة أخرى.",
     "eventsTitle": "الأحداث المُرسلة",
-    "eventsHint": "أحداث الوكلاء التي يُبلَّغ بها هذا الجهاز.",
+    "eventsHint": "أحداث الوكلاء التي يُبلَّغ بها هذا الجهاز. تشمل أسئلة الوكيل سؤال Codeg عن كيفية المتابعة عندما لا يعود الاتصال قابلًا للاستخدام.",
     "hideContent": "إخفاء محتوى الإشعارات",
     "hideContentHint": "تذكر الإشعارات ما حدث فقط، دون عنوان المحادثة أو الوكيل.",
     "testTitle": "اختبار الإشعارات الفورية",
@@ -6372,7 +6131,7 @@
     "hideBody": "إخفاء محتوى الإشعار",
     "hideBodyHint": "إظهار سطر عام بدل مخرجات الوكيل. يحتفظ مركز الإشعارات بالمحتوى خارج التطبيق، حتى بعد إغلاق المحادثة. يظل العنوان يذكر اسم المجلد لتعرف إلى أي نافذة تعود.",
     "eventsTitle": "الأحداث",
-    "eventsHint": "أوقف أي حدث لا تريده أن يقاطعك. تُدمج تكرارات الحدث نفسه خلال ثوانٍ في إشعار واحد. تشمل طلبات الإذن الموافقة على الخطط.",
+    "eventsHint": "أوقف أي حدث لا تريده أن يقاطعك. تُدمج تكرارات الحدث نفسه خلال ثوانٍ في إشعار واحد. تشمل طلبات الإذن الموافقة على الخطط. تشمل أسئلة الوكيل سؤال Codeg عن كيفية المتابعة عندما لا يعود الاتصال قابلًا للاستخدام.",
     "eventBackgroundTask": "مهمة في الخلفية",
     "eventWorkTask": "مهمة عمل",
     "nativeAppNote": "في تطبيق Codeg، تصل التنبيهات إلى هذا الهاتف كإشعارات دفع من التطبيق؛ ولا تُستخدم إشعارات المتصفح هنا."
@@ -7358,7 +7117,9 @@
     "conversationSelectionReplaced": "وكيل هذه المهمة يختلف عن وكيل محادثتها: سيبدأ التشغيل التالي محادثة جديدة بالإعدادات أدناه.",
     "settingsAgentFrozenHint": "تحتفظ المهام بالوكيل والخيارات التي أُنشئت بها — يسري التغيير هنا على المهام المنشأة لاحقًا.",
     "actionEditTaskConfig": "تعديل إعدادات المهمة",
-    "selectorOnlyHint": "أثناء المراجعة يمكن تغيير خيارات الوكيل فقط؛ ويبقى الوصف والعنوان كما هما."
+    "selectorOnlyHint": "أثناء المراجعة يمكن تغيير خيارات الوكيل فقط؛ ويبقى الوصف والعنوان كما هما.",
+    "limitWaitNote": "في انتظار حد الاستخدام، المتابعة {time}",
+    "limitWaitNoteUntimed": "في انتظار إعادة تعيين حد الاستخدام"
   },
   "CustomSkillsSettings": {
     "loading": "جارٍ تحميل المهارات المخصّصة…",
@@ -7494,7 +7255,6 @@
     "baseInstructions": "موجّه النظام (base_instructions)",
     "catalogSource": {
       "title": "مصدر قائمة النماذج",
-      "managedBy": "يديره المزوّد «{name}»",
       "builtin": "مدمج في Codex",
       "provider": "من المزوّد",
       "listUrl": "عنوان القائمة (اختياري)",
@@ -7528,9 +7288,7 @@
       "templatePrefix": "بيانات {slug} الوصفية",
       "templateCompat": "قالب متوافق عام",
       "publishedTitle": "قيد الاستخدام في Codex",
-      "apply": "تطبيق",
       "refreshNow": "تحديث الآن",
-      "pendingLocalChanges": "لم تُطبَّق إعدادات هذا الجهاز على Codex بعد.",
       "countsShort": "{usable}/{total} قابلة للاستخدام",
       "checkedAt": "فُحصت {time}",
       "nextRefresh": "التحديث التالي ~{time}",
@@ -7542,7 +7300,7 @@
       "degradedReason": {
         "no_provider_list": "لم يُجب المزوّد بعد"
       },
-      "conflict": "يتشارك ~/.codex إصداراتٌ غير متوافقة من Codex ({versions}). استخدم إصدار codex-acp نفسه في كل مكان؛ التحديث التلقائي متوقف مؤقتًا.",
+      "conflict": "يتشارك ~/.codex إصداراتٌ غير متوافقة من Codex ({versions}). استخدم إصدار Codex نفسه في كل مكان؛ التحديث التلقائي متوقف مؤقتًا.",
       "refreshFailed": "فشل التحديث: {reason}",
       "refreshFailedAt": "فشل التحديث التلقائي ({time}): {reason}",
       "stillUsing": "ما زالت القائمة التي فُحصت {time} مستخدمة.",
@@ -7566,7 +7324,7 @@
         "duplicate_slugs": "يكرّر كتالوج المزوّد {slugs}.",
         "no_usable_models": "لا توجد نماذج قابلة للاستخدام: كل الإدخالات مخفية أو مخصصة لتسجيل الدخول عبر ChatGPT فقط. أبقِ واحدًا على الأقل.",
         "codex_rejected": "رفض Codex هذه القائمة: {reason}",
-        "codex_not_installed": "Codex غير مثبّت، لذا لا يمكن فحص القائمة. ثبّت codex-acp أولًا.",
+        "codex_not_installed": "Codex غير مثبّت، لذا لا يمكن فحص القائمة. ثبّت Codex أولًا.",
         "lock_busy": "يكتب codeg آخر إعدادات Codex الآن؛ حاول مرة أخرى.",
         "lock_held": "إعدادات Codex مقفلة ({path}). إن لم يكن هناك codeg آخر يعمل، فاحذف ذلك الملف.",
         "repair_needed": "تحتاج إعدادات Codex إلى إصلاح: تعذّر إكمال حفظٍ انقطع في منتصفه أو التراجع عنه عند {path}. {fix, select, copy_back {نسخته من قبل ذلك الحفظ محفوظة في {backup}؛ انسخها فوق ذلك الملف، ثم أعد المحاولة.} remove {كان ذلك الحفظ يُنشئ هذا الملف: احذفه، ثم أعد المحاولة.} other {لا يستطيع codeg إكمال ذلك الحفظ أو التراجع عنه وحده: راجع ملفات Codex، واحذف {journal}، ثم احفظ إعدادات Codex من جديد.}}",
@@ -7575,11 +7333,11 @@
         "managed_key_edited": "{key, select, model {ما دام codeg ينشر قائمة النماذج فهو يدير «model» في الجذر — عيّن الافتراضي بالنجمة في قائمة النماذج.} other {يدير codeg «model_catalog_json» — بدّله من «مصدر قائمة النماذج».}}",
         "format_changed": "يجيب المزوّد الآن بنوع آخر من القوائم؛ اجلبها من جديد واختر.",
         "provider_not_codeg": "لا يمكن أن تأتي قائمة النماذج إلا من المزوّد الذي يضبطه codeg.",
-        "provider_not_found": "لم يعد مزوّد النماذج المرتبط موجودًا.",
-        "key_source_not_allowed": "تُجلب قائمة المزوّد المرتبط بمفتاح المزوّد نفسه.",
+        "provider_not_found": "لم يعد مزوّد النماذج هذا موجودًا.",
+        "key_source_not_allowed": "تُجلب قائمة مزوّد النماذج بمفتاح المزوّد نفسه.",
         "config_changed": "تغيّرت إعدادات Codex أثناء الحفظ؛ حاول مرة أخرى.",
         "database": "تعذّرت قراءة الإعدادات: {message}",
-        "provider_endpoint_missing": "مزوّد النماذج المرتبط لا يملك نقطة وصول OpenAI Responses."
+        "provider_endpoint_missing": "لا يملك مزوّد النماذج هذا نقطة وصول OpenAI Responses."
       }
     }
   },
@@ -7627,14 +7385,13 @@
       "timeout": "لم يُجب المزوّد في الوقت المحدد.",
       "network": "تعذّر الوصول إلى المزوّد: {message}",
       "not_json": "لم يُجب المزوّد بصيغة JSON.",
-      "provider_not_found": "لم يعد مزوّد النماذج المرتبط موجودًا.",
+      "provider_not_found": "لم يعد مزوّد النماذج هذا موجودًا.",
       "not_found": "لا توجد قائمة نماذج في {url} (HTTP {status}).",
       "unrecognized_shape": "هذه ليست قائمة نماذج."
     },
     "claudePicker": {
       "title": "نماذج إضافية في ‎/model",
-      "hint": "لا تظهر إلا في جلسات Claude التي يبدؤها codeg. النموذج الذي لا يعرفه Claude يُعامَل بنافذة سياق متحفظة، ويوضح Claude كيفية توسيعها. إذا حدّدت الإعدادات المُدارة لمؤسستك قائمة /model فهي التي تسري، ولا يظهر نموذج خارج availableModels التي ضبطتها.",
-      "managedByProvider": "يُضبط في مزوّد النماذج المرتبط."
+      "hint": "لا تظهر إلا في جلسات Claude التي يبدؤها codeg. النموذج الذي لا يعرفه Claude يُعامَل بنافذة سياق متحفظة، ويوضح Claude كيفية توسيعها. إذا حدّدت الإعدادات المُدارة لمؤسستك قائمة /model فهي التي تسري، ولا يظهر نموذج خارج availableModels التي ضبطتها."
     },
     "clineList": {
       "title": "النماذج في قائمة Cline",
@@ -7691,41 +7448,41 @@
     "toastSaveFailed": "تعذّر حفظ قائمة النماذج"
   },
   "DeepSeekProviderEditor": {
-    "title": "موفرو النماذج",
-    "description": "موفرون آخرون يمكن لجلسة DeepSeek تبديل النماذج إليهم. كل مسار يضيف كتالوج نماذج pi-ai لذلك الموفر إلى منتقي النماذج في مربع الإدخال.الجلسات التي تبدأ بعد الحفظ ترى النماذج الجديدة.",
+    "title": "مزودو النماذج",
+    "description": "مزودون آخرون يمكن لجلسة DeepSeek تبديل النماذج إليهم. كل مسار يضيف كتالوج نماذج pi-ai لذلك المزود إلى منتقي النماذج في مربع الإدخال. الجلسات التي تبدأ بعد الحفظ ترى النماذج الجديدة.",
     "configuredBadge": "المسارات: {count}",
-    "loading": "جارٍ قراءة مستند إعدادات الموفّرين…",
-    "loadFailed": "تعذّرت قراءة مستند إعدادات الموفّرين.",
+    "loading": "جارٍ قراءة مستند إعدادات المزوّدين…",
+    "loadFailed": "تعذّرت قراءة مستند إعدادات المزوّدين.",
     "unreadable": "لا يمكن تحرير مستند الإعدادات هذا من هنا دون تعريض محتواه الحالي للخطر. حرّره يدويًا.",
     "invalidStored": "يرفض الوكيل هذه المسارات المحفوظة؛ لذا تبقى الجلسات على مساراتها السابقة حتى تُصلح:",
-    "empty": "لا توجد مسارات موفّرين. أضف مسارًا، أو اتركه فارغًا لتقديم نماذج DeepSeek الرسمية فقط.",
-    "addProvider": "إضافة موفّر",
-    "remove": "إزالة الموفّر",
+    "empty": "لا توجد مسارات مزوّدين. أضف مسارًا، أو اتركه فارغًا لتقديم نماذج DeepSeek الرسمية فقط.",
+    "addProvider": "إضافة مزوّد",
+    "remove": "إزالة المزوّد",
     "advanced": "المزيد",
-    "fieldProvider": "الموفّر",
+    "fieldProvider": "المزوّد",
     "fieldApiKeyEnv": "مرجع مفتاح API",
     "fieldDisplayName": "الاسم المعروض",
     "fieldApi": "البروتوكول",
     "fieldBaseUrl": "نقطة النهاية",
-    "placeholderProvider": "اختر موفّرًا",
-    "placeholderApiKeyEnv": "متغيّر البيئة الخاص بالموفّر",
+    "placeholderProvider": "اختر مزوّدًا",
+    "placeholderApiKeyEnv": "متغيّر البيئة الخاص بالمزوّد",
     "placeholderDisplayName": "يظهر في المنتقي",
     "placeholderBaseUrl": "القيمة الافتراضية للكتالوج",
     "apiCatalogDefault": "القيمة الافتراضية للكتالوج",
-    "errorMissingId": "كل مسار موفّر يحتاج إلى موفّر.",
+    "errorMissingId": "كل مسار مزوّد يحتاج إلى مزوّد.",
     "errorDuplicateId": "مساران يستخدمان المعرّف نفسه «{id}».",
     "errorBadApiKeyEnv": "مرجع مفتاح API في «{id}» يجب أن يكون اسم متغيّر بيئة.",
     "errorBadApi": "بروتوكول «{id}» ليس من البروتوكولات التي يدعمها الوكيل.",
     "errorBadBaseUrl": "نقطة نهاية «{id}» يجب أن تكون عنوان http(s) دون بيانات اعتماد أو استعلام أو جزء.",
-    "hintApiKeyEnv": "يُحل مرجع المفتاح من مخزن اعتمادات harness ‏(~/.dsh/.credentials.yaml). اتركه فارغًا لاستخدام متغيّر البيئة الخاص بالموفّر — مثل OPENCODE_API_KEY — من بيئة الوكيل. المسار الذي تعذّر حل مفتاحه لا يقدّم أي نماذج.",
+    "hintApiKeyEnv": "يُحل مرجع المفتاح من مخزن اعتمادات harness ‏(~/.dsh/.credentials.yaml). اتركه فارغًا لاستخدام متغيّر البيئة الخاص بالمزوّد — مثل OPENCODE_API_KEY — من بيئة الوكيل. المسار الذي تعذّر حل مفتاحه لا يقدّم أي نماذج.",
     "importedHint": "مستوردة من مستند قديم يقرأه الوكيل حتى تكتب هذه اللوحة مستندها:",
     "storedHint": "محفوظة في مستند إعدادات الجسر نفسه. الحقول التي لا تدعمها هذه اللوحة تُترك كما هي. الملف:",
     "clear": "إزالة كل المسارات",
-    "save": "حفظ الموفّرين",
+    "save": "حفظ المزوّدين",
     "saving": "جارٍ الحفظ…",
-    "toastSaved": "تم حفظ موفّري النماذج",
-    "toastCleared": "تمت إزالة موفّري النماذج",
-    "toastSaveFailed": "تعذّر حفظ موفّري النماذج"
+    "toastSaved": "تم حفظ مزوّدي النماذج",
+    "toastCleared": "تمت إزالة مزوّدي النماذج",
+    "toastSaveFailed": "تعذّر حفظ مزوّدي النماذج"
   },
   "DiagnosticsSettings": {
     "title": "تشخيص البيئة",
@@ -14260,7 +14017,7 @@
     "badgeLive": "مباشر",
     "badgeManual": "تحديث يدوي",
     "usedBy": "يستخدمه {agents}",
-    "boundBy": "مرتبط بـ {agents}",
+    "boundBy": "يستخدمه {agents}",
     "agentSeparator": "، ",
     "window": {
       "session": "5 ساعات",
@@ -14301,9 +14058,9 @@
     "notFetchedManual": "اضغط تحديث للتحقق. كل تحقق يحدّث الحصة مرة واحدة لدى Google.",
     "naTitle": "لا تتوفر معلومات الحدود",
     "na": {
-      "apiKey": "يستخدم مفتاح API أو بوابة ({var})، وليس حدود الاشتراك",
-      "providerWithoutBalance": "مرتبط بمزوّد النماذج «{name}» الذي لا يملك نقطة رصيد موثّقة",
-      "providerWithoutKey": "مرتبط بمزوّد النماذج «{name}» من دون مفتاح محدد",
+      "apiKey": "يستخدم مفتاح API أو عنوانًا آخر ({var})، لذا لا توجد حدود اشتراك",
+      "providerWithoutBalance": "يستخدم مزوّد النماذج «{name}» الذي لا يمكن الاستعلام عن رصيده",
+      "providerWithoutKey": "يستخدم مزوّد النماذج «{name}» الذي لم يُضبط له مفتاح",
       "providerEndpointRefused": "مزوّد النماذج «{name}» لا يعمل عبر HTTPS على المنفذ الافتراضي، لذلك لا يُرسل مفتاحه",
       "noSource": "لا تتوفر نقطة استخدام بعد",
       "unknownAuth": "لم يُسجَّل الدخول عبر Google، أو تتعذر قراءة طريقة تسجيل الدخول",
@@ -14313,7 +14070,7 @@
     "disabledTitle": "التحقق من الحدود متوقف",
     "disabledHint": "فعّله في إعدادات الحدود لرؤية حدود اشتراك كل وكيل.",
     "openSettings": "فتح إعدادات الحدود",
-    "noneTitle": "لا توجد حسابات للتحقق منها",
+    "noneTitle": "لا يوجد اتصال له حدود يمكن الاستعلام عنها",
     "noneHint": "لا يملك أي وكيل مفعّل حدودًا يستطيع codeg قراءتها؛ انظر السبب أدناه.",
     "masterTitle": "التحقق من حدود الاشتراك",
     "masterHint": "يقرأ تسجيلات الدخول التي تحفظها الوكلاء على هذا الجهاز ويسأل كل مزوّد عن الحدود. لا تُستخدم بيانات الاعتماد إلا في خادم codeg على هذا الجهاز، ولا تُخزَّن ولا تُرفع.",
@@ -14349,9 +14106,6 @@
           "description": "ثبّت امتدادات تضيف لوحات وأوامر وخطافات وأدوات للوكلاء. مفعّل افتراضيًا؛ وعند تعطيله تتوقف كل الامتدادات."
         },
         "saveFailed": "تعذّر حفظ الإعداد"
-      },
-      "permission": {
-        "answerRefused": "لم تُقبل الإجابة"
       },
       "panel": {
         "unavailable": "هذه اللوحة غير متاحة الآن.",
@@ -15236,9 +14990,11 @@
         "permission": "بانتظار الموافقة",
         "question": "بانتظار الإجابة",
         "plan": "بانتظار تأكيد الخطة",
-        "other": "بانتظارك"
+        "other": "بانتظارك",
+        "source": "بانتظار اختيارك"
       },
-      "cancelled": "أُلغيت"
+      "cancelled": "أُلغيت",
+      "waiting": "تُتابَع تلقائيًا"
     },
     "filter": {
       "title": "تصفية",
@@ -15270,10 +15026,412 @@
       "emptySettingsHint": "اختر صفحة من القائمة لفتحها هنا."
     }
   },
-  "MobileAgentSettings": {
-    "editOrder": "تعديل الترتيب",
+  "Onboarding": {
+    "pageTitle": "مرحبًا",
+    "loading": "جارٍ التحميل…",
+    "loadFailed": "تعذّرت قراءة تقدّم الإعداد: {message}",
+    "saveFailed": "تعذّر حفظ تقدّمك: {message}",
+    "footerHint": "يمكنك تغيير كل هذا لاحقًا من الإعدادات.",
+    "startWithoutAgent": "البدء بدون وكيل",
+    "skipSetup": "تخطّي الإعداد",
+    "back": "رجوع",
+    "continue": "متابعة",
+    "finish": "تم",
+    "steps": {
+      "label": "خطوات الإعداد",
+      "passed": "{step} (تم)",
+      "welcome": "مرحبًا",
+      "agents": "الوكلاء",
+      "history": "السجل",
+      "done": "المشروع"
+    },
+    "welcome": {
+      "title": "مرحبًا بك في Codeg",
+      "tagline": "مساحة عمل واحدة لكل وكلاء البرمجة لديك.",
+      "languageLabel": "اللغة",
+      "languageSaveFailed": "تعذّر تغيير اللغة: {message}",
+      "getStarted": "لنبدأ"
+    },
+    "agents": {
+      "headingNoneReady": "أعدّ وكلاءك",
+      "headingReady": "{count, plural, zero {لا يوجد وكلاء جاهزون} one {وكيل واحد جاهز} two {وكيلان جاهزان} few {# وكلاء جاهزون} many {# وكيلًا جاهزًا} other {# وكيل جاهز}}",
+      "description": "يعرض كل وكيل ما يحتاج إليه قبل أن تتمكن من استخدامه.",
+      "descriptionNoneReady": "يعرض كل وكيل ما يحتاج إليه. يمكنك المتابعة عندما يصبح أحد الوكلاء جاهزًا.",
+      "setUpAll": "إعداد الكل",
+      "stop": "إيقاف",
+      "settingUp": "جارٍ إعداد وكلائك…",
+      "redetect": "إعادة الكشف",
+      "loading": "جارٍ البحث عن الوكلاء…",
+      "loadFailed": "تعذّر التحقق من وكلائك: {message}",
+      "moreLabel": "مزيد من الوكلاء",
+      "moreAgents": "مزيد من الوكلاء ({count})",
+      "addAgent": "إضافة وكيل…"
+    },
+    "history": {
+      "heading": "استورد سجلك (اختياري)",
+      "description": "يمكن لـ Codeg قراءة سجل وكلائك واستيراد المجلدات والمحادثات التي عملت فيها.",
+      "hint": "ترى أولًا ما عُثر عليه، ثم تختار ما تريد استيراده.",
+      "lockedNoAgent": "يتاح عندما يصبح أحد الوكلاء جاهزًا.",
+      "findProjects": "البحث عن مشاريعي",
+      "skip": "تخطّي"
+    },
+    "done": {
+      "heading": "كل شيء جاهز",
+      "defaultAgent": "تبدأ المحادثات الجديدة مع {agent}.",
+      "changeDefault": "تغيير من الإعدادات",
+      "noAgent": "لا يوجد وكيل جاهز بعد. يمكنك إعداد وكيل في أي وقت من «الإعدادات ← الوكلاء».",
+      "folderLabel": "مجلد المشروع (اختياري)",
+      "folderPlaceholder": "مسار مجلد المشروع",
+      "browseFolder": "اختيار مجلد",
+      "recentLabel": "المجلدات الأخيرة",
+      "folderHint": "يفتح زر «بدء» محادثة جديدة في هذا المجلد. اتركه فارغًا للانتقال إلى مساحة العمل.",
+      "openFailed": "تعذّر فتح {path}: {message}",
+      "start": "بدء"
+    }
+  },
+  "AgentReadiness": {
+    "status": {
+      "ready": "جاهز",
+      "checking": "جارٍ التحقق…",
+      "installing": "جارٍ التثبيت…",
+      "installingProgress": "جارٍ التثبيت… {progress}%",
+      "installFailed": "فشل التثبيت",
+      "needsSignIn": "يلزم تسجيل الدخول",
+      "tooOldNeeds": "الإصدار {version} قديم جدًا (يلزم {min} أو أحدث)",
+      "tooOld": "الإصدار {version} قديم جدًا",
+      "tooOldNoVersion": "هذا الإصدار قديم جدًا",
+      "needsRuntime": "يحتاج إلى Node.js",
+      "notInstalled": "غير مثبّت",
+      "disabled": "متوقف",
+      "broken": "من المعروف أن هذا الإصدار لا يعمل",
+      "unknown": "يتعذّر تشغيله",
+      "downloading": "جارٍ التنزيل… {done} / {total} MB",
+      "downloadingSoFar": "جارٍ التنزيل… {done} MB",
+      "retrying": "انقطع الاتصال. تجري إعادة المحاولة…"
+    },
+    "auth": {
+      "signedIn": "تم تسجيل الدخول",
+      "signedOut": "لم يتم تسجيل الدخول",
+      "unknown": "حالة تسجيل الدخول غير معروفة"
+    },
+    "source": {
+      "mine": "نسختي",
+      "codeg": "نسخة Codeg"
+    },
+    "fix": {
+      "enable": "تشغيل",
+      "install": "تثبيت",
+      "installRuntime": "تثبيت Node.js",
+      "useManaged": "استخدام نسخة Codeg",
+      "updateMine": "تحديث نسختي",
+      "signIn": "تسجيل الدخول",
+      "repairSharedFolder": "إصلاح المجلد المشترك",
+      "chooseBinary": "اختيار ملف تنفيذي مثبّت…",
+      "useAutomatic": "الاكتشاف تلقائيًا"
+    },
+    "advisory": {
+      "updateAvailable": "يتوفر تحديث: {version}",
+      "heldBack": "تم تأجيل التحديث إلى {version}",
+      "rolledBack": "تم الرجوع من {from} إلى {to}",
+      "credentialExpiring": "تنتهي صلاحية تسجيل الدخول {at}"
+    },
+    "retry": "إعادة المحاولة",
+    "copyLog": "نسخ السجل",
+    "copyCommand": "نسخ الأمر",
+    "copied": "تم النسخ",
+    "guide": {
+      "title": "أعدّ وكيلًا للبدء",
+      "description": "لا يوجد وكيل جاهز بعد. اختر أحد الوكلاء أدناه لإعداده.",
+      "loading": "جارٍ البحث عن الوكلاء…",
+      "loadFailed": "تعذّر التحقق من وكلائك: {message}",
+      "listLabel": "الوكلاء",
+      "redetect": "إعادة الكشف",
+      "addAgent": "إضافة وكيل…"
+    },
+    "attention": {
+      "text": "بعض الوكلاء يحتاجون إلى انتباه",
+      "view": "عرض"
+    },
+    "cancelInstall": "إلغاء التثبيت",
+    "connection": {
+      "none": "لا يوجد اتصال بعد",
+      "signIn": "تسجيل الدخول",
+      "useKey": "استخدام مفتاح API",
+      "openSettings": "فتح الإعدادات",
+      "recheck": "إعادة التحقق",
+      "unsure": "{name} · تعذّر التأكد من تسجيل الدخول",
+      "fromVariable": "{name} · من متغير البيئة {variable}"
+    }
+  },
+  "AgentAuth": {
+    "title": "تسجيل الدخول إلى {agent}",
+    "description": "سجّل الدخول ليتمكن Codeg من تشغيل {agent} بحسابك.",
+    "starting": "جارٍ بدء تسجيل الدخول…",
+    "waiting": "في انتظار تسجيل الدخول…",
+    "verifying": "جارٍ التحقق من تسجيل دخولك…",
+    "browser": {
+      "title": "تابِع في متصفحك",
+      "body": "فتح Codeg متصفحك. أكمل تسجيل الدخول هناك، وستُحدَّث هذه النافذة تلقائيًا.",
+      "fallback": "لم يُفتح المتصفح؟ استخدم هذا الرابط:"
+    },
+    "deviceCode": {
+      "title": "أدخل هذا الرمز",
+      "body": "افتح الصفحة أدناه على أي جهاز، وسجّل الدخول، ثم أدخل هذا الرمز عندما يُطلب منك.",
+      "copy": "نسخ الرمز",
+      "copied": "تم نسخ الرمز",
+      "codexHint": "في المرة الأولى، فعّل تسجيل الدخول برمز الجهاز من إعدادات الأمان في ChatGPT."
+    },
+    "pasteCode": {
+      "title": "الصق الرمز",
+      "body": "افتح الصفحة أدناه على أي جهاز وسجّل الدخول، ثم الصق هنا الرمز الذي تعرضه.",
+      "label": "رمز تسجيل الدخول",
+      "placeholder": "الصق الرمز",
+      "submit": "متابعة"
+    },
+    "terminal": {
+      "title": "تسجيل الدخول في الطرفية",
+      "body": "اتبع الخطوات في الطرفية أدناه. يتحقق Codeg من تسجيل دخولك عند انتهائها.",
+      "done": "انتهيت",
+      "checking": "جارٍ التحقق من تسجيل دخولك…",
+      "notYet": "لم يكتشف Codeg تسجيل دخول بعد. أكمل الخطوات في الطرفية ثم أعد المحاولة.",
+      "cantTell": "لا يمكن لـ Codeg التحقق من تسجيل الدخول لدى هذا الوكيل. إذا أكملت الخطوات، يمكنك إغلاق هذه النافذة.",
+      "checkFailed": "تعذّر التحقق من تسجيل الدخول: {error}"
+    },
+    "unknown": {
+      "title": "لا يمكن عرض طريقة تسجيل الدخول هذه هنا",
+      "body": "لا يعرف هذا الإصدار من Codeg طريقة تسجيل الدخول هذه. يمكنك إغلاق هذه النافذة وتسجيل الدخول بأدوات الوكيل نفسه."
+    },
+    "useTerminal": "استخدام الطرفية بدلًا من ذلك",
+    "succeeded": {
+      "title": "تم تسجيل الدخول",
+      "body": "تم تسجيل الدخول إلى {agent}. يمكنك إغلاق هذه النافذة."
+    },
+    "failed": {
+      "title": "لم يكتمل تسجيل الدخول",
+      "noDetail": "لم يوضّح الوكيل السبب. أعد المحاولة."
+    },
+    "cancelled": {
+      "title": "أُلغي تسجيل الدخول",
+      "body": "توقّف تسجيل الدخول قبل أن يكتمل."
+    },
     "done": "تم",
-    "chooseAgent": "اختر وكيلًا لعرض تفاصيله."
+    "close": "إغلاق",
+    "cancel": "إلغاء",
+    "tryAgain": "إعادة المحاولة",
+    "useCode": "استخدام رمز بدلًا من ذلك"
+  },
+  "WorkspaceTrust": {
+    "card": {
+      "kept": "إذا كان الوكيل يتذكّر إجابتك، فإنها تُحفظ في إعدادات {agent} نفسه، وهي مشتركة مع نسخته في الطرفية.",
+      "keptUnnamed": "إذا كان الوكيل يتذكّر إجابتك، فإنها تُحفظ في إعداداته الخاصة، وهي مشتركة مع نسخته في الطرفية.",
+      "title": {
+        "workspace_trust": "هل تثق بهذا المجلد؟",
+        "hooks": "هل تثق بهذه الخطافات؟",
+        "mcp_servers": "هل تثق بخوادم MCP هذه؟",
+        "external_imports": "هل تسمح بقراءة هذه الملفات من خارج المجلد؟"
+      },
+      "entries": {
+        "workspace_trust": "ما سيشغّله هذا المجلد أو يغيّره:",
+        "hooks": "الخطافات التي ستعمل:",
+        "mcp_servers": "خوادم MCP التي ستبدأ:",
+        "external_imports": "الملفات التي ستُقرأ:"
+      }
+    },
+    "records": {
+      "loading": "جارٍ قراءة سجلات الثقة المحفوظة…",
+      "accountLoadFailed": "تعذّرت قراءة سجلات الثقة لهذا الاتصال: {message}",
+      "retry": "إعادة المحاولة",
+      "empty": "لا توجد سجلات ثقة محفوظة بعد. يسألك {agent} أول مرة يفتح فيها مجلدًا يحتاج إلى الثقة، ويحفظ إجابتك في إعداداته الخاصة.",
+      "accountEmpty": "لا توجد سجلات ثقة محفوظة.",
+      "subjects": {
+        "workspace_trust": "المجلد",
+        "hooks": "الخطافات",
+        "mcp_servers": "خوادم MCP",
+        "external_imports": "الاستيرادات الخارجية",
+        "tool": "أداة",
+        "plan": "خطة",
+        "unknown": "أخرى"
+      },
+      "revoke": "سحب الثقة",
+      "revokeLabel": "سحب الثقة من {path} ({subject})",
+      "confirm": {
+        "title": "هل تريد سحب هذه الثقة؟",
+        "description": "ينسى {agent} إجابتك بشأن {path} ويسألك مجددًا في المرة التالية التي يحتاج فيها إليها.",
+        "cancel": "إلغاء",
+        "confirm": "سحب الثقة",
+        "failed": "تعذّر سحب الثقة: {message}"
+      }
+    }
+  },
+  "AgentRequests": {
+    "decline": "رفض",
+    "submitFailed": "لم تصل الإجابة. أعد المحاولة.",
+    "unknown": {
+      "title": "يطلب الوكيل شيئًا لا يمكن لـ Codeg عرضه",
+      "description": "لا يعرف هذا الإصدار من Codeg هذا النوع من الطلبات. يمكنك رفضه ليتابع الوكيل عمله."
+    },
+    "form": {
+      "title": "يحتاج الوكيل إلى بعض التفاصيل",
+      "titleServer": "يحتاج {server} إلى بعض التفاصيل",
+      "submit": "إرسال",
+      "errors": {
+        "required": "مطلوب",
+        "number": "أدخل رقمًا",
+        "integer": "أدخل عددًا صحيحًا",
+        "tooSmall": "الحد الأدنى {min}",
+        "tooLarge": "الحد الأقصى {max}",
+        "tooShort": "الحد الأدنى لعدد الأحرف: {min}",
+        "tooLong": "الحد الأقصى لعدد الأحرف: {max}",
+        "tooFew": "الحد الأدنى للاختيارات: {min}",
+        "tooMany": "الحد الأقصى للاختيارات: {max}"
+      }
+    },
+    "fileOp": {
+      "add": "إنشاء",
+      "update": "تعديل",
+      "delete": "حذف",
+      "move": "نقل",
+      "moveFrom": "نقل من {from}"
+    },
+    "url": {
+      "title": "يطلب منك الوكيل فتح رابط",
+      "titleServer": "يطلب منك {server} فتح رابط",
+      "open": "فتح الرابط",
+      "done": "تم",
+      "cancel": "إلغاء",
+      "unsafe": "لا يمكن فتح هذا الرابط من هنا."
+    }
+  },
+  "AgentInstall": {
+    "copied": "تم النسخ",
+    "copyCommand": "نسخ الأمر",
+    "copyLog": "نسخ السجل",
+    "install": {
+      "title": "تثبيت {agent}",
+      "description": "يثبّت Codeg نسخته الخاصة من {agent}، ولا يغيّر أبدًا نسخة ثبّتّها بنفسك.",
+      "loading": "جارٍ تحديد ما سيُثبَّت…",
+      "loadFailed": "تعذّر تحديد ما سيُثبَّت: {message}",
+      "reload": "إعادة المحاولة",
+      "detailsLabel": "ما سيُثبَّت",
+      "route": "الطريقة",
+      "routes": {
+        "managed_download": "تنزيل من الجهة المطوّرة",
+        "npm": "حزمة npm",
+        "binary_release": "ملف تنفيذي من الإصدارات المنشورة",
+        "unknown": "أخرى"
+      },
+      "version": "الإصدار",
+      "source": "المصدر",
+      "directory": "موقع التثبيت",
+      "size": "الحجم",
+      "prerequisites": "المتطلبات المسبقة",
+      "prerequisiteMet": "{name}: موجود",
+      "prerequisiteMissing": "{name}: غير موجود",
+      "installYourself": "ثبّت {name} ثم تحقّق مرة أخرى.",
+      "blocked": "يمكن بدء التثبيت بعد استيفاء جميع المتطلبات.",
+      "checkAgain": "التحقق مرة أخرى",
+      "fixFailed": "تعذّر الإصلاح: {message}",
+      "command": "أو شغّل الأمر بنفسك:",
+      "cancel": "إلغاء",
+      "start": "تثبيت",
+      "continuesInBackground": "يمكنك إغلاق هذه النافذة: يستمر التثبيت، ويظهر تقدّمه في صف الوكيل.",
+      "close": "إغلاق",
+      "succeeded": "تم تثبيت {agent}.",
+      "done": "تم",
+      "failed": "لم يكتمل التثبيت",
+      "requestFailed": "تعذّر بدء التثبيت: {message}",
+      "chooseBinary": "اختيار ملف تنفيذي مثبّت…",
+      "retry": "إعادة المحاولة"
+    },
+    "choose": {
+      "title": "اختيار ملف تنفيذي مثبّت",
+      "description": "حدّد لـ Codeg نسخة مثبّتة بالفعل من {agent} ليستخدمها بدلًا من تثبيت نسخته الخاصة.",
+      "label": "مسار الملف التنفيذي لـ {agent}",
+      "placeholder": "المسار الكامل للبرنامج",
+      "browse": "اختيار ملف",
+      "use": "استخدام هذا الملف التنفيذي",
+      "cancel": "إلغاء",
+      "done": "تم",
+      "used": "سيستخدم Codeg هذا الملف التنفيذي.",
+      "usedVersion": "سيستخدم Codeg ‏{agent} {version} من هذا المسار.",
+      "tooOldNeeds": "هذا هو الإصدار {version}، وهو قديم جدًا: يحتاج Codeg إلى {min} أو أحدث.",
+      "tooOld": "هذا الإصدار قديم جدًا بالنسبة إلى Codeg.",
+      "broken": "من المعروف أن هذا الإصدار لا يعمل مع Codeg. اختر إصدارًا آخر.",
+      "notFound": "تعذّر على Codeg تشغيل {agent} من هذا المسار.",
+      "refused": "لم يقبل Codeg هذا المسار."
+    },
+    "diagnostics": {
+      "title": "ملفات {agent} التنفيذية التي عُثر عليها",
+      "description": "بالترتيب الذي يبحث به Codeg، مع سبب استخدام كل منها أو تخطّيه.",
+      "loading": "جارٍ البحث عن الملفات التنفيذية…",
+      "loadFailed": "تعذّر عرض الملفات التنفيذية: {message}",
+      "empty": "لم يعثر Codeg على {agent} في أي من الأماكن التي يبحث فيها.",
+      "listLabel": "الملفات التنفيذية التي عُثر عليها",
+      "noVersion": "الإصدار غير معروف",
+      "origin": {
+        "explicit": "المسار الذي حددته",
+        "path": "PATH",
+        "login_shell": "PATH الخاص بصدفة تسجيل الدخول",
+        "vendor_dir": "مجلد التثبيت الخاص بالجهة المطوّرة",
+        "version_manager": "مدير الإصدارات",
+        "managed": "نسخة Codeg",
+        "unknown": "مكان آخر"
+      },
+      "verdict": {
+        "used": "قيد الاستخدام",
+        "superseded": "تم التخطّي: يُستخدم ملف يسبقه في الترتيب",
+        "duplicate": "تم التخطّي: الملف التنفيذي نفسه مذكور أعلاه",
+        "too_old": "تم التخطّي: قديم جدًا",
+        "broken": "تم التخطّي: من المعروف أن هذا الإصدار لا يعمل",
+        "unreadable_version": "تم التخطّي: تعذّرت قراءة إصداره",
+        "not_executable": "تم التخطّي: لا يمكن تشغيله",
+        "excluded_by_source": "تم التخطّي: يستبعده إعداد المصدر",
+        "unknown": "تم التخطّي"
+      },
+      "updateMine": {
+        "title": "تحديث نسختي",
+        "description": "لا يغيّر Codeg أبدًا نسخة ثبّتّها بنفسك. يحدّثها هذا الأمر بالطريقة التي ثُبّتت بها:",
+        "run": "تشغيل في الطرفية",
+        "rechecking": "انتهى التحديث. جارٍ التحقق من {agent} مرة أخرى…",
+        "startFailed": "تعذّر فتح الطرفية: {message}"
+      },
+      "lastInstallLog": "سجل آخر تثبيت"
+    }
+  },
+  "ChatTranscript": {
+    "continuation": "المتابعة من حيث توقف",
+    "notice": {
+      "requests_withdrawn": "{count, plural, zero {لم يُسحب أي طلب} one {سُحب طلب واحد} two {سُحب طلبان} few {سُحبت # طلبات} many {سُحب # طلبًا} other {سُحب # طلب}}",
+      "agent_restarted": "لم يستجب {agent} للإيقاف، فأعاد Codeg تشغيله. يمكن متابعة المحادثة.{count, plural, =0 {} one { أُوقفت أيضًا مهمة واحدة في الخلفية.} two { أُوقفت أيضًا مهمتان في الخلفية.} few { أُوقفت أيضًا # مهام في الخلفية.} many { أُوقفت أيضًا # مهمة في الخلفية.} other { أُوقفت أيضًا # مهمة في الخلفية.}}",
+      "stop_waiting": "ما زال {agent} ينهي هذه الجولة. ستُرسل رسالتك التالية عند انتهائها.",
+      "background_work_stopped": "تم إيقاف العمل في الخلفية: {tasks}",
+      "folder_config_skipped": "تم تخطي إعدادات المجلد في {path}",
+      "shared_folder_repaired": "تم إصلاح المجلد المشترك: {moved}",
+      "request_declined": "طلب {agent} شيئًا لا يدعمه هذا الإصدار من Codeg ({name})، لذلك رُفض. قد يفيد تحديث Codeg.",
+      "not_switched": "تعذّر التبديل إلى {name}، فبقيت المحادثة على الاتصال السابق: {error}"
+    },
+    "segmentBoundary": {
+      "now": "انتقلت المحادثة إلى <to>{name}</to>",
+      "switched": "{why}، فانتقلت المحادثة إلى <to>{name}</to>",
+      "wentBack": "عاد <to>{name}</to> متاحًا، فرجعت المحادثة إليه",
+      "sourceChanged": "أصبح <to>{name}</to> يستخدم حسابًا أو مزوّدًا آخر",
+      "historyRefused": "تعذّر على <to>{name}</to> قراءة الجلسة السابقة",
+      "billing": " ({billing})",
+      "out": {
+        "five_hour": "بلغ {name} حد الخمس ساعات",
+        "weekly": "بلغ {name} حده الأسبوعي",
+        "monthly": "بلغ {name} حده الشهري",
+        "usage_limit": "بلغ {name} حد الاستخدام",
+        "no_balance": "نفد رصيد {name}",
+        "signed_out": "انتهى تسجيل الدخول في {name}",
+        "key_refused": "لم يقبل {name} المفتاح",
+        "service_down": "تعذّر الوصول إلى {name}",
+        "turned_off": "أُوقف {name}",
+        "removed": "أُزيل {name}",
+        "not_in_this_folder": "لا يستخدم هذا المجلد {name}",
+        "other": "تعذّر استخدام {name}"
+      }
+    }
   },
   "Voice": {
     "button": {
@@ -15501,5 +15659,494 @@
       "took": "{seconds} ث",
       "nothing": "لم يجرِ التعرّف على أي شيء."
     }
+  },
+  "Sources": {
+    "label": {
+      "own": "إعداداته الخاصة",
+      "key": "مفتاح API …{hint}",
+      "login": "حساب {agent}",
+      "anyKey": "مفتاح API"
+    },
+    "status": {
+      "ready": "جاهز",
+      "off": "متوقف",
+      "signed_out": "يلزم تسجيل الدخول",
+      "no_key": "لا يوجد مفتاح",
+      "used_up": "نفد الرصيد",
+      "used_up_until": "نفد الرصيد، يُعاد تعيينه في {time}",
+      "needs_repair": "يحتاج مجلده المشترك إلى إصلاح",
+      "checking": "جارٍ التحقق…",
+      "unknown": "تعذّر التأكد من تسجيل الدخول",
+      "no_address": "ليس لدى المزود عنوان يمكن لهذا الوكيل استخدامه"
+    },
+    "picker": {
+      "label": "الاتصال",
+      "hint": "استخدم اتصالًا واحدًا دائمًا، أو اترك الاختيار لقواعد الوكيل.",
+      "automatic": "تلقائي",
+      "off": "متوقف",
+      "removed": "تمت إزالته"
+    },
+    "color": {
+      "none": "بلا لون"
+    }
+  },
+  "SourceSettings": {
+    "title": "الاتصالات",
+    "description": "على حصة من يعمل {agent}",
+    "addButton": "إضافة اتصال",
+    "loading": "جارٍ تحميل الاتصالات…",
+    "loadFailed": "تعذّر تحميل الاتصالات: {error}",
+    "empty": {
+      "title": "لا يوجد اتصال لـ {agent} بعد",
+      "hint": "اختر واحدًا وابدأ.",
+      "hintKept": "اختر واحدًا وابدأ. محادثاتك السابقة ما زالت موجودة ويمكن متابعتها بعد ذلك."
+    },
+    "upgrade": {
+      "moved": "الحسابات ونقاط الاتصال المخصصة ومزودو النماذج أصبحت كلها الآن ضمن «الاتصالات».",
+      "same": "كنت تستخدم {from}. نُقل إلى هنا ويعمل كما كان.",
+      "renamed": "كنت تستخدم {from}. نُقل إلى هنا باسم «{to}» ويعمل كما كان.",
+      "seen": "حسنًا"
+    },
+    "row": {
+      "drag": "اسحب لإعادة الترتيب",
+      "dragOne": "نقل {name}: اسحب أو استخدم سهمي الأعلى والأسفل",
+      "inTerminal": "مشترك مع الطرفية",
+      "autoUse": "استخدام تلقائي",
+      "autoUseHint": "عند الإيقاف لا يُستخدم إلا إذا اخترته",
+      "autoUseOne": "استخدام {name} تلقائيًا"
+    },
+    "actions": {
+      "repair": "إصلاح",
+      "signIn": "تسجيل الدخول",
+      "recheck": "إعادة التحقق"
+    },
+    "line": {
+      "windowLeft": "{window}: متبقٍ {percent}%",
+      "metered": "الدفع حسب الاستخدام",
+      "plan": "باقة",
+      "balance": "الرصيد {amount}"
+    },
+    "preview": {
+      "starts": "تبدأ المحادثات الجديدة على: <b>{name}</b> <mut>({why})</mut>",
+      "asks": "«استخدام تلقائي» متوقف لـ {names}. ستختار بنفسك عند بدء محادثة جديدة.",
+      "separator": "، ",
+      "all_off": "كلها متوقفة. فعّل واحدًا لبدء محادثة.",
+      "none": "لا يمكن استخدام أي منها الآن. ستختار بنفسك عند بدء محادثة جديدة.",
+      "why": {
+        "only": "الوحيد",
+        "in_order": "أول ما يمكن استخدامه في القائمة",
+        "last_used": "آخر ما استُخدم",
+        "most_left": "الأكثر رصيدًا متبقيًا",
+        "soonest_reset": "الأقرب إلى إعادة التعيين",
+        "take_turns": "الأطول مدة دون محادثة جديدة"
+      },
+      "usedUp": "عند نفاده: {then}",
+      "noMoney": "عند نفاد الرصيد: {then}",
+      "then": {
+        "switch": "ينتقل تلقائيًا إلى {name}",
+        "ask": "يسألك إن كنت تريد الانتقال إلى {name}",
+        "wait": "ينتظر إعادة التعيين ثم يتابع تلقائيًا",
+        "waitUntil": "ينتظر إعادة التعيين ({time}) ثم يتابع تلقائيًا",
+        "nothing_else": "لا يوجد غيره للانتقال إليه",
+        "no_reset": "يسألك عما تريد فعله",
+        "stop": "يتوقف"
+      }
+    },
+    "rules": {
+      "title": "طريقة الاختيار",
+      "newSession": "المحادثات الجديدة تستخدم",
+      "noQuota": "يتطلب الاختيار حسب المتبقي أو موعد إعادة التعيين حصة يمكن قراءتها، ولا يتوفر ذلك لأي منها.",
+      "new_session": {
+        "in_order": "بالترتيب، أول ما يمكن استخدامه",
+        "last_used": "آخر ما استُخدم",
+        "most_left": "صاحب أكبر رصيد متبقٍ",
+        "soonest_reset": "الأقرب إلى إعادة التعيين",
+        "take_turns": "بالتناوب"
+      },
+      "whenOut": "عندما يتعذر استخدامه",
+      "whenOutHint": "عند نفاد الحصة أو الرصيد، أو انتهاء تسجيل الدخول، أو تعطل الخدمة.",
+      "when_out": {
+        "ask": "اسألني أولًا",
+        "switch_in_order": "التبديل تلقائيًا بالترتيب",
+        "switch_most_left": "التبديل تلقائيًا إلى الأكثر رصيدًا",
+        "wait_for_reset": "انتظار إعادة التعيين ثم المتابعة",
+        "stop": "التوقف"
+      },
+      "onceBack": "عندما يعود الأول",
+      "once_back": {
+        "stay": "البقاء على الحالي",
+        "go_back": "العودة مع الرسالة التالية"
+      },
+      "background": "الوكلاء الفرعيون والعمل في الخلفية",
+      "backgroundAsNew": "مثل المحادثات الجديدة",
+      "backgroundAsParent": "اتصال المحادثة الأم",
+      "backgroundFixed": "دائمًا {name}",
+      "keepForMe": "اترك لي",
+      "keepForMeHint": "يتوقف عمل الخلفية عن استخدام الاتصال عندما يقل المتبقي عن هذا الحد.",
+      "noQuotaKeep": "يتطلب حصة يمكن قراءتها، ولا يتوفر ذلك لأي منها.",
+      "keepNothing": "لا شيء",
+      "backgroundFixedOff": "دائمًا {name} (متوقف)"
+    },
+    "model": {
+      "search": "ابحث أو اكتب معرّف نموذج",
+      "use": "استخدام «{model}»",
+      "reading": "جارٍ قراءة نماذجه…",
+      "readFailed": "تعذّرت قراءة نماذجه: {error}"
+    },
+    "ways": {
+      "found": "استخدام {name}",
+      "foundInVariable": "مضبوط في متغير البيئة {variable}. استخدمه كما هو.",
+      "foundKey": "مُعدّ مسبقًا في الطرفية. استخدمه كما هو.",
+      "foundLogin": "تم تسجيل الدخول في الطرفية. استخدمه كما هو.",
+      "login": "تسجيل الدخول إلى {agent}",
+      "loginAnother": "تسجيل الدخول إلى حساب آخر",
+      "loginHint": "يستخدم حصة باقتك في {agent}",
+      "provider": {
+        "title": "استخدام مفتاح API",
+        "hint": "Zhipu أو DeepSeek أو OpenRouter، أو عنوان تحدده أنت",
+        "hintBeside": "أحد مزودي النماذج لديك أو مزود جديد"
+      },
+      "vendor_key": {
+        "title": "استخدام مفتاح API",
+        "hint": "مفتاح من {agent} نفسه"
+      },
+      "built_in": {
+        "title": "استخدام أحد مزودي {agent}",
+        "hint": "مزود متصل به {agent} بالفعل"
+      }
+    },
+    "key": {
+      "key": "مفتاح API",
+      "keep": "{key} · اتركه فارغًا للاحتفاظ به",
+      "region": {
+        "title": "المنطقة",
+        "unset": "الدولية",
+        "internal": "الصين",
+        "ioa": "iOA"
+      },
+      "address": "عنوان الخدمة (اختياري)",
+      "add": "إضافة"
+    },
+    "login": {
+      "name": "الاسم",
+      "namePlaceholder": "اختياري؛ وإلا يظهر باسم الحساب",
+      "inBrowser": "تكمل تسجيل الدخول في المتصفح. على الهاتف أو جهاز آخر ستحصل على رابط ورمز.",
+      "inTerminal": "تُفتح هنا طرفية ويبدأ فيها تسجيل الدخول تلقائيًا.",
+      "alsoTerminal": "وسيُسجَّل دخول {agent} في الطرفية أيضًا.",
+      "nothingLeft": "إذا أغلقته قبل الانتهاء فلن يبقى أي أثر.",
+      "advanced": "خيارات متقدمة",
+      "history": "سجل المحادثات",
+      "historyOwn": "سجل خاص به",
+      "historyShared": "مشترك مع {name}",
+      "folder": "المجلد",
+      "folderPlaceholder": "اتركه فارغًا لإنشاء مجلد جديد",
+      "signIn": "تسجيل الدخول"
+    },
+    "provider": {
+      "loading": "جارٍ تحميل مزودي النماذج…",
+      "kept": "يُحفظ كمزود نماذج. يمكنك تغييره لاحقًا في «مزودو النماذج».",
+      "model": "النموذج",
+      "modelNeeded": "نماذج {agent} الخاصة غير متاحة هنا، فاختر النموذج الذي يعمل به.",
+      "modelOptional": "إذا تركته فارغًا فسيستخدم {agent} نماذجه الخاصة.",
+      "alsoFor": "استخدامه أيضًا مع",
+      "add": "إضافة",
+      "modelUnread": "اكتب اسم نموذج، أو تابع من دونه."
+    },
+    "builtIn": {
+      "loading": "جارٍ الاستعلام عن مزودي {agent}…",
+      "none": "{agent} غير متصل بأي مزود آخر.",
+      "slow": "قد يستغرق ذلك نصف دقيقة.",
+      "retry": "إعادة المحاولة"
+    },
+    "add": {
+      "title": "بماذا يعمل {agent}؟",
+      "back": "رجوع",
+      "cancel": "إلغاء",
+      "ready": "تم الاتصال. يمكنك البدء الآن.",
+      "added": "تمت إضافة «{name}»",
+      "checking": "جارٍ التحقق من تسجيل الدخول…",
+      "unsureTitle": "هل اكتمل تسجيل الدخول؟",
+      "unsureHint": "تعذّر التأكد. إذا كنت قد سجّلت الدخول فاحتفظ به.",
+      "unsureDrop": "عدم الإضافة",
+      "unsureKeep": "الاحتفاظ به",
+      "sameTitle": "«{name}» هو الحساب نفسه",
+      "sameHint": "إنه موجود في القائمة. لا فائدة من إضافته مرتين إلا إذا كان للحساب أكثر من باقة.",
+      "sameKeep": "إضافته رغم ذلك",
+      "sameDrop": "عدم إضافته مرة أخرى",
+      "done": "تم",
+      "questionTitle": "تمت إضافة «{name}»",
+      "question": "هل يمكن استخدامه تلقائيًا عندما يتعذر استخدام غيره؟",
+      "questionModel": "هل يمكن استخدامه تلقائيًا ({model}) عندما يتعذر استخدام غيره؟",
+      "questionHint": "ينطبق ذلك أيضًا على المحادثات الجديدة وعمل الخلفية. يمكنك تغييره لاحقًا في القائمة.",
+      "askMe": "اسألني كل مرة",
+      "yes": "نعم",
+      "setToSwitch": "تم الضبط: التبديل تلقائيًا بالترتيب عندما يتعذر استخدام أحدها",
+      "questionFor": "هل يمكن استخدامه تلقائيًا عندما يتعذر استخدام الآخر؟ أصبح الآن الاتصال الثاني لدى:",
+      "questionForHint": "ينطبق ذلك أيضًا على المحادثات الجديدة وعمل الخلفية. يمكنك تغييره لاحقًا في صفحة كل وكيل."
+    },
+    "remove": {
+      "title": "إزالة «{name}»؟",
+      "checking": "جارٍ التحقق مما يستخدمه…",
+      "conversations": "تبقى كل المحادثات التي تستخدمه محفوظة، وعددها {count}. ولمتابعتها ستختار اتصالًا آخر.",
+      "terminalStays": "يبقى تسجيل الدخول والإعدادات في الطرفية كما هي.",
+      "providerStays": "يبقى مزود النماذج نفسه.",
+      "builtInStays": "يبقى {agent} نفسه متصلًا به.",
+      "sharedBy": "ما زال {names} يستخدم مجلده، لذا يبقى المجلد وتسجيل الدخول.",
+      "fixed": "مثبّتة عليه، وستعود بعد ذلك إلى الاختيار حسب القواعد: {names}",
+      "last": "هذا هو الأخير.",
+      "lastHint": "بدونه لا يمكن لـ {agent} بدء محادثات، وستتوقف الأتمتة التي تستخدم {agent} وتُعلمك بذلك.",
+      "signOut": "تسجيل الخروج من الحساب أيضًا",
+      "cancel": "إلغاء",
+      "confirm": "إزالة",
+      "done": "تمت إزالة «{name}»",
+      "ownToo": "تستخدم الطرفية الاتصال نفسه، لذا تُزال إعدادات {agent} الخاصة من القائمة معه.",
+      "retry": "إعادة المحاولة"
+    },
+    "detail": {
+      "ownNote": "هذا ما تستخدمه الطرفية. إذا غيّرت الحساب أو العنوان هناك (أو باستخدام cc-switch) فسيتغير هذا أيضًا.",
+      "name": "الاسم",
+      "color": "اللون",
+      "save": "حفظ",
+      "edit": "تعديل",
+      "foundIn": "المصدر",
+      "variable": "متغير البيئة",
+      "signIn": "تسجيل الدخول",
+      "signInTitle": "الحساب",
+      "signedIn": "تم تسجيل الدخول",
+      "signedInAs": "تم تسجيل الدخول باسم {account}",
+      "signedOut": "لم يُسجَّل الدخول، أو انتهت صلاحيته",
+      "signInUnknown": "تعذّر التأكد من تسجيل الدخول. يمكنك تجربته كما هو.",
+      "signInChecking": "جارٍ التحقق…",
+      "signInAgain": "تسجيل الدخول مجددًا",
+      "recheck": "إعادة التحقق",
+      "signOut": "تسجيل الخروج",
+      "quota": "الحصة",
+      "provider": "مزود النماذج",
+      "editProvider": "تعديل المزود",
+      "format": "صيغة الرسائل",
+      "modelTable": "النماذج",
+      "modelTableEmpty": "يستخدم الوكيل نماذجه الخاصة",
+      "defaultModel": "نموذج المحادثات الجديدة",
+      "followAgent": "الافتراضي للوكيل",
+      "fallbackModel": "إذا لم يتوفر النموذج نفسه، المتابعة بـ",
+      "fallbackModelHint": "لمحادثة تنتقل تلقائيًا إلى هذا الاتصال.",
+      "noFallback": "عدم الانتقال إلى هذا",
+      "ownModelsHint": "النماذج التي يستخدمها {agent} بإعداداته الخاصة",
+      "otherWays": "طرق أخرى",
+      "otherWaysHint": "تُحفظ في إعدادات {agent} نفسه",
+      "advanced": "متقدم",
+      "folder": "المجلد",
+      "id": "المعرّف",
+      "env": "متغيرات البيئة",
+      "envHint": "سطر NAME=value لكل متغير، يُضاف إلى متغيرات الوكيل نفسه.",
+      "envLoading": "جارٍ قراءة المتغيرات…",
+      "envLoadFailed": "تعذّرت قراءة المحفوظ: {error}",
+      "envBadLines": "هذه الأسطر ليست بصيغة NAME=value: {lines}",
+      "saveAsProvider": "حفظ كمزود نماذج",
+      "repair": "إصلاح المجلد المشترك",
+      "turnOff": "إيقاف",
+      "turnOn": "تفعيل",
+      "remove": "إزالة",
+      "useInTerminal": "استخدامه في الطرفية أيضًا"
+    },
+    "models": {
+      "title": "النماذج",
+      "description": "أي نماذج «{name}» تُستخدم ولأي غرض. ما تتركه فارغًا يقرره الوكيل.",
+      "model": "النموذج",
+      "save": "حفظ",
+      "cancel": "إلغاء"
+    },
+    "toasts": {
+      "addFailed": "تعذّرت الإضافة",
+      "saveFailed": "تعذّر حفظ التغيير",
+      "orderFailed": "تعذّر حفظ الترتيب",
+      "recheckFailed": "تعذّر التحقق من تسجيل الدخول",
+      "signOutFailed": "تعذّر تسجيل الخروج",
+      "repairFailed": "تعذّر إصلاح المجلد المشترك",
+      "repaired": "تم إصلاح المجلد المشترك. احتُفظ بكل ما كان يعترض الطريق بعد إعادة تسميته بإضافة ‎.codeg-conflict.",
+      "savedAsProvider": "حُفظ في «مزودو النماذج» ويمكن لوكلاء آخرين استخدامه. يبقى هذا الاتصال كما هو."
+    },
+    "terminal": {
+      "title": "استخدام «{name}» في الطرفية أيضًا؟",
+      "checking": "جارٍ التحقق مما تستخدمه الطرفية…",
+      "fromTo": "تستخدم الطرفية الآن: {from}. وستستخدم بعد ذلك {to}.",
+      "to": "ستستخدم الطرفية {to}.",
+      "written": "يُكتب عنوانه ومفتاحه ونموذجه في:",
+      "takenOut": "لاستخدام الحساب المسجَّل الدخول به، يُزال العنوان والمفتاح من:",
+      "copies": "تُزال أيضًا الإعدادات التي قد تكون لها الأولوية، ويبقى ما عدا ذلك كما هو. يحتفظ Codeg بنسخة مما كان قبل التغيير.",
+      "ownLeaves": "يُزال «{name}» من القائمة، لأن الطرفية ستستخدم هذا الاتصال بعد ذلك.",
+      "keep": {
+        "as_provider": "للاحتفاظ به، احفظه أولًا كمزود نماذج.",
+        "add_again": "يبقى تسجيل الدخول هناك، ويمكنك إضافته مجددًا من «{add}»."
+      },
+      "once": "يحدث هذا مرة واحدة. للعودة، كرّر الخطوة نفسها على اتصال آخر.",
+      "cancel": "إلغاء",
+      "retry": "إعادة المحاولة",
+      "done": "تستخدم الطرفية الآن «{name}» أيضًا"
+    }
+  },
+  "SourceMenu": {
+    "left": "متبقٍ {percent}%",
+    "carried": {
+      "native": "يتابع الجلسة نفسها",
+      "full": "ينقل المحادثة كاملة",
+      "recent": "ينقل أحدث الرسائل فقط"
+    },
+    "switchModel": "باستخدام {model}",
+    "askModel": "تختار نموذجًا",
+    "fromNext": "بدءًا من الرسالة التالية",
+    "keep": "قيد الاستخدام الآن. انقر للبقاء عليه.",
+    "stays": "عدم تبديل هذه المحادثة تلقائيًا",
+    "staysFailed": "تعذّر تغيير ذلك",
+    "manage": "إدارة الاتصالات…",
+    "unread": "تعذّر التحقق من كيفية المتابعة: {error}",
+    "out": {
+      "no_balance": "الرصيد غير كافٍ",
+      "key_refused": "المفتاح غير مقبول",
+      "service_down": "يتعذّر الوصول إليه حاليًا",
+      "not_in_this_folder": "غير مستخدم في هذا المجلد",
+      "other": "لا يمكن استخدامه حاليًا"
+    },
+    "why": {
+      "in_order": "اختار Codeg الأول في قائمتك",
+      "last_used": "اختار Codeg آخر ما استخدمته",
+      "most_left": "اختار Codeg صاحب أكبر رصيد متبقٍ",
+      "soonest_reset": "اختار Codeg الأقرب إلى إعادة التعيين",
+      "take_turns": "يستخدمها Codeg بالتناوب",
+      "fixed": "مضبوط على استخدام هذا دائمًا",
+      "as_parent": "مثل المحادثة التي بدأته",
+      "switched": "انتقل Codeg إلى هنا عندما تعذّر استخدام {from}",
+      "went_back": "عاد Codeg إليه بعد أن أصبح متاحًا مجددًا"
+    },
+    "switching": "جارٍ التبديل إلى {name}…",
+    "failed": "تعذّر التبديل إلى {name}",
+    "model": {
+      "title": "أي نموذج على {name}؟",
+      "description": "لا يتوفر فيه نموذج هذه المحادثة. يُحفظ اختيارك مع {name}، فلا تُسأل إلا مرة واحدة."
+    },
+    "busy": {
+      "title": "إيقاف العمل في الخلفية؟",
+      "description": "التبديل إلى {name} يوقف ما لا يزال قيد التشغيل: {tasks}",
+      "stop": "إيقاف وتبديل",
+      "cancel": "إلغاء"
+    }
+  },
+  "StopCard": {
+    "limit": {
+      "five_hour": "بلغ {name} حد الخمس ساعات",
+      "weekly": "بلغ {name} حده الأسبوعي",
+      "monthly": "بلغ {name} حده الشهري",
+      "model": "بلغ {name} حده لنموذج {model}",
+      "any": "بلغ {name} حد الاستخدام"
+    },
+    "title": {
+      "no_balance": "نفد رصيد {name}",
+      "signed_out": "يحتاج {name} إلى تسجيل الدخول من جديد",
+      "key_refused": "لا يقبل {name} هذا المفتاح",
+      "service_down": "يتعذّر الوصول إلى {name} الآن",
+      "removed": "أُزيل «{name}» الذي كانت تستخدمه هذه المحادثة",
+      "turned_off": "«{name}» الذي تستخدمه هذه المحادثة متوقف",
+      "not_in_this_folder": "لا يستخدم هذا المجلد «{name}»",
+      "other": "يتعذّر استخدام {name} الآن"
+    },
+    "detail": {
+      "resets": "يُعاد التعيين في {time}، بعد {left}",
+      "over": "يُفترض أنه أُعيد تعيينه الآن",
+      "tasksFirst": "قبل التبديل ينتظر انتهاء المهام الجارية في الخلفية، وعددها {count}"
+    },
+    "left": {
+      "days": "{days, plural, one {يوم واحد} two {يومين} few {# أيام} other {# يومًا}}",
+      "hoursMinutes": "{hours} س {minutes} د",
+      "hours": "{hours, plural, one {ساعة واحدة} two {ساعتين} few {# ساعات} other {# ساعة}}",
+      "minutes": "{minutes, plural, one {دقيقة واحدة} two {دقيقتين} few {# دقائق} other {# دقيقة}}"
+    },
+    "switch": {
+      "plain": "التبديل إلى {name} والمتابعة",
+      "model": "التبديل إلى {name} والمتابعة (باستخدام {model})",
+      "all": "تبديل {count} محادثات إلى {name} والمتابعة",
+      "allPaid": "تبديل {count} محادثات إلى {name} والمتابعة (الدفع حسب الاستخدام)"
+    },
+    "use": {
+      "plain": "المتابعة باستخدام {name}",
+      "model": "المتابعة باستخدام {name} (باستخدام {model})"
+    },
+    "wait": "الانتظار حتى {time} ثم المتابعة تلقائيًا",
+    "retry": "إعادة المحاولة",
+    "toppedUp": "شحنت الرصيد، إعادة المحاولة",
+    "signIn": "تسجيل الدخول من جديد",
+    "changeKey": "تغيير المفتاح",
+    "turnOn": "إعادة تشغيله",
+    "folder": "اختيار ما يستخدمه هذا المجلد",
+    "other": "أخرى",
+    "add": "إضافة اتصال",
+    "dismiss": "عدم المتابعة",
+    "alsoOthers": "فعل الشيء نفسه مع المحادثات الأخرى المتوقفة هنا، وعددها {count}",
+    "remember": "افعل هذا دائمًا من الآن",
+    "waiting": {
+      "title": "ستُتابَع تلقائيًا في {time}",
+      "hint": "لا يضيع ذلك عند إغلاق Codeg أو سكون الحاسوب",
+      "checking": "جارٍ التحقق من إمكانية المتابعة…",
+      "cancel": "إلغاء"
+    },
+    "instead": {
+      "plain": "استخدام {name} بدلًا منه",
+      "model": "استخدام {name} بدلًا منه (باستخدام {model})",
+      "any": "استخدام اتصال آخر"
+    },
+    "taken": {
+      "goingOn": "جارٍ المتابعة…",
+      "working": "لحظة من فضلك…",
+      "switching": "جارٍ التبديل إلى {name}…",
+      "afterTasks": "يبدّل إلى {name} بعد انتهاء مهام الخلفية، وعددها {count}",
+      "now": "التبديل الآن وإيقافها"
+    },
+    "saved": {
+      "wait": "تم الحفظ: من الآن ينتظر إعادة التعيين ثم يتابع",
+      "switch": "تم الحفظ: من الآن يبدّل تلقائيًا عند نفاد أحدها",
+      "switchAuto": "تم الحفظ: من الآن يبدّل تلقائيًا عند نفاد أحدها. وأصبح {name} يُستخدم تلقائيًا أيضًا."
+    },
+    "others": {
+      "switched": "انتقلت محادثات أخرى أيضًا إلى {name}، وعددها {count}",
+      "waiting": "تنتظر محادثات أخرى أيضًا إعادة التعيين، وعددها {count}",
+      "goingOn": "تُتابَع محادثات أخرى أيضًا، وعددها {count}",
+      "left": "تعذّرت متابعة محادثات أخرى، وعددها {count}. افتحها لمعرفة السبب."
+    },
+    "answeredElsewhere": "تمت معالجة هذا في مكان آخر",
+    "key": {
+      "title": "مفتاح جديد لـ {name}",
+      "hint": "يحل محل المفتاح الحالي ثم تُتابَع المحادثة.",
+      "cancel": "إلغاء",
+      "save": "حفظ ومتابعة"
+    },
+    "notice": {
+      "named": "{what}. اختر كيفية المتابعة",
+      "hidden": "توقفت محادثة. اختر كيفية المتابعة"
+    }
+  },
+  "SourceNeeded": {
+    "none": "لا يوجد اتصال لـ {agent} بعد",
+    "gone": {
+      "removed": "أُزيل «{name}»",
+      "turned_off": "«{name}» متوقف",
+      "not_in_this_folder": "لا يستخدم هذا المجلد «{name}»",
+      "other": "يتعذّر استخدام «{name}» الآن"
+    },
+    "ask": "لا يُستخدم {name} تلقائيًا",
+    "askWhich": "لا يُستخدم أي منها تلقائيًا. أيها تريد استخدامه؟",
+    "useOnce": "استخدامه هذه المرة",
+    "useAlways": "استخدامه دائمًا",
+    "allOff": "كل اتصالات {agent} متوقفة",
+    "turnOnAgain": "إعادة تشغيل {name}",
+    "signedOut": "يحتاج {agent} إلى تسجيل الدخول من جديد",
+    "signInTo": "تسجيل الدخول إلى {name}",
+    "allOut": "نفدت كل اتصالات {agent}",
+    "allOutUntil": "يعود {name} أولًا، في {time}",
+    "useAnyway": "استخدام {name} على أي حال",
+    "notInThisFolder": "لا يوجد في هذا المجلد اتصال {agent} صالح للاستخدام",
+    "unusable": "لا يوجد اتصال {agent} صالح للاستخدام الآن",
+    "manage": "إدارة الاتصالات",
+    "thenSent": "تُرسل رسالتك تلقائيًا بعد حسم هذا",
+    "sending": "تم الاتصال. تُرسل رسالتك فور جاهزية الوكيل",
+    "dontSend": "عدم الإرسال"
   }
 }

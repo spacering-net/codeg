@@ -206,8 +206,10 @@ fn apply_ops(entry: &mut dyn TableLike, ops: &[FieldOp]) {
 }
 
 fn parse(text: &str) -> Result<Document, McpIssue> {
-    text.parse::<Document>()
-        .map_err(|e| McpIssue::new(codes::INVALID_TOML).detail(e.to_string()))
+    text.parse::<Document>().map_err(|e| {
+        let fault = crate::commands::acp::toml_fault(text, e.span(), e.message());
+        McpIssue::new(codes::INVALID_TOML).detail(fault)
+    })
 }
 
 fn legacy_servers(doc: &Document) -> Option<&dyn TableLike> {

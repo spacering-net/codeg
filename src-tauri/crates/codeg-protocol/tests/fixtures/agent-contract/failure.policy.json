@@ -1,0 +1,5 @@
+{
+  "class": "policy",
+  "message": "Session budget reached",
+  "native_code": "five_hour_line_reached"
+}

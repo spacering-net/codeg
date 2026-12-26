@@ -38,6 +38,7 @@
   "pair.body": "سيعرض الكمبيوتر هذا الجهاز بهذا الاسم، ويمكنك إزالته من هناك في أي وقت.",
   "pair.deviceName": "اسم الجهاز",
   "pair.submit": "اتصال",
+  "pair.openInApp": "الفتح في تطبيق Codeg",
   "connecting.title": "جارٍ الاتصال",
   "opening.title": "جارٍ فتح Codeg",
   "opening.loaded": "تم تحميل {size} من حاسوبك",

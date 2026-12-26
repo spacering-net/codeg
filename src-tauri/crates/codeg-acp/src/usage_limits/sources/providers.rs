@@ -10,6 +10,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+use crate::sources::credential_fingerprint;
 use crate::usage_limits::http;
 use crate::usage_limits::model::{
     BalanceUnit, UsageBalance, UsageFigures, UsageProblem, UsageSource, UsageWindow, WindowKind,
@@ -20,11 +21,11 @@ use super::{clamp_percent, digest, number, report_id, title_case, Attempt, Failu
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
+/// One report for one key at one service, whichever source or model provider
+/// holds it. The id is a digest; the key can't be read from it.
 pub fn provider_report_id(target: &ProviderTarget) -> String {
-    report_id(
-        target.source.as_str(),
-        &format!("provider:{}:{}", target.provider_id, target.host),
-    )
+    let key = credential_fingerprint(&target.api_key);
+    report_id(target.source.as_str(), &format!("key:{key}:{}", target.host))
 }
 
 pub fn fingerprint(target: &ProviderTarget) -> String {

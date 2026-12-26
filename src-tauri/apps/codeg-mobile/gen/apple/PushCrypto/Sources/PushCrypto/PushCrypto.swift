@@ -113,8 +113,8 @@ public enum Aes128Gcm {
 }
 
 /// What a push says: `{v:1, hostId?, kind, conversationId?, title?, agent?,
-/// at}`. `title` and `agent` are left out when the person chose to hide
-/// the content.
+/// reason?, source?, at}`. `title`, `agent` and `source` are left out when
+/// the person chose to hide the content.
 public struct PushPayload: Equatable {
   public enum Kind: String, CaseIterable {
     case turnComplete = "turn_complete"
@@ -129,6 +129,11 @@ public struct PushPayload: Equatable {
   public let conversationId: Int64?
   public let title: String?
   public let agent: String?
+  /// Set when the question is what a stopped conversation goes on with: why
+  /// what it ran on can't be used.
+  public let reason: String?
+  /// The name of what it ran on.
+  public let source: String?
 
   /// Nil for anything else: another version, a field of the wrong shape.
   public static func parse(_ data: Data) -> PushPayload? {
@@ -152,17 +157,20 @@ public struct PushPayload: Equatable {
       return trimmed.isEmpty ? nil : trimmed
     }
     return PushPayload(
-      kind: kind, conversationId: conversationId, title: text("title"), agent: text("agent"))
+      kind: kind, conversationId: conversationId, title: text("title"), agent: text("agent"),
+      reason: text("reason"), source: text("source"))
   }
 
-  /// The localized text's key (`Localizable.xcstrings`), and the agent's
-  /// name to put in it (`%@`) when the key takes one.
-  public var textKey: (key: String, agent: String?) {
+  /// The localized text's key (`Localizable.xcstrings`), and the name to put
+  /// in it (`%@`) when the key takes one.
+  public var textKey: (key: String, name: String?) {
     let base: String
     switch kind {
     case .turnComplete: base = "PUSH_TURN_COMPLETE"
     case .permissionRequest: base = "PUSH_PERMISSION_REQUEST"
-    case .questionRequest: base = "PUSH_QUESTION_REQUEST"
+    case .questionRequest:
+      if let reason = reason { return stopKey(reason) }
+      base = "PUSH_QUESTION_REQUEST"
     case .error: base = "PUSH_ERROR"
     case .test: return ("PUSH_TEST", nil)
     }
@@ -170,6 +178,17 @@ public struct PushPayload: Equatable {
       return (base, agent)
     }
     return (base + "_GENERIC", nil)
+  }
+
+  private func stopKey(_ reason: String) -> (key: String, name: String?) {
+    guard let source = source else { return ("PUSH_STOP_GENERIC", nil) }
+    switch reason {
+    case "usage_limit": return ("PUSH_STOP_LIMIT", source)
+    case "no_balance": return ("PUSH_STOP_BALANCE", source)
+    case "signed_out": return ("PUSH_STOP_SIGN_IN", source)
+    // One newer than this app too.
+    default: return ("PUSH_STOP_UNUSABLE", source)
+    }
   }
 }
 

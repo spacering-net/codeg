@@ -1,0 +1,5 @@
+{
+  "class": "transport",
+  "message": "stream disconnected before completion",
+  "retryable": true
+}

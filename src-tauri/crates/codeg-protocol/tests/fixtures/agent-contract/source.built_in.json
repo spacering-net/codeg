@@ -1,0 +1,7 @@
+{
+  "id": "open_code@openrouter",
+  "source_type": "built_in",
+  "enabled": true,
+  "auto_use": true,
+  "native_provider": "openrouter"
+}

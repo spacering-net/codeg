@@ -83,6 +83,7 @@ function compose() {
   const request = {
     uiLocale: "en",
     hints: ["codeg"],
+    folderPath: "/work/codeg",
     context: vi.fn(() => ({ before: "before", after: "after" })),
     deliver: vi.fn<DictationRequest["deliver"]>(async (text) => {
       delivered.push(text)
@@ -450,10 +451,10 @@ describe("polishing", () => {
     const answer = deferred<VoiceTranscript>()
     h.backend.recognize = () => answer.promise
     const { slot, delivered, phase } = await recording()
-    expect(h.backend.polishesPrepared).toBe(0)
+    expect(h.backend.polishesPrepared).toEqual([])
     slot.finish()
     await pass()
-    expect(h.backend.polishesPrepared).toBe(1)
+    expect(h.backend.polishesPrepared).toEqual(["/work/codeg"])
     expect(phase()).toBe("transcribing")
     answer.resolve({ text: "hello world", language: "en" })
     await pass()

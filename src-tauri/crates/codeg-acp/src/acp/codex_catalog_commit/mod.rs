@@ -1,4 +1,5 @@
-//! The one place codeg writes codex's files.
+//! The one place codeg writes codex's files, and builds the model lists codex
+//! runs with.
 //!
 //! config.toml, auth.json, the generated catalog (`codeg-model-catalog.json`),
 //! the intent sidecar (`…source.json`), its provenance (`…meta.json`) and the
@@ -9,27 +10,35 @@
 //!   provider list, building the catalog, asking codex to load it. Its result
 //!   carries the [`Basis`] it was built on.
 //! - [`LockedHome::commit`], under the two-layer lock ([`lock`]), checks that
-//!   basis against what is on disk (and, for a user's save, in the database)
-//!   right now — a refresh that finished after the user re-bound, or after
-//!   another codeg published a newer list, is dropped instead of written —
-//!   recomputes the keys codeg manages, and publishes everything as one
-//!   change ([`txn`]).
+//!   basis against what is on disk right now — a refresh that finished after
+//!   the user changed the settings, or after another codeg published a newer
+//!   list, is dropped instead of written — recomputes the keys codeg manages,
+//!   and publishes everything as one change ([`txn`]).
 //!
-//! **Managed keys.** Whenever codeg publishes a static catalog, root
-//! `model_catalog_json` points at it and root `model` is its default; a save
-//! that edits either by hand is refused with a pointer to the control that
-//! owns it. Otherwise a `model_catalog_json` of the user's own is theirs and
-//! left alone. codeg never writes `model_catalog_url` or the
-//! `api_key_model_discovery` feature: with either, any trouble at the URL
+//! **Two places.** The list of the CLI's own settings lives in `CODEX_HOME`,
+//! where config.toml names it. Any other source has a folder of its own under
+//! codeg's data directory (`acp::codex_source_catalog`) with the catalog, its
+//! provenance and its upstream: its launches name the file themselves, so
+//! nothing of it goes into `CODEX_HOME`. Its settings are in the database.
+//! Both are built the same way; [`commit_source`] publishes into the folder.
+//!
+//! **Managed keys.** Whenever codeg publishes a static catalog in a
+//! `CODEX_HOME`, root `model_catalog_json` points at it and root `model` is
+//! its default; a save that edits either by hand is refused with a pointer to
+//! the control that owns it. Otherwise a `model_catalog_json` of the user's
+//! own is theirs and left alone. codeg never writes `model_catalog_url` or
+//! the `api_key_model_discovery` feature: with either, any trouble at the URL
 //! leaves codex with no models.
 //!
-//! **Who decides the intent.** A user's save takes it from the database when
-//! a provider is bound, from what the panel sent otherwise. Background
-//! refreshes, the pre-launch check and the post-install refresh read only
-//! what is already published (sidecar, config.toml, auth.json, provenance,
-//! upstream) and never change intent, binding or key — so several codeg
-//! processes, each with a database of its own, sharing one `CODEX_HOME`
-//! refresh the same published config instead of writing each other's.
+//! **Who decides the intent.** In a `CODEX_HOME`, a user's save takes it from
+//! what the panel sent, or keeps the published one. Background refreshes, the
+//! pre-launch check and the post-install refresh read only what is already
+//! published (sidecar, config.toml, auth.json, provenance, upstream) and never
+//! change intent, address or key — so several codeg processes, each with a
+//! database of its own, sharing one `CODEX_HOME` refresh the same published
+//! config instead of writing each other's. The one thing they take out is a
+//! list address given for a provider that has moved since
+//! ([`Published::settings_for`]).
 //!
 //! **MCP servers.** The `[mcp_servers]` tables of config.toml are the MCP
 //! engine's to edit, and it does so through here as well: [`mcp_servers`] is
@@ -39,9 +48,15 @@
 //! **Plugins.** The Harness plugin adapter switches Codeg's plugins on and
 //! off and takes away their hooks' trust when they go: [`plugin_tables`],
 //! the same kind of commit for those entries alone.
+//!
+//! **The provider.** [`write_own_provider`] sets the provider Codex runs on in
+//! a terminal: the same kind of commit for that provider's entry and root
+//! `model_provider`. `sources::terminal` goes further on the user's word: the
+//! model, and back to the login.
 
 pub mod lock;
 pub mod mcp_servers;
+pub mod own_provider;
 pub mod plugin_tables;
 pub mod txn;
 
@@ -58,9 +73,15 @@ use crate::acp::codex_endpoint_catalog::{
 };
 use crate::acp::codex_model_catalog::{self as catalog, CatalogFormat, CodexModelConfig};
 use crate::acp::codex_runtime::{self, CodexRuntime, JudgeError, ValidatedRuntime};
+use crate::acp::provider_models::parse_http_url;
+use crate::acp::types::CodexSandboxStructuredConfig;
 
 pub use lock::{CodexHomeGuard, LockError, LOCK_WAIT};
 pub use mcp_servers::{lock_home_blocking, McpCommitError, McpConfigChange};
+pub use own_provider::{write_own_provider, OwnProvider};
+pub(crate) use own_provider::{
+    with_login, with_model, with_provider, without_list, write_own_config,
+};
 pub use plugin_tables::PluginCommitError;
 pub use txn::{Repair, Target, TxnError};
 
@@ -68,17 +89,9 @@ pub const META_REL: &str = "codeg-model-catalog.meta.json";
 pub const UPSTREAM_REL: &str = "codeg-model-catalog.upstream.json";
 pub const CONFIG_REL: &str = "config.toml";
 pub const AUTH_REL: &str = "auth.json";
-/// The only provider codeg configures.
+/// The provider entry of config.toml codeg's panel configures, and the only one
+/// it asks for a list.
 pub const CODEG_PROVIDER: &str = "codeg";
-/// The keys codeg itself writes into `[model_providers.codeg]`. A table with
-/// anything else in it holds something the user wrote.
-const CODEG_PROVIDER_KEYS: &[&str] = &[
-    "name",
-    "base_url",
-    "wire_api",
-    "supports_websockets",
-    "requires_openai_auth",
-];
 /// At most this many runtimes are remembered as having accepted a catalog.
 const MAX_VALIDATED: usize = 4;
 /// A cached fetch this young counts as fresh for a save — the dialog or the
@@ -134,39 +147,6 @@ impl From<TxnError> for EndpointError {
 
 // ─── Published state ────────────────────────────────────────────────────
 
-/// Where a published intent came from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Binding {
-    /// Edited in the Codex panel (API key mode).
-    Panel,
-    /// A model provider bound to Codex.
-    Provider(i32),
-    /// Published by a codeg that kept no provenance; corrected on the next
-    /// save.
-    Unknown,
-}
-
-impl Binding {
-    pub fn as_wire(&self) -> String {
-        match self {
-            Binding::Panel => "panel".into(),
-            Binding::Provider(id) => format!("provider:{id}"),
-            Binding::Unknown => "unknown".into(),
-        }
-    }
-
-    pub fn parse(raw: &str) -> Self {
-        match raw {
-            "panel" => Binding::Panel,
-            other => other
-                .strip_prefix("provider:")
-                .and_then(|id| id.parse().ok())
-                .map(Binding::Provider)
-                .unwrap_or(Binding::Unknown),
-        }
-    }
-}
-
 /// Provenance of what codeg published (`codeg-model-catalog.meta.json`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -174,7 +154,6 @@ pub struct CatalogMeta {
     #[serde(default)]
     pub version: u32,
     pub intent_hash: String,
-    pub binding: String,
     /// Hash of the published catalog file; `None` when none is published.
     #[serde(default)]
     pub snapshot_id: Option<String>,
@@ -232,13 +211,13 @@ pub struct CatalogMeta {
     /// A refresh answered in the other shape; not published until re-picked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_format: Option<CatalogFormat>,
+    /// In a `CODEX_HOME`: where codeg's provider was ([`origin_of`]) when this
+    /// was published, which a list address in the settings was given for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_origin: Option<String>,
 }
 
 impl CatalogMeta {
-    pub fn binding(&self) -> Binding {
-        Binding::parse(&self.binding)
-    }
-
     pub fn validated_versions(&self) -> Vec<&str> {
         self.validated_by
             .iter()
@@ -246,12 +225,15 @@ impl CatalogMeta {
             .collect()
     }
 
+    /// Whether this runtime loaded the published catalog. A check made by the
+    /// codex inside codex-acp doesn't count, even of the same version: the
+    /// next check records the codex that runs now.
     pub fn is_validated_by(&self, runtime: &CodexRuntime) -> bool {
         runtime.confirmed
             && self
                 .validated_by
                 .iter()
-                .any(|v| v.version == runtime.version)
+                .any(|v| v.version == runtime.version && !v.is_adapters())
     }
 
     /// Whether the published catalog was built from this runtime's official
@@ -262,10 +244,13 @@ impl CatalogMeta {
     }
 }
 
-/// Everything already published under `CODEX_HOME`.
+/// Everything already published in one place: a `CODEX_HOME`
+/// ([`Published::read`]) or a source's folder ([`Published::read_source`]).
 #[derive(Debug, Clone, Default)]
 pub struct Published {
     pub home: PathBuf,
+    /// A source's folder: no config.toml names its catalog, the launches do.
+    of_source: bool,
     pub config_toml: Option<String>,
     pub auth_json: Option<String>,
     pub sidecar: Option<String>,
@@ -288,18 +273,29 @@ fn read_text(path: &Path) -> Result<Option<String>, CatalogError> {
 
 impl Published {
     pub fn read(home: &Path) -> Result<Self, CatalogError> {
-        let meta = read_opt(&home.join(META_REL))?
-            .and_then(|b| serde_json::from_slice::<CatalogMeta>(&b).ok());
-        let upstream = read_opt(&home.join(UPSTREAM_REL))?
-            .and_then(|b| serde_json::from_slice::<EndpointSnapshot>(&b).ok());
         Ok(Self {
-            home: home.to_path_buf(),
+            of_source: false,
             config_toml: read_text(&home.join(CONFIG_REL))?,
             auth_json: read_text(&home.join(AUTH_REL))?,
             sidecar: read_text(&home.join(catalog::SOURCE_REL))?,
+            ..Self::read_source(home)?
+        })
+    }
+
+    /// The list in a source's folder: the catalog, its provenance, the
+    /// provider list behind it.
+    pub fn read_source(dir: &Path) -> Result<Self, CatalogError> {
+        let meta = read_opt(&dir.join(META_REL))?
+            .and_then(|b| serde_json::from_slice::<CatalogMeta>(&b).ok());
+        let upstream = read_opt(&dir.join(UPSTREAM_REL))?
+            .and_then(|b| serde_json::from_slice::<EndpointSnapshot>(&b).ok());
+        Ok(Self {
+            home: dir.to_path_buf(),
+            of_source: true,
             meta,
             upstream,
-            catalog: read_opt(&home.join(catalog::CATALOG_REL))?,
+            catalog: read_opt(&dir.join(catalog::CATALOG_REL))?,
+            ..Self::default()
         })
     }
 
@@ -314,7 +310,7 @@ impl Published {
             .map(|m| sha256_hex(&serde_json::to_vec(m).unwrap_or_default()))
     }
 
-    /// Whether codeg's catalog file is published and config.toml points at it.
+    /// Whether codeg's catalog file is published and codex is pointed at it.
     pub fn publishes_catalog(&self) -> bool {
         self.catalog.is_some() && self.references_codeg_catalog()
     }
@@ -326,12 +322,35 @@ impl Published {
             .map(|raw| catalog::parse_model_config(Some(raw)))
     }
 
-    /// Whether config.toml's `model_catalog_json` points at codeg's file.
+    /// Whether codex is pointed at codeg's file: by config.toml's
+    /// `model_catalog_json`, or by a source's launches, which name the file
+    /// its provenance describes.
     pub fn references_codeg_catalog(&self) -> bool {
+        if self.of_source {
+            return self.meta.as_ref().is_some_and(|m| m.snapshot_id.is_some());
+        }
         self.config_toml
             .as_deref()
             .and_then(|t| root_str_of(t, "model_catalog_json"))
             .is_some_and(|v| is_codeg_catalog_ref(&v, &self.home))
+    }
+
+    /// The published settings, for a config.toml that reads `toml_text`: once
+    /// the provider in it is at another host than it was, or goes by another
+    /// scheme, they have no list address of their own. It may be another
+    /// service then, whose key is not for that address.
+    pub fn settings_for(&self, toml_text: &str) -> Option<String> {
+        let raw = self.sidecar.as_deref()?;
+        let was = self.meta.as_ref().and_then(|m| m.provider_origin.as_ref());
+        let moved = was.is_some() && was != provider_origin(toml_text).as_ref();
+        let kept = if moved { without_list_url(raw) } else { None };
+        Some(kept.unwrap_or_else(|| raw.to_string()))
+    }
+
+    /// What a `CODEX_HOME` asks for, by what is published in it alone.
+    pub fn ask(&self) -> Result<Ask, CatalogError> {
+        let toml_text = self.config_text();
+        ask_of(self.settings_for(toml_text).as_deref(), toml_text, self.auth_text())
     }
 
     pub fn config_text(&self) -> &str {
@@ -412,8 +431,13 @@ fn lexical(path: &Path) -> PathBuf {
 // ─── config.toml / auth.json ────────────────────────────────────────────
 
 fn parse_doc(text: &str) -> Result<toml_edit::Document, CatalogError> {
-    text.parse::<toml_edit::Document>()
-        .map_err(|e| err("invalid_config", format!("invalid codex config.toml: {e}")))
+    text.parse::<toml_edit::Document>().map_err(|e| {
+        let fault = crate::commands::acp::toml_fault(text, e.span(), e.message());
+        err(
+            "invalid_config",
+            format!("invalid codex config.toml: {fault}"),
+        )
+    })
 }
 
 fn root_str_of(text: &str, key: &str) -> Option<String> {
@@ -443,7 +467,7 @@ fn set_root(doc: &mut toml_edit::Document, key: &str, value: Option<&str>) {
 
 /// Remove a root key without losing the comment lines above it — often the
 /// file's own header. They move to whatever is now written first after it:
-/// the next root value, else the first table header.
+/// the next root value, else the first table header, else the file's end.
 fn remove_root(doc: &mut toml_edit::Document, key: &str) {
     let root = doc.as_table_mut();
     let comment = root
@@ -481,7 +505,10 @@ fn remove_root(doc: &mut toml_edit::Document, key: &str) {
     }
     if let Some(first) = first_header_position(root) {
         with_header_at(root, first, &mut |t| prepend(t.decor_mut()));
+        return;
     }
+    let rest = doc.trailing().as_str().unwrap_or("").to_string();
+    doc.set_trailing(format!("{comment}{rest}"));
 }
 
 fn sub_tables(item: &toml_edit::Item) -> Vec<&toml_edit::Table> {
@@ -573,6 +600,26 @@ pub fn codeg_provider_parts(toml_text: &str) -> Option<ProviderParts> {
     })
 }
 
+/// Where a service is, by the address of its API: scheme, host and port.
+/// `None` for anything but http(s).
+pub fn origin_of(base_url: &str) -> Option<String> {
+    let url = parse_http_url(base_url).ok()?;
+    Some(url.origin().ascii_serialization())
+}
+
+/// Where codeg's provider is, when codex runs on it.
+fn provider_origin(toml_text: &str) -> Option<String> {
+    origin_of(&codeg_provider_parts(toml_text)?.base_url)
+}
+
+/// Model list settings without the list address they name; `None` when they
+/// name none, as those that are a model's id only.
+pub fn without_list_url(raw: &str) -> Option<String> {
+    let mut settings: Value = serde_json::from_str(raw).ok()?;
+    settings.get_mut("catalog")?.as_object_mut()?.remove("url")?;
+    Some(settings.to_string())
+}
+
 /// Whether the active provider table carries a hand-written
 /// `model_catalog_url` (shown as a hint: it does nothing while codeg
 /// publishes a catalog file, and makes codex fetch it itself otherwise).
@@ -600,234 +647,137 @@ pub fn auth_api_key(auth_text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The provider request an intent publishes under, derived from the config
-/// about to be published. `None` without a provider source.
-pub fn request_for(
-    intent: &CodexModelConfig,
+/// The key codex sends codeg's provider: the entry's own token, else
+/// auth.json's.
+pub fn codeg_provider_key(toml_text: &str, auth_text: &str) -> Option<String> {
+    let token = toml_text.parse::<toml::Table>().ok().and_then(|value| {
+        value
+            .get("model_providers")?
+            .get(CODEG_PROVIDER)?
+            .get("experimental_bearer_token")?
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    });
+    token.or_else(|| auth_api_key(auth_text))
+}
+
+/// What a list is asked for: the model list settings (the intent) and, when
+/// they take the list from a provider, the request for it.
+#[derive(Debug, Clone, Default)]
+pub struct Ask {
+    /// The settings, verbatim (what goes into the sidecar); `None` without
+    /// any.
+    pub intent_raw: Option<String>,
+    pub request: Option<EndpointRequest>,
+    /// The settings take the list from a provider, but codex runs on one that
+    /// is not codeg's to ask: `intent_raw` is what is left without it.
+    pub source_dropped: bool,
+}
+
+impl Ask {
+    pub fn intent(&self) -> CodexModelConfig {
+        catalog::parse_model_config(self.intent_raw.as_deref())
+    }
+
+    fn intent_hash(&self) -> Option<String> {
+        self.intent_raw.as_ref().map(|_| intent_hash(&self.intent()))
+    }
+
+    /// Whether the list `meta` records was made for exactly this.
+    pub fn made(&self, meta: &CatalogMeta) -> bool {
+        self.intent_hash().as_deref() == Some(meta.intent_hash.as_str())
+            && self.request.as_ref().map(EndpointRequest::fingerprint) == meta.request_fingerprint
+    }
+}
+
+/// What a `CODEX_HOME` asks for with the settings `intent_raw`, given its
+/// config.toml and auth.json.
+pub fn ask_of(
+    intent_raw: Option<&str>,
     toml_text: &str,
     auth_text: &str,
-) -> Result<Option<EndpointRequest>, CatalogError> {
-    let Some(source) = intent.catalog.as_ref() else {
-        return Ok(None);
+) -> Result<Ask, CatalogError> {
+    let Some(raw) = intent_raw.filter(|raw| !raw.trim().is_empty()) else {
+        return Ok(Ask::default());
     };
-    let parts = codeg_provider_parts(toml_text).ok_or_else(|| {
-        err(
-            "provider_not_codeg",
-            "the model list can only come from the provider codeg configures",
-        )
-    })?;
-    let key = auth_api_key(auth_text).unwrap_or_default();
-    EndpointRequest::new(
+    let mut intent = catalog::parse_model_config(Some(raw));
+    let Some(source) = intent.catalog.take() else {
+        return Ok(Ask {
+            intent_raw: Some(raw.to_string()),
+            ..Ask::default()
+        });
+    };
+    // A provider list needs codeg's provider; under any other the intent
+    // keeps its customs and loses the source.
+    let Some(parts) = codeg_provider_parts(toml_text) else {
+        let raw = serde_json::to_string(&intent).map_err(|e| io_err("serialize intent", e))?;
+        return Ok(Ask {
+            intent_raw: Some(raw),
+            request: None,
+            source_dropped: true,
+        });
+    };
+    let key = codeg_provider_key(toml_text, auth_text).unwrap_or_default();
+    let request = EndpointRequest::new(
         &parts.base_url,
         source.url.as_deref(),
         &parts.query_params,
         &parts.headers,
         &key,
-    )
-    .map(Some)
+    )?;
+    Ok(Ask {
+        intent_raw: Some(raw.to_string()),
+        request: Some(request),
+        source_dropped: false,
+    })
 }
 
-/// A structured change to config.toml, applied on top of its base.
-#[derive(Debug, Clone)]
-pub enum TomlEdit {
-    /// codeg's own provider, pointed at a bound provider's endpoint.
-    ProviderEndpoint { base_url: String },
-    /// The Codex panel's sandbox / approval controls.
-    Sandbox(crate::acp::types::CodexSandboxStructuredConfig),
-}
-
-/// How the auth.json about to be published is made.
-#[derive(Debug, Clone)]
-pub enum AuthInput {
-    /// Leave it as it is on disk.
-    Keep,
-    /// The panel's whole text.
-    Text(String),
-    /// Disk (or `base`, when given) with `OPENAI_API_KEY` set — a bound
-    /// provider's key. An empty key leaves the field as it is.
-    SetKey { base: Option<String>, key: String },
-}
-
-/// How the config.toml about to be published is made, before the managed
-/// keys are applied.
-#[derive(Debug, Clone)]
-pub struct TomlInput {
-    /// The whole text the user submitted (raw editor / panel draft); `None`
-    /// starts from disk.
-    pub base: Option<String>,
+/// What a user's save makes of config.toml and auth.json, before the managed
+/// keys. The default leaves both as they are on disk.
+#[derive(Debug, Clone, Default)]
+pub struct FileEdits {
+    /// The whole config.toml as submitted (raw editor, panel draft).
+    pub toml: Option<String>,
     /// The text the submitted draft was loaded from, to tell the user's own
     /// edits of a managed key from the disk changing underneath.
-    pub baseline: Option<String>,
-    pub edits: Vec<TomlEdit>,
+    pub toml_baseline: Option<String>,
+    /// The panel's sandbox / approval controls, on top of the text.
+    pub sandbox: Option<CodexSandboxStructuredConfig>,
+    /// The whole auth.json as submitted; a blank one changes nothing.
+    pub auth: Option<String>,
 }
 
-impl TomlInput {
-    pub fn disk() -> Self {
-        Self {
-            base: None,
-            baseline: None,
-            edits: Vec::new(),
-        }
+impl FileEdits {
+    fn submitted_auth(&self) -> Option<&str> {
+        self.auth.as_deref().filter(|text| !text.trim().is_empty())
     }
-}
 
-/// Provider ids codex builds in. A `[model_providers.<id>]` table does not
-/// configure one of them (the Bedrock ids and, from codex 0.165, Google Cloud
-/// Vertex AI's `gcp` even reject most fields), so a bound provider never lands
-/// there.
-const BUILT_IN_PROVIDERS: &[&str] = &[
-    "openai",
-    "amazon-bedrock",
-    "amazon-bedrock-runtime",
-    "gcp",
-    "ollama",
-    "lmstudio",
-];
-
-fn apply_provider_endpoint(
-    doc: &mut toml_edit::Document,
-    base_url: &str,
-) -> Result<(), CatalogError> {
-    // The active provider gets the endpoint — codeg's own unless the user
-    // named one of theirs. Only codeg's table gets codeg's keys.
-    let active = doc_root_str(doc, "model_provider")
-        .filter(|p| !BUILT_IN_PROVIDERS.contains(&p.as_str()))
-        .unwrap_or_else(|| CODEG_PROVIDER.to_string());
-    doc["model_provider"] = toml_edit::value(active.as_str());
-    remove_root(doc, "api_base_url");
-    let providers = &mut doc["model_providers"];
-    if providers.is_none() {
-        let mut t = toml_edit::Table::new();
-        t.set_implicit(true);
-        *providers = toml_edit::Item::Table(t);
-    }
-    let Some(providers) = providers.as_table_like_mut() else {
-        return Err(err("invalid_config", "model_providers is not a table"));
-    };
-    if providers.get(&active).is_none() {
-        providers.insert(&active, toml_edit::Item::Table(toml_edit::Table::new()));
-    }
-    let Some(table) = providers
-        .get_mut(&active)
-        .and_then(|i| i.as_table_like_mut())
-    else {
-        return Err(err(
-            "invalid_config",
-            format!("model_providers.{active} is not a table"),
-        ));
-    };
-    if base_url.trim().is_empty() {
-        table.remove("base_url");
-    } else {
-        table.insert("base_url", toml_edit::value(base_url));
-    }
-    if active != CODEG_PROVIDER {
-        return Ok(());
-    }
-    table.insert("name", toml_edit::value(CODEG_PROVIDER));
-    table.insert("wire_api", toml_edit::value("responses"));
-    let actor_auth = table
-        .get("http_headers")
-        .and_then(|h| h.as_table_like())
-        .is_some_and(|h| {
-            h.iter().any(|(name, v)| {
-                name.eq_ignore_ascii_case("x-openai-actor-authorization")
-                    && v.as_str().is_some_and(|s| !s.trim().is_empty())
-            })
-        });
-    if table.get("requires_openai_auth").is_none() && !actor_auth {
-        table.insert("requires_openai_auth", toml_edit::value(true));
-    }
-    Ok(())
-}
-
-/// codeg's provider table when codex no longer uses it (a switch to the
-/// ChatGPT subscription drops root `model_provider`): removed when it holds
-/// only codeg's own keys, kept whole when it holds anything the user wrote —
-/// removing only codeg's keys would drop the required `name` and codex would
-/// refuse the entire config.
-fn prune_inactive_codeg_provider(doc: &mut toml_edit::Document) {
-    if doc_root_str(doc, "model_provider").as_deref() == Some(CODEG_PROVIDER) {
-        return;
-    }
-    let only_codeg_keys = doc
-        .get("model_providers")
-        .and_then(|p| p.as_table_like())
-        .and_then(|p| p.get(CODEG_PROVIDER))
-        .and_then(|t| t.as_table_like())
-        .is_some_and(|t| t.iter().all(|(k, _)| CODEG_PROVIDER_KEYS.contains(&k)));
-    if !only_codeg_keys {
-        return;
-    }
-    let mut now_empty = false;
-    if let Some(providers) = doc
-        .get_mut("model_providers")
-        .and_then(|p| p.as_table_like_mut())
-    {
-        providers.remove(CODEG_PROVIDER);
-        now_empty = providers.is_empty();
-    }
-    if now_empty {
-        remove_root(doc, "model_providers");
-    }
-}
-
-/// config.toml as the user's input and the structured edits make it, before
-/// the managed keys.
-pub fn compose_toml(input: &TomlInput, disk: &str) -> Result<String, CatalogError> {
-    let mut text = input.base.clone().unwrap_or_else(|| disk.to_string());
-    for edit in &input.edits {
-        if let TomlEdit::Sandbox(sandbox) = edit {
+    /// config.toml as the save makes it, over what is on disk.
+    pub fn config_toml(&self, disk: &str) -> Result<String, CatalogError> {
+        let mut text = self.toml.clone().unwrap_or_else(|| disk.to_string());
+        if let Some(sandbox) = &self.sandbox {
             text = crate::commands::acp::apply_codex_sandbox_config(&text, sandbox)
                 .map_err(|e| err("invalid_config", e.to_string()))?;
         }
+        Ok(parse_doc(&text)?.to_string())
     }
-    let mut doc = parse_doc(&text)?;
-    for edit in &input.edits {
-        if let TomlEdit::ProviderEndpoint { base_url } = edit {
-            apply_provider_endpoint(&mut doc, base_url)?;
-        }
-    }
-    if input.base.is_some() {
-        prune_inactive_codeg_provider(&mut doc);
-    }
-    Ok(doc.to_string())
-}
 
-pub fn compose_auth(input: &AuthInput, disk: &str) -> Result<String, CatalogError> {
-    match input {
-        AuthInput::Keep => Ok(disk.to_string()),
-        AuthInput::Text(text) if text.trim().is_empty() => Ok(disk.to_string()),
-        AuthInput::Text(text) => {
-            let parsed: Value = serde_json::from_str(text)
-                .map_err(|e| err("invalid_config", format!("invalid codex auth.json: {e}")))?;
-            if !parsed.is_object() {
-                return Err(err(
-                    "invalid_config",
-                    "invalid codex auth.json: root must be a JSON object",
-                ));
-            }
-            Ok(text.clone())
+    /// auth.json as the save makes it, over what is on disk.
+    pub fn auth_json(&self, disk: &str) -> Result<String, CatalogError> {
+        let Some(text) = self.submitted_auth() else {
+            return Ok(disk.to_string());
+        };
+        let parsed: Value = serde_json::from_str(text)
+            .map_err(|e| err("invalid_config", format!("invalid codex auth.json: {e}")))?;
+        if !parsed.is_object() {
+            return Err(err(
+                "invalid_config",
+                "invalid codex auth.json: root must be a JSON object",
+            ));
         }
-        AuthInput::SetKey { base, key } => {
-            let source = base.as_deref().unwrap_or(disk);
-            let mut value = serde_json::from_str::<Value>(source)
-                .ok()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| serde_json::json!({}));
-            if key.trim().is_empty() {
-                return Ok(if source.trim().is_empty() {
-                    String::new()
-                } else {
-                    source.to_string()
-                });
-            }
-            if value.get("OPENAI_API_KEY").and_then(Value::as_str) == Some(key.as_str()) {
-                return Ok(source.to_string());
-            }
-            value["OPENAI_API_KEY"] = Value::String(key.clone());
-            serde_json::to_string_pretty(&value).map_err(|e| io_err("serialize auth.json", e))
-        }
+        Ok(text.to_string())
     }
 }
 
@@ -967,6 +917,26 @@ pub fn build_plan(
     ))
 }
 
+/// Name codeg's catalog as codex's model list: relative to `CODEX_HOME`, so
+/// that a home reading this config.toml through a link finds the file next to
+/// the link. A reference that names it already, whatever way, stays.
+fn point_at_catalog(doc: &mut toml_edit::Document, home: &Path) {
+    if !names_codeg_catalog(doc, home) {
+        set_root(doc, "model_catalog_json", Some(catalog::CATALOG_REL));
+    }
+}
+
+/// Take codeg's reference out; one of the user's own stays.
+fn release_catalog(doc: &mut toml_edit::Document, home: &Path) {
+    if names_codeg_catalog(doc, home) {
+        remove_root(doc, "model_catalog_json");
+    }
+}
+
+fn names_codeg_catalog(doc: &toml_edit::Document, home: &Path) -> bool {
+    doc_root_str(doc, "model_catalog_json").is_some_and(|v| is_codeg_catalog_ref(&v, home))
+}
+
 /// What saving a draft would make of the keys codeg manages, for the page
 /// to show while the draft is edited.
 #[derive(Debug, Clone, Serialize)]
@@ -997,20 +967,16 @@ pub async fn plan_preview(
 ) -> Result<PlanPreview, CatalogError> {
     let home = published.home.as_path();
     let runtime = codex_runtime::current().await;
-    let mut intent = intent_raw
-        .filter(|raw| !raw.trim().is_empty())
-        .map(|raw| catalog::parse_model_config(Some(raw)))
-        .unwrap_or_default();
+    let ask = ask_of(intent_raw, toml_text, auth_text)?;
+    let intent = ask.intent();
     let mut warnings = Vec::new();
-    if intent.catalog.is_some() && codeg_provider_parts(toml_text).is_none() {
-        intent.catalog = None;
+    if ask.source_dropped {
         warnings.push("provider_source_dropped".to_string());
     }
     let officials = officials_for(&runtime).await;
-    let request = request_for(&intent, toml_text, auth_text)?;
     // The list a save without a fetch would build from: the published one
     // when it answers this request, else this request's latest cached one.
-    let upstream = request.as_ref().and_then(|request| {
+    let upstream = ask.request.as_ref().and_then(|request| {
         let want = intent.catalog.as_ref().and_then(|c| c.format);
         let format_ok = |s: &EndpointSnapshot| want.is_none_or(|f| s.format == f);
         published
@@ -1038,11 +1004,10 @@ pub async fn plan_preview(
         PlanKind::Release => (None, None),
     };
     if plan.manages_catalog() {
-        set_root(&mut doc, "model_catalog_json", Some(catalog::CATALOG_REL));
+        point_at_catalog(&mut doc, home);
         set_root(&mut doc, "model", default_model.as_deref());
-    } else if doc_root_str(&doc, "model_catalog_json").is_some_and(|v| is_codeg_catalog_ref(&v, home))
-    {
-        remove_root(&mut doc, "model_catalog_json");
+    } else {
+        release_catalog(&mut doc, home);
     }
     Ok(PlanPreview {
         final_toml: doc.to_string(),
@@ -1091,8 +1056,8 @@ pub async fn validate_group(
     previous: &[ValidatedRuntime],
 ) -> Result<Validation, CatalogError> {
     let mut out = Validation::default();
-    if let Some(js) = current.codex_js.as_deref() {
-        match codex_runtime::judge(js, bytes).await {
+    if let Some(program) = current.program.as_deref() {
+        match codex_runtime::judge(program, bytes).await {
             Ok(_) => {
                 if let Some(entry) = current.validated_entry() {
                     out.validated_by.push(entry);
@@ -1103,7 +1068,7 @@ pub async fn validate_group(
         }
     }
     for entry in previous {
-        let Some(entry) = entry.refreshed() else {
+        let Some(entry) = entry.refreshed().await else {
             continue;
         };
         if out.validated_by.iter().any(|v| v.version == entry.version)
@@ -1112,7 +1077,7 @@ pub async fn validate_group(
         {
             continue;
         }
-        match codex_runtime::judge(Path::new(&entry.codex_js), bytes).await {
+        match codex_runtime::judge(Path::new(&entry.program), bytes).await {
             Ok(_) => out.validated_by.push(entry),
             Err(JudgeError::NotInstalled) => {}
             Err(_) => out.conflict.push(entry),
@@ -1122,6 +1087,26 @@ pub async fn validate_group(
     Ok(out)
 }
 
+/// Who loads `built`: as recorded when it is what is published already and
+/// the current runtime loaded it, asked otherwise.
+async fn validation_of(
+    built: &Built,
+    runtime: &CodexRuntime,
+    published: &Published,
+) -> Result<Validation, CatalogError> {
+    let previous = published.meta.as_ref();
+    let unchanged = published.references_codeg_catalog()
+        && published.snapshot_id().as_deref() == Some(sha256_hex(&built.bytes).as_str());
+    if let Some(m) = previous.filter(|m| unchanged && m.is_validated_by(runtime)) {
+        return Ok(Validation {
+            validated_by: m.validated_by.clone(),
+            conflict: m.conflict.clone(),
+        });
+    }
+    let accepted = previous.map(|m| m.validated_by.as_slice()).unwrap_or_default();
+    validate_group(&built.bytes, runtime, accepted).await
+}
+
 /// Add the current runtime to a validation that already holds, newest first.
 fn merged_validation(
     previous: &[ValidatedRuntime],
@@ -1129,7 +1114,7 @@ fn merged_validation(
 ) -> Vec<ValidatedRuntime> {
     let mut out = vec![current.clone()];
     for v in previous {
-        if v.version != current.version && out.len() < MAX_VALIDATED {
+        if v.version != current.version && !v.is_adapters() && out.len() < MAX_VALIDATED {
             out.push(v.clone());
         }
     }
@@ -1144,14 +1129,12 @@ pub fn intent_hash(intent: &CodexModelConfig) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
-    /// A save, a bind, a provider edit or "Refresh now".
+    /// A save or "Refresh now".
     User,
     /// The scheduler.
     Background,
     /// The check before a Codex session starts.
     Prelaunch,
-    /// After codex-acp was installed or upgraded in codeg.
-    Install,
 }
 
 impl Origin {
@@ -1175,7 +1158,6 @@ pub enum FetchPolicy {
 /// any difference means the result is out of date.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Basis {
-    pub binding: Binding,
     pub intent_hash: Option<String>,
     pub request_fingerprint: Option<String>,
     pub client_version: String,
@@ -1198,7 +1180,8 @@ pub enum UpstreamAction {
 pub struct Prepared {
     pub origin: Origin,
     pub basis: Basis,
-    /// The sidecar to publish, verbatim; `None` deletes it.
+    /// The settings the list is of, verbatim; `None` when there are none, or
+    /// none that change anything. In a `CODEX_HOME`, the sidecar to publish.
     pub sidecar: Option<String>,
     pub plan: PlanKind,
     /// `None` deletes the provenance.
@@ -1227,16 +1210,13 @@ impl Prepared {
 /// Everything [`prepare`] works from.
 pub struct PrepareInput<'a> {
     pub origin: Origin,
-    pub binding: Binding,
-    /// The intent to publish, verbatim (what goes into the sidecar).
-    pub intent_raw: Option<String>,
-    /// config.toml and auth.json as this commit will publish them, bar the
-    /// managed keys — what the provider request derives from.
-    pub toml_text: &'a str,
-    pub auth_text: &'a str,
+    pub ask: &'a Ask,
     pub published: &'a Published,
     pub fetch: FetchPolicy,
     pub cache: &'a EndpointCache,
+    /// The home whose request counter and cached answers this list goes by:
+    /// its own `CODEX_HOME`, or the folder the sources share.
+    pub lists: &'a Path,
 }
 
 /// The current runtime's official catalog, or the best stand-in when it
@@ -1259,14 +1239,14 @@ fn same_request(meta: &CatalogMeta, request: &EndpointRequest) -> bool {
 
 /// Fetch with a fresh request number, store the result in the cache.
 async fn fetch_into_cache(
-    home: &Path,
+    lists: &Path,
     request: &EndpointRequest,
     runtime: &CodexRuntime,
     cache: &EndpointCache,
     previous: Option<&EndpointSnapshot>,
     selected: &[String],
 ) -> Result<EndpointSnapshot, CatalogError> {
-    let seq = lock::take_seq(home).await?;
+    let seq = lock::take_seq(lists).await?;
     let outcome = endpoint::fetch(request, &runtime.version).await?;
     let last_seen = previous
         .filter(|p| p.url == request.url())
@@ -1281,7 +1261,7 @@ async fn fetch_into_cache(
         &last_seen,
         selected,
     );
-    if let Err(e) = cache.store(home, &mut snapshot) {
+    if let Err(e) = cache.store(lists, &mut snapshot) {
         tracing::warn!(target: "codeg_lib::acp::codex_catalog_commit", "[codex-catalog] could not cache the provider list: {e}");
     }
     Ok(snapshot)
@@ -1295,31 +1275,18 @@ struct Candidate {
 }
 
 pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> {
-    let published = input.published;
-    let home = published.home.as_path();
+    let (ask, published, lists) = (input.ask, input.published, input.lists);
     let runtime = codex_runtime::current().await;
-    let mut sidecar = input.intent_raw.clone().filter(|s| !s.trim().is_empty());
-    let mut intent = sidecar
-        .as_deref()
-        .map(|raw| catalog::parse_model_config(Some(raw)))
-        .unwrap_or_default();
-    // What was asked for, before anything below adjusts it: the commit-time
-    // check compares the current intent against this.
-    let asked_hash = sidecar.as_ref().map(|_| intent_hash(&intent));
+    let intent = ask.intent();
+    let sidecar = ask.intent_raw.clone();
+    let hash = ask.intent_hash();
     let mut warnings = Vec::new();
-    // A provider list needs codeg's provider; under any other the intent
-    // keeps its customs and loses the source.
-    if intent.catalog.is_some() && codeg_provider_parts(input.toml_text).is_none() {
-        intent.catalog = None;
-        sidecar = Some(serde_json::to_string(&intent).map_err(|e| io_err("serialize intent", e))?);
+    if ask.source_dropped {
         warnings.push("provider_source_dropped".to_string());
     }
-    let hash = sidecar.as_ref().map(|_| intent_hash(&intent));
-    let request = request_for(&intent, input.toml_text, input.auth_text)?;
     let basis = Basis {
-        binding: input.binding.clone(),
-        intent_hash: asked_hash,
-        request_fingerprint: request.as_ref().map(EndpointRequest::fingerprint),
+        intent_hash: hash.clone(),
+        request_fingerprint: ask.request.as_ref().map(EndpointRequest::fingerprint),
         client_version: runtime.version.clone(),
         snapshot_id: published.snapshot_id(),
         meta_id: published.meta_id(),
@@ -1327,28 +1294,16 @@ pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> 
     let prev_meta = published.meta.as_ref();
     let officials = officials_for(&runtime).await;
 
-    let Some(request) = request else {
+    let Some(request) = ask.request.as_ref() else {
         // No provider source: a codex-catalog expansion, or nothing at all.
         let (plan, _) = build_plan(&intent, &officials, None)?;
-        return finish_without_source(
-            input.origin,
-            basis,
-            sidecar,
-            plan,
-            &intent,
-            &input.binding,
-            &runtime,
-            prev_meta,
-            published,
-            warnings,
-        )
-        .await;
+        return finish_without_source(&input, basis, plan, &runtime, warnings).await;
     };
 
     let source = intent.catalog.clone().unwrap_or_default();
     let wanted_format = source.format;
     let current_published = prev_meta.is_some_and(|m| {
-        same_request(m, &request)
+        same_request(m, request)
             && m.intent_hash == hash.clone().unwrap_or_default()
             && published.publishes_catalog()
     });
@@ -1356,14 +1311,14 @@ pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> 
     // 1. Fetch, if this commit should.
     let recent = input
         .cache
-        .exact(home, &request, &runtime.version, wanted_format)
+        .exact(lists, request, &runtime.version, wanted_format)
         .filter(|s| crate::acp::provider_models::clock::now() - s.fetched_at < RECENT_FETCH);
     let needs_fetch = match input.fetch {
         FetchPolicy::Never => false,
         FetchPolicy::Force => true,
         FetchPolicy::IfNeeded => {
             let up_to_date = prev_meta.is_some_and(|m| {
-                same_request(m, &request)
+                same_request(m, request)
                     && m.client_version.as_deref() == Some(runtime.version.as_str())
                     && !m.stale
                     && m.degraded.is_none()
@@ -1376,8 +1331,8 @@ pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> 
     let mut fresh: Option<EndpointSnapshot> = None;
     if needs_fetch {
         match fetch_into_cache(
-            home,
-            &request,
+            lists,
+            request,
             &runtime,
             input.cache,
             published.upstream.as_ref(),
@@ -1466,14 +1421,23 @@ pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> 
 
     // 3. No new list: keep the current publication when it still answers
     //    this request and intent and this runtime loads it — a passing
-    //    outage must not swap a newer publication for a fallback.
-    if fresh.is_none() && current_published {
+    //    outage must not swap a newer publication for a fallback. A
+    //    stand-in goes as soon as an answer of its endpoint is cached (the
+    //    page or another source asked).
+    let format_ok = |s: &EndpointSnapshot| wanted_format.is_none_or(|f| s.format == f);
+    let outdated_stand_in = prev_meta.is_some_and(|m| m.degraded.is_some())
+        && input
+            .cache
+            .for_url(lists, request.url())
+            .iter()
+            .any(format_ok);
+    if fresh.is_none() && current_published && !outdated_stand_in {
         let meta = prev_meta.cloned().unwrap_or_default();
         let loads = if meta.is_validated_by(&runtime) {
             true
         } else {
-            match (&published.catalog, runtime.codex_js.as_deref()) {
-                (Some(bytes), Some(js)) => codex_runtime::judge(js, bytes).await.is_ok(),
+            match (&published.catalog, runtime.program.as_deref()) {
+                (Some(bytes), Some(program)) => codex_runtime::judge(program, bytes).await.is_ok(),
                 _ => false,
             }
         };
@@ -1516,7 +1480,6 @@ pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> 
         });
     }
     let fp = request.fingerprint();
-    let format_ok = |s: &EndpointSnapshot| wanted_format.is_none_or(|f| s.format == f);
     let mut same: Vec<EndpointSnapshot> = Vec::new();
     let mut other: Vec<EndpointSnapshot> = Vec::new();
     if let (Some(up), Some(m)) = (&published.upstream, prev_meta) {
@@ -1526,14 +1489,14 @@ pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> 
             if let Some(seq) = m.request_seq {
                 up.request_seq = up.request_seq.max(seq);
             }
-            if same_request(m, &request) {
+            if same_request(m, request) {
                 same.push(up);
             } else {
                 other.push(up);
             }
         }
     }
-    for s in input.cache.for_url(home, request.url()) {
+    for s in input.cache.for_url(lists, request.url()) {
         if !format_ok(&s) {
             continue;
         }
@@ -1560,9 +1523,6 @@ pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> 
         });
     }
 
-    let previous_validation = prev_meta
-        .map(|m| m.validated_by.clone())
-        .unwrap_or_default();
     let mut last_error = None;
     for c in candidates {
         let (plan, _) = match build_plan(&intent, &officials, Some(&c.snapshot)) {
@@ -1575,7 +1535,7 @@ pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> 
         let PlanKind::Static(built) = &plan else {
             continue;
         };
-        let validation = match validate_group(&built.bytes, &runtime, &previous_validation).await {
+        let validation = match validation_of(built, &runtime, published).await {
             Ok(v) => v,
             Err(e) => {
                 last_error = Some(e);
@@ -1584,7 +1544,6 @@ pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> 
         };
         let mut meta = static_meta(
             hash.clone().unwrap_or_default(),
-            &input.binding,
             built,
             &validation,
             &runtime,
@@ -1597,7 +1556,7 @@ pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> 
             c.snapshot.diff.clone()
         } else {
             prev_meta
-                .filter(|m| same_request(m, &request))
+                .filter(|m| same_request(m, request))
                 .map(|m| m.diff.clone())
                 .unwrap_or_default()
         };
@@ -1639,19 +1598,7 @@ pub async fn prepare(input: PrepareInput<'_>) -> Result<Prepared, CatalogError> 
         }
     }
     warnings.push("degraded".into());
-    let mut prepared = finish_without_source(
-        input.origin,
-        basis,
-        sidecar,
-        plan,
-        &intent,
-        &input.binding,
-        &runtime,
-        prev_meta,
-        published,
-        warnings,
-    )
-    .await?;
+    let mut prepared = finish_without_source(&input, basis, plan, &runtime, warnings).await?;
     if let Some(meta) = prepared.meta.as_mut() {
         meta.degraded = Some(degraded.unwrap_or("no_provider_list").to_string());
         meta.url = Some(request.url().to_string());
@@ -1684,7 +1631,6 @@ fn record_request(meta: &mut CatalogMeta, s: &EndpointSnapshot) {
 
 fn static_meta(
     intent_hash: String,
-    binding: &Binding,
     built: &Built,
     validation: &Validation,
     runtime: &CodexRuntime,
@@ -1692,7 +1638,6 @@ fn static_meta(
     CatalogMeta {
         version: 1,
         intent_hash,
-        binding: binding.as_wire(),
         snapshot_id: Some(sha256_hex(&built.bytes)),
         validated_by: validation.validated_by.clone(),
         conflict: validation.conflict.clone(),
@@ -1705,55 +1650,35 @@ fn static_meta(
 
 /// The meta, upstream and plan for an intent with no provider list to
 /// publish (a codex-catalog expansion, a release, or a stand-in).
-#[allow(clippy::too_many_arguments)]
 async fn finish_without_source(
-    origin: Origin,
+    input: &PrepareInput<'_>,
     basis: Basis,
-    sidecar: Option<String>,
     plan: PlanKind,
-    intent: &CodexModelConfig,
-    binding: &Binding,
     runtime: &CodexRuntime,
-    prev_meta: Option<&CatalogMeta>,
-    published: &Published,
     warnings: Vec<String>,
 ) -> Result<Prepared, CatalogError> {
+    let (origin, published) = (input.origin, input.published);
+    let intent = input.ask.intent();
+    let sidecar = input.ask.intent_raw.clone();
     // Only a provider source outlives a release: the user's choice of source
     // stands while no list is available.
-    let keeps_intent = sidecar.is_some() && intent.catalog.is_some();
-    let upstream_action = if intent.catalog.is_some() {
-        UpstreamAction::Keep
-    } else if published.upstream.is_some() {
+    let keeps_source = intent.catalog.is_some();
+    let upstream = if !keeps_source && published.upstream.is_some() {
         UpstreamAction::Delete
     } else {
         UpstreamAction::Keep
     };
     match plan {
         PlanKind::Static(built) => {
-            // Unchanged content and a runtime that already loaded it: only the
-            // provenance may need to say so.
-            let same = published.snapshot_id().as_deref()
-                == Some(sha256_hex(&built.bytes).as_str())
-                && published.references_codeg_catalog();
-            let previous = prev_meta
-                .map(|m| m.validated_by.clone())
-                .unwrap_or_default();
-            let validation = if same && prev_meta.is_some_and(|m| m.is_validated_by(runtime)) {
-                Validation {
-                    validated_by: previous.clone(),
-                    conflict: prev_meta.map(|m| m.conflict.clone()).unwrap_or_default(),
-                }
-            } else {
-                validate_group(&built.bytes, runtime, &previous).await?
-            };
-            let meta = static_meta(intent_hash(intent), binding, &built, &validation, runtime);
+            let validation = validation_of(&built, runtime, published).await?;
+            let meta = static_meta(intent_hash(&intent), &built, &validation, runtime);
             Ok(Prepared {
                 origin,
                 basis,
                 sidecar,
                 plan: PlanKind::Static(built),
                 meta: Some(meta),
-                upstream: upstream_action,
+                upstream,
                 request_seq: None,
                 fetched: false,
                 fetch_error: None,
@@ -1763,25 +1688,18 @@ async fn finish_without_source(
         PlanKind::Release => {
             // A provider source that fell back to nothing keeps its intent and
             // provenance; anything else goes with the reference.
-            let meta = keeps_intent.then(|| CatalogMeta {
+            let meta = keeps_source.then(|| CatalogMeta {
                 version: 1,
-                intent_hash: intent_hash(intent),
-                binding: binding.as_wire(),
+                intent_hash: intent_hash(&intent),
                 ..Default::default()
             });
             Ok(Prepared {
                 origin,
                 basis,
-                sidecar: if keeps_intent { sidecar } else { None },
+                sidecar: sidecar.filter(|_| keeps_source),
                 plan: PlanKind::Release,
                 meta,
-                upstream: if keeps_intent {
-                    UpstreamAction::Keep
-                } else if published.upstream.is_some() {
-                    UpstreamAction::Delete
-                } else {
-                    UpstreamAction::Keep
-                },
+                upstream,
                 request_seq: None,
                 fetched: false,
                 fetch_error: None,
@@ -1804,24 +1722,6 @@ async fn finish_without_source(
 }
 
 // ─── Commit ─────────────────────────────────────────────────────────────
-
-/// What the commit-time check compares against: the binding and intent as
-/// they are NOW (re-read from the database for a user's save, from the
-/// published state otherwise).
-#[derive(Debug, Clone)]
-pub struct CurrentIntent {
-    pub binding: Binding,
-    pub intent_raw: Option<String>,
-}
-
-/// What to do with root `model` when no catalog is published.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReleaseModel {
-    /// Leave whatever the composed config.toml has (the panel's own value).
-    Keep,
-    Set(String),
-    Clear,
-}
 
 #[derive(Debug, Clone)]
 pub struct CommitOutcome {
@@ -1886,70 +1786,29 @@ impl LockedHome {
     }
 
     /// The commit-time check, then the managed keys, then one transaction.
+    /// `intent_raw` is the intent as it is now: of a user's save the one
+    /// submitted (else the one published), the published one otherwise.
     pub async fn commit(
         &self,
         prepared: &Prepared,
-        current: &CurrentIntent,
-        toml: &TomlInput,
-        auth: &AuthInput,
-        release_model: &ReleaseModel,
+        intent_raw: Option<&str>,
+        edits: &FileEdits,
     ) -> Result<CommitOutcome, CommitError> {
         let published = &self.published;
         let home = self.guard.home();
-        let config = compose_toml(toml, published.config_text())?;
-        let auth_text = compose_auth(auth, published.auth_text())?;
+        let config = edits.config_toml(published.config_text())?;
+        let auth_text = edits.auth_json(published.auth_text())?;
 
-        // 1. Still what it was built on?
-        if published.snapshot_id() != prepared.basis.snapshot_id {
-            return Err(CommitError::Stale("the published catalog changed"));
-        }
-        if published.meta_id() != prepared.basis.meta_id {
-            return Err(CommitError::Stale("the published provenance changed"));
-        }
-        if current.binding != prepared.basis.binding {
-            return Err(CommitError::Stale("the binding changed"));
-        }
-        // Against what was asked for, not what came out: the prepared
-        // sidecar may have dropped a provider source codeg cannot serve.
-        let current_hash = current
-            .intent_raw
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(|raw| intent_hash(&catalog::parse_model_config(Some(raw))));
-        if current_hash != prepared.basis.intent_hash {
-            return Err(CommitError::Stale("the model list settings changed"));
-        }
-        let intent = current
-            .intent_raw
-            .as_deref()
-            .map(|raw| catalog::parse_model_config(Some(raw)))
-            .unwrap_or_default();
-        let fingerprint = request_for(&intent, &config, &auth_text)
-            .ok()
-            .flatten()
-            .map(|r| r.fingerprint());
-        if intent.catalog.is_some() && fingerprint != prepared.basis.request_fingerprint {
-            return Err(CommitError::Stale("the provider request changed"));
-        }
-        let runtime = codex_runtime::current().await;
-        if runtime.version != prepared.basis.client_version {
-            return Err(CommitError::Stale("the codex runtime changed"));
-        }
-        // 2. Never let an earlier request overwrite a later answer to the
-        //    same request. A list for another request (the user switching
-        //    back to an endpoint fetched earlier) is not ordered against it.
-        if let (Some(ours), Some(theirs)) = (prepared.request_seq, published.meta.as_ref()) {
-            let same_request = theirs.request_fingerprint.is_some()
-                && theirs.request_fingerprint == prepared.basis.request_fingerprint;
-            if same_request && theirs.request_seq.is_some_and(|seq| seq > ours) {
-                return Err(CommitError::Superseded);
-            }
-        }
+        // 1. Still what it was built on? A request that can no longer be made
+        //    (its key is gone) is another one, too.
+        let ask = ask_of(intent_raw, &config, &auth_text)
+            .map_err(|_| CommitError::Stale("the provider request changed"))?;
+        check_basis(prepared, published, &ask).await?;
 
-        // 3. Managed keys.
+        // 2. Managed keys.
         let mut doc = parse_doc(&config)?;
         if prepared.plan.manages_catalog() {
-            if let (Some(base), Some(baseline)) = (&toml.base, &toml.baseline) {
+            if let (Some(base), Some(baseline)) = (&edits.toml, &edits.toml_baseline) {
                 for key in MANAGED_KEYS {
                     if root_str_of(base, key) != root_str_of(baseline, key) {
                         return Err(CommitError::Failed(
@@ -1969,65 +1828,20 @@ impl LockedHome {
                 PlanKind::Keep { default_model } => default_model.clone(),
                 PlanKind::Release => None,
             };
-            set_root(&mut doc, "model_catalog_json", Some(catalog::CATALOG_REL));
+            point_at_catalog(&mut doc, home);
             set_root(&mut doc, "model", default_model.as_deref());
         } else {
-            let owned = doc_root_str(&doc, "model_catalog_json")
-                .is_some_and(|v| is_codeg_catalog_ref(&v, home));
-            if owned {
-                remove_root(&mut doc, "model_catalog_json");
-            }
-            match release_model {
-                ReleaseModel::Keep => {}
-                ReleaseModel::Set(m) => set_root(&mut doc, "model", Some(m)),
-                ReleaseModel::Clear => set_root(&mut doc, "model", None),
-            }
+            release_catalog(&mut doc, home);
         }
         let config_out = doc.to_string();
 
-        // 4. One transaction, files before what references them.
-        let mut targets = Vec::new();
-        if let PlanKind::Static(built) = &prepared.plan {
-            targets.push(Target::write(catalog::CATALOG_REL, built.bytes.clone()));
-        }
-        match &prepared.upstream {
-            UpstreamAction::Keep => {}
-            UpstreamAction::Write(s) => targets.push(Target::write(
-                UPSTREAM_REL,
-                serde_json::to_vec_pretty(s.as_ref())
-                    .map_err(|e| io_err("serialize upstream", e))?,
-            )),
-            UpstreamAction::Delete => targets.push(Target::delete(UPSTREAM_REL)),
-        }
-        let meta_out = match &prepared.meta {
-            Some(meta) => {
-                let mut meta = meta.clone();
-                meta.version = 1;
-                if let PlanKind::Keep { .. } = prepared.plan {
-                    meta.snapshot_id = published.snapshot_id();
-                }
-                targets.push(Target::write(
-                    META_REL,
-                    serde_json::to_vec_pretty(&meta).map_err(|e| io_err("serialize meta", e))?,
-                ));
-                Some(meta)
-            }
-            None if matches!(prepared.plan, PlanKind::Release) && prepared.sidecar.is_none() => {
-                targets.push(Target::delete(META_REL));
-                None
-            }
-            None => published.meta.clone(),
-        };
+        // 3. One transaction, files before what references them.
+        let (mut targets, meta) = list_targets(prepared, published, provider_origin(&config))?;
         match &prepared.sidecar {
             Some(raw) => targets.push(Target::write(catalog::SOURCE_REL, raw.as_bytes().to_vec())),
             None => targets.push(Target::delete(catalog::SOURCE_REL)),
         }
-        let auth_changes = match auth {
-            AuthInput::Keep => false,
-            AuthInput::Text(t) => !t.trim().is_empty(),
-            AuthInput::SetKey { .. } => true,
-        };
-        if auth_changes && !auth_text.is_empty() {
+        if edits.submitted_auth().is_some() {
             targets.push(Target::write(AUTH_REL, auth_text.clone().into_bytes()));
         }
         targets.push(Target::write(CONFIG_REL, config_out.clone().into_bytes()));
@@ -2036,9 +1850,110 @@ impl LockedHome {
             changed: report.changed,
             config_toml: config_out,
             auth_json: auth_text,
-            meta: meta_out,
+            meta,
         })
     }
+}
+
+/// Whether what `prepared` was built on still holds, for what is published and
+/// asked for now.
+async fn check_basis(
+    prepared: &Prepared,
+    published: &Published,
+    ask: &Ask,
+) -> Result<(), CommitError> {
+    let basis = &prepared.basis;
+    if published.snapshot_id() != basis.snapshot_id {
+        return Err(CommitError::Stale("the published catalog changed"));
+    }
+    if published.meta_id() != basis.meta_id {
+        return Err(CommitError::Stale("the published provenance changed"));
+    }
+    if ask.intent_hash() != basis.intent_hash {
+        return Err(CommitError::Stale("the model list settings changed"));
+    }
+    if ask.request.as_ref().map(EndpointRequest::fingerprint) != basis.request_fingerprint {
+        return Err(CommitError::Stale("the provider request changed"));
+    }
+    if codex_runtime::current().await.version != basis.client_version {
+        return Err(CommitError::Stale("the codex runtime changed"));
+    }
+    // Never let an earlier request overwrite a later answer to the same
+    // request. A list for another request (the user switching back to an
+    // endpoint fetched earlier) is not ordered against it.
+    if let (Some(ours), Some(theirs)) = (prepared.request_seq, published.meta.as_ref()) {
+        let same_request = theirs.request_fingerprint.is_some()
+            && theirs.request_fingerprint == basis.request_fingerprint;
+        if same_request && theirs.request_seq.is_some_and(|seq| seq > ours) {
+            return Err(CommitError::Superseded);
+        }
+    }
+    Ok(())
+}
+
+/// The files of the list itself in publish order, the provenance last, and
+/// the provenance they leave, with the provider at `provider_origin`.
+fn list_targets(
+    prepared: &Prepared,
+    published: &Published,
+    provider_origin: Option<String>,
+) -> Result<(Vec<Target>, Option<CatalogMeta>), CatalogError> {
+    let mut targets = Vec::new();
+    if let PlanKind::Static(built) = &prepared.plan {
+        targets.push(Target::write(catalog::CATALOG_REL, built.bytes.clone()));
+    }
+    match &prepared.upstream {
+        UpstreamAction::Keep => {}
+        UpstreamAction::Write(s) => targets.push(Target::write(
+            UPSTREAM_REL,
+            serde_json::to_vec_pretty(s.as_ref()).map_err(|e| io_err("serialize upstream", e))?,
+        )),
+        UpstreamAction::Delete => targets.push(Target::delete(UPSTREAM_REL)),
+    }
+    let mut meta = match &prepared.meta {
+        Some(meta) => {
+            let mut meta = meta.clone();
+            meta.version = 1;
+            if let PlanKind::Keep { .. } = prepared.plan {
+                meta.snapshot_id = published.snapshot_id();
+            }
+            Some(meta)
+        }
+        None if matches!(prepared.plan, PlanKind::Release) && prepared.sidecar.is_none() => {
+            targets.push(Target::delete(META_REL));
+            None
+        }
+        None => published.meta.clone(),
+    };
+    if let Some(meta) = &mut meta {
+        meta.provider_origin = provider_origin;
+        if published.meta.as_ref() != Some(&*meta) {
+            targets.push(Target::write(
+                META_REL,
+                serde_json::to_vec_pretty(&*meta).map_err(|e| io_err("serialize meta", e))?,
+            ));
+        }
+    }
+    Ok((targets, meta))
+}
+
+/// Publish a source's list into its folder `dir`: the check and the
+/// transaction of a [`LockedHome::commit`], for the list's files alone. `ask`
+/// is what the source asks for now. Returns the files that changed. A catalog
+/// that is released stays where it is, for a codex that may be starting on it.
+pub async fn commit_source(
+    dir: &Path,
+    prepared: &Prepared,
+    ask: &Ask,
+) -> Result<Vec<String>, CommitError> {
+    let guard = lock::acquire(dir, LOCK_WAIT)
+        .await
+        .map_err(CatalogError::from)?;
+    txn::recover(&guard)?;
+    let published = Published::read_source(dir)?;
+    check_basis(prepared, &published, ask).await?;
+    let (targets, _) = list_targets(prepared, &published, None)?;
+    Ok(txn::commit_files(&guard, targets)?.changed)
 }
 
 /// Delete codeg's catalog file once config.toml no longer points at it. Run

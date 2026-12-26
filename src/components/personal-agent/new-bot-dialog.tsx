@@ -19,6 +19,7 @@
 import { useMemo, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 
+import { SourceSelect } from "@/components/agents/source-picker"
 import { AgentSelect } from "@/components/settings/agent-options-editor"
 import { SyncedSpinner } from "@/components/ui/synced-spinner"
 import { Button } from "@/components/ui/button"
@@ -253,6 +254,12 @@ function NewBotBody({
                 agents={agents.filter(
                   (a) => a.enabled || a.agent_type === work.agentType
                 )}
+                disabled={busy}
+              />
+              <SourceSelect
+                kind={work.agentType}
+                value={work.source}
+                onChange={work.pickSource}
                 disabled={busy}
               />
               {work.options ? (

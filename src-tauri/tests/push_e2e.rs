@@ -514,7 +514,12 @@ impl LinkFactory for NoRelays {
 
 #[async_trait]
 impl OwnRelayProbe for NoRelays {
-    async fn probe(&self, _origin: &str, _key: &str) -> Result<(), OwnRelayProblem> {
+    async fn probe(
+        &self,
+        _origin: &str,
+        _key: &str,
+        _use_proxy: bool,
+    ) -> Result<(), OwnRelayProblem> {
         unreachable!("these tests add no relay")
     }
 }

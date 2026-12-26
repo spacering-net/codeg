@@ -814,31 +814,36 @@
     "selectLeftMcp": "Select an MCP on the left."
   },
   "AcpAgentSettings": {
-    "title": "Agent SDK Management",
-    "description": "Manage each agent's SDK connection, status, env vars, config and version checks.",
-    "loadingAgents": "Loading agent list...",
-    "agentList": "Agent List",
-    "emptyNoAgent": "No available agent.",
-    "configManagement": "Config Management",
+    "title": "Agents",
+    "setUpAgents": "Set up agents",
+    "sections": {
+      "defaults": "Defaults",
+      "instructions": "Instructions",
+      "tools": "MCP & tools",
+      "trust": "Trust",
+      "installation": "Installation",
+      "advanced": "Advanced",
+      "sources": "Connections"
+    },
+    "saveBar": {
+      "discard": "Discard changes"
+    },
+    "loadingAgents": "Loading agents…",
+    "emptyNoAgent": "No agents.",
     "envVars": "Environment Variables",
     "systemInstructions": {
       "label": "System Instructions",
       "hint": "Global instructions for this agent, saved to its global instructions file.",
       "placeholder": "Enter global system instructions (Markdown format, e.g., role definitions, guidelines, coding standards)...",
-      "filePath": "File path",
-      "unsaved": "Unsaved changes",
-      "discard": "Discard changes",
       "copyPath": "Copy file path",
       "pathCopied": "File path copied"
     },
     "hostTools": {
       "label": "Let the agent handle files and commands",
-      "description": "File and terminal operations use the agent's own permissions. codeg adds no sandbox and disables delegation. Enable only with an agent sandbox configured."
+      "description": "File and terminal operations use the agent's own permissions. codeg adds no sandbox and disables delegation. Enable only with an agent sandbox configured.",
+      "nativeDescription": "{agent} always handles its own files and commands. When this is on, Codeg also gives it no delegation or extension tools, which would run outside its sandbox."
     },
     "nativeJsonConfig": "Native JSON Config",
-    "modelHintDefault": "Leave empty to use system default model.",
-    "generalConfigDescriptionClaude": "Set API URL, API Key and Claude models; synced with the native JSON config.",
-    "generalConfigDescriptionDefault": "Set API URL, API Key and Model, and manage the native JSON config.",
     "multiAgent": {
       "title": "Multi-Agent Collaboration",
       "description": "Allow active agents to delegate sub-tasks to other agents.",
@@ -960,59 +965,22 @@
     "actions": {
       "dragSort": "Drag to reorder",
       "dragSortAgent": "Drag to reorder {name}",
-      "refreshCheck": "Refresh check",
-      "refreshCheckAgent": "Refresh check {name}",
-      "clickEnable": "Click to enable {name}",
-      "clickDisable": "Click to disable {name}",
       "install": "Install",
       "upgrade": "Upgrade",
       "uninstall": "Uninstall",
       "installGuide": "Install guide",
-      "uninstalling": "Uninstalling...",
-      "saveEnvVars": "Save environment variables",
-      "saveSystemInstructions": "Save System Instructions",
       "saving": "Saving...",
-      "saveGrokConfig": "Save Grok Config",
-      "saveCodexConfig": "Save Codex Config",
-      "saveGeminiConfig": "Save Gemini Config",
-      "saveOpenCodeConfig": "Save OpenCode Config",
-      "saveOpenClawConfig": "Save OpenClaw Config",
-      "saveConfigManagement": "Save Config Management",
-      "saveCurrentProvider": "Save Current Provider",
-      "showApiKey": "Show API Key",
-      "hideApiKey": "Hide API Key",
       "showKey": "Show Key",
       "hideKey": "Hide Key",
-      "showToken": "Show Token",
-      "hideToken": "Hide Token",
       "cancel": "Cancel",
       "delete": "Delete",
-      "deleting": "Deleting...",
       "confirmDelete": "Confirm Delete",
       "confirmUninstall": "Confirm Uninstall",
-      "saveClineConfig": "Save Cline Config",
-      "saveHermesConfig": "Save Hermes Config",
-      "saveCodeBuddyConfig": "Save CodeBuddy Config",
-      "saveKimiCodeConfig": "Save Kimi Code Config",
       "customInstall": "Custom install",
       "upgradeToLatest": "Upgrade to unreviewed latest {version}",
-      "saveKimiCodeRawConfig": "Save config.toml",
-      "saveDeepSeekConfig": "Save DeepSeek Config",
       "diagnose": "Diagnose"
     },
-    "status": {
-      "enabled": "Enabled",
-      "disabled": "Disabled",
-      "unchecked": "Unchecked",
-      "agentEnabledAria": "{name} enabled",
-      "agentEnabledSwitch": "{name} enable switch"
-    },
-    "preflight": {
-      "count": "Preflight items: {count}",
-      "notRun": "Checks have not run yet."
-    },
     "grok": {
-      "configDescription": "Merged into ~/.grok/config.toml, keeping your other keys and comments. Sign in via XAI_API_KEY or `grok login`.",
       "permissionModeLabel": "Permission mode",
       "permissionDefault": "Ask every time",
       "permissionAcceptEdits": "Auto-approve edits",
@@ -1024,58 +992,27 @@
       "effortHigh": "High",
       "effortXhigh": "Max",
       "optionDefault": "Use default",
-      "authTitle": "Authentication",
-      "authMode": "Authentication method",
-      "authModeApiKey": "XAI API key",
-      "authModeApiKeyHint": "XAI_API_KEY from the xAI console, for headless runs; stored in this agent's environment.",
-      "authModeCustom": "Custom endpoint",
-      "authModeCustomHint": "Define a custom model below with its own base URL and API key; it becomes Grok's default.",
-      "subscriptionHint": "Sign in with `grok login` (SuperGrok / X Premium+). No API key is stored.",
-      "loginHint": "Run this in a terminal to sign in, then reopen these settings:",
-      "commandCopied": "Command copied to clipboard",
-      "copyCommand": "Copy command",
-      "authKeyConfigured": "XAI_API_KEY is configured.",
-      "authKeyMissing": "No XAI_API_KEY set.",
-      "advancedToggle": "Advanced (raw config.toml)",
       "configTomlNative": "config.toml (native)",
       "configTomlHint": "Replaces the whole ~/.grok/config.toml; invalid TOML is rejected.",
-      "configTomlPlaceholder": "# Keys other than the controls above, e.g.\n# [mcp_servers.*], [cli], [permission] rules.",
-      "customModelTitle": "Custom model (BYO endpoint)",
-      "customModelHint": "Point Grok at a custom or self-hosted endpoint; it becomes the default. Clear Model ID to remove it.",
+      "configTomlPlaceholder": "# Keys that have no control of their own, e.g.\n# [mcp_servers.*], [cli], [permission]",
       "customModelIdLabel": "Model ID",
       "customModelIdPlaceholder": "grok-4.5",
       "customModelIdHint": "Sent to the API as the model name; also set as `[models].default`.",
-      "customBaseUrlLabel": "Base URL",
       "customBaseUrlPlaceholder": "https://api.x.ai/v1 (default)",
       "customApiBackendLabel": "API backend",
       "backendResponses": "Responses",
       "backendChatCompletions": "Chat Completions",
       "backendMessages": "Messages (Anthropic)",
-      "customApiKeyLabel": "API Key",
       "customApiKeyHint": "Stored inline in `[model.*].api_key`, scoped to this endpoint.",
       "customContextWindowLabel": "Context window (tokens)",
       "customContextWindowHint": "Optional. Drives auto-compact timing; leave empty for the endpoint default.",
       "customReasoningEffortsLabel": "Reasoning effort levels",
       "customReasoningEffortsEmptyHint": "No levels declared. Unless Grok already knows this model ID, the composer shows no effort selector.",
-      "customReasoningEffortsHint": "Sent to your endpoint as-is, so pick only levels it accepts. With “Use default” above, sessions start on the first.",
+      "customReasoningEffortsHint": "Sent to your endpoint as they are, so pick only levels it accepts. With no default effort set, conversations start on the first.",
       "autoCompactLabel": "Auto-compact threshold (%)",
       "autoCompactHint": "Compacts the conversation when context usage hits this percent (Grok default 85)."
     },
     "cursor": {
-      "configDescription": "Pick sign-in (subscription or API key), model, permission rules and sandbox. Saved to ~/.cursor/cli-config.json, shared with cursor-agent.",
-      "authTitle": "Authentication",
-      "authChecking": "Checking…",
-      "authNotInstalled": "cursor-agent is not installed",
-      "authLoggedIn": "Logged in",
-      "authNotLoggedIn": "Not logged in",
-      "authUnverified": "Signed in — credential not verified",
-      "authUnverifiedHint": "Couldn't verify the saved Cursor login. If sessions show “Authentication required”, sign in again.",
-      "authUnverifiedHintApiKey": "Couldn't verify the saved Cursor API key. If sessions show “Authentication required”, save a valid key below.",
-      "loginHint": "Run this in a terminal to sign in (opens a browser), then hit refresh:",
-      "loginHintRemote": "Run this on the codeg host, not this machine, then hit refresh. NO_OPEN_BROWSER=1 makes it print a sign-in URL for your browser. Unattended server? Use API key above.",
-      "apiKeyLabel": "Cursor API key",
-      "apiKeyPlaceholder": "key from cursor.com/dashboard",
-      "apiKeyHint": "CURSOR_API_KEY from the Cursor Dashboard, for headless/server machines. Not a third-party or OpenAI key.",
       "modelTitle": "Default model",
       "loadModels": "Fetch models",
       "modelsUnavailable": "Model list unavailable",
@@ -1085,8 +1022,6 @@
       "modelFastLabel": "Fast",
       "variantOn": "On",
       "variantOff": "Off",
-      "modelVariantHint": "Picks the matching Cursor model id. Sets the launch default; change model, thinking and Fast anytime in the composer.",
-      "permissionsTitle": "Permissions & sandbox",
       "permissionsDescription": "Allow rules run without prompting; deny rules are always blocked.",
       "permissionModeLabel": "Permission mode",
       "permissionModeDefault": "Ask before running (default)",
@@ -1099,50 +1034,16 @@
       "sandboxDisabled": "Disabled",
       "allowRulesLabel": "Allow rules",
       "denyRulesLabel": "Deny rules",
-      "addRule": "Add rule",
       "rulesSyntaxHint": "Syntax: Shell(cmd), Read(path/glob), Write(path/glob), WebFetch(domain), Mcp(server:tool). Deny wins.",
-      "saveConfig": "Save configuration",
-      "advancedToggle": "Advanced: raw cli-config.json",
-      "advancedHint": "The whole ~/.cursor/cli-config.json, saved verbatim; the controls above merge into it.",
-      "saveRawConfig": "Save file",
-      "authMode": "Authentication method",
-      "subscriptionHint": "Sign in with your Cursor account and use Cursor's models.",
-      "customApiKeyRequired": "A Cursor API key is required.",
-      "authModeApiKey": "Cursor API key (headless)",
-      "authModeApiKeyHint": "A Cursor account key from the Cursor dashboard, for headless/server machines. Not for OpenAI-compatible endpoints; use the Codex agent for those.",
-      "modelPickerPlaceholder": "Search models…",
+      "advancedHint": "The whole ~/.cursor/cli-config.json, saved as written. Cursor’s other settings on this page are kept in the same file.",
       "modelNoMatch": "No matching model",
-      "modelsNeedAuth": "Sign in to load the model list.",
       "modelDefaultBadge": "default"
     },
     "qoder": {
-      "configDescription": "Sign in here. The rest is $QODER_CONFIG_DIR/settings.json (default ~/.qoder), shared with the qoder CLI and edited raw below. Model and effort are set per session in the composer.",
-      "authTitle": "Account",
-      "authChecking": "Checking…",
-      "authNotInstalled": "qoder is not installed",
-      "authUnknown": "Status unavailable",
-      "authLoggedIn": "Signed in",
-      "authNotLoggedIn": "Not signed in",
-      "loginHint": "Run this in a terminal to sign in (opens a browser), then hit refresh:",
-      "authMethodLabel": "Auth method",
-      "tokenLabel": "Personal access token",
-      "tokenPlaceholder": "for headless / server machines",
-      "tokenHint": "QODER_PERSONAL_ACCESS_TOKEN, for machines without browser sign-in. Leave empty to use your qoder login.",
-      "saveToken": "Save token",
-      "advancedToggle": "Advanced: raw settings.json",
-      "advancedHint": "The whole settings.json, saved verbatim; the only way to delete a key.",
-      "saveRawConfig": "Save file"
+      "advancedHint": "The whole settings.json, saved verbatim; the only way to delete a key."
     },
     "antigravity": {
-      "configDescription": "Antigravity CLI manages the sign-in. codeg launches `agy acp` directly; this choice only decides how it authenticates: the Google methods reuse the CLI's cached login (use the browser-free sign-in below when the machine has no browser), and the API-key methods read the credential entered here. Model and session mode are not here: Antigravity reports them over ACP, so the composer's own selectors own them per session.",
-      "methodLabel": "Authentication method",
-      "sourceLabel": "Model source",
-      "sourceGoogle": "Google sign-in or Google API key",
-      "providerHint": "Sessions send the model list and every turn to this provider's endpoint, with its key as a Bearer token. The Google authentication settings are kept and apply again when you switch back.",
-      "geminiFormatHint": "In the Gemini format Antigravity sends a Vertex-style \"labels\" object and its key as a Bearer token; most Gemini-compatible gateways reject that. Use OpenAI Chat Completions unless the gateway is built for Antigravity.",
       "levels": {
-        "title": "Reasoning levels",
-        "description": "Antigravity offers a reasoning level only for models listed as level variants, and gateways list bare model ids. Tick the levels each model takes: once any model has one, sessions use this list in place of the gateway's.",
         "models": "Models",
         "empty": "No models yet. Fetch the provider's models or add one.",
         "defaultLevel": "Default",
@@ -1157,12 +1058,10 @@
         }
       },
       "methods": {
-        "oauth-personal": "Sign in with Google",
         "gemini-api-key": "Gemini API key",
         "agent-platform": "Gemini Enterprise Agent Platform"
       },
       "methodHints": {
-        "oauth-personal": "Your Google account, on any Antigravity plan: the free tier, a paid plan, or a Gemini Enterprise business plan, which the Antigravity CLI asks you to pick after you sign in. The CLI caches the sign-in and reuses it for agy acp. No browser on this machine? Use the browser-free sign-in below.",
         "gemini-api-key": "A key for the Gemini Developer API, passed to the agent as GEMINI_API_KEY.",
         "agent-platform": "Use an API key, or a project and location with Application Default Credentials. Run gcloud auth application-default login if needed."
       },
@@ -1171,13 +1070,11 @@
       "googleApiKeyHint": "Optional. If set, project and location below are ignored; empty uses Application Default Credentials.",
       "gcpProjectLabel": "GCP project",
       "gcpLocationLabel": "GCP location",
-      "missingGeminiApiKey": "Enter a Gemini API key, or pick a different authentication method — sessions will fail to start without it.",
-      "missingAgentPlatformConfig": "Enter an API key, or both a project and a location — sessions will fail to start without one of the two.",
+      "missingGeminiApiKey": "Enter a Gemini API key, or choose Gemini Enterprise Agent Platform above.",
+      "missingAgentPlatformConfig": "Enter an API key, or both a project and a location.",
       "settingsFileHint": "Antigravity CLI's own settings file. codeg only writes the AI credits setting to it.",
       "aiCreditsLabel": "Use AI credits",
       "aiCreditsHint": "When the plan's quota runs out, continue on the AI credits your account already has. This spends credits. For personal Google AI Pro and Ultra plans. The `agy` in your terminal uses the same setting.",
-      "save": "Save",
-      "permissionsTitle": "Permissions",
       "permissionModeLabel": "Permission mode",
       "permissionModeDefault": "Follow session mode (default)",
       "permissionModeTurbo": "Turbo (--dangerously-skip-permissions)",
@@ -1186,98 +1083,26 @@
       "sandboxLabel": "Terminal sandbox",
       "sandboxHint": "Launches `agy acp --sandbox`: the agent's terminal commands run under the CLI's sandbox restrictions. Takes effect for new sessions.",
       "telemetryTitle": "Disable telemetry",
-      "telemetryHint": "Launches `agy acp --disable-telemetry`, so the CLI sends no usage telemetry. Takes effect for new sessions.",
-      "headless": {
-        "title": "Sign in without a browser on this machine",
-        "description": "Antigravity CLI prints a Google sign-in link and waits for the authorization code. This works without a browser on this machine: open the link on any device, approve access, then paste the authorization code (or the full address you land on) back here. It signs in a personal Google account; for a Gemini Enterprise plan, run agy login --no-browser in a terminal on this machine and pick the plan there.",
-        "start": "Get sign-in link",
-        "saveFirst": "Save first — the sign-in uses the stored settings, not what is typed above.",
-        "step1": "1. Open this link and sign in to Google.",
-        "step2": "2. Open the link above and approve access. You'll land on {redirectUri}; paste the authorization code (or that full address) here.",
-        "copyLink": "Copy link",
-        "openLink": "Open in a new tab",
-        "complete": "Complete sign-in",
-        "cancel": "Cancel",
-        "signedIn": "Signed in. New sessions will use this account.",
-        "failed": "Sign-in did not complete.",
-        "startFailed": "Could not start the sign-in"
-      },
-      "signOut": {
-        "title": "Signed in as the wrong account?",
-        "description": "Antigravity silently reuses the cached account, so signing in again can't switch accounts. Signing out deletes the credential and ends running Antigravity sessions first.",
-        "action": "Sign out",
-        "done": "Signed out. Sign in again to pick a different account.",
-        "failed": "Could not sign out"
-      }
+      "telemetryHint": "Launches `agy acp --disable-telemetry`, so the CLI sends no usage telemetry. Takes effect for new sessions."
     },
     "kiro": {
-      "configManagement": "Configuration",
-      "configDescription": "Sign-in, agents and MCP servers live in ~/.kiro. Model, agent, thinking and effort are set per session in the composer.",
-      "permissionsTitle": "Permissions",
       "permissionModeLabel": "Permission mode",
       "permissionModeAsk": "Ask before running tools (default)",
       "permissionModeTrustAll": "Trust all tools (--trust-all-tools)",
       "permissionModeAskHint": "Asks before tool calls that need approval (shell, file writes, …); read-only tools run without asking.",
-      "permissionModeTrustAllHint": "Launches with --trust-all-tools: every tool call runs without confirmation, including shell commands and file writes.",
-      "apiKeyLabel": "API key (optional)",
-      "apiKeyHint": "Passed as KIRO_API_KEY. Only needed without browser sign-in (servers, Docker); leave empty to use your kiro-cli login.",
-      "saveConfig": "Save Kiro Config"
-    },
-    "trae": {
-      "configManagement": "Configuration",
-      "configDescription": "TRAE CLI 2.0 requires the TRAE Enterprise flagship plan. Sign-in, skills and MCP servers live in ~/.trae; model, mode and effort are set per session in the composer.",
-      "signInTitle": "Sign in",
-      "signInHint": "Run this once in a terminal to sign in with your enterprise SSO.",
-      "copyCommand": "Copy command",
-      "commandCopied": "Command copied",
-      "patLabel": "Personal access token (optional)",
-      "patHint": "Passed as TRAECLI_PERSONAL_ACCESS_TOKEN for machines without browser sign-in (servers, Docker). Leave empty to use traecli login.",
-      "hostLabel": "Enterprise API URL (optional)",
-      "hostHint": "Only for TRAE on your organization's own domain (TRAECLI_HOST). Leave empty for TRAE's service.",
-      "saveConfig": "Save TRAE CLI Config"
-    },
-    "commandCode": {
-      "configManagement": "Configuration",
-      "configDescription": "Sign-in, skills and MCP servers live in ~/.commandcode. Model, mode and reasoning effort are picked in the composer.",
-      "signInTitle": "Sign in",
-      "signInHint": "Run once in a terminal to sign in; Codeg sessions reuse that login.",
-      "copyCommand": "Copy command",
-      "commandCopied": "Command copied",
-      "apiKeyLabel": "API key (optional)",
-      "apiKeyHint": "For servers/Docker without browser sign-in. Sent as COMMAND_CODE_API_KEY, overriding command-code login. Empty = use that login.",
-      "saveConfig": "Save Command Code Config"
-    },
-    "deepseek": {
-      "configManagement": "DeepSeek Harness Configuration",
-      "configDescription": "Endpoint and key are env vars read at launch. Pick model and reasoning effort in the composer.",
-      "baseUrlLabel": "API endpoint",
-      "baseUrlHint": "Leave empty for the official endpoint. A custom one must serve DeepSeek's Anthropic-compatible Messages API.",
-      "baseUrlInvalid": "Enter a full http(s) URL with no query string, for example https://api.deepseek.com/anthropic",
-      "apiKeyLabel": "API key",
-      "apiKeyHint": "Passed as DEEPSEEK_API_KEY. A key saved by deepseek-acp --setup takes precedence; to change it, sign in again there.",
-      "sourceLabel": "Connection"
+      "permissionModeTrustAllHint": "Launches with --trust-all-tools: every tool call runs without confirmation, including shell commands and file writes."
     },
     "codex": {
-      "configDescription": "Quick setup for API URL, API key and model, synced with `auth.json` / `config.toml`.",
-      "authMode": "Auth Mode",
-      "chatgptSubscription": "Official Subscription",
-      "chatgptSubscriptionHint": "Log in with ChatGPT official subscription, no API Key required",
-      "apiKeyHint": "Connect using API Key to OpenAI or compatible API services",
-      "selectProvider": "Select Provider",
-      "modelName": "Model Name",
       "enableWebsocket": "Enable WebSocket",
-      "enableWebsocketAria": "Enable WebSocket for Codex Provider",
       "enableWebsocketHint": "Only for endpoints with Responses API over WebSocket, or turns may fail.",
       "enableDefaultModeRequestUserInput": "Allow questions in Default mode",
-      "enableDefaultModeRequestUserInputAria": "Allow Codex to ask questions in Default mode",
       "enableDefaultModeRequestUserInputHint": "Under development: lets codex ask you questions outside Plan mode.",
       "suppressUnstableFeaturesWarning": "Suppress under-development warning",
-      "suppressUnstableFeaturesWarningAria": "Suppress the Codex under-development features warning",
       "suppressUnstableFeaturesWarningHint": "Hides codex's \"Under-development features enabled\" notice.",
       "sandboxGroupTitle": "Sandbox & approvals",
-      "sandboxGroupHint": "Thread defaults in the global ~/.codex/config.toml, shared with codex CLI and IDE. Ordinary prompts, and /goal turns from codex-acp 2.17.0, use the composer's preset, and from 2.16.1 its Workspace access and Auto review keep the extra writable folders and network access set here. Restart a session to apply.",
+      "sandboxGroupHint": "Thread defaults in the global ~/.codex/config.toml, shared with codex CLI and IDE. The composer's mode wins over them; its Default and Auto-review keep the extra writable folders and network access set here. Restart a session to apply.",
       "sandboxShadowedWarning": "config.toml sets default_permissions, so codex uses that permissions profile and ignores sandbox_mode. Remove default_permissions to use the controls below.",
-      "sandboxPermissionsTableWarning": "config.toml has [permissions] profiles but no default_permissions, so codex won't start. Set default_permissions in the raw editor below.",
+      "sandboxPermissionsTableWarning": "config.toml has [permissions] profiles but no default_permissions, so codex won’t start. Set default_permissions in config.toml, under Advanced.",
       "approvalPolicyLabel": "Approval policy",
       "approvalPolicyUnset": "Not set (codex default: on request)",
       "approvalPolicy_on-request": "On request — the model decides when to ask",
@@ -1296,68 +1121,32 @@
       "sandboxMode_read-only": "Read-only",
       "sandboxMode_workspace-write": "Workspace write",
       "sandboxMode_danger-full-access": "Full access (no sandbox)",
-      "sandboxModeReadOnlyAcpWarning": "codex-acp 1.7–1.13 have no read-only sandbox: codeg sessions run workspace-writable, with every escalation still coming to you. Update to codex-acp 2.0+. codex CLI and IDE always honor read-only.",
       "sandboxModeHint": "On Windows, workspace write is downgraded to read-only unless codex's experimental Windows sandbox is enabled.",
-      "sandboxModeSeedsPresetHint": "Also picks the session's starting approval preset, so it affects ordinary prompts too: read-only → \"Read-only\". With approval policy never: danger-full-access → \"Full access\", workspace-write → \"Auto review\" (a model forwards only escalations it judges unsafe). Otherwise both → \"Workspace access\" (every escalation comes to you; \"Auto review\" before codex-acp 2.0). sandbox_mode unset → \"Auto review\"; from codex-acp 2.16.1, what codex resolves for the workspace (a project's .codex/config.toml can set it), else \"Auto review\". The composer's preset always wins.",
+      "sandboxModeSeedsPresetHint": "Also picks the mode a session starts in, so it affects ordinary prompts too: read-only → \"Read Only\", workspace-write → \"Default\" (\"Auto-review\" when approvals_reviewer is auto_review), danger-full-access → \"Full Access\". Not set → what codex resolves for the workspace. The composer's mode always wins.",
       "writableRootsLabel": "Extra writable folders",
       "writableRootsHint": "One absolute path per line, in addition to the working directory.",
       "sandboxRootsRelativeError": "Must be an absolute path — codex resolves relative entries against ~/.codex: {path}",
       "networkAccessLabel": "Allow network access",
       "excludeTmpdirLabel": "Exclude TMPDIR from writable roots",
       "excludeSlashTmpLabel": "Exclude /tmp from writable roots",
-      "authJsonNative": "auth.json (native)",
       "configTomlNative": "config.toml (native)",
-      "loginButton": "Log in with ChatGPT",
-      "loginRequesting": "Requesting login code...",
-      "loginStep1": "Open the following URL in your browser:",
-      "loginStep2": "Enter the code below:",
-      "loginPolling": "Waiting for authorization...",
-      "loginCancel": "Cancel",
-      "loginSuccess": "Logged in successfully, config saved!",
-      "loginFailed": "Login failed: {message}",
-      "loginRetry": "Retry",
-      "loginCodeCopied": "Code copied",
-      "loggedIn": "Account logged in",
-      "loginRelogin": "Re-login / Switch account",
-      "loginTimeout": "Login timed out, please try again",
-      "loginSaveFailed": "Login succeeded but failed to save config",
-      "apiUrlLabel": "API URL",
-      "apiKeyLabel": "API Key",
-      "managedKeysHint": "codeg manages model_catalog_json and root model while it publishes the model list; edit them in the model list above."
+      "managedKeysHint": "While Codeg publishes the model list, it writes model_catalog_json and the root model itself. Edit them in the model list under Defaults."
     },
     "gemini": {
-      "authConfig": "Gemini Auth Config",
-      "authConfigDescription": "Custom endpoint, Google login, Gemini API Key, or Vertex AI (ADC / service account / API Key).",
-      "authMode": "Auth Mode",
-      "selectAuthMode": "Select auth mode",
       "viewAuthDoc": "View auth docs",
-      "mode": {
-        "custom": "Custom Endpoint",
-        "loginGoogle": "Google Login (OAuth)",
-        "vertexServiceAccount": "Vertex AI (Service Account)"
-      },
       "hint": {
-        "custom": "Maps to GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY / GEMINI_MODEL.",
-        "loginGoogle": "Run gemini in terminal and complete Google login first; API key is not required.",
-        "geminiApiKey": "Fill GEMINI_API_KEY when using Gemini API.",
         "vertexAdc": "Use gcloud ADC; GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION are recommended.",
         "vertexServiceAccount": "Set service account JSON path to GOOGLE_APPLICATION_CREDENTIALS.",
         "vertexApiKey": "Fill GOOGLE_API_KEY when using Vertex AI API key."
       }
     },
     "openCode": {
-      "configManagement": "OpenCode Config Management",
-      "configDescription": "Manages OpenCode 2's config and credential store, synced with the native JSON below.",
-      "providerManagement": "Provider Management",
-      "providerCount": "{count} providers",
       "emptyProvider": "No custom providers yet. Click Add custom provider to create one.",
       "providerEnabledState": "{providerId} enabled state",
-      "selectProviderNpm": "Select provider.npm",
       "modelManagement": "Model Management",
       "modelCount": "{count} models",
-      "modelDescription": "Quick edit covers the model id and `name`; other `models` fields stay editable in the JSON below.",
+      "modelDescription": "A model’s ID and its display name. Its other fields can be edited in the settings file, under Advanced.",
       "addModel": "Add model",
-      "emptyModel": "No model yet. Enter model id then click \"Add model\".",
       "modelId": "Model ID",
       "modelName": "Model Name",
       "deleteModel": "Delete model {modelId}",
@@ -1382,7 +1171,7 @@
       "keyStored": "Key stored in OpenCode",
       "keyMissing": "No key stored",
       "setApiKey": "Set API key",
-      "credentialsNeedInstall": "Install OpenCode above first — provider keys are kept in its credential store.",
+      "credentialsNeedInstall": "Install OpenCode first: provider keys are kept in its credential store.",
       "connect": {
         "title": "Connect a provider",
         "description": "Choose a provider OpenCode knows. The key goes to OpenCode's own credential store.",
@@ -1420,8 +1209,8 @@
         "title": "Permissions",
         "description": "Choose which actions run on their own, ask you first, or are blocked.",
         "docsLink": "Permissions docs",
-        "unparsableConfig": "The native JSON below is not valid, so the visual editor is paused. Fix the JSON to resume.",
-        "invalidBlock": "Unrecognized permission rules. Edit them in the native JSON below, or Reset to start over.",
+        "unparsableConfig": "OpenCode’s settings file isn’t valid JSON, so these can’t be changed here. Fix it under Advanced.",
+        "invalidBlock": "These permission rules aren’t recognized. Edit them in the settings file under Advanced, or reset them to start over.",
         "orderingUnsafe": "Rules are out of the order shown, so OpenCode applies some differently from these rows. Fix order reorders them without changing values.",
         "orderingUnsafeManual": "A rule is shadowed by a later, broader pattern and never applies. Reorder them in the native JSON, broader first.",
         "orderingLocked": "Editing is paused until the order is fixed.",
@@ -1505,7 +1294,6 @@
       }
     },
     "openClaw": {
-      "gatewayConfig": "Gateway Config",
       "gatewayDescription": "Configure OpenClaw Gateway connection. Supports local or remote gateway.",
       "gatewayUrlHint": "Leave empty to use gateway.remote.url from local openclaw config.",
       "gatewayTokenPlaceholder": "Gateway auth token",
@@ -1513,8 +1301,6 @@
       "sessionKeyHint": "Optional. Specify gateway session key; leave empty to auto-assign isolated session."
     },
     "hermes": {
-      "configManagement": "Hermes Configuration",
-      "configDescription": "Pick a provider, then set API key and model; codeg writes ~/.hermes/.env and config.yaml.",
       "providerLabel": "Provider",
       "providerHint": "Picks Hermes's API key variable and model.provider. For OAuth providers, use terminal setup below.",
       "groupApiKey": "API key providers",
@@ -1523,75 +1309,27 @@
       "apiKeyHint": "Saved to ~/.hermes/.env and read by Hermes itself; never injected into the process.",
       "modelName": "Model",
       "oauthHint": "This provider uses OAuth. Run the setup below to authenticate in your terminal.",
-      "awsHint": "Bedrock uses AWS credentials from your environment or shared config; set the model ID above.",
-      "unsupportedProvider": "This provider isn't field-editable; use the raw config.yaml editor or terminal setup below.",
+      "awsHint": "Bedrock uses AWS credentials from your environment or shared config. Enter the ID of a Bedrock model.",
+      "unsupportedProvider": "This provider can’t be edited in fields. Use Hermes’s own setup, or config.yaml under Advanced.",
       "setupTitle": "Self-managed setup",
       "setupHint": "Interactive setup needs a terminal: launch it below or copy the command.",
       "runSetup": "Run Hermes setup",
       "configureModel": "Configure model",
       "openConfigFolder": "Open ~/.hermes",
-      "copyCommand": "Copy command",
-      "commandCopied": "Command copied to clipboard",
-      "advancedTitle": "Advanced: edit config.yaml",
-      "rawConfigHint": "Edit ~/.hermes/config.yaml directly. Saving here overwrites the file verbatim.",
-      "saveRawConfig": "Save config.yaml"
-    },
-    "codebuddy": {
-      "configManagement": "CodeBuddy Configuration",
-      "configDescription": "Authenticates with an API key. Mainland China builds need environment “China (internal)”, iOA builds “iOA”; overseas leaves it unset.",
-      "apiKeyLabel": "API Key",
-      "apiKeyHint": "Saved as CODEBUDDY_API_KEY for this agent. Or sign in with the CodeBuddy CLI in a terminal.",
-      "apiKeyHintSelfHosted": "Saved as CODEBUDDY_API_KEY for this agent. Use the key from your private deployment.",
-      "environmentLabel": "Environment",
-      "environmentHint": "Sets CODEBUDDY_INTERNET_ENVIRONMENT. Mainland China requires “China (internal)”; overseas: unset.",
-      "envOverseas": "Overseas (default)",
-      "envChina": "China (internal)",
-      "envIoa": "iOA",
-      "envSelfHosted": "Self-hosted (private deployment)",
-      "baseUrlLabel": "Deployment URL",
-      "baseUrlPlaceholder": "https://codebuddy.your-company.com",
-      "baseUrlHint": "Saved as CODEBUDDY_BASE_URL, pointing CodeBuddy at your private endpoint. Region stays unset.",
-      "baseUrlInvalid": "Enter a valid http(s) URL.",
-      "loginHint": "No API key? Run “codebuddy” in a terminal to sign in with Tencent."
-    },
-    "minimaxCode": {
-      "title": "MiniMax Code setup",
-      "description": "Uses mcode's own credentials and provider — set API keys in mcode, not here. BYOK needs no extra login.",
-      "loginHint": "For a MiniMax subscription (China region), run in a terminal on the codeg machine:",
-      "globalHint": "For a global account, use:",
-      "modelHint": "Reconnect after setup. Models and permission modes come from mcode in the conversation."
+      "rawConfigHint": "Edit ~/.hermes/config.yaml directly. Saving here overwrites the file verbatim."
     },
     "kimiCode": {
-      "configManagement": "Kimi Code Configuration",
       "configDescription": "`kimi acp` needs a stored login, so codeg writes a managed provider and a local gate token — inference still uses your key.",
-      "statusUnconfigured": "Not configured yet",
-      "statusDirty": "Unsaved changes",
-      "summaryLabel": "In effect",
-      "gateReadyApiKey": "API key written to config.toml",
-      "gateReadyLogin": "Signed in with a Kimi account",
-      "revealConfig": "Show in folder",
       "envOverrideWarning": "{keys} is set and takes priority over config.toml. Saving here clears it.",
-      "authModeLabel": "Authentication method",
-      "authModeApiKey": "API key",
-      "authModeLogin": "Kimi account login (subscription)",
-      "authModeApiKeyHint": "Writes a managed provider to config.toml plus a gate token so sessions can open.",
-      "loginHint": "codeg reuses Kimi's saved login. Run `kimi login` to sign in with a Kimi subscription (0.39.0+: add `--region global` for kimi.ai). Saving here removes codeg's API-key gate token.",
-      "credentialTitle": "Credential",
       "interfaceTypeLabel": "Provider type",
       "interfaceTypeHint": "Provider protocol (config.toml `type`). Moonshot / platform.kimi.com keys use Kimi / Moonshot.",
       "endpointLabel": "Endpoint",
       "endpointCustom": "Custom (OpenAI-compatible)",
-      "endpointHint": "International = api.moonshot.ai; China (platform.kimi.com) = api.moonshot.cn; Custom = any OpenAI-compatible URL.",
       "regionInternational": "International (api.moonshot.ai)",
       "regionChina": "China (api.moonshot.cn)",
-      "baseUrlLabel": "Base URL",
       "baseUrlHint": "Leave blank to use the provider SDK default.",
-      "apiKeyLabel": "API Key",
       "apiKeyHint": "Saved to config.toml for inference. Get one at platform.kimi.com or platform.kimi.ai.",
-      "vertexProjectLabel": "GCP project (GOOGLE_CLOUD_PROJECT)",
-      "vertexLocationLabel": "GCP location (GOOGLE_CLOUD_LOCATION)",
       "vertexHint": "Vertex AI uses Application Default Credentials without an API key. Run `gcloud auth application-default login` if needed.",
-      "modelTitle": "Model",
       "modelLabel": "Model",
       "modelHint": "Model id. Open the list in the field to see which models your key can access.",
       "maxContextLabel": "Max context size",
@@ -1601,7 +1339,6 @@
       "fetchModelsFailed": "Test failed",
       "modelNotInList": "This model is not in the list your key can access — Kimi will fail with “model not found”.",
       "reasoningTitle": "Reasoning",
-      "reasoningEnableLabel": "Enable",
       "reasoningDescription": "Declares reasoning so Kimi shows the Thinking picker in the composer.",
       "effortsLabel": "Levels offered",
       "effortsHint": "Thinking picker rows. Kimi sends them to the provider verbatim, so pick ones your model accepts.",
@@ -1611,7 +1348,6 @@
       "defaultEffortLabel": "Default level",
       "defaultEffortAuto": "Let Kimi choose",
       "alwaysThinkingLabel": "The model always reasons — remove the Off row from the picker",
-      "fixErrorsFirst": "Fix the highlighted fields first",
       "errorModelRequired": "Model is required",
       "errorMaxContextRequired": "Max context size is required",
       "errorMaxContextInvalid": "Must be a positive integer",
@@ -1621,27 +1357,14 @@
       "errorBaseUrlInvalid": "Must start with http:// or https://",
       "errorVertexProjectRequired": "GCP project is required",
       "errorDefaultEffortUnlisted": "Pick one of the levels selected above",
-      "advancedTitle": "Advanced",
       "authTypeLabel": "Credential placement",
       "authTypeApiKey": "Inline api_key",
       "authTypeEnv": "Provider env sub-table",
       "authTypeHint": "Where the API key is written inside config.toml.",
-      "rawEditorLabel": "Edit config.toml directly",
-      "rawEditorWarning": "Saving here overwrites the entire file verbatim, replacing the structured settings above.",
+      "rawEditorWarning": "Saving replaces the whole file with this text, what the other settings wrote into it included.",
       "rawEditorPlaceholder": "[providers.codeg]\ntype = \"kimi\"\nbase_url = \"https://api.moonshot.cn/v1\"\napi_key = \"sk-...\""
     },
-    "authModeOfficialSubscription": "Official Subscription",
-    "authModeCustomEndpoint": "Custom Endpoint",
-    "authModeCustomEndpointHint": "Manually configure API URL and API Key for a custom endpoint.",
-    "authModeModelProvider": "Model Provider",
-    "modelProvider": "Model Provider",
-    "modelProviderHint": "Use the endpoint and API key of a configured model provider. The models are set here.",
-    "selectModelProvider": "Select Model Provider",
-    "noModelProviderAvailable": "No model provider serves a message format this agent speaks. Add one in Model Providers.",
     "claude": {
-      "authMode": "Auth Mode",
-      "officialSubscription": "Official Subscription",
-      "officialSubscriptionHint": "Use official Anthropic subscription, no API Key required.",
       "mainModel": "Main Model",
       "reasoningModel": "Reasoning Model (thinking)",
       "haikuDefaultModel": "Default Haiku Model",
@@ -1653,18 +1376,14 @@
       "customModelOptionDescription": "Custom Model Description",
       "customModelOptionHint": "Adds one entry to Claude's model picker, e.g. a gateway model; name and description are optional.",
       "sendAttributionHeader": "Send attribution/billing identifier to the API",
-      "sendAttributionHeaderAria": "Send Claude Code attribution/billing identifier to the API",
       "disableNonessentialTraffic": "Disable telemetry or redundant network requests",
-      "disableNonessentialTrafficAria": "Disable Claude Code telemetry or redundant network requests",
-      "promptCacheMode": "Cache mode",
       "promptCacheMain": "1-hour cache for the main agent",
       "promptCacheSubagent": "1-hour cache for subagents",
       "promptCacheHint": "1-hour cache survives long breaks, but cache writes cost more than with the 5-minute cache.",
       "gatewayDiscovery": "Let Claude list the gateway's Claude models",
-      "gatewayDiscoveryAria": "Let Claude Code list the gateway's Claude models",
       "gatewayDiscoveryHint": "Claude queries the API URL and keeps model IDs containing “claude” or “anthropic”.",
       "thinkingSummaries": "Show Claude's thinking summaries",
-      "thinkingSummariesHint": "Costs no extra tokens. Requires claude-agent-acp 0.99.0 or later."
+      "thinkingSummariesHint": "Costs no extra tokens."
     },
     "dialogs": {
       "confirmDeleteProvider": "Delete Provider {providerId}?",
@@ -1677,23 +1396,18 @@
       "customInstallInvalid": "Enter a valid version number, e.g. 1.2.3.",
       "customInstallSubmit": "Install",
       "confirmUpgradeToLatest": "Upgrade {name} to unreviewed {version}?",
-      "confirmUpgradeToLatestDescription": "This release hasn't been reviewed by codeg. It can break {name} in codeg, and occasionally a release is known broken. To go back, use Custom install to reinstall the recommended version {recommendedVersion}."
+      "confirmUpgradeToLatestDescription": "This release hasn't been reviewed by codeg. It can break {name} in codeg, and occasionally a release is known broken. To go back, use Custom install to reinstall the recommended version {recommendedVersion}.",
+      "ownUpdateTitle": "Update {name}?",
+      "ownUpdateDescription": "This runs {name}'s own updater, which installs a newer version if there is one. Your terminal uses the same copy, so it changes there too."
     },
     "errors": {
       "windowsFileLocked": "{name}'s files are in use by a running session, so Windows can't replace them. Close all {name} sessions and try again.",
       "nativeJsonMustBeObject": "Native JSON config must be an object",
       "nativeJsonInvalid": "Native JSON config format error: {message}",
       "openCodeConfigUnreadable": "OpenCode's config file has a syntax error. Fix it in the native JSON editor first.",
-      "authMustBeObject": "auth.json must be a JSON object",
-      "authInvalid": "auth.json format error: {message}",
       "providerIdPattern": "Provider ID only supports letters, numbers, underscore, dot and hyphen",
       "providerExists": "Provider {providerId} already exists",
-      "modelIdPattern": "Model ID only supports letters, numbers, underscore, dot, colon and hyphen",
       "modelExists": "Model {modelId} already exists"
-    },
-    "warnings": {
-      "nativeJsonRecoveredStructured": "Native JSON config is invalid; reset to structured config",
-      "authRecoveredStructured": "auth.json is invalid; reset to structured config"
     },
     "toasts": {
       "agentActionCompleted": "{name} {action} completed",
@@ -1704,72 +1418,15 @@
       "uninstallFailed": "{name} uninstall failed",
       "localVersionRemoved": "Local version removed",
       "saveAgentOrderFailed": "Failed to save Agent order",
-      "saveAgentSwitchFailed": "Failed to save Agent switch",
-      "saveEnvFailed": "Failed to save environment variables",
-      "systemInstructionsSaved": "System instructions saved",
-      "saveSystemInstructionsFailed": "Failed to save system instructions",
-      "grokSaved": "Grok config saved",
-      "saveGrokNativeFailed": "Failed to save Grok native config",
-      "saveGrokApiKeyFailed": "Settings saved, but the API key couldn't be saved",
-      "cursorSaved": "Cursor config saved",
-      "saveCursorConfigFailed": "Failed to save Cursor config",
-      "codexSaved": "Codex config saved",
-      "saveCodexNativeFailed": "Failed to save Codex native config",
-      "geminiSaved": "Gemini config saved",
-      "saveGeminiFailed": "Failed to save Gemini config",
-      "providerDeleted": "Provider {providerId} deleted",
-      "providerDeleteFailed": "Failed to delete Provider {providerId}",
-      "providerSaved": "Provider {providerId} saved",
-      "saveProviderFailed": "Failed to save Provider {providerId}",
-      "openCodeConfigSynced": "OpenCode config and auth JSON have been synced.",
-      "openCodeSaved": "OpenCode config saved",
-      "saveOpenCodeFailed": "Failed to save OpenCode config",
-      "openClawSaved": "OpenClaw config saved",
-      "saveOpenClawFailed": "Failed to save OpenClaw config",
       "configSaved": "Config saved",
       "configSavedHint": "Existing sessions need to be reopened to take effect",
-      "saveConfigManagementFailed": "Failed to save config management",
-      "clineSaved": "Cline config saved",
-      "saveClineFailed": "Failed to save Cline config",
-      "hermesSaved": "Hermes config saved",
-      "saveHermesFailed": "Failed to save Hermes config",
-      "codeBuddySaved": "CodeBuddy config saved",
-      "saveCodeBuddyFailed": "Failed to save CodeBuddy config",
-      "kimiCodeSaved": "Kimi Code config saved",
-      "saveKimiCodeFailed": "Failed to save Kimi Code config",
-      "deepseekSaved": "DeepSeek config saved",
-      "saveDeepSeekFailed": "Failed to save DeepSeek config",
-      "modelProviderRequired": "Please select a model provider before saving.",
       "affectedRunningSessions": "{count, plural, one {# running session needs to reconnect to apply the change} other {# running sessions need to reconnect to apply the change}}",
       "providerConnected": "Connected {providerId}",
-      "connectFailed": "Failed to connect {providerId}",
       "providerDisconnected": "Disconnected {providerId}",
       "disconnectFailed": "Failed to disconnect {providerId}",
       "catalogRefreshed": "Catalog refreshed — {count} providers",
       "catalogRefreshFailed": "Failed to refresh catalog",
-      "piSaved": "Pi config saved",
-      "savePiFailed": "Failed to save Pi config",
-      "piRuntimeSaved": "Pi runtime saved",
-      "savePiRuntimeFailed": "Failed to save Pi runtime",
-      "piBinaryInstalled": "pi installed",
-      "piBinaryInstallFailed": "Failed to install pi",
-      "piBinaryUninstalled": "pi uninstalled",
-      "piBinaryUninstallFailed": "Failed to uninstall pi",
-      "savePiTrustFailed": "Failed to save workspace trust",
-      "qoderSaved": "Qoder config saved",
-      "saveQoderConfigFailed": "Failed to save Qoder config",
-      "antigravitySaved": "Antigravity config saved",
-      "saveAntigravityConfigFailed": "Failed to save Antigravity config",
-      "kiroSaved": "Kiro config saved",
-      "saveKiroFailed": "Failed to save Kiro config",
-      "traeSaved": "TRAE CLI config saved",
-      "saveTraeFailed": "Failed to save TRAE CLI config",
-      "commandCodeSaved": "Command Code config saved",
-      "saveCommandCodeFailed": "Failed to save Command Code config",
       "systemAgentAlreadyLatest": "{name} is already up to date ({version})"
-    },
-    "distribution": {
-      "system": "official installer"
     },
     "version": {
       "statusLabel": "Version Status",
@@ -1780,10 +1437,11 @@
       "localInstalled": "{versionText}. Installed.",
       "systemInstalled": "{versionText}. Managed by its own installer; Codeg launches it as-is.",
       "systemInstalledUpdatable": "{versionText}. Official install; Upgrade runs its own updater.",
+      "ownInstall": "{versionText}. Your own install at {path}; Codeg starts it as it is.",
       "systemMissing": "Not found on this machine. Install it with the official installer, then refresh.",
       "platformUnsupported": "{versionText}. Current platform does not support this agent.",
-      "uvxNotReady": "{versionText}. uv isn't installed; install it via the uv check below.",
-      "clickInstall": "{versionText}. Click Install on the right.",
+      "uvxNotReady": "{versionText}. uv isn’t installed yet; install it from the uv check.",
+      "clickInstall": "{versionText}. Install it to use the agent.",
       "localUnrecognized": "{versionText}. Local version not comparable; upgrade to reinstall.",
       "upgradeAvailable": "{versionText}. Upgrade available.",
       "openCodeV1Unsupported": "{versionText}. OpenCode 1.x is unsupported; upgrade to OpenCode 2 to open sessions.",
@@ -1792,14 +1450,8 @@
       "unreviewedAvailable": "{versionText}. A newer, unreviewed release is available."
     },
     "adapter": {
-      "label": "ACP adapter",
-      "badge": "ACP adapter",
-      "badgeHint": "Codeg installs an ACP adapter, not the vendor CLI. They're independent and share config.",
-      "learnMore": "Learn more",
-      "missingWithNative": "Found {nativeLabel} at {nativePath}, but it doesn't speak ACP, so Codeg needs the adapter {adapterPackage}. It leaves {nativeCmd} untouched and shares {configDir} sign-in and settings. Install it below.",
-      "missing": "The {nativeLabel} doesn't speak ACP, so Codeg needs the adapter {adapterPackage}. It ships its own runtime, so {nativeCmd} isn't required; if present, both use the same sign-in and settings in {configDir}. Install it below.",
-      "readyWithNative": "Adapter {adapterCmd} installed; Codeg launches it, not your {nativeCmd} at {nativePath}. Both use the same sign-in and settings in {configDir}.",
-      "ready": "Adapter {adapterCmd} installed; Codeg launches it. The {nativeLabel} isn't required; if installed, both share {configDir}."
+      "label": "Adapter",
+      "learnMore": "Learn more"
     },
     "cline": {
       "configDescription": "Cline API provider and credentials, saved to ~/.cline/data/.",
@@ -1831,12 +1483,11 @@
       "remove": "Remove",
       "refresh": "Refresh",
       "loadFailed": "Could not read OpenCode's config: {message}",
-      "updateFailed": "Could not update OpenCode's config: {message}"
+      "updateFailed": "Could not update OpenCode's config: {message}",
+      "manage": "Manage plugins"
     },
     "pi": {
-      "configManagement": "Pi Configuration",
-      "configDescription": "Pi signs in with your model provider's API key, stored in ~/.pi/agent/auth.json.",
-      "providerLabel": "Provider",
+      "configDescription": "Sign in with pi auth login in a terminal, or save your model provider's API key here. Both are kept in ~/.pi/agent/auth.json.",
       "modelLabel": "Model",
       "thinkingLabel": "Thinking",
       "thinking": {
@@ -1848,55 +1499,22 @@
         "xhigh": "Extra high",
         "max": "Max"
       },
-      "apiKeyLabel": "API Key",
       "apiKeyHint": "Stored in ~/.pi/agent/auth.json for the selected provider.",
       "apiKeySetPlaceholder": "•••••• (saved — leave blank to keep)",
-      "saveConfig": "Save Pi Config",
       "providerModelRequired": "Provider and model are required",
-      "runtimeTitle": "Runtime",
-      "runtimeDescription": "Choose which pi binary runs. Use the default, or point at your own pi build.",
-      "modeDefault": "Default pi",
-      "modeDefaultHint": "Bundled pi-acp with pi from your PATH. Install: npm install -g @earendil-works/pi-coding-agent",
-      "modeCustom": "Custom pi",
-      "modeCustomHint": "Run your own pi build, install, or wrapper.",
-      "commandLabel": "pi command or path",
-      "commandHint": "Use an absolute path or a command name on PATH.",
-      "relativeCommandPath": "Use an absolute Pi command path or a command name on PATH.",
+      "runtimeDescription": "Where pi keeps its config and sessions. Leave blank for pi's own folders.",
       "relativeAgentDir": "Use an absolute Pi agent directory or ~/...; relative directories differ between workspaces.",
-      "commandNotFound": "Command not found",
-      "validate": "Validate",
-      "advanced": "Advanced",
       "configDirLabel": "Config directory (PI_CODING_AGENT_DIR)",
       "sessionDirLabel": "Sessions directory (PI_CODING_AGENT_SESSION_DIR)",
-      "flagsHint": "pi-acp drops custom pi flags (--approve, -e, …) — point the command at a wrapper script.",
-      "customIncomplete": "Enter a pi command to save",
-      "saveRuntime": "Save Runtime",
       "providerPlaceholder": "Select a provider",
       "customProvider": "Custom provider…",
       "providerIdLabel": "Provider ID",
       "apiProtocolLabel": "API protocol",
-      "baseUrlLabel": "API endpoint (Base URL)",
       "customProviderHint": "Adds your endpoint as a provider in models.json. Most self-hosted or proxy servers use openai-completions.",
       "baseUrlRequired": "API endpoint (Base URL) is required",
-      "binaryTitle": "pi binary (pi-coding-agent)",
-      "binaryDescription": "The pi binary pi-acp runs. Install it here, or use your own build below.",
-      "binaryInstalled": "Installed",
-      "binaryMissing": "Not installed",
-      "binaryChecking": "Checking…",
-      "installBinary": "Install pi",
-      "installing": "Installing…",
-      "recheck": "Recheck",
       "configDirSkillsNote": "Harness Engineering Skills, Experts, and Office tools don't apply with a custom config directory — manage skills there.",
       "dirHistoryNote": "Only pi uses these directories; sessions saved to a custom one won't appear in codeg's history.",
-      "projectTrustTitle": "Project trust",
-      "projectTrustDescription": "Folders pi may load project files from. Trusting one lets its .pi/extensions run code when pi starts — subfolders and terminal runs included.",
-      "projectTrustLoading": "Loading…",
-      "projectTrustEmpty": "No folders decided yet.",
-      "projectTrustTrusted": "Trusted",
-      "projectTrustDenied": "Not trusted",
-      "projectTrustRevoke": "Revoke",
       "reasoningTitle": "Reasoning",
-      "reasoningEnableLabel": "Enable",
       "reasoningDescription": "pi only sends reasoning effort for models that declare it; otherwise every level is clamped to Off.",
       "levelsLabel": "Available levels",
       "levelsHint": "Rows of the composer's reasoning picker. Pick levels your endpoint accepts; pi rejects unlisted ones.",
@@ -1909,8 +1527,7 @@
       "levelClamped": "{model} doesn't offer {level}, so Pi runs it at {effective}. Models that offer {level} still get it.",
       "modelNotListed": "Pi doesn't list this model for this provider. Check the model ID — Pi only lists providers it has an API key or login for.",
       "catalogUnavailable": "Couldn't ask Pi which thinking levels this model offers.",
-      "configLoadFailed": "Couldn't read Pi's settings: {message}",
-      "runtimeTooOld": "This Pi is too old: Codeg needs Pi {min} or newer. Update it first."
+      "configLoadFailed": "Couldn't read Pi's settings: {message}"
     },
     "addCustomAgent": "Add custom agent",
     "addCustomAgentHint": "Register any ACP-compatible agent from the public ACP registry, or paste its registry entry.",
@@ -1927,23 +1544,22 @@
     "customAgentIdLabel": "Registry ID",
     "customAgentNameLabel": "Display name",
     "customAgentVersionLabel": "Version",
-    "customAgentSpecLabel": "Distribution (JSON)",
-    "customAgentSpecHint": "Registry distribution format (npx, uvx, binary), or paste a whole registry entry. For npx/uvx, set cmd if the executable differs from the package-derived default; binary is keyed by platform ({platform}), with cmd as the path in the archive and optional sha256.",
+    "customAgentSpecLabel": "Launch settings (JSON)",
+    "customAgentSpecHint": "How Codeg launches the agent: npx, uvx or binary, in the ACP registry's format — or paste a whole registry entry. For npx/uvx, set cmd if the executable differs from the package-derived default; binary is keyed by platform ({platform}), with cmd as the path in the archive and optional sha256.",
     "customAgentTemplateLabel": "Templates",
     "customAgentKindLabel": "Launch via",
     "customAgentInvalidJson": "Not valid JSON",
-    "customAgentNoDistribution": "No npx, uvx, or binary distribution found",
+    "customAgentNoDistribution": "No npx, uvx or binary launch method found",
     "customAgentCancel": "Cancel",
     "customAgentSave": "Add agent",
     "customAgentSaveChanges": "Save changes",
     "customAgentEdit": "Edit agent",
-    "customAgentEditHint": "Edit name, icon, distribution and skills. The agent ID can't be changed.",
+    "customAgentEditHint": "Edit name, icon, launch settings and skills. The agent ID can't be changed.",
     "customAgentEditNotFound": "Custom agent {id} was not found",
     "customAgentSaved": "Saved {name}",
     "customAgentVersionProbeLabel": "Version probe command (optional)",
     "customAgentVersionProbeHint": "Command that prints the installed version. If empty, runs the agent command with --version.",
     "customAgentRemove": "Remove agent",
-    "customAgentRemoveHint": "Deletes the agent definition; existing conversations keep their history.",
     "customAgentIconLabel": "Icon (optional)",
     "customAgentIconUpload": "Upload",
     "customAgentIconReplace": "Replace",
@@ -1959,13 +1575,128 @@
     "customAgentIconTooLarge": "The icon must be smaller than {limit} KB.",
     "customAgentIconReadFailed": "Could not read that image.",
     "customAgentRemoveConfirm": "Remove {name}? Existing conversations stay, but the agent can no longer be launched.",
-    "customAgentRemoveWithData": "Also delete its recorded conversation history",
     "customAgentRemoved": "Removed {name}",
-    "customAgentBadge": "Custom",
-    "customAgentNotLaunchable": "This agent cannot launch here: {reason}",
     "zcode": {
       "adapterInfo": "Codeg runs {adapterPackage} as an ACP bridge. Install and sign in to official ZCode first; the bridge uses its runtime and existing configuration.",
       "runtimeHint": "Install and sign in to official ZCode first; Codeg installs only the ACP bridge. If detection fails, set ZCODE_BIN (CLI) and ZCODE_NODE (Node.js)."
+    },
+    "list": {
+      "columns": {
+        "agent": "Agent",
+        "state": "Status",
+        "connection": "Connection"
+      },
+      "used": "Agents in use",
+      "unused": "Not in use ({count})",
+      "unusedLabel": "Agents not in use",
+      "custom": "Custom",
+      "running": "{count, plural, one {# conversation running} other {# conversations running}}",
+      "newer": "{version} available",
+      "left": "{percent}% left",
+      "metered": "Pay as you go",
+      "others": "{count, plural, one {# more connection} other {# more connections}}",
+      "more": "More for {name}",
+      "enable": "Turn on {name}",
+      "actionAria": "{action}: {name}",
+      "action": {
+        "install": "Install",
+        "install_guide": "Install guide",
+        "cancel_install": "Cancel install",
+        "update": "Update",
+        "connect": "Connect",
+        "sign_in": "Sign in",
+        "retry": "Retry"
+      },
+      "state": {
+        "removing": "Uninstalling…",
+        "not_installed": "Not installed",
+        "too_old": "Version too old",
+        "install_failed": "Install failed",
+        "needs_runtime": "Needs Node.js",
+        "broken": "Can't start",
+        "off": "Off",
+        "not_set_up": "Not connected",
+        "all_off": "All connections off",
+        "sign_in_needed": "Needs sign-in",
+        "used_up": "Used up",
+        "used_up_until": "Used up, resets {time}",
+        "none_automatic": "None used automatically",
+        "ready": "Ready",
+        "checking": "Checking…"
+      },
+      "settingsOf": "{name} settings",
+      "program": "Program",
+      "installLog": "Installation log",
+      "hint": "Drag to reorder; new conversations list them in this order too.",
+      "recheckAll": "Re-detect all"
+    },
+    "menu": {
+      "settings": "Open settings",
+      "recheck": "Re-detect",
+      "update": "Update to {version}",
+      "checkUpdate": "Check for updates",
+      "toFront": "Move to the top",
+      "ownUpdate": "Update with its own installer"
+    },
+    "leave": {
+      "title": "Unsaved text",
+      "description": "If you leave, what you typed and didn’t save is lost.",
+      "discard": "Discard changes",
+      "stay": "Stay"
+    },
+    "saves": {
+      "save": "Save",
+      "failed": "Couldn't save the change",
+      "changedMeanwhile": "This was changed elsewhere while you were typing.",
+      "loadNew": "Load the new content"
+    },
+    "fields": {
+      "notAPercentage": "Enter a whole number from 0 to 100.",
+      "notANumber": "Enter a whole number.",
+      "badLines": "These lines aren’t NAME=value: {lines}",
+      "empty": "It can’t be empty.",
+      "tooSmall": "The smallest value is {min}.",
+      "notANumberOrShare": "Enter a whole number, or a share from 1% to 99%."
+    },
+    "ownModels": {
+      "title": "Models of its own settings",
+      "one": "Model of its own settings",
+      "description": "Used while it runs on its own settings. Other connections have their own models.",
+      "none": "{name} decides"
+    },
+    "configFile": "Settings file",
+    "showInFolder": "Show in folder",
+    "ways": {
+      "remove": "Remove",
+      "close": "Close",
+      "keepKey": "{key} · leave empty to keep it",
+      "clearKey": "Remove the saved key",
+      "copyCommand": "Copy command",
+      "commandCopied": "Command copied",
+      "key": "API key",
+      "address": "Address",
+      "provider": "Provider",
+      "project": "Google Cloud project",
+      "location": "Location",
+      "needsKey": "Enter an API key.",
+      "needsModel": "Enter a model ID.",
+      "ownProviders": "{name}’s own providers",
+      "gemini": {
+        "mode": "Sign in with",
+        "adc": "Application Default Credentials",
+        "serviceAccount": "Service account file",
+        "apiKey": "API key",
+        "credentials": "Path of the service account file",
+        "needsCredentials": "Enter the path of the service account file."
+      },
+      "antigravity": {
+        "title": "Gemini API key or Agent Platform",
+        "kind": "Kind"
+      },
+      "grok": {
+        "title": "A model on your own endpoint",
+        "description": "Written to Grok’s config.toml. The model becomes Grok’s default."
+      }
     }
   },
   "AgentVocabulary": {
@@ -2362,7 +2093,8 @@
       "statusAwaiting": {
         "permission": "Needs your permission",
         "question": "Needs your answer",
-        "plan": "Needs your approval"
+        "plan": "Needs your approval",
+        "source": "Asks how to go on"
       },
       "originalWorkingDir": "Original working directory",
       "cliBadge": "Started from the command line",
@@ -2386,7 +2118,8 @@
         "setAliasPlaceholder": "Enter an alias (leave empty to clear)",
         "setAliasSave": "Save",
         "setAliasCancel": "Cancel",
-        "removeFromWorkspace": "Remove from workspace"
+        "removeFromWorkspace": "Remove from workspace",
+        "connections": "Connections…"
       },
       "manageConversations": {
         "title": "Manage conversations",
@@ -2467,7 +2200,17 @@
       "sectionAssistants": "Assistants",
       "timeGroupPrioritiesTooltip": "Includes active sessions currently running",
       "recentGroupingModeTime": "Switch to time grouping",
-      "recentGroupingModeFlat": "Switch to flat list"
+      "recentGroupingModeFlat": "Switch to flat list",
+      "folderConnections": {
+        "title": "Connections",
+        "description": "Which connections this folder uses. New conversations, automatic switching and background tasks all keep to it. A worktree uses its repository's setting.",
+        "any": "No limit",
+        "ticked": "Only the checked ones",
+        "nothing": "No agent has two connections to choose from.",
+        "loading": "Loading connections…",
+        "loadFailed": "Couldn't read the connections: {message}",
+        "saveFailed": "Couldn't save the folder's connections: {message}"
+      }
     },
     "conversation": {
       "reloadFailed": "Failed to reload conversation: {message}",
@@ -2682,7 +2425,8 @@
       "alerts": {
         "title": "Alerts",
         "empty": "No alerts",
-        "details": "Details"
+        "details": "Details",
+        "dismiss": "Dismiss"
       },
       "stats": {
         "conversations": "{count} conversations",
@@ -2704,7 +2448,8 @@
         "title": "Quick actions",
         "openProject": "Open project",
         "browserTab": "Open browser tab",
-        "showPet": "Show pet"
+        "showPet": "Show pet",
+        "welcome": "Welcome and setup"
       },
       "mcp": {
         "title": "codeg-mcp service",
@@ -3642,7 +3387,7 @@
           "missingConfig": "Unable to read current Agent configuration.",
           "disabled": "{agent} is disabled in Agents settings. Enable it before connecting.",
           "unavailable": "{agent} is unavailable on the current platform.",
-          "sdkMissing": "{agent} SDK is not installed",
+          "sdkMissing": "{agent} is not installed",
           "adapterMissing": "{agent}'s ACP adapter is not installed"
         },
         "backendErrors": {
@@ -3654,7 +3399,7 @@
           "sessionLoadResourceNotFound": "{agent} session failed to load. Reload to retry, or start a new conversation.",
           "sessionLoadUnavailable": "{agent} couldn't restore this session — it may have ended or the agent stopped. Reload to retry, or start a new conversation.",
           "sessionLoadBusy": "This session is open elsewhere. If another {agent} client (the app, the CLI or an IDE extension) has it, close it there or quit that client, then reload. If you just forked it, reload in about a minute.",
-          "sessionLoadProviderMismatch": "This conversation was started with a different model provider than the one {agent} uses now, and {agent} only continues a conversation on its own provider. Switch back to that provider in {agent}'s settings and reload, or start a new conversation. ({detail})",
+          "sessionLoadProviderMismatch": "{agent} can’t reopen this conversation with the connection in use now, because it ran on another model provider. Pick the connection it ran on in the menu below the text box and reload, or start a new conversation. ({detail})",
           "sessionLoadPermissionsMismatch": "{agent} can't reopen this conversation: the permissions it was saved with match none of the modes {agent} offers now, for example because a managed policy has since removed that mode. Set a sandbox mode in {agent}'s settings and reload, or start a new conversation.",
           "sessionArchived": "The previous session was archived on the {agent} side. Run {command} in a terminal to restore it and reload, or start a new conversation.",
           "turnFailedRefusal": "{agent} refused to continue this turn. This often indicates a backend or gateway error — check the agent's logs.",
@@ -3665,6 +3410,7 @@
           "turnFailedAuthRequired": "{agent} needs you to sign in again before it can run this turn. Sign in from Settings, then send the message again.",
           "agentAuthRequired": "{agent} could not start a session: it has no usable credential. Sign in again from Settings → Agents → {agent}, then reopen this conversation.",
           "agentRuntimeOutdated": "{agent} is too old for this version of Codeg. Update it, then reopen this conversation.",
+          "workspaceTrustDeclined": "{agent} didn't start: you chose not to trust this folder ({path}).",
           "cursorWorkspaceTrustRequired": "{agent} won't open this folder until you trust it: {path}",
           "cursorWorkspaceTrustRequiredDetail": "Trusting the folder lets {agent} load the folder's own .cursor configuration (rules, MCP servers, CLI settings), so only trust folders whose contents you trust. In Run Everything mode {agent} skips this check.",
           "grokModelSwitchIncompatibleAgent": "{agent} can't switch to that model in an existing conversation. Start a new session to use it.",
@@ -3676,7 +3422,7 @@
           "turnFailedEmpty": "{agent} ended the turn without producing any response.",
           "turnFailedEmptyProtocol": "{agent} produced output that codeg could not parse — the agent version may not match the protocol.",
           "turnFailedEmptyMetadata": "{agent} sent only status updates this turn (plan / mode / usage) and no reply.",
-          "turnFailedEmptyHook": "A hook stopped {agent} before it replied."
+          "sourceNotInEffect": "{agent} isn't running on the connection this conversation uses, so nothing was sent."
         },
         "cursorTrust": {
           "trusted": "{agent} now trusts {path}",
@@ -3686,7 +3432,6 @@
         },
         "unableReadAgentConfig": "Unable to read Agent config: {message}",
         "connectFailedTitle": "{agent} connection failed",
-        "toolFallbackTitle": "Tool",
         "notificationTurnComplete": "{agent} has finished responding",
         "notificationError": "{agent} error: {message}",
         "notificationQuestion": "{agent} is waiting for your answer",
@@ -3705,8 +3450,7 @@
           "httpStatus": " (HTTP {status})"
         },
         "configOptionAdjusted": "{agent} set {option} to {actual} instead of {requested}",
-        "noticeTitle": "{agent}: {title}",
-        "pluginLoadFailedTitle": "{agent} couldn't load {count, plural, one {# plugin} other {# plugins}}"
+        "noticeTitle": "{agent}: {title}"
       },
       "connectionLifecycle": {
         "tasks": {
@@ -3816,6 +3560,26 @@
         "promptSuggestionHint": "Space to use",
         "writeWhileOffline": "Write now, send once connected"
       },
+      "composerNotices": {
+        "agentStatus": "{agent}: {status}",
+        "setUp": "Set up",
+        "trustAskAgain": "Ask again",
+        "signInForModels": "Sign in to see the models",
+        "lock": {
+          "afterTurn": "Can be changed once this turn ends",
+          "modelsLoading": "Loading models…",
+          "sessionStart": "Set when the conversation starts",
+          "other": "Can't be changed right now"
+        },
+        "notSentList": "Messages not sent",
+        "notSent": "Not sent",
+        "maybeNotArrived": "This message may not have arrived. Check the conversation before you send it again.",
+        "sendAgain": "Send again",
+        "sendAgainLater": "Available once the agent is ready",
+        "dismiss": "Dismiss",
+        "putBack": "Put back in the message box",
+        "attachmentLost": "An attachment was too large to keep. Attach it again if the message needs it."
+      },
       "messageQueue": {
         "addToQueue": "Queue message",
         "saveEdit": "Save",
@@ -3866,7 +3630,7 @@
           "subSessions": "When an agent delegates, the sub-session appears nested under it in the sidebar — expand the row to follow what each one did.",
           "liveFeedback": "Live feedback in the + menu drops a note into the turn the agent is already running, without interrupting it.",
           "skillPacks": "Harness Engineering › Skill Packs bundles coding experts, scientific research, and office skills — switch them on per agent.",
-          "modelProviders": "Settings → Model Providers takes your own API key or endpoint, and you pick the model right in the composer.",
+          "modelProviders": "Settings → Agents connects one agent to several accounts and API keys; switch between them right in the composer.",
           "workspaceBackground": "Settings → Appearance sets a workspace background image, panel opacity, and the app's fonts."
         },
         "quickActions": {
@@ -3930,26 +3694,13 @@
       },
       "permissionDialog": {
         "subtitle": "Agent requests permission to continue this turn.",
-        "networkRequest": "Network request outside the sandbox",
-        "networkQuestion": "Allow this connection?",
-        "networkHost": "Host",
         "queuedCount": "+{count} waiting",
         "kindFallbackTool": "tool",
-        "kindNetwork": "network",
         "command": "Command",
         "cwd": "CWD: {cwd}",
         "filesSummary": "Files: {count}",
         "moreFiles": "+{count} more files",
         "plan": "Plan",
-        "allowedActions": "Allowed actions",
-        "targetMode": "Target mode: {mode}",
-        "optionGrants": "What each option grants",
-        "changeScopeSession": "This session",
-        "changeScopeProcess": "This run",
-        "changeScopeUser": "Saved to user settings",
-        "changeScopeProject": "Saved to project settings",
-        "changeScopeProjectLocal": "Saved to local project settings",
-        "changeScopePersistent": "Saved permanently",
         "respondFailed": "The answer didn't go through. Try again."
       },
       "questionDialog": {
@@ -4007,7 +3758,6 @@
       },
       "messageList": {
         "loading": "Loading...",
-        "loadBackgroundActivity": "Load background activity",
         "loadEarlier": "Load earlier messages",
         "loadingEarlier": "Loading earlier messages…",
         "errorTitle": "Session load failed",
@@ -4206,10 +3956,6 @@
       },
       "activity": {
         "oauth": {
-          "waiting": "Waiting for {server} authorization",
-          "reconnecting": "Reconnecting {server}…",
-          "open": "Open authorization in system browser",
-          "verify": "After reconnecting, verify access with a real MCP tool call. Opening the browser does not confirm authorization.",
           "openFailed": "Could not open the browser. Use the authorization link to try again."
         },
         "header": {
@@ -4468,35 +4214,6 @@
         "dismiss": "Dismiss",
         "applied": "New configuration applied"
       },
-      "piProjectTrust": {
-        "title": "This project ships pi resources",
-        "description": "pi is not loading the repository's own .pi files. Review them to decide.",
-        "descriptionExecutable": "The repository ships pi extensions, which run code at startup. pi is not loading them. Review before you decide.",
-        "review": "Review…",
-        "dismiss": "Dismiss",
-        "dialogTitle": "Trust this project's pi resources?",
-        "dialogDescription": "pi only loads a repository's own .pi files once you trust the folder. Trust it only if you trust this repository's contents.",
-        "executionWarning": "Extensions are code. Trusting this folder lets the repository run them at pi startup with your permissions, before you send any message.",
-        "scopeNote": "The decision is saved in pi's trust.json for this folder, applies to every folder inside it, and is also used when you run pi yourself in a terminal. You can change it later in Settings → Agents → Pi.",
-        "trust": "Trust project",
-        "decline": "Keep unloaded",
-        "disabledDuringTurn": "Available once the current turn finishes",
-        "trustedToast": "Project trusted — reconnected so pi loads its resources",
-        "declinedToast": "Project resources stay unloaded",
-        "saveFailed": "Failed to save the project trust decision",
-        "grantTitle": "This project is already trusted",
-        "grantDescription": "pi loads this repository's own .pi files. Review what that allows.",
-        "grantInheritedDescription": "A parent folder is trusted, so pi loads this repository's own .pi files. Review what that allows.",
-        "grantDialogTitle": "This project's pi resources are trusted",
-        "grantDialogDescription": "pi is allowed to load this repository's own .pi files. Earlier codeg versions granted this automatically when you opened a folder, so you may not have been asked.",
-        "grantExecutionWarning": "Extensions are code. The repository runs them at pi startup with your permissions, before you send any message.",
-        "inheritedFrom": "Trusted via",
-        "revoke": "Revoke trust",
-        "keepTrusted": "Keep trusted",
-        "revokedToast": "Trust revoked — reconnected so pi stops loading the project's resources",
-        "trustedNoReconnect": "Project trusted — it applies the next time pi starts",
-        "revokedNoReconnect": "Trust revoked — it applies the next time pi starts"
-      },
       "collabAgent": {
         "title": "Sub-agent",
         "opSpawn": "Starting sub-agent",
@@ -4560,6 +4277,7 @@
         "scheduledTask": "Scheduled task"
       },
       "liveRuns": {
+        "stopAll": "Stop all",
         "count": "{count} running",
         "awaiting": "A sub-agent is waiting for you",
         "groupDelegations": "Delegations",
@@ -4585,6 +4303,11 @@
       "blockingCard": {
         "expand": "Expand",
         "collapse": "Collapse"
+      },
+      "cutOffTurn": {
+        "text": "Codeg closed before this turn was finished.",
+        "continue": "Continue",
+        "message": "Codeg was restarted and the last turn was cut off. Before repeating anything, check what has already taken effect, then finish the rest. If you were waiting for an answer or an approval, ask again."
       }
     },
     "diffPreview": {
@@ -4909,6 +4632,8 @@
     },
     "advanced": {
       "title": "Advanced",
+      "useProxy": "Reach relays through the network proxy",
+      "useProxyHint": "Relay connections use the network proxy set in System settings. Turn this off to connect to relays directly.",
       "identity": "Remote access identity",
       "reset": "Reset identity",
       "resetTitle": "Reset the remote access identity?",
@@ -5358,9 +5083,9 @@
   },
   "ModelProviderSettings": {
     "sectionTitle": "Model Providers",
-    "sectionDescription": "Add each API provider once, with the endpoint of every message format it serves. Any agent that speaks one of those formats can use it.",
+    "sectionDescription": "Addresses and keys are kept once and shared by your agents. The ones you enter on the Agents page show up here too.",
     "filterAll": "All",
-    "addProvider": "Add Provider",
+    "addProvider": "New model provider",
     "editProvider": "Edit Provider",
     "noProviders": "No model providers configured yet.",
     "providerName": "Name",
@@ -5373,15 +5098,10 @@
     "createSuccess": "Provider created.",
     "editSuccess": "Provider updated.",
     "deleteSuccess": "Provider deleted.",
-    "deleteConfirmTitle": "Delete Provider",
-    "deleteConfirmMessage": "This will permanently delete the provider \"{name}\". Are you sure?",
-    "deleteBlockedByAgent": "{agents} is currently using this provider. Please unlink before deleting.",
     "cancel": "Cancel",
     "delete": "Delete",
-    "create": "Create",
     "save": "Save",
-    "affectedRunningSessions": "{count, plural, one {# running session needs to reconnect to apply the change} other {# running sessions need to reconnect to apply the change}}",
-    "preset": "Template",
+    "preset": "Provider",
     "presetCustom": "Custom",
     "presetWithRegion": "{name} ({region})",
     "presetRegion": {
@@ -5414,9 +5134,48 @@
     "models": "Models",
     "modelsHint": "The models this provider serves, offered as suggestions on each agent's settings page.",
     "endpointRequired": "At least one endpoint with a base URL is required.",
-    "endpointInUse": "After this change {agents} would have no message format it can use on this provider. Bind it to another provider in its settings first.",
+    "endpointInUse": "In use by {agents}: this format can't be removed or changed to another one. The address can.",
     "filterByProtocol": "Filter by message format",
-    "usedBy": "Used by"
+    "usedBy": "Used by {agents}",
+    "newProvider": "New",
+    "listSeparator": ", ",
+    "useFor": "Use for",
+    "useForOpen": "Use for…",
+    "useForTitle": "Use “{name}” for",
+    "useForHint": "Each agent you tick gets a connection to it. Which models it uses there is set on the agent's page.",
+    "useForAdd": "Add",
+    "useForDone": "“{name}” is now available to {agents}.",
+    "inUse": "In use",
+    "apiKeyKeep": "Leave empty to keep the saved key.",
+    "noKey": "This service takes no key",
+    "keyHint": "Key …{hint}",
+    "keySaved": "Key saved",
+    "keyMissing": "Key missing",
+    "keyNotNeeded": "No key needed",
+    "test": "Test",
+    "testOk": "It works.",
+    "testLineOk": "{protocol}: works",
+    "testLineFailed": "{protocol}: {message}",
+    "testNoReason": "no answer",
+    "testFailedHint": "Some services can't be tested this way. You can save it anyway.",
+    "terminalUpdated": "The terminal used the old address and key too: {agents}. It has the new ones now.",
+    "billing": "Billing",
+    "billingMetered": "Pay as you go",
+    "billingPlan": "Plan",
+    "billingUnset": "Not specified",
+    "balance": "Balance {amount}",
+    "deleteTitle": "Delete “{name}”?",
+    "deleteChecking": "Checking what uses it…",
+    "deleteUnused": "No agent uses it.",
+    "deleteInUse": "{count, plural, =0 {In use by {agents}. The connection goes with it.} one {In use by {agents}, with # conversation. Its history stays; to go on with it, you pick another connection.} other {In use by {agents}, with # conversations. Their history stays; to go on with one, you pick another connection.}}",
+    "deleteSpeech": "Cloud speech recognition uses it too. Afterwards, choose another provider in the voice settings.",
+    "retry": "Try again",
+    "loadingProvider": "Loading the provider…",
+    "providerGone": "This provider has been deleted.",
+    "choose": "Provider",
+    "choosePlaceholder": "Choose one",
+    "chooseExisting": "Already added",
+    "apiKeyAgain": "You changed the service or its address. Enter the key for this one."
   },
   "SkillMatrix": {
     "loading": "Loading…",
@@ -5951,7 +5710,7 @@
     "export": {
       "description": "Packs this machine's codeg data — the database and uploaded files — into one archive.",
       "includeExternal": "Include conversation content",
-      "includeExternalHint": "Also archive agent CLI transcripts (Claude, Codex, Gemini, …). Increases size.",
+      "includeExternalHint": "Also archive agent CLI transcripts (Claude, Codex, Gemini, …). Connections with a separate folder aren't included. Increases size.",
       "passphrase": "Passphrase (optional)",
       "passphrasePlaceholder": "Leave empty for an unencrypted archive",
       "passphraseConfirm": "Confirm passphrase",
@@ -6049,7 +5808,7 @@
     "scopeExcludedTitle": "Not included",
     "scopeIncluded": {
       "providers": "Model providers (with API keys)",
-      "agentSettings": "Agent settings",
+      "agentSettings": "Agent settings, including connections to model providers, their order and rules",
       "customAgents": "Custom agents",
       "quickMessages": "Quick messages",
       "taskTemplates": "Task templates",
@@ -6238,7 +5997,7 @@
     "permissionDismissed": "Notification permission wasn't granted.",
     "noServiceWorker": "This page has no service worker to receive pushes. Reload it and try again.",
     "eventsTitle": "Events to push",
-    "eventsHint": "Which agent events this device is notified about.",
+    "eventsHint": "Which agent events this device is notified about. Agent questions include Codeg asking how to go on when a connection can’t be used any more.",
     "hideContent": "Hide notification contents",
     "hideContentHint": "Notifications say what happened, without the conversation title or the agent.",
     "testTitle": "Test push",
@@ -6372,7 +6131,7 @@
     "hideBody": "Hide notification contents",
     "hideBodyHint": "Show a generic line instead of agent output. A notification centre keeps its payload outside the app, after the conversation is closed. The title still names the folder, so you can tell which window to go back to.",
     "eventsTitle": "Events",
-    "eventsHint": "Turn off any event that should not interrupt you. Repeats of the same event within a few seconds collapse into one notification. Permission requests include plan approvals.",
+    "eventsHint": "Turn off any event that should not interrupt you. Repeats of the same event within a few seconds collapse into one notification. Permission requests include plan approvals. Agent questions include Codeg asking how to go on when a connection can’t be used any more.",
     "eventBackgroundTask": "Background task",
     "eventWorkTask": "Work task",
     "nativeAppNote": "In the Codeg app, alerts reach this phone as the app's push notifications; browser notifications aren't used here."
@@ -7358,7 +7117,9 @@
     "conversationSelectionReplaced": "This task's agent differs from its conversation's: its next run starts a new conversation with the settings below.",
     "settingsAgentFrozenHint": "Tasks keep the agent and options they were created with — a change here applies to tasks created afterwards.",
     "actionEditTaskConfig": "Edit task config",
-    "selectorOnlyHint": "In review only the agent options can change; the brief and title stay as they are."
+    "selectorOnlyHint": "In review only the agent options can change; the brief and title stay as they are.",
+    "limitWaitNote": "Waiting for the usage limit, continues {time}",
+    "limitWaitNoteUntimed": "Waiting for the usage limit to reset"
   },
   "CustomSkillsSettings": {
     "loading": "Loading custom skills…",
@@ -7494,7 +7255,6 @@
     "baseInstructions": "System prompt (base_instructions)",
     "catalogSource": {
       "title": "Model list source",
-      "managedBy": "Managed by provider “{name}”",
       "builtin": "Codex built-in",
       "provider": "From the provider",
       "listUrl": "List URL (optional)",
@@ -7528,9 +7288,7 @@
       "templatePrefix": "Metadata from {slug}",
       "templateCompat": "Generic compatible template",
       "publishedTitle": "In use by Codex",
-      "apply": "Apply",
       "refreshNow": "Refresh now",
-      "pendingLocalChanges": "This device's settings aren't applied to Codex yet.",
       "countsShort": "{usable}/{total} usable",
       "checkedAt": "checked {time}",
       "nextRefresh": "next refresh ~{time}",
@@ -7542,7 +7300,7 @@
       "degradedReason": {
         "no_provider_list": "the provider has not answered yet"
       },
-      "conflict": "~/.codex is shared by Codex versions that disagree ({versions}). Upgrade codex-acp to one version everywhere; automatic refresh is paused.",
+      "conflict": "~/.codex is shared by Codex versions that disagree ({versions}). Use the same Codex version everywhere; automatic refresh is paused.",
       "refreshFailed": "Refresh failed: {reason}",
       "refreshFailedAt": "Automatic refresh failed ({time}): {reason}",
       "stillUsing": "Still using the list checked {time}.",
@@ -7566,7 +7324,7 @@
         "duplicate_slugs": "The provider's catalog repeats {slugs}.",
         "no_usable_models": "No usable models: every entry is hidden or only for ChatGPT sign-in. Keep at least one.",
         "codex_rejected": "Codex rejected this list: {reason}",
-        "codex_not_installed": "Codex is not installed, so the list cannot be checked. Install codex-acp first.",
+        "codex_not_installed": "Codex is not installed, so the list cannot be checked. Install Codex first.",
         "lock_busy": "Another codeg is writing the Codex configuration; try again.",
         "lock_held": "The Codex configuration is locked ({path}). If no other codeg is running, delete that file.",
         "repair_needed": "The Codex configuration needs repair: a save that was cut short could not be finished or undone at {path}. {fix, select, copy_back {Its version from before that save is kept at {backup}; copy it back over that file, then try again.} remove {That save was creating it: remove the file, then try again.} other {codeg cannot finish or undo that save by itself: check the Codex files, delete {journal}, then save the Codex settings again.}}",
@@ -7575,11 +7333,11 @@
         "managed_key_edited": "{key, select, model {Root “model” is managed by codeg while it publishes the model list — set the default with the star in the model list.} other {“model_catalog_json” is managed by codeg — switch it under Model list source.}}",
         "format_changed": "The provider now answers with another kind of list; fetch again and pick.",
         "provider_not_codeg": "The model list can only come from the provider codeg configures.",
-        "provider_not_found": "The bound model provider no longer exists.",
-        "key_source_not_allowed": "A bound provider's list is fetched with the provider's own key.",
+        "provider_not_found": "This model provider no longer exists.",
+        "key_source_not_allowed": "A model provider’s list is fetched with the provider’s own key.",
         "config_changed": "The Codex configuration changed while saving; try again.",
         "database": "Couldn't read the settings: {message}",
-        "provider_endpoint_missing": "The bound model provider has no OpenAI Responses endpoint."
+        "provider_endpoint_missing": "This model provider has no OpenAI Responses endpoint."
       }
     }
   },
@@ -7627,14 +7385,13 @@
       "timeout": "The provider did not answer in time.",
       "network": "Couldn't reach the provider: {message}",
       "not_json": "The provider did not answer with JSON.",
-      "provider_not_found": "The bound model provider no longer exists.",
+      "provider_not_found": "This model provider no longer exists.",
       "not_found": "No model list at {url} (HTTP {status}).",
       "unrecognized_shape": "That is not a model list."
     },
     "claudePicker": {
       "title": "Extra models in /model",
-      "hint": "Only Claude sessions codeg starts show these. A model Claude does not know gets a conservative context window, and Claude tells you how to raise it. A /model list your organization sets in managed settings replaces these, and a model outside your availableModels does not appear.",
-      "managedByProvider": "Set in the bound model provider."
+      "hint": "Only Claude sessions codeg starts show these. A model Claude does not know gets a conservative context window, and Claude tells you how to raise it. A /model list your organization sets in managed settings replaces these, and a model outside your availableModels does not appear."
     },
     "clineList": {
       "title": "Models in Cline's list",
@@ -14260,7 +14017,7 @@
     "badgeLive": "Live",
     "badgeManual": "Manual refresh",
     "usedBy": "Used by {agents}",
-    "boundBy": "Bound to {agents}",
+    "boundBy": "Used by {agents}",
     "agentSeparator": ", ",
     "window": {
       "session": "5 hours",
@@ -14301,9 +14058,9 @@
     "notFetchedManual": "Press refresh to check. Each check refreshes the quota on Google's side once.",
     "naTitle": "No limits available",
     "na": {
-      "apiKey": "Uses an API key or gateway ({var}), not subscription limits",
-      "providerWithoutBalance": "Bound to the model provider “{name}”, which has no known balance endpoint",
-      "providerWithoutKey": "Bound to the model provider “{name}”, which has no key set",
+      "apiKey": "Uses an API key or another address ({var}), so there are no subscription limits",
+      "providerWithoutBalance": "Uses the model provider “{name}”, whose balance can’t be checked",
+      "providerWithoutKey": "Uses the model provider “{name}”, which has no key",
       "providerEndpointRefused": "The model provider “{name}” is not on HTTPS at its default port, so its key is not sent",
       "noSource": "No usage endpoint available yet",
       "unknownAuth": "Not signed in with Google, or the sign-in method cannot be read",
@@ -14313,7 +14070,7 @@
     "disabledTitle": "Limit checks are off",
     "disabledHint": "Turn them on in limit settings to see each agent's subscription limits.",
     "openSettings": "Open limit settings",
-    "noneTitle": "No accounts to check",
+    "noneTitle": "No connection with limits to check",
     "noneHint": "None of the enabled agents has limits codeg can read; see why below.",
     "masterTitle": "Check subscription limits",
     "masterHint": "Reads the sign-ins the agents keep on this machine and asks each vendor for the limits. Credentials are only used by codeg's backend on this machine — never stored or uploaded.",
@@ -14349,9 +14106,6 @@
           "description": "Install extensions that add panels, commands, hooks and agent tools. On by default; turning it off stops every extension."
         },
         "saveFailed": "Could not save the setting"
-      },
-      "permission": {
-        "answerRefused": "The answer was not accepted"
       },
       "panel": {
         "unavailable": "This panel is not available right now.",
@@ -15236,9 +14990,11 @@
         "permission": "Approve",
         "question": "Answer",
         "plan": "Review plan",
-        "other": "Waiting"
+        "other": "Waiting",
+        "source": "Choose"
       },
-      "cancelled": "Cancelled"
+      "cancelled": "Cancelled",
+      "waiting": "Goes on by itself"
     },
     "filter": {
       "title": "Filter",
@@ -15270,10 +15026,412 @@
       "emptySettingsHint": "Pick a page from the list to open it here."
     }
   },
-  "MobileAgentSettings": {
-    "editOrder": "Edit order",
+  "Onboarding": {
+    "pageTitle": "Welcome",
+    "loading": "Loading…",
+    "loadFailed": "Couldn't read your setup progress: {message}",
+    "saveFailed": "Couldn't save your progress: {message}",
+    "footerHint": "You can change all of this later in Settings.",
+    "startWithoutAgent": "Start without an agent",
+    "skipSetup": "Skip setup",
+    "back": "Back",
+    "continue": "Continue",
+    "finish": "Done",
+    "steps": {
+      "label": "Setup steps",
+      "passed": "{step} (done)",
+      "welcome": "Welcome",
+      "agents": "Agents",
+      "history": "History",
+      "done": "Project"
+    },
+    "welcome": {
+      "title": "Welcome to Codeg",
+      "tagline": "One workspace for all your coding agents.",
+      "languageLabel": "Language",
+      "languageSaveFailed": "Couldn't change the language: {message}",
+      "getStarted": "Get started"
+    },
+    "agents": {
+      "headingNoneReady": "Set up your agents",
+      "headingReady": "{count, plural, one {# agent ready} other {# agents ready}}",
+      "description": "Each agent shows what it still needs before you can use it.",
+      "descriptionNoneReady": "Each agent shows what it still needs. You can continue once one of them is ready.",
+      "setUpAll": "Set up all",
+      "stop": "Stop",
+      "settingUp": "Setting up your agents…",
+      "redetect": "Re-detect",
+      "loading": "Looking for agents…",
+      "loadFailed": "Couldn't check your agents: {message}",
+      "moreLabel": "More agents",
+      "moreAgents": "More agents ({count})",
+      "addAgent": "Add an agent…"
+    },
+    "history": {
+      "heading": "Bring in your history (optional)",
+      "description": "Codeg can read your agents' history and bring in the folders and conversations you've worked in.",
+      "hint": "You see what was found first, then choose what to bring in.",
+      "lockedNoAgent": "Available once an agent is ready.",
+      "findProjects": "Find my projects",
+      "skip": "Skip"
+    },
+    "done": {
+      "heading": "You're all set",
+      "defaultAgent": "New conversations start with {agent}.",
+      "changeDefault": "Change in Settings",
+      "noAgent": "No agent is ready yet. You can set one up any time in Settings → Agents.",
+      "folderLabel": "Project folder (optional)",
+      "folderPlaceholder": "Path to a project folder",
+      "browseFolder": "Choose a folder",
+      "recentLabel": "Recent folders",
+      "folderHint": "Start opens a new conversation in this folder. Leave it empty to go to the workspace.",
+      "openFailed": "Couldn't open {path}: {message}",
+      "start": "Start"
+    }
+  },
+  "AgentReadiness": {
+    "status": {
+      "ready": "Ready",
+      "checking": "Checking…",
+      "installing": "Installing…",
+      "installingProgress": "Installing… {progress}%",
+      "installFailed": "Install failed",
+      "needsSignIn": "Needs sign-in",
+      "tooOldNeeds": "Version {version} is too old (needs {min} or later)",
+      "tooOld": "Version {version} is too old",
+      "tooOldNoVersion": "This version is too old",
+      "needsRuntime": "Needs Node.js",
+      "notInstalled": "Not installed",
+      "disabled": "Turned off",
+      "broken": "This version is known not to work",
+      "unknown": "Can't start",
+      "downloading": "Downloading… {done} / {total} MB",
+      "downloadingSoFar": "Downloading… {done} MB",
+      "retrying": "Connection lost. Trying again…"
+    },
+    "auth": {
+      "signedIn": "Signed in",
+      "signedOut": "Not signed in",
+      "unknown": "Sign-in status unknown"
+    },
+    "source": {
+      "mine": "Mine",
+      "codeg": "Codeg's"
+    },
+    "fix": {
+      "enable": "Turn on",
+      "install": "Install",
+      "installRuntime": "Install Node.js",
+      "useManaged": "Use Codeg's copy",
+      "updateMine": "Update mine",
+      "signIn": "Sign in",
+      "repairSharedFolder": "Repair shared folder",
+      "chooseBinary": "Choose an installed binary…",
+      "useAutomatic": "Detect automatically"
+    },
+    "advisory": {
+      "updateAvailable": "Update available: {version}",
+      "heldBack": "Update to {version} held back",
+      "rolledBack": "Rolled back from {from} to {to}",
+      "credentialExpiring": "Sign-in expires {at}"
+    },
+    "retry": "Retry",
+    "copyLog": "Copy log",
+    "copyCommand": "Copy command",
+    "copied": "Copied",
+    "guide": {
+      "title": "Set up an agent to start",
+      "description": "No agent is ready yet. Pick one below to set it up.",
+      "loading": "Looking for agents…",
+      "loadFailed": "Couldn't check your agents: {message}",
+      "listLabel": "Agents",
+      "redetect": "Re-detect",
+      "addAgent": "Add an agent…"
+    },
+    "attention": {
+      "text": "Some agents need attention",
+      "view": "View"
+    },
+    "cancelInstall": "Cancel install",
+    "connection": {
+      "none": "No connection yet",
+      "signIn": "Sign in",
+      "useKey": "Use an API key",
+      "openSettings": "Open settings",
+      "recheck": "Check again",
+      "unsure": "{name} · couldn't confirm the sign-in",
+      "fromVariable": "{name} · from the environment variable {variable}"
+    }
+  },
+  "AgentAuth": {
+    "title": "Sign in to {agent}",
+    "description": "Sign in so Codeg can run {agent} with your account.",
+    "starting": "Starting sign-in…",
+    "waiting": "Waiting for the sign-in…",
+    "verifying": "Checking your sign-in…",
+    "browser": {
+      "title": "Continue in your browser",
+      "body": "Codeg opened your browser. Finish signing in there; this window updates by itself.",
+      "fallback": "Browser didn't open? Use this link:"
+    },
+    "deviceCode": {
+      "title": "Enter this code",
+      "body": "Open the page below on any device, sign in, and enter this code when it asks.",
+      "copy": "Copy code",
+      "copied": "Code copied",
+      "codexHint": "The first time, turn on device code sign-in in ChatGPT's security settings."
+    },
+    "pasteCode": {
+      "title": "Paste the code",
+      "body": "Open the page below on any device and sign in, then paste the code it shows here.",
+      "label": "Sign-in code",
+      "placeholder": "Paste the code",
+      "submit": "Continue"
+    },
+    "terminal": {
+      "title": "Sign in in the terminal",
+      "body": "Follow the steps in the terminal below. Codeg checks your sign-in when they finish.",
+      "done": "I'm done",
+      "checking": "Checking your sign-in…",
+      "notYet": "Codeg doesn't see a sign-in yet. Finish the steps in the terminal, then try again.",
+      "cantTell": "Codeg can't check this agent's sign-in. If you finished the steps, you can close this window.",
+      "checkFailed": "Couldn't check the sign-in: {error}"
+    },
+    "unknown": {
+      "title": "This sign-in can't be shown here",
+      "body": "This version of Codeg doesn't know this sign-in method. You can close this window and sign in with the agent's own tools."
+    },
+    "useTerminal": "Use a terminal instead",
+    "succeeded": {
+      "title": "Signed in",
+      "body": "{agent} is signed in. You can close this window."
+    },
+    "failed": {
+      "title": "Sign-in didn't finish",
+      "noDetail": "The agent didn't say why. Try again."
+    },
+    "cancelled": {
+      "title": "Sign-in cancelled",
+      "body": "The sign-in stopped before it finished."
+    },
     "done": "Done",
-    "chooseAgent": "Choose an agent to see its details."
+    "close": "Close",
+    "cancel": "Cancel",
+    "tryAgain": "Try again",
+    "useCode": "Use a code instead"
+  },
+  "WorkspaceTrust": {
+    "card": {
+      "kept": "If the agent remembers your answer, it is kept in {agent}'s own settings, which it also uses in a terminal.",
+      "keptUnnamed": "If the agent remembers your answer, it is kept in its own settings, which it also uses in a terminal.",
+      "title": {
+        "workspace_trust": "Trust this folder?",
+        "hooks": "Trust these hooks?",
+        "mcp_servers": "Trust these MCP servers?",
+        "external_imports": "Allow these files from outside the folder?"
+      },
+      "entries": {
+        "workspace_trust": "What this folder would run or change:",
+        "hooks": "Hooks that would run:",
+        "mcp_servers": "MCP servers that would start:",
+        "external_imports": "Files that would be read:"
+      }
+    },
+    "records": {
+      "loading": "Reading saved trust…",
+      "accountLoadFailed": "Couldn’t read this connection’s trust records: {message}",
+      "retry": "Try again",
+      "empty": "No saved trust yet. {agent} asks the first time it opens a folder that needs trusting, and keeps your answer in its own settings.",
+      "accountEmpty": "No saved trust.",
+      "subjects": {
+        "workspace_trust": "Folder",
+        "hooks": "Hooks",
+        "mcp_servers": "MCP servers",
+        "external_imports": "External imports",
+        "tool": "Tool",
+        "plan": "Plan",
+        "unknown": "Other"
+      },
+      "revoke": "Revoke",
+      "revokeLabel": "Revoke {path} ({subject})",
+      "confirm": {
+        "title": "Revoke this trust?",
+        "description": "{agent} forgets your answer for {path} and asks again the next time it needs one.",
+        "cancel": "Cancel",
+        "confirm": "Revoke",
+        "failed": "Couldn't revoke: {message}"
+      }
+    }
+  },
+  "AgentRequests": {
+    "decline": "Decline",
+    "submitFailed": "The answer didn't go through. Try again.",
+    "unknown": {
+      "title": "The agent is asking for something Codeg can't show",
+      "description": "This version of Codeg doesn't know this kind of request. You can decline it so the agent can go on."
+    },
+    "form": {
+      "title": "The agent needs some details",
+      "titleServer": "{server} needs some details",
+      "submit": "Submit",
+      "errors": {
+        "required": "Required",
+        "number": "Enter a number",
+        "integer": "Enter a whole number",
+        "tooSmall": "At least {min}",
+        "tooLarge": "At most {max}",
+        "tooShort": "At least {min} characters",
+        "tooLong": "At most {max} characters",
+        "tooFew": "Choose at least {min}",
+        "tooMany": "Choose at most {max}"
+      }
+    },
+    "fileOp": {
+      "add": "Create",
+      "update": "Change",
+      "delete": "Delete",
+      "move": "Move",
+      "moveFrom": "Move from {from}"
+    },
+    "url": {
+      "title": "The agent asks you to open a link",
+      "titleServer": "{server} asks you to open a link",
+      "open": "Open link",
+      "done": "Done",
+      "cancel": "Cancel",
+      "unsafe": "This link can't be opened from here."
+    }
+  },
+  "AgentInstall": {
+    "copied": "Copied",
+    "copyCommand": "Copy command",
+    "copyLog": "Copy log",
+    "install": {
+      "title": "Install {agent}",
+      "description": "Codeg installs its own copy of {agent}. A copy you installed yourself is never changed.",
+      "loading": "Working out what to install…",
+      "loadFailed": "Couldn't work out what to install: {message}",
+      "reload": "Try again",
+      "detailsLabel": "What gets installed",
+      "route": "Method",
+      "routes": {
+        "managed_download": "Download from the vendor",
+        "npm": "npm package",
+        "binary_release": "Prebuilt binary",
+        "unknown": "Other"
+      },
+      "version": "Version",
+      "source": "From",
+      "directory": "Installs into",
+      "size": "Size",
+      "prerequisites": "Needed first",
+      "prerequisiteMet": "{name}: found",
+      "prerequisiteMissing": "{name}: missing",
+      "installYourself": "Install {name}, then check again.",
+      "blocked": "Install can start once nothing is missing.",
+      "checkAgain": "Check again",
+      "fixFailed": "Couldn't fix it: {message}",
+      "command": "Or run it yourself:",
+      "cancel": "Cancel",
+      "start": "Install",
+      "continuesInBackground": "You can close this window: the install keeps going, and the agent's row shows its progress.",
+      "close": "Close",
+      "succeeded": "{agent} is installed.",
+      "done": "Done",
+      "failed": "The install didn't finish",
+      "requestFailed": "Couldn't start the install: {message}",
+      "chooseBinary": "Choose an installed binary…",
+      "retry": "Retry"
+    },
+    "choose": {
+      "title": "Choose an installed binary",
+      "description": "Point Codeg at a copy of {agent} that's already installed. Codeg uses it instead of installing its own.",
+      "label": "Path to the {agent} binary",
+      "placeholder": "Full path to the program",
+      "browse": "Choose a file",
+      "use": "Use this binary",
+      "cancel": "Cancel",
+      "done": "Done",
+      "used": "Codeg will use this binary.",
+      "usedVersion": "Codeg will use {agent} {version} from this path.",
+      "tooOldNeeds": "This is version {version}, which is too old: Codeg needs {min} or later.",
+      "tooOld": "This version is too old for Codeg.",
+      "broken": "This version is known not to work with Codeg. Choose another one.",
+      "notFound": "Codeg couldn't run {agent} from this path.",
+      "refused": "Codeg didn't accept this path."
+    },
+    "diagnostics": {
+      "title": "{agent} binaries found",
+      "description": "In the order Codeg looks, with why each one was used or skipped.",
+      "loading": "Looking for binaries…",
+      "loadFailed": "Couldn't list the binaries: {message}",
+      "empty": "Codeg didn't find {agent} anywhere it looks.",
+      "listLabel": "Binaries found",
+      "noVersion": "Version unknown",
+      "origin": {
+        "explicit": "Path you set",
+        "path": "PATH",
+        "login_shell": "Login shell's PATH",
+        "vendor_dir": "Vendor's install folder",
+        "version_manager": "Version manager",
+        "managed": "Codeg's copy",
+        "unknown": "Other place"
+      },
+      "verdict": {
+        "used": "In use",
+        "superseded": "Skipped: an earlier one is used",
+        "duplicate": "Skipped: same binary as one above",
+        "too_old": "Skipped: too old",
+        "broken": "Skipped: this version is known not to work",
+        "unreadable_version": "Skipped: couldn't read its version",
+        "not_executable": "Skipped: can't be run",
+        "excluded_by_source": "Skipped: the source setting rules it out",
+        "unknown": "Skipped"
+      },
+      "updateMine": {
+        "title": "Update mine",
+        "description": "Codeg never changes a copy you installed yourself. This command updates it the way it was installed:",
+        "run": "Run in terminal",
+        "rechecking": "The update finished. Checking {agent} again…",
+        "startFailed": "Couldn't open a terminal: {message}"
+      },
+      "lastInstallLog": "Last install log"
+    }
+  },
+  "ChatTranscript": {
+    "continuation": "Continuing where it stopped",
+    "notice": {
+      "requests_withdrawn": "{count, plural, one {# request was withdrawn} other {# requests were withdrawn}}",
+      "agent_restarted": "{agent} didn't respond to Stop, so Codeg restarted it. The conversation can go on.{count, plural, =0 {} one { # background task was stopped too.} other { # background tasks were stopped too.}}",
+      "stop_waiting": "{agent} is still finishing this turn. Your next message goes out once it ends.",
+      "background_work_stopped": "Stopped background work: {tasks}",
+      "folder_config_skipped": "Skipped the folder's configuration at {path}",
+      "shared_folder_repaired": "Repaired the shared folder: {moved}",
+      "request_declined": "{agent} asked for something this version of Codeg doesn't support ({name}), so it was declined. Updating Codeg may help.",
+      "not_switched": "Couldn't switch to {name}, so the conversation stayed where it was: {error}"
+    },
+    "segmentBoundary": {
+      "now": "Switched to <to>{name}</to>",
+      "switched": "{why}, switched to <to>{name}</to>",
+      "wentBack": "<to>{name}</to> can be used again, switched back",
+      "sourceChanged": "<to>{name}</to> now uses another account or provider",
+      "historyRefused": "<to>{name}</to> couldn't read the earlier session",
+      "billing": " ({billing})",
+      "out": {
+        "five_hour": "{name} reached its 5-hour limit",
+        "weekly": "{name} reached its weekly limit",
+        "monthly": "{name} reached its monthly limit",
+        "usage_limit": "{name} reached its usage limit",
+        "no_balance": "{name} had no balance left",
+        "signed_out": "{name} was signed out",
+        "key_refused": "{name} didn't accept its key",
+        "service_down": "{name} couldn't be reached",
+        "turned_off": "{name} was turned off",
+        "removed": "{name} was removed",
+        "not_in_this_folder": "This folder doesn't use {name}",
+        "other": "{name} couldn't be used"
+      }
+    }
   },
   "Voice": {
     "button": {
@@ -15501,5 +15659,494 @@
       "took": "{seconds} s",
       "nothing": "Nothing was recognized."
     }
+  },
+  "Sources": {
+    "label": {
+      "own": "Its own settings",
+      "key": "API key …{hint}",
+      "login": "{agent} account",
+      "anyKey": "API key"
+    },
+    "status": {
+      "ready": "Ready",
+      "off": "Turned off",
+      "signed_out": "Needs sign-in",
+      "no_key": "No key",
+      "used_up": "Used up",
+      "used_up_until": "Used up, resets {time}",
+      "needs_repair": "Its shared folder needs a repair",
+      "checking": "Checking…",
+      "unknown": "Couldn't confirm the sign-in",
+      "no_address": "The provider has no address this agent can use"
+    },
+    "picker": {
+      "label": "Connection",
+      "hint": "Always use one of them, or let the agent's rules pick.",
+      "automatic": "Automatic",
+      "off": "Off",
+      "removed": "Removed"
+    },
+    "color": {
+      "none": "No color"
+    }
+  },
+  "SourceSettings": {
+    "title": "Connections",
+    "description": "Whose allowance {agent} runs on",
+    "addButton": "Add connection",
+    "loading": "Loading connections…",
+    "loadFailed": "Couldn't load the connections: {error}",
+    "empty": {
+      "title": "{agent} has no connection yet",
+      "hint": "Pick one and you can start.",
+      "hintKept": "Pick one and you can start. Your earlier conversations are all still here and can go on afterwards."
+    },
+    "upgrade": {
+      "moved": "Accounts, custom endpoints and model providers are all under “Connections” now.",
+      "same": "You were using {from}. It was brought over and works as before.",
+      "renamed": "You were using {from}. It was brought over as “{to}” and works as before.",
+      "seen": "Got it"
+    },
+    "row": {
+      "drag": "Drag to reorder",
+      "dragOne": "Move {name}: drag, or use the up and down keys",
+      "inTerminal": "Shared with the terminal",
+      "autoUse": "Use automatically",
+      "autoUseHint": "Off: it is only used when you pick it",
+      "autoUseOne": "Use {name} automatically"
+    },
+    "actions": {
+      "repair": "Repair",
+      "signIn": "Sign in",
+      "recheck": "Check again"
+    },
+    "line": {
+      "windowLeft": "{window} {percent}% left",
+      "metered": "Pay as you go",
+      "plan": "Plan",
+      "balance": "Balance {amount}"
+    },
+    "preview": {
+      "starts": "New conversations start on: <b>{name}</b> <mut>({why})</mut>",
+      "asks": "“Use automatically” is off for {names}. A new conversation lets you choose.",
+      "separator": ", ",
+      "all_off": "They are all turned off. Turn one on to start a conversation.",
+      "none": "None can be used right now. A new conversation lets you choose.",
+      "why": {
+        "only": "the only one",
+        "in_order": "the first in the list that can be used",
+        "last_used": "the one used last",
+        "most_left": "the most left",
+        "soonest_reset": "its limit resets first",
+        "take_turns": "the longest without a new conversation"
+      },
+      "usedUp": "Once it is used up: {then}",
+      "noMoney": "Once the balance is used up: {then}",
+      "then": {
+        "switch": "switches to {name} by itself",
+        "ask": "asks you whether to switch to {name}",
+        "wait": "waits for the reset, then goes on by itself",
+        "waitUntil": "waits for the reset at {time}, then goes on by itself",
+        "nothing_else": "there is no other to switch to",
+        "no_reset": "asks you what to do",
+        "stop": "stops"
+      }
+    },
+    "rules": {
+      "title": "How one is picked",
+      "newSession": "New conversations use",
+      "noQuota": "“Most left” and “Resets first” need a limit that can be read. None of these has one.",
+      "new_session": {
+        "in_order": "In order, the first that can be used",
+        "last_used": "The one used last",
+        "most_left": "The one with the most left",
+        "soonest_reset": "The one that resets first",
+        "take_turns": "Take turns"
+      },
+      "whenOut": "When it can't be used any more",
+      "whenOutHint": "The limit is reached, the balance is empty, the sign-in ran out or the service is down.",
+      "when_out": {
+        "ask": "Ask me first",
+        "switch_in_order": "Switch by itself, in order",
+        "switch_most_left": "Switch by itself, most left first",
+        "wait_for_reset": "Wait for the reset, then go on",
+        "stop": "Stop"
+      },
+      "onceBack": "Once the first one is back",
+      "once_back": {
+        "stay": "Stay on the new one",
+        "go_back": "Go back with the next message"
+      },
+      "background": "Sub-agents and background work",
+      "backgroundAsNew": "As new conversations",
+      "backgroundAsParent": "The one of the parent conversation",
+      "backgroundFixed": "Always {name}",
+      "keepForMe": "Leave for me",
+      "keepForMeHint": "Background work leaves a connection alone once less than this is left.",
+      "noQuotaKeep": "Needs a limit that can be read. None of these has one.",
+      "keepNothing": "Nothing",
+      "backgroundFixedOff": "Always {name} (turned off)"
+    },
+    "model": {
+      "search": "Search, or type a model id",
+      "use": "Use “{model}”",
+      "reading": "Reading its models…",
+      "readFailed": "Couldn't read its models: {error}"
+    },
+    "ways": {
+      "found": "Use {name}",
+      "foundInVariable": "Set in the environment variable {variable}. Use it as it is.",
+      "foundKey": "Already set up in the terminal. Use it as it is.",
+      "foundLogin": "Already signed in in the terminal. Use it as it is.",
+      "login": "Sign in to {agent}",
+      "loginAnother": "Sign in to another account",
+      "loginHint": "Uses the allowance of your {agent} plan",
+      "provider": {
+        "title": "Use an API key",
+        "hint": "Zhipu, DeepSeek, OpenRouter, or an address of your own",
+        "hintBeside": "One of your model providers, or a new one"
+      },
+      "vendor_key": {
+        "title": "Use an API key",
+        "hint": "A key from {agent} itself"
+      },
+      "built_in": {
+        "title": "Use one of {agent}'s own providers",
+        "hint": "One {agent} is already connected to"
+      }
+    },
+    "key": {
+      "key": "API key",
+      "keep": "{key} · leave empty to keep it",
+      "region": {
+        "title": "Region",
+        "unset": "International",
+        "internal": "China",
+        "ioa": "iOA"
+      },
+      "address": "Service address (optional)",
+      "add": "Add"
+    },
+    "login": {
+      "name": "Name",
+      "namePlaceholder": "Optional; without one it goes by its account",
+      "inBrowser": "You finish signing in in the browser. On a phone or another computer you get a link and a code.",
+      "inTerminal": "A terminal opens here with the sign-in already running.",
+      "alsoTerminal": "{agent} in the terminal is signed in with it.",
+      "nothingLeft": "If you close it before it is done, nothing is left behind.",
+      "advanced": "Advanced",
+      "history": "Conversation history",
+      "historyOwn": "Its own",
+      "historyShared": "Shared with {name}",
+      "folder": "Folder",
+      "folderPlaceholder": "Leave empty for a new folder",
+      "signIn": "Sign in"
+    },
+    "provider": {
+      "loading": "Loading your model providers…",
+      "kept": "It is saved as a model provider. You change it later under “Model Providers”.",
+      "model": "Model",
+      "modelNeeded": "{agent}'s own models aren't offered here, so pick the one it runs on.",
+      "modelOptional": "Leave it empty and {agent} asks for its own models.",
+      "alsoFor": "Also use it for",
+      "add": "Add",
+      "modelUnread": "Name a model, or go on without one."
+    },
+    "builtIn": {
+      "loading": "Asking {agent} for its providers…",
+      "none": "{agent} isn't connected to any other provider.",
+      "slow": "This can take up to half a minute.",
+      "retry": "Retry"
+    },
+    "add": {
+      "title": "What should {agent} run on?",
+      "back": "Back",
+      "cancel": "Cancel",
+      "ready": "Connected. You can start now.",
+      "added": "Added “{name}”",
+      "checking": "Checking the sign-in…",
+      "unsureTitle": "Did the sign-in go through?",
+      "unsureHint": "It couldn't be confirmed. If you did sign in, keep it.",
+      "unsureDrop": "Don't add it",
+      "unsureKeep": "Keep it",
+      "sameTitle": "“{name}” is the same account",
+      "sameHint": "It is in the list already. Adding it twice only makes sense if the account has more than one plan.",
+      "sameKeep": "Add it anyway",
+      "sameDrop": "Don't add it again",
+      "done": "Done",
+      "questionTitle": "“{name}” was added",
+      "question": "May it be used automatically when the others can't be?",
+      "questionModel": "May it be used automatically ({model}) when the others can't be?",
+      "questionHint": "That goes for new conversations and background work too. You can change it in the list later.",
+      "askMe": "Ask me each time",
+      "yes": "Yes",
+      "setToSwitch": "Set: switches by itself, in order, once one can't be used",
+      "questionFor": "May it be used automatically when the other one can't be? It is now the second connection of:",
+      "questionForHint": "That goes for new conversations and background work too. You can change it on each agent's page later."
+    },
+    "remove": {
+      "title": "Remove “{name}”?",
+      "checking": "Checking what uses it…",
+      "conversations": "{count, plural, one {Its # conversation is kept. To go on with it, you pick another connection.} other {Its # conversations are all kept. To go on with one, you pick another connection.}}",
+      "terminalStays": "The sign-in and settings of the terminal stay as they are.",
+      "providerStays": "The model provider itself stays.",
+      "builtInStays": "{agent} itself stays connected to it.",
+      "sharedBy": "Its folder is still used by {names}, so the folder and the sign-in stay.",
+      "fixed": "Set to always use it, and back to choosing by the rules afterwards: {names}",
+      "last": "This is the last one.",
+      "lastHint": "Without it {agent} can't start conversations, and automations that use {agent} stop and tell you.",
+      "signOut": "Sign out of the account too",
+      "cancel": "Cancel",
+      "confirm": "Remove",
+      "done": "“{name}” was removed",
+      "ownToo": "The terminal uses the same one, so {agent}'s own settings leave the list with it.",
+      "retry": "Try again"
+    },
+    "detail": {
+      "ownNote": "It is what the terminal uses. When you switch accounts or addresses there (or with cc-switch), this one follows.",
+      "name": "Name",
+      "color": "Color",
+      "save": "Save",
+      "edit": "Edit",
+      "foundIn": "Comes from",
+      "variable": "The environment variable",
+      "signIn": "Sign in",
+      "signInTitle": "Account",
+      "signedIn": "Signed in",
+      "signedInAs": "Signed in as {account}",
+      "signedOut": "Not signed in, or the sign-in ran out",
+      "signInUnknown": "Couldn't confirm whether it is signed in. You can try it as it is.",
+      "signInChecking": "Checking…",
+      "signInAgain": "Sign in again",
+      "recheck": "Check again",
+      "signOut": "Sign out",
+      "quota": "Allowance",
+      "provider": "Model provider",
+      "editProvider": "Edit provider",
+      "format": "Message format",
+      "modelTable": "Models",
+      "modelTableEmpty": "The agent asks for its own models",
+      "defaultModel": "New conversations start with",
+      "followAgent": "The agent's default",
+      "fallbackModel": "Without the same model, go on with",
+      "fallbackModelHint": "For a conversation that is switched to this one by itself.",
+      "noFallback": "Don't switch to this one",
+      "ownModelsHint": "Which models {agent} uses with its own settings",
+      "otherWays": "Other ways",
+      "otherWaysHint": "Set up in {agent}'s own settings",
+      "advanced": "Advanced",
+      "folder": "Folder",
+      "id": "ID",
+      "env": "Environment variables",
+      "envHint": "One NAME=value per line, on top of the agent's own.",
+      "envLoading": "Reading variables…",
+      "envLoadFailed": "Couldn't read what is saved: {error}",
+      "envBadLines": "These lines aren't NAME=value: {lines}",
+      "saveAsProvider": "Save as a model provider",
+      "repair": "Repair shared folder",
+      "turnOff": "Turn off",
+      "turnOn": "Turn on",
+      "remove": "Remove",
+      "useInTerminal": "Use in the terminal too"
+    },
+    "models": {
+      "title": "Models",
+      "description": "Which models of “{name}” are used for what. An empty one is left to the agent.",
+      "model": "Model",
+      "save": "Save",
+      "cancel": "Cancel"
+    },
+    "toasts": {
+      "addFailed": "Couldn't add it",
+      "saveFailed": "Couldn't save the change",
+      "orderFailed": "Couldn't save the order",
+      "recheckFailed": "Couldn't check the sign-in",
+      "signOutFailed": "Couldn't sign out",
+      "repairFailed": "Couldn't repair the shared folder",
+      "repaired": "Shared folder repaired. Anything that was in the way was kept, renamed with .codeg-conflict.",
+      "savedAsProvider": "Saved under “Model Providers”, where other agents can use it too. This one stays as it is."
+    },
+    "terminal": {
+      "title": "Use “{name}” in the terminal too?",
+      "checking": "Checking what the terminal uses…",
+      "fromTo": "The terminal uses this now: {from}. It will use {to}.",
+      "to": "The terminal will use {to}.",
+      "written": "Its address, key and model are written to:",
+      "takenOut": "The sign-in is used once the address and key are taken out of:",
+      "copies": "Settings in there that would override it are taken out too, the rest stays. Codeg keeps a copy of how it was before.",
+      "ownLeaves": "“{name}” leaves the list, because this one is what the terminal uses then.",
+      "keep": {
+        "as_provider": "To keep it, save it as a model provider first.",
+        "add_again": "You stay signed in there, and can add it again under “{add}”."
+      },
+      "once": "This is done once. To change it back, do the same on another connection.",
+      "cancel": "Cancel",
+      "retry": "Try again",
+      "done": "The terminal uses “{name}” too now"
+    }
+  },
+  "SourceMenu": {
+    "left": "{percent}% left",
+    "carried": {
+      "native": "Continues the same session",
+      "full": "Takes the whole conversation along",
+      "recent": "Takes only the latest messages along"
+    },
+    "switchModel": "with {model}",
+    "askModel": "you pick a model",
+    "fromNext": "from the next message on",
+    "keep": "In use now. Click to stay on it.",
+    "stays": "Don't switch this conversation automatically",
+    "staysFailed": "Couldn't change this",
+    "manage": "Manage connections…",
+    "unread": "Couldn't check how it would go on: {error}",
+    "out": {
+      "no_balance": "No balance left",
+      "key_refused": "Key not accepted",
+      "service_down": "Can't be reached right now",
+      "not_in_this_folder": "Not used in this folder",
+      "other": "Can't be used right now"
+    },
+    "why": {
+      "in_order": "Codeg picked the first one in your list",
+      "last_used": "Codeg picked the one you used last",
+      "most_left": "Codeg picked the one with the most left",
+      "soonest_reset": "Codeg picked the one that resets first",
+      "take_turns": "Codeg uses them in turn",
+      "fixed": "Set to always use this one",
+      "as_parent": "Same as the conversation that started it",
+      "switched": "Codeg switched here when {from} couldn't be used",
+      "went_back": "Codeg went back to it once it could be used again"
+    },
+    "switching": "Switching to {name}…",
+    "failed": "Couldn't switch to {name}",
+    "model": {
+      "title": "Which model on {name}?",
+      "description": "It doesn't have this conversation's model. Your pick is kept for {name}, so you are asked only once."
+    },
+    "busy": {
+      "title": "Stop the work in the background?",
+      "description": "Switching to {name} stops what is still running: {tasks}",
+      "stop": "Stop and switch",
+      "cancel": "Cancel"
+    }
+  },
+  "StopCard": {
+    "limit": {
+      "five_hour": "{name} reached its 5-hour limit",
+      "weekly": "{name} reached its weekly limit",
+      "monthly": "{name} reached its monthly limit",
+      "model": "{name} reached its limit for {model}",
+      "any": "{name} reached its usage limit"
+    },
+    "title": {
+      "no_balance": "{name} has no balance left",
+      "signed_out": "{name} needs you to sign in again",
+      "key_refused": "{name} doesn’t accept this key",
+      "service_down": "{name} can’t be reached right now",
+      "removed": "“{name}”, which this conversation used, was removed",
+      "turned_off": "“{name}”, which this conversation uses, is turned off",
+      "not_in_this_folder": "This folder doesn’t use “{name}”",
+      "other": "{name} can’t be used right now"
+    },
+    "detail": {
+      "resets": "Resets at {time}, {left} left",
+      "over": "It should have reset by now",
+      "tasksFirst": "{count, plural, one {Before switching, it waits for # task still running in the background} other {Before switching, it waits for # tasks still running in the background}}"
+    },
+    "left": {
+      "days": "{days, plural, one {# day} other {# days}}",
+      "hoursMinutes": "{hours} h {minutes} min",
+      "hours": "{hours, plural, one {# hour} other {# hours}}",
+      "minutes": "{minutes, plural, one {# minute} other {# minutes}}"
+    },
+    "switch": {
+      "plain": "Switch to {name} and continue",
+      "model": "Switch to {name} and continue (with {model})",
+      "all": "Switch {count} conversations to {name} and continue",
+      "allPaid": "Switch {count} conversations to {name} and continue (pay per use)"
+    },
+    "use": {
+      "plain": "Continue with {name}",
+      "model": "Continue with {name} (with {model})"
+    },
+    "wait": "Continue by itself at {time}",
+    "retry": "Try again",
+    "toppedUp": "I’ve topped up, try again",
+    "signIn": "Sign in again",
+    "changeKey": "Change the key",
+    "turnOn": "Turn it on again",
+    "folder": "Choose what this folder uses",
+    "other": "Other",
+    "add": "Add connection",
+    "dismiss": "Don’t continue",
+    "alsoOthers": "{count, plural, one {Do the same for the other conversation stopped here} other {Do the same for the # other conversations stopped here}}",
+    "remember": "Always do this from now on",
+    "waiting": {
+      "title": "Continues by itself at {time}",
+      "hint": "Not lost when Codeg is closed or the computer sleeps",
+      "checking": "Checking whether it can go on…",
+      "cancel": "Cancel"
+    },
+    "instead": {
+      "plain": "Use {name} instead",
+      "model": "Use {name} instead (with {model})",
+      "any": "Use another connection"
+    },
+    "taken": {
+      "goingOn": "Going on…",
+      "working": "One moment…",
+      "switching": "Switching to {name}…",
+      "afterTasks": "{count, plural, one {Switches to {name} once # background task is done} other {Switches to {name} once # background tasks are done}}",
+      "now": "Switch now and stop them"
+    },
+    "saved": {
+      "wait": "Saved: from now on it waits for the reset and goes on",
+      "switch": "Saved: from now on it switches by itself when one is used up",
+      "switchAuto": "Saved: from now on it switches by itself when one is used up. {name} is now used automatically too."
+    },
+    "others": {
+      "switched": "{count, plural, one {# other conversation went to {name} too} other {# other conversations went to {name} too}}",
+      "waiting": "{count, plural, one {# other conversation waits for the reset too} other {# other conversations wait for the reset too}}",
+      "goingOn": "{count, plural, one {# other conversation goes on too} other {# other conversations go on too}}",
+      "left": "{count, plural, one {# other conversation couldn’t go on. It says why when you open it.} other {# other conversations couldn’t go on. Each says why when you open it.}}"
+    },
+    "answeredElsewhere": "This was already settled somewhere else",
+    "key": {
+      "title": "A new key for {name}",
+      "hint": "It replaces the one used until now, and the conversation goes on.",
+      "cancel": "Cancel",
+      "save": "Save and continue"
+    },
+    "notice": {
+      "named": "{what}. Choose how to go on",
+      "hidden": "A conversation stopped. Choose how to go on"
+    }
+  },
+  "SourceNeeded": {
+    "none": "{agent} has no connection yet",
+    "gone": {
+      "removed": "“{name}” was removed",
+      "turned_off": "“{name}” is turned off",
+      "not_in_this_folder": "This folder doesn’t use “{name}”",
+      "other": "“{name}” can’t be used right now"
+    },
+    "ask": "{name} isn’t used automatically",
+    "askWhich": "None of these is used automatically. Which one should it be?",
+    "useOnce": "Use it this time",
+    "useAlways": "Always use it",
+    "allOff": "All connections of {agent} are turned off",
+    "turnOnAgain": "Turn {name} on again",
+    "signedOut": "{agent} needs you to sign in again",
+    "signInTo": "Sign in to {name}",
+    "allOut": "Everything {agent} could run on is used up",
+    "allOutUntil": "{name} is back first, at {time}",
+    "useAnyway": "Use {name} anyway",
+    "notInThisFolder": "This folder has no {agent} connection that can be used",
+    "unusable": "No connection of {agent} can be used right now",
+    "manage": "Manage connections",
+    "thenSent": "Your message is sent by itself once this is settled",
+    "sending": "Connected. Your message is sent as soon as the agent is ready",
+    "dontSend": "Don’t send it"
   }
 }

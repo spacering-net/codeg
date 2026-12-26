@@ -558,14 +558,6 @@ pub fn pointer_modifiers_allowed(modifiers: Modifiers, platform: Platform) -> bo
     }
 }
 
-/// Whether `platform`'s driver holds `modifiers` down over a drag. macOS's
-/// does. Windows' and Linux's drag without them and answer that they
-/// dragged — a move where a copy was meant — so there a drag with keys held
-/// is not sent at all.
-pub fn drag_carries_modifiers(modifiers: Modifiers, platform: Platform) -> bool {
-    modifiers.is_empty() || platform == Platform::Mac
-}
-
 /// The chords a window grant allows, in words, for a refusal to quote.
 pub fn window_chords_note(platform: Platform) -> &'static str {
     match platform {
@@ -808,18 +800,6 @@ mod tests {
         for title in ["Copy", "Cut", "Close", "Select All", "复制", "Kopieren"] {
             assert!(!names_paste(title), "{title}");
         }
-    }
-
-    /// Keys are held over a drag only where the driver holds them.
-    #[test]
-    fn drags_hold_keys_only_on_a_mac() {
-        let shift = Modifiers::parse(&["shift"]).unwrap();
-        assert!(drag_carries_modifiers(shift, Platform::Mac));
-        for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
-            assert!(drag_carries_modifiers(Modifiers::default(), platform));
-        }
-        assert!(!drag_carries_modifiers(shift, Platform::Windows));
-        assert!(!drag_carries_modifiers(shift, Platform::Linux));
     }
 
     fn chord(key: &str, modifiers: &[&str]) -> Chord {

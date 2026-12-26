@@ -1,0 +1,13 @@
+{
+  "conversation_id": 14,
+  "attempt_id": "t-2/1",
+  "instance": "codex",
+  "reason": "usage_limit",
+  "until": "2026-12-26T06:30:00Z",
+  "phase": "waiting",
+  "owner": {
+    "type": "automation_run",
+    "run_id": 3,
+    "next_at": "2026-12-27T01:00:00Z"
+  }
+}

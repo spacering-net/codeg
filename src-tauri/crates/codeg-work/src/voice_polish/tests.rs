@@ -8,7 +8,7 @@ use crate::acp::connection::ConnectionCommand;
 use crate::acp::delegation::types::AgentDelegationDefaults;
 use crate::acp::emit::emit_with_state;
 use crate::acp::types::{AcpEvent, PromptInputBlock, TurnCompletionOrigin};
-use crate::db::test_helpers::fresh_in_memory_db;
+use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
 use crate::models::agent::AgentType;
 use crate::models::AssistantLabelSnapshot;
 use crate::web::event_bridge::EventEmitter;
@@ -72,6 +72,7 @@ impl Agent {
                 AcpEvent::ContentDelta {
                     text: answer,
                     parent_tool_use_id: None,
+                    message_id: None,
                 },
                 AcpEvent::TurnComplete {
                     origin: TurnCompletionOrigin::Prompt,
@@ -336,6 +337,7 @@ fn polish_settings(consented: Option<&str>) -> PolishSettings {
         enabled: true,
         agent: Some(AssistantAgentConfig {
             agent_type: AgentType::ClaudeCode,
+            agent_instance: None,
             agent_options: AgentDelegationDefaults::default(),
             label_snapshot: AssistantLabelSnapshot {
                 agent: "Claude Code".to_string(),
@@ -358,6 +360,7 @@ fn only_the_agent_the_user_agreed_to_is_used() {
     for settings in [
         polish_settings(None),
         polish_settings(Some("codex")),
+        polish_settings(Some("claude_code@work")),
         PolishSettings {
             enabled: false,
             ..agreed.clone()
@@ -375,8 +378,39 @@ fn only_the_agent_the_user_agreed_to_is_used() {
 #[tokio::test]
 async fn nothing_is_prepared_while_polishing_is_off() {
     let db = fresh_in_memory_db().await;
-    let err = prepare(&db, &ConnectionManager::new(), Path::new("/nonexistent"))
+    let err = prepare(&db, &ConnectionManager::new(), Path::new("/nonexistent"), None)
         .await
         .expect_err("off by default");
     assert_eq!(err.code, VoiceErrorCode::PolishNotConfigured);
+}
+
+/// What the project allows that the text was dictated in holds here too.
+#[tokio::test]
+async fn the_agent_goes_by_the_folder_it_was_dictated_in() {
+    use codeg_acp::sources::testing;
+
+    const KIND: AgentType = AgentType::ClaudeCode;
+    let db = fresh_in_memory_db().await;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = seed_folder(&db, "/work/dictated-in").await;
+    testing::add(&db, KIND, "work").await;
+    let allowed = testing::add(&db, KIND, "allowed").await;
+    folder_service::set_source_limits(&db.conn, folder, KIND, std::slice::from_ref(&allowed))
+        .await
+        .unwrap();
+    testing::turn_off(&db, &allowed).await;
+    let settings = crate::voice::VoiceSettings {
+        polish: polish_settings(Some("claude_code")),
+        ..Default::default()
+    };
+    crate::voice::settings::save(&db.conn, settings).await.unwrap();
+
+    let manager = ConnectionManager::new();
+    let prepared = prepare(&db, &manager, dir.path(), Some("/work/dictated-in"))
+        .await
+        .expect("prepared");
+    let err = run(request(&prepared.polish_id, "make it 42"))
+        .await
+        .expect_err("none is allowed");
+    assert!(err.message.contains("This folder doesn't allow"), "{}", err.message);
 }

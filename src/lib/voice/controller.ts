@@ -85,6 +85,8 @@ export type DictationNotice =
 export interface DictationRequest {
   uiLocale: string
   hints: string[]
+  /** The project folder it is in, if any. */
+  folderPath: string | null
   /** The text around the place the dictation goes to. */
   context(): { before: string; after: string }
   /** Puts the text where it belongs. `true`: into an editor, where the
@@ -165,9 +167,11 @@ function cancelQuietly(id: string): void {
   void voiceCancel(id).catch(() => {})
 }
 
-function preparePolish(): Promise<PolishPrepared> | null {
+function preparePolish(
+  folderPath: string | null
+): Promise<PolishPrepared> | null {
   if (!useVoiceStore.getState().settings?.polish.enabled) return null
-  return voicePolishPrepare().catch((error: unknown) => ({ error }))
+  return voicePolishPrepare(folderPath).catch((error: unknown) => ({ error }))
 }
 
 // ── one dictation ───────────────────────────────────────────────────────────
@@ -261,7 +265,7 @@ class Dictation {
     const next = ++lastId
     this.dispatch({ type: "retry", id, next })
     this.calls = new AbortController()
-    this.polish = preparePolish()
+    this.polish = preparePolish(this.request.folderPath)
     this.watchPage()
     void this.recognize(next)
   }
@@ -393,7 +397,7 @@ class Dictation {
     if (!capture) return
     if (recorder === this) recorder = null
     // Now, so that the agent starts while the words are being recognized.
-    this.polish = preparePolish()
+    this.polish = preparePolish(this.request.folderPath)
     let captured: CapturedAudio
     try {
       captured = await capture.stop()

@@ -1,0 +1,8 @@
+turn1 completed 'child-ok' children ['01a29867-71b9-7cf2-ad2e-e3103b0138cc']
+child NOT closed within 20 s 01a29867-71b9-7cf2-ad2e-e3103b0138cc
+child read after close ok {"type": "idle"}
+turn2 completed 'child-again' child events: ['thread/status/changed', 'turn/started', 'item/started', 'item/agentMessage/delta', 'item/agentMessage/delta', 'item/agentMessage/delta', 'item/completed', 'thread/tokenUsage/updated', 'thread/status/changed', 'turn/completed']
+child not closed after turn2 within 20 s
+client reload child ok {"thread": {"id": "01a29867-71b9-7cf2-ad2e-e3103b0138cc", "environments": [{"environmentId": "local", "cwd": "/NDLIVE/home-child-unload/ws", "runtimeWorkspaceRoots": ["/NDLIVE/home-child-unload/ws"]}], "extra": null, "sessionId": "01a29867-5829-7140-872d-7ad09669d8c1", "forkedFromId": null, "attachedToThreadId": null, "parentThreadId": "01a29867-5829-7 ['thread/goal/cleared']
+after explicit resume, child closed? False
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-40-39-01a29867-5829-7140-872d-7ad09669d8c1.jsonl', 'sessions/2026/12/21/rollout-2026-12-21T19-40-45-01a29867-71b9-7cf2-ad2e-e3103b0138cc.jsonl']

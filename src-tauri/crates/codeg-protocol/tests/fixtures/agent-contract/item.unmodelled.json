@@ -1,0 +1,8 @@
+{
+  "id": "seg0:raw:17",
+  "status": "completed",
+  "type": "unmodelled",
+  "frame": "thread/compacted",
+  "payload": { "threadId": "019a", "turnId": "7" },
+  "truncated": true
+}

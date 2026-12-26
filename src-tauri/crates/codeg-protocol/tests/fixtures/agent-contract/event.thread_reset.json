@@ -1,0 +1,5 @@
+{
+  "seq": 9,
+  "connection_id": "conn-1",
+  "type": "thread.reset"
+}

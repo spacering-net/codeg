@@ -1,7 +1,7 @@
 //! Backup & restore HTTP endpoints (server / web mode).
 //!
 //! Export builds the archive to a temp file under the data dir and hands the
-//! browser a single-use download ticket (reusing [`WorkspaceTransferManager`]).
+//! browser a short-lived download ticket (reusing [`WorkspaceTransferManager`]).
 //! Restore is a two-step upload→stage flow that avoids re-uploading a large
 //! archive: the file is uploaded once, then inspected and staged by reference.
 //! The actual data swap happens on the next process start (the frontend calls
@@ -55,7 +55,7 @@ pub struct BackupTicketResult {
     pub degraded_sqlite: Vec<DegradedSqlite>,
 }
 
-/// Build a backup archive and return a single-use download ticket pointing at
+/// Build a backup archive and return a short-lived download ticket pointing at
 /// the new `GET /api/backup_download/{ticket}` route.
 pub async fn backup_create_ticket(
     Extension(state): Extension<Arc<AppState>>,
@@ -118,12 +118,12 @@ pub async fn backup_create_ticket(
     }))
 }
 
-/// Stream a built backup archive (public, capability via single-use ticket).
+/// Stream a built backup archive (public, capability via short-lived ticket).
 pub async fn backup_download(
     Extension(state): Extension<Arc<AppState>>,
     AxumPath(ticket): AxumPath<String>,
 ) -> Result<Response, AppCommandError> {
-    let Some(t) = state.workspace_transfer.consume_download_ticket(&ticket).await else {
+    let Some(t) = state.workspace_transfer.find_download_ticket(&ticket).await else {
         return Err(AppCommandError::not_found(
             "Download ticket is invalid or expired",
         ));

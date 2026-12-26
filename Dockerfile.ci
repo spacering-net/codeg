@@ -47,7 +47,10 @@ ENV CODEG_RUNTIME=docker
 ENV CODEG_RESTART_DELAY_MS=2000
 
 EXPOSE 3080
-VOLUME /data
+# /data is Codeg's own. The agents keep their sign-ins, settings and sessions in
+# the home directory (`~/.claude`, `~/.codex`, `~/.pi` …), which has to outlive
+# the container as well.
+VOLUME ["/data", "/root"]
 
 # Run under the built-in supervisor (PID 1) so an in-place upgrade can swap
 # the binary and have the worker relaunched without stopping the container.

@@ -14,13 +14,32 @@ import { ConversationShell } from "@/components/chat/conversation-shell"
 import type { ConversationFolderPickerOverride } from "@/components/chat/conversation-context-bar"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
 import {
+  useComposerReadiness,
+  useComposerTrustNotice,
+} from "@/components/chat/composer/composer-readiness"
+import {
+  trackPromptSend,
+  UnsentPromptList,
+  useUnsentPrompts,
+} from "@/components/chat/composer/unsent-prompts"
+import { useComposerSettings } from "@/components/chat/composer/use-composer-settings"
+import { useContinueCutOff } from "@/components/chat/cut-off-turn"
+import {
+  connectionOnOtherSource,
+  useComposerSource,
+  useSourceRefusal,
+} from "@/components/chat/source-menu"
+import { useSourceNeeded } from "@/components/chat/source-needed"
+import { ConversationStopCard } from "@/components/chat/stop-card"
+import {
   MessageListView,
   type LiveRunsSource,
 } from "@/components/message/message-list-view"
 import {
-  getCachedSelectors,
-  useAcpActions,
-} from "@/contexts/acp-connections-context"
+  OwnConnectionProvider,
+  type OwnConnection,
+} from "@/components/message/own-connection-context"
+import { useAcpActions } from "@/contexts/acp-connections-context"
 import {
   useAgentAvailability,
   useAgentFallback,
@@ -47,26 +66,34 @@ import {
   getPromptDraftDisplayText,
   promptDraftTitleSeed,
 } from "@/lib/prompt-draft"
-import {
-  getSavedModeId,
-  saveModePreference,
-} from "@/lib/selector-prefs-storage"
+import { getSavedModeId } from "@/lib/selector-prefs-storage"
 import type {
   AgentType,
   ContentBlock,
   MessageTurn,
-  PlanApprovalAnswer,
   PromptDraft,
-  QuestionAnswer,
+  PromptInputBlock,
 } from "@/lib/types"
+import type {
+  AgentInstanceId,
+  AgentRequest,
+  RequestAnswer,
+} from "@/lib/agent-contract"
+import {
+  answerRequest,
+  useOpenRequests,
+} from "@/components/chat/connection-blocking-prompts"
 import { cn, randomUUID } from "@/lib/utils"
 import { userPromptHistory } from "@/lib/composer-history"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { useConversationStop } from "@/stores/conversation-stops-store"
 import {
-  getTimelineTurns,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
+import { selectTimelineView } from "@/stores/conversation-runtime/selectors"
+import { settleSourceRefusal } from "@/stores/source-refusals-store"
+import { userTurnsOfTimeline } from "@/lib/adapters/timeline-turns"
 import { useShallow } from "zustand/react/shallow"
 
 /**
@@ -83,7 +110,7 @@ import { useShallow } from "zustand/react/shallow"
  *
  *   `useConnectionLifecycle`  connect / send / cancel / respond-permission
  *   `useConversationDetail`   the persisted transcript
- *   `registerLiveMessageSink` streaming deltas → the runtime store
+ *   `bindTranscriptView`      the connection's transcript → the runtime store
  *   `MessageListView`         the transcript (reads turns by conversation id)
  *   `ConversationShell`       composer + the three interrupt dialogs
  *
@@ -128,12 +155,14 @@ interface CanvasConversationSurfaceProps {
   /**
    * Replaces how a `kind: "folder"` draft creates its row on the first send
    * (`createConversation` otherwise) — the ask drawer creates an ask
-   * conversation linked to its main one. Resolves to the new row and the folder
-   * it landed in.
+   * conversation linked to its main one. `agentInstance` is what the draft
+   * was set to by hand; without it the rules pick. Resolves to the new row
+   * and the folder it landed in.
    */
   createDraftConversation?: (
     agentType: AgentType,
-    title: string | undefined
+    title: string | undefined,
+    agentInstance?: AgentInstanceId
   ) => Promise<{ conversationId: number; folderId: number }>
   /**
    * A message to send on its own as soon as the connection is ready — the
@@ -236,14 +265,11 @@ export function CanvasConversationSurface({
   const {
     appendOptimisticTurn,
     removeOptimisticTurn,
-    completeTurn,
     migrateConversation,
     refetchDetail,
     setDbConversationId,
     setExternalId,
-    setLiveMessage,
     setSyncState,
-    syncTurnMetadata,
   } = useConversationRuntimeActions()
   const refreshConversations = useAppWorkspaceStore(
     (s) => s.refreshConversations
@@ -335,6 +361,18 @@ export function CanvasConversationSurface({
     () => setComposerHandBacks((pending) => pending.slice(1)),
     []
   )
+  const putUnsentBack = useCallback(
+    (blocks: PromptInputBlock[]) =>
+      setComposerHandBacks((pending) => [...pending, { handBack: blocks }]),
+    []
+  )
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const [sendSignal, setSendSignal] = useState(0)
   const creatingRef = useRef(false)
   // Mirrors `creatingRef` as state, purely so the card can refuse to be thrown
@@ -430,24 +468,41 @@ export function CanvasConversationSurface({
     }
   }, [draftTarget?.kind, isActive])
 
+  // What it runs on: a draft's pick, or by the rules; else what the row names.
+  const composerSource = useComposerSource({
+    contextKey,
+    agentType,
+    folderId: boundFolderId,
+    conversationId: dbConversationId,
+    loadedRow: detail?.summary,
+    runtimeConversationId: effectiveConversationId,
+    locked: creating,
+  })
+  const { agentInstance, held: sourceHeld } = composerSource
+  const tellSourceRefusal = useSourceRefusal()
+
   const {
     conn,
-    modeLoading,
-    configOptionsLoading,
-    selectorsLoading,
+    selectorsPending,
+    selectorsLoading: sessionSettingUp,
     autoConnectError,
     handleFocus,
     handleSend: lifecycleSend,
     handleSetConfigOption,
     handleCancel,
-    handleRespondPermission,
     admitting,
   } = useConnectionLifecycle({
     contextKey,
     agentType,
+    agentInstance,
     // Without a cwd there is nothing to connect to yet (a chat draft before its
-    // scratch dir lands); auto-connect would fire with an undefined dir.
-    isActive: isActive && workingDir != null && !awaitingHistoricalSessionId,
+    // scratch dir lands); auto-connect would fire with an undefined dir. Nor
+    // without a source it can use, which no other one stands in for.
+    isActive:
+      isActive &&
+      workingDir != null &&
+      !awaitingHistoricalSessionId &&
+      !sourceHeld,
     // The historical-session wait is a WAIT, not idleness — surface it so the
     // card's composer shows selector placeholders instead of a bare row (the
     // cwd wait has nothing to report: a dormant draft card isn't opening).
@@ -463,6 +518,15 @@ export function CanvasConversationSurface({
     conversationId: dbConversationId ?? undefined,
   })
   const connStatus = conn.status
+  // Stopped because what it ran on can't be used. The turn is held open, but
+  // nothing runs in it: a message goes out at once, unless the conversation
+  // is being taken further already.
+  const stopPhase = useConversationStop(dbConversationId)?.phase ?? null
+  const stopped = stopPhase !== null
+  const sendStatus =
+    stopped && stopPhase !== "taken" && connStatus === "prompting"
+      ? "connected"
+      : connStatus
   const connSessionId = conn.sessionId
 
   // A draft card can switch agents, and `connect()` tears the previous agent's
@@ -473,8 +537,13 @@ export function CanvasConversationSurface({
   // chips are not this agent's, and a send would reach the agent the user left
   // while the conversation row is filed under the one they picked. Same rule as
   // the tab view's `connIsForOtherAgent` (conversation-detail-panel.tsx).
+  // A draft whose source was switched is in the same place until the switch
+  // completes, and one with nothing to run on until that changes, though a turn
+  // that still runs ends as it would.
   const connIsForOtherAgent =
-    conn.agentType != null && conn.agentType !== agentType
+    (conn.agentType != null && conn.agentType !== agentType) ||
+    (sourceHeld && connStatus !== "prompting") ||
+    (dbConversationId == null && connectionOnOtherSource(conn, agentInstance))
   // Enabled and platform-available, yet nothing installed: the preflight
   // refuses such an agent before it tears anything down, so a switch to one
   // never gets past the old connection.
@@ -483,20 +552,47 @@ export function CanvasConversationSurface({
     noneEnabled: noAgentEnabled,
     blockedMessage: agentBlockedMessage,
   } = useAgentAvailability(agentType)
+  // An agent that is answering here can run, whatever is said of it since.
+  const agentAnswering =
+    !connIsForOtherAgent &&
+    (connStatus === "connected" || connStatus === "prompting")
+  // With nothing to run it on, whether the agent itself is there.
+  const agentAlone =
+    composerSource.preview?.type === "no_source" ? agentType : null
+  // Why what it runs on can't start, told and fixed over the composer.
+  const {
+    notice: readinessNotice,
+    dialogs: readinessDialogs,
+    blocked: sourceBlocked,
+    agentMissing,
+    signInForModels,
+  } = useComposerReadiness({
+    instance:
+      noAgentEnabled && dbConversationId == null
+        ? null
+        : (composerSource.source ?? agentAlone),
+    agentType,
+    enabled: isActive,
+    answering: agentAnswering,
+    welcome: false,
+    onReady: handleFocus,
+  })
+  const trustNotice = useComposerTrustNotice({
+    contextKey,
+    agentType,
+    answering: agentAnswering,
+    error: conn.error,
+    errorCode: conn.errorCode,
+    connectError: autoConnectError,
+  })
   // What the composer shows. Only ever differs from `connStatus` while the
   // connection belongs to another agent: still `connecting` while the switch
   // can complete, `disconnected` when the selected agent can't connect at all.
   const composerStatus = connIsForOtherAgent
-    ? selectedAgentNotInstalled
+    ? selectedAgentNotInstalled || sourceBlocked || sourceHeld
       ? "disconnected"
       : "connecting"
-    : connStatus
-  const effectiveModes = connIsForOtherAgent
-    ? (getCachedSelectors(agentType)?.modes ?? null)
-    : conn.modes
-  const effectiveConfigOptions = connIsForOtherAgent
-    ? (getCachedSelectors(agentType)?.configOptions ?? null)
-    : conn.configOptions
+    : sendStatus
   const connectionCommands = connIsForOtherAgent ? null : conn.availableCommands
 
   /**
@@ -508,11 +604,9 @@ export function CanvasConversationSurface({
    * card therefore has to survive its conversation moving on without it, and
    * the runtime session it leaves behind does not:
    *
-   *   - the live-message sink is registered by THIS component, so `liveMessage`
-   *     stops advancing the instant the card unmounts while the agent keeps
-   *     streaming. The global `turn_complete` handler that promotes turns for
-   *     conversations with no tab open then drains that frozen partial into
-   *     `localTurns`, where it masks the complete persisted reply;
+   *   - the transcript view is bound by THIS component, so while the card is
+   *     gone nothing shows the connection's transcript in this session, and
+   *     what it held goes stale as the agent keeps working;
    *   - `awaiting_persist`, pinned by the send, is cleared only by a completion
    *     this client observed — a turn that ends unwatched, or dies with its
    *     connection and emits no completion at all, leaves it pinned with the
@@ -522,16 +616,12 @@ export function CanvasConversationSurface({
    *     back tomorrow, shows the same truncated transcript until the app
    *     restarts.
    *
-   * Unpinning `awaiting_persist` first is what lets `FETCH_DETAIL_SUCCESS`
-   * replace those buffers, and it re-arms the `SET_LIVE_MESSAGE` guard against
-   * the settled replay a reconnect pushes — which is why this effect is
-   * declared ABOVE the sink registration below, whose setup replays that very
-   * message. It is gated on this card's own connection not being the one
-   * prompting, because then the send really is still in flight. A turn running
-   * anywhere ELSE is protected by the fetch itself: the backend stamps
-   * `in_flight_user_turn_id` on a mid-turn detail and the reducer keeps every
-   * live buffer for those — so a reply streaming in right now survives this
-   * untouched, and only a settled one is replaced.
+   * Unpinning `awaiting_persist` first drops the optimistic echo a send left
+   * pinned, and the refetch reads the transcript again. It is gated on this
+   * card's own connection not being the one prompting, because then the send
+   * really is still in flight. A turn running anywhere ELSE is protected by
+   * the transcript itself: a reload of a live connection's snapshot carries
+   * the running turn as it stands.
    *
    * The one state neither guard covers is a prompt that has left `handleSend`
    * but not yet reached the backend: `sendPrompt` does not set `prompting`
@@ -574,18 +664,13 @@ export function CanvasConversationSurface({
     setSyncState,
   ])
 
-  // Streaming deltas → runtime store, keyed by the CONNECTION and written into
-  // this card's runtime session. Registered per contextKey, so a workspace tab
-  // showing the same conversation keeps its own sink; only the first writes
-  // while both are open.
-  useEffect(() => {
-    return acpActions.registerLiveMessageSink(
-      contextKey,
-      (liveMessage, isLive) =>
-        setLiveMessage(effectiveConversationId, liveMessage, isLive),
-      effectiveConversationId
-    )
-  }, [acpActions, contextKey, effectiveConversationId, setLiveMessage])
+  // The connection's transcript → this card's runtime session: its snapshot
+  // loads here and its `agent://event`s apply on top. Bound per contextKey, so
+  // a workspace tab showing the same conversation keeps its own binding.
+  useEffect(
+    () => acpActions.bindTranscriptView(contextKey, effectiveConversationId),
+    [acpActions, contextKey, effectiveConversationId]
+  )
 
   // Mirror the resolved session id into the runtime store so a reconnect
   // resumes the same agent session instead of falling back to session/new.
@@ -594,85 +679,65 @@ export function CanvasConversationSurface({
     setExternalId(effectiveConversationId, connSessionId)
   }, [connSessionId, effectiveConversationId, setExternalId])
 
-  // Promote the finished turn on the prompting → idle edge, then refresh the
-  // per-turn metadata (token counts, duration) the summary row shows.
-  const prevStatusRef = useRef(connStatus)
-  const syncCancelRef = useRef<(() => void) | null>(null)
-  useEffect(() => {
-    const wasPrompting = prevStatusRef.current === "prompting"
-    prevStatusRef.current = connStatus
-    if (!wasPrompting || connStatus === "prompting") return
-    completeTurn(effectiveConversationId)
-    syncCancelRef.current?.()
-    syncCancelRef.current = null
-    const persistedId = dbConversationIdRef.current
-    if (persistedId && persistedId > 0) {
-      syncCancelRef.current = syncTurnMetadata(
-        persistedId,
-        effectiveConversationId
-      )
-    }
-  }, [completeTurn, connStatus, effectiveConversationId, syncTurnMetadata])
-  useEffect(() => () => syncCancelRef.current?.(), [])
-
-  // For the first send's draft → persisted hand-over and the pick handlers
-  // (read inside async continuations).
-  const draftModeIdRef = useRef(modeId)
-  const appliedModeIdRef = useRef(effectiveModes?.current_mode_id ?? null)
-  const connRef = useRef(conn)
-  useEffect(() => {
-    draftModeIdRef.current = modeId
-    appliedModeIdRef.current = effectiveModes?.current_mode_id ?? null
-    connRef.current = conn
-  })
   // Whether a pick here is still a DRAFT's — the only picks that write the
   // new-conversation default (codeg#1179): no row yet and none being created.
   const isDraftForDefaults = useCallback(
     () => dbConversationIdRef.current == null && !creatingRef.current,
     []
   )
-  const handleConfigOptionChange = useCallback(
-    (configId: string, valueId: string) => {
-      if (connRef.current.selectorsLocked) return
-      handleSetConfigOption(configId, valueId, {
-        saveAsDefault: isDraftForDefaults(),
-      })
-    },
-    [handleSetConfigOption, isDraftForDefaults]
+  const {
+    modes: sessionModes,
+    configOptions: connectionConfigOptions,
+    modelsNeedSignIn,
+    selectedModeId,
+    loading: settingsLoading,
+    holding: settingsHeld,
+    changeOption: handleConfigOptionChange,
+    changeMode: handleModeChange,
+  } = useComposerSettings({
+    contextKey,
+    agentType,
+    composerSource,
+    conversationId: dbConversationId,
+    folder: boundFolderId === null ? null : (workingDir ?? null),
+    runtimeConversationId: effectiveConversationId,
+    conn,
+    connIsForOtherAgent,
+    usable:
+      agentBlockedMessage === null &&
+      !sourceBlocked &&
+      signInForModels === undefined,
+    starting: selectorsPending || composerStatus === "connecting",
+    modeId,
+    setModeId,
+    isDraftForDefaults,
+    setConfigOption: handleSetConfigOption,
+  })
+  const connectionModes = useMemo(
+    () => sessionModes?.available_modes ?? [],
+    [sessionModes]
   )
-
-  const handleModeChange = useCallback(
-    (nextModeId: string) => {
-      if (connRef.current.selectorsLocked) return
-      if (!isDraftForDefaults()) {
-        // An existing conversation: record the pick on its connection (the
-        // backend persists it on the row); the send applies it. Never the
-        // new-conversation default.
-        connRef.current.setComposerMode(nextModeId).catch((e: unknown) => {
-          // An older server without the composer record: keep the pick
-          // locally, as before — the send applies it.
-          console.error("[canvas] setComposerMode:", e)
-          setModeId(nextModeId)
-        })
-        return
-      }
-      setModeId(nextModeId)
-      // The preference stores the whole mode SHAPE, not just the id, so it can
-      // be shipped to the backend at connect time. Reconciled to the selected
-      // agent, so a change made mid-switch can't save the previous agent's
-      // mode list under this one.
-      if (effectiveModes) {
-        saveModePreference(agentType, {
-          ...effectiveModes,
-          current_mode_id: nextModeId,
-        })
-      }
-    },
-    [agentType, effectiveModes, isDraftForDefaults]
-  )
+  // A session that is still being set up takes no message yet.
+  const selectorsLoading = sessionSettingUp || settingsHeld
+  // For the first send's draft → persisted hand-over (read inside an async
+  // continuation).
+  const draftModeIdRef = useRef(modeId)
+  const appliedModeIdRef = useRef(sessionModes?.current_mode_id ?? null)
+  const connRef = useRef(conn)
+  useEffect(() => {
+    draftModeIdRef.current = modeId
+    appliedModeIdRef.current = sessionModes?.current_mode_id ?? null
+    connRef.current = conn
+  })
 
   const handleSend = useCallback(
-    (draft: PromptDraft, selectedModeIdArg?: string | null) => {
+    (
+      draft: PromptDraft,
+      selectedModeIdArg?: string | null,
+      // The message continues a turn that Codeg's closing cut off: it goes
+      // out only if nobody has continued it yet.
+      opts?: { continuesCutOff?: boolean }
+    ) => {
       // Bail BEFORE the optimistic turn exists. A second submit while the first
       // one is still minting the conversation row cannot be sent (there is no
       // row to send it against yet), and painting it into the transcript first
@@ -711,6 +776,36 @@ export function CanvasConversationSurface({
           removeOptimisticTurn(persistedId, optimisticTurn.id)
         }
       }
+      // One that failed for good goes on the composer's "not sent" list,
+      // which says why (no toast then), and so does one the agent turns out
+      // never to have got.
+      const sendOutcome = (rowId: number) => {
+        const tracked = trackPromptSend(
+          {
+            conversationId: rowId,
+            runtimeConversationId: effectiveConversationId,
+          },
+          { opId: optimisticTurn.id, draft, modeId: selectedModeIdArg ?? null }
+        )
+        return {
+          showsSendFailure: true,
+          onDispatch: () => {
+            settleSourceRefusal(rowId)
+            tracked.onDispatch()
+          },
+          onSendFailed: (error: unknown) => {
+            onSendFailed()
+            // Refused for what it runs on: the message waits in the composer
+            // until that is settled. The card of the new conversation may
+            // have taken this one's place meanwhile: then on its list.
+            if (tellSourceRefusal(error, rowId) && mountedRef.current) {
+              putUnsentBack(draft.blocks)
+            } else {
+              tracked.failed(error)
+            }
+          },
+        }
+      }
       // No message queue on this surface, so a send the backend bounces (a
       // turn already in flight) has nowhere to wait. The composer holds one
       // written while the card can SEE the agent answering; what lands here is
@@ -720,6 +815,8 @@ export function CanvasConversationSurface({
       // it was simply gone, with no notice either. Hand it back instead.
       const onTurnInProgress = () => {
         onSendFailed()
+        // The turn it met has continued the conversation already.
+        if (opts?.continuesCutOff) return
         setComposerHandBacks((pending) => [
           ...pending,
           { handBack: draft.blocks },
@@ -749,15 +846,25 @@ export function CanvasConversationSurface({
         }
       }
 
+      // Somebody else continued the cut-off turn first: this message was not
+      // sent, and the conversation is read again to show what went out.
+      const onAlreadyContinued = () => {
+        onSendFailed()
+        refreshConversations()
+        refetchDetail(effectiveConversationId)
+      }
+
       const persistedId = dbConversationIdRef.current
       if (persistedId) {
         lifecycleSend(draft, selectedModeIdArg, {
           folderId: boundFolderId ?? undefined,
           conversationId: persistedId,
           clientMessageId: optimisticTurn.id,
+          continuesCutOff: opts?.continuesCutOff,
+          onAlreadyContinued,
           onTurnInProgress,
-          onSendFailed,
           onPromptDenied,
+          ...sendOutcome(persistedId),
         })
         return
       }
@@ -785,7 +892,8 @@ export function CanvasConversationSurface({
             const res = await createChatConversation(
               agentType,
               title || undefined,
-              chatDirRef.current ?? undefined
+              chatDirRef.current ?? undefined,
+              agentInstance
             )
             newId = res.conversationId
             sendFolderId = res.folderId
@@ -795,7 +903,8 @@ export function CanvasConversationSurface({
           } else if (createDraftConversation) {
             const created = await createDraftConversation(
               agentType,
-              title || undefined
+              title || undefined,
+              agentInstance
             )
             newId = created.conversationId
             sendFolderId = created.folderId
@@ -803,7 +912,8 @@ export function CanvasConversationSurface({
             newId = await createConversation(
               draftTarget.folderId,
               agentType,
-              title || undefined
+              title || undefined,
+              agentInstance
             )
             sendFolderId = draftTarget.folderId
           }
@@ -836,8 +946,8 @@ export function CanvasConversationSurface({
             conversationId: newId,
             clientMessageId: optimisticTurn.id,
             onTurnInProgress,
-            onSendFailed,
             onPromptDenied,
+            ...sendOutcome(newId),
           })
         } catch (e) {
           console.error("[canvas] create conversation:", e)
@@ -867,6 +977,7 @@ export function CanvasConversationSurface({
       })()
     },
     [
+      agentInstance,
       agentType,
       appendOptimisticTurn,
       boundFolderId,
@@ -878,6 +989,8 @@ export function CanvasConversationSurface({
       effectiveConversationId,
       lifecycleSend,
       onConversationCreated,
+      putUnsentBack,
+      refetchDetail,
       refreshConversations,
       removeOptimisticTurn,
       setDbConversationId,
@@ -887,31 +1000,19 @@ export function CanvasConversationSurface({
       t,
       tComposer,
       tExt,
+      tellSourceRefusal,
       upsertFolder,
     ]
   )
 
-  const handleAnswerQuestion = useCallback(
-    (answer: string) => {
-      if (connStatus !== "connected") return
-      handleSend({
-        blocks: [{ type: "text", text: answer }],
-        displayText: answer,
-      })
-    },
-    [connStatus, handleSend]
-  )
-
-  const handleAnswerAskQuestion = useCallback(
-    (questionId: string, answer: QuestionAnswer) =>
-      acpActions.answerQuestion(contextKey, questionId, answer),
-    [acpActions, contextKey]
-  )
-
-  const handleAnswerPlanApproval = useCallback(
-    (approvalId: string, answer: PlanApprovalAnswer) =>
-      acpActions.answerPlanApproval(contextKey, approvalId, answer),
-    [acpActions, contextKey]
+  // The card's open requests, each answered with `respondToRequest` on its
+  // connection; a card goes when its request is resolved or withdrawn.
+  const openRequests = useOpenRequests(effectiveConversationId)
+  const requestConnectionId = conn.connectionId
+  const handleRespondRequest = useCallback(
+    (request: AgentRequest, answer: RequestAnswer) =>
+      answerRequest(requestConnectionId, request, answer),
+    [requestConnectionId]
   )
 
   // Client-local, like the conversation panel's — and what lets the muted
@@ -971,6 +1072,15 @@ export function CanvasConversationSurface({
       runsAgentName,
     ]
   )
+  // The connection a notice in the transcript may reconnect.
+  const ownsConnection = conn.connectionId !== null && !conn.isViewer
+  const ownConnection = useMemo<OwnConnection | null>(
+    () =>
+      ownsConnection
+        ? { contextKey, conversationId: effectiveConversationId }
+        : null,
+    [ownsConnection, contextKey, effectiveConversationId]
+  )
 
   /** Turn Claude Code's Remote Control off the way the user would: by sending
    *  `/remote-control off`, which the adapter answers itself. */
@@ -982,33 +1092,6 @@ export function CanvasConversationSurface({
     })
   }, [handleSend])
 
-  const connectionModes = useMemo(
-    () => effectiveModes?.available_modes ?? [],
-    [effectiveModes]
-  )
-  const connectionConfigOptions = useMemo(
-    () => effectiveConfigOptions ?? [],
-    [effectiveConfigOptions]
-  )
-  // A persisted conversation follows the backend's record of the composer's
-  // pending pick; a draft its local pick (codeg#1179).
-  const composerPick =
-    createdConversationId != null || conversationId != null
-      ? connIsForOtherAgent
-        ? null
-        : (conn.composerModeId ?? modeId)
-      : modeId
-  const selectedModeId = useMemo(() => {
-    if (connectionModes.length === 0) return null
-    if (
-      composerPick &&
-      connectionModes.some((mode) => mode.id === composerPick)
-    ) {
-      return composerPick
-    }
-    return effectiveModes?.current_mode_id ?? connectionModes[0]?.id ?? null
-  }, [effectiveModes, connectionModes, composerPick])
-
   // The initial message goes out under the same readiness rule the tab view's
   // queue flush uses: connected, to THIS agent, at THIS cwd — a connection still
   // settling onto either would take the message to the wrong place. A
@@ -1016,13 +1099,15 @@ export function CanvasConversationSurface({
   // it is never silently lost.
   const initialSendRef = useRef(initialSend)
   const initialSendDoneRef = useRef(false)
-  const connectionReady = isConnectionReady(
-    connStatus,
-    conn.connectedWorkingDir,
-    workingDir,
-    conn.agentType,
-    agentType
-  )
+  const connectionReady =
+    !connIsForOtherAgent &&
+    isConnectionReady(
+      sendStatus,
+      conn.connectedWorkingDir,
+      workingDir,
+      conn.agentType,
+      agentType
+    )
   useEffect(() => {
     const pending = initialSendRef.current
     if (!pending || initialSendDoneRef.current) return
@@ -1062,7 +1147,12 @@ export function CanvasConversationSurface({
   const getSentHistory = useCallback(
     () =>
       userPromptHistory(
-        getTimelineTurns(effectiveConversationId).map((entry) => entry.turn)
+        userTurnsOfTimeline(
+          selectTimelineView(
+            useConversationRuntimeStore.getState(),
+            effectiveConversationId
+          )
+        )
       ),
     [effectiveConversationId]
   )
@@ -1072,31 +1162,119 @@ export function CanvasConversationSurface({
   // a conversation (or whose host fixes the agent) only shows which it has.
   const canSwitchAgent = isDraft && onAgentTypeChange != null
   useAgentFallback(agentType, onAgentTypeChange, canSwitchAgent)
-  // An agent that is answering here can run, whatever the registry says.
-  const agentAnswering =
-    !connIsForOtherAgent &&
-    (connStatus === "connected" || connStatus === "prompting")
   const agentPickerError = agentAnswering
     ? null
     : (agentBlockedMessage ?? autoConnectError)
+  const openAgentsSettings = useCallback(() => {
+    openSettingsWindow("agents", { agentType }).catch((err) => {
+      console.error("[CanvasCard] failed to open settings window:", err)
+    })
+  }, [agentType])
   const agentPicker = useMemo<ComposerAgentPicker>(
     () => ({
       onSelect: (next) => onAgentTypeChange?.(next),
       locked: !canSwitchAgent,
       error: agentPickerError,
       noneEnabled: noAgentEnabled,
-      onOpenAgentsSettings: () => {
-        openSettingsWindow("agents", { agentType }).catch((err) => {
-          console.error("[CanvasCard] failed to open settings window:", err)
-        })
-      },
+      onOpenAgentsSettings: openAgentsSettings,
+      source: composerSource.menu,
+      sourceBlocked,
+      signInForModels: modelsNeedSignIn
+        ? (signInForModels ?? openAgentsSettings)
+        : signInForModels,
     }),
     [
       agentPickerError,
       noAgentEnabled,
-      agentType,
       canSwitchAgent,
+      composerSource.menu,
+      sourceBlocked,
+      modelsNeedSignIn,
       onAgentTypeChange,
+      openAgentsSettings,
+      signInForModels,
+    ]
+  )
+  // Messages that didn't reach the agent wait over the composer for the user
+  // to send them again. No queue here, so not during a turn.
+  const unsentPrompts = useUnsentPrompts(
+    dbConversationId,
+    effectiveConversationId
+  )
+  const canSendAgain =
+    !connIsForOtherAgent && sendStatus === "connected" && !selectorsLoading
+  // Going on with a last turn that Codeg's closing cut off.
+  const sendContinue = useCallback(
+    (draft: PromptDraft) =>
+      handleSend(
+        draft,
+        connectionConfigOptions.length === 0 ? selectedModeId : null,
+        { continuesCutOff: true }
+      ),
+    [connectionConfigOptions.length, handleSend, selectedModeId]
+  )
+  const continueCutOff = useContinueCutOff({
+    conversationId: dbConversationId,
+    loadedRow: detail?.summary,
+    agentType,
+    sessionId: externalId,
+    conn,
+    ready: connectionReady && !selectorsLoading,
+    held:
+      workingDir == null ||
+      sourceHeld ||
+      awaitingHistoricalSessionId ||
+      detailError != null ||
+      acpLoadError != null,
+    connect: handleFocus,
+    send: sendContinue,
+  })
+  // Nothing to run it on: asked for over the composer, and settled there.
+  const needed = useSourceNeeded({
+    agentType,
+    contextKey,
+    conversationId: dbConversationId,
+    folderId: boundFolderId,
+    composer: composerSource,
+    enabled: !agentMissing && !(noAgentEnabled && isDraft),
+    ready: connectionReady && !selectorsLoading,
+    failed: autoConnectError !== null || connStatus === "error",
+  })
+  const composerNotices = useMemo(
+    () => (
+      <>
+        {dbConversationId != null ? (
+          <ConversationStopCard
+            conversationId={dbConversationId}
+            agentType={agentType}
+            folderId={boundFolderId}
+          />
+        ) : null}
+        {needed.card}
+        {trustNotice ?? (needed.onSendHeld ? null : readinessNotice)}
+        {dbConversationId != null ? (
+          <UnsentPromptList
+            owner={dbConversationId}
+            prompts={unsentPrompts}
+            canSend={canSendAgain}
+            onSend={handleSend}
+            onPutBack={putUnsentBack}
+          />
+        ) : null}
+      </>
+    ),
+    [
+      agentType,
+      boundFolderId,
+      canSendAgain,
+      dbConversationId,
+      handleSend,
+      needed.card,
+      needed.onSendHeld,
+      putUnsentBack,
+      readinessNotice,
+      trustNotice,
+      unsentPrompts,
     ]
   )
 
@@ -1122,30 +1300,27 @@ export function CanvasConversationSurface({
               ? handleRemoteControlOff
               : undefined
           }
-          pendingPermission={conn.pendingPermission}
-          pendingQuestion={conn.pendingQuestion}
-          pendingAskQuestion={conn.pendingAskQuestion}
-          pendingPlanApproval={conn.pendingPlanApproval}
+          requests={openRequests}
+          requestConversationId={effectiveConversationId}
+          onRespondRequest={handleRespondRequest}
           onFocus={handleFocus}
           onSend={handleSend}
           onCancel={handleCancel}
           admitting={admitting}
-          onRespondPermission={handleRespondPermission}
-          onAnswerQuestion={handleAnswerQuestion}
-          onAnswerAskQuestion={handleAnswerAskQuestion}
-          onAnswerPlanApproval={handleAnswerPlanApproval}
           modes={connectionModes}
           configOptions={connectionConfigOptions}
-          modeLoading={modeLoading}
-          configOptionsLoading={configOptionsLoading}
+          modeLoading={settingsLoading}
+          configOptionsLoading={settingsLoading}
           selectorsLoading={selectorsLoading}
           selectedModeId={selectedModeId}
           onModeChange={handleModeChange}
           onConfigOptionChange={handleConfigOptionChange}
           agentType={agentType}
           agentPicker={agentPicker}
+          notices={composerNotices}
           availableCommands={connectionCommands ?? []}
           promptSuggestion={connIsForOtherAgent ? null : conn.promptSuggestion}
+          onSendHeld={needed.onSendHeld}
           draftStorageKey={`canvas-draft:${contextKey}`}
           injectContent={composerHandBacks[0] ?? null}
           onInjectConsumed={handleComposerHandBackConsumed}
@@ -1157,28 +1332,34 @@ export function CanvasConversationSurface({
           folderPickerOverride={folderPickerOverride}
           isActive={isActive}
         >
-          <MessageListView
-            conversationId={effectiveConversationId}
-            // The card's own cwd, which it already knows before any
-            // conversation row exists — a draft's first reply has no persisted
-            // detail to derive a folder from, so without this its screenshots
-            // stay unresolved until a later refetch. `undefined` (never a
-            // wrong guess) leaves MessageListView's folder fallback in place.
-            imageRoot={workingDir}
-            agentType={agentType}
-            availableCommands={connectionCommands}
-            connStatus={connStatus}
-            isActive={isActive}
-            sendSignal={sendSignal}
-            detailLoading={detailLoading}
-            detailError={detailError}
-            acpLoadError={acpLoadError}
-            hideEmptyState={isDraft}
-            onSaveNoteSelection={onSaveSelectionAsNote}
-            checksOpenInDrawer={checksOpenInDrawer}
-            liveRuns={liveRuns}
-          />
+          <OwnConnectionProvider value={ownConnection}>
+            <MessageListView
+              conversationId={effectiveConversationId}
+              // The card's own cwd, which it already knows before any
+              // conversation row exists — a draft's first reply has no persisted
+              // detail to derive a folder from, so without this its screenshots
+              // stay unresolved until a later refetch. `undefined` (never a
+              // wrong guess) leaves MessageListView's folder fallback in place.
+              imageRoot={workingDir}
+              agentType={agentType}
+              availableCommands={connectionCommands}
+              connStatus={connStatus}
+              isActive={isActive}
+              sendSignal={sendSignal}
+              detailLoading={detailLoading}
+              detailError={detailError}
+              acpLoadError={acpLoadError}
+              hideEmptyState={isDraft}
+              onSaveNoteSelection={onSaveSelectionAsNote}
+              checksOpenInDrawer={checksOpenInDrawer}
+              liveRuns={liveRuns}
+              stopped={stopped}
+              onContinueCutOff={continueCutOff}
+            />
+          </OwnConnectionProvider>
         </ConversationShell>
+        {readinessDialogs}
+        {needed.dialogs}
       </div>
     </div>
   )

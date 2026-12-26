@@ -1,0 +1,17 @@
+{
+  "id": "s2:msg:0",
+  "turn_id": "turn-6",
+  "status": "completed",
+  "type": "user_message",
+  "source": "prompt",
+  "content": [
+    {
+      "type": "text",
+      "text": "This conversation continues from an earlier session (another account). The conversation so far, for context:\n\nUser: Fix the build\n\nAssistant: On it.\n\n[end of the earlier conversation]"
+    },
+    {
+      "type": "text",
+      "text": "The service this conversation was running on can't be used right now, so the conversation now continues on another one. Continue the task from where it stopped. Do not repeat work that is already finished. Keep using the same models as before where they are available, including for subagents."
+    }
+  ]
+}

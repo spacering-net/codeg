@@ -144,6 +144,7 @@ pub async fn create(
         cron,
         timezone,
         agent_type: agent.as_wire().into_owned(),
+        agent_instance: None,
         root_folder_id: folder_id,
         isolation,
         branch,

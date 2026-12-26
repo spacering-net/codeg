@@ -14,16 +14,13 @@
  * decision (so the card can badge "waiting").
  */
 
-import { useCallback, useMemo, useSyncExternalStore } from "react"
+import { useMemo } from "react"
 
 import { type AgentType } from "@/lib/types"
 import type { ToolCallState } from "@/lib/adapters/ai-elements-adapter"
-import {
-  useConnectionStore,
-  type ConnectionState,
-} from "@/contexts/acp-connections-context"
 import { useDelegatedSubSession } from "@/hooks/use-delegated-sub-session"
-import { blockingPrompts } from "@/lib/blocking-prompts"
+import { selectOpenRequests } from "@/stores/conversation-runtime/selectors"
+import { useConversationRuntimeStore } from "@/stores/conversation-runtime/store"
 import {
   isAffirmedResume,
   parseDelegateTaskId,
@@ -97,31 +94,6 @@ export interface DelegationCardModel {
   hasModel: boolean
 }
 
-/**
- * Subscribe to the child connection's `ConnectionState` (live message,
- * pending permission, etc.) from the shared connections store. Returns
- * `undefined` while no synthetic entry exists yet. Re-renders on every state
- * change via `useSyncExternalStore`.
- */
-function useDelegationChildLive(
-  childConnectionId: string | null
-): ConnectionState | undefined {
-  const store = useConnectionStore()
-  const subscribe = useCallback(
-    (cb: () => void) => {
-      if (!childConnectionId) return () => {}
-      return store.subscribeKey(childConnectionId, cb)
-    },
-    [store, childConnectionId]
-  )
-  const getSnapshot = useCallback(
-    () =>
-      childConnectionId ? store.getConnection(childConnectionId) : undefined,
-    [store, childConnectionId]
-  )
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-}
-
 export function useDelegationCardModel(
   source: DelegationCardSource
 ): DelegationCardModel {
@@ -143,11 +115,9 @@ export function useDelegationCardModel(
     [output, errorText]
   )
 
-  // `enabled: false` — the model never fetches the child's persisted detail; it
-  // only needs the live `binding` (agent type, status, child ids). The child's
-  // output is viewed via "查看会话" (SubAgentSessionDialog).
+  // The live binding only (agent type, status, child ids). The child's output
+  // is viewed via "查看会话" (SubAgentSessionDialog).
   const { binding: matchedBinding } = useDelegatedSubSession(parentToolUseId, {
-    enabled: false,
     fallbackTaskId: taskIdHint,
   })
 
@@ -217,10 +187,13 @@ export function useDelegationCardModel(
     toolOutput?.childConversationId ??
     null
 
-  const childLive = useDelegationChildLive(childConnectionId)
-  // Parked on ANY decision — a permission, a question, a plan approval — as
-  // the backend's `blocked_on` and the `get_delegation_status` row count it.
-  const childAwaitingUser = blockingPrompts(childLive) != null
+  // Parked on ANY decision — an open request of any kind — as the backend's
+  // `blocked_on` and the `get_delegation_status` row count it.
+  const childAwaitingUser = useConversationRuntimeStore(
+    (runtime) =>
+      childConversationId != null &&
+      selectOpenRequests(runtime, childConversationId).length > 0
+  )
 
   // The assistant the task runs as: the live binding → the call's own
   // `assistant_id` → the broker report → the historical meta. Its name comes

@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::{extract::Extension, Json};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
+use crate::acp::connect_requests::{connect_error, ConnectAnswer, Connected};
 use crate::acp::error::AcpError;
 use crate::acp::opencode_plugins::PluginList;
 use crate::acp::preflight::PreflightResult;
@@ -51,16 +52,22 @@ pub async fn acp_list_agents(
 pub struct AcpEnvDiagnosticsParams {
     #[serde(default)]
     pub agent_type: Option<AgentType>,
+    #[serde(default)]
+    pub connection_id: Option<String>,
 }
 
 pub async fn acp_env_diagnostics(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpEnvDiagnosticsParams>,
 ) -> Result<Json<AgentDiagnosticsReport>, AppCommandError> {
-    let db = &state.db;
-    let result = acp_commands::acp_env_diagnostics_core(db, params.agent_type)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    let result = acp_commands::acp_env_diagnostics_core(
+        &state.db,
+        &state.connection_manager,
+        params.agent_type,
+        params.connection_id.as_deref(),
+    )
+    .await
+    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(result))
 }
 
@@ -79,39 +86,67 @@ pub struct AcpConnectParams {
     /// clients omit it and fall back to the session-id lookup.
     #[serde(default)]
     pub conversation_id: Option<i32>,
+    /// The source the user picked for a new conversation; one that has begun
+    /// runs on its own, and another is refused. Omitted: by the rules.
+    #[serde(default)]
+    pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 }
 
-pub async fn acp_connect(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpConnectParams>,
-) -> Result<Json<String>, AppCommandError> {
+/// Opens the connection for a connect.
+async fn open_connection(
+    state: Arc<AppState>,
+    params: AcpConnectParams,
+) -> Result<Connected, AppCommandError> {
     let db = &state.db;
     let manager = &state.connection_manager;
-
-    let runtime_env = acp_commands::build_session_runtime_env(
-        db,
-        params.agent_type,
-        params.session_id.as_deref(),
-        &state.data_dir,
-    )
-    .await
-    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
 
     // Guard: the session page must never trigger a download or install.
     // If the agent isn't ready, return SdkNotInstalled here so the frontend
     // can prompt the user to install it from Agent Settings.
     acp_commands::verify_agent_installed(params.agent_type)
         .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+        .map_err(connect_error)?;
 
     let emitter = state.emitter.clone();
-    let connection_id = acp_commands::spawn_with_conversation_selection(
+    let on = acp_commands::resolve_connect(
+        manager,
+        db,
+        &state.data_dir,
+        &emitter,
+        params.agent_type,
+        params.conversation_id,
+        params.session_id.as_deref(),
+        params.agent_instance,
+        params.working_dir.as_deref(),
+        "web",
+    )
+    .await
+    .map_err(connect_error)?;
+    let (instance, reason) = match on {
+        acp_commands::ConnectOn::Open(connection_id) => {
+            return Ok(Connected {
+                connection_id,
+                started: false,
+            })
+        }
+        acp_commands::ConnectOn::New { instance, reason } => (instance, reason),
+    };
+    let launch = acp_commands::resolve_for_spawn(
+        db,
+        &instance,
+        params.session_id.as_deref(),
+        &state.data_dir,
+    )
+    .await
+    .map_err(connect_error)?;
+
+    let spawned = acp_commands::spawn_and_bind_conversation_selection(
         manager,
         &db.conn,
-        params.agent_type,
+        instance,
         params.working_dir,
         params.session_id,
-        runtime_env,
+        launch,
         "web".to_string(),
         emitter,
         params.conversation_id,
@@ -119,9 +154,93 @@ pub async fn acp_connect(
         params.preferred_config_values.unwrap_or_default(),
     )
     .await
-    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    .map_err(connect_error)?;
+    spawned.bound.map_err(connect_error)?;
+    if let Some(reason) = reason {
+        manager.note_picked(&spawned.connection_id, reason);
+    }
 
-    Ok(Json(connection_id))
+    Ok(Connected {
+        connection_id: spawned.connection_id,
+        started: !spawned.reused,
+    })
+}
+
+pub async fn acp_connect(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpConnectParams>,
+) -> Result<Json<String>, AppCommandError> {
+    let connected = open_connection(state, params).await?;
+    Ok(Json(connected.connection_id))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpOpenConnectionParams {
+    /// Names this connect, so that a client whose answer got lost can ask for
+    /// the same one again.
+    pub request_id: String,
+    #[serde(flatten)]
+    pub connect: AcpConnectParams,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum AcpOpenConnectionAnswer {
+    #[serde(rename_all = "camelCase")]
+    Open {
+        connection_id: String,
+        /// This connect started it: it was not open already.
+        started: bool,
+    },
+    /// The agent is still starting, and the client asks again.
+    Starting { starting: bool },
+}
+
+/// `acp_connect` for a client that may lose the answer. A command of its own:
+/// a server without it says so, and is not asked for the same connect twice.
+pub async fn acp_open_connection(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpOpenConnectionParams>,
+) -> Result<Json<AcpOpenConnectionAnswer>, AppCommandError> {
+    let AcpOpenConnectionParams {
+        request_id,
+        connect,
+    } = params;
+    let opener = Arc::clone(&state);
+    let answer = state
+        .connection_manager
+        .connect_once(&request_id, move || open_connection(opener, connect))
+        .await;
+    Ok(Json(match answer {
+        ConnectAnswer::Done(outcome) => {
+            let connected = outcome?;
+            AcpOpenConnectionAnswer::Open {
+                connection_id: connected.connection_id,
+                started: connected.started,
+            }
+        }
+        ConnectAnswer::Starting => AcpOpenConnectionAnswer::Starting { starting: true },
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpAbandonConnectParams {
+    pub request_id: String,
+}
+
+/// The client no longer wants the connection it asked `acp_open_connection`
+/// for as `request_id`.
+pub async fn acp_abandon_connect(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpAbandonConnectParams>,
+) -> Result<Json<()>, AppCommandError> {
+    state
+        .connection_manager
+        .abandon_connect(&params.request_id)
+        .await;
+    Ok(Json(()))
 }
 
 #[derive(Deserialize)]
@@ -209,6 +328,10 @@ pub struct AcpPromptParams {
     /// §7.3); `blocks` is then ignored (see the Tauri command).
     #[serde(default)]
     pub prompt_handle: Option<crate::acp::types::PromptHandle>,
+    /// An ordinary message that continues the turn codeg went away in the
+    /// middle of (see the Tauri command).
+    #[serde(default)]
+    pub continues_cut_off: Option<bool>,
 }
 
 pub async fn acp_prompt(
@@ -245,6 +368,18 @@ pub async fn acp_prompt(
                 )
                 .await
         }
+        (None, None) if params.continues_cut_off.unwrap_or(false) => {
+            manager
+                .send_prompt_continuing(
+                    &state.db,
+                    &params.connection_id,
+                    params.blocks,
+                    params.folder_id,
+                    params.conversation_id,
+                    params.client_message_id,
+                )
+                .await
+        }
         (None, None) => {
             manager
                 .send_prompt_linked_with_message_id(
@@ -267,6 +402,8 @@ pub async fn acp_prompt(
         // frontend re-queues the draft. Other errors stay 500.
         match e {
             AcpError::TurnInProgress => AppCommandError::new(AppErrorCode::TurnInProgress, message),
+            // The source is the user's to choose first: nothing was sent.
+            AcpError::NoSource(refused) => *refused,
             // An edited message's rewind was declined: expected, nothing
             // changed, and the client keeps its editor open.
             AcpError::RewindRefused(_) => AppCommandError::new(AppErrorCode::InvalidInput, message),
@@ -549,7 +686,7 @@ pub async fn acp_goal_control(
 ) -> Result<Json<()>, AppCommandError> {
     let manager = &state.connection_manager;
     manager
-        .goal_control(&state.db.conn, &params.connection_id, params.action)
+        .goal_control(&params.connection_id, params.action)
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(()))
@@ -565,6 +702,12 @@ pub struct AcpDescribeAgentOptionsParams {
     /// snapshot — callers pass the model so per-model option lists match.
     #[serde(default)]
     pub config_values: Option<std::collections::BTreeMap<String, String>>,
+    /// The source to probe on; without it the one a session would start on.
+    #[serde(default)]
+    pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
+    /// For a session the user starts; else for work nobody watches.
+    #[serde(default)]
+    pub new_session: bool,
 }
 
 pub async fn acp_describe_agent_options(
@@ -576,6 +719,8 @@ pub async fn acp_describe_agent_options(
         &state.db,
         &state.data_dir,
         params.agent_type,
+        params.agent_instance,
+        params.new_session,
         params.working_dir,
         params.config_values.unwrap_or_default(),
     )
@@ -808,49 +953,10 @@ pub async fn acp_find_connection_for_conversation(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AcpUpdateAgentPreferencesParams {
-    pub agent_type: AgentType,
-    pub enabled: bool,
-    pub env: BTreeMap<String, String>,
-    pub config_json: Option<String>,
-    pub codex_auth_json: Option<String>,
-    pub codex_config_toml: Option<String>,
-}
-
-pub async fn acp_update_agent_preferences(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpUpdateAgentPreferencesParams>,
-) -> Result<Json<usize>, AppCommandError> {
-    let db = &state.db;
-    let emitter = state.emitter.clone();
-    let affected = acp_commands::acp_update_agent_preferences_and_refresh(
-        params.agent_type,
-        params.enabled,
-        params.env,
-        params.config_json,
-        params.codex_auth_json,
-        params.codex_config_toml,
-        db,
-        &state.connection_manager,
-        &state.data_dir,
-        &emitter,
-    )
-    .await
-    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(affected))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AcpUpdateAgentEnvParams {
     pub agent_type: AgentType,
     pub enabled: bool,
     pub env: BTreeMap<String, String>,
-    pub model_provider_id: Option<i32>,
-    #[serde(default)]
-    pub model_provider_protocol: Option<crate::models::model_provider::ProviderProtocol>,
-    #[serde(default)]
-    pub model_provider_model: Option<String>,
 }
 
 pub async fn acp_update_agent_env(
@@ -863,11 +969,6 @@ pub async fn acp_update_agent_env(
         params.agent_type,
         params.enabled,
         params.env,
-        acp_commands::ProviderBindingRequest::from_args(
-            params.model_provider_id,
-            params.model_provider_protocol,
-            params.model_provider_model,
-        ),
         db,
         &state.connection_manager,
         &state.data_dir,
@@ -1000,6 +1101,8 @@ pub async fn acp_update_hermes_config(
         &emitter,
     )
     .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    acp_commands::own_settings_changed(AgentType::Hermes, &state.db, &state.data_dir, &emitter)
+        .await;
     Ok(Json(()))
 }
 
@@ -1127,6 +1230,7 @@ pub async fn acp_update_pi_config(
     )
     .await
     .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    acp_commands::own_settings_changed(AgentType::Pi, &state.db, &state.data_dir, &emitter).await;
     Ok(Json(()))
 }
 
@@ -1218,20 +1322,6 @@ pub async fn acp_update_deepseek_provider_routes(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AcpValidatePiCommandParams {
-    pub command: String,
-}
-
-pub async fn acp_validate_pi_command(
-    Json(params): Json<AcpValidatePiCommandParams>,
-) -> Result<Json<acp_commands::PiCommandValidation>, AppCommandError> {
-    Ok(Json(acp_commands::acp_validate_pi_command_core(
-        params.command,
-    )))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AcpAntigravityLoginStartParams {
     pub method_id: String,
 }
@@ -1284,66 +1374,6 @@ pub async fn acp_antigravity_sign_out(
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(()))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpPiProjectTrustStateParams {
-    pub workspace: String,
-}
-
-pub async fn acp_pi_project_trust_state(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpPiProjectTrustStateParams>,
-) -> Result<Json<acp_commands::PiProjectTrustState>, AppCommandError> {
-    let result = acp_commands::acp_pi_project_trust_state_core(&state.db, params.workspace)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(result))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpPiSetProjectTrustParams {
-    pub workspace: String,
-    /// `null` clears codeg's entry for this exact folder (revoke), rather than
-    /// recording a verdict — matching the command's `Option<bool>`.
-    #[serde(default)]
-    pub trusted: Option<bool>,
-}
-
-pub async fn acp_pi_set_project_trust(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpPiSetProjectTrustParams>,
-) -> Result<Json<()>, AppCommandError> {
-    acp_commands::acp_pi_set_project_trust_core(&state.db, params.workspace, params.trusted)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AcpPiAcknowledgeProjectTrustParams {
-    pub workspace: String,
-}
-
-pub async fn acp_pi_acknowledge_project_trust(
-    Json(params): Json<AcpPiAcknowledgeProjectTrustParams>,
-) -> Result<Json<()>, AppCommandError> {
-    acp_commands::acp_pi_acknowledge_project_trust_core(params.workspace)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
-}
-
-pub async fn acp_pi_list_trust_entries(
-    Extension(state): Extension<Arc<AppState>>,
-) -> Result<Json<Vec<acp_commands::PiTrustEntry>>, AppCommandError> {
-    let result = acp_commands::acp_pi_list_trust_entries_core(&state.db)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(result))
 }
 
 #[derive(Deserialize)]
@@ -1503,34 +1533,6 @@ pub async fn acp_uninstall_agent(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AcpPiBinaryParams {
-    pub task_id: String,
-}
-
-pub async fn acp_install_pi_binary(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpPiBinaryParams>,
-) -> Result<Json<()>, AppCommandError> {
-    let emitter = state.emitter.clone();
-    acp_commands::acp_install_pi_binary_core(params.task_id, &emitter)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
-}
-
-pub async fn acp_uninstall_pi_binary(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpPiBinaryParams>,
-) -> Result<Json<()>, AppCommandError> {
-    let emitter = state.emitter.clone();
-    acp_commands::acp_uninstall_pi_binary_core(params.task_id, &emitter)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(()))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AcpReorderAgentsParams {
     pub agent_types: Vec<AgentType>,
 }
@@ -1601,9 +1603,10 @@ pub struct CodexPlanPreviewBody {
 }
 
 pub async fn codex_catalog_plan_preview(
+    Extension(state): Extension<Arc<AppState>>,
     Json(body): Json<CodexPlanPreviewBody>,
 ) -> Result<Json<crate::acp::codex_catalog_commit::PlanPreview>, AppCommandError> {
-    crate::commands::codex_catalog::codex_catalog_plan_preview_core(body.params)
+    crate::commands::codex_catalog::codex_catalog_plan_preview_core(&state.db, body.params)
         .await
         .map(Json)
 }
@@ -1612,44 +1615,75 @@ pub async fn codex_fetch_endpoint_catalog(
     Extension(state): Extension<Arc<AppState>>,
     Json(body): Json<CodexCatalogRequestBody>,
 ) -> Result<Json<crate::commands::codex_catalog::CodexEndpointCatalogView>, AppCommandError> {
-    crate::commands::codex_catalog::codex_fetch_endpoint_catalog_core(&state.db, body.params)
-        .await
-        .map(Json)
+    crate::commands::codex_catalog::codex_fetch_endpoint_catalog_core(
+        &state.db,
+        &state.data_dir,
+        body.params,
+    )
+    .await
+    .map(Json)
 }
 
 pub async fn codex_endpoint_catalog_published(
     Extension(state): Extension<Arc<AppState>>,
     Json(body): Json<CodexCatalogRequestBody>,
 ) -> Result<Json<crate::commands::codex_catalog::CatalogLookup>, AppCommandError> {
-    crate::commands::codex_catalog::codex_endpoint_catalog_published_core(&state.db, body.params)
-        .await
-        .map(Json)
+    crate::commands::codex_catalog::codex_endpoint_catalog_published_core(
+        &state.db,
+        &state.data_dir,
+        body.params,
+    )
+    .await
+    .map(Json)
 }
 
 pub async fn codex_endpoint_catalog_cached(
     Extension(state): Extension<Arc<AppState>>,
     Json(body): Json<CodexCatalogRequestBody>,
 ) -> Result<Json<crate::commands::codex_catalog::CatalogLookup>, AppCommandError> {
-    crate::commands::codex_catalog::codex_endpoint_catalog_cached_core(&state.db, body.params)
-        .await
-        .map(Json)
+    crate::commands::codex_catalog::codex_endpoint_catalog_cached_core(
+        &state.db,
+        &state.data_dir,
+        body.params,
+    )
+    .await
+    .map(Json)
+}
+
+/// Which model list is meant: a source's, or the one of the CLI's own settings
+/// without an id.
+#[derive(Deserialize)]
+pub struct CodexCatalogListParams {
+    #[serde(default)]
+    pub source: Option<codeg_protocol::agent::AgentInstanceId>,
 }
 
 pub async fn codex_endpoint_catalog_status(
     Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<CodexCatalogListParams>,
 ) -> Result<Json<crate::commands::codex_catalog::CodexCatalogStatus>, AppCommandError> {
-    crate::commands::codex_catalog::codex_endpoint_catalog_status_core(&state.db)
-        .await
-        .map(Json)
+    crate::commands::codex_catalog::codex_endpoint_catalog_status_core(
+        &state.db,
+        &state.data_dir,
+        params.source,
+    )
+    .await
+    .map(Json)
 }
 
 pub async fn codex_refresh_endpoint_catalog(
     Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<CodexCatalogListParams>,
 ) -> Result<Json<crate::commands::codex_catalog::CodexCatalogStatus>, AppCommandError> {
     let emitter = state.emitter.clone();
-    crate::commands::codex_catalog::codex_refresh_endpoint_catalog_core(&state.db, &emitter)
-        .await
-        .map(Json)
+    crate::commands::codex_catalog::codex_refresh_endpoint_catalog_core(
+        &state.db,
+        &state.data_dir,
+        &emitter,
+        params.source,
+    )
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -1671,30 +1705,6 @@ pub async fn opencode_remove_plugin(
     Json(params): Json<OpencodePluginSpecParams>,
 ) -> Result<Json<PluginList>, AppCommandError> {
     let result = acp_commands::opencode_remove_plugin_core(params.spec)
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(result))
-}
-
-pub async fn codex_request_device_code(
-) -> Result<Json<acp_commands::CodexDeviceCodeResponse>, AppCommandError> {
-    let result = acp_commands::codex_request_device_code_core()
-        .await
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
-    Ok(Json(result))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CodexPollDeviceCodeParams {
-    pub device_auth_id: String,
-    pub user_code: String,
-}
-
-pub async fn codex_poll_device_code(
-    Json(params): Json<CodexPollDeviceCodeParams>,
-) -> Result<Json<acp_commands::CodexDeviceCodePollResult>, AppCommandError> {
-    let result = acp_commands::codex_poll_device_code_core(params.device_auth_id, params.user_code)
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(result))
@@ -1840,6 +1850,72 @@ mod tests {
             .ends_with("body"));
     }
 
+    /// A resume the agent refuses: the answer to the connect says why, with the
+    /// code the desktop app reads from the connection's events.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_resume_tells_the_web_client_why() {
+        use crate::commands::acp::connect_testing::{RefusingAgent, REFUSAL};
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().to_string_lossy().into_owned();
+        let agent = RefusingAgent::register(tmp.path());
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, &folder).await;
+        let conversation = seed_conversation(&db, folder_id, agent.agent_type).await;
+        crate::db::service::conversation_service::bind_external_id(
+            &db.conn,
+            conversation,
+            "s-held",
+            &[],
+        )
+        .await
+        .expect("the conversation has a session");
+        let state = Arc::new(AppState::new_for_test(db, tmp.path().join("data")));
+        let params = serde_json::from_value(serde_json::json!({
+            "agentType": agent.agent_type,
+            "workingDir": folder,
+            "sessionId": "s-held",
+            "conversationId": conversation
+        }))
+        .unwrap();
+        let refused = temp_env::async_with_vars(
+            crate::skills::test_support::hermetic_home_vars(tmp.path()),
+            acp_connect(Extension(state), Json(params)),
+        )
+        .await
+        .expect_err("the session can't be opened");
+        assert!(refused.message.contains(REFUSAL), "{refused:?}");
+        assert_eq!(refused.i18n_key.as_deref(), Some("acpConnect.session_busy"));
+    }
+
+    #[test]
+    fn a_named_connect_says_whether_it_opened_the_connection_or_that_it_starts() {
+        let asked: AcpOpenConnectionParams = serde_json::from_value(serde_json::json!({
+            "requestId": "r-1",
+            "agentType": "codex",
+            "conversationId": 7
+        }))
+        .unwrap();
+        assert_eq!(asked.request_id, "r-1");
+        assert_eq!(asked.connect.conversation_id, Some(7));
+
+        let open = AcpOpenConnectionAnswer::Open {
+            connection_id: "c-1".to_string(),
+            started: false,
+        };
+        assert_eq!(
+            serde_json::to_value(open).unwrap(),
+            serde_json::json!({ "connectionId": "c-1", "started": false })
+        );
+        let starting = AcpOpenConnectionAnswer::Starting { starting: true };
+        assert_eq!(
+            serde_json::to_value(starting).unwrap(),
+            serde_json::json!({ "starting": true })
+        );
+    }
+
     #[test]
     fn prompt_params_deserialize_camel_case_fields() {
         let params: AcpPromptParams = serde_json::from_value(serde_json::json!({
@@ -1854,6 +1930,15 @@ mod tests {
         assert_eq!(params.connection_id, "conn-1");
         assert_eq!(params.folder_id, Some(7));
         assert_eq!(params.client_message_id.as_deref(), Some("optimistic-1"));
+        assert_eq!(params.continues_cut_off, None);
+
+        let params: AcpPromptParams = serde_json::from_value(serde_json::json!({
+            "connectionId": "conn-1",
+            "blocks": [{"type": "text", "text": "go on"}],
+            "continuesCutOff": true
+        }))
+        .unwrap();
+        assert_eq!(params.continues_cut_off, Some(true));
     }
 
     #[test]

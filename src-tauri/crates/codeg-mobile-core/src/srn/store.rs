@@ -191,7 +191,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("srn.json");
         let mut bad = config(5);
-        bad.regions[0].nodes[0].url = "https://evil.example".into();
+        bad.regions[0].nodes[0].url = "http://evil.example".into();
         let json = serde_json::json!({ "installationId": "short", "regions": bad });
         std::fs::write(&path, json.to_string()).unwrap();
         let store = SrnStore::load(&path, &RegionRules::production());

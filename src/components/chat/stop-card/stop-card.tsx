@@ -1,0 +1,588 @@
+"use client"
+
+import { useId, useState, type ReactNode } from "react"
+import { ChevronDown, Plus } from "lucide-react"
+import { useLocale, useTranslations } from "next-intl"
+
+import { useSourceName } from "@/components/agents/source-picker"
+import {
+  menuRow,
+  SourceOptions,
+  SourcePopover,
+  SourcePopoverRule,
+} from "@/components/chat/source-menu"
+import { billingOf } from "@/components/settings/agents/sources/source-view"
+import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
+import { useModelLabels } from "@/hooks/use-model-labels"
+import type {
+  AgentInstanceId,
+  ConversationStop,
+  OutReason,
+  SourceSummary,
+  StopAction,
+  StopOffer,
+} from "@/lib/agent-contract"
+import { findSource } from "@/lib/source-label"
+import type { AgentType } from "@/lib/types"
+import { resetClock } from "@/lib/usage-limits/format"
+import { useNow } from "@/lib/usage-limits/use-now"
+import { cn } from "@/lib/utils"
+import { useSources } from "@/stores/sources-store"
+
+import { ACTION_CLASS, AttentionCard } from "./attention-card"
+import {
+  limitWords,
+  resetsAt,
+  stopButtons,
+  tickHolds,
+  timeLeft,
+  type StopButton,
+  type TickedOthers,
+} from "./stop-view"
+
+/** What is ticked under the buttons; it goes with whatever is pressed. */
+export interface StopChoice {
+  /** Do so from now on without asking. */
+  remember: boolean
+  /** The others stopped here as well; `null`: only this one. */
+  others: TickedOthers | null
+}
+
+const NOTHING_TICKED: StopChoice = { remember: false, others: null }
+
+/** What is done with a source rather than with the stop. */
+export type StopFix = "sign_in" | "change_key" | "turn_on" | "folder" | "add"
+
+export interface StopCardProps {
+  kind: AgentType
+  stop: ConversationStop
+  /** Why it can't go on where it was, as things are now. */
+  reason: OutReason
+  /** What it ran on, as far as it is known. */
+  source: SourceSummary | null
+  /** This client's own answer, on its way. */
+  answering: StopAction | null
+  /** The offer to show first, instead of the best one. */
+  front?: AgentInstanceId | null
+  /** Something about a source is on its way. */
+  fixing: boolean
+  error: string | null
+  onAnswer: (action: StopAction, choice: StopChoice) => void
+  onFix: (fix: StopFix, choice: StopChoice) => void
+  /** Shows that offer first, with the others that could go there too. */
+  onFront?: (to: AgentInstanceId) => void
+}
+
+/** The names and times every state of the card is worded with. */
+function useStopWords(kind: AgentType) {
+  const locale = useLocale()
+  const nameOf = useSourceName()
+  const modelLabel = useModelLabels(kind)
+  const now = useNow(30_000)
+  return {
+    now,
+    nameOf,
+    model: (offer: Pick<StopOffer, "model">) =>
+      offer.model ? (modelLabel(offer.model) ?? offer.model) : null,
+    modelName: (id: string) => modelLabel(id) ?? id,
+    clock: (at: string) => resetClock(Date.parse(at), now, locale),
+  }
+}
+
+/**
+ * A conversation stopped because what it ran on can't be used: why, and what
+ * to do about it. Once it is answered, here or on another device, the same
+ * card says what comes of it.
+ */
+export function StopCard(props: StopCardProps) {
+  const { stop, answering, onAnswer } = props
+  const [choice, setChoice] = useState(NOTHING_TICKED)
+  if (answering) return <GoingOn kind={props.kind} answer={answering} />
+  switch (stop.phase) {
+    case "waiting":
+      return <Waiting {...props} />
+    case "taken":
+      return (
+        <GoingOn
+          kind={props.kind}
+          answer={stop.answer ?? null}
+          tasks={stop.running_tasks}
+          onAnswer={(action) => onAnswer(action, NOTHING_TICKED)}
+        />
+      )
+    default:
+      return (
+        <AskingCard
+          {...props}
+          choice={choice}
+          onChoice={setChoice}
+          onDismiss={() => onAnswer({ type: "cancel" }, NOTHING_TICKED)}
+        />
+      )
+  }
+}
+
+/**
+ * Why a conversation can't go on where it is, and the ways to go on: stopped
+ * in the middle of a turn, or before the next message is sent.
+ */
+export function AskingCard({
+  kind,
+  stop,
+  reason,
+  title,
+  source,
+  front,
+  fixing,
+  error,
+  note,
+  choice: ticks = NOTHING_TICKED,
+  onChoice,
+  onAnswer,
+  onFix,
+  onFront,
+  onDismiss,
+}: Omit<StopCardProps, "stop" | "answering"> & {
+  stop: Pick<
+    ConversationStop,
+    "instance" | "until" | "failure" | "error" | "offers" | "running_tasks"
+  >
+  /** Instead of the one for `reason`. */
+  title?: string
+  /** What follows once it is settled. */
+  note?: string | null
+  choice?: StopChoice
+  onChoice?: (choice: StopChoice) => void
+  onDismiss?: () => void
+}) {
+  const t = useTranslations("StopCard")
+  const words = useStopWords(kind)
+  const { kinds } = useSources()
+  const name = words.nameOf(stop.instance)
+  const offers = [...(stop.offers ?? [])].sort(
+    (a, b) => Number(b.instance === front) - Number(a.instance === front)
+  )
+  const [best, ...rest] = offers
+  const buttons = stopButtons(
+    { until: stop.until, offers },
+    reason,
+    source,
+    words.now
+  )
+  const isPaid = (offer: StopOffer) => {
+    const target = findSource(kinds, offer.instance)
+    return target !== null && billingOf(target) === "metered"
+  }
+  // Another offer in front, or other costs: they have to be ticked again.
+  const ticked =
+    best && ticks.others && tickHolds(ticks.others, best, isPaid(best))
+      ? ticks.others
+      : null
+  const choice: StopChoice = { ...ticks, others: ticked }
+  const others = (ticked?.refs ?? best?.others ?? []).length
+  // One source or none: there is no rule to change.
+  const canRemember = reason === "usage_limit" && best !== undefined
+  const tasks = stop.running_tasks?.length ?? 0
+
+  const titleText = () => {
+    if (title) return title
+    if (reason !== "usage_limit") return t(`title.${reason}`, { name })
+    const limited = limitWords(stop.failure)
+    const scope = stop.failure?.limit?.scope
+    return t(`limit.${limited}`, {
+      name,
+      model: scope?.type === "model" ? words.modelName(scope.model_id) : "",
+    })
+  }
+
+  const leftText = (at: string) => {
+    const { days, hours, minutes } = timeLeft(at, words.now)
+    if (days > 0) return t("left.days", { days })
+    if (hours > 0 && minutes > 0) {
+      return t("left.hoursMinutes", { hours, minutes })
+    }
+    return hours > 0
+      ? t("left.hours", { hours })
+      : t("left.minutes", { minutes })
+  }
+
+  const detail = () => {
+    if (reason === "usage_limit") {
+      const at = resetsAt(stop, words.now)
+      if (!at) return stop.until ? t("detail.over") : null
+      return t("detail.resets", {
+        time: words.clock(at),
+        left: leftText(at),
+      })
+    }
+    // What the agent said, where the title alone doesn't tell the cause.
+    const said = reason === "service_down" || reason === "other"
+    return said || reason === "key_refused"
+      ? (stop.failure?.message ?? null)
+      : null
+  }
+
+  const switchText = (offer: StopOffer) => {
+    const to = words.nameOf(offer.instance)
+    if (ticked) {
+      return t(ticked.paid ? "switch.allPaid" : "switch.all", {
+        name: to,
+        count: others + 1,
+      })
+    }
+    const model = words.model(offer)
+    const form = reason === "removed" ? "use" : "switch"
+    return model
+      ? t(`${form}.model`, { name: to, model })
+      : t(`${form}.plain`, { name: to })
+  }
+
+  const textOf = (button: StopButton): string => {
+    switch (button.type) {
+      case "switch":
+        return switchText(button.offer)
+      case "wait":
+        return t("wait", { time: words.clock(button.until) })
+      case "retry":
+        return reason === "no_balance" ? t("toppedUp") : t("retry")
+      case "sign_in":
+        return t("signIn")
+      case "change_key":
+        return t("changeKey")
+      case "turn_on":
+        return t("turnOn")
+      case "folder":
+        return t("folder")
+    }
+  }
+
+  const press = (button: StopButton) => {
+    switch (button.type) {
+      case "switch":
+        return onAnswer(switchTo(button.offer), choice)
+      case "wait":
+        return onAnswer({ type: "wait" }, choice)
+      case "retry":
+        return onAnswer({ type: "retry" }, choice)
+      default:
+        return onFix(button.type, choice)
+    }
+  }
+
+  const pick = (offer: StopOffer) => {
+    if (ticked && onFront && !tickHolds(ticked, offer, isPaid(offer))) {
+      onFront(offer.instance)
+    } else onAnswer(switchTo(offer), choice)
+  }
+
+  const said = detail()
+  return (
+    <AttentionCard
+      slot="stop-card"
+      title={titleText()}
+      detail={
+        said || tasks > 0 || note ? (
+          <>
+            {said ? (
+              <p className="line-clamp-3" title={said}>
+                {said}
+              </p>
+            ) : null}
+            {tasks > 0 && best ? (
+              <p>{t("detail.tasksFirst", { count: tasks })}</p>
+            ) : null}
+            {note ? <p>{note}</p> : null}
+          </>
+        ) : null
+      }
+      error={error ?? stop.error}
+      dismiss={
+        onDismiss ? { label: t("dismiss"), onClick: onDismiss } : undefined
+      }
+      actions={
+        <>
+          {buttons.map((button, index) => (
+            <Button
+              key={button.type}
+              type="button"
+              size="sm"
+              variant={index === 0 ? "default" : "outline"}
+              className={ACTION_CLASS}
+              disabled={fixing}
+              onClick={() => press(button)}
+            >
+              {textOf(button)}
+            </Button>
+          ))}
+          {rest.length > 0 ? (
+            <OfferMenu
+              kind={kind}
+              label={t("other")}
+              offers={rest}
+              disabled={fixing}
+              onPick={pick}
+              onAdd={() => onFix("add", choice)}
+            />
+          ) : null}
+          {best ? null : (
+            <Button
+              type="button"
+              size="sm"
+              variant={buttons.length === 0 ? "default" : "outline"}
+              className={ACTION_CLASS}
+              disabled={fixing}
+              onClick={() => onFix("add", choice)}
+            >
+              {t("add")}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {others > 0 || canRemember ? (
+        <div className="mt-3 space-y-2">
+          {best && others > 0 ? (
+            <Tick
+              checked={ticked !== null}
+              onChange={(tick) =>
+                onChoice?.({
+                  ...choice,
+                  others: tick
+                    ? {
+                        to: best.instance,
+                        refs: best.others ?? [],
+                        paid: isPaid(best),
+                      }
+                    : null,
+                })
+              }
+            >
+              {t("alsoOthers", { count: others })}
+            </Tick>
+          ) : null}
+          {canRemember ? (
+            <Tick
+              checked={choice.remember}
+              onChange={(tick) => onChoice?.({ ...choice, remember: tick })}
+            >
+              {t("remember")}
+            </Tick>
+          ) : null}
+        </div>
+      ) : null}
+    </AttentionCard>
+  )
+}
+
+/** It goes on by itself; nothing keeps the person from changing their mind. */
+function Waiting({
+  kind,
+  stop,
+  fixing,
+  error,
+  onAnswer,
+  onFix,
+}: StopCardProps) {
+  const t = useTranslations("StopCard")
+  const words = useStopWords(kind)
+  const at = resetsAt(stop, words.now)
+  const offers = stop.offers ?? []
+  const [only] = offers
+  const model = only ? words.model(only) : null
+  return (
+    <AttentionCard
+      slot="stop-card"
+      calm
+      busy={at === null}
+      title={
+        at
+          ? t("waiting.title", { time: words.clock(at) })
+          : t("waiting.checking")
+      }
+      detail={at ? t("waiting.hint") : null}
+      error={error ?? stop.error}
+      actions={
+        <>
+          {only && offers.length === 1 ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={ACTION_CLASS}
+              onClick={() => onAnswer(switchTo(only), NOTHING_TICKED)}
+            >
+              {model
+                ? t("instead.model", {
+                    name: words.nameOf(only.instance),
+                    model,
+                  })
+                : t("instead.plain", { name: words.nameOf(only.instance) })}
+            </Button>
+          ) : null}
+          {offers.length > 1 ? (
+            <OfferMenu
+              kind={kind}
+              label={t("instead.any")}
+              offers={offers}
+              disabled={fixing}
+              onPick={(offer) => onAnswer(switchTo(offer), NOTHING_TICKED)}
+              onAdd={() => onFix("add", NOTHING_TICKED)}
+            />
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => onAnswer({ type: "cancel" }, NOTHING_TICKED)}
+          >
+            {t("waiting.cancel")}
+          </Button>
+        </>
+      }
+    />
+  )
+}
+
+/** Answered, by whoever was first; what comes of it shows in the
+ *  conversation. */
+function GoingOn({
+  kind,
+  answer,
+  tasks = [],
+  onAnswer,
+}: {
+  kind: AgentType
+  answer: StopAction | null
+  /** Background work it waits for. */
+  tasks?: readonly string[]
+  onAnswer?: (action: StopAction) => void
+}) {
+  const t = useTranslations("StopCard.taken")
+  const words = useStopWords(kind)
+  if (answer?.type !== "switch") {
+    return (
+      <AttentionCard
+        slot="stop-card"
+        busy
+        title={answer?.type === "retry" ? t("goingOn") : t("working")}
+      />
+    )
+  }
+  const name = words.nameOf(answer.to)
+  if (tasks.length === 0 || answer.stop_background_work) {
+    return (
+      <AttentionCard slot="stop-card" busy title={t("switching", { name })} />
+    )
+  }
+  return (
+    <AttentionCard
+      slot="stop-card"
+      busy
+      title={t("afterTasks", { count: tasks.length, name })}
+      detail={<p className="line-clamp-2">{tasks.join(" · ")}</p>}
+      actions={
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className={ACTION_CLASS}
+          onClick={() => onAnswer?.({ ...answer, stop_background_work: true })}
+        >
+          {t("now")}
+        </Button>
+      }
+    />
+  )
+}
+
+function switchTo({ instance, model }: StopOffer): StopAction {
+  return { type: "switch", to: instance, ...(model ? { model } : {}) }
+}
+
+/** What else it could go on with, each with its status and how it goes on. */
+function OfferMenu({
+  kind,
+  label,
+  offers,
+  disabled,
+  onPick,
+  onAdd,
+}: {
+  kind: AgentType
+  label: string
+  offers: readonly StopOffer[]
+  disabled?: boolean
+  onPick: (offer: StopOffer) => void
+  onAdd: () => void
+}) {
+  const t = useTranslations("StopCard")
+  const phone = useMobileUi()
+  const [open, setOpen] = useState(false)
+  return (
+    <SourcePopover
+      open={open}
+      onOpenChange={setOpen}
+      title={label}
+      align="start"
+      trigger={
+        <Button type="button" size="sm" variant="outline" disabled={disabled}>
+          {label}
+          <ChevronDown className="size-3.5" aria-hidden />
+        </Button>
+      }
+    >
+      <SourceOptions
+        kind={kind}
+        phone={phone}
+        options={offers.map((offer) => ({
+          ...offer,
+          same_model: offer.model === undefined,
+        }))}
+        onPick={({ instance }) => {
+          const offer = offers.find((one) => one.instance === instance)
+          setOpen(false)
+          if (offer) onPick(offer)
+        }}
+      />
+      <SourcePopoverRule />
+      <button
+        type="button"
+        className={cn(menuRow(phone), "cursor-pointer hover:bg-muted")}
+        onClick={() => {
+          setOpen(false)
+          onAdd()
+        }}
+      >
+        <Plus aria-hidden className="size-4 text-muted-foreground" />
+        <span>{t("add")}</span>
+      </button>
+    </SourcePopover>
+  )
+}
+
+function Tick({
+  checked,
+  onChange,
+  children,
+}: {
+  checked: boolean
+  onChange: (checked: boolean) => void
+  children: ReactNode
+}) {
+  const id = useId()
+  return (
+    <div className="flex items-start gap-2 text-xs/5 text-muted-foreground">
+      <Checkbox
+        id={id}
+        className="mt-0.5"
+        checked={checked}
+        onCheckedChange={(next) => onChange(next === true)}
+      />
+      <label htmlFor={id} className="cursor-pointer">
+        {children}
+      </label>
+    </div>
+  )
+}

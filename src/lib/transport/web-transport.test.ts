@@ -277,7 +277,9 @@ describe("WebTransport connection state machine", () => {
   it("asks a quiet link for a sign of life, and makes a new one without any", async () => {
     const { t, ws } = connectReady()
     fetchMock.mockResolvedValue(ok200())
-    const pings = () => ws.sent.filter((f) => f.includes('"ping"')).length
+    // Exactly what the server reads (`ClientMsg` in `web/ws_attach.rs`): it
+    // drops anything else without an answer.
+    const pings = () => ws.sent.filter((f) => f === '{"action":"ping"}').length
 
     // The heartbeat: answered, the link stays.
     await vi.advanceTimersByTimeAsync(20_000)
@@ -296,6 +298,61 @@ describe("WebTransport connection state machine", () => {
     expect(lastWs()).not.toBe(ws)
     lastWs().open()
     lastWs().ready()
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    t.destroy()
+  })
+
+  it("waits longer for a sign of life on a slow link", async () => {
+    fetchMock.mockResolvedValue(ok200())
+    const t = new WebTransport("http://localhost")
+    t.eventStream()
+    const ws = lastWs()
+    // TCP, TLS and the upgrade at three seconds a round trip.
+    await vi.advanceTimersByTimeAsync(9_000)
+    ws.open()
+    ws.ready()
+
+    t.nudge()
+    await vi.advanceTimersByTimeAsync(8_999)
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.getConnectionSnapshot()).toBe("reconnecting")
+    t.destroy()
+  })
+
+  it("doesn't wait for minutes after a page that was suspended", async () => {
+    fetchMock.mockResolvedValue(ok200())
+    const t = new WebTransport("http://localhost")
+    t.eventStream()
+    const ws = lastWs()
+    // Opened, and got ready only once the page was back.
+    ws.open()
+    vi.setSystemTime(Date.now() + 5 * 60_000)
+    ws.ready()
+
+    t.nudge()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(t.getConnectionSnapshot()).toBe("reconnecting")
+    t.destroy()
+  })
+
+  it("gives up a socket that never gets ready, and the next one later", async () => {
+    fetchMock.mockResolvedValue(ok200())
+    const t = new WebTransport("http://localhost")
+    t.eventStream()
+    const first = lastWs()
+
+    await vi.advanceTimersByTimeAsync(19_999)
+    expect(t.getConnectionSnapshot()).toBe("connected")
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.getConnectionSnapshot()).toBe("reconnecting")
+    await vi.advanceTimersByTimeAsync(1_000)
+    const second = lastWs()
+    expect(second).not.toBe(first)
+
+    await vi.advanceTimersByTimeAsync(39_999)
+    second.open()
+    second.ready()
     expect(t.getConnectionSnapshot()).toBe("connected")
     t.destroy()
   })
@@ -342,6 +399,32 @@ describe("WebTransport connection state machine", () => {
 
     await vi.advanceTimersByTimeAsync(8000) // HEALTH_PROBE_TIMEOUT_MS → abort
     expect(t.getConnectionSnapshot()).toBe("reconnecting") // recovered, not hung
+  })
+
+  it("gives a probe twice the time after one that ran out of it", async () => {
+    const { t, ws } = connectReady()
+    const probes: AbortSignal[] = []
+    fetchMock.mockImplementation(
+      (_url: string, opts: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          probes.push(opts.signal)
+          opts.signal.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError"))
+          )
+        })
+    )
+
+    ws.drop()
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.advanceTimersByTimeAsync(8_000)
+    expect(probes[0].aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(probes).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(15_999)
+    expect(probes[1].aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(probes[1].aborted).toBe(true)
+    t.destroy()
   })
 
   it("ignores a late onclose after destroy() and schedules nothing", async () => {
@@ -687,6 +770,123 @@ describe("WebTransport.call", () => {
       t.call("extensions_logs", {}, { signal: early.signal })
     ).rejects.toMatchObject({ name: "AbortError" })
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  const answers = (body: string) => ({
+    status: 200,
+    ok: true,
+    text: async () => body,
+  })
+  const failsWith = (status: number, error: unknown = null) => ({
+    status,
+    ok: false,
+    headers: new Headers(),
+    json: async () => error,
+  })
+
+  it("asks again for an answer that got lost, when told that it may", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      // A proxy that did not reach the server.
+      .mockResolvedValueOnce(failsWith(502))
+      .mockResolvedValue(answers('"here"'))
+
+    const answer = t.call("find", { id: 1 }, { untilAnswered: true })
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    await expect(answer).resolves.toBe("here")
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    const bodies = fetchMock.mock.calls.map(([, init]) => init.body)
+    expect(new Set(bodies)).toEqual(new Set(['{"id":1}']))
+  })
+
+  it.each([
+    ["an error of its own", failsWith(500, { code: "x", message: "no" })],
+    ["a command it does not know", failsWith(404)],
+  ])("does not ask the server again after %s", async (_what, refusal) => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockResolvedValue(refusal)
+
+    await expect(
+      t.call("find", {}, { untilAnswered: true })
+    ).rejects.toBeTruthy()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("never repeats a call that was not said to bear it", async () => {
+    const t = new WebTransport("http://localhost")
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"))
+
+    await expect(t.call("acp_prompt")).rejects.toBeInstanceOf(TypeError)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("asks again at once over the new link, not when the old request runs out", async () => {
+    const { t, ws } = connectReady()
+    const asks: AbortSignal[] = []
+    fetchMock.mockImplementation(
+      async (url: string, opts: { signal: AbortSignal }) => {
+        if (url.endsWith("/api/health")) return ok200()
+        asks.push(opts.signal)
+        return asks.length === 1 ? new Promise(() => {}) : answers('"here"')
+      }
+    )
+    const answer = t.call("find", {}, { untilAnswered: true })
+    await vi.advanceTimersByTimeAsync(0)
+
+    ws.drop()
+    await vi.advanceTimersByTimeAsync(1_000)
+    lastWs().open()
+    lastWs().ready()
+
+    await expect(answer).resolves.toBe("here")
+    expect(asks).toHaveLength(2)
+    expect(asks[0].aborted).toBe(true)
+    t.destroy()
+  })
+
+  it("gives a body that keeps coming in all its time, and one that stopped its limit", async () => {
+    const t = new WebTransport("http://localhost")
+    let body!: ReadableStreamDefaultController<Uint8Array>
+    fetchMock.mockImplementation(
+      async (_url: string, opts: { signal: AbortSignal }) => ({
+        status: 200,
+        ok: true,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            body = controller
+            opts.signal.addEventListener("abort", () =>
+              controller.error(new DOMException("Aborted", "AbortError"))
+            )
+          },
+        }),
+      })
+    )
+    const piece = (text: string) => body.enqueue(new TextEncoder().encode(text))
+
+    const slow = t.call("history", {}, { timeoutMs: 1_000 })
+    await vi.advanceTimersByTimeAsync(900)
+    piece("[1,")
+    await vi.advanceTimersByTimeAsync(900)
+    piece("2,")
+    await vi.advanceTimersByTimeAsync(900)
+    piece("3]")
+    body.close()
+    await expect(slow).resolves.toEqual([1, 2, 3])
+
+    const stopped = t
+      .call("history", {}, { timeoutMs: 1_000 })
+      .catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(0)
+    piece("[1,")
+    await vi.advanceTimersByTimeAsync(1_000)
+    // By its name a sender knows that the server may have the message.
+    expect(await stopped).toMatchObject({
+      name: "TimeoutError",
+      message: "Request timed out",
+    })
   })
 })
 

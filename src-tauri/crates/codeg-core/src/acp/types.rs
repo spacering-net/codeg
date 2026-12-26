@@ -63,31 +63,6 @@ pub struct SessionNotice {
     pub description: Option<String>,
 }
 
-/// One plugin Claude Code could not load, as its `system/init` frame lists it
-/// in `plugin_errors` (CLI 2.1.283+): a plugin that did not load at all, or one
-/// that loaded without one of its components.
-///
-/// claude-agent-acp gives these no ACP surface — it only writes them to its
-/// stderr — so codeg reads them off the raw SDK stream it already subscribes to
-/// (`emitRawSDKMessages`). Field for field the CLI's entry, except that its
-/// `type` is `kind` here, the key the frontend reads.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PluginLoadFailure {
-    /// `name@marketplace`, or the positional `inline[N]` / `synced[N]` tag of a
-    /// directory entry that failed before it had a name.
-    pub plugin: String,
-    /// The CLI's category, from an OPEN set (`path-not-found`,
-    /// `generic-error`, `manifest-validation-error`, `dependency-unsatisfied`,
-    /// `hook-load-failed`, …) — a plain string so a new one passes through.
-    pub kind: String,
-    /// CLI-authored display text, in its own English; shown verbatim.
-    pub message: String,
-    /// The entry's path, present only for a directory entry that did not load
-    /// at all.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-}
-
 /// One JetBrains AIR typed session failure record
 /// (`session_info_update._meta.jetbrains.air.sessionFailure`; claude-agent-acp
 /// 0.67+/codex-acp 1.2+, published only because `build_client_capabilities`
@@ -385,6 +360,11 @@ pub enum AcpEvent {
         /// keeps the wire shape byte-identical for every other agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_tool_use_id: Option<String>,
+        /// The agent's id for the message this chunk belongs to, when it
+        /// sends one. In-process only (never on the wire): the transcript
+        /// mapper names an item after it.
+        #[serde(skip, default)]
+        message_id: Option<String>,
     },
     /// Agent thinking/reasoning
     Thinking {
@@ -392,11 +372,9 @@ pub enum AcpEvent {
         /// Same contract as `ContentDelta::parent_tool_use_id`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_tool_use_id: Option<String>,
-    },
-    /// Raw SDK message forwarded from Claude ACP extension notification
-    ClaudeSdkMessage {
-        session_id: String,
-        message: serde_json::Value,
+        /// Same contract as `ContentDelta::message_id`.
+        #[serde(skip, default)]
+        message_id: Option<String>,
     },
     /// Agent initiated a tool call
     ToolCall {
@@ -648,7 +626,7 @@ pub enum AcpEvent {
         ///
         /// Skipped from serialization — the wire-format payload sent to
         /// the frontend (Tauri / WebSocket) is unchanged. This is purely
-        /// an in-process signal between `connection.rs` and the lifecycle
+        /// an in-process signal between the connection and the lifecycle
         /// worker so the worker can avoid wrongly cancelling the
         /// conversation row or polluting the broker's cancel reason with
         /// a stale, non-terminal error detail. (Stays `false` after any
@@ -661,13 +639,8 @@ pub enum AcpEvent {
     /// `session_info_update._meta.codex.error` (only when `willRetry == true`)
     /// and continues the turn rather than terminating it. Surfaced as a
     /// transient "retrying" indicator on the active turn — it is NOT a turn
-    /// failure and must not be rendered as one. The frontend reuses the Claude
-    /// API-retry banner and clears it at the next turn boundary.
-    ///
-    /// pi shares this channel (issue #525): pi-acp announces `auto_retry_start`
-    /// as ordinary prose, which spliced the sentence into the reply, so it is
-    /// classified out of the transcript and routed here instead (see
-    /// `pi_message_chunk_route`).
+    /// failure and must not be rendered as one. The frontend shows its retry
+    /// banner and clears it at the next turn boundary.
     ///
     /// Antigravity uses it twice: for the model calls agy makes again itself,
     /// which only its trajectory tells (`parsers::antigravity::background`),
@@ -675,23 +648,21 @@ pub enum AcpEvent {
     TurnRetrying {
         /// Human-readable transient error (`_meta.codex.error.message`).
         ///
-        /// EMPTY for pi, which forwards no error text at all — only the retry
-        /// counters below. The frontend renders its own localized line in that
-        /// case rather than inventing an error description.
+        /// EMPTY when the agent gives no error text, only the retry counters
+        /// below. The frontend renders its own localized line in that case
+        /// rather than inventing an error description.
         message: String,
         /// HTTP status pulled from a `codexErrorInfo` object variant
         /// (e.g. `responseStreamDisconnected.httpStatusCode`), when present.
         #[serde(skip_serializing_if = "Option::is_none")]
         error_status: Option<i64>,
         /// Which retry this is, and out of how many, and how long the agent will
-        /// wait first — pi's own numbers, recovered from the sentence pi-acp
-        /// formats them into (`pi_parse_retry_announcement`). The retry banner
-        /// has localized slots for exactly these, so filling them is what keeps
-        /// a non-English UI from reading half in English.
+        /// wait first, in the agent's own numbers. The retry banner has
+        /// localized slots for exactly these, so filling them is what keeps a
+        /// non-English UI from reading half in English.
         ///
-        /// All `None` for codex, which reports none of them; skipped from the
-        /// wire when absent, so codex's payload stays byte-identical and older
-        /// clients are unaffected.
+        /// `None` when the agent does not report them (codex-acp reports none),
+        /// and then left off the wire.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attempt: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -733,14 +704,6 @@ pub enum AcpEvent {
     /// advertises `session.notices` to: claude-agent-acp (0.81+) and codex-acp
     /// (1.13+). Dropped on the replay seam — a notice has no history position.
     SessionNotice { notice: SessionNotice },
-    /// The plugins Claude Code reported it could not load (see
-    /// [`PluginLoadFailure`]). The CLI repeats the list on every turn's
-    /// `system/init`, so this is emitted once per conversation loop and again
-    /// only when the list changes — which includes coming back after an init
-    /// that listed none. Like [`Self::SessionNotice`] it is an event,
-    /// not state: `SessionState::apply_event` keeps none of it, and the frontend
-    /// shows it as a warning notification.
-    PluginLoadFailures { failures: Vec<PluginLoadFailure> },
     /// A JetBrains AIR async-task delta (see [`AsyncTaskDelta`]). Emitted for
     /// every frame codeg could read; the merge into whole rows happens
     /// identically in `SessionState::apply_event` (which the snapshot is taken
@@ -778,9 +741,7 @@ pub enum AcpEvent {
     UsageUpdate { used: u64, size: u64 },
     /// The prompt the agent predicts the user will send next, which the
     /// composer offers as gray text while it is empty (Tab fills it in, nothing
-    /// is sent). `None` clears the one held. Read from claude-agent-acp
-    /// 0.92.0's `session_info_update._meta.promptSuggestions` (see
-    /// `connection::prompt_suggestion_update`).
+    /// is sent). `None` clears the one held.
     ///
     /// Current state, not an event: `SessionState::apply_event` keeps the last
     /// one so a client that attaches between turns offers it too, and a new
@@ -790,10 +751,7 @@ pub enum AcpEvent {
         text: Option<String>,
     },
     /// Claude Code's Remote Control turned on (`Some`) or off (`None`) for the
-    /// session, read from claude-agent-acp's reply to a `/remote-control`
-    /// prompt (0.93.0; see `connection::remote_control_reply`), or from its
-    /// notice when Remote Control started with the session (0.113.0; see
-    /// `connection::remote_control_notice`).
+    /// session: by a `/remote-control` prompt, or with the session itself.
     ///
     /// Current state, not an event: `SessionState::apply_event` keeps it for
     /// the snapshot, and while it is on the idle sweeps leave the connection
@@ -803,8 +761,8 @@ pub enum AcpEvent {
         remote_control: Option<RemoteControlInfo>,
     },
     /// Out-of-turn activity surfaced from the agent's own session transcript
-    /// by the background watcher (`acp::background_watch`; Claude-only today).
-    /// Covers everything that happens OUTSIDE a codeg-driven prompt turn:
+    /// (Claude only). Covers everything that happens OUTSIDE a codeg-driven
+    /// prompt turn:
     /// async sub-agent / background-shell `<task-notification>` completions,
     /// the agent's continued work after them, and cron//loop autonomous turns
     /// (which never produce ACP wire events at all — see issue #270). The
@@ -846,9 +804,8 @@ pub enum AcpEvent {
     /// — a background launch returns at once and the turn answers), or a later
     /// turn is running. A `ToolCallUpdate` cannot reach that card, since the
     /// frontend diverts out-of-turn wire updates and `SessionState` would
-    /// recreate a ghost live message for one. The frontend merges `meta` into
-    /// the launch card's own `meta` in memory, the way a settle rewrites its
-    /// lifecycle marker. Nothing is persisted: the tick is the only record.
+    /// recreate a ghost live message for one. The transcript's `subagent` item
+    /// takes it. Nothing is persisted: the tick is the only record.
     ///
     /// Grok only (`subagent_progress`): its background children report while
     /// they run, and almost always after the parent's turn has ended.
@@ -858,7 +815,7 @@ pub enum AcpEvent {
         tool_use_id: String,
         /// The sub-agent's own id.
         task_id: String,
-        /// Keys to merge into the card's `meta` (for Grok,
+        /// What a tool call's `meta` would say (for Grok,
         /// `grokSubagentSession` + `grokSubagentProgress`).
         meta: serde_json::Value,
     },
@@ -1217,7 +1174,7 @@ impl PermissionOptionInfo {
     /// For answers given away from the card — a chat channel's `/approve` and
     /// its auto-approve — where nobody sees which option gets picked.
     ///
-    /// Found by the kind `connection.rs` normalized, never by position: an
+    /// Found by the kind the connection normalized, never by position: an
     /// adapter orders its options as it sees fit, and claude-agent-acp 0.91.0
     /// leads with the rejection for a call the Claude CLI marks `defaultToNo`.
     /// Never an `allow_always` either: it writes a standing rule into the
@@ -1358,8 +1315,13 @@ pub enum PlanPermission {
 impl PlanPermission {
     /// Read off the request: Claude Code offers `exit-plan-*` options, a
     /// Codex review is the `plan-review:<item>` call offering
-    /// `implement_plan`.
+    /// `implement_plan`, and a native driver's plan card says it is one
+    /// (`subject`), its options naming the mode the work goes on in
+    /// (`targetMode`).
     pub fn of(tool_call: &serde_json::Value, options: &[PermissionOptionInfo]) -> Option<Self> {
+        if tool_call.get("subject").and_then(|v| v.as_str()) == Some("plan") {
+            return Some(Self::ClaudeExitPlan);
+        }
         if options.iter().any(|o| o.option_id.starts_with("exit-plan-")) {
             return Some(Self::ClaudeExitPlan);
         }
@@ -1624,6 +1586,9 @@ pub struct ConversationConnectionInfo {
     pub event_seq: u64,
 }
 
+/// An agent as the settings page and the menus see it. Every key in it, of
+/// `env` and of the config texts, is masked (`codeg_acp::sources::mask`); a
+/// mask sent back with a save stands for the stored key.
 #[derive(Debug, Clone, Serialize)]
 pub struct AcpAgentInfo {
     pub agent_type: crate::models::agent::AgentType,
@@ -1649,7 +1614,7 @@ pub struct AcpAgentInfo {
     pub available: bool,
     pub distribution_type: String,
     /// Whether codeg's entry for this agent is a third-party ACP *adapter*
-    /// wrapping a vendor CLI of a different name (Claude Code, Codex — see
+    /// wrapping a vendor CLI of a different name (ZCode — see
     /// `registry::acp_adapter_relation`). Lets the surfaces that have no
     /// preflight result (composer block banner, settings header badge) say
     /// "the adapter isn't installed" instead of "the agent isn't", without
@@ -1673,6 +1638,8 @@ pub struct AcpAgentInfo {
     pub enabled: bool,
     pub sort_order: i32,
     pub installed_version: Option<String>,
+    /// The agent's own env, as its settings row holds it: neither what its
+    /// config file sets nor what a source adds.
     pub env: BTreeMap<String, String>,
     /// The RESOLVED `CODEG_ACP_HOST_TOOLS` verdict for this agent — whether the
     /// next launch hands the `fs/*` + `terminal/*` channels (and, with them,
@@ -1693,13 +1660,12 @@ pub struct AcpAgentInfo {
     pub codex_config_toml: Option<String>,
     /// Compact structured codex model-catalog source (the `codeg` custom-model
     /// list) round-tripped into the settings editor. Only populated for
-    /// `AgentType::Codex`, and only in api-key mode (no bound provider).
+    /// `AgentType::Codex`.
     pub codex_model_catalog: Option<String>,
     /// Parsed sandbox / approval keys from `~/.codex/config.toml` backing the
     /// Codex panel's structured controls. Only populated for `AgentType::Codex`.
     /// Derived from `codex_config_toml`.
     pub codex_sandbox_settings: Option<CodexSandboxSettings>,
-    pub cline_secrets_json: Option<String>,
     /// Raw `~/.hermes/config.yaml` text, attached for the Hermes settings panel's
     /// advanced editor. Only populated for `AgentType::Hermes`.
     pub hermes_config_yaml: Option<String>,
@@ -1719,15 +1685,10 @@ pub struct AcpAgentInfo {
     /// permission mode is a launch flag, not a config key). Only populated
     /// for `AgentType::Cursor`. Derived from `cursor_cli_config_json`.
     pub cursor_settings: Option<CursorSettings>,
-    /// The `/model` picker ids codeg adds for codeg's Claude sessions when no
-    /// model provider is bound (`acp::claude_model_picker`). Only populated
-    /// for `AgentType::ClaudeCode`.
+    /// The `/model` picker ids codeg adds for sessions on Claude Code's own
+    /// settings (`acp::claude_model_picker`). Only populated for
+    /// `AgentType::ClaudeCode`.
     pub claude_model_picker: Option<Vec<String>>,
-    pub model_provider_id: Option<i32>,
-    /// The format the bound provider is talked to in.
-    pub model_provider_protocol: Option<crate::models::model_provider::ProviderProtocol>,
-    /// The agent's own model value for the bound provider, in its format.
-    pub model_provider_model: Option<String>,
     /// Display icon for a custom ACP agent — normally an inlined
     /// `data:image/…;base64,…` URL (see
     /// `crate::acp::custom_registry::CustomAgentDef::icon_url`). Always `None`
@@ -1838,7 +1799,7 @@ pub struct CodexWorkspaceWrite {
 /// `absent` vs `null` for a nullable field: serde folds both into `None` on a
 /// plain `Option<T>`, so a field that must distinguish "not sent" from "sent as
 /// null" needs `Option<Option<T>>` plus this deserializer.
-fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -2257,7 +2218,7 @@ pub struct AvailableCommandInfo {
     pub input_hint: Option<String>,
     /// The agent marks the command as a skill (JetBrains AIR's command
     /// `_meta.jetbrains.air.kind = "skill"`, read by `air_command_skill` in
-    /// `connection.rs`). Left off the wire when false, so a command of an agent
+    /// `acp::connection`). Left off the wire when false, so a command of an agent
     /// that marks nothing serializes exactly as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skill: bool,
@@ -2279,8 +2240,7 @@ pub struct RemoteControlInfo {
     /// Remote Control started with the session on its own, as Claude Code
     /// asks for when `remoteControlAtStartup` is on — or when a rollout or the
     /// policy default turns it on, which the user may never have chosen
-    /// (claude-agent-acp 0.113.0, #1523; see
-    /// `connection::remote_control_notice`). The session was not handed to
+    /// (#1523). The session was not handed to
     /// another client on purpose, so unlike one the user's own
     /// `/remote-control` turned on, it does not keep the connection from the
     /// idle sweeps or a move (`manager::teardown_blocker`): every Claude
@@ -2498,6 +2458,10 @@ pub enum PromptSendOutcome {
     Rerouted(PromptReroute),
     /// Refused by an extension before anything changed.
     Denied(PromptDenial),
+    /// A message that continues a cut-off turn (`acp_prompt` with
+    /// `continuesCutOff`), when the turn is no longer there to continue:
+    /// another client did, or the conversation went on since. Nothing was sent.
+    AlreadyContinued,
 }
 
 impl PromptSendOutcome {
@@ -2509,13 +2473,15 @@ impl PromptSendOutcome {
     /// The outcome in the shape a caller that cannot queue a handle has always
     /// read: the bound conversation row for an admitted prompt; for a rerouted
     /// one the `TurnInProgress` it stands in for (its handle is dropped and
-    /// expires with the host's store); for a refused one `PromptDenied`.
+    /// expires with the host's store); for a refused one `PromptDenied`; else
+    /// `AlreadyContinued`.
     pub fn into_result(self) -> Result<Option<i32>, crate::acp::error::AcpError> {
         use crate::acp::error::AcpError;
         match self {
             Self::Admitted { conversation_id } => Ok(conversation_id),
             Self::Rerouted(_) => Err(AcpError::TurnInProgress),
             Self::Denied(denial) => Err(AcpError::PromptDenied(denial.reason)),
+            Self::AlreadyContinued => Err(AcpError::AlreadyContinued),
         }
     }
 }
@@ -2675,6 +2641,23 @@ mod prompt_outcome_tests {
             denied.into_result(),
             Err(AcpError::PromptDenied(reason)) if reason == "secrets"
         ));
+        assert!(matches!(
+            PromptSendOutcome::AlreadyContinued.into_result(),
+            Err(AcpError::AlreadyContinued)
+        ));
+    }
+
+    #[test]
+    fn a_turn_already_continued_is_its_kind_alone() {
+        let wire = json!({ "kind": "alreadyContinued" });
+        assert_eq!(
+            serde_json::to_value(PromptSendOutcome::AlreadyContinued).unwrap(),
+            wire
+        );
+        assert_eq!(
+            serde_json::from_value::<PromptSendOutcome>(wire).unwrap(),
+            PromptSendOutcome::AlreadyContinued
+        );
     }
 
     #[test]
@@ -2746,6 +2729,7 @@ mod envelope_tests {
             payload: AcpEvent::ContentDelta {
                 text: "hello".to_string(),
                 parent_tool_use_id: None,
+                message_id: None,
             },
         };
         let json = serde_json::to_value(&env).unwrap();

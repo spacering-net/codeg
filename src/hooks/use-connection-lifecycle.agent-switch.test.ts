@@ -2,9 +2,9 @@
  * While a draft switches agents, the connection under its key can still belong
  * to the agent the user just left — for a moment, or for good when the new pick
  * can't connect (its preflight refuses it before anything is torn down). The
- * surfaces then show the SELECTED agent's cached config options. An edit to one
- * must not reach the other agent's connection: it would hand that agent a value
- * from a list that isn't its own and file it under that agent's saved
+ * surfaces then show what is known of the SELECTED agent. An edit to one of its
+ * options must not reach the other agent's connection: it would hand that agent
+ * a value from a list that isn't its own and file it under that agent's saved
  * preferences, which its next connect ships back.
  */
 
@@ -31,7 +31,7 @@ vi.mock("@/contexts/task-context", () => {
 
 const conn = vi.hoisted(() => ({
   agentType: null as string | null,
-  setConfigOption: vi.fn(() => Promise.resolve()),
+  setConfigOption: vi.fn(() => Promise.resolve(true)),
 }))
 
 vi.mock("@/hooks/use-connection", () => {
@@ -42,14 +42,12 @@ vi.mock("@/hooks/use-connection", () => {
       agentType: conn.agentType,
       connectError: null,
       selectorsReady: true,
-      hasCachedSelectors: true,
       connect: noop,
       disconnect: noop,
       sendPrompt: noop,
       setMode: noop,
       setConfigOption: conn.setConfigOption,
       cancel: noop,
-      respondPermission: noop,
       modes: null,
       configOptions: null,
       isViewer: false,
@@ -79,21 +77,24 @@ describe("useConnectionLifecycle config edits across an agent switch", () => {
     conn.setConfigOption.mockClear()
   })
 
-  it("keeps an edit off a connection that belongs to the previous agent", () => {
+  it("keeps an edit off a connection that belongs to the previous agent", async () => {
     conn.agentType = "claude_code"
     const { result } = renderDraft()
 
-    result.current.handleSetConfigOption("model", "gpt-5.4")
+    const taken = result.current.handleSetConfigOption("model", "gpt-5.4")
 
+    // Said to the caller, which keeps it for the connection to come.
+    await expect(taken).resolves.toBe(false)
     expect(conn.setConfigOption).not.toHaveBeenCalled()
   })
 
-  it("applies the edit once the connection is the selected agent's", () => {
+  it("applies the edit once the connection is the selected agent's", async () => {
     conn.agentType = "codex"
     const { result } = renderDraft()
 
-    result.current.handleSetConfigOption("model", "gpt-5.4")
+    const taken = result.current.handleSetConfigOption("model", "gpt-5.4")
 
+    await expect(taken).resolves.toBe(true)
     expect(conn.setConfigOption).toHaveBeenCalledWith(
       "model",
       "gpt-5.4",

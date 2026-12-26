@@ -7,7 +7,7 @@ import {
   HeartPulse,
   HeartCrack,
   HeartOff,
-  RefreshCw,
+  Stethoscope,
   type LucideIcon,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -16,6 +16,12 @@ import {
   useConnectionStore,
 } from "@/contexts/acp-connections-context"
 import { AgentIcon } from "@/components/agent-icon"
+import {
+  ReconnectButton,
+  ReconnectInterrupts,
+  useReconnect,
+} from "@/components/chat/reconnect-button"
+import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
 import { Button } from "@/components/ui/button"
 import {
   Popover,
@@ -24,6 +30,7 @@ import {
 } from "@/components/ui/popover"
 import { isConnectionBusy } from "@/lib/connection-teardown"
 import { connectionStatusOf, connRenderEqual } from "@/hooks/use-connection"
+import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 // Connection-only states. The session "prompting" state is intentionally
@@ -88,14 +95,24 @@ function DetailRow({ label, value }: { label: string; value: string }) {
  * clicking it opens a popover with the full connection state and a Reconnect
  * button that stays available in EVERY state — including `disconnected`, where
  * the store holds no entry at all and the params come from what `connect()` last
- * recorded for this key (see `AcpActionsValue.reconnect`).
+ * recorded for this key (see `AcpActionsValue.reconnect`). Below it, the
+ * diagnostics report on this conversation.
  */
 export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
   const t = useTranslations("Folder.statusBar.connection")
+  const tDiagnostics = useTranslations("DiagnosticsSettings")
   const store = useConnectionStore()
-  const { reconnect, getReconnectInfo } = useAcpActions()
+  const { getReconnectInfo } = useAcpActions()
   const [open, setOpen] = useState(false)
-  const [pending, setPending] = useState(false)
+  // Held here, not in the popover: closed and opened again, it still says so.
+  const reconnect = useReconnect(tabId)
+  // The connection the report is about: the one there when it was asked for,
+  // also once a reconnect has replaced it.
+  const [diagnosed, setDiagnosed] = useState<{
+    agentType: AgentType
+    connectionId?: string
+  } | null>(null)
+  const [diagnosing, setDiagnosing] = useState(false)
 
   const subscribeConn = useCallback(
     (cb: () => void) => {
@@ -202,20 +219,9 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
   const destructive = conn != null && !conn.isViewer && isConnectionBusy(conn)
   const canReconnect = reconnectInfo !== null
 
-  const handleReconnect = useCallback(() => {
-    if (!tabId) return
-    setPending(true)
-    void reconnect(tabId)
-      .catch(() => {
-        // connect() notifies its own failures (with the agent-settings
-        // action); the status icon flipping to `error` is the local signal.
-      })
-      .finally(() => setPending(false))
-  }, [reconnect, tabId])
-
   // The trigger keeps the native `title` (hover tooltip) it had as a plain span,
   // so the detail is still one hover away now that a click opens the popover.
-  return (
+  const popover = (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
@@ -276,30 +282,53 @@ export function ComposerConnectionStatus({ tabId }: { tabId: string | null }) {
           </p>
         ) : null}
 
-        {canReconnect && destructive ? (
-          <p className="text-2xs leading-snug text-amber-600 dark:text-amber-500">
-            {t("reconnectInterrupts")}
-          </p>
-        ) : null}
+        {canReconnect && destructive ? <ReconnectInterrupts /> : null}
 
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
+        <ReconnectButton
+          control={reconnect}
+          disabled={!canReconnect}
           className="w-full"
-          disabled={!canReconnect || pending}
-          onClick={handleReconnect}
-        >
-          <RefreshCw className={cn(pending && "animate-spin")} />
-          {pending ? t("reconnecting") : t("reconnect")}
-        </Button>
+        />
 
         {!canReconnect ? (
           <p className="text-2xs leading-snug text-muted-foreground">
             {t("reconnectUnavailable")}
           </p>
         ) : null}
+
+        {detailAgentType ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="w-full"
+            onClick={() => {
+              setDiagnosed({
+                agentType: detailAgentType,
+                connectionId: conn?.connectionId,
+              })
+              setDiagnosing(true)
+              setOpen(false)
+            }}
+          >
+            <Stethoscope />
+            {tDiagnostics("button")}
+          </Button>
+        ) : null}
       </PopoverContent>
     </Popover>
+  )
+  return (
+    <>
+      {popover}
+      {diagnosed ? (
+        <AgentDiagnosticsDialog
+          open={diagnosing}
+          onOpenChange={setDiagnosing}
+          agentType={diagnosed.agentType}
+          connectionId={diagnosed.connectionId}
+        />
+      ) : null}
+    </>
   )
 }

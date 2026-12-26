@@ -88,8 +88,9 @@ Page domain. A relay may be given a page domain `P` (`--page-domain`,
 then serves the Shell documents — `/`, the `text/html` fallback of any other
 `GET`, `/__relay/sw.js` and `/__relay/manifest.webmanifest` — only when the
 request's host name is `<hostId>.<label>.<P>` (a well-formed hostId, then a
-single DNS label such as a region's), and answers `404` to them under any
-other name. The host name is the `Host` header (or, without one, the
+single DNS label such as a region's) or `<hostId>.<shellDomain>` of a region
+in the configuration it serves (§8.4, relays after 0.1.6), and answers `404`
+to them under any other name. The host name is the `Host` header (or, without one, the
 authority of the request URI), with any port and trailing dots removed and
 letters lowercased; a name starting with `[` (an IPv6 literal) is never a
 page address. So a node's own name or address never runs an App. Everything
@@ -410,11 +411,12 @@ effect at the next refresh, within 10 min (relays before 0.1.2 keep such
 sessions until they restart or the Host logs in again).
 
 One token is valid on every SpaceRing node (`aud` is the fixed
-`codeg-relay`). A Host sends SRN tokens only to relay origins that are both
-the `url` of a node in its effective region configuration (§8.4) and whose
-host ends with the relay suffix `.relay.codeg.app` (debug builds may
-override the suffix with `CODEG_SRN_RELAY_SUFFIX`). SpaceRing's own site and
-its API origins (`.spacering.net`) are never relays. Page origins and region
+`codeg-relay`). A Host sends SRN tokens only to relay origins that are the
+`url` of a node in its effective region configuration (§8.4). A node may
+live under any domain, always over `https` (debug builds started with
+`CODEG_SRN_RELAY_LOOPBACK` set also accept `http` on loopback addresses).
+SpaceRing's own site and its API origins (`spacering.net` and every name
+under it) are never relays. Page origins and region
 entries are never node urls (§8.4), so they never receive a token.
 
 ### 8.3 SRN relay API (Host → SpaceRing)
@@ -503,13 +505,17 @@ serve it to Devices (§2). Example:
 
 Validation. Codeg, SpaceRing relays and SpaceRing itself check every rule
 below; a configuration failing any one is rejected **whole**, and the
-previous one stays in use. Two suffixes apply: the relay suffix `R` =
-`.relay.codeg.app` for everything a browser or a token goes to (nodes,
-entries, page origins), and the API suffix `A` = `.spacering.net` for
-SpaceRing's API origins. They are kept apart so that no page a relay serves
-is same-site with SpaceRing's own site (its sign-in, its cookies). Debug
-builds of Codeg may replace `R` with `CODEG_SRN_RELAY_SUFFIX` (`A` stays)
-and then also accept `http://` origins on loopback addresses.
+previous one stays in use. Relays may live under any domain; SpaceRing's
+API origins stay under the API suffix `A` = `.spacering.net`, and no relay
+does, so that no page a relay serves is same-site with SpaceRing's own site
+(its sign-in, its cookies). Debug builds of Codeg started with
+`CODEG_SRN_RELAY_LOOPBACK` set also accept `http://` origins on loopback
+addresses.
+
+Versions that predate this rule (Codeg up to 0.60.0, Codeg Mobile up to
+2.3.0, `codeg-relay` up to 0.1.6) accept only names under `.relay.codeg.app`
+without a port. They reject a configuration naming any other domain and keep
+the last one they had.
 
 - At most 65536 bytes of JSON. `v == 1`, `rev ≥ 1`.
 - 1–16 regions; 1–32 nodes per region; at most 64 nodes in total (so a
@@ -517,16 +523,15 @@ and then also accept `http://` origins on loopback addresses.
 - Region ids and node ids match `[a-z][a-z0-9-]{0,15}` (and so are never a
   26-character hostId), and are unique across the whole configuration: a
   region id never equals a node id.
-- A node `url` is an `https://` origin in normalized form (§1) with no port,
-  path or user info; its host ends with `R`; no two nodes share a `url`.
+- A node `url` is an `https://` origin in normalized form (§1), with a port
+  only when it is not 443, and no path or user info. Its host is a domain
+  name of at least two labels (never an IP address), and neither
+  `spacering.net` nor a name under it. No two nodes share a `url`.
 - `api` is the SpaceRing origin (`https://spacering.net`) or an `https://`
-  origin of the same form whose host ends with `A`.
-- A `shellDomain` is a lowercase host name ending with `R`, different in
-  every region. No node host equals a `shellDomain` or ends with
-  `.<shellDomain>`.
-- Every `shellDomain` without its first label is the same parent domain `P`
-  (`relay.codeg.app` in production), and every node host ends with
-  `.P`. This is the rule the Device applies to the catalog (§13.4).
+  origin without a port whose host ends with `A`.
+- A `shellDomain` is a lowercase domain name of at least two labels, neither
+  `spacering.net` nor a name under it, different in every region. No node
+  host equals a `shellDomain` or ends with `.<shellDomain>`.
 
 Effective configuration (Host). The Host loads the embedded copy and its
 cached copy and uses the one with the higher `rev`, so a newer Codeg build
@@ -537,8 +542,7 @@ after a network error or a 5xx answer, gives each attempt 5 s and at most
 64 KiB, follows no redirect and sends no credential. It adopts and caches a
 fetched configuration when it is valid and its `rev` is not lower than the
 effective one. No signature is needed: the Host fetches it itself over HTTPS
-from SpaceRing's own names, and every name the configuration can contain is
-under `R` or, for `api`, under `A`.
+from SpaceRing's own names, which is what vouches for the nodes it lists.
 
 ### 8.5 SRN pairing ticket
 
@@ -651,6 +655,13 @@ than in the pairing link, so that the QR code does not grow; the vectors
    self-hosted relay that relay's origin. `relays` lists only the SpaceRing
    node the Host is connected to and the online self-hosted relays;
    `pair.ok` delivers the full list (§10.3).
+
+   Codeg app: on a phone the Shell also offers the link it was opened with
+   to the Codeg app, as `https://codeg.app/add#d=<b64u(UTF8(JSON))>` with JSON
+   `{"v":2,"link":"<the pairing link>"}`. The app claims that address
+   whatever domain the relay is under, and pairs with `link` as if it had
+   scanned it; Codeg Mobile up to 2.3.0 says the code is damaged or from a
+   newer Codeg, and scans the QR code instead. (`"v":1` there is a direct-access invitation, not a relay's.)
 
    Page binding: when the first label of the page's host name is a
    well-formed hostId (a SpaceRing page origin), the Shell accepts only
@@ -1093,9 +1104,8 @@ at most once every 60 s, the Device:
 
 1. fetches `GET /__relay/regions` from its own page origin (404, as on
    self-hosted relays: skip);
-2. keeps the node urls that are `https` and whose host ends with its page
-   host minus the first two labels (e.g. page
-   `<hostId>.kr.relay.codeg.app` → `.relay.codeg.app`), at most 64;
+2. keeps the node urls that are `https` origins, under any domain, at most
+   64;
 3. drops the nodes it already tried, puts its page's region first, and tries
    the rest in batches of 4 (300 ms apart within a batch), stopping at the
    first that is `accepted`.
@@ -1122,7 +1132,15 @@ The plaintext is UTF-8 JSON of at most 1 KiB:
 
 - `kind`: `turn_complete`, `permission_request`, `question_request`,
   `error`, or `test` (a test push; `conversationId` is not used).
-- `title` and `agent` are left out when the Device chose to hide content.
+- `reason` and `source`, on a `question_request` only: the conversation
+  stopped because what it ran on (`source`, its name) can't be used, and
+  waits for a choice of what to go on with. `reason` is `usage_limit`,
+  `no_balance`, `signed_out`, `key_refused`, `service_down`, `removed`,
+  `turned_off`, `not_in_this_folder` or `other`; a Device words one it does
+  not know as `other`, and one that knows neither field shows an ordinary
+  question.
+- `title`, `agent` and `source` are left out when the Device chose to hide
+  content.
 - The service worker writes the notification text itself, in the Shell's
   language; the Host does not know the Device's language.
 

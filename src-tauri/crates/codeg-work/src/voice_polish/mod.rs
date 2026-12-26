@@ -23,7 +23,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::acp::manager::ConnectionManager;
-use crate::acp::one_shot::{self, OneShotError, OneShotSession};
+use crate::acp::one_shot::{self, OneShotAgent, OneShotError, OneShotSession};
+use crate::db::service::folder_service;
 use crate::db::AppDatabase;
 use crate::models::AssistantAgentConfig;
 use crate::voice::{PolishSettings, VoiceError, VoiceErrorCode};
@@ -68,8 +69,10 @@ pub struct Polished {
     pub text: String,
 }
 
-/// Start the agent the settings name. Returns at once with the id to polish
-/// under; that the agent does not start is told by [`run`].
+/// Start the agent the settings name, on a source the project folder allows
+/// that the text was dictated in (`folder_path`, `None` outside of one).
+/// Returns at once with the id to polish under; that the agent does not start
+/// is told by [`run`].
 /// `PolishNotConfigured` when polishing is off, has no agent, or the user has
 /// not agreed to this one.
 #[codeg_macros::boxed_async]
@@ -77,13 +80,22 @@ pub async fn prepare(
     db: &AppDatabase,
     manager: &ConnectionManager,
     data_dir: &Path,
+    folder_path: Option<&str>,
 ) -> Result<PolishPrepared, VoiceError> {
     let settings = crate::voice::settings::load(&db.conn).await;
-    let AssistantAgentConfig {
-        agent_type,
-        agent_options,
-        ..
-    } = agreed_agent(&settings.polish)?.clone();
+    let agent = agreed_agent(&settings.polish)?.clone();
+    let folder_id = match folder_path {
+        Some(path) => folder_service::live_folder_id_by_path(&db.conn, path)
+            .await
+            .map_err(|e| failed(e.to_string()))?,
+        None => None,
+    };
+    let agent = OneShotAgent {
+        agent: agent.pick(),
+        folder_id,
+        mode_id: agent.agent_options.mode_id,
+        config_values: agent.agent_options.config_values,
+    };
     let rules = Rules {
         terms: settings.terms.into_iter().map(|t| t.word).collect(),
         instructions: settings.polish.instructions,
@@ -94,16 +106,7 @@ pub async fn prepare(
     let manager = manager.clone_ref();
     let data_dir = data_dir.to_path_buf();
     let polish_id = sessions().start(rules, move |cancel| async move {
-        one_shot::open(
-            &manager,
-            &db,
-            &data_dir,
-            agent_type,
-            agent_options.mode_id,
-            agent_options.config_values,
-            &cancel,
-        )
-        .await
+        one_shot::open(&manager, &db, &data_dir, agent, &cancel).await
     })?;
     Ok(PolishPrepared { polish_id })
 }
@@ -120,7 +123,7 @@ pub fn cancel(polish_id: &str) {
 }
 
 /// The agent to polish with, when the user turned polishing on and agreed to
-/// their words going through this very agent.
+/// their words going through this very agent, on this source or by the rules.
 fn agreed_agent(polish: &PolishSettings) -> Result<&AssistantAgentConfig, VoiceError> {
     let not_configured =
         |message: &str| VoiceError::new(VoiceErrorCode::PolishNotConfigured, message);
@@ -130,7 +133,7 @@ fn agreed_agent(polish: &PolishSettings) -> Result<&AssistantAgentConfig, VoiceE
     let Some(agent) = &polish.agent else {
         return Err(not_configured("no agent is chosen for polishing"));
     };
-    if polish.consented_agent.as_deref() != Some(&*agent.agent_type.as_wire()) {
+    if polish.consented_agent.as_deref() != Some(agent.pick().to_string().as_str()) {
         return Err(not_configured(
             "the user has not agreed to this agent for polishing",
         ));

@@ -655,7 +655,7 @@ function VirtualizedMessageThreadImpl<T>({
 }
 
 // Memoized so a cross-tab broadcast render of MessageListView with an
-// unchanged `items` reference (see getTimelineTurns memoization) skips the
+// unchanged `items` reference (see `selectTimelineView`'s stability) skips the
 // per-row React element creation entirely. The streaming tab's `items`
 // reference changes every flush, so it re-renders as before. `getItemKey` /
 // `renderItem` are stabilized by the caller; default shallow prop comparison

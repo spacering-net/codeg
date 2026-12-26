@@ -1,0 +1,11 @@
+A turn1 completed exit 0
+A resume ok {"thread": {"id": "01a2986b-90ec-7442-8804-b57fa3eb8846", "environments": [{"environmentId": "local", "cwd": "/NDLIVE/home-resume/ws", "runtimeWorkspaceRoots": ["/NDLIVE/home-resume/ws"]}], "extra": null, "sessionId": "01a2986b-90ec-7442-8804-b57fa3eb884
+A turns/list ok 1
+A turn2 completed 'KIWI-A'
+A exit 0
+B turn1 completed exit 0
+B resume ok {"thread": {"id": "01a2986b-c85e-7473-80b9-99e67a8b44a3", "environments": [{"environmentId": "local", "cwd": "/NDLIVE/home-resume/ws", "runtimeWorkspaceRoots": ["/NDLIVE/home-resume/ws"]}], "extra": null, "sessionId": "01a2986b-c85e-7473-80b9-99e67a8b44a
+B turns/list ok 1
+B turn2 completed 'KIWI-B'
+B exit 0
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-45-16-01a2986b-90ec-7442-8804-b57fa3eb8846.jsonl', 'sessions/2026/12/21/rollout-2026-12-21T19-45-30-01a2986b-c85e-7473-80b9-99e67a8b44a3.jsonl']

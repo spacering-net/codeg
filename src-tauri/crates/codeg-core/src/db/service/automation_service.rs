@@ -10,17 +10,37 @@ use cron::Schedule;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, DatabaseConnection, EntityTrait,
-    IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 
 use crate::db::entities::automation::{IsolationMode, TriggerKind};
 use crate::db::entities::{automation, automation_run};
 use crate::db::error::DbError;
+use crate::db::service::conversation_stop_service::{self, StopState};
 use crate::models::{
-    AutomationConfig, AutomationDraft, AutomationInfo, AutomationRunInfo, AutomationRunStatus,
+    AgentPick, AutomationConfig, AutomationDraft, AutomationInfo, AutomationRunInfo,
+    AutomationRunStatus,
 };
 
+/// The `agent_instance` column a draft writes: the source it fixes, the bare
+/// kind too, or NULL for by the rules. One of another agent than `agent_type`
+/// is refused.
+fn instance_column(draft: &AutomationDraft) -> Result<Option<String>, DbError> {
+    let Some(id) = &draft.agent_instance else {
+        return Ok(None);
+    };
+    if id.kind().as_wire() != draft.agent_type {
+        return Err(DbError::Validation(format!(
+            "the connection {id} is not one of {}",
+            draft.agent_type
+        )));
+    }
+    Ok(Some(id.to_string()))
+}
+
 fn to_info(m: automation::Model) -> AutomationInfo {
+    let agent_instance = AgentPick::of_columns(&m.agent_type, m.agent_instance.as_deref())
+        .and_then(|pick| pick.fixed);
     AutomationInfo {
         id: m.id,
         name: m.name,
@@ -30,6 +50,7 @@ fn to_info(m: automation::Model) -> AutomationInfo {
         timezone: m.timezone,
         next_run_at: m.next_run_at,
         agent_type: m.agent_type,
+        agent_instance,
         root_folder_id: m.root_folder_id,
         isolation: m.isolation,
         branch: m.branch,
@@ -52,6 +73,7 @@ fn run_to_info(m: automation_run::Model) -> AutomationRunInfo {
         trigger: m.trigger,
         scheduled_for: m.scheduled_for,
         started_at: m.started_at,
+        waits_until: m.waits_until,
         ended_at: m.ended_at,
         conversation_id: m.conversation_id,
         worktree_folder_id: m.worktree_folder_id,
@@ -270,7 +292,31 @@ pub async fn list_runs(
         .limit(limit)
         .all(conn)
         .await?;
-    Ok(rows.into_iter().map(run_to_info).collect())
+    let mut runs = Vec::with_capacity(rows.len());
+    for row in rows {
+        runs.push(shown_run(conn, row).await?);
+    }
+    Ok(runs)
+}
+
+/// A run as people see it: one whose conversation waits for its source waits
+/// too.
+async fn shown_run(
+    conn: &DatabaseConnection,
+    row: automation_run::Model,
+) -> Result<AutomationRunInfo, DbError> {
+    let mut run = run_to_info(row);
+    let Some(conversation) = run
+        .conversation_id
+        .filter(|_| run.status == AutomationRunStatus::Running)
+    else {
+        return Ok(run);
+    };
+    let stop = conversation_stop_service::get(conn, conversation).await?;
+    run.waits_until = stop
+        .filter(|stop| stop.state == StopState::Waiting)
+        .and_then(|stop| stop.until);
+    Ok(run)
 }
 
 /// One run, by id (`codeg-cli automations run --wait` follows it).
@@ -278,10 +324,10 @@ pub async fn get_run(
     conn: &DatabaseConnection,
     run_id: i32,
 ) -> Result<Option<AutomationRunInfo>, DbError> {
-    Ok(automation_run::Entity::find_by_id(run_id)
-        .one(conn)
-        .await?
-        .map(run_to_info))
+    match automation_run::Entity::find_by_id(run_id).one(conn).await? {
+        Some(row) => shown_run(conn, row).await.map(Some),
+        None => Ok(None),
+    }
 }
 
 #[codeg_macros::boxed_async]
@@ -290,6 +336,7 @@ pub async fn create(
     draft: AutomationDraft,
 ) -> Result<AutomationInfo, DbError> {
     validate_draft(&draft)?;
+    let agent_instance = instance_column(&draft)?;
     let now = Utc::now();
     let next_run_at = next_run_for(&draft, now)?;
     let config_str = serde_json::to_string(&draft.config)
@@ -316,6 +363,7 @@ pub async fn create(
         created_at: Set(now),
         updated_at: Set(now),
         deleted_at: Set(None),
+        agent_instance: Set(agent_instance),
     };
     Ok(to_info(active.insert(conn).await?))
 }
@@ -326,6 +374,7 @@ pub async fn update(
     draft: AutomationDraft,
 ) -> Result<AutomationInfo, DbError> {
     validate_draft(&draft)?;
+    let agent_instance = instance_column(&draft)?;
     let row = find_active(conn, id).await?;
     let now = Utc::now();
     let next_run_at = next_run_for(&draft, now)?;
@@ -340,6 +389,7 @@ pub async fn update(
     active.timezone = Set(draft.timezone);
     active.next_run_at = Set(next_run_at);
     active.agent_type = Set(draft.agent_type);
+    active.agent_instance = Set(agent_instance);
     active.root_folder_id = Set(draft.root_folder_id);
     active.isolation = Set(draft.isolation);
     active.branch = Set(draft.branch);
@@ -407,12 +457,90 @@ pub async fn has_active_run(
     conn: &DatabaseConnection,
     automation_id: i32,
 ) -> Result<bool, DbError> {
-    let count = automation_run::Entity::find()
+    Ok(active_run(conn, automation_id).await?.is_some())
+}
+
+/// The automation's run in flight, one that waits included.
+#[codeg_macros::boxed_async]
+pub async fn active_run(
+    conn: &DatabaseConnection,
+    automation_id: i32,
+) -> Result<Option<AutomationRunInfo>, DbError> {
+    let row = automation_run::Entity::find()
         .filter(automation_run::Column::AutomationId.eq(automation_id))
         .filter(automation_run::Column::Status.eq(AutomationRunStatus::Running))
-        .count(conn)
+        .one(conn)
         .await?;
-    Ok(count > 0)
+    Ok(row.map(run_to_info))
+}
+
+/// Whether a run waits for its source: it hasn't begun, or its conversation
+/// stopped and goes on later.
+#[codeg_macros::boxed_async]
+pub async fn run_waits(
+    conn: &DatabaseConnection,
+    run: &AutomationRunInfo,
+) -> Result<bool, DbError> {
+    if run.waits_until.is_some() {
+        return Ok(true);
+    }
+    match run.conversation_id {
+        Some(id) => Ok(conversation_stop_service::get(conn, id).await?.is_some()),
+        None => Ok(false),
+    }
+}
+
+/// Have a run that hasn't begun start at `at`. `false` when it ended
+/// meanwhile.
+#[codeg_macros::boxed_async]
+pub async fn postpone_run(
+    conn: &DatabaseConnection,
+    run_id: i32,
+    at: DateTime<Utc>,
+) -> Result<bool, DbError> {
+    let done = automation_run::Entity::update_many()
+        .col_expr(automation_run::Column::WaitsUntil, Expr::value(at))
+        .filter(automation_run::Column::Id.eq(run_id))
+        .filter(automation_run::Column::Status.eq(AutomationRunStatus::Running))
+        .exec(conn)
+        .await?;
+    Ok(done.rows_affected > 0)
+}
+
+/// The runs whose wait to begin is over.
+#[codeg_macros::boxed_async]
+pub async fn list_postponed_due(
+    conn: &DatabaseConnection,
+    now: DateTime<Utc>,
+) -> Result<Vec<AutomationRunInfo>, DbError> {
+    let rows = automation_run::Entity::find()
+        .filter(automation_run::Column::Status.eq(AutomationRunStatus::Running))
+        .filter(automation_run::Column::WaitsUntil.lte(now))
+        .all(conn)
+        .await?;
+    Ok(rows.into_iter().map(run_to_info).collect())
+}
+
+/// A run that waited to begin begins now. `false` when it ended, or someone
+/// else began it.
+#[codeg_macros::boxed_async]
+pub async fn begin_postponed(
+    conn: &DatabaseConnection,
+    run_id: i32,
+    now: DateTime<Utc>,
+) -> Result<bool, DbError> {
+    let done = automation_run::Entity::update_many()
+        .col_expr(
+            automation_run::Column::WaitsUntil,
+            Expr::value(None::<DateTime<Utc>>),
+        )
+        .col_expr(automation_run::Column::StartedAt, Expr::value(now))
+        .filter(automation_run::Column::Id.eq(run_id))
+        .filter(automation_run::Column::Status.eq(AutomationRunStatus::Running))
+        .filter(automation_run::Column::WaitsUntil.lte(now))
+        .exec(conn)
+        .await?;
+    Ok(done.rows_affected > 0)
 }
 
 /// Insert a fresh `running` run row at launch.
@@ -431,6 +559,7 @@ pub async fn start_run(
         trigger: Set(trigger.to_string()),
         scheduled_for: Set(scheduled_for),
         started_at: Set(Some(now)),
+        waits_until: Set(None),
         ended_at: Set(None),
         conversation_id: Set(None),
         connection_id: Set(None),
@@ -468,6 +597,7 @@ pub async fn record_skipped_run(
         trigger: Set(trigger.to_string()),
         scheduled_for: Set(scheduled_for),
         started_at: Set(None),
+        waits_until: Set(None),
         ended_at: Set(Some(now)),
         conversation_id: Set(None),
         connection_id: Set(None),
@@ -589,6 +719,7 @@ pub async fn settle_run(
     let automation_id = run.automation_id;
     let conversation_id = run.conversation_id;
     let mut rm = run.into_active_model();
+    rm.waits_until = Set(None);
     rm.ended_at = Set(Some(now));
     rm.stop_reason = Set(stop_reason);
     rm.error = Set(error);
@@ -629,12 +760,16 @@ pub async fn list_active_runs(
 }
 
 /// On boot no ACP connections survive, so every still-`running` run is an
-/// interruption. Fail them (never fake success, never re-fire — the automation
-/// re-fires naturally on its next schedule). Returns how many were reconciled.
+/// interruption, but for one that waits: it begins or goes on when it is time.
+/// Fail them (never fake success, never re-fire — the automation re-fires
+/// naturally on its next schedule). Returns how many were reconciled.
 pub async fn boot_reconcile_interrupted(conn: &DatabaseConnection) -> Result<u64, DbError> {
     let active = list_active_runs(conn).await?;
     let mut n = 0;
     for r in active {
+        if run_waits(conn, &r).await? {
+            continue;
+        }
         if settle_run(
             conn,
             r.id,
@@ -748,6 +883,7 @@ pub async fn prune_old_runs(
 mod tests {
     use super::*;
     use crate::db::test_helpers::fresh_in_memory_db;
+    use codeg_protocol::agent::AgentInstanceId;
 
     fn draft(name: &str, cron: Option<&str>) -> AutomationDraft {
         AutomationDraft {
@@ -761,6 +897,7 @@ mod tests {
             cron: cron.map(|c| c.to_string()),
             timezone: "UTC".to_string(),
             agent_type: "claude_code".to_string(),
+            agent_instance: None,
             root_folder_id: None,
             isolation: crate::models::IsolationMode::WorktreePerRun,
             branch: None,
@@ -1048,6 +1185,93 @@ mod tests {
         assert_eq!(runs[0].error.as_deref(), Some("interrupted by restart"));
     }
 
+    /// A run that waits, before it began or in its conversation, goes on after
+    /// a restart; the ones that did not are still interrupted.
+    #[tokio::test]
+    async fn boot_leaves_a_run_that_waits_alone() {
+        use crate::db::test_helpers::{seed_conversation, seed_folder};
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/automation-waits").await;
+        let mut runs = Vec::new();
+        for name in ["begins later", "stopped", "interrupted"] {
+            let a = create(&db.conn, draft(name, Some("0 0 * * *"))).await.unwrap();
+            let run = start_run(&db.conn, a.id, "schedule", None).await.unwrap();
+            runs.push((a.id, run.id));
+        }
+        let reset = Utc::now() + chrono::Duration::hours(2);
+        assert!(postpone_run(&db.conn, runs[0].1, reset).await.unwrap());
+        for (index, stopped) in [(1, true), (2, false)] {
+            let kind = crate::models::AgentType::ClaudeCode;
+            let conversation = seed_conversation(&db, folder, kind).await;
+            attach_run_runtime(&db.conn, runs[index].1, Some(conversation), None, None)
+                .await
+                .unwrap();
+            if stopped {
+                put_stop(&db, conversation, reset).await;
+            }
+        }
+
+        assert_eq!(boot_reconcile_interrupted(&db.conn).await.unwrap(), 1);
+        for (index, waits) in [(0, true), (1, true), (2, false)] {
+            let run = get_run(&db.conn, runs[index].1).await.unwrap().unwrap();
+            let status = if waits {
+                AutomationRunStatus::Running
+            } else {
+                AutomationRunStatus::Failed
+            };
+            assert_eq!(run.status, status, "{index}");
+            assert_eq!(run.waits_until.is_some(), waits, "{index}");
+            let shown = list_runs(&db.conn, runs[index].0, 10).await.unwrap();
+            assert_eq!(shown[0].waits_until, run.waits_until);
+        }
+    }
+
+    async fn put_stop(db: &crate::db::AppDatabase, conversation_id: i32, until: DateTime<Utc>) {
+        let stop = conversation_stop_service::NewStop {
+            conversation_id,
+            attempt_id: "turn/1".into(),
+            instance: "claude_code@work".parse().unwrap(),
+            reason: codeg_protocol::agent::OutReason::UsageLimit,
+            until: Some(until),
+            state: StopState::Waiting,
+            failure: None,
+            input: None,
+            evidence: None,
+            owner: None,
+            unattended: true,
+        };
+        conversation_stop_service::put(&db.conn, stop).await.unwrap();
+    }
+
+    /// A postponed run begins once, when it is time, and not after it was
+    /// cancelled.
+    #[tokio::test]
+    async fn a_postponed_run_begins_once() {
+        let db = fresh_in_memory_db().await;
+        let a = create(&db.conn, draft("later", None)).await.unwrap();
+        let run = start_run(&db.conn, a.id, "manual", None).await.unwrap();
+        let now = Utc::now();
+        let reset = now + chrono::Duration::hours(1);
+        assert!(postpone_run(&db.conn, run.id, reset).await.unwrap());
+        assert!(list_postponed_due(&db.conn, now).await.unwrap().is_empty());
+        assert!(!begin_postponed(&db.conn, run.id, now).await.unwrap());
+
+        let due = list_postponed_due(&db.conn, reset).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert!(begin_postponed(&db.conn, run.id, reset).await.unwrap());
+        assert!(!begin_postponed(&db.conn, run.id, reset).await.unwrap());
+        assert!(list_postponed_due(&db.conn, reset).await.unwrap().is_empty());
+
+        assert!(postpone_run(&db.conn, run.id, reset).await.unwrap());
+        settle_run(&db.conn, run.id, AutomationRunStatus::Cancelled, None, None, None)
+            .await
+            .unwrap();
+        assert!(!postpone_run(&db.conn, run.id, reset).await.unwrap());
+        assert!(!begin_postponed(&db.conn, run.id, reset).await.unwrap());
+        let ended = get_run(&db.conn, run.id).await.unwrap().unwrap();
+        assert_eq!(ended.waits_until, None);
+    }
+
     #[tokio::test]
     async fn skipped_run_recorded() {
         let db = fresh_in_memory_db().await;
@@ -1132,5 +1356,91 @@ mod tests {
         .unwrap();
         assert_eq!(prune_old_runs(&db.conn, 30).await.unwrap(), 1);
         assert!(list_runs(&db.conn, a.id, 10).await.unwrap().is_empty());
+    }
+
+    fn id(raw: &str) -> AgentInstanceId {
+        raw.parse().expect("a valid instance id")
+    }
+
+    fn on(instance: &str) -> AutomationDraft {
+        let instance = id(instance);
+        AutomationDraft {
+            agent_type: instance.kind().as_wire().into_owned(),
+            agent_instance: Some(instance),
+            ..draft("nightly", None)
+        }
+    }
+
+    /// The agent alone: by the rules.
+    fn by_rules(agent_type: &str) -> AutomationDraft {
+        AutomationDraft {
+            agent_type: agent_type.to_string(),
+            agent_instance: None,
+            ..draft("nightly", None)
+        }
+    }
+
+    async fn stored_column(conn: &DatabaseConnection, id: i32) -> Option<String> {
+        automation::Entity::find_by_id(id)
+            .one(conn)
+            .await
+            .unwrap()
+            .unwrap()
+            .agent_instance
+    }
+
+    #[tokio::test]
+    async fn an_automation_without_a_source_is_by_the_rules() {
+        let db = fresh_in_memory_db().await;
+        let a = create(&db.conn, by_rules("codex")).await.unwrap();
+        assert_eq!(a.agent_instance, None);
+        assert_eq!(stored_column(&db.conn, a.id).await, None);
+        // One whose agent codeg does not know still loads.
+        let odd = create(&db.conn, by_rules("no_such_agent")).await.unwrap();
+        assert_eq!(odd.agent_instance, None);
+    }
+
+    /// The bare kind is fixed to the agent's own settings, so it is stored
+    /// like any other source and never reads as by the rules.
+    #[tokio::test]
+    async fn a_fixed_source_is_written_and_read_back() {
+        let db = fresh_in_memory_db().await;
+        let a = create(&db.conn, on("codex@work")).await.unwrap();
+        assert_eq!(a.agent_type, "codex");
+        assert_eq!(a.agent_instance, Some(id("codex@work")));
+        for source in ["codex", "claude_code@team"] {
+            let moved = update(&db.conn, a.id, on(source)).await.unwrap();
+            assert_eq!(moved.agent_type, id(source).kind().as_wire());
+            assert_eq!(moved.agent_instance, Some(id(source)));
+            assert_eq!(stored_column(&db.conn, a.id).await.as_deref(), Some(source));
+            assert_eq!(
+                get(&db.conn, a.id).await.unwrap().agent_instance,
+                Some(id(source))
+            );
+        }
+    }
+
+    /// A save is the whole automation: without a source it is by the rules
+    /// again.
+    #[tokio::test]
+    async fn a_save_without_a_source_puts_it_back_to_the_rules() {
+        let db = fresh_in_memory_db().await;
+        let a = create(&db.conn, on("codex@work")).await.unwrap();
+        let back = update(&db.conn, a.id, by_rules("codex")).await.unwrap();
+        assert_eq!(back.agent_instance, None);
+        assert_eq!(stored_column(&db.conn, a.id).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_source_of_another_agent_is_refused() {
+        let db = fresh_in_memory_db().await;
+        let a = create(&db.conn, on("codex")).await.unwrap();
+        let mut crossed = on("claude_code@team");
+        crossed.agent_type = "codex".to_string();
+        assert!(matches!(
+            update(&db.conn, a.id, crossed).await,
+            Err(DbError::Validation(_))
+        ));
+        assert_eq!(stored_column(&db.conn, a.id).await.as_deref(), Some("codex"));
     }
 }

@@ -2,23 +2,25 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import type {
-  LiveContentBlock,
-  LiveMessage,
-} from "@/contexts/acp-connections-context"
-import { inferLiveToolName } from "@/lib/tool-call-normalization"
+import type { Item, ToolCall } from "@/lib/agent-contract"
+import { describeEditFiles } from "@/lib/activity/edit"
+import { toolInputText, toolRenderName } from "@/lib/tool-call-normalization"
+import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 import { formatElapsedLabel } from "@/lib/format-elapsed"
 import {
   countUnifiedDiffLineChanges,
   estimateChangedLineStats,
 } from "@/lib/line-change-stats"
 import { FilePenLine, Plane, Timer } from "lucide-react"
-import { useTokenOutputSpeed } from "@/hooks/use-token-output-speed"
+import {
+  useTokenOutputSpeed,
+  type SpeedSample,
+} from "@/hooks/use-token-output-speed"
 
 interface LiveTurnStatsProps {
   /** The running turn; `null` once it has ended while `trailing` still has
    *  something to say (work the turn left running). */
-  message: LiveMessage | null
+  turn: TimelineTurnView | null
   /** Drawn after the figures, at the row's end — the "N running" chip. */
   trailing?: ReactNode
   /** Suspend the elapsed clock and token-speed sampler while the surface is
@@ -226,57 +228,63 @@ function extractWriteStats(parsed: Record<string, unknown>): LineChangeStats {
   return { additions, deletions: 0 }
 }
 
-interface BlockEditContribution {
+interface CallEditContribution {
   files: string[]
   additions: number
   deletions: number
 }
 
-// Parsing a tool call's `raw_input` (JSON.parse + diff line counting) is the
-// expensive part of the live edit stats, and it re-runs on every streaming
-// token because the `message` reference changes each token. A completed
-// tool_call block keeps a stable reference across tokens (the reducer rebuilds
-// only the block that changed — see acp-connections-context), so cache each
-// block's contribution keyed on the block object. Only the block currently
-// being updated re-parses; the rest are O(1) lookups. Keying on the block ref
-// is sound because a block's ref changes iff its content changes, and the
-// WeakMap lets dropped blocks be collected.
-const blockEditContributionCache = new WeakMap<
-  LiveContentBlock,
-  BlockEditContribution | null
+// Parsing a tool call's input (JSON.parse + diff line counting) is the
+// expensive part of the live edit stats, and it would re-run on every
+// streaming token. The transcript keeps an unchanged item's object across
+// deltas (only the item that changed is replaced), so each call's
+// contribution is cached on the item: only the call being updated re-parses,
+// and the WeakMap lets dropped items be collected.
+const callEditContributionCache = new WeakMap<
+  Item,
+  CallEditContribution | null
 >()
 
-function computeBlockEditContribution(
-  block: LiveContentBlock
-): BlockEditContribution | null {
-  if (block.type !== "tool_call") return null
-  const toolName = inferLiveToolName({
-    title: block.info.title,
-    kind: block.info.kind,
-    rawInput: block.info.raw_input,
-    meta: block.info.meta,
-  })
-  if (toolName !== "edit" && toolName !== "write" && toolName !== "apply_patch")
-    return null
+/** What one edit or write call changed: its structured changes when it
+ *  carries them, else what its input says. */
+function computeCallEditContribution(
+  call: ToolCall
+): CallEditContribution | null {
+  if (call.canonical !== "edit" && call.canonical !== "write") return null
 
+  if (call.changes && call.changes.length > 0) {
+    const files = describeEditFiles("edit", null, null, call.changes)
+    let additions = 0
+    let deletions = 0
+    for (const file of files) {
+      additions += file.additions ?? 0
+      deletions += file.deletions ?? 0
+    }
+    return { files: files.map((file) => file.path), additions, deletions }
+  }
+
+  const rawInput = toolInputText(call)
   const files = new Set<string>()
   let additions = 0
   let deletions = 0
 
-  const parsed = parseInputObject(block.info.raw_input)
+  const parsed = parseInputObject(rawInput)
   for (const path of collectParsedPaths(parsed)) files.add(path)
 
-  if (toolName === "apply_patch") {
-    const patch = extractPatchText(block.info.raw_input, parsed)
-    if (patch) {
-      const stats = parseApplyPatchStats(patch)
-      for (const path of stats.files) files.add(path)
-      additions += stats.additions
-      deletions += stats.deletions
-    }
+  const patch =
+    toolRenderName(call) === "apply_patch"
+      ? extractPatchText(rawInput, parsed)
+      : null
+  if (patch) {
+    const stats = parseApplyPatchStats(patch)
+    for (const path of stats.files) files.add(path)
+    additions += stats.additions
+    deletions += stats.deletions
   } else if (parsed) {
     const stats =
-      toolName === "edit" ? extractEditStats(parsed) : extractWriteStats(parsed)
+      call.canonical === "write"
+        ? extractWriteStats(parsed)
+        : extractEditStats(parsed)
     additions += stats.additions
     deletions += stats.deletions
   }
@@ -284,23 +292,24 @@ function computeBlockEditContribution(
   return { files: [...files], additions, deletions }
 }
 
-function blockEditContribution(
-  block: LiveContentBlock
-): BlockEditContribution | null {
-  const cached = blockEditContributionCache.get(block)
+function callEditContribution(item: Item): CallEditContribution | null {
+  if (item.type !== "tool_call") return null
+  const cached = callEditContributionCache.get(item)
   if (cached !== undefined) return cached
-  const contribution = computeBlockEditContribution(block)
-  blockEditContributionCache.set(block, contribution)
+  const contribution = computeCallEditContribution(item)
+  callEditContributionCache.set(item, contribution)
   return contribution
 }
 
-export function extractLiveEditStats(message: LiveMessage): LiveEditStats {
+/** The files a running turn's edit and write calls changed, and by how many
+ *  lines. */
+export function extractLiveEditStats(items: readonly Item[]): LiveEditStats {
   const files = new Set<string>()
   let additions = 0
   let deletions = 0
 
-  for (const block of message.content) {
-    const contribution = blockEditContribution(block)
+  for (const item of items) {
+    const contribution = callEditContribution(item)
     if (!contribution) continue
     for (const path of contribution.files) files.add(path)
     additions += contribution.additions
@@ -308,6 +317,34 @@ export function extractLiveEditStats(message: LiveMessage): LiveEditStats {
   }
 
   return { files: files.size, additions, deletions }
+}
+
+/** When the turn started, as its items say: the earliest timestamp among
+ *  them; `null` when none carries one. */
+function turnStartedAt(items: readonly Item[]): number | null {
+  let first: number | null = null
+  for (const item of items) {
+    if (!item.at) continue
+    const at = Date.parse(item.at)
+    if (Number.isNaN(at)) continue
+    if (first === null || at < first) first = at
+  }
+  return first
+}
+
+/**
+ * The running turn's own prose as the token-speed sampler reads it: its text
+ * and reasoning, root agent only (a sub-agent's output belongs to its card).
+ */
+export function speedSampleOf(turn: TimelineTurnView): SpeedSample {
+  const texts: string[] = []
+  for (const item of turn.items) {
+    if (item.parent_id) continue
+    if (item.type === "assistant_text" || item.type === "reasoning") {
+      texts.push(item.text)
+    }
+  }
+  return { id: turn.key, texts }
 }
 
 /**
@@ -323,7 +360,7 @@ export function extractLiveEditStats(message: LiveMessage): LiveEditStats {
  * the trailing chip stay.
  */
 export function LiveTurnStats({
-  message,
+  turn,
   trailing,
   paused = false,
 }: LiveTurnStatsProps) {
@@ -332,10 +369,8 @@ export function LiveTurnStats({
       <div className="flex min-h-8 flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 py-1 text-xs leading-none text-muted-foreground">
         {/* Keyed by its turn: a turn that starts while the last one's figures
             are still on screen gets figures of its own, its clock from zero. */}
-        {message && (
-          <LiveTurnFigures key={message.id} message={message} paused={paused} />
-        )}
-        {message && trailing ? (
+        {turn && <LiveTurnFigures key={turn.key} turn={turn} paused={paused} />}
+        {turn && trailing ? (
           <span className="text-border leading-none">|</span>
         ) : null}
         {trailing}
@@ -345,19 +380,24 @@ export function LiveTurnStats({
 }
 
 function LiveTurnFigures({
-  message,
+  turn,
   paused,
 }: {
-  message: LiveMessage
+  turn: TimelineTurnView
   paused: boolean
 }) {
   const locale = useLocale()
   const t = useTranslations("Folder.chat.liveTurnStats")
+  // The clock starts where the turn did, or — a turn whose items carry no
+  // time — where this row first saw it. Fixed for the row's life (it is
+  // keyed by the turn).
+  const [startedAt] = useState(() => turnStartedAt(turn.items) ?? Date.now())
   const [elapsedSeconds, setElapsedSeconds] = useState(() =>
-    Math.max(0, Math.floor((Date.now() - message.startedAt) / 1_000))
+    Math.max(0, Math.floor((Date.now() - startedAt) / 1_000))
   )
-  const editStats = useMemo(() => extractLiveEditStats(message), [message])
-  const tps = useTokenOutputSpeed(message, paused)
+  const editStats = useMemo(() => extractLiveEditStats(turn.items), [turn])
+  const speedSample = useMemo(() => speedSampleOf(turn), [turn])
+  const tps = useTokenOutputSpeed(speedSample, paused)
   const compactNumberFormatter = useMemo(
     () =>
       new Intl.NumberFormat(locale, {
@@ -371,7 +411,7 @@ function LiveTurnFigures({
     if (paused) return
     const tick = () => {
       setElapsedSeconds(
-        Math.max(0, Math.floor((Date.now() - message.startedAt) / 1_000))
+        Math.max(0, Math.floor((Date.now() - startedAt) / 1_000))
       )
     }
     const resumeTimer = setTimeout(tick, 0)
@@ -380,7 +420,7 @@ function LiveTurnFigures({
       clearTimeout(resumeTimer)
       clearInterval(timer)
     }
-  }, [message.startedAt, paused])
+  }, [startedAt, paused])
 
   const elapsedLabel = formatElapsedLabel(elapsedSeconds * 1_000, t)
 

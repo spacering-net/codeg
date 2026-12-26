@@ -1,6 +1,6 @@
 "use client"
 
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import {
   Bot,
   CalendarClock,
@@ -18,7 +18,9 @@ import { AgentIcon } from "@/components/agent-icon"
 import { BrowserLink } from "@/components/ui/browser-link"
 import { Button } from "@/components/ui/button"
 import { formatRelative } from "@/components/conversations/sidebar-conversation-grouping"
+import { agentPickKind } from "@/lib/agent-pick"
 import { formatScheduleFull, formatScheduleShort } from "@/lib/task-schedule"
+import { resetClock } from "@/lib/usage-limits/format"
 import { cn } from "@/lib/utils"
 import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
 import {
@@ -210,24 +212,28 @@ export function isLiveStatus(task: WorkTask): boolean {
 }
 
 /**
- * The italic line under a live card: what this generation is doing.
+ * The italic line under a live card: what this generation is doing, and under a
+ * to-do card whose start waits for a connection, until when.
  *
  * The compaction outranks the agent's own last milestone because it is the
  * more recent truth AND the more surprising one — a card that has sat in
  * 准备中 or 合并中 for minutes has no other explanation on screen. A turn
  * held open for its background work outranks the milestone for the same
  * reason: the agent's last word is usually "the tests are still running",
- * and only this says the board is waiting on them. Below both,
+ * and only this says the board is waiting on them. A wait for a usage limit
+ * outranks them all: nothing else goes on until it resets. Below them,
  * `latest_progress` is already scoped to this generation by the backend, so
  * there is nothing here to guard against a previous round's leftovers.
  */
-export function liveNote(
-  task: WorkTask,
-  t: (
-    key: "compactingNote" | "backgroundWaitNote",
-    values?: { count: number }
-  ) => string
-): string | null {
+export function useLiveNote(task: WorkTask, now: number): string | null {
+  const t = useTranslations("Tasks")
+  const locale = useLocale()
+  if (task.limit_wait) {
+    const until = Date.parse(task.limit_wait.until ?? "")
+    return Number.isNaN(until)
+      ? t("limitWaitNoteUntimed")
+      : t("limitWaitNote", { time: resetClock(until, now, locale) })
+  }
   if (!isLiveStatus(task)) return null
   if (task.compacting) return t("compactingNote")
   if (task.background_wait) {
@@ -370,7 +376,9 @@ export function TaskAgentMark({
   task: WorkTask
   className?: string
 }) {
-  const agentType = task.agent_type ?? task.config?.agent_type ?? null
+  const pick = task.agent_type ?? task.config?.agent_type ?? null
+  // The mark is the agent's, whichever of its sources the pick names.
+  const agentType = pick ? agentPickKind(pick) : null
   if (!agentType) {
     return (
       <Bot
@@ -385,13 +393,16 @@ export function TaskAgentMark({
 }
 
 /**
- * The planned start of a to-do task. Primary-tinted rather than muted: it is
+ * The start the user planned for a to-do task; one that waits for a connection
+ * has the card's note instead. Primary-tinted rather than muted: it is
  * the one thing on a pending card that says something WILL happen, and it is
  * how a card that looks idle explains itself.
  */
 export function ScheduleChip({ task }: { task: WorkTask }) {
   const t = useTranslations("Tasks")
-  if (task.status !== "todo" || !task.scheduled_at) return null
+  if (task.status !== "todo" || !task.scheduled_at || task.limit_wait) {
+    return null
+  }
   return (
     <span
       className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-4xl bg-primary/10 px-1.5 py-0.5 text-[0.625rem] font-medium leading-none text-primary"
@@ -442,7 +453,7 @@ export function TaskCard({
 }: TaskCardProps) {
   const t = useTranslations("Tasks")
   const archived = task.archived_at != null
-  const note = liveNote(task, t)
+  const note = useLiveNote(task, now)
 
   const stat =
     task.files_changed != null && task.files_changed > 0 ? (

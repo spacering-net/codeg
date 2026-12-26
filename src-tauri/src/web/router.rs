@@ -321,14 +321,6 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::conversations::get_folder_conversation),
         )
         .route(
-            "/get_folder_conversation_turns",
-            post(handlers::conversations::get_folder_conversation_turns),
-        )
-        .route(
-            "/get_folder_conversation_outline",
-            post(handlers::conversations::get_folder_conversation_outline),
-        )
-        .route(
             "/list_opened_tabs",
             post(handlers::conversations::list_opened_tabs),
         )
@@ -805,6 +797,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/update_folder_default_agent",
             post(handlers::folders::update_folder_default_agent),
+        )
+        .route(
+            "/folder_set_source_limits",
+            post(handlers::folders::folder_set_source_limits),
         )
         .route(
             "/list_folder_links",
@@ -1593,6 +1589,14 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::acp::acp_env_diagnostics),
         )
         .route("/acp_connect", post(handlers::acp::acp_connect))
+        .route(
+            "/acp_open_connection",
+            post(handlers::acp::acp_open_connection),
+        )
+        .route(
+            "/acp_abandon_connect",
+            post(handlers::acp::acp_abandon_connect),
+        )
         .route("/acp_disconnect", post(handlers::acp::acp_disconnect))
         .route(
             "/acp_touch_connection",
@@ -1664,10 +1668,6 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::acp::acp_clear_binary_cache),
         )
         .route(
-            "/acp_update_agent_preferences",
-            post(handlers::acp::acp_update_agent_preferences),
-        )
-        .route(
             "/acp_update_agent_env",
             post(handlers::acp::acp_update_agent_env),
         )
@@ -1728,10 +1728,6 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::acp::acp_update_deepseek_provider_routes),
         )
         .route(
-            "/acp_validate_pi_command",
-            post(handlers::acp::acp_validate_pi_command),
-        )
-        .route(
             "/acp_antigravity_login_start",
             post(handlers::acp::acp_antigravity_login_start),
         )
@@ -1748,32 +1744,8 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::acp::acp_antigravity_sign_out),
         )
         .route(
-            "/acp_pi_project_trust_state",
-            post(handlers::acp::acp_pi_project_trust_state),
-        )
-        .route(
-            "/acp_pi_set_project_trust",
-            post(handlers::acp::acp_pi_set_project_trust),
-        )
-        .route(
-            "/acp_pi_acknowledge_project_trust",
-            post(handlers::acp::acp_pi_acknowledge_project_trust),
-        )
-        .route(
             "/acp_cursor_trust_workspace",
             post(handlers::acp::acp_cursor_trust_workspace),
-        )
-        .route(
-            "/acp_pi_list_trust_entries",
-            post(handlers::acp::acp_pi_list_trust_entries),
-        )
-        .route(
-            "/acp_install_pi_binary",
-            post(handlers::acp::acp_install_pi_binary),
-        )
-        .route(
-            "/acp_uninstall_pi_binary",
-            post(handlers::acp::acp_uninstall_pi_binary),
         )
         .route(
             "/acp_download_agent_binary",
@@ -1906,14 +1878,6 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/opencode_remove_plugin",
             post(handlers::acp::opencode_remove_plugin),
-        )
-        .route(
-            "/codex_request_device_code",
-            post(handlers::acp::codex_request_device_code),
-        )
-        .route(
-            "/codex_poll_device_code",
-            post(handlers::acp::codex_poll_device_code),
         )
         // ─── Experts ───
         .route("/experts_list", post(handlers::experts::experts_list))
@@ -2194,6 +2158,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/relay_set_srn_account_auto_approve",
             post(handlers::relay::relay_set_srn_account_auto_approve),
         )
+        .route(
+            "/relay_set_use_proxy",
+            post(handlers::relay::relay_set_use_proxy),
+        )
         .route("/relay_add_own", post(handlers::relay::relay_add_own))
         .route("/relay_update_own", post(handlers::relay::relay_update_own))
         .route("/relay_remove_own", post(handlers::relay::relay_remove_own))
@@ -2376,6 +2344,19 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/delete_model_provider",
             post(handlers::model_provider::delete_model_provider),
+        )
+        .route(
+            "/model_provider_delete_impact",
+            post(handlers::model_provider::model_provider_delete_impact),
+        )
+        // Relay-forbidden: it answers a key.
+        .route(
+            "/model_provider_reveal_key",
+            post(handlers::model_provider::model_provider_reveal_key),
+        )
+        .route(
+            "/model_provider_test",
+            post(handlers::model_provider::model_provider_test),
         )
         .route(
             "/list_provider_models",
@@ -2972,6 +2953,17 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/extensions_timeline_items",
             post(handlers::extensions::extensions_timeline_items),
         )
+        // Agent management: each module brings its routes. None of them is
+        // relay-forbidden (`REACHABLE_ROUTE_MODULES` in `web::relay_guard`).
+        .merge(handlers::sources::routes())
+        .merge(handlers::agent_readiness::routes())
+        .merge(handlers::agent_auth::routes())
+        .merge(handlers::agent_trust::routes())
+        .merge(handlers::conversation_source::routes())
+        .merge(handlers::conversation_stop::routes())
+        .merge(handlers::history_transcript::routes())
+        .merge(handlers::onboarding::routes())
+        .merge(handlers::transcript::routes())
         // `codeg-cli` against this runtime with the main token (how CI reaches
         // a remote server); the loopback listener serves the same handlers.
         .merge(crate::cli_run::http::routes(state.cli_runs.clone()))
@@ -3026,7 +3018,7 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         )
         .route(
             "/workspace_download/{ticket}",
-            get(handlers::workspace_files::consume_download_ticket),
+            get(handlers::workspace_files::download_by_ticket),
         )
         .route(
             "/backup_download/{ticket}",
@@ -3298,6 +3290,7 @@ mod tests {
             ("relay", "relay_measure_srn_regions"),
             ("relay", "relay_get_srn_account_auto_approve"),
             ("relay", "relay_set_srn_account_auto_approve"),
+            ("relay", "relay_set_use_proxy"),
         ];
         assert_routed(&routes);
         for (_, name) in routes {

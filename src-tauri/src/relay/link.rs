@@ -11,11 +11,13 @@
 //! [`LinkEvent`]s.
 //!
 //! An access key is only ever sent to the relay it belongs to (the link's
-//! own origin), and an SRN token only to a relay under SpaceRing's own
-//! domain (`relay::srn`).
+//! own origin), and an SRN token only to a node of SpaceRing's region config
+//! reached over HTTPS (`relay::srn`).
 //!
 //! Relays are dialed through the person's proxy when the settings name one
-//! for them (`proxy`), the same settings the app's HTTP clients follow.
+//! for them (`proxy`), the same settings the app's HTTP clients follow,
+//! unless the person chose to reach relays directly
+//! ([`LinkConfig::use_proxy`]).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -166,6 +168,9 @@ pub struct LinkConfig {
     /// The relay's origin (normalized again here).
     pub origin: String,
     pub credential: LinkCredential,
+    /// Follow the person's proxy settings; `false`: dial directly, whatever
+    /// they say.
+    pub use_proxy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,6 +335,7 @@ pub struct RelayLink {
     origin: String,
     /// `ws(s)://host[:port]`, or why the origin cannot be used.
     ws_base: Result<String, LinkError>,
+    use_proxy: bool,
     srn: bool,
     state: watch::Receiver<LinkState>,
     gate: watch::Sender<Option<PairingGate>>,
@@ -371,6 +377,7 @@ impl RelayLink {
             id,
             origin,
             credential,
+            use_proxy,
         } = config;
         let origin = normalize_origin(&origin).unwrap_or(origin);
         let ws_base = ws_url(&origin, "");
@@ -391,6 +398,7 @@ impl RelayLink {
                     id: id.clone(),
                     origin: origin.clone(),
                     ws_base: base.clone(),
+                    use_proxy,
                     identity,
                     credential,
                     cont: new_cont(),
@@ -421,6 +429,7 @@ impl RelayLink {
             id,
             origin,
             ws_base,
+            use_proxy,
             srn,
             state: state_rx,
             gate: gate_tx,
@@ -484,7 +493,7 @@ impl RelayLink {
         })
         .map_err(|error| LinkError::new(error_code::OTHER, error.to_string()))?;
         let open = async {
-            let mut socket = control::dial(&url, control::data_config())
+            let mut socket = control::dial(&url, control::data_config(), self.use_proxy)
                 .await
                 .map_err(|fail| fail.for_data())?;
             socket

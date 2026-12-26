@@ -8,6 +8,7 @@
 //! re-exports it there.
 
 pub mod acp;
+pub mod agent;
 pub mod browser;
 pub mod cli_run;
 pub mod computer;

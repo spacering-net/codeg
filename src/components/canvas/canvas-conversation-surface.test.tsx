@@ -15,7 +15,13 @@
 import { act, cleanup, render } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
-import type { AcpAgentInfo, PromptDraft } from "@/lib/types"
+import type {
+  AcpAgentInfo,
+  DbConversationSummary,
+  FolderDetail,
+  PromptDraft,
+  SessionConfigOptionInfo,
+} from "@/lib/types"
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -31,51 +37,47 @@ vi.mock("@/components/chat/conversation-shell", () => ({
   },
 }))
 
+const transcript = vi.hoisted(() => ({
+  props: null as Record<string, unknown> | null,
+}))
 vi.mock("@/components/message/message-list-view", () => ({
-  MessageListView: () => null,
+  MessageListView: (props: Record<string, unknown>) => {
+    transcript.props = props
+    return null
+  },
 }))
 
-const cachedSelectors = vi.hoisted(
-  () =>
-    new Map<
-      string,
-      { modes: unknown; configOptions: unknown; availableCommands?: unknown }
-    >()
-)
 vi.mock("@/contexts/acp-connections-context", () => {
   // One identity for the card's whole life, like the real provider's actions:
-  // the live-message sink effect depends on it.
+  // the transcript-view binding effect depends on it.
   const actions = {
-    registerLiveMessageSink: () => () => {},
-    answerQuestion: vi.fn(),
-    answerPlanApproval: vi.fn(),
+    bindTranscriptView: () => () => {},
     dismissSessionFailures: vi.fn(),
   }
-  return {
-    useAcpActions: () => actions,
-    getCachedSelectors: (agentType: string) =>
-      cachedSelectors.get(agentType) ?? null,
-  }
+  return { useAcpActions: () => actions }
 })
 
 const lifecycle = vi.hoisted(() => ({
   conn: {} as Record<string, unknown>,
+  /** What the card last asked of its connection. */
+  options: null as { isActive: boolean } | null,
   handleSend: vi.fn(),
-  handleSetConfigOption: vi.fn(),
+  handleSetConfigOption: vi.fn(async () => true),
 }))
 vi.mock("@/hooks/use-connection-lifecycle", () => ({
-  useConnectionLifecycle: () => ({
-    conn: lifecycle.conn,
-    modeLoading: false,
-    configOptionsLoading: false,
-    selectorsLoading: false,
-    autoConnectError: null,
-    handleFocus: vi.fn(),
-    handleSend: lifecycle.handleSend,
-    handleSetConfigOption: lifecycle.handleSetConfigOption,
-    handleCancel: vi.fn(),
-    handleRespondPermission: vi.fn(),
-  }),
+  useConnectionLifecycle: (options: { isActive: boolean }) => {
+    lifecycle.options = options
+    return {
+      conn: lifecycle.conn,
+      selectorsPending: false,
+      selectorsLoading: false,
+      autoConnectError: null,
+      handleFocus: vi.fn(),
+      handleSend: lifecycle.handleSend,
+      handleSetConfigOption: lifecycle.handleSetConfigOption,
+      handleCancel: vi.fn(),
+    }
+  },
 }))
 
 vi.mock("@/hooks/use-conversation-detail", () => ({
@@ -104,21 +106,106 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock("@/lib/api", () => api)
 
+const sources = vi.hoisted(() => ({ codexWork: "on" as "on" | "off" }))
+vi.mock("@/lib/api/sources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/sources")>()),
+  listSources: vi.fn(async () =>
+    testKinds(
+      testSource("codex"),
+      testSource("codex@work", "Work", {
+        enabled: sources.codexWork === "on",
+      })
+    )
+  ),
+}))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  subscribe: vi.fn(() => Promise.resolve(() => {})),
+  onTransportReconnect: () => null,
+}))
+
+const stops = vi.hoisted(() => ({ stop: null as ConversationStop | null }))
+vi.mock("@/lib/api/conversation-stop", () => ({
+  getConversationStop: async () => stops.stop,
+  listConversationStops: async () => [],
+  answerStop: vi.fn(),
+}))
+// What they say and do is tested beside them.
+vi.mock("@/components/chat/stop-card", () => ({
+  ConversationStopCard: () => null,
+}))
+const needed = vi.hoisted(() => ({
+  options: null as { enabled: boolean; ready: boolean } | null,
+  onSendHeld: undefined as (() => void) | undefined,
+}))
+vi.mock("@/components/chat/source-needed", () => ({
+  useSourceNeeded: (options: { enabled: boolean; ready: boolean }) => {
+    needed.options = options
+    return { card: null, dialogs: null, onSendHeld: needed.onSendHeld }
+  },
+}))
+
+// Tested on its own (composer-readiness.test.tsx): what it says is all the
+// card needs from it.
+const readiness = vi.hoisted(() => ({ blocked: false, agentMissing: false }))
+vi.mock("@/components/chat/composer/composer-readiness", () => ({
+  useComposerReadiness: () => ({
+    notice: null,
+    dialogs: null,
+    blocked: readiness.blocked,
+    agentMissing: readiness.agentMissing,
+    guided: false,
+    signInForModels: undefined,
+  }),
+  useComposerTrustNotice: () => null,
+}))
+
 vi.mock("@/lib/notify", () => ({ notify: vi.fn() }))
 
 const prefs = vi.hoisted(() => ({
   getSavedModeId: vi.fn((): string | null => null),
+  getSavedPrefsForConnect: vi.fn(() => ({})),
+  hasConnectSelection: vi.fn(() => false),
+  saveConfigPreference: vi.fn(),
   saveModePreference: vi.fn(),
 }))
 vi.mock("@/lib/selector-prefs-storage", () => prefs)
 
+import {
+  testKinds,
+  testSource,
+} from "@/components/agents/source-picker/test-fixtures"
 import { CanvasConversationSurface } from "@/components/canvas/canvas-conversation-surface"
+import type { ConversationStop } from "@/lib/agent-contract"
+import {
+  rememberAgentOptions,
+  resetKnownAgentOptionsForTest,
+} from "@/lib/known-agent-options"
 import { notify } from "@/lib/notify"
 import {
-  getTimelineTurns,
+  resetAppWorkspaceStore,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
+import {
   resetConversationRuntimeStore,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
+import { selectTimelineView } from "@/stores/conversation-runtime/selectors"
+import { resetConversationStopsForTest } from "@/stores/conversation-stops-store"
+import {
+  resetDraftSourcesForTest,
+  setDraftSource,
+} from "@/stores/draft-sources-store"
+import { resetHeldPicksForTest } from "@/stores/held-picks-store"
+import { refreshSources } from "@/stores/sources-store"
+import {
+  resetUnsentPrompts,
+  selectUnsent,
+  useUnsentPromptsStore,
+} from "@/stores/unsent-prompts-store"
+
+const timelineOf = (conversationId: number) =>
+  selectTimelineView(useConversationRuntimeStore.getState(), conversationId)
 
 const CLAUDE_MODES = {
   current_mode_id: "default",
@@ -128,30 +215,42 @@ const CLAUDE_MODES = {
   ],
 }
 const CLAUDE_CONFIG = [
-  {
-    id: "model",
-    name: "Model",
-    type: "select",
-    current_value: "sonnet",
-    options: [{ value: "sonnet", name: "Sonnet" }],
-  },
+  modelOption("sonnet", [{ value: "sonnet", name: "Sonnet" }]),
 ]
 const CODEX_MODES = {
   current_mode_id: "auto",
   available_modes: [{ id: "auto", name: "Auto" }],
 }
-const CODEX_CONFIG = [
-  {
+const CODEX_MODELS = [
+  { value: "gpt-5.5", name: "GPT-5.5" },
+  { value: "gpt-5.4", name: "GPT-5.4" },
+]
+const CODEX_CONFIG = [modelOption("gpt-5.5", CODEX_MODELS)]
+
+function modelOption(
+  current: string,
+  options: { value: string; name: string }[]
+): SessionConfigOptionInfo {
+  return {
     id: "model",
     name: "Model",
-    type: "select",
-    current_value: "gpt-5.5",
-    options: [
-      { value: "gpt-5.5", name: "GPT-5.5" },
-      { value: "gpt-5.4", name: "GPT-5.4" },
-    ],
-  },
-]
+    category: "model",
+    kind: { type: "select", current_value: current, options, groups: [] },
+  }
+}
+
+/** As a device that has used Codex remembers it. */
+function rememberCodex() {
+  rememberAgentOptions(
+    "codex",
+    "codex",
+    { modes: CODEX_MODES.available_modes, options: CODEX_CONFIG },
+    {
+      folder: "/tmp/proj",
+      values: { mode: "auto", options: { model: "gpt-5.5" } },
+    }
+  )
+}
 
 function agent(
   agentType: string,
@@ -171,6 +270,7 @@ function connection(agentType: string, status: string) {
     connectionId: `${agentType}-conn`,
     agentType,
     status,
+    selectorsReady: status !== "connecting",
     sessionId: `${agentType}-session`,
     modes: agentType === "claude_code" ? CLAUDE_MODES : null,
     configOptions: agentType === "claude_code" ? CLAUDE_CONFIG : null,
@@ -189,8 +289,8 @@ function agentPicker() {
   return shell.props?.agentPicker as ComposerAgentPicker | undefined
 }
 
-function renderDraftCard(onAgentTypeChange = vi.fn()) {
-  return render(
+function draftCard(onAgentTypeChange = vi.fn()) {
+  return (
     <CanvasConversationSurface
       contextKey="canvas-draft-1"
       conversationId={null}
@@ -202,20 +302,38 @@ function renderDraftCard(onAgentTypeChange = vi.fn()) {
   )
 }
 
+function renderDraftCard(onAgentTypeChange = vi.fn()) {
+  return render(draftCard(onAgentTypeChange))
+}
+
 const draft: PromptDraft = {
   blocks: [{ type: "text", text: "hello" }],
   displayText: "hello",
 }
 
+beforeEach(() => {
+  readiness.blocked = false
+  readiness.agentMissing = false
+  needed.onSendHeld = undefined
+  stops.stop = null
+  resetConversationStopsForTest()
+  resetDraftSourcesForTest()
+  resetHeldPicksForTest()
+  localStorage.clear()
+  resetKnownAgentOptionsForTest()
+  resetUnsentPrompts()
+})
+
 describe("a draft card whose connection still belongs to the previous agent", () => {
   beforeEach(() => {
     shell.props = null
-    cachedSelectors.clear()
     registry.agents = [agent("claude_code", "1.0.0"), agent("codex", "2.0.0")]
     lifecycle.handleSend.mockReset()
     api.createConversation.mockReset()
     api.createChatConversation.mockReset()
     prefs.saveModePreference.mockReset()
+    prefs.saveConfigPreference.mockReset()
+    lifecycle.handleSetConfigOption.mockClear()
   })
   afterEach(() => cleanup())
 
@@ -271,30 +389,64 @@ describe("a draft card whose connection still belongs to the previous agent", ()
 
   it("presents the switch as still connecting, with the picked agent's chips", () => {
     // Codex is installed, so its connect is on its way and will replace this.
-    cachedSelectors.set("codex", {
-      modes: CODEX_MODES,
-      configOptions: CODEX_CONFIG,
-    })
+    rememberCodex()
     lifecycle.conn = connection("claude_code", "connected")
     renderDraftCard()
 
     expect(shell.props?.status).toBe("connecting")
     expect(shell.props?.modes).toEqual(CODEX_MODES.available_modes)
-    // Codex's own list, not Claude's. An edit to it is kept off Claude's
-    // connection by the lifecycle hook (use-connection-lifecycle.agent-switch).
-    expect(shell.props?.configOptions).toEqual(CODEX_CONFIG)
-    // A draft's pick goes through and becomes the new-conversation default.
-    const onConfig = shell.props?.onConfigOptionChange as
-      | ((configId: string, valueId: string) => void)
-      | undefined
-    onConfig?.("model", "gpt-5")
-    expect(lifecycle.handleSetConfigOption).toHaveBeenCalledWith(
-      "model",
-      "gpt-5",
-      { saveAsDefault: true }
-    )
     expect(shell.props?.selectedModeId).toBe("auto")
     expect(shell.props?.availableCommands).toEqual([])
+    // Codex's own list, not Claude's, and nothing to wait for.
+    expect(shell.props?.configOptions).toEqual(CODEX_CONFIG)
+    expect(shell.props?.configOptionsLoading).toBe(false)
+
+    // A pick shows at once and becomes the new-conversation default; Claude's
+    // connection never hears of it.
+    const onConfig = shell.props?.onConfigOptionChange as (
+      configId: string,
+      valueId: string
+    ) => void
+    act(() => onConfig("model", "gpt-5.4"))
+    expect(shell.props?.configOptions).toEqual([
+      modelOption("gpt-5.4", CODEX_MODELS),
+    ])
+    expect(prefs.saveConfigPreference).toHaveBeenCalledWith(
+      "codex",
+      "model",
+      "gpt-5.4"
+    )
+    expect(lifecycle.handleSetConfigOption).not.toHaveBeenCalled()
+  })
+
+  it("sets what was picked meanwhile before it takes a message", async () => {
+    rememberCodex()
+    lifecycle.conn = connection("codex", "connecting")
+    const card = render(draftCard())
+    await act(async () => {})
+    const onConfig = shell.props?.onConfigOptionChange as (
+      configId: string,
+      valueId: string
+    ) => void
+    act(() => onConfig("model", "gpt-5.4"))
+
+    lifecycle.conn = {
+      ...connection("codex", "connected"),
+      configOptions: CODEX_CONFIG,
+    }
+    let taken: (value: boolean) => void = () => {}
+    lifecycle.handleSetConfigOption.mockImplementationOnce(
+      () => new Promise((resolve) => (taken = resolve))
+    )
+    act(() => card.rerender(draftCard()))
+    expect(lifecycle.handleSetConfigOption).toHaveBeenCalledExactlyOnceWith(
+      "model",
+      "gpt-5.4"
+    )
+    expect(shell.props?.selectorsLoading).toBe(true)
+
+    await act(async () => taken(true))
+    expect(shell.props?.selectorsLoading).toBe(false)
   })
 
   it("reads as disconnected when the picked agent is not installed", () => {
@@ -341,8 +493,208 @@ describe("a draft card whose connection still belongs to the previous agent", ()
       onSend(draft)
     })
 
-    expect(api.createConversation).toHaveBeenCalledWith(7, "codex", "hello")
+    expect(api.createConversation).toHaveBeenCalledWith(
+      7,
+      "codex",
+      "hello",
+      undefined
+    )
     expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("a draft card on a picked source", () => {
+  beforeEach(() => {
+    shell.props = null
+    registry.agents = [agent("codex", "2.0.0")]
+    lifecycle.handleSend.mockReset()
+    api.createConversation.mockReset().mockResolvedValue(42)
+    api.createChatConversation
+      .mockReset()
+      .mockResolvedValue({ conversationId: 42, folderId: 9 })
+    api.createChatDir.mockReset().mockResolvedValue({ path: "/tmp/chat" })
+    resetConversationRuntimeStore()
+    setDraftSource("canvas-draft-1", "codex@work")
+    lifecycle.conn = {
+      ...connection("codex", "connected"),
+      agentInstance: "codex@work",
+    }
+  })
+  afterEach(() => cleanup())
+
+  async function send() {
+    const onSend = shell.props?.onSend as (draft: PromptDraft) => void
+    await act(async () => {
+      onSend(draft)
+    })
+  }
+
+  it("names it on the row its first message creates", async () => {
+    renderDraftCard()
+    await send()
+    expect(api.createConversation).toHaveBeenCalledWith(
+      7,
+      "codex",
+      "hello",
+      "codex@work"
+    )
+  })
+
+  it("hands it to a host that creates the row itself", async () => {
+    const createDraftConversation = vi
+      .fn()
+      .mockResolvedValue({ conversationId: 42, folderId: 7 })
+    render(
+      <CanvasConversationSurface
+        contextKey="canvas-draft-1"
+        conversationId={null}
+        agentType="codex"
+        draftTarget={{ kind: "folder", folderId: 7, workingDir: "/tmp/proj" }}
+        createDraftConversation={createDraftConversation}
+        isActive
+      />
+    )
+    await send()
+    expect(createDraftConversation).toHaveBeenCalledWith(
+      "codex",
+      "hello",
+      "codex@work"
+    )
+    expect(api.createConversation).not.toHaveBeenCalled()
+  })
+
+  it("names it on a chat's row too", async () => {
+    render(
+      <CanvasConversationSurface
+        contextKey="canvas-draft-1"
+        conversationId={null}
+        agentType="codex"
+        draftTarget={{ kind: "chat" }}
+        isActive
+      />
+    )
+    await act(async () => {})
+    await send()
+    expect(api.createChatConversation).toHaveBeenCalledTimes(1)
+    expect(api.createChatConversation.mock.calls[0]?.[3]).toBe("codex@work")
+  })
+
+  it("waits for a connection on that source before it sends", async () => {
+    // Still the other one's, until the switch completes.
+    lifecycle.conn = connection("codex", "connected")
+    renderDraftCard()
+    expect(shell.props?.status).toBe("connecting")
+    await send()
+    expect(api.createConversation).not.toHaveBeenCalled()
+    expect(lifecycle.handleSend).not.toHaveBeenCalled()
+  })
+
+  it("holds the message when that source is turned off meanwhile", async () => {
+    renderDraftCard()
+    await act(async () => {})
+    expect(shell.props?.status).toBe("connected")
+
+    sources.codexWork = "off"
+    try {
+      await act(() => refreshSources())
+      // Still its source, though the connection up is on it.
+      expect(agentPicker()?.source?.value).toBe("codex@work")
+      expect(shell.props?.status).toBe("disconnected")
+      expect(lifecycle.options?.isActive).toBe(false)
+      await send()
+      expect(api.createConversation).not.toHaveBeenCalled()
+      expect(lifecycle.handleSend).not.toHaveBeenCalled()
+    } finally {
+      sources.codexWork = "on"
+      await act(() => refreshSources())
+    }
+    expect(shell.props?.status).toBe("connected")
+    expect(lifecycle.options?.isActive).toBe(true)
+  })
+
+  it("reads as disconnected when that source can't start", () => {
+    readiness.blocked = true
+    lifecycle.conn = connection("codex", "connected")
+    renderDraftCard()
+    expect(shell.props?.status).toBe("disconnected")
+  })
+})
+
+describe("a card with nothing to run on, or stopped", () => {
+  beforeEach(() => {
+    shell.props = null
+    transcript.props = null
+    registry.agents = [agent("codex", "2.0.0")]
+    lifecycle.conn = connection("codex", "connected")
+    lifecycle.handleSend.mockReset()
+    resetConversationRuntimeStore()
+  })
+  afterEach(() => cleanup())
+
+  async function renderPinned() {
+    render(
+      <CanvasConversationSurface
+        contextKey="canvas-node-1"
+        conversationId={5}
+        agentType="codex"
+        isActive
+      />
+    )
+    await act(async () => {})
+  }
+
+  function stopped(phase: ConversationStop["phase"]): ConversationStop {
+    return {
+      conversation_id: 5,
+      attempt_id: "a1",
+      instance: "codex",
+      reason: "usage_limit",
+      phase,
+    }
+  }
+
+  it("lets the composer ask for what is missing", async () => {
+    needed.onSendHeld = vi.fn()
+    renderDraftCard()
+    expect(shell.props?.onSendHeld).toBe(needed.onSendHeld)
+    expect(needed.options?.enabled).toBe(true)
+  })
+
+  it("leaves that alone while the agent itself has to be set up", async () => {
+    readiness.agentMissing = true
+    renderDraftCard()
+    expect(needed.options?.enabled).toBe(false)
+  })
+
+  it.each(["asking", "waiting"] as const)(
+    "sends at once while a stop is %s, though its turn is held open",
+    async (phase) => {
+      stops.stop = stopped(phase)
+      lifecycle.conn = connection("codex", "prompting")
+      await renderPinned()
+      expect(shell.props?.status).toBe("connected")
+      expect(transcript.props?.stopped).toBe(true)
+
+      await act(async () => {
+        ;(shell.props?.onSend as (draft: PromptDraft) => void)(draft)
+      })
+      expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it("reads as answering again once the stop is being acted on", async () => {
+    stops.stop = stopped("taken")
+    lifecycle.conn = connection("codex", "prompting")
+    await renderPinned()
+    expect(shell.props?.status).toBe("prompting")
+    expect(transcript.props?.stopped).toBe(true)
+  })
+
+  it("is an ordinary card otherwise", async () => {
+    lifecycle.conn = connection("codex", "prompting")
+    await renderPinned()
+    expect(shell.props?.status).toBe("prompting")
+    expect(transcript.props?.stopped).toBe(false)
   })
 })
 
@@ -409,7 +761,7 @@ describe("a send the running turn turns away", () => {
 
     // Out of the transcript, since it was never delivered, without leaving the
     // session pinned to a persist that will never come...
-    expect(getTimelineTurns(5)).toHaveLength(0)
+    expect(timelineOf(5)).toHaveLength(0)
     expect(
       useConversationRuntimeStore.getState().byConversationId.get(5)?.syncState
     ).toBe("idle")
@@ -461,14 +813,175 @@ describe("a send the running turn turns away", () => {
     expect(shell.props?.injectContent).toEqual({ handBack: draft.blocks })
   })
 
-  it("leaves any other failed send to the error already raised for it", async () => {
+  /** Holds the backend's answer back: the function gives it, a refusal for
+   *  what the conversation runs on. */
+  function sendWaits() {
+    let answer: () => void = () => {}
+    lifecycle.handleSend.mockImplementation(
+      (_draft: PromptDraft, _modeId: unknown, opts: SendOpts) => {
+        answer = () =>
+          opts.onSendFailed?.({
+            code: "source_gone",
+            message: "choose another one",
+            params: { instance: "codex", because: "turned_off" },
+          })
+      }
+    )
+    return () => act(() => answer())
+  }
+
+  it("hands a message back that is refused for what it runs on", async () => {
+    const refuse = sendWaits()
+    api.createConversation.mockResolvedValue(42)
+    renderDraftCard()
+    await send(draft)
+
+    refuse()
+    expect(shell.props?.injectContent).toEqual({ handBack: draft.blocks })
+    expect(selectUnsent(useUnsentPromptsStore.getState(), 42)).toEqual([])
+  })
+
+  it("lists it where the new conversation's card took this one's place", async () => {
+    const refuse = sendWaits()
+    api.createConversation.mockResolvedValue(42)
+    const card = renderDraftCard()
+    await send(draft)
+    card.unmount()
+
+    refuse()
+    expect(selectUnsent(useUnsentPromptsStore.getState(), 42)).toEqual([
+      expect.objectContaining({ draft, delivery: "not_sent" }),
+    ])
+  })
+
+  it("keeps any other failed message over the composer, not in it", async () => {
     sendEndsIn("error")
     renderPinnedCard()
 
     await send(draft)
 
-    expect(getTimelineTurns(5)).toHaveLength(0)
+    expect(timelineOf(5)).toHaveLength(0)
     expect(shell.props?.injectContent).toBeNull()
     expect(notify).not.toHaveBeenCalled()
+    expect(selectUnsent(useUnsentPromptsStore.getState(), 5)).toEqual([
+      expect.objectContaining({
+        draft,
+        delivery: "not_sent",
+        reason: "payload too large",
+      }),
+    ])
+    // Its own notice says so: no toast on top.
+    expect(lifecycle.handleSend.mock.calls[0]?.[2]).toMatchObject({
+      showsSendFailure: true,
+    })
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("going on with a turn that Codeg's closing cut off", () => {
+  type SendOpts = {
+    continuesCutOff?: boolean
+    onAlreadyContinued?: () => void
+    onTurnInProgress?: () => void
+  }
+  const refreshConversations = vi.fn(async () => {})
+  const refetchDetail = vi.spyOn(
+    useConversationRuntimeStore.getState().actions,
+    "refetchDetail"
+  )
+
+  beforeEach(() => {
+    shell.props = null
+    transcript.props = null
+    registry.agents = [agent("codex", "2.0.0")]
+    lifecycle.conn = {
+      ...connection("codex", "connected"),
+      connectedWorkingDir: "/tmp/proj",
+    }
+    lifecycle.handleSend.mockReset()
+    vi.mocked(notify).mockReset()
+    refreshConversations.mockClear()
+    refetchDetail.mockReset()
+    refetchDetail.mockResolvedValue()
+    resetConversationRuntimeStore()
+    resetAppWorkspaceStore()
+    useAppWorkspaceStore.setState({
+      conversations: [
+        {
+          id: 5,
+          folder_id: 7,
+          agent_type: "codex",
+          kind: "regular",
+          cut_off_at: "2026-12-20T00:00:00Z",
+        } as unknown as DbConversationSummary,
+      ],
+      allFolders: [{ id: 7, path: "/tmp/proj" } as unknown as FolderDetail],
+      refreshConversations,
+    })
+  })
+  afterEach(() => {
+    cleanup()
+    resetAppWorkspaceStore()
+  })
+
+  function renderCutOffCard() {
+    render(
+      <CanvasConversationSurface
+        contextKey="canvas-node-1"
+        conversationId={5}
+        agentType="codex"
+        isActive
+      />
+    )
+    return transcript.props?.onContinueCutOff as () => void
+  }
+
+  it("continue_twice_sends_once: the second is taken away without an error", async () => {
+    lifecycle.handleSend
+      .mockImplementationOnce(() => {})
+      .mockImplementationOnce(
+        (_draft: PromptDraft, _modeId: unknown, opts: SendOpts) =>
+          opts.onAlreadyContinued?.()
+      )
+    const onContinue = renderCutOffCard()
+    await act(async () => {
+      onContinue()
+      onContinue()
+    })
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(2)
+    for (const call of lifecycle.handleSend.mock.calls) {
+      expect(call[2]).toMatchObject({
+        conversationId: 5,
+        continuesCutOff: true,
+      })
+    }
+    // The first one's message stays; the second leaves nothing behind but a
+    // fresh look at the conversation.
+    expect(timelineOf(5)).toHaveLength(1)
+    expect(notify).not.toHaveBeenCalled()
+    expect(shell.props?.injectContent).toBeNull()
+    expect(selectUnsent(useUnsentPromptsStore.getState(), 5)).toEqual([])
+    expect(refreshConversations).toHaveBeenCalledTimes(1)
+    expect(refetchDetail).toHaveBeenCalledExactlyOnceWith(5)
+  })
+
+  it("drops one that finds a turn running, rather than handing it back", async () => {
+    lifecycle.handleSend.mockImplementation(
+      (_draft: PromptDraft, _modeId: unknown, opts: SendOpts) =>
+        opts.onTurnInProgress?.()
+    )
+    const onContinue = renderCutOffCard()
+    await act(async () => onContinue())
+    expect(timelineOf(5)).toHaveLength(0)
+    expect(shell.props?.injectContent).toBeNull()
+    expect(notify).not.toHaveBeenCalled()
+  })
+
+  it("leaves an ordinary message ordinary", async () => {
+    renderCutOffCard()
+    const onSend = shell.props?.onSend as (draft: PromptDraft) => void
+    await act(async () => onSend(draft))
+    const opts = lifecycle.handleSend.mock.calls[0]?.[2] as SendOpts
+    expect(opts.continuesCutOff).toBeUndefined()
   })
 })

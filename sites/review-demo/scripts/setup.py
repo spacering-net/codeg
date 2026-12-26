@@ -2,6 +2,8 @@
 the built-in agents and voice input switched off, the sample project and its conversations.
 
     CODEG_DEMO_URL=https://… CODEG_DEMO_TOKEN=… python3 -I setup.py [en|zh]
+
+Needs a Codeg newer than 0.60.0 (`conversation_transcript_snapshot`).
 """
 import os
 import sys
@@ -35,9 +37,8 @@ api.call("acp_save_custom_agent", {"params": {
 agents = api.call("acp_list_agents")
 for a in agents:
     if not a["agent_type"].startswith("custom:"):
-        api.call("acp_update_agent_preferences", {
+        api.call("acp_update_agent_env", {
             "agentType": a["agent_type"], "enabled": False, "env": {},
-            "configJson": None, "codexAuthJson": None, "codexConfigToml": None,
         })
 api.call("acp_reorder_agents", {"agentTypes": ["custom:codeg-demo"] + [
     a["agent_type"] for a in agents if not a["agent_type"].startswith("custom:")]})
@@ -50,6 +51,18 @@ folder = api.call("open_folder", {"path": PATH})
 fid = folder["id"]
 
 
+def finished(conn):
+    """Whether the turn is over; what it asks on the way is allowed."""
+    now = api.call("conversation_transcript_snapshot", {"connectionId": conn})
+    for request in now.get("open_requests", []):
+        api.call("conversation_request_respond", {
+            "connectionId": conn, "requestId": request["request_id"],
+            "answer": {"type": "option", "option_id": "allow"},
+        })
+    turns = now.get("turns", [])
+    return bool(turns) and "stop_reason" in turns[-1]
+
+
 def conversation(text):
     conn = api.call("acp_connect", {"agentType": "custom:codeg-demo", "workingDir": PATH})
     for _ in range(60):
@@ -57,16 +70,12 @@ def conversation(text):
             break
         time.sleep(1)
     api.call("acp_prompt", {"connectionId": conn, "blocks": [{"type": "text", "text": text}], "folderId": fid})
-    idle = 0
     for _ in range(120):
         time.sleep(1)
-        snap = api.call("acp_get_session_snapshot", {"connectionId": conn})
-        pend = snap.get("pending_permission")
-        if pend:
-            api.call("acp_respond_permission", {"connectionId": conn, "requestId": pend.get("request_id") or pend.get("requestId"), "optionId": "allow"})
-        idle = idle + 1 if snap.get("status") == "connected" and not snap.get("live_message") else 0
-        if idle >= 3:
+        if finished(conn):
             break
+    else:
+        raise SystemExit(f"{text!r} did not finish")
     api.call("acp_disconnect", {"connectionId": conn})
     print("done:", text)
     time.sleep(2)

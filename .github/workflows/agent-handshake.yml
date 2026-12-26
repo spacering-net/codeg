@@ -1,0 +1,54 @@
+name: Agent schema diff
+
+# Every six hours: compares the protocol surfaces of the newest Codex, Claude
+# Agent SDK, Pi, ACP SDK and DeepSeek DSH releases with the baselines in
+# scripts/agent-schema-diff/baselines.json, and checks Codeg's Codex `-c` keys
+# and Pi quota patterns (agent catalog) against upstream (DESIGN §8.8). It only
+# downloads and reads files; no agent is installed or run. A red run means a
+# surface changed or a source could not be checked: read the job summary, act
+# on it, then bump the baseline. See scripts/agent-schema-diff/README.md.
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-handshake
+  cancel-in-progress: true
+
+jobs:
+  schema-diff:
+    name: Diff agent protocol surfaces
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Self-test the schema diff
+        shell: bash
+        run: python3 -I scripts/agent-schema-diff/check.py --self-test
+
+      - name: Diff
+        shell: bash
+        env:
+          # The workflow's own read-only token, only for the GitHub API's
+          # release list (unauthenticated calls share a small per-IP quota).
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/agent-schema-diff/check.py --out "$RUNNER_TEMP/agent-schema-diff"
+
+      - name: Upload the report and diffs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-schema-diff
+          path: ${{ runner.temp }}/agent-schema-diff
+          if-no-files-found: ignore

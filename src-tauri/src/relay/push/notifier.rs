@@ -9,7 +9,9 @@
 //! (`turn_complete`, or `error` when the adapter reported a terminal
 //! failure during it), a permission request or plan approval, a question,
 //! and an error that broke the session. Questions and plan approvals the
-//! dispatching assistant answers for the owner wait until it forwards them.
+//! dispatching assistant answers for the owner wait until it forwards them. A
+//! conversation whose source stopped working and that asks what to go on with
+//! (`sources::stops`) is a question too.
 //! A turn's end or error is pushed only for a conversation the person
 //! drives; one of Codeg's own engines (a loop, the personal assistant, a
 //! check, a delegated sub-session, a scheduled automation's run, a board
@@ -27,9 +29,11 @@ use tokio::sync::broadcast::Receiver;
 
 use super::sender::{self, PushOptions, RetryPolicy};
 use super::ways::{OpenWays, PushEnv, Snapshot, SubKey, Subscription};
-use super::{build_payload, subject, PushKind};
+use super::{build_payload, subject, About, PushKind, Stopped};
 use crate::acp::types::{AcpEvent, AskDelegate, ConnectionStatus, EventEnvelope, PlanPermission};
 use crate::db::entities::conversation;
+use crate::db::service::agent_instance_service;
+use crate::db::service::conversation_stop_service::{self, StopState};
 use crate::models::agent::AgentType;
 
 /// One push per subscription, kind and conversation in this window.
@@ -56,38 +60,67 @@ const QUIET_ERROR_CODES: &[&str] = &[
     "compaction_failed",
 ];
 
-/// Runs until the bus closes or the runtime is gone.
+/// Runs until the bus closes or the runtime is gone. `asks`: the conversations
+/// that stop and begin to ask (`stops::asks`).
 pub(super) async fn run(
     env: PushEnv,
     db: DatabaseConnection,
     mut events: Receiver<Arc<EventEnvelope>>,
+    mut asks: Receiver<i32>,
 ) {
     let mut tracker = Tracker::default();
     let mut throttle = Throttle::default();
     loop {
         let next = throttle.next_due();
-        let received = tokio::select! {
-            received = events.recv() => Some(received),
-            () = until(next) => None,
+        let trigger = tokio::select! {
+            received = events.recv() => match received {
+                Ok(envelope) => tracker.observe(&envelope),
+                // Missed some; a missed link is looked up live below.
+                Err(RecvError::Lagged(_)) => None,
+                Err(RecvError::Closed) => return,
+            },
+            Ok(id) = asks.recv() => stopped(&db, id).await,
+            () = until(next) => {
+                release(&env, &db, &mut throttle).await;
+                None
+            }
         };
         if !env.ways.alive() {
             return;
         }
-        let envelope = match received {
-            Some(Ok(envelope)) => envelope,
-            // Missed some; a missed link is looked up live below.
-            Some(Err(RecvError::Lagged(_))) => continue,
-            Some(Err(RecvError::Closed)) => return,
-            None => {
-                release(&env, &db, &mut throttle).await;
-                continue;
-            }
-        };
-        let Some(trigger) = tracker.observe(&envelope) else {
-            continue;
-        };
-        dispatch(&env, &db, &mut tracker, &mut throttle, trigger).await;
+        if let Some(trigger) = trigger {
+            dispatch(&env, &db, &mut tracker, &mut throttle, trigger).await;
+        }
     }
+}
+
+/// The push for a conversation that stopped, unless it is answered already.
+async fn stopped(db: &DatabaseConnection, conversation_id: i32) -> Option<Trigger> {
+    let row = conversation_stop_service::get(db, conversation_id)
+        .await
+        .inspect_err(|error| tracing::warn!("[relay] push: a stop not read: {error}"))
+        .ok()??;
+    if row.state != StopState::Asking {
+        return None;
+    }
+    let source = match conversation_stop_service::instance_of(&row) {
+        Some(id) => agent_instance_service::get(db, &id).await.ok().flatten(),
+        None => None,
+    };
+    // Only a name: never the account's address, the endpoint or a key.
+    let names = source.into_iter().flat_map(|source| {
+        let provider = source.provider.map(|provider| provider.name);
+        [Some(source.name), provider, source.native_provider]
+    });
+    Some(Trigger {
+        connection_id: String::new(),
+        kind: PushKind::QuestionRequest,
+        conversation_id: Some(conversation_id),
+        stopped: Some(Stopped {
+            reason: conversation_stop_service::reason_of(&row),
+            source: names.flatten().find(|name| !name.trim().is_empty()),
+        }),
+    })
 }
 
 /// Resolves at `deadline`; never without one.
@@ -167,8 +200,11 @@ async fn dispatch(
     } else {
         String::new()
     };
-    let title = row.as_ref().and_then(|row| row.title.clone());
-    let agent = row.as_ref().map(|row| agent_name(&row.agent_type));
+    let about = About {
+        title: row.as_ref().and_then(|row| row.title.clone()),
+        agent: row.as_ref().map(|row| agent_name(&row.agent_type)),
+        stopped: trigger.stopped,
+    };
     let now = Instant::now();
     let at = chrono::Utc::now().timestamp();
 
@@ -180,8 +216,7 @@ async fn dispatch(
             subject: vapid_subject.clone(),
             kind,
             conversation_id,
-            title: title.clone(),
-            agent: agent.clone(),
+            about: about.clone(),
             at,
             release_tries: 0,
         };
@@ -256,8 +291,7 @@ fn spawn_send(env: &PushEnv, db: &DatabaseConnection, push: Push) {
         push.host_id.as_deref(),
         push.kind,
         Some(push.conversation_id),
-        push.title.as_deref(),
-        push.agent.as_deref(),
+        &push.about,
         push.subscription.hide_content(),
         push.at,
     );
@@ -288,8 +322,7 @@ struct Push {
     subject: String,
     kind: PushKind,
     conversation_id: i32,
-    title: Option<String>,
-    agent: Option<String>,
+    about: About,
     /// When the event came, Unix seconds.
     at: i64,
     /// How often its release found the subscriptions unreadable.
@@ -350,6 +383,8 @@ pub(super) struct Trigger {
     pub connection_id: String,
     pub kind: PushKind,
     pub conversation_id: Option<i32>,
+    /// What it asks about, for a conversation that stopped.
+    pub stopped: Option<Stopped>,
 }
 
 #[derive(Debug, Default)]
@@ -392,6 +427,7 @@ impl Tracker {
             connection_id: id.to_string(),
             kind,
             conversation_id: self.connections.get(id).and_then(|c| c.conversation_id),
+            stopped: None,
         })
     }
 }
@@ -763,6 +799,7 @@ mod tests {
                 connection_id: "c".into(),
                 kind: PushKind::TurnComplete,
                 conversation_id: None,
+                stopped: None,
             })
         );
         assert_eq!(tracker.observe(&envelope("c", linked(41))), None);
@@ -783,6 +820,83 @@ mod tests {
             json!({"type": "status_changed", "status": "disconnected"}),
         ));
         assert!(!tracker.connections.contains_key("c"));
+    }
+
+    /// A connection a native driver hosts is told as one on ACP: a request
+    /// once, and each turn once, by how it ended.
+    #[tokio::test]
+    async fn a_hosted_connection_pushes_its_requests_and_each_turn_once() {
+        use codeg_protocol::agent::{
+            CancelCause, Failure, FailureClass, Request, RequestId, StopReason,
+        };
+
+        use crate::acp::manager::ConnectionManager;
+        use crate::acp::prompt_admission::PromptSource;
+        use crate::acp::types::PromptInputBlock;
+        use crate::driver::fake::FakeStep;
+        use crate::driver::shell::on_fake::HostedOnFake;
+        use crate::web::event_bridge::EventEmitter;
+
+        let manager = ConnectionManager::new();
+        let commands = manager
+            .insert_test_connection_live("hosted", AgentType::Codex, None, EventEmitter::Noop)
+            .await;
+        let state = manager.get_state("hosted").await.expect("it is live");
+        let hosted = HostedOnFake::start(commands, state, EventEmitter::Noop).await;
+        let send = |text: &str| {
+            let text = text.to_string();
+            manager.send_prompt(
+                "hosted",
+                vec![PromptInputBlock::Text { text }],
+                PromptSource::user(),
+            )
+        };
+
+        send("first").await.expect("admitted");
+        hosted.turn().await;
+        let card: Request = serde_json::from_value(json!({
+            "request_id": "req-1", "response_route": "live", "type": "approval",
+            "subject": "tool", "title": "Run `ls`?",
+            "options": [{"option_id": "allow", "label": "Allow"}],
+        }))
+        .unwrap();
+        let withdraws = async {
+            while hosted.driver.waiting_requests().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let id = RequestId::new("req-1");
+            let step = FakeStep::Withdraw(id, CancelCause::AgentWithdrew);
+            hosted.driver.play(vec![step]).await;
+        };
+        tokio::join!(
+            hosted.driver.play(vec![FakeStep::OpenRequest(card)]),
+            withdraws
+        );
+        hosted.finish_turn("Done.", StopReason::EndTurn, None).await;
+        // The state is ready for the next prompt once the end is told.
+        hosted.told().await;
+        send("second").await.expect("admitted");
+        let failure = Failure::new(FailureClass::Request, "the model is gone");
+        hosted
+            .finish_turn("", StopReason::Error, Some(failure))
+            .await;
+
+        let mut tracker = Tracker::default();
+        let kinds: Vec<PushKind> = hosted
+            .told()
+            .await
+            .iter()
+            .filter_map(|event| tracker.observe(event))
+            .map(|trigger| trigger.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                PushKind::PermissionRequest,
+                PushKind::TurnComplete,
+                PushKind::Error
+            ]
+        );
     }
 
     fn at(t0: Instant, ms: u64) -> Instant {
@@ -942,6 +1056,7 @@ mod tests {
             trigger: Set("schedule".into()),
             scheduled_for: Set(Some(now)),
             started_at: Set(Some(now)),
+            waits_until: Set(None),
             ended_at: Set(Some(now)),
             conversation_id: Set(Some(scheduled)),
             connection_id: Set(None),
@@ -978,6 +1093,54 @@ mod tests {
         assert!(codeg_driven(conn, scheduled).await.unwrap());
         assert!(codeg_driven(conn, tasked).await.unwrap());
         assert!(!codeg_driven(conn, 9_999).await.unwrap());
+    }
+
+    /// A stop is pushed while it asks, by the name of what it stopped on and
+    /// nothing else that tells who signs in there.
+    #[tokio::test]
+    async fn a_stop_that_asks_is_a_question_about_its_source() {
+        use codeg_acp::sources::testing;
+        use codeg_protocol::agent::{AgentInstanceId, OutReason};
+
+        use crate::db::service::conversation_stop_service::NewStop;
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/push-stops").await;
+        let id = seed_conversation(&db, folder, AgentType::Codex).await;
+        let work = testing::add(&db, AgentType::Codex, "work").await;
+        let own = testing::own(&db, AgentType::Codex).await;
+        let stop = |instance: &AgentInstanceId, state| NewStop {
+            conversation_id: id,
+            attempt_id: "turn/1".to_owned(),
+            instance: instance.clone(),
+            reason: OutReason::KeyRefused,
+            until: None,
+            state,
+            failure: None,
+            input: None,
+            evidence: None,
+            owner: None,
+            unattended: false,
+        };
+        let conn = &db.conn;
+        assert_eq!(stopped(conn, id).await, None);
+        for (instance, source) in [(&work, Some("work")), (&own, None)] {
+            let asks = stop(instance, StopState::Asking);
+            conversation_stop_service::put(conn, asks).await.unwrap();
+            let trigger = stopped(conn, id).await.expect("it asks");
+            assert_eq!(trigger.kind, PushKind::QuestionRequest);
+            assert_eq!(trigger.conversation_id, Some(id));
+            let expected = Stopped {
+                reason: OutReason::KeyRefused,
+                source: source.map(str::to_owned),
+            };
+            assert_eq!(trigger.stopped, Some(expected));
+        }
+        // Answered already.
+        let taken = stop(&work, StopState::Taken);
+        conversation_stop_service::put(conn, taken).await.unwrap();
+        assert_eq!(stopped(conn, id).await, None);
     }
 
     #[test]
@@ -1170,6 +1333,7 @@ mod tests {
                     connection_id: "c".into(),
                     kind,
                     conversation_id: Some(self.conversation_id),
+                    stopped: None,
                 }
             }
 
@@ -1288,8 +1452,7 @@ mod tests {
                 subject: String::new(),
                 kind: PushKind::TurnComplete,
                 conversation_id: world.conversation_id,
-                title: None,
-                agent: None,
+                about: About::default(),
                 at: 1,
                 release_tries: 0,
             }

@@ -17,16 +17,15 @@
  * parent_tool_use_id stored on the child's DB row (Phase 7).
  *
  * On the child's blocking prompts: attaching the child (below) is what makes
- * them visible at all. The permission store stays per-connection — a child's
- * `permission_request` is never re-keyed onto the parent's row — but
- * because the child IS a connection in the store, `useDelegationCardModel`
- * reads its pending prompts directly and badges the delegation row
- * "waiting", and both `SubAgentSessionDialog` and the `get_delegation_status`
- * row (`useDelegationTaskLive`, found by task id) answer through the child's
- * own connection id. Surfaces OUTSIDE this transcript (the pet badge/panel,
- * the work-task row, the parent LLM's view of `get_delegation_status`) are
- * handled in the backend, not here — see `pet_list_active_sessions_core` and
- * the broker's `blocked_on` (#447).
+ * them visible at all. Open requests stay per connection — a child's is never
+ * re-keyed onto the parent's row — but because the child IS a connection in the
+ * store, `useDelegationCardModel` reads its pending prompts directly and badges
+ * the delegation row "waiting", and both `SubAgentSessionDialog` and the
+ * `get_delegation_status` row (`useDelegationTaskLive`, found by task id)
+ * answer through the child's own connection id. Surfaces OUTSIDE this
+ * transcript (the pet badge/panel, the work-task row, the parent LLM's view of
+ * `get_delegation_status`) are handled in the backend, not here — see
+ * `pet_list_active_sessions_core` and the broker's `blocked_on` (#447).
  */
 
 import {
@@ -134,7 +133,8 @@ export function useOptionalDelegation(): DelegationContextValue | null {
 const CHILD_DETACH_GRACE_MS = 2_000
 
 export function DelegationProvider({ children }: { children: ReactNode }) {
-  const { attachDelegationChild, detachDelegationChild } = useAcpActions()
+  const { attachDelegationChild, detachDelegationChild, bindTranscriptView } =
+    useAcpActions()
   const [byToolUseId, setByToolUseId] = useState<
     Map<string, DelegationBinding>
   >(() => new Map())
@@ -151,6 +151,37 @@ export function DelegationProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     detachRef.current = detachDelegationChild
   }, [detachDelegationChild])
+  const bindRef = useRef(bindTranscriptView)
+  useEffect(() => {
+    bindRef.current = bindTranscriptView
+  }, [bindTranscriptView])
+
+  // Each running child's transcript binding, by parent_tool_use_id: its
+  // conversation shows the child's transcript — snapshot and open requests —
+  // whether or not any view of it is mounted, so the delegation rows can
+  // offer what it is parked on. Released when the child is detached.
+  const transcriptBindingsRef = useRef(new Map<string, () => void>())
+  const bindChildTranscript = useCallback(
+    (
+      parentToolUseId: string,
+      childConnectionId: string,
+      childConversationId: number
+    ) => {
+      const bindings = transcriptBindingsRef.current
+      bindings.get(parentToolUseId)?.()
+      // A child lives under its own connection id as its context key.
+      bindings.set(
+        parentToolUseId,
+        bindRef.current(childConnectionId, childConversationId)
+      )
+    },
+    []
+  )
+  const releaseChildTranscript = useCallback((parentToolUseId: string) => {
+    const bindings = transcriptBindingsRef.current
+    bindings.get(parentToolUseId)?.()
+    bindings.delete(parentToolUseId)
+  }, [])
 
   // Pending detach timers — one per parent_tool_use_id. Started on
   // `delegation_completed`, cleared if a fresh `delegation_started`
@@ -194,8 +225,15 @@ export function DelegationProvider({ children }: { children: ReactNode }) {
         // (e.g. reconnect), and an in-flight detach would tear the
         // child state down right as it returns.
         cancelDetachTimer(envelope.parent_tool_use_id)
+        // Bound before it attaches, so the snapshot its attach loads lands
+        // in its conversation.
+        bindChildTranscript(
+          envelope.parent_tool_use_id,
+          envelope.child_connection_id,
+          envelope.child_conversation_id
+        )
         // Pull the child connection into the reducer so its
-        // streaming text / tool calls / pendingPermission reach
+        // streaming text / tool calls / open requests reach
         // the parent's delegation row. A binding re-seeded from
         // the parent's snapshot names a child that is already mid-turn —
         // possibly parked on a permission it raised before this client
@@ -257,12 +295,13 @@ export function DelegationProvider({ children }: { children: ReactNode }) {
         cancelDetachTimer(parentToolUseId)
         const timer = setTimeout(() => {
           detachTimersRef.current.delete(parentToolUseId)
+          releaseChildTranscript(parentToolUseId)
           detachRef.current(childConnectionId)
         }, CHILD_DETACH_GRACE_MS)
         detachTimersRef.current.set(parentToolUseId, timer)
       }
     },
-    [cancelDetachTimer]
+    [bindChildTranscript, cancelDetachTimer, releaseChildTranscript]
   )
 
   // Single subscription via the provider's fanout. `useAcpEvent` fires for
@@ -275,9 +314,12 @@ export function DelegationProvider({ children }: { children: ReactNode }) {
   // also cleaned up by the connections context's own teardown.
   useEffect(() => {
     const timers = detachTimersRef.current
+    const bindings = transcriptBindingsRef.current
     return () => {
       for (const t of timers.values()) clearTimeout(t)
       timers.clear()
+      for (const release of bindings.values()) release()
+      bindings.clear()
     }
   }, [])
 

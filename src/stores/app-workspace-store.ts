@@ -1,5 +1,6 @@
 import { create } from "zustand"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
+import { forgetPrompts } from "@/stores/unsent-prompts-store"
 import {
   applySidebarLayout as apiApplySidebarLayout,
   createFolderGroup as apiCreateFolderGroup,
@@ -538,6 +539,7 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       // restoring a conversation that was closed BEFORE it was deleted — the
       // close-time opt-out only sees tabs that are still open.
       forgetClosedConversation(id)
+      forgetPrompts(id)
       deletedIds.add(id)
       if (deletedIds.size > DELETED_TOMBSTONE_CAP) {
         // FIFO eviction — Set preserves insertion order.

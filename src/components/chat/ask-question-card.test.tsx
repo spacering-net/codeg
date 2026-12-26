@@ -2,8 +2,9 @@ import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it, vi } from "vitest"
 
-import { AskQuestionCard } from "./ask-question-card"
+import { AskQuestionCard, QuestionRequestCard } from "./ask-question-card"
 import enMessages from "@/i18n/messages/en.json"
+import type { QuestionRequest } from "@/lib/permission-request"
 import type { PendingQuestionState, QuestionAnswer } from "@/lib/types"
 
 function renderCard(question: PendingQuestionState, onAnswer = vi.fn()) {
@@ -708,5 +709,39 @@ describe("AskQuestionCard collapse", () => {
       "Couldn't submit. Please try again."
     )
     expect(screen.getByRole("button", { name: "Submit" })).not.toBeDisabled()
+  })
+})
+
+describe("QuestionRequestCard", () => {
+  const request: QuestionRequest = {
+    request_id: "req-q",
+    response_route: "live",
+    type: "question",
+    questions: single.questions,
+  }
+
+  function renderRequest(onRespond = vi.fn()) {
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <QuestionRequestCard request={request} onRespond={onRespond} />
+      </NextIntlClientProvider>
+    )
+    return onRespond
+  }
+
+  it("answers the request with the labels chosen per question", () => {
+    const onRespond = renderRequest()
+    fireEvent.click(screen.getByRole("radio", { name: /Incremental/ }))
+    fireEvent.click(screen.getByRole("button", { name: "Submit" }))
+    expect(onRespond).toHaveBeenCalledWith({
+      type: "answers",
+      answers: [{ question_id: "qa", labels: ["Incremental"] }],
+    })
+  })
+
+  it("declines it on Skip", () => {
+    const onRespond = renderRequest()
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }))
+    expect(onRespond).toHaveBeenCalledWith({ type: "decline" })
   })
 })

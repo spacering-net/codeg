@@ -17,12 +17,12 @@ export type StepStatus =
   | "cancelled"
 
 /**
- * Claude Code's result for a call the user declined in the permission prompt,
- * and the generic "rejected/denied by user" wording other adapters use.
+ * The result text of a call the user declined in the permission prompt, for a
+ * part that carries no approval record of its own.
  */
 const REJECTED_RE =
   /^The user doesn't want to proceed with this tool use|\b(?:rejected|denied|declined) by (?:the )?user\b/i
-/** Claude Code's result for a call the user stopped mid-flight. */
+/** The result text of a call the user stopped mid-flight. */
 const INTERRUPTED_RE = /^\[Request interrupted by user/i
 /**
  * Codex's whole result for a call the user stopped mid-flight: the first form
@@ -51,6 +51,15 @@ export function toolCallStatus(
   opts?: { awaiting?: boolean }
 ): StepStatus {
   if (opts?.awaiting) return "awaiting"
+  // The transcript's own word first: a cancelled call was interrupted, and a
+  // failed one whose approval was a rejection was turned away.
+  if (part.itemStatus === "cancelled") return "cancelled"
+  if (
+    part.itemStatus === "failed" &&
+    part.approval?.intent?.action === "reject"
+  ) {
+    return "rejected"
+  }
   const errorText = part.errorText?.trim()
   if (part.state === "output-error" || errorText) {
     const text = (errorText || part.output || "").trim()

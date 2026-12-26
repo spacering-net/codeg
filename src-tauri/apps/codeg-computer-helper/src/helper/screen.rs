@@ -54,8 +54,9 @@ use codeg_protocol::computer::types::{ActEffect, PointerButton, Rect, ScrollDire
 /// How long the driver may take to capture the whole screen.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long one pointer action on the screen may take, a drag's path aside.
-const ACT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long one pointer action on the screen may take, a drag's path aside —
+/// with the driver's own waits before it, as for one in a window.
+const ACT_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// How many pictures are taken before a screen whose never-shared windows
 /// keep moving is given up on.
@@ -399,10 +400,13 @@ fn refused(windows: &[ScreenWindow]) -> Vec<(u64, [u64; 4])> {
     out
 }
 
-/// The driver's picture of the screen, as it is.
+/// The driver's picture of the screen, as it is: at the screen's own size
+/// (`max_image_dimension` 0). macOS's driver shrinks one to fit a model
+/// unless told otherwise — by its configuration already, and here too: it
+/// reads the points of an action against the picture it gave.
 async fn take_picture(driver: &DriverProc) -> Result<Picture, HelperError> {
     let result = driver
-        .call("get_desktop_state", json!({}), CAPTURE_TIMEOUT)
+        .call("get_desktop_state", picture_args(), CAPTURE_TIMEOUT)
         .await?;
     if result.is_error {
         return Err(super::ops::tool_error("get_desktop_state", &result));
@@ -435,6 +439,11 @@ async fn take_picture(driver: &DriverProc) -> Result<Picture, HelperError> {
         screen_width,
         screen_height,
     })
+}
+
+/// What [`take_picture`] asks for.
+fn picture_args() -> Value {
+    json!({ "max_image_dimension": 0 })
 }
 
 /// `picture`, every one of `windows` the rules refuse painted over, shrunk to
@@ -576,7 +585,7 @@ fn same_screen(geometry: &ScreenGeometry) -> bool {
 
 /// macOS: the main display's frame in desktop points, and its pixels to a
 /// point as the driver reckons them — its picture's width over its width in
-/// points, and 1 where the picture is no wider.
+/// points, to the nearest half, and 1 where the picture is no wider.
 #[cfg(target_os = "macos")]
 fn main_display_now() -> Option<(Rect, f64)> {
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -599,7 +608,7 @@ fn main_display_now() -> Option<(Rect, f64)> {
         pixels
     } as f64;
     let scale = if pixels > screen.width {
-        pixels / screen.width
+        (pixels / screen.width * 2.0).round() / 2.0
     } else {
         1.0
     };
@@ -740,10 +749,7 @@ pub async fn act(
     ready()?;
     let result = driver.call(tool, args, timeout).await?;
     if result.is_error {
-        return Err(HelperError::new(
-            HelperErrorCode::ActionFailed,
-            super::ops::tool_error(tool, &result).message,
-        ));
+        return Err(refusal(tool, &result));
     }
     Ok(RawAct {
         effect: ActEffect::Unverifiable,
@@ -754,6 +760,38 @@ pub async fn act(
         window_frame: None,
         clipboard: None,
     })
+}
+
+/// A refused action on the screen, in words for the agent — the driver's own
+/// where those are the useful part.
+fn refusal(tool: &str, result: &super::mcp::ToolCallResult) -> HelperError {
+    match result.code() {
+        // The driver holds no picture of the screen to read the point off:
+        // it was started again since.
+        Some("screenshot_context_missing") => HelperError::new(
+            HelperErrorCode::StaleRef,
+            "That screenshot can no longer be pointed at, so nothing was sent. Take a new \
+             computer_screenshot of d1 and use a point from it.",
+        ),
+        Some("security_prompt_protected") => HelperError::new(
+            HelperErrorCode::ActionFailed,
+            "At that point is a security prompt of the system's — a password or a permission it \
+             asks the user for — and answering it is left to them, so nothing was sent.",
+        ),
+        Some("screen_locked") => HelperError::new(
+            HelperErrorCode::Paused,
+            "The screen is locked, or its screen saver is on, so nothing was sent.",
+        ),
+        _ if super::act::may_have_gone(result) => HelperError::new(
+            HelperErrorCode::ActionFailed,
+            "Whether that went through cannot be told — it may have. Take a new \
+             computer_screenshot of d1 before doing it again.",
+        ),
+        _ => HelperError::new(
+            HelperErrorCode::ActionFailed,
+            super::ops::tool_error(tool, result).message,
+        ),
+    }
 }
 
 /// Say that an action on the screen goes at the front, where the driver

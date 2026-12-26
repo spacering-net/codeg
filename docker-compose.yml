@@ -13,6 +13,14 @@ services:
       - "3081-3090:3081-3090"
     volumes:
       - codeg-data:/data
+      # The agents' sign-ins, settings and sessions (`~/.claude`, `~/.codex` …).
+      # Coming from a compose file without this line? Copy them out of the old
+      # container before you recreate it:
+      #   docker compose cp codeg:/root/. ./codeg-home-backup
+      # and into the new one afterwards:
+      #   docker compose cp ./codeg-home-backup/. codeg:/root
+      #   docker compose restart codeg
+      - codeg-home:/root
       # Mount your project directories (optional):
       # - /path/to/projects:/projects
     environment:
@@ -31,7 +39,7 @@ services:
       # - CODEG_BRIDGE_HOST_PATTERN=auto
     # In-place upgrades (Settings → Software Update) rewrite the binaries and
     # web assets inside this container's writable layer, not the image. The
-    # codeg-data volume persists, but an upgrade lives only in the running
+    # volumes persist, but an upgrade lives only in the running
     # container: recreating it (`--force-recreate`, or recreating after a
     # `docker pull`) starts from the image again and drops the upgrade. Build or
     # pull an image at the new version and recreate to make it permanent.
@@ -39,3 +47,4 @@ services:
 
 volumes:
   codeg-data:
+  codeg-home:

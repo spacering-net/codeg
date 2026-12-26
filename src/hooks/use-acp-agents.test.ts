@@ -60,11 +60,9 @@ function makeAgent(agentType: AgentType, sortOrder: number): AcpAgentInfo {
     codex_sandbox_settings: null,
     grok_config_toml: null,
     grok_settings: null,
-    cline_secrets_json: null,
     hermes_config_yaml: null,
     cursor_cli_config_json: null,
     cursor_settings: null,
-    model_provider_id: null,
     icon_url: null,
   }
 }

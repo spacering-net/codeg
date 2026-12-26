@@ -1,0 +1,7 @@
+{
+  "type": "refuse",
+  "reason": {
+    "type": "ineligible",
+    "reason": { "type": "background_work", "tasks": ["npm test -- --watch"] }
+  }
+}

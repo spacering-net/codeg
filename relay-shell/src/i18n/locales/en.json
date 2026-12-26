@@ -38,6 +38,7 @@
   "pair.body": "Your computer lists this device under this name. You can remove it there at any time.",
   "pair.deviceName": "Device name",
   "pair.submit": "Connect",
+  "pair.openInApp": "Open in the Codeg app",
   "connecting.title": "Connecting",
   "opening.title": "Opening Codeg",
   "opening.loaded": "Loaded {size} from your computer",

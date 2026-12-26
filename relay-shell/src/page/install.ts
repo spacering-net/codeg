@@ -41,6 +41,16 @@ export function offersInstall(platform: Platform): boolean {
   )
 }
 
+/**
+ * Whether to offer opening the Codeg app: in a tab on a phone or tablet it
+ * runs on (iPadOS as in {@link isIosSafari}).
+ */
+export function offersApp(platform: Platform): boolean {
+  const { userAgent, maxTouchPoints, standalone } = platform
+  const ipad = /Macintosh/.test(userAgent) && maxTouchPoints > 1
+  return !standalone && (ipad || /iPhone|iPad|iPod|Android/.test(userAgent))
+}
+
 export function currentPlatform(): Platform {
   if (typeof navigator === "undefined") {
     return { userAgent: "", maxTouchPoints: 0, standalone: false }

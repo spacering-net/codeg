@@ -1,5 +1,11 @@
 use serde::Serialize;
 
+use crate::app_error::{AppCommandError, AppErrorCode};
+
+/// The code of [`AcpError::SourceNotInEffect`], and the `native_code` of a
+/// driver's failure that means the same.
+pub const SOURCE_NOT_IN_EFFECT: &str = "source_not_in_effect";
+
 #[derive(Debug, thiserror::Error)]
 pub enum AcpError {
     #[error("agent process failed to spawn: {0}")]
@@ -51,14 +57,6 @@ pub enum AcpError {
     /// which only an admission while extensions are on hands out.
     #[error("prompt handle rejected: {0}")]
     PromptHandleRejected(String),
-    /// pi was asked to start in a folder that pi's own trust store already marks
-    /// trusted, without anyone in codeg having confirmed that grant. Trusting a
-    /// folder lets the repository execute its `.pi/extensions` at pi startup, and
-    /// older codeg builds wrote those grants automatically for every folder they
-    /// opened — so the launch fails closed until the user answers for it. Carries
-    /// the explanation shown to the user; the project-trust notice resolves it.
-    #[error("{0}")]
-    PiProjectTrustRequired(String),
     #[error("binary download failed: {0}")]
     DownloadFailed(String),
     #[error("platform not supported: {0}")]
@@ -93,16 +91,20 @@ pub enum AcpError {
     /// and points at the agent's own settings panel, which knows the path.
     #[error("{0}")]
     AgentAuthRequired(String),
-    /// The agent launched, but its own runtime is too old for the ACP adapter
-    /// codeg pins, so no session can open. pi is the case today: pi-acp asks pi
-    /// for the current model's thinking levels while opening every session, and
-    /// a pi that predates that RPC answers `Unknown command`. Recognised from that
-    /// answer rather than predicted from a version string (see
-    /// `acp::connection::pi_runtime_is_outdated`). Carries codeg's upgrade
-    /// instructions — which version is needed and how to get it — shown as the
-    /// notification's detail under the localized headline.
+    /// The agent's own runtime is too old for codeg, so no session can open: a
+    /// native CLI below the oldest version its driver supports, or an OpenCode
+    /// 1.x. Carries codeg's upgrade instructions — which version is needed and
+    /// how to get it — shown as the notification's detail under the localized
+    /// headline.
     #[error("{0}")]
     AgentRuntimeOutdated(String),
+    /// The agent opened its session, or could only open it, on something else
+    /// than the source it was started for, as when its own configuration
+    /// leaves that provider out. The session is closed before anything is sent
+    /// on it. Says what decides it, shown as the notification's detail under
+    /// the localized headline.
+    #[error("{0}")]
+    SourceNotInEffect(String),
     /// cursor-agent (from 2026.12.14-b001b4d) refused to open a session in a
     /// folder it does not trust: signed in, `session/new` and `session/load`
     /// answer -32600 "Workspace Trust Required" with the folder in
@@ -134,6 +136,28 @@ pub enum AcpError {
     /// keeps the editor open.
     #[error("edited message refused: {0}")]
     RewindRefused(String),
+    /// A message that continues a cut-off turn found no mark to claim: another
+    /// client continued it first, or the conversation went on since. The
+    /// `acp_prompt` shells answer `PromptSendOutcome::AlreadyContinued`; this is
+    /// what that amounts to for a caller that only tells success from failure.
+    #[error("the interrupted turn was already continued")]
+    AlreadyContinued,
+    /// A connection ended before the session it was started for opened: the
+    /// session is gone or in use elsewhere, or the agent failed to start.
+    /// Carries what the connection told its own clients, for a caller that
+    /// was not among them: the message, and the code of its `Error` or
+    /// `SessionLoadFailed` event ([`Self::told_code`]).
+    #[error("{message}")]
+    SessionNotOpened {
+        message: String,
+        code: Option<String>,
+    },
+    /// Nothing was sent or opened: what the conversation's agent runs on is the
+    /// user's to choose first. Clients get the error inside as it is, on both
+    /// transports, and ask by its code (`source_gone`, `source_ask`,
+    /// `no_source`, `source_not_switched`).
+    #[error("{0}")]
+    NoSource(Box<AppCommandError>),
 }
 
 impl AcpError {
@@ -174,7 +198,6 @@ impl AcpError {
     pub fn code(&self) -> Option<&'static str> {
         match self {
             Self::SdkNotInstalled(_) => Some("sdk_not_installed"),
-            Self::PiProjectTrustRequired(_) => Some("pi_project_trust_required"),
             Self::PlatformNotSupported(_) => Some("platform_not_supported"),
             Self::InitializeTimeout => Some("initialize_timeout"),
             Self::ProbeTimedOut => Some("probe_timed_out"),
@@ -191,10 +214,27 @@ impl AcpError {
             Self::McpRejectedByAgent(_) => Some("mcp_rejected_by_agent"),
             Self::AgentAuthRequired(_) => Some("agent_auth_required"),
             Self::AgentRuntimeOutdated(_) => Some("agent_runtime_outdated"),
+            Self::SourceNotInEffect(_) => Some(SOURCE_NOT_IN_EFFECT),
             Self::CursorWorkspaceTrustRequired { .. } => Some("cursor_workspace_trust_required"),
             Self::ConversationMoved { .. } => Some("conversation_moved"),
             Self::RewindRefused(_) => Some("rewind_refused"),
-            Self::Protocol(_) => None,
+            Self::AlreadyContinued => Some("already_continued"),
+            Self::NoSource(refused) => Some(match refused.code {
+                AppErrorCode::SourceGone => "source_gone",
+                AppErrorCode::SourceAsk => "source_ask",
+                AppErrorCode::SourceNotSwitched => "source_not_switched",
+                _ => "no_source",
+            }),
+            Self::SessionNotOpened { .. } | Self::Protocol(_) => None,
+        }
+    }
+
+    /// The code a client is told: the connection's own for
+    /// [`Self::SessionNotOpened`], else [`Self::code`].
+    pub fn told_code(&self) -> Option<&str> {
+        match self {
+            Self::SessionNotOpened { code, .. } => code.as_deref(),
+            other => other.code(),
         }
     }
 }
@@ -204,7 +244,10 @@ impl Serialize for AcpError {
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&self.to_string())
+        match self {
+            Self::NoSource(refused) => refused.serialize(serializer),
+            _ => serializer.serialize_str(&self.to_string()),
+        }
     }
 }
 
@@ -289,6 +332,28 @@ mod tests {
         let rejected = AcpError::PromptHandleRejected("already used".into());
         assert_eq!(rejected.code(), Some("prompt_handle_rejected"));
         assert_eq!(rejected.to_string(), "prompt handle rejected: already used");
+    }
+
+    #[test]
+    fn a_source_to_choose_reaches_clients_with_what_they_ask_by() {
+        let refused = AppCommandError::new(AppErrorCode::SourceGone, "choose another one")
+            .with_params(serde_json::json!({ "because": "removed" }));
+        let error = AcpError::NoSource(Box::new(refused));
+        assert_eq!(error.code(), Some("source_gone"));
+        assert_eq!(error.to_string(), "choose another one");
+        assert_eq!(
+            serde_json::to_value(&error).unwrap(),
+            serde_json::json!({
+                "code": "source_gone",
+                "message": "choose another one",
+                "params": { "because": "removed" },
+            })
+        );
+        // Every other one stays its text.
+        assert_eq!(
+            serde_json::to_value(AcpError::TurnInProgress).unwrap(),
+            "turn already in progress for this connection"
+        );
     }
 
     #[test]

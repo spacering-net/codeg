@@ -40,7 +40,9 @@ function toolStep(part: AdaptedToolCallPart): ActivityStep {
   }
 }
 
-/** Whether two parts carry the same fields, each holding the same value. */
+/** Whether two parts carry the same fields, each holding the same value. A
+ *  part's `meta` is a record written for it on every adaptation, so it is
+ *  compared by what it says. */
 function sameFields(a: object, b: object): boolean {
   if (a === b) return true
   const left = a as Record<string, unknown>
@@ -48,8 +50,17 @@ function sameFields(a: object, b: object): boolean {
   const keys = Object.keys(left)
   return (
     keys.length === Object.keys(right).length &&
-    keys.every((key) => key in right && left[key] === right[key])
+    keys.every(
+      (key) =>
+        key in right &&
+        (left[key] === right[key] ||
+          (key === "meta" && sameMeta(left[key], right[key])))
+    )
   )
+}
+
+function sameMeta(a: unknown, b: unknown): boolean {
+  return !!a && !!b && JSON.stringify(a) === JSON.stringify(b)
 }
 
 function sameEach(a: readonly object[], b: readonly object[]): boolean {
@@ -269,6 +280,9 @@ function collectSteps(
         return
       case "proposed-plan":
       case "turn-error":
+      case "notice":
+      case "segment-boundary":
+      case "continuation":
         steps.push(note(`note:${anchor}:${index}`, part))
         return
       case "reasoning": {

@@ -1,7 +1,15 @@
-import { describe, it, expect } from "vitest"
+import { beforeEach, describe, it, expect } from "vitest"
 import { act, renderHook } from "@testing-library/react"
 import { useMessageQueue } from "./use-message-queue"
 import type { PromptDraft } from "@/lib/types"
+import { draftOwner, type PromptOwner } from "@/lib/waiting-prompts"
+import {
+  openQueue,
+  resetUnsentPrompts,
+  selectUnsent,
+  setQueueAside,
+  useUnsentPromptsStore,
+} from "@/stores/unsent-prompts-store"
 
 function draft(text: string): PromptDraft {
   return { blocks: [{ type: "text", text }], displayText: text }
@@ -11,9 +19,139 @@ function texts(q: { draft: PromptDraft }[]): string[] {
   return q.map((item) => item.draft.displayText)
 }
 
+const unsent = () => selectUnsent(useUnsentPromptsStore.getState(), 5)
+
+beforeEach(() => {
+  resetUnsentPrompts()
+  localStorage.clear()
+})
+
+describe("whose queue it is", () => {
+  it("moving_a_tab_keeps_the_queue", () => {
+    const before = renderHook(() => useMessageQueue(5))
+    act(() => {
+      before.result.current.enqueue(draft("A"), "plan")
+      before.result.current.enqueue(draft("B"), null)
+    })
+    const { queue } = before.result.current
+    expect(texts(queue)).toEqual(["A", "B"])
+    act(() => before.result.current.startEditing(queue[0].id))
+
+    // Another tile mounts the view anew.
+    before.unmount()
+    const after = renderHook(() => useMessageQueue(5))
+    expect(after.result.current.queue).toEqual(queue)
+    expect(after.result.current.editingItemId).toBe(queue[0].id)
+    expect(after.result.current.getQueueLength()).toBe(2)
+
+    const other = renderHook(() => useMessageQueue(6))
+    expect(other.result.current.queue).toEqual([])
+  })
+
+  it("goes along when a draft becomes a conversation", () => {
+    const { result, rerender } = renderHook(
+      ({ owner }: { owner: PromptOwner }) => useMessageQueue(owner),
+      { initialProps: { owner: draftOwner("new-1") } }
+    )
+    act(() => result.current.enqueue(draft("A"), null))
+    // A send that is under way holds on to the callbacks it started with.
+    const { requeueFront } = result.current
+    rerender({ owner: 5 })
+    expect(texts(result.current.queue)).toEqual(["A"])
+    act(() => requeueFront(draft("bounced"), null))
+    expect(texts(result.current.queue)).toEqual(["bounced", "A"])
+
+    const left = renderHook(() => useMessageQueue(draftOwner("new-1")))
+    expect(left.result.current.queue).toEqual([])
+  })
+})
+
+describe("a message under way when its tab closes", () => {
+  it("is not sent by itself when it comes back", () => {
+    const { result, unmount } = renderHook(() => useMessageQueue(5))
+    act(() => {
+      result.current.enqueue(draft("A"), "plan")
+      result.current.dequeue()
+    })
+    act(() => setQueueAside(5))
+    unmount()
+    act(() => result.current.requeueFront(draft("A"), "plan"))
+    expect(unsent()).toMatchObject([
+      { draft: draft("A"), modeId: "plan", delivery: "not_sent" },
+    ])
+
+    // Reopened, the conversation has a queue again.
+    act(() => openQueue(5))
+    const reopened = renderHook(() => useMessageQueue(5))
+    expect(reopened.result.current.queue).toEqual([])
+    act(() => reopened.result.current.enqueue(draft("B"), null))
+    expect(texts(reopened.result.current.queue)).toEqual(["B"])
+    expect(unsent()).toHaveLength(1)
+  })
+
+  it("is off the list once the running turn has it", () => {
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => {
+      result.current.enqueue(draft("A"), null)
+      result.current.enqueue(draft("B"), null)
+    })
+    const { id, draft: draftA } = result.current.queue[0]
+    act(() => {
+      result.current.setSteering(id, true)
+      setQueueAside(5)
+    })
+    expect(unsent().map((prompt) => prompt.delivery)).toEqual([
+      "unconfirmed",
+      "not_sent",
+    ])
+    act(() => {
+      result.current.remove(id, draftA)
+      result.current.setSteering(id, false)
+    })
+    expect(unsent().map((prompt) => prompt.draft)).toEqual([draft("B")])
+  })
+
+  it("keeps an edit made while the running turn took it", () => {
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => {
+      result.current.enqueue(draft("A"), null)
+      result.current.enqueue(draft("B"), null)
+    })
+    const [a, b] = result.current.queue
+    act(() => {
+      result.current.setSteering(a.id, true)
+      result.current.updateItem(a.id, draft("edited A"))
+      result.current.remove(a.id, a.draft)
+    })
+    expect(texts(result.current.queue)).toEqual(["edited A", "B"])
+
+    // The same once the tab closed. The edit itself went nowhere.
+    act(() => {
+      result.current.setSteering(b.id, true)
+      result.current.updateItem(b.id, draft("edited B"))
+      setQueueAside(5)
+      result.current.remove(b.id, b.draft)
+    })
+    expect(unsent()).toMatchObject([
+      { draft: draft("edited A"), delivery: "not_sent" },
+      { draft: draft("edited B"), delivery: "not_sent" },
+    ])
+  })
+
+  it("is an ordinary row again when the turn didn't take it", () => {
+    const { result } = renderHook(() => useMessageQueue(5))
+    act(() => result.current.enqueue(draft("A"), null))
+    const before = result.current.queue
+    act(() => result.current.setSteering(before[0].id, true))
+    expect(result.current.queue[0].steering).toBe(true)
+    act(() => result.current.setSteering(before[0].id, false))
+    expect(result.current.queue).toEqual(before)
+  })
+})
+
 describe("useMessageQueue bounce FIFO ordering", () => {
   it("prioritizes a clicked item using its latest draft and mode without dropping new items", () => {
-    const { result } = renderHook(() => useMessageQueue())
+    const { result } = renderHook(() => useMessageQueue(5))
     act(() => {
       result.current.enqueue(draft("A"), null)
       result.current.enqueue(draft("B"), "plan", { adoptSendTimeMode: true })
@@ -41,7 +179,7 @@ describe("useMessageQueue bounce FIFO ordering", () => {
   })
 
   it("keeps the edit of an item that was sent before it was saved", () => {
-    const { result } = renderHook(() => useMessageQueue())
+    const { result } = renderHook(() => useMessageQueue(5))
     act(() => {
       result.current.enqueue(draft("A"), "plan")
       result.current.enqueue(draft("B"), null)
@@ -57,7 +195,7 @@ describe("useMessageQueue bounce FIFO ordering", () => {
   })
 
   it("does not resurrect a removed item when an insertion reply arrives late", () => {
-    const { result } = renderHook(() => useMessageQueue())
+    const { result } = renderHook(() => useMessageQueue(5))
     act(() => {
       result.current.enqueue(draft("A"), null)
       result.current.enqueue(draft("B"), null)
@@ -71,7 +209,7 @@ describe("useMessageQueue bounce FIFO ordering", () => {
   })
 
   it("requeueFront keeps a bounced head ahead of items behind it", () => {
-    const { result } = renderHook(() => useMessageQueue())
+    const { result } = renderHook(() => useMessageQueue(5))
 
     // Queue [A, B].
     act(() => result.current.enqueue(draft("A"), null))
@@ -100,7 +238,7 @@ describe("useMessageQueue bounce FIFO ordering", () => {
   })
 
   it("enqueue still appends to the tail (front vs tail are distinct)", () => {
-    const { result } = renderHook(() => useMessageQueue())
+    const { result } = renderHook(() => useMessageQueue(5))
     act(() => result.current.enqueue(draft("A"), null))
     act(() => result.current.enqueue(draft("tail"), null))
     act(() => result.current.requeueFront(draft("front"), null))
@@ -108,7 +246,7 @@ describe("useMessageQueue bounce FIFO ordering", () => {
   })
 
   it("getQueueLength reflects mutations SYNCHRONOUSLY (same tick, before re-render)", () => {
-    const { result } = renderHook(() => useMessageQueue())
+    const { result } = renderHook(() => useMessageQueue(5))
     // Multiple mutations within a single act() — getQueueLength must observe
     // each one immediately, without waiting for a React commit. This is what
     // the direct-send routing relies on: a draft re-queued by a same-tick
@@ -128,7 +266,7 @@ describe("useMessageQueue bounce FIFO ordering", () => {
   })
 
   it("applies a valid reorder (a permutation of the live queue)", () => {
-    const { result } = renderHook(() => useMessageQueue())
+    const { result } = renderHook(() => useMessageQueue(5))
     act(() => result.current.enqueue(draft("A"), null))
     act(() => result.current.enqueue(draft("B"), null))
     const [a, b] = result.current.queue
@@ -137,7 +275,7 @@ describe("useMessageQueue bounce FIFO ordering", () => {
   })
 
   it("ignores a STALE reorder whose id set no longer matches (no resurrect/drop)", () => {
-    const { result } = renderHook(() => useMessageQueue())
+    const { result } = renderHook(() => useMessageQueue(5))
     act(() => result.current.enqueue(draft("A"), null))
     act(() => result.current.enqueue(draft("B"), null))
     const stale = [...result.current.queue].reverse() // snapshot of [A, B] → [B, A]
@@ -150,7 +288,7 @@ describe("useMessageQueue bounce FIFO ordering", () => {
   })
 
   it("ignores a reorder containing a duplicate id (would drop another item)", () => {
-    const { result } = renderHook(() => useMessageQueue())
+    const { result } = renderHook(() => useMessageQueue(5))
     act(() => result.current.enqueue(draft("A"), null))
     act(() => result.current.enqueue(draft("B"), null))
     const [a] = result.current.queue
@@ -161,7 +299,7 @@ describe("useMessageQueue bounce FIFO ordering", () => {
   })
 
   it("reorders the AUTHORITATIVE items, not the caller's stale objects", () => {
-    const { result } = renderHook(() => useMessageQueue())
+    const { result } = renderHook(() => useMessageQueue(5))
     act(() => result.current.enqueue(draft("A"), null))
     act(() => result.current.enqueue(draft("B"), null))
     const [a, b] = result.current.queue

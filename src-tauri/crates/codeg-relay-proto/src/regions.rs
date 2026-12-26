@@ -3,20 +3,21 @@
 //! the rules every copy must pass before anyone uses it.
 //!
 //! The Host picks one node of its selected region and sends its SpaceRing
-//! relay token to it, so the rules decide where a token may go: every node
-//! and every `shellDomain` must sit under the relay suffix
-//! (`.relay.codeg.app`), every regional API origin under the API suffix
-//! (`.spacering.net`, SpaceRing's own site), and nothing in the configuration
-//! may name a page domain (`<hostId>.<shellDomain>`) as a node. The two
-//! suffixes are kept apart so the pages relays serve are never same-site
-//! with SpaceRing. One failing rule rejects the whole configuration; the
-//! caller keeps the one it had.
+//! relay token to it, so the rules decide where a token may go. A node may
+//! live under any domain, as long as it is reached over `https`; the
+//! configuration itself comes over HTTPS from SpaceRing's own names, which
+//! is what vouches for the nodes it lists. What the rules still tell apart:
+//! every regional API origin is SpaceRing's own site or under the API suffix
+//! (`.spacering.net`); no node and no `shellDomain` is, so the pages relays
+//! serve are never same-site with SpaceRing; and no node sits under a page
+//! domain (`<hostId>.<shellDomain>`). One failing rule rejects the whole
+//! configuration; the caller keeps the one it had.
 
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::consts::{HOST_ID_LEN, SRN_API_HOST_SUFFIX, SRN_RELAY_HOST_SUFFIX};
+use crate::consts::{HOST_ID_LEN, SRN_API_HOST_SUFFIX};
 
 /// Largest configuration document accepted.
 pub const REGIONS_MAX_BYTES: usize = 65_536;
@@ -71,7 +72,7 @@ pub struct Region {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegionNode {
     pub id: String,
-    /// Relay origin (`https://<host>`).
+    /// Relay origin (`https://<host>[:port]`), under any domain.
     pub url: String,
     /// Share of Hosts the node gets within its region, 1–100.
     #[serde(default = "default_weight", skip_serializing_if = "is_default_weight")]
@@ -82,32 +83,23 @@ impl RegionsConfig {
     pub fn region(&self, id: &str) -> Option<&Region> {
         self.regions.iter().find(|region| region.id == id)
     }
-
-    /// The parent domain P shared by every `shellDomain`
-    /// (`relay.codeg.app`). The same for every region of a validated
-    /// configuration.
-    pub fn parent_domain(&self) -> Option<String> {
-        let region = self.regions.first()?;
-        parent_of(&region.shell_domain).map(str::to_owned)
-    }
 }
 
-/// Which hosts a configuration may name.
+/// What tells SpaceRing's API origins from relays in a configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegionRules {
-    /// Every node host and `shellDomain` ends with this. With a leading dot
-    /// it names subdomains only; without one it must match the whole host or
-    /// whole trailing labels (the same reading as the Host's token rule).
-    pub relay_suffix: String,
     /// Every regional `api` host other than [`RegionRules::main_api`] ends
-    /// with this, read like `relay_suffix`.
+    /// with this, and no node host or `shellDomain` does. With a leading dot
+    /// it names subdomains only; without one it must match the whole host or
+    /// whole trailing labels.
     pub api_suffix: String,
-    /// The main SpaceRing API origin, always an acceptable `api`.
+    /// The main SpaceRing API origin, always an acceptable `api` and never
+    /// a relay.
     pub main_api: String,
     /// Debug builds pointing at local relays: node urls and `api` may also be
     /// `http://` or `https://` on `127.0.0.1`, `localhost` or `[::1]`, with
-    /// any port. Such entries skip the suffix and parent-domain rules, which
-    /// is safe only because a loopback address never leaves this machine.
+    /// any port. Such entries skip the domain rules, which is safe only
+    /// because a loopback address never leaves this machine.
     /// `shellDomain` rules are unchanged.
     pub allow_loopback_http: bool,
 }
@@ -115,11 +107,22 @@ pub struct RegionRules {
 impl RegionRules {
     pub fn production() -> Self {
         RegionRules {
-            relay_suffix: SRN_RELAY_HOST_SUFFIX.to_owned(),
             api_suffix: SRN_API_HOST_SUFFIX.to_owned(),
             main_api: MAIN_API.to_owned(),
             allow_loopback_http: false,
         }
+    }
+
+    /// Whether `host` is SpaceRing's own site: the main API's host or a name
+    /// under it, or a regional API's.
+    fn is_spacering(&self, host: &str) -> bool {
+        let main = self
+            .main_api
+            .split_once("://")
+            .map_or("", |(_, authority)| split_authority(authority).0);
+        // A development origin on this machine is no site of its own.
+        let under_main = is_domain_name(main) && (host == main || is_subdomain(host, main));
+        under_main || has_suffix(host, &self.api_suffix)
     }
 }
 
@@ -167,7 +170,6 @@ pub fn validate_regions(config: &RegionsConfig, rules: &RegionRules) -> Result<(
     let mut ids = HashSet::new();
     let mut urls = HashSet::new();
     let mut shell_domains = HashSet::new();
-    let mut parent: Option<&str> = None;
     // Hosts of the nodes that are subject to the domain rules (loopback
     // nodes of a debug configuration are not).
     let mut node_hosts = Vec::new();
@@ -185,31 +187,23 @@ pub fn validate_regions(config: &RegionsConfig, rules: &RegionRules) -> Result<(
             ));
         }
         if region.api != rules.main_api {
-            check_origin(&region.api, &rules.api_suffix, rules.allow_loopback_http)
+            check_api(&region.api, rules)
                 .map_err(|why| RegionsError(format!("region {r}: api: {why}")))?;
         }
 
         let domain = region.shell_domain.as_str();
-        if !is_hostname(domain) || !has_suffix(domain, &rules.relay_suffix) {
+        if !is_domain_name(domain) {
             return fail(format!(
-                "region {r}: shellDomain {domain:?} must be a lowercase host name ending with {:?}",
-                rules.relay_suffix
+                "region {r}: shellDomain {domain:?} must be a lowercase domain name"
+            ));
+        }
+        if rules.is_spacering(domain) {
+            return fail(format!(
+                "region {r}: shellDomain {domain:?} is SpaceRing's own site"
             ));
         }
         if !shell_domains.insert(domain) {
             return fail(format!("region {r}: duplicate shellDomain {domain:?}"));
-        }
-        let Some(this_parent) = parent_of(domain) else {
-            return fail(format!("region {r}: shellDomain {domain:?} has one label"));
-        };
-        match parent {
-            None => parent = Some(this_parent),
-            Some(p) if p == this_parent => {}
-            Some(p) => {
-                return fail(format!(
-                    "region {r}: shellDomain {domain:?} is not under {p:?} like the others"
-                ))
-            }
         }
 
         for node in &region.nodes {
@@ -224,7 +218,7 @@ pub fn validate_regions(config: &RegionsConfig, rules: &RegionRules) -> Result<(
                     node.weight
                 ));
             }
-            let origin = check_origin(&node.url, &rules.relay_suffix, rules.allow_loopback_http)
+            let origin = check_node(&node.url, rules)
                 .map_err(|why| RegionsError(format!("node {n}: url: {why}")))?;
             if !urls.insert(node.url.as_str()) {
                 return fail(format!("node {n}: duplicate url {:?}", node.url));
@@ -236,9 +230,7 @@ pub fn validate_regions(config: &RegionsConfig, rules: &RegionRules) -> Result<(
     }
 
     // Checked once every shellDomain is known: a node must never be a page
-    // origin or the entry of any region, and must sit under the same parent
-    // the Shell derives node hosts from.
-    let parent = parent.unwrap_or_default();
+    // origin or the entry of any region.
     for (n, host) in node_hosts {
         for domain in &shell_domains {
             if host == *domain || is_subdomain(host, domain) {
@@ -246,9 +238,6 @@ pub fn validate_regions(config: &RegionsConfig, rules: &RegionRules) -> Result<(
                     "node {n}: host {host:?} is under shellDomain {domain:?}"
                 ));
             }
-        }
-        if !is_subdomain(host, parent) {
-            return fail(format!("node {n}: host {host:?} is not under {parent:?}"));
         }
     }
     Ok(())
@@ -281,17 +270,44 @@ fn looks_like_host_id(text: &str) -> bool {
 
 struct CheckedOrigin<'a> {
     host: &'a str,
+    /// Written out, so never the scheme's default one.
+    port: Option<&'a str>,
     loopback: bool,
 }
 
-/// A node url or a regional `api`: `https://<host>` exactly (lowercase, no
-/// port, path, trailing slash, query or user info) with the host under
-/// `suffix`, or, when `allow_loopback` is set, a loopback origin.
-fn check_origin<'a>(
-    url: &'a str,
-    suffix: &str,
-    allow_loopback: bool,
-) -> Result<CheckedOrigin<'a>, String> {
+/// A regional `api`: `https://<host>` without a port, the host under the API
+/// suffix, or a loopback origin where those are allowed.
+fn check_api(url: &str, rules: &RegionRules) -> Result<(), String> {
+    let origin = check_origin(url, rules.allow_loopback_http)?;
+    if origin.loopback {
+        return Ok(());
+    }
+    if origin.port.is_some() {
+        return Err(format!("{url:?} must not carry a port"));
+    }
+    if !has_suffix(origin.host, &rules.api_suffix) {
+        return Err(format!(
+            "{url:?} must name a host ending with {:?}",
+            rules.api_suffix
+        ));
+    }
+    Ok(())
+}
+
+/// A node url: an `https` origin under any domain but SpaceRing's own, or a
+/// loopback origin where those are allowed.
+fn check_node<'a>(url: &'a str, rules: &RegionRules) -> Result<CheckedOrigin<'a>, String> {
+    let origin = check_origin(url, rules.allow_loopback_http)?;
+    if !origin.loopback && rules.is_spacering(origin.host) {
+        return Err(format!("{url:?} is SpaceRing's own site, not a relay"));
+    }
+    Ok(origin)
+}
+
+/// `https://<domain>[:port]` in normalized form (lowercase, the default port
+/// left out, no path, trailing slash, query or user info), or, when
+/// `allow_loopback` is set, a loopback origin.
+fn check_origin(url: &str, allow_loopback: bool) -> Result<CheckedOrigin<'_>, String> {
     let Some((scheme, authority)) = url.split_once("://") else {
         return Err(format!("{url:?} is not an origin"));
     };
@@ -306,39 +322,28 @@ fn check_origin<'a>(
     }
     let (host, port) = split_authority(authority);
 
-    if allow_loopback && matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
-        if !matches!(scheme, "https" | "http") {
-            return Err(format!("{url:?} must use https or http"));
-        }
-        if let Some(port) = port {
-            if !is_canonical_port(port) {
-                return Err(format!("{url:?} has an invalid port"));
-            }
-            // Written out, the default port makes a second spelling of the
-            // same origin.
-            let default = if scheme == "https" { "443" } else { "80" };
-            if port == default {
-                return Err(format!("{url:?} must not spell out the default port"));
-            }
-        }
-        return Ok(CheckedOrigin {
-            host,
-            loopback: true,
-        });
-    }
-
-    if scheme != "https" {
+    let loopback = allow_loopback && matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+    if !(scheme == "https" || (loopback && scheme == "http")) {
         return Err(format!("{url:?} must use https"));
     }
-    if port.is_some() {
-        return Err(format!("{url:?} must not carry a port"));
+    if let Some(port) = port {
+        if !is_canonical_port(port) {
+            return Err(format!("{url:?} has an invalid port"));
+        }
+        // Written out, the default port makes a second spelling of the same
+        // origin.
+        let default = if scheme == "https" { "443" } else { "80" };
+        if port == default {
+            return Err(format!("{url:?} must not spell out the default port"));
+        }
     }
-    if !is_hostname(host) || !has_suffix(host, suffix) {
-        return Err(format!("{url:?} must name a lowercase host ending with {suffix:?}"));
+    if !loopback && !is_domain_name(host) {
+        return Err(format!("{url:?} must name a lowercase domain"));
     }
     Ok(CheckedOrigin {
         host,
-        loopback: false,
+        port,
+        loopback,
     })
 }
 
@@ -374,8 +379,8 @@ fn is_canonical_port(text: &str) -> bool {
 
 /// A lowercase DNS host name: dot-separated labels of 1–63 `[a-z0-9-]`
 /// characters not starting or ending with `-`, at most 253 characters, a
-/// last label that is not all digits (that would be an IPv4 address), and
-/// spelled as a URL parser writes it (an `xn--` label must be valid
+/// last label that is not a decimal or `0x` number (that would be an IPv4
+/// address), and spelled as a URL parser writes it (an `xn--` label must be valid
 /// punycode).
 fn is_hostname(host: &str) -> bool {
     if host.is_empty() || host.len() > 253 {
@@ -391,9 +396,20 @@ fn is_hostname(host: &str) -> bool {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     });
     let last = host.rsplit('.').next().unwrap_or_default();
+    let digits_only = last.bytes().all(|b| b.is_ascii_digit());
+    let hex_number = last
+        .strip_prefix("0x")
+        .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
     labels_ok
-        && !last.bytes().all(|b| b.is_ascii_digit())
+        && !digits_only
+        && !hex_number
         && idna::domain_to_ascii(host).is_ok_and(|ascii| ascii == host)
+}
+
+/// A host name of at least two labels: neither an address nor a name of this
+/// machine or its network (`localhost`).
+fn is_domain_name(host: &str) -> bool {
+    host.contains('.') && is_hostname(host)
 }
 
 /// The suffix rule: with a leading dot, a strict subdomain; without one, the
@@ -415,14 +431,6 @@ fn is_subdomain(host: &str, domain: &str) -> bool {
         && host
             .strip_suffix(domain)
             .is_some_and(|rest| rest.len() > 1 && rest.ends_with('.'))
-}
-
-/// The host name without its first label.
-fn parent_of(domain: &str) -> Option<&str> {
-    domain
-        .split_once('.')
-        .map(|(_, parent)| parent)
-        .filter(|parent| !parent.is_empty())
 }
 
 fn default_weight() -> u32 {
@@ -528,10 +536,6 @@ mod tests {
         assert_eq!(cn.nodes[1].weight, 2);
         assert!(!cn.retired);
         assert!(config.region("kr").is_none());
-        assert_eq!(
-            config.parent_domain().as_deref(),
-            Some("relay.codeg.app")
-        );
 
         // Serializes back to the same document (defaults omitted).
         assert_eq!(serde_json::to_value(&config).unwrap(), example());
@@ -692,12 +696,13 @@ mod tests {
     }
 
     #[test]
-    fn node_url_is_a_bare_https_origin_under_the_suffix() {
+    fn node_url_is_a_bare_https_origin() {
         for bad in [
             "http://cn-1.relay.codeg.app",
             "wss://cn-1.relay.codeg.app",
             "https://cn-1.relay.codeg.app:443",
-            "https://cn-1.relay.codeg.app:8443",
+            "https://cn-1.relay.codeg.app:08443",
+            "https://cn-1.relay.codeg.app:0",
             "https://cn-1.relay.codeg.app/",
             "https://cn-1.relay.codeg.app/v1",
             "https://cn-1.relay.codeg.app?a=1",
@@ -706,25 +711,39 @@ mod tests {
             "https://CN-1.relay.codeg.app",
             "https://cn-1.relay.codeg.app.",
             "https://cn_1.relay.codeg.app",
-            "https://cn-1.relay.codeg.application",
-            "https://cn-1.relay.example.com",
-            // The relay parent itself and hosts outside it: the API suffix
-            // and SpaceRing's own site never name a node.
-            "https://relay.codeg.app",
-            "https://evilrelay.codeg.app",
-            "https://cn-1.codeg.app",
+            // SpaceRing's own site never names a node.
             "https://cn-1.spacering.net",
             "https://spacering.net",
-            "https://evilspacering.net",
             // Not valid punycode: a URL parser refuses or rewrites it.
             "https://xn--a.relay.codeg.app",
             "https://xn--.relay.codeg.app",
             "https://127.0.0.1",
+            "https://203.0.113.7",
+            "https://127.0x1",
             "https://[::1]",
+            "https://localhost",
             "cn-1.relay.codeg.app",
             "https://",
         ] {
             rejects("url", |c| c.regions[0].nodes[0].url = bad.into());
+        }
+    }
+
+    #[test]
+    fn a_node_may_live_under_any_domain() {
+        for good in [
+            "https://relay.example.com",
+            "https://example.com",
+            "https://cn-1.relay.example.co.jp",
+            "https://cn-1.relay.example.com:8443",
+            "https://cn-1.codeg.app",
+            "https://relay.codeg.app",
+            "https://xn--bcher-kva.example",
+            // Merely looking like SpaceRing's name does not make it its site.
+            "https://notspacering.net",
+            "https://spacering.net.example.com",
+        ] {
+            accepts_with(&prod(), |c| c.regions[0].nodes[0].url = good.into());
         }
     }
 
@@ -754,7 +773,7 @@ mod tests {
             "https://cn.spacering.net/api",
             "https://evil.example",
             "https://spacering.net.evil.example",
-            // The relay suffix is not an API suffix.
+            // A relay's domain is no API origin.
             "https://cn.relay.codeg.app",
             "https://api.codeg.app",
             "",
@@ -771,14 +790,13 @@ mod tests {
     }
 
     #[test]
-    fn shell_domain_is_a_lowercase_host_under_the_suffix() {
+    fn shell_domain_is_a_lowercase_domain_outside_spacering() {
         for bad in [
             "CN.relay.codeg.app",
-            "cn.relay.example.com",
-            "relay.codeg.app",
-            "cn.codeg.app",
+            "localhost",
+            "203.0.113.7",
+            // Pages under SpaceRing's own site would be same-site with it.
             "spacering.net",
-            // The API suffix is not a relay suffix.
             "cn.spacering.net",
             "cn..relay.codeg.app",
             "https://cn.relay.codeg.app",
@@ -787,6 +805,10 @@ mod tests {
             "",
         ] {
             rejects("shellDomain", |c| c.regions[0].shell_domain = bad.into());
+        }
+        // Each region's may be under a domain of its own.
+        for good in ["cn.relay.example.com", "cn.example.org", "relay.example"] {
+            accepts_with(&prod(), |c| c.regions[0].shell_domain = good.into());
         }
     }
 
@@ -807,31 +829,10 @@ mod tests {
         rejects("under shellDomain", |c| {
             c.regions[1].nodes[0].url = "https://jp-1.jp.relay.codeg.app".into()
         });
-    }
-
-    #[test]
-    fn shell_domains_share_one_parent() {
-        rejects("like the others", |c| {
-            c.regions[1].shell_domain = "jp.edge.relay.codeg.app".into()
-        });
-        // Every node sits under that parent too: with every entry one level
-        // deeper, nodes directly under the relay suffix are outside it.
-        let deeper = |c: &mut RegionsConfig| {
-            c.regions[0].shell_domain = "cn.edge.relay.codeg.app".into();
-            c.regions[1].shell_domain = "jp.edge.relay.codeg.app".into();
-        };
-        rejects("is not under", deeper);
-        accepts_with(&prod(), |c| {
-            deeper(c);
-            for region in &mut c.regions {
-                for node in &mut region.nodes {
-                    node.url = format!("https://{}.edge.relay.codeg.app", node.id);
-                }
-            }
-        });
-        // A deeper node is still under the parent.
-        accepts_with(&prod(), |c| {
-            c.regions[1].nodes[0].url = "https://a.jp-1.relay.codeg.app".into()
+        // Whatever the domain, and whatever the port.
+        rejects("under shellDomain", |c| {
+            c.regions[0].shell_domain = "cn.example.org".into();
+            c.regions[1].nodes[0].url = "https://cn.example.org:8443".into();
         });
     }
 
@@ -863,6 +864,7 @@ mod tests {
             "http://192.168.1.20:7600",
             "http://localhost.example:7600",
             "http://cn-9.relay.codeg.app",
+            "https://192.168.1.20:7600",
             "http://localhost:0",
             "http://localhost:07600",
             "http://localhost:65536",
@@ -884,53 +886,51 @@ mod tests {
         rejects_with(&debug_rules(), "url", |c| {
             c.regions[1].nodes[0].url = "https://jp-1.edge.spacering.net".into()
         });
-        rejects_with(&debug_rules(), "is not under", |c| {
-            c.regions[0].shell_domain = "cn.edge.relay.codeg.app".into();
-            c.regions[1].shell_domain = "jp.edge.relay.codeg.app".into();
-        });
     }
 
     #[test]
-    fn relay_and_api_suffixes_apply_to_their_own_fields() {
+    fn relays_and_apis_are_told_apart_by_the_rules_values() {
         let rules = RegionRules {
-            relay_suffix: ".relay.example".into(),
             api_suffix: ".api.example".into(),
-            main_api: "https://api.example".into(),
+            main_api: "https://main.example".into(),
             allow_loopback_http: false,
         };
         let swap = |c: &mut RegionsConfig| {
             c.regions[0].api = "https://cn.api.example".into();
-            c.regions[1].api = "https://api.example".into();
-            for region in &mut c.regions {
-                region.shell_domain = format!("{}.relay.example", region.id);
-                for node in &mut region.nodes {
-                    node.url = format!("https://{}.relay.example", node.id);
-                }
-            }
+            c.regions[1].api = "https://main.example".into();
         };
         accepts_with(&rules, swap);
         rejects_with(&rules, "api", |c| {
             swap(c);
             c.regions[0].api = "https://cn.relay.example".into();
         });
-        rejects_with(&rules, "url", |c| {
-            swap(c);
-            c.regions[0].nodes[0].url = "https://cn-1.api.example".into();
-        });
-        rejects_with(&rules, "shellDomain", |c| {
-            swap(c);
-            c.regions[0].shell_domain = "cn.api.example".into();
-        });
+        for bad in ["cn-1.api.example", "main.example", "a.main.example"] {
+            rejects_with(&rules, "url", |c| {
+                swap(c);
+                c.regions[0].nodes[0].url = format!("https://{bad}");
+            });
+            rejects_with(&rules, "shellDomain", |c| {
+                swap(c);
+                c.regions[0].shell_domain = bad.into();
+            });
+        }
     }
 
     #[test]
-    fn suffix_without_a_leading_dot() {
-        // A debug suffix such as `localhost` matches whole labels.
+    fn suffix_reading() {
+        assert!(has_suffix("localhost", "localhost"));
+        assert!(has_suffix("a.localhost", "localhost"));
+        assert!(!has_suffix("alocalhost", "localhost"));
+        assert!(!has_suffix("spacering.net", ".spacering.net"));
+        assert!(has_suffix("a.spacering.net", ".spacering.net"));
+        assert!(!has_suffix("a.spacering.net", ""));
+    }
+
+    #[test]
+    fn a_development_config_runs_on_this_machine() {
         let rules = RegionRules {
-            relay_suffix: "localhost".into(),
-            api_suffix: "localhost".into(),
             main_api: "http://localhost:8787".into(),
-            allow_loopback_http: true,
+            ..debug_rules()
         };
         let config = RegionsConfig {
             v: 1,
@@ -943,23 +943,13 @@ mod tests {
                 shell_domain: "dev.relay.localhost".into(),
                 nodes: vec![
                     node("dev-1", "http://127.0.0.1:7600"),
-                    node("dev-2", "https://dev-2.relay.localhost"),
+                    node("dev-2", "http://localhost:7601"),
+                    node("dev-3", "https://dev-3.relay.localhost"),
                 ],
                 retired: false,
             }],
         };
         validate_regions(&config, &rules).unwrap();
-        assert_eq!(config.parent_domain().as_deref(), Some("relay.localhost"));
-        let mut bad = config.clone();
-        bad.regions[0].nodes[1].url = "https://dev-2.relay.notlocalhost".into();
-        assert!(validate_regions(&bad, &rules).is_err());
-
-        assert!(has_suffix("localhost", "localhost"));
-        assert!(has_suffix("a.localhost", "localhost"));
-        assert!(!has_suffix("alocalhost", "localhost"));
-        assert!(!has_suffix("spacering.net", ".spacering.net"));
-        assert!(has_suffix("a.spacering.net", ".spacering.net"));
-        assert!(!has_suffix("a.spacering.net", ""));
     }
 
     #[test]
@@ -977,18 +967,6 @@ mod tests {
             err.to_string(),
             "invalid relay regions: rev must be at least 1"
         );
-    }
-
-    #[test]
-    fn parent_domain_of_an_empty_config() {
-        let empty = RegionsConfig {
-            v: 1,
-            rev: 1,
-            regions: vec![],
-        };
-        assert_eq!(empty.parent_domain(), None);
-        assert_eq!(parent_of("localhost"), None);
-        assert_eq!(parent_of("a.b.c"), Some("b.c"));
     }
 }
 

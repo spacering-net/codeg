@@ -4,6 +4,7 @@
 
 import { extractAppCommandError } from "@/lib/app-error"
 import {
+  getActiveRemoteConnectionId,
   getShellTransport,
   isDesktop,
   type UnsubscribeFn,
@@ -97,8 +98,13 @@ export const voiceFinish = (
     { timeoutMs: FINISH_TIMEOUT_MS, signal: options?.signal }
   )
 
-export const voicePolishPrepare = () =>
-  call<{ polishId: string }>("voice_polish_prepare")
+/** `folderPath`: the project the text is dictated in, whose limits count. The
+ *  text is polished on this computer, which has no limits for a project of the
+ *  computer a remote window shows. */
+export const voicePolishPrepare = (folderPath: string | null) =>
+  call<{ polishId: string }>("voice_polish_prepare", {
+    folderPath: getActiveRemoteConnectionId() === null ? folderPath : null,
+  })
 
 export const voicePolish = (request: VoicePolishRequest) =>
   call<{ text: string }>("voice_polish", { request })

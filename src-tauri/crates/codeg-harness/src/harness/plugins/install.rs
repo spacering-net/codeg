@@ -74,7 +74,7 @@ use super::ctx::{InstallName, PluginsCtx};
 use super::hosts::claude::ClaudeAdapter;
 use super::hosts::codex::CodexAdapter;
 use super::hosts::opencode::OpenCodeAdapter;
-use super::hosts::{self, CliVia, Detect, HostAdapter, HostCx, HostEnv, HostId, HostPlugin};
+use super::hosts::{self, Detect, HostAdapter, HostCx, HostEnv, HostId, HostPlugin};
 use super::journal::{Action, Tx};
 use super::lock::PluginsGuard;
 use super::model::*;
@@ -500,13 +500,7 @@ pub(super) fn plan_revision(rev: &Rev, blocking: Vec<Reason>, whole: bool) -> Pl
 pub(super) fn plan_detect(detect: &Detect) -> PlanDetect {
     PlanDetect {
         found: detect.cli.is_some(),
-        via: detect.cli.as_ref().map(|cli| {
-            match cli.via {
-                CliVia::Wrapper => "wrapper",
-                CliVia::Native => "native",
-            }
-            .to_string()
-        }),
+        via: detect.cli.as_ref().map(|_| "native".to_string()),
         version: detect.version.as_ref().map(ToString::to_string),
         supported: detect.supported,
         why_not: detect.why_not.clone(),

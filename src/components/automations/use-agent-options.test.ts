@@ -104,9 +104,13 @@ describe("useAgentOptions model-scoped probes", () => {
       await vi.advanceTimersByTimeAsync(300)
     })
     expect(describeAgentOptions).toHaveBeenCalledTimes(1)
-    expect(describeAgentOptions).toHaveBeenLastCalledWith("deepseek", folder, {
-      model: "opencode-go/deepseek-v4.1-flash",
-    })
+    expect(describeAgentOptions).toHaveBeenLastCalledWith(
+      "deepseek",
+      folder,
+      { model: "opencode-go/deepseek-v4.1-flash" },
+      null,
+      false
+    )
 
     // A different model derives different option lists — the (agent, folder)
     // cache must not serve the previous model's snapshot.
@@ -115,9 +119,41 @@ describe("useAgentOptions model-scoped probes", () => {
       await vi.advanceTimersByTimeAsync(300)
     })
     expect(describeAgentOptions).toHaveBeenCalledTimes(2)
-    expect(describeAgentOptions).toHaveBeenLastCalledWith("deepseek", folder, {
-      model: "vercel/callstack/apex",
+    expect(describeAgentOptions).toHaveBeenLastCalledWith(
+      "deepseek",
+      folder,
+      { model: "vercel/callstack/apex" },
+      null,
+      false
+    )
+  })
+
+  it("probes the source fixed, and offers nothing of another one meanwhile", async () => {
+    const folder = `/tmp/use-agent-options-source-${Math.random()}`
+    const { result, rerender } = renderHook(
+      ({ source }: { source: string | null }) =>
+        useAgentOptions("codex", folder, true, null, [], source),
+      { initialProps: { source: null as string | null } }
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
     })
+    expect(result.current.current).toBe(true)
+
+    rerender({ source: "codex@relay" })
+    expect(result.current.current).toBe(false)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(describeAgentOptions).toHaveBeenLastCalledWith(
+      "codex",
+      folder,
+      null,
+      "codex@relay",
+      false
+    )
+    expect(result.current.snapshotSource).toBe("codex@relay")
+    expect(result.current.current).toBe(true)
   })
 
   /** The task editor's config bar and its brief composer each run this hook
@@ -252,7 +288,9 @@ describe("useAgentOptions cache retention", () => {
     expect(describeAgentOptions).toHaveBeenLastCalledWith(
       "open_code",
       folder(1),
-      null
+      null,
+      null,
+      false
     )
   })
 

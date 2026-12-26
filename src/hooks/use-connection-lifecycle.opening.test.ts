@@ -11,8 +11,9 @@
  *      the backend call returns, and that call spans agent spawn + `initialize`
  *      + `session/resume`, i.e. the slow part.
  *
- * These pin what each leg reports: a status-bar task row, and selector loading
- * so the composer can show placeholders instead of an empty control row.
+ * These pin what each leg reports: a status-bar task row, and that the agent's
+ * settings are on their way, so that a composer that doesn't know them yet can
+ * say so instead of showing an empty control row.
  */
 
 import { act, renderHook } from "@testing-library/react"
@@ -71,7 +72,6 @@ const conn = vi.hoisted(() => ({
   /** The agent of the store entry at this key; null while there is none. */
   agentType: null as string | null,
   selectorsReady: false,
-  hasCachedSelectors: false,
 }))
 
 vi.mock("@/hooks/use-connection", () => ({
@@ -79,14 +79,12 @@ vi.mock("@/hooks/use-connection", () => ({
     status: conn.status,
     agentType: conn.agentType,
     selectorsReady: conn.selectorsReady,
-    hasCachedSelectors: conn.hasCachedSelectors,
     connect: vi.fn().mockResolvedValue(undefined),
     disconnect: vi.fn().mockResolvedValue(undefined),
     sendPrompt: vi.fn().mockResolvedValue(undefined),
     setMode: vi.fn().mockResolvedValue(undefined),
     setConfigOption: vi.fn().mockResolvedValue(undefined),
     cancel: vi.fn().mockResolvedValue(undefined),
-    respondPermission: vi.fn().mockResolvedValue(undefined),
     modes: null,
     configOptions: null,
     isViewer: false,
@@ -120,17 +118,17 @@ describe("useConnectionLifecycle opening legs", () => {
     conn.status = null
     conn.agentType = null
     conn.selectorsReady = false
-    conn.hasCachedSelectors = false
   })
 
-  it("reports the historical-session wait as a status-bar task and as loading selectors", () => {
+  it("reports the historical-session wait as a status-bar task and as pending selectors", () => {
     const { result } = renderLifecycle(true)
 
     expect(tasks.live().map((t) => t.label)).toEqual([
       'tasks.preparingTitle:{"agent":"Claude Code"}',
     ])
-    expect(result.current.modeLoading).toBe(true)
-    expect(result.current.configOptionsLoading).toBe(true)
+    expect(result.current.selectorsPending).toBe(true)
+    // There is no session yet, let alone one that isn't ready.
+    expect(result.current.selectorsLoading).toBe(false)
   })
 
   it("hands the row over from `preparing` to `connecting` rather than keeping stale wording", () => {
@@ -207,18 +205,6 @@ describe("useConnectionLifecycle opening legs", () => {
   it("adds nothing while idle — a settled, disconnected tab is not opening", () => {
     const { result } = renderLifecycle(false)
     expect(tasks.live()).toEqual([])
-    expect(result.current.configOptionsLoading).toBe(false)
-  })
-
-  it("skips the loading state when the agent's selectors are already cached", () => {
-    // Nothing to wait for: the cache already says what the chips should read,
-    // so a placeholder there would flicker over values we can render.
-    conn.hasCachedSelectors = true
-    const { result } = renderLifecycle(true)
-    expect(result.current.modeLoading).toBe(false)
-    expect(result.current.configOptionsLoading).toBe(false)
-    // The status-bar row is independent of the cache — the session itself is
-    // still not up.
-    expect(tasks.live()).toHaveLength(1)
+    expect(result.current.selectorsPending).toBe(false)
   })
 })

@@ -5,23 +5,24 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { SubAgentSessionDialog } from "./sub-agent-session-dialog"
 import enMessages from "@/i18n/messages/en.json"
 import type { ConnectionState } from "@/contexts/acp-connections-context"
+import type { AgentRequest } from "@/lib/agent-contract"
 
-// Runtime context — record dispatch calls so we can assert the bridge
-// runs at the right moments without booting the real reducer.
-const mockSetLiveMessage = vi.fn()
-const mockCompleteTurn = vi.fn()
+// Runtime + ACP actions — recorded so the tests can assert the viewer binds
+// the child's transcript, loads it, and drops it on close, without booting
+// the real stores.
 const mockRemoveConversation = vi.fn()
-const mockFetchDetail = vi.fn()
 const mockRefetchDetail = vi.fn()
-const mockSetLiveOwnsActiveTurn = vi.fn()
 const mockGetSession = vi.fn()
-const mockGetTimelineTurns = vi.fn(() => [])
-const mockRespondPermission = vi.fn()
-const mockAnswerQuestion = vi.fn()
-// syncTurnMetadata returns a cancel function; hand back a spy so tests can
-// assert both that the backfill is kicked off and that it's cancelled on close.
-const mockSyncCancel = vi.fn()
-const mockSyncTurnMetadata = vi.fn(() => mockSyncCancel)
+const mockRespondToRequest = vi.fn<
+  (connectionId: string, requestId: string, answer: unknown) => Promise<string>
+>(async () => "applied")
+// What the child conversation (99) has open.
+let mockChildRequests: AgentRequest[] = []
+const NO_REQUESTS: AgentRequest[] = []
+// bindTranscriptView returns its unbind; hand back a spy so tests can assert
+// both the binding and its release on close.
+const mockUnbind = vi.fn()
+const mockBindTranscriptView = vi.fn(() => mockUnbind)
 
 vi.mock("@/stores/conversation-runtime-store", async () => {
   const actual = await vi.importActual<
@@ -29,19 +30,13 @@ vi.mock("@/stores/conversation-runtime-store", async () => {
   >("@/stores/conversation-runtime-store")
   return {
     ...actual,
-    // Bridge + body pull mutators from the stable actions bundle.
     useConversationRuntimeActions: () => ({
-      setLiveMessage: mockSetLiveMessage,
-      completeTurn: mockCompleteTurn,
       removeConversation: mockRemoveConversation,
-      fetchDetail: mockFetchDetail,
+      fetchDetail: vi.fn(),
       refetchDetail: mockRefetchDetail,
-      setLiveOwnsActiveTurn: mockSetLiveOwnsActiveTurn,
-      syncTurnMetadata: mockSyncTurnMetadata,
-      // Members the body / list view may call but the bridge doesn't.
+      // Members the body / list view may call but the binding doesn't.
       appendOptimisticTurn: vi.fn(),
       removeOptimisticTurn: vi.fn(),
-      appendViewerUserTurn: vi.fn(),
       setExternalId: vi.fn(),
       setSyncState: vi.fn(),
       setPendingCleanup: vi.fn(),
@@ -49,22 +44,20 @@ vi.mock("@/stores/conversation-runtime-store", async () => {
       migrateConversation: vi.fn(),
       reset: vi.fn(),
     }),
-    // Session reads flow through a `byConversationId` selector (useConversationDetail
-    // + MessageListView); the timeline read flows through `selectTimelineTurns`.
-    // Route both back to the same spies the old `getSession`/`getTimelineTurns`
-    // mock drove.
+    // Session reads flow through a `byConversationId` selector
+    // (useConversationDetail); the transcript itself is the stubbed
+    // MessageListView's to read.
     useConversationRuntimeStore: (selector: (s: unknown) => unknown) =>
       selector({
         byConversationId: { get: (id: number) => mockGetSession(id) },
         conversationIdByExternalId: { get: () => undefined },
       }),
-    selectTimelineTurns: () => mockGetTimelineTurns(),
   }
 })
 
-// Connection store — drives the child connection state subscription used
-// by the bridge. Mutating `mockChildConnection` + calling `notifyStore()`
-// simulates a STATE update from the connections reducer.
+// Connection store — drives the child connection state subscription.
+// Mutating `mockChildConnection` + calling `notifyStore()` simulates a STATE
+// update from the connections reducer.
 let mockChildConnection: ConnectionState | undefined = undefined
 let storeCallbacks: Array<() => void> = []
 function notifyStore() {
@@ -90,54 +83,75 @@ vi.mock("@/contexts/acp-connections-context", async () => {
       getActiveKey: () => null,
       subscribeActiveKey: () => () => {},
     }),
-    useAcpActions: () => ({
-      respondPermission: mockRespondPermission,
-      answerQuestion: mockAnswerQuestion,
-    }),
+    useAcpActions: () => mockAcpActions,
   }
 })
 
-// PermissionDialog has its own dependency graph (parsePermissionToolCall,
-// CodeBlock, UnifiedDiffPreview…). Stub it to a sentinel button that forwards
-// the response so we can assert the dialog surfaces + routes the child's prompt.
+// One bundle, so the binding effect's `acpActions` dependency is as stable
+// as the real context's.
+const mockAcpActions = {
+  bindTranscriptView: mockBindTranscriptView,
+}
+
+// The child conversation's open requests, read the way the request cards
+// read them (`selectOpenRequests` on the runtime store), and answered through
+// `respondToRequest`.
+vi.mock("@/stores/conversation-runtime/selectors", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/stores/conversation-runtime/selectors")
+  >()),
+  selectOpenRequests: (_state: unknown, conversationId: number) =>
+    conversationId === 99 ? mockChildRequests : NO_REQUESTS,
+}))
+vi.mock("@/lib/api/transcript", () => ({
+  respondToRequest: (
+    connectionId: string,
+    requestId: string,
+    answer: unknown
+  ) => mockRespondToRequest(connectionId, requestId, answer),
+}))
+
+// PermissionDialog has its own dependency graph (CodeBlock,
+// UnifiedDiffPreview…). Stub it to a sentinel button that forwards an answer
+// so we can assert the dialog surfaces + routes the child's request.
 vi.mock("@/components/chat/permission-dialog", () => ({
   PermissionDialog: ({
-    permission,
+    request,
     onRespond,
   }: {
-    permission: { request_id: string } | null
-    onRespond: (requestId: string, optionId: string) => void
+    request: { request_id: string; type: string } | null
+    onRespond: (answer: unknown) => void
   }) =>
-    permission ? (
+    request ? (
       <button
         data-testid="permission-dialog"
-        onClick={() => onRespond(permission.request_id, "approve")}
+        data-type={request.type}
+        onClick={() => onRespond({ type: "option", option_id: "approve" })}
       >
-        permission for {permission.request_id}
+        permission for {request.request_id}
       </button>
     ) : null,
 }))
 
-// AskQuestionCard owns RadioGroup/Checkbox/Tabs/Progress and its own answer-
-// collection state. Stub it to a sentinel that forwards a canned answer so we
-// can assert the dialog surfaces the live ask-question card and routes the
-// response through the CHILD connection id — the regression was that this card
-// was never wired into the read-only viewer at all.
+// The question card owns RadioGroup/Checkbox/Tabs/Progress and its own
+// answer-collection state. Stub it to a sentinel that forwards a canned
+// answer so we can assert the dialog surfaces the live question and routes
+// the answer through the CHILD connection id — the regression was that this
+// card was never wired into the read-only viewer at all.
 vi.mock("@/components/chat/ask-question-card", () => ({
-  AskQuestionCard: ({
-    question,
-    onAnswer,
+  AskQuestionCard: () => null,
+  QuestionRequestCard: ({
+    request,
+    onRespond,
   }: {
-    question: { question_id: string }
-    onAnswer: (questionId: string, answer: unknown) => void | Promise<void>
+    request: { request_id: string }
+    onRespond: (answer: unknown) => void | Promise<unknown>
   }) => (
     <button
       data-testid="ask-question-card"
-      onClick={() =>
-        onAnswer(question.question_id, { question_id: question.question_id })
-      }
+      onClick={() => onRespond({ type: "answers", answers: [] })}
     >
-      ask question {question.question_id}
+      ask question {request.request_id}
     </button>
   ),
 }))
@@ -214,11 +228,6 @@ function makeConnState(overrides: Partial<ConnectionState>): ConnectionState {
     usage: null,
     promptSuggestion: null,
     remoteControl: null,
-    liveMessage: null,
-    pendingPermission: null,
-    pendingQuestion: null,
-    pendingAskQuestion: null,
-    pendingPlanApproval: null,
     claudeApiRetry: null,
     sessionFailures: [],
     toolApprovals: {},
@@ -240,28 +249,38 @@ function makeConnState(overrides: Partial<ConnectionState>): ConnectionState {
     backgroundOutstanding: 0,
     backgroundTasks: [],
     delegatedChildren: [],
-    outOfTurnToolCalls: null,
     hasPrompted: false,
-    cancelledTurn: null,
     ...overrides,
-  }
+  } as ConnectionState
+}
+
+const QUESTION: AgentRequest = {
+  request_id: "q-1",
+  response_route: "live",
+  type: "question",
+  questions: [
+    {
+      id: "qq-1",
+      question: "Which DB?",
+      header: "DB",
+      multi_select: false,
+      options: [
+        { label: "Postgres", description: "" },
+        { label: "SQLite", description: "" },
+      ],
+    },
+  ],
 }
 
 describe("SubAgentSessionDialog", () => {
   beforeEach(() => {
-    mockSetLiveMessage.mockReset()
-    mockCompleteTurn.mockReset()
     mockRemoveConversation.mockReset()
-    mockFetchDetail.mockReset()
     mockRefetchDetail.mockReset()
-    mockSetLiveOwnsActiveTurn.mockReset()
     mockGetSession.mockReset()
-    mockGetTimelineTurns.mockClear()
-    mockRespondPermission.mockReset()
-    mockAnswerQuestion.mockReset()
-    mockSyncCancel.mockReset()
-    mockSyncTurnMetadata.mockClear()
-    mockSyncTurnMetadata.mockReturnValue(mockSyncCancel)
+    mockRespondToRequest.mockClear()
+    mockChildRequests = NO_REQUESTS
+    mockUnbind.mockReset()
+    mockBindTranscriptView.mockClear()
     mockChildConnection = undefined
     storeCallbacks = []
     mockDetailState = {
@@ -272,7 +291,7 @@ describe("SubAgentSessionDialog", () => {
     }
   })
 
-  it("renders nothing while closed — the body and bridge stay dormant", () => {
+  it("renders nothing while closed — the body and binding stay dormant", () => {
     renderWithIntl(
       <SubAgentSessionDialog
         open={false}
@@ -288,18 +307,29 @@ describe("SubAgentSessionDialog", () => {
       />
     )
     expect(screen.queryByTestId("message-list-view")).not.toBeInTheDocument()
-    expect(mockSetLiveMessage).not.toHaveBeenCalled()
+    expect(mockBindTranscriptView).not.toHaveBeenCalled()
+    expect(mockRefetchDetail).not.toHaveBeenCalled()
     expect(mockRemoveConversation).not.toHaveBeenCalled()
   })
 
   it("surfaces the child's pending permission and routes the response through the child connection id", () => {
-    mockChildConnection = makeConnState({
-      pendingPermission: {
+    mockChildConnection = makeConnState({})
+    mockChildRequests = [
+      {
         request_id: "req-7",
-        tool_call: { title: "Run bash", kind: "execute" },
-        options: [{ optionId: "approve", name: "Approve", kind: "allow_once" }],
-      } as unknown as ConnectionState["pendingPermission"],
-    })
+        response_route: "live",
+        type: "approval",
+        subject: "tool",
+        title: "Run bash",
+        options: [
+          {
+            option_id: "approve",
+            label: "Approve",
+            intent: { action: "allow", scope: "once" },
+          },
+        ],
+      },
+    ]
     renderWithIntl(
       <SubAgentSessionDialog
         open
@@ -318,11 +348,14 @@ describe("SubAgentSessionDialog", () => {
     expect(dialog).toHaveTextContent("permission for req-7")
     fireEvent.click(dialog)
     // Routed via the CHILD connection id (c1), not the parent.
-    expect(mockRespondPermission).toHaveBeenCalledWith("c1", "req-7", "approve")
+    expect(mockRespondToRequest).toHaveBeenCalledWith("c1", "req-7", {
+      type: "option",
+      option_id: "approve",
+    })
   })
 
-  it("renders no permission dialog when the child has no pending permission", () => {
-    mockChildConnection = makeConnState({ pendingPermission: null })
+  it("renders no permission dialog when the child has no open request", () => {
+    mockChildConnection = makeConnState({})
     renderWithIntl(
       <SubAgentSessionDialog
         open
@@ -341,13 +374,8 @@ describe("SubAgentSessionDialog", () => {
   })
 
   it("surfaces the child's live ask_user_question and routes the answer through the child connection id", () => {
-    mockChildConnection = makeConnState({
-      pendingAskQuestion: {
-        question_id: "q-1",
-        questions: [{ id: "qq-1" }],
-        created_at: "2024-01-01T00:00:00.000Z",
-      } as unknown as ConnectionState["pendingAskQuestion"],
-    })
+    mockChildConnection = makeConnState({})
+    mockChildRequests = [QUESTION]
     renderWithIntl(
       <SubAgentSessionDialog
         open
@@ -365,42 +393,16 @@ describe("SubAgentSessionDialog", () => {
     const card = screen.getByTestId("ask-question-card")
     expect(card).toHaveTextContent("ask question q-1")
     fireEvent.click(card)
-    // Routed via the CHILD connection id (c1) and the live question id, exactly
+    // Routed via the CHILD connection id (c1) and the request id, exactly
     // like the permission path — the backend resolves the child's parked tool.
-    expect(mockAnswerQuestion).toHaveBeenCalledWith(
-      "c1",
-      "q-1",
-      expect.objectContaining({ question_id: "q-1" })
-    )
-  })
-
-  it("renders no ask-question card when the child has no pending ask-question", () => {
-    mockChildConnection = makeConnState({ pendingAskQuestion: null })
-    renderWithIntl(
-      <SubAgentSessionDialog
-        open
-        onOpenChange={() => {}}
-        childConversationId={99}
-        childConnectionId="c1"
-        identity={{
-          agentType: "codex",
-          assistantId: null,
-          assistantName: null,
-          botUid: null,
-        }}
-      />
-    )
-    expect(screen.queryByTestId("ask-question-card")).not.toBeInTheDocument()
-  })
-
-  it("renders no ask-question card for an empty question set", () => {
-    mockChildConnection = makeConnState({
-      pendingAskQuestion: {
-        question_id: "q-1",
-        questions: [],
-        created_at: "2024-01-01T00:00:00.000Z",
-      } as unknown as ConnectionState["pendingAskQuestion"],
+    expect(mockRespondToRequest).toHaveBeenCalledWith("c1", "q-1", {
+      type: "answers",
+      answers: [],
     })
+  })
+
+  it("renders no ask-question card when the child has no open question", () => {
+    mockChildConnection = makeConnState({})
     renderWithIntl(
       <SubAgentSessionDialog
         open
@@ -416,16 +418,36 @@ describe("SubAgentSessionDialog", () => {
       />
     )
     expect(screen.queryByTestId("ask-question-card")).not.toBeInTheDocument()
+  })
+
+  it("offers only the decline card for an empty question set", () => {
+    mockChildConnection = makeConnState({})
+    mockChildRequests = [{ ...QUESTION, type: "question", questions: [] }]
+    renderWithIntl(
+      <SubAgentSessionDialog
+        open
+        onOpenChange={() => {}}
+        childConversationId={99}
+        childConnectionId="c1"
+        identity={{
+          agentType: "codex",
+          assistantId: null,
+          assistantName: null,
+          botUid: null,
+        }}
+      />
+    )
+    expect(screen.queryByTestId("ask-question-card")).not.toBeInTheDocument()
+    // A question set with nothing to ask reads as a request it can't show.
+    expect(screen.getByTestId("permission-dialog")).toHaveAttribute(
+      "data-type",
+      "question"
+    )
   })
 
   it("renders no ask-question card without a child connection id — there is no live connection to route an answer to", () => {
-    mockChildConnection = makeConnState({
-      pendingAskQuestion: {
-        question_id: "q-1",
-        questions: [{ id: "qq-1" }],
-        created_at: "2024-01-01T00:00:00.000Z",
-      } as unknown as ConnectionState["pendingAskQuestion"],
-    })
+    mockChildConnection = makeConnState({})
+    mockChildRequests = [QUESTION]
     renderWithIntl(
       <SubAgentSessionDialog
         open
@@ -534,17 +556,8 @@ describe("SubAgentSessionDialog", () => {
     expect(list).toHaveAttribute("data-available-commands", "undefined")
   })
 
-  it("bridges conn.liveMessage to setLiveMessage while open and clears the runtime session on close", () => {
-    const liveMessage = {
-      id: "live-1",
-      role: "assistant" as const,
-      content: [],
-      startedAt: Date.now(),
-    }
-    mockChildConnection = makeConnState({
-      status: "prompting",
-      liveMessage,
-    })
+  it("binds the child connection's transcript into the child conversation while open, and releases only that on close", () => {
+    mockChildConnection = makeConnState({ status: "prompting" })
     const { unmount } = renderWithIntl(
       <SubAgentSessionDialog
         open
@@ -559,18 +572,21 @@ describe("SubAgentSessionDialog", () => {
         }}
       />
     )
-    // First mount forwards the current liveMessage with isLive=true so the
-    // SET_LIVE_MESSAGE guard at acp-connections doesn't reject an active stream.
-    expect(mockSetLiveMessage).toHaveBeenCalledWith(99, liveMessage, true)
+    // The connection's snapshot and live events feed conversation 99's
+    // runtime session — no hand-rolled live bridge.
+    expect(mockBindTranscriptView).toHaveBeenCalledTimes(1)
+    expect(mockBindTranscriptView).toHaveBeenCalledWith("c1", 99)
+    expect(mockRefetchDetail).toHaveBeenCalledWith(99)
 
-    // Closing the dialog (body unmount) must wipe the entire runtime session
-    // so a later reopen starts from a fresh fetchDetail — otherwise a
-    // close-mid-stream / reopen-after-complete leaks stale state.
+    // Closing the dialog (body unmount) releases the binding. The runtime
+    // session stays: the parent's row or the assistant page may show the same
+    // conversation, and its open requests with it.
     unmount()
-    expect(mockRemoveConversation).toHaveBeenCalledWith(99)
+    expect(mockUnbind).toHaveBeenCalledTimes(1)
+    expect(mockRemoveConversation).not.toHaveBeenCalled()
   })
 
-  it("marks the session as liveOwnsActiveTurn on open so getTimelineTurns filters persisted reply turns while a live reply is present", () => {
+  it("keeps one binding across the child's turn settling — the transcript's own events carry the reply", () => {
     mockChildConnection = makeConnState({ status: "prompting" })
     renderWithIntl(
       <SubAgentSessionDialog
@@ -586,124 +602,26 @@ describe("SubAgentSessionDialog", () => {
         }}
       />
     )
-    // The dialog always marks the session so the render-time projection can
-    // suppress the persisted copy of the reply while a live/local reply exists.
-    // No kickoffTask prop → null kickoff text.
-    expect(mockSetLiveOwnsActiveTurn).toHaveBeenCalledWith(99, true, null)
-  })
-
-  it("forwards the kickoff task text so the user turn can be synthesized before the transcript lands", () => {
-    mockChildConnection = makeConnState({ status: "prompting" })
-    renderWithIntl(
-      <SubAgentSessionDialog
-        open
-        onOpenChange={() => {}}
-        childConversationId={99}
-        childConnectionId="c1"
-        identity={{
-          agentType: "codex",
-          assistantId: null,
-          assistantName: null,
-          botUid: null,
-        }}
-        kickoffTask="check the failing tests"
-      />
-    )
-    // The card's known task is handed to the runtime so getTimelineTurns can
-    // show the kickoff immediately, independent of the async JSONL parse.
-    expect(mockSetLiveOwnsActiveTurn).toHaveBeenCalledWith(
-      99,
-      true,
-      "check the failing tests"
-    )
-  })
-
-  it("fetches on open with preserveLive:true so the bridged live reply survives the detail load", () => {
-    const liveMessage = {
-      id: "live-1",
-      role: "assistant" as const,
-      content: [],
-      startedAt: Date.now(),
-    }
-    mockChildConnection = makeConnState({
-      status: "prompting",
-      liveMessage,
-    })
-    renderWithIntl(
-      <SubAgentSessionDialog
-        open
-        onOpenChange={() => {}}
-        childConversationId={99}
-        childConnectionId="c1"
-        identity={{
-          agentType: "codex",
-          assistantId: null,
-          assistantName: null,
-          botUid: null,
-        }}
-      />
-    )
-    // The mount-time fetch must use preserveLive:true so an in-flight or
-    // already-bridged live reply is not wiped when the detail lands.
-    expect(mockRefetchDetail).toHaveBeenCalledWith(99, { preserveLive: true })
-    // The live stream is still bridged for display, with isLive=true so the
-    // SET_LIVE_MESSAGE guard accepts the active stream.
-    expect(mockSetLiveMessage).toHaveBeenCalledWith(99, liveMessage, true)
-  })
-
-  it("does not refetch on the streaming → settled edge — the promoted local reply is kept, never replaced from the lagging DB", () => {
-    const liveMessage = {
-      id: "live-1",
-      role: "assistant" as const,
-      content: [],
-      startedAt: Date.now(),
-    }
-    mockChildConnection = makeConnState({ status: "prompting", liveMessage })
-    renderWithIntl(
-      <SubAgentSessionDialog
-        open
-        onOpenChange={() => {}}
-        childConversationId={99}
-        childConnectionId="c1"
-        identity={{
-          agentType: "codex",
-          assistantId: null,
-          assistantName: null,
-          botUid: null,
-        }}
-      />
-    )
-    // Ignore the mount-time preserveLive fetch; this asserts the settle edge.
     mockRefetchDetail.mockClear()
 
-    // Child finishes the turn → status drops to connected. There must be NO
-    // settle-edge refetch: a plain load would wipe the just-promoted local
-    // reply, and the DB transcript may still lag (Codex Important #2). The
-    // reply is owned by completeTurn's promoted localTurn instead.
-    mockChildConnection = makeConnState({ status: "connected", liveMessage })
+    // Child finishes the turn → status drops to connected. Nothing to
+    // promote or re-read: the bound transcript already holds the reply.
+    mockChildConnection = makeConnState({ status: "connected" })
     act(() => {
       notifyStore()
     })
+    expect(mockBindTranscriptView).toHaveBeenCalledTimes(1)
+    expect(mockUnbind).not.toHaveBeenCalled()
     expect(mockRefetchDetail).not.toHaveBeenCalled()
   })
 
-  it("dispatches completeTurn on prompting → connected transition (turn promotion)", () => {
-    const liveMessage = {
-      id: "live-1",
-      role: "assistant" as const,
-      content: [],
-      startedAt: Date.now(),
-    }
-    mockChildConnection = makeConnState({
-      status: "prompting",
-      liveMessage,
-    })
+  it("reads the history alone without a child connection", () => {
     renderWithIntl(
       <SubAgentSessionDialog
         open
         onOpenChange={() => {}}
         childConversationId={99}
-        childConnectionId="c1"
+        childConnectionId={null}
         identity={{
           agentType: "codex",
           assistantId: null,
@@ -712,197 +630,8 @@ describe("SubAgentSessionDialog", () => {
         }}
       />
     )
-    expect(mockCompleteTurn).not.toHaveBeenCalled()
-
-    // Status transitions: child finished the turn, dropped back to connected.
-    mockChildConnection = makeConnState({
-      status: "connected",
-      liveMessage,
-    })
-    act(() => {
-      notifyStore()
-    })
-    expect(mockCompleteTurn).toHaveBeenCalledWith(99, liveMessage)
-  })
-
-  it("adopts a retained final reply when reopened onto an already-settled child (reopen-after-completion DB lag)", () => {
-    const liveMessage = {
-      id: "live-1",
-      role: "assistant" as const,
-      content: [],
-      startedAt: Date.now(),
-    }
-    // Child already finished while the dialog was closed: status is settled
-    // (connected) but the connection still carries the final liveMessage for
-    // its post-completion grace window. There is no streaming→settled edge to
-    // promote it, and the persisted transcript may still lag.
-    mockChildConnection = makeConnState({ status: "connected", liveMessage })
-    renderWithIntl(
-      <SubAgentSessionDialog
-        open
-        onOpenChange={() => {}}
-        childConversationId={99}
-        childConnectionId="c1"
-        identity={{
-          agentType: "codex",
-          assistantId: null,
-          assistantName: null,
-          botUid: null,
-        }}
-      />
-    )
-    // The retained reply is bridged as live (bypassing the reconnect-replay
-    // guard, since a one-shot child's liveMessage is unambiguously its reply)
-    // and promoted to a completed local turn so it survives the DB lag.
-    expect(mockSetLiveMessage).toHaveBeenCalledWith(99, liveMessage, true)
-    expect(mockCompleteTurn).toHaveBeenCalledWith(99, liveMessage)
-  })
-
-  it("does not adopt-promote when the settled child has no retained reply", () => {
-    // Settled child, no liveMessage → nothing to adopt; the DB transcript is
-    // authoritative (cold open of a fully-detached child).
-    mockChildConnection = makeConnState({
-      status: "connected",
-      liveMessage: null,
-    })
-    renderWithIntl(
-      <SubAgentSessionDialog
-        open
-        onOpenChange={() => {}}
-        childConversationId={99}
-        childConnectionId="c1"
-        identity={{
-          agentType: "codex",
-          assistantId: null,
-          assistantName: null,
-          botUid: null,
-        }}
-      />
-    )
-    expect(mockCompleteTurn).not.toHaveBeenCalled()
-  })
-
-  it("kicks off syncTurnMetadata after the streaming → settled transition so the reply's token stats backfill", () => {
-    const liveMessage = {
-      id: "live-1",
-      role: "assistant" as const,
-      content: [],
-      startedAt: Date.now(),
-    }
-    mockChildConnection = makeConnState({ status: "prompting", liveMessage })
-    renderWithIntl(
-      <SubAgentSessionDialog
-        open
-        onOpenChange={() => {}}
-        childConversationId={99}
-        childConnectionId="c1"
-        identity={{
-          agentType: "codex",
-          assistantId: null,
-          assistantName: null,
-          botUid: null,
-        }}
-      />
-    )
-    // No backfill while still streaming — only after the turn settles.
-    expect(mockSyncTurnMetadata).not.toHaveBeenCalled()
-
-    mockChildConnection = makeConnState({ status: "connected", liveMessage })
-    act(() => {
-      notifyStore()
-    })
-    // completeTurn promotes the reply WITHOUT usage/duration/model (those come
-    // from the DB parser); syncTurnMetadata is the delayed roundtrip that
-    // patches them in so the post-stream stats row fills.
-    expect(mockSyncTurnMetadata).toHaveBeenCalledWith(99)
-  })
-
-  it("kicks off syncTurnMetadata when adopting a retained reply on reopen-after-completion", () => {
-    const liveMessage = {
-      id: "live-1",
-      role: "assistant" as const,
-      content: [],
-      startedAt: Date.now(),
-    }
-    // Reopened onto an already-settled child still holding its final reply.
-    mockChildConnection = makeConnState({ status: "connected", liveMessage })
-    renderWithIntl(
-      <SubAgentSessionDialog
-        open
-        onOpenChange={() => {}}
-        childConversationId={99}
-        childConnectionId="c1"
-        identity={{
-          agentType: "codex",
-          assistantId: null,
-          assistantName: null,
-          botUid: null,
-        }}
-      />
-    )
-    // The adopt path promotes the retained reply, so its stats must backfill too.
-    expect(mockSyncTurnMetadata).toHaveBeenCalledWith(99)
-  })
-
-  it("cancels the in-flight metadata sync when the dialog closes", () => {
-    const liveMessage = {
-      id: "live-1",
-      role: "assistant" as const,
-      content: [],
-      startedAt: Date.now(),
-    }
-    mockChildConnection = makeConnState({ status: "prompting", liveMessage })
-    const { unmount } = renderWithIntl(
-      <SubAgentSessionDialog
-        open
-        onOpenChange={() => {}}
-        childConversationId={99}
-        childConnectionId="c1"
-        identity={{
-          agentType: "codex",
-          assistantId: null,
-          assistantName: null,
-          botUid: null,
-        }}
-      />
-    )
-    mockChildConnection = makeConnState({ status: "connected", liveMessage })
-    act(() => {
-      notifyStore()
-    })
-    // Sync started → its cancel handle must run on close so a late DB roundtrip
-    // can't patch a session that's been torn down.
-    expect(mockSyncCancel).not.toHaveBeenCalled()
-    unmount()
-    expect(mockSyncCancel).toHaveBeenCalled()
-  })
-
-  it("does not call setLiveMessage while the dialog is closed", () => {
-    mockChildConnection = makeConnState({
-      status: "prompting",
-      liveMessage: {
-        id: "live-1",
-        role: "assistant",
-        content: [],
-        startedAt: Date.now(),
-      },
-    })
-    renderWithIntl(
-      <SubAgentSessionDialog
-        open={false}
-        onOpenChange={() => {}}
-        childConversationId={99}
-        childConnectionId="c1"
-        identity={{
-          agentType: "codex",
-          assistantId: null,
-          assistantName: null,
-          botUid: null,
-        }}
-      />
-    )
-    expect(mockSetLiveMessage).not.toHaveBeenCalled()
-    expect(mockCompleteTurn).not.toHaveBeenCalled()
+    expect(mockBindTranscriptView).not.toHaveBeenCalled()
+    expect(mockRefetchDetail).toHaveBeenCalledWith(99)
   })
 
   it("does not duplicate the task body or a 'Read-only' badge in the dialog header — the outer card already shows them", () => {
@@ -946,10 +675,9 @@ describe("SubAgentSessionDialog", () => {
     expect(screen.getByText("· Codex")).toBeInTheDocument()
   })
 
-  it("forces a fresh refetchDetail on every settled open so an in-flight fetch from a previous (now-closed) dialog can't surface stale state", () => {
-    // Child is idle (undefined connection ⇒ not "prompting"), so the gated
-    // fetch effect runs. First open: the body mounts, refetchDetail must fire
-    // even though no session exists yet.
+  it("loads afresh on every open, binding again each time", () => {
+    // First open: the body mounts, refetchDetail must fire even though no
+    // session exists yet.
     const props = {
       open: true,
       onOpenChange: () => {},
@@ -963,25 +691,22 @@ describe("SubAgentSessionDialog", () => {
       },
     }
     const { unmount } = renderWithIntl(<SubAgentSessionDialog {...props} />)
-    expect(mockRefetchDetail).toHaveBeenCalledWith(99, { preserveLive: true })
+    expect(mockRefetchDetail).toHaveBeenCalledWith(99)
     const firstCallCount = mockRefetchDetail.mock.calls.length
 
-    // Close the dialog BEFORE any fetchDetail / refetchDetail response has
-    // resolved. The cleanup wipes the runtime session via
-    // removeConversation, but the in-flight fetch is not cancelled — its
-    // later success would resurrect the session with stale detail.
+    // Close the dialog BEFORE any response has resolved: only the binding
+    // goes.
     unmount()
-    expect(mockRemoveConversation).toHaveBeenCalledWith(99)
+    expect(mockUnbind).toHaveBeenCalledTimes(1)
 
     // Second open: body re-mounts. refetchDetail MUST fire again so the
-    // resurrected stale session (if any) is overwritten with the latest DB
-    // state. The dialog disables useConversationDetail's auto-fetch, so this
-    // gated refetch is the sole fetch path.
+    // session shows the latest state. The dialog disables
+    // useConversationDetail's auto-fetch, so this refetch is the sole fetch
+    // path.
     renderWithIntl(<SubAgentSessionDialog {...props} />)
     expect(mockRefetchDetail.mock.calls.length).toBeGreaterThan(firstCallCount)
-    expect(mockRefetchDetail).toHaveBeenLastCalledWith(99, {
-      preserveLive: true,
-    })
+    expect(mockRefetchDetail).toHaveBeenLastCalledWith(99)
+    expect(mockBindTranscriptView).toHaveBeenCalledTimes(2)
   })
 
   it("invokes onOpenChange when the user closes the viewer via the close button", () => {

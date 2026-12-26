@@ -40,6 +40,7 @@ pub mod assistants;
 pub mod broker;
 pub mod depth;
 pub mod event_emitter;
+pub mod instances;
 pub use codeg_core::acp::delegation::link;
 pub mod listener;
 pub mod live_reply;

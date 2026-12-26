@@ -1,0 +1,15 @@
+{
+  "type": "rejected",
+  "failure": {
+    "class": "usage_limit",
+    "message": "Usage limit reached",
+    "native_code": "-32003",
+    "reset_at": "2026-12-21T15:00:00Z",
+    "limit": {
+      "kind": "window",
+      "scope": { "type": "account" },
+      "credential_binding": "acp:deepseek:1",
+      "provider": "deepseek"
+    }
+  }
+}

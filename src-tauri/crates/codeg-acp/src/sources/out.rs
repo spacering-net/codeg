@@ -1,0 +1,238 @@
+//! What stops a source beside its usage figures: a service that is down, an
+//! account without balance. Kept while Codeg runs, so that a pick passes such
+//! a source over instead of trying it again. A usage limit is
+//! `usage_limits`', a login or a key that was refused is `readiness`'.
+
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
+
+use chrono::{DateTime, Duration, Utc};
+use codeg_protocol::agent::{AgentInstanceId, LastRoute, OutReason};
+
+use crate::models::model_provider::host_of;
+
+/// How long a service that failed is passed over.
+const SERVICE_PAUSE_MINUTES: i64 = 10;
+
+/// Why a source can't be used now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Out {
+    pub reason: OutReason,
+    /// When it is expected back, when that is known.
+    pub until: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Default)]
+struct Marks {
+    /// Services by [`service_of`], and until when each is passed over.
+    services: HashMap<String, DateTime<Utc>>,
+    /// Accounts by [`account_of`], and since when nothing is left of each.
+    unpaid: HashMap<String, DateTime<Utc>>,
+}
+
+static MARKS: LazyLock<Mutex<Marks>> = LazyLock::new(Mutex::default);
+
+/// The service a source talks to: every source on it is down with it, so
+/// another login of the same vendor doesn't help.
+fn service_of(id: &AgentInstanceId, route: Option<&LastRoute>) -> String {
+    if let Some(url) = route.and_then(|route| route.base_url.as_deref()) {
+        return host_of(url).unwrap_or_else(|| url.trim_end_matches('/').to_owned());
+    }
+    let provider = route.and_then(|route| route.provider.as_deref());
+    format!("{}/{}", id.kind().as_wire(), provider.unwrap_or_default())
+}
+
+/// The account that pays: a key wherever it is used, a login by its source.
+fn account_of(id: &AgentInstanceId, route: Option<&LastRoute>) -> String {
+    match route.and_then(|route| route.credential.as_deref()) {
+        Some(credential) => credential.to_owned(),
+        None => id.to_string(),
+    }
+}
+
+impl Marks {
+    fn mark(
+        &mut self,
+        id: &AgentInstanceId,
+        route: Option<&LastRoute>,
+        reason: OutReason,
+        now: DateTime<Utc>,
+    ) {
+        match reason {
+            OutReason::ServiceDown => {
+                self.services.retain(|_, until| *until > now);
+                self.services.insert(
+                    service_of(id, route),
+                    now + Duration::minutes(SERVICE_PAUSE_MINUTES),
+                );
+            }
+            OutReason::NoBalance => {
+                self.unpaid.insert(account_of(id, route), now);
+            }
+            _ => {}
+        }
+    }
+
+    fn clear(&mut self, id: &AgentInstanceId, route: Option<&LastRoute>) {
+        self.services.remove(&service_of(id, route));
+        self.unpaid.remove(&account_of(id, route));
+    }
+
+    fn find(
+        &mut self,
+        id: &AgentInstanceId,
+        route: Option<&LastRoute>,
+        topped_up: impl FnOnce(DateTime<Utc>) -> bool,
+        now: DateTime<Utc>,
+    ) -> Option<Out> {
+        let account = account_of(id, route);
+        if let Some(since) = self.unpaid.get(&account) {
+            if !topped_up(*since) {
+                return Some(Out {
+                    reason: OutReason::NoBalance,
+                    until: None,
+                });
+            }
+            self.unpaid.remove(&account);
+        }
+        let until = *self.services.get(&service_of(id, route))?;
+        (until > now).then_some(Out {
+            reason: OutReason::ServiceDown,
+            until: Some(until),
+        })
+    }
+}
+
+/// A turn on `id` ended on `reason`; only a service that is down and an
+/// account without balance are kept here.
+pub fn mark(id: &AgentInstanceId, route: Option<&LastRoute>, reason: OutReason) {
+    lock().mark(id, route, reason, Utc::now());
+}
+
+/// A turn on `id` went through, or the user says it can be used again.
+pub fn clear(id: &AgentInstanceId, route: Option<&LastRoute>) {
+    lock().clear(id, route);
+}
+
+/// Whether anything is kept here at all.
+pub fn any() -> bool {
+    let marks = lock();
+    !marks.services.is_empty() || !marks.unpaid.is_empty()
+}
+
+/// Whether `id` is out for one of these reasons. `topped_up`: whether there is
+/// money again, by what was read after the time given.
+pub fn find(
+    id: &AgentInstanceId,
+    route: Option<&LastRoute>,
+    topped_up: impl FnOnce(DateTime<Utc>) -> bool,
+) -> Option<Out> {
+    lock().find(id, route, topped_up, Utc::now())
+}
+
+fn lock() -> std::sync::MutexGuard<'static, Marks> {
+    MARKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(raw: &str) -> AgentInstanceId {
+        raw.parse().unwrap()
+    }
+
+    fn at(base_url: Option<&str>, credential: Option<&str>) -> LastRoute {
+        LastRoute {
+            base_url: base_url.map(str::to_owned),
+            credential: credential.map(str::to_owned),
+            ..LastRoute::default()
+        }
+    }
+
+    fn find(
+        marks: &mut Marks,
+        id: &AgentInstanceId,
+        route: Option<&LastRoute>,
+        now: DateTime<Utc>,
+    ) -> Option<Out> {
+        marks.find(id, route, |_| false, now)
+    }
+
+    #[test]
+    fn a_service_that_is_down_takes_every_source_on_it_along() {
+        let mut marks = Marks::default();
+        let now = Utc::now();
+        let official = at(None, None);
+        marks.mark(
+            &id("claude_code"),
+            Some(&official),
+            OutReason::ServiceDown,
+            now,
+        );
+        let out = find(&mut marks, &id("claude_code@work"), Some(&official), now);
+        assert_eq!(out.map(|out| out.reason), Some(OutReason::ServiceDown));
+        // Another vendor's login and another address go on.
+        assert_eq!(find(&mut marks, &id("codex"), Some(&official), now), None);
+        let elsewhere = at(Some("https://open.bigmodel.cn/api/anthropic"), Some("k1"));
+        assert_eq!(
+            find(&mut marks, &id("claude_code@zhipu"), Some(&elsewhere), now),
+            None
+        );
+        let later = now + Duration::minutes(SERVICE_PAUSE_MINUTES);
+        assert_eq!(
+            find(&mut marks, &id("claude_code@work"), Some(&official), later),
+            None
+        );
+    }
+
+    #[test]
+    fn one_service_serves_several_kinds_at_different_paths() {
+        let mut marks = Marks::default();
+        let now = Utc::now();
+        marks.mark(
+            &id("claude_code@glm"),
+            Some(&at(Some("https://open.bigmodel.cn/api/anthropic"), None)),
+            OutReason::ServiceDown,
+            now,
+        );
+        let codex = at(Some("https://open.bigmodel.cn/api/coding/paas/v4/"), None);
+        assert!(find(&mut marks, &id("codex@glm"), Some(&codex), now).is_some());
+        marks.clear(&id("codex@glm"), Some(&codex));
+        assert_eq!(find(&mut marks, &id("codex@glm"), Some(&codex), now), None);
+    }
+
+    #[test]
+    fn an_empty_balance_holds_for_its_key_until_it_is_cleared() {
+        let mut marks = Marks::default();
+        let now = Utc::now();
+        let paid_with = |key| at(Some("https://api.example.com"), Some(key));
+        marks.mark(
+            &id("codex@one"),
+            Some(&paid_with("k1")),
+            OutReason::NoBalance,
+            now,
+        );
+        let much_later = now + Duration::days(3);
+        let out = find(&mut marks, &id("claude_code@one"), Some(&paid_with("k1")), much_later);
+        assert_eq!(
+            out,
+            Some(Out {
+                reason: OutReason::NoBalance,
+                until: None
+            })
+        );
+        assert_eq!(find(&mut marks, &id("codex@two"), Some(&paid_with("k2")), now), None);
+        // Money again, by a read after it ran out.
+        let (one, route) = (id("codex@one"), paid_with("k1"));
+        assert!(marks.find(&one, Some(&route), |since| since > now, now).is_some());
+        assert_eq!(marks.find(&one, Some(&route), |since| since == now, now), None);
+        assert_eq!(find(&mut marks, &one, Some(&route), now), None);
+        marks.mark(&one, Some(&route), OutReason::NoBalance, now);
+        marks.clear(&one, Some(&route));
+        assert_eq!(find(&mut marks, &id("codex@one"), Some(&paid_with("k1")), now), None);
+        // Nothing else is kept here.
+        marks.mark(&id("codex@one"), None, OutReason::UsageLimit, now);
+        assert_eq!(find(&mut marks, &id("codex@one"), None, now), None);
+    }
+}

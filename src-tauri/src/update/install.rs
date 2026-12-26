@@ -2392,8 +2392,8 @@ mod tests {
                 "{kind:?}"
             );
             assert_eq!(
-                err.i18n_params,
-                Some(BTreeMap::from([(
+                err.i18n_params.as_deref(),
+                Some(&BTreeMap::from([(
                     "path".to_string(),
                     "/usr/local/bin".to_string()
                 )])),
@@ -2417,8 +2417,8 @@ mod tests {
             Some("SystemSettings.updateErrors.targetWriteFailed")
         );
         assert_eq!(
-            err.i18n_params,
-            Some(BTreeMap::from([
+            err.i18n_params.as_deref(),
+            Some(&BTreeMap::from([
                 ("path".to_string(), "/usr/local/bin".to_string()),
                 ("reason".to_string(), os_err.to_string()),
             ]))
@@ -3382,15 +3382,16 @@ mod tests {
     }
 
     /// macOS holds what a person grants the server — Full Disk Access and the
-    /// other privacy permissions — to the designated requirement of the
-    /// executable at the path it was granted to, and an update puts another
-    /// build at that path. Ad-hoc signed, the requirement is the build's own
-    /// cdhash, so every update took the grant back (#1035). The release signs
-    /// the server's macOS executables with its Developer ID under fixed
-    /// identifiers — before they are archived, as the update installs the
-    /// archive — and leaves the computer-use helper out: one carrying a Team
-    /// ID without codeg's designated requirement compiled in refuses to
-    /// start, and the server build pins none.
+    /// other privacy permissions — and its computer-use helper to the
+    /// designated requirement of the executable at the path it was granted
+    /// to, and an update puts another build at that path. Ad-hoc signed, the
+    /// requirement is the build's own cdhash, so every update took the grant
+    /// back (#1035, #1590). The release signs the server's macOS executables
+    /// with its Developer ID under fixed identifiers — before they are
+    /// archived, as the update installs the archive. The server and the
+    /// helper check each other's signature, so what each is signed as is
+    /// compiled into the other: a helper carrying a Team ID without it
+    /// refuses to start.
     #[test]
     fn the_release_signs_the_macos_server_with_its_developer_id_before_archiving_it() {
         fn run_of(step: &serde_yaml::Value) -> &str {
@@ -3431,11 +3432,26 @@ mod tests {
             .trim_end_matches("; do")
             .split_whitespace()
             .collect();
-        assert_eq!(signed, ["codeg-server", "codeg-mcp", "codeg-cli"]);
-        assert!(
-            !script.contains("codeg-computer-helper"),
-            "the helper refuses to start with a Team ID and no peer requirement"
-        );
+        let helper = crate::computer::local::SERVER_HELPER_SIGNING_ID;
+        assert_eq!(signed, ["codeg-server", "codeg-mcp", "codeg-cli", helper]);
+
+        let pin = steps
+            .iter()
+            .position(|step| run_of(step).contains("CODEG_COMPUTER_PEER_REQUIREMENT="))
+            .expect("build-server pins no requirement for the helper to check");
+        for pinned in [
+            "CODEG_COMPUTER_PEER_REQUIREMENT=identifier \\\"codeg-server\\\" and ".to_string(),
+            format!("CODEG_COMPUTER_HELPER_REQUIREMENT=identifier \\\"{helper}\\\" and "),
+            "CODEG_COMPUTER_TEAM_ID=${APPLE_TEAM_ID}".to_string(),
+        ] {
+            assert!(run_of(&steps[pin]).contains(&pinned), "not set: {pinned}");
+        }
+        assert_eq!(steps[pin]["if"], steps[sign]["if"]);
+        let build = steps
+            .iter()
+            .position(|step| run_of(step).contains("cargo build"))
+            .expect("build-server builds nothing");
+        assert!(pin < build, "the requirements are set after the build");
 
         let archive = steps
             .iter()

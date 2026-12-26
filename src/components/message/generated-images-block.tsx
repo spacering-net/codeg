@@ -2,11 +2,12 @@
 
 import { memo, useState } from "react"
 import Image from "next/image"
-import { AlertCircle, Download, ImagePlus } from "lucide-react"
+import { AlertCircle, Download, ImageOff, ImagePlus } from "lucide-react"
 import { useTranslations } from "next-intl"
 import type { UserImageDisplay } from "@/lib/adapters/ai-elements-adapter"
 import type { ToolCallStatus } from "@/lib/types"
 import { ImagePreviewDialog } from "@/components/ui/image-preview-dialog"
+import { useLocalImageFile } from "@/components/ai-elements/markdown-local-image"
 import { ImageActions, useImageActions } from "./image-actions"
 import { cn } from "@/lib/utils"
 
@@ -70,18 +71,34 @@ interface GeneratedImagesBlockProps {
 export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
   label,
   revisedPrompt,
-  image,
+  image: given,
   status,
   outputText,
   className,
 }: GeneratedImagesBlockProps) {
   const t = useTranslations("Folder.chat.messageList")
   const [previewOpen, setPreviewOpen] = useState(false)
-  // Treat `failed` (and the unusual `completed`-without-image case) as
-  // failure so the user gets a clear error indicator instead of a
-  // perpetual skeleton when codex reports the call ended without an image.
-  const isFailed =
-    image === null && (status === "failed" || status === "completed")
+  // A picture the agent saved to a file comes by its `uri` alone: its bytes
+  // are read from the file, the way a local Markdown image's are.
+  const fromFile = given !== null && !given.data && !!given.uri
+  const file = useLocalImageFile(fromFile && given ? (given.uri ?? null) : null)
+  const image: UserImageDisplay | null =
+    given === null
+      ? null
+      : given.data
+        ? given
+        : file?.data
+          ? { ...given, data: file.data }
+          : null
+  const fileLoading = fromFile && file !== null && file.data === undefined
+  // Only a failed call is a failure. A call that completed without a picture
+  // to show (none came, or its file can't be read) says so without alarm.
+  const isFailed = image === null && !fromFile && status === "failed"
+  const isUnavailable =
+    image === null &&
+    !fileLoading &&
+    (fromFile || (status === "completed" && given === null))
+  const unavailableName = given?.name ?? file?.name ?? null
 
   const { canCopy, copy, download } = useImageActions()
 
@@ -153,6 +170,17 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
               <Download className="h-3.5 w-3.5" />
             </button>
           </ImageActions>
+        ) : isUnavailable ? (
+          <div
+            className="flex h-32 w-64 max-w-full shrink-0 items-center justify-center gap-1.5 rounded-md border border-dashed border-border/70 bg-muted/30 px-3 text-xs text-muted-foreground"
+            role="img"
+            aria-label={unavailableName ?? heading}
+          >
+            <ImageOff className="h-5 w-5 shrink-0 opacity-70" aria-hidden />
+            {unavailableName ? (
+              <span className="min-w-0 truncate">{unavailableName}</span>
+            ) : null}
+          </div>
         ) : isFailed ? (
           <div
             className="flex h-64 w-64 max-w-full shrink-0 items-center justify-center rounded-md border border-dashed border-destructive/40 bg-destructive/5 text-xs text-destructive"
@@ -172,7 +200,11 @@ export const GeneratedImagesBlock = memo(function GeneratedImagesBlock({
           >
             <div className="flex flex-col items-center gap-1.5">
               <ImagePlus className="h-6 w-6 opacity-60" />
-              <span>{t("imageGenerationPending")}</span>
+              <span>
+                {fileLoading
+                  ? (given?.name ?? heading)
+                  : t("imageGenerationPending")}
+              </span>
             </div>
           </div>
         )}

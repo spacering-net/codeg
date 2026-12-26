@@ -6,9 +6,9 @@
  *
  * A status poll returns a SNAPSHOT — "running, awaiting your decision" at the
  * moment of the check — while the decision itself lives on the sub-agent's own
- * connection. Reading that connection is what lets the row offer the prompt
- * where it says "awaiting approval" (#973), and drop the claim once the prompt
- * is answered instead of repeating a stale poll until the next one.
+ * conversation as its open requests. Reading those is what lets the row offer
+ * the prompt where it says "awaiting approval" (#973), and drop the claim once
+ * the prompt is answered instead of repeating a stale poll until the next one.
  *
  * The task id is resolved through `DelegationProvider`'s workspace-wide
  * bindings, so it is only looked up once the backend has vouched for it
@@ -27,8 +27,11 @@ import {
   type ConnectionState,
 } from "@/contexts/acp-connections-context"
 import { useOptionalDelegation } from "@/contexts/delegation-context"
+import type { AgentRequest } from "@/lib/agent-contract"
 import { blockingPrompts, type BlockingPrompts } from "@/lib/blocking-prompts"
 import type { AgentType } from "@/lib/types"
+import { selectOpenRequests } from "@/stores/conversation-runtime/selectors"
+import { useConversationRuntimeStore } from "@/stores/conversation-runtime/store"
 
 export interface DelegationTaskLive {
   /** The sub-agent's connection — what every answer is routed through. */
@@ -37,12 +40,15 @@ export interface DelegationTaskLive {
   /** What the running sub-agent is parked on right now, if anything. */
   prompts: BlockingPrompts | null
   /** This window KNOWS the sub-agent is not waiting on the user: it holds the
-   *  running sub-agent's state and that has no prompt, or the delegation has
-   *  ended. `false` also when nothing is known — then only the polls speak. */
+   *  running sub-agent, its transcript is loaded and has no open request, or
+   *  the delegation has ended. `false` also when nothing is known — not
+   *  attached, or its transcript not loaded yet — then only the polls
+   *  speak. */
   notWaiting: boolean
 }
 
 const NO_SUBSCRIPTION = () => () => {}
+const NO_REQUESTS: AgentRequest[] = []
 
 export function useDelegationTaskLive(
   taskId: string | null,
@@ -71,30 +77,35 @@ export function useDelegationTaskLive(
   const conn = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 
   // Only a running delegation asks anything: once it has ended, whatever its
-  // connection still holds in the moments before it is released is moot.
-  // Kept while the pending prompts are the same objects, as the store keeps
-  // them across the connection's other updates: a new value re-renders the
+  // conversation still lists in the moments before it is released is moot.
+  // Kept while the open requests are the same list, as the store keeps it
+  // across the conversation's other updates: a new value re-renders the
   // prompt cards the row hands it to.
   const running = binding?.status === "running"
-  const pendingPermission = conn?.pendingPermission ?? null
-  const pendingAskQuestion = conn?.pendingAskQuestion ?? null
-  const pendingPlanApproval = conn?.pendingPlanApproval ?? null
+  const childConversationId = binding?.childConversationId ?? null
+  const openRequests = useConversationRuntimeStore((state) =>
+    childConversationId != null
+      ? selectOpenRequests(state, childConversationId)
+      : NO_REQUESTS
+  )
+  // Whether the child's transcript is loaded at all: until its snapshot is
+  // in, "no open request" means "not known yet", not "nothing asked" — a
+  // child attached while parked on a request has it only in the snapshot.
+  const transcriptLoaded = useConversationRuntimeStore(
+    (state) =>
+      childConversationId != null &&
+      state.byConversationId.get(childConversationId)?.transcript != null
+  )
   const prompts = useMemo(
-    () =>
-      running
-        ? blockingPrompts({
-            pendingPermission,
-            pendingAskQuestion,
-            pendingPlanApproval,
-          })
-        : null,
-    [running, pendingPermission, pendingAskQuestion, pendingPlanApproval]
+    () => (running ? blockingPrompts(openRequests, childConversationId) : null),
+    [running, openRequests, childConversationId]
   )
   return {
     childConnectionId,
     agentType: conn?.agentType ?? binding?.agentType ?? null,
     prompts,
     notWaiting:
-      binding != null && (!running || (conn != null && prompts == null)),
+      binding != null &&
+      (!running || (conn != null && transcriptLoaded && prompts == null)),
   }
 }

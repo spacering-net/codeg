@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::acp::manager::ConnectionManager;
 use crate::app_error::AppCommandError;
 use crate::commit_message::{self, CommitMessageSettings, GenerateRequest, GeneratedCommitMessage};
+use crate::db::service::agent_instance_service;
 use crate::db::AppDatabase;
 
 pub async fn git_generate_commit_message_core(
@@ -40,8 +41,11 @@ pub async fn get_commit_message_settings_core(
 pub async fn set_commit_message_settings_core(
     db: &AppDatabase,
     folder_id: Option<i32>,
-    settings: CommitMessageSettings,
+    mut settings: CommitMessageSettings,
 ) -> Result<CommitMessageSettings, AppCommandError> {
+    if let Some(agent) = settings.agent.as_mut() {
+        agent_instance_service::let_go_if_removed(&db.conn, &mut agent.agent_instance).await?;
+    }
     commit_message::save_settings(&db.conn, folder_id, &settings).await?;
     Ok(settings)
 }
@@ -100,7 +104,7 @@ pub async fn git_generate_commit_message(
         draft,
         fallback_agent: fallback_agent
             .as_deref()
-            .and_then(crate::models::agent::AgentType::from_wire),
+            .and_then(|agent| agent.parse().ok()),
     };
     let result = git_generate_commit_message_core(&db, &manager, &data_dir, request).await;
     finished.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -140,4 +144,48 @@ pub async fn delete_commit_message_settings(
     folder_id: i32,
 ) -> Result<(), AppCommandError> {
     delete_commit_message_settings_core(&db, folder_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_helpers::fresh_in_memory_db;
+
+    /// A save says what the agent runs on: a source, its own settings (the
+    /// bare kind), or neither, by the rules. One that was removed meanwhile is
+    /// by the rules too; one that is only turned off stays.
+    #[tokio::test]
+    async fn a_save_says_what_the_agent_runs_on() {
+        use crate::models::AgentType;
+        use codeg_acp::sources::testing;
+
+        let db = fresh_in_memory_db().await;
+        let gone = testing::add(&db, AgentType::Codex, "gone").await;
+        testing::remove(&db, &gone).await;
+        let off = testing::add(&db, AgentType::Codex, "off").await;
+        testing::turn_off(&db, &off).await;
+        testing::own(&db, AgentType::Codex).await;
+        for (named, pick) in [
+            (Some("codex@gone"), "codex"),
+            (Some("codex@off"), "codex@off"),
+            (Some("codex"), "codex@own"),
+            (None, "codex"),
+        ] {
+            let settings: CommitMessageSettings = serde_json::from_value(serde_json::json!({
+                "agent": {
+                    "agent_type": "codex",
+                    "agent_instance": named,
+                    "label_snapshot": { "agent": "Codex CLI" },
+                },
+            }))
+            .unwrap();
+            let answered = set_commit_message_settings_core(&db, None, settings)
+                .await
+                .unwrap();
+            let stored = commit_message::load_settings(&db.conn, None).await.unwrap();
+            for settings in [answered, stored] {
+                assert_eq!(settings.agent.unwrap().pick().to_string(), pick);
+            }
+        }
+    }
 }

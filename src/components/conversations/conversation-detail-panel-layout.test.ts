@@ -502,7 +502,8 @@ describe("ConversationDetailPanel send-path hardening", () => {
     // term was added to `connectionReady` while the flush kept its own inlined
     // connStatus+cwd pair, so a draft whose agent had just been switched — its
     // old connection still live at the same cwd — silently ate the message.
-    // Both must read the one variable.
+    // The flush reads that one variable, and on top of it the wait for the
+    // session's settings that the send button has.
     //
     // Scoped to the flush effect's own body: `connStatus` is a legitimate gate
     // elsewhere in the file (answering a question, forking), so banning it
@@ -513,8 +514,11 @@ describe("ConversationDetailPanel send-path hardening", () => {
     expect(end).toBeGreaterThan(start)
     const flushEffect = source.slice(start, end)
 
-    expect(flushEffect).toContain("if (!connectionReady) return")
-    expect(flushEffect).toContain("if (!connectionReadyRef.current) return")
+    expect(source).toContain(
+      "const readyToSend = connectionReady && !selectorsLoading"
+    )
+    expect(flushEffect).toContain("if (!readyToSend) return")
+    expect(flushEffect).toContain("if (!readyToSendRef.current) return")
     // No re-spelling of the predicate: the connection is judged ONLY through
     // the shared variable.
     expect(flushEffect).not.toContain("connStatus")
@@ -537,7 +541,7 @@ describe("ConversationDetailPanel send-path hardening", () => {
     expect(effectWithDeps).toContain("if (queueSteerInFlight) return")
     // …and as a dependency, so releasing the hold re-runs the flush.
     expect(effectWithDeps).toMatch(
-      /queueSteerInFlight,\s+editInFlight,\s+queueHeadInEdit,\s+\]\)$/
+      /queueSteerInFlight,\s+editInFlight,\s+queueHeadInEdit,\s+stopped,\s+\]\)$/
     )
     // An edited message between its rewind and its send holds it the same
     // way (`handleEditUserTurn`): nothing else may take the cut session's
@@ -565,7 +569,7 @@ describe("ConversationDetailPanel send-path hardening", () => {
     // A turn-end fallback must use the existing mode/readiness/busy handling,
     // without a second prompt or optimistic-message path in this callback.
     expect(steerHandler).toContain("() => mqMoveToFront(id)")
-    expect(steerHandler).toContain("if (delivered) mqRemove(id)")
+    expect(steerHandler).toContain("if (delivered) mqRemove(id, item.draft)")
     // …and still tells the user the row became the next turn, not an insert.
     expect(steerHandler).toContain(
       'else toast.info(tCmp("steerQueuedInstead"))'
@@ -628,10 +632,7 @@ describe("ConversationDetailPanel session-load failure surface", () => {
     expect(reload).toContain(
       "setDbConversationId(effectiveConversationId, dbConversationId)"
     )
-    expect(reload).toContain("refetchDetail(effectiveConversationId, {")
-    expect(reload).toContain(
-      "sessionHoldsOnlyLiveReply(getRuntimeSession(effectiveConversationId))"
-    )
+    expect(reload).toContain("refetchDetail(effectiveConversationId)")
     expect(reload).not.toContain("refetchDetail(dbConversationId")
     expect(reload).toContain("reloadRuntimeDetail()")
     const retry = source.slice(source.indexOf("const handleReloadDetail ="))

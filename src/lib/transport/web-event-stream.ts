@@ -21,6 +21,7 @@ type ServerAttachFrame =
       connection_id: string
       snapshot: LiveSessionSnapshot
       event_seq: number
+      transcript_seq?: number
     }
   | {
       type: "replay"
@@ -28,6 +29,7 @@ type ServerAttachFrame =
       connection_id: string
       events: EventEnvelope[]
       high_water_seq: number
+      transcript_seq?: number
     }
   | {
       type: "event"
@@ -124,6 +126,13 @@ export class WebEventStream implements EventStream {
       return
     }
 
+    if (
+      (frame.type === "snapshot" || frame.type === "replay") &&
+      frame.transcript_seq !== undefined
+    ) {
+      const seq = frame.transcript_seq
+      safeInvoke("onTranscriptSeq", () => sub.handlers.onTranscriptSeq?.(seq))
+    }
     switch (frame.type) {
       case "snapshot":
         sub.lastAppliedSeq = frame.event_seq

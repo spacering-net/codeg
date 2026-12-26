@@ -84,6 +84,9 @@ class CodegMessagingService : FirebaseMessagingService() {
   }
 
   private fun text(payload: PushPayload): String {
+    if (payload.kind == "question_request" && payload.reason != null) {
+      return stopText(payload.reason, payload.source)
+    }
     val agent = payload.agent
     return when (payload.kind) {
       "turn_complete" -> agent?.let { getString(R.string.push_turn_complete, it) }
@@ -96,6 +99,18 @@ class CodegMessagingService : FirebaseMessagingService() {
         ?: getString(R.string.push_error_generic)
       else -> getString(R.string.push_test)
     }
+  }
+
+  private fun stopText(reason: String, source: String?): String {
+    if (source == null) return getString(R.string.push_stop_generic)
+    val text = when (reason) {
+      "usage_limit" -> R.string.push_stop_limit
+      "no_balance" -> R.string.push_stop_balance
+      "signed_out" -> R.string.push_stop_sign_in
+      // One newer than this app too.
+      else -> R.string.push_stop_unusable
+    }
+    return getString(text, source)
   }
 
   /** Opens the app (its activity), which hands the tap to the app's Rust. */

@@ -1,0 +1,434 @@
+//! The live side of the stops, over the connection manager.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use codeg_history::acp::types::PromptInputBlock;
+use codeg_protocol::agent::{
+    AgentEvent, AgentInstanceId, CredentialBinding, DispatchOutcome, Failure, FailureClass, Item,
+    ItemBody, SwitchOption, UserBlock, UserMessageSource,
+};
+use sea_orm::EntityTrait;
+
+use super::acting::warn;
+use super::continuation::AttemptFacts;
+use super::runtime::{LiveConversation, StopRuntime};
+use crate::acp::connection::hosted::{self, Hosted};
+use crate::acp::connection::session_host::{self, SessionHost};
+use crate::acp::dialect::{dialect_for, TurnFlag};
+use crate::acp::manager::{ConnectionManager, LiveConnection};
+use crate::acp::prompt_admission::PromptSource;
+use crate::acp::types::PromptSendOutcome;
+use crate::cli_run::CLI_OWNER_LABEL;
+use crate::db::entities::conversation;
+use crate::db::AppDatabase;
+use crate::driver::{Dispatch, TurnRef};
+use crate::moves::without_handoff;
+use crate::sources::model_match::ModelInUse;
+use crate::sources::picker::ModelsThere;
+use crate::sources::start;
+use crate::sources::switch::{self, SwitchError, SwitchRequest, Switched};
+use crate::usage_limits::{self, Exhaustion};
+use crate::web::event_bridge::EventEmitter;
+
+/// Who a conversation is opened for that nobody has open: no window, which
+/// would take it along as it closes.
+const OWNER: &str = "web";
+
+/// How often, and how far apart, the native history is read for a prompt it
+/// doesn't hold yet.
+const HISTORY_READS: u32 = 5;
+const HISTORY_READ_INTERVAL: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 300 });
+
+pub(crate) struct LiveStops {
+    manager: ConnectionManager,
+    db: AppDatabase,
+    data_dir: PathBuf,
+    emitter: EventEmitter,
+}
+
+impl LiveStops {
+    pub(crate) fn new(
+        manager: ConnectionManager,
+        db: AppDatabase,
+        data_dir: PathBuf,
+        emitter: EventEmitter,
+    ) -> Self {
+        Self {
+            manager,
+            db,
+            data_dir,
+            emitter,
+        }
+    }
+
+    /// The connection of the conversation.
+    async fn hosting(&self, conversation_id: i32) -> Option<(LiveConnection, Arc<SessionHost>)> {
+        let live = self.manager.connection_of(conversation_id).await?;
+        let host = session_host::of(&live.id)?;
+        Some((live, host))
+    }
+
+    async fn row(&self, conversation_id: i32) -> Result<conversation::Model, String> {
+        conversation::Entity::find_by_id(conversation_id)
+            .one(&self.db.conn)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "the conversation is gone".to_owned())
+    }
+}
+
+#[async_trait]
+impl StopRuntime for LiveStops {
+    fn runs_on(&self, connection_id: &str) -> Option<AgentInstanceId> {
+        Some(session_host::of(connection_id)?.launch().instance)
+    }
+
+    async fn conversation_on(&self, connection_id: &str) -> Option<LiveConversation> {
+        let live = self.manager.live_connection(connection_id).await?;
+        let host = session_host::of(connection_id)?;
+        Some(live_conversation(&live, &host, live.conversation_id?))
+    }
+
+    async fn live(&self, conversation_id: i32) -> Option<LiveConversation> {
+        let (live, host) = self.hosting(conversation_id).await?;
+        Some(live_conversation(&live, &host, conversation_id))
+    }
+
+    async fn model(&self, conversation_id: i32) -> ModelInUse {
+        if let Some((_, host)) = self.hosting(conversation_id).await {
+            return host.model_in_use();
+        }
+        ModelInUse {
+            model_id: self.row(conversation_id).await.ok().and_then(|row| row.model),
+            ..ModelInUse::default()
+        }
+    }
+
+    fn models(&self, conversation_id: i32) -> Box<dyn ModelsThere> {
+        Box::new(switch::models_there(&self.manager, conversation_id))
+    }
+
+    async fn background_tasks(&self, conversation_id: i32) -> Vec<String> {
+        match self.hosting(conversation_id).await {
+            Some((_, host)) => host.background_tasks(),
+            None => Vec::new(),
+        }
+    }
+
+    async fn attempt_facts(
+        &self,
+        conversation_id: i32,
+        turn: &TurnRef,
+        op_id: &str,
+    ) -> AttemptFacts {
+        let Some((live, host)) = self.hosting(conversation_id).await else {
+            return AttemptFacts::default();
+        };
+        let input = host
+            .shell()
+            .last_dispatch()
+            .filter(|dispatch| dispatch.op_id == op_id)
+            .map(|dispatch| own_words(dispatch.input));
+        let Some(hosted) = hosted::of(&live.id) else {
+            let dialect = dialect_for(host.launch().instance.kind());
+            return AttemptFacts {
+                input,
+                recorded: dialect.turn_flag(TurnFlag::KeepsFailedPrompt).then_some(true),
+                unreadable_store: true,
+                output: mirrored_output(&live).await,
+            };
+        };
+        let (message, output) = came_of(&host, turn, op_id);
+        let mut recorded = None;
+        for read in 0..HISTORY_READS {
+            if read > 0 {
+                tokio::time::sleep(HISTORY_READ_INTERVAL).await;
+            }
+            let (hosted, message) = (Arc::clone(&hosted), message.clone());
+            recorded = tokio::task::spawn_blocking(move || is_recorded(&hosted, message.as_ref()))
+                .await
+                .ok()
+                .flatten();
+            if recorded != Some(false) {
+                break;
+            }
+        }
+        AttemptFacts {
+            input,
+            recorded,
+            unreadable_store: false,
+            output,
+        }
+    }
+
+    async fn worked(&self, conversation_id: i32, turn: &TurnRef, op_id: &str) -> bool {
+        let Some((live, host)) = self.hosting(conversation_id).await else {
+            return false;
+        };
+        if host.is_native() {
+            let (message, output) = came_of(&host, turn, op_id);
+            message.is_some() && output
+        } else {
+            mirrored_output(&live).await
+        }
+    }
+
+    async fn interrupt(&self, conversation_id: i32) {
+        if let Some((_, host)) = self.hosting(conversation_id).await {
+            host.shell().interrupt().await;
+        }
+    }
+
+    async fn confirm_limit(
+        &self,
+        binding: &CredentialBinding,
+        provider: &str,
+        model: Option<&str>,
+    ) -> Exhaustion {
+        let (db, emitter, dir) = (&self.db, &self.emitter, self.data_dir.as_path());
+        usage_limits::confirm(db, emitter, dir, binding, provider, model).await
+    }
+
+    async fn options(
+        &self,
+        conversation_id: i32,
+        targets: &[AgentInstanceId],
+    ) -> Vec<SwitchOption> {
+        switch::options(&self.manager, conversation_id, targets)
+            .await
+            .unwrap_or_else(|error| {
+                warn(conversation_id, &error);
+                Vec::new()
+            })
+    }
+
+    async fn switch(&self, request: SwitchRequest) -> Result<Switched, SwitchError> {
+        switch::switch(&self.manager, request).await
+    }
+
+    async fn carry_less(
+        &self,
+        conversation_id: i32,
+        turn: Option<TurnRef>,
+        first_message: Option<Vec<PromptInputBlock>>,
+        failure: Option<Failure>,
+        stop_background: bool,
+    ) -> Result<Option<Switched>, SwitchError> {
+        switch::carry_less(
+            &self.manager,
+            conversation_id,
+            turn,
+            first_message,
+            failure,
+            stop_background,
+        )
+        .await
+    }
+
+    async fn prompt(&self, conversation_id: i32, dispatch: Dispatch) -> DispatchOutcome {
+        match self.hosting(conversation_id).await {
+            Some((_, host)) => host.shell().dispatch_attempt(dispatch).await,
+            None => DispatchOutcome::Rejected {
+                failure: Failure::new(
+                    FailureClass::Request,
+                    "the conversation's connection ended",
+                ),
+            },
+        }
+    }
+
+    async fn send(
+        &self,
+        conversation_id: i32,
+        on: &AgentInstanceId,
+        message: Vec<PromptInputBlock>,
+    ) -> Result<(), String> {
+        let folder_id = self.row(conversation_id).await?.folder_id;
+        let connection_id = match self.manager.connection_of(conversation_id).await {
+            Some(live) => live.id,
+            None => {
+                start::open_again(
+                    &self.manager,
+                    &self.db,
+                    &self.data_dir,
+                    conversation_id,
+                    on,
+                    OWNER,
+                    self.emitter.clone(),
+                    None,
+                    BTreeMap::new(),
+                )
+                .await?
+            }
+        };
+        self.manager
+            .send_prompt_linked_with_message_id(
+                &self.db,
+                &connection_id,
+                message,
+                Some(folder_id),
+                Some(conversation_id),
+                None,
+                None,
+                PromptSource::user().going_on(),
+            )
+            .await
+            .and_then(PromptSendOutcome::into_result)
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn live_conversation(
+    live: &LiveConnection,
+    host: &SessionHost,
+    conversation_id: i32,
+) -> LiveConversation {
+    let shell = Arc::clone(host.shell());
+    let sink = shell.event_sink(&live.emitter);
+    LiveConversation {
+        conversation_id,
+        on: host.launch().instance,
+        turns: Arc::clone(shell.turns()),
+        publish: Arc::new(move |event| {
+            sink.emit(shell.current(), event);
+        }),
+        unattended: host.unattended() || has_no_card(&live.owner_window_label),
+    }
+}
+
+/// `codeg-cli` shows permissions, questions and plans, but no card of a stop.
+fn has_no_card(owner_window_label: &str) -> bool {
+    owner_window_label == CLI_OWNER_LABEL
+}
+
+/// Whether an ACP agent did anything with its last prompt.
+async fn mirrored_output(live: &LiveConnection) -> bool {
+    let mirror = live.state.read().await.mirror.clone();
+    mirror.is_some_and(|mirror| mirror.worked())
+}
+
+/// The message dispatched as `op_id` in `turn`, as the transcript shows it, and
+/// whether the agent did anything since.
+fn came_of(host: &SessionHost, turn: &TurnRef, op_id: &str) -> (Option<Item>, bool) {
+    host.shell().read_transcript(|transcript| {
+        let mut message = None;
+        let mut output = false;
+        for item in transcript.items() {
+            if item.turn_id.as_ref() != Some(&turn.turn_id) {
+                continue;
+            }
+            match &item.body {
+                ItemBody::UserMessage { op_id: sent, .. } if sent.as_deref() == Some(op_id) => {
+                    message = Some(item.clone());
+                    output = false;
+                }
+                ItemBody::AssistantText { .. }
+                | ItemBody::Reasoning { .. }
+                | ItemBody::ToolCall(_)
+                | ItemBody::Plan { .. }
+                | ItemBody::Todo { .. }
+                | ItemBody::ImageGeneration { .. }
+                | ItemBody::Subagent { .. }
+                | ItemBody::BackgroundTask { .. } => output = true,
+                _ => {}
+            }
+        }
+        (message, output)
+    })
+}
+
+/// A message without the conversation so far that a new session was told ahead
+/// of it.
+fn own_words(mut input: Vec<PromptInputBlock>) -> Vec<PromptInputBlock> {
+    if let Some(PromptInputBlock::Text { text }) = input.first_mut() {
+        let own = without_handoff(text).to_owned();
+        if own.is_empty() {
+            input.remove(0);
+        } else {
+            *text = own;
+        }
+    }
+    input
+}
+
+/// Whether the native session's files hold `message`, the live item of a
+/// prompt; `None` when they can't be read, or the agent never showed it.
+fn is_recorded(hosted: &Hosted, message: Option<&Item>) -> Option<bool> {
+    let events = hosted
+        .native_events()?
+        .ok()
+        .filter(|events| !events.is_empty())?;
+    let message = message?;
+    let saved = |item: &Item| {
+        if item.id == message.id {
+            return true;
+        }
+        // The live item keeps the id it was sent under until the agent echoes
+        // it: a message the conversation doesn't know, that says the same.
+        user_text(item).is_some_and(|text| Some(text) == user_text(message))
+            && hosted
+                .shell()
+                .read_transcript(|transcript| transcript.item(&item.id).is_none())
+    };
+    Some(events.iter().any(|event| {
+        matches!(event, AgentEvent::ItemUpsert { item } if saved(item))
+    }))
+}
+
+/// The text of a message a person sent.
+fn user_text(item: &Item) -> Option<String> {
+    let ItemBody::UserMessage {
+        source, content, ..
+    } = &item.body
+    else {
+        return None;
+    };
+    if *source == UserMessageSource::Agent {
+        return None;
+    }
+    let texts: Vec<&str> = content
+        .iter()
+        .filter_map(|block| match block {
+            UserBlock::Text { text } => Some(text.trim()),
+            _ => None,
+        })
+        .collect();
+    Some(texts.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::continuation::text;
+    use super::*;
+    use crate::moves::HANDOFF_FOOTER;
+
+    #[test]
+    fn a_run_of_the_cli_has_nobody_to_ask() {
+        assert!(has_no_card(CLI_OWNER_LABEL));
+        assert!(!has_no_card("main"));
+        assert!(!has_no_card(OWNER));
+    }
+
+    /// What a new session was told of the conversation isn't told again to the
+    /// next one as the user's.
+    #[test]
+    fn a_message_is_sent_again_without_the_handoff_before_it() {
+        assert_eq!(own_words(text("fix it")), text("fix it"));
+        let handoff = |message: &str| {
+            let text = format!(
+                "This conversation continues from an earlier session (another account). The \
+                 conversation so far, for context:\n\n{HANDOFF_FOOTER}{message}"
+            );
+            vec![PromptInputBlock::Text { text }]
+        };
+        assert_eq!(own_words(handoff("\n\nfix it")), text("fix it"));
+        let mut apart = handoff("");
+        apart.extend(text("fix it"));
+        assert_eq!(own_words(apart), text("fix it"));
+    }
+}

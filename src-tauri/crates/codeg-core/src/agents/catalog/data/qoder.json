@@ -1,0 +1,40 @@
+{
+  "kind": "qoder",
+  "protocol": "acp",
+  "command": "qoder",
+  "install": [
+    { "type": "npm", "package": "@qoder-ai/qodercli", "min_node": "20.9.0" }
+  ],
+  "tested_version": "1.2.5",
+  "home_vars": [["QODER_CONFIG_DIR", "QODER_CLI_HOME"]],
+  "store_vars": ["QODER_CONFIG_DIR_NAME"],
+  "account_modes": ["separate_folder"],
+  "sign_in": ["terminal"],
+  "login": { "args": ["login"] },
+  "own_key": { "env": "QODER_PERSONAL_ACCESS_TOKEN" },
+  "static_caps": {
+    "fork": "tip",
+    "rewind": "none",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": true,
+    "async_tasks": true,
+    "prompt": { "image": true, "audio": true, "embedded_context": true },
+    "mcp_delivery": "wire",
+    "reads_own_mcp_config": true,
+    "own_titles": true,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": true,
+    "context_usage": "report",
+    "resumes_after_background_work": false,
+    "out_of_turn_activity": false
+  },
+  "settings_sections": [
+    "sources",
+    "defaults",
+    "instructions",
+    "mcp",
+    "advanced"
+  ]
+}

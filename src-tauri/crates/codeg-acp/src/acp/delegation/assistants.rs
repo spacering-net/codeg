@@ -13,10 +13,11 @@
 //! turned off, are not delegated to.
 
 use async_trait::async_trait;
+use codeg_protocol::agent::AgentInstanceId;
 
 use crate::acp::delegation::types::{AgentDelegationDefaults, DelegationAssistant};
 use crate::models::personal_agent_bots::BotAvatar;
-use crate::models::AgentType;
+use crate::models::{AgentPick, AgentType};
 
 pub use codeg_protocol::acp::delegation::assistants::*;
 
@@ -31,6 +32,10 @@ pub struct DelegatableAssistant {
     pub persona: String,
     /// The agent its work runs on, with every option picked.
     pub agent_type: AgentType,
+    /// The source of `agent_type` fixed for its work, the bare kind for the
+    /// agent's own settings; `None` = by the rules. A delegation that runs as
+    /// this assistant runs on a fixed one, and is refused while it is gone.
+    pub agent_instance: Option<AgentInstanceId>,
     pub agent_options: AgentDelegationDefaults,
     /// Its work's standing instructions.
     pub instructions: String,
@@ -39,6 +44,13 @@ pub struct DelegatableAssistant {
     /// companion from before uids, or an old `codeg://assistant/<id>` link,
     /// names it by.
     pub legacy_id: Option<i32>,
+}
+
+impl DelegatableAssistant {
+    /// What its work runs on; a source of another agent is by the rules.
+    pub fn pick(&self) -> AgentPick {
+        AgentPick::new(self.agent_type, self.agent_instance.clone())
+    }
 }
 
 /// The broker's view of the owner's assistants. A trait so the broker and
@@ -130,6 +142,7 @@ mod tests {
             name: format!("A{id}"),
             persona: String::new(),
             agent_type: AgentType::Codex,
+            agent_instance: None,
             agent_options: Default::default(),
             instructions: String::new(),
             avatar: BotAvatar::default_for("x"),
@@ -147,4 +160,24 @@ mod tests {
         assert_eq!(roster_for_companion(roster, true).len(), 2);
     }
 
+    #[test]
+    fn an_assistant_runs_on_its_works_source_of_its_own_agent_only() {
+        let on = |agent_instance: Option<&str>| DelegatableAssistant {
+            id: 1,
+            uid: "u1".to_string(),
+            name: "A1".to_string(),
+            persona: String::new(),
+            agent_type: AgentType::Codex,
+            agent_instance: agent_instance.map(|raw| raw.parse().expect("a valid id")),
+            agent_options: Default::default(),
+            instructions: String::new(),
+            avatar: BotAvatar::default_for("x"),
+            legacy_id: None,
+        };
+        let by_rules = AgentPick::by_rules(AgentType::Codex);
+        assert_eq!(on(None).pick(), by_rules);
+        assert_eq!(on(Some("codex@work")).pick().to_string(), "codex@work");
+        assert_eq!(on(Some("codex")).pick().to_string(), "codex@own");
+        assert_eq!(on(Some("claude_code@work")).pick(), by_rules);
+    }
 }

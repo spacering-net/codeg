@@ -15,7 +15,7 @@ import MobileSettingsAgents from "./mobile-settings-agents"
 const page = vi.hoisted(() => ({
   onSelectAgent: null as ((agentType: AgentType | null) => void) | null,
 }))
-vi.mock("@/components/settings/acp-agent-settings", () => ({
+vi.mock("@/components/settings/agents/page/agent-settings-page", () => ({
   AcpAgentSettings: (props: {
     onSelectAgent?: (agentType: AgentType | null) => void
   }) => {

@@ -11,6 +11,8 @@ import {
   MAX_VISIBLE_ROWS,
 } from "./aux-panel-git-changes-tab"
 import enMessages from "@/i18n/messages/en.json"
+import type { DbConversationSummary } from "@/lib/types"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 
 // ---------------------------------------------------------------------------
 // Pure helpers — the cap algorithm, tested without React.
@@ -192,9 +194,13 @@ vi.mock("@/hooks/use-git-quick-actions", () => ({
   }),
 }))
 
+const tabState = vi.hoisted(() => ({
+  tabs: [] as Array<Record<string, unknown>>,
+  activeTabId: null as string | null,
+}))
 vi.mock("@/contexts/tab-context", () => ({
-  useTabStore: (selector: (s: { tabs: []; activeTabId: null }) => unknown) =>
-    selector({ tabs: [], activeTabId: null }),
+  useTabStore: (selector: (s: typeof tabState) => unknown) =>
+    selector(tabState),
 }))
 
 vi.mock("@/contexts/workspace-context", () => ({
@@ -456,6 +462,46 @@ describe("GitChangesTab commit message box", () => {
       ["f0001"],
       "f1"
     )
+  })
+
+  it.each([
+    ["codex@work", "codex@work"],
+    // Its own settings, not whatever the rules pick.
+    [null, "codex@own"],
+  ])("has the session's agent write it, on %s", async (source, agent) => {
+    tabState.tabs = [
+      {
+        id: "tab-1",
+        kind: "conversation",
+        agentType: "codex",
+        folderId: 1,
+        conversationId: 5,
+      },
+    ]
+    tabState.activeTabId = "tab-1"
+    useAppWorkspaceStore.setState({
+      conversations: [
+        { id: 5, agent_instance: source },
+      ] as unknown as DbConversationSummary[],
+    })
+    try {
+      setup()
+      generateMock.mockResolvedValueOnce({
+        message: "fix: a",
+        agent_type: "codex",
+        auto_commit: false,
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: GENERATE }))
+      })
+      expect(generateMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ fallbackAgent: agent })
+      )
+    } finally {
+      tabState.tabs = []
+      tabState.activeTabId = null
+      useAppWorkspaceStore.setState({ conversations: [] })
+    }
   })
 
   it("fills the box with a message written for the tracked changes", async () => {

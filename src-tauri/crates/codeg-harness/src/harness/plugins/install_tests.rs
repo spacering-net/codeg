@@ -2,10 +2,10 @@
 //! install's stand-in for SpaceRing on loopback (`harness::skills::tests::
 //! Site`, serving a plugin), Codeg's skill store with the agents'
 //! directories (`skills::tests::fixture_ctx_with`), the plugin store, and
-//! fake hosts — Claude Code through the fake wrapper of the adapter's tests
-//! (run by the sandbox runner, with nothing of the test's environment),
-//! OpenCode by its config files, Codex not installed — all under one temp
-//! directory. No real host, no PATH, no real home.
+//! fake hosts — the fake `claude` and `codex` of the adapters' tests (run by
+//! the sandbox runner, with nothing of the test's environment), OpenCode by
+//! its config files, Codex not installed — all under one temp directory. No
+//! real host, no PATH, no real home.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,9 +18,9 @@ use serde_json::{json, Value};
 use super::ctx::PluginsCtx;
 use super::hosts::claude::ClaudeAdapter;
 use super::hosts::codex::CodexAdapter;
-use super::hosts::codex_tests::fake_codex_wrapper;
+use super::hosts::codex_tests::fake_codex;
 use super::hosts::opencode::OpenCodeAdapter;
-use super::hosts::tests::fake_claude_wrapper;
+use super::hosts::tests::fake_claude;
 use super::hosts::{self, HostAdapter, HostEnv, SandboxRunner};
 use super::install::{install, plan, uninstall, PluginsLocal};
 use super::journal;
@@ -163,21 +163,15 @@ impl Fixture {
                 .collect(),
             raw_origin: Origin::parse(&raw.origin).expect("a loopback origin"),
         };
-        let wrapper = fake_claude_wrapper(&root);
         let runner = Arc::new(SandboxRunner::new(&root));
         let mcp_lock = root.join("locks/mcp.lock");
         let adapters: Vec<Arc<dyn HostAdapter>> = vec![
             Arc::new(ClaudeAdapter::sandboxed(
                 runner.clone(),
-                Some(wrapper),
-                None,
+                Some(fake_claude(&root)),
                 mcp_lock.clone(),
             )),
-            Arc::new(CodexAdapter::sandboxed(
-                runner,
-                Some(fake_codex_wrapper(&root)),
-                None,
-            )),
+            Arc::new(CodexAdapter::sandboxed(runner, Some(fake_codex(&root)))),
             Arc::new(OpenCodeAdapter::sandboxed(
                 Some(root.join("bin/opencode")),
                 Some("2.3.2"),
@@ -533,12 +527,46 @@ impl Fixture {
         self.plugins().root.join(NAME).join(revision.to_string())
     }
 
-    /// The fake host's commands so far, and forget them.
+    /// The fake hosts' commands so far, but for the version asked before
+    /// each operation, and forget them.
     fn take_log(&self) -> Vec<String> {
+        let mut log = self.take_whole_log();
+        log.retain(|line| line != "--version");
+        log
+    }
+
+    /// …the versions asked with them: for what must not reach a host at all.
+    fn take_whole_log(&self) -> Vec<String> {
         let path = self.path("argv.log");
         let text = fs::read_to_string(&path).unwrap_or_default();
         let _ = fs::remove_file(&path);
         text.lines().map(str::to_string).collect()
+    }
+
+    /// Run `operation` until a host's plugin command runs, then give it up,
+    /// as when the app quits. The host is to hang there (`FAKE_SLEEP`): the
+    /// operation is cut at its first plugin command, however slow the
+    /// machine.
+    async fn cut_midway<T: std::fmt::Debug>(
+        &self,
+        operation: impl std::future::Future<Output = T>,
+    ) {
+        self.take_whole_log();
+        let log = self.path("argv.log");
+        let command_running = async {
+            while !fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .any(|line| line.starts_with("plugin "))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            done = operation => panic!("the operation should still be running: {done:?}"),
+            () = command_running => {}
+        }
     }
 
     fn claude_settings(&self) -> Value {
@@ -1075,8 +1103,7 @@ async fn a_crash_midway_is_rolled_back_at_the_next_start_and_marked_for_repair()
         )
         .await;
     let request = fx.request(&plan);
-    let cut = tokio::time::timeout(Duration::from_secs(5), fx.install_with(&slow, request)).await;
-    assert!(cut.is_err(), "the install should still be running");
+    fx.cut_midway(fx.install_with(&slow, request)).await;
     assert_eq!(fx.journals().len(), 1);
     assert!(fx.entry().is_none());
     assert!(exists(&fx.path("gemini/skills/brainstorming")));

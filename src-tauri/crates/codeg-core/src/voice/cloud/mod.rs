@@ -76,7 +76,6 @@ pub async fn target(
     let base = parse_base(&base)
         .ok_or_else(|| missing("the cloud provider's OpenAI address is not an http(s) URL"))?;
 
-    let key = provider.api_key.trim();
     Ok(CloudTarget {
         status: CloudStatus {
             provider_name: provider.name.clone(),
@@ -84,7 +83,7 @@ pub async fn target(
             model: model.to_string(),
         },
         base_url: base.as_str().trim_end_matches('/').to_string(),
-        api_key: (!key.is_empty()).then(|| key.to_string()),
+        api_key: model_provider_service::key_of(&provider).map(str::to_owned),
     })
 }
 

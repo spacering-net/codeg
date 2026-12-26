@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use chrono::Utc;
 use sea_orm::ExprTrait;
 use sea_orm::DatabaseConnection;
@@ -6,12 +8,14 @@ use sea_orm::{
     IntoActiveModel, QueryFilter, QueryOrder, Set, Statement,
 };
 
+use crate::db::begin_write;
 use crate::db::entities::folder;
 use crate::db::entities::folder::FolderKind;
 use crate::db::entities::folder_group;
 use crate::db::error::DbError;
 use crate::models::agent::AgentType;
 use crate::models::{FolderDetail, FolderHistoryEntry};
+use codeg_protocol::agent::AgentInstanceId;
 
 /// Theme color sentinel stored in the DB. The frontend leaves the folder group
 /// unscoped so it inherits the app-wide appearance theme color.
@@ -61,14 +65,40 @@ fn parse_agent_type(s: &Option<String>) -> Option<AgentType> {
         .and_then(|v| serde_json::from_value(serde_json::Value::String(v.to_string())).ok())
 }
 
+/// The `source_limits_json` column as written, kinds and ids codeg does not
+/// know (any more) included.
+fn stored_limits(json: Option<&str>) -> BTreeMap<String, Vec<String>> {
+    json.and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default()
+}
+
+/// The sources of `kind` that `ids` name.
+fn sources_of(kind: AgentType, ids: &[String]) -> Vec<AgentInstanceId> {
+    ids.iter()
+        .filter_map(|id| id.parse::<AgentInstanceId>().ok())
+        .filter(|id| id.kind() == kind)
+        .collect()
+}
+
 fn to_detail(m: folder::Model) -> FolderDetail {
-    let default_agent_type = parse_agent_type(&m.default_agent_type);
+    let source_limits = match m.parent_id {
+        Some(_) => BTreeMap::new(),
+        None => stored_limits(m.source_limits_json.as_deref())
+            .iter()
+            .filter_map(|(kind, ids)| {
+                let kind = AgentType::from_wire(kind)?;
+                Some((kind, sources_of(kind, ids)))
+            })
+            .filter(|(_, ids)| !ids.is_empty())
+            .collect(),
+    };
     FolderDetail {
         id: m.id,
         name: m.name,
         path: m.path,
         git_branch: m.git_branch,
-        default_agent_type,
+        default_agent_type: parse_agent_type(&m.default_agent_type),
+        source_limits,
         last_opened_at: m.last_opened_at,
         sort_order: m.sort_order,
         color: m.color,
@@ -192,6 +222,7 @@ async fn add_folder_inner(
             // A newly opened folder always lands at the top level; the user
             // moves it into a group afterwards.
             group_id: Set(None),
+            source_limits_json: Set(None),
         };
         active.insert(conn).await?
     };
@@ -300,6 +331,7 @@ async fn ensure_folder_inner(
             kind: Set(FolderKind::Regular),
             alias: Set(None),
             group_id: Set(None),
+            source_limits_json: Set(None),
         };
         match active.insert(conn).await {
             Ok(model) => model,
@@ -353,6 +385,7 @@ pub async fn add_chat_folder(
         // Hidden chat folders never appear in the sidebar's folder list, so
         // they are never in a group.
         group_id: Set(None),
+        source_limits_json: Set(None),
     };
     let model = active.insert(conn).await?;
     Ok(to_detail(model))
@@ -428,6 +461,7 @@ pub async fn ensure_personal_folder(
         kind: Set(FolderKind::Personal),
         alias: Set(None),
         group_id: Set(None),
+        source_limits_json: Set(None),
     };
     let model = active.insert(conn).await?;
     Ok(to_detail(model))
@@ -564,6 +598,7 @@ pub async fn get_open_folder_by_id(
     Ok(row.map(to_detail))
 }
 
+/// Set (or clear) a folder's default agent.
 pub async fn update_folder_default_agent(
     conn: &DatabaseConnection,
     folder_id: i32,
@@ -588,6 +623,86 @@ pub async fn update_folder_default_agent(
     active.default_agent_type = Set(serialized);
     active.updated_at = Set(Utc::now());
     let updated = active.update(conn).await?;
+    Ok(Some(to_detail(updated)))
+}
+
+/// The row whose source limits hold for `folder_id`: its own, or the
+/// repository's when it is a worktree. The repository's hold also while it is
+/// out of the workspace.
+async fn limits_row(
+    conn: &impl ConnectionTrait,
+    folder_id: i32,
+) -> Result<Option<folder::Model>, DbError> {
+    let row = folder::Entity::find_by_id(folder_id).one(conn).await?;
+    let Some(root_id) = row.as_ref().and_then(|row| row.parent_id) else {
+        return Ok(row);
+    };
+    Ok(folder::Entity::find_by_id(root_id).one(conn).await?)
+}
+
+/// The sources of `kind` a folder may use; `None` = any.
+pub async fn source_limits_for(
+    conn: &DatabaseConnection,
+    folder_id: i32,
+    kind: AgentType,
+) -> Result<Option<Vec<AgentInstanceId>>, DbError> {
+    let Some(row) = limits_row(conn, folder_id).await? else {
+        return Ok(None);
+    };
+    let limits = stored_limits(row.source_limits_json.as_deref());
+    Ok(limits
+        .get(&*kind.as_wire())
+        .map(|ids| sources_of(kind, ids))
+        .filter(|ids| !ids.is_empty()))
+}
+
+/// Limit a folder to `ids` of `kind`; none = no limit. A worktree has no
+/// limits of its own: its repository's are set, and that folder is returned.
+pub async fn set_source_limits(
+    conn: &DatabaseConnection,
+    folder_id: i32,
+    kind: AgentType,
+    ids: &[AgentInstanceId],
+) -> Result<Option<FolderDetail>, DbError> {
+    if let Some(id) = ids.iter().find(|id| id.kind() != kind) {
+        return Err(DbError::Validation(format!(
+            "the connection {id} is not one of {}",
+            kind.as_wire()
+        )));
+    }
+    // What is stored for the other kinds stays, whoever sets one of theirs
+    // at the same time.
+    let txn = begin_write(conn).await?;
+    let Some(row) = limits_row(&txn, folder_id).await? else {
+        return Ok(None);
+    };
+
+    let mut limits = stored_limits(row.source_limits_json.as_deref());
+    let mut allowed: Vec<String> = Vec::with_capacity(ids.len());
+    for id in ids.iter().map(ToString::to_string) {
+        if !allowed.contains(&id) {
+            allowed.push(id);
+        }
+    }
+    if allowed.is_empty() {
+        limits.remove(&*kind.as_wire());
+    } else {
+        limits.insert(kind.as_wire().into_owned(), allowed);
+    }
+    let json = if limits.is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::to_string(&limits)
+                .map_err(|e| DbError::Validation(format!("source limits: {e}")))?,
+        )
+    };
+
+    let mut active = row.into_active_model();
+    active.source_limits_json = Set(json);
+    active.updated_at = Set(Utc::now());
+    let updated = active.update(&txn).await?;
+    txn.commit().await?;
     Ok(Some(to_detail(updated)))
 }
 

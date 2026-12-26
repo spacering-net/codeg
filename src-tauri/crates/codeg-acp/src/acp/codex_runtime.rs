@@ -1,68 +1,51 @@
-//! Which codex a Codex session actually runs, and the "judge" that asks that
-//! codex whether it accepts a catalog.
+//! Which codex a Codex session runs, and the "judge" that asks that codex
+//! whether it accepts a catalog.
 //!
 //! codeg writes `model_catalog_json` for codex to load, and a single field
 //! codex cannot parse makes it reject the whole file — every model then
-//! vanishes and codex-acp refuses to open a session. So anything codeg
-//! publishes is checked by the codex that will read it, never by a schema
-//! codeg mirrors (that would drift on every codex release).
+//! vanishes and codex refuses to open a session. So anything codeg publishes
+//! is checked by the codex that will read it, never by a schema codeg mirrors
+//! (that would drift on every codex release).
 //!
-//! The codex is resolved from the **launch's own** codex-acp command
-//! ([`crate::commands::acp::resolve_npx_command_for`], the same call
-//! `connection::build_agent` makes), then from that package directory the
-//! nested `@openai/codex` it drives. codex-acp resolves codex with node's
-//! `require.resolve('@openai/codex/bin/codex.js')` relative to its own
-//! `dist/index.js` and spawns it with the node running itself; the walk in
-//! [`resolve_codex_package`] is that lookup. Before this module the official
-//! catalog was read from the codex-acp under the npm prefix, which is not the
-//! copy a launch runs when PATH holds another one.
-//!
-//! The result is cached per process. The key is the command, its realpath and
-//! the modification times of both package.json files, so a check costs one
-//! realpath and a few stats, and a symlink retargeted, a reinstall or an
-//! upgrade made outside codeg all change the key.
+//! The codex is the one the driver launches for the default Codex account
+//! ([`crate::acp::native_cli`]): codeg publishes into that account's
+//! `CODEX_HOME`. Its version is asked each time rather than remembered: a
+//! version manager's shim stays the same file when it is pointed at another
+//! codex.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::acp::npm_package;
+use crate::acp::native_cli;
 use crate::models::agent::AgentType;
+use crate::runtime_store::{probe_version, Cli, VersionProbe};
 
-/// The command codex-acp installs (`bin` in its package.json).
-const CODEX_ACP_CMD: &str = "codex-acp";
-const CODEX_ACP_PACKAGE: &str = "@agentclientprotocol/codex-acp";
-const CODEX_PACKAGE: &str = "@openai/codex";
 /// Upper bound on each codex subprocess the judge or the catalog reader runs.
 pub const CODEX_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// One codex runtime: the nested codex a launch would run.
+/// One codex runtime: the codex a launch would run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexRuntime {
-    /// The nested `@openai/codex` version, or
-    /// [`crate::acp::registry::CODEX_NESTED_VERSION_FALLBACK`] when it could
-    /// not be read.
+    /// Its version, or the one codeg is tested with when it could not be
+    /// read.
     pub version: String,
-    /// Whether `version` was read from the installed package. An unconfirmed
-    /// runtime never makes a snapshot count as fresh for a confirmed version,
-    /// and never reads as "the runtime changed".
+    /// Whether `version` is what the program printed. An unconfirmed runtime
+    /// never makes a snapshot count as fresh for a confirmed version, and
+    /// never reads as "the runtime changed".
     pub confirmed: bool,
-    /// `@openai/codex/bin/codex.js`, run with node. `None` when no codex-acp
-    /// install could be found, which is also when nothing can be judged.
-    pub codex_js: Option<PathBuf>,
-    /// The codex-acp package's own version, for status and logs.
-    pub adapter_version: Option<String>,
+    /// The codex itself. `None` when none is installed, which is also when
+    /// nothing can be judged.
+    pub program: Option<PathBuf>,
 }
 
 impl CodexRuntime {
     fn fallback() -> Self {
         Self {
-            version: crate::acp::registry::CODEX_NESTED_VERSION_FALLBACK.to_string(),
+            version: Cli::Codex.tested_version().unwrap_or_default().to_string(),
             confirmed: false,
-            codex_js: None,
-            adapter_version: None,
+            program: None,
         }
     }
 
@@ -71,10 +54,10 @@ impl CodexRuntime {
         if !self.confirmed {
             return None;
         }
-        let codex_js = self.codex_js.as_ref()?;
+        let program = self.program.as_ref()?;
         Some(ValidatedRuntime {
             version: self.version.clone(),
-            codex_js: codex_js.to_string_lossy().into_owned(),
+            program: program.to_string_lossy().into_owned(),
         })
     }
 }
@@ -84,43 +67,47 @@ impl CodexRuntime {
 #[serde(rename_all = "camelCase")]
 pub struct ValidatedRuntime {
     pub version: String,
-    pub codex_js: String,
+    /// The codex that was asked. Recorded as `codexJs`, its name when this
+    /// was the `codex.js` inside the codex-acp package.
+    #[serde(rename = "codexJs")]
+    pub program: String,
 }
 
 impl ValidatedRuntime {
-    /// Re-read this entry against the disk before it is trusted again: a
-    /// codex upgraded in place reports its new version, and one no longer on
-    /// disk is gone (`None`).
-    pub fn refreshed(&self) -> Option<ValidatedRuntime> {
-        let codex_js = PathBuf::from(&self.codex_js);
-        if !codex_js.is_file() {
+    /// Whether this entry names codex-acp's `codex.js`, which no session runs
+    /// any more. Such an entry counts for nothing, whatever its version: the
+    /// catalog is checked again and recorded for the codex that runs now.
+    pub fn is_adapters(&self) -> bool {
+        Path::new(&self.program)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("js"))
+    }
+
+    /// Ask this entry's codex again before it is trusted: one upgraded in
+    /// place reports its new version, and one no longer on disk (or codex-acp's)
+    /// is gone (`None`).
+    pub async fn refreshed(&self) -> Option<ValidatedRuntime> {
+        if self.is_adapters() {
             return None;
         }
-        let version = codex_package_dir_of(&codex_js)
-            .and_then(|dir| npm_package::version(&dir, CODEX_PACKAGE))?;
+        let version = version_of(Path::new(&self.program)).await?;
         Some(ValidatedRuntime {
             version,
-            codex_js: self.codex_js.clone(),
+            program: self.program.clone(),
         })
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RuntimeKey {
-    command: Option<PathBuf>,
-    real: Option<PathBuf>,
-    adapter_dir: Option<PathBuf>,
-    adapter_manifest_mtime: Option<SystemTime>,
+/// The version `program` prints, when it runs and prints one.
+async fn version_of(program: &Path) -> Option<String> {
+    match probe_version(Cli::Codex, program, &[], None, false).await {
+        VersionProbe::Version(version) => Some(version),
+        VersionProbe::Unreadable(what) | VersionProbe::Failed(what) => {
+            tracing::debug!(target: "codeg_lib::acp::codex_runtime", "[codex-catalog] no version from {}: {what}", program.display());
+            None
+        }
+    }
 }
-
-struct CachedRuntime {
-    key: RuntimeKey,
-    codex_manifest: Option<PathBuf>,
-    codex_manifest_mtime: Option<SystemTime>,
-    runtime: CodexRuntime,
-}
-
-static RUNTIME_CACHE: Mutex<Option<CachedRuntime>> = Mutex::new(None);
 
 /// The codex a Codex launch would run right now.
 pub async fn current() -> CodexRuntime {
@@ -128,167 +115,32 @@ pub async fn current() -> CodexRuntime {
     if let Some(runtime) = test_hooks::runtime() {
         return runtime;
     }
-    let command =
-        crate::commands::acp::resolve_npx_command_for(AgentType::Codex, CODEX_ACP_CMD).await;
-    let fallback_dirs = npm_prefix_adapter_dirs().await;
-    tokio::task::spawn_blocking(move || resolve_blocking(command, &fallback_dirs))
-        .await
-        .unwrap_or_else(|_| CodexRuntime::fallback())
-}
-
-/// Drop the cached resolution, so the next [`current`] reads the disk again
-/// even if no key changed (an install that rewrote files within the mtime
-/// granularity).
-pub fn invalidate() {
-    if let Ok(mut cache) = RUNTIME_CACHE.lock() {
-        *cache = None;
+    match native_cli::default_program(AgentType::Codex).await {
+        Some(program) => runtime_at(program).await,
+        None => CodexRuntime::fallback(),
     }
 }
 
-fn resolve_blocking(command: Option<PathBuf>, fallback_dirs: &[PathBuf]) -> CodexRuntime {
-    let real = command
-        .as_deref()
-        .and_then(|c| std::fs::canonicalize(c).ok());
-    let launched = command.as_deref().and_then(adapter_dir_for_command);
-    // A launch command whose package cannot be found (a wrapper script, a
-    // version-manager shim) may run another install than the npm prefix's:
-    // that one can still be asked, but is not taken for the launch's runtime.
-    let borrowed = launched.is_none();
-    let adapter_dir = launched.or_else(|| {
-        fallback_dirs
-            .iter()
-            .find(|dir| npm_package::is_package(dir, CODEX_ACP_PACKAGE))
-            .cloned()
-    });
-    let key = RuntimeKey {
-        command: command.clone(),
-        real: real.clone(),
-        adapter_manifest_mtime: adapter_dir
-            .as_deref()
-            .and_then(|dir| mtime(&dir.join("package.json"))),
-        adapter_dir: adapter_dir.clone(),
-    };
-
-    if let Ok(cache) = RUNTIME_CACHE.lock() {
-        if let Some(hit) = cache.as_ref() {
-            let codex_mtime = hit.codex_manifest.as_deref().and_then(mtime);
-            if hit.key == key && hit.codex_manifest_mtime == codex_mtime {
-                return hit.runtime.clone();
-            }
-        }
+/// The runtime `program` is. A codex that prints no version still runs: it
+/// can be asked, just not trusted as a version.
+async fn runtime_at(program: PathBuf) -> CodexRuntime {
+    match version_of(&program).await {
+        Some(version) => CodexRuntime {
+            version,
+            confirmed: true,
+            program: Some(program),
+        },
+        None => CodexRuntime {
+            program: Some(program),
+            ..CodexRuntime::fallback()
+        },
     }
-
-    let (mut runtime, codex_manifest) = match adapter_dir.as_deref() {
-        Some(dir) => resolve_from_adapter(dir),
-        None => (CodexRuntime::fallback(), None),
-    };
-    if borrowed && command.is_some() {
-        runtime.confirmed = false;
-    }
-    if let Ok(mut cache) = RUNTIME_CACHE.lock() {
-        *cache = Some(CachedRuntime {
-            key,
-            codex_manifest_mtime: codex_manifest.as_deref().and_then(mtime),
-            codex_manifest,
-            runtime: runtime.clone(),
-        });
-    }
-    runtime
-}
-
-fn resolve_from_adapter(adapter_dir: &Path) -> (CodexRuntime, Option<PathBuf>) {
-    let adapter_version = npm_package::version(adapter_dir, CODEX_ACP_PACKAGE);
-    let Some(codex_dir) = resolve_codex_package(adapter_dir) else {
-        return (
-            CodexRuntime {
-                adapter_version,
-                ..CodexRuntime::fallback()
-            },
-            None,
-        );
-    };
-    let codex_js = codex_dir.join("bin").join("codex.js");
-    let manifest = codex_dir.join("package.json");
-    match npm_package::version(&codex_dir, CODEX_PACKAGE) {
-        Some(version) if codex_js.is_file() => (
-            CodexRuntime {
-                version,
-                confirmed: true,
-                codex_js: Some(codex_js),
-                adapter_version,
-            },
-            Some(manifest),
-        ),
-        _ => (
-            CodexRuntime {
-                adapter_version,
-                // A codex.js without a readable version still runs; it can be
-                // judged against, just not trusted as a version.
-                codex_js: codex_js.is_file().then_some(codex_js),
-                ..CodexRuntime::fallback()
-            },
-            Some(manifest),
-        ),
-    }
-}
-
-/// The codex-acp package directory a launch command belongs to (see
-/// [`npm_package::package_dir_for_command`]).
-fn adapter_dir_for_command(command: &Path) -> Option<PathBuf> {
-    npm_package::package_dir_for_command(command, CODEX_ACP_PACKAGE)
-}
-
-/// `@openai/codex` as codex-acp's own `require.resolve` finds it.
-fn resolve_codex_package(adapter_dir: &Path) -> Option<PathBuf> {
-    npm_package::resolve_from(adapter_dir, CODEX_PACKAGE)
-}
-
-/// The version of the `@openai/codex` the codex-acp command `command` runs
-/// by itself (no `CODEX_PATH`): the launch's own lookup, read from disk,
-/// nothing run. `None` when the command's package or its codex cannot be
-/// found.
-pub fn bundled_codex_version(command: &Path) -> Option<String> {
-    let adapter = adapter_dir_for_command(command)?;
-    npm_package::version(&resolve_codex_package(&adapter)?, CODEX_PACKAGE)
-}
-
-/// `<pkg>/bin/codex.js` → `<pkg>`.
-fn codex_package_dir_of(codex_js: &Path) -> Option<PathBuf> {
-    codex_js.parent()?.parent().map(Path::to_path_buf)
-}
-
-fn mtime(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).ok()?.modified().ok()
-}
-
-/// The codex-acp package directory under an npm prefix.
-fn adapter_dir_under_prefix(prefix: &Path) -> PathBuf {
-    let base = if cfg!(windows) {
-        prefix.join("node_modules")
-    } else {
-        prefix.join("lib").join("node_modules")
-    };
-    base.join("@agentclientprotocol").join("codex-acp")
-}
-
-/// The last resort when the launch command does not resolve: the global npm
-/// prefix and codeg's user prefix (`~/.codeg/npm-global`, used when a global
-/// install hit EACCES).
-async fn npm_prefix_adapter_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(prefix) = crate::commands::acp::cached_npm_global_prefix().await {
-        dirs.push(adapter_dir_under_prefix(&prefix));
-    }
-    if let Some(prefix) = crate::process::user_npm_prefix() {
-        dirs.push(adapter_dir_under_prefix(&prefix));
-    }
-    dirs
 }
 
 /// Why the judge did not accept a catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JudgeError {
-    /// No codex to ask: codex-acp is not installed, or node is missing.
+    /// No codex to ask.
     NotInstalled,
     /// codex refused the file; carries codex's own words.
     Rejected(String),
@@ -323,7 +175,8 @@ fn oracle_dir() -> PathBuf {
         .join("oracle")
 }
 
-/// Ask `codex_js` whether it loads `catalog` as a `model_catalog_json`.
+/// Ask the codex at `program` whether it loads `catalog` as a
+/// `model_catalog_json`.
 ///
 /// Runs `codex debug models -c model_catalog_json="<file>"` — the static
 /// loader codex itself uses for that key — with `CODEX_HOME` pointed at an
@@ -333,11 +186,16 @@ fn oracle_dir() -> PathBuf {
 ///
 /// What it does not check — auth filtering, and the URL loader's slug, size
 /// and redirect rules — the callers check themselves.
-pub async fn judge(codex_js: &Path, catalog: &[u8]) -> Result<usize, JudgeError> {
+pub async fn judge(program: &Path, catalog: &[u8]) -> Result<usize, JudgeError> {
     #[cfg(test)]
-    if let Some(verdict) = test_hooks::judge(codex_js, catalog) {
+    if let Some(verdict) = test_hooks::judge(program, catalog) {
         return verdict;
     }
+    judge_in(&oracle_dir(), program, catalog).await
+}
+
+/// [`judge`], with its passing files under `dir`.
+async fn judge_in(dir: &Path, program: &Path, catalog: &[u8]) -> Result<usize, JudgeError> {
     let expected = serde_json::from_slice::<serde_json::Value>(catalog)
         .ok()
         .as_ref()
@@ -345,11 +203,9 @@ pub async fn judge(codex_js: &Path, catalog: &[u8]) -> Result<usize, JudgeError>
         .and_then(serde_json::Value::as_array)
         .map(Vec::len)
         .ok_or_else(|| JudgeError::Rejected("the catalog has no models array".into()))?;
-    let node = which::which("node").map_err(|_| JudgeError::NotInstalled)?;
-    if !codex_js.is_file() {
+    if !program.is_file() {
         return Err(JudgeError::NotInstalled);
     }
-    let dir = oracle_dir();
     let id = uuid::Uuid::new_v4().simple().to_string();
     let file = dir.join(format!("catalog-{id}.json"));
     let home = dir.join(format!("home-{id}"));
@@ -366,15 +222,14 @@ pub async fn judge(codex_js: &Path, catalog: &[u8]) -> Result<usize, JudgeError>
         Ok(Err(e)) => return Err(JudgeError::Io(format!("write judge file: {e}"))),
         Err(e) => return Err(JudgeError::Io(format!("write judge file: {e}"))),
     }
-    let result = run_judge(&node, codex_js, &file, &home, expected).await;
+    let result = run_judge(program, &file, &home, expected).await;
     let _ = tokio::fs::remove_file(&file).await;
     let _ = tokio::fs::remove_dir_all(&home).await;
     result
 }
 
 async fn run_judge(
-    node: &Path,
-    codex_js: &Path,
+    program: &Path,
     file: &Path,
     home: &Path,
     expected: usize,
@@ -382,9 +237,8 @@ async fn run_judge(
     // A TOML basic string, escaped the way codex's `-c` parser reads it, so
     // a Windows path's backslashes survive.
     let value = toml_edit::Value::from(file.to_string_lossy().into_owned()).to_string();
-    let mut cmd = crate::process::tokio_command(node);
-    cmd.arg(codex_js)
-        .arg("debug")
+    let mut cmd = crate::process::tokio_command(program);
+    cmd.arg("debug")
         .arg("models")
         .arg("-c")
         .arg(format!("model_catalog_json={}", value.trim()))
@@ -437,13 +291,11 @@ fn codex_complaint(stderr: &[u8]) -> String {
     out
 }
 
-/// Run `codex_js debug models --bundled`: the official catalog compiled into
+/// Run `<program> debug models --bundled`: the official catalog compiled into
 /// this codex, in file order.
-pub async fn bundled_catalog_output(codex_js: &Path) -> Option<String> {
-    let node = which::which("node").ok()?;
-    let mut cmd = crate::process::tokio_command(&node);
-    cmd.arg(codex_js)
-        .arg("debug")
+pub async fn bundled_catalog_output(program: &Path) -> Option<String> {
+    let mut cmd = crate::process::tokio_command(program);
+    cmd.arg("debug")
         .arg("models")
         .arg("--bundled")
         .kill_on_drop(true);
@@ -483,7 +335,7 @@ pub fn sweep_oracle_dir() {
 }
 
 /// Stand-ins for the machine's own codex, per test thread: a test that sets
-/// none runs against the real resolution.
+/// none finds no codex installed.
 #[cfg(test)]
 pub mod test_hooks {
     use super::*;
@@ -508,17 +360,17 @@ pub mod test_hooks {
         RUNTIME.with(|r| r.borrow().clone())
     }
 
-    pub(super) fn judge(codex_js: &Path, catalog: &[u8]) -> Option<Result<usize, JudgeError>> {
-        JUDGE.with(|j| j.borrow().as_ref().map(|f| f(codex_js, catalog)))
+    pub(super) fn judge(program: &Path, catalog: &[u8]) -> Option<Result<usize, JudgeError>> {
+        JUDGE.with(|j| j.borrow().as_ref().map(|f| f(program, catalog)))
     }
 
-    /// A confirmed runtime of `version` whose codex.js is `js` (need not exist).
-    pub fn runtime_of(version: &str, js: &str) -> CodexRuntime {
+    /// A confirmed runtime of `version` whose codex is `program` (need not
+    /// exist).
+    pub fn runtime_of(version: &str, program: &str) -> CodexRuntime {
         CodexRuntime {
             version: version.to_string(),
             confirmed: true,
-            codex_js: Some(PathBuf::from(js)),
-            adapter_version: Some("2.2.2".into()),
+            program: Some(PathBuf::from(program)),
         }
     }
 }
@@ -527,157 +379,176 @@ pub mod test_hooks {
 pub mod tests {
     use super::*;
 
-    pub fn write_package(dir: &Path, name: &str, version: &str) {
+    /// A codex at `<dir>/codex` that prints `version` and answers
+    /// `debug models` with two models: `--bundled` as the compiled-in
+    /// catalog, else the file it is given, which it only loads from an empty
+    /// `CODEX_HOME`.
+    #[cfg(unix)]
+    pub fn fake_codex(dir: &Path, version: &str) -> PathBuf {
         std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(
-            dir.join("package.json"),
-            format!(r#"{{"name":"{name}","version":"{version}"}}"#),
-        )
-        .unwrap();
-    }
-
-    /// An npm global install: `bin/codex-acp` → the package's `dist/index.js`,
-    /// with codex nested under the adapter.
-    pub fn fake_global_install(prefix: &Path, adapter: &str, codex: &str) -> PathBuf {
-        let pkg = prefix.join("lib/node_modules/@agentclientprotocol/codex-acp");
-        write_package(&pkg, CODEX_ACP_PACKAGE, adapter);
-        std::fs::create_dir_all(pkg.join("dist")).unwrap();
-        std::fs::write(pkg.join("dist/index.js"), "// adapter").unwrap();
-        let codex_dir = pkg.join("node_modules/@openai/codex");
-        write_package(&codex_dir, CODEX_PACKAGE, codex);
-        std::fs::create_dir_all(codex_dir.join("bin")).unwrap();
-        std::fs::write(codex_dir.join("bin/codex.js"), "// codex").unwrap();
-        pkg
+        let program = dir.join("codex");
+        crate::process::write_test_script(
+            &program,
+            &format!(
+                r#"#!/bin/sh
+case "$*" in
+  --version) echo "codex-cli {version}" ;;
+  "debug models --bundled") echo '{{"models":[{{"slug":"a"}},{{"slug":"b"}}]}}' ;;
+  "debug models -c model_catalog_json="*)
+    if [ -n "$(ls -A "$CODEX_HOME")" ]; then echo "home is not empty" >&2; exit 1; fi
+    file=${{4#model_catalog_json=\"}}
+    file=${{file%\"}}
+    if grep -q bogus "$file"; then echo "unknown variant bogus" >&2; exit 1; fi
+    echo '{{"models":[{{"slug":"a"}},{{"slug":"b"}}]}}' ;;
+  *) echo "unexpected: $*" >&2; exit 2 ;;
+esac
+"#
+            ),
+        );
+        program
     }
 
     #[cfg(unix)]
-    #[test]
-    fn resolves_the_nested_codex_through_the_launch_symlink() {
+    #[tokio::test]
+    async fn a_native_codex_is_a_runtime_of_the_version_it_prints() {
         let dir = tempfile::tempdir().unwrap();
-        let pkg = fake_global_install(dir.path(), "2.2.2", "0.160.1");
-        let bin = dir.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::os::unix::fs::symlink(pkg.join("dist/index.js"), bin.join("codex-acp")).unwrap();
-        invalidate();
-
-        let runtime = resolve_blocking(Some(bin.join("codex-acp")), &[]);
+        let program = fake_codex(dir.path(), "0.179.0");
+        let runtime = runtime_at(program.clone()).await;
+        assert_eq!(runtime.version, "0.179.0");
         assert!(runtime.confirmed);
-        assert_eq!(runtime.version, "0.160.1");
-        assert_eq!(runtime.adapter_version.as_deref(), Some("2.2.2"));
-        let js = runtime.codex_js.clone().unwrap();
-        assert!(js.ends_with("node_modules/@openai/codex/bin/codex.js"));
+        assert_eq!(runtime.program.as_deref(), Some(program.as_path()));
+        let entry = runtime.validated_entry().unwrap();
+        assert_eq!(entry.program, program.to_string_lossy());
 
-        // Retarget the symlink at another install while the first stays on
-        // disk: the realpath changes, so the cache must not answer.
-        let other = dir.path().join("other");
-        let pkg2 = fake_global_install(&other, "2.3.0", "0.161.0");
-        std::fs::remove_file(bin.join("codex-acp")).unwrap();
-        std::os::unix::fs::symlink(pkg2.join("dist/index.js"), bin.join("codex-acp")).unwrap();
-        let runtime = resolve_blocking(Some(bin.join("codex-acp")), &[]);
-        assert_eq!(runtime.version, "0.161.0");
-        assert_eq!(runtime.adapter_version.as_deref(), Some("2.3.0"));
-        invalidate();
+        // Asked again each time: the same file may run another codex.
+        fake_codex(dir.path(), "0.180.0");
+        assert_eq!(runtime_at(program).await.version, "0.180.0");
     }
 
-    #[test]
-    fn a_shim_beside_node_modules_resolves_like_windows_npm() {
+    /// A codex whose version cannot be read can still judge, but is never
+    /// recorded as the runtime.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_codex_without_a_readable_version_is_asked_but_never_recorded() {
         let dir = tempfile::tempdir().unwrap();
-        let pkg = dir
-            .path()
-            .join("node_modules/@agentclientprotocol/codex-acp");
-        write_package(&pkg, CODEX_ACP_PACKAGE, "2.2.2");
-        let codex_dir = pkg.join("node_modules/@openai/codex");
-        write_package(&codex_dir, CODEX_PACKAGE, "0.160.1");
-        std::fs::create_dir_all(codex_dir.join("bin")).unwrap();
-        std::fs::write(codex_dir.join("bin/codex.js"), "").unwrap();
-        let shim = dir.path().join("codex-acp.cmd");
-        std::fs::write(&shim, "@echo off").unwrap();
-        assert_eq!(adapter_dir_for_command(&shim), Some(pkg.clone()));
-        assert_eq!(bundled_codex_version(&shim).as_deref(), Some("0.160.1"));
-    }
-
-    /// A launch command codeg cannot trace to a package (a wrapper script, a
-    /// version-manager shim) may run another install than the npm prefix's:
-    /// that install can still judge, but is never recorded as the runtime.
-    #[test]
-    fn a_launch_command_outside_any_package_never_confirms_another_install() {
-        let dir = tempfile::tempdir().unwrap();
-        let pkg = fake_global_install(&dir.path().join("prefix"), "2.2.2", "0.160.1");
-        let wrapper = dir.path().join("bin").join("codex-acp");
-        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
-        std::fs::write(&wrapper, "#!/bin/sh\nexec somewhere-else \"$@\"\n").unwrap();
-        invalidate();
-        let runtime = resolve_blocking(Some(wrapper), std::slice::from_ref(&pkg));
+        let program = fake_codex(dir.path(), "nightly");
+        let runtime = runtime_at(program.clone()).await;
         assert!(!runtime.confirmed);
-        assert!(runtime.codex_js.is_some(), "still asked");
-        assert!(runtime.validated_entry().is_none(), "never recorded");
-        invalidate();
-    }
-
-    #[test]
-    fn falls_back_to_the_npm_prefix_then_to_an_unconfirmed_pin() {
-        let dir = tempfile::tempdir().unwrap();
-        let pkg = fake_global_install(dir.path(), "2.2.2", "0.160.1");
-        invalidate();
-        let runtime = resolve_blocking(None, std::slice::from_ref(&pkg));
-        assert!(runtime.confirmed);
-        assert_eq!(runtime.version, "0.160.1");
-
-        invalidate();
-        let runtime = resolve_blocking(None, &[dir.path().join("missing")]);
-        assert!(!runtime.confirmed);
-        assert!(runtime.codex_js.is_none());
-        assert_eq!(
-            runtime.version,
-            crate::acp::registry::CODEX_NESTED_VERSION_FALLBACK
-        );
+        assert_eq!(Some(runtime.version.as_str()), Cli::Codex.tested_version());
+        assert_eq!(runtime.program, Some(program));
         assert!(runtime.validated_entry().is_none());
-        invalidate();
     }
 
-    #[test]
-    fn a_validated_entry_follows_an_in_place_upgrade_and_drops_when_gone() {
+    #[tokio::test]
+    async fn no_codex_is_an_unconfirmed_runtime_nothing_can_be_asked_of() {
+        test_hooks::set_runtime(None);
+        let runtime = current().await;
+        assert!(!runtime.confirmed);
+        assert!(runtime.program.is_none());
+        assert!(runtime.validated_entry().is_none());
         let dir = tempfile::tempdir().unwrap();
-        let pkg = fake_global_install(dir.path(), "2.2.2", "0.160.1");
-        let js = pkg.join("node_modules/@openai/codex/bin/codex.js");
+        assert_eq!(
+            judge_in(
+                dir.path(),
+                &dir.path().join("codex"),
+                br#"{"models":[{}]}"#
+            )
+            .await,
+            Err(JudgeError::NotInstalled)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_native_codex_judges_a_catalog_and_prints_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_codex(dir.path(), "0.179.0");
+        let oracle = dir.path().join("oracle");
+        let ask = |catalog: &'static [u8]| judge_in(&oracle, &program, catalog);
+        assert_eq!(
+            ask(br#"{"models":[{"slug":"a"},{"slug":"b"}]}"#).await,
+            Ok(2)
+        );
+        assert_eq!(
+            ask(br#"{"models":[{"slug":"a"}]}"#).await,
+            Err(JudgeError::CountMismatch {
+                expected: 1,
+                got: 2
+            })
+        );
+        assert!(matches!(
+            ask(br#"{"models":[{"slug":"bogus"},{}]}"#).await,
+            Err(JudgeError::Rejected(msg)) if msg.contains("unknown variant bogus")
+        ));
+        let left = std::fs::read_dir(&oracle).unwrap().count();
+        assert_eq!(left, 0, "the judge leaves nothing behind");
+        let printed = bundled_catalog_output(&program).await.unwrap();
+        assert!(printed.contains(r#""slug":"b""#));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_validated_entry_follows_an_in_place_upgrade_and_drops_when_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_codex(dir.path(), "0.160.1");
         let entry = ValidatedRuntime {
             version: "0.160.1".into(),
-            codex_js: js.to_string_lossy().into_owned(),
+            program: program.to_string_lossy().into_owned(),
         };
-        assert_eq!(entry.refreshed().unwrap().version, "0.160.1");
-        write_package(
-            &pkg.join("node_modules/@openai/codex"),
-            CODEX_PACKAGE,
-            "0.160.2",
-        );
-        assert_eq!(entry.refreshed().unwrap().version, "0.160.2");
-        std::fs::remove_file(&js).unwrap();
-        assert!(entry.refreshed().is_none());
+        assert_eq!(entry.refreshed().await.unwrap().version, "0.160.1");
+        fake_codex(dir.path(), "0.160.2");
+        assert_eq!(entry.refreshed().await.unwrap().version, "0.160.2");
+        std::fs::remove_file(&program).unwrap();
+        assert!(entry.refreshed().await.is_none());
     }
 
-    /// Against the codex-acp installed on this machine: the judge accepts the
+    /// A record written while sessions ran codex-acp still reads, and its
+    /// codex is gone even while the package is on disk.
+    #[tokio::test]
+    async fn an_adapters_codex_js_is_read_but_never_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let js = dir.path().join("codex.js");
+        std::fs::write(&js, "// codex").unwrap();
+        let entry: ValidatedRuntime = serde_json::from_value(serde_json::json!({
+            "version": "0.179.0",
+            "codexJs": js.to_string_lossy(),
+        }))
+        .unwrap();
+        assert_eq!(entry.program, js.to_string_lossy());
+        assert!(entry.is_adapters());
+        assert!(entry.refreshed().await.is_none());
+        let native = ValidatedRuntime {
+            version: "0.179.0".into(),
+            program: "/opt/codex".into(),
+        };
+        assert!(!native.is_adapters());
+        assert_eq!(
+            serde_json::to_value(&native).unwrap(),
+            serde_json::json!({"version": "0.179.0", "codexJs": "/opt/codex"})
+        );
+    }
+
+    /// Against the codex on this machine's PATH: the judge accepts the
     /// bundled catalog and refuses what codex refuses. `--ignored` only — it
     /// needs a real install.
     #[tokio::test]
     #[ignore]
     async fn the_real_judge_agrees_with_codex() {
-        invalidate();
-        let runtime = current().await;
-        let js = runtime.codex_js.clone().expect("codex-acp installed");
+        let program = which::which("codex").expect("codex installed");
         let good = serde_json::to_vec(&serde_json::json!({
             "models": crate::acp::codex_model_catalog::bundled_snapshot_models()
         }))
         .unwrap();
-        assert_eq!(judge(&js, &good).await.unwrap(), 11);
+        assert_eq!(judge(&program, &good).await.unwrap(), 11);
         assert!(matches!(
-            judge(&js, br#"{"models":[]}"#).await,
+            judge(&program, br#"{"models":[]}"#).await,
             Err(JudgeError::Rejected(msg)) if msg.contains("at least one model")
         ));
         let mut models = crate::acp::codex_model_catalog::bundled_snapshot_models();
         models[0]["shell_type"] = serde_json::json!("bogus");
         let bad = serde_json::to_vec(&serde_json::json!({ "models": models })).unwrap();
         assert!(matches!(
-            judge(&js, &bad).await,
+            judge(&program, &bad).await,
             Err(JudgeError::Rejected(msg)) if msg.contains("bogus")
         ));
     }

@@ -20,6 +20,7 @@ import type {
 import type { Action, Banner, Screen, ShellView } from "../ui/view.ts"
 import type { ControllerEnv } from "./controller.ts"
 import { MANIFEST_URL } from "./install.ts"
+import { codegAppLink } from "./pairing-link.ts"
 import type { PortLike, SwFetchMessage } from "../sw/protocol.ts"
 import type { SwLinkHandlers } from "./sw-link.ts"
 
@@ -830,6 +831,23 @@ describe("add to Home Screen offer", () => {
   })
 })
 
+describe("open in the app offer", () => {
+  it("hands the app this very link, and only on a phone", async () => {
+    const fragment = pairingFragment(RECORD.hostId)
+    history.replaceState(null, "", `/${fragment}`)
+    const phone = startController({ offersApp: () => true })
+    await phone.started
+    expect(phone.view.current("pair-form").appLink).toBe(
+      codegAppLink(`${location.origin}/?hl=en${fragment}`)
+    )
+
+    history.replaceState(null, "", `/${fragment}`)
+    const computer = startController({ offersApp: () => false })
+    await computer.started
+    expect(computer.view.current("pair-form").appLink).toBeNull()
+  })
+})
+
 describe("computer offline for a long time", () => {
   async function offline(hostname: string) {
     let now = 1_000_000
@@ -894,6 +912,26 @@ describe("browser support", () => {
       actions: [],
     })
     expect(tunnelMocks.resume).not.toHaveBeenCalled()
+  })
+})
+
+describe("a phone browser that cannot pair", () => {
+  it("still hands a scanned link to the app", async () => {
+    const fragment = pairingFragment(RECORD.hostId)
+    history.replaceState(null, "", `/${fragment}`)
+    const env = { cryptoSupported: async () => false, offersApp: () => true }
+    const scanned = startController(env)
+    await scanned.started
+    expect(scanned.view.last()).toMatchObject({
+      kind: "error",
+      error: "outdated",
+      appLink: codegAppLink(`${location.origin}/?hl=en${fragment}`),
+    })
+
+    // Opened without a link: nothing to hand over.
+    const plain = startController(env)
+    await plain.started
+    expect(plain.view.last()).toMatchObject({ appLink: null })
   })
 })
 

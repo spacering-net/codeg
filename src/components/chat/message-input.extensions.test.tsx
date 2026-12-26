@@ -301,7 +301,7 @@ describe("MessageInput", () => {
 
     // The conversation view queues it (`onRerouted`): the row shows the
     // approved copy and carries the handle, not the draft.
-    const { result } = renderHook(() => useMessageQueue())
+    const { result } = renderHook(() => useMessageQueue(12))
     act(() =>
       result.current.enqueue(draftFromDisplayCopy(held.display), "code", {
         promptHandle: held.handle,
