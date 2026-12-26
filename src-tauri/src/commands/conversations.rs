@@ -1204,7 +1204,7 @@ pub async fn import_selected_sessions(
 ///
 /// Block boundaries and whitespace runs do not count, because a parser does not
 /// keep them. A task launch sends its prompt as several text blocks; Codex
-/// history joins them into one and collapses repeated spaces, so a block by
+/// history holds them as one, with repeated spaces collapsed, so a block by
 /// block comparison never matched and the viewer showed the prompt twice. Text
 /// is compared the way [`crate::acp::rewind::user_turn_text`] reads it, images
 /// by `(mime_type, data)` in their own order. The time gate and the ambiguity
@@ -1216,10 +1216,8 @@ struct UserContentSig {
 }
 
 impl UserContentSig {
-    fn new(texts: Vec<&str>, images: Vec<(String, String)>) -> Self {
-        // Splitting each block on its own is the same as joining the blocks
-        // with a newline first: a block boundary is a word boundary.
-        let words: Vec<&str> = texts.iter().flat_map(|t| t.split_whitespace()).collect();
+    fn new(joined_text: &str, images: Vec<(String, String)>) -> Self {
+        let words: Vec<&str> = joined_text.split_whitespace().collect();
         Self {
             text: words.join(" "),
             images,
@@ -1227,8 +1225,10 @@ impl UserContentSig {
     }
 }
 
+/// The live prompt with its text blocks joined by `separator`.
 fn sig_from_user_message_blocks(
     blocks: &[crate::acp::types::UserMessageBlock],
+    separator: &str,
 ) -> UserContentSig {
     let mut texts = Vec::new();
     let mut images = Vec::new();
@@ -1240,7 +1240,7 @@ fn sig_from_user_message_blocks(
             }
         }
     }
-    UserContentSig::new(texts, images)
+    UserContentSig::new(&texts.join(separator), images)
 }
 
 /// `Some(sig)` only for a plain user prompt (text/image blocks). Any other block
@@ -1258,7 +1258,7 @@ fn sig_from_turn_blocks(blocks: &[ContentBlock]) -> Option<UserContentSig> {
             _ => return None,
         }
     }
-    Some(UserContentSig::new(texts, images))
+    Some(UserContentSig::new(&texts.join("\n"), images))
 }
 
 /// How many USER turns [`apply_in_flight_message_id`]'s walk will compare
@@ -1345,7 +1345,10 @@ fn apply_in_flight_message_id(
         return None;
     }
     let started_at = started_at?;
-    let want = sig_from_user_message_blocks(&pending.blocks);
+    // The two ways history joins a prompt's text blocks: a line apart, or — in a
+    // legacy Codex rollout (codex ≤ 0.147) — with nothing in between, which runs
+    // the last word of one block into the first of the next.
+    let wanted = ["\n", ""].map(|sep| sig_from_user_message_blocks(&pending.blocks, sep));
 
     // Walk back over the turns THIS turn produced and keep the EARLIEST user
     // turn whose content is the pending prompt's.
@@ -1439,7 +1442,7 @@ fn apply_in_flight_message_id(
         if user_turns_seen > MAX_IN_FLIGHT_WALK_USER_TURNS {
             return None;
         }
-        if sig_from_turn_blocks(&turns[i].blocks).as_ref() == Some(&want) {
+        if sig_from_turn_blocks(&turns[i].blocks).is_some_and(|sig| wanted.contains(&sig)) {
             matched += 1;
             target_idx = Some(i);
         }
@@ -2724,32 +2727,34 @@ mod tests {
     fn stamps_a_task_prompt_the_parser_joined_into_one_block() {
         // A task launch: the prompt and the worktree guard are separate blocks,
         // and the prompt has a nested list. Codex history holds one text block
-        // with the indent collapsed.
+        // with the indent collapsed; the blocks are a line apart when read from
+        // a paginated rollout and run together in a legacy one.
         let pending = crate::acp::session_state::PendingUserMessage {
             message_id: "msg-live".into(),
             blocks: ["# Task\n- a\n  - nested", "-- Work task context --\nCommit."]
                 .map(|text| crate::acp::types::UserMessageBlock::Text { text: text.into() })
                 .to_vec(),
         };
-        let mut turns = vec![user_text_turn(
-            "turn-0",
+        for persisted in [
             "# Task\n- a\n - nested\n-- Work task context --\nCommit.",
-            at(1),
-        )];
-        let stamped = apply_in_flight_message_id(&mut turns, &pending, Some(turn_started()));
-        assert_eq!(stamped.as_deref(), Some("msg-live"));
-        assert_eq!(turns[0].id, "msg-live");
+            "# Task\n- a\n - nested-- Work task context --\nCommit.",
+        ] {
+            let mut turns = vec![user_text_turn("turn-0", persisted, at(1))];
+            let stamped = apply_in_flight_message_id(&mut turns, &pending, Some(turn_started()));
+            assert_eq!(stamped.as_deref(), Some("msg-live"), "{persisted:?}");
+            assert_eq!(turns[0].id, "msg-live");
+        }
 
-        // The same words with one more is another prompt.
-        let mut turns = vec![user_text_turn(
-            "turn-0",
+        // One word more, or two words of one block run together, is another
+        // prompt.
+        for other in [
             "# Task\n- a\n - nested\n-- Work task context --\nCommit. Now",
-            at(1),
-        )];
-        assert_eq!(
-            apply_in_flight_message_id(&mut turns, &pending, Some(turn_started())),
-            None
-        );
+            "# Task\n- a\n - nested\n-- Worktask context --\nCommit.",
+        ] {
+            let mut turns = vec![user_text_turn("turn-0", other, at(1))];
+            let stamped = apply_in_flight_message_id(&mut turns, &pending, Some(turn_started()));
+            assert_eq!(stamped, None, "{other:?}");
+        }
     }
 
     #[test]
