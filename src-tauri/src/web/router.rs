@@ -3000,7 +3000,7 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         )
         .route(
             "/workspace_download/{ticket}",
-            get(handlers::workspace_files::consume_download_ticket),
+            get(handlers::workspace_files::download_by_ticket),
         )
         .route(
             "/backup_download/{ticket}",

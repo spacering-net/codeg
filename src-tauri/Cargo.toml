@@ -367,6 +367,8 @@ zip = "9"
 regex = "1"
 portable-pty = "0.8"
 urlencoding = "2"
+# The content type of a downloaded workspace file, by its name.
+mime_guess = "2"
 # WHATWG URL parsing outside the desktop runtime. `tauri::Url` is this same
 # crate, but tauri is not in the server build and `browser::service_url` is
 # (the terminal that prints a dev server's address exists in both).
