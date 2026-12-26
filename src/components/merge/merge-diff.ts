@@ -164,6 +164,28 @@ interface RangedHunk {
 }
 
 /**
+ * One side's version of the base lines [baseStart, baseEnd): its hunks of the
+ * group, plus the base lines between them that only the other side changed.
+ */
+function hunkOfSide(
+  baseLines: string[],
+  group: RangedHunk[],
+  side: RangedHunk["side"],
+  baseStart: number,
+  baseEnd: number
+): DiffHunk {
+  const newLines: string[] = []
+  let cursor = baseStart
+  for (const { hunk, side: hunkSide } of group) {
+    if (hunkSide !== side) continue
+    newLines.push(...baseLines.slice(cursor, hunk.baseStart), ...hunk.newLines)
+    cursor = hunk.baseStart + hunk.baseCount
+  }
+  newLines.push(...baseLines.slice(cursor, baseEnd))
+  return { baseStart, baseCount: baseEnd - baseStart, newLines }
+}
+
+/**
  * Given diff hunks from base→ours and base→theirs, produce
  * a list of MergeHunks sorted by base position.
  */
@@ -204,83 +226,51 @@ export function computeMergeHunks(
     (a, b) => a.baseStart - b.baseStart || (a.side === "left" ? -1 : 1)
   )
 
-  // Merge overlapping hunks from different sides into conflicts
-  const mergeHunks: MergeHunk[] = []
-  const used = new Set<number>()
-
-  for (let i = 0; i < ranged.length; i++) {
-    if (used.has(i)) continue
-
-    const r = ranged[i]
-
-    // Check for overlapping hunk from the other side
-    let paired: RangedHunk | null = null
-    let pairedIdx = -1
-
-    for (let j = i + 1; j < ranged.length; j++) {
-      if (used.has(j)) continue
-      const s = ranged[j]
-      if (s.side === r.side) continue
-      // Check overlap: ranges [r.baseStart, r.baseEnd) and [s.baseStart, s.baseEnd)
-      if (s.baseStart < r.baseEnd && r.baseStart < s.baseEnd) {
-        paired = s
-        pairedIdx = j
-        break
-      }
-      // If s starts beyond r, no more overlaps possible
-      if (s.baseStart >= r.baseEnd) break
-    }
-
-    if (paired && pairedIdx >= 0) {
-      used.add(pairedIdx)
-
-      // Check if both sides made identical changes — treat as non-conflict
-      const leftH = r.side === "left" ? r.hunk : paired.hunk
-      const rightH = r.side === "right" ? r.hunk : paired.hunk
-
-      const identical =
-        leftH.baseStart === rightH.baseStart &&
-        leftH.baseCount === rightH.baseCount &&
-        leftH.newLines.length === rightH.newLines.length &&
-        leftH.newLines.every((line, k) => line === rightH.newLines[k])
-
-      if (identical) {
-        // Both sides made the same change — treat as left-only (auto-applicable)
-        const bStart = Math.min(r.baseStart, paired.baseStart)
-        const bEnd = Math.max(r.baseEnd, paired.baseEnd)
-        mergeHunks.push({
-          id: `hunk-${mergeHunks.length}`,
-          baseStart: bStart,
-          baseCount: bEnd - bStart,
-          leftHunk: leftH,
-          rightHunk: null,
-          type: "left-only",
-        })
-      } else {
-        // Conflict
-        const bStart = Math.min(r.baseStart, paired.baseStart)
-        const bEnd = Math.max(r.baseEnd, paired.baseEnd)
-        mergeHunks.push({
-          id: `hunk-${mergeHunks.length}`,
-          baseStart: bStart,
-          baseCount: bEnd - bStart,
-          leftHunk: r.side === "left" ? r.hunk : paired.hunk,
-          rightHunk: r.side === "right" ? r.hunk : paired.hunk,
-          type: "conflict",
-        })
-      }
-    } else {
-      // Single-side change
-      mergeHunks.push({
-        id: `hunk-${mergeHunks.length}`,
-        baseStart: r.baseStart,
-        baseCount: r.hunk.baseCount,
-        leftHunk: r.side === "left" ? r.hunk : null,
-        rightHunk: r.side === "right" ? r.hunk : null,
-        type: r.side === "left" ? "left-only" : "right-only",
-      })
-    }
+  // Group hunks that overlap; hunks of one side never overlap each other
+  const groups: RangedHunk[][] = []
+  let groupEnd = -1
+  for (const r of ranged) {
+    if (r.baseStart < groupEnd) groups[groups.length - 1].push(r)
+    else groups.push([r])
+    groupEnd = Math.max(groupEnd, r.baseEnd)
   }
+
+  const mergeHunks: MergeHunk[] = groups.map((group, index) => {
+    const id = `hunk-${index}`
+    const { baseStart, hunk, side } = group[0]
+
+    if (group.length === 1) {
+      // Single-side change
+      return {
+        id,
+        baseStart,
+        baseCount: hunk.baseCount,
+        leftHunk: side === "left" ? hunk : null,
+        rightHunk: side === "right" ? hunk : null,
+        type: side === "left" ? "left-only" : "right-only",
+      }
+    }
+
+    // The base lines the group really replaces: none if both sides only insert
+    const baseEnd = Math.max(
+      ...group.map((r) => r.hunk.baseStart + r.hunk.baseCount)
+    )
+    const leftHunk = hunkOfSide(baseLines, group, "left", baseStart, baseEnd)
+    const rightHunk = hunkOfSide(baseLines, group, "right", baseStart, baseEnd)
+    // Both sides made the same change: treat as left-only (auto-applicable)
+    const identical =
+      leftHunk.newLines.length === rightHunk.newLines.length &&
+      leftHunk.newLines.every((line, k) => line === rightHunk.newLines[k])
+
+    return {
+      id,
+      baseStart,
+      baseCount: baseEnd - baseStart,
+      leftHunk,
+      rightHunk: identical ? null : rightHunk,
+      type: identical ? "left-only" : "conflict",
+    }
+  })
 
   // Sort by baseStart
   mergeHunks.sort((a, b) => a.baseStart - b.baseStart)
