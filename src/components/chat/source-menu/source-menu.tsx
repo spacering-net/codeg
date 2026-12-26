@@ -1,19 +1,18 @@
 "use client"
 
-import { useEffect, useId, useMemo, useState, type CSSProperties } from "react"
-import { ArrowRight, ChevronDown, Loader2 } from "lucide-react"
+import { useEffect, useId, useMemo, useState } from "react"
+import { ArrowRight, Loader2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import {
+  SourceIcon,
   listedAs,
   useSourceChoices,
   useSourceName,
 } from "@/components/agents/source-picker"
-import { COMPOSER_HOVER_PILL } from "@/components/chat/composer/composer-frame"
 import { StatusDot } from "@/components/settings/agents/sources/source-status"
 import type { SourceItem } from "@/components/settings/agents/sources/source-view"
-import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import type {
@@ -46,26 +45,16 @@ export interface SourceMenuChipProps {
   menu: ComposerSourceMenu
   /** It can't start as it is: signed out, or its agent isn't installed. */
   blocked?: boolean
-  /** On one line with the text, which needs its room. */
-  brief?: boolean
-  /** The dot only: no room for a name. */
-  iconOnly?: boolean
-  className?: string
-  style?: CSSProperties
 }
 
 /**
- * The chip beside the composer's agent settings: which of the agent's sources
- * this conversation runs on, and the menu to change it. Nothing while the
- * agent has a single one. A control of its own, never inside the settings
- * popover: nested layers lose their selection on WebKit.
+ * The chip in the row below the composer: which of the agent's sources this
+ * conversation runs on, and the menu to change it. Nothing while the agent has
+ * a single one. It takes the room its row has left, and is only its icon where
+ * that is too little for a name. A control of its own, never inside the
+ * settings popover: nested layers lose their selection on WebKit.
  */
-export function SourceMenuChip({
-  agentType,
-  className,
-  style,
-  ...props
-}: SourceMenuChipProps) {
+export function SourceMenuChip({ agentType, ...props }: SourceMenuChipProps) {
   const { conversationId, value, next } = props.menu
   const { shown } = useSourceChoices(agentType, value)
   // One picked for the next message can be taken back, however few are left.
@@ -74,13 +63,13 @@ export function SourceMenuChip({
   const isUnread = conversationId !== null && value === null
   if (agentType === null || !isNeeded || isUnread) return null
   return (
-    <div className={cn("flex min-w-0", className)} style={style}>
+    <div className="@container flex min-w-3.5 flex-1 justify-end">
       <Chip agentType={agentType} {...props} />
     </div>
   )
 }
 
-/** How the one in use stands, for the dot: from what is known without
+/** How the one in use stands, for the icon's dot: from what is known without
  *  reading anything. */
 function useDotStatus(
   { value, gone }: ComposerSourceMenu,
@@ -103,11 +92,7 @@ function Chip({
   agentType,
   menu,
   blocked = false,
-  brief = false,
-  iconOnly = false,
-}: Omit<SourceMenuChipProps, "agentType" | "className" | "style"> & {
-  agentType: AgentType
-}) {
+}: Omit<SourceMenuChipProps, "agentType"> & { agentType: AgentType }) {
   const t = useTranslations("Sources.picker")
   const tMenu = useTranslations("SourceMenu")
   const tStatus = useTranslations("Sources.status")
@@ -117,9 +102,12 @@ function Chip({
   const status = useDotStatus(menu, kinds, blocked)
   const switcher = useSwitchSource(menu.conversationId)
   const [open, setOpen] = useState(false)
+  // Locked with its menu open: not to be picked from any more.
+  if (menu.locked && open) setOpen(false)
 
   const { value, next, nextGone, gone } = menu
   const name = value === null ? t("label") : nameOf(value)
+  const color = value === null ? null : findSource(kinds, value)?.color
   const nextName = next ? nameOf(next.instance) : null
   const nextStands = nextGone ? words.out(nextGone, 0) : tMenu("fromNext")
   const going = switcher.switching
@@ -157,48 +145,54 @@ function Chip({
         onOpenChange={setOpen}
         title={t("label")}
         trigger={
-          <Button
+          <button
             type="button"
-            variant="ghost"
-            size="sm"
             data-slot="source-menu"
             aria-label={label}
             title={label}
             disabled={menu.locked || going !== null}
-            className={cn(
-              COMPOSER_HOVER_PILL,
-              "h-8 min-w-0 gap-1.5 px-2 text-xs font-normal",
-              nextName && !brief ? "max-w-60" : "max-w-40"
-            )}
+            // Easier to hit than it is big, as far as its neighbours allow.
+            className="relative flex min-w-0 items-center gap-1 rounded-sm transition-colors outline-none after:absolute after:-inset-x-1.5 after:-inset-y-1 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-60"
           >
             {going ? (
-              <Loader2 aria-hidden className="size-3.5 animate-spin" />
+              <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" />
             ) : (
-              <StatusDot status={status} />
+              <span className="relative inline-flex shrink-0">
+                <SourceIcon
+                  aria-hidden
+                  className="size-3.5"
+                  style={color ? { color } : undefined}
+                />
+                {status.type === "ready" ? null : (
+                  <StatusDot
+                    status={status}
+                    className="absolute -end-0.5 -top-0.5 size-1.5"
+                  />
+                )}
+              </span>
             )}
-            {iconOnly ? null : (
-              <>
-                <span className="truncate">{name}</span>
-                {nextName ? (
-                  <>
-                    <ArrowRight
-                      aria-hidden
-                      className="size-3 shrink-0 rtl:rotate-180"
-                    />
-                    <span
-                      className={cn(
-                        "truncate",
-                        nextGone ? "text-destructive" : "text-foreground"
-                      )}
-                    >
-                      {nextName}
-                    </span>
-                  </>
-                ) : null}
-                <ChevronDown aria-hidden className="size-3.5 shrink-0" />
-              </>
+            {nextName ? (
+              <span className="hidden min-w-0 items-center gap-1 @[9rem]:flex">
+                <span className="max-w-32 truncate">{name}</span>
+                <ArrowRight
+                  aria-hidden
+                  className="size-3 shrink-0 rtl:rotate-180"
+                />
+                <span
+                  className={cn(
+                    "max-w-32 truncate",
+                    nextGone ? "text-destructive" : "text-foreground"
+                  )}
+                >
+                  {nextName}
+                </span>
+              </span>
+            ) : (
+              <span className="hidden max-w-40 truncate @[5rem]:block">
+                {name}
+              </span>
             )}
-          </Button>
+          </button>
         }
       >
         <SourceMenuBody

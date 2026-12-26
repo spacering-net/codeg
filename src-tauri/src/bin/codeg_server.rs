@@ -473,13 +473,9 @@ async fn async_main(
         sign_in: &sign_in,
         manager: connection_manager.clone_ref(),
     });
-    codeg_lib::readiness::start(
-        &readiness,
-        &compat_manifest,
-        codeg_lib::update::version::manifest_client()
-            .cloned()
-            .unwrap_or_default(),
-    );
+    codeg_lib::readiness::start(&readiness, &compat_manifest, || {
+        codeg_lib::update::version::manifest_client().unwrap_or_default()
+    });
     let state = Arc::new(AppState {
         voice: codeg_lib::voice::VoiceService::new(db.conn.clone(), emitter.clone()),
         db,

@@ -2427,7 +2427,8 @@
       "alerts": {
         "title": "アラート",
         "empty": "アラートなし",
-        "details": "詳細"
+        "details": "詳細",
+        "dismiss": "閉じる"
       },
       "stats": {
         "conversations": "{count} 件の会話",
@@ -15145,8 +15146,7 @@
     },
     "attention": {
       "text": "対応が必要なエージェントがあります",
-      "view": "見る",
-      "dismiss": "閉じる"
+      "view": "見る"
     },
     "cancelInstall": "インストールを中止",
     "connection": {

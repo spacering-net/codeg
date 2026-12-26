@@ -2427,7 +2427,8 @@
       "alerts": {
         "title": "Alertas",
         "empty": "Sin alertas",
-        "details": "Detalles"
+        "details": "Detalles",
+        "dismiss": "Descartar"
       },
       "stats": {
         "conversations": "{count} conversaciones",
@@ -15145,8 +15146,7 @@
     },
     "attention": {
       "text": "Algunos agentes requieren atención",
-      "view": "Ver",
-      "dismiss": "Descartar"
+      "view": "Ver"
     },
     "cancelInstall": "Cancelar instalación",
     "connection": {

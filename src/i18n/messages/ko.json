@@ -2427,7 +2427,8 @@
       "alerts": {
         "title": "알림",
         "empty": "알림 없음",
-        "details": "세부 정보"
+        "details": "세부 정보",
+        "dismiss": "닫기"
       },
       "stats": {
         "conversations": "{count}개 대화",
@@ -15145,8 +15146,7 @@
     },
     "attention": {
       "text": "확인이 필요한 에이전트가 있습니다",
-      "view": "보기",
-      "dismiss": "닫기"
+      "view": "보기"
     },
     "cancelInstall": "설치 취소",
     "connection": {

@@ -2427,7 +2427,8 @@
       "alerts": {
         "title": "告警",
         "empty": "暂无告警信息",
-        "details": "详情"
+        "details": "详情",
+        "dismiss": "忽略"
       },
       "stats": {
         "conversations": "{count} 个会话",
@@ -15145,8 +15146,7 @@
     },
     "attention": {
       "text": "有智能体需要处理",
-      "view": "查看",
-      "dismiss": "忽略"
+      "view": "查看"
     },
     "cancelInstall": "取消安装",
     "connection": {

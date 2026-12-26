@@ -1,12 +1,9 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { useTranslations } from "next-intl"
-import { CircleAlert, X } from "lucide-react"
 import { toast } from "sonner"
 
 import { useAgentSetup } from "@/components/agents/agent-guide"
-import { Button } from "@/components/ui/button"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import type { AgentInstanceId, ReadinessSnapshot } from "@/lib/agent-contract"
 import { getUpgradedAgents, openWelcomePage } from "@/lib/api/onboarding"
@@ -42,14 +39,21 @@ function needsAttention(snapshot: ReadinessSnapshot): boolean {
   )
 }
 
+export interface AgentsAttention {
+  /** The agents it is about; at least one. */
+  agents: AgentInstanceId[]
+  /** Opens the welcome page at the first of them. */
+  view: () => void
+  dismiss: () => void
+}
+
 /**
- * The workspace's line after an upgrade (DESIGN §8A): an agent the user already
- * worked with isn't ready any more. "View" leads to its row on the welcome
- * page. It shows once every such agent has been checked, goes away when they
- * are ready, and once dismissed returns only for an agent it hadn't named.
+ * The notice after an upgrade (DESIGN §8A), an entry of the status bar's
+ * alerts: agents the user already worked with aren't ready any more. It is
+ * there once every such agent has been checked, goes away when they are ready,
+ * and once dismissed returns only for an agent it hadn't named.
  */
-export function AgentsAttentionBar() {
-  const t = useTranslations("AgentReadiness.attention")
+export function useAgentsAttention(): AgentsAttention | null {
   const [used, setUsed] = useState<readonly AgentType[]>([])
   const [dismissed, setDismissed] = useState(readDismissed)
 
@@ -60,7 +64,7 @@ export function AgentsAttentionBar() {
         if (!cancelled) setUsed(agents)
       })
       .catch((err: unknown) => {
-        console.error("[AgentsAttentionBar] agents not read:", err)
+        console.error("[useAgentsAttention] agents not read:", err)
       })
     return () => {
       cancelled = true
@@ -70,58 +74,34 @@ export function AgentsAttentionBar() {
   const { snapshots, listed } = useAgentSetup({ enabled: used.length > 0 })
   // Turning an agent off is the user's choice, and changes this list without
   // a new readiness snapshot.
-  const { agents } = useAcpAgents()
+  const { agents: all } = useAcpAgents()
   if (!listed) return null
   // An agent's own settings go by the agent's id; the connections added since
   // the upgrade aren't what it broke.
   const mine = (snapshots ?? []).filter(
     (s) =>
       used.includes(s.instance) &&
-      agents.some((a) => a.agent_type === s.instance && a.enabled)
+      all.some((a) => a.agent_type === s.instance && a.enabled)
   )
   if (mine.some((s) => s.launch.type === "checking")) return null
   const needing = mine.filter(needsAttention).map((s) => s.instance)
-  const first = needing.find((instance) => !dismissed.includes(instance))
-  if (!first) return null
+  const agents = needing.filter((instance) => !dismissed.includes(instance))
+  if (agents.length === 0) return null
 
-  return (
-    <div
-      data-slot="agents-attention"
-      className="flex shrink-0 items-center gap-2 border-t border-border/60 bg-muted/50 px-3 py-1 text-xs"
-    >
-      <CircleAlert className="size-3.5 shrink-0 text-amber-500" aria-hidden />
-      <span role="status" className="min-w-0 truncate">
-        {t("text")}
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        onClick={() => {
-          openWelcomePage({ agent: first }).catch((err) =>
-            toast.error(toErrorMessage(err))
-          )
-        }}
-      >
-        {t("view")}
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-xs"
-        className="ms-auto"
-        aria-label={t("dismiss")}
-        onClick={() => {
-          setDismissed(needing)
-          try {
-            localStorage.setItem(dismissedKey(), JSON.stringify(needing))
-          } catch {
-            // Storage blocked: gone for this visit only.
-          }
-        }}
-      >
-        <X aria-hidden />
-      </Button>
-    </div>
-  )
+  return {
+    agents,
+    view: () => {
+      openWelcomePage({ agent: agents[0] }).catch((err) =>
+        toast.error(toErrorMessage(err))
+      )
+    },
+    dismiss: () => {
+      setDismissed(needing)
+      try {
+        localStorage.setItem(dismissedKey(), JSON.stringify(needing))
+      } catch {
+        // Storage blocked: gone for this visit only.
+      }
+    },
+  }
 }

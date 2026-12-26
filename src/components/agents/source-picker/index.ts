@@ -14,6 +14,7 @@ export {
   SourceColorPicker,
   freeSourceColor,
 } from "./source-color"
+export { SourceIcon } from "./source-icon"
 export { SourceRow } from "./source-row"
 export {
   SourceName,

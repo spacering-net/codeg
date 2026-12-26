@@ -27,8 +27,8 @@ export interface ComposerAgentPicker {
   onOpenAgentsSettings?: () => void
   /** Offered beside the error when there is something to diagnose. */
   onDiagnose?: () => void
-  /** Which of the agent's sources it runs on: the chip beside the settings,
-   *  there once the agent has two. */
+  /** Which of the agent's sources it runs on: the chip in the row below the
+   *  box, there once the agent has two. */
   source?: ComposerSourceMenu
   /** That one can't start as it is: signed out, not installed. */
   sourceBlocked?: boolean

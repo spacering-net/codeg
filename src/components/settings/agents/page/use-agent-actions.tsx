@@ -8,7 +8,6 @@ import {
   Download,
   MessageSquarePlus,
   Pencil,
-  Plug,
   RefreshCw,
   Settings2,
   Trash2,
@@ -18,6 +17,7 @@ import { toast } from "sonner"
 
 import { instanceKind } from "@/components/agents/readiness-row"
 import { AgentSignInDialog } from "@/components/agents/sign-in"
+import { SourceIcon } from "@/components/agents/source-picker"
 import { AddCustomAgentDialog } from "@/components/settings/add-custom-agent-dialog"
 import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
 import { useAgentFixDialogs } from "@/components/settings/agents/install"
@@ -307,7 +307,7 @@ export function useAgentActions({
         {
           id: "sources",
           label: t("menu.sources"),
-          icon: Plug,
+          icon: SourceIcon,
           onSelect: () => open(agentType, { tab: "sources" }),
         },
         {

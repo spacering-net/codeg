@@ -1,8 +1,9 @@
 "use client"
 
-import { Loader2, Plug, Plus } from "lucide-react"
+import { Loader2, Plus } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { SourceIcon } from "@/components/agents/source-picker"
 import {
   SettingsError,
   SettingsSection,
@@ -67,7 +68,7 @@ export function SourcesOverview({
     <div className="space-y-3">
       {notice}
       <SettingsSection
-        icon={Plug}
+        icon={SourceIcon}
         title={t("title")}
         description={t("description", { agent })}
         control={

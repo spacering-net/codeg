@@ -1,10 +1,10 @@
 "use client"
 
-import { Plug } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { SettingRow } from "@/components/shared/setting-card"
 
+import { SourceIcon } from "./source-icon"
 import {
   SourceSelect,
   useSourceChoices,
@@ -26,7 +26,7 @@ export function SourceRow({
   if (!shown) return null
   return (
     <SettingRow
-      icon={Plug}
+      icon={SourceIcon}
       title={t("label")}
       description={t("hint")}
       control={

@@ -131,15 +131,15 @@ pub fn running() -> Option<Arc<ReadinessService>> {
 }
 
 /// Startup, in both runtimes (inside the tokio runtime): fetch the manifest
-/// in the background every [`COMPAT_MANIFEST_REFRESH_EVERY`], start the
-/// service's first pass, its manifest subscription and the upgrades of
-/// Codeg's own copies (every [`MANAGED_UPGRADE_EVERY`]), and make it
-/// onboarding's readiness source and [`running`]. Returns at once: nothing
-/// here waits on the network.
+/// in the background every [`COMPAT_MANIFEST_REFRESH_EVERY`], with a new
+/// `client` each time, start the service's first pass, its manifest
+/// subscription and the upgrades of Codeg's own copies (every
+/// [`MANAGED_UPGRADE_EVERY`]), and make it onboarding's readiness source and
+/// [`running`]. Returns at once: nothing here waits on the network.
 pub fn start(
     service: &Arc<ReadinessService>,
     manifest: &Arc<ManifestStore>,
-    client: reqwest::Client,
+    client: fn() -> reqwest::Client,
 ) {
     let _ = RUNNING.set(Arc::clone(service));
     // The loop runs for the life of the process.

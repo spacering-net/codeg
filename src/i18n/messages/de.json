@@ -2427,7 +2427,8 @@
       "alerts": {
         "title": "Warnungen",
         "empty": "Keine Warnungen",
-        "details": "Details"
+        "details": "Details",
+        "dismiss": "Schließen"
       },
       "stats": {
         "conversations": "{count} Konversationen",
@@ -15145,8 +15146,7 @@
     },
     "attention": {
       "text": "Einige Agenten brauchen Aufmerksamkeit",
-      "view": "Ansehen",
-      "dismiss": "Schließen"
+      "view": "Ansehen"
     },
     "cancelInstall": "Installation abbrechen",
     "connection": {

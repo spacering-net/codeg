@@ -1089,13 +1089,9 @@ mod tauri_app {
                         sign_in: &app.state::<std::sync::Arc<crate::agent_auth::SignInService>>(),
                         manager: app.state::<ConnectionManager>().clone_ref(),
                     });
-                    crate::readiness::start(
-                        &readiness,
-                        &compat_manifest,
-                        crate::update::version::manifest_client()
-                            .cloned()
-                            .unwrap_or_default(),
-                    );
+                    crate::readiness::start(&readiness, &compat_manifest, || {
+                        crate::update::version::manifest_client().unwrap_or_default()
+                    });
                 });
                 app.manage(readiness);
                 app.manage(compat_manifest);

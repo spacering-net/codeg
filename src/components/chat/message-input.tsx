@@ -369,16 +369,14 @@ const HELD_WHILE_RESPONDING_TOAST = "composer-held-while-responding"
 /** The box's two shapes (see `ComposerFrame`). One line: "+", the
  *  extensions' buttons, the editor, the settings chip — as wide as the
  *  values it shows, which leave the editor its room (`textRef`) — the
- *  source's chip, the microphone and send. Open: the image strip (when there
- *  is one), the editor, then "+", the extensions' buttons, the settings chip
- *  (taking what room is left), the source's, the microphone and send. The
- *  extensions' buttons are in the same place in both, so they are on hand in
- *  either. Dictating, always open: the recording's bar in the place of the
- *  buttons, all but send. The source's chip is there for an agent with two of
- *  them; without it its column takes no room. */
+ *  microphone and send. Open: the image strip (when there is one), the
+ *  editor, then "+", the extensions' buttons, the settings chip (taking what
+ *  room is left), the microphone and send. The extensions' buttons are in the
+ *  same place in both, so they are on hand in either. Dictating, always open:
+ *  the recording's bar in the place of the buttons, all but send. */
 const SHAPE_LINE = {
-  areas: '"plus ext editor capsule source mic send"',
-  columns: "auto auto minmax(0,1fr) auto auto auto auto",
+  areas: '"plus ext editor capsule mic send"',
+  columns: "auto auto minmax(0,1fr) auto auto auto",
 }
 /** The same while the chip has no values to fit to the room (they are still
  *  loading, or it reads the agent's name): its column is capped instead, at
@@ -387,11 +385,11 @@ const SHAPE_LINE = {
 const SHAPE_LINE_NO_VALUES = {
   ...SHAPE_LINE,
   columns:
-    "auto auto minmax(0,1fr) fit-content(calc(100% - 12.75rem)) auto auto auto",
+    "auto auto minmax(0,1fr) fit-content(calc(100% - 12.75rem)) auto auto",
 }
-const OPEN_COLUMNS = "auto auto minmax(0,1fr) auto auto auto"
-const OPEN_BUTTONS = "plus ext capsule source mic send"
-const VOICE_BUTTONS = "voice voice voice voice voice send"
+const OPEN_COLUMNS = "auto auto minmax(0,1fr) auto auto"
+const OPEN_BUTTONS = "plus ext capsule mic send"
+const VOICE_BUTTONS = "voice voice voice voice send"
 
 /** Whether a new conversation's tab, or a conversation, is still there to be
  *  opened with its draft. */
@@ -3053,18 +3051,6 @@ export function MessageInput({
                     slotStyle={{ gridArea: "capsule" }}
                   />
                 )}
-                {!voiceUp && agentPicker?.source ? (
-                  <SourceMenuChip
-                    agentType={agentType ?? null}
-                    menu={agentPicker.source}
-                    blocked={agentPicker.sourceBlocked}
-                    brief={!open}
-                    // Its dot only, too, while the settings' chip has no
-                    // values to give up for the text's room.
-                    iconOnly={chipIconOnly || (!open && !hasSettingValues)}
-                    style={{ gridArea: "source" }}
-                  />
-                ) : null}
                 {voiceUp ? (
                   <div className="min-w-0" style={{ gridArea: "voice" }}>
                     <VoiceBar voice={voice} textInset={COMPOSER_TEXT_INSET} />
@@ -3189,8 +3175,8 @@ export function MessageInput({
           // `px-2` mirrors the action bar so this row lines up with the composer
           // above. The row only renders while attached below the composer, so
           // it always takes the rounded-bottom box treatment. Pickers sit at the
-          // left edge; the context-usage circle + agent connection status
-          // right-align at the trailing edge.
+          // left edge; which source the agent runs on, the context-usage circle
+          // + agent connection status right-align at the trailing edge.
           <div className="flex items-center justify-between gap-2 rounded-b-xl px-2 pt-1 text-xs text-muted-foreground">
             {/* `ps-1` centres the folder icon on the "+" icon's column (u =
                 `--spacing`, which canvas cards pin, hence no rem here). The
@@ -3215,8 +3201,22 @@ export function MessageInput({
                 chevron trigger, so it doesn't line up there.) Padding, not a
                 centring slot: the `size-3.5` heart would land 0.25u further in
                 than the `size-4` send icon. Logical side, so it mirrors in
-                RTL. */}
-            <div className="flex shrink-0 items-center gap-3 pe-[calc(var(--spacing)*2+1px)]">
+                RTL. It takes the room the pickers leave, for the source's
+                name: that goes before the pickers have to shorten theirs. */}
+            <div className="flex flex-1 items-center justify-end gap-3 pe-[calc(var(--spacing)*2+1px)]">
+              {agentPicker?.source ? (
+                <SourceMenuChip
+                  agentType={agentType ?? null}
+                  // What is being dictated, and a send that waits for it, go
+                  // to the one it was begun with.
+                  menu={
+                    voiceUp || sendPending
+                      ? { ...agentPicker.source, locked: true }
+                      : agentPicker.source
+                  }
+                  blocked={agentPicker.sourceBlocked}
+                />
+              ) : null}
               <ComposerContextUsage
                 tabId={attachmentTabId ?? null}
                 agentType={agentType ?? null}

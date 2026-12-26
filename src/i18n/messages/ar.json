@@ -2427,7 +2427,8 @@
       "alerts": {
         "title": "التنبيهات",
         "empty": "لا توجد تنبيهات",
-        "details": "التفاصيل"
+        "details": "التفاصيل",
+        "dismiss": "تجاهل"
       },
       "stats": {
         "conversations": "{count} محادثة",
@@ -15145,8 +15146,7 @@
     },
     "attention": {
       "text": "بعض الوكلاء يحتاجون إلى انتباه",
-      "view": "عرض",
-      "dismiss": "تجاهل"
+      "view": "عرض"
     },
     "cancelInstall": "إلغاء التثبيت",
     "connection": {

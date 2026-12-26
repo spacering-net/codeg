@@ -2427,7 +2427,8 @@
       "alerts": {
         "title": "Alertes",
         "empty": "Aucune alerte",
-        "details": "Détails"
+        "details": "Détails",
+        "dismiss": "Ignorer"
       },
       "stats": {
         "conversations": "{count} discussions",
@@ -15145,8 +15146,7 @@
     },
     "attention": {
       "text": "Certains agents demandent votre attention",
-      "view": "Voir",
-      "dismiss": "Ignorer"
+      "view": "Voir"
     },
     "cancelInstall": "Annuler l’installation",
     "connection": {

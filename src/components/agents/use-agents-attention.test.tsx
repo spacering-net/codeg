@@ -52,9 +52,10 @@ vi.mock("@/components/settings/agents/install", () => ({
 
 import { resetAcpAgentsStore } from "@/hooks/use-acp-agents"
 
-import { AgentsAttentionBar } from "./agents-attention-bar"
+import { useAgentsAttention } from "./use-agents-attention"
 
-const TEXT = "Some agents need attention"
+const CODEX = "needing: codex"
+const notice = () => screen.queryByText(/^needing/)
 let emit: (snapshot: ReadinessSnapshot) => void = () => {}
 
 /** The agent list's rows, all on but the ones named. */
@@ -67,17 +68,29 @@ function agentList(...off: string[]) {
   }))
 }
 
-function renderBar() {
+function Notice() {
+  const attention = useAgentsAttention()
+  if (!attention) return null
+  return (
+    <>
+      <p>needing: {attention.agents.join(", ")}</p>
+      <button onClick={attention.view}>View</button>
+      <button onClick={attention.dismiss}>Dismiss</button>
+    </>
+  )
+}
+
+function renderNotice() {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages} timeZone="UTC">
-      <AgentsAttentionBar />
+      <Notice />
     </NextIntlClientProvider>
   )
 }
 
-/** Renders the bar and lets what it asked for arrive. */
+/** Renders the notice and lets what it asked for arrive. */
 async function renderSettled() {
-  const view = renderBar()
+  const view = renderNotice()
   await waitFor(() => {
     expect(api.listAgentReadiness).toHaveBeenCalled()
     expect(api.acpListAgents).toHaveBeenCalled()
@@ -108,15 +121,15 @@ afterEach(() => {
   resetAcpAgentsStore()
 })
 
-describe("AgentsAttentionBar", () => {
+describe("useAgentsAttention", () => {
   it("leads to the agent that isn't ready, until it is", async () => {
-    renderBar()
-    expect(await screen.findByText(TEXT)).toBeInTheDocument()
+    renderNotice()
+    expect(await screen.findByText(CODEX)).toBeInTheDocument()
     await userEvent.click(screen.getByRole("button", { name: "View" }))
     expect(api.openWelcomePage).toHaveBeenCalledWith({ agent: "codex" })
 
     act(() => emit(ready("codex")))
-    expect(screen.queryByText(TEXT)).toBeNull()
+    expect(notice()).toBeNull()
   })
 
   it("says nothing of agents never used, turned off, or all ready", async () => {
@@ -130,16 +143,16 @@ describe("AgentsAttentionBar", () => {
       needsSignIn("codex@work"),
     ])
     await renderSettled()
-    expect(screen.queryByText(TEXT)).toBeNull()
+    expect(notice()).toBeNull()
   })
 
   it("goes away when the agent is turned off", async () => {
-    renderBar()
-    await screen.findByText(TEXT)
+    renderNotice()
+    await screen.findByText(CODEX)
     // Readiness says nothing new; only the agent list changes.
     api.acpListAgents.mockResolvedValue(agentList("codex"))
     act(() => api.agentsUpdated())
-    await waitFor(() => expect(screen.queryByText(TEXT)).toBeNull())
+    await waitFor(() => expect(notice()).toBeNull())
   })
 
   it("waits for the list, and keeps what changed on its way", async () => {
@@ -151,13 +164,13 @@ describe("AgentsAttentionBar", () => {
     )
     await renderSettled()
     act(() => emit(needsSignIn("codex")))
-    expect(screen.queryByText(TEXT)).toBeNull()
+    expect(notice()).toBeNull()
 
     // Read before the change: Codex was still being checked then.
     await act(async () =>
       answer([ready("claude_code"), readinessFor("codex", "checking")])
     )
-    expect(await screen.findByText(TEXT)).toBeInTheDocument()
+    expect(await screen.findByText(CODEX)).toBeInTheDocument()
   })
 
   it("lists again once events arrive, for what changed before", async () => {
@@ -168,22 +181,22 @@ describe("AgentsAttentionBar", () => {
         return () => {}
       }
     )
-    renderBar()
-    await screen.findByText(TEXT)
+    renderNotice()
+    await screen.findByText(CODEX)
     api.listAgentReadiness.mockResolvedValue([
       ready("claude_code"),
       ready("codex"),
     ])
     act(() => live())
-    await waitFor(() => expect(screen.queryByText(TEXT)).toBeNull())
+    await waitFor(() => expect(notice()).toBeNull())
   })
 
   it("doesn't even look on a new install", async () => {
     api.getUpgradedAgents.mockResolvedValue([])
-    renderBar()
+    renderNotice()
     await act(async () => {})
     expect(api.listAgentReadiness).not.toHaveBeenCalled()
-    expect(screen.queryByText(TEXT)).toBeNull()
+    expect(notice()).toBeNull()
   })
 
   it("waits until every used agent has been checked", async () => {
@@ -192,9 +205,9 @@ describe("AgentsAttentionBar", () => {
       needsSignIn("codex"),
     ])
     await renderSettled()
-    expect(screen.queryByText(TEXT)).toBeNull()
+    expect(notice()).toBeNull()
     act(() => emit(ready("claude_code")))
-    expect(await screen.findByText(TEXT)).toBeInTheDocument()
+    expect(await screen.findByText(CODEX)).toBeInTheDocument()
   })
 
   it("stays dismissed for the same agents and comes back for another", async () => {
@@ -202,16 +215,16 @@ describe("AgentsAttentionBar", () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "Dismiss" })
     )
-    expect(screen.queryByText(TEXT)).toBeNull()
+    expect(notice()).toBeNull()
     unmount()
 
     api.listAgentReadiness.mockClear()
     api.acpListAgents.mockClear()
     await renderSettled()
-    expect(screen.queryByText(TEXT)).toBeNull()
+    expect(notice()).toBeNull()
 
     act(() => emit(notInstalled("claude_code")))
-    expect(await screen.findByText(TEXT)).toBeInTheDocument()
+    expect(await screen.findByText("needing: claude_code")).toBeInTheDocument()
     await userEvent.click(screen.getByRole("button", { name: "View" }))
     expect(api.openWelcomePage).toHaveBeenCalledWith({ agent: "claude_code" })
   })

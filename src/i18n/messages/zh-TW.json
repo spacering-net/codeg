@@ -2427,7 +2427,8 @@
       "alerts": {
         "title": "警示",
         "empty": "暫無警示資訊",
-        "details": "詳情"
+        "details": "詳情",
+        "dismiss": "忽略"
       },
       "stats": {
         "conversations": "{count} 個會話",
@@ -15145,8 +15146,7 @@
     },
     "attention": {
       "text": "有智能體需要處理",
-      "view": "查看",
-      "dismiss": "忽略"
+      "view": "查看"
     },
     "cancelInstall": "取消安裝",
     "connection": {

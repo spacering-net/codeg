@@ -94,10 +94,11 @@ impl ManifestStore {
     }
 
     /// Refreshes a short while from now and then every `every`, logging
-    /// what happened; the loop ends only when the task is aborted.
+    /// what happened; the loop ends only when the task is aborted. Each time
+    /// with a new `client`, which so follows the network proxy setting.
     pub fn spawn_refresh_loop(
         self: &Arc<Self>,
-        client: reqwest::Client,
+        client: fn() -> reqwest::Client,
         every: Duration,
     ) -> JoinHandle<()> {
         let store = Arc::clone(self);
@@ -105,7 +106,7 @@ impl ManifestStore {
         tokio::spawn(async move {
             tokio::time::sleep(FIRST_REFRESH_DELAY).await;
             loop {
-                match store.refresh(&client).await {
+                match store.refresh(&client()).await {
                     Ok(RefreshOutcome::Updated { sequence }) => {
                         tracing::info!(target: "codeg_lib::agents::manifest", sequence, "compatibility manifest updated");
                     }

@@ -109,18 +109,22 @@ async function serve(sources = ALL) {
   await act(() => refreshSources())
 }
 
-function show(
+function inApp(
   menu: ComposerSourceMenu,
   props: Partial<SourceMenuChipProps> = {},
   around: Around = (chip) => chip
 ) {
-  return render(
+  return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       {around(
         <SourceMenuChip agentType="claude_code" menu={menu} {...props} />
       )}
     </NextIntlClientProvider>
   )
+}
+
+function show(...of: Parameters<typeof inApp>) {
+  return render(inApp(...of))
 }
 
 const chip = () => screen.queryByRole("button", { name: /^Connection/ })
@@ -198,10 +202,24 @@ describe("the chip", () => {
     expect(chip()).toHaveAccessibleName("Connection")
   })
 
-  it("is only the dot where there is no room", () => {
-    show(OPEN, { iconOnly: true })
-    expect(chip()).toHaveAccessibleName("Connection: Work")
-    expect(chip()).toHaveTextContent("")
+  it("has the connection's colour, once it has one", async () => {
+    await serve([{ ...WORK, color: "rgb(1, 2, 3)" }, HOME])
+    show(OPEN)
+    expect(chip()!.querySelector("svg")).toHaveStyle({ color: "rgb(1, 2, 3)" })
+    cleanup()
+    show({ ...OPEN, value: HOME.id })
+    expect(chip()!.querySelector("svg")).not.toHaveAttribute("style")
+  })
+
+  it("has a dot only while something is wrong with it", () => {
+    show(OPEN)
+    expect(chip()!.querySelector("[data-status]")).toBeNull()
+    cleanup()
+    show(OPEN, { blocked: true })
+    expect(chip()!.querySelector("[data-status]")).toHaveAttribute(
+      "data-status",
+      "signed_out"
+    )
   })
 
   it("says what is wrong with it", () => {
@@ -242,6 +260,20 @@ describe("the chip", () => {
   it("doesn't open while it is locked", () => {
     show({ ...DRAFT, locked: true })
     expect(chip()).toBeDisabled()
+  })
+
+  it("closes its menu once it is locked", async () => {
+    vi.mocked(getSwitchOptions).mockResolvedValue([])
+    const user = userEvent.setup()
+    const { rerender } = show(OPEN)
+    await user.click(chip()!)
+    await waitFor(() => expect(rows()).not.toEqual([]))
+    rerender(inApp({ ...OPEN, locked: true }))
+    await waitFor(() => expect(rows()).toEqual([]))
+    // Nor does it open again by itself.
+    rerender(inApp(OPEN))
+    expect(chip()).toBeEnabled()
+    expect(rows()).toEqual([])
   })
 })
 

@@ -67,13 +67,15 @@ vi.mock("@/components/chat/source-menu", async (importOriginal) => ({
   SourceMenuChip: ({
     menu,
     blocked,
-    style,
   }: {
-    menu: { value: string | null }
+    menu: { value: string | null; locked: boolean }
     blocked?: boolean
-    style?: React.CSSProperties
   }) => (
-    <div data-testid="source-chip" data-blocked={blocked} style={style}>
+    <div
+      data-testid="source-chip"
+      data-blocked={blocked}
+      data-locked={menu.locked}
+    >
       {menu.value}
     </div>
   ),
@@ -3453,7 +3455,11 @@ describe("MessageInput composer box sizing (#746)", () => {
 })
 
 describe("MessageInput one line ⇄ open", () => {
-  afterEach(() => cleanup())
+  afterEach(() => {
+    cleanup()
+    dictation.current = null
+    folderPickerVisible.mockReturnValue(false)
+  })
 
   const shapeOf = (container: HTMLElement) =>
     container
@@ -3506,14 +3512,15 @@ describe("MessageInput one line ⇄ open", () => {
     expect(editorRoot.className).toContain(COMPOSER_TEXT_OPEN)
   })
 
-  it("has the connection's chip in its own cell, once the agent has two", async () => {
+  it("has the connection's chip below the box, once the agent has two", async () => {
+    folderPickerVisible.mockReturnValue(true)
     const picker = {
       onSelect: vi.fn(),
       locked: false,
       error: null,
       noneEnabled: false,
     }
-    const { rerender } = renderInput({
+    const { container, rerender } = renderInput({
       agentType: "claude_code",
       agentPicker: picker,
     })
@@ -3522,7 +3529,7 @@ describe("MessageInput one line ⇄ open", () => {
     )
     expect(screen.queryByTestId("source-chip")).toBeNull()
 
-    rerender(
+    const withSource = () => (
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <MessageInput
           onSend={vi.fn()}
@@ -3547,10 +3554,19 @@ describe("MessageInput one line ⇄ open", () => {
         />
       </NextIntlClientProvider>
     )
+    rerender(withSource())
     const chip = screen.getByTestId("source-chip")
     expect(chip).toHaveTextContent("claude_code@work")
     expect(chip).toHaveAttribute("data-blocked", "true")
-    expect(chip.style.gridArea).toContain("source")
+    expect(
+      container.querySelector("[data-composer-shape]")!.contains(chip)
+    ).toBe(false)
+    expect(chip).toHaveAttribute("data-locked", "false")
+
+    // What is dictated goes to the one it was begun with.
+    dictation.current = fakeVoice({ phase: "recording" })
+    rerender(withSource())
+    expect(chip).toHaveAttribute("data-locked", "true")
   })
 
   it("sits the settings chip between the extension buttons and send", async () => {
@@ -3635,7 +3651,7 @@ describe("MessageInput voice input", () => {
     act(() => composerHandle.current!.insertTextAtCursor("typed"))
     expect(shape()).toBe("line")
     expect(parts()).toEqual(all)
-    expect(areas()).toContain("capsule source mic send")
+    expect(areas()).toContain("capsule mic send")
     expect(
       frame.querySelector("[style*='grid-area: mic'] button")
     ).not.toBeNull()
@@ -3650,7 +3666,7 @@ describe("MessageInput voice input", () => {
     })
     expect(open.shape()).toBe("open")
     expect(open.parts()).toEqual(all)
-    expect(open.areas()).toContain("capsule source mic send")
+    expect(open.areas()).toContain("capsule mic send")
   })
 
   it("has the microphone in send's place while there is nothing to send", async () => {
@@ -3686,7 +3702,7 @@ describe("MessageInput voice input", () => {
       show(fakeVoice({ phase }))
       expect(shape()).toBe("open")
       expect(parts()).toEqual(["editor", "voice", "send"])
-      expect(areas()).toContain('"voice voice voice voice voice send"')
+      expect(areas()).toContain('"voice voice voice voice send"')
       const bar = frame.querySelector("[data-voice-phase]")!
       expect(bar).toHaveAttribute("data-voice-phase", phase)
       // What Escape is the bar's in.
