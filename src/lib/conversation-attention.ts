@@ -1,9 +1,14 @@
+import type { ConversationStop } from "@/lib/agent-contract"
 import {
   BLOCKING_PRIORITY,
   blockingPromptKind,
   type BlockingPromptKind,
   type BlockingPrompts,
 } from "@/lib/blocking-prompts"
+
+/** What a conversation waits for the user with: a decision its agent asks
+ *  for, or what to go on with once its source can't be used. */
+export type AttentionKind = BlockingPromptKind | "source"
 
 /**
  * Which conversations are parked on the user, by persisted conversation id.
@@ -76,6 +81,23 @@ export function buildAttentionIndex(
     }
   }
   return out ?? EMPTY_ATTENTION_INDEX
+}
+
+/**
+ * `index` with the conversations stopped by what they run on that ask what to
+ * do. Unlike a request they are rows of the backend's, known without a
+ * connection. A request of the agent's is the stronger mark.
+ */
+export function withStops(
+  index: AttentionIndex | null,
+  stops: Readonly<Record<number, ConversationStop>>
+): ReadonlyMap<number, AttentionKind> | null {
+  const asking = Object.values(stops).filter(({ phase }) => phase === "asking")
+  if (asking.length === 0) return index
+  const out = new Map<number, AttentionKind>()
+  for (const stop of asking) out.set(stop.conversation_id, "source")
+  index?.forEach((kind, conversationId) => out.set(conversationId, kind))
+  return out
 }
 
 /** Whether two indexes mark the same conversations the same way. Lets the store

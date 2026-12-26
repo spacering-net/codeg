@@ -1,0 +1,10 @@
+{
+  "new_session": "most_left",
+  "when_out": "switch_in_order",
+  "once_back": "go_back",
+  "background": {
+    "type": "fixed",
+    "instance": "codex@work"
+  },
+  "keep_for_me": 20
+}

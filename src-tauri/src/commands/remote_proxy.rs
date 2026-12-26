@@ -441,7 +441,16 @@ pub async fn remote_http_call(
     }
 
     response.json::<Value>().await.map_err(|e| {
-        AppCommandError::network("Failed to parse remote response").with_detail(e.to_string())
+        // A body that came whole and is no JSON is the remote's answer; one
+        // that broke off on the way is not (the client asks again for it).
+        let unreadable = std::error::Error::source(&e)
+            .is_some_and(|source| source.is::<serde_json::Error>());
+        AppCommandError::network(if unreadable {
+            "Failed to parse remote response"
+        } else {
+            "Remote HTTP request failed"
+        })
+        .with_detail(e.to_string())
     })
 }
 

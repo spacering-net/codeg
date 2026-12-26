@@ -746,6 +746,207 @@ mod tests {
         }
     }
 
+    /// The sources, removed ones included, how they are picked, and their
+    /// conversations' moves come back with the conversations. Their sign-ins
+    /// are never packed, and this computer keeps its own, with where its
+    /// onboarding stands and which programs its agents run.
+    #[tokio::test]
+    async fn sources_travel_without_sign_ins_or_this_computers_state() {
+        use codeg_protocol::agent::{AgentInstanceId, OnboardingStep, WhenOut};
+
+        use super::super::restore::{
+            apply_pending_restore_with_paths, finish_restored_access, stage_restore_core,
+        };
+        use crate::agents::resolver::managed_home_dir;
+        use crate::db::service::agent_instance_service::{self, NewInstance};
+        use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
+        use crate::db::service::{app_metadata_service, onboarding_service, relay_service};
+        use crate::db::test_helpers::{seed_conversation, seed_folder};
+        use crate::models::AgentType;
+        use crate::readiness::BINARY_SETTINGS_KEY;
+
+        async fn exec(conn: &DatabaseConnection, sql: String) {
+            conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql))
+                .await
+                .expect("execute");
+        }
+        async fn texts(conn: &DatabaseConnection, sql: &str) -> Vec<String> {
+            conn.query_all_raw(Statement::from_string(DbBackend::Sqlite, sql.to_owned()))
+                .await
+                .expect("query")
+                .into_iter()
+                .map(|row| row.try_get_by_index::<String>(0).expect("text"))
+                .collect()
+        }
+        fn sign_in(data_dir: &Path, id: &AgentInstanceId, login: &str) -> PathBuf {
+            let home = managed_home_dir(data_dir, id);
+            std::fs::create_dir_all(&home).unwrap();
+            let auth = home.join("auth.json");
+            std::fs::write(&auth, login).unwrap();
+            auth
+        }
+
+        let work: AgentInstanceId = "codex@work".parse().unwrap();
+        let gone: AgentInstanceId = "codex@gone".parse().unwrap();
+
+        // The computer the backup is taken on.
+        let src_dir = tempfile::tempdir().unwrap();
+        let db = fresh_disk_db(src_dir.path()).await;
+        let codex = AgentDefaultInput {
+            agent_type: AgentType::Codex,
+            registry_id: "codex".to_owned(),
+            default_sort_order: 0,
+        };
+        agent_setting_service::ensure_defaults(&db.conn, &[codex])
+            .await
+            .unwrap();
+        for slug in ["work", "gone"] {
+            let login = NewInstance::login(AgentType::Codex, slug);
+            agent_instance_service::create(&db.conn, login)
+                .await
+                .expect("source");
+        }
+        agent_instance_service::tombstone(&db.conn, &gone)
+            .await
+            .expect("tombstone");
+        let folder = seed_folder(&db, "/work/accounts").await;
+        let conversation = seed_conversation(&db, folder, AgentType::Codex).await;
+        exec(
+            &db.conn,
+            format!(
+                "UPDATE conversation SET agent_instance = 'codex@work', instance_pinned = 1 \
+                 WHERE id = {conversation}"
+            ),
+        )
+        .await;
+        exec(
+            &db.conn,
+            format!(
+                "INSERT INTO conversation_instance_move (conversation_id, seq, from_instance, \
+                 to_instance, method, reason, actor, status, created_at) VALUES \
+                 ({conversation}, 1, 'codex@gone', 'codex@work', 'transplant', 'manual', \
+                 'interactive', 'committed', '2026-12-22T00:00:00Z')"
+            ),
+        )
+        .await;
+        agent_instance_service::switch_when_out(&db.conn, AgentType::Codex, true).await;
+        onboarding_service::finish(&db.conn).await.unwrap();
+        app_metadata_service::upsert_value(&db.conn, BINARY_SETTINGS_KEY, "there")
+            .await
+            .unwrap();
+        relay_service::set_relay_use_proxy(&db.conn, true)
+            .await
+            .unwrap();
+        sign_in(src_dir.path(), &work, "there");
+
+        let dest = src_dir.path().join("backup.codeg.zip");
+        let cancel = CancellationToken::new();
+        let manifest = create_backup_core(
+            inputs(&db.conn, src_dir.path(), &src_dir.path().join("live")),
+            BackupOptions::default(),
+            &dest,
+            &EventEmitter::Noop,
+            "acc1",
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert!(
+            manifest
+                .entries
+                .iter()
+                .all(|e| !e.path.contains("agent-homes") && !e.path.contains("auth.json")),
+            "a sign-in was packed"
+        );
+
+        // The one it is restored on, in the middle of its own onboarding.
+        let here_dir = tempfile::tempdir().unwrap();
+        let live_db = here_dir.path().join(crate::db::database_file_name());
+        {
+            let here = fresh_disk_db(here_dir.path()).await;
+            onboarding_service::set_step(&here.conn, OnboardingStep::History)
+                .await
+                .unwrap();
+            app_metadata_service::upsert_value(&here.conn, BINARY_SETTINGS_KEY, "here")
+                .await
+                .unwrap();
+            relay_service::set_relay_use_proxy(&here.conn, false)
+                .await
+                .unwrap();
+            snapshot_db_to(&here.conn, &live_db).await.unwrap();
+        }
+        let own_sign_in = sign_in(here_dir.path(), &work, "here");
+
+        stage_restore_core(
+            &dest,
+            here_dir.path(),
+            &EventEmitter::Noop,
+            "acc2",
+            &cancel,
+        )
+        .await
+        .unwrap();
+        apply_pending_restore_with_paths(
+            here_dir.path(),
+            &LiveRoots::rooted_at(&here_dir.path().join("live")),
+        )
+        .unwrap();
+        finish_restored_access(here_dir.path()).unwrap();
+
+        let restored = Database::connect(format!("sqlite:{}?mode=rwc", live_db.to_string_lossy()))
+            .await
+            .expect("open the restored db");
+        let sources = agent_instance_service::list_rows(&restored, None, true)
+            .await
+            .unwrap();
+        let mut sources: Vec<(String, bool)> = sources
+            .into_iter()
+            .map(|row| (row.id, row.removed_at.is_some()))
+            .collect();
+        sources.sort();
+        assert_eq!(
+            sources,
+            [
+                ("codex@gone".to_string(), true),
+                ("codex@work".to_string(), false)
+            ]
+        );
+        assert_eq!(
+            texts(
+                &restored,
+                "SELECT agent_instance FROM conversation WHERE instance_pinned = 1"
+            )
+            .await,
+            ["codex@work"]
+        );
+        assert_eq!(
+            texts(
+                &restored,
+                "SELECT from_instance || '>' || to_instance || ':' || status \
+                 FROM conversation_instance_move"
+            )
+            .await,
+            ["codex@gone>codex@work:committed"]
+        );
+        let policy = agent_instance_service::policy_of(&restored, AgentType::Codex)
+            .await
+            .unwrap();
+        assert_eq!(policy.when_out, WhenOut::SwitchInOrder);
+
+        let onboarding = onboarding_service::load_or_init(&restored).await.unwrap();
+        assert!(!onboarding.state.done);
+        assert_eq!(onboarding.state.step, OnboardingStep::History);
+        assert_eq!(
+            app_metadata_service::get_value(&restored, BINARY_SETTINGS_KEY)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("here")
+        );
+        assert!(!relay_service::get_relay_use_proxy(&restored).await.unwrap());
+        assert_eq!(std::fs::read_to_string(own_sign_in).unwrap(), "here");
+    }
+
     /// D1 itself: the conversation text of a custom ACP agent lives ONLY in
     /// `~/.codeg/acp-transcripts`, so this is the round-trip that used to lose
     /// every message while keeping the conversation row.

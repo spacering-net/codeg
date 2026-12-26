@@ -84,6 +84,41 @@ export function hasCodegCredentials(): boolean {
 }
 
 /**
+ * What the server's health check answers `token` (empty: none), or `null`
+ * when it cannot be reached. A server that takes the request and never
+ * answers counts as unreachable, rather than holding the page, or a
+ * subscription waiting on this, forever.
+ */
+async function askHealth(token: string): Promise<Response | null> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
+  try {
+    return await fetch("/api/health", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...codegAuthHeaders(token),
+      },
+      body: "{}",
+      signal: controller.signal,
+    })
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+/**
+ * Whether this browser holds a token the server still takes, so there is
+ * nothing to sign in for.
+ */
+export async function isStoredTokenAccepted(): Promise<boolean> {
+  const token = getCodegToken()
+  return token !== "" && (await askHealth(token))?.ok === true
+}
+
+/**
  * Asks the server whether it admits this browser without a token, which it
  * does only when a proxy in front of it vouched for the user. Remembers the
  * answer for the transport; an unreachable server leaves it as it was.
@@ -94,23 +129,8 @@ export async function probeProxyAuthentication(): Promise<
   // The relay bridge vouches for every request from the Shell: there is
   // nothing to ask, and no login page to send this browser to.
   if (isRelayEmbedded()) return "proxy"
-  // A server that takes the request and never answers counts as unreachable,
-  // rather than holding the page, or a subscription waiting on this, forever.
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
-  let res: Response
-  try {
-    res = await fetch("/api/health", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...codegAuthHeaders("") },
-      body: "{}",
-      signal: controller.signal,
-    })
-  } catch {
-    return "unreachable"
-  } finally {
-    clearTimeout(timeout)
-  }
+  const res = await askHealth("")
+  if (!res) return "unreachable"
   if (res.ok) {
     localStorage.setItem(PROXY_AUTH_KEY, "1")
     return "proxy"
@@ -239,9 +259,12 @@ export function pendingDeviceTokenExchange(): Promise<void> | null {
 
 /**
  * Signs this browser in with the shared access token (the login form):
- * stores it and exchanges it for a device token right away.
+ * stores it and exchanges it for a device token right away. A browser whose
+ * device token still works keeps it: exchanging again would only add a second
+ * device for the same browser.
  */
 export async function signInWithAccessToken(token: string): Promise<void> {
+  if (isDeviceToken(getCodegToken()) && (await isStoredTokenAccepted())) return
   localStorage.setItem(TOKEN_KEY, token)
   await ensureDeviceToken()
 }

@@ -1,0 +1,8 @@
+{
+  "request_id": "elicit:4",
+  "response_route": "live",
+  "type": "url",
+  "server": "linear",
+  "message": "Sign in to Linear to continue",
+  "url": "https://linear.app/oauth/authorize?x=1"
+}

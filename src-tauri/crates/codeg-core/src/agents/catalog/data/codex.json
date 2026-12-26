@@ -1,0 +1,94 @@
+{
+  "kind": "codex",
+  "protocol": "native_codex",
+  "command": "codex",
+  "install": [
+    {
+      "type": "managed_download",
+      "source": "https://releases.openai.com/codex",
+      "integrity": "channel_sha256",
+      "fallback": "https://github.com/openai/codex/releases"
+    }
+  ],
+  "floor_version": "0.166.0",
+  "tested_version": "0.180.0",
+  "update_command": "codex update",
+  "home_vars": [["CODEX_HOME"]],
+  "store_vars": ["CODEX_SQLITE_HOME"],
+  "account_modes": ["separate_folder", "share_history"],
+  "sign_in": ["browser", "device_code", "terminal"],
+  "login": {
+    "args": ["login"],
+    "remote_args": ["--device-auth"],
+    "logout_args": ["logout"]
+  },
+  "static_caps": {
+    "fork": "checkpoint",
+    "rewind": "conversation",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": true,
+    "async_tasks": true,
+    "prompt": { "image": true, "audio": false, "embedded_context": true },
+    "mcp_delivery": "wire",
+    "reads_own_mcp_config": true,
+    "own_titles": false,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": true,
+    "context_usage": "report",
+    "resumes_after_background_work": false,
+    "out_of_turn_activity": true
+  },
+  "settings_sections": [
+    "sources",
+    "defaults",
+    "instructions",
+    "mcp",
+    "trust",
+    "advanced"
+  ],
+  "featured": 2,
+  "config_override_keys": [
+    "thread_unload_delay_secs",
+    "cli_auth_credentials_store",
+    "model",
+    "model_provider",
+    "model_providers.*",
+    "openai_base_url",
+    "chatgpt_base_url",
+    "forced_login_method",
+    "model_catalog_json",
+    "marketplaces.*"
+  ],
+  "shadow_layout": {
+    "shared_dirs": [
+      "sessions",
+      "archived_sessions",
+      "rollout-migrations",
+      "thread-writer-locks",
+      "shell_snapshots",
+      "worktrees",
+      "skills",
+      "plugins",
+      "prompts",
+      "rules",
+      "hooks",
+      "themes",
+      "automations",
+      "mcp-oauth-locks",
+      ".tmp/bundled-marketplaces"
+    ],
+    "shared_files": [
+      "config.toml",
+      "codeg-model-catalog.json",
+      "AGENTS*.md",
+      "history.jsonl",
+      "session_index.jsonl",
+      "session_index.jsonl.lock",
+      ".credentials.json"
+    ],
+    "lock_dirs": ["thread-writer-locks", "mcp-oauth-locks"]
+  },
+  "login_files": ["auth.json"]
+}

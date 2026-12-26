@@ -14,9 +14,7 @@ use codeg_protocol::models::agent::AgentType;
 /// The rest of the normalization is the transcript reader's
 /// (`parsers::claude::displayed_session_title`, which also drops JetBrains
 /// AIR's archive marker), so a title reads the same whichever producer
-/// delivers it. For Claude that no longer keeps two live producers equal: its
-/// wire title reaches the row only while no transcript reader titles the
-/// session (`accept_wire_title`).
+/// delivers it.
 /// `parsers::codex::codex_thread_title` reads a codex thread name through
 /// this function too, after collapsing it as codex-acp does, so a change here
 /// moves both codex producers together.

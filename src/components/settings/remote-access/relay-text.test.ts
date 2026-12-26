@@ -54,6 +54,7 @@ function status(links: RelayLinkStatus[], enabled = true): RelayStatus {
     srn: { signedIn: true, needsScope: false, displayName: null },
     links,
     maxOwnRelays: 5,
+    useProxy: true,
     clockSkewSecs: null,
     onlineDevices: 0,
     pairing: null,

@@ -179,7 +179,6 @@ tauri-runtime = [
     "dep:tauri",
     "dep:tauri-plugin-opener",
     "dep:tauri-plugin-dialog",
-    "dep:fix-path-env",
     "dep:tauri-build",
     "dep:tauri-plugin-window-state",
     "dep:tauri-plugin-updater",
@@ -367,11 +366,12 @@ zip = "9"
 regex = "1"
 portable-pty = "0.8"
 urlencoding = "2"
+# The content type of a downloaded workspace file, by its name.
+mime_guess = "2"
 # WHATWG URL parsing outside the desktop runtime. `tauri::Url` is this same
 # crate, but tauri is not in the server build and `browser::service_url` is
 # (the terminal that prints a dev server's address exists in both).
 url = "2"
-fix-path-env = { git = "https://github.com/tauri-apps/fix-path-env-rs", version = "0.0.0", optional = true }
 sea-orm = { version = "2.0", features = ["sqlx-sqlite", "runtime-tokio-rustls", "macros"] }
 sea-orm-migration = { version = "2.0", features = ["sqlx-sqlite", "runtime-tokio-rustls"] }
 # Synchronous read-only access to agent-native SQLite session stores (the

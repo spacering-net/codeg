@@ -73,6 +73,13 @@ const CONFIG_TIMEOUT: Duration = Duration::from_secs(10);
 /// never. The driver treats `0` as "use the default" (five minutes).
 const SESSION_IDLE_TTL_SECS: &str = "315360000";
 
+/// How long the driver keeps the display awake after a call, in seconds
+/// (macOS): once it sleeps the screen locks, and nothing can be acted on
+/// until the person is back. Long enough for an agent to think between two
+/// calls; its own ten minutes would hold the screen on that long for a single
+/// listing of windows.
+const KEEP_DISPLAY_AWAKE_SECS: &str = "120";
+
 /// The driver's configuration file, relative to its home: captures at the
 /// window's own size (`0` is "no limit"). See the module note.
 const DRIVER_CONFIG: &[u8] = br#"{"max_image_dimension":0}"#;
@@ -101,7 +108,8 @@ pub fn driver_environment(run_dir: &Path) -> Vec<(String, String)> {
 }
 
 /// [`driver_environment`], reading the few variables it passes through
-/// (Windows' system root; Linux's display and session bus) with `lookup`.
+/// (Windows' system root; Linux's display, session buses and where its
+/// applications are installed) with `lookup`.
 /// Nothing else of the helper's environment is ever consulted.
 fn driver_environment_with(
     run_dir: &Path,
@@ -119,6 +127,10 @@ fn driver_environment_with(
             SESSION_IDLE_TTL_SECS.into(),
         ),
         ("CUA_DRIVER_DISABLE_RUN_SCRIPT".into(), "1".into()),
+        (
+            "CUA_DRIVER_KEEP_DISPLAY_AWAKE".into(),
+            KEEP_DISPLAY_AWAKE_SECS.into(),
+        ),
     ];
     if cfg!(windows) {
         let system_root = lookup("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
@@ -149,6 +161,8 @@ fn driver_environment_with(
     // It tells the desktop by the first of the three names it has, and on a
     // desktop it cannot tell it turns the screen-reader flag on to wake the
     // applications' accessibility — which on GNOME starts the screen reader.
+    // The applications installed for the user alone, by Flatpak or by Snap
+    // are in the data directories, which it cannot tell from its own home.
     if cfg!(target_os = "linux") {
         for key in [
             "DISPLAY",
@@ -160,10 +174,18 @@ fn driver_environment_with(
             "XDG_SESSION_DESKTOP",
             "DESKTOP_SESSION",
             "DBUS_SESSION_BUS_ADDRESS",
+            "AT_SPI_BUS_ADDRESS",
+            "XDG_DATA_DIRS",
         ] {
             if let Some(value) = lookup(key) {
                 env.push((key.into(), value));
             }
+        }
+        let data_home = lookup("XDG_DATA_HOME")
+            .filter(|dir| !dir.is_empty())
+            .or_else(|| lookup("HOME").map(|home| format!("{home}/.local/share")));
+        if let Some(data_home) = data_home {
+            env.push(("XDG_DATA_HOME".into(), data_home));
         }
     }
     env
@@ -811,7 +833,16 @@ mod tests {
             ] {
                 assert_eq!(get(key), Some(format!("/hostile/{key}").as_str()));
             }
+            // The user's own applications are found where they are, not in
+            // the driver's home.
+            assert_eq!(get("XDG_DATA_HOME"), Some("/hostile/XDG_DATA_HOME"));
+            let env =
+                driver_environment_with(run, |key| (key == "HOME").then(|| "/home/me".to_string()));
+            assert!(env.contains(&("XDG_DATA_HOME".into(), "/home/me/.local/share".into())));
         }
+        // The display is kept awake between calls, for less than the driver
+        // would by itself.
+        assert_eq!(get("CUA_DRIVER_KEEP_DISPLAY_AWAKE"), Some("120"));
         // A session that idled out would refuse every later call.
         let ttl: u64 = get("CUA_DRIVER_RS_SESSION_IDLE_TTL_SECS")
             .and_then(|v| v.parse().ok())

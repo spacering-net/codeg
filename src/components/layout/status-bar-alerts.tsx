@@ -3,8 +3,10 @@
 import { useState } from "react"
 import { ChevronRight, CircleAlert, X, Trash2 } from "lucide-react"
 import { useTranslations } from "next-intl"
+import { useAgentsAttention } from "@/components/agents/use-agents-attention"
 import {
   useAlertContext,
+  type Alert,
   type AlertLevel,
   type AlertAction,
 } from "@/contexts/alert-context"
@@ -16,6 +18,7 @@ import {
 import { useAcpActions } from "@/contexts/acp-connections-context"
 import { openUrl } from "@/lib/platform"
 import { openSettingsWindow } from "@/lib/api"
+import { getAgentLabel } from "@/lib/custom-agents"
 import { AGENT_LABELS, type AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -159,10 +162,69 @@ function AlertEvidence({ text }: { text: string }) {
   )
 }
 
+function AlertRow({
+  alert,
+  onDismiss,
+}: {
+  alert: Alert
+  onDismiss: () => void
+}) {
+  const t = useTranslations("Folder.statusBar.alerts")
+  return (
+    <div className="flex items-start gap-2 text-xs group">
+      <AlertLevelIcon level={alert.level} />
+      <div className="flex-1 min-w-0">
+        <div className="break-words">{alert.message}</div>
+        {alert.detail && (
+          <div className="text-3xs text-muted-foreground mt-0.5 break-words whitespace-pre-wrap">
+            {alert.detail}
+          </div>
+        )}
+        {alert.evidence && <AlertEvidence text={alert.evidence} />}
+        {alert.actions && alert.actions.length > 0 && (
+          <div className="flex items-center gap-1 mt-1">
+            {alert.actions.map((action, i) => (
+              <AlertActionButton key={i} action={action} />
+            ))}
+          </div>
+        )}
+      </div>
+      <button
+        onClick={onDismiss}
+        aria-label={t("dismiss")}
+        className="shrink-0 opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-foreground transition-opacity"
+      >
+        <X className="h-3 w-3" />
+      </button>
+    </div>
+  )
+}
+
 export function StatusBarAlerts() {
   const t = useTranslations("Folder.statusBar.alerts")
-  const { alerts, hasAlerts, dismissAlert, clearAll } = useAlertContext()
+  const tAttention = useTranslations("AgentReadiness.attention")
+  const { alerts: recorded, dismissAlert, clearAll } = useAlertContext()
+  // Not a record of something that happened, like the others: it is there for
+  // as long as it is so.
+  const attention = useAgentsAttention()
+  const standing: Alert | null = attention && {
+    id: "agents-attention",
+    level: "warning",
+    message: tAttention("text"),
+    detail: attention.agents
+      .map((agent) => getAgentLabel(agent as AgentType))
+      .join(", "),
+    actions: [{ label: tAttention("view"), run: attention.view }],
+    timestamp: 0,
+  }
+  const alerts = standing ? [...recorded, standing] : recorded
+  const hasAlerts = alerts.length > 0
   const tone = triggerTone(alerts)
+
+  const clear = () => {
+    clearAll()
+    attention?.dismiss()
+  }
 
   return (
     <Popover>
@@ -181,7 +243,7 @@ export function StatusBarAlerts() {
           <span className="text-xs font-medium">{t("title")}</span>
           {hasAlerts && (
             <button
-              onClick={clearAll}
+              onClick={clear}
               className="text-muted-foreground hover:text-foreground transition-colors"
             >
               <Trash2 className="h-3 w-3" />
@@ -195,34 +257,14 @@ export function StatusBarAlerts() {
             {/* Newest first: this is where a notification that already left
                 the screen is looked up again, and it is usually the latest. */}
             {[...alerts].reverse().map((alert) => (
-              <div
+              <AlertRow
                 key={alert.id}
-                className="flex items-start gap-2 text-xs group"
-              >
-                <AlertLevelIcon level={alert.level} />
-                <div className="flex-1 min-w-0">
-                  <div className="break-words">{alert.message}</div>
-                  {alert.detail && (
-                    <div className="text-3xs text-muted-foreground mt-0.5 break-words whitespace-pre-wrap">
-                      {alert.detail}
-                    </div>
-                  )}
-                  {alert.evidence && <AlertEvidence text={alert.evidence} />}
-                  {alert.actions && alert.actions.length > 0 && (
-                    <div className="flex items-center gap-1 mt-1">
-                      {alert.actions.map((action, i) => (
-                        <AlertActionButton key={i} action={action} />
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <button
-                  onClick={() => dismissAlert(alert.id)}
-                  className="shrink-0 opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-foreground transition-opacity"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
+                alert={alert}
+                onDismiss={() => {
+                  if (alert === standing) attention?.dismiss()
+                  else dismissAlert(alert.id)
+                }}
+              />
             ))}
           </div>
         )}

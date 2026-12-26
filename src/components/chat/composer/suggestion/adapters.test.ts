@@ -67,11 +67,12 @@ describe("sessionToSuggestion", () => {
     git_branch: "main",
   } as DbConversationSummary
   it("encodes the numeric conversation id in the uri (regardless of external_id)", () => {
-    const item = sessionToSuggestion({
+    const conversation: DbConversationSummary = {
       ...base,
       title: "Login refactor",
       external_id: "abc123",
-    })
+    }
+    const item = sessionToSuggestion(conversation)
     expect(item.reference).toMatchObject({
       refType: "session",
       id: "123",

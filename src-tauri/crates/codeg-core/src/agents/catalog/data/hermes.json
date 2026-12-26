@@ -1,0 +1,32 @@
+{
+  "kind": "hermes",
+  "protocol": "acp",
+  "command": "hermes",
+  "install": [
+    { "type": "npm", "package": "hermes-agent", "min_node": "20.0.0" }
+  ],
+  "tested_version": "1.1.0",
+  "home_vars": [["HERMES_HOME"]],
+  "account_modes": ["separate_folder"],
+  "sign_in": ["terminal"],
+  "login": { "args": ["setup"] },
+  "static_caps": {
+    "fork": "tip",
+    "rewind": "none",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": true,
+    "async_tasks": true,
+    "prompt": { "image": true, "audio": true, "embedded_context": true },
+    "mcp_delivery": "wire",
+    "reads_own_mcp_config": true,
+    "own_titles": true,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": true,
+    "context_usage": "report",
+    "resumes_after_background_work": false,
+    "out_of_turn_activity": false
+  },
+  "settings_sections": ["sources", "defaults", "mcp", "advanced"]
+}

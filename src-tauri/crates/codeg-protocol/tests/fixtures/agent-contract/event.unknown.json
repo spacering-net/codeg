@@ -1,0 +1,6 @@
+{
+  "seq": 14,
+  "connection_id": "conn-1",
+  "type": "turn.paused",
+  "until": "2026-12-21T15:00:00Z"
+}

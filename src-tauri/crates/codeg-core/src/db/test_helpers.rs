@@ -57,6 +57,33 @@ pub async fn fresh_in_memory_db() -> AppDatabase {
     AppDatabase { conn }
 }
 
+/// A database with every migration before `name`, as a version without it left
+/// one. [`migrate`] brings it up to date.
+pub async fn db_before(name: &str) -> AppDatabase {
+    let conn = Database::connect("sqlite::memory:")
+        .await
+        .expect("open in-memory sqlite");
+    conn.execute_raw(Statement::from_string(
+        DbBackend::Sqlite,
+        "PRAGMA foreign_keys=ON;".to_owned(),
+    ))
+    .await
+    .expect("foreign_keys pragma");
+    let before = <Migrator as MigratorTrait>::migrations()
+        .iter()
+        .position(|migration| migration.name() == name)
+        .expect("a registered migration");
+    Migrator::up(&conn, Some(before as u32))
+        .await
+        .expect("run the migrations before");
+    AppDatabase { conn }
+}
+
+/// Run the migrations `db` doesn't have yet.
+pub async fn migrate(db: &AppDatabase) {
+    Migrator::up(&db.conn, None).await.expect("run migrations");
+}
+
 pub async fn seed_folder(db: &AppDatabase, path: &str) -> i32 {
     folder_service::add_folder(&db.conn, path)
         .await

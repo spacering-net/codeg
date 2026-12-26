@@ -108,13 +108,10 @@ export function PlanMarkdownCard({
 }
 
 /**
- * codex-acp's own wording for an approved plan review, echoed back as the
- * tool call's `rawOutput` (`"User approved the plan."`; the other branch is
- * `"User kept the session in plan mode."`). Matching the adapter's constant is
- * the same pragmatism `parseCodexSearchTitle` and `is_mcp_tool_call_approval`
- * already apply to codex-specific wire strings. Anything unrecognised falls
- * back to the "kept in plan mode" label, so a wording change downgrades the
- * marker rather than mislabeling an approval.
+ * How an approved Codex plan review reads in the call's output (`"User approved
+ * the plan."`; the other answer is `"User kept the session in plan mode."`).
+ * Anything unrecognised falls back to the "kept in plan mode" label, so a
+ * wording change downgrades the marker rather than mislabeling an approval.
  */
 const CODEX_PLAN_APPROVED_PREFIX = "User approved"
 

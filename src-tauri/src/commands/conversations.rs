@@ -7,7 +7,8 @@ use crate::app_error::AppCommandError;
 use crate::db::entities::conversation;
 use crate::db::entities::folder::FolderKind;
 use crate::db::service::{
-    agent_setting_service, conversation_service, folder_service, import_service, tab_service,
+    agent_setting_service, conversation_service, conversation_source_service, folder_service,
+    import_service, tab_service,
 };
 #[cfg(feature = "tauri-runtime")]
 use crate::db::AppDatabase;
@@ -1365,7 +1366,7 @@ fn apply_in_flight_message_id(
     // Recency gate, which is both what makes the walk safe and what bounds it.
     // `started_at` is recorded when the backend broadcasts the `UserMessage`
     // event, which happens *before* the agent request is issued (see
-    // `connection.rs`), so the agent — a local subprocess on this machine's
+    // `acp::connection`), so the agent — a local subprocess on this machine's
     // clock — necessarily persists the in-flight prompt at a wall-clock instant
     // at or after `started_at`. A *prior* identical prompt was persisted during
     // an earlier turn and is therefore strictly older. We allow no backward
@@ -1494,6 +1495,18 @@ fn apply_turn_window(
     detail.uncovered_prefix_max_ts = meta.uncovered_prefix_max_ts;
 }
 
+/// Leaves the agent's turns their place, model and numbers but not what they
+/// say, which is nearly all of a detail's size. A client that has the
+/// transcript from `get_conversation_transcript` still waits for the detail
+/// before it opens the conversation, and over a slow link that is a long wait.
+fn drop_replies(turns: &mut [MessageTurn]) {
+    for turn in turns {
+        if matches!(turn.role, TurnRole::Assistant) {
+            turn.blocks = Vec::new();
+        }
+    }
+}
+
 /// `get_folder_conversation_core` plus live in-flight correlation: when a turn is
 /// currently running on the conversation's connection, stamp the persisted
 /// in-flight user turn with the broadcast `message_id` so a cross-client viewer
@@ -1504,7 +1517,8 @@ fn apply_turn_window(
 ///
 /// `window`: when set, the response's `turns` are sliced to the requested
 /// window AFTER all full-list post-processing (the summary counts, stats and
-/// watermark keep describing the full transcript).
+/// watermark keep describing the full transcript). `without_replies`: see
+/// [`drop_replies`].
 pub async fn get_folder_conversation_with_live_core(
     conn: &sea_orm::DatabaseConnection,
     manager: &crate::acp::manager::ConnectionManager,
@@ -1512,6 +1526,7 @@ pub async fn get_folder_conversation_with_live_core(
     emitter: &EventEmitter,
     conversation_id: i32,
     window: Option<crate::commands::turn_window::TurnWindowReq>,
+    without_replies: bool,
 ) -> Result<DbConversationDetail, AppCommandError> {
     let (mut detail, parsed_title) = get_folder_conversation_core(conn, conversation_id).await?;
 
@@ -1587,63 +1602,15 @@ pub async fn get_folder_conversation_with_live_core(
     if let Some(req) = window {
         apply_turn_window(&mut detail, req);
     }
+    if without_replies {
+        drop_replies(&mut detail.turns);
+    }
     Ok(detail)
-}
-
-/// One page of older history for the reverse-infinite-scroll path. Light
-/// variant of the detail fetch: full parse + delegation-meta injection (both
-/// happen inside `get_folder_conversation_core`), then a pure slice — no
-/// auto-title refresh, no live correlation, no sidebar events.
-pub async fn get_folder_conversation_turns_core(
-    conn: &sea_orm::DatabaseConnection,
-    conversation_id: i32,
-    before_index: usize,
-    limit: usize,
-) -> Result<ConversationTurnsPage, AppCommandError> {
-    use crate::commands::turn_window;
-    let (detail, _parsed_title) = get_folder_conversation_core(conn, conversation_id).await?;
-    let mut turns = detail.turns;
-    // Same pairing as the detail fetch, so a page shows the same markers.
-    crate::acp::prompt_admission::pair_prompt_rewrites(conn, conversation_id, &mut turns).await;
-    let (start, end) = turn_window::resolve_page_bounds(&turns, before_index, limit);
-    let meta = turn_window::window_meta(&turns, start);
-    let seam = turn_window::window_meta(&turns, before_index.min(turns.len()));
-    Ok(ConversationTurnsPage {
-        turns: turns[start..end].to_vec(),
-        turns_offset: meta.offset,
-        turns_total: meta.total,
-        assistant_turns_before_offset: meta.assistant_before,
-        user_turns_before_offset: meta.user_before,
-        prefix_hash: meta.prefix_hash,
-        prefix_hash_before_index: seam.prefix_hash,
-        uncovered_prefix_max_ts: meta.uncovered_prefix_max_ts,
-    })
-}
-
-/// The message navigator's outline of the history above a loaded window:
-/// `full[0..min(before_index, total))`, each turn reduced by
-/// [`turn_window::nav_outline_turns`](crate::commands::turn_window::nav_outline_turns)
-/// to what the navigator reads. Same light path as the history page (full
-/// parse + delegation meta, no live correlation or sidebar events), so its
-/// turn ids are the ones a page of the same history carries.
-pub async fn get_folder_conversation_outline_core(
-    conn: &sea_orm::DatabaseConnection,
-    conversation_id: i32,
-    before_index: usize,
-) -> Result<ConversationOutline, AppCommandError> {
-    use crate::commands::turn_window;
-    let (detail, _parsed_title) = get_folder_conversation_core(conn, conversation_id).await?;
-    let turns = detail.turns;
-    let end = before_index.min(turns.len());
-    Ok(ConversationOutline {
-        turns: turn_window::nav_outline_turns(&turns[..end]),
-        turns_total: turns.len(),
-        prefix_hash: turn_window::prefix_fingerprint(&turns[..end]),
-    })
 }
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
 pub async fn get_folder_conversation(
     app: tauri::AppHandle,
     db: tauri::State<'_, AppDatabase>,
@@ -1652,6 +1619,7 @@ pub async fn get_folder_conversation(
     conversation_id: i32,
     tail_turns: Option<usize>,
     from_index: Option<usize>,
+    without_replies: Option<bool>,
 ) -> Result<DbConversationDetail, AppCommandError> {
     let window = resolve_turn_window_req(tail_turns, from_index)?;
     get_folder_conversation_with_live_core(
@@ -1661,29 +1629,9 @@ pub async fn get_folder_conversation(
         &EventEmitter::from_app(&app),
         conversation_id,
         window,
+        without_replies.unwrap_or(false),
     )
     .await
-}
-
-#[cfg(feature = "tauri-runtime")]
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn get_folder_conversation_turns(
-    db: tauri::State<'_, AppDatabase>,
-    conversation_id: i32,
-    before_index: usize,
-    limit: usize,
-) -> Result<ConversationTurnsPage, AppCommandError> {
-    get_folder_conversation_turns_core(&db.conn, conversation_id, before_index, limit).await
-}
-
-#[cfg(feature = "tauri-runtime")]
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn get_folder_conversation_outline(
-    db: tauri::State<'_, AppDatabase>,
-    conversation_id: i32,
-    before_index: usize,
-) -> Result<ConversationOutline, AppCommandError> {
-    get_folder_conversation_outline_core(&db.conn, conversation_id, before_index).await
 }
 
 /// Push one conversation's CURRENT title to its bound chat threads, then
@@ -1878,10 +1826,38 @@ pub async fn create_conversation(
     folder_id: i32,
     agent_type: AgentType,
     title: Option<String>,
+    // The source the user picked, if they did; else the conversation begins
+    // on the one of the connection its first message goes out on.
+    agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 ) -> Result<i32, AppCommandError> {
-    let id = create_conversation_core(&db.conn, folder_id, agent_type, title).await?;
+    let id = create_conversation_core_on(
+        &db.conn,
+        folder_id,
+        agent_type,
+        agent_instance.as_ref(),
+        title,
+        None,
+    )
+    .await?;
+    begins_by_hand(&db.conn, id, agent_instance.as_ref()).await?;
     emit_conversation_upsert(&EventEmitter::from_app(&app), &db.conn, id).await;
     Ok(id)
+}
+
+/// Remember of a conversation just made that the user picked its source, if
+/// they did: nothing picks it again before its first message.
+pub(crate) async fn begins_by_hand(
+    conn: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+    picked: Option<&codeg_protocol::agent::AgentInstanceId>,
+) -> Result<(), AppCommandError> {
+    if picked.is_none() {
+        return Ok(());
+    }
+    let reason = codeg_protocol::agent::PickReason::ByHand;
+    conversation_source_service::set_reason(conn, conversation_id, Some(&reason))
+        .await
+        .map_err(AppCommandError::from)
 }
 
 /// Core of "ask about this selection": create an ask conversation under
@@ -1890,14 +1866,17 @@ pub async fn create_conversation(
 /// current git branch, and tell every client: the new row, then the
 /// conversation it hangs off, whose `child_count` (its sidebar chevron) just
 /// grew. Returns the new row's id and the folder it landed in.
+/// `agent_instance` is the source the user picked for the ask, if they did.
 pub async fn create_ask_conversation_core(
     emitter: &EventEmitter,
     conn: &sea_orm::DatabaseConnection,
     parent_conversation_id: i32,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&codeg_protocol::agent::AgentInstanceId>,
     title: Option<String>,
 ) -> Result<AskConversationCreated, AppCommandError> {
+    ensure_instance_of(agent_type, agent_instance)?;
     let git_branch = match folder_service::get_folder_by_id(conn, folder_id)
         .await
         .map_err(AppCommandError::from)?
@@ -1921,10 +1900,18 @@ pub async fn create_ask_conversation_core(
         .await
         .map_err(AppCommandError::from)?;
     let title = codeg_core::commands::ext_workspace::title_to_write(ext_title.as_ref(), title);
-    let model = conversation_service::insert_ask(conn, placement, agent_type, title, git_branch)
-        .await
-        .map_err(AppCommandError::from)?;
+    let model = conversation_service::insert_ask(
+        conn,
+        placement,
+        agent_type,
+        agent_instance,
+        title,
+        git_branch,
+    )
+    .await
+    .map_err(AppCommandError::from)?;
     drop(ext_title);
+    begins_by_hand(conn, model.id, agent_instance).await?;
     // A new conversation for extensions too: an ask is opened by the user,
     // from a selection in a conversation they are looking at.
     emit_conversation_created(model.id, Some(codeg_extension::hooks::Origin::User));
@@ -1960,6 +1947,8 @@ pub async fn create_ask_conversation(
     folder_id: i32,
     agent_type: AgentType,
     title: Option<String>,
+    // The source the user picked, if they did.
+    agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 ) -> Result<AskConversationCreated, AppCommandError> {
     create_ask_conversation_core(
         &EventEmitter::from_app(&app),
@@ -1967,6 +1956,7 @@ pub async fn create_ask_conversation(
         parent_conversation_id,
         folder_id,
         agent_type,
+        agent_instance.as_ref(),
         title,
     )
     .await
@@ -2062,6 +2052,8 @@ pub async fn create_chat_conversation(
     agent_type: AgentType,
     title: Option<String>,
     existing_dir: Option<String>,
+    // The source the user picked, if they did.
+    agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 ) -> Result<CreateChatConversationResult, AppCommandError> {
     use tauri::Manager;
     let data_dir = app
@@ -2073,10 +2065,12 @@ pub async fn create_chat_conversation(
         &db.conn,
         &data_dir,
         agent_type,
+        agent_instance.as_ref(),
         title,
         existing_dir.as_deref(),
     )
     .await?;
+    begins_by_hand(&db.conn, result.conversation_id, agent_instance.as_ref()).await?;
     emit_conversation_upsert(&EventEmitter::from_app(&app), &db.conn, result.conversation_id).await;
     Ok(result)
 }
@@ -2107,6 +2101,13 @@ pub async fn update_conversation_status_core(
         serde_json::from_value(serde_json::Value::String(status)).map_err(|e| {
             AppCommandError::invalid_input("Invalid conversation status").with_detail(e.to_string())
         })?;
+    if matches!(
+        status_enum,
+        conversation::ConversationStatus::Completed | conversation::ConversationStatus::Cancelled
+    ) {
+        // The user is done with it.
+        codeg_acp::sources::stops::moved_on(conversation_id).await;
+    }
     conversation_service::update_status(conn, conversation_id, status_enum)
         .await
         .map_err(AppCommandError::from)
@@ -2159,10 +2160,12 @@ pub async fn update_conversation_title(
     app: tauri::AppHandle,
     db: tauri::State<'_, AppDatabase>,
     chat_channel_manager: tauri::State<'_, crate::chat_channel::manager::ChatChannelManager>,
+    manager: tauri::State<'_, crate::acp::manager::ConnectionManager>,
     conversation_id: i32,
     title: String,
 ) -> Result<(), AppCommandError> {
-    update_conversation_title_core(&db.conn, conversation_id, title).await?;
+    update_conversation_title_core(&db.conn, conversation_id, title.clone()).await?;
+    manager.rename_live_session(conversation_id, &title).await;
     emit_conversation_upsert(&EventEmitter::from_app(&app), &db.conn, conversation_id).await;
     sync_conversation_title_to_channels_core(&db.conn, &chat_channel_manager, conversation_id).await;
     Ok(())
@@ -2296,6 +2299,7 @@ pub async fn delete_conversation_with_cleanup_core(
     let folder_id = pre.as_ref().map(|c| c.folder_id);
     let parent_id = pre.as_ref().and_then(|c| c.parent_id);
     delete_conversation_core(conn, conversation_id).await?;
+    codeg_acp::sources::stops::moved_on(conversation_id).await;
     // Deleting is the explicit stop. Closing the conversation's tabs (the
     // cleanups below, and every client's own close) does not stop anything
     // that still has work in flight, so without this a background task or a
@@ -3077,6 +3081,7 @@ mod tests {
             &db.conn,
             data_dir.path(),
             AgentType::ClaudeCode,
+            None,
             Some("hello chat".into()),
             None,
         )
@@ -3135,10 +3140,16 @@ mod tests {
 
         let db = fresh_in_memory_db().await;
         let data_dir = tempfile::tempdir().expect("tempdir");
-        let res =
-            create_chat_conversation_core(&db.conn, data_dir.path(), AgentType::Codex, None, None)
-                .await
-                .expect("create");
+        let res = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("create");
         let manager = ConnectionManager::new();
         for (id, conversation_id) in [
             ("bound", Some(res.conversation_id)),
@@ -3178,10 +3189,16 @@ mod tests {
     async fn cleanup_chat_folder_soft_deletes_hidden_folder() {
         let db = fresh_in_memory_db().await;
         let data_dir = tempfile::tempdir().expect("tempdir");
-        let res =
-            create_chat_conversation_core(&db.conn, data_dir.path(), AgentType::Codex, None, None)
-                .await
-                .expect("create");
+        let res = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("create");
 
         // Before cleanup the hidden folder is active.
         assert!(folder_service::get_folder_by_id(&db.conn, res.folder_id)
@@ -3211,10 +3228,16 @@ mod tests {
     async fn cleanup_chat_folder_keeps_folder_with_remaining_conversations() {
         let db = fresh_in_memory_db().await;
         let data_dir = tempfile::tempdir().expect("tempdir");
-        let res =
-            create_chat_conversation_core(&db.conn, data_dir.path(), AgentType::Codex, None, None)
-                .await
-                .expect("create");
+        let res = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("create");
         // Simulate a second conversation that happens to share the hidden folder.
         let second =
             conversation_service::create(&db.conn, res.folder_id, AgentType::Codex, None, None)
@@ -3253,11 +3276,17 @@ mod tests {
         let db = fresh_in_memory_db().await;
         let data_dir = tempfile::tempdir().expect("tempdir");
         let normal_id = seed_folder(&db, "/tmp/codeg-chat-list-test").await;
-        let chat_id =
-            create_chat_conversation_core(&db.conn, data_dir.path(), AgentType::Codex, None, None)
-                .await
-                .expect("chat")
-                .folder_id;
+        let chat_id = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("chat")
+        .folder_id;
 
         // Folder history excludes the hidden chat folder, keeps the normal one.
         let history = folder_service::list_folders(&db.conn).await.unwrap();
@@ -3297,14 +3326,11 @@ mod tests {
         )
         .await
         .expect("seed agent setting");
-        agent_setting_service::update(
+        agent_setting_service::update_preferences(
             &db.conn,
             agent_type,
-            agent_setting_service::AgentSettingsUpdate {
-                enabled: true,
-                env_json: Some(env_json.to_string()),
-                binding: crate::db::service::agent_setting_service::ProviderBindingColumns::none(),
-            },
+            true,
+            Some(env_json.to_string()),
         )
         .await
         .expect("save env_json");
@@ -3946,6 +3972,7 @@ mod tests {
             folder_id,
             conversation_id: Some(conversation_id),
             agent_type,
+            agent_instance: None,
             position: 0,
             is_active: false,
             is_pinned: true,
@@ -3965,8 +3992,12 @@ mod tests {
         let (broadcaster, emitter) = sync_test_emitter();
         let mut rx = broadcaster.subscribe();
 
+        let picked = Some("claude_code@work".parse().unwrap());
         let items = vec![
-            conv_tab(folder_id, c1, AgentType::ClaudeCode),
+            OpenedTab {
+                agent_instance: picked.clone(),
+                ..conv_tab(folder_id, c1, AgentType::ClaudeCode)
+            },
             conv_tab(folder_id, c2, AgentType::Codex),
             // A draft (conversation_id == None) — must NOT persist.
             OpenedTab {
@@ -3974,6 +4005,7 @@ mod tests {
                 folder_id,
                 conversation_id: None,
                 agent_type: AgentType::Gemini,
+                agent_instance: None,
                 position: 2,
                 is_active: true,
                 is_pinned: true,
@@ -3985,6 +4017,8 @@ mod tests {
         assert!(outcome.accepted);
         assert_eq!(outcome.version, 1);
         assert_eq!(outcome.tabs.len(), 2, "draft tab must be stripped");
+        assert_eq!(outcome.tabs[0].agent_instance, picked);
+        assert_eq!(outcome.tabs[1].agent_instance, None);
 
         let evt = rx.try_recv().expect("accepted save should broadcast");
         assert_eq!(evt.channel, TABS_CHANGED_EVENT);
@@ -4410,6 +4444,7 @@ mod tests {
                 parent_tool_use_id: (*tool_use).into(),
                 delegation_call_id: format!("call-{i}"),
                 assistant: None,
+                agent_instance: None,
             };
             let child = conversation_service::create_with_delegation(
                 &db.conn,
@@ -4751,6 +4786,7 @@ mod tests {
                 parent_tool_use_id: "tu-1".into(),
                 delegation_call_id: "call-1".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -4814,6 +4850,7 @@ mod tests {
             main,
             folder_id,
             AgentType::ClaudeCode,
+            None,
             Some("why?".into()),
         )
         .await
@@ -4863,6 +4900,47 @@ mod tests {
         assert!(rx.try_recv().is_err(), "nothing changed, nothing broadcast");
     }
 
+    /// The account a conversation was created on is on its summary; one on
+    /// the agent's default account names none.
+    #[tokio::test]
+    async fn summary_names_the_account_a_conversation_runs_on() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/codeg-summary-account").await;
+        let main = create_conversation_core(&db.conn, folder_id, AgentType::ClaudeCode, None)
+            .await
+            .expect("main");
+        let work: codeg_protocol::agent::AgentInstanceId = "codex@work".parse().expect("id");
+        let (broadcaster, emitter) = sync_test_emitter();
+        let mut rx = broadcaster.subscribe();
+        create_ask_conversation_core(
+            &emitter,
+            &db.conn,
+            main,
+            folder_id,
+            AgentType::Codex,
+            Some(&work),
+            None,
+        )
+        .await
+        .expect("ask");
+        let changes = drain_conversation_changes(&mut rx);
+        assert_eq!(changes[0]["summary"]["agent_instance"], "codex@work");
+        assert!(changes[1]["summary"].get("agent_instance").is_none());
+        // Another agent's account is refused, and no row is written.
+        assert!(create_ask_conversation_core(
+            &emitter,
+            &db.conn,
+            main,
+            folder_id,
+            AgentType::ClaudeCode,
+            Some(&work),
+            None,
+        )
+        .await
+        .is_err());
+        assert!(rx.try_recv().is_err());
+    }
+
     /// An ask is a new conversation the user opened: extensions hear of it.
     #[tokio::test]
     async fn ask_conversation_is_announced_to_extensions_as_the_users() {
@@ -4880,6 +4958,7 @@ mod tests {
             main,
             folder_id,
             AgentType::ClaudeCode,
+            None,
             Some("why?".into()),
         )
         .await
@@ -4941,6 +5020,7 @@ mod tests {
             main,
             folder_id,
             AgentType::ClaudeCode,
+            None,
             Some("why?".into()),
         )
         .await
@@ -4973,6 +5053,7 @@ mod tests {
             main,
             folder_id,
             AgentType::ClaudeCode,
+            None,
             Some("how?".into()),
         )
         .await
@@ -4998,6 +5079,7 @@ mod tests {
             main,
             folder_id,
             AgentType::ClaudeCode,
+            None,
             None,
         )
         .await
@@ -6193,6 +6275,7 @@ mod tests {
                 pinned_at: None,
                 turn_ended_at: None,
                 read_through_at: None,
+                cut_off_at: None,
                 parent_id: None,
                 parent_tool_use_id: None,
                 delegation_call_id: None,
@@ -6201,6 +6284,7 @@ mod tests {
                 source: None,
                 assistant_name: None,
                 bot_uid: None,
+                agent_instance: None,
                 tag_ids: Vec::new(),
             },
             turns,
@@ -6213,6 +6297,7 @@ mod tests {
             user_turns_before_offset: None,
             prefix_hash: None,
             uncovered_prefix_max_ts: None,
+            incomplete: false,
         }
     }
 
@@ -6268,6 +6353,17 @@ mod tests {
     }
 
     #[test]
+    fn a_detail_without_replies_keeps_its_turns_and_what_the_user_said() {
+        let mut turns = four_turns();
+        drop_replies(&mut turns);
+        let said: Vec<_> = turns.iter().map(|t| (t.id.as_str(), t.blocks.len())).collect();
+        assert_eq!(
+            said,
+            [("turn-0", 1), ("turn-1", 0), ("turn-2", 1), ("turn-3", 0)]
+        );
+    }
+
+    #[test]
     fn apply_turn_window_from_index_is_exact_and_full_coverage_is_marked() {
         let mut detail = windowless_detail(four_turns());
         apply_turn_window(
@@ -6301,30 +6397,9 @@ mod tests {
         assert!(detail.turns.is_empty());
     }
 
-    #[tokio::test]
-    async fn turns_page_core_slices_with_seam_proof() {
-        // End-to-end through the DB-backed core: a conversation without an
-        // external_id parses to zero turns, so drive the page math through the
-        // pure helpers on a synthetic list instead, then verify the empty-DB
-        // path returns a well-formed empty page.
-        let db = fresh_in_memory_db().await;
-        let folder_id = seed_folder(&db, "/tmp/page").await;
-        let conv_id = create_conversation_core(&db.conn, folder_id, AgentType::ClaudeCode, None)
-            .await
-            .expect("create conversation");
-        let page = get_folder_conversation_turns_core(&db.conn, conv_id, 10, 5)
-            .await
-            .expect("page fetch");
-        assert_eq!(page.turns_total, 0);
-        assert_eq!(page.turns_offset, 0);
-        assert!(page.turns.is_empty());
-        assert_eq!(
-            page.prefix_hash, page.prefix_hash_before_index,
-            "empty transcript: both fingerprints are the seed"
-        );
-        assert_eq!(page.user_turns_before_offset, 0);
-
-        // Seam-proof shape on a synthetic list: the page [start..before) must
+    #[test]
+    fn a_page_carries_the_seam_its_reader_checks() {
+        // The page [start..before) must
         // report H(0..start) as its own fingerprint and H(0..before) as the
         // seam — the latter is what the client compares against its current
         // window fingerprint before prepending.
@@ -6337,28 +6412,6 @@ mod tests {
         assert_eq!(
             seam.prefix_hash,
             crate::commands::turn_window::prefix_fingerprint(&turns[..2])
-        );
-    }
-
-    #[tokio::test]
-    async fn outline_core_cuts_the_prefix_at_before_index() {
-        // A conversation without an external_id parses to zero turns: the
-        // outline is empty, `before_index` clamps to the total, and the
-        // fingerprint is the seed — the same value a windowed detail of this
-        // transcript reports as its prefix hash.
-        let db = fresh_in_memory_db().await;
-        let folder_id = seed_folder(&db, "/tmp/outline").await;
-        let conv_id = create_conversation_core(&db.conn, folder_id, AgentType::ClaudeCode, None)
-            .await
-            .expect("create conversation");
-        let outline = get_folder_conversation_outline_core(&db.conn, conv_id, 10)
-            .await
-            .expect("outline fetch");
-        assert!(outline.turns.is_empty());
-        assert_eq!(outline.turns_total, 0);
-        assert_eq!(
-            outline.prefix_hash,
-            crate::commands::turn_window::prefix_fingerprint(&[])
         );
     }
 
@@ -6426,10 +6479,16 @@ mod tests {
         let id = create_conversation_core(&db.conn, from, AgentType::ClaudeCode, None)
             .await
             .unwrap();
-        let chat =
-            create_chat_conversation_core(&db.conn, data_dir.path(), AgentType::Codex, None, None)
-                .await
-                .unwrap();
+        let chat = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
 
         // Closed: still a project, but not one the picker offers.
         let closed = seed_folder(&db, "/tmp/codeg-mv-bad-closed").await;
@@ -6524,10 +6583,16 @@ mod tests {
         let mgr = ConnectionManager::new();
         let data_dir = tempfile::tempdir().expect("tempdir");
         let to = seed_folder(&db, "/tmp/codeg-mv-chat-to").await;
-        let chat =
-            create_chat_conversation_core(&db.conn, data_dir.path(), AgentType::Codex, None, None)
-                .await
-                .unwrap();
+        let chat = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let (broadcaster, emitter) = sync_test_emitter();
         let mut rx = broadcaster.subscribe();
 
@@ -6569,14 +6634,21 @@ mod tests {
         let mgr = ConnectionManager::new();
         let data_dir = tempfile::tempdir().expect("tempdir");
         let to = seed_folder(&db, "/tmp/codeg-mv-chat-sib-to").await;
-        let chat =
-            create_chat_conversation_core(&db.conn, data_dir.path(), AgentType::Codex, None, None)
-                .await
-                .unwrap();
+        let chat = create_chat_conversation_core(
+            &db.conn,
+            data_dir.path(),
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
         let sibling = conversation_service::create_chat(
             &db.conn,
             chat.folder_id,
             AgentType::Codex,
+            None,
             None,
             None,
         )
@@ -6626,6 +6698,7 @@ mod tests {
                 parent_tool_use_id: "tu".into(),
                 delegation_call_id: "call".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -6639,6 +6712,7 @@ mod tests {
             folder_id: from,
             conversation_id: Some(conversation_id),
             agent_type: AgentType::ClaudeCode,
+            agent_instance: None,
             position,
             is_active: position == 0,
             is_pinned: false,

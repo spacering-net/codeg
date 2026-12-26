@@ -21,10 +21,8 @@ import {
   StaticWorkspaceActionsProvider,
   type WorkspaceActionsValue,
 } from "@/contexts/workspace-context"
-import {
-  adaptMessageTurn,
-  type AdaptedContentPart,
-} from "@/lib/adapters/ai-elements-adapter"
+import { type AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
+import { adaptLegacyTurn } from "@/lib/adapters/__fixtures__/legacy-turn"
 import {
   fixtureLines,
   MOCKUP_ADAPTER_TEXT,
@@ -75,7 +73,7 @@ function renderTurn(ui: ReactElement, workspace = WORKSPACE) {
 }
 
 function partsOf(turn: MessageTurn, live = false, inProgress?: string[]) {
-  return adaptMessageTurn(
+  return adaptLegacyTurn(
     turn,
     MOCKUP_ADAPTER_TEXT,
     live,

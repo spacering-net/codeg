@@ -309,6 +309,10 @@ fn report_run(out: &Output, json: bool, state: &AutomationRunState, waited: bool
         .map(|l| format!(" ({l})"))
         .unwrap_or_default();
     let what = match (state.status.as_str(), state.task_id) {
+        ("running", _) if state.waits_until.is_some() => format!(
+            "waiting until {} for a connection it can use; it goes on in Codeg",
+            state.waits_until.as_deref().unwrap_or_default()
+        ),
         ("running", _) if waited => "still running; it goes on in Codeg".to_string(),
         ("running", _) => "started".to_string(),
         ("succeeded", Some(task)) => format!(

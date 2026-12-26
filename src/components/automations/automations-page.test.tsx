@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
 import {
   automationRunNow,
+  automationRuns,
   automationSetEnabled,
   automationDelete,
 } from "@/lib/api"
@@ -184,6 +185,34 @@ describe("AutomationsPage (master-detail)", () => {
     expect(badge?.tagName).toBe("svg")
     expect(badge?.parentElement).toHaveClass("animate-spin")
     expect(badge).not.toHaveClass("animate-spin")
+  })
+
+  it("says until when a run waits, and lets it be cancelled", async () => {
+    vi.mocked(automationRuns).mockResolvedValueOnce([
+      {
+        id: 7,
+        automation_id: FIXTURE.id,
+        status: "running",
+        trigger: "schedule",
+        scheduled_for: null,
+        started_at: "2026-08-01T01:00:00Z",
+        ended_at: null,
+        conversation_id: null,
+        worktree_folder_id: null,
+        stop_reason: null,
+        error: null,
+        summary: null,
+        created_at: "2026-08-01T01:00:00Z",
+        waits_until: "2026-08-01T03:00:00Z",
+      },
+    ])
+    renderPage()
+    expect(
+      await screen.findByText(/^Waiting for the usage limit, continues/)
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: enMessages.Automations.cancelRun })
+    ).toBeInTheDocument()
   })
 
   it("can open the gallery from New and cancel back to the detail", () => {

@@ -37,11 +37,15 @@ const conn = vi.hoisted(() => ({
   agentType: null as string | null,
   error: null as string | null,
   selectorsReady: false,
+  // What the next connects reject with, or null: they resolve.
+  rejection: null as unknown,
 }))
 
 vi.mock("@/hooks/use-connection", () => {
   // A parked request: the call resolves without saying how the request did.
-  const connect = vi.fn().mockResolvedValue(undefined)
+  const connect = vi.fn(async () => {
+    if (conn.rejection !== null) throw conn.rejection
+  })
   const noop = vi.fn().mockResolvedValue(undefined)
   return {
     useConnection: () => ({
@@ -50,14 +54,12 @@ vi.mock("@/hooks/use-connection", () => {
       connectError: conn.connectError,
       error: conn.error,
       selectorsReady: conn.selectorsReady,
-      hasCachedSelectors: false,
       connect,
       disconnect: noop,
       sendPrompt: noop,
       setMode: noop,
       setConfigOption: noop,
       cancel: noop,
-      respondPermission: noop,
       modes: null,
       configOptions: null,
       isViewer: false,
@@ -68,6 +70,19 @@ vi.mock("@/hooks/use-connection", () => {
     }),
   }
 })
+
+const refreshed = vi.hoisted(() => ({
+  sources: vi.fn(),
+  conversation: vi.fn(),
+}))
+vi.mock("@/stores/sources-store", async (orig) => ({
+  ...(await orig<typeof import("@/stores/sources-store")>()),
+  refreshSources: refreshed.sources,
+}))
+vi.mock("@/stores/conversation-source-store", async (orig) => ({
+  ...(await orig<typeof import("@/stores/conversation-source-store")>()),
+  refreshConversationSource: refreshed.conversation,
+}))
 
 import { useConnectionLifecycle } from "@/hooks/use-connection-lifecycle"
 
@@ -89,6 +104,37 @@ describe("useConnectionLifecycle autoConnectError", () => {
     conn.agentType = null
     conn.error = null
     conn.selectorsReady = false
+    conn.rejection = null
+  })
+
+  it("reads the reason out of the error the web client gets", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {})
+    conn.rejection = {
+      code: "task_execution_failed",
+      message: "the rollout file is unreadable",
+    }
+    const { result } = renderDraft()
+    await vi.waitFor(() => {
+      expect(result.current.autoConnectError).toBe(
+        "the rollout file is unreadable"
+      )
+    })
+    logged.mockRestore()
+  })
+
+  it("leaves a refusal for what it runs on to the composer, read again", async () => {
+    conn.rejection = {
+      code: "source_gone",
+      message: "gone",
+      params: { instance: "codex@work", because: "turned_off" },
+    }
+    const { result } = renderDraft()
+    await vi.waitFor(() =>
+      expect(refreshed.sources).toHaveBeenCalledWith("codex")
+    )
+    expect(result.current.autoConnectError).toBeNull()
+    // A draft has no source of its own to read.
+    expect(refreshed.conversation).not.toHaveBeenCalled()
   })
 
   it("reports why an agent quit before its session came up", () => {

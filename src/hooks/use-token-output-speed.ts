@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react"
 
-import type { LiveMessage } from "@/contexts/acp-connections-context"
 import { TokenCountAccumulator, TokenSpeedTracker } from "@/lib/token-speed"
 
 /**
@@ -20,10 +19,18 @@ const SAMPLE_MS = 500
 /** Clamp, so a nonsense spike can never stretch the row it renders in. */
 const MAX_TPS = 999.9
 
+/** What a running turn's own agent has written so far. */
+export interface SpeedSample {
+  /** The turn; another one measures from scratch. */
+  id: string
+  /** Its text and reasoning, one entry per item, in transcript order. */
+  texts: readonly string[]
+}
+
 /**
- * Live token-output-speed for one streaming turn, in tok/s. A local estimate
- * from the message's `text` + `thinking` blocks — root agent only, since
- * sub-agent output belongs to its own capsule rather than to this turn's rate.
+ * Live token-output-speed for one streaming turn, in tok/s: a local estimate
+ * from what its agent has written. The root agent only — a sub-agent's output
+ * belongs to its own card rather than to this turn's rate.
  *
  * `null` means "nothing to show": the turn has produced no output yet, or the
  * reading doesn't cover a meaningful slice of wall clock yet. The caller is
@@ -33,25 +40,25 @@ const MAX_TPS = 999.9
  * delegation speed becomes something users ask about.
  */
 export function useTokenOutputSpeed(
-  message: LiveMessage,
+  sample: SpeedSample,
   paused = false
 ): number | null {
   const [tps, setTps] = useState<number | null>(null)
 
   // The sampler below runs off a timer rather than off this component's
-  // render, so it reads the message through a ref. Written in an effect (never
+  // render, so it reads the sample through a ref. Written in an effect (never
   // during render); being one commit behind costs at most a frame, which the
   // cumulative counts absorb on the next sample anyway.
-  const messageRef = useRef(message)
+  const sampleRef = useRef(sample)
   useEffect(() => {
-    messageRef.current = message
+    sampleRef.current = sample
   })
 
   useEffect(() => {
     if (paused) return
     const counts = new TokenCountAccumulator()
     const tracker = new TokenSpeedTracker()
-    let messageId: string | null = null
+    let turnId: string | null = null
     /**
      * When we last saw the turn holding no eligible output at all, or `null`
      * when we can't claim that — a mid-turn attach and a hydration both arrive
@@ -61,26 +68,19 @@ export function useTokenOutputSpeed(
 
     /** Cumulative estimated tokens. Only appended text is scanned. */
     const measure = (): number => {
-      const live = messageRef.current
-      // A snapshot hydration swaps the message out wholesale instead of
-      // appending to it, so the accumulator's cached per-block prefixes can
-      // describe entirely different text — re-seat on an identity change.
-      if (live.id !== messageId) {
-        messageId = live.id
+      const live = sampleRef.current
+      // Another turn's texts are swapped in wholesale instead of appended to,
+      // so the accumulator's cached per-text prefixes can describe entirely
+      // different text — re-seat on an identity change.
+      if (live.id !== turnId) {
+        turnId = live.id
         counts.reset()
         tracker.reset()
-        // Whatever we knew about the old message says nothing about this one.
+        // Whatever we knew about the old turn says nothing about this one.
         emptyAt = null
       }
       counts.beginPass()
-      for (const block of live.content) {
-        if (
-          (block.type === "text" || block.type === "thinking") &&
-          block.parentToolUseId == null
-        ) {
-          counts.push(block.text)
-        }
-      }
+      for (const text of live.texts) counts.push(text)
       return counts.endPass()
     }
 

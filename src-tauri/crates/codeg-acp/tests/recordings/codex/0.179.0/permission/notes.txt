@@ -1,0 +1,5 @@
+conv A: thread 01a29863-56f3-7bf3-a838-ac58ecc54723 status completed approvals [{"method": "item/commandExecution/requestApproval", "threadId": "01a29863-56f3-7bf3-a838-ac58ecc54723", "itemId": "call_QvSXXKiQ59SLUdRiLOah26tf", "approvalId": null, "kind": "command", "command": "/bin/zsh -lc 'touch perm-A.txt'"}] file exists True
+conv A exit 0
+conv B: thread 01a29863-7fdc-7e72-a7ff-655cd5d71553 status completed approvals [{"method": "item/commandExecution/requestApproval", "threadId": "01a29863-7fdc-7e72-a7ff-655cd5d71553", "itemId": "call_3mhNeydHDj3LPUxj2WodmpgJ", "approvalId": null, "kind": "command", "command": "/bin/zsh -lc 'touch perm-B.txt'"}] file exists True
+conv B exit 0
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-36-16-01a29863-56f3-7bf3-a838-ac58ecc54723.jsonl', 'sessions/2026/12/21/rollout-2026-12-21T19-36-27-01a29863-7fdc-7e72-a7ff-655cd5d71553.jsonl']

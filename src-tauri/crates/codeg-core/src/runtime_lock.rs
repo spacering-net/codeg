@@ -23,6 +23,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
+
 pub use codeg_protocol::runtime_lock::*;
 
 /// How often a waiting server says that it waits.
@@ -88,6 +90,33 @@ pub fn try_exclusive(data_dir: &Path) -> io::Result<Option<RuntimeLock>> {
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(e)) => Err(e),
     }
+}
+
+/// The moment this runtime started, if no other had `data_dir` then: what the
+/// database says is running since before it, nothing is any more. `None` when
+/// one may have (or the filesystem can't lock).
+///
+/// Asked before this runtime takes its own lock. The exclusive lock is let go
+/// of at once: another runtime starting right now must find the directory
+/// free, and what that one starts is from after this moment.
+pub fn alone_since(data_dir: &Path) -> Option<DateTime<Utc>> {
+    let started = Utc::now();
+    let lock = try_exclusive(data_dir).ok()??;
+    // Not left to the drop: a child being forked meanwhile has the file open
+    // too, and would keep the lock until it execs.
+    let _ = lock._file.unlock();
+    Some(started)
+}
+
+/// [`try_shared`], for a window that leaves when it is refused: asked once
+/// more, in case what held the directory was another runtime in
+/// [`alone_since`].
+pub fn shared_for_window(data_dir: &Path) -> io::Result<Option<RuntimeLock>> {
+    if let Some(lock) = try_shared(data_dir)? {
+        return Ok(Some(lock));
+    }
+    std::thread::sleep(RETRY);
+    try_shared(data_dir)
 }
 
 /// The shared lock, waited for as long as a private server holds the
@@ -170,6 +199,17 @@ mod tests {
         );
         drop(alone);
         assert!(soon(|| try_shared(dir.path())).is_some());
+    }
+
+    #[test]
+    fn a_runtime_is_alone_only_when_no_other_holds_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = Utc::now();
+        let started = alone_since(dir.path()).expect("nobody is here");
+        assert!(started >= before);
+        // Its own lock comes next, and finds the directory free.
+        let _held = try_shared(dir.path()).unwrap().expect("let go of at once");
+        assert!(alone_since(dir.path()).is_none(), "a runtime is alive here");
     }
 
     #[test]

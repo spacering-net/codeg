@@ -9,6 +9,11 @@
     <string name="push_permission_request_generic">代理需要你授權</string>
     <string name="push_question_request">%1$s 正在等你回答</string>
     <string name="push_question_request_generic">代理正在等你回答</string>
+    <string name="push_stop_limit">%1$s 的額度用完了，等你選擇怎麼繼續</string>
+    <string name="push_stop_balance">%1$s 餘額不足，等你選擇怎麼繼續</string>
+    <string name="push_stop_sign_in">%1$s 需要重新登入才能繼續</string>
+    <string name="push_stop_unusable">%1$s 現在無法使用，等你選擇怎麼繼續</string>
+    <string name="push_stop_generic">有個會話停下來了，等你選擇怎麼繼續</string>
     <string name="push_error">%1$s 遇到錯誤</string>
     <string name="push_error_generic">代理遇到錯誤</string>
     <string name="push_test">推播通知運作正常</string>

@@ -22,6 +22,7 @@ import {
   AcpConnectionsProvider,
   useAcpActions,
 } from "@/contexts/acp-connections-context"
+import { StopNotices } from "@/components/chat/stop-card"
 import { DelegationProvider } from "@/contexts/delegation-context"
 import { ConversationRuntimeProvider } from "@/contexts/conversation-runtime-context"
 import { TabProvider, useTabStore } from "@/contexts/tab-context"
@@ -92,6 +93,7 @@ function WorkspaceProviderTree({
             <AcpConnectionsProvider>
               <DelegationProvider>
                 <ConversationStatusEventBridge />
+                <StopNotices />
                 {/* Tag definitions (names, colours) for every chip in this
                     window; which tags a conversation carries rides on its
                     summary instead. */}

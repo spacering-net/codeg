@@ -1,12 +1,18 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 
 use chrono::{DateTime, TimeZone, Utc};
+use codeg_protocol::agent::{Failure, FailureClass, StopReason};
 use serde::Deserialize;
 
+use crate::history_events::{
+    events_from_messages, AgentEvent, BlockCtx, ConvertHooks, ItemId, ItemIdScheme, NativeIds,
+    TurnCtx, TurnId,
+};
 use crate::models::{
-    AgentType, ContentBlock, ConversationDetail, ConversationSummary, MessageTurn, TurnRole,
-    TurnUsage,
+    AgentType, ContentBlock, ConversationDetail, ConversationSummary, MessageRole, MessageTurn,
+    TurnRole, TurnUsage, UnifiedMessage,
 };
 
 use super::{
@@ -108,6 +114,11 @@ struct SessionMessagesCount {
 /// `role:"user"` messages.
 #[derive(Debug, Deserialize)]
 struct SessionMessage {
+    /// cline's own id for the message (`msg_…`, a uuid, `error_<uuid>` on a
+    /// display-only failure). Untyped for the reason `metadata` is: an id of
+    /// another type must not fail the whole file.
+    #[serde(default)]
+    id: serde_json::Value,
     role: String,
     #[serde(default)]
     content: serde_json::Value,
@@ -512,9 +523,11 @@ impl ClineParser {
         spend
     }
 
-    fn session_detail(&self, manifest: &SessionManifest) -> ConversationDetail {
-        let conversation_id = manifest.session_id.clone();
-        let (messages, main_transcript) = self.read_messages(manifest);
+    /// The session's transcript as messages, one per turn it renders, keyed
+    /// by cline's own message ids ([`record_key`]): what both
+    /// [`Self::session_detail`] and `read_events` read.
+    fn session_transcript(&self, manifest: &SessionManifest) -> SessionTranscript {
+        let (file, main_transcript) = self.read_messages(manifest);
         let manifest_model = non_empty(manifest.model.clone());
 
         // A message without a usable `ts` inherits the previous one's instead
@@ -526,16 +539,12 @@ impl ClineParser {
             .and_then(parse_iso8601)
             .unwrap_or_else(Utc::now);
 
-        let mut turns: Vec<MessageTurn> = Vec::new();
-        let mut turn_counter = 0u32;
-        let next_turn_id = |counter: &mut u32| {
-            *counter += 1;
-            format!("{conversation_id}-{counter}")
-        };
+        let mut messages: Vec<UnifiedMessage> = Vec::new();
+        let mut keys = HashSet::new();
         // Billed calls no rendered reply carries: `(when, usage)`.
         let mut spend_elsewhere: Vec<(DateTime<Utc>, TurnUsage)> = Vec::new();
 
-        for msg in &messages.messages {
+        for (index, msg) in file.messages.iter().enumerate() {
             let timestamp = match msg.ts.filter(|ts| *ts > 0).map(ts_to_datetime) {
                 Some(ts) => {
                     last_ts = ts;
@@ -543,33 +552,16 @@ impl ClineParser {
                 }
                 None => last_ts,
             };
+            let key = record_key(msg.id.as_str(), index, &mut keys);
             if msg.is_display_only() {
                 // A FAILED run closes its round on the error, as the failure
                 // line rather than as the model's reply.
                 if let Some(failure) = msg
                     .display_error()
                     .filter(|error| !error.trim().is_empty())
-                    .and_then(|error| {
-                        super::turn_error_message(
-                            next_turn_id(&mut turn_counter),
-                            &error,
-                            timestamp,
-                        )
-                    })
+                    .and_then(|error| super::turn_error_message(key, &error, timestamp))
                 {
-                    turns.push(MessageTurn {
-                        send_id: None,
-                        extension_appended: Vec::new(),
-                        id: failure.id,
-                        role: TurnRole::System,
-                        blocks: failure.content,
-                        timestamp: failure.timestamp,
-                        usage: None,
-                        duration_ms: None,
-                        model: None,
-                        completed_at: failure.completed_at,
-                        agent_message_id: None,
-                    });
+                    messages.push(failure);
                 }
                 continue;
             }
@@ -592,56 +584,38 @@ impl ClineParser {
                         .as_ref()
                         .and_then(|info| non_empty(info.id.clone()))
                         .or_else(|| manifest_model.clone());
-                    turns.push(MessageTurn {
-                        send_id: None,
-                        extension_appended: Vec::new(),
-                        id: next_turn_id(&mut turn_counter),
-                        role: TurnRole::Assistant,
-                        blocks,
-                        timestamp,
+                    messages.push(UnifiedMessage {
                         usage: msg.metrics.as_ref().map(session_usage),
-                        duration_ms: None,
                         model,
-                        completed_at: Some(timestamp),
-                        agent_message_id: None,
+                        ..plain_message(key, MessageRole::Assistant, blocks, timestamp)
                     });
                 }
-                "user" => {
-                    let parsed = parse_session_user_parts(&msg.content);
-                    if !parsed.tool_results.is_empty() {
-                        turns.push(MessageTurn {
-                            send_id: None,
-                            extension_appended: Vec::new(),
-                            id: next_turn_id(&mut turn_counter),
-                            role: TurnRole::System,
-                            blocks: parsed.tool_results,
-                            timestamp,
-                            usage: None,
-                            duration_ms: None,
-                            model: None,
-                            completed_at: Some(timestamp),
-                            agent_message_id: None,
-                        });
-                    }
-                    if !parsed.user_blocks.is_empty() {
-                        turns.push(MessageTurn {
-                            send_id: None,
-                            extension_appended: Vec::new(),
-                            id: next_turn_id(&mut turn_counter),
-                            role: TurnRole::User,
-                            blocks: parsed.user_blocks,
-                            timestamp,
-                            usage: None,
-                            duration_ms: None,
-                            model: None,
-                            completed_at: Some(timestamp),
-                            agent_message_id: None,
-                        });
-                    }
-                }
+                "user" => push_user_parts(
+                    &mut messages,
+                    key,
+                    parse_session_user_parts(&msg.content),
+                    timestamp,
+                ),
                 _ => continue,
             }
         }
+
+        SessionTranscript {
+            messages,
+            spend_elsewhere,
+            updated_at: file.updated_at,
+            main_transcript,
+        }
+    }
+
+    fn session_detail(&self, manifest: &SessionManifest) -> ConversationDetail {
+        let SessionTranscript {
+            messages,
+            mut spend_elsewhere,
+            updated_at,
+            main_transcript,
+        } = self.session_transcript(manifest);
+        let mut turns = turns_from_messages(&manifest.session_id, messages);
 
         backfill_turn_durations(&mut turns, &[]);
         spend_elsewhere.extend(self.teammate_spend(manifest, main_transcript.as_deref()));
@@ -654,7 +628,7 @@ impl ClineParser {
         let session_stats = add_unplaced_usage_to_total(compute_session_stats(&turns), &unplaced);
         let summary = session_summary(
             manifest,
-            messages.updated_at.as_deref(),
+            updated_at.as_deref(),
             super::message_turn_count(&turns),
         );
 
@@ -665,6 +639,129 @@ impl ClineParser {
             transcript_watermark: None,
         }
     }
+}
+
+/// A 3.x session's transcript, before it becomes turns.
+struct SessionTranscript {
+    /// One message per rendered turn, in order.
+    messages: Vec<UnifiedMessage>,
+    /// Billed calls no message carries: `(when, usage)`.
+    spend_elsewhere: Vec<(DateTime<Utc>, TurnUsage)>,
+    /// The transcript file's own `updated_at`.
+    updated_at: Option<String>,
+    /// The file the transcript was read from (`None` when none read).
+    main_transcript: Option<PathBuf>,
+}
+
+/// A pre-3.x task's transcript (`api_conversation_history.json`), before it
+/// becomes turns.
+struct LegacyTranscript {
+    tasks_dir: PathBuf,
+    /// The model `task_metadata.json` names first.
+    default_model: Option<String>,
+    /// One message per rendered turn, in order.
+    messages: Vec<UnifiedMessage>,
+}
+
+/// What a transcript record is keyed by: the id of the items it makes in
+/// `read_events`, and of the turn it opens there. cline's own message id when
+/// the record has one, else its position in the file's `messages` array
+/// ([`position_key`]); an id an earlier record already took goes positional
+/// too, and so does one spelled like a positional key, so no two records share
+/// a key.
+fn record_key(native_id: Option<&str>, index: usize, taken: &mut HashSet<String>) -> String {
+    match native_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && !id.starts_with(POSITION_KEY_PREFIX))
+    {
+        Some(id) if taken.insert(id.to_string()) => id.to_string(),
+        _ => position_key(index),
+    }
+}
+
+/// What every positional key starts with, and no native key does.
+const POSITION_KEY_PREFIX: &str = "record-";
+
+/// The key of a record cline wrote no id for: the pre-3.x store never does.
+fn position_key(index: usize) -> String {
+    format!("{POSITION_KEY_PREFIX}{index}")
+}
+
+/// The key of the tool results split off a `role:"user"` record keyed `key`,
+/// which makes no item of its own (each result settles its call).
+const TOOL_RESULTS_KEY_SUFFIX: &str = "/results";
+
+/// A message with nothing but its role, content and time.
+fn plain_message(
+    id: String,
+    role: MessageRole,
+    content: Vec<ContentBlock>,
+    timestamp: DateTime<Utc>,
+) -> UnifiedMessage {
+    UnifiedMessage {
+        id,
+        role,
+        content,
+        timestamp,
+        usage: None,
+        duration_ms: None,
+        model: None,
+        completed_at: Some(timestamp),
+        agent_message_id: None,
+    }
+}
+
+/// A `role:"user"` record as messages: its tool results first, on their own
+/// (where the renderer pairs them with the `tool_use` above), then what the
+/// user said.
+fn push_user_parts(
+    messages: &mut Vec<UnifiedMessage>,
+    key: String,
+    parts: UserMessageParts,
+    timestamp: DateTime<Utc>,
+) {
+    if !parts.tool_results.is_empty() {
+        messages.push(plain_message(
+            format!("{key}{TOOL_RESULTS_KEY_SUFFIX}"),
+            MessageRole::Tool,
+            parts.tool_results,
+            timestamp,
+        ));
+    }
+    if !parts.user_blocks.is_empty() {
+        messages.push(plain_message(
+            key,
+            MessageRole::User,
+            parts.user_blocks,
+            timestamp,
+        ));
+    }
+}
+
+/// The rendered turns: one per message, numbered `<conversation>-<n>` from 1.
+/// Tool results and failure lines are system turns.
+fn turns_from_messages(conversation_id: &str, messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
+    messages
+        .into_iter()
+        .enumerate()
+        .map(|(index, message)| MessageTurn {
+            send_id: None,
+            extension_appended: Vec::new(),
+            id: format!("{conversation_id}-{}", index + 1),
+            role: match message.role {
+                MessageRole::User => TurnRole::User,
+                MessageRole::Assistant => TurnRole::Assistant,
+                MessageRole::System | MessageRole::Tool => TurnRole::System,
+            },
+            blocks: message.content,
+            timestamp: message.timestamp,
+            usage: message.usage,
+            duration_ms: message.duration_ms,
+            model: message.model,
+            completed_at: message.completed_at,
+            agent_message_id: None,
+        })
+        .collect()
 }
 
 /// Every request a pre-3.x task made, from cline's own `ui_messages.json`:
@@ -890,6 +987,206 @@ impl AgentParser for ClineParser {
         }
         self.legacy_conversation(conversation_id)
     }
+
+    /// The messages `get_conversation` renders, as items, plus a pre-3.x
+    /// task's native tool results. The session is the conversation id either
+    /// way: the 3.x session directory's name, or the pre-3.x task id.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let (messages, hooks) = match self.read_manifest(conversation_id) {
+            Some(manifest) => (
+                self.session_transcript(&manifest).messages,
+                ClineHooks::default(),
+            ),
+            None => {
+                let legacy = self.legacy_transcript(conversation_id, true)?;
+                let ui = legacy.tasks_dir.join("ui_messages.json");
+                let hooks = ClineHooks {
+                    stream_failures: ui_stream_failures(&ui),
+                };
+                (legacy.messages, hooks)
+            }
+        };
+        Ok(events_from_messages(
+            AgentType::Cline,
+            segment,
+            conversation_id,
+            &messages,
+            &ClineIds(NativeIds {
+                kind: AgentType::Cline,
+            }),
+            &hooks,
+        ))
+    }
+}
+
+/// Item and turn ids for Cline's `read_events`.
+///
+/// Every record is keyed by cline's own message id, or by its position in the
+/// file where it has none ([`record_key`]), and every item it makes is
+/// `m:<key>:<block>`, as [`NativeIds`] spells a block's id. A tool call too,
+/// rather than [`NativeIds`]' `tool:<tool_use_id>`: the call id is whatever
+/// the configured provider sent, and an OpenAI-compatible server can send the
+/// same one twice, which would make two calls one item. A turn is named by the
+/// key of the prompt that opened it.
+struct ClineIds(NativeIds);
+
+impl ItemIdScheme for ClineIds {
+    fn block_id(&self, cx: &BlockCtx<'_>) -> Option<ItemId> {
+        match cx.block {
+            ContentBlock::ToolUse { .. } => Some(ItemId::new(format!(
+                "{}:{}:{}:m:{}:{}",
+                cx.segment,
+                AgentType::Cline.as_wire(),
+                cx.session,
+                cx.message.id,
+                cx.block_index
+            ))),
+            _ => self.0.block_id(cx),
+        }
+    }
+
+    fn turn_id(&self, cx: &TurnCtx<'_>) -> TurnId {
+        match cx.opener {
+            Some(prompt) => TurnId::new(prompt.id.clone()),
+            None => self.0.turn_id(cx),
+        }
+    }
+}
+
+/// How a Cline turn ended, where the transcript says.
+#[derive(Default)]
+struct ClineHooks {
+    /// A pre-3.x task's failed streams ([`ui_stream_failures`]).
+    stream_failures: Vec<(DateTime<Utc>, String)>,
+}
+
+/// What a pre-3.x cline appends to the reply it was streaming when the user
+/// cancelled the request.
+const INTERRUPTED_BY_USER: &str = "[Response interrupted by user]";
+
+/// What a pre-3.x cline appends to the reply it was streaming when the stream
+/// failed.
+const INTERRUPTED_BY_API_ERROR: &str = "[Response interrupted by API Error]";
+
+/// The `cancelReason` cline records on a request whose stream failed.
+const STREAMING_FAILED: &str = "streaming_failed";
+
+impl ConvertHooks for ClineHooks {
+    /// A FAILED 3.x run closes its round on cline's display-only error record,
+    /// which this parser keeps as a failure line ([`ContentBlock::TurnError`]):
+    /// a turn whose last message is one failed. A pre-3.x reply cut short
+    /// ends with its marker ([`INTERRUPTED_BY_USER`],
+    /// [`INTERRUPTED_BY_API_ERROR`]): a turn whose last reply is one was
+    /// cancelled, or failed with the error cline showed. A round that went on
+    /// after either (a retry that recovered) did not end there.
+    fn turn_end(
+        &self,
+        _cx: &TurnCtx<'_>,
+        messages: &[UnifiedMessage],
+    ) -> Option<(StopReason, Option<Failure>)> {
+        if let Some(error) = messages.last()?.content.iter().find_map(turn_error) {
+            return Some((StopReason::Error, Some(Failure::new(FailureClass::Other, error))));
+        }
+        let reply = messages
+            .iter()
+            .rev()
+            .find(|message| matches!(message.role, MessageRole::Assistant))?;
+        let text = reply.content.iter().rev().find_map(block_text)?.trim_end();
+        if text.ends_with(INTERRUPTED_BY_USER) {
+            return Some((StopReason::Cancelled, None));
+        }
+        if text.ends_with(INTERRUPTED_BY_API_ERROR) {
+            return Some((StopReason::Error, Some(self.stream_failure(reply.timestamp))));
+        }
+        None
+    }
+}
+
+impl ClineHooks {
+    /// The failure behind a reply interrupted by an API error at `at`: the
+    /// error cline showed for the last failed stream that started by then,
+    /// else the marker's own words.
+    fn stream_failure(&self, at: DateTime<Utc>) -> Failure {
+        let message = self
+            .stream_failures
+            .iter()
+            .rev()
+            .find(|(started, _)| *started <= at)
+            .map_or("Response interrupted by API Error", |(_, error)| error.as_str());
+        Failure {
+            native_code: Some(STREAMING_FAILED.to_string()),
+            ..Failure::new(FailureClass::Other, message)
+        }
+    }
+}
+
+/// A failure line's message.
+fn turn_error(block: &ContentBlock) -> Option<&str> {
+    match block {
+        ContentBlock::TurnError { message } => Some(message.as_str()),
+        _ => None,
+    }
+}
+
+/// A text block's text.
+fn block_text(block: &ContentBlock) -> Option<&str> {
+    match block {
+        ContentBlock::Text { text } => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+/// The failed streams a pre-3.x task's `ui_messages.json` records: `(when,
+/// error)` for each `api_req_started` request cline cancelled as
+/// [`STREAMING_FAILED`], with the error it showed (`streamingFailedMessage`,
+/// read by [`stream_error_message`]), in file order. Empty when the file is
+/// missing or unreadable.
+fn ui_stream_failures(path: &std::path::Path) -> Vec<(DateTime<Utc>, String)> {
+    let Some(messages) = fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<serde_json::Value>>(&raw).ok())
+    else {
+        return Vec::new();
+    };
+    messages
+        .iter()
+        .filter(|m| m.get("say").and_then(|s| s.as_str()) == Some("api_req_started"))
+        .filter_map(|m| {
+            let at = m.get("ts").and_then(|t| t.as_i64()).filter(|t| *t > 0)?;
+            let info: serde_json::Value = serde_json::from_str(m.get("text")?.as_str()?).ok()?;
+            if info.get("cancelReason").and_then(|v| v.as_str()) != Some(STREAMING_FAILED) {
+                return None;
+            }
+            let error = info
+                .get("streamingFailedMessage")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|error| !error.is_empty())?;
+            Some((ts_to_datetime(at), stream_error_message(error)))
+        })
+        .collect()
+}
+
+/// The words of a `streamingFailedMessage`. Cline 2.18.0 writes it with
+/// `ClineError.serialize()`, a JSON object (`message`, `status`,
+/// `request_id`, `details`, …) as a string: its non-empty `message`. A value
+/// that is not such an object is the error's own text.
+fn stream_error_message(error: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(error)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("message")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+                .map(String::from)
+        })
+        .unwrap_or_else(|| error.to_string())
 }
 
 impl ClineParser {
@@ -959,10 +1256,18 @@ impl ClineParser {
         Ok(summaries)
     }
 
-    fn legacy_conversation(
+    /// A pre-3.x task's transcript as messages, one per turn it renders, keyed
+    /// by their position in `api_conversation_history.json` (that store writes
+    /// no message ids): what both [`Self::legacy_conversation`] and
+    /// `read_events` read. With `native_results` (`read_events`), the
+    /// `tool_result` blocks answering native `tool_use` calls are kept too, in
+    /// the tool-results message ([`native_tool_results`]); the conversation
+    /// view has never shown them.
+    fn legacy_transcript(
         &self,
         conversation_id: &str,
-    ) -> Result<ConversationDetail, ParseError> {
+        native_results: bool,
+    ) -> Result<LegacyTranscript, ParseError> {
         let tasks_dir = self.base_dir.join("tasks").join(conversation_id);
         if !tasks_dir.exists() {
             return Err(ParseError::ConversationNotFound(
@@ -978,7 +1283,7 @@ impl ClineParser {
         }
 
         let raw = fs::read_to_string(&api_path)?;
-        let messages: Vec<ApiMessage> = serde_json::from_str(&raw)?;
+        let records: Vec<ApiMessage> = serde_json::from_str(&raw)?;
 
         // Read metadata for model/cwd
         let meta_path = tasks_dir.join("task_metadata.json");
@@ -990,6 +1295,76 @@ impl ClineParser {
             .as_ref()
             .and_then(|m| m.model_usage.first())
             .and_then(|u| u.model_id.clone());
+
+        let mut messages: Vec<UnifiedMessage> = Vec::new();
+
+        for (index, msg) in records.iter().enumerate() {
+            let ts = msg.ts.unwrap_or(0);
+            let timestamp = if ts > 0 {
+                ts_to_datetime(ts)
+            } else {
+                Utc::now()
+            };
+            let key = position_key(index);
+
+            match msg.role.as_str() {
+                "assistant" => {
+                    let blocks = parse_content_blocks(&msg.content, strip_environment_details);
+                    if blocks.is_empty() {
+                        continue;
+                    }
+                    let model = msg
+                        .model_info
+                        .as_ref()
+                        .and_then(|info| info.model_id.clone())
+                        .or_else(|| default_model.clone());
+                    let usage = msg.metrics.as_ref().and_then(|m| {
+                        m.tokens.as_ref().map(|t| TurnUsage {
+                            input_tokens: t.prompt.unwrap_or(0),
+                            output_tokens: t.completion.unwrap_or(0),
+                            cache_creation_input_tokens: 0,
+                            cache_read_input_tokens: t.cached.unwrap_or(0),
+                        })
+                    });
+                    messages.push(UnifiedMessage {
+                        usage,
+                        model,
+                        ..plain_message(key, MessageRole::Assistant, blocks, timestamp)
+                    });
+                }
+                // Cline packs tool results, user feedback, and automated
+                // messages into role:"user". Split them into proper turns: the
+                // tool results attach to the preceding assistant tool_use, the
+                // real user text (feedback / initial task) is a user turn.
+                "user" => {
+                    let mut parts = parse_user_message_parts(&msg.content);
+                    if native_results {
+                        let mut results = native_tool_results(&msg.content);
+                        results.append(&mut parts.tool_results);
+                        parts.tool_results = results;
+                    }
+                    push_user_parts(&mut messages, key, parts, timestamp);
+                }
+                _ => continue,
+            }
+        }
+
+        Ok(LegacyTranscript {
+            tasks_dir,
+            default_model,
+            messages,
+        })
+    }
+
+    fn legacy_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> Result<ConversationDetail, ParseError> {
+        let LegacyTranscript {
+            tasks_dir,
+            default_model,
+            messages,
+        } = self.legacy_transcript(conversation_id, false)?;
 
         // Read taskHistory for cwd and title
         let history_path = self.base_dir.join("state").join("taskHistory.json");
@@ -1007,98 +1382,7 @@ impl ClineParser {
             .and_then(|e| e.task.as_deref())
             .map(|t| title_from_user_text(t.trim()));
 
-        let mut turns: Vec<MessageTurn> = Vec::new();
-        let mut turn_counter = 0u32;
-
-        for msg in &messages {
-            let ts = msg.ts.unwrap_or(0);
-            let timestamp = if ts > 0 {
-                ts_to_datetime(ts)
-            } else {
-                Utc::now()
-            };
-
-            let model = msg
-                .model_info
-                .as_ref()
-                .and_then(|info| info.model_id.clone())
-                .or_else(|| default_model.clone());
-
-            let usage = msg.metrics.as_ref().and_then(|m| {
-                m.tokens.as_ref().map(|t| TurnUsage {
-                    input_tokens: t.prompt.unwrap_or(0),
-                    output_tokens: t.completion.unwrap_or(0),
-                    cache_creation_input_tokens: 0,
-                    cache_read_input_tokens: t.cached.unwrap_or(0),
-                })
-            });
-
-            match msg.role.as_str() {
-                "assistant" => {
-                    let blocks = parse_content_blocks(&msg.content, strip_environment_details);
-                    if blocks.is_empty() {
-                        continue;
-                    }
-                    turn_counter += 1;
-                    turns.push(MessageTurn {
-                        send_id: None,
-                        extension_appended: Vec::new(),
-                        id: format!("{}-{}", conversation_id, turn_counter),
-                        role: TurnRole::Assistant,
-                        blocks,
-                        timestamp,
-                        usage,
-                        duration_ms: None,
-                        model,
-                        completed_at: Some(timestamp),
-                    agent_message_id: None,
-                    });
-                }
-                "user" => {
-                    // Cline packs tool results, user feedback, and automated
-                    // messages into role:"user".  Split them into proper turns.
-                    let parsed = parse_user_message_parts(&msg.content);
-
-                    // Emit tool-result blocks as a system turn so they attach
-                    // to the preceding assistant tool_use.
-                    if !parsed.tool_results.is_empty() {
-                        turn_counter += 1;
-                        turns.push(MessageTurn {
-                            send_id: None,
-                            extension_appended: Vec::new(),
-                            id: format!("{}-{}", conversation_id, turn_counter),
-                            role: TurnRole::System,
-                            blocks: parsed.tool_results,
-                            timestamp,
-                            usage: None,
-                            duration_ms: None,
-                            model: None,
-                            completed_at: Some(timestamp),
-                        agent_message_id: None,
-                        });
-                    }
-
-                    // Emit real user text (feedback / initial task) as a user turn.
-                    if !parsed.user_blocks.is_empty() {
-                        turn_counter += 1;
-                        turns.push(MessageTurn {
-                            send_id: None,
-                            extension_appended: Vec::new(),
-                            id: format!("{}-{}", conversation_id, turn_counter),
-                            role: TurnRole::User,
-                            blocks: parsed.user_blocks,
-                            timestamp,
-                            usage: None,
-                            duration_ms: None,
-                            model: None,
-                            completed_at: Some(timestamp),
-                        agent_message_id: None,
-                        });
-                    }
-                }
-                _ => continue,
-            }
-        }
+        let mut turns = turns_from_messages(conversation_id, messages);
 
         let started_at = turns.first().map(|t| t.timestamp).unwrap_or_else(Utc::now);
         let ended_at = turns.last().map(|t| t.timestamp);
@@ -1411,6 +1695,40 @@ fn parse_content_blocks(
     }
 }
 
+/// A `tool_result` content block, answering the `tool_use` its `tool_use_id`
+/// names.
+fn tool_result_block(item: &serde_json::Value) -> ContentBlock {
+    ContentBlock::ToolResult {
+        tool_use_id: item
+            .get("tool_use_id")
+            .and_then(|v| v.as_str())
+            .map(String::from),
+        output_preview: tool_result_output(item.get("content"))
+            .map(|s| truncate_str(&s, 2000)),
+        is_error: item
+            .get("is_error")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        agent_stats: None,
+        images: Vec::new(),
+        exit_code: None,
+    }
+}
+
+/// The `tool_result` blocks of a pre-3.x `role:"user"` record: what answers
+/// the native `tool_use` calls a task made with native tool calling on.
+/// [`parse_user_message_parts`] reads only text parts, so these are
+/// `read_events`' alone.
+fn native_tool_results(content: &serde_json::Value) -> Vec<ContentBlock> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("type").and_then(|v| v.as_str()) == Some("tool_result"))
+        .map(tool_result_block)
+        .collect()
+}
+
 /// A tool result's payload is `string | Array<block>` in cline's own message
 /// type. Anything else (an object, a number) has no text to preview.
 fn tool_result_output(content: Option<&serde_json::Value>) -> Option<String> {
@@ -1532,23 +1850,7 @@ fn parse_session_user_parts(content: &serde_json::Value) -> UserMessageParts {
                             texts.push(text.to_string());
                         }
                     }
-                    "tool_result" => {
-                        tool_results.push(ContentBlock::ToolResult {
-                            tool_use_id: item
-                                .get("tool_use_id")
-                                .and_then(|v| v.as_str())
-                                .map(String::from),
-                            output_preview: tool_result_output(item.get("content"))
-                                .map(|s| truncate_str(&s, 2000)),
-                            is_error: item
-                                .get("is_error")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false),
-                            agent_stats: None,
-                            images: Vec::new(),
-                            exit_code: None,
-                        });
-                    }
+                    "tool_result" => tool_results.push(tool_result_block(item)),
                     _ => {}
                 }
             }
@@ -1656,6 +1958,7 @@ fn strip_environment_details(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeg_protocol::agent::{Item, ItemBody, ItemStatus};
     use serde_json::json;
 
     // -----------------------------------------------------------------------
@@ -2700,5 +3003,474 @@ mod tests {
             ClineParser::for_env(&env).base_dir,
             PathBuf::from("/elsewhere/data")
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // read_events
+    // -----------------------------------------------------------------------
+
+    /// One turn of a `read_events` stream.
+    struct EventTurn<'a> {
+        id: String,
+        items: Vec<&'a Item>,
+        stop: StopReason,
+        failure: Option<&'a Failure>,
+    }
+
+    /// The turns `events` describe, checking the stream's shape on the way:
+    /// every `turn.started` is closed by its own `turn.completed` before the
+    /// next one opens, every item lies inside a turn and names it, and history
+    /// emits nothing else.
+    fn event_turns(events: &[AgentEvent]) -> Vec<EventTurn<'_>> {
+        let mut turns = Vec::new();
+        let mut open: Option<EventTurn<'_>> = None;
+        for event in events {
+            match event {
+                AgentEvent::TurnStarted { turn_id, .. } => {
+                    assert!(open.is_none(), "turn {turn_id} opened inside another");
+                    open = Some(EventTurn {
+                        id: turn_id.to_string(),
+                        items: Vec::new(),
+                        stop: StopReason::Other,
+                        failure: None,
+                    });
+                }
+                AgentEvent::ItemUpsert { item } => {
+                    let turn = open.as_mut().expect("an item outside any turn");
+                    assert_eq!(
+                        item.turn_id.as_ref().map(|id| id.as_str()),
+                        Some(turn.id.as_str())
+                    );
+                    turn.items.push(item);
+                }
+                AgentEvent::TurnCompleted {
+                    turn_id,
+                    stop_reason,
+                    failure,
+                    ..
+                } => {
+                    let mut turn = open.take().expect("a turn completed that never started");
+                    assert_eq!(turn_id.as_str(), turn.id);
+                    turn.stop = *stop_reason;
+                    turn.failure = failure.as_ref();
+                    turns.push(turn);
+                }
+                other => panic!("history emits turns and items only, got {other:?}"),
+            }
+        }
+        assert!(open.is_none(), "a turn never completed");
+        turns
+    }
+
+    /// What an item is, in a word.
+    fn kind(item: &Item) -> &'static str {
+        match &item.body {
+            ItemBody::UserMessage { .. } => "user",
+            ItemBody::AssistantText { .. } => "text",
+            ItemBody::Reasoning { .. } => "reasoning",
+            ItemBody::ToolCall(_) => "tool",
+            ItemBody::Error { .. } => "error",
+            _ => "other",
+        }
+    }
+
+    fn kinds(turn: &EventTurn<'_>) -> Vec<&'static str> {
+        turn.items.iter().copied().map(kind).collect()
+    }
+
+    fn turn_ids<'a>(turns: &'a [EventTurn<'_>]) -> Vec<&'a str> {
+        turns.iter().map(|turn| turn.id.as_str()).collect()
+    }
+
+    /// A prompt, a reply that reads a file, the result, the rest of the reply,
+    /// and a second exchange — every record with the id cline gives it.
+    fn tool_round() -> serde_json::Value {
+        json!({
+            "version": 1,
+            "messages": [
+                {"id": "msg_1", "role": "user", "ts": 1_789_527_685_000_i64,
+                 "content": [{"type": "text", "text": "<user_input mode=\"act\">read main</user_input>"}]},
+                {"id": "msg_2", "role": "assistant", "ts": 1_789_527_686_000_i64,
+                 "content": [
+                     {"type": "text", "text": "Reading it."},
+                     {"type": "tool_use", "id": "call_1", "name": "read_files",
+                      "input": {"files": ["src/main.rs"]}}
+                 ]},
+                {"id": "msg_3", "role": "user", "ts": 1_789_527_687_000_i64,
+                 "content": [
+                     {"type": "tool_result", "tool_use_id": "call_1",
+                      "content": [{"type": "text", "text": "fn main() {}"}]},
+                     {"type": "text", "text": "Continue with the task."}
+                 ]},
+                {"id": "msg_4", "role": "assistant", "ts": 1_789_527_688_000_i64,
+                 "content": [{"type": "text", "text": "It only has an empty main."}]},
+                {"id": "msg_5", "role": "user", "ts": 1_789_527_689_000_i64,
+                 "content": [{"type": "text", "text": "<user_input mode=\"act\">thanks</user_input>"}]},
+                {"id": "msg_6", "role": "assistant", "ts": 1_789_527_690_000_i64,
+                 "content": [{"type": "text", "text": "You're welcome."}]}
+            ]
+        })
+    }
+
+    #[test]
+    fn read_events_makes_a_turn_per_prompt_and_one_item_per_tool_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_session(tmp.path(), "s1", manifest("s1"), tool_round());
+        let parser = ClineParser::with_base_dir(tmp.path().to_path_buf());
+        let events = parser.read_events("s1", "seg-1").expect("events");
+
+        let turns = event_turns(&events);
+        // Each turn is named by its prompt's own id.
+        assert_eq!(turn_ids(&turns), ["msg_1", "msg_5"]);
+        assert!(turns.iter().all(|turn| turn.stop == StopReason::EndTurn));
+        // The tool result (and the filler beside it) makes no item: the result
+        // settles the call it answers.
+        assert_eq!(kinds(&turns[0]), ["user", "text", "tool", "text"]);
+        assert_eq!(kinds(&turns[1]), ["user", "text"]);
+
+        let call = turns[0].items[2];
+        assert_eq!(call.status, ItemStatus::Completed);
+        match &call.body {
+            ItemBody::ToolCall(tool) => {
+                assert_eq!(tool.output.as_deref(), Some("fn main() {}"));
+                // The provider's call id rides along, for what joins on it.
+                assert_eq!(crate::history_events::native_call_id(tool), Some("call_1"));
+            }
+            other => panic!("expected a tool call, got {other:?}"),
+        }
+        // Keyed by cline's own message ids — the call by its record, not by
+        // the provider's call id.
+        assert_eq!(call.id.as_str(), "seg-1:cline:s1:m:msg_2:1");
+        let text = turns[0].items[1].id.as_str();
+        assert!(text.starts_with("seg-1:") && text.ends_with(":m:msg_2:0"), "{text}");
+
+        // The rendered turns are what they always were.
+        let detail = parser.get_conversation("s1").expect("detail");
+        let rendered: Vec<(&str, String)> = detail
+            .turns
+            .iter()
+            .map(|turn| (turn.id.as_str(), format!("{:?}", turn.role)))
+            .collect();
+        assert_eq!(
+            rendered,
+            [
+                ("s1-1", "User".to_string()),
+                ("s1-2", "Assistant".to_string()),
+                ("s1-3", "System".to_string()),
+                ("s1-4", "Assistant".to_string()),
+                ("s1-5", "User".to_string()),
+                ("s1-6", "Assistant".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn read_events_gives_the_same_items_on_every_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_session(tmp.path(), "s1", manifest("s1"), tool_round());
+        let parser = ClineParser::with_base_dir(tmp.path().to_path_buf());
+        let first = parser.read_events("s1", "seg-1").expect("events");
+        assert!(!first.is_empty());
+        assert_eq!(first, parser.read_events("s1", "seg-1").expect("events"));
+
+        let ids: Vec<&str> = first
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let distinct: HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(distinct.len(), ids.len(), "{ids:?}");
+    }
+
+    /// cline's display-only error record ends its round: the turn completes as
+    /// failed with cline's words, and the retry after it is a turn of its own.
+    #[test]
+    fn a_display_only_error_fails_its_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let messages = json!({
+            "version": 1,
+            "messages": [
+                {"id": "365bf00f-90b7-4c09-a8cc-be9daf5a360d", "role": "user",
+                 "content": [{"type": "text", "text": "<user_input mode=\"act\">say hi</user_input>"}],
+                 "ts": 1_790_640_564_466_i64},
+                {"id": "error_29541852-24fa-4a23-aed6-1f09502a5ff2", "role": "assistant",
+                 "content": [{"type": "text", "text": "probe: model does not exist"}],
+                 "ts": 1_790_640_564_541_i64,
+                 "metadata": {"displayOnly": true, "displayRole": "error"}},
+                {"id": "msg_3", "role": "user",
+                 "content": [{"type": "text", "text": "<user_input mode=\"act\">try again</user_input>"}],
+                 "ts": 1_790_640_600_000_i64},
+                {"id": "msg_4", "role": "assistant",
+                 "content": [{"type": "text", "text": "Hi!"}],
+                 "ts": 1_790_640_601_000_i64}
+            ]
+        });
+        write_session(tmp.path(), "s1", manifest("s1"), messages);
+        let events = ClineParser::with_base_dir(tmp.path().to_path_buf())
+            .read_events("s1", "seg-1")
+            .expect("events");
+
+        let turns = event_turns(&events);
+        assert_eq!(
+            turn_ids(&turns),
+            ["365bf00f-90b7-4c09-a8cc-be9daf5a360d", "msg_3"]
+        );
+        assert_eq!(kinds(&turns[0]), ["user", "error"]);
+        assert_eq!(turns[0].stop, StopReason::Error);
+        let failure = turns[0].failure.expect("the turn's failure");
+        assert_eq!(failure.class, FailureClass::Other);
+        assert_eq!(failure.message, "probe: model does not exist");
+
+        assert_eq!(kinds(&turns[1]), ["user", "text"]);
+        assert_eq!(turns[1].stop, StopReason::EndTurn);
+        assert!(turns[1].failure.is_none());
+    }
+
+    /// The nudge cline sends by itself (`displayRole: "system"`) opens no turn
+    /// and makes no item; the two halves of the reply stay in the prompt's
+    /// turn. A record without an id is keyed by its position.
+    #[test]
+    fn hidden_records_make_no_item_and_open_no_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let messages = json!({
+            "version": 1,
+            "messages": [
+                {"role": "user", "ts": 1_789_527_685_000_i64,
+                 "content": [{"type": "text", "text": "<user_input mode=\"act\">go</user_input>"}]},
+                {"role": "assistant", "ts": 1_789_527_686_000_i64,
+                 "content": [{"type": "text", "text": "first half"}]},
+                {"role": "user", "ts": 1_789_527_687_000_i64,
+                 "content": [{"type": "text", "text": "Previous turn ended unexpectedly. Continue from where you left off."}],
+                 "metadata": {"displayRole": "system"}},
+                {"role": "assistant", "ts": 1_789_527_688_000_i64,
+                 "content": [{"type": "text", "text": "second half"}]}
+            ]
+        });
+        write_session(tmp.path(), "s1", manifest("s1"), messages);
+        let events = ClineParser::with_base_dir(tmp.path().to_path_buf())
+            .read_events("s1", "seg-1")
+            .expect("events");
+
+        let turns = event_turns(&events);
+        assert_eq!(turn_ids(&turns), ["record-0"]);
+        assert_eq!(kinds(&turns[0]), ["user", "text", "text"]);
+        let last = turns[0].items[2].id.as_str();
+        assert!(last.ends_with(":m:record-3:0"), "{last}");
+    }
+
+    /// A pre-3.x task writes no message ids: its records are keyed by their
+    /// position in `api_conversation_history.json`.
+    #[test]
+    fn a_legacy_task_reads_as_items_keyed_by_position() {
+        let tmp = tempfile::tempdir().unwrap();
+        let task = tmp.path().join("tasks").join("t1");
+        fs::create_dir_all(&task).unwrap();
+        fs::write(
+            task.join("api_conversation_history.json"),
+            serde_json::to_string(&json!([
+                {"role": "user", "content": [{"type": "text", "text": "<task>\nhi\n</task>"}], "ts": 1_000_i64},
+                {"role": "assistant", "content": [{"type": "text", "text": "Hello"}], "ts": 2_000_i64}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let parser = ClineParser::with_base_dir(tmp.path().to_path_buf());
+        let events = parser.read_events("t1", "seg-1").expect("events");
+        assert_eq!(events, parser.read_events("t1", "seg-1").expect("events"));
+        let turns = event_turns(&events);
+        assert_eq!(turn_ids(&turns), ["record-0"]);
+        assert_eq!(kinds(&turns[0]), ["user", "text"]);
+        let reply = turns[0].items[1].id.as_str();
+        assert!(reply.ends_with(":m:record-1:0"), "{reply}");
+
+        assert!(matches!(
+            parser.read_events("missing", "seg-1"),
+            Err(ParseError::ConversationNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn a_record_key_is_the_records_own_id_once() {
+        let mut taken = HashSet::new();
+        assert_eq!(record_key(Some("msg_1"), 0, &mut taken), "msg_1");
+        // A second record claiming the same id is keyed by its position.
+        assert_eq!(record_key(Some("msg_1"), 1, &mut taken), "record-1");
+        assert_eq!(record_key(Some("  "), 2, &mut taken), "record-2");
+        assert_eq!(record_key(None, 3, &mut taken), "record-3");
+        // An id spelled like a positional key is not taken as one: it could
+        // be the key of a record further down.
+        assert_eq!(record_key(Some("record-9"), 4, &mut taken), "record-4");
+        assert_eq!(record_key(None, 9, &mut taken), "record-9");
+    }
+
+    /// Writes a pre-3.x task: `records` as its `api_conversation_history.json`
+    /// and, when given, `ui` as its `ui_messages.json`.
+    fn write_legacy_task(
+        root: &std::path::Path,
+        id: &str,
+        records: serde_json::Value,
+        ui: Option<serde_json::Value>,
+    ) {
+        let task = root.join("tasks").join(id);
+        fs::create_dir_all(&task).unwrap();
+        fs::write(
+            task.join("api_conversation_history.json"),
+            serde_json::to_string(&records).unwrap(),
+        )
+        .unwrap();
+        if let Some(ui) = ui {
+            fs::write(
+                task.join("ui_messages.json"),
+                serde_json::to_string(&ui).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+
+    /// A pre-3.x reply cut short by the user ends its turn cancelled; one cut
+    /// short by an API error ends it failed, with the error cline showed for
+    /// that stream (`ui_messages.json`), or the marker's words without one; a
+    /// reply that a retry in the same turn followed did not end it.
+    #[test]
+    fn an_interrupted_legacy_reply_ends_its_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_legacy_task(
+            tmp.path(),
+            "t1",
+            json!([
+                {"role": "user", "content": [{"type": "text", "text": "<task>\nwrite it\n</task>"}], "ts": 1_000_i64},
+                {"role": "assistant", "content": [{"type": "text", "text": "Writing\n\n[Response interrupted by user]"}], "ts": 2_000_i64},
+                {"role": "user", "content": [{"type": "text", "text": "<feedback>\ntry again\n</feedback>"}], "ts": 3_000_i64},
+                {"role": "assistant", "content": [{"type": "text", "text": "Writing\n\n[Response interrupted by API Error]"}], "ts": 4_000_i64},
+                {"role": "user", "content": [{"type": "text", "text": "<feedback>\nonce more\n</feedback>"}], "ts": 5_000_i64},
+                {"role": "assistant", "content": [{"type": "text", "text": "Writ\n\n[Response interrupted by API Error]"}], "ts": 6_000_i64},
+                {"role": "assistant", "content": [{"type": "text", "text": "Written."}], "ts": 7_000_i64}
+            ]),
+            Some(json!([
+                {"ts": 1_500_i64, "type": "say", "say": "api_req_started",
+                 "text": "{\"request\":\"first\",\"tokensIn\":10,\"tokensOut\":2,\"cancelReason\":\"user_cancelled\"}"},
+                {"ts": 3_500_i64, "type": "say", "say": "api_req_started",
+                 "text": serde_json::to_string(&json!({
+                     "request": "second", "tokensIn": 10, "cancelReason": "streaming_failed",
+                     // What `ClineError.serialize()` writes.
+                     "streamingFailedMessage": serde_json::to_string(&json!({
+                         "message": "429 Rate limit exceeded",
+                         "status": 429,
+                         "request_id": "req_011CXk2",
+                         "code": "rate_limit_error",
+                         "modelId": "claude-sonnet-4-5",
+                         "providerId": "anthropic",
+                         "details": {"error": {"type": "rate_limit_error", "message": "Rate limit exceeded"}}
+                     })).unwrap()
+                 })).unwrap()},
+                {"ts": 5_500_i64, "type": "say", "say": "api_req_started",
+                 "text": "{\"request\":\"third\",\"tokensIn\":10,\"cancelReason\":\"streaming_failed\",\"streamingFailedMessage\":\"502 Bad Gateway\"}"},
+                {"ts": 6_500_i64, "type": "say", "say": "api_req_started",
+                 "text": "{\"request\":\"retry\",\"tokensIn\":10,\"tokensOut\":3}"}
+            ])),
+        );
+        write_legacy_task(
+            tmp.path(),
+            "t2",
+            json!([
+                {"role": "user", "content": [{"type": "text", "text": "<task>\nhi\n</task>"}], "ts": 1_000_i64},
+                {"role": "assistant", "content": [{"type": "text", "text": "Hel\n\n[Response interrupted by API Error]"}], "ts": 2_000_i64}
+            ]),
+            None,
+        );
+        let parser = ClineParser::with_base_dir(tmp.path().to_path_buf());
+
+        let events = parser.read_events("t1", "seg-1").expect("events");
+        let turns = event_turns(&events);
+        assert_eq!(turn_ids(&turns), ["record-0", "record-2", "record-4"]);
+        let stops: Vec<StopReason> = turns.iter().map(|turn| turn.stop).collect();
+        assert_eq!(
+            stops,
+            [StopReason::Cancelled, StopReason::Error, StopReason::EndTurn]
+        );
+        assert!(turns[0].failure.is_none());
+        let failure = turns[1].failure.expect("the failed stream");
+        assert_eq!(failure.class, FailureClass::Other);
+        assert_eq!(failure.message, "429 Rate limit exceeded");
+        assert_eq!(failure.native_code.as_deref(), Some("streaming_failed"));
+        assert!(turns[2].failure.is_none());
+        // The replies are items as they were.
+        assert_eq!(kinds(&turns[2]), ["user", "text", "text"]);
+
+        let events = parser.read_events("t2", "seg-1").expect("events");
+        let turns = event_turns(&events);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].stop, StopReason::Error);
+        let failure = turns[0].failure.expect("the failed stream");
+        assert_eq!(failure.message, "Response interrupted by API Error");
+        assert_eq!(failure.native_code.as_deref(), Some("streaming_failed"));
+    }
+
+    /// A serialized `ClineError` reads as its `message`; anything else is the
+    /// error's own text.
+    #[test]
+    fn a_stream_error_reads_as_its_message() {
+        let serialized = r#"{"message":"Connection error.","status":null,"request_id":null,"details":{"code":"ECONNRESET"}}"#;
+        assert_eq!(stream_error_message(serialized), "Connection error.");
+        assert_eq!(stream_error_message("502 Bad Gateway"), "502 Bad Gateway");
+        assert_eq!(stream_error_message(r#"{"message":"  "}"#), r#"{"message":"  "}"#);
+        assert_eq!(stream_error_message("429"), "429");
+    }
+
+    /// A pre-3.x task with native tool calling answers a `tool_use` with a
+    /// `tool_result` block: it settles that call, by its `tool_use_id`, and
+    /// makes no item. The conversation view is what it always was.
+    #[test]
+    fn a_legacy_native_tool_result_settles_its_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_legacy_task(
+            tmp.path(),
+            "t1",
+            json!([
+                {"role": "user", "content": [{"type": "text", "text": "<task>\nread main\n</task>"}], "ts": 1_000_i64},
+                {"role": "assistant", "ts": 2_000_i64, "content": [
+                    {"type": "text", "text": "Reading it."},
+                    {"type": "tool_use", "id": "toolu_1", "name": "read_file",
+                     "input": {"path": "src/main.rs"}}
+                ]},
+                {"role": "user", "ts": 3_000_i64, "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_1",
+                     "content": [{"type": "text", "text": "fn main() {}"}]},
+                    {"type": "text", "text": "<environment_details>\n# Current Time\nnow\n</environment_details>"}
+                ]},
+                {"role": "assistant", "content": [{"type": "text", "text": "It only has an empty main."}], "ts": 4_000_i64}
+            ]),
+            None,
+        );
+        let parser = ClineParser::with_base_dir(tmp.path().to_path_buf());
+
+        let events = parser.read_events("t1", "seg-1").expect("events");
+        assert_eq!(events, parser.read_events("t1", "seg-1").expect("events"));
+        let turns = event_turns(&events);
+        assert_eq!(turn_ids(&turns), ["record-0"]);
+        assert_eq!(kinds(&turns[0]), ["user", "text", "tool", "text"]);
+        let call = turns[0].items[2];
+        assert_eq!(call.id.as_str(), "seg-1:cline:t1:m:record-1:1");
+        assert_eq!(call.status, ItemStatus::Completed);
+        match &call.body {
+            ItemBody::ToolCall(tool) => assert_eq!(tool.output.as_deref(), Some("fn main() {}")),
+            other => panic!("expected a tool call, got {other:?}"),
+        }
+
+        let detail = parser.get_conversation("t1").expect("detail");
+        let roles: Vec<String> = detail
+            .turns
+            .iter()
+            .map(|turn| format!("{:?}", turn.role))
+            .collect();
+        assert_eq!(roles, ["User", "Assistant", "Assistant"]);
+        assert!(detail
+            .turns
+            .iter()
+            .flat_map(|turn| &turn.blocks)
+            .all(|block| !matches!(block, ContentBlock::ToolResult { .. })));
     }
 }

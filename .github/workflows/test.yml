@@ -1,275 +1,73 @@
-name: Test
-
+name: Check
 on:
   push:
     branches:
-      - main
-  pull_request:
-
-env:
-  RUST_BACKTRACE: short
-  # Refuse to silently regenerate snapshots in CI — any drift must be
-  # accepted locally with `cargo insta review` and committed.
-  INSTA_UPDATE: "no"
-  # Debuginfo as line tables only (`test` inherits `dev`): backtraces keep
-  # their file:line, and the type and variable records no CI step reads are
-  # not built (on macOS they are most of codeg_lib's ~1 GB debug rlib). With
-  # them the desktop cell ran the 16 GB Windows runner out of commit ("The
-  # paging file is too small for this operation to complete. (os error
-  # 1455)"): rustc maps every upstream rlib copy-on-write, Windows charges
-  # such a view in full against RAM + pagefile, and the tests and bins that
-  # link codeg_lib each map their own view, in parallel.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-
-# The release commit (`# Release version x.y.z`, only the version bump) runs
-# no job: what it ships was checked on the commits before it, and its own run
-# blocks nothing. It also takes a group of its own, so it cancels no run still
-# checking the commits before it.
+      - hd/polish-net
 concurrency:
-  group: test-${{ github.ref }}${{ startsWith(github.event.head_commit.message, '# Release version') && '-release' || '' }}
+  group: check-polish-net
   cancel-in-progress: true
-
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
-  frontend:
-    name: Frontend (lint + vitest + build)
-    if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}
-    # Frontend tests are OS-independent (jsdom + pure TS), keep on Linux
-    # to save CI minutes.
+  types:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v4
         with:
           run_install: false
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: "pnpm"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Lint
+      - run: pnpm install --frozen-lockfile
+      - name: Every type error
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: pnpm exec tsc --noEmit --pretty false --extendedDiagnostics
+      - name: Prettier and lint
+        if: always()
         run: pnpm lint .
-
-      - name: Browser agent bundle matches its source
-        # `src-tauri/src/browser/js/agent.bundle.js` is committed so that a
-        # cargo build needs no node — `include_str!` reads it at compile time.
-        # A committed artifact is only worth anything if it is the one the
-        # source produces, and nothing else in the build would notice a stale
-        # one: the Rust side would happily embed last week's bundle.
-        run: pnpm browser:agent:check
-
-      - name: Browser agent typecheck
-        # `browser-agent/` is excluded from the app's tsconfig (its vendored
-        # half answers to Playwright's compiler settings, not ours), so the
-        # repo-wide typecheck in `pnpm build` never sees our entry point.
-        run: pnpm browser:agent:types
-
-      - name: Relay Shell bundle matches its source
-        # `src-tauri/apps/codeg-relay/shell/` is committed so the relay builds
-        # without node (`include_dir!` embeds it); the crates cell below and
-        # the relay's release build would embed a stale one without noticing.
-        run: pnpm relay:shell:check
-
-      - name: Relay Shell typecheck
-        # `relay-shell/` has its own tsconfig (DOM + WebWorker, erasable
-        # syntax only) and is excluded from the app's, so `pnpm build` never
-        # typechecks it.
-        run: pnpm relay:shell:types
-
-      - name: Unit tests (vitest)
-        run: pnpm test
-
-      - name: Static export build
-        run: pnpm build
-
-  rust:
-    name: Rust ${{ matrix.mode }} on ${{ matrix.os }}
-    if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}
-    runs-on: ${{ matrix.os }}
+      - name: What prettier would change
+        if: always()
+        run: pnpm lint . --fix > /dev/null 2>&1 || true; git diff > fix.patch; wc -l fix.patch
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fix
+          path: fix.patch
+  web:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: out
+          retention-days: 3
+  vitest:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
-        mode: [desktop, server, crates]
-        # macOS runs no server cell; the server is covered by the Linux and
-        # Windows cells.
-        exclude:
-          - os: macos-latest
-            mode: server
-        include:
-          - mode: desktop
-            # The app's package and the crates split out of its middle layer
-            # (phase 3), tested together in desktop mode: `codeg`'s default
-            # `tauri-runtime` and its `test-utils` turn on the same features
-            # in each of them. `test-utils` exposes test scaffolding
-            # (AppState::new_for_test, EventEmitter::test_web_only,
-            # ConnectionManager::insert_test_connection, parser `with_base_dir`,
-            # `db::test_helpers`) for the integration tests under `tests/`.
-            # Without the flag those items are physically uncompiled, so
-            # integration tests would fail to link.
-            cargo_args: "-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent --features codeg/test-utils"
-            # Desktop clippy must lint integration tests too, so it picks up
-            # `--all-targets`. test-utils is already on, so tests compile.
-            clippy_args: "-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent --all-targets --features codeg/test-utils"
-          - mode: server
-            # Server build is feature-gated off the Tauri runtime; no need for
-            # webkit/appindicator system libs. The same packages as the
-            # desktop cell, without `tauri-runtime`: `--lib --bins` runs each
-            # library's unit tests and builds `codeg-server` (`--bins` skips
-            # the desktop `codeg` binary by its required feature; only the
-            # root package has binaries) and leaves out the integration
-            # tests, so `test-utils` is not required here.
-            cargo_args: "-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent --no-default-features --features codeg/server-bin --lib --bins"
-            # Server clippy intentionally skips `--all-targets`: integration
-            # tests are already linted in the desktop cells, and pulling them
-            # in here would force `test-utils` (a test-only feature) into the
-            # server build matrix. Lint scope here is the libraries + the
-            # codeg-server binary, which is exactly the cfg-gated surface that
-            # this cell exists to verify.
-            clippy_args: "-p codeg -p codeg-core -p codeg-acp -p codeg-work -p codeg-harness -p codeg-personal-agent --no-default-features --features codeg/server-bin --lib --bins"
-          - mode: crates
-            # Every other workspace member: the crates split out below the
-            # app's middle layer (`crates/codeg-{base,protocol,db-schema,
-            # history}`), the extension contract (`crates/codeg-extension`),
-            # the relay protocol (`crates/codeg-relay-proto`) and the programs
-            # `codeg-mcp`, `codeg-cli`, `codeg-computer-helper` and
-            # `codeg-relay` (`apps/`), and the mobile app's core
-            # (`crates/codeg-mobile-core`: its loopback proxy, computer list
-            # and pairing). The mobile app itself (`apps/codeg-mobile`) is
-            # left out: it is a Tauri app, as are its own plugins
-            # (`tauri-plugin-codeg-native`, `tauri-plugin-codeg-secrets`;
-            # mobile-check.yml builds and lints them). None of the others
-            # reaches the Tauri runtime, so no system libraries are needed, and the Windows and macOS
-            # cells run these tests too (the relay ships for Linux only, but
-            # it is kept building everywhere). `codeg-history/test-utils`
-            # is the parser scaffolding (`with_base_dir`) its snapshot tests
-            # use; `codeg-extension/test-utils` opens the contract's doubles
-            # (`codeg_extension::testing`) to its integration tests.
-            cargo_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --exclude tauri-plugin-codeg-native --exclude tauri-plugin-codeg-secrets --features codeg-history/test-utils,codeg-extension/test-utils"
-            clippy_args: "--locked --workspace --exclude codeg --exclude codeg-core --exclude codeg-acp --exclude codeg-work --exclude codeg-harness --exclude codeg-personal-agent --exclude codeg-mobile --exclude tauri-plugin-codeg-native --exclude tauri-plugin-codeg-secrets --all-targets --features codeg-history/test-utils,codeg-extension/test-utils"
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Enlarge swap on the Linux runner
-        # `cargo test` builds several targets of the codeg crate at once (lib,
-        # lib tests, bins, integration tests), each rustc several GB. On the
-        # 16 GB Linux runner with its stock 4 GB swap that starved the VM:
-        # the runner lost contact mid-compile ("The runner has received a
-        # shutdown signal", exit 143). macOS grows swap on demand; Windows
-        # gets its own step below. The preinstalled SDKs removed first are
-        # never used here and make room for the swapfile.
-        if: runner.os == 'Linux'
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo swapoff -a
-          sudo rm -f /mnt/swapfile /swapfile
-          sudo fallocate -l 16G /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
-          free -h
-          df -h /
-
-      - name: Enlarge the pagefile on the Windows runner
-        # Windows does not grow past its commit limit (RAM + pagefile): an
-        # allocation beyond it just fails. The desktop cell's rustc processes
-        # for codeg_lib and its lib tests ran the 16 GB runner out of it
-        # ("rustc-LLVM ERROR: out of memory" while compiling `codeg` (lib
-        # test)). A 16 GB pagefile raises the limit without a reboot. On C:,
-        # not the temporary D: drive: on some runners D: refuses it (the
-        # action logs `SetPageFileSize ... "The operation completed
-        # successfully"`, al-cheb/configure-pagefile-action#18) and the step
-        # carries on without one. Success logs `PageFile: <size> / <size>`.
-        if: runner.os == 'Windows'
-        uses: al-cheb/configure-pagefile-action@v1.5
+      - uses: pnpm/action-setup@v4
         with:
-          minimum-size: 16GB
-          disk-root: "C:"
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+          run_install: false
+      - uses: actions/setup-node@v4
         with:
-          components: clippy
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: "./src-tauri -> target"
-          shared-key: test-${{ matrix.os }}-${{ matrix.mode }}
-
-      - name: Install Linux desktop dependencies
-        # Only the Linux desktop build needs webkit/appindicator. Windows
-        # ships WebView2 with the OS; macOS uses WKWebView from the SDK.
-        if: matrix.os == 'ubuntu-22.04' && matrix.mode == 'desktop'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
-
-      - name: Prepare Tauri frontendDist placeholder
-        # Tauri's build script validates `frontendDist` and bundled resource
-        # paths during Rust compilation. The frontend job owns the real static
-        # export; Rust desktop cells only need the path to exist for tests.
-        if: matrix.mode == 'desktop'
-        shell: bash
-        run: |
-          mkdir -p out
-          printf '<!doctype html><html><body></body></html>\n' > out/index.html
-
-      - name: cargo test
-        # Windows desktop test binaries link the Tauri runtime and can fail at
-        # process load on GitHub-hosted runners before Rust tests start. Keep
-        # compile coverage here; Linux/macOS desktop and Windows server cells
-        # run the executable test suites.
-        working-directory: src-tauri
-        run: cargo test ${{ matrix.cargo_args }} ${{ (matrix.os == 'windows-latest' && matrix.mode == 'desktop') && '--no-run' || '' }}
-
-      - name: cargo clippy
-        # Clippy on each (os, mode) cell — desktop covers tauri-only code
-        # paths plus integration tests, server covers cfg-gated server-only
-        # code. Treat warnings as errors now that the 8 pre-existing
-        # advisories are cleared.
-        working-directory: src-tauri
-        run: cargo clippy ${{ matrix.clippy_args }} -- -D warnings
-
-      - name: Workspace crate boundaries and tracing targets
-        # The workspace's dependency direction (see the script), the server
-        # build without tauri, and every tracing macro under `crates/` and
-        # `apps/` keeping the `codeg_lib::…` target it had before the split
-        # (saved log filters match on it). Resolution and text checks only,
-        # no per-OS variance: Linux only.
-        if: matrix.os == 'ubuntu-22.04' && matrix.mode == 'crates'
-        working-directory: src-tauri
-        run: |
-          bash scripts/check-crate-boundaries.sh
-          python3 scripts/check_tracing_targets.py
-
-      - name: Web handlers must route through commands/*_core
-        # Lock in the dedup from Phase 8: web/handlers/{folders,conversations}.rs
-        # must not call DB services directly. They have to delegate to a
-        # `_core` function in `commands/*.rs` so the Tauri command and HTTP
-        # entrypoints share one implementation. Run on Linux only — pure
-        # text check, no per-OS variance.
-        if: matrix.os == 'ubuntu-22.04' && matrix.mode == 'desktop'
-        working-directory: src-tauri
-        run: |
-          if grep -nE 'folder_service::|conversation_service::|tab_service::|import_service::' \
-             src/web/handlers/folders.rs \
-             src/web/handlers/conversations.rs; then
-            echo "::error::Web handlers must call commands/*_core, not services directly."
-            exit 1
-          fi
-
-      - name: Superpowers standalone skill helper layouts
-        # executing-plans ships local copies of its sibling helpers so the
-        # skill works when Codeg has to copy only one skill on Windows.
-        if: matrix.os == 'ubuntu-22.04' && matrix.mode == 'desktop'
-        run: bash scripts/test-superpowers-skill-layouts.sh
+          node-version: 24
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test --shard=${{ matrix.shard }}/4

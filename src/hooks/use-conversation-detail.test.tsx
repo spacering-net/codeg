@@ -1,6 +1,13 @@
 import { act, cleanup, renderHook } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { LiveMessage } from "@/contexts/acp-connections-context"
+import {
+  applyFixtureEvents,
+  fixtureTranscript,
+  replyItem,
+  runtimeSession,
+  seedRuntimeSessions,
+  userItem,
+} from "@/components/message/__fixtures__/runtime-session"
 import type { DbConversationDetail, MessageTurn } from "@/lib/types"
 import {
   type ConversationRuntimeSession,
@@ -17,7 +24,13 @@ import {
 // below assert on the call itself, so the transport is stubbed out.
 vi.mock("@/lib/api", () => ({
   getFolderConversation: vi.fn(),
-  getFolderConversationTurns: vi.fn(),
+  acpGetPromptOriginal: vi.fn(),
+}))
+// The transcript a fetch also asks for: never answers, so only the row fetch
+// above is counted and settles.
+vi.mock("@/lib/api/history-transcript", () => ({
+  getConversationTranscript: vi.fn(() => new Promise(() => {})),
+  getConversationTranscriptPage: vi.fn(() => new Promise(() => {})),
 }))
 
 const { getFolderConversation } = await import("@/lib/api")
@@ -29,53 +42,11 @@ function seedSession(
   detail: DbConversationDetail | null,
   overrides: Partial<ConversationRuntimeSession> = {}
 ) {
-  useConversationRuntimeStore.setState({
-    byConversationId: new Map([
-      [
-        CID,
-        {
-          conversationId: CID,
-          externalId: null,
-          dbConversationId: null,
-          detail,
-          detailLoading: false,
-          detailError: null,
-          acpLoadError: null,
-          localTurns: [],
-          backgroundTurns: [],
-          pendingBackgroundSettlements: [],
-          pendingCancelledTurnReports: null,
-          optimisticTurns: [],
-          liveMessage: null,
-          syncState: "idle",
-          activeTurnToken: null,
-          lastTurnOwned: false,
-          liveOwnsActiveTurn: false,
-          delegationKickoffText: null,
-          sessionStats: null,
-          historyAssistantBaseline: null,
-          batchBoundaryIndex: null,
-          batchBoundaryPrefixHash: null,
-          loadingOlderTurns: false,
-          olderTurnsPrependEpoch: 0,
-          pendingOutOfTurnContent: false,
-          pendingCleanup: false,
-          ...overrides,
-        },
-      ],
-    ]),
-  })
+  seedRuntimeSessions(runtimeSession(CID, { detail, ...overrides }))
 }
 
 const makeDetail = (): DbConversationDetail =>
   ({ summary: {}, turns: [] }) as unknown as DbConversationDetail
-
-const liveMsg = (id: string): LiveMessage => ({
-  id,
-  role: "assistant",
-  content: [],
-  startedAt: 0,
-})
 
 const turn = (role: "user" | "assistant"): MessageTurn =>
   ({
@@ -87,9 +58,9 @@ const turn = (role: "user" | "assistant"): MessageTurn =>
 
 // `useConversationDetail` is one of the two runtime-store subscriptions the
 // keep-alive conversation panel (`ConversationTabView`) makes for its own
-// session. The live-message sink replaces the session object on every streaming
-// batch (~60/s via SET_LIVE_MESSAGE), so a whole-session subscription here would
-// re-render the panel on every token. The hook now subscribes to a narrow
+// session. Every streamed event batch replaces the session object (its
+// transcript moves on), so a whole-session subscription here would re-render
+// the panel on every token. The hook now subscribes to a narrow
 // `useShallow` slice — these tests exercise the REAL render path (not just the
 // store invariant) to prove it is decoupled from streaming yet still reacts to a
 // genuine detail change. `enabled: false` isolates the subscription from the
@@ -100,7 +71,12 @@ describe("useConversationDetail streaming decoupling", () => {
   afterEach(() => act(() => resetConversationRuntimeStore()))
 
   it("does NOT re-render when a streaming batch replaces the session object", () => {
-    seedSession(makeDetail())
+    seedSession(makeDetail(), {
+      transcript: fixtureTranscript(
+        [{ turn_id: "t1", attempt: 1 }],
+        [userItem("u1", "t1", "Go"), replyItem("a1", "t1", "Wor")]
+      ),
+    })
     let renders = 0
     const { result } = renderHook(() => {
       renders++
@@ -109,14 +85,21 @@ describe("useConversationDetail streaming decoupling", () => {
     const mounted = renders
     const first = result.current
 
+    const before = useConversationRuntimeStore
+      .getState()
+      .byConversationId.get(CID)
     act(() => {
-      useConversationRuntimeStore
-        .getState()
-        .actions.setLiveMessage(CID, liveMsg("m1"), true)
+      applyFixtureEvents(CID, {
+        type: "item.upsert",
+        item: replyItem("a1", "t1", "Working on it"),
+      })
     })
 
-    // A streaming batch replaced the session object but touched only
-    // liveMessage; none of the sliced detail fields changed → no re-render.
+    // A streaming batch replaced the session object but touched only its
+    // transcript; none of the sliced detail fields changed → no re-render.
+    expect(
+      useConversationRuntimeStore.getState().byConversationId.get(CID)
+    ).not.toBe(before)
     expect(renders).toBe(mounted)
     expect(result.current).toBe(first)
   })
@@ -184,7 +167,11 @@ describe("useConversationDetail visibility gating", () => {
     })
 
     expect(mockGet).toHaveBeenCalledTimes(1)
-    expect(mockGet).toHaveBeenCalledWith(CID, { tailTurns: TAIL_TURNS_DEFAULT })
+    expect(mockGet).toHaveBeenCalledWith(
+      CID,
+      { tailTurns: TAIL_TURNS_DEFAULT, withoutReplies: true },
+      expect.objectContaining({ untilAnswered: true })
+    )
   })
 
   // A hidden tab is not session-less: the panel's mount effects (the runtime
@@ -229,24 +216,17 @@ describe("useConversationDetail visibility gating", () => {
   })
 
   // The pending-fetch half of `loading` must follow `fetchDetail`'s own skip
-  // rule exactly: a session an ongoing turn holds is never fetched, so
+  // rule exactly: a session an optimistic prompt holds is never fetched, so
   // reporting it as loading would hold the panel's connect gate shut forever.
-  it.each<[string, Partial<ConversationRuntimeSession>]>([
-    ["a live stream", { liveMessage: liveMsg("m1") }],
-    ["an optimistic prompt", { optimisticTurns: [turn("user")] }],
-    ["promoted local turns", { localTurns: [turn("assistant")] }],
-  ])(
-    "does not report a fetch it will not make as loading (%s)",
-    (_holder, holds) => {
-      act(() => seedSession(null, holds))
+  it("does not report a fetch it will not make as loading", () => {
+    act(() => seedSession(null, { optimisticTurns: [turn("user")] }))
 
-      const { result } = renderHook(() => useConversationDetail(CID))
+    const { result } = renderHook(() => useConversationDetail(CID))
 
-      expect(result.current.loading).toBe(false)
-      expect(result.current.detail).toBeNull()
-      expect(mockGet).not.toHaveBeenCalled()
-    }
-  )
+    expect(result.current.loading).toBe(false)
+    expect(result.current.detail).toBeNull()
+    expect(mockGet).not.toHaveBeenCalled()
+  })
 })
 
 // A failed fetch leaves no detail and nothing in flight — exactly what the

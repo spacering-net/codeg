@@ -1,9 +1,9 @@
 import type { FlatFileEntry } from "@/hooks/use-file-tree"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { buildFileUri } from "@/lib/reference-link"
+import type { MentionedConversation } from "@/lib/session-attachment-events"
 import {
   type AcpAgentInfo,
-  type DbConversationSummary,
   type GitLogEntry,
   type RosterEntry,
 } from "@/lib/types"
@@ -120,7 +120,7 @@ export function assistantToSuggestion(
  * badge shows a neutral conversation glyph, not the agent icon.
  */
 export function sessionToSuggestion(
-  conversation: DbConversationSummary
+  conversation: MentionedConversation
 ): SuggestionItem {
   // Fold any inline reference badges in the title (`[name](file://…)`, …) down
   // to their bracket text, so the panel row and the inserted session badge read

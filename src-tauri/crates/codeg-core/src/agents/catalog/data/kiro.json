@@ -1,0 +1,42 @@
+{
+  "kind": "kiro",
+  "protocol": "acp",
+  "command": "kiro-cli",
+  "install": [
+    {
+      "type": "vendor",
+      "url": "https://kiro.dev/docs/getting-started/installation/"
+    }
+  ],
+  "update_command": "kiro-cli update --non-interactive",
+  "home_vars": [["KIRO_HOME"]],
+  "account_modes": ["separate_folder"],
+  "sign_in": ["terminal"],
+  "login": { "args": ["login"] },
+  "own_key": { "env": "KIRO_API_KEY" },
+  "static_caps": {
+    "fork": "tip",
+    "rewind": "none",
+    "compact": true,
+    "steering": "inject",
+    "steering_accepts_attachments": true,
+    "goal": true,
+    "async_tasks": true,
+    "prompt": { "image": true, "audio": true, "embedded_context": true },
+    "mcp_delivery": "wire",
+    "reads_own_mcp_config": true,
+    "own_titles": true,
+    "approval_enforcement": "agent",
+    "reports_rate_limits": true,
+    "context_usage": "report",
+    "resumes_after_background_work": false,
+    "out_of_turn_activity": false
+  },
+  "settings_sections": [
+    "sources",
+    "defaults",
+    "instructions",
+    "mcp",
+    "advanced"
+  ]
+}

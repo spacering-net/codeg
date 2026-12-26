@@ -2,21 +2,18 @@
 
 import { useMemo, type ReactNode } from "react"
 import {
-  selectTimelineTurns,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
   type ConversationRuntimeContextValue,
 } from "@/stores/conversation-runtime-store"
 
-// Re-export the store surface + pure builder + types so existing importers
-// (and the test) keep resolving through this module unchanged.
+// Re-export the store surface + types so existing importers keep resolving
+// through this module unchanged.
 export {
-  buildStreamingTurnsFromLiveMessage,
   getConversationIdByExternalIdFromStore,
   getRuntimeSession,
-  getTimelineTurns,
   resetConversationRuntimeStore,
-  selectTimelineTurns,
+  selectTimelineView,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
@@ -24,9 +21,8 @@ export type {
   ConversationRuntimeContextValue,
   ConversationRuntimeSession,
   ConversationSyncState,
-  ConversationTimelinePhase,
-  ConversationTimelineTurn,
   RuntimeActions,
+  TimelineTurnView,
 } from "@/stores/conversation-runtime-store"
 
 /**
@@ -63,11 +59,6 @@ export function useConversationRuntime(): ConversationRuntimeContextValue {
         byConversationId.get(conversationId) ?? null,
       getConversationIdByExternalId: (externalId: string) =>
         conversationIdByExternalId.get(externalId) ?? null,
-      getTimelineTurns: (conversationId: number) =>
-        selectTimelineTurns(
-          { byConversationId, conversationIdByExternalId },
-          conversationId
-        ),
       ...actions,
     }),
     [byConversationId, conversationIdByExternalId, actions]

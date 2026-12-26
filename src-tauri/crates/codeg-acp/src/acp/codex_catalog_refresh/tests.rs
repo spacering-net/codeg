@@ -6,20 +6,40 @@ use crate::acp::codex_catalog_commit::tests::{
 use crate::acp::codex_catalog_commit::{CatalogMeta, AUTH_REL, CONFIG_REL, META_REL};
 use crate::acp::codex_runtime::test_hooks;
 use crate::acp::codex_runtime::JudgeError;
+use crate::acp::codex_source_catalog::tests::provider_source;
+use crate::db::test_helpers::fresh_in_memory_db;
+use crate::web::event_bridge::WebEventBroadcaster;
 use serde_json::Value;
 
 const CUSTOMS: &str = r#"{"customs":[{"slug":"gw/x","base":"gpt-5.6-sol"}],"default":"gw/x"}"#;
 
-fn runtime(version: &str, js: &str) -> CodexRuntime {
-    test_hooks::runtime_of(version, js)
+fn runtime(version: &str, program: &str) -> CodexRuntime {
+    test_hooks::runtime_of(version, program)
 }
 
 fn upgraded() -> CodexRuntime {
-    runtime("0.161.0", "/fake/b/codex.js")
+    runtime("0.161.0", "/fake/b/codex")
 }
 
 fn hours(h: i64) -> chrono::Duration {
     chrono::Duration::hours(h)
+}
+
+/// [`assess`] of what is published in `env`'s home.
+fn due_at(
+    env: &Env,
+    runtime: &CodexRuntime,
+    now: DateTime<Utc>,
+    ttl: Option<chrono::Duration>,
+) -> Assessment {
+    let published = env.published();
+    assess(&published, &published.ask(), runtime, now, ttl)
+}
+
+/// One look of the scheduler at `env`'s home.
+async fn look(env: &Env, backoff: &mut Backoff) -> DateTime<Utc> {
+    let list = List::Own(env.home());
+    run_due(&list, &EventEmitter::Noop, &env.cache, backoff).await
 }
 
 fn write_meta(env: &Env, f: impl FnOnce(&mut CatalogMeta)) {
@@ -95,29 +115,29 @@ async fn a_custom_catalog_is_rechecked_only_when_the_codex_changes() {
         .await
         .unwrap();
     let now = Utc::now();
-    let current = runtime("0.160.1", "/fake/a/codex.js");
+    let current = runtime("0.160.1", "/fake/a/codex");
     assert_eq!(
-        assess(&env.published(), &current, now, Some(hours(24))),
+        due_at(&env, &current, now, Some(hours(24))),
         Assessment::default()
     );
     assert_eq!(
-        assess(&env.published(), &upgraded(), now, Some(hours(24))).action,
+        due_at(&env, &upgraded(), now, Some(hours(24))).action,
         Some(Action::Recheck)
     );
     // A runtime that could not be read asks for nothing.
     let mut unknown = upgraded();
     unknown.confirmed = false;
-    assert_eq!(assess(&env.published(), &unknown, now, None).action, None);
+    assert_eq!(due_at(&env, &unknown, now, None).action, None);
     // The file it references is gone.
     std::fs::remove_file(env.home().join(catalog::CATALOG_REL)).unwrap();
     assert_eq!(
-        assess(&env.published(), &current, now, None).action,
+        due_at(&env, &current, now, None).action,
         Some(Action::Recheck)
     );
     // codeg's reference removed by hand: no longer codeg's to refresh.
     env.write(CONFIG_REL, "model = \"m\"\n");
     assert_eq!(
-        assess(&env.published(), &upgraded(), now, None),
+        due_at(&env, &upgraded(), now, None),
         Assessment::default()
     );
 }
@@ -131,21 +151,21 @@ async fn a_provider_list_is_fetched_again_when_old_moved_or_a_stand_in() {
     save_panel(&env, Some(NATIVE_INTENT), FetchPolicy::IfNeeded)
         .await
         .unwrap();
-    let current = runtime("0.160.1", "/fake/a/codex.js");
+    let current = runtime("0.160.1", "/fake/a/codex");
     let checked = env.meta().checked_at.unwrap();
     let ttl = Some(hours(24));
 
-    let fresh = assess(&env.published(), &current, checked + hours(1), ttl);
+    let fresh = due_at(&env, &current, checked + hours(1), ttl);
     assert_eq!(fresh.action, None);
     assert!(fresh.provider_source);
     assert_eq!(fresh.expires_at, Some(checked + hours(24)));
-    let due = |at: DateTime<Utc>, ttl| assess(&env.published(), &current, at, ttl).action;
+    let due = |at: DateTime<Utc>, ttl| due_at(&env, &current, at, ttl).action;
     assert_eq!(due(checked + hours(25), ttl), Some(Action::Fetch));
     // The age trigger off: an old list stays.
     assert_eq!(due(checked + hours(24 * 400), None), None);
     // Another codex: the provider answers per `client_version`.
     assert_eq!(
-        assess(&env.published(), &upgraded(), checked, ttl).action,
+        due_at(&env, &upgraded(), checked, ttl).action,
         Some(Action::Fetch)
     );
     // A stand-in, or a list from another request.
@@ -172,7 +192,7 @@ async fn a_provider_list_is_fetched_again_when_old_moved_or_a_stand_in() {
     // Nothing runs on its own without a key, under a provider codeg does not
     // configure, or while two codex versions disagree.
     env.write(AUTH_REL, "{}");
-    let paused = |env: &Env| assess(&env.published(), &current, checked, ttl).paused;
+    let paused = |env: &Env| due_at(env, &current, checked, ttl).paused;
     assert_eq!(paused(&env), Some("missing_api_key"));
     env.write(AUTH_REL, AUTH);
     env.write(
@@ -212,7 +232,7 @@ async fn an_upgrade_rebuilds_a_custom_catalog_against_the_new_officials() {
 
     hooks::set_officials(Some(officials_plus("gpt-test-unshipped")));
     test_hooks::set_runtime(Some(upgraded()));
-    let report = refresh_published(&env.home(), Origin::Install, FetchPolicy::Force, &env.cache)
+    let report = refresh_published(&env.home(), Origin::Background, FetchPolicy::Force, &env.cache)
         .await
         .unwrap();
     assert!(matches!(report.outcome, RefreshOutcome::Published(_)));
@@ -226,7 +246,7 @@ async fn an_upgrade_rebuilds_a_custom_catalog_against_the_new_officials() {
     assert_eq!(meta.validated_versions(), ["0.161.0"]);
 
     // Done once: the same codex finds nothing to do.
-    let again = refresh_published(&env.home(), Origin::Install, FetchPolicy::Force, &env.cache)
+    let again = refresh_published(&env.home(), Origin::Background, FetchPolicy::Force, &env.cache)
         .await
         .unwrap();
     assert_eq!(again.outcome, RefreshOutcome::Unchanged);
@@ -239,7 +259,7 @@ async fn an_upgrade_rebuilds_a_custom_catalog_against_the_new_officials() {
 async fn a_refresh_leaves_what_codeg_cannot_regenerate_alone() {
     let env = Env::new();
     let home = env.home();
-    let refresh = || refresh_published(&home, Origin::Install, FetchPolicy::Force, &env.cache);
+    let refresh = || refresh_published(&home, Origin::Background, FetchPolicy::Force, &env.cache);
     assert_eq!(
         refresh().await.unwrap().outcome,
         RefreshOutcome::Skipped("no_intent")
@@ -293,7 +313,7 @@ async fn an_upgrade_that_makes_the_takeover_moot_releases_it() {
 
     hooks::set_officials(Some(catalog::bundled_snapshot_models()));
     test_hooks::set_runtime(Some(upgraded()));
-    let report = refresh_published(&env.home(), Origin::Install, FetchPolicy::Force, &env.cache)
+    let report = refresh_published(&env.home(), Origin::Background, FetchPolicy::Force, &env.cache)
         .await
         .unwrap();
     assert!(matches!(report.outcome, RefreshOutcome::Published(_)));
@@ -341,6 +361,44 @@ async fn a_refresh_never_changes_the_intent_or_the_provider() {
     );
     assert_eq!(env.read(catalog::SOURCE_REL).unwrap(), NATIVE_INTENT);
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// The list address of the settings is not for the key of a provider that is
+/// somewhere else by now, whoever wrote that into config.toml: its list is
+/// asked for at its own address. A new key at the same one changes nothing.
+#[tokio::test]
+async fn a_provider_that_moved_is_not_asked_for_at_the_list_address_it_had() {
+    let env = Env::new();
+    let answers = vec![(200, native_body(&["a1"])), (200, native_body(&["a2"]))];
+    let (lists, lists_hits) = serve(answers).await;
+    let (moved, moved_hits) = serve(vec![(200, native_body(&["b1"]))]).await;
+    let list_url = format!("{lists}/models");
+    let source = serde_json::json!({ "url": list_url, "format": "native" });
+    let intent = serde_json::json!({ "customs": [], "catalog": source }).to_string();
+    env.write(CONFIG_REL, &panel_toml("https://old.test/v1"));
+    env.write(AUTH_REL, AUTH);
+    save_panel(&env, Some(&intent), FetchPolicy::IfNeeded)
+        .await
+        .unwrap();
+    assert_eq!(env.catalog_slugs(), ["a1"]);
+    let home = env.home();
+    let refresh = || refresh_published(&home, Origin::Background, FetchPolicy::Force, &env.cache);
+
+    env.write(AUTH_REL, r#"{"OPENAI_API_KEY":"sk-new"}"#);
+    refresh().await.unwrap();
+    assert_eq!(env.catalog_slugs(), ["a2"]);
+    assert_eq!(env.read(catalog::SOURCE_REL).unwrap(), intent);
+
+    let config = env.read(CONFIG_REL).unwrap();
+    env.write(CONFIG_REL, &config.replace("https://old.test/v1", &moved));
+    // Twice: the address is gone for good.
+    for _ in 0..2 {
+        refresh().await.unwrap();
+        assert_eq!(env.catalog_slugs(), ["b1"]);
+        assert!(!env.read(catalog::SOURCE_REL).unwrap().contains(&list_url));
+    }
+    let hits = |of: &std::sync::atomic::AtomicUsize| of.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!((hits(&lists_hits), hits(&moved_hits)), (2, 1));
 }
 
 #[tokio::test]
@@ -481,7 +539,7 @@ async fn a_home_nobody_used_is_never_created() {
 // ─── The scheduler ──────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn the_scheduler_backs_off_after_a_failure_and_a_forced_run_clears_it() {
+async fn the_scheduler_backs_off_after_a_failure_until_codex_changes() {
     let env = Env::new();
     let (base, hits) = serve(vec![
         (200, native_body(&["r1", "r2"])),
@@ -498,7 +556,7 @@ async fn the_scheduler_backs_off_after_a_failure_and_a_forced_run_clears_it() {
     let served = || hits.load(std::sync::atomic::Ordering::SeqCst);
 
     let mut backoff = Backoff::default();
-    let next = run_due(&env.home(), &env.cache, false, &mut backoff).await;
+    let next = look(&env, &mut backoff).await;
     assert_eq!(served(), 2);
     assert_eq!(backoff.failures, 1);
     let wait = next - Utc::now();
@@ -506,24 +564,93 @@ async fn the_scheduler_backs_off_after_a_failure_and_a_forced_run_clears_it() {
         wait > chrono::Duration::minutes(4) && wait <= chrono::Duration::minutes(5),
         "{wait:?}"
     );
-    let failing = status();
+    let failing = status(&own_list());
     assert_eq!(failing.last_error.unwrap().code, "http_status");
     assert_eq!(failing.consecutive_failures, 1);
     assert!(!failing.in_progress);
 
     // Inside the backoff window nothing is fetched.
-    run_due(&env.home(), &env.cache, false, &mut backoff).await;
+    look(&env, &mut backoff).await;
     assert_eq!(served(), 2);
 
-    // codex-acp changed: fetched at once.
-    run_due(&env.home(), &env.cache, true, &mut backoff).await;
+    // Another codex: earlier failures no longer count.
+    let mut backoffs = Backoffs::from([(own_list(), backoff)]);
+    take_kick(Kick::Due, &mut backoffs);
+    assert_eq!(backoffs[&own_list()].failures, 1);
+    take_kick(Kick::CodexChanged, &mut backoffs);
+    let mut backoff = backoffs.remove(&own_list()).unwrap_or_default();
+    look(&env, &mut backoff).await;
     assert_eq!(served(), 3);
     assert_eq!(backoff.failures, 0);
     assert!(env.catalog_slugs().iter().any(|s| s == "r3"));
-    let ok = status();
+    let ok = status(&own_list());
     assert!(ok.last_error.is_none());
     let expiry = env.meta().checked_at.unwrap() + hours(24);
     assert_eq!(ok.next_refresh_at, Some(expiry));
+}
+
+/// The list of a source is kept current by itself: from its own endpoint, in
+/// its own folder, with its own status and retry times, and the lists of
+/// sources are told.
+#[tokio::test]
+async fn the_scheduler_keeps_the_list_of_a_source_current() {
+    let env = Env::new();
+    let db = fresh_in_memory_db().await;
+    let (base, hits) = serve(vec![(200, native_body(&["r1"])), (500, "down".into())]).await;
+    let id = provider_source(&db, "work", &base, Some("sk-a"), Some(NATIVE_INTENT)).await;
+    let data_dir = env.dir.path().join("data");
+    let list = List::Source {
+        db: &db,
+        data_dir: &data_dir,
+        id: id.clone(),
+    };
+    let broadcaster = Arc::new(WebEventBroadcaster::new());
+    let emitter = EventEmitter::test_web_only(broadcaster.clone());
+    let mut events = broadcaster.subscribe();
+    let mut told = || {
+        let mut channels = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            channels.push(event.channel);
+        }
+        channels
+    };
+    let served = || hits.load(std::sync::atomic::Ordering::SeqCst);
+    let slugs = || {
+        let folder = source_catalog::folder(&data_dir, &id);
+        let published = Published::read_source(&folder).unwrap();
+        assert!(published.publishes_catalog());
+        let list: Value = serde_json::from_slice(&published.catalog.unwrap()).unwrap();
+        let models = list["models"].as_array().unwrap().iter();
+        models
+            .map(|m| m["slug"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+
+    let mut backoff = Backoff::default();
+    run_due(&list, &emitter, &env.cache, &mut backoff).await;
+    assert_eq!(slugs(), ["r1"]);
+    assert_eq!(
+        told(),
+        [
+            CODEX_CATALOG_REFRESHED_EVENT,
+            crate::sources::SOURCES_CHANGED_EVENT
+        ]
+    );
+    run_due(&list, &emitter, &env.cache, &mut backoff).await;
+    assert_eq!(served(), 1, "still current");
+
+    // Past its age, and the endpoint is down: the list stays, the failure is
+    // this source's alone.
+    clock::set(Some(Utc::now() + hours(25)));
+    run_due(&list, &emitter, &env.cache, &mut backoff).await;
+    assert_eq!(served(), 2);
+    assert_eq!(slugs(), ["r1"]);
+    assert!(told().is_empty());
+    assert_eq!(backoff.failures, 1);
+    let error = status(&id).last_error;
+    assert_eq!(error.map(|e| e.code), Some("http_status"));
+    assert_eq!(status(&own_list()), RefreshStatus::default());
+    assert!(!env.home().join(catalog::CATALOG_REL).exists());
 }
 
 // ─── An interrupted save, and launches ──────────────────────────────────
@@ -548,8 +675,9 @@ async fn a_refresh_and_a_launch_leave_an_unresolved_save_alone() {
     // A codex change makes a recheck due; it reports the repair instead.
     test_hooks::set_runtime(Some(upgraded()));
     let mut backoff = Backoff::default();
-    run_due(&env.home(), &env.cache, false, &mut backoff).await;
-    assert_eq!(status().last_error.map(|e| e.code), Some("repair_needed"));
+    look(&env, &mut backoff).await;
+    let error = status(&own_list()).last_error;
+    assert_eq!(error.map(|e| e.code), Some("repair_needed"));
     assert_eq!(backoff.failures, 1);
     let err = prelaunch_check(&env.home(), &env.cache).await.unwrap_err();
     assert_eq!(err.code, "repair_needed");
@@ -574,6 +702,42 @@ fn snapshot(env: &Env) -> std::collections::BTreeMap<String, String> {
             (name, text)
         })
         .collect()
+}
+
+/// A catalog the codex inside codex-acp checked is checked once more by the
+/// codex a launch runs, even of the same version, and the record then names
+/// that one.
+#[tokio::test]
+async fn a_check_made_by_the_adapters_codex_is_made_again() {
+    let env = Env::new();
+    env.write(CONFIG_REL, "");
+    save_panel(&env, Some(CUSTOMS), FetchPolicy::Never)
+        .await
+        .unwrap();
+    let js = "/npm/codex-acp/node_modules/@openai/codex/bin/codex.js";
+    write_meta(&env, |m| {
+        m.validated_by[0].program = js.into();
+        m.conflict = m.validated_by.clone();
+        m.conflict[0].version = "0.159.0".into();
+    });
+    let current = runtime("0.160.1", "/fake/a/codex");
+    assert_eq!(
+        due_at(&env, &current, Utc::now(), None).action,
+        Some(Action::Recheck)
+    );
+
+    let outcome = prelaunch_check(&env.home(), &env.cache).await.unwrap();
+    assert!(
+        matches!(outcome, PrelaunchOutcome::Rechecked(_)),
+        "{outcome:?}"
+    );
+    let meta = env.meta();
+    assert_eq!(meta.validated_versions(), ["0.160.1"]);
+    assert_eq!(meta.validated_by[0].program, "/fake/a/codex");
+    assert_eq!(
+        prelaunch_check(&env.home(), &env.cache).await.unwrap(),
+        PrelaunchOutcome::Fine
+    );
 }
 
 /// A launch stops waiting for a check that is held up (here by another
@@ -645,8 +809,8 @@ async fn launches_that_arrive_together_run_codex_over_the_catalog_once() {
 
 // ─── After an install ───────────────────────────────────────────────────
 
-/// After codeg installs or upgrades codex-acp, what is published is checked
-/// with the new codex and the provider asked again, however fresh its list.
+/// Once another codex is installed, what is published is checked with it and
+/// the provider asked again, however fresh its list.
 #[tokio::test]
 async fn an_install_rechecks_and_asks_the_provider_again_however_fresh() {
     let env = Env::new();
@@ -661,52 +825,16 @@ async fn an_install_rechecks_and_asks_the_provider_again_however_fresh() {
         .await
         .unwrap();
     test_hooks::set_runtime(Some(upgraded()));
-    let report = refresh_after_install(&env.home(), &env.cache)
-        .await
-        .unwrap();
-    assert!(
-        matches!(report.outcome, RefreshOutcome::Published(_)),
-        "{:?}",
-        report.outcome
-    );
+    look(&env, &mut Backoff::default()).await;
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(env.catalog_slugs(), ["r1", "r2"]);
     assert_eq!(env.meta().validated_versions(), ["0.161.0"]);
 }
 
-/// A refresh after an install that fails — the provider down, or a save
-/// waiting for repair — keeps what is published and only reports it; the
-/// install itself is not failed by it (`refresh_codex_catalog_after_install`
-/// returns nothing to fail with).
-#[tokio::test]
-async fn a_refresh_that_fails_after_an_install_keeps_what_is_published() {
-    let env = Env::new();
-    let (base, _) = serve(vec![(200, native_body(&["r1"])), (500, "down".into())]).await;
-    env.write(CONFIG_REL, &panel_toml(&base));
-    env.write(AUTH_REL, AUTH);
-    save_panel(&env, Some(NATIVE_INTENT), FetchPolicy::IfNeeded)
-        .await
-        .unwrap();
-    let before = snapshot(&env);
-    let report = refresh_after_install(&env.home(), &env.cache)
-        .await
-        .unwrap();
-    assert_eq!(report.fetch_error.unwrap().code, "http_status");
-    assert_eq!(snapshot(&env), before);
-
-    let env = Env::new();
-    interrupted_and_edited(&env).await;
-    let err = refresh_after_install(&env.home(), &env.cache)
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, "repair_needed");
-}
-
 // ─── A catalog from an older codeg ──────────────────────────────────────
 
 /// A catalog an older codeg published has no provenance record: the first
-/// launch checks it with the codex about to run and writes one, its binding
-/// unknown until the next save says what it is.
+/// launch checks it with the codex about to run and writes one.
 #[tokio::test]
 async fn a_catalog_from_an_older_codeg_gets_its_provenance_at_the_first_launch() {
     let env = Env::new();
@@ -726,18 +854,12 @@ async fn a_catalog_from_an_older_codeg_gets_its_provenance_at_the_first_launch()
         "{outcome:?}"
     );
     let meta = env.meta();
-    assert_eq!(meta.binding, "unknown");
     assert_eq!(meta.validated_versions(), ["0.160.1"]);
     assert_eq!(env.read(catalog::CATALOG_REL), catalog_before);
     assert_eq!(
         prelaunch_check(&env.home(), &env.cache).await.unwrap(),
         PrelaunchOutcome::Fine
     );
-
-    save_panel(&env, Some(CUSTOMS), FetchPolicy::Never)
-        .await
-        .unwrap();
-    assert_eq!(env.meta().binding, "panel");
 }
 
 // ─── The scheduler, on a stand-in clock ─────────────────────────────────
@@ -769,7 +891,7 @@ async fn the_scheduler_asks_again_exactly_when_due_and_at_each_retry_point() {
     let mut backoff = Backoff::default();
     async fn turn_at(env: &Env, t: DateTime<Utc>, backoff: &mut Backoff) -> DateTime<Utc> {
         crate::acp::provider_models::clock::set(Some(t));
-        run_due(&env.home(), &env.cache, false, backoff).await
+        look(env, backoff).await
     }
 
     let due = t0 + hours(24);
@@ -794,7 +916,7 @@ async fn the_scheduler_asks_again_exactly_when_due_and_at_each_retry_point() {
     // Two hours of backoff now, so the hourly wake comes first.
     assert_eq!(turn_at(&env, third, &mut backoff).await, third + hours(1));
     assert_eq!(served(), 4);
-    let status = status();
+    let status = status(&own_list());
     assert_eq!(status.consecutive_failures, 3);
     assert_eq!(status.next_refresh_at, Some(third + minutes(120)));
     assert_eq!(status.last_error_at, Some(third));

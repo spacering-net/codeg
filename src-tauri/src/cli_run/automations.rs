@@ -134,6 +134,7 @@ fn state_of(run: AutomationRunInfo) -> AutomationRunState {
         automation_id: run.automation_id,
         run_id: run.id,
         status: name_of(&run.status),
+        waits_until: run.waits_until.map(|at| at.to_rfc3339()),
         conversation_id: run.conversation_id,
         link: run.conversation_id.map(wire::session_link),
         task_id,
@@ -164,6 +165,7 @@ mod tests {
             trigger: "manual".into(),
             scheduled_for: None,
             started_at: None,
+            waits_until: None,
             ended_at: None,
             conversation_id: Some(214),
             worktree_folder_id: None,
@@ -184,7 +186,12 @@ mod tests {
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["type"], "automation_run");
         assert_eq!(json["v"], 1);
-        assert!(!state_of(run_info(AutomationRunStatus::Running, None)).is_over());
+        assert!(json.get("waits_until").is_none());
+        let mut waits = run_info(AutomationRunStatus::Running, None);
+        waits.waits_until = Some(chrono::DateTime::UNIX_EPOCH);
+        let state = state_of(waits);
+        assert!(!state.is_over());
+        assert_eq!(state.waits_until.as_deref(), Some("1970-01-01T00:00:00+00:00"));
     }
 
     /// An automation that queues a work task ends with the task queued; the

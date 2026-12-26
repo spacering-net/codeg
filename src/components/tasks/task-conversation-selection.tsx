@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { MessageSquareShare } from "lucide-react"
+import { SourceName, useSourceChoices } from "@/components/agents/source-picker"
 import { Button } from "@/components/ui/button"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { toErrorMessage } from "@/lib/app-error"
@@ -77,6 +78,15 @@ export function TaskConversationSelection({
     }
   }
 
+  // The source it is on, named only where the agent has several.
+  const { options, selected, shown } = useSourceChoices(
+    selection?.agent_type ?? null,
+    selection?.agent_instance ?? selection?.agent_type
+  )
+  const source = shown
+    ? options.find((choice) => choice.id === selected)
+    : undefined
+
   const entries = selection ? Object.entries(selection.config_values) : []
 
   return (
@@ -113,6 +123,13 @@ export function TaskConversationSelection({
           <span className="font-medium">
             {getAgentLabel(selection.agent_type) ?? selection.agent_type}
           </span>
+          {source ? (
+            <SourceName
+              name={source.name}
+              color={source.color}
+              className="text-xs"
+            />
+          ) : null}
           {entries.length === 0 ? (
             <span className="text-xs text-muted-foreground">
               {t("conversationSelectionEmpty")}

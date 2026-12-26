@@ -63,6 +63,19 @@ pub fn failure_category(raw: &str) -> &'static str {
     }
 }
 
+/// The Google API status the raw executor error states (`PERMISSION_DENIED`).
+pub fn api_status(raw: &str) -> Option<String> {
+    api_error_re()
+        .captures(raw)
+        .map(|caps| caps["status"].to_string())
+}
+
+/// The `ErrorInfo` reason the raw executor error carries
+/// (`UNSUPPORTED_LOCATION`, `QUOTA_EXHAUSTED`).
+pub fn error_reason(raw: &str) -> Option<String> {
+    quota_reason(raw)
+}
+
 /// A failure a fresh executor run gets past: Google flaking on one model call,
 /// not refusing the account or the request. codeg asks the still-live session
 /// to continue after one (see `acp::connection::AntigravityRetry`), a bounded

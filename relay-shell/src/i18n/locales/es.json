@@ -38,6 +38,7 @@
   "pair.body": "Tu equipo mostrará este dispositivo con este nombre. Puedes quitarlo desde allí en cualquier momento.",
   "pair.deviceName": "Nombre del dispositivo",
   "pair.submit": "Conectar",
+  "pair.openInApp": "Abrir en la app Codeg",
   "connecting.title": "Conectando",
   "opening.title": "Abriendo Codeg",
   "opening.loaded": "Cargados {size} desde tu ordenador",

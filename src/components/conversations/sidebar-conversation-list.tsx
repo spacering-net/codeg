@@ -42,6 +42,7 @@ import {
   MonitorCloud,
   MoreHorizontal,
   Palette,
+  Plug,
   Rocket,
   Settings,
   SquarePen,
@@ -52,6 +53,11 @@ import {
 } from "lucide-react"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import {
+  useStoppedConversations,
+  waitsUntil,
+} from "@/stores/conversation-stops-store"
+import { useSources } from "@/stores/sources-store"
 import { useTabActions, useTabStore } from "@/contexts/tab-context"
 import { useWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useTerminalContext } from "@/contexts/terminal-context"
@@ -211,6 +217,8 @@ import {
 } from "@/components/ui/alert-dialog"
 import { cn } from "@/lib/utils"
 import { FolderAliasLabel } from "./folder-alias-label"
+import { FolderConnectionsDialog } from "./folder-connections-dialog"
+import { hasSourceChoice } from "./folder-connections"
 import { toErrorMessage } from "@/lib/app-error"
 import {
   ExtensionWorkspaceBadge,
@@ -286,6 +294,7 @@ const FolderHeader = memo(function FolderHeader({
   currentDefaultAgent,
   availableAgents,
   availableAgentsFresh,
+  hasConnections,
   onToggle,
   onRemoveFromWorkspace,
   onNewConversation,
@@ -293,6 +302,7 @@ const FolderHeader = memo(function FolderHeader({
   onManageConversations,
   onManageLinks,
   onManageTags,
+  onManageConnections,
   onChangeColor,
   onSetAlias,
   onSetDefaultAgent,
@@ -346,6 +356,8 @@ const FolderHeader = memo(function FolderHeader({
    * usable since clearing a default doesn't depend on the live list.
    */
   availableAgentsFresh: boolean
+  /** There are connections to choose between, or a limit on them to lift. */
+  hasConnections: boolean
   onToggle: (folderId: number) => void
   onRemoveFromWorkspace: (folderId: number) => void
   onNewConversation: (folderId: number) => void
@@ -355,6 +367,8 @@ const FolderHeader = memo(function FolderHeader({
   /** Open the tag manager on this folder's own tags (its repo's, for a
    *  worktree). */
   onManageTags: (folderId: number) => void
+  /** Open the dialog that limits which connections this folder uses. */
+  onManageConnections: (folderId: number) => void
   onChangeColor: (folderId: number, color: FolderThemeColor) => void
   onSetAlias: (folderId: number, alias: string | null) => void
   onSetDefaultAgent: (folderId: number, agentType: AgentType | null) => void
@@ -800,6 +814,12 @@ const FolderHeader = memo(function FolderHeader({
             <Tags className="h-4 w-4" />
             {tTags("manageTags")}
           </ContextMenuItem>
+          {hasConnections ? (
+            <ContextMenuItem onSelect={() => onManageConnections(folderId)}>
+              <Plug className="h-4 w-4" />
+              {t("folderHeaderMenu.connections")}
+            </ContextMenuItem>
+          ) : null}
           <ContextMenuSub>
             <ContextMenuSubTrigger>
               <Bot className="h-4 w-4" />
@@ -1126,6 +1146,7 @@ export function SidebarConversationList({
   // ONE subscription for the whole list: each card is then handed a plain value
   // and a re-render touches only the rows whose mark actually changed.
   const attention = useConversationAttentionIndex()
+  const stops = useStoppedConversations()
 
   const activeTabId = useTabStore((s) => s.activeTabId)
   const tabs = useTabStore((s) => s.tabs)
@@ -1198,6 +1219,20 @@ export function SidebarConversationList({
 
   const { sortedTypes: availableAgents, fresh: availableAgentsFresh } =
     useSortedAvailableAgents()
+  const { kinds: sourceKinds } = useSources()
+  const sourcesToChoose = hasSourceChoice(sourceKinds)
+  // The folders with a limit on some agent's connections; a worktree has its
+  // repository's.
+  const limitedFolders = useMemo(() => {
+    const own = new Set(
+      allFolders
+        .filter((f) => Object.keys(f.source_limits ?? {}).length > 0)
+        .map((f) => f.id)
+    )
+    return new Set(
+      allFolders.filter((f) => own.has(f.parent_id ?? f.id)).map((f) => f.id)
+    )
+  }, [allFolders])
   const [folderExpanded, setFolderExpanded] = useState<Record<number, boolean>>(
     {}
   )
@@ -1338,6 +1373,9 @@ export function SidebarConversationList({
   } = useRemoteWorkspaceConnections()
   // Folder whose links are being managed (context menu -> Linked folders).
   const [linksFolder, setLinksFolder] = useState<FolderDetail | null>(null)
+  const [connectionsFolderId, setConnectionsFolderId] = useState<number | null>(
+    null
+  )
   // What is being dragged: a folder or a whole group. `null` = no drag. Widened
   // from a bare folder id when groups arrived, since a group reorders as one
   // unit (its members travel with it and never appear on the drag surface).
@@ -3243,6 +3281,7 @@ export function SidebarConversationList({
         currentDefaultAgent={folderEntry?.defaultAgentType ?? null}
         availableAgents={availableAgents}
         availableAgentsFresh={availableAgentsFresh}
+        hasConnections={sourcesToChoose || limitedFolders.has(folderId)}
         onToggle={
           opts.onToggle ?? (isRootGroup ? toggleRootGroup : toggleFolder)
         }
@@ -3252,6 +3291,7 @@ export function SidebarConversationList({
         onManageConversations={handleManageConversations}
         onManageLinks={handleManageFolderLinks}
         onManageTags={handleManageFolderTags}
+        onManageConnections={setConnectionsFolderId}
         onChangeColor={handleChangeFolderColor}
         onSetAlias={handleSetFolderAlias}
         onSetDefaultAgent={handleChangeFolderDefaultAgent}
@@ -3704,6 +3744,7 @@ export function SidebarConversationList({
         expanded={conversationExpanded.has(conv.id)}
         onToggleExpand={toggleConversation}
         awaiting={attention?.get(conv.id) ?? null}
+        waitsUntil={waitsUntil(stops[conv.id])}
       />
     )
   }
@@ -4154,6 +4195,12 @@ export function SidebarConversationList({
           open
           onOpenChange={(o) => !o && setLinksFolder(null)}
           folder={linksFolder}
+        />
+      )}
+      {connectionsFolderId !== null && (
+        <FolderConnectionsDialog
+          folderId={connectionsFolderId}
+          onClose={() => setConnectionsFolderId(null)}
         />
       )}
     </div>

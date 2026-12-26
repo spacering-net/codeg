@@ -13,6 +13,8 @@
     "remote-project-boot-*",
     "import-sessions",
     "remote-import-sessions-*",
+    "welcome",
+    "remote-welcome-*",
     "pet",
     "pet-panel",
     "remote-workspace-*",

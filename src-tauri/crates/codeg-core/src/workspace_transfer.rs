@@ -189,10 +189,15 @@ impl WorkspaceTransferManager {
         }
     }
 
+    /// The download `ticket` stands for, until it expires. Not used up by the
+    /// first request: one download can take several. Android browsers built
+    /// on WebView cancel the page's request and have the system's
+    /// DownloadManager fetch the same URL (issue #1585), and a download that
+    /// broke off is asked for again.
     #[codeg_macros::boxed_async]
-    pub async fn consume_download_ticket(&self, ticket: &str) -> Option<DownloadTicket> {
+    pub async fn find_download_ticket(&self, ticket: &str) -> Option<DownloadTicket> {
         self.cleanup_expired_tickets().await;
-        let found = self.tickets.lock().await.remove(ticket);
+        let found = self.tickets.lock().await.get(ticket).cloned();
         found.filter(|ticket| Instant::now() <= ticket.expires_at)
     }
 
@@ -247,8 +252,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ticket_is_single_use_and_expires() {
-        let manager = WorkspaceTransferManager::new_for_tests(Duration::from_millis(20));
+    async fn ticket_serves_repeated_requests_until_it_expires() {
+        let manager = WorkspaceTransferManager::new_for_tests(Duration::from_secs(60));
         let ticket = manager
             .issue_download_ticket(DownloadTicketSpec {
                 root_path: PathBuf::from("/tmp/root"),
@@ -258,15 +263,13 @@ mod tests {
                 filename: "file.txt".to_string(),
             })
             .await;
-        assert!(manager
-            .consume_download_ticket(&ticket.ticket)
-            .await
-            .is_some());
-        assert!(manager
-            .consume_download_ticket(&ticket.ticket)
-            .await
-            .is_none());
+        for _ in 0..2 {
+            let found = manager.find_download_ticket(&ticket.ticket).await.unwrap();
+            assert_eq!(found.filename, "file.txt");
+        }
+        assert!(manager.find_download_ticket("unknown").await.is_none());
 
+        let manager = WorkspaceTransferManager::new_for_tests(Duration::from_millis(20));
         let expired = manager
             .issue_download_ticket(DownloadTicketSpec {
                 root_path: PathBuf::from("/tmp/root"),
@@ -278,7 +281,7 @@ mod tests {
             .await;
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(manager
-            .consume_download_ticket(&expired.ticket)
+            .find_download_ticket(&expired.ticket)
             .await
             .is_none());
     }

@@ -4,6 +4,7 @@ import { useState } from "react"
 import { Bot } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { SourceRow } from "@/components/agents/source-picker"
 import { useAgentConfig } from "@/components/personal-agent/settings/use-agent-config"
 import { AgentSelect } from "@/components/settings/agent-options-editor"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
@@ -54,8 +55,8 @@ export function PolishAgentDialog({
       setError(picked.error)
       return
     }
-    if (picked.config) onPick(picked.config)
-    else onClose()
+    if (picked.config === null) onClose()
+    else onPick(picked.config)
   }
 
   return (
@@ -95,6 +96,11 @@ export function PolishAgentDialog({
                   fallbackLabel={editor.saved?.label_snapshot.agent}
                 />
               }
+            />
+            <SourceRow
+              kind={editor.agentType}
+              value={editor.source}
+              onChange={editor.pickSource}
             />
             {editor.options}
           </SettingCard>

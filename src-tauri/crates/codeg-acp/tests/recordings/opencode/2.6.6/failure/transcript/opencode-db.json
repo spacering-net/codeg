@@ -1,0 +1,247 @@
+{
+ "session_v2": [
+  {
+   "id": "ses_d674242b4ffeBZSub5IOBA1gZ6",
+   "parent_id": null,
+   "fork_session_id": null,
+   "fork_boundary": null,
+   "directory": "/NDLIVE/ws/failure",
+   "title": null,
+   "version": "2.6.6",
+   "agent": null,
+   "model": {
+    "id": "gpt-5.6-sol",
+    "providerID": "gw"
+   },
+   "time_created": 1797858901326,
+   "time_updated": 1797858909582
+  }
+ ],
+ "session_message": [
+  {
+   "id": "msg_298bdbd6a00152mlkyRwPCuqLD",
+   "session_id": "ses_d674242b4ffeBZSub5IOBA1gZ6",
+   "type": "model-switched",
+   "seq": 1,
+   "time_created": 1797858901354,
+   "time_updated": 1797858901356,
+   "data": {
+    "time": {
+     "created": 1797858901354
+    },
+    "model": {
+     "id": "gpt-5.6-sol",
+     "providerID": "gw",
+     "variant": "high"
+    }
+   }
+  },
+  {
+   "id": "msg_298bdbd7000151MnC5r3D2oTMK",
+   "session_id": "ses_d674242b4ffeBZSub5IOBA1gZ6",
+   "type": "model-switched",
+   "seq": 2,
+   "time_created": 1797858901360,
+   "time_updated": 1797858901360,
+   "data": {
+    "time": {
+     "created": 1797858901360
+    },
+    "model": {
+     "id": "gpt-ndlive-missing",
+     "providerID": "gw"
+    },
+    "previous": {
+     "id": "gpt-5.6-sol",
+     "providerID": "gw",
+     "variant": "high"
+    }
+   }
+  },
+  {
+   "id": "msg_298bdbd73001c0aP728QJFHsaB",
+   "session_id": "ses_d674242b4ffeBZSub5IOBA1gZ6",
+   "type": "user",
+   "seq": 6,
+   "time_created": 1797858901391,
+   "time_updated": 1797858901391,
+   "data": {
+    "time": {
+     "created": 1797858901391
+    },
+    "text": "Reply with exactly: hi",
+    "files": []
+   }
+  },
+  {
+   "id": "msg_298bdbd9e001hxNh6U54r27Yug",
+   "session_id": "ses_d674242b4ffeBZSub5IOBA1gZ6",
+   "type": "assistant",
+   "seq": 7,
+   "time_created": 1797858901409,
+   "time_updated": 1797858902460,
+   "data": {
+    "time": {
+     "created": 1797858901409,
+     "completed": 1797858902459
+    },
+    "agent": "build",
+    "model": {
+     "id": "gpt-ndlive-missing",
+     "providerID": "gw",
+     "variant": "default"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "error",
+    "error": {
+     "type": "provider.invalid-request",
+     "message": "Model \"gpt-ndlive-missing\" is not supported by any configured account in this group",
+     "status": 404,
+     "response": {
+      "body": "{\"error\":{\"message\":\"Model \\\"gpt-ndlive-missing\\\" is not supported by any configured account in this group\",\"type\":\"model_not_found\"}}"
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_298bdc1bf001p6oa03gTbhOBsC",
+   "session_id": "ses_d674242b4ffeBZSub5IOBA1gZ6",
+   "type": "idle",
+   "seq": 9,
+   "time_created": 1797858902463,
+   "time_updated": 1797858902463,
+   "data": {
+    "time": {
+     "created": 1797858902463
+    },
+    "outcome": "failed",
+    "error": {
+     "type": "provider.invalid-request",
+     "message": "Model \"gpt-ndlive-missing\" is not supported by any configured account in this group",
+     "status": 404,
+     "response": {
+      "body": "{\"error\":{\"message\":\"Model \\\"gpt-ndlive-missing\\\" is not supported by any configured account in this group\",\"type\":\"model_not_found\"}}"
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_298bdc1c4001O9hqiLUhB3pJ80",
+   "session_id": "ses_d674242b4ffeBZSub5IOBA1gZ6",
+   "type": "model-switched",
+   "seq": 10,
+   "time_created": 1797858902468,
+   "time_updated": 1797858902468,
+   "data": {
+    "time": {
+     "created": 1797858902468
+    },
+    "model": {
+     "id": "gpt-5.6-sol",
+     "providerID": "gw"
+    },
+    "previous": {
+     "id": "gpt-ndlive-missing",
+     "providerID": "gw",
+     "variant": "default"
+    }
+   }
+  },
+  {
+   "id": "msg_298bdc1c6001KKuo4IHDNneO6v",
+   "session_id": "ses_d674242b4ffeBZSub5IOBA1gZ6",
+   "type": "user",
+   "seq": 13,
+   "time_created": 1797858902477,
+   "time_updated": 1797858902478,
+   "data": {
+    "time": {
+     "created": 1797858902477
+    },
+    "text": "Reply with exactly: hi",
+    "files": []
+   }
+  },
+  {
+   "id": "msg_298bdc1d5001ZW5oYmlhuC0DRR",
+   "session_id": "ses_d674242b4ffeBZSub5IOBA1gZ6",
+   "type": "assistant",
+   "seq": 14,
+   "time_created": 1797858902487,
+   "time_updated": 1797858909583,
+   "data": {
+    "time": {
+     "created": 1797858902487,
+     "firstToken": 1797858908478,
+     "streamed": 1797858909567,
+     "completed": 1797858909582
+    },
+    "agent": "build",
+    "model": {
+     "id": "gpt-5.6-sol",
+     "providerID": "gw",
+     "variant": "default"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_57f13976928213984ba3e45d242b3ad1a3f761e7257770e6",
+     "serviceTier": "default"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 5923,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_298bddd92001iIqxupDl3tn0eg",
+   "session_id": "ses_d674242b4ffeBZSub5IOBA1gZ6",
+   "type": "idle",
+   "seq": 20,
+   "time_created": 1797858909586,
+   "time_updated": 1797858909586,
+   "data": {
+    "time": {
+     "created": 1797858909586
+    },
+    "outcome": "succeeded"
+   }
+  }
+ ],
+ "session_part": [
+  {
+   "message_id": "msg_298bdc1d5001ZW5oYmlhuC0DRR",
+   "session_id": "ses_d674242b4ffeBZSub5IOBA1gZ6",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1797858908479,
+   "time_updated": 1797858908862,
+   "data": {
+    "type": "text",
+    "text": "hi",
+    "native": {
+     "itemId": "msg_00708859367f500e016b29265b3bc087d09eb9401e45db4b3e",
+     "phase": "final_answer"
+    }
+   }
+  }
+ ]
+}

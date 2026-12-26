@@ -338,8 +338,7 @@ pub async fn push_test(
         host_id.as_deref(),
         PushKind::Test,
         None,
-        None,
-        None,
+        &push::About::default(),
         true,
         chrono::Utc::now().timestamp(),
     );

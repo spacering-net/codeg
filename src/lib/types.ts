@@ -1,3 +1,4 @@
+import type { AgentInstanceId, Billing } from "@/lib/agent-contract"
 import type { InstanceId, Origin } from "@/lib/extensions/types.gen"
 
 /** The built-in agents codeg ships hand-written support for. */
@@ -239,16 +240,16 @@ export type ContentBlock =
       tool_name: string
       input_preview: string | null
       /**
-       * ACP tool-call status when known. Live and promoted turns forward it
-       * from `ToolCallInfo.status` in `buildStreamingTurnsFromLiveMessage`;
+       * ACP tool-call status when known: a turn rebuilt from the transcript
+       * (`legacyTurnOfMessage`) forwards the call item's own status;
        * DB-persisted rows omit it (`undefined`). Lets the render layer tell a
-       * still-unsettled orphan (interrupted/retried arg-less call promoted into
-       * `localTurns`) from a completed no-op. See `dropEmptyInFlightToolCalls`.
+       * still-unsettled orphan (a call its agent never closed) from a
+       * completed no-op. See `isUnsettledToolCall`.
        */
       status?: string | null
       /**
        * ACP extensibility metadata for this tool call. Opaque pass-through
-       * — both the live snapshot (`ToolCallState.meta`) and the persisted
+       * — both a call rebuilt from the transcript and the persisted
        * message-row variant carry the same shape. Delegation writes
        * `meta["codeg.delegation"] = { status, child_connection_id,
        * child_conversation_id, error_code? }` here.
@@ -267,7 +268,7 @@ export type ContentBlock =
        * Mirror of Rust `ContentBlock::ToolResult.images`. The adapter renders
        * these in-position as `generated-image` cards so the historical (JSONL
        * replay) path matches the live ACP stream — which surfaces the same
-       * bytes via `ToolCallInfo.images` and an `image_generation` block.
+       * bytes on the call's item and as an `image_generation` block.
        * Absent/empty for the common text-only tool result.
        */
       images?: ImageData[] | null
@@ -294,20 +295,19 @@ export type ContentBlock =
   /**
    * The turn FAILED, in the agent's own words. Mirror of Rust
    * `ContentBlock::TurnError`: a parser puts it alone in a `system` turn
-   * closing the round, and the live stream does the same with the failure the
-   * adapter reported (`buildStreamingTurnsFromLiveMessage`). Drawn as one muted
-   * line, never as a reply.
+   * closing the round, and a turn rebuilt from the transcript does the same
+   * with a `turn_error` item (`legacyTurnOfMessage`). Drawn as one muted line,
+   * never as a reply.
    */
   | { type: "turn_error"; message: string }
   /**
    * Frontend-only, LIVE-stream synthetic block. It is NEVER persisted and
    * NEVER emitted by the Rust JSONL parsers — the persisted plan path is a
-   * `TodoWrite` tool_use block. It exists purely so a live plan can survive
-   * `buildStreamingTurnsFromLiveMessage` → `adaptContentBlock` without being
-   * down-converted into a `thinking`/reasoning block. Mirrors the reducer's
-   * `LiveContentBlock` plan variant in `acp-connections-context.tsx` (NOT the
-   * `kind`-tagged snapshot type lower in this file). Because it is live-only,
-   * persistence/export switches over `ContentBlock` never receive it.
+   * `TodoWrite` tool_use block. It exists purely so a transcript plan item
+   * survives `legacyTurnOfMessage` without being down-converted into a
+   * `thinking`/reasoning block (NOT the `kind`-tagged snapshot type lower in
+   * this file). Because it is live-only, persistence/export switches over
+   * `ContentBlock` never receive it.
    */
   | { type: "plan"; entries: PlanEntryInfo[] }
 
@@ -352,18 +352,15 @@ export interface MessageTurn {
    * an id can still fork by a content fingerprint, resolved in the backend, so
    * never gate the fork affordance on this. */
   agent_message_id?: string | null
-  /** CLIENT-ONLY, never on the wire. The id the PARSER gave this turn.
+  /** CLIENT-ONLY, never on the wire. The logical turn this turn belongs to.
    *
-   * A turn produced in the current session is named
-   * `live-<conversationId>-<liveMessageId>` by `buildStreamingTurnsFromLiveMessage`
-   * and keeps that name after it settles into `localTurns`. The backend has
-   * never heard of it — it resolves turns against a fresh parse, whose turns are
-   * `turn-N` — so asking the backend to act on "this turn" by its live id
-   * silently finds nothing. "Fork from here" hit exactly that: it degraded to a
-   * tail fork, and the forked session came out identical to its parent.
+   * A turn rebuilt from the transcript is named after its item
+   * (`legacyTurnOfMessage`), a name the backend has never heard of: it acts on
+   * a turn by the transcript's `turn_id`, which is what this carries. Asking
+   * the backend to act on "this turn" by the item id silently finds nothing.
+   * "Fork from here" hit exactly that: it degraded to a tail fork, and the
+   * forked session came out identical to its parent.
    *
-   * Backfilled by the post-turn reparse (`computeTurnMetadataPatches`), which
-   * already aligns parsed turns onto local ones to fill in usage/duration.
    * Absent on turns that came from the parser to begin with — those already ARE
    * `turn-N` — so read it as `turn.source_turn_id ?? turn.id`. */
   source_turn_id?: string | null
@@ -435,6 +432,9 @@ export interface FolderDetail {
   path: string
   git_branch: string | null
   default_agent_type: AgentType | null
+  /** By agent, the sources used in this folder; an agent that isn't in it has
+   *  no limit. A worktree has its repository's. */
+  source_limits?: Record<string, AgentInstanceId[]>
   last_opened_at: string
   sort_order: number
   color: string
@@ -594,6 +594,8 @@ export interface OpenedTab {
   folder_id: number
   conversation_id: number | null
   agent_type: AgentType
+  /** The source picked while the tab was a draft; `null`: by the rules. */
+  agent_instance?: AgentInstanceId | null
   position: number
   is_active: boolean
   is_pinned: boolean
@@ -631,6 +633,9 @@ export interface DbConversationSummary {
   /** The read watermark: the `turn_ended_at` of the latest turn the user has
    *  seen. See `isUnread` (`@/lib/conversation-read`). */
   read_through_at?: number | null
+  /** Codeg closed in the middle of the conversation's last turn (ISO string):
+   *  offer to continue it. The next message clears it. */
+  cut_off_at?: string | null
   parent_id?: number | null
   parent_tool_use_id?: string | null
   delegation_call_id?: string | null
@@ -652,6 +657,10 @@ export interface DbConversationSummary {
    *  for a `codeg-cli` run. Absent on every other row; another value (from a
    *  newer build) is shown as nothing. */
   source?: string | null
+  /** The source the conversation is on; absent: the agent's own settings. A
+   *  live session's own report (`SessionView.instance`) is newer after a
+   *  switch. */
+  agent_instance?: AgentInstanceId
   /**
    * Ids of the {@link ConversationTagDetail tags} on this conversation,
    * ascending. Absent when it has none (the backend omits an empty list). May
@@ -1070,10 +1079,7 @@ export interface DbConversationDetail {
   /** Assistant turns in `full[0..turns_offset)` (baseline globalization). */
   assistant_turns_before_offset?: number | null
   /**
-   * User turns in `full[0..turns_offset)`: the messages above the loaded
-   * window, which the message navigator counts without loading them. Absent
-   * from servers that predate the navigator outline
-   * (`getFolderConversationOutline`), so it doubles as that capability flag.
+   * User turns in `full[0..turns_offset)`: the messages above the window.
    */
   user_turns_before_offset?: number | null
   /**
@@ -1090,38 +1096,12 @@ export interface DbConversationDetail {
    * than this bound (its persisted twin is then provably inside the window).
    */
   uncovered_prefix_max_ts?: string | null
-}
-
-/** One page of older history for reverse infinite scroll:
- *  `full[turns_offset .. turns_offset + turns.length)`. */
-export interface ConversationTurnsPage {
-  turns: MessageTurn[]
-  turns_offset: number
-  turns_total: number
-  assistant_turns_before_offset: number
-  /** User turns in `full[0..turns_offset)`; absent from older servers. */
-  user_turns_before_offset?: number | null
-  /** H(0..turns_offset) — adopted as the window fingerprint after a prepend. */
-  prefix_hash: string
-  /** H(0..min(beforeIndex, total)) — must equal the client's current window
-   *  fingerprint for the page to legally join the loaded window. */
-  prefix_hash_before_index: string
-  uncovered_prefix_max_ts?: string | null
-}
-
-/**
- * The message navigator's outline of the history above the loaded window:
- * `full[0..min(beforeIndex, total))`, one entry per turn (`turns[i]` is
- * global turn `i`), each cut down by the backend to what
- * `extractSessionFilesGrouped` reads — so it indexes exactly like the full
- * turns would. Ids, roles and timestamps are kept, so any prefix of it can be
- * fingerprinted and checked against the window before it is used.
- */
-export interface ConversationOutline {
-  turns: MessageTurn[]
-  turns_total: number
-  /** H(0..turns.length). */
-  prefix_hash: string
+  /**
+   * Part of the history could not be read (a session's file is gone, its
+   * source's folder can't be found): `turns` and `session_stats` are what
+   * could. Absent when all of it was read.
+   */
+  incomplete?: boolean
 }
 
 export type ConversationStatus =
@@ -1155,9 +1135,11 @@ export type InboxBucket = "needs_you" | "running" | "cancelled" | "done"
 
 /** What a needs-you row waits on. */
 export interface InboxBlocking {
-  kind: "permission" | "question" | "plan" | (string & {})
+  /** `source`: what the conversation runs on can't be used, and it asks what
+   *  to go on with. */
+  kind: "permission" | "question" | "plan" | "source" | (string & {})
   /** The command a permission would run, the question, the plan's first
-   *  line. */
+   *  line, the name of what can't be used. */
   preview: string
   since: string
   /** The delegation sub-session that waits, when not the row's own. */
@@ -1297,7 +1279,7 @@ export type HermesProviderKind = "apiKey" | "oauth" | "aws"
 
 /**
  * Curated Hermes providers the settings panel edits via structured fields.
- * Mirrors the backend `HERMES_PROVIDERS` table (commands/acp.rs), whose ids and
+ * Mirrors the backend `HERMES_PROVIDERS` table (commands/acp), whose ids and
  * `.env` key vars come from Hermes' own `hermes_cli/auth.py` PROVIDER_REGISTRY.
  * The provider choice drives the linkage between the API key (~/.hermes/.env)
  * and the general config (~/.hermes/config.yaml `model.provider`/`base_url`).
@@ -1670,9 +1652,8 @@ export interface PermissionOptionInfo {
   /**
    * The option's ACP `_meta`, forwarded verbatim from the wire. codex-acp
    * ≥1.1.8 and claude-agent-acp ≥0.64.1 hang
-   * `permission: {version: 1, changes: [...]}` here — see
-   * `parsePermissionOptionChanges` in `lib/permission-request.ts`. Absent for
-   * agents that send no option metadata.
+   * `permission: {version: 1, changes: [...]}` here, which the drivers read.
+   * Absent for agents that send no option metadata.
    */
   meta?: Record<string, unknown> | null
 }
@@ -1702,36 +1683,6 @@ export interface CliToolStatus {
   note?: string
 }
 
-// Who answered a permission request (Rust `PermissionAnswerOrigin`).
-export type PermissionAnswerOrigin =
-  | { kind: "user" }
-  | { kind: "chat_channel" }
-  | { kind: "cli_policy"; run_id: string }
-  /** An assistant answering a plan approval for the owner (7.3.1). */
-  | { kind: "assistant"; bot_id: number }
-  /** The owner answering such a plan approval on an assistant's page. */
-  | { kind: "assistant_page" }
-  /** An extension's permission hook or `permissions/respond` (only while the
-   *  "Experimental: Extensions" switch is on). */
-  | { kind: "extension"; instance: InstanceId }
-
-/** Who answered a question or a plan approval (Rust `AnswerOrigin`). */
-export type AnswerOrigin =
-  | { kind: "user" }
-  | { kind: "assistant_page" }
-  | { kind: "assistant"; bot_id: number }
-  | { kind: "chat_channel" }
-  | { kind: "cli_policy" }
-
-/** How a question or plan approval settled: the answer that took effect and
- *  whose it was — or, with neither, that it was withdrawn (Rust
- *  `AnswerResolution`). */
-export interface AnswerResolution {
-  answer?: unknown
-  origin?: AnswerOrigin
-  at: string
-}
-
 /** What the assistant that dispatched a session answers there for the owner
  *  (Rust `AskDelegate`): a window holds back its notification of those until
  *  one is forwarded. */
@@ -1753,7 +1704,7 @@ export interface ToolApprovalInfo {
   option_kind: string
   /** The chosen option's label in the agent's own words. */
   option_name: string
-  /** `PermissionAnswerOrigin.kind` of whoever answered. */
+  /** Rust `PermissionAnswerOrigin.kind` of whoever answered. */
   origin: string
   /** ISO timestamp. */
   decided_at: string
@@ -1918,6 +1869,14 @@ export interface AgentDelegationDefaults {
   config_values: Record<string, string>
 }
 
+/** One agent's entry in `DelegationSettings.agent_defaults`: the options a
+ *  sub-agent of it starts with, and the source it runs on when the call names
+ *  none. */
+export interface DelegationAgentDefaults extends AgentDelegationDefaults {
+  /** The source fixed for it; none: picked by the rules. */
+  agent_instance?: AgentInstanceId | null
+}
+
 // ─── Assistants ────────────────────────────────────────────────────────────
 // Mirrors src-tauri/src/models/assistant.rs (snake_case wire form). An
 // assistant is a delegation preset the composer can @-mention: an identity, an
@@ -1970,6 +1929,9 @@ export interface AssistantLabelSnapshot {
  *  together. */
 export interface AssistantAgentConfig {
   agent_type: AgentType
+  /** The source of `agent_type` fixed for it (the bare `agent_type`: its own
+   *  settings); none: picked by the rules. */
+  agent_instance?: AgentInstanceId | null
   agent_options: AgentDelegationDefaults
   label_snapshot: AssistantLabelSnapshot
 }
@@ -1981,6 +1943,8 @@ export interface AssistantInfo {
   description: string
   avatar: AssistantAvatar
   agent_type: AgentType
+  /** The source fixed for it; none: picked by the rules. */
+  agent_instance?: AgentInstanceId | null
   /** May arrive without `config_values` when empty (serde skips it). */
   agent_options: AgentDelegationDefaults
   label_snapshot: AssistantLabelSnapshot
@@ -2102,6 +2066,8 @@ export interface PersonalAgentInfo {
    *  before there was a primary to copy one from: it can be @-mentioned,
    *  not talked to (D3). */
   agent_type: AgentType | null
+  /** The source fixed for the brain; none: picked by the rules. */
+  agent_instance?: AgentInstanceId | null
   agent_options: AgentDelegationDefaults | null
   label_snapshot: AssistantLabelSnapshot | null
   /** The agent its work runs on, every option picked — its own (D1);
@@ -2285,6 +2251,8 @@ export interface SegmentInfo {
   id: number
   seq: number
   agent_type: AgentType
+  /** The source the segment ran on. */
+  agent_instance?: AgentInstanceId | null
   label_snapshot: AssistantLabelSnapshot
   conversation_id: number | null
   agent_session_id: string | null
@@ -4606,6 +4574,8 @@ export interface Automation {
   timezone: string
   next_run_at: string | null
   agent_type: AgentType
+  /** The source fixed for it; none: picked by the rules. */
+  agent_instance?: AgentInstanceId | null
   root_folder_id: number | null
   isolation: AutomationIsolation
   branch: string | null
@@ -4635,6 +4605,8 @@ export interface AutomationRun {
   error: string | null
   summary: string | null
   created_at: string
+  /** The run waits until then for a connection to be usable again. */
+  waits_until?: string | null
 }
 
 /** Full create/update payload — the editor saves the whole automation wholesale. */
@@ -4645,6 +4617,9 @@ export interface AutomationDraft {
   cron: string | null
   timezone: string
   agent_type: AgentType
+  /** The source of `agent_type` to fix (the bare `agent_type`: its own
+   *  settings); none: picked by the rules at each run. */
+  agent_instance?: AgentInstanceId | null
   root_folder_id: number | null
   isolation: AutomationIsolation
   branch: string | null
@@ -4675,6 +4650,8 @@ export type WorkTaskStatus =
 export interface WorkTaskConfig {
   prompt_blocks: PromptInputBlock[]
   display_text: string
+  /** The agent, picked for by its rules, or a source of it: `<agent>@own`
+   *  for its own settings, `<agent>@<slug>` (`lib/agent-pick`). */
   agent_type?: AgentType | null
   mode_id?: string | null
   config_values: Record<string, string>
@@ -4701,6 +4678,8 @@ export interface WorkTaskConversationSelection {
   conversation_id: number
   folder_id: number
   agent_type: AgentType
+  /** The source the conversation is on. */
+  agent_instance?: AgentInstanceId | null
   /** Config option values (model, effort, …) by option id. */
   config_values: Record<string, string>
   /** The conversation predates stored selections: these are what its next
@@ -4733,6 +4712,9 @@ export interface WorkTask {
    *  actually ran, else the task's override, else the folder's task settings,
    *  else the folder default). Absent/null = nothing configured anywhere. */
   agent_type?: AgentType | null
+  /** The source it runs — or ran — on, resolved with it; none: picked by the
+   *  rules when it starts. */
+  agent_instance?: AgentInstanceId | null
   conversation_id: number | null
   /** Live ACP connection of the current generation; stale after a settle —
    *  gate on status before attaching. */
@@ -4810,6 +4792,10 @@ export interface WorkTask {
    *  open instead of settling it — settling would end that work (mirrors Rust
    *  WorkTaskBackgroundWait). Absent when not waiting. */
   background_wait?: WorkTaskBackgroundWait | null
+  /** The task waits for a connection to be usable again, until then when it is
+   *  known: its open turn, or a start that found every one used up (mirrors
+   *  Rust WorkTaskLimitWait). An open turn's on the task list only. */
+  limit_wait?: { until?: string | null } | null
   /** The bound conversation's own model / options — only on a single-task
    *  fetch (`workTaskGet`) from a server that knows them; absent otherwise. */
   conversation_selection?: WorkTaskConversationSelection | null
@@ -5576,6 +5562,8 @@ export interface WorkTaskTemplate {
 
 /** Per-folder task defaults (work_task_settings.config). */
 export interface WorkTaskFolderSettings {
+  /** The agent, picked for by its rules, or a source of it: `<agent>@own`
+   *  for its own settings, `<agent>@<slug>` (`lib/agent-pick`). */
   default_agent_type?: AgentType | null
   mode_id?: string | null
   config_values: Record<string, string>
@@ -5838,6 +5826,8 @@ export interface UsageReport {
   account_label: string | null
   plan_label: string | null
   agents: AgentType[]
+  /** The sources whose credential it reads. */
+  sources?: AgentInstanceId[]
   state: UsageState
   checked_at: string | null
   succeeded_at: string | null
@@ -5982,18 +5972,6 @@ export interface SessionUsageUpdateInfo {
 }
 
 /**
- * Wire-level image attached to a tool call (e.g. codex image generation).
- * Mirrors Rust's `ToolCallImageInfo`. Reused by snapshot endpoints and
- * live `tool_call(_update)` events.
- */
-export interface ToolCallImageWire {
-  data: string
-  mime_type: string
-  uri?: string | null
-}
-
-// ACP events pushed from Rust backend (discriminated by "type" field)
-/**
  * One background task settled by a `<task-notification>` transcript record
  * (mirror of Rust `BackgroundSettledInfo`). `task_id` is the launch ack's
  * `agentId` (async sub-agent) or `backgroundTaskId` (background shell);
@@ -6002,14 +5980,12 @@ export interface ToolCallImageWire {
  * notifies again).
  *
  * `tool_use_id`/`result` come from the same notification's `<tool-use-id>`/
- * `<result>` tags. The `background_activity` handler uses them to flip the
- * launch card in-memory (rewriting its `[[codeg-background-task]]` marker via
- * `resolveBackgroundTask`) instead of a `refetchDetail` — which double-rendered
- * the #870-held turn and raced the transcript's last write. `tool_use_id` is
- * the launching tool call's id (`toolu_…`), NOT `task_id`. A background shell's
- * notification names its `Bash` call too, whose card has no marker to flip (the
- * store leaves it alone); absent when the notification names no call (an MCP
- * call moved to the background).
+ * `<result>` tags; the launch card itself settles through the transcript's
+ * own events (`agent://event`), so the `background_activity` handler reads
+ * only the batch for its notification. `tool_use_id` is the launching tool
+ * call's id (`toolu_…`), NOT `task_id`. A background shell's notification
+ * names its `Bash` call too; absent when the notification names no call (an
+ * MCP call moved to the background).
  *
  * `interim` (absent unless true) marks a notification whose note says the
  * sub-agent will notify again: it stopped while background work of its own
@@ -6046,90 +6022,20 @@ export interface BackgroundOutstandingTask {
   started_at_ms: number
 }
 
+/**
+ * The `acp://event` variants (discriminated by `type`): a connection's own
+ * state. What its transcript shows — the reply, its tool calls and plan, the
+ * requests it opens — reaches a client on `agent://event` instead, and the
+ * backend keeps the variants behind it to itself.
+ */
 export type AcpEvent =
-  /**
-   * `parent_tool_use_id` = subagent attribution (claude-agent-acp ≥0.63 with
-   * the `subagent-transcript` capability): chunks of a live subagent carry the
-   * launching Agent tool call's id and route into its capsule, never the main
-   * thread. Absent/null = main-thread content (every other agent, and Claude
-   * main-thread chunks).
-   */
-  | { type: "content_delta"; text: string; parent_tool_use_id?: string | null }
-  | { type: "thinking"; text: string; parent_tool_use_id?: string | null }
-  | {
-      type: "claude_sdk_message"
-      session_id: string
-      message: unknown
-    }
-  | {
-      type: "tool_call"
-      tool_call_id: string
-      title: string
-      kind: string
-      status: string
-      content: string | null
-      raw_input: string | null
-      raw_output: string | null
-      locations?: unknown
-      meta?: unknown
-      /** Present iff agent attached images (e.g. codex-acp v0.14+ image gen). */
-      images?: ToolCallImageWire[]
-    }
-  | {
-      type: "tool_call_update"
-      tool_call_id: string
-      title: string | null
-      status: string | null
-      content: string | null
-      raw_input: string | null
-      raw_output: string | null
-      raw_output_append?: boolean
-      locations?: unknown
-      meta?: unknown
-      /**
-       * Wire-level partial update: present means "replace prior images with
-       * this vec", absent means "preserve prior images". Mirrors the
-       * `Option<Vec<...>>` semantics on the Rust side.
-       */
-      images?: ToolCallImageWire[]
-    }
-  | {
-      type: "permission_request"
-      request_id: string
-      tool_call: unknown
-      options: PermissionOptionInfo[]
-      /**
-       * How many FURTHER permission requests are queued behind this card. Only
-       * one card shows at a time, so this is what tells the user "the agent is
-       * waiting on me three more times" instead of leaving the rest looking
-       * like a hang. Optional: absent on pre-#442 persisted envelopes.
-       */
-      queued?: number
-    }
-  | {
-      type: "permission_resolved"
-      request_id: string
-      /** The option that took effect; absent when the request was withdrawn or drained. */
-      option_id?: string
-      /** Who gave the answer that took effect; absent exactly when `option_id` is. */
-      origin?: PermissionAnswerOrigin
-    }
   | {
       /**
-       * What an answer decided about the card's tool call. Follows the
-       * `permission_resolved` that retired the card, only for answers.
+       * What an answer decided about the request's tool call. Only for
+       * answers: a withdrawn request has none.
        */
       type: "tool_approval"
       approval: ToolApprovalInfo
-    }
-  | {
-      /**
-       * Depth-only update: a new request queued up behind the visible card,
-       * which publishes no `permission_request` of its own. Without this the
-       * card's `queued` count would go stale.
-       */
-      type: "permission_queue_depth"
-      depth: number
     }
   | {
       type: "turn_complete"
@@ -6138,8 +6044,8 @@ export type AcpEvent =
       origin?: "agent_initiated" | "agent_initiated_superseded"
     }
   | {
-      // Synthetic notification-only event (chat-channel "user message" push).
-      // The frontend reducer has no case for it — it is consumed backend-side.
+      // Synthetic notification-only event: the chat channels' "user message"
+      // push, and here the sound cue (`soundEventIdForEnvelope`).
       type: "user_prompt_sent"
       text_preview: string
       /** Present only on a prompt an extension sent through the host API. */
@@ -6153,20 +6059,6 @@ export type AcpEvent =
       type: "conversation_linked"
       conversation_id: number
       folder_id: number
-    }
-  | {
-      // Agent published a live ACP session title. The backend writes the
-      // conversation row and broadcasts `conversation://changed`; the
-      // frontend does not apply this event itself.
-      type: "native_session_title"
-      title: string
-    }
-  | {
-      // Claude `/clear` rolled the on-disk transcript to a new uuid. The
-      // backend re-points conversation.external_id; the frontend does not
-      // apply this event itself.
-      type: "transcript_rolled_over"
-      transcript_id: string
     }
   | {
       type: "conversation_status_changed"
@@ -6212,7 +6104,7 @@ export type AcpEvent =
   | {
       /** The usage-limits report this session's own login draws on (its
        *  passive binding). The composer shows that report's limits instead
-       *  of the agent's configured account's. Sent once, when there is one. */
+       *  of the agent's configured login's. Sent once, when there is one. */
       type: "usage_limits_report"
       report_id: string
     }
@@ -6233,10 +6125,6 @@ export type AcpEvent =
       type: "composer_mode_changed"
       mode_id: string | null
       explicit?: boolean
-    }
-  | {
-      type: "plan_update"
-      entries: PlanEntryInfo[]
     }
   | {
       type: "status_changed"
@@ -6263,18 +6151,14 @@ export type AcpEvent =
   | {
       // codex-acp #289: a retryable turn error that keeps the turn alive (codex
       // auto-retries). NOT a turn failure — rendered as a transient retry
-      // indicator that reuses the Claude API-retry banner and clears at the
-      // next turn boundary. `error_status` is the HTTP status when codex's
-      // `codexErrorInfo` carried one. With AIR advertised, codex 1.2+ replaces
-      // this channel with severity-"warning" `session_failure` records, so it
-      // now serves only legacy paths.
+      // indicator that clears at the next turn boundary. `error_status` is the
+      // HTTP status when codex's `codexErrorInfo` carried one. With AIR
+      // advertised, codex 1.2+ replaces this channel with severity-"warning"
+      // `session_failure` records, so it now serves only legacy paths.
       //
-      // pi shares this channel (#525): pi-acp announces `auto_retry_start` as
-      // ordinary prose, so the backend classifies it out of the transcript and
-      // routes it here. pi sends an EMPTY `message` — it forwards no error text,
-      // only the counters below — and the banner renders its own localized line
-      // in that case. All three counters are absent for codex, which reports
-      // none of them.
+      // An agent that gives no error text sends an EMPTY `message`, and the
+      // banner renders its own localized line. All three counters are absent
+      // for codex-acp, which reports none of them.
       //
       // Antigravity sends the attempt but no limit or delay for a model call
       // agy makes again itself, which the backend reads off its trajectory.
@@ -6284,8 +6168,8 @@ export type AcpEvent =
       attempt?: number
       max_retries?: number
       retry_delay_ms?: number
-      // `message` also streamed as reply text, which the reducers cut out of
-      // the live message (Antigravity, before codeg asks it to continue past
+      // `message` also streamed as reply text, which the backend cuts out of
+      // the reply (Antigravity, before codeg asks it to continue past
       // a transient failure — same rule as `SessionFailureRecord.echoed_in_reply`).
       echoed_in_reply?: boolean
       /** The words that streamed, when they are not `message`'s. */
@@ -6314,16 +6198,6 @@ export type AcpEvent =
   | {
       type: "session_notice"
       notice: SessionNotice
-    }
-  /**
-   * Plugins Claude Code could not load (CLI 2.1.283+, see `PluginLoadFailure`).
-   * The backend reads them off the raw SDK stream's `system/init` frames and
-   * forwards a set once per connection, again only when it changes. NOT
-   * replayed and not kept in the snapshot — like a notice, it is an event.
-   */
-  | {
-      type: "plugin_load_failures"
-      failures: PluginLoadFailure[]
     }
   /**
    * A JetBrains AIR async-task delta (claude + codex, and Grok workflows
@@ -6414,19 +6288,6 @@ export type AcpEvent =
       outstanding_tasks?: BackgroundOutstandingTask[]
       settled?: BackgroundSettledInfo[]
       watermark: number
-    }
-  /**
-   * A live progress tick for a background sub-agent whose launch card has left
-   * the live message (Grok: its launching turn ended, or a later turn runs).
-   * `meta` is merged into the launch card's own `meta` in memory, the way a
-   * settle rewrites its lifecycle marker; nothing is persisted.
-   */
-  | {
-      type: "background_task_progress"
-      session_id: string
-      tool_use_id: string
-      task_id: string
-      meta: Record<string, unknown>
     }
   /**
    * A `delegate_to_agent` MCP tool call from the parent agent has spawned a
@@ -6525,62 +6386,12 @@ export type AcpEvent =
     }
   | { type: "feedback_failed"; id: string; message: string }
   /**
-   * An agent called `ask_user_question`: a blocking multiple-choice prompt the
-   * user must answer. Broadcast so every client renders the interactive card
-   * above the input box; also captured in the snapshot for mid-turn attach.
-   */
-  | {
-      type: "question_request"
-      question_id: string
-      questions: QuestionSpec[]
-    }
-  /**
-   * A pending question was answered (from any client) or canceled (tool call
-   * aborted / connection drained). Clients clear the matching card.
-   */
-  | {
-      type: "question_resolved"
-      question_id: string
-      /** Whose answer took effect, or that it was withdrawn. */
-      resolution?: AnswerResolution
-    }
-  /**
-   * A Grok `exit_plan_mode` call: the agent finished planning and is blocked on
-   * the user's approval of the plan. Broadcast so every client renders the
-   * interactive plan-approval card; also captured in the snapshot for attach.
-   */
-  | {
-      type: "plan_approval_request"
-      approval_id: string
-      tool_call_id: string
-      plan_markdown: string
-    }
-  /**
-   * A pending plan approval was answered (from any client) or canceled
-   * (connection drained). Clients clear the matching card.
-   */
-  | {
-      type: "plan_approval_resolved"
-      approval_id: string
-      resolution?: AnswerResolution
-    }
-  /**
    * The assistant that dispatched this session answers its questions and
    * plan approvals for the owner: a window does not notify them.
    */
   | {
       type: "ask_delegate"
       delegate?: AskDelegate | null
-    }
-  /**
-   * A question or plan approval the assistant was answering is now the
-   * owner's. The assistant notifies them itself (`personal-agent://notify`,
-   * 1.13); a window has nothing more to do.
-   */
-  | {
-      type: "ask_forwarded"
-      request_id: string
-      kind: "question" | "plan" | "permission"
     }
   /**
    * The agent's effective settings (env vars / model provider / native config)
@@ -6640,86 +6451,16 @@ export type EventEnvelope = {
 
 // --- LiveSessionSnapshot wire types (mirror src-tauri/src/acp/session_state.rs) ---
 
+/** A tool call's status as the adapters name it. */
 export type ToolCallStatus = "pending" | "in_progress" | "completed" | "failed"
-
-export type ToolKind =
-  | "read"
-  | "edit"
-  | "delete"
-  | "move"
-  | "search"
-  | "execute"
-  | "think"
-  | "fetch"
-  | "other"
-
-export type ToolCallOutput =
-  | { kind: "text"; content: string }
-  | { kind: "error"; message: string }
-  | { kind: "json"; value: unknown }
-
-export interface ToolCallState {
-  id: string
-  kind: ToolKind
-  label: string
-  status: ToolCallStatus
-  input: unknown | null
-  output: ToolCallOutput | null
-  content: string | null
-  /** File locations affected by this tool call. Opaque pass-through. */
-  locations: unknown | null
-  /** ACP extensibility metadata. Opaque pass-through. */
-  meta: Record<string, unknown> | null
-  /**
-   * Images attached to this tool call (e.g. codex-acp v0.14+ image gen).
-   * Persisted on the snapshot so a frontend reconnecting mid-turn / after
-   * refresh sees the same image. May be absent on older snapshots.
-   */
-  images?: ToolCallImageWire[]
-}
-
-export type LiveContentBlock =
-  /** `parent_tool_use_id`: see `AcpEvent.content_delta` — subagent attribution. */
-  | { kind: "text"; text: string; parent_tool_use_id?: string | null }
-  | { kind: "thinking"; text: string; parent_tool_use_id?: string | null }
-  | { kind: "tool_call_ref"; tool_call_id: string }
-  | { kind: "plan"; entries: unknown }
-
-export interface LiveMessage {
-  id: string
-  role: MessageRole
-  content: LiveContentBlock[]
-  started_at: string
-  /** The turn failed, in the agent's words (a terminal `SessionFailure`
-   *  applied while it ran): the reducer's closing `turn_error` block, for a
-   *  client hydrating before `TurnComplete`. */
-  turn_error?: string | null
-}
-
-export interface PendingPermissionState {
-  request_id: string
-  tool_call_id: string
-  /**
-   * Raw ACP tool_call JSON forwarded from the agent (rawInput / content /
-   * locations / patch / plan all preserved). Frontend's
-   * `parsePermissionToolCall` consumes this directly to render the approval
-   * dialog after a refresh; flattening to a description loses everything
-   * except the title.
-   */
-  tool_call: unknown
-  options: PermissionOptionInfo[]
-  created_at: string
-  /** Requests queued behind this card; kept live by `permission_queue_depth`. */
-  queued?: number
-}
 
 /**
  * Snapshot-recoverable record of an in-flight (running) sub-agent delegation,
  * keyed by `parent_tool_use_id`. Mirror of Rust `ActiveDelegationState`. Only
  * running delegations are carried here — completed ones are removed (recovered
  * instead from the child's persisted DB row via `inject_delegation_meta`, or
- * the live `DelegationProvider` binding). Unlike `active_tool_calls`, these
- * survive the parent's `TurnComplete`, so a web/server client can recover the
+ * the live `DelegationProvider` binding). They survive the parent's
+ * `TurnComplete`, so a web/server client can recover the
  * running parent↔child binding from the snapshot on any attach — even when it
  * missed the transient `delegation_started` event.
  */
@@ -6819,6 +6560,9 @@ export type PromptSendOutcome =
   | { kind: "admitted"; conversationId: number | null }
   | ({ kind: "rerouted" } & PromptReroute)
   | ({ kind: "denied" } & PromptDenial)
+  /** Only for a send that continues a cut-off turn (`continuesCutOff`):
+   *  another message went out first, and this one was not sent. */
+  | { kind: "alreadyContinued" }
 
 /** What `submit_session_feedback` answers (Rust `FeedbackSubmitOutcome`).
  *  `rerouted` stands for every case that used to fail with `NoActiveTurn`. */
@@ -6901,23 +6645,6 @@ export interface SessionNotice {
   description?: string | null
 }
 
-/**
- * One entry of Claude Code's `system/init.plugin_errors` (CLI 2.1.283+): a
- * plugin that did not load, or loaded without one of its components.
- */
-export interface PluginLoadFailure {
-  /** `name@marketplace`, or the positional `inline[N]` / `synced[N]` tag of a
-   *  directory entry that failed before it had a name. */
-  plugin: string
-  /** The CLI's category, from an open set (`path-not-found`, `generic-error`,
-   *  `manifest-validation-error`, `dependency-unsatisfied`, …). */
-  kind: string
-  /** CLI-authored English, shown verbatim. */
-  message: string
-  /** The entry's path, for a directory entry that did not load at all. */
-  path?: string | null
-}
-
 export interface SessionFailureRecord {
   id: string
   /** Per-id upsert revision, from 1. */
@@ -6943,8 +6670,7 @@ export interface SessionFailureRecord {
   dismissed?: boolean
   /** codeg's own, never an adapter's: this terminal record was also told as
    *  one whole reply chunk of the turn it ended (Antigravity tells a dead
-   *  executor that way), so the failure line takes those words' place
-   *  (`dropEchoedFailureText`). */
+   *  executor that way), so the failure line takes those words' place. */
   echoed_in_reply?: boolean
   /** With `echoed_in_reply`: the words that streamed, when they are not
    *  `title`'s (`agy acp` streams the raw executor error). */
@@ -7057,15 +6783,6 @@ export interface LiveSessionSnapshot {
   folder_id: number | null
   status: ConnectionStatus
   external_id: string | null
-  live_message: LiveMessage | null
-  active_tool_calls: ToolCallState[]
-  pending_permission: PendingPermissionState | null
-  /** Awaiting-answer `ask_user_question`, recoverable on mid-turn attach.
-   *  Absent (omitted) when no question is pending. */
-  pending_question?: PendingQuestionState | null
-  /** Awaiting-decision Grok `exit_plan_mode` approval, recoverable on mid-turn
-   *  attach. Absent (omitted) when no approval is pending. */
-  pending_plan_approval?: PendingPlanApprovalState | null
   /** What the dispatching assistant answers here for the owner. Absent when
    *  nobody does. */
   ask_delegate?: AskDelegate | null
@@ -7193,13 +6910,17 @@ export interface AcpAgentInfo {
   name: string
   description: string
   available: boolean
+  /**
+   * How codeg gets the agent: "npx" | "binary" | "uvx" (packages it installs),
+   * "system" (the user's own install), "extension", or "native": a CLI codeg
+   * drives itself and manages a copy of (Claude Code, Codex, Pi).
+   */
   distribution_type: string
   /**
    * Whether codeg's entry for this agent is a third-party ACP *adapter*
-   * wrapping a vendor CLI of a different name (Claude Code → claude-agent-acp,
-   * Codex → codex-acp). Surfaces without a preflight result use it to say "the
-   * ACP adapter isn't installed" rather than "the agent isn't" — the single
-   * most-reported confusion.
+   * wrapping a vendor CLI of a different name (ZCode). Surfaces without a
+   * preflight result use it to say "the ACP adapter isn't installed" rather
+   * than "the agent isn't".
    */
   is_acp_adapter: boolean
   /**
@@ -7220,6 +6941,9 @@ export interface AcpAgentInfo {
   enabled: boolean
   sort_order: number
   installed_version: string | null
+  /** The agent's own env, passed to whatever it runs on. A key is shown as its
+   *  last characters (`••••a1b2`), here and in the config texts below; sent
+   *  back like that, it keeps the one stored. */
   env: Record<string, string>
   /**
    * The RESOLVED `CODEG_ACP_HOST_TOOLS` verdict: whether the next launch hands
@@ -7241,7 +6965,6 @@ export interface AcpAgentInfo {
   /** Parsed sandbox / approval keys backing the Codex panel's structured
    * controls. Codex agent only; derived from codex_config_toml. */
   codex_sandbox_settings: CodexSandboxSettings | null
-  cline_secrets_json: string | null
   /** Raw ~/.hermes/config.yaml text, for the Hermes panel's advanced editor. */
   hermes_config_yaml: string | null
   /** Raw ~/.grok/config.toml text, for the Grok panel's config-file editor. */
@@ -7255,17 +6978,9 @@ export interface AcpAgentInfo {
    * (sandbox / permission rules; the Run Everything permission mode is a
    * launch flag, not a config key). Cursor agent only. */
   cursor_settings: CursorSettings | null
-  /** The /model picker ids codeg adds for its Claude sessions while no model
-   *  provider is bound (a bound provider keeps its own in its model JSON).
-   *  Claude Code only. */
+  /** The /model picker ids codeg adds for the Claude sessions of every source
+   *  but a provider's, which has its own. Claude Code only. */
   claude_model_picker?: string[] | null
-  model_provider_id: number | null
-  /** The format the bound provider is talked to in. */
-  model_provider_protocol?: ProviderProtocol | null
-  /** The agent's own model value for the bound provider, in its format:
-   *  Claude Code's `ClaudeProviderModel` JSON, Codex's `CodexModelConfig`
-   *  JSON, else a model id. */
-  model_provider_model?: string | null
   /** Display icon for a custom ACP agent — normally an inlined
    *  `data:image/…;base64,…` URL. Always null for built-ins, which ship
    *  hand-drawn marks in `agent-icon.tsx`. */
@@ -7281,10 +6996,8 @@ export interface AcpAgentInfo {
 /** Parsed sandbox / approval keys from ~/.codex/config.toml. Serialized
  * snake_case to match AcpAgentInfo.
  *
- * These only matter for turns codex starts SERVER-side — `/goal`, `/review`,
- * `/compact` — because codex-acp attaches its own policy to every ordinary
- * turn from the composer's mode preset. Without them a user on
- * "Agent (full access)" still gets a workspace-write sandbox inside /goal. */
+ * They set the mode a session starts in. A mode picked in the composer
+ * carries its own approval policy and sandbox, and wins over them. */
 export interface CodexSandboxSettings {
   /** on-request | never, or the retired `untrusted` (read so the panel can say
    * it has to go: codex refuses to load a config carrying it; never written).
@@ -8555,24 +8268,23 @@ export interface CheckItem {
 }
 
 /**
- * Structured explainer data for agents whose codeg entry is a third-party ACP
- * adapter rather than the vendor's own CLI (Claude Code, Codex). The backend
+ * Structured explainer data for an agent whose codeg entry is a third-party ACP
+ * adapter rather than the vendor's own CLI (ZCode). The backend
  * ships only facts — the wording lives in i18n, the same way buildVersionCheck
  * owns the version card's copy.
  */
 export interface AdapterInfo {
-  /** npm spec codeg installs, e.g. "@agentclientprotocol/codex-acp@1.3.0". */
+  /** npm spec codeg installs, e.g. "zcode-acp-server@0.72.0". */
   adapter_package: string
-  /** Command the launch gate resolves, e.g. "codex-acp". */
+  /** Command the launch gate resolves, e.g. "zcode-acp-server". */
   adapter_cmd: string
   adapter_installed: boolean
-  /** The vendor CLI, e.g. "codex". */
+  /** The vendor CLI, e.g. "zcode". */
   native_cmd: string
-  /** Display name for the vendor CLI, e.g. "Codex CLI". */
+  /** Display name for the vendor CLI, e.g. "ZCode CLI". */
   native_label: string
-  /** Where the vendor CLI was found; required runtimes use this installation. */
+  /** Where the vendor CLI was found; the adapter runs this installation. */
   native_path: string | null
-  native_required?: boolean
   /** Config dir both read, so installing the adapter needs no second login. */
   shared_config_dir: string
   docs_url: string
@@ -8735,40 +8447,50 @@ export interface ProviderEndpoint {
   baseUrl: string
 }
 
-/** A model a provider serves: a suggestion for the agents bound to it. */
+/** A model a provider serves: a suggestion for the agents that use it. */
 export interface ProviderModelEntry {
   id: string
   name?: string
   contextWindow?: number
 }
 
-export interface ProviderBoundAgent {
-  agentType: AgentType
+/** A source that uses a provider. */
+export interface ProviderSource {
+  instance: AgentInstanceId
+  /** The user's name for the source; empty when it has none. */
+  name: string
   protocol: ProviderProtocol | null
 }
 
 export interface ModelProviderInfo {
   id: number
+  /** What config sync knows it by. */
+  uid: string
   name: string
-  api_key: string
-  api_key_masked: string
+  has_key: boolean
+  /** The key's last characters; null for none, or one too short. */
+  key_hint?: string | null
+  /** Its endpoints take no key. */
+  no_key: boolean
+  /** How it charges, where the user said so. */
+  billing?: Billing | null
   /** One base URL per format the provider serves. */
   endpoints: ProviderEndpoint[]
   models: ProviderModelEntry[]
   preset_id: string | null
-  /** The agents bound to it, and the format each talks it in. */
-  bound_agents: ProviderBoundAgent[]
+  sources: ProviderSource[]
   created_at: string
   updated_at: string
 }
 
-/** Result of `updateModelProvider` (mirror of Rust `UpdateModelProviderResult`):
- *  the updated provider plus how many running sessions the credential/model
- *  cascade left on stale (launch-time) config — for the settings-side
- *  "N sessions need restart" toast. */
+/** Result of `updateModelProvider`. */
 export interface UpdateModelProviderResult {
   provider: ModelProviderInfo
-  affectedRunningSessions: number
+  /** The agents whose own settings held the old address and key, and were
+   *  given the new ones: a terminal goes on with this provider. */
+  updatedInTerminal: AgentType[]
+  /** What of that failed, in sentences to show; the provider is saved. */
+  terminalWarnings: string[]
 }
 
 export interface ClaudeProviderModel {
@@ -9191,6 +8913,10 @@ export type ProviderModelsKeySource =
   /** The key OpenCode 2 stores for one of its integrations, read by the
    *  backend through OpenCode; the panel never sees it. */
   | { kind: "opencodeCredential"; integrationId: string }
+  /** A key of the agent's own settings, by the mask it is shown as. */
+  | { kind: "agentOwn"; agentType: AgentType; masked: string }
+  /** The endpoint takes no key. */
+  | { kind: "none" }
 
 export interface ProviderModelsRequest {
   protocol: ProviderModelsProtocol
@@ -9222,6 +8948,8 @@ export interface CodexCatalogRequest {
   baseUrl: string
   catalogUrl?: string | null
   keySource: CodexKeySource
+  /** The connection the list is for; absent: Codex's own settings. */
+  source?: AgentInstanceId
   /** The draft config.toml (its provider `query_params` / `http_headers`). */
   configToml?: string | null
   /** Only a list in this shape counts. */
@@ -9288,7 +9016,6 @@ export interface CodexValidatedRuntime {
 export interface CodexCatalogMeta {
   version: number
   intentHash: string
-  binding: string
   snapshotId?: string | null
   validatedBy: CodexValidatedRuntime[]
   conflict?: CodexValidatedRuntime[]
@@ -9342,7 +9069,6 @@ export interface CodexCatalogStatus {
   publishesCatalog: boolean
   refresh: CodexRefreshStatus
   refreshHours: number | null
-  pendingLocalChanges: boolean
   catalogUrlHint: boolean
   foreignProvider: string | null
   missingSelected: string[]
@@ -9350,7 +9076,6 @@ export interface CodexCatalogStatus {
   runtime: {
     version: string
     confirmed: boolean
-    adapterVersion: string | null
   }
   /** "Refresh now" only: why the provider could not be asked. */
   fetchError: CodexCatalogError | null

@@ -23,19 +23,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import {
-  deleteConversation,
-  markConversationRead,
-  updateConversationPinned,
-} from "@/lib/api"
+import { deleteConversation, updateConversationPinned } from "@/lib/api"
 import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
-import {
-  forgetInboxItem,
-  markInboxItemRead,
-  useInboxStore,
-} from "@/stores/inbox-store"
+import { forgetInboxItem, markTurnsRead } from "@/stores/inbox-store"
 import { useTabActions } from "@/stores/tab-store"
 
 import { MobileActionSheet, type MobileAction } from "../mobile-action-sheet"
@@ -71,18 +63,9 @@ export function ConversationRowMenu({
   const [deleting, setDeleting] = useState<ConversationRowData | null>(null)
 
   const markRead = async (target: ConversationRowData) => {
-    const item = useInboxStore
-      .getState()
-      .summary?.items.find((i) => i.conversation_id === target.id)
+    if (target.turnEndedAt == null) return
     try {
-      if (item) {
-        await markInboxItemRead(item)
-      } else if (target.turnEndedAt != null) {
-        await markConversationRead(target.id, target.turnEndedAt)
-        useAppWorkspaceStore
-          .getState()
-          .applyConversationRead(target.id, target.turnEndedAt)
-      }
+      await markTurnsRead([{ id: target.id, turnEndedAt: target.turnEndedAt }])
     } catch {
       toast.error(t("conversations.markReadFailed"))
     }

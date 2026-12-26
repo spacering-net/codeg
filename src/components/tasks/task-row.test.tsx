@@ -85,6 +85,13 @@ function renderRow(
 }
 
 describe("TaskRow", () => {
+  it("says that the turn waits for a usage limit", () => {
+    renderRow(task({ status: "running", limit_wait: {} }))
+    expect(
+      screen.getByText("Waiting for the usage limit to reset")
+    ).toBeInTheDocument()
+  })
+
   it("carries the same primary action the card derives for the status", async () => {
     const onMerge = vi.fn()
     renderRow(task(), { onMerge })

@@ -1,0 +1,159 @@
+[
+ {
+  "variant": "thread_unload_delay_secs",
+  "args": [
+   "thread_unload_delay_secs=0"
+  ],
+  "initialize": "ok",
+  "exit_code": 0,
+  "effective": {
+   "thread_unload_delay_secs": 0,
+   "model_provider": "codeg",
+   "cli_auth_credentials_store": "file",
+   "model_providers": [
+    "codeg"
+   ],
+   "marketplaces": []
+  },
+  "wire": "wire.ndjson"
+ },
+ {
+  "variant": "cli_auth_credentials_store",
+  "args": [],
+  "initialize": "ok",
+  "exit_code": 0,
+  "effective": {
+   "thread_unload_delay_secs": null,
+   "model_provider": "codeg",
+   "cli_auth_credentials_store": "file",
+   "model_providers": [
+    "codeg"
+   ],
+   "marketplaces": []
+  },
+  "wire": "wire-cli_auth_credentials_store-1.ndjson"
+ },
+ {
+  "variant": "model_provider",
+  "args": [
+   "model_provider=\"codeg\""
+  ],
+  "initialize": "ok",
+  "exit_code": 0,
+  "effective": {
+   "thread_unload_delay_secs": null,
+   "model_provider": "codeg",
+   "cli_auth_credentials_store": "file",
+   "model_providers": [
+    "codeg"
+   ],
+   "marketplaces": []
+  },
+  "wire": "wire-model_provider-2.ndjson"
+ },
+ {
+  "variant": "model_providers.<id>.*",
+  "args": [
+   "model_providers.codeg2.name=\"codeg2\"",
+   "model_providers.codeg2.base_url=\"https://gateway.invalid/v1\"",
+   "model_providers.codeg2.wire_api=\"responses\"",
+   "model_providers.codeg2.requires_openai_auth=true"
+  ],
+  "initialize": "ok",
+  "exit_code": 0,
+  "effective": {
+   "thread_unload_delay_secs": null,
+   "model_provider": "codeg",
+   "cli_auth_credentials_store": "file",
+   "model_providers": [
+    "codeg",
+    "codeg2"
+   ],
+   "marketplaces": []
+  },
+  "wire": "wire-model_providers_id_x-3.ndjson"
+ },
+ {
+  "variant": "marketplaces.*",
+  "args": [
+   "marketplaces.openai-bundled.source=\"/NDLIVE/home-cfg-vocab/codex-home/.tmp/bundled-marketplaces/openai-bundled\""
+  ],
+  "initialize": "ok",
+  "exit_code": 0,
+  "effective": {
+   "thread_unload_delay_secs": null,
+   "model_provider": "codeg",
+   "cli_auth_credentials_store": "file",
+   "model_providers": [
+    "codeg"
+   ],
+   "marketplaces": [
+    "openai-bundled"
+   ]
+  },
+  "wire": "wire-marketplaces_x-4.ndjson"
+ },
+ {
+  "variant": "all five",
+  "args": [
+   "thread_unload_delay_secs=0",
+   "model_provider=\"codeg\"",
+   "model_providers.codeg2.name=\"codeg2\"",
+   "model_providers.codeg2.base_url=\"https://gateway.invalid/v1\"",
+   "marketplaces.openai-bundled.source=\"/NDLIVE/home-cfg-vocab/codex-home/.tmp/bundled-marketplaces/openai-bundled\""
+  ],
+  "initialize": "ok",
+  "exit_code": 0,
+  "effective": {
+   "thread_unload_delay_secs": 0,
+   "model_provider": "codeg",
+   "cli_auth_credentials_store": "file",
+   "model_providers": [
+    "codeg",
+    "codeg2"
+   ],
+   "marketplaces": [
+    "openai-bundled"
+   ]
+  },
+  "wire": "wire-all-5.ndjson"
+ },
+ {
+  "variant": "unknown key",
+  "args": [
+   "codeg_unknown_key=1"
+  ],
+  "initialize": "exited",
+  "exit_code": 1,
+  "effective": null,
+  "wire": "wire-unknown-6.ndjson"
+ },
+ {
+  "variant": "unknown nested key",
+  "args": [
+   "model_providers.codeg2.codeg_unknown=1"
+  ],
+  "initialize": "exited",
+  "exit_code": 1,
+  "effective": null,
+  "wire": "wire-unknown-7.ndjson"
+ },
+ {
+  "variant": "projects.<root>.trust_level (not in Codeg set)",
+  "args": [
+   "projects.\"/NDLIVE/home-cfg-vocab\".trust_level=\"untrusted\""
+  ],
+  "initialize": "ok",
+  "exit_code": 0,
+  "effective": {
+   "thread_unload_delay_secs": null,
+   "model_provider": "codeg",
+   "cli_auth_credentials_store": "file",
+   "model_providers": [
+    "codeg"
+   ],
+   "marketplaces": []
+  },
+  "wire": "wire-projects_root_trust_level-8.ndjson"
+ }
+]

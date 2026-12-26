@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { useState } from "react"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import { OpenCodePermissionsSection } from "./opencode-permissions-section"
@@ -13,19 +13,17 @@ import { OpenCodePermissionsSection } from "./opencode-permissions-section"
 function Harness({
   initial,
   onText,
-  disabled,
 }: {
   initial: string
   onText: (value: string) => void
-  disabled?: boolean
 }) {
   const [configText, setConfigText] = useState(initial)
   return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <OpenCodePermissionsSection
         configText={configText}
-        disabled={disabled}
-        onChange={(next) => {
+        onChange={(change) => {
+          const next = change(configText)
           setConfigText(next)
           onText(next)
         }}
@@ -34,15 +32,9 @@ function Harness({
   )
 }
 
-function setup(initial = "", disabled = false) {
+function setup(initial = "") {
   const seen: string[] = []
-  render(
-    <Harness
-      initial={initial}
-      disabled={disabled}
-      onText={(value) => seen.push(value)}
-    />
-  )
+  render(<Harness initial={initial} onText={(value) => seen.push(value)} />)
   const latest = () => seen[seen.length - 1] ?? initial
   const doc = () => JSON.parse(latest() || "{}")
   return {
@@ -131,12 +123,52 @@ describe("OpenCodePermissionsSection", () => {
     // The saved rule now owns the first input; the draft row is the second.
     const inputs = screen.getAllByPlaceholderText("git *")
     fireEvent.change(inputs[0], { target: { value: "rm -rf *" } })
+    fireEvent.blur(inputs[0])
     expect(harness.permissions()).toEqual([rule("shell", "rm -rf *", "allow")])
 
     fireEvent.click(
       screen.getByRole("button", { name: "Delete rule rm -rf *" })
     )
     expect(harness.permissions()).toBeUndefined()
+  })
+
+  // A rule whose own save failed is on the page a moment longer.
+  it("hands back changes of the rules there are when they are written", () => {
+    const onChange = vi.fn<(change: (text: string) => string) => void>()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <OpenCodePermissionsSection
+          configText={JSON.stringify({
+            permissions: [
+              rule("shell", "git *", "allow"),
+              rule("shell", "rm *", "deny"),
+            ],
+          })}
+          onChange={onChange}
+        />
+      </NextIntlClientProvider>
+    )
+    fireEvent.click(screen.getByRole("button", { name: shellRulesName }))
+    fireEvent.click(screen.getByRole("button", { name: "Delete rule rm *" }))
+    const input = screen.getAllByPlaceholderText("git *")[0]
+    fireEvent.change(input, { target: { value: "gh *" } })
+    fireEvent.blur(input)
+
+    const stored = JSON.stringify({
+      permissions: [
+        rule("shell", "git *", "ask"),
+        rule("shell", "ls", "allow"),
+      ],
+    })
+    const [[deleted], [renamed]] = onChange.mock.calls
+    expect(JSON.parse(deleted(stored)).permissions).toEqual([
+      rule("shell", "git *", "ask"),
+      rule("shell", "ls", "allow"),
+    ])
+    expect(JSON.parse(renamed(stored)).permissions).toEqual([
+      rule("shell", "gh *", "ask"),
+      rule("shell", "ls", "allow"),
+    ])
   })
 
   it("rewrites 1.x rules as permissions on the next edit", () => {
@@ -169,7 +201,6 @@ describe("OpenCodePermissionsSection", () => {
     const input = screen.getAllByPlaceholderText("git *")[0]
 
     fireEvent.change(input, { target: { value: "" } })
-    // Still one saved rule; only the in-flight text went blank.
     expect(harness.permissions()).toEqual([rule("shell", "git *", "allow")])
     expect(input).toHaveValue("")
     expect(
@@ -182,22 +213,23 @@ describe("OpenCodePermissionsSection", () => {
     expect(screen.getAllByPlaceholderText("git *")[0]).toHaveValue("git *")
   })
 
-  // Keying the row by its pattern used to remount the input on every accepted
-  // keystroke, so a multi-character edit was impossible without refocusing.
-  it("keeps focus on the pattern input across keystrokes", () => {
+  it("stores a retyped pattern once, when the field is left", () => {
     const harness = setup(
       JSON.stringify({ permissions: [rule("shell", "g", "allow")] })
     )
     fireEvent.click(screen.getByRole("button", { name: shellRulesName }))
     const input = screen.getAllByPlaceholderText("git *")[0]
     input.focus()
-    expect(document.activeElement).toBe(input)
 
     for (const value of ["gi", "git", "git ", "git *"]) {
       fireEvent.change(document.activeElement!, { target: { value } })
       expect(document.activeElement).toBe(input)
     }
+    expect(harness.changes()).toBe(0)
+
+    fireEvent.keyDown(input, { key: "Enter" })
     expect(harness.permissions()).toEqual([rule("shell", "git *", "allow")])
+    expect(harness.changes()).toBe(1)
   })
 
   it("refuses to retype a pattern onto one the action already has", () => {
@@ -213,11 +245,10 @@ describe("OpenCodePermissionsSection", () => {
     const input = screen.getAllByPlaceholderText("git *")[1]
 
     fireEvent.change(input, { target: { value: "git *" } })
-    expect(harness.permissions()).toEqual([
-      rule("shell", "git *", "allow"),
-      rule("shell", "rm *", "deny"),
-    ])
     expect(screen.getByText("That pattern already exists.")).toBeInTheDocument()
+    fireEvent.blur(input)
+    expect(harness.changes()).toBe(0)
+    expect(input).toHaveValue("rm *")
   })
 
   it("refuses to add a pattern the action already has", () => {
@@ -256,7 +287,7 @@ describe("OpenCodePermissionsSection", () => {
     setup("{ not json")
     expect(
       screen.getByText(
-        "The native JSON below is not valid, so the visual editor is paused. Fix the JSON to resume."
+        "OpenCode’s settings file isn’t valid JSON, so these can’t be changed here. Fix it under Advanced."
       )
     ).toBeInTheDocument()
     expect(autoAccept()).toBeDisabled()
@@ -266,7 +297,7 @@ describe("OpenCodePermissionsSection", () => {
     setup(JSON.stringify({ permissions: "allow" }))
     expect(
       screen.getByText(
-        "Unrecognized permission rules. Edit them in the native JSON below, or Reset to start over."
+        "These permission rules aren’t recognized. Edit them in the settings file under Advanced, or reset them to start over."
       )
     ).toBeInTheDocument()
     expect(autoAccept()).toBeDisabled()
@@ -398,13 +429,6 @@ describe("OpenCodePermissionsSection", () => {
     )
     fireEvent.click(screen.getByRole("button", { name: "Reset" }))
     expect(harness.doc()).toEqual({ model: "x/y" })
-    expect(screen.getByRole("button", { name: "Reset" })).toBeDisabled()
-  })
-
-  it("locks every control while a save is in flight", () => {
-    setup(JSON.stringify({ permissions: [rule("*", "*", "ask")] }), true)
-    expect(autoAccept()).toBeDisabled()
-    expect(screen.getByRole("button", { name: shellRulesName })).toBeDisabled()
     expect(screen.getByRole("button", { name: "Reset" })).toBeDisabled()
   })
 })

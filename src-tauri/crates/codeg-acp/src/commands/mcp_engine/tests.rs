@@ -519,7 +519,9 @@ fn listed_only_agents_are_read_and_never_written() {
             Some(codes::MANAGED_BY_AGENT)
         );
         assert_eq!(agent.delivery, McpDelivery::AgentFile);
-        assert!(!agent.codeg_mcp);
+        // Pi's driver hands its session the companion, whatever its file says;
+        // OpenClaw takes no servers with a session.
+        assert_eq!(agent.codeg_mcp, app == McpAppType::Pi, "{app:?}");
         let entry = sandbox.entry(app, key);
         assert!(entry.read_only && entry.definition.is_some());
     }
@@ -2562,8 +2564,8 @@ mod codex {
     use super::*;
     use crate::acp::codex_catalog_commit::tests::Env;
     use crate::acp::codex_catalog_commit::{
-        compose_toml, lock_home, prepare, AuthInput, Binding, CurrentIntent, FetchPolicy,
-        LockedHome, Origin, PrepareInput, Prepared, ReleaseModel, TomlInput, CONFIG_REL,
+        ask_of, lock_home, prepare, FetchPolicy, FileEdits, LockedHome, Origin, PrepareInput,
+        Prepared, CONFIG_REL,
     };
 
     const INTENT: &str = r#"{"customs":[{"slug":"gw/x","base":"gpt-6.1-sol"}],"default":"gw/x"}"#;
@@ -2586,16 +2588,14 @@ mod codex {
     /// The part of a model-catalog save that runs outside the lock.
     async fn prepare_catalog(env: &Env) -> Prepared {
         let published = env.published();
-        let config = compose_toml(&TomlInput::disk(), published.config_text()).unwrap();
+        let (config, auth) = (published.config_text(), published.auth_text());
         prepare(PrepareInput {
             origin: Origin::User,
-            binding: Binding::Panel,
-            intent_raw: Some(INTENT.to_string()),
-            toml_text: &config,
-            auth_text: published.auth_text(),
+            ask: &ask_of(Some(INTENT), config, auth).unwrap(),
             published: &published,
             fetch: FetchPolicy::IfNeeded,
             cache: &env.cache,
+            lists: &env.home(),
         })
         .await
         .unwrap()
@@ -2604,16 +2604,7 @@ mod codex {
     /// The part that runs under it.
     async fn commit_catalog(locked: &LockedHome, prepared: &Prepared) {
         locked
-            .commit(
-                prepared,
-                &CurrentIntent {
-                    binding: Binding::Panel,
-                    intent_raw: Some(INTENT.to_string()),
-                },
-                &TomlInput::disk(),
-                &AuthInput::Keep,
-                &ReleaseModel::Keep,
-            )
+            .commit(prepared, Some(INTENT), &FileEdits::default())
             .await
             .unwrap();
     }
@@ -3012,7 +3003,7 @@ args = ["no command"]
 #[tokio::test]
 async fn the_engine_reads_each_agents_environment_from_its_settings() {
     use crate::db::service::agent_setting_service::{
-        ensure_defaults, update, AgentDefaultInput, AgentSettingsUpdate,
+        ensure_defaults, update_preferences, AgentDefaultInput,
     };
     let db = crate::db::test_helpers::fresh_in_memory_db().await;
     ensure_defaults(
@@ -3025,14 +3016,11 @@ async fn the_engine_reads_each_agents_environment_from_its_settings() {
     )
     .await
     .unwrap();
-    update(
+    update_preferences(
         &db.conn,
         AgentType::Codex,
-        AgentSettingsUpdate {
-            enabled: true,
-            env_json: Some(r#"{"CODEX_HOME":"/srv/team-codex"}"#.to_string()),
-            binding: crate::db::service::agent_setting_service::ProviderBindingColumns::none(),
-        },
+        true,
+        Some(r#"{"CODEX_HOME":"/srv/team-codex"}"#.to_string()),
     )
     .await
     .unwrap();

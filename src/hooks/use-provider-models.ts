@@ -80,7 +80,7 @@ export function providerModelsRequest(input: ProviderModelsInput | null): {
 /** A provider's models for a form: fetched on demand, and only ever shown for
  *  the URL and key they were fetched with — an edit to either drops them, and
  *  an answer to an older request (or one arriving after the form went away)
- *  is ignored. */
+ *  is ignored. Whoever asks while the same is being asked gets that answer. */
 export function useProviderModels(input: ProviderModelsInput | null) {
   // The fields, not the object's identity, decide the request.
   const asked = input != null
@@ -121,9 +121,14 @@ export function useProviderModels(input: ProviderModelsInput | null) {
   } | null>(null)
   const [fetching, setFetching] = useState(false)
   const seq = useRef(0)
+  const underWay = useRef<{
+    key: string
+    answer: Promise<ProviderModelList | null>
+  } | null>(null)
 
   useEffect(() => {
     seq.current += 1
+    underWay.current = null
     // eslint-disable-next-line react-hooks/set-state-in-effect -- pairs with abandoning the in-flight request (seq ref) on a new key
     setFetching(false)
   }, [key])
@@ -136,21 +141,30 @@ export function useProviderModels(input: ProviderModelsInput | null) {
 
   const fetchNow = useCallback(async (): Promise<ProviderModelList | null> => {
     if (!request) return null
+    if (underWay.current?.key === key) return underWay.current.answer
     const mine = ++seq.current
     setFetching(true)
     setFailure(null)
-    try {
-      const list = await listProviderModels(request)
-      if (mine !== seq.current) return null
-      setResult({ key, list })
-      return list
-    } catch (e) {
-      if (mine !== seq.current) return null
-      setFailure({ key, error: parseProviderModelsError(e) })
-      return null
-    } finally {
-      if (mine === seq.current) setFetching(false)
+    const ask = async () => {
+      try {
+        const list = await listProviderModels(request)
+        if (mine !== seq.current) return null
+        setResult({ key, list })
+        return list
+      } catch (e) {
+        if (mine !== seq.current) return null
+        setFailure({ key, error: parseProviderModelsError(e) })
+        return null
+      } finally {
+        if (mine === seq.current) {
+          underWay.current = null
+          setFetching(false)
+        }
+      }
     }
+    const answer = ask()
+    underWay.current = { key, answer }
+    return answer
   }, [request, key])
 
   const list = result && key && result.key === key ? result.list : null

@@ -1,11 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
 import { COLLAB_OP_KEY } from "@/lib/collab-tool"
 import { ContentPartsRenderer } from "../../content-parts-renderer"
+import { SessionViewerHostContext } from "../../session-viewer-host-context"
 import { TurnAgentProvider } from "../../turn-agent-context"
 
 /**
@@ -239,6 +240,33 @@ describe("CollabAgentRow", () => {
       </TurnAgentProvider>
     )
     expect(screen.getByText("Open conversation")).toBeInTheDocument()
+  })
+
+  it("opens the child on the account the op ran on", () => {
+    const child = "019a1cf0-5aaa-7bbb-8ccc-0123456789ab"
+    const agents = { [child]: { status: "running", message: null } }
+    const part = collab({ op: "spawn", agents }, "output-available")
+    const open = vi.fn()
+    const accountOf = (itemId: string) =>
+      itemId === part.toolCallId ? "codex@work" : "codex"
+    render(
+      <TurnAgentProvider
+        value={{ agentType: "codex", conversationId: 1, accountOf }}
+      >
+        <SessionViewerHostContext.Provider value={{ open }}>
+          {ui(part)}
+        </SessionViewerHostContext.Provider>
+      </TurnAgentProvider>
+    )
+    fireEvent.click(screen.getByText("Open conversation"))
+    expect(open).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "agentSession",
+        sessionId: child,
+        agentType: "codex",
+        instance: "codex@work",
+      })
+    )
   })
 
   it("op labels survive snake_case spellings", () => {

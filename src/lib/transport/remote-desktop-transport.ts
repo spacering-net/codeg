@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core"
 import { getCurrentWebview } from "@tauri-apps/api/webview"
 import type { UnlistenFn } from "@tauri-apps/api/event"
+import { askUntilAnswered, type AskedLink } from "./ask-until-answered"
 import { WS_READY_CHANNEL } from "./constants"
 import type { AttachTransportHost } from "./web-event-stream"
 import { WebEventStream } from "./web-event-stream"
@@ -15,6 +16,10 @@ import type {
 // See WebTransport for rationale. Bounded so an older remote codeg-server
 // (no `__ready__` support) can't permanently hang the desktop UI.
 const READY_TIMEOUT_MS = 5_000
+
+// What the Rust proxy waits for a call that names no limit of its own
+// (`HTTP_TIMEOUT` in `remote_proxy.rs`).
+const HTTP_TIMEOUT_MS = 30_000
 
 /// Internal lifecycle channels emitted by the Rust-side proxy
 /// (`src-tauri/src/commands/remote_proxy.rs`). Keep these in sync with
@@ -68,6 +73,18 @@ interface RustError {
   detail?: string | null
   i18n_key?: string | null
   i18n_params?: Record<string, string> | null
+}
+
+// Of what the Rust proxy reports as `network_error`, the ones that are an
+// answer all the same: a status that is not a gateway's "no answer" (an older
+// server's 404 for a command it does not know), and a body that is no JSON.
+const ANSWERED =
+  /^(?:Remote returned HTTP (?!50[234]\b|52\d\b|530\b)|Failed to parse )/
+
+/** Whether a call failed without an answer from the server. */
+function isUnanswered(err: unknown): boolean {
+  const { code, message } = (err ?? {}) as RustError
+  return code === "network_error" && !ANSWERED.test(message ?? "")
 }
 
 function isAuthenticationFailed(err: unknown): boolean {
@@ -142,6 +159,12 @@ export class RemoteDesktopTransport implements Transport {
   /// `wsReadyCallbacks` after a short delay so `WebEventStream.reattachAll`
   /// runs once per failure burst rather than once per failed frame.
   private sendFailRetryTimer: ReturnType<typeof setTimeout> | null = null
+  /// What a call asked until it is answered goes by.
+  private readonly askedLink: AskedLink = {
+    onReconnect: (callback) => this.onReconnect(callback),
+    isUnanswered,
+    isClosed: () => this.destroyed,
+  }
 
   constructor(config: RemoteTransportConfig) {
     this.config = {
@@ -180,10 +203,23 @@ export class RemoteDesktopTransport implements Transport {
     }
   }
 
-  async call<T>(
+  call<T>(
     command: string,
     args?: Record<string, unknown>,
     options?: CallOptions
+  ): Promise<T> {
+    if (!options?.untilAnswered) return this.callOnce(command, args, options)
+    return askUntilAnswered(
+      (each) => this.callOnce<T>(command, args, each),
+      this.askedLink,
+      { ...options, timeoutMs: options.timeoutMs ?? HTTP_TIMEOUT_MS }
+    )
+  }
+
+  private async callOnce<T>(
+    command: string,
+    args: Record<string, unknown> | undefined,
+    options: CallOptions | undefined
   ): Promise<T> {
     const initialRequest = !this.hasReadiedOnce
     try {

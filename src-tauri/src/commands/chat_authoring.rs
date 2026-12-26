@@ -387,9 +387,10 @@ impl ChatAuthoringAccess for DbChatAuthoring {
         };
         // An automation always runs as a concrete agent (the fire path parses
         // this slug), so resolve a default rather than storing an empty string:
-        // the project's configured agent, else whatever the caller is running as.
+        // the project's configured agent, else whatever the caller is running
+        // as.
         let agent = match agent.or(folder.default_agent_type) {
-            Some(a) => a,
+            Some(agent) => agent,
             None => {
                 let from_caller = match ctx.conversation_id {
                     Some(id) => conversation_service::get_by_id(&self.db.conn, id)
@@ -444,6 +445,7 @@ impl ChatAuthoringAccess for DbChatAuthoring {
             cron: cron.clone(),
             timezone: timezone.clone(),
             agent_type: agent.as_wire().into_owned(),
+            agent_instance: None,
             root_folder_id: Some(folder.id),
             // A fresh worktree per run is the safe default and the only shape
             // `enqueue_task` accepts; branch / shared-in-root stay an editor-only
@@ -758,6 +760,7 @@ mod tests {
             path: path.to_string(),
             git_branch: None,
             default_agent_type: None,
+            source_limits: Default::default(),
             last_opened_at: Utc::now(),
             sort_order: 0,
             color: "blue".into(),
@@ -980,6 +983,35 @@ mod tests {
         assert_eq!(cfg.prompt_blocks.len(), 1);
         assert_eq!(cfg.prompt_blocks[0]["text"], "audit the dependencies");
         assert_eq!(cfg.display_text, "audit the dependencies");
+    }
+
+    /// With no agent named, an automation runs on the project's default agent,
+    /// by the rules.
+    #[tokio::test]
+    async fn create_automation_takes_the_projects_default_agent() {
+        let (db, access, _cfg) = harness(true, false).await;
+        let folder = folder_service::add_folder(&db.conn, "/repo/app")
+            .await
+            .unwrap();
+        folder_service::update_folder_default_agent(&db.conn, folder.id, Some(AgentType::Codex))
+            .await
+            .unwrap();
+
+        let out = access
+            .create_automation(
+                ctx_at("/repo/app"),
+                NewAutomationSpec {
+                    agent_type: None,
+                    ..automation_spec()
+                },
+            )
+            .await;
+        assert!(out.created, "note: {:?}", out.note);
+        let row = automation_service::get(&db.conn, out.id.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(row.agent_type, "codex");
+        assert_eq!(row.agent_instance, None);
     }
 
     /// A chat running inside a worktree targets the PROJECT, not the worktree —

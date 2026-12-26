@@ -5,11 +5,18 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::{
+    AgentEvent, Failure, FailureClass, Image, Item, ItemBody, ItemId, ItemStatus, StopReason,
+    ToolCall, TurnId, UserMessageSource,
+};
 use regex::Regex;
 use walkdir::WalkDir;
 
 use crate::acp::agent_mentions::{contains_only_internal_frames, strip_internal_frames};
 use crate::acp::js_text::is_js_whitespace;
+use crate::canonical::canonical_tool;
+use crate::history_events::{self, BlockCtx, ConvertHooks, ItemIdScheme, TurnCtx};
+use crate::item_ids::codex::{history_id, is_message_type, HistoryRef, TURN_ERROR};
 use crate::models::*;
 use crate::parsers::codex_async_questions::{self, AsyncQuestionCall, ReplyMessage};
 use crate::parsers::codex_code_mode::{
@@ -22,16 +29,10 @@ use crate::parsers::{
     codex_desktop_attachments, folder_name_from_path, title_from_user_text, truncate_str, AgentEnv,
     AgentParser, ParseError,
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CodexText {
-    Display,
-    Fork,
-}
+use crate::segments::segment_label;
 
 pub struct CodexParser {
     base_dir: PathBuf,
-    text: CodexText,
 }
 
 /// How far into a rollout to look for the `session_meta` carrying its history
@@ -47,6 +48,8 @@ const FORK_HEADER_SCAN_LINES: usize = 4;
 /// `rollout-<ts>-<thread>_<rollout>.jsonl`, and leaves the old one in place: the
 /// thread id is the conversation, the rollout id names one file — and is what a
 /// `history_base` points at. An ordinary rollout's rollout id is its thread id.
+/// Any of these files may be compressed (see [`COMPRESSED_ROLLOUT_SUFFIX`]);
+/// the name means the same in either form.
 #[derive(Clone, Copy)]
 struct RolloutFileName<'a> {
     timestamp: &'a str,
@@ -56,9 +59,7 @@ struct RolloutFileName<'a> {
 
 impl<'a> RolloutFileName<'a> {
     fn parse(path: &'a Path) -> Option<Self> {
-        let core = path
-            .file_name()?
-            .to_str()?
+        let core = plain_rollout_name(path.file_name()?.to_str()?)?
             .strip_prefix("rollout-")?
             .strip_suffix(".jsonl")?;
         let timestamp = core.get(..19)?;
@@ -78,6 +79,112 @@ impl<'a> RolloutFileName<'a> {
     fn recency(&self) -> (&'a str, &'a str) {
         (self.timestamp, self.rollout_id)
     }
+}
+
+/// What codex appends to a rollout's name when it compresses it.
+///
+/// codex compresses a cold rollout into one zstd stream at
+/// `<name>.jsonl.zst` and removes the plain file; to append to that thread
+/// again it decodes it back to `<name>.jsonl` and removes the `.zst`. Both
+/// forms are on disk together only for a moment, or after a conversion that
+/// stopped half-way — see [`is_read_form`] for which one is read then.
+const COMPRESSED_ROLLOUT_SUFFIX: &str = ".zst";
+
+/// The plain `.jsonl` name of a rollout file in either form: `name` itself, or
+/// `name` without its [`COMPRESSED_ROLLOUT_SUFFIX`]. `None` for a file that is
+/// no rollout.
+fn plain_rollout_name(name: &str) -> Option<&str> {
+    let plain = name.strip_suffix(COMPRESSED_ROLLOUT_SUFFIX).unwrap_or(name);
+    (plain.starts_with("rollout-") && plain.ends_with(".jsonl")).then_some(plain)
+}
+
+/// Whether `path` names a compressed `.jsonl.zst` file.
+fn is_compressed_jsonl(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".jsonl.zst"))
+}
+
+/// `path` in its plain form: a `.jsonl.zst` without the suffix, anything else
+/// as it is.
+fn plain_jsonl_path(path: &Path) -> PathBuf {
+    if is_compressed_jsonl(path) {
+        path.with_extension("")
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// The other form of a `.jsonl` or `.jsonl.zst` file.
+fn jsonl_twin_path(path: &Path) -> PathBuf {
+    if is_compressed_jsonl(path) {
+        return plain_jsonl_path(path);
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(COMPRESSED_ROLLOUT_SUFFIX);
+    path.with_file_name(name)
+}
+
+/// Whether `path` is the form of its file that codeg reads.
+///
+/// Always, unless the other form is on disk too. Of the two, the plain file
+/// wins unless the compressed one is non-empty and strictly newer. codex
+/// appends only to a plain file and carries the modification time over when
+/// it converts one form into the other, so a plain file at least as new holds
+/// everything its `.zst` does; one older than a non-empty `.zst` is a leftover
+/// that holds nothing newer. An empty `.zst` never wins.
+fn is_read_form(path: &Path) -> bool {
+    let compressed = is_compressed_jsonl(path);
+    let twin = jsonl_twin_path(path);
+    let (plain_path, compressed_path) = if compressed {
+        (twin.as_path(), path)
+    } else {
+        (path, twin.as_path())
+    };
+    let compressed_wins = match (fs::metadata(plain_path), fs::metadata(compressed_path)) {
+        (Ok(plain), Ok(zst)) => {
+            zst.len() > 0
+                && matches!(
+                    (plain.modified(), zst.modified()),
+                    (Ok(plain_at), Ok(zst_at)) if zst_at > plain_at
+                )
+        }
+        // At most one form is (still) there; that one is read.
+        (plain, zst) => plain.is_err() && zst.is_ok(),
+    };
+    compressed_wins == compressed
+}
+
+/// Every line of the rollout file at `path`, a compressed one decoded. Reading
+/// stops at the first line that is not UTF-8, in either form.
+fn read_rollout_lines(path: &Path) -> std::io::Result<Vec<String>> {
+    let file = fs::File::open(path)?;
+    if !is_compressed_jsonl(path) {
+        return Ok(BufReader::new(file).lines().map_while(Result::ok).collect());
+    }
+    // codex encodes to a temporary file, verifies it and only then renames it
+    // into place, so a `.zst` that does not decode is damaged rather than
+    // caught mid-write: it fails the read like a file that does not open.
+    let decoded = zstd::stream::decode_all(file)?;
+    Ok(std::io::Cursor::new(decoded).lines().map_while(Result::ok).collect())
+}
+
+/// The provider a rollout's header names; only the head of the file is read.
+fn header_provider(path: &Path) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let reader: Box<dyn BufRead> = if is_compressed_jsonl(path) {
+        Box::new(BufReader::new(zstd::stream::read::Decoder::new(file).ok()?))
+    } else {
+        Box::new(BufReader::new(file))
+    };
+    let header = reader
+        .lines()
+        .take(FORK_HEADER_SCAN_LINES)
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+        .find(|line| line.get("type").and_then(serde_json::Value::as_str) == Some("session_meta"))?;
+    let provider = header.pointer("/payload/model_provider")?.as_str()?.trim();
+    (!provider.is_empty()).then(|| provider.to_string())
 }
 
 /// Where a rollout's inherited history lives: the index of its header, the
@@ -220,23 +327,21 @@ impl CodexParser {
     pub fn for_env(env: &AgentEnv) -> Self {
         Self {
             base_dir: resolve_codex_home_dir_for_env(env).join("sessions"),
-            text: CodexText::Display,
         }
     }
 
-    pub fn with_text(mut self, text: CodexText) -> Self {
-        self.text = text;
-        self
+    /// The history in `codex_home`.
+    pub fn for_home(codex_home: &Path) -> Self {
+        Self {
+            base_dir: codex_home.join("sessions"),
+        }
     }
 
     /// Test-only constructor that lets callers point the parser at a fixture
     /// directory instead of `~/.codex/sessions`.
     #[cfg(any(test, feature = "test-utils"))]
     pub fn with_base_dir(base_dir: PathBuf) -> Self {
-        Self {
-            base_dir,
-            text: CodexText::Display,
-        }
+        Self { base_dir }
     }
 
     /// Every line of a rollout, with the history it inherits BY REFERENCE
@@ -266,14 +371,16 @@ impl CodexParser {
     /// file's records past it are exactly the ones it replaced.
     ///
     /// Pointers chain — a fork of a fork, and every revert adds a rollout — so
-    /// they are followed to the root. A chain ends early at a rollout it has
-    /// already visited (a malformed cycle) or one codeg cannot find, which is
-    /// not an error: the rollout may have been pruned, or live in a codex home
-    /// this parser isn't pointed at. What was reached renders on its own rather
-    /// than the conversation being refused. One that is there but fails to
-    /// open is an error, as this rollout's own file would be: the summary cache
-    /// keys on this rollout alone, so rendering what was reached would keep
-    /// serving the truncated history after the failure cleared.
+    /// they are followed to the root, each rollout read once and in whichever
+    /// form [`Self::rollout_paths`] lists it. A chain ends early at a rollout
+    /// it has already visited (a malformed cycle) or one codeg cannot find,
+    /// which is not an error: the rollout may have been pruned, or live in a
+    /// codex home this parser isn't pointed at. What was reached renders on its
+    /// own rather than the conversation being refused. One that is there but
+    /// fails to open (or, compressed, to decode) is an error, as this rollout's
+    /// own file would be: the summary cache keys on this rollout alone, so
+    /// rendering what was reached would keep serving the truncated history
+    /// after the failure cleared.
     ///
     /// The assembled order reproduces codex's own inline shape exactly — the
     /// child's header, then the inherited stream, then the child's body —
@@ -306,11 +413,7 @@ impl CodexParser {
             _ => false,
         };
         let read = |path: &Path| -> Result<Vec<String>, ParseError> {
-            let own = BufReader::new(fs::File::open(path)?)
-                .lines()
-                .map_while(Result::ok)
-                .collect();
-            Ok(trim_subagent_replay_prefix(own))
+            Ok(trim_subagent_replay_prefix(read_rollout_lines(path)?))
         };
 
         let mut lines = read(path)?;
@@ -383,20 +486,44 @@ impl CodexParser {
             .collect())
     }
 
-    /// Every rollout file under the sessions root, in traversal order.
-    fn rollout_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        WalkDir::new(&self.base_dir)
+    /// [`Self::rollout_lines_tagged`] of the rollout a conversation reads as
+    /// `segment`. A thread that opened a later one starts with what it was
+    /// given of the conversation (`thread/inject_items`), which the segments
+    /// before it show.
+    fn segment_lines(
+        &self,
+        path: &Path,
+        segment: &str,
+    ) -> Result<Vec<(String, bool)>, ParseError> {
+        let mut lines = self.rollout_lines_tagged(path)?;
+        if segment != segment_label(None) {
+            drop_given_history(&mut lines);
+        }
+        Ok(lines)
+    }
+
+    /// Every rollout file under the sessions root, in traversal order: each
+    /// rollout once, in the form codeg reads.
+    ///
+    /// A rollout is a `.jsonl` or a `.jsonl.zst` file (see
+    /// [`COMPRESSED_ROLLOUT_SUFFIX`]), and now and then both. Only a rollout
+    /// found in both forms has its files compared ([`is_read_form`]); listed
+    /// twice, its thread would show twice and its history could be read from
+    /// the stale copy.
+    fn rollout_paths(&self) -> impl Iterator<Item = PathBuf> {
+        let found: Vec<PathBuf> = WalkDir::new(&self.base_dir)
             .into_iter()
             .filter_map(Result::ok)
             .map(walkdir::DirEntry::into_path)
             .filter(|path| {
-                path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-                    && path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .starts_with("rollout-")
+                plain_rollout_name(&path.file_name().unwrap_or_default().to_string_lossy())
+                    .is_some()
             })
+            .collect();
+        let on_disk: HashSet<PathBuf> = found.iter().cloned().collect();
+        found
+            .into_iter()
+            .filter(move |path| !on_disk.contains(&jsonl_twin_path(path)) || is_read_form(path))
     }
 
     /// The rollout file a history pointer names. Codex embeds the id in the
@@ -429,6 +556,63 @@ impl CodexParser {
             })
             .max_by(|(a, _), (b, _)| a.cmp(b))
             .map(|(_, path)| path)
+    }
+
+    /// Every thread's current rollout ([`Self::find_current_rollout`]), from
+    /// one walk however many generations of sub-agents are looked up in it.
+    fn current_rollouts(&self) -> HashMap<String, PathBuf> {
+        let mut current: HashMap<String, ((String, String), PathBuf)> = HashMap::new();
+        for path in self.rollout_paths() {
+            let Some(name) = RolloutFileName::parse(&path) else {
+                continue;
+            };
+            let recency = (name.timestamp.to_string(), name.rollout_id.to_string());
+            let thread = name.thread_id.to_string();
+            match current.get(&thread) {
+                Some((best, _)) if *best >= recency => {}
+                _ => {
+                    current.insert(thread, (recency, path));
+                }
+            }
+        }
+        current
+            .into_iter()
+            .map(|(thread, (_, path))| (thread, path))
+            .collect()
+    }
+
+    /// The provider each of `threads` runs on, by the id Codex notes in a
+    /// thread's rollout as it begins and keeps the thread on. One without a
+    /// rollout, or without a note, is left out.
+    pub fn thread_providers(&self, threads: &HashSet<String>) -> HashMap<String, String> {
+        if threads.is_empty() {
+            return HashMap::new();
+        }
+        self.current_rollouts()
+            .into_iter()
+            .filter(|(thread, _)| threads.contains(thread))
+            .filter_map(|(thread, path)| Some((thread, header_provider(&path)?)))
+            .collect()
+    }
+
+    /// The provider `config.toml` names for new threads, `openai` when it names
+    /// none. `None` when it can't be read.
+    pub fn configured_provider(&self) -> Option<String> {
+        let config = match fs::read_to_string(self.base_dir.parent()?.join("config.toml")) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(_) => return None,
+        };
+        let config = config
+            .trim_start_matches('\u{feff}')
+            .parse::<toml_edit::Document>()
+            .ok()?;
+        let named = config
+            .get("model_provider")
+            .and_then(|provider| provider.as_str())
+            .map(str::trim)
+            .filter(|provider| !provider.is_empty());
+        Some(named.unwrap_or("openai").to_string())
     }
 
     /// Fold what this thread's sub-agents spent into its turns.
@@ -466,23 +650,7 @@ impl CodexParser {
         if spawned.is_empty() {
             return ended;
         }
-        // One walk names every thread's current rollout, however many
-        // generations the lookups below go.
-        let mut current: HashMap<String, ((String, String), PathBuf)> = HashMap::new();
-        for path in self.rollout_paths() {
-            let Some(name) = RolloutFileName::parse(&path) else {
-                continue;
-            };
-            let recency = (name.timestamp.to_string(), name.rollout_id.to_string());
-            let thread = name.thread_id.to_string();
-            match current.get(&thread) {
-                Some((best, _)) if *best >= recency => {}
-                _ => {
-                    current.insert(thread, (recency, path));
-                }
-            }
-        }
-
+        let current = self.current_rollouts();
         let mut seen: HashSet<String> = HashSet::from([thread_id.to_string()]);
         let mut pending: Vec<(String, String)> = spawned
             .into_iter()
@@ -492,7 +660,7 @@ impl CodexParser {
             if seen.contains(&child) {
                 continue;
             }
-            let Some((_, path)) = current.get(&child) else {
+            let Some(path) = current.get(&child) else {
                 continue;
             };
             let Some(rollout) = self.child_rollout(path) else {
@@ -1102,8 +1270,11 @@ impl CodexParser {
         }
         message_count += compact_prompts.into_prompts().len() as u32;
 
+        // The stem of the plain name, whichever form the file is in, so that
+        // compressing the rollout does not change the id.
         let id = conversation_id.unwrap_or_else(|| {
-            path.file_stem()
+            plain_jsonl_path(path)
+                .file_stem()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .to_string()
@@ -1152,7 +1323,8 @@ fn resolve_codex_home_dir_from(
 
 impl AgentParser for CodexParser {
     /// Every rollout Codex wrote for the thread, read raw (a revert moves a
-    /// thread onto a new rollout and leaves the old one in place).
+    /// thread onto a new rollout and leaves the old one in place), a
+    /// compressed one decoded.
     fn own_record_contains(&self, conversation_id: &str, needle: &str) -> Option<bool> {
         let mut found_any = false;
         for path in self.rollout_paths() {
@@ -1160,7 +1332,14 @@ impl AgentParser for CodexParser {
                 continue;
             }
             found_any = true;
-            if super::file_lines_contain(&path, needle) == Some(true) {
+            let contains = if is_compressed_jsonl(&path) {
+                read_rollout_lines(&path)
+                    .ok()
+                    .map(|lines| lines.iter().any(|line| line.contains(needle)))
+            } else {
+                super::file_lines_contain(&path, needle)
+            };
+            if contains == Some(true) {
                 return Some(true);
             }
         }
@@ -1217,40 +1396,292 @@ impl AgentParser for CodexParser {
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
+        self.get_segment(conversation_id, &segment_label(None))
+    }
+
+    fn get_segment(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<ConversationDetail, ParseError> {
+        let path = self.conversation_path(conversation_id)?;
+        let lines = self.segment_lines(&path, segment)?;
+        let rollout = self.parse_rollout_lines(lines, &path, conversation_id, false)?;
+        let mut detail = self.conversation_detail(rollout, conversation_id);
+        if let Some(title) = self.load_thread_name_index().get(conversation_id) {
+            detail.summary.title = Some(title.clone());
+        }
+        Ok(detail)
+    }
+
+    /// The rollout's messages as `get_conversation` builds them, before they
+    /// are grouped into turns, with the ids `item_ids::codex` defines for
+    /// history records (see [`item_messages`] for how a turn is opened). The
+    /// thread is the chain head's (`session_meta.id`). What the rollout records
+    /// of a call beside the text the model read ([`CallRecord`]) and a review's
+    /// start are in the items only: `get_conversation` shows neither. What its
+    /// sub-agents did is nested under their cards
+    /// ([`CodexParser::nest_subagents`]).
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let path = self.conversation_path(conversation_id)?;
+        let lines = self.segment_lines(&path, segment)?;
+        let mut rollout = self.parse_rollout_lines(lines, &path, conversation_id, true)?;
+        let lineage = std::mem::take(&mut rollout.source_threads);
+        let events = rollout_events(rollout, conversation_id, segment);
+        if !events.iter().any(|event| started_thread(event).is_some()) {
+            return Ok(events);
+        }
+        let mut children = SubagentReads {
+            segment,
+            current: self.current_rollouts(),
+            seen: lineage.clone(),
+        };
+        Ok(self.nest_subagents(events, &lineage, &mut children, 0))
+    }
+}
+
+/// Drop the model's items from before the thread's first turn: only injected
+/// ones are there.
+fn drop_given_history(lines: &mut Vec<(String, bool)>) {
+    let mut started = false;
+    lines.retain(|(line, _)| {
+        if started {
+            return true;
+        }
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+            return true;
+        };
+        match record.get("type").and_then(serde_json::Value::as_str) {
+            Some("response_item") => false,
+            Some("event_msg") => {
+                let event = record.pointer("/payload/type");
+                started = event.and_then(serde_json::Value::as_str) == Some("task_started");
+                true
+            }
+            _ => true,
+        }
+    });
+}
+
+/// How many generations of sub-agents a transcript nests. Each thread is read
+/// once anyway; this bounds a chain of them.
+const MAX_SUBAGENT_DEPTH: usize = 8;
+
+/// The sub-agent threads read for one transcript.
+struct SubagentReads<'a> {
+    segment: &'a str,
+    /// Every thread's rollout.
+    current: HashMap<String, PathBuf>,
+    /// The threads the transcript has already: none is read twice.
+    seen: HashSet<String>,
+}
+
+/// The item an event shows and the thread it started or addressed: a
+/// sub-agent's card, or an older rollout's launch, whose input names it.
+fn started_thread(event: &AgentEvent) -> Option<(&Item, &str)> {
+    let AgentEvent::ItemUpsert { item } = event else {
+        return None;
+    };
+    let thread = match &item.body {
+        ItemBody::Subagent {
+            child_session_id, ..
+        } => child_session_id.as_deref()?,
+        ItemBody::ToolCall(call) if call.name == "Agent" => {
+            trimmed_str(call.input.as_ref()?, "agent_id")?
+        }
+        _ => return None,
+    };
+    Some((item, thread))
+}
+
+/// A rollout's messages as events ([`CodexParser::read_events`]).
+fn rollout_events(rollout: ParsedRollout, conversation_id: &str, segment: &str) -> Vec<AgentEvent> {
+    let ParsedRollout {
+        mut messages,
+        mut refs,
+        ..
+    } = rollout;
+    let thread = refs
+        .thread
+        .clone()
+        .unwrap_or_else(|| conversation_id.to_string());
+    refs.show_reviews(&mut messages);
+    let (messages, labels) = item_messages(messages, &refs);
+    let ids = CodexItemIds::new(&messages, labels, &refs);
+    history_events::events_from_messages(AgentType::Codex, segment, &thread, &messages, &ids, &ids)
+}
+
+impl CodexParser {
+    /// `events` with what each sub-agent did right behind the card that
+    /// started it, as the live driver nests it: the items its own rollout
+    /// reads as, under their own thread's ids, in the card's turn and with the
+    /// card as their parent. A thread hangs under the first card that names
+    /// it, also for what a later call had it do; its own sub-agents hang under
+    /// their cards in turn, [`MAX_SUBAGENT_DEPTH`] generations down.
+    ///
+    /// `lineage` is the thread `events` are of and those it continues: a card
+    /// has only a thread one of them is the parent of, so addressing a sibling
+    /// doesn't move that one. A thread whose rollout is gone or not its own
+    /// (see [`Self::subagent_events`]) nests nothing; a launch keeps what its
+    /// stats say then.
+    fn nest_subagents(
+        &self,
+        events: Vec<AgentEvent>,
+        lineage: &HashSet<String>,
+        children: &mut SubagentReads<'_>,
+        depth: usize,
+    ) -> Vec<AgentEvent> {
+        let mut out = Vec::with_capacity(events.len());
+        // The launches whose sub-agent was read whole.
+        let mut read: HashSet<ItemId> = HashSet::new();
+        for event in events {
+            let nested = match started_thread(&event) {
+                Some((card, thread)) if depth < MAX_SUBAGENT_DEPTH => {
+                    let items = self.subagent_events(thread, lineage, children, depth);
+                    nested_items(card, items)
+                }
+                _ => Vec::new(),
+            };
+            match &event {
+                // The same calls, as the launch's stats list them.
+                AgentEvent::ItemUpsert { item } if is_stats_child(item, &read) => continue,
+                AgentEvent::ItemUpsert { item } if !nested.is_empty() => {
+                    read.insert(item.id.clone());
+                }
+                _ => {}
+            }
+            out.push(event);
+            out.extend(nested);
+        }
+        out
+    }
+
+    /// The events of the sub-agent thread `thread` and, nested, of its own
+    /// sub-agents. None for a thread the transcript has already, one with no
+    /// rollout here that reads, one no thread of `lineage` is the parent of,
+    /// and one whose rollout opens with a copy of its parent's records and
+    /// doesn't say where that ends ([`is_forked_thread_header`]).
+    fn subagent_events(
+        &self,
+        thread: &str,
+        lineage: &HashSet<String>,
+        children: &mut SubagentReads<'_>,
+        depth: usize,
+    ) -> Vec<AgentEvent> {
+        if children.seen.contains(thread) {
+            return Vec::new();
+        }
+        let Some(rollout) = children
+            .current
+            .get(thread)
+            .and_then(|path| self.subagent_rollout(path, thread, lineage))
+        else {
+            return Vec::new();
+        };
+        children.seen.insert(thread.to_owned());
+        let events = rollout_events(rollout, thread, children.segment);
+        let own = HashSet::from([thread.to_owned()]);
+        self.nest_subagents(events, &own, children, depth + 1)
+    }
+
+    /// The sub-agent's own records at `path`, without what it inherits from
+    /// its parent.
+    fn subagent_rollout(
+        &self,
+        path: &Path,
+        thread: &str,
+        lineage: &HashSet<String>,
+    ) -> Option<ParsedRollout> {
+        let mut lines = self.rollout_lines_tagged(path).ok()?;
+        lines.retain(|(_, inherited)| !inherited);
+        let (line, header) = lines
+            .iter()
+            .take(FORK_HEADER_SCAN_LINES)
+            .find_map(|(line, _)| {
+                let value: serde_json::Value = serde_json::from_str(line).ok()?;
+                (value.get("type").and_then(serde_json::Value::as_str) == Some("session_meta"))
+                    .then_some((line, value))
+            })?;
+        let payload = header.get("payload")?;
+        if !lineage.contains(&codex_parent_thread_id(payload)?) {
+            return None;
+        }
+        let told_apart = payload
+            .get("subagent_history_start_ordinal")
+            .is_some_and(serde_json::Value::is_u64)
+            || inherited_history_pointer(std::slice::from_ref(line)).is_some();
+        if is_forked_thread_header(&header) && !told_apart {
+            return None;
+        }
+        self.parse_rollout_lines(lines, path, thread, true).ok()
+    }
+}
+
+/// The items of a sub-agent's `events`, under `card`.
+fn nested_items(card: &Item, events: Vec<AgentEvent>) -> Vec<AgentEvent> {
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            AgentEvent::ItemUpsert { mut item } => {
+                item.turn_id = card.turn_id.clone();
+                // The card made of a launch's stats is named by its call.
+                let named = matches!(item.body, ItemBody::Subagent { .. })
+                    && item.id.as_str().ends_with(":subagent");
+                if item.parent_id.is_none() && !named {
+                    item.parent_id = Some(card.id.clone());
+                }
+                // Nobody but its parent talks to it.
+                if let ItemBody::UserMessage { source, .. } = &mut item.body {
+                    *source = UserMessageSource::Agent;
+                }
+                Some(AgentEvent::ItemUpsert { item })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `item` is what the stats of one of `launches` say its sub-agent did.
+fn is_stats_child(item: &Item, launches: &HashSet<ItemId>) -> bool {
+    item.parent_id.as_ref().is_some_and(|parent| {
+        launches.contains(parent)
+            && item
+                .id
+                .as_str()
+                .strip_prefix(parent.as_str())
+                .is_some_and(|rest| rest.starts_with(":child:"))
+    })
+}
+
+impl CodexParser {
+    /// The rollout a conversation is read from. A conversation id is a thread
+    /// id, read from the rollout the thread currently uses. One that names no
+    /// rollout's thread — a summary that fell back to its file stem — still
+    /// finds its file by name.
+    fn conversation_path(&self, conversation_id: &str) -> Result<PathBuf, ParseError> {
         if !self.base_dir.exists() {
             return Err(ParseError::ConversationNotFound(
                 conversation_id.to_string(),
             ));
         }
 
-        // A conversation id is a thread id, read from the rollout the thread
-        // currently uses. One that names no rollout's thread — a summary that
-        // fell back to its file stem — still finds its file by name.
         let path = self.find_current_rollout(conversation_id).or_else(|| {
             WalkDir::new(&self.base_dir)
                 .into_iter()
                 .filter_map(|e| e.ok())
                 .map(walkdir::DirEntry::into_path)
                 .find(|path| {
-                    path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-                        && path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .contains(conversation_id)
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))
+                        && name.contains(conversation_id)
+                        && is_read_form(path)
                 })
         });
-        let Some(path) = path else {
-            return Err(ParseError::ConversationNotFound(
-                conversation_id.to_string(),
-            ));
-        };
-
-        let mut detail = self.parse_conversation_detail(&path, conversation_id)?;
-        if let Some(title) = self.load_thread_name_index().get(conversation_id) {
-            detail.summary.title = Some(title.clone());
-        }
-        Ok(detail)
+        path.ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))
     }
 }
 
@@ -1710,12 +2141,14 @@ fn call_chunk_stride(chunks: &[String], calls: usize, text_run: Option<usize>) -
 fn unwrap_code_mode_script(
     call_id: &str,
     script: &CodeModeScript,
+    commands: Vec<CompletedCommand>,
     parsed: &CodeModeOutput,
     payload: &serde_json::Value,
     sessions: &mut HashMap<String, ShellSession>,
     poll_origins: &mut HashMap<String, String>,
 ) -> (Option<Vec<ContentBlock>>, Vec<ContentBlock>) {
     let calls = script.calls.as_deref().unwrap_or_default();
+    let ids = script_call_ids(call_id, calls, commands);
 
     let result_block = |tool_use_id: Option<String>, text: Option<String>, note: Option<&str>| {
         let output_preview = with_note(text, note);
@@ -1757,23 +2190,23 @@ fn unwrap_code_mode_script(
     let chunks: &[String] = uncollapsed.as_deref().unwrap_or(&parsed.chunks);
 
     if calls.len() == 1 {
-        let call = &calls[0];
+        let (call, id) = (&calls[0], ids[0].as_str());
         let joined = chunks.join("\n");
         let uses = vec![ContentBlock::ToolUse {
-            tool_use_id: Some(call_id.to_string()),
+            tool_use_id: Some(id.to_string()),
             tool_name: call.tool_name.clone(),
             input_preview: Some(shell_session_input_preview(
                 call,
-                call_id,
+                id,
                 sessions,
                 poll_origins,
             )),
             status: None,
             meta: codex_script_meta(call.label.as_deref(), false, &[], false),
         }];
-        register_shell_sessions(call, call_id, &joined, sessions);
+        register_shell_sessions(call, id, &joined, sessions);
         let results = vec![result_block(
-            Some(call_id.to_string()),
+            Some(id.to_string()),
             non_empty(exec_chunk_display(call, joined)),
             parsed.note.as_deref(),
         )];
@@ -1788,7 +2221,7 @@ fn unwrap_code_mode_script(
         let mut uses = Vec::with_capacity(calls.len());
         let mut results = Vec::with_capacity(calls.len());
         for (index, call) in calls.iter().enumerate() {
-            let id = format!("{call_id}#{index}");
+            let id = ids[index].clone();
             let note = if index == last {
                 parsed.note.as_deref()
             } else {
@@ -1829,7 +2262,7 @@ fn unwrap_code_mode_script(
         let mut uses = Vec::with_capacity(calls.len());
         let mut results = Vec::with_capacity(calls.len());
         for (index, (call, slot)) in calls.iter().zip(&slots).enumerate() {
-            let id = format!("{call_id}#{index}");
+            let id = ids[index].clone();
             let note = if index == last {
                 parsed.note.as_deref()
             } else {
@@ -2117,6 +2550,55 @@ fn decode_json_string_prefix(s: &str) -> (String, Option<&str>) {
         }
     }
     (out, None)
+}
+
+/// A command a code-mode script ran, as `item_completed` records it: under
+/// the id its live card and its approval have, which the script's own record
+/// doesn't hold.
+#[derive(Debug, Clone)]
+struct CompletedCommand {
+    id: String,
+    /// The script handed to the shell (`["/bin/zsh", "-lc", <this>]`).
+    command: String,
+}
+
+fn completed_command(payload: &serde_json::Value) -> Option<CompletedCommand> {
+    let item = payload.get("item")?;
+    if item.get("type").and_then(|v| v.as_str()) != Some("CommandExecution") {
+        return None;
+    }
+    Some(CompletedCommand {
+        id: item.get("id")?.as_str()?.to_string(),
+        command: item.get("command")?.as_array()?.last()?.as_str()?.to_string(),
+    })
+}
+
+/// The id of each of a script's `calls`: that of the command recorded for it,
+/// else one derived from the script's own. A command still running when the
+/// script ended is recorded later and keeps the derived one.
+fn script_call_ids(
+    call_id: &str,
+    calls: &[CodeModeCall],
+    mut commands: Vec<CompletedCommand>,
+) -> Vec<String> {
+    calls
+        .iter()
+        .enumerate()
+        .map(|(index, call)| {
+            let recorded = (call.tool_name == "exec_command")
+                .then(|| {
+                    commands
+                        .iter()
+                        .position(|command| command.command == call.input_preview)
+                })
+                .flatten();
+            match recorded {
+                Some(at) => commands.remove(at).id,
+                None if calls.len() == 1 => call_id.to_string(),
+                None => format!("{call_id}#{index}"),
+            }
+        })
+        .collect()
 }
 
 fn completed_mcp_call(payload: &serde_json::Value) -> Option<CompletedMcpCall> {
@@ -2878,10 +3360,6 @@ const CODEX_ENCRYPTED_PLACEHOLDER: &str = "[encrypted]";
 /// the spawn capsule really did stand for the sub-agent's run, because a
 /// `wait_agent` / `close_agent` capsule carried its result; 0.147 emits neither,
 /// so an unmarked "completed" would claim a still-running child had finished.
-///
-/// Public because the LIVE path writes the same key
-/// (`acp/connection.rs::classify_codex_subagent_activity`) — streaming and
-/// reload must not disagree about what the card means.
 pub const CODEX_SUBAGENT_LAUNCH_KEY: &str = "__codegCodexSubagentLaunch";
 
 /// Whether a `spawn_agent`'s arguments are codex 0.147's native team-of-agents
@@ -2909,6 +3387,8 @@ struct CodexSubagentActivityRecord<'a> {
     call_id: Option<&'a str>,
     thread_id: &'a str,
     agent_path: Option<&'a str>,
+    /// The model it runs, on the record of its start.
+    model: Option<&'a str>,
     kind: &'a str,
 }
 
@@ -2956,6 +3436,7 @@ fn codex_subagent_activity_record<'a>(
         call_id: str_field("event_id").or_else(|| str_field("id")),
         thread_id: str_field("agent_thread_id")?,
         agent_path: str_field("agent_path"),
+        model: str_field("model"),
         kind: str_field("kind").unwrap_or(""),
     })
 }
@@ -3295,7 +3776,10 @@ fn parse_codex_subagent_stats(
 
     // Try exact filename first (e.g., "agent-{agent_id}.jsonl"), then fall
     // back to files whose stem ends with the agent_id. Collect and sort
-    // candidates to ensure deterministic selection across platforms.
+    // candidates to ensure deterministic selection across platforms. A
+    // sub-agent's rollout may be compressed like any other; the stem is that
+    // of its plain name, and of a rollout in both forms only the one read
+    // ([`is_read_form`]) is a candidate.
     let exact_path = session_dir.join(format!("agent-{}.jsonl", agent_id));
     let session_file = if exact_path.is_file() {
         exact_path
@@ -3304,29 +3788,25 @@ fn parse_codex_subagent_stats(
             .ok()?
             .filter_map(|entry| {
                 let path = entry.ok()?.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                let plain = plain_jsonl_path(&path);
+                if plain.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                     return None;
                 }
-                let stem = path.file_stem()?.to_string_lossy().into_owned();
+                let stem = plain.file_stem()?.to_string_lossy().into_owned();
                 // Match only if the stem ends with the agent_id after a separator
                 // (e.g., "session-abc123" matches agent_id "abc123")
-                if stem == agent_id
+                let matches = stem == agent_id
                     || stem
                         .strip_suffix(agent_id)
-                        .is_some_and(|prefix| prefix.ends_with('-') || prefix.ends_with('_'))
-                {
-                    Some(path)
-                } else {
-                    None
-                }
+                        .is_some_and(|prefix| prefix.ends_with('-') || prefix.ends_with('_'));
+                (matches && is_read_form(&path)).then_some(path)
             })
             .collect();
         candidates.sort();
         candidates.into_iter().next()?
     };
 
-    let file = fs::File::open(&session_file).ok()?;
-    let reader = BufReader::new(file);
+    let lines = read_rollout_lines(&session_file).ok()?;
 
     let mut tool_calls = Vec::new();
     // A code-mode `exec` call expands to one entry per inner `tools.*` call, so
@@ -3336,7 +3816,7 @@ fn parse_codex_subagent_stats(
     let mut last_ts: Option<DateTime<Utc>> = None;
     let mut checked_header = false;
 
-    for line in reader.lines().map_while(Result::ok) {
+    for line in lines {
         if line.trim().is_empty() {
             continue;
         }
@@ -3532,15 +4012,59 @@ fn parse_codex_subagent_stats(
     })
 }
 
+/// A rollout read into the message list `get_conversation` groups into turns,
+/// with the rest of what the detail and the item ids are built from.
+struct ParsedRollout {
+    messages: Vec<UnifiedMessage>,
+    refs: CodexItemRefs,
+    turn_starts: Vec<DateTime<Utc>>,
+    cwd: Option<String>,
+    parent_id: Option<String>,
+    git_branch: Option<String>,
+    model: Option<String>,
+    title: Option<String>,
+    first_timestamp: Option<DateTime<Utc>>,
+    last_timestamp: Option<DateTime<Utc>>,
+    recorded_round_usage: TurnUsage,
+    spawned_threads: BTreeSet<String>,
+    /// The thread and those its rollout continues.
+    source_threads: HashSet<String>,
+    inherited_counter: bool,
+    latest_total_usage: Option<TurnUsage>,
+    latest_total_tokens: Option<u64>,
+    context_window_used_tokens: Option<u64>,
+    context_window_max_tokens: Option<u64>,
+}
+
 impl CodexParser {
+    #[cfg(test)]
     fn parse_conversation_detail(
         &self,
         path: &Path,
         conversation_id: &str,
     ) -> Result<ConversationDetail, ParseError> {
         let lines = self.rollout_lines_tagged(path)?;
+        let rollout = self.parse_rollout_lines(lines, path, conversation_id, false)?;
+        Ok(self.conversation_detail(rollout, conversation_id))
+    }
 
-        let mut messages = Vec::new();
+    /// The messages of the rollout at `path`, in order, before they are
+    /// grouped into turns. `lines` are its records
+    /// ([`Self::rollout_lines_tagged`]). `for_items`: a launch that is its
+    /// sub-agent's card there gets no stats, which the card doesn't show, so
+    /// that sub-agent's rollout isn't read for them.
+    fn parse_rollout_lines(
+        &self,
+        lines: Vec<(String, bool)>,
+        path: &Path,
+        conversation_id: &str,
+        for_items: bool,
+    ) -> Result<ParsedRollout, ParseError> {
+        let line_count = lines.len();
+        // Where each message came from, for its item id (`read_events`).
+        let mut refs = CodexItemRefs::default();
+
+        let mut messages: Vec<UnifiedMessage> = Vec::new();
         let mut cwd: Option<String> = None;
         let mut parent_id: Option<String> = None;
         let mut session_header_seen = false;
@@ -3701,6 +4225,9 @@ impl CodexParser {
         // ids/results with the sole open script; its output can then replace the
         // wrapper even when several results were printed as one JSON chunk.
         let mut completed_mcp_by_exec: HashMap<String, Vec<CompletedMcpCall>> = HashMap::new();
+        // The same for the commands a script ran. Kept once read: a parked
+        // script is taken apart again when a `wait` collects it.
+        let mut commands_by_exec: HashMap<String, Vec<CompletedCommand>> = HashMap::new();
         // `exec_command` call_id → the command it ran, and the background shell
         // sessions that command's output announced (`session id → command`).
         // A later `wait` / `write_stdin` carries only the session id, so this is
@@ -3791,7 +4318,9 @@ impl CodexParser {
         // By-reference forks replay ancestor headers before the child's own records.
         let mut source_threads = HashSet::from([conversation_id.to_owned()]);
 
-        for (line, inherited_from_another_thread) in lines {
+        for (line_index, (line, inherited_from_another_thread)) in lines.into_iter().enumerate() {
+            // What the record before pushed came from that record.
+            refs.adopt(&messages);
             if line.trim().is_empty() {
                 continue;
             }
@@ -3811,6 +4340,7 @@ impl CodexParser {
             let record_ordinal =
                 promotion.note_record(msg_type, promotion_payload_type(msg_type, &value));
             compact_prompts.note_record(msg_type, &value);
+            refs.note_record(line_index, msg_type, &value);
 
             if let Some(ts_str) = value.get("timestamp").and_then(|t| t.as_str()) {
                 if let Ok(ts) = ts_str.parse::<DateTime<Utc>>() {
@@ -4317,7 +4847,9 @@ impl CodexParser {
                                     }
                                     continue;
                                 }
-                                if let Some(call) = completed_mcp_call(payload) {
+                                let mcp_call = completed_mcp_call(payload);
+                                let command = completed_command(payload);
+                                if mcp_call.is_some() || command.is_some() {
                                     let exec_id = if deferred_scripts.is_empty()
                                         && pending_exec_scripts.len() == 1
                                     {
@@ -4341,10 +4873,17 @@ impl CodexParser {
                                     } else {
                                         continue;
                                     };
-                                    completed_mcp_by_exec
-                                        .entry(exec_id)
-                                        .or_default()
-                                        .push(call);
+                                    if let Some(command) = command {
+                                        commands_by_exec
+                                            .entry(exec_id)
+                                            .or_default()
+                                            .push(command);
+                                    } else if let Some(call) = mcp_call {
+                                        completed_mcp_by_exec
+                                            .entry(exec_id)
+                                            .or_default()
+                                            .push(call);
+                                    }
                                     continue;
                                 }
                                 // Plan mode's finished plan document. This is the
@@ -4992,6 +5531,10 @@ impl CodexParser {
                                             .collect(),
                                         note: collected.note,
                                     };
+                                    let commands = commands_by_exec
+                                        .get(&deferred.call_id)
+                                        .cloned()
+                                        .unwrap_or_default();
                                     let semantic = (parsed.status == ScriptStatus::Completed)
                                         .then(|| {
                                             completed_mcp_by_exec.remove(&deferred.call_id)
@@ -5006,6 +5549,7 @@ impl CodexParser {
                                             unwrap_code_mode_script(
                                                 &deferred.call_id,
                                                 &deferred.script,
+                                                commands,
                                                 &parsed,
                                                 payload,
                                                 &mut shell_sessions,
@@ -5032,6 +5576,10 @@ impl CodexParser {
                                 } else if let Some((message_index, script)) = pending_script {
                                     let call_id = tool_use_id.unwrap_or_default();
                                     let parsed = split_code_mode_output(payload.get("output"));
+                                    let commands = commands_by_exec
+                                        .get(&call_id)
+                                        .cloned()
+                                        .unwrap_or_default();
                                     let semantic = (parsed.status == ScriptStatus::Completed)
                                         .then(|| completed_mcp_by_exec.remove(&call_id))
                                         .flatten();
@@ -5044,6 +5592,7 @@ impl CodexParser {
                                             unwrap_code_mode_script(
                                                 &call_id,
                                                 &script,
+                                                commands,
                                                 &parsed,
                                                 payload,
                                                 &mut shell_sessions,
@@ -5550,6 +6099,7 @@ impl CodexParser {
                                         .filter(|_| !is_user),
                                     usage: None,
                                     denied_handoff: false,
+                                    origin: refs.origin_for(is_user),
                                 });
                             }
                             "image_generation_call" => {
@@ -5713,12 +6263,15 @@ impl CodexParser {
         // A reasoning run the file ended on — either the last thing the session
         // did, or a truncated/interrupted rollout whose `agent_reasoning` events
         // were written before the grouped summary. Emit it so it isn't lost.
+        refs.adopt(&messages);
+        refs.end_of_records(line_count);
         flush_pending_reasoning(
             &mut messages,
             &mut grouped_reasoning,
             &mut pending_reasoning,
             pending_reasoning_ts,
         );
+        refs.adopt(&messages);
 
         // A round still waiting for an assistant message to bill — the transcript
         // ended before the next `token_count` could hand it to one (a run's card
@@ -5739,6 +6292,12 @@ impl CodexParser {
                 .map(|(agent_id, call_id)| (call_id.as_str(), agent_id.as_str()))
                 .collect();
 
+            let cards: HashSet<&str> = refs
+                .calls
+                .iter()
+                .filter(|(_, record)| for_items && matches!(record, CallRecord::Subagent { .. }))
+                .map(|((_, call_id), _)| call_id.as_str())
+                .collect();
             let session_dir = path.parent();
             let mut agent_stats_cache: HashMap<String, Option<AgentExecutionStats>> =
                 HashMap::new();
@@ -5768,7 +6327,8 @@ impl CodexParser {
                                 if agent_errored.contains(agent_id) {
                                     *is_error = true;
                                 }
-                                if let Some(dir) = session_dir {
+                                let no_card = !cards.contains(id.as_str());
+                                if let Some(dir) = session_dir.filter(|_| no_card) {
                                     let stats = agent_stats_cache.entry(agent_id.to_string())
                                         .or_insert_with(|| {
                                             parse_codex_subagent_stats(dir, agent_id)
@@ -5843,22 +6403,28 @@ impl CodexParser {
                 .split_off(group_start)
                 .into_iter()
                 .enumerate()
-                .map(|(offset, pending)| UnifiedMessage {
+                .map(|(offset, pending)| {
                     // Namespaced so a promoted record can never collide with a
                     // `user-N` / `assistant-N` id minted inside the loop.
-                    id: format!("codex-ri-{insert_at}-{offset}"),
-                    role: if pending.is_user {
-                        MessageRole::User
-                    } else {
-                        MessageRole::Assistant
-                    },
-                    content: pending.blocks,
-                    timestamp: pending.timestamp,
-                    usage: pending.usage,
-                    duration_ms: None,
-                    model: None,
-                    completed_at: Some(pending.timestamp),
-                    agent_message_id: pending.agent_message_id,
+                    let id = format!("codex-ri-{insert_at}-{offset}");
+                    if let Some(origin) = pending.origin {
+                        refs.adopt_as(&id, origin);
+                    }
+                    UnifiedMessage {
+                        id,
+                        role: if pending.is_user {
+                            MessageRole::User
+                        } else {
+                            MessageRole::Assistant
+                        },
+                        content: pending.blocks,
+                        timestamp: pending.timestamp,
+                        usage: pending.usage,
+                        duration_ms: None,
+                        model: None,
+                        completed_at: Some(pending.timestamp),
+                        agent_message_id: pending.agent_message_id,
+                    }
                 })
                 .collect();
             messages.splice(insert_at..insert_at, group);
@@ -5952,32 +6518,74 @@ impl CodexParser {
             }
         }
 
-        let folder_path = cwd.clone();
-        let folder_name = folder_path.as_ref().map(|p| folder_name_from_path(p));
-
         let turn_starts = if task_start_markers.is_empty() {
-            &turn_context_markers
+            turn_context_markers
         } else {
-            &task_start_markers
+            task_start_markers
         };
         fold_shell_session_polls(&mut messages, &poll_origins);
         // Drops the messages that were only a heartbeat block, so it runs
         // ahead of the merge below; after the promotion and dedupe passes,
         // which compare the raw text of a record's twins.
-        if matches!(self.text, CodexText::Display) {
-            drop_heartbeat_blocks(&mut messages);
-        }
+        drop_heartbeat_blocks(&mut messages);
         // After every pass that drops messages, so it sees every pair of cards
         // they leave touching.
-        merge_touching_thinking_cards(&mut messages, turn_starts);
+        merge_touching_thinking_cards(&mut messages, &turn_starts);
         // After the promotion and dedupe passes, which compare the raw text of
         // a record's twins.
-        match self.text {
-            CodexText::Display => {
-                render_agent_message_citations(&mut messages, cwd.as_deref().unwrap_or(""))
-            }
-            CodexText::Fork => prepare_fork_text(&mut messages),
-        }
+        render_agent_message_citations(&mut messages, cwd.as_deref().unwrap_or(""));
+
+        Ok(ParsedRollout {
+            messages,
+            refs,
+            turn_starts,
+            cwd,
+            parent_id,
+            git_branch,
+            model,
+            title,
+            first_timestamp,
+            last_timestamp,
+            recorded_round_usage,
+            spawned_threads,
+            source_threads,
+            inherited_counter,
+            latest_total_usage,
+            latest_total_tokens,
+            context_window_used_tokens,
+            context_window_max_tokens,
+        })
+    }
+
+    /// The detail `get_conversation` returns, from the rollout's messages.
+    fn conversation_detail(
+        &self,
+        rollout: ParsedRollout,
+        conversation_id: &str,
+    ) -> ConversationDetail {
+        let ParsedRollout {
+            messages,
+            refs: _,
+            turn_starts,
+            cwd,
+            parent_id,
+            git_branch,
+            model,
+            title,
+            first_timestamp,
+            last_timestamp,
+            recorded_round_usage,
+            spawned_threads,
+            source_threads: _,
+            inherited_counter,
+            mut latest_total_usage,
+            mut latest_total_tokens,
+            context_window_used_tokens,
+            context_window_max_tokens,
+        } = rollout;
+        let folder_path = cwd.clone();
+        let folder_name = folder_path.as_ref().map(|p| folder_name_from_path(p));
+
         let mut turns = group_into_turns(messages);
         reconcile_turn_usage(&mut turns, &recorded_round_usage);
         // After the reconcile, whose invariant is the thread's OWN counter.
@@ -5988,7 +6596,7 @@ impl CodexParser {
         super::resolve_patch_line_numbers(&mut turns, cwd.as_deref());
         // After relocation every turn's `completed_at` is final — tile the
         // timeline into per-reply durations before stats aggregate them.
-        super::backfill_turn_durations(&mut turns, turn_starts);
+        super::backfill_turn_durations(&mut turns, &turn_starts);
         let mut session_stats = super::compute_session_stats(&turns);
         // A fork's counter continues from its base's, so its last reading
         // includes spend that is the base's. Its total is instead what its
@@ -6033,13 +6641,1386 @@ impl CodexParser {
             delegation_call_id: None,
         };
 
-        Ok(ConversationDetail {
+        ConversationDetail {
             summary,
             turns,
             session_stats,
             transcript_watermark: None,
+        }
+    }
+}
+
+/// The turn of the records read before any `task_started`.
+const LEADING_TURN: &str = "t0";
+
+/// The record a message was pushed for: the Codex turn it was read in, and its
+/// line in the spliced chain.
+#[derive(Debug, Clone)]
+struct ItemOrigin {
+    turn: String,
+    line: usize,
+}
+
+/// The record that showed a turn was another agent's: its line and time.
+#[derive(Debug, Clone, Copy)]
+struct AgentTurnStart {
+    line: usize,
+    at: Option<DateTime<Utc>>,
+}
+
+/// A message `item_ids::codex` numbers: an `item_completed` `UserMessage` /
+/// `AgentMessage`, or a legacy `user_message` / non-empty `agent_message`
+/// event.
+#[derive(Debug)]
+struct CountedMessage {
+    turn: String,
+    line: usize,
+    user: bool,
+    /// An `item_completed` item, not a legacy event.
+    completed: bool,
+    native_id: Option<String>,
+    /// A prompt's text (empty for replies).
+    text: String,
+}
+
+/// What the rollout records of a tool call beside the text the model read: the
+/// item the app-server shows live. Only items are made of it.
+#[derive(Debug)]
+enum CallRecord {
+    /// A `CommandExecution`.
+    Command {
+        /// What it printed; `Some("")` for nothing.
+        output: Option<String>,
+        exit_code: Option<i32>,
+        status: Option<ItemStatus>,
+    },
+    /// An `McpToolCall` (`mcp_tool_call_end` in older rollouts), or, without
+    /// either, the call by the server its `namespace` names.
+    Mcp {
+        server: String,
+        tool: String,
+        /// How it ended; `None` when only the call is recorded.
+        end: Option<McpEnd>,
+    },
+    /// A `SubAgentActivity`: the call started or addressed that sub-agent, and
+    /// its card is the sub-agent's.
+    Subagent {
+        thread: String,
+        path: Option<String>,
+        model: Option<String>,
+    },
+}
+
+#[derive(Debug)]
+struct McpEnd {
+    arguments: serde_json::Value,
+    output: Option<String>,
+    images: Vec<ImageData>,
+    structured: Option<serde_json::Value>,
+    status: Option<ItemStatus>,
+}
+
+impl CallRecord {
+    /// An `item_completed` item that is a command or an MCP call.
+    fn of_item(item: &serde_json::Value) -> Option<Self> {
+        let status = trimmed_str(item, "status").and_then(recorded_status);
+        match item.get("type")?.as_str()? {
+            "CommandExecution" => Some(Self::Command {
+                output: item
+                    .get("aggregated_output")
+                    .and_then(|output| output.as_str())
+                    .map(str::to_owned),
+                exit_code: item
+                    .get("exit_code")
+                    .and_then(|code| code.as_i64())
+                    .and_then(|code| i32::try_from(code).ok()),
+                status,
+            }),
+            "McpToolCall" => {
+                let error = item
+                    .get("error")
+                    .and_then(|error| error.get("message"))
+                    .and_then(|message| message.as_str());
+                Self::mcp(item, item.get("result"), error, status)
+            }
+            _ => None,
+        }
+    }
+
+    /// An `mcp_tool_call_end` event: `result` is `{"Ok": …}` or
+    /// `{"Err": "<why>"}`.
+    fn of_mcp_end(payload: &serde_json::Value) -> Option<Self> {
+        let result = payload.get("result")?;
+        let ok = result.get("Ok");
+        let failed = ok
+            .is_none_or(|ok| ok.get("isError").and_then(|failed| failed.as_bool()) == Some(true));
+        let status = if failed {
+            ItemStatus::Failed
+        } else {
+            ItemStatus::Completed
+        };
+        let error = result.get("Err").and_then(|error| error.as_str());
+        Self::mcp(payload.get("invocation")?, ok, error, Some(status))
+    }
+
+    /// `call` names the server, the tool and the arguments.
+    fn mcp(
+        call: &serde_json::Value,
+        result: Option<&serde_json::Value>,
+        error: Option<&str>,
+        status: Option<ItemStatus>,
+    ) -> Option<Self> {
+        let result = result.filter(|result| !result.is_null());
+        let output = match error {
+            Some(error) => Some(error.to_owned()),
+            None => result.and_then(|result| {
+                codex_truncated_mcp_result_preview(result).or_else(|| {
+                    crate::parsers::pi::tool_result_content_text(result.get("content")?)
+                })
+            }),
+        };
+        Some(Self::Mcp {
+            server: trimmed_str(call, "server")?.to_owned(),
+            tool: trimmed_str(call, "tool")?.to_owned(),
+            end: Some(McpEnd {
+                arguments: call.get("arguments").cloned().unwrap_or_default(),
+                output,
+                images: mcp_result_images(result),
+                structured: result
+                    .and_then(|result| result.get("structuredContent"))
+                    .filter(|structured| !structured.is_null())
+                    .cloned(),
+                status,
+            }),
         })
     }
+
+    /// A `function_call` of an MCP tool: its name is the tool's alone.
+    fn of_call(payload: &serde_json::Value) -> Option<Self> {
+        let server = trimmed_str(payload, "namespace")?.strip_prefix("mcp__")?;
+        Some(Self::Mcp {
+            server: server.to_owned(),
+            tool: trimmed_str(payload, "name")?.to_owned(),
+            end: None,
+        })
+    }
+
+    /// The call's item with what the record says of it; `None` for the card
+    /// history derives from a call that is a sub-agent's card itself.
+    fn apply(&self, mut item: Item) -> Option<Item> {
+        match self {
+            Self::Command {
+                output,
+                exit_code,
+                status,
+            } => {
+                if let ItemBody::ToolCall(call) = &mut item.body {
+                    match output {
+                        Some(output) => {
+                            call.output = (!output.is_empty()).then(|| output.clone());
+                        }
+                        None => drop_empty_envelope(call),
+                    }
+                    call.exit_code = exit_code.or(call.exit_code);
+                    item.status = status.unwrap_or(item.status);
+                }
+            }
+            Self::Mcp { server, tool, end } => {
+                if let ItemBody::ToolCall(call) = &mut item.body {
+                    let arguments = match end {
+                        Some(end) => end.arguments.clone(),
+                        None => call.input.take().unwrap_or_default(),
+                    };
+                    call.name = format!("mcp__{server}__{tool}");
+                    let input = serde_json::json!({
+                        "server": server,
+                        "tool": tool,
+                        "arguments": arguments,
+                    });
+                    call.canonical = canonical_tool(AgentType::Codex, &call.name, Some(&input));
+                    call.input = Some(input);
+                    match end {
+                        Some(end) => {
+                            end.fill(call);
+                            item.status = end.status.unwrap_or(item.status);
+                        }
+                        None => {
+                            if let Some(output) = &mut call.output {
+                                if let Some(body) = strip_exec_envelope(output) {
+                                    *output = body;
+                                }
+                            }
+                            call.output = call.output.take().filter(|output| !output.is_empty());
+                        }
+                    }
+                }
+            }
+            Self::Subagent {
+                thread,
+                path,
+                model,
+            } => {
+                if !matches!(item.body, ItemBody::ToolCall(_)) {
+                    return None;
+                }
+                item.body = ItemBody::Subagent {
+                    child_session_id: Some(thread.clone()),
+                    title: path.clone(),
+                    agent: model.clone(),
+                    duration_ms: None,
+                    progress: None,
+                };
+                // Whatever its kind, and also while the child or the parent's
+                // turn still runs: the record is the end of the activity item,
+                // not of the child. Codex persists no `item_started` (its
+                // rollout policy lists it as transient), and the flat
+                // `sub_agent_activity` event is an `item/completed` on the
+                // wire, so live has ended the card as well (0.179.0
+                // `child-unload`: started and completed 1 ms apart, long
+                // before the child ends).
+                item.status = ItemStatus::Completed;
+            }
+        }
+        Some(item)
+    }
+}
+
+impl McpEnd {
+    /// The result, as the app-server has it.
+    fn fill(&self, call: &mut ToolCall) {
+        call.output.clone_from(&self.output);
+        // A result too large for the rollout kept its text only: the images
+        // are the ones the model was sent.
+        if !self.images.is_empty() {
+            call.images = self
+                .images
+                .iter()
+                .map(|image| Image {
+                    mime_type: image.mime_type.clone(),
+                    data: Some(image.data.clone()),
+                    uri: None,
+                })
+                .collect();
+        }
+        if let Some(structured) = &self.structured {
+            let extra = call.extra.get_or_insert_with(|| serde_json::json!({}));
+            if let Some(extra) = extra.as_object_mut() {
+                extra.insert("structuredContent".to_owned(), structured.clone());
+            }
+        }
+    }
+}
+
+/// A recorded item's `status`, once it ended.
+fn recorded_status(status: &str) -> Option<ItemStatus> {
+    match status {
+        "completed" => Some(ItemStatus::Completed),
+        "failed" => Some(ItemStatus::Failed),
+        "declined" => Some(ItemStatus::Cancelled),
+        _ => None,
+    }
+}
+
+/// A command that printed nothing has no output: what the model read of it is
+/// the exec tool's envelope and nothing in it.
+fn drop_empty_envelope(call: &mut ToolCall) {
+    let empty = call
+        .output
+        .as_deref()
+        .and_then(strip_exec_envelope)
+        .is_some_and(|body| body.is_empty());
+    if empty {
+        call.output = None;
+    }
+}
+
+/// A review's start (`EnteredReviewMode`), a notice live.
+#[derive(Debug)]
+struct ReviewStart {
+    turn: String,
+    line: usize,
+    at: DateTime<Utc>,
+    /// Its item's id; older rollouts may have none.
+    native_id: Option<String>,
+    /// What is reviewed, in Codex's words.
+    hint: String,
+}
+
+/// The id prefix of the message a [`ReviewStart`] is shown by.
+const REVIEW_START_MESSAGE: &str = "codex-review-start-";
+
+/// The text of a review's start, as the driver says it.
+const REVIEW_START_TEXT: &str = "Review started";
+
+/// What the rollout says about the items its message list shows, noted while
+/// the parser reads it. [`CodexItemIds`] derives the ids from it.
+#[derive(Debug, Default)]
+struct CodexItemRefs {
+    /// The chain head's thread, the first `session_meta.id`: the thread of
+    /// every id, inherited records' included (`item_ids::codex`).
+    thread: Option<String>,
+    /// The turn the latest `task_started` opened: its turn id, or `t<n>` for
+    /// the n-th one when it names none. In a rollout without `task_started`
+    /// records, the turn the latest prompt opened, `t<n>` too.
+    turn: Option<String>,
+    task_count: usize,
+    /// A `task_started` was read: turns are codex's, not one per prompt.
+    task_seen: bool,
+    /// Without `task_started`: the current turn has more than its prompt.
+    turn_busy: bool,
+    /// The record being read.
+    record: Option<ItemOrigin>,
+    /// The record being read is a prompt that opened a turn: what the
+    /// prompt pushes belongs to it, anything else to the turn before.
+    prompt_record: Option<ItemOrigin>,
+    /// The turns another agent started (`turn_attribution` names an
+    /// initiating agent, an `inter_agent_communication_metadata` triggered
+    /// the turn, or another agent's message is the turn's input), with the
+    /// record that first said so.
+    agent_turns: HashMap<String, AgentTurnStart>,
+    /// Message id → the record it was pushed for.
+    origins: HashMap<String, ItemOrigin>,
+    counted: Vec<CountedMessage>,
+    completed_seen: HashSet<(String, String)>,
+    /// A user record's text by line, to tell which counted prompt a shown one
+    /// is.
+    user_texts: HashMap<usize, String>,
+    /// The id of the plan or generated image a line announced.
+    natives: HashMap<usize, String>,
+    /// The reasoning items of the open run: id, and whether its summary says
+    /// anything.
+    open_run: Vec<(String, bool)>,
+    /// The reasoning item a run's card stands for, by the line that ended the
+    /// run (the record the card was pushed for).
+    runs: HashMap<usize, String>,
+    /// The turns a `turn_aborted` ended.
+    aborted: HashSet<String>,
+    /// What is recorded of the tool calls, by turn and call id.
+    calls: HashMap<(String, String), CallRecord>,
+    reviews: Vec<ReviewStart>,
+}
+
+impl CodexItemRefs {
+    fn turn_label(&self) -> String {
+        self.turn.clone().unwrap_or_else(|| LEADING_TURN.to_string())
+    }
+
+    /// Note one record before the parser handles it.
+    fn note_record(&mut self, line: usize, record_type: &str, record: &serde_json::Value) {
+        let payload = record.get("payload");
+        let payload_type = payload
+            .and_then(|payload| payload.get("type"))
+            .and_then(|t| t.as_str())
+            .unwrap_or("");
+        // The records that end a reasoning run, as the parser flushes it.
+        let ends_run = match record_type {
+            "event_msg" => {
+                payload.is_some() && !matches!(payload_type, "agent_reasoning" | "token_count")
+            }
+            "response_item" => payload.is_some() && payload_type != "reasoning",
+            "compacted" => true,
+            _ => false,
+        };
+        if ends_run {
+            self.close_run(line);
+        }
+        let record_turn = self.turn_label();
+        let prompt_turn = self.prompt_turn(record_type, payload_type, payload);
+        self.record = Some(ItemOrigin {
+            turn: record_turn,
+            line,
+        });
+        self.prompt_record = prompt_turn.map(|turn| ItemOrigin { turn, line });
+        let Some(payload) = payload else {
+            return;
+        };
+        match (record_type, payload_type) {
+            ("session_meta", _) => {
+                if self.thread.is_none() {
+                    self.thread = trimmed_str(payload, "id").map(str::to_owned);
+                }
+            }
+            ("event_msg", "task_started") => {
+                self.task_seen = true;
+                self.task_count += 1;
+                let turn = trimmed_str(payload, "turn_id")
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("t{}", self.task_count));
+                let by_agent = payload
+                    .get("turn_attribution")
+                    .and_then(|attribution| trimmed_str(attribution, "initiating_agent_path"))
+                    .is_some();
+                if by_agent {
+                    self.note_agent_turn(turn.clone(), line, record);
+                }
+                self.turn = Some(turn);
+            }
+            ("inter_agent_communication_metadata", _) => {
+                if payload.get("trigger_turn").and_then(|t| t.as_bool()) == Some(true) {
+                    self.note_agent_turn(self.turn_label(), line, record);
+                }
+            }
+            ("response_item", "agent_message") => {
+                self.note_agent_turn(self.turn_label(), line, record);
+            }
+            ("event_msg", "turn_aborted") => {
+                let turn = trimmed_str(payload, "turn_id")
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| self.turn_label());
+                self.aborted.insert(turn);
+            }
+            ("event_msg", "user_message") => {
+                let text = payload
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                self.user_texts.insert(line, text.clone());
+                self.counted.push(CountedMessage {
+                    turn: self.turn_label(),
+                    line,
+                    user: true,
+                    completed: false,
+                    native_id: None,
+                    text,
+                });
+            }
+            ("event_msg", "agent_message") => {
+                let said = payload
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .is_some_and(|text| !text.trim().is_empty());
+                if said {
+                    self.counted.push(CountedMessage {
+                        turn: self.turn_label(),
+                        line,
+                        user: false,
+                        completed: false,
+                        native_id: None,
+                        text: String::new(),
+                    });
+                }
+            }
+            ("event_msg", "item_completed") => {
+                self.note_completed_item(line, payload, record);
+            }
+            ("event_msg", "sub_agent_activity") => {
+                self.note_subagent(self.turn_label(), payload_type, payload);
+            }
+            ("event_msg", "mcp_tool_call_end") => {
+                let call = trimmed_str(payload, "call_id").zip(CallRecord::of_mcp_end(payload));
+                if let Some((id, call)) = call {
+                    self.calls.insert((self.turn_label(), id.to_owned()), call);
+                }
+            }
+            ("event_msg", "entered_review_mode") => {
+                let turn = trimmed_str(payload, "turn_id")
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| self.turn_label());
+                let hint = payload.get("user_facing_hint").and_then(|hint| hint.as_str());
+                self.reviews.push(ReviewStart {
+                    turn,
+                    line,
+                    at: parse_codex_timestamp(record).unwrap_or_default(),
+                    native_id: trimmed_str(payload, "item_id").map(str::to_owned),
+                    hint: hint.unwrap_or("Review requested.").to_owned(),
+                });
+            }
+            ("response_item", "function_call") => {
+                let call = trimmed_str(payload, "call_id").zip(CallRecord::of_call(payload));
+                if let Some((id, call)) = call {
+                    self.calls
+                        .entry((self.turn_label(), id.to_owned()))
+                        .or_insert(call);
+                }
+            }
+            ("event_msg", "image_generation_end") => {
+                if let Some(call_id) = trimmed_str(payload, "call_id") {
+                    self.natives.insert(line, call_id.to_owned());
+                }
+            }
+            ("response_item", "image_generation_call") => {
+                if let Some(id) = trimmed_str(payload, "id") {
+                    self.natives.insert(line, id.to_owned());
+                }
+            }
+            ("response_item", "message") => {
+                if payload.get("role").and_then(|r| r.as_str()) == Some("user") {
+                    self.user_texts
+                        .insert(line, user_record_text(payload.get("content")));
+                }
+            }
+            ("response_item", "reasoning") => {
+                if let Some(id) = trimmed_str(payload, "id") {
+                    let said = payload
+                        .get("summary")
+                        .and_then(|summary| summary.as_array())
+                        .is_some_and(|parts| {
+                            parts.iter().any(|part| {
+                                part.get("text")
+                                    .and_then(|t| t.as_str())
+                                    .is_some_and(|text| !text.trim().is_empty())
+                            })
+                        });
+                    self.open_run.push((id.to_owned(), said));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A rollout without `task_started` records (codex before it wrote them)
+    /// has a turn per prompt: a prompt opens the next one, `t<n>`, unless the
+    /// current one holds nothing but its prompt yet (the event and the
+    /// response item of one prompt). Returns the turn a prompt opened.
+    fn prompt_turn(
+        &mut self,
+        record_type: &str,
+        payload_type: &str,
+        payload: Option<&serde_json::Value>,
+    ) -> Option<String> {
+        if self.task_seen {
+            return None;
+        }
+        let payload = payload?;
+        let role = payload.get("role").and_then(|r| r.as_str());
+        let prompt = match (record_type, payload_type) {
+            ("event_msg", "user_message") => true,
+            // A prompt is text or an image, as the converter's is.
+            ("response_item", "message") => {
+                role == Some("user")
+                    && (is_promotable_user_text(&user_record_text(payload.get("content")))
+                        || response_item_user_has_image(payload))
+            }
+            _ => false,
+        };
+        if !prompt {
+            let busy = match (record_type, payload_type) {
+                ("response_item", "message") => role == Some("assistant"),
+                ("response_item", _) => true,
+                ("event_msg", kind) => matches!(
+                    kind,
+                    "agent_message" | "agent_reasoning" | "task_complete" | "turn_aborted"
+                ),
+                _ => false,
+            };
+            if busy && self.turn.is_some() {
+                self.turn_busy = true;
+            }
+            return None;
+        }
+        if self.turn.is_some() && !self.turn_busy {
+            return None;
+        }
+        self.task_count += 1;
+        self.turn_busy = false;
+        let turn = format!("t{}", self.task_count);
+        self.turn = Some(turn.clone());
+        Some(turn)
+    }
+
+    fn note_agent_turn(&mut self, turn: String, line: usize, record: &serde_json::Value) {
+        let at = record
+            .get("timestamp")
+            .and_then(|t| t.as_str())
+            .and_then(|t| t.parse::<DateTime<Utc>>().ok());
+        self.agent_turns
+            .entry(turn)
+            .or_insert(AgentTurnStart { line, at });
+    }
+
+    /// Where a message pushed now came from.
+    fn origin_for(&self, user: bool) -> Option<ItemOrigin> {
+        match &self.prompt_record {
+            Some(prompt) if user => Some(prompt.clone()),
+            _ => self.record.clone(),
+        }
+    }
+
+    fn note_completed_item(
+        &mut self,
+        line: usize,
+        payload: &serde_json::Value,
+        record: &serde_json::Value,
+    ) {
+        let Some(item) = payload.get("item") else {
+            return;
+        };
+        let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        let Some(id) = trimmed_str(item, "id") else {
+            return;
+        };
+        if item_type == "Plan" {
+            self.natives.insert(line, id.to_owned());
+            return;
+        }
+        let turn = trimmed_str(payload, "turn_id")
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.turn_label());
+        if let Some(call) = CallRecord::of_item(item) {
+            self.calls.insert((turn, id.to_owned()), call);
+            return;
+        }
+        if item_type == "SubAgentActivity" {
+            self.note_subagent(turn, "item_completed", payload);
+            return;
+        }
+        if item_type == "EnteredReviewMode" {
+            let hint = item.get("user_facing_hint").and_then(|hint| hint.as_str());
+            self.reviews.push(ReviewStart {
+                turn,
+                line,
+                at: parse_codex_timestamp(record).unwrap_or_default(),
+                native_id: Some(id.to_owned()),
+                hint: hint.unwrap_or_default().to_owned(),
+            });
+            return;
+        }
+        if !is_message_type(item_type) {
+            return;
+        }
+        if !self.completed_seen.insert((turn.clone(), id.to_owned())) {
+            return;
+        }
+        let user = matches!(item_type, "UserMessage" | "userMessage");
+        let text = if user {
+            user_record_text(item.get("content"))
+        } else {
+            String::new()
+        };
+        self.counted.push(CountedMessage {
+            turn,
+            line,
+            user,
+            completed: true,
+            native_id: Some(id.to_owned()),
+            text,
+        });
+    }
+
+    /// A call that started or addressed a sub-agent. That one's turn ending is
+    /// recorded under an id no call has.
+    fn note_subagent(&mut self, turn: String, payload_type: &str, payload: &serde_json::Value) {
+        let Some(activity) = codex_subagent_activity_record(payload_type, payload) else {
+            return;
+        };
+        let Some(call_id) = activity.call_id.filter(|_| activity.kind != "completed") else {
+            return;
+        };
+        let card = CallRecord::Subagent {
+            thread: activity.thread_id.to_owned(),
+            path: activity.agent_path.map(str::to_owned),
+            model: activity.model.map(str::to_owned),
+        };
+        self.calls.insert((turn, call_id.to_owned()), card);
+    }
+
+    /// Put a message where each review started, which `get_conversation`
+    /// doesn't show.
+    fn show_reviews(&mut self, messages: &mut Vec<UnifiedMessage>) {
+        for review in &self.reviews {
+            let at = messages
+                .iter()
+                .position(|message| {
+                    self.origins
+                        .get(&message.id)
+                        .is_some_and(|origin| origin.line > review.line)
+                })
+                .unwrap_or(messages.len());
+            let id = format!("{REVIEW_START_MESSAGE}{}", review.line);
+            let text = if review.hint.trim().is_empty() {
+                REVIEW_START_TEXT.to_owned()
+            } else {
+                review.hint.clone()
+            };
+            self.origins.insert(
+                id.clone(),
+                ItemOrigin {
+                    turn: review.turn.clone(),
+                    line: review.line,
+                },
+            );
+            let message = UnifiedMessage {
+                id,
+                role: MessageRole::System,
+                content: vec![ContentBlock::Text { text }],
+                timestamp: review.at,
+                usage: None,
+                duration_ms: None,
+                model: None,
+                completed_at: None,
+                agent_message_id: None,
+            };
+            messages.insert(at, message);
+        }
+    }
+
+    /// The review whose start `message` shows.
+    fn review_of(&self, message: &UnifiedMessage) -> Option<&ReviewStart> {
+        let line = message.id.strip_prefix(REVIEW_START_MESSAGE)?;
+        let line: usize = line.parse().ok()?;
+        self.reviews.iter().find(|review| review.line == line)
+    }
+
+    /// The open run's card, if the parser pushes one for `line`, stands for
+    /// the first reasoning item whose summary says something, else the first.
+    fn close_run(&mut self, line: usize) {
+        let run = std::mem::take(&mut self.open_run);
+        if let Some((id, _)) = run.iter().find(|(_, said)| *said).or(run.first()) {
+            self.runs.insert(line, id.clone());
+        }
+    }
+
+    /// The records are read: what the parser pushes from here on belongs to
+    /// the end of the file.
+    fn end_of_records(&mut self, line_count: usize) {
+        self.close_run(line_count);
+        self.record = Some(ItemOrigin {
+            turn: self.turn_label(),
+            line: line_count,
+        });
+        self.prompt_record = None;
+    }
+
+    /// Give the messages pushed since the last call the record being read.
+    fn adopt(&mut self, messages: &[UnifiedMessage]) {
+        for message in messages.iter().rev() {
+            if self.origins.contains_key(&message.id) {
+                break;
+            }
+            let user = matches!(message.role, MessageRole::User);
+            let Some(origin) = self.origin_for(user) else {
+                return;
+            };
+            self.origins.insert(message.id.clone(), origin);
+        }
+    }
+
+    fn adopt_as(&mut self, message_id: &str, origin: ItemOrigin) {
+        self.origins.insert(message_id.to_owned(), origin);
+    }
+}
+
+/// The id prefix of the empty user message that opens a turn another agent
+/// started (see [`item_messages`]).
+const AGENT_TURN_MARKER: &str = "codex-agent-turn-";
+
+/// The messages `read_events` converts, and the Codex turn of each: the
+/// rollout's, in its order, except that
+/// - a turn another agent started, which shows no prompt, opens on an empty
+///   user message ([`AGENT_TURN_MARKER`]) before its first message — or, when
+///   it shows nothing, before the first message read after it — so it is a
+///   turn of its own (`ConvertHooks::agent_turn`); and
+/// - what a turn shows before its prompt (a compaction codex ran before
+///   writing the prompt) follows the prompt, so it is in the turn its ids
+///   name.
+///
+/// `get_conversation` reads the rollout's list as it is.
+fn item_messages(
+    messages: Vec<UnifiedMessage>,
+    refs: &CodexItemRefs,
+) -> (Vec<UnifiedMessage>, Vec<String>) {
+    let labels = message_labels(&messages, refs);
+    let mut first_opener: HashMap<&str, usize> = HashMap::new();
+    let mut first_message: HashMap<&str, usize> = HashMap::new();
+    for (i, message) in messages.iter().enumerate() {
+        let label = labels[i].as_str();
+        first_message.entry(label).or_insert(i);
+        if opens_turn(message) {
+            first_opener.entry(label).or_insert(i);
+        }
+    }
+    // (position in `messages`, line, marker, turn); at the end when no
+    // message follows.
+    let mut markers: Vec<(usize, usize, UnifiedMessage, String)> = refs
+        .agent_turns
+        .iter()
+        .filter(|(turn, _)| !first_opener.contains_key(turn.as_str()))
+        .map(|(turn, start)| {
+            let at = first_message.get(turn.as_str()).copied().unwrap_or_else(|| {
+                messages
+                    .iter()
+                    .position(|message| {
+                        refs.origins
+                            .get(&message.id)
+                            .is_some_and(|origin| origin.line > start.line)
+                    })
+                    .unwrap_or(messages.len())
+            });
+            let timestamp = start
+                .at
+                .or_else(|| {
+                    messages
+                        .get(at)
+                        .or(messages.last())
+                        .map(|message| message.timestamp)
+                })
+                .unwrap_or_default();
+            (at, start.line, agent_turn_marker(turn, timestamp), turn.clone())
+        })
+        .collect();
+    markers.sort_by_key(|(at, line, _, _)| (*at, *line));
+    let early: Vec<bool> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| first_opener.get(label.as_str()).is_some_and(|&at| i < at))
+        .collect();
+    let openers: HashSet<usize> = first_opener.into_values().collect();
+
+    let mut held: HashMap<String, Vec<(UnifiedMessage, String)>> = HashMap::new();
+    let mut out = Vec::with_capacity(messages.len() + markers.len());
+    let mut out_labels = Vec::with_capacity(out.capacity());
+    let mut markers = markers.into_iter().peekable();
+    for (i, (message, label)) in messages.into_iter().zip(labels).enumerate() {
+        while let Some((_, _, marker, turn)) = markers.next_if(|(at, ..)| *at == i) {
+            out.push(marker);
+            out_labels.push(turn);
+        }
+        if early[i] {
+            held.entry(label.clone()).or_default().push((message, label));
+            continue;
+        }
+        let after = if openers.contains(&i) {
+            held.remove(&label).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        out.push(message);
+        out_labels.push(label);
+        for (message, label) in after {
+            out.push(message);
+            out_labels.push(label);
+        }
+    }
+    for (_, _, marker, turn) in markers {
+        out.push(marker);
+        out_labels.push(turn);
+    }
+    (out, out_labels)
+}
+
+/// Per message: the Codex turn its items are keyed under. A message no record
+/// pushed (a synthetic one) takes the turn of what follows it.
+fn message_labels(messages: &[UnifiedMessage], refs: &CodexItemRefs) -> Vec<String> {
+    let origins: Vec<Option<&ItemOrigin>> = messages
+        .iter()
+        .map(|message| refs.origins.get(&message.id))
+        .collect();
+    (0..messages.len())
+        .map(|i| {
+            origins[i]
+                .or_else(|| origins[i + 1..].iter().find_map(|origin| *origin))
+                .or_else(|| origins[..i].iter().rev().find_map(|origin| *origin))
+                .map_or_else(|| LEADING_TURN.to_string(), |origin| origin.turn.clone())
+        })
+        .collect()
+}
+
+fn agent_turn_marker(turn: &str, timestamp: DateTime<Utc>) -> UnifiedMessage {
+    UnifiedMessage {
+        id: format!("{AGENT_TURN_MARKER}{turn}"),
+        role: MessageRole::User,
+        content: Vec::new(),
+        timestamp,
+        usage: None,
+        duration_ms: None,
+        model: None,
+        completed_at: None,
+        agent_message_id: None,
+    }
+}
+
+fn is_agent_turn_marker(message: &UnifiedMessage) -> bool {
+    matches!(message.role, MessageRole::User)
+        && message.content.is_empty()
+        && message.id.starts_with(AGENT_TURN_MARKER)
+}
+
+/// Whether the converter opens a turn on `message`: a user message with a
+/// part that is an item, or an agent turn's marker.
+fn opens_turn(message: &UnifiedMessage) -> bool {
+    matches!(message.role, MessageRole::User)
+        && (is_agent_turn_marker(message) || first_message_part(message).is_some())
+}
+
+/// A turn of the converter (one per opening user message, plus the leading
+/// one).
+#[derive(Debug)]
+struct CodexTurn {
+    id: TurnId,
+    end: Option<(StopReason, Option<Failure>)>,
+}
+
+/// The `item_ids::codex` ids of a rollout's message list, and the turn ends
+/// the rollout records.
+///
+/// - A shown prompt or reply is the counted message it was read from: the
+///   `item_completed` twin its record names (a reply's `agent_message_id`),
+///   else the turn's unclaimed one of its role nearest to its record, a prompt
+///   with the same text first. A message that is none (a synthetic `/compact`
+///   or `/goal` prompt, an empty reply) keeps an id of its own.
+/// - Tool calls are their call id — but an async question's card, whose call
+///   id names the `AgentMessage` codex counts for it, is that message — a
+///   reasoning card the reasoning item it stands for, a plan or generated
+///   image its item id; anything else is keyed by its message and block.
+/// - Every user message that opens a converter turn ([`opens_turn`]) opens
+///   one here: the first of a Codex turn is that turn, a later one (a steer)
+///   `<turn>#<n>`.
+#[derive(Debug)]
+struct CodexItemIds<'a> {
+    refs: &'a CodexItemRefs,
+    index: HashMap<String, usize>,
+    /// Per message: the Codex turn its items are keyed under.
+    labels: Vec<String>,
+    /// Per message: the counted message it shows (turn, ordinal).
+    counted: Vec<Option<(String, u32)>>,
+    /// (message, block) of a tool call that is a counted message → (turn,
+    /// ordinal).
+    counted_calls: HashMap<(usize, usize), (String, u32)>,
+    /// Per message: the native item it shows.
+    natives: Vec<Option<String>>,
+    steers: Vec<bool>,
+    /// Opener message id → index in `turns`; 0 is the leading turn.
+    openers: HashMap<String, usize>,
+    turns: Vec<CodexTurn>,
+}
+
+impl<'a> CodexItemIds<'a> {
+    /// `labels`: each message's Codex turn, as [`item_messages`] gives them.
+    fn new(messages: &[UnifiedMessage], labels: Vec<String>, refs: &'a CodexItemRefs) -> Self {
+        let origins: Vec<Option<&ItemOrigin>> = messages
+            .iter()
+            .map(|message| refs.origins.get(&message.id))
+            .collect();
+        let natives: Vec<Option<String>> = messages
+            .iter()
+            .zip(origins.iter().copied())
+            .map(|(message, origin)| {
+                let line = origin?.line;
+                if is_reasoning_card(message) {
+                    refs.runs.get(&line).cloned()
+                } else if is_plan_message(message)
+                    || message
+                        .content
+                        .iter()
+                        .any(|block| matches!(block, ContentBlock::ImageGeneration { .. }))
+                {
+                    refs.natives.get(&line).cloned()
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        // A turn's messages are its `item_completed` ones, or in a turn with
+        // none its legacy events.
+        let completed_turns: HashSet<&str> = refs
+            .counted
+            .iter()
+            .filter(|message| message.completed)
+            .map(|message| message.turn.as_str())
+            .collect();
+        let mut next_ordinal: HashMap<&str, u32> = HashMap::new();
+        let entries: Vec<(&CountedMessage, u32)> = refs
+            .counted
+            .iter()
+            .filter(|message| message.completed == completed_turns.contains(message.turn.as_str()))
+            .map(|message| {
+                let next = next_ordinal.entry(message.turn.as_str()).or_insert(0);
+                *next += 1;
+                (message, *next - 1)
+            })
+            .collect();
+        let mut claimed = vec![false; entries.len()];
+        // An async question (`request_user_input_async`): codex counts an
+        // `AgentMessage` under the call's id, and the card is it.
+        let mut counted_calls = HashMap::new();
+        for (i, message) in messages.iter().enumerate() {
+            for (block_index, block) in message.content.iter().enumerate() {
+                let ContentBlock::ToolUse {
+                    tool_use_id: Some(call_id),
+                    ..
+                } = block
+                else {
+                    continue;
+                };
+                let twin = (0..entries.len()).find(|&e| {
+                    !claimed[e]
+                        && !entries[e].0.user
+                        && entries[e].0.turn == labels[i]
+                        && entries[e].0.native_id.as_deref() == Some(call_id.as_str())
+                });
+                if let Some(e) = twin {
+                    claimed[e] = true;
+                    counted_calls.insert(
+                        (i, block_index),
+                        (entries[e].0.turn.clone(), entries[e].1),
+                    );
+                }
+            }
+        }
+        let mut counted: Vec<Option<(String, u32)>> = vec![None; messages.len()];
+        for (i, message) in messages.iter().enumerate() {
+            if !matches!(message.role, MessageRole::Assistant) {
+                continue;
+            }
+            let Some(native) = message.agent_message_id.as_deref() else {
+                continue;
+            };
+            let twin = (0..entries.len()).find(|&e| {
+                !claimed[e]
+                    && !entries[e].0.user
+                    && entries[e].0.native_id.as_deref() == Some(native)
+            });
+            if let Some(e) = twin {
+                claimed[e] = true;
+                counted[i] = Some((entries[e].0.turn.clone(), entries[e].1));
+            }
+        }
+        for (i, message) in messages.iter().enumerate() {
+            let Some(origin) = origins[i] else {
+                continue;
+            };
+            if counted[i].is_some()
+                || natives[i].is_some()
+                || !is_prose_message(message)
+                || first_message_part(message).is_none()
+            {
+                continue;
+            }
+            let user = matches!(message.role, MessageRole::User);
+            let shown_text = refs.user_texts.get(&origin.line);
+            let nearest = (0..entries.len())
+                .filter(|&e| {
+                    !claimed[e] && entries[e].0.user == user && entries[e].0.turn == labels[i]
+                })
+                .min_by_key(|&e| {
+                    let entry = entries[e].0;
+                    let other_text = user && shown_text.is_some_and(|text| *text != entry.text);
+                    (other_text, entry.line.abs_diff(origin.line))
+                });
+            if let Some(e) = nearest {
+                claimed[e] = true;
+                counted[i] = Some((entries[e].0.turn.clone(), entries[e].1));
+            }
+        }
+
+        // Turns, the converter's way: each opening user message opens one.
+        let mut ranks: HashMap<&str, usize> = HashMap::new();
+        let mut steers = vec![false; messages.len()];
+        let mut openers = HashMap::new();
+        let mut turns = vec![CodexTurn {
+            id: TurnId::new(LEADING_TURN),
+            end: None,
+        }];
+        let mut turn_of: Vec<usize> = Vec::with_capacity(messages.len());
+        for (i, message) in messages.iter().enumerate() {
+            if opens_turn(message) {
+                let label = labels[i].as_str();
+                let slot = ranks.entry(label).or_insert(0);
+                let rank = *slot;
+                *slot += 1;
+                steers[i] = rank > 0 && origins[i].is_some() && label != LEADING_TURN;
+                let id = if rank == 0 {
+                    label.to_string()
+                } else {
+                    format!("{label}#{rank}")
+                };
+                openers.insert(message.id.clone(), turns.len());
+                turns.push(CodexTurn {
+                    id: TurnId::new(id),
+                    end: None,
+                });
+            }
+            turn_of.push(turns.len() - 1);
+        }
+        let leading = labels.first().map_or(LEADING_TURN, String::as_str);
+        turns[0].id = if ranks.contains_key(leading) {
+            TurnId::new(format!("{leading}#lead"))
+        } else {
+            TurnId::new(leading)
+        };
+
+        // A Codex turn ends in the last converter turn holding its messages:
+        // on its error if it failed, cancelled if it was aborted.
+        let mut last_message: HashMap<&str, usize> = HashMap::new();
+        let mut errors: HashMap<&str, &str> = HashMap::new();
+        for (i, message) in messages.iter().enumerate() {
+            let label = labels[i].as_str();
+            last_message.insert(label, i);
+            for block in &message.content {
+                if let ContentBlock::TurnError { message: text } = block {
+                    errors.entry(label).or_insert(text.as_str());
+                }
+            }
+        }
+        for (i, label) in labels.iter().enumerate() {
+            let label = label.as_str();
+            if last_message.get(label) != Some(&i) {
+                continue;
+            }
+            let end = match errors.get(label) {
+                Some(text) => (
+                    StopReason::Error,
+                    Some(Failure::new(FailureClass::Other, *text)),
+                ),
+                None if refs.aborted.contains(label) => (StopReason::Cancelled, None),
+                None => continue,
+            };
+            let slot = &mut turns[turn_of[i]].end;
+            if !matches!(slot, Some((StopReason::Error, _))) {
+                *slot = Some(end);
+            }
+        }
+
+        let index = messages
+            .iter()
+            .enumerate()
+            .map(|(i, message)| (message.id.clone(), i))
+            .collect();
+        Self {
+            refs,
+            index,
+            labels,
+            counted,
+            counted_calls,
+            natives,
+            steers,
+            openers,
+            turns,
+        }
+    }
+
+    fn turn(&self, cx: &TurnCtx<'_>) -> Option<&CodexTurn> {
+        match cx.opener {
+            Some(opener) => self
+                .openers
+                .get(&opener.id)
+                .and_then(|&turn| self.turns.get(turn)),
+            None => self.turns.first(),
+        }
+    }
+
+    /// What the rollout records of the tool call `cx`'s block is.
+    fn call_record(&self, cx: &BlockCtx<'_>) -> Option<&CallRecord> {
+        let ContentBlock::ToolUse {
+            tool_use_id: Some(call_id),
+            ..
+        } = cx.block
+        else {
+            return None;
+        };
+        let turn = &self.labels[*self.index.get(&cx.message.id)?];
+        self.refs.calls.get(&(turn.clone(), call_id.clone()))
+    }
+
+    fn is_steer(&self, message: &UnifiedMessage) -> bool {
+        self.index
+            .get(&message.id)
+            .is_some_and(|&i| self.steers[i])
+    }
+}
+
+impl ItemIdScheme for CodexItemIds<'_> {
+    fn block_id(&self, cx: &BlockCtx<'_>) -> Option<ItemId> {
+        let index = self.index.get(&cx.message.id).copied();
+        let turn = index.map_or(LEADING_TURN, |i| self.labels[i].as_str());
+        let other = |native_id: &str| {
+            history_id(cx.segment, cx.session, turn, HistoryRef::Other { native_id })
+        };
+        let own = || other(&format!("{}:{}", cx.message.id, cx.block_index));
+        // An async question's card is the message codex counts for it.
+        let counted_call = index.and_then(|i| self.counted_calls.get(&(i, cx.block_index)));
+        if let Some((call_turn, ordinal)) = counted_call {
+            return Some(history_id(
+                cx.segment,
+                cx.session,
+                call_turn,
+                HistoryRef::Message { ordinal: *ordinal },
+            ));
+        }
+        match cx.block {
+            ContentBlock::ToolResult { .. } => None,
+            ContentBlock::Text { text } | ContentBlock::Thinking { text }
+                if text.trim().is_empty() =>
+            {
+                None
+            }
+            ContentBlock::ToolUse {
+                tool_use_id: Some(tool_use_id),
+                ..
+            } if !tool_use_id.is_empty() => Some(other(tool_use_id)),
+            ContentBlock::ToolUse { .. } => Some(own()),
+            ContentBlock::TurnError { .. } => Some(other(TURN_ERROR)),
+            ContentBlock::Thinking { .. } | ContentBlock::ImageGeneration { .. } => {
+                Some(match index.and_then(|i| self.natives[i].as_deref()) {
+                    Some(native) => other(native),
+                    None => own(),
+                })
+            }
+            ContentBlock::Text { .. } | ContentBlock::Image { .. } => {
+                let review = self.refs.review_of(cx.message);
+                if let Some(native) = review.and_then(|review| review.native_id.as_deref()) {
+                    return Some(other(native));
+                }
+                let Some(i) = index.filter(|_| is_prose_message(cx.message)) else {
+                    return Some(own());
+                };
+                let base = match (&self.counted[i], self.natives[i].as_deref()) {
+                    (Some((turn, ordinal)), _) => history_id(
+                        cx.segment,
+                        cx.session,
+                        turn,
+                        HistoryRef::Message { ordinal: *ordinal },
+                    ),
+                    (None, Some(native)) => other(native),
+                    (None, None) => other(&cx.message.id),
+                };
+                // The message is one item; a further part gets one beside it.
+                if first_message_part(cx.message) == Some(cx.block_index) {
+                    Some(base)
+                } else {
+                    Some(ItemId::new(format!("{base}:{}", cx.block_index)))
+                }
+            }
+        }
+    }
+
+    fn turn_id(&self, cx: &TurnCtx<'_>) -> TurnId {
+        match self.turn(cx) {
+            Some(turn) => turn.id.clone(),
+            None => TurnId::new(format!("t{}", cx.turn_ordinal)),
+        }
+    }
+}
+
+impl ConvertHooks for CodexItemIds<'_> {
+    /// A tool call is what the rollout records of it, a review's start the
+    /// driver's notice, and a reply that is only a `<proposed_plan>` block the
+    /// plan; a later prompt of a Codex turn is a steer.
+    fn refine(&self, cx: &BlockCtx<'_>, mut item: Item) -> Option<Item> {
+        if let Some(record) = self.call_record(cx) {
+            return record.apply(item);
+        }
+        match &mut item.body {
+            ItemBody::ToolCall(call) if call.name == "exec_command" => drop_empty_envelope(call),
+            ItemBody::Notice { text, detail, .. } => {
+                if let Some(review) = self.refs.review_of(cx.message) {
+                    *text = REVIEW_START_TEXT.to_owned();
+                    *detail = Some(review.hint.clone()).filter(|hint| !hint.is_empty());
+                }
+            }
+            _ => {}
+        }
+        let plan = match cx.block {
+            ContentBlock::Text { text } if matches!(item.body, ItemBody::AssistantText { .. }) => {
+                whole_proposed_plan(text)
+            }
+            _ => None,
+        };
+        if let Some(plan) = plan {
+            item.body = ItemBody::Plan {
+                text: plan.to_string(),
+            };
+        }
+        if self.is_steer(cx.message) {
+            if let ItemBody::UserMessage { source, .. } = &mut item.body {
+                *source = UserMessageSource::Steer;
+            }
+        }
+        Some(item)
+    }
+
+    fn turn_end(
+        &self,
+        cx: &TurnCtx<'_>,
+        _messages: &[UnifiedMessage],
+    ) -> Option<(StopReason, Option<Failure>)> {
+        self.turn(cx).and_then(|turn| turn.end.clone())
+    }
+
+    /// The marker [`item_messages`] opens a turn another agent started on.
+    fn agent_turn(&self, message: &UnifiedMessage) -> bool {
+        is_agent_turn_marker(message)
+    }
+}
+
+fn trimmed_str<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// A user record's text parts, joined, without the `<image>` wrappers an
+/// attached image gets in the model's context: what its `item_completed` twin
+/// restates.
+fn user_record_text(content: Option<&serde_json::Value>) -> String {
+    let Some(parts) = content.and_then(|content| content.as_array()) else {
+        return content
+            .and_then(|content| content.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+    };
+    parts
+        .iter()
+        .filter(|part| {
+            matches!(
+                part.get("type").and_then(|t| t.as_str()),
+                Some("text" | "input_text")
+            )
+        })
+        .filter_map(|part| part.get("text").and_then(|t| t.as_str()))
+        .filter(|text| {
+            let text = text.trim();
+            !text.starts_with("<image") && text != "</image>"
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+fn is_reasoning_card(message: &UnifiedMessage) -> bool {
+    matches!(message.role, MessageRole::Assistant)
+        && matches!(message.content.as_slice(), [ContentBlock::Thinking { .. }])
+}
+
+fn is_plan_message(message: &UnifiedMessage) -> bool {
+    message.id.starts_with("assistant-plan-") && !message.id.starts_with("assistant-plan-review-")
+}
+
+/// A prompt, a reply or a plan: a message whose text is one item.
+fn is_prose_message(message: &UnifiedMessage) -> bool {
+    match message.role {
+        MessageRole::User => true,
+        MessageRole::Assistant => {
+            is_agent_prose_message_id(&message.id) || is_plan_message(message)
+        }
+        _ => false,
+    }
+}
+
+/// The block a message's item is keyed by: its first non-empty text or image.
+fn first_message_part(message: &UnifiedMessage) -> Option<usize> {
+    message.content.iter().position(|block| match block {
+        ContentBlock::Text { text } => !text.trim().is_empty(),
+        ContentBlock::Image { .. } => true,
+        _ => false,
+    })
+}
+
+/// The plan of a text that is one `<proposed_plan>` block and nothing else.
+fn whole_proposed_plan(text: &str) -> Option<&str> {
+    let body = text
+        .trim()
+        .strip_prefix(PROPOSED_PLAN_OPEN)?
+        .strip_suffix(PROPOSED_PLAN_CLOSE)?
+        .trim();
+    (!body.is_empty()).then_some(body)
 }
 
 fn extract_total_tokens_from_usage(usage: &serde_json::Value) -> Option<u64> {
@@ -6503,26 +8484,6 @@ fn drop_heartbeat_blocks(messages: &mut Vec<UnifiedMessage>) {
             .retain(|block| !matches!(block, ContentBlock::Text { text } if text.is_empty()));
         !message.content.is_empty() || message.usage.is_some()
     });
-}
-
-/// Only the source assistant message can name a fork point. Tool output
-/// grouped into its display turn is not part of Codex's agentMessage.text.
-fn prepare_fork_text(messages: &mut [UnifiedMessage]) {
-    for message in messages {
-        if matches!(message.role, MessageRole::Tool) {
-            message
-                .content
-                .retain(|block| !matches!(block, ContentBlock::Text { .. }));
-        } else if matches!(message.role, MessageRole::Assistant) {
-            for block in &mut message.content {
-                if let ContentBlock::Text { text } = block {
-                    if let std::borrow::Cow::Owned(visible) = without_memory_citations(text) {
-                        *text = visible;
-                    }
-                }
-            }
-        }
-    }
 }
 
 /// Codex extracts these literal, non-nesting tags into separate metadata.
@@ -7345,6 +9306,8 @@ struct PendingPromotedMessage {
     usage: Option<TurnUsage>,
     /// A compaction's handoff, which never shows: no round is billed to it.
     denied_handoff: bool,
+    /// The record it was read from, for its item id (see [`CodexItemRefs`]).
+    origin: Option<ItemOrigin>,
 }
 
 fn add_codex_usage(slot: &mut Option<TurnUsage>, extra: TurnUsage) {
@@ -8248,6 +10211,70 @@ fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
 #[cfg(test)]
 mod tests {
 
+    /// A thread's provider is the one its current rollout's header names, in a
+    /// compressed rollout too; only the threads asked for are looked at.
+    #[test]
+    fn a_threads_provider_is_the_one_its_rollout_names() {
+        let home = tempfile::tempdir().expect("create temp dir");
+        let sessions = home.path().join("sessions");
+        fs::create_dir_all(&sessions).expect("create sessions dir");
+        let id = |n: u32| format!("01a06222-7b39-7521-8ad1-e3d11437409{n}");
+        let header = |thread: &str, provider: serde_json::Value| {
+            serde_json::json!({
+                "timestamp": "2026-09-02T12:40:22Z",
+                "type": "session_meta",
+                "payload": {"id": thread, "cwd": "/tmp/work", "model_provider": provider}
+            })
+            .to_string()
+                + "\n"
+        };
+        let write = |name: String, bytes: Vec<u8>| {
+            fs::write(sessions.join(name), bytes).expect("write rollout");
+        };
+        let (plain, packed, untold, other) = (id(1), id(2), id(3), id(4));
+        for (thread, provider) in [(&plain, "openai".into()), (&other, "codeg".into())] {
+            write(
+                format!("rollout-2026-09-02T20-40-22-{thread}.jsonl"),
+                header(thread, provider).into_bytes(),
+            );
+        }
+        write(
+            format!("rollout-2026-09-02T20-40-22-{untold}.jsonl"),
+            header(&untold, serde_json::Value::Null).into_bytes(),
+        );
+        let packed_header = header(&packed, "relay".into());
+        write(
+            format!("rollout-2026-09-02T20-40-22-{packed}.jsonl.zst"),
+            zstd::stream::encode_all(packed_header.as_bytes(), 0).expect("compress"),
+        );
+
+        let parser = CodexParser::for_home(home.path());
+        let asked = std::collections::HashSet::from([plain.clone(), packed.clone(), untold, id(5)]);
+        assert_eq!(
+            parser.thread_providers(&asked),
+            HashMap::from([(plain, "openai".to_string()), (packed, "relay".to_string())])
+        );
+        assert!(parser.thread_providers(&Default::default()).is_empty());
+    }
+
+    /// New threads run on what `config.toml` names, on OpenAI without a word
+    /// from it, and on nothing that can be told when Codex can't read it.
+    #[test]
+    fn the_configured_provider_is_config_tomls() {
+        let home = tempfile::tempdir().expect("create temp dir");
+        let parser = CodexParser::for_home(home.path());
+        assert_eq!(parser.configured_provider().as_deref(), Some("openai"));
+        for (config, provider) in [
+            ("model = \"gpt-6.1\"\n", Some("openai")),
+            ("model_provider = \" relay \"\n", Some("relay")),
+            ("model_provider = \"\"\n", Some("openai")),
+            ("model_provider = \n", None),
+        ] {
+            fs::write(home.path().join("config.toml"), config).expect("write config");
+            assert_eq!(parser.configured_provider().as_deref(), provider, "{config}");
+        }
+    }
+
     /// codex-acp 1.8.0 forks BY REFERENCE: the child's rollout carries no
     /// history, only `forked_from_id` + `forked_from_ordinal_exclusive`. Read
     /// alone it parses to zero turns, which is what put "this session has no
@@ -8742,6 +10769,74 @@ mod tests {
             .map(|t| t.agent_message_id.clone())
             .collect();
         assert_eq!(users, vec![Some("turn-a".to_string()), None]);
+    }
+
+    /// A reply takes the id its own record carries, else the one of the
+    /// `item_completed` twin right before it: matched on the reply's text as
+    /// Codex builds its item from it (the parts concatenated, the memory
+    /// citations left out), of this thread and of an agent message.
+    #[test]
+    fn a_reply_takes_the_id_of_its_record_or_its_completion_twin() {
+        let reply = |id: Option<&str>, parts: &[&str]| {
+            let mut payload = serde_json::json!({
+                "type": "message",
+                "role": "assistant",
+                "content": parts
+                    .iter()
+                    .map(|text| serde_json::json!({"type": "output_text", "text": text}))
+                    .collect::<Vec<_>>(),
+            });
+            if let Some(id) = id {
+                payload["id"] = id.into();
+            }
+            ("response_item", payload)
+        };
+        let completed = |kind: &str, id: &str, thread: &str| {
+            (
+                "event_msg",
+                serde_json::json!({"type": "item_completed", "thread_id": thread, "item": {
+                    "type": kind, "id": id, "content": [{"type": "Text", "text": "Read this."}]}}),
+            )
+        };
+        let memory = |note: &str| format!("<oai-mem-citation>{note}</oai-mem-citation>");
+        let cited = |note: &str| format!("Read this.{}", memory(note));
+        let lines: Vec<String> = [
+            (
+                "session_meta",
+                serde_json::json!({"id": "t-reply-ids", "cwd": "/repo"}),
+            ),
+            reply(Some("msg-own"), &[&cited("own")]),
+            completed("AgentMessage", "msg-completed", "t-reply-ids"),
+            reply(None, &[&cited("twin")]),
+            completed("AgentMessage", "msg-of-parts", "t-reply-ids"),
+            reply(None, &["Read ", &format!("{}this.", memory("parts"))]),
+            completed("McpToolCall", "tool-id", "t-reply-ids"),
+            reply(Some("  "), &[&cited("tool")]),
+            completed("AgentMessage", "foreign-id", "other-thread"),
+            reply(None, &[&cited("foreign")]),
+        ]
+        .into_iter()
+        .map(|(kind, payload)| {
+            serde_json::json!({"timestamp": "2026-10-29T10:00:00Z", "type": kind, "payload": payload})
+                .to_string()
+        })
+        .collect();
+        let detail = parse_lines(&lines, "reply-ids");
+        let ids: Vec<Option<&str>> = detail
+            .turns
+            .iter()
+            .map(|t| t.agent_message_id.as_deref())
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                Some("msg-own"),
+                Some("msg-completed"),
+                Some("msg-of-parts"),
+                None,
+                None
+            ]
+        );
     }
 
     /// Both rollouts of a reverted thread carry its id, but only the current
@@ -9656,15 +11751,258 @@ mod tests {
             )),
             Some(("2026-09-21T10-05-00".into(), thread.into(), revert.into()))
         );
+        // A compressed rollout is the same rollout: its name parses alike.
+        assert_eq!(
+            parsed(format!("rollout-2026-09-21T10-00-00-{thread}.jsonl.zst")),
+            Some(("2026-09-21T10-00-00".into(), thread.into(), thread.into()))
+        );
+        assert_eq!(
+            parsed(format!(
+                "rollout-2026-09-21T10-05-00-{thread}_{revert}.jsonl.zst"
+            )),
+            Some(("2026-09-21T10-05-00".into(), thread.into(), revert.into()))
+        );
         for name in [
-            format!("rollout-2026-09-21T10-00-00-{thread}.jsonl.zst"),
+            format!("rollout-2026-09-21T10-00-00-{thread}.zst"),
+            // codex's in-flight compression output, never a rollout.
+            format!("rollout-2026-09-21T10-00-00-{thread}.jsonl.zst.compress.1.0.tmp"),
             format!("rollout-2026-13-45T10-00-00-{thread}.jsonl"),
             format!("rollout-{thread}.jsonl"),
             format!("agent-{thread}.jsonl"),
             "rollout-2026-09-21T10-00-00-.jsonl".to_string(),
+            "rollout-2026-09-21T10-00-00-.jsonl.zst".to_string(),
         ] {
             assert_eq!(parsed(name.clone()), None, "{name}");
         }
+    }
+
+    /// `lines` as codex writes a rollout: one record per line.
+    fn jsonl_body(lines: &[String]) -> String {
+        format!("{}\n", lines.join("\n"))
+    }
+
+    /// `body` compressed the way codex compresses a rollout — one zstd stream
+    /// — written to `path`.
+    fn write_zst(path: &Path, body: &str) {
+        let encoded = zstd::stream::encode_all(body.as_bytes(), 3).expect("compress rollout");
+        fs::write(path, encoded).expect("write compressed rollout");
+    }
+
+    /// Replaces the plain rollout at `plain` by its compressed form, as codex's
+    /// compression does.
+    fn compress_in_place(plain: &Path) {
+        let body = fs::read_to_string(plain).expect("read plain rollout");
+        let mut name = plain.file_name().expect("file name").to_os_string();
+        name.push(".zst");
+        write_zst(&plain.with_file_name(name), &body);
+        fs::remove_file(plain).expect("remove plain rollout");
+    }
+
+    /// Sets `path`'s modification time to `secs` seconds past a fixed instant.
+    fn set_mtime(path: &Path, secs: u64) {
+        let at = UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000 + secs);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open for mtime")
+            .set_modified(at)
+            .expect("set mtime");
+    }
+
+    /// codex compresses a cold rollout and removes the plain file, so a
+    /// thread can be on disk as a `.jsonl.zst` alone. It lists, opens, and
+    /// answers what its own record holds like any other.
+    #[test]
+    fn a_compressed_rollout_lists_and_opens() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let sessions_dir = temp_dir.path().join("sessions");
+        let dir = sessions_dir.join("2026").join("09").join("21");
+        fs::create_dir_all(&dir).expect("create rollout dir");
+        let thread = "01a0f000-0000-7000-8000-000000000001";
+        let lines = [
+            header_line(0, thread, serde_json::json!({})),
+            prompt_line(1, "asked before the rollout went cold"),
+            agent_line(2, "answered before it was compressed"),
+        ];
+        write_zst(
+            &dir.join(format!("rollout-2026-09-21T10-00-00-{thread}.jsonl.zst")),
+            &jsonl_body(&lines),
+        );
+
+        let parser = CodexParser::with_base_dir(sessions_dir);
+        let summaries = parser.list_conversations().expect("list conversations");
+        assert_eq!(
+            summaries.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            vec![thread]
+        );
+        assert_eq!(summaries[0].message_count, 2);
+
+        let detail = parser
+            .get_conversation(thread)
+            .expect("compressed conversation parses");
+        assert_eq!(
+            rendered_texts(&detail),
+            vec![
+                "asked before the rollout went cold",
+                "answered before it was compressed"
+            ]
+        );
+        assert_eq!(detail.summary.id, thread);
+
+        assert_eq!(
+            parser.own_record_contains(thread, "went cold"),
+            Some(true),
+            "the compressed record is decoded, not searched as bytes"
+        );
+        assert_eq!(parser.own_record_contains(thread, "never said"), Some(false));
+    }
+
+    /// A rollout on disk in both forms is ONE rollout: the thread lists once,
+    /// and its history comes from the plain file unless the `.zst` is
+    /// non-empty and strictly newer.
+    #[test]
+    fn a_rollout_in_both_forms_is_read_from_one() {
+        let thread = "01a0f100-0000-7000-8000-000000000001";
+        // (case, plain mtime, `.zst` mtime, `.zst` empty, the copy read)
+        for (case, plain_at, zst_at, zst_empty, expected) in [
+            ("plain newer", 20, 10, false, "the plain copy"),
+            ("same mtime", 10, 10, false, "the plain copy"),
+            ("compressed newer", 10, 20, false, "the compressed copy"),
+            ("compressed newer but empty", 10, 20, true, "the plain copy"),
+        ] {
+            let temp_dir = tempfile::tempdir().expect("create temp dir");
+            let sessions_dir = temp_dir.path().join("sessions");
+            let dir = sessions_dir.join("2026").join("09").join("21");
+            fs::create_dir_all(&dir).expect("create rollout dir");
+            let rollout = |text: &str| {
+                jsonl_body(&[
+                    header_line(0, thread, serde_json::json!({})),
+                    prompt_line(1, text),
+                ])
+            };
+            let plain = dir.join(format!("rollout-2026-09-21T10-00-00-{thread}.jsonl"));
+            let compressed = dir.join(format!("rollout-2026-09-21T10-00-00-{thread}.jsonl.zst"));
+            fs::write(&plain, rollout("the plain copy")).expect("write plain rollout");
+            if zst_empty {
+                fs::write(&compressed, b"").expect("write empty compressed rollout");
+            } else {
+                write_zst(&compressed, &rollout("the compressed copy"));
+            }
+            set_mtime(&plain, plain_at);
+            set_mtime(&compressed, zst_at);
+
+            let parser = CodexParser::with_base_dir(sessions_dir);
+            let summaries = parser.list_conversations().expect("list conversations");
+            assert_eq!(
+                summaries.iter().filter(|s| s.id == thread).count(),
+                1,
+                "{case}: one thread, listed once"
+            );
+            assert_eq!(summaries.len(), 1, "{case}");
+            assert_eq!(summaries[0].title.as_deref(), Some(expected), "{case}");
+
+            let detail = parser
+                .get_conversation(thread)
+                .unwrap_or_else(|err| panic!("{case}: conversation parses: {err}"));
+            assert_eq!(rendered_texts(&detail), vec![expected], "{case}");
+        }
+    }
+
+    /// Any rollout of a reverted thread may be compressed — the original the
+    /// revert keeps a prefix of, the revert's own `_<rollout id>` file, or
+    /// both. The thread still lists once, from its current rollout, and reads
+    /// the inherited prefix then the continuation.
+    #[test]
+    fn a_reverted_thread_reads_its_rollouts_in_either_form() {
+        let thread_id = "01a0f200-1111-7aaa-8bbb-000000000001";
+        let rollout_id = "01a0f201-2222-7ccc-8ddd-000000000002";
+        for (compress_original, compress_revert) in [(true, false), (false, true), (true, true)] {
+            let case = format!(
+                "original compressed: {compress_original}, revert compressed: {compress_revert}"
+            );
+            let temp_dir = tempfile::tempdir().expect("create temp dir");
+            let sessions_dir = temp_dir.path().join("sessions");
+            reverted_thread_fixture(&sessions_dir, thread_id, rollout_id);
+            let dir = sessions_dir.join("2026").join("09").join("20");
+            if compress_original {
+                compress_in_place(&dir.join(format!(
+                    "rollout-2026-09-20T10-00-00-{thread_id}.jsonl"
+                )));
+            }
+            if compress_revert {
+                compress_in_place(&dir.join(format!(
+                    "rollout-2026-09-20T10-05-00-{thread_id}_{rollout_id}.jsonl"
+                )));
+            }
+
+            let parser = CodexParser::with_base_dir(sessions_dir);
+            let detail = parser
+                .get_conversation(thread_id)
+                .unwrap_or_else(|err| panic!("{case}: reverted conversation parses: {err}"));
+            assert_eq!(
+                rendered_texts(&detail),
+                vec![
+                    "first prompt",
+                    "first answer",
+                    "second prompt",
+                    "complete answer"
+                ],
+                "{case}"
+            );
+
+            let summaries = parser.list_conversations().expect("list conversations");
+            assert_eq!(summaries.len(), 1, "{case}: two rollouts, one thread");
+            assert_eq!(summaries[0].id, thread_id, "{case}");
+            assert_eq!(summaries[0].message_count, 4, "{case}");
+            assert_eq!(
+                summaries[0].ended_at,
+                Some(
+                    "2026-09-20T02:05:09.100Z"
+                        .parse::<DateTime<Utc>>()
+                        .expect("timestamp")
+                ),
+                "{case}: listed from the current rollout"
+            );
+        }
+    }
+
+    /// A sub-agent's rollout goes cold and is compressed like any other; its
+    /// stats still come from it, and from the form read when both are there.
+    #[test]
+    fn a_compressed_sub_agent_rollout_still_yields_stats() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let dir = temp_dir.path();
+        let child = "01a0f300-0000-7000-8000-000000000001";
+        let call = |id: &str| {
+            rollout_line(
+                "2026-09-21T02:00:01Z",
+                "response_item",
+                serde_json::json!({
+                    "type": "function_call", "call_id": id, "name": "exec_command",
+                    "arguments": serde_json::json!({"cmd": "pnpm test"}).to_string(),
+                }),
+            )
+        };
+        let header = rollout_line(
+            "2026-09-21T02:00:00Z",
+            "session_meta",
+            serde_json::json!({"id": child, "cwd": "/tmp/demo"}),
+        );
+        let compressed = dir.join(format!("rollout-2026-09-21T10-00-00-{child}.jsonl.zst"));
+        write_zst(
+            &compressed,
+            &jsonl_body(&[header.clone(), call("first"), call("second")]),
+        );
+        let stats = parse_codex_subagent_stats(dir, child).expect("stats from the .zst");
+        assert_eq!(stats.tool_calls.len(), 2);
+
+        // A stale plain twin older than the `.zst` is not what is read.
+        let plain = dir.join(format!("rollout-2026-09-21T10-00-00-{child}.jsonl"));
+        fs::write(&plain, jsonl_body(&[header, call("first")])).expect("write plain twin");
+        set_mtime(&plain, 10);
+        set_mtime(&compressed, 20);
+        let stats = parse_codex_subagent_stats(dir, child).expect("stats from the newer .zst");
+        assert_eq!(stats.tool_calls.len(), 2);
     }
 
     use std::collections::HashMap;
@@ -15115,6 +17453,62 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 
+    /// The commands of a script are recorded beside it under the ids their
+    /// live cards and approvals have, in the order they ended.
+    #[test]
+    fn code_mode_commands_take_their_recorded_ids() {
+        let command = |id: &str, command: &str| {
+            rollout_line(
+                "2026-07-20T08:40:01Z",
+                "event_msg",
+                serde_json::json!({"type": "item_completed", "turn_id": "t1", "item": {
+                    "type": "CommandExecution",
+                    "id": id,
+                    "command": ["/bin/zsh", "-lc", command],
+                    "status": "completed",
+                    "aggregated_output": "",
+                    "exit_code": 0,
+                }}),
+            )
+        };
+        let mut lines = code_mode_rollout(
+            "const a = await tools.exec_command({cmd: \"first\"});\ntext(a.output);\nconst b = await tools.exec_command({cmd: \"second\"});\ntext(b.output);\nconst c = await tools.exec_command({cmd: \"server\"});\ntext(c.output);\n",
+            serde_json::json!([
+                {"type": "input_text", "text": "Script completed\nWall time 0.5 seconds\nOutput:\n"},
+                {"type": "input_text", "text": "one"},
+                {"type": "input_text", "text": "two"},
+                {"type": "input_text", "text": "three"},
+            ]),
+        );
+        // `server` is still running: nothing is recorded of it yet.
+        lines.splice(2..2, [command("exec-b", "second"), command("exec-a", "first")]);
+        let path = write_temp_rollout("code-mode-recorded-ids", &lines);
+        let detail = CodexParser::new()
+            .parse_conversation_detail(&path, "code-mode-recorded-ids")
+            .expect("parse ok");
+
+        let uses: Vec<_> = tool_uses(&detail)
+            .into_iter()
+            .map(|(id, _, input)| (id, input.unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            uses,
+            [("exec-a", "first"), ("exec-b", "second"), ("call_1#2", "server")]
+                .map(|(id, input)| (id.to_string(), input.to_string()))
+        );
+        let results: Vec<_> = tool_results(&detail)
+            .into_iter()
+            .map(|(id, output, _)| (id, output.unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            results,
+            [("exec-a", "one"), ("exec-b", "two"), ("call_1#2", "three")]
+                .map(|(id, output)| (id.to_string(), output.to_string()))
+        );
+
+        let _ = fs::remove_file(path);
+    }
+
     #[test]
     fn completed_mcp_items_split_a_two_call_one_chunk_script() {
         let script = concat!(
@@ -19872,5 +22266,1814 @@ mod tests {
             super::CodexParser::for_env(&env).base_dir,
             std::path::PathBuf::from("/relocated/codex").join("sessions")
         );
+    }
+}
+
+/// `read_events`: the rollout's messages as normalized events, with the ids
+/// `item_ids::codex` defines for history records.
+#[cfg(test)]
+mod events_tests {
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use codeg_protocol::agent::{
+        AgentEvent, Item, ItemBody, ItemId, ItemStatus, NoticeSeverity, StopReason, ToolCall,
+        ToolCanonical, TurnId, TurnOrigin, UserMessageSource,
+    };
+    use serde_json::{json, Value};
+
+    use super::CodexParser;
+    use crate::item_ids::codex::{history_id, is_message_type, HistoryRef};
+    use crate::parsers::AgentParser;
+
+    const SEGMENT: &str = "s0";
+
+    const ENV_A: &str = "01a29861-f8ff-7892-add6-43bc800c57fd";
+    const COMPACT: &str = "01a29866-c5bd-7bb0-83f5-800ea3f4d217";
+    const FAILURE: &str = "01a29864-fabe-7893-a0b2-1055927b411e";
+    const INTERRUPTED: &str = "01a29864-d93a-7651-972e-6cbcfe294eeb";
+    const CHILD_UNLOAD: &str = "01a29867-5829-7140-872d-7ad09669d8c1";
+    /// The child `CHILD_UNLOAD` spawned: two tasks its parent started.
+    const CHILD: &str = "01a29867-71b9-7cf2-ad2e-e3103b0138cc";
+    const FORK_PARENT: &str = "01a29863-d733-7eb2-8df5-e2cb0054e462";
+    const FORK_CHILD: &str = "01a29863-eb18-73d1-afae-1a1087c41339";
+
+    /// The 0.179.0 recordings' rollouts: case, thread, the history ids no
+    /// shown message stands for (reasoning with an empty summary, an empty
+    /// reply, a sub-agent's completion notice), and the read's own ids for
+    /// what Codex records no item for (a turn's error, the `/compact` a
+    /// compaction-only task answered).
+    const RECORDED: [(&str, &str, &[&str], &[&str]); 14] = [
+        ("env", ENV_A, &[], &[]),
+        ("env", "01a29861-f97a-79f3-8bc6-835e7e307c85", &[], &[]),
+        ("two-approvals", "01a29866-3d28-74b2-8f00-ab22a6681907", &[], &[]),
+        ("repeated-prompt", "01a29864-03ea-7341-b2c1-371e4cc27369", &[], &[]),
+        ("resume", "01a2986b-90ec-7442-8804-b57fa3eb8846", &[], &[]),
+        ("resume", "01a2986b-c85e-7473-80b9-99e67a8b44a3", &[], &[]),
+        ("fork", FORK_PARENT, &[], &[]),
+        ("fork", FORK_CHILD, &[], &[]),
+        (
+            "permission",
+            "01a29863-56f3-7bf3-a838-ac58ecc54723",
+            &[":i:rs_", ":m:1"],
+            &[],
+        ),
+        (
+            "child-unload",
+            CHILD_UNLOAD,
+            &[":i:subagent-completed-"],
+            &[],
+        ),
+        ("child-unload", CHILD, &[], &[]),
+        ("interrupted-stream", INTERRUPTED, &[], &[]),
+        ("failure", FAILURE, &[], &[":i:turn-error"]),
+        ("compact", COMPACT, &[], &[":i:codex-compact-prompt-"]),
+    ];
+
+    fn recorded_parser(case: &str) -> CodexParser {
+        CodexParser::with_base_dir(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../codeg-acp/tests/recordings/codex/0.179.0")
+                .join(case)
+                .join("transcript")
+                .join("sessions"),
+        )
+    }
+
+    fn read(parser: &CodexParser, thread: &str) -> Vec<AgentEvent> {
+        parser.read_events(thread, SEGMENT).expect("read events")
+    }
+
+    fn items(events: &[AgentEvent]) -> Vec<&Item> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn item_ids(events: &[AgentEvent]) -> Vec<ItemId> {
+        items(events).into_iter().map(|item| item.id.clone()).collect()
+    }
+
+    fn set(ids: impl IntoIterator<Item = ItemId>) -> BTreeSet<ItemId> {
+        ids.into_iter().collect()
+    }
+
+    fn started(events: &[AgentEvent]) -> Vec<TurnId> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnStarted { turn_id, .. } => Some(turn_id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every `turn.completed`: turn, stop reason, failure message.
+    fn turn_ends(events: &[AgentEvent]) -> Vec<(TurnId, StopReason, Option<String>)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnCompleted {
+                    turn_id,
+                    stop_reason,
+                    failure,
+                    ..
+                } => Some((
+                    turn_id.clone(),
+                    *stop_reason,
+                    failure.as_ref().map(|failure| failure.message.clone()),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The thread's records as the parser reads them, a revert's or a fork's
+    /// chain spliced.
+    fn chain(parser: &CodexParser, thread: &str) -> Vec<Value> {
+        let path = parser.find_current_rollout(thread).expect("rollout");
+        parser
+            .rollout_lines(&path)
+            .expect("rollout lines")
+            .iter()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("rollout record"))
+            .collect()
+    }
+
+    /// The ids `item_ids::codex` gives a chain: under the head's thread, each
+    /// `item_completed` item once, messages numbered per turn.
+    fn history_ids(records: &[Value]) -> Vec<ItemId> {
+        let thread = records[0]["payload"]["id"].as_str().expect("head thread");
+        let mut seen = HashSet::new();
+        let mut ordinals: HashMap<&str, u32> = HashMap::new();
+        let mut ids = Vec::new();
+        for record in records {
+            let payload = &record["payload"];
+            if record["type"] != "event_msg" || payload["type"] != "item_completed" {
+                continue;
+            }
+            let turn = payload["turn_id"].as_str().expect("turn id");
+            let item = &payload["item"];
+            let item_type = item["type"].as_str().expect("item type");
+            let native = item["id"].as_str().expect("item id");
+            if !seen.insert((turn, native)) {
+                continue;
+            }
+            let item = if is_message_type(item_type) {
+                let next = ordinals.entry(turn).or_insert(0);
+                *next += 1;
+                HistoryRef::Message { ordinal: *next - 1 }
+            } else {
+                HistoryRef::Other { native_id: native }
+            };
+            ids.push(history_id(SEGMENT, thread, turn, item));
+        }
+        ids
+    }
+
+    /// The turn ids of a chain's `task_started` records, in order.
+    fn task_turns(records: &[Value]) -> Vec<TurnId> {
+        records
+            .iter()
+            .filter(|record| {
+                record["type"] == "event_msg" && record["payload"]["type"] == "task_started"
+            })
+            .map(|record| TurnId::new(record["payload"]["turn_id"].as_str().expect("turn id")))
+            .collect()
+    }
+
+    #[test]
+    fn recorded_rollouts_read_as_the_ids_history_defines() {
+        for (case, thread, unseen, own) in RECORDED {
+            let parser = recorded_parser(case);
+            let mut events = read(&parser, thread);
+            // A sub-agent's own items are its thread's, tested below.
+            events.retain(|event| {
+                !matches!(event, AgentEvent::ItemUpsert { item } if item.parent_id.is_some())
+            });
+            let read_ids = item_ids(&events);
+            assert_eq!(
+                read_ids.len(),
+                set(read_ids.clone()).len(),
+                "{case}: every item is upserted once, final"
+            );
+            let without = |ids: Vec<ItemId>, tails: &[&str]| {
+                set(ids
+                    .into_iter()
+                    .filter(|id| !tails.iter().any(|tail| id.as_str().contains(*tail))))
+            };
+            let shown = without(read_ids, own);
+            let history = without(history_ids(&chain(&parser, thread)), unseen);
+            assert_eq!(shown, history, "{case} {thread}");
+        }
+    }
+
+    #[test]
+    fn recorded_rollouts_have_one_turn_per_codex_turn() {
+        for (case, thread, _, _) in RECORDED {
+            let parser = recorded_parser(case);
+            let events = read(&parser, thread);
+            let turns = task_turns(&chain(&parser, thread));
+            assert!(!turns.is_empty(), "{case}");
+            assert_eq!(started(&events), turns, "{case}: turn.started");
+            let ended: Vec<TurnId> = turn_ends(&events)
+                .into_iter()
+                .map(|(turn, _, _)| turn)
+                .collect();
+            assert_eq!(ended, turns, "{case}: turn.completed");
+        }
+    }
+
+    #[test]
+    fn hand_picked_records_have_their_item_ids() {
+        // A prompt, a shell call, an MCP call and the reply of one turn.
+        let turn = "01a29861-f9a3-73a1-aa98-e36a9fff11cc";
+        let ids = set(item_ids(&read(&recorded_parser("env"), ENV_A)));
+        assert_eq!(
+            ids,
+            set([
+                history_id(SEGMENT, ENV_A, turn, HistoryRef::Message { ordinal: 0 }),
+                history_id(
+                    SEGMENT,
+                    ENV_A,
+                    turn,
+                    HistoryRef::Other {
+                        native_id: "call_0NbYwSLlecj1dGy03xpHybRf"
+                    }
+                ),
+                history_id(
+                    SEGMENT,
+                    ENV_A,
+                    turn,
+                    HistoryRef::Other {
+                        native_id: "call_LdRpMtGSm3WY9WmHXskpyAmZ"
+                    }
+                ),
+                history_id(SEGMENT, ENV_A, turn, HistoryRef::Message { ordinal: 1 }),
+            ])
+        );
+
+        // A fork's inherited turn is the fork's own: same turn and ordinals,
+        // the fork's thread.
+        let ids = set(item_ids(&read(&recorded_parser("fork"), FORK_CHILD)));
+        let inherited = "01a29863-d7bd-7160-a6ad-332defea178d";
+        for ordinal in [0, 1] {
+            let id = history_id(SEGMENT, FORK_CHILD, inherited, HistoryRef::Message { ordinal });
+            assert!(ids.contains(&id), "{id}");
+        }
+        assert!(ids
+            .iter()
+            .all(|id| !id.as_str().contains(FORK_PARENT)));
+
+        // The divider of a compaction is its `ContextCompaction` item.
+        let ids = set(item_ids(&read(&recorded_parser("compact"), COMPACT)));
+        let divider = history_id(
+            SEGMENT,
+            COMPACT,
+            "01a29866-f68e-7551-ac57-82bf4612b0f4",
+            HistoryRef::Other {
+                native_id: "01a29866-f6b3-7f13-bf97-78afe58d48b9",
+            },
+        );
+        assert!(ids.contains(&divider), "{ids:?}");
+    }
+
+    #[test]
+    fn reading_twice_gives_the_same_events() {
+        for (case, thread) in [
+            ("compact", COMPACT),
+            ("child-unload", CHILD_UNLOAD),
+            ("fork", FORK_CHILD),
+        ] {
+            let parser = recorded_parser(case);
+            assert_eq!(read(&parser, thread), read(&parser, thread), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_tool_call_and_its_result_are_one_item() {
+        let events = read(&recorded_parser("env"), ENV_A);
+        let calls: Vec<&Item> = items(&events)
+            .into_iter()
+            .filter(|item| item.id.as_str().ends_with(":i:call_0NbYwSLlecj1dGy03xpHybRf"))
+            .collect();
+        assert_eq!(calls.len(), 1);
+        match &calls[0].body {
+            ItemBody::ToolCall(call) => assert!(
+                call.output
+                    .as_deref()
+                    .is_some_and(|output| output.contains("CALLER=thread-A")),
+                "{:?}",
+                call.output
+            ),
+            other => panic!("not a tool call: {other:?}"),
+        }
+        // The prompt, two calls and the reply. The results, the environment
+        // context, the developer text and the token counts are no items.
+        assert_eq!(items(&events).len(), 4);
+    }
+
+    #[test]
+    fn a_failed_turn_ends_on_its_error_and_an_interrupted_one_cancelled() {
+        let ends = turn_ends(&read(&recorded_parser("failure"), FAILURE));
+        assert_eq!(ends.len(), 1);
+        let (turn, stop_reason, failure) = &ends[0];
+        assert_eq!(turn.as_str(), "01a29864-fb01-7682-8eba-11c4c0f759a2");
+        assert_eq!(*stop_reason, StopReason::Error);
+        assert!(
+            failure.as_deref().is_some_and(|message| message.contains("404")),
+            "{failure:?}"
+        );
+
+        assert_eq!(
+            turn_ends(&read(&recorded_parser("interrupted-stream"), INTERRUPTED)),
+            [(
+                TurnId::new("01a29864-d981-79c0-97a8-e39b7178e0a1"),
+                StopReason::Cancelled,
+                None::<String>
+            )]
+        );
+
+        let ends = turn_ends(&read(&recorded_parser("env"), ENV_A));
+        assert!(ends
+            .iter()
+            .all(|(_, stop_reason, failure)| *stop_reason == StopReason::EndTurn
+                && failure.is_none()));
+    }
+
+    /// Every `turn.started`: turn and who started it.
+    fn starts(events: &[AgentEvent]) -> Vec<(TurnId, TurnOrigin)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnStarted {
+                    turn_id, origin, ..
+                } => Some((turn_id.clone(), *origin)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The item whose body is the reply `text`.
+    fn reply<'a>(events: &'a [AgentEvent], text: &str) -> &'a Item {
+        items(events)
+            .into_iter()
+            .find(|item| {
+                matches!(&item.body, ItemBody::AssistantText { text: said } if said == text)
+            })
+            .unwrap_or_else(|| panic!("no reply {text:?}"))
+    }
+
+    /// The child's two tasks were started by its parent and show no prompt:
+    /// each is a turn of its own, the agent's, ending on its own outcome.
+    #[test]
+    fn the_tasks_another_agent_started_are_turns_of_their_own() {
+        let events = read(&recorded_parser("child-unload"), CHILD);
+        let turns = [
+            "01a29867-71d0-7aa1-a2ac-40409ae0f6d8",
+            "01a29867-f01b-7512-8e6f-e494d28e25f5",
+        ]
+        .map(TurnId::new);
+        assert_eq!(
+            starts(&events),
+            turns.clone().map(|turn| (turn, TurnOrigin::Agent))
+        );
+        assert_eq!(
+            turn_ends(&events),
+            turns
+                .clone()
+                .map(|turn| (turn, StopReason::EndTurn, None::<String>))
+        );
+        for (turn, text) in turns.iter().zip(["child-ok", "child-again"]) {
+            let item = reply(&events, text);
+            assert_eq!(item.turn_id.as_ref(), Some(turn), "{text}");
+            assert_eq!(
+                item.id,
+                history_id(SEGMENT, CHILD, turn.as_str(), HistoryRef::Message { ordinal: 0 })
+            );
+        }
+    }
+
+    /// The calls that started and addressed a sub-agent are its cards, as
+    /// live: no tool call, and no card derived from one.
+    #[test]
+    fn spawning_or_addressing_a_subagent_is_its_card() {
+        let events = read(&recorded_parser("child-unload"), CHILD_UNLOAD);
+        let all = items(&events);
+        let cards: Vec<&Item> = all
+            .iter()
+            .copied()
+            .filter(|item| matches!(item.body, ItemBody::Subagent { .. }))
+            .collect();
+        assert_eq!(cards.len(), 2, "{cards:?}");
+        let spawned = history_id(
+            SEGMENT,
+            CHILD_UNLOAD,
+            "01a29867-58a3-7743-8515-1559dc2dbe3b",
+            HistoryRef::Other {
+                native_id: "call_sbgU0DOU6FkC9eGyLPVbOavi",
+            },
+        );
+        assert_eq!(cards[0].id, spawned);
+        for card in cards {
+            assert_eq!(card.status, ItemStatus::Completed);
+            match &card.body {
+                ItemBody::Subagent {
+                    child_session_id,
+                    title,
+                    ..
+                } => {
+                    assert_eq!(child_session_id.as_deref(), Some(CHILD));
+                    assert!(title.is_some());
+                }
+                other => panic!("not a card: {other:?}"),
+            }
+        }
+        assert!(all.iter().all(|item| !item.id.as_str().ends_with(":subagent")));
+    }
+
+    /// What a sub-agent did hangs under the card that started it, also what a
+    /// later turn had it do, with the ids its thread gives it live.
+    #[test]
+    fn a_subagent_s_items_nest_under_the_card_that_started_it() {
+        let events = read(&recorded_parser("child-unload"), CHILD_UNLOAD);
+        let all = items(&events);
+        let at = all
+            .iter()
+            .position(|item| item.id.as_str().ends_with(":i:call_sbgU0DOU6FkC9eGyLPVbOavi"))
+            .expect("the card");
+        let card = all[at];
+        let nested: Vec<&Item> = all
+            .iter()
+            .copied()
+            .filter(|item| item.parent_id.is_some())
+            .collect();
+        assert_eq!(nested, all[at + 1..at + 3], "right behind the card");
+        for (item, (turn, text)) in nested.iter().zip([
+            ("01a29867-71d0-7aa1-a2ac-40409ae0f6d8", "child-ok"),
+            ("01a29867-f01b-7512-8e6f-e494d28e25f5", "child-again"),
+        ]) {
+            assert_eq!(
+                item.id,
+                history_id(SEGMENT, CHILD, turn, HistoryRef::Message { ordinal: 0 })
+            );
+            assert_eq!(item.parent_id.as_ref(), Some(&card.id));
+            assert_eq!(item.turn_id, card.turn_id);
+            assert!(
+                matches!(&item.body, ItemBody::AssistantText { text: said } if said == text),
+                "{item:?}"
+            );
+        }
+    }
+
+    // ---- hand-written rollouts ------------------------------------------
+
+    const FIXTURE: &str = "01a2aaaa-0000-7000-8000-000000000001";
+
+    fn record(second: u32, record_type: &str, payload: Value) -> Value {
+        json!({
+            "timestamp": format!("2026-12-21T10:00:{second:02}Z"),
+            "type": record_type,
+            "payload": payload,
+        })
+    }
+
+    /// A parser over a fresh sessions dir holding one rollout of `FIXTURE`.
+    fn fixture(records: &[Value]) -> (tempfile::TempDir, CodexParser) {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let sessions: PathBuf = temp.path().join("sessions");
+        let day = sessions.join("2026").join("12").join("21");
+        fs::create_dir_all(&day).expect("rollout dir");
+        let lines: Vec<String> = records.iter().map(Value::to_string).collect();
+        fs::write(
+            day.join(format!("rollout-2026-12-21T10-00-00-{FIXTURE}.jsonl")),
+            lines.join("\n") + "\n",
+        )
+        .expect("write rollout");
+        (temp, CodexParser::with_base_dir(sessions))
+    }
+
+    fn fixture_id(turn: &str, tail: &str) -> ItemId {
+        ItemId::new(format!("{SEGMENT}:codex:{FIXTURE}:{turn}:{tail}"))
+    }
+
+    fn header() -> Value {
+        record(0, "session_meta", json!({"id": FIXTURE, "cwd": "/tmp/work"}))
+    }
+
+    fn event(second: u32, payload: Value) -> Value {
+        record(second, "event_msg", payload)
+    }
+
+    fn response(second: u32, payload: Value) -> Value {
+        record(second, "response_item", payload)
+    }
+
+    /// The `n`-th thread of a hand-written family; `FIXTURE` is the first.
+    fn thread(n: u32) -> String {
+        format!("01a2aaaa-0000-7000-8000-{n:012}")
+    }
+
+    /// Put a rollout of thread `n` beside [`fixture`]'s.
+    fn add_rollout(temp: &tempfile::TempDir, n: u32, records: &[Value]) {
+        let lines: Vec<String> = records.iter().map(Value::to_string).collect();
+        let name = format!("rollout-2026-12-21T10-00-00-{}.jsonl", thread(n));
+        fs::write(
+            temp.path().join("sessions/2026/12/21").join(name),
+            lines.join("\n") + "\n",
+        )
+        .expect("write rollout");
+    }
+
+    /// The header of thread `n`, a sub-agent of thread `parent`.
+    fn child_header(n: u32, parent: u32) -> Value {
+        record(
+            0,
+            "session_meta",
+            json!({"id": thread(n), "cwd": "/tmp/work", "parent_thread_id": thread(parent)}),
+        )
+    }
+
+    fn turn_started(turn: &str) -> Value {
+        event(1, json!({"type": "task_started", "turn_id": turn}))
+    }
+
+    /// The first records of `FIXTURE`, up to its prompt.
+    fn opening() -> [Value; 3] {
+        [
+            header(),
+            turn_started("turn-1"),
+            event(1, json!({"type": "user_message", "message": "go"})),
+        ]
+    }
+
+    /// A call that starts or addresses thread `n`.
+    fn card(second: u32, call_id: &str, n: u32) -> [Value; 2] {
+        [
+            response(
+                second,
+                json!({"type": "function_call", "call_id": call_id, "name": "spawn_agent",
+                       "arguments": "{}"}),
+            ),
+            event(
+                second,
+                json!({"type": "sub_agent_activity", "event_id": call_id, "kind": "started",
+                       "agent_thread_id": thread(n), "agent_path": format!("/root/a{n}")}),
+            ),
+        ]
+    }
+
+    /// A command and its output.
+    fn command(second: u32, call_id: &str) -> [Value; 2] {
+        [
+            response(
+                second,
+                json!({"type": "function_call", "call_id": call_id, "name": "exec_command",
+                       "arguments": r#"{"cmd": "true"}"#}),
+            ),
+            response(
+                second,
+                json!({"type": "function_call_output", "call_id": call_id, "output": "ran"}),
+            ),
+        ]
+    }
+
+    /// Every nested item's native id, and its parent's.
+    fn nesting(events: &[AgentEvent]) -> Vec<(String, String)> {
+        let native = |id: &ItemId| {
+            let id = id.as_str();
+            id.rsplit(':').next().unwrap_or(id).to_owned()
+        };
+        items(events)
+            .into_iter()
+            .filter_map(|item| Some((native(&item.id), native(item.parent_id.as_ref()?))))
+            .collect()
+    }
+
+    fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+        expected
+            .iter()
+            .map(|(item, parent)| (item.to_string(), parent.to_string()))
+            .collect()
+    }
+
+    /// A sub-agent's own sub-agent hangs under its card in turn, all in the
+    /// first card's turn. A thread is under its parent's card only: addressing
+    /// a sibling or the parent brings nothing, and nothing goes round.
+    #[test]
+    fn subagents_nest_in_the_cards_of_their_parents_once() {
+        let root: Vec<Value> = opening()
+            .into_iter()
+            .chain(card(2, "spawn-2", 2))
+            .chain(card(3, "spawn-3", 3))
+            .chain(card(4, "again-2", 2))
+            .collect();
+        let (temp, parser) = fixture(&root);
+        let child: Vec<Value> = [child_header(2, 1), turn_started("turn-2")]
+            .into_iter()
+            .chain(command(2, "cmd-2"))
+            .chain(card(3, "to-sibling", 3))
+            .chain(card(4, "to-parent", 1))
+            .chain(card(5, "spawn-4", 4))
+            .collect();
+        add_rollout(&temp, 2, &child);
+        let sibling: Vec<Value> = [child_header(3, 1), turn_started("turn-3")]
+            .into_iter()
+            .chain(command(2, "cmd-3"))
+            .collect();
+        add_rollout(&temp, 3, &sibling);
+        let grandchild: Vec<Value> = [child_header(4, 2), turn_started("turn-4")]
+            .into_iter()
+            .chain(command(2, "cmd-4"))
+            .chain(card(3, "to-itself", 4))
+            .collect();
+        add_rollout(&temp, 4, &grandchild);
+
+        let events = read(&parser, FIXTURE);
+        assert_eq!(
+            nesting(&events),
+            pairs(&[
+                ("cmd-2", "spawn-2"),
+                ("to-sibling", "spawn-2"),
+                ("to-parent", "spawn-2"),
+                ("spawn-4", "spawn-2"),
+                ("cmd-4", "spawn-4"),
+                ("to-itself", "spawn-4"),
+                ("cmd-3", "spawn-3"),
+            ])
+        );
+        let turn = TurnId::new("turn-1");
+        assert_eq!(started(&events), std::slice::from_ref(&turn));
+        for item in items(&events) {
+            assert_eq!(item.turn_id.as_ref(), Some(&turn), "{}", item.id);
+        }
+        let (command, _) = call(&events, "cmd-4");
+        assert_eq!(
+            command.id.as_str(),
+            format!("{SEGMENT}:codex:{}:turn-4:i:cmd-4", thread(4))
+        );
+    }
+
+    /// A chain of sub-agents is cut after [`super::MAX_SUBAGENT_DEPTH`].
+    #[test]
+    fn a_long_chain_of_subagents_is_cut() {
+        let link = |n: u32| card(2, &format!("spawn-{}", n + 1), n + 1);
+        let root: Vec<Value> = opening()
+            .into_iter()
+            .chain(link(1))
+            .collect();
+        let (temp, parser) = fixture(&root);
+        for n in 2..20 {
+            let records: Vec<Value> = [child_header(n, n - 1), turn_started("turn-n")]
+                .into_iter()
+                .chain(link(n))
+                .collect();
+            add_rollout(&temp, n, &records);
+        }
+        assert_eq!(
+            nesting(&read(&parser, FIXTURE)).len(),
+            super::MAX_SUBAGENT_DEPTH
+        );
+    }
+
+    /// What a sub-agent took over from its parent is the parent's: left out
+    /// where the rollout says how far it goes, and the sub-agent with it where
+    /// it doesn't.
+    #[test]
+    fn a_subagent_nests_only_what_it_did_itself() {
+        let root: Vec<Value> = opening()
+            .into_iter()
+            .chain(command(2, "cmd-1"))
+            .chain(card(3, "spawn-2", 2))
+            .chain(card(4, "spawn-3", 3))
+            .collect();
+        let (temp, parser) = fixture(&root);
+        let seeded = |n: u32, start: Option<u64>| -> Vec<Value> {
+            let mut head = child_header(n, 1);
+            head["payload"]["forked_from_id"] = json!(FIXTURE);
+            if let Some(start) = start {
+                head["payload"]["subagent_history_start_ordinal"] = json!(start);
+            }
+            let mut records: Vec<Value> = [head, turn_started("turn-1")]
+                .into_iter()
+                .chain(command(2, "cmd-1"))
+                .chain([turn_started("turn-2")])
+                .chain(command(5, "cmd-2"))
+                .collect();
+            for (ordinal, record) in records.iter_mut().enumerate() {
+                record["ordinal"] = json!(ordinal);
+            }
+            records
+        };
+        add_rollout(&temp, 2, &seeded(2, Some(4)));
+        add_rollout(&temp, 3, &seeded(3, None));
+        assert_eq!(nesting(&read(&parser, FIXTURE)), pairs(&[("cmd-2", "spawn-2")]));
+    }
+
+    /// An older launch, with no record of its sub-agent's activity, names it
+    /// in its output: its card is the call, and what the sub-agent did is read
+    /// from its rollout, not twice from its stats.
+    #[test]
+    fn an_older_launch_nests_its_subagent_s_items() {
+        let root: Vec<Value> = opening()
+            .into_iter()
+            .chain([
+                response(
+                    2,
+                    json!({"type": "function_call", "call_id": "spawn-2", "name": "spawn_agent",
+                           "arguments": r#"{"message": "look"}"#}),
+                ),
+                response(
+                    3,
+                    json!({"type": "function_call_output", "call_id": "spawn-2",
+                           "output": json!({"agent_id": thread(2)}).to_string()}),
+                ),
+            ])
+            .collect();
+        let (temp, parser) = fixture(&root);
+        let child: Vec<Value> = [child_header(2, 1), turn_started("turn-2")]
+            .into_iter()
+            .chain(command(2, "cmd-2"))
+            .collect();
+        add_rollout(&temp, 2, &child);
+        assert_eq!(nesting(&read(&parser, FIXTURE)), pairs(&[("cmd-2", "spawn-2")]));
+
+        // Not its child's: what the stats say is kept.
+        let mut other = child;
+        other[0] = child_header(2, 9);
+        add_rollout(&temp, 2, &other);
+        let events = read(&parser, FIXTURE);
+        let nested: Vec<&Item> = items(&events)
+            .into_iter()
+            .filter(|item| item.parent_id.is_some())
+            .collect();
+        assert_eq!(nested.len(), 1, "{nested:?}");
+        assert!(nested[0].id.as_str().ends_with(":i:spawn-2:child:tool:0"));
+    }
+
+    /// The tool call `native_id` names.
+    fn call<'a>(events: &'a [AgentEvent], native_id: &str) -> (&'a Item, &'a ToolCall) {
+        let tail = format!(":i:{native_id}");
+        let item = items(events)
+            .into_iter()
+            .find(|item| item.id.as_str().ends_with(&tail))
+            .unwrap_or_else(|| panic!("no call {native_id}"));
+        match &item.body {
+            ItemBody::ToolCall(call) => (item, call.as_ref()),
+            other => panic!("{native_id}: not a tool call: {other:?}"),
+        }
+    }
+
+    /// A command's output and exit code are the recorded item's, not the text
+    /// the model read; an MCP call has its server and its result's text.
+    #[test]
+    fn a_recorded_call_is_what_its_item_says() {
+        let events = read(&recorded_parser("env"), ENV_A);
+        let (_, command) = call(&events, "call_0NbYwSLlecj1dGy03xpHybRf");
+        assert_eq!(command.output.as_deref(), Some("CALLER=thread-A\n"));
+        assert_eq!(command.exit_code, Some(0));
+        let (_, mcp) = call(&events, "call_LdRpMtGSm3WY9WmHXskpyAmZ");
+        assert_eq!(mcp.name, "mcp__probe__show_env");
+        assert_eq!(mcp.canonical, ToolCanonical::Mcp);
+        assert_eq!(
+            mcp.input,
+            Some(json!({"server": "probe", "tool": "show_env", "arguments": {}}))
+        );
+        let output = mcp.output.as_deref().expect("the tool's text");
+        assert!(!output.contains("Wall time"), "{output}");
+    }
+
+    /// Without its item, what the call and the model's text say: the server is
+    /// the call's namespace, and the exec tool's envelope around nothing is no
+    /// output.
+    #[test]
+    fn an_unrecorded_call_keeps_its_namespace_and_loses_its_envelope() {
+        let function = |second: u32, id: &str, name: &str, namespace: Value, arguments: &str| {
+            response(
+                second,
+                json!({"type": "function_call", "call_id": id, "name": name,
+                       "namespace": namespace, "arguments": arguments}),
+            )
+        };
+        let output = |second: u32, id: &str, output: &str| {
+            response(
+                second,
+                json!({"type": "function_call_output", "call_id": id, "output": output}),
+            )
+        };
+        let (_temp, parser) = fixture(&[
+            header(),
+            event(1, json!({"type": "task_started", "turn_id": "turn-1"})),
+            event(2, json!({"type": "user_message", "message": "go"})),
+            function(3, "call-1", "exec_command", Value::Null, r#"{"cmd": "true"}"#),
+            output(
+                4,
+                "call-1",
+                "Chunk ID: 1a2b3c\nWall time: 0.0100 seconds\nProcess exited with code 0\n\
+                 Original token count: 0\nOutput:\n",
+            ),
+            function(5, "call-2", "look", json!("mcp__probe"), r#"{"at": "x"}"#),
+            output(6, "call-2", "Wall time: 0.0100 seconds\nOutput:\nseen"),
+        ]);
+        let events = read(&parser, FIXTURE);
+        assert_eq!(call(&events, "call-1").1.output, None);
+        let (_, mcp) = call(&events, "call-2");
+        assert_eq!(mcp.name, "mcp__probe__look");
+        assert_eq!(mcp.canonical, ToolCanonical::Mcp);
+        assert_eq!(
+            mcp.input,
+            Some(json!({"server": "probe", "tool": "look", "arguments": {"at": "x"}}))
+        );
+        assert_eq!(mcp.output.as_deref(), Some("seen"));
+    }
+
+    /// `mcp_tool_call_end`, which older rollouts have in the item's place.
+    #[test]
+    fn a_legacy_mcp_end_fills_its_call() {
+        let (_temp, parser) = fixture(&[
+            header(),
+            event(1, json!({"type": "task_started", "turn_id": "turn-1"})),
+            event(2, json!({"type": "user_message", "message": "go"})),
+            response(
+                3,
+                json!({"type": "function_call", "call_id": "call-1", "name": "look",
+                       "namespace": "mcp__my_probe", "arguments": "{}"}),
+            ),
+            event(
+                4,
+                json!({"type": "mcp_tool_call_end", "call_id": "call-1",
+                       "invocation": {"server": "my-probe", "tool": "look", "arguments": {}},
+                       "result": {"Ok": {
+                           "content": [{"type": "text", "text": "a"},
+                                       {"type": "text", "text": "b"}],
+                           "structuredContent": {"n": 1}, "isError": true}}}),
+            ),
+            response(
+                5,
+                json!({"type": "function_call_output", "call_id": "call-1", "output": "ab"}),
+            ),
+        ]);
+        let events = read(&parser, FIXTURE);
+        let (item, mcp) = call(&events, "call-1");
+        assert_eq!(item.status, ItemStatus::Failed);
+        assert_eq!(mcp.name, "mcp__my-probe__look");
+        assert_eq!(mcp.output.as_deref(), Some("ab"));
+        let extra = mcp.extra.as_ref().expect("its extra");
+        assert_eq!(extra["structuredContent"], json!({"n": 1}));
+    }
+
+    /// A review's start is the driver's notice, from the item or, in older
+    /// rollouts, the event; `get_conversation` doesn't show it.
+    #[test]
+    fn a_review_s_start_is_a_notice() {
+        let started = [
+            json!({"type": "item_completed", "thread_id": FIXTURE, "turn_id": "turn-1",
+                   "item": {"type": "EnteredReviewMode", "id": "review-1",
+                            "user_facing_hint": "current changes"}}),
+            json!({"type": "entered_review_mode", "turn_id": "turn-1", "item_id": "review-1",
+                   "target": {"type": "uncommittedChanges"},
+                   "user_facing_hint": "current changes"}),
+        ];
+        for start in started {
+            let (_temp, parser) = fixture(&[
+                header(),
+                event(1, json!({"type": "task_started", "turn_id": "turn-1"})),
+                event(2, json!({"type": "user_message", "message": "review this"})),
+                event(3, start),
+                event(4, json!({"type": "agent_message", "message": "looks good"})),
+            ]);
+            let events = read(&parser, FIXTURE);
+            let all = items(&events);
+            assert_eq!(all.len(), 3, "{all:?}");
+            assert_eq!(all[1].id, fixture_id("turn-1", "i:review-1"));
+            match &all[1].body {
+                ItemBody::Notice {
+                    severity,
+                    text,
+                    detail,
+                    code,
+                    ..
+                } => {
+                    assert_eq!(*severity, NoticeSeverity::Info);
+                    assert_eq!(text, "Review started");
+                    assert_eq!(detail.as_deref(), Some("current changes"));
+                    assert_eq!(*code, None);
+                }
+                other => panic!("not a notice: {other:?}"),
+            }
+            let detail = parser.get_conversation(FIXTURE).expect("conversation");
+            assert_eq!(detail.turns.len(), 2, "{:?}", detail.turns);
+        }
+    }
+
+    /// Before `item_completed`, Codex's history numbered the legacy events:
+    /// every `user_message`, every non-empty `agent_message`. A second prompt
+    /// of a turn (a steer) opens a turn of its own, under the same Codex turn.
+    #[test]
+    fn legacy_events_number_the_messages_of_each_turn() {
+        let (_temp, parser) = fixture(&[
+            header(),
+            event(1, json!({"type": "task_started", "turn_id": "turn-1"})),
+            event(2, json!({"type": "user_message", "message": "first"})),
+            event(3, json!({"type": "agent_reasoning", "text": "thinking"})),
+            response(
+                4,
+                json!({
+                    "type": "reasoning",
+                    "id": "rs_1",
+                    "summary": [{"type": "summary_text", "text": "thinking"}],
+                }),
+            ),
+            response(
+                5,
+                json!({
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "arguments": "{\"cmd\":\"ls\"}",
+                    "call_id": "call_1",
+                }),
+            ),
+            response(
+                6,
+                json!({"type": "function_call_output", "call_id": "call_1", "output": "a.txt"}),
+            ),
+            event(7, json!({"type": "agent_message", "message": "done"})),
+            event(8, json!({"type": "user_message", "message": "steer"})),
+            event(9, json!({"type": "agent_message", "message": "steered"})),
+            event(10, json!({"type": "agent_message", "message": ""})),
+            event(11, json!({"type": "task_complete", "turn_id": "turn-1"})),
+            event(12, json!({"type": "task_started", "turn_id": "turn-2"})),
+            event(13, json!({"type": "user_message", "message": "second"})),
+            event(14, json!({"type": "agent_message", "message": "ok"})),
+            event(15, json!({"type": "task_complete", "turn_id": "turn-2"})),
+        ]);
+        let events = read(&parser, FIXTURE);
+
+        let ids = item_ids(&events);
+        assert_eq!(ids.len(), 8, "{ids:?}");
+        assert_eq!(
+            set(ids),
+            set([
+                fixture_id("turn-1", "m:0"),
+                fixture_id("turn-1", "i:rs_1"),
+                fixture_id("turn-1", "i:call_1"),
+                fixture_id("turn-1", "m:1"),
+                fixture_id("turn-1", "m:2"),
+                fixture_id("turn-1", "m:3"),
+                fixture_id("turn-2", "m:0"),
+                fixture_id("turn-2", "m:1"),
+            ])
+        );
+        assert_eq!(
+            started(&events),
+            ["turn-1", "turn-1#1", "turn-2"].map(TurnId::new)
+        );
+        let ends = turn_ends(&events);
+        assert_eq!(ends.len(), 3);
+        assert!(ends
+            .iter()
+            .all(|(_, stop_reason, _)| *stop_reason == StopReason::EndTurn));
+
+        let source = |id: ItemId| {
+            items(&events)
+                .into_iter()
+                .find(|item| item.id == id)
+                .and_then(|item| match &item.body {
+                    ItemBody::UserMessage { source, .. } => Some(*source),
+                    _ => None,
+                })
+        };
+        assert_eq!(
+            source(fixture_id("turn-1", "m:2")),
+            Some(UserMessageSource::Steer)
+        );
+        assert!(source(fixture_id("turn-1", "m:0")).is_some_and(|s| s != UserMessageSource::Steer));
+        assert!(source(fixture_id("turn-2", "m:0")).is_some_and(|s| s != UserMessageSource::Steer));
+
+        assert_eq!(read(&parser, FIXTURE), events);
+    }
+
+    /// A plan-mode turn's plan is its `Plan` item.
+    #[test]
+    fn a_completed_plan_is_a_plan_item() {
+        let (_temp, parser) = fixture(&[
+            header(),
+            event(1, json!({"type": "task_started", "turn_id": "turn-1"})),
+            response(
+                2,
+                json!({
+                    "type": "message",
+                    "id": "msg_u",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "plan it"}],
+                }),
+            ),
+            event(
+                3,
+                json!({
+                    "type": "item_completed",
+                    "thread_id": FIXTURE,
+                    "turn_id": "turn-1",
+                    "item": {
+                        "type": "UserMessage",
+                        "id": "user-item-1",
+                        "content": [{"type": "text", "text": "plan it"}],
+                    },
+                }),
+            ),
+            event(
+                4,
+                json!({
+                    "type": "item_completed",
+                    "thread_id": FIXTURE,
+                    "turn_id": "turn-1",
+                    "item": {"type": "Plan", "id": "plan-item-1", "text": "1. Do x"},
+                }),
+            ),
+            event(5, json!({"type": "task_complete", "turn_id": "turn-1"})),
+        ]);
+        let events = read(&parser, FIXTURE);
+
+        assert_eq!(
+            set(item_ids(&events)),
+            set([
+                fixture_id("turn-1", "m:0"),
+                fixture_id("turn-1", "i:plan-item-1"),
+            ])
+        );
+        let plan = items(&events)
+            .into_iter()
+            .find(|item| item.id == fixture_id("turn-1", "i:plan-item-1"))
+            .expect("plan item");
+        assert_eq!(
+            plan.body,
+            ItemBody::Plan {
+                text: "1. Do x".to_string()
+            }
+        );
+        assert_eq!(started(&events), [TurnId::new("turn-1")]);
+    }
+
+    /// Codex 0.149+ announces every reasoning item before its summary, which
+    /// splits a thought into touching cards the parser joins: the card is the
+    /// first item, and the item it absorbed has no item of its own.
+    #[test]
+    fn a_joined_reasoning_card_is_its_first_reasoning_item() {
+        let completed = |second: u32, item: Value| {
+            event(
+                second,
+                json!({
+                    "type": "item_completed",
+                    "thread_id": FIXTURE,
+                    "turn_id": "turn-1",
+                    "item": item,
+                }),
+            )
+        };
+        let reasoning = |second: u32, id: &str, text: &str| {
+            response(
+                second,
+                json!({
+                    "type": "reasoning",
+                    "id": id,
+                    "summary": [{"type": "summary_text", "text": text}],
+                }),
+            )
+        };
+        let (_temp, parser) = fixture(&[
+            header(),
+            event(1, json!({"type": "task_started", "turn_id": "turn-1"})),
+            response(
+                2,
+                json!({
+                    "type": "message",
+                    "id": "msg_u",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "why"}],
+                }),
+            ),
+            completed(
+                3,
+                json!({
+                    "type": "UserMessage",
+                    "id": "user-item-1",
+                    "content": [{"type": "text", "text": "why"}],
+                }),
+            ),
+            completed(4, json!({"type": "Reasoning", "id": "rs_1", "summary_text": ["A"]})),
+            reasoning(5, "rs_1", "A"),
+            completed(6, json!({"type": "Reasoning", "id": "rs_2", "summary_text": ["B"]})),
+            reasoning(7, "rs_2", "B"),
+            completed(
+                8,
+                json!({
+                    "type": "AgentMessage",
+                    "id": "msg_1",
+                    "content": [{"type": "Text", "text": "because"}],
+                    "phase": "final_answer",
+                }),
+            ),
+            response(
+                9,
+                json!({
+                    "type": "message",
+                    "id": "msg_1",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "because"}],
+                    "phase": "final_answer",
+                }),
+            ),
+            event(10, json!({"type": "task_complete", "turn_id": "turn-1"})),
+        ]);
+        let events = read(&parser, FIXTURE);
+
+        assert_eq!(
+            set(item_ids(&events)),
+            set([
+                fixture_id("turn-1", "m:0"),
+                fixture_id("turn-1", "i:rs_1"),
+                fixture_id("turn-1", "m:1"),
+            ])
+        );
+        let card = items(&events)
+            .into_iter()
+            .find(|item| item.id == fixture_id("turn-1", "i:rs_1"))
+            .expect("reasoning item");
+        assert!(
+            matches!(&card.body, ItemBody::Reasoning { text } if text.contains('A') && text.contains('B')),
+            "{:?}",
+            card.body
+        );
+    }
+
+    /// The item `id` of a read.
+    fn item<'a>(events: &'a [AgentEvent], id: &ItemId) -> &'a Item {
+        items(events)
+            .into_iter()
+            .find(|item| item.id == *id)
+            .unwrap_or_else(|| panic!("no item {id}"))
+    }
+
+    /// Two tasks another agent sent its child, neither with a prompt: the
+    /// first interrupted, the second failed. Each is a turn of its own, the
+    /// agent's, and ends on its own outcome.
+    #[test]
+    fn turns_other_agents_started_end_each_on_their_own_outcome() {
+        let triggered = |second: u32| {
+            record(
+                second,
+                "inter_agent_communication_metadata",
+                json!({"trigger_turn": true}),
+            )
+        };
+        let new_task = |second: u32, id: &str| {
+            response(
+                second,
+                json!({
+                    "type": "agent_message",
+                    "id": id,
+                    "author": "/root",
+                    "recipient": "/root/child",
+                    "content": [{
+                        "type": "input_text",
+                        "text": "Message Type: NEW_TASK\nTask name: /root/child\nSender: /root\nPayload:\n",
+                    }],
+                }),
+            )
+        };
+        let (_temp, parser) = fixture(&[
+            header(),
+            event(
+                1,
+                json!({
+                    "type": "task_started",
+                    "turn_id": "turn-1",
+                    "turn_attribution": {
+                        "turn_id": "turn-1",
+                        "turn_trigger": null,
+                        "parent_turn_id": "root-1",
+                        "initiating_agent_path": "/root",
+                        "root_turn_id": "root-1",
+                    },
+                }),
+            ),
+            triggered(2),
+            new_task(3, "amsg_1"),
+            response(
+                4,
+                json!({
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "working"}],
+                }),
+            ),
+            event(
+                5,
+                json!({"type": "turn_aborted", "turn_id": "turn-1", "reason": "interrupted"}),
+            ),
+            event(6, json!({"type": "task_started", "turn_id": "turn-2"})),
+            triggered(7),
+            new_task(8, "amsg_2"),
+            event(
+                9,
+                json!({
+                    "type": "task_complete",
+                    "turn_id": "turn-2",
+                    "last_agent_message": null,
+                    "error": {"message": "boom: unexpected status 500"},
+                }),
+            ),
+        ]);
+        let events = read(&parser, FIXTURE);
+
+        assert_eq!(
+            starts(&events),
+            [
+                (TurnId::new("turn-1"), TurnOrigin::Agent),
+                (TurnId::new("turn-2"), TurnOrigin::Agent),
+            ]
+        );
+        let ends = turn_ends(&events);
+        assert_eq!(ends.len(), 2, "{ends:?}");
+        assert_eq!(
+            ends[0],
+            (TurnId::new("turn-1"), StopReason::Cancelled, None::<String>)
+        );
+        assert_eq!(ends[1].0, TurnId::new("turn-2"));
+        assert_eq!(ends[1].1, StopReason::Error);
+        assert!(
+            ends[1].2.as_deref().is_some_and(|message| message.contains("boom")),
+            "{ends:?}"
+        );
+        assert_eq!(
+            reply(&events, "working").turn_id,
+            Some(TurnId::new("turn-1"))
+        );
+        let errors: Vec<&Item> = items(&events)
+            .into_iter()
+            .filter(|item| matches!(item.body, ItemBody::Error { .. }))
+            .collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].turn_id, Some(TurnId::new("turn-2")));
+        // The markers that open the turns are no items.
+        assert!(items(&events)
+            .iter()
+            .all(|item| !matches!(item.body, ItemBody::UserMessage { .. })));
+    }
+
+    /// codex 0.166's async question (`request_user_input_async`): codex
+    /// counts an `AgentMessage` under the call's id, and the answered card
+    /// is that message. The reply envelope is counted but shows no item.
+    #[test]
+    fn an_async_question_card_is_the_message_codex_counts_for_it() {
+        let envelope = "<send_user_message_question_reply>\n[{\"answer\":\"Staging\\n\\nprobe note\",\"question\":\"Which environment should I deploy to?\",\"questionItemId\":\"[\\\"request_user_input_async\\\",\\\"call_1\\\",0]\"}]\n</send_user_message_question_reply>";
+        let completed = |second: u32, item: Value| {
+            event(
+                second,
+                json!({
+                    "type": "item_completed",
+                    "thread_id": FIXTURE,
+                    "turn_id": "turn-1",
+                    "item": item,
+                }),
+            )
+        };
+        let tokens = |second: u32, total: u64| {
+            event(
+                second,
+                json!({
+                    "type": "token_count",
+                    "info": {"total_token_usage": {
+                        "input_tokens": total,
+                        "cached_input_tokens": 0,
+                        "output_tokens": total / 100,
+                    }},
+                }),
+            )
+        };
+        let (_temp, parser) = fixture(&[
+            record(
+                0,
+                "session_meta",
+                json!({
+                    "id": FIXTURE,
+                    "cwd": "/tmp/work",
+                    "cli_version": "0.166.0",
+                    "model_provider": "fake",
+                }),
+            ),
+            event(1, json!({"type": "task_started", "turn_id": "turn-1"})),
+            response(
+                2,
+                json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "ASKASYNC please"}],
+                    "internal_chat_message_metadata_passthrough": {
+                        "turn_id": "turn-1",
+                        "content_item_kinds": ["user.text"],
+                    },
+                }),
+            ),
+            completed(
+                3,
+                json!({
+                    "type": "UserMessage",
+                    "id": "u1",
+                    "content": [{"type": "text", "text": "ASKASYNC please", "text_elements": []}],
+                }),
+            ),
+            response(
+                4,
+                json!({
+                    "type": "function_call",
+                    "id": "fc_1",
+                    "name": "request_user_input_async",
+                    "arguments": "{\"questions\": [{\"title\": \"Which environment should I deploy to?\", \"options\": [\"Staging\", \"Production\"]}]}",
+                    "call_id": "call_1",
+                }),
+            ),
+            completed(
+                5,
+                json!({
+                    "type": "AgentMessage",
+                    "id": "call_1",
+                    "content": [{
+                        "type": "Text",
+                        "text": "Which environment should I deploy to?\n- Staging\n- Production",
+                    }],
+                    "phase": "final_answer",
+                    "delivery": "async",
+                    "questions": [{
+                        "title": "Which environment should I deploy to?",
+                        "options": ["Staging", "Production"],
+                    }],
+                }),
+            ),
+            response(
+                6,
+                json!({
+                    "type": "function_call_output",
+                    "id": "fco_1",
+                    "call_id": "call_1",
+                    "output": "{\"accepted\":true}",
+                }),
+            ),
+            tokens(7, 1000),
+            response(
+                8,
+                json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": envelope}],
+                }),
+            ),
+            completed(
+                9,
+                json!({
+                    "type": "UserMessage",
+                    "id": "u2",
+                    "client_id": "0532430b",
+                    "content": [{"type": "text", "text": envelope, "text_elements": []}],
+                }),
+            ),
+            completed(
+                10,
+                json!({
+                    "type": "AgentMessage",
+                    "id": "msg_3",
+                    "content": [{"type": "Text", "text": "Deploying to staging."}],
+                }),
+            ),
+            response(
+                11,
+                json!({
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Deploying to staging."}],
+                }),
+            ),
+            tokens(12, 2000),
+            event(
+                13,
+                json!({
+                    "type": "task_complete",
+                    "turn_id": "turn-1",
+                    "last_agent_message": "Deploying to staging.",
+                }),
+            ),
+        ]);
+        let events = read(&parser, FIXTURE);
+
+        assert_eq!(
+            set(item_ids(&events)),
+            set([
+                fixture_id("turn-1", "m:0"),
+                fixture_id("turn-1", "m:1"),
+                fixture_id("turn-1", "m:3"),
+            ])
+        );
+        match &item(&events, &fixture_id("turn-1", "m:1")).body {
+            ItemBody::ToolCall(call) => assert!(call.output.is_some(), "{call:?}"),
+            other => panic!("not the card: {other:?}"),
+        }
+        assert_eq!(
+            reply(&events, "Deploying to staging.").id,
+            fixture_id("turn-1", "m:3")
+        );
+        assert_eq!(started(&events), [TurnId::new("turn-1")]);
+    }
+
+    /// Before codex wrote `task_started`, a rollout had no turns: each prompt
+    /// opens one, `t<n>`, so a call id a later prompt's turn reuses is an
+    /// item of its own, and an interrupt ends the prompt it interrupted.
+    #[test]
+    fn a_rollout_without_tasks_has_a_turn_per_prompt() {
+        let call = |second: u32| {
+            response(
+                second,
+                json!({
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "arguments": "{\"cmd\":\"ls\"}",
+                    "call_id": "call_1",
+                }),
+            )
+        };
+        let output = |second: u32, output: &str| {
+            response(
+                second,
+                json!({"type": "function_call_output", "call_id": "call_1", "output": output}),
+            )
+        };
+        let (_temp, parser) = fixture(&[
+            header(),
+            response(
+                1,
+                json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": [{
+                        "type": "input_text",
+                        "text": "<environment_context>\n  <cwd>/tmp/work</cwd>\n</environment_context>",
+                    }],
+                }),
+            ),
+            event(2, json!({"type": "user_message", "message": "first"})),
+            call(3),
+            output(4, "a.txt"),
+            event(5, json!({"type": "agent_message", "message": "done"})),
+            event(6, json!({"type": "user_message", "message": "second"})),
+            call(7),
+            output(8, "b.txt"),
+            event(9, json!({"type": "turn_aborted", "reason": "interrupted"})),
+        ]);
+        let events = read(&parser, FIXTURE);
+
+        let ids = item_ids(&events);
+        assert_eq!(ids.len(), 5, "{ids:?}");
+        assert_eq!(
+            set(ids),
+            set([
+                fixture_id("t1", "m:0"),
+                fixture_id("t1", "i:call_1"),
+                fixture_id("t1", "m:1"),
+                fixture_id("t2", "m:0"),
+                fixture_id("t2", "i:call_1"),
+            ])
+        );
+        assert_eq!(started(&events), ["t1", "t2"].map(TurnId::new));
+        assert_eq!(
+            turn_ends(&events),
+            [
+                (TurnId::new("t1"), StopReason::EndTurn, None::<String>),
+                (TurnId::new("t2"), StopReason::Cancelled, None::<String>),
+            ]
+        );
+        for (turn, listed) in [("t1", "a.txt"), ("t2", "b.txt")] {
+            let call = item(&events, &fixture_id(turn, "i:call_1"));
+            assert_eq!(call.turn_id, Some(TurnId::new(turn)));
+            match &call.body {
+                ItemBody::ToolCall(call) => assert!(
+                    call.output.as_deref().is_some_and(|output| output.contains(listed)),
+                    "{turn}: {:?}",
+                    call.output
+                ),
+                other => panic!("not a tool call: {other:?}"),
+            }
+        }
+    }
+
+    /// codex compacts at the start of a turn before writing its prompt. The
+    /// divider is the turn's — its id names it — so it is in that turn, after
+    /// the prompt, not in the turn before.
+    #[test]
+    fn a_compaction_before_the_prompt_is_in_the_prompts_turn() {
+        let prompt = |second: u32, text: &str| {
+            response(
+                second,
+                json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": text}],
+                }),
+            )
+        };
+        let answer = |second: u32, text: &str| {
+            response(
+                second,
+                json!({
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": text}],
+                }),
+            )
+        };
+        let (_temp, parser) = fixture(&[
+            header(),
+            event(1, json!({"type": "task_started", "turn_id": "turn-1"})),
+            prompt(2, "hello one"),
+            answer(3, "Reply 1: done."),
+            event(4, json!({"type": "task_complete", "turn_id": "turn-1"})),
+            event(5, json!({"type": "task_started", "turn_id": "turn-2"})),
+            record(
+                6,
+                "compacted",
+                json!({
+                    "message": format!(
+                        "{}\nthe user said hello",
+                        super::CODEX_COMPACTION_SUMMARY_PREFIX
+                    ),
+                    "replacement_history": [],
+                }),
+            ),
+            event(
+                7,
+                json!({
+                    "type": "item_completed",
+                    "turn_id": "turn-2",
+                    "item": {"type": "ContextCompaction", "id": "cc-2"},
+                }),
+            ),
+            prompt(8, "hello two"),
+            answer(9, "Reply 2: done."),
+            event(10, json!({"type": "task_complete", "turn_id": "turn-2"})),
+        ]);
+        let events = read(&parser, FIXTURE);
+
+        assert_eq!(started(&events), ["turn-1", "turn-2"].map(TurnId::new));
+        let divider = item(&events, &fixture_id("turn-2", "i:cc-2"));
+        assert!(
+            matches!(divider.body, ItemBody::Unmodelled { .. }),
+            "{:?}",
+            divider.body
+        );
+        assert_eq!(divider.turn_id, Some(TurnId::new("turn-2")));
+        assert_eq!(
+            reply(&events, "Reply 1: done.").turn_id,
+            Some(TurnId::new("turn-1"))
+        );
+        assert_eq!(
+            reply(&events, "Reply 2: done.").turn_id,
+            Some(TurnId::new("turn-2"))
+        );
+        // turn-1 holds its prompt and reply only.
+        let in_first = items(&events)
+            .into_iter()
+            .filter(|item| item.turn_id == Some(TurnId::new("turn-1")))
+            .count();
+        assert_eq!(in_first, 2);
+    }
+
+    /// In a rollout without tasks a prompt that is only an image opens a turn
+    /// like a typed one: a prompt is text or an image.
+    #[test]
+    fn an_image_prompt_opens_a_turn_in_a_rollout_without_tasks() {
+        let (_temp, parser) = fixture(&[
+            header(),
+            response(
+                1,
+                json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": [{
+                        "type": "input_image",
+                        "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                    }],
+                }),
+            ),
+            response(
+                2,
+                json!({
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "A dot."}],
+                }),
+            ),
+            response(
+                3,
+                json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "and now?"}],
+                }),
+            ),
+            response(
+                4,
+                json!({
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Still a dot."}],
+                }),
+            ),
+        ]);
+        let events = read(&parser, FIXTURE);
+
+        assert_eq!(started(&events), ["t1", "t2"].map(TurnId::new));
+        let prompts: Vec<Option<TurnId>> = items(&events)
+            .into_iter()
+            .filter(|item| matches!(item.body, ItemBody::UserMessage { .. }))
+            .map(|item| item.turn_id.clone())
+            .collect();
+        assert_eq!(
+            prompts,
+            [Some(TurnId::new("t1")), Some(TurnId::new("t2"))]
+        );
+        assert!(items(&events).iter().all(|item| {
+            let id = item.id.as_str();
+            id.contains(":t1:") || id.contains(":t2:")
+        }));
+        assert_eq!(reply(&events, "A dot.").turn_id, Some(TurnId::new("t1")));
+        assert_eq!(
+            reply(&events, "Still a dot.").turn_id,
+            Some(TurnId::new("t2"))
+        );
+    }
+
+    /// A task another agent started that shows nothing (interrupted before
+    /// any output) is still a turn: the agent's, started and ended, whether
+    /// a turn follows it or the rollout ends with it.
+    #[test]
+    fn an_agent_turn_that_shows_nothing_still_starts_and_ends() {
+        let prompt = |second: u32, text: &str| {
+            response(
+                second,
+                json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": text}],
+                }),
+            )
+        };
+        let answer = |second: u32, text: &str| {
+            response(
+                second,
+                json!({
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": text}],
+                }),
+            )
+        };
+        let records = [
+            header(),
+            event(1, json!({"type": "task_started", "turn_id": "turn-1"})),
+            prompt(2, "hello"),
+            answer(3, "Hi."),
+            event(4, json!({"type": "task_complete", "turn_id": "turn-1"})),
+            event(
+                5,
+                json!({
+                    "type": "task_started",
+                    "turn_id": "turn-2",
+                    "turn_attribution": {
+                        "turn_id": "turn-2",
+                        "turn_trigger": null,
+                        "parent_turn_id": "root-1",
+                        "initiating_agent_path": "/root",
+                        "root_turn_id": "root-1",
+                    },
+                }),
+            ),
+            record(
+                6,
+                "inter_agent_communication_metadata",
+                json!({"trigger_turn": true}),
+            ),
+            event(
+                7,
+                json!({"type": "turn_aborted", "turn_id": "turn-2", "reason": "interrupted"}),
+            ),
+            event(8, json!({"type": "task_started", "turn_id": "turn-3"})),
+            prompt(9, "again"),
+            answer(10, "Hi again."),
+            event(11, json!({"type": "task_complete", "turn_id": "turn-3"})),
+        ];
+
+        let (_temp, parser) = fixture(&records);
+        let events = read(&parser, FIXTURE);
+        assert_eq!(
+            starts(&events),
+            [
+                (TurnId::new("turn-1"), TurnOrigin::Prompt),
+                (TurnId::new("turn-2"), TurnOrigin::Agent),
+                (TurnId::new("turn-3"), TurnOrigin::Prompt),
+            ]
+        );
+        assert_eq!(
+            turn_ends(&events),
+            [
+                (TurnId::new("turn-1"), StopReason::EndTurn, None::<String>),
+                (TurnId::new("turn-2"), StopReason::Cancelled, None::<String>),
+                (TurnId::new("turn-3"), StopReason::EndTurn, None::<String>),
+            ]
+        );
+        assert!(items(&events)
+            .iter()
+            .all(|item| item.turn_id != Some(TurnId::new("turn-2"))));
+        assert_eq!(reply(&events, "Hi.").turn_id, Some(TurnId::new("turn-1")));
+        assert_eq!(
+            reply(&events, "Hi again.").turn_id,
+            Some(TurnId::new("turn-3"))
+        );
+
+        // The rollout ends with it.
+        let (_temp, parser) = fixture(&records[..8]);
+        let events = read(&parser, FIXTURE);
+        assert_eq!(
+            starts(&events),
+            [
+                (TurnId::new("turn-1"), TurnOrigin::Prompt),
+                (TurnId::new("turn-2"), TurnOrigin::Agent),
+            ]
+        );
+        assert_eq!(
+            turn_ends(&events),
+            [
+                (TurnId::new("turn-1"), StopReason::EndTurn, None::<String>),
+                (TurnId::new("turn-2"), StopReason::Cancelled, None::<String>),
+            ]
+        );
+    }
+
+    /// A thread a conversation goes on in was given what came before: the
+    /// segments before it show that. Read on its own (an import of a thread
+    /// Codeg doesn't know), it shows all it has.
+    #[test]
+    fn what_a_thread_was_given_is_the_earlier_segments_to_show() {
+        let said = |role: &str, kind: &str, text: &str| {
+            let content = json!([{ "type": kind, "text": text }]);
+            response(0, json!({"type": "message", "role": role, "content": content}))
+        };
+        let given = [
+            header(),
+            said("user", "input_text", "Earlier question"),
+            response(
+                0,
+                json!({"type": "function_call", "call_id": "call_codeg_1",
+                       "name": "exec_command", "arguments": "{\"cmd\":\"earlier-command\"}"}),
+            ),
+            response(
+                0,
+                json!({"type": "function_call_output", "call_id": "call_codeg_1",
+                       "output": "earlier output"}),
+            ),
+            said("assistant", "output_text", "Earlier answer"),
+        ];
+        let mut records = given.to_vec();
+        records.extend(opening().into_iter().skip(1));
+        records.push(said("user", "input_text", "go"));
+        records.extend(command(2, "call-now"));
+        records.push(event(3, json!({"type": "agent_message", "message": "Done."})));
+        records.push(event(4, json!({"type": "task_complete", "turn_id": "turn-1"})));
+
+        let (_temp, parser) = fixture(&records);
+        let shown = |segment: &str| {
+            let events = parser.read_events(FIXTURE, segment).expect("read events");
+            let detail = parser.get_segment(FIXTURE, segment).expect("detail");
+            [format!("{events:?}"), format!("{:?}", detail.turns)]
+        };
+        for shown in shown("s0") {
+            for text in ["Earlier question", "earlier-command", "Earlier answer", "Done."] {
+                assert!(shown.contains(text), "{text}: {shown}");
+            }
+        }
+        for shown in shown("s2") {
+            assert!(!shown.to_lowercase().contains("earlier"), "{shown}");
+            for text in ["go", "call-now", "Done."] {
+                assert!(shown.contains(text), "{text}: {shown}");
+            }
+        }
+
+        // Nothing was sent to it yet.
+        let (_temp, parser) = fixture(&given);
+        let events = parser.read_events(FIXTURE, "s2").expect("read events");
+        assert!(items(&events).is_empty(), "{events:?}");
     }
 }

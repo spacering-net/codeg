@@ -4,8 +4,6 @@ import {
   antigravityUpdateStepsEntries,
   extractPlanMarkdown,
   isPlanLikeToolName,
-  isPlanModeToolName,
-  kimiTodoWriteEntries,
   normalizePriority,
   normalizeStatus,
   parseTodosFromJson,
@@ -56,42 +54,6 @@ describe("isPlanLikeToolName", () => {
   })
 })
 
-describe("isPlanModeToolName", () => {
-  it("recognizes plan-mode transition tools (any casing/separator)", () => {
-    expect(isPlanModeToolName("EnterPlanMode")).toBe(true)
-    expect(isPlanModeToolName("enter_plan_mode")).toBe(true)
-    expect(isPlanModeToolName("ExitPlanMode")).toBe(true)
-    expect(isPlanModeToolName("exit_plan_mode")).toBe(true)
-    expect(isPlanModeToolName("switch_mode")).toBe(true)
-    expect(isPlanModeToolName("switchMode")).toBe(true)
-    expect(isPlanModeToolName("plan_review")).toBe(true)
-    expect(isPlanModeToolName("planReview")).toBe(true)
-  })
-
-  it("plan_review is also plan-like, harmlessly (the seeded call has no input)", () => {
-    // codex-acp ≥1.1.8's review gate contains "plan", so it matches the broader
-    // predicate too. That is fine: codeg seeds the call WITHOUT rawInput, so
-    // agent-plan's extractor finds no entries and builds no plan checklist.
-    expect(isPlanLikeToolName("plan_review")).toBe(true)
-    expect(isPlanModeToolName("plan_review")).toBe(true)
-  })
-
-  it("is narrower than isPlanLikeToolName: update_plan is plan-like, not plan-mode", () => {
-    // update_plan (Codex) converts to a plan checklist — it must NOT be
-    // pulled out of grouping as a mode tool.
-    expect(isPlanLikeToolName("update_plan")).toBe(true)
-    expect(isPlanModeToolName("update_plan")).toBe(false)
-  })
-
-  it("returns false for unrelated and plan-named-but-not-mode tools", () => {
-    expect(isPlanModeToolName("TodoWrite")).toBe(false)
-    // `plan_review` moved to the positive set (codex-acp ≥1.1.8's review gate),
-    // so keep a different plan-named work tool as the negative example.
-    expect(isPlanModeToolName("plan_summary")).toBe(false)
-    expect(isPlanModeToolName("Bash")).toBe(false)
-  })
-})
-
 describe("extractPlanMarkdown", () => {
   it("reads the direct plan / Plan field", () => {
     expect(extractPlanMarkdown({ plan: "# Title\n- a" })).toBe("# Title\n- a")
@@ -110,79 +72,6 @@ describe("extractPlanMarkdown", () => {
     expect(extractPlanMarkdown({ plan: "   " })).toBeNull()
     expect(extractPlanMarkdown({ plan: 42 })).toBeNull()
     expect(extractPlanMarkdown({ rawInput: { other: "x" } })).toBeNull()
-  })
-})
-
-describe("kimiTodoWriteEntries", () => {
-  it("parses a genuine Kimi todo write into one entry per todo", () => {
-    const input = JSON.stringify({
-      todos: [
-        { title: "Confirm 401 behavior", status: "in_progress" },
-        { title: "Unify request.js", status: "pending" },
-        { title: "Verify changes", status: "done" },
-      ],
-    })
-    expect(kimiTodoWriteEntries(input)).toEqual([
-      {
-        content: "Confirm 401 behavior",
-        status: "in_progress",
-        priority: "medium",
-      },
-      { content: "Unify request.js", status: "pending", priority: "medium" },
-      { content: "Verify changes", status: "completed", priority: "medium" },
-    ])
-  })
-
-  it("returns null for read/clear forms (no plan card)", () => {
-    expect(kimiTodoWriteEntries("{}")).toBeNull()
-    expect(kimiTodoWriteEntries(JSON.stringify({ todos: [] }))).toBeNull()
-  })
-
-  it("rejects non-Kimi shapes (entries/plan arrays, non-title items)", () => {
-    expect(
-      kimiTodoWriteEntries(JSON.stringify({ entries: [{ content: "A" }] }))
-    ).toBeNull()
-    expect(
-      kimiTodoWriteEntries(JSON.stringify({ plan: [{ step: "B" }] }))
-    ).toBeNull()
-    expect(
-      kimiTodoWriteEntries(
-        JSON.stringify({ todos: [{ name: "X", status: "pending" }] })
-      )
-    ).toBeNull()
-    expect(
-      kimiTodoWriteEntries(JSON.stringify({ todos: [{ title: "X" }] }))
-    ).toBeNull()
-  })
-
-  it("rejects unknown statuses and whitespace-only titles", () => {
-    expect(
-      kimiTodoWriteEntries(
-        JSON.stringify({ todos: [{ title: "X", status: "weird" }] })
-      )
-    ).toBeNull()
-    expect(
-      kimiTodoWriteEntries(
-        JSON.stringify({ todos: [{ title: "   ", status: "pending" }] })
-      )
-    ).toBeNull()
-  })
-
-  it("returns null for non-JSON, primitive, and empty input", () => {
-    expect(kimiTodoWriteEntries("not json")).toBeNull()
-    expect(kimiTodoWriteEntries("5")).toBeNull()
-    expect(kimiTodoWriteEntries('"a string"')).toBeNull()
-    expect(kimiTodoWriteEntries("")).toBeNull()
-    expect(kimiTodoWriteEntries(null)).toBeNull()
-    expect(kimiTodoWriteEntries(undefined)).toBeNull()
-  })
-
-  it("accepts status case-insensitively (matching the live wire defensively)", () => {
-    expect(
-      kimiTodoWriteEntries(
-        JSON.stringify({ todos: [{ title: "X", status: "IN_PROGRESS" }] })
-      )
-    ).toEqual([{ content: "X", status: "in_progress", priority: "medium" }])
   })
 })
 

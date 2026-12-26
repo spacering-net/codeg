@@ -36,6 +36,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
+use crate::acp::connection::{hosted, session_host};
 use crate::acp::manager::{ConnectionBusy, ConnectionManager};
 use crate::acp::session_state::{background_keepalive_max_age, SessionState};
 use crate::acp::types::{
@@ -135,6 +136,9 @@ pub struct TurnEndProbe {
     /// background task's terminal frame, say, just before the turn that reads
     /// it opens.
     pub activity: ActivityClocks,
+    /// How many events a natively hosted session has published: a change is
+    /// activity like the clocks'. 0 for an ACP connection, which has them.
+    pub events: u64,
     /// See [`SessionState::last_background_reply`].
     pub last_background_reply: Option<(DateTime<Utc>, String)>,
     /// When the connection's last turn ended
@@ -142,6 +146,9 @@ pub struct TurnEndProbe {
     /// any — on the same clock as `last_background_reply`, so the two can be
     /// ordered.
     pub last_turn: Option<(DateTime<Utc>, Option<String>)>,
+    /// The turn in flight waits for a usage limit to reset, which can take
+    /// hours: it shows nothing meanwhile, and that is no sign of a stall.
+    pub waits_on_limit: bool,
     /// The background work still running, one short description each.
     pub running: Vec<String>,
 }
@@ -244,9 +251,9 @@ fn background_work_running(
 
 /// Most descriptions kept per probe — what a card or a timeline entry has room
 /// for, not a functional limit.
-const MAX_RUNNING_LISTED: usize = 8;
+pub(crate) const MAX_RUNNING_LISTED: usize = 8;
 /// Longest single description, in chars.
-const MAX_DESCRIPTION_CHARS: usize = 120;
+pub(crate) const MAX_DESCRIPTION_CHARS: usize = 120;
 
 /// The background work still running on this connection, described: the
 /// async-task rows that are not terminal (the agent's own autonomous turn
@@ -305,6 +312,9 @@ pub fn probe(
     ) {
         return None;
     }
+    if let Some(hosted) = hosted::of(&state.connection_id) {
+        return Some(hosted.turn_end_probe(state, now, child_live));
+    }
     Some(TurnEndProbe {
         blocker: turn_end_blocker(state, agent_type, now, child_live),
         activity: (
@@ -312,10 +322,13 @@ pub fn probe(
             state.async_task_activity_at,
             state.latest_async_task_output(),
         ),
+        events: 0,
         last_background_reply: state.last_background_reply.clone(),
         last_turn: state
             .last_turn_completed_at
             .map(|at| (at, turn_reply_of(state).map(|(_, text)| text))),
+        waits_on_limit: session_host::of(&state.connection_id)
+            .is_some_and(|host| host.shell().turn_status().waiting_on_limit()),
         running: running_work(state, agent_type),
     })
 }
@@ -373,6 +386,9 @@ impl HoldOutcome {
 /// The answer the connection's last turn gave, stamped when that turn ended
 /// ([`SessionState::last_turn_completed_at`]).
 fn turn_reply_of(state: &SessionState) -> Option<(DateTime<Utc>, String)> {
+    if let Some(hosted) = hosted::of(&state.connection_id) {
+        return hosted.last_reply();
+    }
     let at = state.last_turn_completed_at?;
     let text = state
         .last_assistant_text
@@ -532,9 +548,9 @@ pub async fn wait_until_settled(
         let now = tokio::time::Instant::now();
         let moved = last
             .as_ref()
-            .is_some_and(|prev| prev.activity != probe.activity);
+            .is_some_and(|prev| (prev.activity, prev.events) != (probe.activity, probe.events));
         let busy = probe.blocker.is_some() || moved;
-        if moved {
+        if moved || probe.waits_on_limit {
             last_moved = now;
         }
         last = Some(probe);
@@ -991,8 +1007,10 @@ mod tests {
             last: Some(TurnEndProbe {
                 blocker: None,
                 activity: (None, None, None),
+                events: 0,
                 last_background_reply: background.map(|(at, text)| (at, text.to_string())),
                 last_turn: turn.map(|(at, text)| (at, text.map(str::to_string))),
+                waits_on_limit: false,
                 running: Vec::new(),
             }),
         }

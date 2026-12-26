@@ -44,10 +44,9 @@ pub const SCOPE: &str = "profile:read relay:pair";
 pub const ORIGIN: &str = "https://spacering.net";
 /// Debug builds only: another SpaceRing origin (a local development server).
 pub const ORIGIN_ENV: &str = "CODEG_MOBILE_SRN_ORIGIN";
-/// Debug builds only, with [`ORIGIN_ENV`]: the relay host suffix the region
-/// configuration's nodes must end with (as the Host's
-/// `CODEG_SRN_RELAY_SUFFIX`); loopback `http://` nodes are then allowed too.
-pub const RELAY_SUFFIX_ENV: &str = "CODEG_SRN_RELAY_SUFFIX";
+/// Debug builds only, with [`ORIGIN_ENV`]: set (to anything), the region
+/// configuration may also name loopback `http://` nodes, as for the Host.
+pub const RELAY_LOOPBACK_ENV: &str = "CODEG_SRN_RELAY_LOOPBACK";
 
 /// Which SpaceRing the app talks to, and the rules its region configuration
 /// must pass before a node from it is dialed.
@@ -68,7 +67,7 @@ impl SrnConfig {
     }
 
     /// [`Self::release`], unless a debug build is pointed elsewhere by
-    /// [`ORIGIN_ENV`] (and [`RELAY_SUFFIX_ENV`]).
+    /// [`ORIGIN_ENV`] (and [`RELAY_LOOPBACK_ENV`]).
     pub fn from_env() -> Self {
         let release = Self::release();
         if !cfg!(debug_assertions) {
@@ -82,13 +81,8 @@ impl SrnConfig {
             return release;
         };
         let mut rules = release.rules;
-        if let Ok(suffix) = std::env::var(RELAY_SUFFIX_ENV) {
-            let suffix = suffix.trim();
-            if !suffix.is_empty() {
-                rules.relay_suffix = suffix.to_string();
-                rules.allow_loopback_http = true;
-            }
-        }
+        rules.allow_loopback_http =
+            std::env::var(RELAY_LOOPBACK_ENV).is_ok_and(|value| !value.trim().is_empty());
         Self { origin, rules }
     }
 }

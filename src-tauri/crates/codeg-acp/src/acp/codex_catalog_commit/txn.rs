@@ -174,9 +174,22 @@ fn hash_of(path: &Path) -> std::io::Result<Option<String>> {
     }
 }
 
-fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Write `path`, which is to replace `target`. Some of these files hold a key,
+/// so it is its owner's alone from before the first byte, and no more open
+/// than `target` is.
+fn write_synced(path: &Path, bytes: &[u8], target: &Path) -> std::io::Result<()> {
     use std::io::Write;
-    let mut f = std::fs::File::create(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let there = std::fs::metadata(target).map(|file| file.permissions().mode());
+        options.mode(there.unwrap_or(0o600) & 0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = target;
+    let mut f = options.open(path)?;
     f.write_all(bytes)?;
     f.sync_all()
 }
@@ -220,8 +233,9 @@ fn remove_if_exists(path: &Path) -> std::io::Result<()> {
 fn write_journal(home: &Path, journal: &Journal) -> std::io::Result<()> {
     let tmp = home.join(format!("{TXN_PREFIX}{}-journal.tmp", journal.txn));
     let bytes = serde_json::to_vec_pretty(journal).map_err(std::io::Error::other)?;
-    write_synced(&tmp, &bytes)?;
-    rename_over(&tmp, &home.join(JOURNAL_FILE))?;
+    let file = home.join(JOURNAL_FILE);
+    write_synced(&tmp, &bytes, &file)?;
+    rename_over(&tmp, &file)?;
     sync_dir(home);
     Ok(())
 }
@@ -281,7 +295,7 @@ pub fn commit_files(
         let Some(bytes) = &staged[i].1 else { continue };
         let name = staged[i].0.name.clone();
         let tmp = format!("{TXN_PREFIX}{txn}-{name}.tmp");
-        if let Err(e) = write_synced(&home.join(&tmp), bytes) {
+        if let Err(e) = write_synced(&home.join(&tmp), bytes, &home.join(&name)) {
             cleanup_partial(&staged);
             let _ = std::fs::remove_file(home.join(&tmp));
             return Err(io(&format!("stage {name}"), e));
@@ -620,6 +634,52 @@ pub mod tests {
         )
         .unwrap();
         assert!(again.changed.is_empty());
+    }
+
+    /// What is staged may hold a key, and a crash can leave it there or in
+    /// place: nobody else can read it at any time.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_is_written_is_its_owners_alone_from_the_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |file: &Path| std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        let set_mode = |file: &Path, mode: u32| {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(home.join("auth.json"), "old-auth").unwrap();
+        set_mode(&home.join("auth.json"), 0o644);
+        let guard = acquire(home, LOCK_WAIT).await.unwrap();
+        let targets = vec![
+            Target::write("auth.json", b"new-auth".to_vec()),
+            Target::write("config.toml", b"new-config".to_vec()),
+        ];
+        crash_before(Some("auth.json"));
+        let crashed = commit_files(&guard, targets.clone());
+        crash_before(None);
+        assert!(crashed.is_err());
+        let staged: Vec<String> = leftovers(home)
+            .into_iter()
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert_eq!(staged.len(), 2, "{staged:?}");
+        for name in &staged {
+            assert_eq!(mode(&home.join(name)), 0o600, "{name}");
+        }
+
+        recover(&guard).unwrap();
+        commit_files(&guard, targets).unwrap();
+        for name in ["auth.json", "config.toml"] {
+            assert_eq!(mode(&home.join(name)), 0o600, "{name}");
+        }
+
+        // One its owner closed further stays so.
+        let closed = home.join("closed");
+        std::fs::write(&closed, "old").unwrap();
+        set_mode(&closed, 0o400);
+        write_synced(&home.join("staged"), b"new", &closed).unwrap();
+        assert_eq!(mode(&home.join("staged")), 0o400);
     }
 
     /// Simulate a crash after the journal is written: build the on-disk state

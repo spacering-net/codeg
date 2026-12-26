@@ -1,25 +1,64 @@
 import { describe, expect, it } from "vitest"
 
 import type { AdaptedToolCallPart } from "@/lib/adapters/ai-elements-adapter"
+import { fixtureCanonical } from "@/lib/adapters/__fixtures__/legacy-turn"
+import type { ToolCanonical } from "@/lib/agent-contract"
+import { toolRenderName } from "@/lib/tool-call-normalization"
 import { describeToolCall, toolStepKind } from "./describe-tool-call"
 
+/**
+ * The family each native name below has in the transcript — what the
+ * backend's `canonical.rs` computes; a stand-in for the names the fixture
+ * map does not cover.
+ */
+const NATIVE_CANONICAL: Readonly<Record<string, ToolCanonical>> = {
+  PowerShell: "shell",
+  shell_command: "shell",
+  execute_command: "shell",
+  run_terminal_command: "shell",
+  list_files: "glob",
+  find: "glob",
+  search_files: "search",
+  patch: "edit",
+  subagent: "subagent",
+  use_mcp_tool: "mcp",
+  "linear/get_issue": "mcp",
+  SandboxNetworkAccess: "other",
+  attempt_completion: "other",
+  lsp_diagnostics: "other",
+}
+
+/** A code-mode script that delegates is one of Codeg's calls. */
+const DELEGATING_SCRIPT_RE = /delegate_to_agent\(/
+
 let seq = 0
+/**
+ * A tool call's part as the adapter draws it from its item: the native name
+ * kept, the family the backend gave it, the render name that family draws.
+ */
 function call(
-  toolName: string,
+  name: string,
   input: unknown,
   overrides: Partial<AdaptedToolCallPart> = {}
 ): AdaptedToolCallPart {
   seq += 1
+  const text =
+    input === null
+      ? null
+      : typeof input === "string"
+        ? input
+        : JSON.stringify(input)
+  const canonical =
+    name === "execute" && text && DELEGATING_SCRIPT_RE.test(text)
+      ? "codeg"
+      : (NATIVE_CANONICAL[name] ?? fixtureCanonical(name))
   return {
     type: "tool-call",
     toolCallId: `call-${seq}`,
-    toolName,
-    input:
-      input === null
-        ? null
-        : typeof input === "string"
-          ? input
-          : JSON.stringify(input),
+    toolName: toolRenderName({ name, canonical, input: text ?? undefined }),
+    nativeName: name,
+    canonical,
+    input: text,
     state: "output-available",
     output: null,
     ...overrides,
@@ -54,7 +93,9 @@ describe("toolStepKind", () => {
     ["Skill", { skill: "pdf" }, "skill"],
     ["TodoWrite", { todos: [] }, "todo"],
     ["Agent", { prompt: "p", subagent_type: "Explore" }, "agent"],
-    ["Task", { prompt: "p", subagent_type: "Explore" }, "generic"],
+    // Claude's older name for the same tool: the family, not the name, picks
+    // the row.
+    ["Task", { prompt: "p", subagent_type: "Explore" }, "agent"],
     ["ExitPlanMode", { plan: "# P" }, "plan-mode"],
     ["EnterPlanMode", {}, "plan-mode"],
     ["AskUserQuestion", { questions: [] }, "question"],
@@ -70,9 +111,9 @@ describe("toolStepKind", () => {
       },
       "delegation",
     ],
-    // Any other code-mode `execute` is a script row: `execute` normalizes to
-    // `bash`, but its input is the script, which a command row would show as
-    // an empty command line.
+    // Any other code-mode `execute` is a script row: it draws under the `bash`
+    // name, but its input is the script, which a command row would show as an
+    // empty command line.
     ["execute", { code: "return 1 + 1" }, "script"],
     // A `{code}` input on a real command tool stays a command.
     ["bash", { command: "node -e x", code: "x" }, "command"],
@@ -143,7 +184,7 @@ describe("toolStepKind", () => {
     expect(toolStepKind(call(name, input))).toBe(expected)
   })
 
-  it("routes a compaction marker regardless of the tool name", () => {
+  it("routes the compaction divider regardless of the tool name", () => {
     expect(
       toolStepKind(call("tool", null, { meta: { contextCompaction: true } }))
     ).toBe("compaction")
@@ -178,6 +219,17 @@ describe("describeToolCall: exploration", () => {
       )
     )
     expect(tool.detail).toBeNull()
+  })
+
+  it("names a read's file by its locations when its input has none", () => {
+    const tool = describeToolCall(
+      call(
+        "Read",
+        {},
+        { locations: [{ path: "/repo/agent/src/q.py", line: 4 }] }
+      )
+    )
+    expect(tool.target?.path).toBe("/repo/agent/src/q.py")
   })
 
   it("does not count lines of a read still in flight", () => {
@@ -261,8 +313,8 @@ describe("describeToolCall: commands", () => {
 
   // OpenCode 2 completes a command that exited non-zero SUCCESSFULLY, closing
   // its result with an `Exited with code N` notice block
-  // (packages/core/src/shell/result.ts, 2.2.0 capture), and the live call
-  // carries the code as `_meta["codeg.exitCode"]` too.
+  // (packages/core/src/shell/result.ts, 2.2.0 capture), and the call carries
+  // the code as its `exit_code` field too.
   it("reads OpenCode 2's exit notice as the command's failure", () => {
     const fromText = describeToolCall(
       call(
@@ -274,18 +326,15 @@ describe("describeToolCall: commands", () => {
     expect(fromText.status).toBe("failed")
     expect(fromText.exit).toEqual({ code: 1, signal: null })
 
-    const fromMeta = describeToolCall(
+    const fromField = describeToolCall(
       call(
         "shell",
         { command: "make" },
-        {
-          output: "make: *** [all] Error 2\n",
-          meta: { opencode: { toolName: "shell" }, "codeg.exitCode": 2 },
-        }
+        { output: "make: *** [all] Error 2\n", exitCode: 2 }
       )
     )
-    expect(fromMeta.status).toBe("failed")
-    expect(fromMeta.exit).toEqual({ code: 2, signal: null })
+    expect(fromField.status).toBe("failed")
+    expect(fromField.exit).toEqual({ code: 2, signal: null })
   })
 
   it("reads a missing path the way it does for every agent", () => {
@@ -477,21 +526,26 @@ describe("describeToolCall: commands", () => {
     expect(tool.background).toEqual({ taskId: "beecec7d" })
   })
 
-  it("flags codex's backgrounded call while it is unsettled", () => {
-    const meta = { jetbrains: { air: { asyncTasks: { backgrounded: true } } } }
+  it("flags a call that left a background task running", () => {
     expect(
       describeToolCall(
         call(
           "exec_command",
           { cmd: "pnpm dev" },
-          { state: "input-available", meta }
+          { state: "input-available", backgroundTaskId: "bg-1" }
         )
       ).background
-    ).toEqual({ taskId: null })
+    ).toEqual({ taskId: "bg-1" })
     expect(
-      describeToolCall(call("exec_command", { cmd: "pnpm dev" }, { meta }))
-        .background
+      describeToolCall(call("exec_command", { cmd: "pnpm dev" })).background
     ).toBeNull()
+  })
+
+  it("takes the call's title as the description when the input has none", () => {
+    const tool = describeToolCall(
+      call("Bash", { command: "ls -la" }, { displayTitle: "List the repo" })
+    )
+    expect(tool.command?.description).toBe("List the repo")
   })
 
   it("reads codex's wall time", () => {
@@ -527,7 +581,8 @@ describe("describeToolCall: commands", () => {
 
 describe("describeToolCall: code-mode scripts", () => {
   // OpenCode 2.2.0's `execute` running an MCP tool (live capture): the script
-  // is the input, the calls it made ride the `_meta`, the result is the text.
+  // is the input, the calls it made are its child items (listed on the part's
+  // metadata by the adapter), the result is the text.
   const code =
     "const r = await tools.probe.echo({ text: 'hi from code mode' });\nreturn r"
 
@@ -539,7 +594,6 @@ describe("describeToolCall: code-mode scripts", () => {
         {
           output: '{\n  "echoed": "hi from code mode"\n}',
           meta: {
-            opencode: { toolName: "execute" },
             "codeg.codeModeCalls": [
               {
                 tool: "probe.echo",
@@ -685,6 +739,42 @@ describe("describeToolCall: edits", () => {
     expect(tool.metric).toBeNull()
   })
 
+  it("reads the files from the call's structured changes first", () => {
+    const tool = describeToolCall(
+      call(
+        "Edit",
+        { file_path: "/r/ignored.ts", old_string: "a", new_string: "b" },
+        {
+          changes: [
+            {
+              op: "update",
+              path: "/r/a.ts",
+              hunks: [
+                {
+                  old_start: 10,
+                  old_lines: 1,
+                  new_start: 10,
+                  new_lines: 2,
+                  lines: ["-old", "+new", "+more"],
+                },
+              ],
+            },
+          ],
+        }
+      )
+    )
+    expect(tool.files).toEqual([
+      {
+        path: "/r/a.ts",
+        op: "update",
+        additions: 2,
+        deletions: 1,
+        lineRange: { start: 10, end: 11 },
+      },
+    ])
+    expect(tool.metric).toEqual({ kind: "diff", additions: 2, deletions: 1 })
+  })
+
   it("leaves the target empty for a multi-file patch", () => {
     const patch =
       "*** Begin Patch\n*** Update File: a.ts\n+x\n*** Update File: b.ts\n-y\n*** End Patch"
@@ -774,16 +864,10 @@ describe("describeToolCall: MCP and generic tools", () => {
     expect(tool.detail).toBe("src/a.ts")
   })
 
-  it("prefers Claude's skill marker", () => {
-    expect(
-      describeToolCall(
-        call(
-          "Skill",
-          { skill: "x" },
-          { meta: { claudeCode: { skill: "pdf" } } }
-        )
-      ).target
-    ).toEqual({ text: "pdf" })
+  it("names the skill from its input", () => {
+    expect(describeToolCall(call("Skill", { skill: "pdf" })).target).toEqual({
+      text: "pdf",
+    })
   })
 
   it("caches per part object", () => {
@@ -793,19 +877,18 @@ describe("describeToolCall: MCP and generic tools", () => {
 })
 
 describe("describeToolCall: approvals", () => {
-  it("carries the approval a detail load stamped on the call", () => {
+  it("carries the approval the transcript item records", () => {
     const tool = describeToolCall(
       call(
         "Bash",
         { command: "git commit -am wip" },
         {
-          meta: {
-            "codeg.approval": {
-              option_kind: "allow_once",
-              option_name: "Allow",
-              origin: "user",
-              decided_at: "2026-10-22T09:41:12Z",
-            },
+          approval: {
+            request_id: "r1",
+            label: "Allow",
+            intent: { action: "allow", scope: "once" },
+            origin: { type: "user" },
+            at: "2026-10-22T09:41:12Z",
           },
         }
       )
@@ -818,7 +901,7 @@ describe("describeToolCall: approvals", () => {
     })
   })
 
-  it("has none when the call carries no stamp", () => {
+  it("has none when the call carries no approval", () => {
     expect(
       describeToolCall(call("Read", { file_path: "/r/a.ts" })).approval
     ).toBeNull()

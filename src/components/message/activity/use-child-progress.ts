@@ -1,13 +1,18 @@
 "use client"
 
-import { useCallback, useSyncExternalStore } from "react"
+import { useCallback } from "react"
 
-import { useOptionalConnectionStore } from "@/contexts/acp-connections-context"
 import {
-  progressFromLiveContent,
+  progressFromItems,
   progressKey,
   type StepProgress,
 } from "@/lib/activity/progress"
+import { useConversationRuntimeStore } from "@/stores/conversation-runtime/store"
+import type { ConversationRuntimeState } from "@/stores/conversation-runtime/shape"
+import {
+  selectConversationIdByConnection,
+  selectTimelineView,
+} from "@/stores/conversation-runtime/selectors"
 
 /** Last value handed out per connection, so an unchanged tally keeps its
  *  identity. Bounded like the other module-level row caches. */
@@ -27,33 +32,42 @@ function remember(
   }
 }
 
+/** The child's progress as the store holds it: the running turn of the
+ *  conversation that shows the connection's transcript. */
+function progressOf(
+  state: ConversationRuntimeState,
+  connectionId: string
+): StepProgress | null {
+  const conversationId = selectConversationIdByConnection(state, connectionId)
+  if (conversationId === null) return null
+  const views = selectTimelineView(state, conversationId)
+  for (let i = views.length - 1; i >= 0; i -= 1) {
+    if (views[i].live) return progressFromItems(views[i].items)
+  }
+  return null
+}
+
 /**
- * The live progress of a delegated agent's own connection, from its message's
- * tool calls. Re-renders only when the tally changes: the child streams text
- * many times a second, and only its tool calls move this. `null` without a
- * connection id, outside a connection store, or while the child's turn has
- * called no tool.
+ * The live progress of a delegated agent's own connection, from the tool
+ * calls of its running turn. Re-renders only when the tally changes: the
+ * child streams text many times a second, and only its tool calls move this.
+ * `null` without a connection id, while no conversation shows the
+ * connection's transcript, or while the child's turn has called no tool.
  */
 export function useChildProgress(
   connectionId: string | null
 ): StepProgress | null {
-  const store = useOptionalConnectionStore()
-  const subscribe = useCallback(
-    (onChange: () => void) =>
-      store && connectionId
-        ? store.subscribeKey(connectionId, onChange)
-        : () => {},
-    [store, connectionId]
+  const select = useCallback(
+    (state: ConversationRuntimeState): StepProgress | null => {
+      if (!connectionId) return null
+      const next = progressOf(state, connectionId)
+      const key = progressKey(next)
+      const cached = cache.get(connectionId)
+      if (cached && cached.key === key) return cached.value
+      remember(connectionId, key, next)
+      return next
+    },
+    [connectionId]
   )
-  const getSnapshot = useCallback((): StepProgress | null => {
-    if (!store || !connectionId) return null
-    const content = store.getConnection(connectionId)?.liveMessage?.content
-    const next = content ? progressFromLiveContent(content) : null
-    const key = progressKey(next)
-    const cached = cache.get(connectionId)
-    if (cached && cached.key === key) return cached.value
-    remember(connectionId, key, next)
-    return next
-  }, [store, connectionId])
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  return useConversationRuntimeStore(select)
 }

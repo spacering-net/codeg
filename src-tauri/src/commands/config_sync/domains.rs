@@ -17,10 +17,17 @@
 //! 2. **Rows are matched by natural key, never by id.** Applying a snapshot
 //!    upserts: matched rows are updated, unmatched rows are inserted, and rows
 //!    the snapshot does not mention are LEFT ALONE. Wiping the table would
-//!    renumber autoincrement ids and break `agent_setting.model_provider_id`,
+//!    renumber autoincrement ids and break `agent_instance.model_provider_id`,
 //!    and would turn "bring my config over" into "make this machine a clone".
+//!
+//! Of an agent's sources, those on a model provider travel, with how they are
+//! picked. A login never does: it belongs to the computer it was made on.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use chrono::Utc;
+use codeg_protocol::agent::{AgentInstanceId, BackgroundRule, Billing, SourcePolicy, SourceType};
 use futures::future::BoxFuture;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, ConnectionTrait, DatabaseConnection,
@@ -32,13 +39,28 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::portable_keys::{is_portable_key, PORTABLE_PREFERENCE_KEYS};
+use crate::acp::codex_catalog_commit::without_list_url;
+use crate::acp::codex_model_catalog::parse_model_config;
+use crate::acp::codex_source_catalog::leave_old_host;
 use crate::acp::delegation::types::AgentDelegationDefaults;
 use crate::app_error::AppCommandError;
-use crate::db::entities::{
-    agent_setting, app_metadata, custom_agent, model_provider, quick_message, work_task_template,
+use crate::commands::delegation::{
+    agent_defaults_on_local_accounts, agent_defaults_without_accounts,
+    KEY_DELEGATION_AGENT_DEFAULTS,
 };
-use crate::db::service::agent_setting_service;
+use crate::commands::model_provider::{format_in_use, validate_model};
+use crate::commands::sources::free_id;
+use crate::db::entities::{
+    agent_instance, agent_setting, app_metadata, custom_agent, model_provider, quick_message,
+    work_task_template,
+};
+use crate::db::service::agent_instance_service::{
+    self, InstancePatch, NewInstance, MAX_INSTANCE_NAME_CHARS,
+};
+use crate::db::service::agent_setting_service::ProviderBindingColumns;
+use crate::db::service::model_provider_service::{self, key_for, key_of, ProviderFields};
 use crate::db::service::personal_agent_service as pa_service;
+use crate::db::service::work_task_service::agent_pick_kind;
 use crate::db::service::{app_metadata_service, assistant_service};
 use crate::models::model_provider::{
     legacy, parse_endpoints, parse_models, ProviderEndpoint, ProviderModelEntry, ProviderProtocol,
@@ -114,8 +136,8 @@ pub struct ConfigDomain {
 }
 
 /// Domain order IS application order. `modelProviders` must precede
-/// `agentSettings`: an agent setting references its provider by natural key
-/// and the applier resolves that to a local id, which only works once the
+/// `agentSettings`: an agent's sources name their provider by its `uid` and
+/// the applier resolves that to a local id, which only works once the
 /// provider row exists. `assistants` follows `customAgents`, whose agents an
 /// assistant may run on.
 pub const CONFIG_DOMAINS: &[ConfigDomain] = &[
@@ -184,16 +206,17 @@ fn validate_model_providers(value: &Value) -> Result<(), AppCommandError> {
 }
 
 fn validate_agent_settings(value: &Value) -> Result<(), AppCommandError> {
-    // A synced Codex binding's model config reaches codex's files on the next
-    // bind or provider edit, so it passes the checks a save in the settings
-    // page does. Other agents' values keep the lenient decode: older ones
-    // predate some of those checks and must still import.
+    // A synced model config for Codex is what its next launch is given, so it
+    // passes the checks a save in the settings page does. Other agents' values
+    // keep the lenient decode: older ones predate some of those checks and
+    // must still import.
     for row in decode_rows::<AgentSettingDto>(DOMAIN_AGENT_SETTINGS, value)? {
-        if row.agent_type == "\"codex\"" {
-            crate::commands::model_provider::validate_model(
-                "codex",
-                row.model_provider_model.as_deref(),
-            )?;
+        if row.kind() != Some(AgentType::Codex) {
+            continue;
+        }
+        let models = row.sources.iter().map(|source| source.model.as_deref());
+        for model in models.chain([row.model_provider_model.as_deref()]) {
+            validate_model("codex", model)?;
         }
     }
     Ok(())
@@ -283,31 +306,39 @@ fn decode_rows<T: DeserializeOwned>(domain: &str, value: &Value) -> Result<Vec<T
 
 // ─── modelProviders ───────────────────────────────────────────────────
 
-/// A provider in a snapshot. `endpoints`/`models`/`presetId` are what a
-/// provider is now; `apiUrl`/`agentType`/`agentTypesJson`/`model` are how it
-/// was written before providers were keyed by wire format. A snapshot taken
-/// then has only those, and reads the way the migration converted the rows
-/// (`models::model_provider::legacy`). They are no longer written: a snapshot
-/// in this shape carries schema version 2, which an older build refuses
-/// rather than misreading (`snapshot::SCHEMA_VERSION`).
+/// A provider in a snapshot. One from before providers had a `uid` lacks it,
+/// `billing` and `noKey`; one from before they were keyed by wire format has
+/// `apiUrl`/`agentType`/`agentTypesJson`/`model` in place of `endpoints` and
+/// `models`, and reads the way the migration converted the rows
+/// (`models::model_provider::legacy`). Those are no longer written.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelProviderDto {
+    /// The id it is known by on every computer.
+    #[serde(default)]
+    pub uid: String,
     pub name: String,
     pub api_key: String,
+    /// Whether the endpoint takes no key; where it takes one, an empty `apiKey`
+    /// is one that is missing.
+    #[serde(default)]
+    pub no_key: Option<bool>,
+    /// `Billing`'s wire form.
+    #[serde(default)]
+    pub billing: Option<String>,
     #[serde(default)]
     pub endpoints: Vec<ProviderEndpoint>,
     #[serde(default)]
     pub models: Vec<ProviderModelEntry>,
     #[serde(default)]
     pub preset_id: Option<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing)]
     pub api_url: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing)]
     pub agent_types_json: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing)]
     pub agent_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub model: Option<String>,
 }
 
@@ -335,6 +366,17 @@ impl ModelProviderDto {
             self.models.clone()
         }
     }
+
+    fn billing(&self) -> Option<Billing> {
+        self.billing.as_deref().and_then(Billing::parse)
+    }
+
+    /// Before there was `noKey`, a provider saved without a key worked without
+    /// one.
+    fn no_key(&self) -> bool {
+        self.no_key
+            .unwrap_or_else(|| self.api_key.trim().is_empty())
+    }
 }
 
 fn collect_model_providers(
@@ -349,8 +391,11 @@ fn collect_model_providers(
         encode(
             rows.into_iter()
                 .map(|m| ModelProviderDto {
+                    uid: m.uid,
                     name: m.name,
                     api_key: m.api_key,
+                    no_key: Some(m.no_key),
+                    billing: m.billing,
                     endpoints: parse_endpoints(&m.endpoints_json),
                     models: parse_models(m.models_json.as_deref()),
                     preset_id: m.preset_id,
@@ -364,128 +409,227 @@ fn collect_model_providers(
     })
 }
 
-/// How a snapshot entry picks the local provider it means.
-enum ProviderMatch<'a> {
-    /// A provider in the current shape: its name is its identity across
-    /// machines. Among same-named rows, the lowest id serving one of its
-    /// formats, else the lowest id.
-    Named,
-    /// A provider row from before providers were keyed by format, naming a
-    /// single agent's provider at `endpoint`: the same-named row serving that
-    /// very endpoint with the same key (what an earlier import of it made),
-    /// else one serving its format with the same key (that provider, perhaps
-    /// serving more formats now), else one serving only formats the row names
-    /// (as the migration made it). A row serving other formats under another
-    /// key is someone else's and is never taken over.
-    LegacyRow {
-        api_key: &'a str,
-        endpoint: Option<&'a ProviderEndpoint>,
-    },
-    /// A binding reference from before providers were keyed by format whose
-    /// provider did not come in with the same apply (see
-    /// [`LEGACY_PROVIDER_MAP`]): a row filed under the reference's agent type
-    /// (as the migration left it), else the lowest id serving the format.
-    LegacyRef { agent_type: &'a str },
-}
-
-/// Where each legacy snapshot provider row landed in this apply, by the
-/// `(agentType, name)` an older build filed it under — the key its bindings
-/// name it by. A temporary table, so it lives in the apply's own transaction
-/// (on its connection) and is dropped before that commits
+/// Where the providers of a snapshot without `uid`s landed in this apply: that
+/// snapshot's agents name theirs by `(agentType, name)`, or by a format and
+/// the name. A temporary table, so it lives in the apply's own transaction (on
+/// its connection) and is dropped before that commits
 /// (`snapshot::apply_snapshot_core`); the agentSettings applier reads it.
-pub(super) const LEGACY_PROVIDER_MAP: &str = "config_sync_legacy_provider";
+pub(super) const OLD_PROVIDER_REFS: &str = "config_sync_old_provider_ref";
 
-async fn ensure_legacy_provider_map(tx: &DatabaseTransaction) -> Result<(), AppCommandError> {
+async fn ensure_old_provider_refs(tx: &DatabaseTransaction) -> Result<(), AppCommandError> {
     tx.execute_unprepared(&format!(
-        "CREATE TEMP TABLE IF NOT EXISTS {LEGACY_PROVIDER_MAP} \
-         (agent_type TEXT NOT NULL, name TEXT NOT NULL, provider_id INTEGER NOT NULL, \
-          PRIMARY KEY (agent_type, name))"
+        "CREATE TEMP TABLE IF NOT EXISTS {OLD_PROVIDER_REFS} \
+         (used_as TEXT NOT NULL, name TEXT NOT NULL, provider_id INTEGER NOT NULL, model TEXT, \
+          PRIMARY KEY (used_as, name))"
     ))
     .await
     .map_err(db_err)?;
     Ok(())
 }
 
-/// The local provider a snapshot entry named `name` means, or none.
-/// `model_provider` has no unique index, so several rows may share a name.
-/// Ids in `taken` are skipped, so two same-named snapshot rows never land on
-/// one local row; each choice is deterministic.
-async fn find_provider(
+/// Note what the agents of the same snapshot call `dto`, landed on
+/// `provider_id`, by.
+async fn note_old_provider(
     tx: &DatabaseTransaction,
-    name: &str,
-    protocols: &[ProviderProtocol],
-    taken: &std::collections::HashSet<i32>,
-    how: ProviderMatch<'_>,
-) -> Result<Option<model_provider::Model>, AppCommandError> {
-    let rows: Vec<model_provider::Model> = model_provider::Entity::find()
-        .filter(model_provider::Column::Name.eq(name))
-        .order_by_asc(model_provider::Column::Id)
-        .all(tx)
+    dto: &ModelProviderDto,
+    provider_id: i32,
+) -> Result<(), AppCommandError> {
+    ensure_old_provider_refs(tx).await?;
+    // The build that filed providers by agent type wrote a second one of that
+    // name over the first. The one after it took the first that has the
+    // format, and any format where the agent's was not stored.
+    let (keep, refs) = if dto.is_legacy() {
+        ("REPLACE", vec![dto.legacy_agent_type()])
+    } else {
+        let formats = dto.endpoints.iter().map(|e| e.protocol.to_string());
+        ("IGNORE", formats.chain([String::new()]).collect())
+    };
+    for used_as in refs {
+        tx.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            format!(
+                "INSERT OR {keep} INTO {OLD_PROVIDER_REFS} (used_as, name, provider_id, model) \
+                 VALUES (?, ?, ?, ?)"
+            ),
+            [
+                used_as.into(),
+                dto.name.clone().into(),
+                provider_id.into(),
+                dto.model.clone().into(),
+            ],
+        ))
         .await
-        .map_err(db_err)?
-        .into_iter()
-        .filter(|row| !taken.contains(&row.id))
-        .collect();
-    let formats = |row: &model_provider::Model| -> Vec<ProviderProtocol> {
-        parse_endpoints(&row.endpoints_json)
-            .iter()
-            .map(|e| e.protocol)
-            .collect()
-    };
-    let serves = |row: &model_provider::Model| formats(row).iter().any(|p| protocols.contains(p));
-    let found = match how {
-        ProviderMatch::Named => rows
-            .iter()
-            .position(serves)
-            .or(if rows.is_empty() { None } else { Some(0) }),
-        ProviderMatch::LegacyRow { api_key, endpoint } => rows
-            .iter()
-            .position(|row| {
-                row.api_key == api_key
-                    && endpoint.is_some_and(|e| {
-                        parse_endpoints(&row.endpoints_json).contains(e)
-                    })
-            })
-            .or_else(|| rows.iter().position(|row| serves(row) && row.api_key == api_key))
-            .or_else(|| {
-                rows.iter().position(|row| {
-                    serves(row) && formats(row).iter().all(|p| protocols.contains(p))
-                })
-            }),
-        ProviderMatch::LegacyRef { agent_type } => rows
-            .iter()
-            .position(|row| serves(row) && row.agent_type == agent_type)
-            .or_else(|| rows.iter().position(serves)),
-    };
-    Ok(found.and_then(|at| rows.into_iter().nth(at)))
+        .map_err(db_err)?;
+    }
+    Ok(())
 }
 
-/// The row a legacy provider filed under `(agent_type, name)` landed on in
-/// this apply, if it came in with it.
-async fn legacy_provider_landed(
+/// The provider a snapshot without `uid`s bound an agent to, as this apply
+/// left it: the binding v0.60.0 and older stored. `None` when the snapshot
+/// doesn't carry that provider; another one of its name is not it.
+async fn old_binding(
     tx: &DatabaseTransaction,
-    agent_type: &str,
-    name: &str,
-) -> Result<Option<model_provider::Model>, AppCommandError> {
-    ensure_legacy_provider_map(tx).await?;
+    reference: &ProviderRefDto,
+    model: Option<&str>,
+) -> Result<Option<ProviderBindingColumns>, AppCommandError> {
+    ensure_old_provider_refs(tx).await?;
+    let used_as = match reference.protocol {
+        Some(protocol) => protocol.to_string(),
+        None => reference.agent_type.clone(),
+    };
     let row = tx
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             format!(
-                "SELECT provider_id FROM {LEGACY_PROVIDER_MAP} WHERE agent_type = ? AND name = ?"
+                "SELECT provider_id, model FROM {OLD_PROVIDER_REFS} WHERE used_as = ? AND name = ?"
             ),
-            [agent_type.into(), name.into()],
+            [used_as.into(), reference.name.clone().into()],
         ))
         .await
         .map_err(db_err)?;
     let Some(row) = row else {
         return Ok(None);
     };
-    let id: i32 = row.try_get("", "provider_id").map_err(db_err)?;
-    model_provider::Entity::find_by_id(id)
+    // Filed by agent type, the provider carried the agent's model value.
+    let legacy_model: Option<String> = row.try_get("", "model").map_err(db_err)?;
+    Ok(Some(ProviderBindingColumns {
+        provider_id: Some(row.try_get("", "provider_id").map_err(db_err)?),
+        protocol: reference
+            .protocol
+            .or_else(|| legacy::protocol(&reference.agent_type))
+            .map(|protocol| protocol.to_string()),
+        model: legacy_model.or_else(|| model.map(str::to_owned)),
+    }))
+}
+
+fn same_endpoints(a: &[ProviderEndpoint], b: &[ProviderEndpoint]) -> bool {
+    a.len() == b.len() && a.iter().all(|endpoint| b.contains(endpoint))
+}
+
+/// The provider known by `uid` on every computer.
+async fn provider_by_uid(
+    tx: &DatabaseTransaction,
+    uid: &str,
+) -> Result<Option<model_provider::Model>, AppCommandError> {
+    if uid.is_empty() {
+        return Ok(None);
+    }
+    model_provider::Entity::find()
+        .filter(model_provider::Column::Uid.eq(uid))
         .one(tx)
         .await
         .map_err(db_err)
+}
+
+/// The local provider `dto` is: the one with its `uid`, else one with the same
+/// name, addresses and key, which is how two computers that got it before
+/// there were `uid`s have it. Never one with the same name alone: writing over
+/// it would send conversations elsewhere. `uids` are the snapshot's own; a
+/// local provider with one of them is that entry's.
+async fn find_provider(
+    tx: &DatabaseTransaction,
+    dto: &ModelProviderDto,
+    uids: &HashSet<String>,
+) -> Result<Option<model_provider::Model>, AppCommandError> {
+    if let Some(found) = provider_by_uid(tx, &dto.uid).await? {
+        return Ok(Some(found));
+    }
+    let endpoints = dto.endpoints();
+    Ok(model_provider::Entity::find()
+        .filter(model_provider::Column::Name.eq(dto.name.as_str()))
+        .filter(model_provider::Column::ApiKey.eq(dto.api_key.as_str()))
+        .order_by_asc(model_provider::Column::Id)
+        .all(tx)
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .find(|row| {
+            !uids.contains(&row.uid)
+                && same_endpoints(&parse_endpoints(&row.endpoints_json), &endpoints)
+        }))
+}
+
+/// Write `dto` over `existing`, the same provider here. What the snapshot
+/// doesn't say stays: a key it lacks, and whatever an older one had no field
+/// for. So does the address a source here goes to, when the other computer took
+/// it out because nothing there uses it.
+///
+/// A key and the addresses it is for stay together. Beside another key no
+/// address from here is kept: it would go to the service the provider left. The
+/// source has no address then, and its launch says so. And a key from here
+/// isn't sent where the provider went without it: addresses at another host
+/// aren't taken then, and the ones here stay. Nor is `noKey`, which is said of
+/// the other computer's.
+async fn update_provider(
+    tx: &DatabaseTransaction,
+    existing: model_provider::Model,
+    dto: &ModelProviderDto,
+) -> Result<i32, AppCommandError> {
+    let id = existing.id;
+    if dto.is_legacy() {
+        // Found by everything it says but its model ids, a part of the list.
+        return Ok(id);
+    }
+    let json = |value: Result<String, serde_json::Error>| {
+        value.map_err(|e| AppCommandError::invalid_input(e.to_string()))
+    };
+    let mut endpoints = dto.endpoints.clone();
+    let key = dto.api_key.trim();
+    // Kept also while it isn't used.
+    let own = model_provider::Model {
+        no_key: false,
+        ..existing.clone()
+    };
+    let kept_key = key_of(&own).filter(|_| key.is_empty());
+    if kept_key.is_some() {
+        endpoints.retain(|e| key_for(&own, &e.base_url) == kept_key);
+    }
+    let here = parse_endpoints(&existing.endpoints_json);
+    let mut kept: Vec<ProviderProtocol> = Vec::new();
+    if endpoints.len() < dto.endpoints.len() {
+        kept.extend(here.iter().map(|e| e.protocol));
+    } else if key.is_empty() || key == existing.api_key.trim() {
+        for source in agent_instance_service::using_provider(tx, id)
+            .await
+            .map_err(AppCommandError::db)?
+        {
+            kept.extend(format_in_use(&source, &existing));
+        }
+    }
+    for endpoint in here {
+        let taken = endpoints.iter().any(|e| e.protocol == endpoint.protocol);
+        if !taken && kept.contains(&endpoint.protocol) {
+            endpoints.push(endpoint);
+        }
+    }
+    let mut active = existing.clone().into_active_model();
+    active.name = Set(dto.name.clone());
+    active.api_url = Set(endpoints
+        .first()
+        .map(|e| e.base_url.clone())
+        .unwrap_or_default());
+    if kept_key.is_none() {
+        active.api_key = Set(dto.api_key.clone());
+        active.no_key = Set(dto.no_key());
+    }
+    active.endpoints_json = Set(json(serde_json::to_string(&endpoints))?);
+    active.models_json = Set(if dto.models.is_empty() {
+        None
+    } else {
+        Some(json(serde_json::to_string(&dto.models))?)
+    });
+    active.preset_id = Set(dto.preset_id.clone());
+    if !dto.uid.is_empty() {
+        // Both computers know it by one id from here on.
+        active.uid = Set(dto.uid.clone());
+        active.billing = Set(dto.billing().map(|billing| billing.as_str().to_owned()));
+    }
+    active.updated_at = Set(Utc::now());
+    let updated = active.update(tx).await.map_err(db_err)?;
+    leave_old_host(tx, &existing, &updated)
+        .await
+        .map_err(AppCommandError::db)?;
+    Ok(id)
 }
 
 fn apply_model_providers<'a>(
@@ -494,157 +638,90 @@ fn apply_model_providers<'a>(
 ) -> BoxFuture<'a, Result<DomainApplied, AppCommandError>> {
     Box::pin(async move {
         let rows: Vec<ModelProviderDto> = decode_rows(DOMAIN_MODEL_PROVIDERS, value)?;
-        let now = Utc::now();
-        let mut applied = 0usize;
-        let mut taken = std::collections::HashSet::new();
-        // Where each legacy `(agentType, name)` landed in this apply.
-        let mut landed: std::collections::HashMap<(String, String), i32> = Default::default();
-        ensure_legacy_provider_map(tx).await?;
-        for dto in rows {
-            let is_legacy = dto.is_legacy();
-            let legacy_key = dto.legacy_agent_type();
-            let mut endpoints = dto.endpoints();
-            let protocols: Vec<ProviderProtocol> = endpoints.iter().map(|e| e.protocol).collect();
-            let mut models = dto.models();
-            // A legacy row's agent-specific model value is kept on the row, so
-            // a binding in the same snapshot can take it (`apply_agent_settings`).
-            let (legacy_agent_type, legacy_model) = if dto.is_legacy() {
-                (dto.legacy_agent_type(), dto.model.clone())
-            } else {
-                (String::new(), None)
-            };
-            let how = if dto.is_legacy() {
-                ProviderMatch::LegacyRow {
-                    api_key: &dto.api_key,
-                    endpoint: endpoints.first(),
-                }
-            } else {
-                ProviderMatch::Named
-            };
-            // An older build filed providers by `(agentType, name)`, so a second
-            // legacy row under the same key was the same provider, written
-            // over the first: it goes where the first one went.
-            let target = match landed.get(&(legacy_key.clone(), dto.name.clone())) {
-                Some(id) if is_legacy => model_provider::Entity::find_by_id(*id)
-                    .one(tx)
-                    .await
-                    .map_err(db_err)?,
-                _ => find_provider(tx, &dto.name, &protocols, &taken, how).await?,
-            };
-            // A legacy row matched to a provider serving more formats (with
-            // the same key — see `ProviderMatch::LegacyRow`) replaces only its
-            // own format's endpoint and adds its models, so the agents bound
-            // through the others keep theirs.
-            if let Some(existing) = target.as_ref().filter(|_| dto.is_legacy()) {
-                let mut kept = parse_endpoints(&existing.endpoints_json);
-                if kept.iter().any(|e| !protocols.contains(&e.protocol)) {
-                    for endpoint in &endpoints {
-                        match kept.iter_mut().find(|e| e.protocol == endpoint.protocol) {
-                            Some(slot) => slot.base_url = endpoint.base_url.clone(),
-                            None => kept.push(endpoint.clone()),
-                        }
-                    }
-                    endpoints = kept;
-                    let mut merged = parse_models(existing.models_json.as_deref());
-                    for model in models {
-                        if !merged.iter().any(|m| m.id == model.id) {
-                            merged.push(model);
-                        }
-                    }
-                    models = merged;
-                }
-            }
-            let endpoints_json = serde_json::to_string(&endpoints)
-                .map_err(|e| AppCommandError::invalid_input(e.to_string()))?;
-            let models_json = if models.is_empty() {
-                None
-            } else {
-                Some(
-                    serde_json::to_string(&models)
-                        .map_err(|e| AppCommandError::invalid_input(e.to_string()))?,
-                )
-            };
-            let api_url = endpoints
-                .first()
-                .map(|e| e.base_url.clone())
-                .unwrap_or_default();
-            let written = match target {
-                Some(existing) => {
-                    taken.insert(existing.id);
-                    let mut active = existing.into_active_model();
-                    active.api_url = Set(api_url);
-                    active.api_key = Set(dto.api_key);
-                    active.endpoints_json = Set(endpoints_json);
-                    active.models_json = Set(models_json);
-                    active.preset_id = Set(dto.preset_id);
-                    active.agent_type = Set(legacy_agent_type);
-                    active.model = Set(legacy_model);
-                    active.updated_at = Set(now);
-                    active.update(tx).await.map_err(db_err)?
-                }
+        let uids: HashSet<String> = rows
+            .iter()
+            .map(|dto| dto.uid.clone())
+            .filter(|uid| !uid.is_empty())
+            .collect();
+        for dto in &rows {
+            let id = match find_provider(tx, dto, &uids).await? {
+                Some(existing) => update_provider(tx, existing, dto).await?,
                 None => {
-                    let inserted = model_provider::ActiveModel {
-                        id: NotSet,
-                        name: Set(dto.name),
-                        api_url: Set(api_url),
-                        api_key: Set(dto.api_key),
-                        agent_types_json: Set("[]".to_string()),
-                        agent_type: Set(legacy_agent_type),
-                        model: Set(legacy_model),
-                        endpoints_json: Set(endpoints_json),
-                        models_json: Set(models_json),
-                        preset_id: Set(dto.preset_id),
-                        created_at: Set(now),
-                        updated_at: Set(now),
-                    }
-                    .insert(tx)
-                    .await
-                    .map_err(db_err)?;
-                    taken.insert(inserted.id);
-                    inserted
+                    let fields = ProviderFields {
+                        name: dto.name.clone(),
+                        api_key: dto.api_key.clone(),
+                        endpoints: dto.endpoints(),
+                        models: dto.models(),
+                        preset_id: dto.preset_id.clone(),
+                        uid: Some(dto.uid.clone()).filter(|uid| !uid.is_empty()),
+                        billing: dto.billing(),
+                        no_key: dto.no_key(),
+                    };
+                    model_provider_service::create(tx, fields)
+                        .await
+                        .map_err(AppCommandError::db)?
+                        .id
                 }
             };
-            if is_legacy {
-                landed.insert((legacy_key.clone(), written.name.clone()), written.id);
-                // The last row filed under a key wins, as it did in the older
-                // build, which wrote each over the one before.
-                tx.execute_raw(Statement::from_sql_and_values(
-                    DbBackend::Sqlite,
-                    format!(
-                        "INSERT OR REPLACE INTO {LEGACY_PROVIDER_MAP} (agent_type, name, provider_id) \
-                         VALUES (?, ?, ?)"
-                    ),
-                    [
-                        legacy_key.into(),
-                        written.name.clone().into(),
-                        written.id.into(),
-                    ],
-                ))
-                .await
-                .map_err(db_err)?;
+            if dto.uid.is_empty() {
+                note_old_provider(tx, dto, id).await?;
             }
-            applied += 1;
         }
-        Ok(applied.into())
+        Ok(rows.len().into())
     })
 }
 
 // ─── agentSettings ────────────────────────────────────────────────────
 
-/// A provider referenced by its natural key rather than its local row id —
-/// ids are per-machine and would point at a different provider (or nothing)
-/// after travelling.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A provider as an agent of a snapshot from before sources names it: by its
+/// name, and the format the agent talks to it in or, older still, the agent
+/// type it was filed under.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderRefDto {
     pub name: String,
-    /// The format the setting talks the provider in. Absent from a snapshot
-    /// taken before providers were keyed by format, which names the agent
-    /// type the provider was for instead.
     #[serde(default)]
     pub protocol: Option<ProviderProtocol>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub agent_type: String,
+}
+
+/// A source that runs on a model provider. The provider's address and key are
+/// in its own entry, never here; neither is the source's env, which may hold
+/// keys and name what only one computer has (`xApiKey` is all of it that
+/// travels).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSourceDto {
+    /// Its id where the snapshot was taken: what the policy calls it, and the
+    /// one it gets here when that is free.
+    pub id: String,
+    /// The `uid` of its provider.
+    pub provider: String,
+    #[serde(default)]
+    pub protocol: Option<ProviderProtocol>,
+    /// The agent's own model value for the provider.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Claude Code sends this provider's key as `x-api-key`
+    /// ([`sends_x_api_key`]).
+    #[serde(default)]
+    pub x_api_key: bool,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub auto_use: bool,
+    #[serde(default)]
+    pub fallback_model: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// Its place in the agent's list, the sources that don't travel counted.
+    #[serde(default)]
+    pub order: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -658,15 +735,36 @@ pub struct AgentSettingDto {
     pub sort_order: i32,
     #[serde(default)]
     pub env_json: Option<String>,
-    /// Absent when the setting uses no provider, or when the referenced
-    /// provider row was gone at collection time.
     #[serde(default)]
+    pub sources: Vec<ProviderSourceDto>,
+    /// How its sources are picked, a `SourcePolicy`: a question answered in a
+    /// way this build doesn't know reads as its default. Absent from a
+    /// snapshot from before sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<Value>,
+    /// Of a snapshot from before sources: the one provider the agent used.
+    /// Absent when it used none, or when that provider was gone.
+    #[serde(default, skip_serializing)]
     pub provider: Option<ProviderRefDto>,
-    /// The agent's own model value for its provider. Absent from a snapshot
-    /// taken before providers were keyed by format: the provider row carried
-    /// it then.
-    #[serde(default)]
+    /// The agent's own model value for it.
+    #[serde(default, skip_serializing)]
     pub model_provider_model: Option<String>,
+}
+
+impl AgentSettingDto {
+    /// `None` for an agent this build doesn't know.
+    fn kind(&self) -> Option<AgentType> {
+        serde_json::from_str(&self.agent_type).ok()
+    }
+}
+
+/// The agents the domain's `value` has settings of.
+pub(super) fn agents_of_settings(value: &Value) -> Vec<AgentType> {
+    decode_rows::<AgentSettingDto>(DOMAIN_AGENT_SETTINGS, value)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(AgentSettingDto::kind)
+        .collect()
 }
 
 fn collect_agent_settings(
@@ -678,40 +776,282 @@ fn collect_agent_settings(
             .all(conn)
             .await
             .map_err(db_err)?;
-        let providers = model_provider::Entity::find()
+        let uids: HashMap<i32, String> = model_provider::Entity::find()
             .all(conn)
             .await
-            .map_err(db_err)?;
+            .map_err(db_err)?
+            .into_iter()
+            .map(|provider| (provider.id, provider.uid))
+            .collect();
         let mut dtos = Vec::with_capacity(rows.len());
         for row in rows {
-            let provider = row.model_provider_id.and_then(|pid| {
-                providers
-                    .iter()
-                    .find(|p| p.id == pid)
-                    .map(|p| ProviderRefDto {
-                        name: p.name.clone(),
-                        protocol: row
-                            .model_provider_protocol
-                            .as_deref()
-                            .and_then(ProviderProtocol::parse),
-                        agent_type: String::new(),
-                    })
-            });
-            let model_provider_model = provider
-                .as_ref()
-                .and_then(|_| row.model_provider_model.clone());
-            dtos.push(AgentSettingDto {
+            let mut dto = AgentSettingDto {
                 agent_type: row.agent_type,
                 registry_id: row.registry_id,
                 enabled: row.enabled,
                 sort_order: row.sort_order,
                 env_json: row.env_json,
-                provider,
-                model_provider_model,
-            });
+                sources: Vec::new(),
+                policy: Some(policy_value(&SourcePolicy::read(
+                    row.source_policy_json.as_deref(),
+                ))?),
+                provider: None,
+                model_provider_model: None,
+            };
+            if let Some(kind) = dto.kind() {
+                dto.sources = agent_instance_service::list_rows(conn, Some(kind), false)
+                    .await
+                    .map_err(AppCommandError::db)?
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(order, source)| provider_source(source, order, &uids))
+                    .collect();
+            }
+            dtos.push(dto);
         }
         encode(dtos)
     })
+}
+
+fn policy_value(policy: &SourcePolicy) -> Result<Value, AppCommandError> {
+    serde_json::to_value(policy).map_err(|e| {
+        AppCommandError::task_execution_failed("Serialize source policy").with_detail(e.to_string())
+    })
+}
+
+/// Empty in the env of a Claude source, it asks for its provider's key to be
+/// sent as `x-api-key` instead of as a bearer token (`commands::acp`'s launch
+/// env).
+const CLAUDE_AUTH_TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
+
+/// The env of `source`; one that can't be read is none, as at launch.
+fn env_of(source: &agent_instance::Model) -> BTreeMap<String, String> {
+    source
+        .env_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default()
+}
+
+fn sends_x_api_key(source: &agent_instance::Model) -> bool {
+    AgentType::from_wire(&source.agent_type) == Some(AgentType::ClaudeCode)
+        && env_of(source)
+            .get(CLAUDE_AUTH_TOKEN)
+            .is_some_and(|value| value.trim().is_empty())
+}
+
+/// `source`, in place `order` of its agent's list, as a snapshot carries it;
+/// `None` for one that doesn't travel. `uids`: the providers', by local id.
+fn provider_source(
+    source: agent_instance::Model,
+    order: usize,
+    uids: &HashMap<i32, String>,
+) -> Option<ProviderSourceDto> {
+    if agent_instance_service::source_type_of(&source) != SourceType::Provider {
+        return None;
+    }
+    Some(ProviderSourceDto {
+        x_api_key: sends_x_api_key(&source),
+        provider: uids.get(&source.model_provider_id?)?.clone(),
+        id: source.id,
+        protocol: source
+            .model_provider_protocol
+            .as_deref()
+            .and_then(ProviderProtocol::parse),
+        model: source.model_provider_model,
+        name: source.name,
+        color: source.color,
+        enabled: source.enabled,
+        auto_use: source.auto_use,
+        fallback_model: source.fallback_model,
+        default_model: source.default_model,
+        order,
+    })
+}
+
+/// Where the folders of the sources are. The app and the server say it as they
+/// start; a test never does, and has none.
+pub(super) fn data_dir() -> PathBuf {
+    crate::personal_agent::host::data_dir_hint().unwrap_or_default()
+}
+
+/// Add `kind`'s sources of the snapshot, or change the ones on the same
+/// provider here, and put them in their places among what else is here. The
+/// ids they have here, by the snapshot's.
+async fn apply_sources(
+    tx: &DatabaseTransaction,
+    data_dir: &Path,
+    kind: AgentType,
+    sources: &[ProviderSourceDto],
+) -> Result<HashMap<String, AgentInstanceId>, AppCommandError> {
+    let mut landed = HashMap::new();
+    let mut places: Vec<(usize, AgentInstanceId)> = Vec::new();
+    for dto in sources {
+        // Its provider isn't in the snapshot, nor here: nothing to run on.
+        let Some(provider) = provider_by_uid(tx, &dto.provider).await? else {
+            continue;
+        };
+        let binding = ProviderBindingColumns {
+            provider_id: Some(provider.id),
+            protocol: dto.protocol.map(|protocol| protocol.to_string()),
+            model: dto.model.clone(),
+        };
+        let here = agent_instance_service::of_provider(tx, kind, provider.id)
+            .await
+            .map_err(AppCommandError::db)?;
+        let row = match here {
+            Some(row) => row,
+            None => {
+                let wish = dto.id.split_once('@').map_or("", |(_, slug)| slug);
+                let id = free_id(tx, data_dir, kind, wish)
+                    .await
+                    .map_err(AppCommandError::db)?;
+                let slug = id.slug().unwrap_or_default();
+                let new = NewInstance::provider(kind, slug, binding.clone());
+                agent_instance_service::create_in(tx, new)
+                    .await
+                    .map_err(AppCommandError::db)?
+            }
+        };
+        let id = agent_instance_service::id_of(&row).map_err(AppCommandError::db)?;
+        let resend = kind == AgentType::ClaudeCode && dto.x_api_key != sends_x_api_key(&row);
+        let env = resend.then(|| {
+            let mut env = env_of(&row);
+            if dto.x_api_key {
+                env.insert(CLAUDE_AUTH_TOKEN.to_owned(), String::new());
+            } else {
+                env.remove(CLAUDE_AUTH_TOKEN);
+            }
+            env
+        });
+        let patch = InstancePatch {
+            name: Some(dto.name.chars().take(MAX_INSTANCE_NAME_CHARS).collect()),
+            color: Some(dto.color.clone()),
+            enabled: Some(dto.enabled),
+            auto_use: Some(dto.auto_use),
+            env,
+            provider_binding: Some(binding),
+            default_model: Some(dto.default_model.clone()),
+            fallback_model: Some(dto.fallback_model.clone()),
+            ..Default::default()
+        };
+        agent_instance_service::update_in(tx, &id, patch)
+            .await
+            .map_err(AppCommandError::db)?;
+        landed.insert(dto.id.clone(), id.clone());
+        if !places.iter().any(|(_, placed)| *placed == id) {
+            places.push((dto.order, id));
+        }
+    }
+    if places.is_empty() {
+        return Ok(landed);
+    }
+    places.sort_by_key(|(order, _)| *order);
+    let mut ids: Vec<AgentInstanceId> = Vec::new();
+    for row in agent_instance_service::list_rows(tx, Some(kind), false)
+        .await
+        .map_err(AppCommandError::db)?
+    {
+        let id = agent_instance_service::id_of(&row).map_err(AppCommandError::db)?;
+        if !places.iter().any(|(_, placed)| *placed == id) {
+            ids.push(id);
+        }
+    }
+    for (order, id) in places {
+        ids.insert(order.min(ids.len()), id);
+    }
+    agent_instance_service::reorder_in(tx, kind, &ids)
+        .await
+        .map_err(AppCommandError::db)?;
+    Ok(landed)
+}
+
+/// Take the address of its model list from a Codex source of the snapshot whose
+/// provider came without a key: asked there, the key here would go to a host it
+/// isn't for. One where the provider is stays.
+pub(super) async fn drop_lists_elsewhere(
+    tx: &DatabaseTransaction,
+    domains: &BTreeMap<String, Value>,
+) -> Result<(), AppCommandError> {
+    let rows_of = |id: &str| domains.get(id).unwrap_or(&Value::Null);
+    let providers: Vec<ModelProviderDto> =
+        decode_rows(DOMAIN_MODEL_PROVIDERS, rows_of(DOMAIN_MODEL_PROVIDERS))?;
+    let agents: Vec<AgentSettingDto> =
+        decode_rows(DOMAIN_AGENT_SETTINGS, rows_of(DOMAIN_AGENT_SETTINGS))?;
+    let codex = AgentType::Codex;
+    for source in agents
+        .iter()
+        .filter(|agent| agent.kind() == Some(codex))
+        .flat_map(|agent| &agent.sources)
+    {
+        let with_key = providers
+            .iter()
+            .any(|dto| dto.uid == source.provider && !dto.api_key.trim().is_empty());
+        if with_key {
+            continue;
+        }
+        let Some(provider) = provider_by_uid(tx, &source.provider).await? else {
+            continue;
+        };
+        let Some(row) = agent_instance_service::of_provider(tx, codex, provider.id)
+            .await
+            .map_err(AppCommandError::db)?
+        else {
+            continue;
+        };
+        let settings = row.model_provider_model.as_deref();
+        let Some(url) = parse_model_config(settings).catalog.and_then(|list| list.url) else {
+            continue;
+        };
+        let own = model_provider::Model {
+            no_key: false,
+            ..provider
+        };
+        if key_for(&own, &url) == Some(own.api_key.trim()) {
+            continue;
+        }
+        let binding = ProviderBindingColumns {
+            provider_id: Some(own.id),
+            protocol: row.model_provider_protocol.clone(),
+            model: settings.and_then(without_list_url),
+        };
+        let patch = InstancePatch {
+            provider_binding: Some(binding),
+            ..Default::default()
+        };
+        let id = agent_instance_service::id_of(&row).map_err(AppCommandError::db)?;
+        agent_instance_service::update_in(tx, &id, patch)
+            .await
+            .map_err(AppCommandError::db)?;
+    }
+    Ok(())
+}
+
+/// `policy` as this computer can follow it. Background work fixed to a source
+/// that came along is fixed to it here. Any other source is only on the other
+/// computer, also when one here has the same id (a login to another account),
+/// and what this computer runs its background work on stays as it is.
+async fn policy_here(
+    tx: &DatabaseTransaction,
+    kind: AgentType,
+    policy: &Value,
+    landed: &HashMap<String, AgentInstanceId>,
+) -> Result<SourcePolicy, AppCommandError> {
+    let mut policy = SourcePolicy::read(Some(&policy.to_string()));
+    if let BackgroundRule::Fixed { instance } = &policy.background {
+        policy.background = match landed.get(&instance.to_string()) {
+            Some(id) => BackgroundRule::Fixed {
+                instance: id.clone(),
+            },
+            None => {
+                agent_instance_service::policy_of(tx, kind)
+                    .await
+                    .map_err(AppCommandError::db)?
+                    .background
+            }
+        };
+    }
+    Ok(policy)
 }
 
 fn apply_agent_settings<'a>(
@@ -720,59 +1060,19 @@ fn apply_agent_settings<'a>(
 ) -> BoxFuture<'a, Result<DomainApplied, AppCommandError>> {
     Box::pin(async move {
         let rows: Vec<AgentSettingDto> = decode_rows(DOMAIN_AGENT_SETTINGS, value)?;
+        let data_dir = data_dir();
         let now = Utc::now();
         let mut applied = 0usize;
         for dto in rows {
-            // Remap the provider reference to a LOCAL id. An unresolvable
-            // reference degrades to "no provider" rather than failing the
-            // whole apply: the setting itself is still worth carrying over.
-            let mut binding = agent_setting_service::ProviderBindingColumns::none();
-            if let Some(reference) = &dto.provider {
-                // A legacy reference talks the format its provider's agent did,
-                // with the model value that provider row carried.
-                let legacy_protocol = legacy::protocol(&reference.agent_type);
-                let protocol = reference.protocol.or(legacy_protocol);
-                let protocols: Vec<ProviderProtocol> = protocol.into_iter().collect();
-                let legacy_ref = reference.protocol.is_none() && legacy_protocol.is_some();
-                let mapped = if legacy_ref {
-                    legacy_provider_landed(tx, &reference.agent_type, &reference.name).await?
-                } else {
-                    None
-                };
-                let found = match mapped {
-                    Some(found) => Some(found),
-                    None => {
-                        let how = if legacy_ref {
-                            ProviderMatch::LegacyRef {
-                                agent_type: &reference.agent_type,
-                            }
-                        } else {
-                            ProviderMatch::Named
-                        };
-                        find_provider(
-                            tx,
-                            &reference.name,
-                            &protocols,
-                            &std::collections::HashSet::new(),
-                            how,
-                        )
-                        .await?
-                    }
-                };
-                if let Some(found) = found
-                {
-                    let model = if reference.protocol.is_none() && legacy_protocol.is_some() {
-                        found.model.clone()
-                    } else {
-                        dto.model_provider_model.clone()
-                    };
-                    binding = agent_setting_service::ProviderBindingColumns {
-                        provider_id: Some(found.id),
-                        protocol: protocol.map(|p| p.as_str().to_string()),
-                        model,
-                    };
+            let kind = dto.kind();
+            // Stored as the build that took the snapshot had it: the
+            // conversion that follows makes it a source.
+            let binding = match &dto.provider {
+                Some(reference) => {
+                    old_binding(tx, reference, dto.model_provider_model.as_deref()).await?
                 }
-            }
+                None => None,
+            };
 
             let existing = agent_setting::Entity::find()
                 .filter(agent_setting::Column::AgentType.eq(dto.agent_type.clone()))
@@ -789,9 +1089,11 @@ fn apply_agent_settings<'a>(
                     active.enabled = Set(dto.enabled);
                     active.sort_order = Set(dto.sort_order);
                     active.env_json = Set(dto.env_json);
-                    active.model_provider_id = Set(binding.provider_id);
-                    active.model_provider_protocol = Set(binding.protocol);
-                    active.model_provider_model = Set(binding.model);
+                    if let Some(binding) = binding {
+                        active.model_provider_id = Set(binding.provider_id);
+                        active.model_provider_protocol = Set(binding.protocol);
+                        active.model_provider_model = Set(binding.model);
+                    }
                     active.updated_at = Set(now);
                     active.update(tx).await.map_err(db_err)?;
                 }
@@ -801,6 +1103,7 @@ fn apply_agent_settings<'a>(
                     } else {
                         dto.registry_id
                     };
+                    let binding = binding.unwrap_or_default();
                     agent_setting::ActiveModel {
                         id: NotSet,
                         agent_type: Set(dto.agent_type),
@@ -816,10 +1119,20 @@ fn apply_agent_settings<'a>(
                         model_provider_model: Set(binding.model),
                         created_at: Set(now),
                         updated_at: Set(now),
+                        source_policy_json: Set(None),
                     }
                     .insert(tx)
                     .await
                     .map_err(db_err)?;
+                }
+            }
+            if let Some(kind) = kind {
+                let landed = apply_sources(tx, &data_dir, kind, &dto.sources).await?;
+                if let Some(policy) = &dto.policy {
+                    let policy = policy_here(tx, kind, policy, &landed).await?;
+                    agent_instance_service::set_policy(tx, kind, &policy)
+                        .await
+                        .map_err(AppCommandError::db)?;
                 }
             }
             applied += 1;
@@ -1038,6 +1351,7 @@ fn assistant_row(
         avatar: dto.avatar.clone(),
         agent_config: AssistantAgentConfig {
             agent_type,
+            agent_instance: None,
             agent_options: dto.agent_options.clone(),
             label_snapshot: dto.label_snapshot.clone(),
         },
@@ -1051,6 +1365,7 @@ fn assistant_row(
         persona: row.description,
         work: pa_service::AgentColumns {
             agent_type: row.agent_type,
+            agent_instance: None,
             agent_options_json: row.agent_options_json,
             label_snapshot_json: row.label_snapshot_json,
         },
@@ -1298,6 +1613,37 @@ pub struct TaskTemplateDto {
     pub config: String,
 }
 
+/// A template's `config` with its agent on the source `local` — the config it
+/// replaces here, if any — fixed that agent to, else by the rules: a template
+/// travels without its source, which exists on one computer only.
+fn template_on_local_account(config: String, local: Option<&str>) -> String {
+    let pick_of = |raw: &str| {
+        serde_json::from_str::<Value>(raw)
+            .ok()?
+            .get("agent_type")?
+            .as_str()
+            .map(str::to_owned)
+    };
+    let Some(pick) = pick_of(&config) else {
+        return config;
+    };
+    let kind = agent_pick_kind(&pick);
+    let here = local
+        .and_then(pick_of)
+        .filter(|local| agent_pick_kind(local) == kind)
+        .unwrap_or_else(|| kind.to_owned());
+    if here == pick {
+        return config;
+    }
+    match serde_json::from_str::<Value>(&config) {
+        Ok(mut value) => {
+            value["agent_type"] = Value::from(here);
+            value.to_string()
+        }
+        Err(_) => config,
+    }
+}
+
 fn collect_task_templates(
     conn: &DatabaseConnection,
 ) -> BoxFuture<'_, Result<Value, AppCommandError>> {
@@ -1312,7 +1658,7 @@ fn collect_task_templates(
                 .map(|m| TaskTemplateDto {
                     name: m.name,
                     title: m.title,
-                    config: m.config,
+                    config: template_on_local_account(m.config, None),
                 })
                 .collect::<Vec<_>>(),
         )
@@ -1336,9 +1682,10 @@ fn apply_task_templates<'a>(
                 .map_err(db_err)?;
             match existing {
                 Some(existing) => {
+                    let config = template_on_local_account(dto.config, Some(&existing.config));
                     let mut active = existing.into_active_model();
                     active.title = Set(dto.title);
-                    active.config = Set(dto.config);
+                    active.config = Set(config);
                     active.updated_at = Set(now);
                     active.update(tx).await.map_err(db_err)?;
                 }
@@ -1347,7 +1694,7 @@ fn apply_task_templates<'a>(
                         id: NotSet,
                         name: Set(dto.name),
                         title: Set(dto.title),
-                        config: Set(dto.config),
+                        config: Set(template_on_local_account(dto.config, None)),
                         created_at: Set(now),
                         updated_at: Set(now),
                     }
@@ -1375,7 +1722,13 @@ fn collect_preferences(conn: &DatabaseConnection) -> BoxFuture<'_, Result<Value,
             .map_err(db_err)?;
         let mut map = Map::new();
         for row in rows {
-            map.insert(row.key, Value::String(row.value));
+            // Sources exist on this computer only (as the assistants' do).
+            let value = if row.key == KEY_DELEGATION_AGENT_DEFAULTS {
+                agent_defaults_without_accounts(&row.value)
+            } else {
+                row.value
+            };
+            map.insert(row.key, Value::String(value));
         }
         Ok(Value::Object(map))
     })
@@ -1402,7 +1755,15 @@ fn apply_preferences<'a>(
             let Some(text) = entry.as_str() else {
                 continue;
             };
-            app_metadata_service::upsert_value(tx, key, text)
+            let text = if key == KEY_DELEGATION_AGENT_DEFAULTS {
+                let local = app_metadata_service::get_value_conn(tx, key)
+                    .await
+                    .map_err(AppCommandError::db)?;
+                agent_defaults_on_local_accounts(text, local.as_deref())
+            } else {
+                text.to_owned()
+            };
+            app_metadata_service::upsert_value(tx, key, &text)
                 .await
                 .map_err(AppCommandError::db)?;
             applied += 1;
@@ -1424,7 +1785,127 @@ mod tests {
         }
     }
 
-    /// `agentSettings` resolves its provider reference against rows the
+    /// A folder the database doesn't know (an older one was restored) holds a
+    /// source's login and history: what an import brings gets another id.
+    #[tokio::test]
+    async fn an_imported_source_does_not_take_over_a_folder_that_is_there() {
+        use sea_orm::TransactionTrait;
+
+        let kind = AgentType::ClaudeCode;
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let gw = model_provider_service::create_single(
+            &db.conn,
+            "GW",
+            ProviderProtocol::AnthropicMessages,
+            "https://gw/a",
+            "sk",
+        )
+        .await;
+        let data = tempfile::tempdir().unwrap();
+        let there: AgentInstanceId = "claude_code@gw".parse().unwrap();
+        let left = crate::agents::resolver::managed_home_dir(data.path(), &there);
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join(".credentials.json"), "{}").unwrap();
+
+        let dto: ProviderSourceDto =
+            serde_json::from_value(serde_json::json!({ "id": there, "provider": gw.uid })).unwrap();
+        for round in 0..2 {
+            let tx = db.conn.begin().await.unwrap();
+            let landed = apply_sources(&tx, data.path(), kind, std::slice::from_ref(&dto))
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(landed["claude_code@gw"].to_string(), "claude_code@gw-2", "round {round}");
+        }
+    }
+
+    /// Templates and delegation defaults travel without their accounts, and
+    /// one applied here stays on the account picked here for the same agent.
+    #[tokio::test]
+    async fn no_account_travels_with_templates_or_delegation_defaults() {
+        use sea_orm::TransactionTrait;
+
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let template = |name: &str, agent: &str| crate::models::WorkTaskTemplateDraft {
+            name: name.to_string(),
+            title: "t".to_string(),
+            config: serde_json::json!({ "display_text": "do it", "agent_type": agent }),
+        };
+        let save = |draft: crate::models::WorkTaskTemplateDraft| {
+            let conn = db.conn.clone();
+            async move {
+                crate::db::service::work_task_service::template_save(&conn, &draft)
+                    .await
+                    .expect("saved")
+            }
+        };
+        save(template("Release", "codex@work")).await;
+        let defaults = r#"{"codex":{"agent_instance":"codex@work","mode_id":"auto"}}"#;
+        app_metadata_service::upsert_value(&db.conn, KEY_DELEGATION_AGENT_DEFAULTS, defaults)
+            .await
+            .expect("saved");
+
+        let templates = collect_task_templates(&db.conn).await.expect("collect");
+        let preferences = collect_preferences(&db.conn).await.expect("collect");
+        for collected in [&templates, &preferences] {
+            assert!(!collected.to_string().contains("codex@work"), "{collected}");
+        }
+
+        let agent_of = |name: &'static str| {
+            let conn = db.conn.clone();
+            async move {
+                crate::db::service::work_task_service::template_list(&conn)
+                    .await
+                    .expect("templates")
+                    .into_iter()
+                    .find(|t| t.name == name)
+                    .map(|t| t.config["agent_type"].clone())
+            }
+        };
+        let mut incoming = templates.clone();
+        incoming
+            .as_array_mut()
+            .expect("a list")
+            .push(serde_json::json!({
+                "name": "Audit",
+                "title": "t",
+                "config": r#"{"agent_type":"codex@theirs"}"#,
+            }));
+        let tx = db.conn.begin().await.expect("begin");
+        apply_task_templates(&tx, &incoming).await.expect("apply");
+        apply_preferences(&tx, &preferences).await.expect("apply");
+        tx.commit().await.expect("commit");
+
+        assert_eq!(agent_of("Release").await, Some(Value::from("codex@work")));
+        assert_eq!(agent_of("Audit").await, Some(Value::from("codex")));
+        let stored = app_metadata_service::get_value(&db.conn, KEY_DELEGATION_AGENT_DEFAULTS)
+            .await
+            .expect("read")
+            .expect("still there");
+        assert!(stored.contains("codex@work"), "{stored}");
+    }
+
+    /// What Codex would refuse at its next launch is refused before anything is
+    /// written, in a snapshot's sources as in an older one's binding.
+    #[test]
+    fn a_model_config_codex_cannot_use_refuses_the_file() {
+        let model = r#"{"customs":[{"slug":"x"}]}"#;
+        let with = |agent: &str, field: &str, value: Value| {
+            let mut row = serde_json::json!({
+                "agentType": format!("\"{agent}\""),
+                "enabled": true,
+            });
+            row[field] = value;
+            validate_agent_settings(&serde_json::json!([row]))
+        };
+        let source =
+            serde_json::json!([{ "id": "codex@gw", "provider": "u-1", "model": model }]);
+        assert!(with("codex", "sources", source.clone()).is_err());
+        assert!(with("codex", "modelProviderModel", Value::from(model)).is_err());
+        assert!(with("gemini", "sources", source).is_ok());
+    }
+
+    /// `agentSettings` resolves the provider of a source against rows the
     /// `modelProviders` applier has already written.
     #[test]
     fn providers_are_applied_before_agent_settings() {
@@ -1615,6 +2096,7 @@ mod tests {
     fn columns(agent_type: &str) -> pa_service::AgentColumns {
         pa_service::AgentColumns {
             agent_type: agent_type.to_string(),
+            agent_instance: None,
             agent_options_json: "{}".to_string(),
             label_snapshot_json: format!(r#"{{"agent":"{agent_type}","mode":null,"options":[]}}"#),
         }
@@ -1756,6 +2238,51 @@ mod tests {
         assert_eq!(made.agent_options, primary.agent_options);
         assert_eq!(made.label_snapshot, primary.label_snapshot);
         assert_eq!(made.work_agent_type, "codex", "its work is the package's");
+    }
+
+    /// A package carries no account: exported and imported back, a worker
+    /// still on the agent keeps the account its work runs on here; one the
+    /// package moves to another agent is on that agent's default.
+    #[tokio::test]
+    async fn an_export_imported_back_keeps_the_works_account_on_the_same_agent() {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
+        let mine = pa_service::create_worker(
+            &db.conn,
+            pa_service::NewWorker::made(
+                "Reviewer".to_string(),
+                "{}".to_string(),
+                columns("claude_code"),
+                pa_service::AgentColumns {
+                    agent_instance: Some("codex@work".to_string()),
+                    ..columns("codex")
+                },
+                "{}".to_string(),
+            ),
+        )
+        .await
+        .expect("worker");
+
+        let collected = collect_assistants_in(&db.conn, None).await.expect("collect");
+        let rows = collected.as_array().expect("a list");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["agentType"], "codex");
+        assert!(
+            !collected.to_string().contains("codex@work"),
+            "no account travels: {collected}"
+        );
+        apply_assistants_committed(&db, &collected).await;
+        let back = &workers_in(&db).await[0];
+        assert_eq!(back.id, mine.id, "matched by its own uid");
+        assert_eq!(back.work_agent_type, "codex");
+        assert_eq!(back.work_agent_instance.as_deref(), Some("codex@work"));
+
+        let mut moved = collected.clone();
+        moved[0]["agentType"] = Value::from("claude_code");
+        apply_assistants_committed(&db, &moved).await;
+        let moved = &workers_in(&db).await[0];
+        assert_eq!(moved.id, mine.id);
+        assert_eq!(moved.work_agent_type, "claude_code");
+        assert_eq!(moved.work_agent_instance, None, "the other agent's default");
     }
 
     /// The primary is not one a package carries, nor one it writes.

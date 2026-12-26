@@ -12,14 +12,7 @@
  * the chip alone on it.
  */
 
-import {
-  memo,
-  useCallback,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react"
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { Activity, Bot } from "lucide-react"
 
@@ -30,6 +23,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import { Button } from "@/components/ui/button"
 import {
   DelegationIdentityAvatar,
   DelegationIdentityName,
@@ -38,7 +32,8 @@ import { StatusBadge } from "@/components/message/delegation-status-badge"
 import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { useAgentCallModel } from "@/components/message/use-agent-call-model"
 import { useCollabAgentCall } from "@/components/message/use-collab-agent-call"
-import { useOptionalConnectionStore } from "@/contexts/acp-connections-context"
+import { selectOpenRequests } from "@/stores/conversation-runtime/selectors"
+import { useConversationRuntimeStore } from "@/stores/conversation-runtime/store"
 import type { DelegationBinding } from "@/contexts/delegation-context"
 import {
   useDelegationCardModel,
@@ -46,7 +41,6 @@ import {
 } from "@/hooks/use-delegation-card-model"
 import { toolStepKind } from "@/lib/activity/describe-tool-call"
 import type { AdaptedToolCallPart } from "@/lib/adapters/ai-elements-adapter"
-import { blockingPrompts } from "@/lib/blocking-prompts"
 import { formatElapsedLabel } from "@/lib/format-elapsed"
 import type {
   LiveDelegationRun,
@@ -169,10 +163,29 @@ export function LiveRunsGroups({
   const tTasks = useTranslations("Folder.chat.asyncTasks")
   const tSub = useTranslations("Folder.chat.subAgentOverlay")
   const t = useTranslations("Folder.chat.liveRuns")
+  const stoppable = runs.tasks.filter((task) => task.can_stop)
+  const toStop = stoppable.filter((task) => !stopping.has(task.task_id))
   return (
     <>
       {runs.tasks.length > 0 && (
-        <RunGroup title={tTasks("title")} count={runs.tasks.length}>
+        <RunGroup
+          title={tTasks("title")}
+          count={runs.tasks.length}
+          action={
+            onStop && stoppable.length > 1 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={toStop.length === 0}
+                className="ms-auto me-3 px-2 text-muted-foreground hover:text-destructive"
+                onClick={() => toStop.forEach((task) => onStop(task.task_id))}
+              >
+                {t("stopAll")}
+              </Button>
+            ) : null
+          }
+        >
           {runs.tasks.map((task) => (
             <AsyncTaskRow
               key={task.task_id}
@@ -209,18 +222,24 @@ export function LiveRunsGroups({
 function RunGroup({
   title,
   count,
+  action,
   children,
 }: {
   title: string
   count: number
+  /** What can be done to the whole group, at the end of its heading. */
+  action?: ReactNode
   children: ReactNode
 }) {
   return (
     <section className="py-0.5">
-      <h3 className="flex items-center gap-1.5 px-3 pt-1.5 pb-0.5 text-2xs font-medium text-muted-foreground">
-        <span className="min-w-0 truncate">{title}</span>
-        <span className="tabular-nums">{count}</span>
-      </h3>
+      <div className="flex items-center">
+        <h3 className="flex min-w-0 items-center gap-1.5 px-3 pt-1.5 pb-0.5 text-2xs font-medium text-muted-foreground">
+          <span className="min-w-0 truncate">{title}</span>
+          <span className="tabular-nums">{count}</span>
+        </h3>
+        {action}
+      </div>
       {children}
     </section>
   )
@@ -283,7 +302,7 @@ function SubAgentCardRunRow({
       title={model.title}
       background={run.background}
       startedAt={run.startedAt}
-      meta={model.grokProgressLine}
+      meta={model.progressLine}
       onOpen={onOpen}
     />
   )
@@ -467,26 +486,16 @@ function UnboundDelegationRunRow() {
 function useDelegationsAwaitingUser(
   delegations: readonly LiveDelegationRun<DelegationBinding>[]
 ): boolean {
-  const store = useOptionalConnectionStore()
-  const key = delegations.map((run) => run.childConnectionId).join("\n")
-  const ids = useMemo(() => (key ? key.split("\n") : []), [key])
-  const subscribe = useCallback(
-    (cb: () => void) => {
-      if (!store) return () => {}
-      const offs = ids.map((id) => store.subscribeKey(id, cb))
-      return () => {
-        for (const off of offs) off()
-      }
-    },
-    [store, ids]
+  // A delegation's requests are open in its child conversation; one whose
+  // card's binding hasn't named that conversation yet asks nothing here.
+  const key = delegations
+    .map((run) => run.binding?.childConversationId)
+    .filter((id): id is number => id != null)
+    .join("\n")
+  const ids = useMemo(() => (key ? key.split("\n").map(Number) : []), [key])
+  return useConversationRuntimeStore((state) =>
+    ids.some((id) => selectOpenRequests(state, id).length > 0)
   )
-  const getSnapshot = useCallback(
-    () =>
-      store != null &&
-      ids.some((id) => blockingPrompts(store.getConnection(id)) != null),
-    [store, ids]
-  )
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 /** "3m 5s" since `startedAt`, driven by the shared 1s clock (paused while hidden). */

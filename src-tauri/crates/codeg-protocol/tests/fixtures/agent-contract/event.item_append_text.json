@@ -1,0 +1,9 @@
+{
+  "seq": 2,
+  "connection_id": "conn-1",
+  "type": "item.append_text",
+  "item_id": "seg0:msg:1",
+  "channel": "text",
+  "from": 27,
+  "text": " now."
+}

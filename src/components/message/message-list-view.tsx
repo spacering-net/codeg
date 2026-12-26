@@ -12,18 +12,22 @@ import {
   type ReactNode,
 } from "react"
 import {
-  isLiveTurnId,
   useConversationRuntimeActions,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
+import {
+  getRuntimeSession,
+  selectHasOlder,
+} from "@/stores/conversation-runtime/selectors"
+import { accountLeftWith } from "@/stores/conversation-runtime/transcript"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
 import { useOptionalAuxPanelContext } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
 import { useMessageTextareaKeys } from "@/hooks/use-message-textarea-keys"
+import { useReplyStats } from "@/hooks/use-reply-stats"
 import { useVisibleRuntimeSession } from "@/hooks/use-visible-runtime-session"
 import { useWebLinkDown } from "@/hooks/use-web-link"
 import { useDocumentVisible } from "@/lib/document-visibility"
-import { isWindowedDetail } from "@/lib/turn-window"
 import { CompletedTurnContent } from "./completed-turn-content"
 import { ContextCompactionCard } from "./context-compaction-card"
 import { CollapsibleUserMessage } from "./collapsible-user-message"
@@ -35,17 +39,21 @@ import {
   isContextCompactionMeta,
 } from "@/lib/context-compaction"
 import {
-  createMessageTurnAdapter,
+  createTimelineAdapter,
   mergeRunParts,
+  type AdaptContext,
   type AdaptedContentPart,
   type AdaptedMessage,
   type AdaptedToolCallPart,
   type MergedRunParts,
-  type MessageTurnAdapter,
+  type TimelineAdapter,
   type ToolCallState,
   type UserImageDisplay,
   type UserResourceDisplay,
 } from "@/lib/adapters/ai-elements-adapter"
+import { legacyTurnOfMessage } from "@/lib/adapters/timeline-turns"
+import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
+import type { ItemId, TurnId } from "@/lib/agent-contract"
 import { TurnStats } from "./turn-stats"
 import { LiveTurnStats } from "./live-turn-stats"
 import { LiveRunsChip, type LiveRunsList } from "./live-runs-chip"
@@ -65,11 +73,9 @@ import {
 } from "./message-checks"
 import { UserResourceLinks } from "./user-resource-links"
 import { UserImageAttachments } from "./user-image-attachments"
-import {
-  AgentPlanOverlay,
-  getLatestPlanEntries,
-} from "@/components/chat/agent-plan-overlay"
+import { AgentPlanOverlay } from "@/components/chat/agent-plan-overlay"
 import { SubAgentOverlay } from "@/components/chat/sub-agent-overlay"
+import { CutOffTurn } from "@/components/chat/cut-off-turn"
 import { SessionViewerHost } from "@/components/message/session-viewer-host"
 import {
   ExtensionSurfaceVisibleProvider,
@@ -124,12 +130,13 @@ import type {
   BackgroundOutstandingTask,
   ConnectionStatus,
   MessageTurn,
-  PlanEntryInfo,
 } from "@/lib/types"
 import {
   collectLiveRuns,
   runningSubAgentCalls,
   subAgentCallsById,
+  transcriptBackgroundTasks,
+  withTranscriptCalls,
 } from "@/lib/live-runs"
 import {
   useOptionalDelegation,
@@ -266,8 +273,12 @@ interface MessageListViewProps {
    * "No turn in flight" is deliberately NOT part of this gate: that condition
    * is transient and comes back, so the view renders it as a disabled button
    * (see `forkBusy`) rather than making every reply's footer flicker.
+   *
+   * Called with the reply's transcript turn, or `null` for a reply that
+   * belongs to no turn — offered only at the thread's tail, where a fork at
+   * the tail is the fork the user pointed at (`isForkPointUnnamed`).
    */
-  onForkFromTurn?: (turnId: string) => void
+  onForkFromTurn?: (turnId: TurnId | null) => void
   /**
    * Edit one of the user's sent messages and send it again in its place
    * ("edit and resend": the session is cut back to just before it, see
@@ -287,6 +298,18 @@ interface MessageListViewProps {
    * referentially stable while its contents are unchanged.
    */
   liveRuns?: LiveRunsSource | null
+  /**
+   * The conversation is stopped by what it runs on, which a card over the
+   * composer tells: its turn, open until that is settled, isn't shown as
+   * working.
+   */
+  stopped?: boolean
+  /**
+   * Offer, under the last turn, to go on with one that Codeg's closing cut
+   * off (`useContinueCutOff`, which says when). Left unset where the person
+   * doesn't drive the conversation.
+   */
+  onContinueCutOff?: (() => void) | null
 }
 
 /** What `MessageListView` lists under its "N running" chip. */
@@ -319,6 +342,12 @@ export interface ResolvedMessageGroup {
    * post-turn metadata patch may sit on any sub-turn, not just the last.
    */
   completed_at?: string | null
+  /** The group's tool calls whose payload the snapshot left out, loaded once
+   *  the group is drawn (`expandItem`). */
+  trimmedItemIds?: ItemId[]
+  /** A user message's dispatch id (`AdaptedMessage.opId`), which its
+   *  extension marks are kept by; `id` stays the item, for a rewind. */
+  opId?: string
 }
 
 export type ThreadRenderItem =
@@ -386,6 +415,14 @@ export type ThreadRenderItem =
       key: string
       kind: "extension-timeline"
       conversationId: number
+    }
+  | {
+      // The offer to go on with a last turn that Codeg's closing cut off.
+      // Like the extensions' block it is appended after the thread's flags
+      // are computed: never a turn, never the tail.
+      key: string
+      kind: "cut-off-turn"
+      onContinue: () => void
     }
 
 /**
@@ -472,15 +509,13 @@ export function advanceReplyFold(
     }
   }
   if (running && !prev.running) {
-    // Same reply resuming rather than a new one. The runtime completes a live
-    // reply prematurely and then re-bridges the SAME `liveMessage` while it is
-    // still streaming (see "drops the promoted snapshot when the same
-    // liveMessage is still streaming" in `conversation-runtime-context.test`),
-    // which reaches here as running true → false → true for ONE reply. Treating
+    // Same reply resuming rather than a new one. A running reply can read as
+    // settled for a moment and then as running again — the SAME turn, which
+    // reaches here as running true → false → true for ONE reply. Treating
     // that as a new round would fold history the reader had opened and re-open
-    // a reply they had folded by hand. A genuinely new reply carries a
-    // different live-message id — see `ReplyFoldInput.runId` for why this must
-    // be the live message rather than the render item.
+    // a reply they had folded by hand. A genuinely new reply is a different
+    // running turn — see `ReplyFoldInput.runId` for why this must be the turn
+    // rather than the render item.
     if (runId !== null && runId === prev.runId) {
       return { ...prev, running: true }
     }
@@ -550,8 +585,8 @@ const EMPTY_DELEGATIONS: DelegationCardSource[] = []
 // when a conversation has no user messages.
 const EMPTY_NAV_ENTRIES: MessageNavEntry[] = []
 
-// Stable empty reference for "the live reply has no plan".
-const EMPTY_PLAN_ENTRIES: PlanEntryInfo[] = []
+// Stable empty reference for "no message is streaming".
+const EMPTY_ADAPTED: AdaptedMessage[] = []
 
 // Stable empty references for the running list's inputs.
 const EMPTY_ASYNC_TASKS: readonly AsyncTaskRecord[] = []
@@ -559,6 +594,32 @@ const EMPTY_BACKGROUND_TASKS: readonly BackgroundOutstandingTask[] = []
 const EMPTY_IDS: readonly string[] = []
 const EMPTY_BINDINGS: readonly DelegationBinding[] = []
 const EMPTY_AGENT_CALLS: readonly AdaptedToolCallPart[] = []
+
+type ThreadPhase = "persisted" | "optimistic" | "streaming"
+
+/**
+ * Where a message of a turn stands: the running turn's replies stream; a user
+ * message the agent has not taken yet (`pending`) is on its way; the rest is
+ * settled. Exported for tests.
+ */
+export function messagePhase(
+  view: TimelineTurnView,
+  message: AdaptedMessage
+): ThreadPhase {
+  if (message.role === "user") {
+    const item = view.items.find((it) => it.id === message.id)
+    return item?.status === "pending" ? "optimistic" : "persisted"
+  }
+  return view.live ? "streaming" : "persisted"
+}
+
+/** The running turn's key, which names the reply the fold follows. */
+function liveRunId(timeline: readonly TimelineTurnView[]): string | null {
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    if (timeline[i]!.live) return timeline[i]!.key
+  }
+  return null
+}
 
 // A single turn's `sourceTurns` is just `[turn]`. Cache the wrapper per turn
 // object so an unchanged historical turn keeps a stable `sourceTurns` reference
@@ -893,6 +954,22 @@ export function isTurnErrorGroup(group: ResolvedMessageGroup): boolean {
   )
 }
 
+/** A `system` group of transcript lines — a failed turn, a notice, a move to
+ *  another instance, the agent told to go on there — drawn in place, not boxed
+ *  as a system message. */
+export function isTranscriptLineGroup(group: ResolvedMessageGroup): boolean {
+  return (
+    group.parts.length > 0 &&
+    group.parts.every(
+      (part) =>
+        part.type === "turn-error" ||
+        part.type === "notice" ||
+        part.type === "segment-boundary" ||
+        part.type === "continuation"
+    )
+  )
+}
+
 type CompactionOnlyPart = {
   meta: Record<string, unknown> | null
   summary: string | null
@@ -907,11 +984,11 @@ const compactionOnlyByGroup = new WeakMap<
 
 /**
  * When a resolved group's ONLY meaningful content is a single context-compaction
- * tool-call part, return that part's `_meta`, retained summary and call id (so
+ * tool-call part, return that part's meta, retained summary and call id (so
  * the caller can hoist it to a standalone `"compaction"` divider item);
  * otherwise `null`. Empty text parts are ignored so a bare compaction turn
  * still qualifies. Scoped to assistant groups with no user resources/images. A
- * compaction part always carries a truthy `_meta` (`contextCompaction` as the
+ * compaction part always carries a truthy meta (`contextCompaction` as the
  * boolean marker or the 1.3.0+ versioned object), so a non-null return is
  * unambiguous.
  */
@@ -1055,6 +1132,15 @@ export function dedupeCompactionItems(
   return dropped ? kept : items
 }
 
+/** The trimmed tool calls of a merged run's members, in order; absent when
+ *  none is. */
+function mergedTrimmedIds(
+  buffer: readonly AssistantTurnItem[]
+): ItemId[] | undefined {
+  const ids = buffer.flatMap((it) => it.group.trimmedItemIds ?? [])
+  return ids.length > 0 ? ids : undefined
+}
+
 /**
  * Collapse runs of consecutive assistant turn render items into a single
  * synthetic turn, so a reply the agent split across turns (one per tool round
@@ -1160,9 +1246,10 @@ export function mergeConsecutiveAssistantTurns(
         if (typeof it.group.duration_ms === "number") {
           mergedDuration = (mergedDuration ?? 0) + it.group.duration_ms
         }
-        if (it.group.model && !seenModels.has(it.group.model)) {
-          seenModels.add(it.group.model)
-          mergedModels.push(it.group.model)
+        for (const model of it.group.models ?? [it.group.model]) {
+          if (!model || seenModels.has(model)) continue
+          seenModels.add(model)
+          mergedModels.push(model)
         }
       }
 
@@ -1186,6 +1273,7 @@ export function mergeConsecutiveAssistantTurns(
           model: mergedModels[0] ?? last.group.model,
           models: mergedModels.length > 1 ? mergedModels : undefined,
           completed_at: mergedCompletedAt,
+          trimmedItemIds: mergedTrimmedIds(buffer),
         },
       }
       result.push(merged)
@@ -1322,12 +1410,12 @@ export function markThreadTail(items: ThreadRenderItem[]): void {
 }
 
 /**
- * Whether a user message can be edited and resent in place. The agent names a
- * rewind point by the message's own record, which the parser puts on the turn
- * as `agent_message_id`; a message this session sent gets it from the
- * post-turn reparse (`computeTurnMetadataPatches`), so its edit appears once
- * the transcript has caught up with it. The first message has nothing before
- * it to rewind to — both adapters refuse it. Exported for tests.
+ * Whether a user message can be edited and resent in place. The rewind names
+ * the message by its transcript item (`PromptRewindTarget.itemId`, the turn's
+ * `id` here), which the backend maps to the agent's own rewind point; a
+ * message is that item once the transcript has recorded it under a turn
+ * (`source_turn_id`) — a message still on its way is not one yet. The first
+ * message has nothing before it to rewind to. Exported for tests.
  */
 export function isEditableUserTurn(
   turn: MessageTurn | null | undefined,
@@ -1335,7 +1423,7 @@ export function isEditableUserTurn(
 ): boolean {
   if (!turn || turn.role !== "user") return false
   if (turn.id === firstUserTurnId) return false
-  return !!turn.agent_message_id
+  return turn.source_turn_id != null
 }
 
 const UserMessageEditButton = memo(function UserMessageEditButton({
@@ -1436,27 +1524,19 @@ function UserMessageEditor({
  * Whether forking at this reply would land somewhere other than where the user
  * pointed — so the affordance greys out until it wouldn't.
  *
- * A turn this session streamed carries a `live-…` id until the post-turn
- * reparse backfills the parser's name (`source_turn_id`). The backend cannot
- * resolve such an id and deliberately degrades to a TAIL fork rather than
- * refusing the click. That is exactly right at the END of the thread — the tail
- * IS the fork point — and a silent lie anywhere before it.
- *
- * Anywhere before it is reachable: a reply the user steered mid-turn promotes
- * as assistant / user message / assistant, so its first half is a settled
- * group carrying a fork button while the backfill is a second and a half away.
- * The exception is therefore the thread TAIL, not the newest assistant reply:
- * steer at the very end of a turn and the promotion is assistant + user message
- * with nothing after it, which leaves the newest reply one message short of the
- * tail until the transcript holds that message, which is what names the reply
- * (see `computeTurnMetadataPatches`). Exported for tests.
+ * A fork names the reply by the logical turn it belongs to
+ * (`source_turn_id`, the transcript's `turn_id`). Items written before the
+ * first turn started belong to none, and the backend degrades such a fork to a
+ * TAIL fork rather than refusing the click. That is exactly right at the END
+ * of the thread — the tail IS the fork point — and a silent lie anywhere
+ * before it. Exported for tests.
  */
 export function isForkPointUnnamed(
   forkPoint: MessageTurn | null,
   isThreadTail: boolean
 ): boolean {
   if (forkPoint === null || isThreadTail) return false
-  return forkPoint.source_turn_id == null && isLiveTurnId(forkPoint.id)
+  return forkPoint.source_turn_id == null
 }
 
 const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
@@ -1478,6 +1558,7 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   onEditUserTurn,
   editable = false,
   editDisabled = false,
+  onExpandItems,
 }: {
   group: ResolvedMessageGroup
   dimmed?: boolean
@@ -1489,7 +1570,7 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   roundOpen?: boolean
   onRoundOpenChange?: (open: boolean) => void
   foldEpoch?: number
-  onForkFromTurn?: (turnId: string) => void
+  onForkFromTurn?: (turnId: TurnId | null) => void
   forkDisabled?: boolean
   /** Whether nothing follows this group in the thread — the one position where
    *  a turn the backend cannot name still forks where the user pointed. */
@@ -1505,6 +1586,8 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   editable?: boolean
   /** A turn is in flight: the edit button greys out. */
   editDisabled?: boolean
+  /** Load the full payload of tool calls the snapshot trimmed. */
+  onExpandItems?: (itemIds: readonly ItemId[]) => void
 }) {
   // A message the user has just sent rises into the thread. Decided once, as
   // it mounts on its way (`dimmed`): the virtual list bringing a stored one
@@ -1512,10 +1595,19 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   const [risesIn] = useState(dimmed && group.role === "user")
   const [editing, setEditing] = useState(false)
   const checks = useMessageChecks()
+  // A trimmed call loads its payload once its group is drawn: the virtual list
+  // mounts only what is near the viewport, so a long history loads on demand.
+  const trimmedItemIds = group.trimmedItemIds
+  useEffect(() => {
+    if (trimmedItemIds && trimmedItemIds.length > 0) {
+      onExpandItems?.(trimmedItemIds)
+    }
+  }, [trimmedItemIds, onExpandItems])
   if (group.role === "system") {
     // A failed turn's line is the agent's account of the failure, not a
-    // message the system sent: it closes the round in place, unboxed.
-    if (isTurnErrorGroup(group)) {
+    // message the system sent: it closes the round in place, unboxed. So do
+    // a notice and a move's divider.
+    if (isTranscriptLineGroup(group)) {
       return <ContentPartsRenderer parts={group.parts} role="system" />
     }
     return <CollapsibleSystemMessage parts={group.parts} />
@@ -1625,15 +1717,12 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
             // Gated on a settled turn — forking mid-stream would name a message
             // the agent is still writing.
             //
-            // `source_turn_id` first: a turn produced in THIS session is named
-            // `live-…`, which the backend cannot resolve against its own parse
-            // — sending it forked at the tail and produced a copy of the parent.
-            // The post-turn reparse backfills the parser's name; `id` is the
-            // right answer only for turns that came from the parser already,
-            // and for the newest reply, where the tail IS the fork point.
+            // The reply's transcript turn; items that belong to no turn fork
+            // at the tail — right for the newest reply only
+            // (`isForkPointUnnamed`).
             onForkFromTurn && isResponseComplete && forkPoint
               ? () => {
-                  onForkFromTurn(forkPoint.source_turn_id ?? forkPoint.id)
+                  onForkFromTurn(forkPoint.source_turn_id ?? null)
                 }
               : undefined
           }
@@ -1690,23 +1779,23 @@ const PendingReply = memo(function PendingReply() {
  * turn starts from its own.
  */
 function LiveActivityBar({
-  message,
+  turn,
   runs,
   onStopAsyncTask,
   agentName,
   paused,
 }: {
   /** The running turn, `null` when none runs. */
-  message: ComponentProps<typeof LiveTurnStats>["message"]
+  turn: TimelineTurnView | null
   runs: LiveRunsList
   onStopAsyncTask?: (taskId: string) => Promise<boolean>
   agentName?: string
   paused?: boolean
 }) {
-  if (!message && runs.count === 0) return <div className="h-8" />
+  if (!turn && runs.count === 0) return <div className="h-8" />
   return (
     <LiveTurnStats
-      message={message}
+      turn={turn}
       paused={paused}
       trailing={
         runs.count > 0 ? (
@@ -1775,6 +1864,8 @@ export function MessageListView({
   onForkFromTurn,
   onEditUserTurn,
   liveRuns = null,
+  stopped = false,
+  onContinueCutOff = null,
 }: MessageListViewProps) {
   const t = useTranslations("Folder.chat.messageList")
   const sharedT = useTranslations("Folder.chat.shared")
@@ -1784,13 +1875,28 @@ export function MessageListView({
   const dbConversationId = useConversationRuntimeStore(
     (s) => s.byConversationId.get(conversationId)?.dbConversationId ?? null
   )
+  // Read as it is asked for: no part draws it.
+  const accountOf = useCallback(
+    (itemId: ItemId) => {
+      const shown = getRuntimeSession(conversationId)
+      const transcript = shown?.transcript
+      return (
+        (transcript ? accountLeftWith(transcript, itemId) : null) ??
+        transcript?.session.instance ??
+        shown?.detail?.summary.agent_instance ??
+        null
+      )
+    },
+    [conversationId]
+  )
   const turnAgent = useMemo(
     () => ({
       agentType,
       conversationId:
         dbConversationId ?? (conversationId > 0 ? conversationId : null),
+      accountOf,
     }),
-    [agentType, conversationId, dbConversationId]
+    [agentType, conversationId, dbConversationId, accountOf]
   )
   // Resolved once for the whole thread rather than per reply: the labels are a
   // property of the agent, not of any one turn.
@@ -1819,7 +1925,7 @@ export function MessageListView({
   const runtimeLive =
     surfaceVisible || (documentVisible && isVisible && sessionDetailsShowing)
 
-  const { session, timelineTurns } = useVisibleRuntimeSession(
+  const { session, timeline } = useVisibleRuntimeSession(
     conversationId,
     runtimeLive
   )
@@ -1841,11 +1947,14 @@ export function MessageListView({
       cancelAnimationFrame(inner)
     }
   }, [runtimeLive, snapOnReveal])
-  const liveMessage = session?.liveMessage ?? null
+  // The session's running turn, while one runs.
+  const liveView = useMemo(() => {
+    for (let i = timeline.length - 1; i >= 0; i -= 1) {
+      if (timeline[i].live) return timeline[i]
+    }
+    return null
+  }, [timeline])
 
-  // Reverse infinite scroll: older history exists above the loaded window
-  // (windowed detail with a non-zero offset). Legacy full responses never
-  // report an offset, so the loader row and near-top trigger stay off.
   const detail = session?.detail ?? null
   const imageFolderId = detail?.summary.folder_id
   const storedImageRoot = useAppWorkspaceStore(
@@ -1863,33 +1972,39 @@ export function MessageListView({
     availableCommands,
     resolvedImageRoot
   )
-  const hasOlderTurns = isWindowedDetail(detail) && detail.turns_offset > 0
+  // Reverse infinite scroll: the transcript has older turns above the loaded
+  // window (`OlderCursor`), so the loader row and near-top trigger are on.
+  const hasOlderTurns = useConversationRuntimeStore((state) =>
+    selectHasOlder(state, conversationId)
+  )
   const loadingOlderTurns = session?.loadingOlderTurns ?? false
-  const { loadOlderTurns, loadOlderTurnsThrough, refetchDetail } =
+  const { loadOlderTurns, loadOlderTurnsThrough, loadTranscript, expandItem } =
     useConversationRuntimeActions()
   const handleLoadOlder = useCallback(() => {
-    loadOlderTurns(conversationId)
+    void loadOlderTurns(conversationId)
   }, [loadOlderTurns, conversationId])
-
-  // The agent ran a turn on its own and the wire content was dropped unrendered
-  // (see `pendingOutOfTurnContent`). Offer a re-read rather than doing one on a
-  // timer: the transcript's last write races the wire by single-digit
-  // milliseconds — the race that got the refetch-on-turn-complete patch
-  // reverted, see `completeTurn` in conversation-runtime-store — and a click
-  // lands far outside that window. `preserveLive` so a turn the user started in
-  // the meantime keeps streaming underneath. The flag clears on the response,
-  // so the pill doubles as its own progress indicator via `detailLoading`.
-  const pendingOutOfTurnContent = session?.pendingOutOfTurnContent ?? false
-  const handleLoadOutOfTurnContent = useCallback(() => {
-    refetchDetail(conversationId, { preserveLive: true })
-  }, [refetchDetail, conversationId])
+  // Trimmed calls being loaded, so a group drawn again while one loads does
+  // not ask twice. Only while in flight: the read reports no failure (it
+  // resolves either way), so a call still trimmed once it settled is asked
+  // for again the next time its group asks.
+  const [expandRequested] = useState(() => new Set<ItemId>())
+  const handleExpandItems = useCallback(
+    (itemIds: readonly ItemId[]) => {
+      for (const itemId of itemIds) {
+        if (expandRequested.has(itemId)) continue
+        expandRequested.add(itemId)
+        void expandItem(conversationId, itemId)
+          .catch(() => {})
+          .finally(() => {
+            expandRequested.delete(itemId)
+          })
+      }
+    },
+    [expandItem, conversationId, expandRequested]
+  )
 
   const chatAnimations = useChatAnimationsEnabled()
-  const shouldUseSmoothResize = !(
-    isActive &&
-    !detailLoading &&
-    timelineTurns.length
-  )
+  const shouldUseSmoothResize = !(isActive && !detailLoading && timeline.length)
 
   const adapterText = useMemo(
     () => ({
@@ -1902,10 +2017,14 @@ export function MessageListView({
 
   const sessionSyncState = session?.syncState ?? "idle"
 
-  // Per-instance turn adapter: caches per-turn `AdaptedMessage` so unchanged
-  // historical turns survive every streaming-token re-render with stable refs.
-  const [turnAdapter] = useState<MessageTurnAdapter>(() =>
-    createMessageTurnAdapter()
+  // Per-instance timeline adapter: caches per view, item and message, so
+  // unchanged historical turns survive every streaming-token re-render with
+  // stable refs.
+  const [turnAdapter] = useState<TimelineAdapter>(() => createTimelineAdapter())
+  const trimmedItems = session?.transcript?.trimmed
+  const replyStats = useReplyStats(
+    turnAgent.conversationId,
+    session?.transcript ?? null
   )
 
   // Sibling cache mapping each cached `AdaptedMessage` to its derived
@@ -1922,35 +2041,36 @@ export function MessageListView({
   )
 
   const threadState = useMemo(() => {
-    const allTurns = timelineTurns.map((item) => item.turn)
-    const streamingIndices = new Set<number>()
-    const inProgressToolCallIdsByIndex = new Map<number, Set<string>>()
-    timelineTurns.forEach((item, i) => {
-      if (item.phase === "streaming") streamingIndices.add(i)
-      // Not gated on the streaming phase: a PERSISTED turn of a conversation
-      // that is still running (viewer without the live stream) also carries
-      // in-flight calls, marked by the store from the backend's
-      // `in_flight_user_turn_id`. Both phases feed the same adapter knob.
-      if (item.inProgressToolCallIds && item.inProgressToolCallIds.size > 0) {
-        inProgressToolCallIdsByIndex.set(i, item.inProgressToolCallIds)
+    const ctx: AdaptContext = {
+      text: adapterText,
+      trimmed: trimmedItems,
+      replyStats,
+    }
+    // Every message of every turn, flat, with what its turn says about it:
+    // a running turn's replies stream, a user message not yet taken is on its
+    // way (`optimistic`), everything else is settled.
+    const allAdapted: AdaptedMessage[] = []
+    const phases: ThreadPhase[] = []
+    const loadedTurns: MessageTurn[] = []
+    for (const view of timeline) {
+      const turnId = view.turn?.turn_id ?? null
+      for (const msg of turnAdapter.adapt(view, ctx)) {
+        allAdapted.push(msg)
+        phases.push(messagePhase(view, msg))
+        loadedTurns.push(legacyTurnOfMessage(msg, turnId))
       }
-    })
-    const allAdapted = turnAdapter.adapt(
-      allTurns,
-      adapterText,
-      streamingIndices.size > 0 ? streamingIndices : undefined,
-      inProgressToolCallIdsByIndex.size > 0
-        ? inProgressToolCallIdsByIndex
-        : undefined
-    )
+    }
 
-    // Collect non-streaming adapted messages for plan extraction
+    // The settled and the streaming messages, for plan extraction.
     const nonStreaming = allAdapted.filter(
-      (_, index) => timelineTurns[index].phase !== "streaming"
+      (_, index) => phases[index] !== "streaming"
     )
+    const streaming =
+      nonStreaming.length === allAdapted.length
+        ? EMPTY_ADAPTED
+        : allAdapted.filter((_, index) => phases[index] === "streaming")
 
     // Map each adapted message directly to a render item (1:1).
-    // Backend group_into_turns() already ensures each turn is a complete unit.
     const groups = allAdapted.map((msg) => {
       let group = groupCache.get(msg)
       if (!group) {
@@ -1963,24 +2083,24 @@ export function MessageListView({
           usage: msg.usage,
           duration_ms: msg.duration_ms,
           model: msg.model,
+          models: msg.models,
           completed_at: msg.completed_at,
+          trimmedItemIds: msg.trimmedItemIds,
         }
+        if (msg.opId) group.opId = msg.opId
         groupCache.set(msg, group)
       }
       return group
     })
     const rawItems: ThreadRenderItem[] = groups.map((group, i) => {
-      const phase = timelineTurns[i].phase
-      // Role and id: the timeline holds one turn per role and id (a streaming
-      // turn just promoted into localTurns while the liveMessage is still
-      // attached is deduped there, `dedupeTimeline`), and deliberately keeps
-      // different-role turns that share one. NO phase: a reply settling into
-      // history keeps its id, and a key that changed with the phase would
-      // remount the whole reply at the moment it finishes. NO positional
-      // index either: paging in older history prepends items, and an
-      // index-bearing key would shift every existing row's identity —
-      // remounting the whole list and dropping the virtualizer's measurement
-      // cache mid-scroll.
+      const phase = phases[i]!
+      // Role and id: a message's id is its first item's, which it keeps from
+      // the moment it streams to long after it settled. NO phase: a key that
+      // changed with the phase would remount the whole reply at the moment it
+      // finishes. NO positional index either: paging in older history
+      // prepends items, and an index-bearing key would shift every existing
+      // row's identity — remounting the whole list and dropping the
+      // virtualizer's measurement cache mid-scroll.
       const key = `${group.role}-${group.id}`
       // Hoist a compaction-only turn that ends a run to its own standalone
       // divider item so it renders BETWEEN turns instead of being merged into
@@ -2003,20 +2123,14 @@ export function MessageListView({
         kind: "turn" as const,
         group,
         phase,
-        // Persisted does not always mean completed: a passive viewer reads
-        // transcript blocks the agent is still writing. The store flags exactly
-        // those DB records (`isInFlightRound`); reading the raw
-        // `in_flight_user_turn_id` here instead would also catch locally
-        // promoted — i.e. finished — replies, which the marker outlives.
-        isResponseComplete:
-          phase === "persisted" && !timelineTurns[i].isInFlightRound,
+        isResponseComplete: phase === "persisted",
         showStats: false,
         isRoleTransition: false,
         previousUserIndex: null,
         previousUserGroup: null,
         isLastAssistantRun: false,
         isThreadTail: false,
-        sourceTurns: singletonSourceTurns(allTurns[i]),
+        sourceTurns: singletonSourceTurns(loadedTurns[i]!),
       }
     })
 
@@ -2080,7 +2194,7 @@ export function MessageListView({
     }
     markThreadTail(items)
 
-    const lastPhase = timelineTurns[timelineTurns.length - 1]?.phase ?? null
+    const lastPhase = phases[phases.length - 1] ?? null
     if (
       lastPhase === "optimistic" &&
       (connStatus === "prompting" || sessionSyncState === "awaiting_persist")
@@ -2091,6 +2205,8 @@ export function MessageListView({
     return {
       threadItems: items,
       nonStreamingAdapted: nonStreaming,
+      streamingAdapted: streaming,
+      loadedTurns,
       // "The agent is replying right now." True for the local stream and for a
       // passive viewer reading a round the backend still flags in-flight, and
       // false the instant the reply settles — see `ReplyFoldState`.
@@ -2098,42 +2214,64 @@ export function MessageListView({
     }
   }, [
     adapterText,
+    trimmedItems,
+    replyStats,
     connStatus,
     sessionSyncState,
-    timelineTurns,
+    timeline,
     turnAdapter,
     groupCache,
     mergedRunCache,
   ])
-  const { threadItems, nonStreamingAdapted, lastAssistantRunning } = threadState
-  // What the virtualized thread draws: the thread, then — while extensions
-  // are on, for a saved conversation with something in it — the extensions'
-  // timeline items (an empty thread shows them under its empty state,
-  // `renderedEmptyState`). Everything else (tail, navigation, checks, jumps)
-  // reads `threadItems`, whose indexes this leaves as they are.
+  const {
+    threadItems,
+    nonStreamingAdapted,
+    streamingAdapted,
+    loadedTurns,
+    lastAssistantRunning,
+  } = threadState
+  // A message on its way; one that never went out waits for nothing.
+  const awaitingSend =
+    session?.optimisticTurns.some(
+      (turn) => !session.unsentOptimisticIds?.includes(turn.id)
+    ) ?? false
+  const transcript = session?.transcript ?? null
+  // Gone while a message is on its way. A stopped one goes on from its card.
+  const continueCutOff = awaitingSend || stopped ? null : onContinueCutOff
+  // What the virtualized thread draws: the thread, then the offer to go on
+  // with its last turn, then — while extensions are on, for a saved
+  // conversation with something in it — the extensions' timeline items (an
+  // empty thread shows them under its empty state, `renderedEmptyState`).
+  // Everything else (tail, navigation, checks, jumps) reads `threadItems`,
+  // whose indexes this leaves as they are.
   const extensionsShown = useExtensionUiEnabled()
   const extensionTimelineId =
     dbConversationId ?? (conversationId > 0 ? conversationId : null)
-  const renderedThreadItems = useMemo<ThreadRenderItem[]>(
-    () =>
-      extensionsShown && extensionTimelineId !== null && threadItems.length > 0
-        ? [
-            ...threadItems,
-            {
-              key: "extension-timeline",
-              kind: "extension-timeline",
-              conversationId: extensionTimelineId,
-            },
-          ]
-        : threadItems,
-    [extensionsShown, extensionTimelineId, threadItems]
-  )
-  // The extensions' timeline block stays mounted however far the view
-  // scrolls from it: mounted again, it would read its items afresh, draw
-  // nothing until they came, and boot every frame item over (their state
-  // lost).
-  const extensionTimelineRendered =
-    renderedThreadItems.length > threadItems.length
+  // The extensions' timeline block comes last and stays mounted however far
+  // the view scrolls from it: mounted again, it would read its items afresh,
+  // draw nothing until they came, and boot every frame item over (their
+  // state lost).
+  const extensionTimelineShown =
+    extensionsShown && extensionTimelineId !== null && threadItems.length > 0
+  const renderedThreadItems = useMemo<ThreadRenderItem[]>(() => {
+    if (threadItems.length === 0) return threadItems
+    const appended: ThreadRenderItem[] = []
+    if (continueCutOff) {
+      appended.push({
+        key: "cut-off-turn",
+        kind: "cut-off-turn",
+        onContinue: continueCutOff,
+      })
+    }
+    if (extensionTimelineShown && extensionTimelineId !== null) {
+      appended.push({
+        key: "extension-timeline",
+        kind: "extension-timeline",
+        conversationId: extensionTimelineId,
+      })
+    }
+    return appended.length > 0 ? [...threadItems, ...appended] : threadItems
+  }, [continueCutOff, extensionTimelineShown, extensionTimelineId, threadItems])
 
   // See `ReplyFoldState`. Derived during render rather than in an effect so a
   // send and the fold it causes land in the same commit — an effect would paint
@@ -2149,7 +2287,7 @@ export function MessageListView({
   const fold = advanceReplyFold(storedFold, {
     sendSignal,
     running: lastAssistantRunning,
-    runId: liveMessage?.id ?? null,
+    runId: liveRunId(timeline),
   })
   if (fold !== storedFold) setFold(fold)
   const handleRoundOpenChange = useCallback((open: boolean) => {
@@ -2158,14 +2296,28 @@ export function MessageListView({
     )
   }, [])
 
+  // The plan the transcript shows: the running reply's latest one while it
+  // has one, else the latest in the settled turns.
   const historicalPlanEntries = useMemo(
     () => extractLatestPlanEntriesFromMessages(nonStreamingAdapted),
     [nonStreamingAdapted]
   )
+  const livePlanEntries = useMemo(
+    () => extractLatestPlanEntriesFromMessages(streamingAdapted),
+    [streamingAdapted]
+  )
+  const planEntries =
+    livePlanEntries.length > 0 ? livePlanEntries : historicalPlanEntries
   const historicalPlanKey = useMemo(
     () => buildPlanKey(historicalPlanEntries),
     [historicalPlanEntries]
   )
+  // The running reply's plan keeps one key while its entries move on, so
+  // folding it away lasts.
+  const planKey =
+    livePlanEntries.length > 0 && liveView !== null
+      ? liveView.key
+      : historicalPlanKey
 
   // A turn in flight doesn't take the fork affordance away, it greys it out:
   // the host keeps `onForkFromTurn` set for the whole "prompting" window (see
@@ -2177,11 +2329,9 @@ export function MessageListView({
   // user turn is not the conversation's.
   const firstUserTurnId = useMemo(() => {
     if (!onEditUserTurn) return null
-    if (isWindowedDetail(detail) && detail.turns_offset > 0) return null
-    return (
-      timelineTurns.find((entry) => entry.turn.role === "user")?.turn.id ?? null
-    )
-  }, [onEditUserTurn, detail, timelineTurns])
+    if (hasOlderTurns) return null
+    return loadedTurns.find((turn) => turn.role === "user")?.id ?? null
+  }, [onEditUserTurn, hasOlderTurns, loadedTurns])
 
   const renderThreadItem = useCallback(
     (item: ThreadRenderItem) => {
@@ -2225,6 +2375,7 @@ export function MessageListView({
                   isEditableUserTurn(item.sourceTurns?.[0], firstUserTurnId)
                 }
                 editDisabled={forkBusy}
+                onExpandItems={handleExpandItems}
               />
               {item.group.role === "user" && userTurnFooter
                 ? userTurnFooter(item.group)
@@ -2253,6 +2404,8 @@ export function MessageListView({
           )
         case "extension-timeline":
           return <ExtensionTimelineItems conversationId={item.conversationId} />
+        case "cut-off-turn":
+          return <CutOffTurn onContinue={item.onContinue} />
         default:
           return null
       }
@@ -2268,6 +2421,7 @@ export function MessageListView({
       forkBusy,
       onEditUserTurn,
       firstUserTurnId,
+      handleExpandItems,
     ]
   )
 
@@ -2302,8 +2456,8 @@ export function MessageListView({
   // disjoint namespaces those fallbacks collide → React "two children with the
   // same key".
   const agentPlanOverlayKey =
-    liveMessage?.id != null
-      ? `plan-${liveMessage.id}`
+    liveView !== null
+      ? `plan-${liveView.key}`
       : `plan-history-${conversationId}`
 
   // Sub-agents delegated in the LAST agent reply. Scan the merged timeline
@@ -2408,20 +2562,24 @@ export function MessageListView({
   }, [insightsInSidebar, threadItems])
 
   // A long conversation is loaded a window at a time (reverse infinite
-  // scroll), but the navigator covers all of it: the window reports how many
-  // user messages lie above it, and their outline is fetched while the rows
-  // are shown. A server that doesn't report the count predates the outline
-  // too; the navigator then covers the loaded window only.
-  const windowedDetail = isWindowedDetail(detail) ? detail : null
+  // scroll), but the navigator covers all of it: the window's cursor says how
+  // many user messages lie above it, and their outline is fetched while the
+  // rows are shown.
   const earlierUserCount = insightsInSidebar
-    ? (windowedDetail?.user_turns_before_offset ?? 0)
+    ? (transcript?.older?.user_messages ?? 0)
     : 0
   const userMessageCount = earlierUserCount + loadedUserMessages.count
+  const reloadTranscript = useCallback(() => {
+    void loadTranscript(conversationId)
+  }, [loadTranscript, conversationId])
   const earlierOutline = useConversationOutline({
-    fetchId: session?.dbConversationId ?? conversationId,
-    offset: windowedDetail?.turns_offset ?? 0,
-    prefixHash: windowedDetail?.prefix_hash ?? null,
+    connectionId: transcript?.connectionId ?? null,
+    rowId: dbConversationId ?? (conversationId > 0 ? conversationId : null),
+    loaded: transcript?.loaded ?? null,
+    older: transcript?.older ?? null,
     enabled: navDemanded && earlierUserCount > 0,
+    text: adapterText,
+    onStale: reloadTranscript,
   })
   const earlierOutlineState = earlierOutline.state
 
@@ -2441,12 +2599,12 @@ export function MessageListView({
   const navEntries = useMemo<MessageNavEntry[]>(() => {
     if (!navDemanded) return EMPTY_NAV_ENTRIES
     const entries = buildMessageNavEntries({
-      earlierTurns:
+      earlier:
         earlierOutlineState.status === "ready"
-          ? earlierOutlineState.turns
+          ? earlierOutlineState.earlier
           : null,
       earlierUserCount,
-      loadedTurns: timelineTurns.map((item) => item.turn),
+      loadedTurns,
       threadIndexByTurnId: loadedUserMessages.threadIndexByTurnId,
       loadedSubAgents,
     })
@@ -2455,7 +2613,7 @@ export function MessageListView({
     navDemanded,
     earlierOutlineState,
     earlierUserCount,
-    timelineTurns,
+    loadedTurns,
     loadedUserMessages,
     loadedSubAgents,
   ])
@@ -2472,7 +2630,7 @@ export function MessageListView({
   // window starts with, when it starts inside a round.
   const earlierRoundTurnId = useMemo(() => {
     if (earlierOutlineState.status !== "ready") return null
-    const { turns } = earlierOutlineState
+    const { turns } = earlierOutlineState.earlier
     for (let i = turns.length - 1; i >= 0; i--) {
       if (turns[i].role === "user") return turns[i].id
     }
@@ -2496,18 +2654,9 @@ export function MessageListView({
   })
 
   // --- Session Details side panel ---------------------------------------------
-  // The plan it shows: the live reply's latest plan block while it has one,
-  // else the latest plan in the history (the inline overlay resolves the same
-  // pair itself).
-  const livePlanEntries = useMemo(
-    () =>
-      insightsInSidebar
-        ? getLatestPlanEntries(liveMessage ?? null)
-        : EMPTY_PLAN_ENTRIES,
-    [insightsInSidebar, liveMessage]
-  )
-  const sidebarPlanEntries =
-    livePlanEntries.length > 0 ? livePlanEntries : historicalPlanEntries
+  // The plan it shows: the running reply's latest plan while it has one, else
+  // the latest plan in the history (the inline overlay shows the same pair).
+  const sidebarPlanEntries = planEntries
   const insightsActions = useMemo<TranscriptInsightsActions>(
     () => ({
       selectNavEntry: navJump.select,
@@ -2530,12 +2679,12 @@ export function MessageListView({
   const roundRunning = replyStreaming || lastAssistantRunning
   const runningUserTurn = useMemo(() => {
     if (!insightsInSidebar || !roundRunning) return null
-    for (let i = timelineTurns.length - 1; i >= 0; i--) {
-      const turn = timelineTurns[i].turn
+    for (let i = loadedTurns.length - 1; i >= 0; i--) {
+      const turn = loadedTurns[i]!
       if (turn.role === "user") return turn
     }
     return null
-  }, [insightsInSidebar, roundRunning, timelineTurns])
+  }, [insightsInSidebar, roundRunning, loadedTurns])
   const runningRound = useMemo<TranscriptRunningRound | null>(
     () => (runningUserTurn ? { turnId: runningUserTurn.id } : null),
     [runningUserTurn]
@@ -2582,7 +2731,7 @@ export function MessageListView({
   }, [insightsInSidebar, conversationId, insightsOwner])
 
   // --- The live activity row ------------------------------------------------
-  const turnLive = liveMessage !== null && connStatus === "prompting"
+  const turnLive = liveView !== null && connStatus === "prompting"
   // The streaming reply's sub-agents still at work. Only while the turn runs:
   // a foreground sub-agent blocks its turn, and a reply that ended keeps its
   // frozen calls (a background one is the producer's to report, below).
@@ -2609,15 +2758,33 @@ export function MessageListView({
         : EMPTY_BINDINGS,
     [delegation, runsConnectionId]
   )
-  const backgroundTasks = liveRuns?.backgroundTasks ?? EMPTY_BACKGROUND_TASKS
-  const runningBackgroundAgents = useMemo<ReadonlySet<string>>(
+  // What the live transcript records as running in the background: its open
+  // `background_task` items. Only while a connection backs the view — a
+  // history's open item says nothing about now.
+  const transcriptFollowsConnection =
+    liveRuns !== null && (session?.transcript?.connectionId ?? null) !== null
+  const transcriptTasks = useMemo(
     () =>
-      new Set(
-        backgroundTasks.flatMap((task) =>
-          task.kind === "agent" && task.tool_use_id ? [task.tool_use_id] : []
-        )
-      ),
-    [backgroundTasks]
+      transcriptFollowsConnection
+        ? transcriptBackgroundTasks(timeline)
+        : EMPTY_ASYNC_TASKS,
+    [transcriptFollowsConnection, timeline]
+  )
+  const reportedTasks = liveRuns?.backgroundTasks ?? EMPTY_BACKGROUND_TASKS
+  const backgroundTasks = useMemo(
+    () => withTranscriptCalls(reportedTasks, transcriptTasks),
+    [reportedTasks, transcriptTasks]
+  )
+  // By its content: the timeline moves with every streaming batch, and every
+  // launch card reads this set.
+  const runningBackgroundCalls = backgroundTasks
+    .flatMap((task) =>
+      task.kind === "agent" && task.tool_use_id ? [task.tool_use_id] : []
+    )
+    .join("\n")
+  const runningBackgroundAgents = useMemo<ReadonlySet<string>>(
+    () => new Set(runningBackgroundCalls.split("\n").filter(Boolean)),
+    [runningBackgroundCalls]
   )
   // A background sub-agent's row takes its title from its launch card. The
   // thread is only searched while there is one, so the list is not rebuilt on
@@ -2629,6 +2796,7 @@ export function MessageListView({
     () =>
       collectLiveRuns({
         asyncTasks: liveRuns?.asyncTasks ?? EMPTY_ASYNC_TASKS,
+        transcriptTasks,
         foregroundAgents,
         backgroundTasks,
         nativeShellTasks: agentType === "antigravity",
@@ -2649,6 +2817,7 @@ export function MessageListView({
     [
       agentType,
       liveRuns?.asyncTasks,
+      transcriptTasks,
       liveRuns?.delegatedChildren,
       foregroundAgents,
       backgroundTasks,
@@ -2656,7 +2825,8 @@ export function MessageListView({
       delegationBindings,
     ]
   )
-  const activityShown = turnLive || liveRunList.count > 0
+  const working = turnLive && !stopped
+  const activityShown = working || liveRunList.count > 0
   // Slides in over the composer as a turn starts or work starts running past
   // one, so the transcript above eases up instead of jumping. Goes at once
   // when neither is left, in the same commit the composer turns idle: a slide
@@ -2668,7 +2838,7 @@ export function MessageListView({
   const activityRow = (
     <SlideSlot className="shrink-0" show={activityShown} closeAtOnce>
       <LiveActivityBar
-        message={turnLive ? liveMessage : null}
+        turn={working ? liveView : null}
         runs={liveRunList}
         onStopAsyncTask={liveRuns?.onStopAsyncTask}
         agentName={liveRuns?.agentName}
@@ -2677,7 +2847,7 @@ export function MessageListView({
     </SlideSlot>
   )
 
-  const hasRenderableContent = threadItems.length > 0 || Boolean(liveMessage)
+  const hasRenderableContent = threadItems.length > 0
 
   if (detailLoading && !hasRenderableContent) {
     return (
@@ -2808,32 +2978,9 @@ export function MessageListView({
             prependEpoch={session?.olderTurnsPrependEpoch ?? 0}
             prependScopeKey={conversationId}
             onViewportTopChange={navDemanded ? setViewportTop : undefined}
-            keepLastMounted={extensionTimelineRendered}
+            keepLastMounted={extensionTimelineShown}
           />
-          {/* Stacked, not overlapping: both pin to the thread's bottom centre,
-          so the scroll button steps up while the pill is showing. */}
-          <MessageThreadScrollButton
-            className={pendingOutOfTurnContent ? "bottom-16" : undefined}
-          />
-          {pendingOutOfTurnContent && (
-            <Button
-              className="absolute bottom-4 left-[50%] translate-x-[-50%] gap-1.5 rounded-4xl bg-background/90 shadow-sm hover:bg-muted/90"
-              disabled={detailLoading}
-              onClick={handleLoadOutOfTurnContent}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              {detailLoading ? (
-                <span aria-hidden="true" className="inline-flex animate-spin">
-                  <Loader2 className="size-3.5" />
-                </span>
-              ) : (
-                <RefreshCw className="size-3.5" />
-              )}
-              {t("loadBackgroundActivity")}
-            </Button>
-          )}
+          <MessageThreadScrollButton />
         </MessageThread>
         {activityRow}
         {/* Overlay stack pinned to the inline-start edge (top-left in LTR,
@@ -2850,9 +2997,9 @@ export function MessageListView({
           <div className="pointer-events-none absolute start-0 top-4 z-20 flex max-w-[min(22rem,calc(100%-2rem))] flex-col items-start gap-2">
             <AgentPlanOverlay
               key={agentPlanOverlayKey}
-              message={liveMessage ?? null}
+              liveEntries={livePlanEntries}
               entries={historicalPlanEntries}
-              planKey={historicalPlanKey}
+              planKey={planKey}
               defaultExpanded={false}
               isStreaming={connStatus === "prompting"}
             />

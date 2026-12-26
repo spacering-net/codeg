@@ -11,11 +11,15 @@
  * `get_conversation` parses any session by its native id (the sidebar hides
  * sub-agent sessions in `build_summary`; direct opens still resolve). Reading
  * that file on a timer is therefore a real live view of a running child, and
- * the same call serves a finished one.
+ * the same call serves a finished one. The transcript is read as items — by
+ * the child's conversation when it has one (`getConversationTranscript`),
+ * else by its native session id (`getSessionTranscript`, a Grok child has no
+ * conversation row) — then `transcriptFromSnapshot` → per-turn views, adapted
+ * like the main thread's.
  *
  * Deliberately NOT `LiveTranscriptView`/`MessageListView`: those are bound to a
  * codeg conversation row and a live ACP connection, and a grok sub-agent has
- * neither. This renders the parsed turns directly with the shared
+ * neither. This renders the transcript's turns directly with the shared
  * `ContentPartsRenderer`, which is what the main thread uses for each turn's
  * body anyway.
  *
@@ -33,6 +37,10 @@ import { Loader2 } from "lucide-react"
 import { AgentIcon } from "@/components/agent-icon"
 import { ContentPartsRenderer } from "@/components/message/content-parts-renderer"
 import { DelegationStatusIndexProvider } from "@/components/message/delegation-status-index-context"
+import {
+  TurnAgentProvider,
+  useTurnAgent,
+} from "@/components/message/turn-agent-context"
 import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
 import {
   Drawer,
@@ -42,18 +50,29 @@ import {
   SIDE_PANEL_CONTENT_CLASS,
 } from "@/components/ui/drawer"
 import {
-  adaptMessageTurns,
+  createTimelineAdapter,
+  type AdaptContext,
   type AdaptedMessage,
 } from "@/lib/adapters/ai-elements-adapter"
-import { getConversation } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
+import { timelineViewsOf } from "@/lib/adapters/timeline-views"
+import {
+  getConversationTranscript,
+  getSessionTranscript,
+} from "@/lib/api/history-transcript"
+import { getTranscriptItem } from "@/lib/api/transcript"
+import type { AgentInstanceId, ItemId } from "@/lib/agent-contract"
+import {
+  replaceItem,
+  transcriptFromSnapshot,
+  type ClientTranscript,
+} from "@/stores/conversation-runtime/transcript"
 import {
   collectDelegationStatusTasks,
   createDelegationStatusIndexer,
 } from "@/lib/delegation-status-index"
 import { usePageHandoffName } from "@/lib/browser/use-page-handoff-name"
-import { toolStatusUnsettled } from "@/lib/tool-call-lifecycle"
-import type { AgentType, MessageTurn } from "@/lib/types"
+import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 /** Re-parse cadence while the parent card says the child is still working. The
@@ -61,48 +80,19 @@ import { cn } from "@/lib/utils"
  *  and stops the moment the card settles or the dialog closes. */
 const LIVE_REFRESH_MS = 2000
 
-/**
- * Calls the transcript itself says are still working, per turn index.
- *
- * Reading a RUNNING session's file is exactly the case the adapter's "a
- * `tool_use` with no `tool_result` means the conversation ended, so it
- * completed" rule gets wrong — and here it doesn't even apply: the grok parser
- * pairs every call with a placeholder result and backfills it, so an unfinished
- * call arrives MATCHED and lands in the settled branch. The parser's own
- * `status` is the only honest signal, and it is used affirmatively: absent (any
- * other agent) or already terminal leaves the call exactly where it was.
- *
- * Gated on `live` by the caller — a child that was interrupted keeps whatever
- * status it was last given, so once the parent card settles the transcript's
- * stale `in_progress` must stop producing a spinner nothing will ever clear.
- */
-function inProgressToolCallsByTurn(
-  turns: MessageTurn[]
-): Map<number, Set<string>> {
-  const out = new Map<number, Set<string>>()
-  turns.forEach((turn, i) => {
-    const pending = new Set<string>()
-    for (const block of turn.blocks) {
-      if (
-        block.type === "tool_use" &&
-        block.tool_use_id &&
-        toolStatusUnsettled(block.status)
-      ) {
-        pending.add(block.tool_use_id)
-      }
-    }
-    if (pending.size > 0) out.set(i, pending)
-  })
-  return out
-}
-
 interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** The child's native session id (`agent_stats.child_session_id`, or the live
-   *  `meta.grokSubagentSession.childSessionId`). */
+  /** The child's native session id (`subagent.child_session_id`): what the
+   *  transcript is read by when there is no `conversationId`. */
   sessionId: string
+  /** The child session's conversation, when it has one: the transcript is
+   *  read by it, ahead of the session id. */
+  conversationId?: number | null
   agentType: AgentType
+  /** The source the session is kept on; absent for the agent's own
+   *  settings. */
+  instance?: AgentInstanceId
   /** The sub-agent's declared type ("general-purpose", "explore", …) — the
    *  dialog's subtitle, since a child session has no user-set title. */
   subagentType?: string | null
@@ -117,6 +107,8 @@ export function SubagentSessionDialog({
   onOpenChange,
   sessionId,
   agentType,
+  instance,
+  conversationId = null,
   subagentType,
   description,
   live = false,
@@ -127,7 +119,7 @@ export function SubagentSessionDialog({
   // it, the back gesture unloads the whole page instead of closing the dialog.
   useHistoryBackDismiss(open, () => onOpenChange(false))
   const pageHandoffName = usePageHandoffName()
-  const [messages, setMessages] = useState<AdaptedMessage[] | null>(null)
+  const [transcript, setTranscript] = useState<ClientTranscript | null>(null)
   const [error, setError] = useState<string | null>(null)
   // Only the FIRST load blanks the body: a refresh that lands mid-read must not
   // flash the transcript away and bounce the scroll position.
@@ -156,20 +148,12 @@ export function SubagentSessionDialog({
       inFlightRef.current = true
       if (initial) setLoading(true)
       try {
-        const detail = await getConversation(agentType, sessionId)
+        const snapshot =
+          conversationId != null
+            ? await getConversationTranscript(conversationId)
+            : await getSessionTranscript(agentType, sessionId, instance)
         if (!mountedRef.current || seq !== seqRef.current) return
-        setMessages(
-          adaptMessageTurns(
-            detail.turns,
-            {
-              attachedResources: sharedT("attachedResources"),
-              toolCallFailed: sharedT("toolCallFailed"),
-              pageHandoffName,
-            },
-            undefined,
-            live ? inProgressToolCallsByTurn(detail.turns) : undefined
-          )
-        )
+        setTranscript(transcriptFromSnapshot(snapshot, null))
         setError(null)
       } catch (err) {
         if (!mountedRef.current || seq !== seqRef.current) return
@@ -186,7 +170,7 @@ export function SubagentSessionDialog({
         if (mountedRef.current && initial) setLoading(false)
       }
     },
-    [agentType, sessionId, sharedT, pageHandoffName, live]
+    [conversationId, agentType, sessionId, instance]
   )
 
   useEffect(() => {
@@ -200,6 +184,48 @@ export function SubagentSessionDialog({
     const timer = window.setInterval(() => void load(false), LIVE_REFRESH_MS)
     return () => window.clearInterval(timer)
   }, [open, live, load])
+
+  // Adapted like the main thread: one adapter for the dialog's lifetime, so a
+  // refresh that changed one turn re-adapts that turn only. While the parent
+  // card says the child is at work, its open turn streams.
+  const [adapter] = useState(createTimelineAdapter)
+  const messages = useMemo<AdaptedMessage[] | null>(() => {
+    if (!transcript) return null
+    const ctx: AdaptContext = {
+      text: {
+        attachedResources: sharedT("attachedResources"),
+        toolCallFailed: sharedT("toolCallFailed"),
+        pageHandoffName,
+      },
+      trimmed: transcript.trimmed,
+    }
+    return timelineViewsOf(transcript.items, transcript.turns, live).flatMap(
+      (view) => adapter.adapt(view, ctx)
+    )
+  }, [adapter, transcript, live, sharedT, pageHandoffName])
+
+  // A tool call the snapshot trimmed loads its payload, when the transcript
+  // has a connection to ask; a history transcript shows it as it came.
+  const expandingRef = useRef(new Set<ItemId>())
+  useEffect(() => {
+    const connectionId = transcript?.connectionId
+    if (!transcript || !connectionId) return
+    for (const itemId of transcript.trimmed) {
+      if (expandingRef.current.has(itemId)) continue
+      expandingRef.current.add(itemId)
+      void getTranscriptItem(connectionId, itemId).then(
+        (item) => {
+          if (!item || !mountedRef.current) return
+          setTranscript((current) =>
+            current ? replaceItem(current, item) : current
+          )
+        },
+        () => {
+          expandingRef.current.delete(itemId)
+        }
+      )
+    }
+  }, [transcript])
 
   // The child's status rows answer to its own transcript's index, not to the
   // thread this drawer is opened from (`@/lib/delegation-status-index`). The
@@ -215,6 +241,13 @@ export function SubagentSessionDialog({
         )
       ),
     [indexDelegationStatus, messages]
+  )
+
+  // The sub-agents it started in turn are kept where it is.
+  const thread = useTurnAgent()
+  const childThread = useMemo(
+    () => ({ ...thread, accountOf: () => instance ?? null }),
+    [thread, instance]
   )
 
   const subtitle = [subagentType, description].filter(Boolean).join(" · ")
@@ -264,27 +297,29 @@ export function SubagentSessionDialog({
               {error}
             </p>
           ) : messages && messages.length > 0 ? (
-            <DelegationStatusIndexProvider value={delegationStatusIndex}>
-              <div className="flex flex-col gap-4">
-                {messages.map((message, i) => (
-                  <div
-                    key={`${message.id ?? "turn"}-${i}`}
-                    className={cn(
-                      "flex flex-col gap-2",
-                      // The kickoff prompt (and any later user turn) reads as
-                      // an aside — the child's own work is the content here.
-                      message.role === "user" &&
-                        "rounded-lg bg-muted/50 px-3 py-2 text-sm"
-                    )}
-                  >
-                    <ContentPartsRenderer
-                      parts={message.content}
-                      role={message.role}
-                    />
-                  </div>
-                ))}
-              </div>
-            </DelegationStatusIndexProvider>
+            <TurnAgentProvider value={childThread}>
+              <DelegationStatusIndexProvider value={delegationStatusIndex}>
+                <div className="flex flex-col gap-4">
+                  {messages.map((message, i) => (
+                    <div
+                      key={`${message.id ?? "turn"}-${i}`}
+                      className={cn(
+                        "flex flex-col gap-2",
+                        // The kickoff prompt (and any later user turn) reads as
+                        // an aside — the child's own work is the content here.
+                        message.role === "user" &&
+                          "rounded-lg bg-muted/50 px-3 py-2 text-sm"
+                      )}
+                    >
+                      <ContentPartsRenderer
+                        parts={message.content}
+                        role={message.role}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </DelegationStatusIndexProvider>
+            </TurnAgentProvider>
           ) : (
             <p className="text-xs text-muted-foreground">
               {t("agentSessionEmpty")}

@@ -97,14 +97,24 @@ impl ToolCallResult {
         })
     }
 
-    /// Every text block, joined — the driver's own words for a refusal.
+    /// Every text block, joined — the driver's own words for a refusal,
+    /// without the last line it adds to say what to call next (`Next: …`):
+    /// that names the driver's own tools and arguments, which the agent has
+    /// none of.
     pub fn text(&self) -> String {
-        self.content
+        let mut text = self
+            .content
             .iter()
             .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
             .filter_map(|c| c.get("text").and_then(Value::as_str))
             .collect::<Vec<_>>()
-            .join("\n")
+            .join("\n");
+        if let Some(end) = text.rfind('\n') {
+            if text[end..].starts_with("\nNext: ") {
+                text.truncate(end);
+            }
+        }
+        text
     }
 
     /// The driver's machine-readable code for a refused call, from any of the
@@ -527,6 +537,16 @@ mod tests {
         assert_eq!(result.image(), Some(("iVBOR", "image/png")));
         assert_eq!(result.text(), "window_id=1");
         assert!(result.structured.is_none());
+        // The driver's own word on what to call next is not passed on.
+        let refused = ToolCallResult {
+            is_error: true,
+            content: vec![json!({
+                "type": "text",
+                "text": "No such window.\nNext: Call list_windows({\"pid\":5})."
+            })],
+            structured: None,
+        };
+        assert_eq!(refused.text(), "No such window.");
     }
 
     /// A driver that stops reading its input is given up on: the call fails

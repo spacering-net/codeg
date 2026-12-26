@@ -1,3 +1,4 @@
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { EmulatedBrowserDevice } from "@/lib/browser/browser-device"
 import type { AgentType } from "@/lib/types"
 
@@ -16,6 +17,8 @@ export type ClosedConversationTab = {
   folderId: number
   conversationId: number | null
   agentType: AgentType
+  /** The source picked by hand for a draft. */
+  source?: AgentInstanceId
   title: string
   workingDir?: string
   isPinned: boolean
@@ -141,6 +144,7 @@ export function snapshotConversationTab(
     folderId: number
     conversationId: number | null
     agentType: AgentType
+    source?: AgentInstanceId
     title: string
     workingDir?: string
     isPinned: boolean
@@ -154,6 +158,7 @@ export function snapshotConversationTab(
     folderId: tab.folderId,
     conversationId: tab.conversationId,
     agentType: tab.agentType,
+    ...(tab.source ? { source: tab.source } : {}),
     title: tab.title,
     workingDir: tab.workingDir,
     isPinned: tab.isPinned,

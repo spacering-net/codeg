@@ -37,9 +37,9 @@ export function useAgentAvailability(agentType: AgentType): AgentAvailability {
     const noneEnabled = fresh && !agents.some((agent) => agent.enabled)
     let blockedMessage: string | null = null
     if (notInstalled) {
-      // Claude Code / Codex install a separate ACP adapter package rather than
-      // the vendor CLI, so the generic "not installed" reads as wrong to
-      // anyone who has `claude`/`codex` in their terminal. Name the adapter.
+      // ZCode installs a separate ACP adapter package rather than the vendor
+      // CLI, so the generic "not installed" reads as wrong to anyone who has
+      // `zcode` in their terminal. Name the adapter.
       blockedMessage = t(
         info.is_acp_adapter ? "agentAdapterNotInstalled" : "agentNotInstalled",
         { agent: getAgentLabel(agentType) }

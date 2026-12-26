@@ -100,6 +100,9 @@ export interface RelayStatus {
   links: RelayLinkStatus[]
   /** Self-hosted relays allowed at most. */
   maxOwnRelays: number
+  /** Whether this computer reaches its relays through its network proxy
+   *  settings; `false`: always directly. */
+  useProxy: boolean
   /** Devices paired through a relay that are connected right now. */
   onlineDevices: number
   pairing: RelayPairing | null

@@ -1,12 +1,13 @@
 use chrono::Utc;
+use codeg_protocol::agent::Billing;
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::NotSet, DatabaseConnection, EntityTrait, IntoActiveModel,
-    QueryOrder, Set,
+    ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, ConnectionTrait, DatabaseConnection,
+    EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Set,
 };
 
 use crate::db::entities::model_provider;
 use crate::db::error::DbError;
-use crate::models::model_provider::{ProviderEndpoint, ProviderModelEntry};
+use crate::models::model_provider::{parse_endpoints, ProviderEndpoint, ProviderModelEntry};
 
 /// What a provider row holds besides its id and timestamps.
 #[derive(Debug, Clone, Default)]
@@ -16,6 +17,11 @@ pub struct ProviderFields {
     pub endpoints: Vec<ProviderEndpoint>,
     pub models: Vec<ProviderModelEntry>,
     pub preset_id: Option<String>,
+    /// The id another computer knows it by; a new one when `None`.
+    pub uid: Option<String>,
+    pub billing: Option<Billing>,
+    /// The endpoint takes no key.
+    pub no_key: bool,
 }
 
 /// A partial update; `None` keeps the stored value.
@@ -27,6 +33,14 @@ pub struct ProviderPatch {
     pub models: Option<Vec<ProviderModelEntry>>,
     /// `Some(None)` clears it.
     pub preset_id: Option<Option<String>>,
+    /// `Some(None)`: as its preset says.
+    pub billing: Option<Option<Billing>>,
+    pub no_key: Option<bool>,
+}
+
+/// The id a provider is known by on every computer.
+fn new_uid() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 fn endpoints_json(endpoints: &[ProviderEndpoint]) -> String {
@@ -50,8 +64,8 @@ fn legacy_api_url(endpoints: &[ProviderEndpoint]) -> String {
         .unwrap_or_default()
 }
 
-pub async fn create(
-    conn: &DatabaseConnection,
+pub async fn create<C: ConnectionTrait>(
+    conn: &C,
     fields: ProviderFields,
 ) -> Result<model_provider::Model, DbError> {
     let now = Utc::now();
@@ -66,14 +80,17 @@ pub async fn create(
         endpoints_json: Set(endpoints_json(&fields.endpoints)),
         models_json: Set(models_json(&fields.models)),
         preset_id: Set(fields.preset_id),
+        uid: Set(fields.uid.unwrap_or_else(new_uid)),
+        billing: Set(fields.billing.map(|billing| billing.as_str().to_owned())),
+        no_key: Set(fields.no_key),
         created_at: Set(now),
         updated_at: Set(now),
     };
     Ok(active.insert(conn).await?)
 }
 
-pub async fn update(
-    conn: &DatabaseConnection,
+pub async fn update<C: ConnectionTrait>(
+    conn: &C,
     id: i32,
     patch: ProviderPatch,
 ) -> Result<model_provider::Model, DbError> {
@@ -99,20 +116,64 @@ pub async fn update(
     if let Some(v) = patch.preset_id {
         active.preset_id = Set(v);
     }
+    if let Some(v) = patch.billing {
+        active.billing = Set(v.map(|billing| billing.as_str().to_owned()));
+    }
+    if let Some(v) = patch.no_key {
+        active.no_key = Set(v);
+    }
     active.updated_at = Set(Utc::now());
     Ok(active.update(conn).await?)
 }
 
-pub async fn delete(conn: &DatabaseConnection, id: i32) -> Result<(), DbError> {
+pub async fn delete<C: ConnectionTrait>(conn: &C, id: i32) -> Result<(), DbError> {
     model_provider::Entity::delete_by_id(id).exec(conn).await?;
     Ok(())
 }
 
-pub async fn get_by_id(
-    conn: &DatabaseConnection,
+pub async fn get_by_id<C: ConnectionTrait>(
+    conn: &C,
     id: i32,
 ) -> Result<Option<model_provider::Model>, DbError> {
     Ok(model_provider::Entity::find_by_id(id).one(conn).await?)
+}
+
+/// The provider another computer knows as `uid`.
+pub async fn get_by_uid(
+    conn: &DatabaseConnection,
+    uid: &str,
+) -> Result<Option<model_provider::Model>, DbError> {
+    if uid.is_empty() {
+        return Ok(None);
+    }
+    Ok(model_provider::Entity::find()
+        .filter(model_provider::Column::Uid.eq(uid))
+        .one(conn)
+        .await?)
+}
+
+/// The key `provider` is used with, `None` for one without. Whatever sends a
+/// provider's key somewhere reads it here.
+pub fn key_of(provider: &model_provider::Model) -> Option<&str> {
+    let key = provider.api_key.trim();
+    (!provider.no_key && !key.is_empty()).then_some(key)
+}
+
+/// The stored key for a request to `base_url`, an address out of a form. It
+/// goes only where the saved provider is, by scheme, host and port: anywhere
+/// else is another service's, or the key could be read on its way. It is empty
+/// then, as one still to be typed. `None` for a provider asked without a key.
+pub fn key_for<'a>(provider: &'a model_provider::Model, base_url: &str) -> Option<&'a str> {
+    if provider.no_key {
+        return None;
+    }
+    let origin = |raw: &str| url::Url::parse(raw.trim()).ok().map(|url| url.origin());
+    let asked = origin(base_url);
+    let known = asked.is_some()
+        && parse_endpoints(&provider.endpoints_json)
+            .iter()
+            .any(|endpoint| origin(&endpoint.base_url) == asked);
+    Some(key_of(provider).filter(|_| known).unwrap_or_default())
 }
 
 pub async fn list_all(conn: &DatabaseConnection) -> Result<Vec<model_provider::Model>, DbError> {
@@ -146,4 +207,32 @@ pub async fn create_single(
     )
     .await
     .expect("create provider")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::test_helpers::fresh_in_memory_db;
+    use crate::models::model_provider::ProviderProtocol;
+
+    #[tokio::test]
+    async fn a_stored_key_goes_only_where_its_provider_is() {
+        let db = fresh_in_memory_db().await;
+        for (stored, asked, goes) in [
+            ("https://gw.test/v1", "https://gw.test/v1", true),
+            ("https://gw.test/v1", " https://GW.test:443/other ", true),
+            ("https://gw.test/v1", "http://gw.test/v1", false),
+            ("https://gw.test/v1", "http://gw.test:443/v1", false),
+            ("https://gw.test/v1", "https://gw.test:8443/v1", false),
+            ("https://gw.test/v1", "https://other.test/v1", false),
+            ("https://gw.test/v1", "gw.test/v1", false),
+            // The user has it in the clear.
+            ("http://localhost:8080/v1", "http://localhost:8080/v1", true),
+        ] {
+            let protocol = ProviderProtocol::OpenaiResponses;
+            let provider = create_single(&db.conn, "GW", protocol, stored, "sk").await;
+            let key = if goes { "sk" } else { "" };
+            assert_eq!(key_for(&provider, asked), Some(key), "{stored} {asked}");
+        }
+    }
 }

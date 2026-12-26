@@ -13,7 +13,8 @@ use crate::models::AgentType;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InboxBucket {
-    /// A live session waits on the owner: a permission, an answer, a plan.
+    /// A session waits on the owner: a permission, an answer, a plan, what to
+    /// go on with.
     NeedsYou,
     /// A live session runs a turn. Listed whether read or not.
     Running,
@@ -27,10 +28,11 @@ pub enum InboxBucket {
 /// What a needs-you row waits on.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct InboxBlocking {
-    /// `permission` | `question` | `plan`.
+    /// `permission` | `question` | `plan` | `source`: the one the conversation
+    /// runs on stopped working.
     pub kind: String,
     /// The command a permission would run, the question, the plan's first
-    /// line.
+    /// line, the source's name.
     pub preview: String,
     pub since: DateTime<Utc>,
     /// The delegation sub-session that waits, when it is not the row's own

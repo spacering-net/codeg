@@ -75,9 +75,11 @@ import {
   copyText,
   cryptoSupported,
   currentPlatform,
+  offersApp,
   offersInstall,
 } from "./install.ts"
 import {
+  codegAppLink,
   pageAcceptsHost,
   pageHostId,
   pastedPairingFragment,
@@ -146,6 +148,8 @@ export interface ControllerEnv {
   cryptoSupported(): Promise<boolean>
   /** Offer "add to Home Screen" under the pairing form (iOS Safari). */
   offersInstall(): boolean
+  /** Offer opening the Codeg app under the pairing form (phones). */
+  offersApp(): boolean
   /** Copies text; false when the browser refused. */
   copyText(text: string): Promise<boolean>
   /** The clock, in milliseconds. */
@@ -171,6 +175,7 @@ const browserEnv: ControllerEnv = {
   hostname: () => location.hostname,
   cryptoSupported: () => cryptoSupported(),
   offersInstall: () => offersInstall(currentPlatform()),
+  offersApp: () => offersApp(currentPlatform()),
   copyText,
   now: () => Date.now(),
   storagePersistent: () => isStoragePersistent(),
@@ -269,15 +274,17 @@ export class ShellController {
       this.showSwitched()
       return
     }
+    // The app pairs where this browser cannot (a messenger's, say).
+    const appLink = fragment === null ? null : this.appLink(fragment)
     if (!SwLink.supported() || !globalThis.crypto?.subtle) {
-      this.showPairingError("unsupported")
+      this.showPairingError("unsupported", appLink)
       return
     }
     this.view.show({ kind: "starting" })
     // Before anything is registered or stored: an old browser would fail
     // halfway through pairing with nothing the user can act on.
     if (!(await this.env.cryptoSupported())) {
-      this.showPairingError("outdated")
+      this.showPairingError("outdated", appLink)
       return
     }
     let started: "ok" | "reloading" | "failed"
@@ -288,13 +295,13 @@ export class ShellController {
     }
     if (started === "reloading") return
     if (started === "failed") {
-      this.showPairingError("unsupported")
+      this.showPairingError("unsupported", appLink)
       return
     }
     try {
       await this.sw.hello(null)
     } catch {
-      this.showPairingError("unsupported")
+      this.showPairingError("unsupported", appLink)
       return
     }
     if (location.pathname !== "/") history.replaceState(null, "", "/")
@@ -412,7 +419,7 @@ export class ShellController {
     const ua = currentUserAgent()
     const deviceName = await loadDeviceName().catch(() => defaultDeviceName(ua))
     // Pasted into a Home Screen app, the link brings the language along.
-    const link = `${shellOrigin()}/?hl=${this.env.locale()}${fragment}`
+    const link = this.pairingLink(fragment)
     this.phase = "pairing"
     // A Home Screen icon added from this screen gets the computer's name.
     applyHostName(payload.name || null)
@@ -421,10 +428,21 @@ export class ShellController {
       hostName: payload.name || this.t("common.computer"),
       deviceName,
       storageVolatile: this.storageVolatile,
+      appLink: this.appLink(fragment),
       install: this.installOffer(link),
       onSubmit: (name) => void this.runPairing(payload, name, replaces),
       onCancel: () => this.showLanding(),
     })
+  }
+
+  /** The link this page was opened with, in the language it is shown in. */
+  private pairingLink(fragment: string): string {
+    return `${shellOrigin()}/?hl=${this.env.locale()}${fragment}`
+  }
+
+  private appLink(fragment: string): string | null {
+    if (!this.env.offersApp()) return null
+    return codegAppLink(this.pairingLink(fragment))
   }
 
   private installOffer(link: string): InstallOffer | null {
@@ -1082,7 +1100,10 @@ export class ShellController {
   }
 
   /** Failures of pairing (and of starting at all): scan again. */
-  private showPairingError(kind: ShellErrorKind): void {
+  private showPairingError(
+    kind: ShellErrorKind,
+    appLink: string | null = null
+  ): void {
     this.phase = "error"
     const actions: Action[] = []
     if (kind === "unsupported") {
@@ -1110,6 +1131,7 @@ export class ShellController {
       hostName: this.displayHostName(),
       retrying: false,
       actions,
+      appLink,
     })
   }
 

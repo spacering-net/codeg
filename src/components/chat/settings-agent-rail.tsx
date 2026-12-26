@@ -3,6 +3,7 @@
 import { useCallback, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { AgentIcon } from "@/components/agent-icon"
+import type { ComposerSourceMenu } from "@/components/chat/source-menu"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { useRovingFocus } from "@/hooks/use-roving-focus"
@@ -26,6 +27,13 @@ export interface ComposerAgentPicker {
   onOpenAgentsSettings?: () => void
   /** Offered beside the error when there is something to diagnose. */
   onDiagnose?: () => void
+  /** Which of the agent's sources it runs on: the chip in the row below the
+   *  box, there once the agent has two. */
+  source?: ComposerSourceMenu
+  /** That one can't start as it is: signed out, not installed. */
+  sourceBlocked?: boolean
+  /** The agent is signed out, so it lists no models: opens its sign-in. */
+  signInForModels?: () => void
 }
 
 /**

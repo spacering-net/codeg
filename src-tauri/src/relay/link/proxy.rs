@@ -1,4 +1,5 @@
-//! Reaching a relay through the person's proxy, the one the app's HTTP
+//! Reaching a relay through the person's proxy — unless they chose to reach
+//! relays directly (`LinkConfig::use_proxy`) — the one the app's HTTP
 //! clients use (`harness::client::account_api_client`, and so the region
 //! latency probes): reqwest's system proxy, which is `hyper_util`'s matcher
 //! over `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` and `NO_PROXY` (and, on
@@ -39,9 +40,14 @@ pub(super) enum Route {
     },
 }
 
-/// The proxy settings in effect now.
-pub(super) fn system_matcher() -> Matcher {
-    Matcher::from_system()
+/// The proxy settings relays are dialed under now: the person's, or none at
+/// all when they chose to reach relays directly.
+pub(super) fn matcher_for(use_proxy: bool) -> Matcher {
+    if use_proxy {
+        Matcher::from_system()
+    } else {
+        Matcher::builder().build()
+    }
 }
 
 /// How to reach `host:port` (`host` as a URI has it: an IPv6 literal in
@@ -586,6 +592,15 @@ mod tests {
         assert!(heads.lock().unwrap()[0].starts_with("CONNECT relay.invalid:80 HTTP/1.1\r\n"));
     }
 
+    #[test]
+    fn reaching_relays_directly_ignores_every_proxy_setting() {
+        let direct = matcher_for(false);
+        assert!(matches!(
+            route(&direct, "relay.example", 443, true),
+            Route::Direct
+        ));
+    }
+
     #[tokio::test]
     async fn the_relay_check_reads_v1_through_a_socks5_proxy() {
         let relay = FakeRelay::start(Auth::Srn).await;
@@ -594,9 +609,12 @@ mod tests {
         // `socks5h`: the proxy resolves the name, which this computer need
         // not know.
         let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}")).unwrap();
-        let info = super::super::probe::fetch_info_via("http://relay.invalid", Some(proxy))
-            .await
-            .expect("GET /v1 through the proxy");
+        let info = super::super::probe::fetch_info_with(
+            "http://relay.invalid",
+            reqwest::Client::builder().proxy(proxy),
+        )
+        .await
+        .expect("GET /v1 through the proxy");
         assert_eq!((info.protocol, info.auth.as_str()), (1, "srn"));
         let mut expected = vec![3];
         expected.extend_from_slice(b"relay.invalid");

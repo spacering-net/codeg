@@ -72,6 +72,11 @@ pub struct Model {
     pub state: String,
     /// The assistant it belongs to (`personal_agent.id`).
     pub bot_id: Option<i32>,
+    /// The instance of `agent_type` this session ran on
+    /// (`<agent_type>@<slug>`); `None` = the default instance. See
+    /// `m20261222_000001_agent_instances`.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub agent_instance: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

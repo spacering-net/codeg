@@ -25,6 +25,7 @@ import {
   DEFAULT_FORGE_FILES_PAGE_SIZE,
   DEFAULT_FORGE_PAGE_SIZE,
 } from "./forge-list-prefs"
+import { isUnsupportedCommandError } from "./harness/errors"
 import { TurnBusyError, isTurnInProgressRejection } from "./turn-busy"
 import { asRewindRefusedError } from "./rewind-refused"
 import { asConversationMovedError } from "./conversation-moved"
@@ -36,6 +37,7 @@ import {
   readPermissionSettlement,
   readPromptOutcome,
 } from "./extensions/acp-compat"
+import type { AgentInstanceId, ItemId, TurnId } from "./agent-contract"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
 import type {
@@ -50,7 +52,7 @@ import type {
   AgentType,
   CliAccessStatus,
   CliToolStatus,
-  AgentDelegationDefaults,
+  DelegationAgentDefaults,
   AgentOptionsSnapshot,
   AssistantInfo,
   AskAnswerOutcome,
@@ -141,8 +143,6 @@ import type {
   WorkTaskUncommittedFile,
   ConversationSummary,
   ConversationDetail,
-  ConversationOutline,
-  ConversationTurnsPage,
   DbConversationDetail,
   FolderInfo,
   AgentStats,
@@ -284,11 +284,6 @@ import type {
   ChannelStatusInfo,
   ChatChannelMessageLog,
   WebhookConfig,
-  ModelProviderInfo,
-  ProviderEndpoint,
-  ProviderModelEntry,
-  ProviderProtocol,
-  UpdateModelProviderResult,
   OpencodePluginList,
   OpenCodeCatalogProvider,
   OpenCodeConnectKeyRequest,
@@ -343,6 +338,31 @@ export async function getSidebarData(): Promise<SidebarData> {
 
 // ACP commands
 
+/** What one ask for a connect waits. The server answers sooner, if only that
+ *  the agent is still starting (`connect_requests.rs`): longer than this, and
+ *  the answer is lost. */
+const CONNECT_ANSWER_MS = 25_000
+
+/** One connect, for the caller that may ask for it more than once. */
+export interface ConnectAsk {
+  /** Names it for the server: asked for again, it is found, not repeated. */
+  requestId: string
+  /** Ends it: the caller no longer wants the connection. Tauri can't end a
+   *  connect, and still answers with the connection. */
+  signal: AbortSignal
+}
+
+export interface OpenedConnection {
+  connectionId: string
+  /** This connect started it; `false` for one that was open already. */
+  started: boolean
+}
+
+/**
+ * Open the connection a conversation runs on, or find the one it has. Over a
+ * network it fails only when the server says so: a lost answer is asked for
+ * again, and an agent that takes long to start is waited for.
+ */
 export async function acpConnect(
   agentType: AgentType,
   workingDir?: string,
@@ -352,16 +372,57 @@ export async function acpConnect(
   /** The existing conversation this connect opens (a real row id). Its own
    *  stored selection then wins over the preferences above, which are only
    *  the new-conversation default (codeg#1179). */
-  conversationId?: number | null
-): Promise<string> {
-  return getTransport().call("acp_connect", {
+  conversationId?: number | null,
+  /** The source (`kind` or `kind@slug`) a new conversation starts on; none:
+   *  the one the rules pick. A conversation that has a row runs on the one it
+   *  recorded, and a different one is refused. */
+  agentInstance?: string | null,
+  ask?: ConnectAsk
+): Promise<OpenedConnection> {
+  const transport = getTransport()
+  const args = {
     agentType,
     workingDir: workingDir ?? null,
     sessionId: sessionId ?? null,
     preferredModeId: preferredModeId ?? null,
     preferredConfigValues: preferredConfigValues ?? null,
     conversationId: conversationId ?? null,
+    agentInstance: agentInstance ?? null,
+  }
+  const once = async (): Promise<OpenedConnection> => ({
+    connectionId: await transport.call<string>("acp_connect", args),
+    started: true,
   })
+  // Its own backend always answers.
+  if (isDesktop() && getActiveRemoteConnectionId() === null) return once()
+  const requestId = ask?.requestId ?? randomUUID()
+  const signal = ask?.signal
+  try {
+    for (;;) {
+      const answer = await transport.call<
+        OpenedConnection | { starting: true }
+      >(
+        "acp_open_connection",
+        { ...args, requestId },
+        { untilAnswered: true, timeoutMs: CONNECT_ANSWER_MS, signal }
+      )
+      if (!("starting" in answer)) return answer
+    }
+  } catch (error) {
+    // An older server can't tell a repeated connect from another one.
+    if (isUnsupportedCommandError(error)) return once()
+    if (signal?.aborted && error === signal.reason) {
+      // The server may have started it, or be about to.
+      void transport
+        .call(
+          "acp_abandon_connect",
+          { requestId },
+          { untilAnswered: true, timeoutMs: CONNECT_ANSWER_MS }
+        )
+        .catch(() => {})
+    }
+    throw error
+  }
 }
 
 /**
@@ -430,11 +491,12 @@ export function stripUploadedImagePayloads(
 
 /** An edited message's rewind target, riding on its own prompt: the backend
  *  cuts the agent's session back to just before the message it replaces and
- *  admits the prompt in the same step ("edit and resend", claude-agent-acp
- *  0.112.0 / codex-acp 2.12.0; see `crate::acp::rewind`). The message is
- *  named by the agent's id for it and checked by its text. */
+ *  admits the prompt in the same step ("edit and resend"). The message is
+ *  named by its transcript item — the `user_message` being replaced, which
+ *  the backend maps to the agent's own rewind point — and checked by its
+ *  text. */
 export interface PromptRewindTarget {
-  agentMessageId: string
+  itemId: ItemId
   text: string
 }
 
@@ -443,7 +505,9 @@ export interface PromptRewindTarget {
  * `admitted`, `rerouted` (admitted but not consumed — queue the handle) or
  * `denied` (an extension refused; nothing changed). The rejections are the
  * ones `acpPrompt` documents. `promptHandle` sends a queued admission instead
- * of `blocks`; it cannot ride with `rewind`.
+ * of `blocks`; it cannot ride with `rewind`. `continuesCutOff` goes out only
+ * while the conversation's last turn still waits to be continued
+ * (`alreadyContinued` otherwise).
  */
 export async function acpPromptOutcome(
   connectionId: string,
@@ -454,6 +518,7 @@ export async function acpPromptOutcome(
     clientMessageId?: string | null
     rewind?: PromptRewindTarget | null
     promptHandle?: PromptHandle | null
+    continuesCutOff?: boolean
   } = {}
 ): Promise<PromptSendOutcome> {
   try {
@@ -470,6 +535,7 @@ export async function acpPromptOutcome(
       clientMessageId: opts.clientMessageId ?? null,
       ...(opts.rewind ? { rewind: opts.rewind } : {}),
       ...(opts.promptHandle ? { promptHandle: opts.promptHandle } : {}),
+      ...(opts.continuesCutOff ? { continuesCutOff: true } : {}),
     })
     return readPromptOutcome(raw)
   } catch (e) {
@@ -512,13 +578,15 @@ export async function acpSetMode(
 export async function acpSetConfigOption(
   connectionId: string,
   configId: string,
-  valueId: string
+  valueId: string,
+  options?: CallOptions
 ): Promise<void> {
-  return getTransport().call("acp_set_config_option", {
-    connectionId,
-    configId,
-    valueId,
-  })
+  return getTransport().call(
+    "acp_set_config_option",
+    // Asked again (`untilAnswered`), the server sets it only once.
+    { connectionId, configId, valueId, requestId: randomUUID() },
+    options
+  )
 }
 
 /** Pause or clear the session's active Codex goal (codex-acp #293). The backend
@@ -551,10 +619,10 @@ export async function acpFork(
   // new-conversation-then-fork). See `ConnectionManager::fork_session`.
   conversationId?: number | null,
   folderId?: number | null,
-  // "Fork from here": the rendered turn to fork at. The UI always passes one;
-  // omitting it forks at the tail, which the backend also falls back to for a
-  // turn the agent cannot name — its call, see `resolve_fork_point`.
-  forkFromTurnId?: string | null
+  // "Fork from here": the transcript turn to fork at. The UI always passes
+  // one; omitting it forks at the tail, which the backend also falls back to
+  // for a turn the agent cannot name — its call, see `resolve_fork_point`.
+  forkFromTurnId?: TurnId | null
 ): Promise<ForkResult> {
   try {
     return await getTransport().call("acp_fork", {
@@ -624,8 +692,8 @@ export async function acpRespondPermission(
 
 /**
  * Submit the user's answer to a blocking `ask_user_question`. Resolves the
- * parked tool call on the backend (and clears the card on every client via the
- * `question_resolved` event). Idempotent: answering an already-resolved /
+ * parked tool call on the backend, and the card goes on every client with the
+ * transcript's `request.resolved`. Idempotent: answering an already-resolved /
  * unknown `questionId` is a no-op success.
  */
 export async function acpAnswerQuestion(
@@ -643,9 +711,9 @@ export async function acpAnswerQuestion(
 /**
  * Submit the user's decision on a blocking Grok `exit_plan_mode` approval
  * (approve / request-changes / abandon). Resolves the parked ext request on the
- * backend (and clears the card on every client via the `plan_approval_resolved`
- * event). Idempotent: answering an already-resolved / unknown `approvalId` is a
- * no-op success.
+ * backend, and the card goes on every client with the transcript's
+ * `request.resolved`. Idempotent: answering an already-resolved / unknown
+ * `approvalId` is a no-op success.
  */
 export async function acpAnswerPlanApproval(
   connectionId: string,
@@ -670,7 +738,9 @@ export function acpDisconnect(
 ): Promise<void | boolean> {
   return getTransport().call(
     "acp_disconnect",
-    onlyIfIdle ? { connectionId, onlyIfIdle } : { connectionId }
+    onlyIfIdle ? { connectionId, onlyIfIdle } : { connectionId },
+    // Answered at once, and opening the conversation again waits for it.
+    { timeoutMs: 20_000 }
   )
 }
 
@@ -701,13 +771,14 @@ export async function acpGetSessionSnapshotByConversation(
 export async function acpFindConnectionForConversation(
   conversationId: number,
   sessionId: string | undefined,
-  agentType: AgentType
+  agentType: AgentType,
+  options?: CallOptions
 ): Promise<ConversationConnectionInfo | null> {
-  return getTransport().call("acp_find_connection_for_conversation", {
-    conversationId,
-    sessionId,
-    agentType,
-  })
+  return getTransport().call(
+    "acp_find_connection_for_conversation",
+    { conversationId, sessionId, agentType },
+    options
+  )
 }
 
 export async function acpListAgents(): Promise<AcpAgentInfo[]> {
@@ -715,16 +786,19 @@ export async function acpListAgents(): Promise<AcpAgentInfo[]> {
 }
 
 export async function acpGetAgentStatus(
-  agentType: AgentType
+  agentType: AgentType,
+  options?: CallOptions
 ): Promise<AcpAgentStatus> {
-  return getTransport().call("acp_get_agent_status", { agentType })
+  return getTransport().call("acp_get_agent_status", { agentType }, options)
 }
 
 // Run environment diagnostics for an agent (or a base env report when omitted).
+// With a connection, the report starts with what Codeg knows of it.
 export async function acpEnvDiagnostics(
-  agentType?: AgentType
+  agentType?: AgentType,
+  connectionId?: string
 ): Promise<AgentDiagnosticsReport> {
-  return getTransport().call("acp_env_diagnostics", { agentType })
+  return getTransport().call("acp_env_diagnostics", { agentType, connectionId })
 }
 
 export async function acpClearBinaryCache(agentType: AgentType): Promise<void> {
@@ -815,54 +889,22 @@ export async function acpUninstallAgent(
   return getTransport().call("acp_uninstall_agent", { agentType, taskId })
 }
 
-export async function acpUpdateAgentPreferences(
-  agentType: AgentType,
-  params: {
-    enabled: boolean
-    env: Record<string, string>
-    config_json?: string | null
-    codex_auth_json?: string | null
-    codex_config_toml?: string | null
-  }
-): Promise<number> {
-  return getTransport().call("acp_update_agent_preferences", {
-    agentType,
-    enabled: params.enabled,
-    env: params.env,
-    configJson: params.config_json ?? null,
-    codexAuthJson: params.codex_auth_json ?? null,
-    codexConfigToml: params.codex_config_toml ?? null,
-  })
-}
-
-/** Returns the number of running sessions left on stale config by this save
- *  (for the settings-side "N sessions need restart" toast). */
+/** Whether an agent is offered, and its own env, passed to whatever it runs
+ *  on. A masked value keeps the one stored. Returns the number of running
+ *  sessions left on stale config by this save (for the settings-side "N
+ *  sessions need restart" toast). */
 export async function acpUpdateAgentEnv(
   agentType: AgentType,
   params: {
     enabled: boolean
     env: Record<string, string>
-    /** The provider to bind; absent or null unbinds. */
-    binding?: ProviderBindingArgs | null
   }
 ): Promise<number> {
   return getTransport().call("acp_update_agent_env", {
     agentType,
     enabled: params.enabled,
     env: params.env,
-    modelProviderId: params.binding?.modelProviderId ?? null,
-    modelProviderProtocol: params.binding?.modelProviderProtocol ?? null,
-    modelProviderModel: params.binding?.modelProviderModel ?? null,
   })
-}
-
-/** A provider binding as `acp_update_agent_env` takes it: the provider, the
- *  format to talk it in (the agent's first one it serves when null), and the
- *  agent's own model value for it. */
-export interface ProviderBindingArgs {
-  modelProviderId: number
-  modelProviderProtocol: ProviderProtocol | null
-  modelProviderModel: string | null
 }
 
 /** Returns the number of running sessions left on stale config by this save
@@ -1171,48 +1213,6 @@ export async function updateDeepSeekProviderRoutes(
 }
 
 /**
- * Validate a user-supplied custom pi binary (BYO-pi): resolve it (path or
- * `PATH`) and best-effort read its `--version`. A not-found binary returns
- * `{ found: false, resolvedPath: null, version: null }` (not an error).
- */
-export async function acpValidatePiCommand(command: string): Promise<{
-  found: boolean
-  resolvedPath: string | null
-  version: string | null
-}> {
-  return getTransport().call("acp_validate_pi_command", { command })
-}
-
-/** One repo-shipped pi resource that only loads once the workspace is trusted. */
-export type PiProjectResource = {
-  path: string
-  /** Display kind, e.g. `.pi/extensions`, `.agents/skills`. */
-  kind: string
-  /**
-   * True when loading it means running repo-controlled code at pi startup
-   * (`.pi/extensions` modules, `.pi/settings.json` project packages) rather than
-   * just feeding pi repo-controlled text.
-   */
-  executesCode: boolean
-}
-
-export type PiProjectTrustState = {
-  workspace: string
-  resources: PiProjectResource[]
-  /** `null` ⇒ nobody has decided, so pi leaves the resources unloaded. */
-  decision: boolean | null
-  /** Deciding directory — may be an ancestor of `workspace`. */
-  decidedAt: string | null
-  trustFile: string
-  /**
-   * Whether the user has confirmed this folder's grant in codeg. A trusted but
-   * unacknowledged folder is one an older build auto-trusted without asking, so
-   * the backend refuses to launch pi there until it is answered.
-   */
-  acknowledged: boolean
-}
-
-/**
  * Step one of a browser-free Antigravity sign-in. Mirrors
  * `AntigravityLoginStart` in src-tauri/src/acp/antigravity_login.rs.
  * `agy acp --login` always asks for consent, so there is always a link.
@@ -1308,52 +1308,6 @@ export async function acpAntigravitySignOut(): Promise<void> {
 }
 
 /**
- * Which repo-shipped pi resources a workspace ships, and whether any trust
- * decision already covers it. Read-only.
- */
-export async function acpPiProjectTrustState(
-  workspace: string
-): Promise<PiProjectTrustState> {
-  return getTransport().call("acp_pi_project_trust_state", { workspace })
-}
-
-/**
- * Record (`true`/`false`) or clear (`null`) a project-trust decision in pi's
- * `trust.json`. The only path that writes trust — call it from an explicit user
- * action, never automatically: a `true` here lets the repo's `.pi/extensions`
- * execute at pi startup, is inherited by every subdirectory, and also applies to
- * the user's standalone `pi` CLI.
- */
-export async function acpPiSetProjectTrust(
-  workspace: string,
-  trusted: boolean | null
-): Promise<void> {
-  return getTransport().call("acp_pi_set_project_trust", { workspace, trusted })
-}
-
-/** One decision recorded in pi's `trust.json`. */
-export type PiTrustEntry = {
-  path: string
-  trusted: boolean
-}
-
-/**
- * Record that the user reviewed an existing grant and chose to keep it, which
- * clears the launch gate for that folder. Leaves pi's `trust.json` alone — the
- * grant itself isn't changing, only codeg's record that it was confirmed.
- */
-export async function acpPiAcknowledgeProjectTrust(
-  workspace: string
-): Promise<void> {
-  return getTransport().call("acp_pi_acknowledge_project_trust", { workspace })
-}
-
-/** Every decision in pi's `trust.json`, for review and revocation. */
-export async function acpPiListTrustEntries(): Promise<PiTrustEntry[]> {
-  return getTransport().call("acp_pi_list_trust_entries", {})
-}
-
-/**
  * Trust `path` for Cursor, which refuses to open a session in a folder it does
  * not trust (`cursor_workspace_trust_required`): writes the marker Cursor's own
  * interactive trust prompt writes. Pass the folder exactly as Cursor named it.
@@ -1363,26 +1317,6 @@ export async function acpPiListTrustEntries(): Promise<PiTrustEntry[]> {
  */
 export async function acpCursorTrustWorkspace(path: string): Promise<string> {
   return getTransport().call("acp_cursor_trust_workspace", { path })
-}
-
-/**
- * Install the `pi` binary (`@earendil-works/pi-coding-agent`) globally via npm.
- * This is the prerequisite pi-acp spawns as `pi --mode rpc` — distinct from the
- * `pi-acp` adapter that `acpPrepareNpxAgent` installs. Progress streams on the
- * shared `app://agent-install` topic; pass `taskId` to `useAgentInstallStream`
- * (or `acpInstallStream`) to receive the log lines.
- */
-export async function acpInstallPiBinary(taskId: string): Promise<void> {
-  return getTransport().call(
-    "acp_install_pi_binary",
-    { taskId },
-    { timeoutMs: 600_000 }
-  )
-}
-
-/** Uninstall the global `pi` binary. Streams on `app://agent-install` too. */
-export async function acpUninstallPiBinary(taskId: string): Promise<void> {
-  return getTransport().call("acp_uninstall_pi_binary", { taskId })
 }
 
 /**
@@ -1614,32 +1548,6 @@ export async function acpCurrentPlatform(): Promise<string> {
   return getTransport().call("acp_current_platform", {})
 }
 
-export async function codexRequestDeviceCode(): Promise<{
-  userCode: string
-  verificationUrl: string
-  deviceAuthId: string
-  interval: number
-}> {
-  return getTransport().call("codex_request_device_code", {})
-}
-
-export async function codexPollDeviceCode(params: {
-  deviceAuthId: string
-  userCode: string
-}): Promise<{
-  status: "pending" | "success" | "error"
-  message?: string
-  idToken?: string
-  accessToken?: string
-  refreshToken?: string
-  accountId?: string
-}> {
-  return getTransport().call("codex_poll_device_code", {
-    deviceAuthId: params.deviceAuthId,
-    userCode: params.userCode,
-  })
-}
-
 export async function acpPreflight(
   agentType: AgentType,
   forceRefresh?: boolean
@@ -1734,15 +1642,24 @@ export async function codexEndpointCatalogCached(
   return getTransport().call("codex_endpoint_catalog_cached", { params })
 }
 
-/** What is published under codeg's CODEX_HOME, and how refreshing it goes. */
-export async function codexEndpointCatalogStatus(): Promise<CodexCatalogStatus> {
-  return getTransport().call("codex_endpoint_catalog_status", {})
+/** What is published for a connection (absent: Codex's own settings), and how
+ *  refreshing it goes. */
+export async function codexEndpointCatalogStatus(
+  source?: AgentInstanceId
+): Promise<CodexCatalogStatus> {
+  return getTransport().call("codex_endpoint_catalog_status", {
+    source: source ?? null,
+  })
 }
 
 /** "Refresh now": fetch the provider list whatever its age and publish what
  *  the current settings make of it. */
-export async function codexRefreshEndpointCatalog(): Promise<CodexCatalogStatus> {
-  return getTransport().call("codex_refresh_endpoint_catalog", {})
+export async function codexRefreshEndpointCatalog(
+  source?: AgentInstanceId
+): Promise<CodexCatalogStatus> {
+  return getTransport().call("codex_refresh_endpoint_catalog", {
+    source: source ?? null,
+  })
 }
 
 /** Declare `spec` in OpenCode's `plugins`; OpenCode installs a package plugin
@@ -3609,6 +3526,20 @@ export async function updateFolderDefaultAgent(
   })
 }
 
+/** Limits a folder to `ids` of an agent's sources; none lifts the limit. A
+ *  worktree has its repository's limits: that folder is set, and returned. */
+export async function setFolderSourceLimits(
+  folderId: number,
+  kind: AgentType,
+  ids: AgentInstanceId[]
+): Promise<FolderDetail> {
+  return getTransport().call("folder_set_source_limits", {
+    folderId,
+    kind,
+    ids,
+  })
+}
+
 export async function importLocalConversations(
   folderId: number
 ): Promise<ImportResult> {
@@ -3638,40 +3569,28 @@ export async function importSelectedSessions(
  * - `{ fromIndex }` — exact slice `turns[fromIndex..]` (window refresh)
  * No window → legacy full response (also what an old server returns for any
  * request; the windowed fields are then absent).
+ * `withoutReplies` leaves the agent's turns empty: nearly all of the size, and
+ * the transcript has them.
  */
 export async function getFolderConversation(
   conversationId: number,
-  window?: { tailTurns?: number; fromIndex?: number }
+  window?: {
+    tailTurns?: number
+    fromIndex?: number
+    withoutReplies?: boolean
+  },
+  options?: CallOptions
 ): Promise<DbConversationDetail> {
-  return getTransport().call("get_folder_conversation", {
-    conversationId,
-    ...(window?.tailTurns != null ? { tailTurns: window.tailTurns } : {}),
-    ...(window?.fromIndex != null ? { fromIndex: window.fromIndex } : {}),
-  })
-}
-
-/** Fetch one page of older history ending just before `beforeIndex`. */
-export async function getFolderConversationTurns(
-  conversationId: number,
-  beforeIndex: number,
-  limit: number
-): Promise<ConversationTurnsPage> {
-  return getTransport().call("get_folder_conversation_turns", {
-    conversationId,
-    beforeIndex,
-    limit,
-  })
-}
-
-/** Fetch the message navigator's outline of the history before `beforeIndex`. */
-export async function getFolderConversationOutline(
-  conversationId: number,
-  beforeIndex: number
-): Promise<ConversationOutline> {
-  return getTransport().call("get_folder_conversation_outline", {
-    conversationId,
-    beforeIndex,
-  })
+  return getTransport().call(
+    "get_folder_conversation",
+    {
+      conversationId,
+      ...(window?.tailTurns != null ? { tailTurns: window.tailTurns } : {}),
+      ...(window?.fromIndex != null ? { fromIndex: window.fromIndex } : {}),
+      ...(window?.withoutReplies ? { withoutReplies: true } : {}),
+    },
+    options
+  )
 }
 
 export async function removeFolderFromHistory(path: string): Promise<void> {
@@ -4273,6 +4192,8 @@ export async function gitGenerateCommitMessage(params: {
   folderId: number | null
   files: string[]
   draft: string | null
+  /** The session's agent on its source (`lib/agent-pick`), used when the
+   *  settings name none. */
   fallbackAgent: AgentType | null
 }): Promise<GeneratedCommitMessage> {
   return getTransport().call(
@@ -4705,30 +4626,35 @@ export type SettingsSection =
   | "remote-access"
 
 interface OpenSettingsWindowOptions {
+  /** The agent to open, on the agents page. */
   agentType?: AgentType | null
+  /** The connection of that agent to open. */
+  source?: AgentInstanceId | null
 }
 
 export async function openSettingsWindow(
   section?: SettingsSection,
   options?: OpenSettingsWindowOptions
 ): Promise<void> {
+  const target = {
+    section: section ?? null,
+    agentType: options?.agentType ?? null,
+    source: options?.source ?? null,
+  }
   const locale = getCurrentEffectiveAppLocale()
   if (isDesktop()) {
     return getShellTransport().call("open_settings_window", {
-      section: section ?? null,
-      agentType: options?.agentType ?? null,
+      ...target,
       locale,
       remoteConnectionId: getActiveRemoteConnectionId(),
     })
   }
   // The phone UI has no Settings window: its Settings tab opens the page.
-  const agentType = options?.agentType ?? null
-  if (openInMobileSettings({ section: section ?? null, agentType })) return
+  if (openInMobileSettings(target)) return
   // Web mode: open in new window
   return openAppWindow(`settings-${section ?? "general"}`, () =>
     getTransport().call<{ path: string }>("open_settings_window", {
-      section: section ?? null,
-      agentType: options?.agentType ?? null,
+      ...target,
       locale,
     })
   )
@@ -4863,12 +4789,16 @@ export async function createHyperframesProject(params: {
 export async function createConversation(
   folderId: number,
   agentType: AgentType,
-  title?: string
+  title?: string,
+  /** The source (`kind` or `kind@slug`) the draft's connection runs on,
+   *  written with the row: its first prompt goes out only on that one. */
+  agentInstance?: string | null
 ): Promise<number> {
   return getTransport().call("create_conversation", {
     folderId,
     agentType,
     title: title ?? null,
+    agentInstance: agentInstance ?? null,
   })
 }
 
@@ -4892,13 +4822,16 @@ export async function createAskConversation(
   parentConversationId: number,
   folderId: number,
   agentType: AgentType,
-  title?: string
+  title?: string,
+  /** The source the ask's connection runs on. */
+  agentInstance?: string | null
 ): Promise<CreateAskConversationResult> {
   return getTransport().call("create_ask_conversation", {
     parentConversationId,
     folderId,
     agentType,
     title: title ?? null,
+    agentInstance: agentInstance ?? null,
   })
 }
 
@@ -4940,12 +4873,15 @@ export async function createChatConversation(
   title?: string,
   // Reuse a scratch dir already minted by `createChatDir` (eager connect) so the
   // ACP cwd never moves across the first send; omit to let the backend mint one.
-  existingDir?: string
+  existingDir?: string,
+  /** The source the draft's connection runs on. */
+  agentInstance?: string | null
 ): Promise<CreateChatConversationResult> {
   return getTransport().call("create_chat_conversation", {
     agentType,
     title: title ?? null,
     existingDir: existingDir ?? null,
+    agentInstance: agentInstance ?? null,
   })
 }
 
@@ -7044,48 +6980,6 @@ export async function weixinCheckQrcode(
 // Model Providers
 // ---------------------------------------------------------------------------
 
-export async function listModelProviders(): Promise<ModelProviderInfo[]> {
-  return getTransport().call("list_model_providers")
-}
-
-export interface ModelProviderInput {
-  name: string
-  apiKey: string
-  endpoints: ProviderEndpoint[]
-  models?: ProviderModelEntry[]
-  presetId?: string | null
-}
-
-export async function createModelProvider(
-  input: ModelProviderInput
-): Promise<ModelProviderInfo> {
-  return getTransport().call("create_model_provider", {
-    input: {
-      name: input.name,
-      apiKey: input.apiKey,
-      endpoints: input.endpoints,
-      models: input.models ?? [],
-      presetId: input.presetId ?? null,
-    },
-  })
-}
-
-/** An edit; an omitted field is left as it is. `presetId: ""` clears it. */
-export async function updateModelProvider(input: {
-  id: number
-  name?: string
-  apiKey?: string
-  endpoints?: ProviderEndpoint[]
-  models?: ProviderModelEntry[]
-  presetId?: string
-}): Promise<UpdateModelProviderResult> {
-  return getTransport().call("update_model_provider", { input })
-}
-
-export async function deleteModelProvider(id: number): Promise<void> {
-  return getTransport().call("delete_model_provider", { id })
-}
-
 /** Keep the /model picker ids codeg adds for an unbound Claude agent; returns
  *  how many running sessions now need a restart. */
 export async function acpUpdateClaudeModelPicker(
@@ -7203,8 +7097,9 @@ export interface DelegationSettings {
    * completed sub-agent result text. `0` = unlimited. */
   completed_cache_max_mb: number
   /** Optional per-agent overrides applied when codeg-mcp spawns a subagent.
-   * Keyed by `agent_type`. Missing entries mean "use agent defaults." */
-  agent_defaults?: Partial<Record<AgentType, AgentDelegationDefaults>>
+   * Keyed by `agent_type`. Missing entries mean "use agent defaults."
+   * Leaving an entry out of a save removes it. */
+  agent_defaults?: Partial<Record<AgentType, DelegationAgentDefaults>>
 }
 
 export async function getDelegationSettings(): Promise<DelegationSettings> {
@@ -7502,7 +7397,8 @@ export async function setChatAuthoringSettings(
  * delegation-settings UI so the option set on screen matches exactly what
  * codeg-mcp will receive when a subagent is spawned for delegation.
  *
- * Does NOT touch chat-side `selectorsCache` or `localStorage` preferences. */
+ * Does NOT touch what the chat's composer remembers of an agent
+ * (`known-agent-options`, `selector-prefs-storage`). */
 export async function describeAgentOptions(
   agentType: AgentType,
   workingDir?: string | null,
@@ -7513,7 +7409,13 @@ export async function describeAgentOptions(
    *  applied option still reports the agent's own pick as its `current_value`
    *  (what it runs when left unset), so a "Default" label keeps naming the
    *  agent's model rather than the selection. */
-  configValues?: Record<string, string> | null
+  configValues?: Record<string, string> | null,
+  /** The source to probe: sources can offer different models. None: the one
+   *  the rules pick. */
+  agentInstance?: string | null,
+  /** For a session the user starts; else the rules for work nobody watches
+   *  pick. */
+  newSession = false
 ): Promise<AgentOptionsSnapshot> {
   // The backend probe has its own 60s timeout (`ConnectionManager::
   // probe_agent_options`) plus 500ms grace + poll/serialization
@@ -7527,6 +7429,8 @@ export async function describeAgentOptions(
       agentType,
       workingDir: workingDir ?? null,
       configValues: configValues ?? null,
+      agentInstance: agentInstance ?? null,
+      newSession,
     },
     { timeoutMs: 70_000 }
   )

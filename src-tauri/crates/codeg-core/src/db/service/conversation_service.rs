@@ -1,15 +1,18 @@
 use std::collections::HashMap;
 
 use chrono::Utc;
+use codeg_protocol::agent::AgentInstanceId;
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, DatabaseConnection, EntityTrait,
-    QueryFilter, QueryOrder, QuerySelect, Set,
+    ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, Condition, DatabaseConnection,
+    EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 
 use crate::db::entities::conversation::ConversationKind;
-use crate::db::entities::{conversation, folder};
+use crate::db::entities::conversation_instance_move::{self, MoveStatus};
+use crate::db::entities::{automation_run, conversation, conversation_stop, folder, work_task};
 use crate::db::error::DbError;
 use crate::db::service::conversation_tag_service;
+use crate::db::service::import_service::ImportRules;
 use crate::models::inbox::UnreadFinishedCounts;
 use crate::models::{AgentType, AssistantRunSnapshot, ConversationSelection, DbConversationSummary};
 
@@ -30,6 +33,7 @@ pub async fn create(
         None,
         ConversationKind::Regular,
         None,
+        None,
     )
     .await
 }
@@ -37,11 +41,13 @@ pub async fn create(
 /// Mirror of [`create`] for folderless chat-mode conversations: identical row
 /// shape but `kind = 'chat'`, so the sidebar routes the row to its flat "Chat"
 /// section. Callers must pair it with the hidden chat folder created in the
-/// same flow (`create_chat_conversation_core`).
+/// same flow (`create_chat_conversation_core`). Written on the account
+/// `agent_instance` (as [`create_on_instance`]).
 pub async fn create_chat(
     conn: &DatabaseConnection,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
@@ -54,6 +60,7 @@ pub async fn create_chat(
         None,
         ConversationKind::Chat,
         None,
+        agent_instance,
     )
     .await
 }
@@ -65,11 +72,13 @@ pub async fn create_chat(
 /// list ever sees it as a root row. Always linked: a check of a conversation
 /// that is deleted — before it starts or after — is hidden with it, as the
 /// conversation's asks are (deleting a conversation leaves its children be).
+/// Written on the account `agent_instance` (as [`create_on_instance`]).
 pub async fn create_check(
     conn: &DatabaseConnection,
     checked_conversation_id: i32,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
@@ -82,17 +91,21 @@ pub async fn create_check(
         None,
         ConversationKind::Check,
         Some(checked_conversation_id),
+        agent_instance,
     )
     .await
 }
 
 /// Mirror of [`create`] for one session segment of the personal agent:
 /// `kind = 'personal'`, so it stays out of the sidebar's lists — the agent has
-/// its own page, and its prompts are written by codeg's engine.
+/// its own page, and its prompts are written by codeg's engine. Written on
+/// the account `agent_instance` its connection runs on (as
+/// [`create_on_instance`]).
 pub async fn create_personal(
     conn: &DatabaseConnection,
     folder_id: i32,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
 ) -> Result<conversation::Model, DbError> {
     create_inner(
@@ -104,6 +117,7 @@ pub async fn create_personal(
         None,
         ConversationKind::Personal,
         None,
+        agent_instance,
     )
     .await
 }
@@ -148,13 +162,41 @@ pub async fn create_with_delegation(
     git_branch: Option<String>,
     delegation: Option<crate::acp::delegation::link::DelegationLink>,
 ) -> Result<conversation::Model, DbError> {
+    create_on_instance(
+        conn, folder_id, agent_type, None, title, git_branch, delegation,
+    )
+    .await
+}
+
+/// [`create_with_delegation`] for a conversation started on a known account:
+/// `agent_instance`, one of `agent_type`'s, is written in the insert itself,
+/// so no reader ever sees the row without its account. The default one, like
+/// `None`, is the NULL column. It wins over the delegation link's. An
+/// account of another agent is refused.
+pub async fn create_on_instance(
+    conn: &DatabaseConnection,
+    folder_id: i32,
+    agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
+    title: Option<String>,
+    git_branch: Option<String>,
+    delegation: Option<crate::acp::delegation::link::DelegationLink>,
+) -> Result<conversation::Model, DbError> {
     let kind = if delegation.is_some() {
         ConversationKind::Delegate
     } else {
         ConversationKind::Regular
     };
     create_inner(
-        conn, folder_id, agent_type, title, git_branch, delegation, kind, None,
+        conn,
+        folder_id,
+        agent_type,
+        title,
+        git_branch,
+        delegation,
+        kind,
+        None,
+        agent_instance,
     )
     .await
 }
@@ -188,7 +230,7 @@ pub async fn create_ask(
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
     let placement = prepare_ask(conn, parent_conversation_id, folder_id).await?;
-    insert_ask(conn, placement, agent_type, title, git_branch).await
+    insert_ask(conn, placement, agent_type, None, title, git_branch).await
 }
 
 /// Where an ask conversation goes, as [`create_ask`] settles it before the
@@ -255,12 +297,14 @@ pub async fn prepare_ask(
 }
 
 /// The second half of [`create_ask`]: writes the ask row where
-/// [`prepare_ask`] placed it. The row's first statement is the insert.
+/// [`prepare_ask`] placed it, on the account `agent_instance` (as
+/// [`create_on_instance`]). The row's first statement is the insert.
 #[codeg_macros::boxed_async]
 pub async fn insert_ask(
     conn: &DatabaseConnection,
     placement: AskPlacement,
     agent_type: AgentType,
+    agent_instance: Option<&AgentInstanceId>,
     title: Option<String>,
     git_branch: Option<String>,
 ) -> Result<conversation::Model, DbError> {
@@ -278,6 +322,7 @@ pub async fn insert_ask(
         None,
         ConversationKind::Ask,
         Some(root_id),
+        agent_instance,
     )
     .await?;
     // The same race against the chat folder's retirement: a retirement that
@@ -289,6 +334,24 @@ pub async fn insert_ask(
         crate::db::service::folder_service::revive_chat_folder(conn, folder_id).await?;
     }
     Ok(row)
+}
+
+/// The source of a conversation that has no session yet: its first one starts
+/// there.
+pub async fn set_first_instance(
+    conn: &DatabaseConnection,
+    id: i32,
+    instance: &AgentInstanceId,
+) -> Result<(), DbError> {
+    use sea_orm::sea_query::Expr;
+    let named = (!instance.is_default()).then(|| instance.to_string());
+    conversation::Entity::update_many()
+        .col_expr(conversation::Column::AgentInstance, Expr::value(named))
+        .filter(conversation::Column::Id.eq(id))
+        .filter(conversation::Column::ExternalId.is_null())
+        .exec(conn)
+        .await?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -303,21 +366,40 @@ async fn create_inner(
     // The row an ask (or check) conversation hangs off; ignored when
     // `delegation` is set (a delegation child's parent comes from its link).
     ask_parent_id: Option<i32>,
+    // The account the row runs on, written with it; `None` takes the
+    // delegation link's, else the default one.
+    agent_instance: Option<&AgentInstanceId>,
 ) -> Result<conversation::Model, DbError> {
+    if let Some(instance) = agent_instance {
+        if instance.kind() != agent_type {
+            return Err(DbError::Validation(format!(
+                "{instance} is not an instance of {agent_type}"
+            )));
+        }
+    }
     let at_str = serde_json::to_value(agent_type)
         .ok()
         .and_then(|v| v.as_str().map(String::from))
         .unwrap_or_default();
     let now = Utc::now();
-    let (parent_id, parent_tool_use_id, delegation_call_id, assistant) = match delegation {
-        Some(link) => (
-            Some(link.parent_conversation_id),
-            Some(link.parent_tool_use_id),
-            Some(link.delegation_call_id),
-            link.assistant,
-        ),
-        None => (ask_parent_id, None, None, None),
-    };
+    let (parent_id, parent_tool_use_id, delegation_call_id, assistant, link_instance) =
+        match delegation {
+            Some(link) => (
+                Some(link.parent_conversation_id),
+                Some(link.parent_tool_use_id),
+                Some(link.delegation_call_id),
+                link.assistant,
+                link.agent_instance,
+            ),
+            None => (ask_parent_id, None, None, None, None),
+        };
+    // The added instance of this agent the row runs on; NULL is the default
+    // one.
+    let agent_instance = agent_instance
+        .cloned()
+        .or(link_instance)
+        .filter(|id| id.kind() == agent_type && !id.is_default())
+        .map(|id| id.to_string());
     let (assistant_id, bot_uid, assistant_snapshot) = match assistant {
         Some(a) => (
             a.id,
@@ -356,6 +438,9 @@ async fn create_inner(
         selector_state: Set(None),
         turn_ended_at: Set(None),
         read_through_at: Set(None),
+        agent_instance: Set(agent_instance),
+        instance_pinned: Set(false),
+        cut_off_at: Set(None),
     };
     Ok(model.insert(conn).await?)
 }
@@ -411,6 +496,182 @@ pub async fn update_status_if(
         notify_turn_ended(conversation_id);
     }
     Ok(written)
+}
+
+/// Settle what a runtime that is gone left `in_progress` (a crash, a `kill
+/// -9`): rows last written before `started` become `cancelled`. Returns them.
+/// Only sound when no other runtime was alive at `started`
+/// (`runtime_lock::alone_since`). The user's own conversations active in the
+/// last [`CUT_OFF_OFFER`] are marked cut off with it ([`may_be_continued`]).
+///
+/// No turn ended just now, so nothing says one did: the [`TurnEndSink`] isn't
+/// told, `updated_at` stays, and the `turn_ended_at` the trigger stamps is put
+/// back, or the conversation would turn unread.
+#[codeg_macros::boxed_async]
+pub async fn cancel_left_running(
+    conn: &DatabaseConnection,
+    started: chrono::DateTime<Utc>,
+) -> Result<Vec<i32>, DbError> {
+    use sea_orm::sea_query::Expr;
+    use sea_orm::TransactionTrait;
+
+    let left_running = Condition::all()
+        .add(conversation::Column::Status.eq(conversation::ConversationStatus::InProgress))
+        .add(conversation::Column::UpdatedAt.lt(started))
+        .add(conversation::Column::DeletedAt.is_null());
+    let txn = conn.begin().await?;
+    // A write that changes nothing comes first, to read under the write lock:
+    // SQLite refuses the lock to a transaction that read before another wrote.
+    let found = conversation::Entity::update_many()
+        .col_expr(
+            conversation::Column::UpdatedAt,
+            Expr::col(conversation::Column::UpdatedAt),
+        )
+        .filter(left_running.clone())
+        .exec(&txn)
+        .await?;
+    if found.rows_affected == 0 {
+        txn.rollback().await?;
+        return Ok(Vec::new());
+    }
+    let rows: Vec<(i32, Option<i64>)> = conversation::Entity::find()
+        .select_only()
+        .column(conversation::Column::Id)
+        .column(conversation::Column::TurnEndedAt)
+        .filter(left_running.clone())
+        .into_tuple()
+        .all(&txn)
+        .await?;
+    conversation::Entity::update_many()
+        .col_expr(conversation::Column::CutOffAt, Expr::value(started))
+        .filter(left_running.clone())
+        .filter(conversation::Column::UpdatedAt.gte(started - CUT_OFF_OFFER))
+        .filter(may_be_continued())
+        .exec(&txn)
+        .await?;
+    conversation::Entity::update_many()
+        .col_expr(
+            conversation::Column::Status,
+            Expr::value(conversation::ConversationStatus::Cancelled),
+        )
+        .filter(left_running)
+        .exec(&txn)
+        .await?;
+    for (id, turn_ended_at) in &rows {
+        conversation::Entity::update_many()
+            .col_expr(
+                conversation::Column::TurnEndedAt,
+                Expr::value(*turn_ended_at),
+            )
+            .filter(conversation::Column::Id.eq(*id))
+            .exec(&txn)
+            .await?;
+    }
+    txn.commit().await?;
+    Ok(rows.into_iter().map(|(id, _)| id).collect())
+}
+
+/// How long after its last activity a conversation a crash cut off is still
+/// offered for continuing.
+const CUT_OFF_OFFER: chrono::Duration = chrono::Duration::days(7);
+
+/// The conversations whose cut-off turn is the user's to continue. An
+/// assistant's, a delegated child, a `codeg-cli` run, a work-board task's and
+/// an automation's have their own way back, or none. So does one that stopped
+/// because its source can't be used: it waits for that, or asks what to do.
+fn may_be_continued() -> Condition {
+    use sea_orm::sea_query::Query;
+    let tasks = Query::select()
+        .column(work_task::Column::ConversationId)
+        .from(work_task::Entity)
+        .and_where(work_task::Column::ConversationId.is_not_null())
+        .to_owned();
+    let automations = Query::select()
+        .column(automation_run::Column::ConversationId)
+        .from(automation_run::Entity)
+        .and_where(automation_run::Column::ConversationId.is_not_null())
+        .to_owned();
+    let stops = Query::select()
+        .column(conversation_stop::Column::ConversationId)
+        .from(conversation_stop::Entity)
+        .to_owned();
+    Condition::all()
+        .add(conversation::Column::DeletedAt.is_null())
+        .add(conversation::Column::Kind.is_in([
+            ConversationKind::Regular,
+            ConversationKind::Chat,
+            ConversationKind::Ask,
+        ]))
+        .add(conversation::Column::Source.is_null())
+        .add(conversation::Column::Id.not_in_subquery(tasks))
+        .add(conversation::Column::Id.not_in_subquery(automations))
+        .add(conversation::Column::Id.not_in_subquery(stops))
+}
+
+/// Mark a conversation whose open turn a quit is about to cut off, if it is
+/// one to offer for continuing ([`may_be_continued`]). A turn the user stopped
+/// isn't cut off: the stop wrote `cancelled` at once, before the agent
+/// answers. `updated_at` stays.
+pub async fn mark_cut_off(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    at: chrono::DateTime<Utc>,
+) -> Result<bool, DbError> {
+    use sea_orm::sea_query::Expr;
+    let written = conversation::Entity::update_many()
+        .col_expr(conversation::Column::CutOffAt, Expr::value(at))
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::Status.ne(conversation::ConversationStatus::Cancelled))
+        .filter(may_be_continued())
+        .exec(conn)
+        .await?;
+    Ok(written.rows_affected > 0)
+}
+
+/// Take the cut-off mark of a conversation a message is about to go to.
+/// `None`: it had none, or another message took it first. `updated_at` stays.
+pub async fn take_cut_off(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<Option<chrono::DateTime<Utc>>, DbError> {
+    use sea_orm::sea_query::Expr;
+    let mark: Option<Option<chrono::DateTime<Utc>>> =
+        conversation::Entity::find_by_id(conversation_id)
+            .select_only()
+            .column(conversation::Column::CutOffAt)
+            .into_tuple()
+            .one(conn)
+            .await?;
+    let Some(at) = mark.flatten() else {
+        return Ok(None);
+    };
+    let taken = conversation::Entity::update_many()
+        .col_expr(
+            conversation::Column::CutOffAt,
+            Expr::value(None::<chrono::DateTime<Utc>>),
+        )
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::CutOffAt.is_not_null())
+        .exec(conn)
+        .await?;
+    Ok((taken.rows_affected > 0).then_some(at))
+}
+
+/// Put back the mark [`take_cut_off`] took for a message that never reached
+/// the agent, unless the conversation was marked again since.
+pub async fn put_back_cut_off(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    at: chrono::DateTime<Utc>,
+) -> Result<bool, DbError> {
+    use sea_orm::sea_query::Expr;
+    let written = conversation::Entity::update_many()
+        .col_expr(conversation::Column::CutOffAt, Expr::value(at))
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::CutOffAt.is_null())
+        .exec(conn)
+        .await?;
+    Ok(written.rows_affected > 0)
 }
 
 /// Observer of a turn's end: told the id of a conversation whose
@@ -775,6 +1036,9 @@ async fn refresh_codex_auto_title_candidate(
 /// upsert. Refreshing a row this query would never return would push a row the
 /// list deliberately hides into every client's sidebar until its next refetch.
 ///
+/// `titles` are the default Codex home's, so a conversation on an account that
+/// reads another one keeps its own title, as an import leaves it alone.
+///
 /// Each candidate keeps its OWN autocommit UPDATE rather than sharing one
 /// transaction per chunk: the guarantee callers rely on is that a row that
 /// failed (or lost its CAS) never holds back the rows that succeeded, and a
@@ -795,6 +1059,8 @@ pub async fn refresh_codex_auto_titles(
         .map(|(external_id, _)| external_id.clone())
         .collect();
     let mut refreshed = Vec::new();
+    // Read once a candidate on an added account needs them.
+    let mut rules: Option<ImportRules> = None;
 
     for external_id_chunk in external_ids.chunks(SQLITE_TITLE_QUERY_CHUNK_SIZE) {
         let candidates = match conversation::Entity::find()
@@ -827,7 +1093,16 @@ pub async fn refresh_codex_auto_titles(
             }
         };
 
+        if rules.is_none() && candidates.iter().any(|row| row.agent_instance.is_some()) {
+            rules = Some(ImportRules::load_or_default(conn).await);
+        }
         for candidate in candidates {
+            if rules
+                .as_ref()
+                .is_some_and(|rules| !rules.may_refresh(&candidate))
+            {
+                continue;
+            }
             let Some(external_id) = candidate.external_id.as_deref() else {
                 continue;
             };
@@ -960,10 +1235,11 @@ pub async fn update_pin(
 ///
 /// # Why the writes are ordered the way they are
 ///
-/// `idx_conversation_external_agent` is UNIQUE over
-/// `(external_id, agent_type)` (see the init migration). So the preserving row
-/// can only be inserted AFTER the current row has released S1 — insert-first
-/// fails the constraint every time. Both statements share one transaction, so
+/// `idx_conversation_external_agent` is UNIQUE over the session, the agent
+/// type and the account (see `m20261222_000001_agent_instances`), and the
+/// preserving row stays on the current row's account. So it can only be
+/// inserted AFTER the current row has released S1 — insert-first fails the
+/// constraint every time. Both statements share one transaction, so
 /// the "S1 released but nobody holds it" window can never be observed by
 /// another connection and never commits. (SQLite treats NULLs as distinct, so
 /// any number of rows may sit at `external_id IS NULL`.)
@@ -1036,8 +1312,9 @@ pub async fn bind_external_id(
 
                 // Conflict guard, covering BOTH write branches below.
                 //
-                // `idx_conversation_external_agent` is UNIQUE over
-                // `(external_id, agent_type)` and — unlike every read in this
+                // `idx_conversation_external_agent` is UNIQUE per account (see
+                // `holds_session_on`; another account's copy of the session is
+                // its own conversation) and — unlike every read in this
                 // module — carries no `deleted_at` predicate, so a soft-deleted
                 // row still occupies its id. Claiming an id another row holds
                 // therefore fails the constraint outright, rolls the whole
@@ -1079,8 +1356,11 @@ pub async fn bind_external_id(
                 // attempts.
                 if previous.as_deref() != Some(external_id.as_str()) {
                     let holder = conversation::Entity::find()
-                        .filter(conversation::Column::ExternalId.eq(external_id.clone()))
-                        .filter(conversation::Column::AgentType.eq(current.agent_type.clone()))
+                        .filter(holds_session_on(
+                            &external_id,
+                            &current.agent_type,
+                            current.agent_instance.as_deref(),
+                        ))
                         .filter(conversation::Column::Id.ne(conversation_id))
                         .one(txn)
                         .await?;
@@ -1125,8 +1405,8 @@ pub async fn bind_external_id(
                 // Does another live row already carry the outgoing session?
                 //
                 // Under today's schema it cannot: this row holds `previous`,
-                // and the unique index admits exactly one holder per
-                // `(external_id, agent_type)`. The cases that look like they
+                // and the unique index admits exactly one holder per account.
+                // The cases that look like they
                 // produce it do not. Fork writes its sibling INSERT and its
                 // re-point in ONE transaction, so `previous` is observable only
                 // on this row (before) or on the sibling with this row already
@@ -1141,8 +1421,11 @@ pub async fn bind_external_id(
                 // preserving it a second time would then insert a duplicate
                 // conversation for history that already has a home.
                 let already_preserved = conversation::Entity::find()
-                    .filter(conversation::Column::ExternalId.eq(previous.clone()))
-                    .filter(conversation::Column::AgentType.eq(current.agent_type.clone()))
+                    .filter(holds_session_on(
+                        &previous,
+                        &current.agent_type,
+                        current.agent_instance.as_deref(),
+                    ))
                     .filter(conversation::Column::Id.ne(conversation_id))
                     .filter(conversation::Column::DeletedAt.is_null())
                     .one(txn)
@@ -1163,6 +1446,8 @@ pub async fn bind_external_id(
                 // nothing would ever correct it. Cleared, S2 seeds itself on its
                 // next open.
                 active.model = Set(None);
+                // Nor was a turn of the new session cut off.
+                active.cut_off_at = Set(None);
                 active.updated_at = Set(now);
                 active.update(txn).await?;
 
@@ -1226,6 +1511,26 @@ pub async fn bind_external_id(
     }
 }
 
+/// The rows holding `external_id` on one account, as
+/// `idx_conversation_external_agent` counts them: at most one, soft-deleted
+/// ones included. `agent_type` and `agent_instance` are the columns of a row on
+/// that account (NULL: the agent's default one).
+pub fn holds_session_on(
+    external_id: &str,
+    agent_type: &str,
+    agent_instance: Option<&str>,
+) -> Condition {
+    let instance = agent_instance.unwrap_or(agent_type);
+    let mut account = Condition::any().add(conversation::Column::AgentInstance.eq(instance));
+    if instance == agent_type {
+        account = account.add(conversation::Column::AgentInstance.is_null());
+    }
+    Condition::all()
+        .add(conversation::Column::ExternalId.eq(external_id))
+        .add(conversation::Column::AgentType.eq(agent_type))
+        .add(account)
+}
+
 /// What [`bind_external_id`]'s transaction concluded.
 ///
 /// A refusal has to leave the closure as a distinct VALUE rather than an early
@@ -1240,7 +1545,7 @@ enum BindTxOutcome {
     /// The row holds `external_id`. `Some(id)` when the outgoing session had to
     /// be split onto a new row to stay reachable.
     Bound(Option<i32>),
-    /// Another row already holds `(external_id, agent_type)`. Nothing written.
+    /// Another row already holds the session on this account. Nothing written.
     Refused { holder_row_id: i32 },
 }
 
@@ -1267,6 +1572,9 @@ struct CarriedOverRow {
     bot_uid: Option<String>,
     source: Option<String>,
     selector_state: Option<String>,
+    agent_instance: Option<String>,
+    instance_pinned: bool,
+    cut_off_at: Option<chrono::DateTime<Utc>>,
 }
 
 impl CarriedOverRow {
@@ -1316,6 +1624,12 @@ impl CarriedOverRow {
             // overwrites it afterwards with the selection the fork actually
             // inherited (`persist_fork_outcome`).
             selector_state: row.selector_state.clone(),
+            // Carried: the preserved history is in that agent instance's
+            // home, and stays on it.
+            agent_instance: row.agent_instance.clone(),
+            instance_pinned: row.instance_pinned,
+            // Moves over: what was cut off is a turn of this session.
+            cut_off_at: row.cut_off_at,
             // Carried: the preserved history belongs to the same ask, so it
             // stays under its main conversation instead of surfacing in the
             // sidebar.
@@ -1357,6 +1671,9 @@ impl CarriedOverRow {
             // conversation from before read state — only the live row nags.
             turn_ended_at: Set(None),
             read_through_at: Set(None),
+            agent_instance: Set(self.agent_instance),
+            instance_pinned: Set(self.instance_pinned),
+            cut_off_at: Set(self.cut_off_at),
         }
     }
 }
@@ -1815,12 +2132,18 @@ fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
         .ok()
         .and_then(|v| v.as_str().map(String::from))
         .unwrap_or_else(|| format!("{:?}", r.status));
+    let agent_type = parse_agent_type(&r.agent_type);
+    let agent_instance = r
+        .agent_instance
+        .as_deref()
+        .and_then(|raw| raw.parse::<codeg_protocol::agent::AgentInstanceId>().ok())
+        .filter(|instance| instance.kind() == agent_type);
     DbConversationSummary {
         id: r.id,
         folder_id: r.folder_id,
         title: r.title,
         title_locked: r.title_locked,
-        agent_type: parse_agent_type(&r.agent_type),
+        agent_type,
         status,
         kind: r.kind.clone(),
         model: r.model,
@@ -1835,6 +2158,7 @@ fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
         pinned_at: r.pinned_at,
         turn_ended_at: r.turn_ended_at,
         read_through_at: r.read_through_at,
+        cut_off_at: r.cut_off_at,
         parent_id: r.parent_id,
         parent_tool_use_id: r.parent_tool_use_id,
         delegation_call_id: r.delegation_call_id,
@@ -1846,6 +2170,7 @@ fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
         assistant_id: r.assistant_id,
         bot_uid: r.bot_uid,
         source: r.source,
+        agent_instance,
         // Backfilled by `fill_summary_extras`, like `child_count`.
         tag_ids: Vec::new(),
     }
@@ -1985,13 +2310,43 @@ pub async fn get_by_id(
     Ok(summary)
 }
 
+/// [`get_by_id`] with the conversation's committed account moves, in order,
+/// for a reader of its history. One read transaction: a move that commits
+/// between two reads would pair the row of before with the moves of after, and
+/// the session it left would be read twice.
+#[codeg_macros::boxed_async]
+pub async fn get_with_moves(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<(DbConversationSummary, Vec<conversation_instance_move::Model>), DbError> {
+    use sea_orm::TransactionTrait;
+
+    let txn = conn.begin().await?;
+    let conv = conversation::Entity::find_by_id(conversation_id)
+        .filter(conversation::Column::DeletedAt.is_null())
+        .one(&txn)
+        .await?
+        .ok_or_else(|| DbError::Migration(format!("Conversation not found: {conversation_id}")))?;
+    let moves = conversation_instance_move::Entity::find()
+        .filter(conversation_instance_move::Column::ConversationId.eq(conversation_id))
+        .filter(conversation_instance_move::Column::Status.eq(MoveStatus::Committed))
+        .order_by_asc(conversation_instance_move::Column::Seq)
+        .all(&txn)
+        .await?;
+    txn.commit().await?;
+
+    let mut summary = conv_to_summary(conv);
+    fill_summary_extras(conn, std::slice::from_mut(&mut summary)).await?;
+    Ok((summary, moves))
+}
+
 /// Resolve a `codeg://session/<ref>` path to a live (non-deleted) conversation.
 ///
 /// `session_ref` is either Codeg's numeric primary key (what MCP and the
 /// `codeg://session/<id>` markdown mentions use) or the agent's own session
 /// id stored as `external_id` (a Grok UUID, a Codex thread id, …). Several
-/// rows can share an `external_id` across agents; the most recently updated
-/// live row wins. Missing rows return `Ok(None)` — a stale deep link is not
+/// rows can share an `external_id` across agents and accounts; the most recently
+/// updated live row wins. Missing rows return `Ok(None)` — a stale deep link is not
 /// an error.
 ///
 /// A numeric ref is tried as a primary key *first* and as an `external_id`
@@ -2502,6 +2857,102 @@ mod tests {
     use crate::acp::delegation::link::DelegationLink;
     use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
 
+    /// A conversation started on an account carries it from the insert;
+    /// the default one is the NULL column, the caller's wins over a
+    /// delegation link's, and an account of another agent is refused.
+    #[tokio::test]
+    async fn a_conversation_is_written_with_the_account_it_starts_on() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-create-on-instance").await;
+        let work: AgentInstanceId = "codex@work".parse().unwrap();
+        let default = AgentInstanceId::default_for(AgentType::Codex);
+
+        let on_work = create_on_instance(
+            &db.conn,
+            folder,
+            AgentType::Codex,
+            Some(&work),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("on work");
+        assert_eq!(on_work.agent_instance.as_deref(), Some("codex@work"));
+        assert_eq!(on_work.kind, ConversationKind::Regular);
+        for instance in [Some(&default), None] {
+            let row = create_on_instance(
+                &db.conn,
+                folder,
+                AgentType::Codex,
+                instance,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("on default");
+            assert_eq!(row.agent_instance, None);
+        }
+
+        let parent = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("parent");
+        let child = create_on_instance(
+            &db.conn,
+            folder,
+            AgentType::Codex,
+            Some(&work),
+            None,
+            None,
+            Some(DelegationLink {
+                parent_conversation_id: parent.id,
+                parent_tool_use_id: "tu-account".into(),
+                delegation_call_id: "call-account".into(),
+                assistant: None,
+                agent_instance: Some("codex@other".parse().unwrap()),
+            }),
+        )
+        .await
+        .expect("child");
+        assert_eq!(child.kind, ConversationKind::Delegate);
+        assert_eq!(child.agent_instance.as_deref(), Some("codex@work"));
+
+        let segment = create_personal(&db.conn, folder, AgentType::Codex, Some(&work), None)
+            .await
+            .expect("segment");
+        assert_eq!(segment.agent_instance.as_deref(), Some("codex@work"));
+        let placement = prepare_ask(&db.conn, parent.id, folder)
+            .await
+            .expect("placement");
+        let ask = insert_ask(
+            &db.conn,
+            placement,
+            AgentType::Codex,
+            Some(&work),
+            None,
+            None,
+        )
+        .await
+        .expect("ask");
+        assert_eq!(ask.agent_instance.as_deref(), Some("codex@work"));
+
+        let claude: AgentInstanceId = "claude_code@work".parse().unwrap();
+        assert!(matches!(
+            create_on_instance(
+                &db.conn,
+                folder,
+                AgentType::Codex,
+                Some(&claude),
+                None,
+                None,
+                None,
+            )
+            .await,
+            Err(DbError::Validation(_))
+        ));
+    }
+
     #[tokio::test]
     async fn a_check_is_created_under_the_conversation_it_checks_until_converted() {
         let db = fresh_in_memory_db().await;
@@ -2512,9 +2963,17 @@ mod tests {
         let ask = create_ask(&db.conn, main.id, folder, AgentType::Codex, None, None)
             .await
             .expect("ask");
-        let check = create_check(&db.conn, main.id, folder, AgentType::Codex, None, None)
-            .await
-            .expect("check");
+        let check = create_check(
+            &db.conn,
+            main.id,
+            folder,
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("check");
         assert_eq!(check.kind, ConversationKind::Check);
         assert_eq!(check.parent_id, Some(main.id));
         assert_eq!(
@@ -2565,9 +3024,17 @@ mod tests {
             .await
             .expect("main");
         soft_delete(&db.conn, main.id).await.expect("delete");
-        let check = create_check(&db.conn, main.id, folder, AgentType::Codex, None, None)
-            .await
-            .expect("check");
+        let check = create_check(
+            &db.conn,
+            main.id,
+            folder,
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("check");
         assert_eq!(
             (check.kind, check.parent_id),
             (ConversationKind::Check, Some(main.id))
@@ -2664,7 +3131,7 @@ mod tests {
     async fn asking_from_an_ask_links_to_the_main_conversation() {
         let db = fresh_in_memory_db().await;
         let folder = seed_folder(&db, "/tmp/codeg-ask-nested").await;
-        let main = create_chat(&db.conn, folder, AgentType::ClaudeCode, None, None)
+        let main = create_chat(&db.conn, folder, AgentType::ClaudeCode, None, None, None)
             .await
             .expect("main");
         let first = create_ask(&db.conn, main.id, folder, AgentType::ClaudeCode, None, None)
@@ -2708,7 +3175,7 @@ mod tests {
             .exec(&db.conn)
             .await
             .expect("make chat folder");
-        let main = create_chat(&db.conn, chat, AgentType::ClaudeCode, None, None)
+        let main = create_chat(&db.conn, chat, AgentType::ClaudeCode, None, None, None)
             .await
             .expect("main");
         let in_chat = create_ask(&db.conn, main.id, chat, AgentType::ClaudeCode, None, None)
@@ -2768,7 +3235,7 @@ mod tests {
             .exec(&db.conn)
             .await
             .expect("make chat folder");
-        let main = create_chat(&db.conn, chat, AgentType::ClaudeCode, None, None)
+        let main = create_chat(&db.conn, chat, AgentType::ClaudeCode, None, None, None)
             .await
             .expect("main");
         // In use: the retirement is refused in the same statement.
@@ -2871,6 +3338,7 @@ mod tests {
             parent_tool_use_id: "tu-1".into(),
             delegation_call_id: "call-1".into(),
             assistant: None,
+            agent_instance: None,
         };
         let child = create_with_delegation(
             conn,
@@ -2963,6 +3431,7 @@ mod tests {
                 parent_tool_use_id: "tu-1".into(),
                 delegation_call_id: "call-1".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -2978,6 +3447,7 @@ mod tests {
                 parent_tool_use_id: "tu-2".into(),
                 delegation_call_id: "call-2".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -3027,6 +3497,7 @@ mod tests {
             parent_tool_use_id: "tu-2".into(),
             delegation_call_id: "call-2".into(),
             assistant: None,
+            agent_instance: None,
         };
         create_with_delegation(
             &db.conn,
@@ -3424,8 +3895,8 @@ mod tests {
 
     #[tokio::test]
     async fn bind_external_id_survives_the_unique_index() {
-        // `idx_conversation_external_agent` is UNIQUE over
-        // `(external_id, agent_type)`, so the preserving row can only be
+        // `idx_conversation_external_agent` admits one row per session on an
+        // account, so the preserving row can only be
         // inserted after the current row has released S1. Insert-first would
         // fail the constraint every single time — this test exists so a
         // refactor that "tidies" the two writes into the intuitive order gets
@@ -3514,6 +3985,53 @@ mod tests {
             assert_eq!(holders.len(), 1, "the original holder is untouched");
             assert_eq!(holders[0].id, holder.id);
         }
+    }
+
+    #[tokio::test]
+    async fn bind_external_id_counts_the_holders_of_the_rows_own_account() {
+        // A native session can be on two accounts (a copied home, a
+        // transplant): each one's conversation holds its own copy, and only a
+        // second conversation on the same account is refused.
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-bind-accounts").await;
+        let work: AgentInstanceId = "codex@work".parse().expect("an instance id");
+        let on = |instance: Option<AgentInstanceId>| {
+            let conn = db.conn.clone();
+            async move {
+                let row = create(&conn, folder, AgentType::Codex, None, None)
+                    .await
+                    .expect("create");
+                let mut active: conversation::ActiveModel = raw_row(&conn, row.id).await.into();
+                active.agent_instance = Set(instance.map(|id| id.to_string()));
+                active.update(&conn).await.expect("set the account").id
+            }
+        };
+        let own = on(None).await;
+        let copy = on(Some(work.clone())).await;
+        bind_external_id(&db.conn, own, "S1", &[]).await.expect("the default's");
+        bind_external_id(&db.conn, copy, "S1", &[]).await.expect("the account's copy");
+
+        for (instance, holder) in [(None, own), (Some(work), copy)] {
+            let second = on(instance).await;
+            let err = bind_external_id(&db.conn, second, "S1", &[])
+                .await
+                .expect_err("one conversation per account");
+            assert!(matches!(err, DbError::Conflict(_)), "got {err:?}");
+            assert!(
+                err.to_string().contains(&format!("conversation {holder};")),
+                "the holder on the same account is named, got {err}"
+            );
+        }
+
+        // The account's row leaves S1: its history is kept on its own
+        // account, although the default's row holds S1 as well.
+        let preserved = bind_external_id(&db.conn, copy, "S2", &[])
+            .await
+            .expect("re-point")
+            .expect("the account's S1 is preserved");
+        let preserved = raw_row(&db.conn, preserved).await;
+        assert_eq!(preserved.agent_instance.as_deref(), Some("codex@work"));
+        assert_eq!(rows_holding(&db.conn, "S1").await.len(), 2);
     }
 
     #[tokio::test]
@@ -4713,6 +5231,7 @@ mod tests {
                 parent_tool_use_id: "tu-activity".into(),
                 delegation_call_id: "call-activity".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -4758,7 +5277,7 @@ mod tests {
             .expect("regular");
         assert_eq!(regular.kind, ConversationKind::Regular);
 
-        let chat = create_chat(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+        let chat = create_chat(&db.conn, folder_id, AgentType::ClaudeCode, None, None, None)
             .await
             .expect("chat");
         assert_eq!(chat.kind, ConversationKind::Chat);
@@ -4774,6 +5293,7 @@ mod tests {
                 parent_tool_use_id: "tu-kind".into(),
                 delegation_call_id: "call-kind".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -4862,7 +5382,7 @@ mod tests {
         }
         // Rows only one of the two lists shows, or neither.
         let (parent, _child) = seed_parent_with_child(&db.conn, folder).await;
-        create_personal(&db.conn, folder, AgentType::ClaudeCode, None)
+        create_personal(&db.conn, folder, AgentType::ClaudeCode, None, None)
             .await
             .expect("personal");
         let looped = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
@@ -4994,6 +5514,7 @@ mod tests {
                 parent_tool_use_id: "tu-2".into(),
                 delegation_call_id: "call-2".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -5011,6 +5532,7 @@ mod tests {
                 parent_tool_use_id: "tu-3".into(),
                 delegation_call_id: "call-3".into(),
                 assistant: None,
+                agent_instance: None,
             }),
         )
         .await
@@ -5056,9 +5578,16 @@ mod tests {
         .expect("chat folder")
         .id;
         let to = seed_folder(&db, "/tmp/codeg-move-chat-to").await;
-        let chat = create_chat(&db.conn, chat_folder, AgentType::ClaudeCode, None, None)
-            .await
-            .expect("chat");
+        let chat = create_chat(
+            &db.conn,
+            chat_folder,
+            AgentType::ClaudeCode,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("chat");
 
         let RelocateOutcome::Moved(rows) =
             tree_move(&db.conn, chat.id, to, "/tmp/codeg-move-chat-to").await
@@ -5210,9 +5739,17 @@ mod tests {
         let main = create(&db.conn, folder, AgentType::ClaudeCode, None, None)
             .await
             .expect("main");
-        let check = create_check(&db.conn, main.id, folder, AgentType::Codex, None, None)
-            .await
-            .expect("check");
+        let check = create_check(
+            &db.conn,
+            main.id,
+            folder,
+            AgentType::Codex,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("check");
         // A fresh row: dropped once, with its folder and parent.
         assert_eq!(
             discard_unbound(&db.conn, check.id, None)
@@ -5333,6 +5870,345 @@ mod tests {
         let second = read_state(&db.conn, id).await.0.expect("stamped");
         assert!(second > first, "{second} > {first}");
         assert_eq!(told_of(id), 2);
+    }
+
+    /// Put `id` where a runtime killed mid-turn an hour ago left it: running,
+    /// after `turns` turns that ended.
+    async fn left_running(conn: &DatabaseConnection, id: i32, turns: usize) {
+        use conversation::ConversationStatus::*;
+        for _ in 0..turns {
+            update_status(conn, id, PendingReview).await.expect("end");
+            update_status(conn, id, InProgress).await.expect("again");
+        }
+        conversation::ActiveModel {
+            id: Set(id),
+            updated_at: Set(Utc::now() - chrono::Duration::hours(1)),
+            ..Default::default()
+        }
+        .update(conn)
+        .await
+        .expect("an hour ago");
+    }
+
+    #[tokio::test]
+    async fn a_row_started_after_boot_is_not_repaired() {
+        use conversation::ConversationStatus::*;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-boot-repair-after").await;
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let conv = create(&db.conn, folder, AgentType::Codex, None, None).await;
+            ids.push(conv.expect("create").id);
+        }
+        left_running(&db.conn, ids[0], 0).await;
+        left_running(&db.conn, ids[1], 1).await;
+        update_status(&db.conn, ids[1], Completed).await.expect("over");
+        // Another runtime that started since runs the third one.
+        let started = Utc::now() - chrono::Duration::minutes(1);
+
+        let repaired = cancel_left_running(&db.conn, started).await.expect("repair");
+        assert_eq!(repaired, vec![ids[0]]);
+        let mut statuses = Vec::new();
+        for id in ids {
+            statuses.push(get_by_id(&db.conn, id).await.expect("row").status);
+        }
+        assert_eq!(statuses, ["cancelled", "completed", "in_progress"]);
+    }
+
+    #[tokio::test]
+    async fn repair_keeps_read_state_and_sort_time() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-boot-repair-read").await;
+        let mut ids = Vec::new();
+        for turns in [0, 1, 1] {
+            let conv = create(&db.conn, folder, AgentType::Codex, None, None).await;
+            let id = conv.expect("create").id;
+            left_running(&db.conn, id, turns).await;
+            ids.push(id);
+        }
+        let [fresh, read, unread] = ids[..] else {
+            panic!("three conversations");
+        };
+        let ended = read_state(&db.conn, read).await.0.expect("stamped");
+        mark_read(&db.conn, read, ended).await.expect("mark");
+        let mut before = Vec::new();
+        for id in [fresh, read, unread] {
+            before.push(get_by_id(&db.conn, id).await.expect("row"));
+        }
+        assert_eq!(
+            before.iter().map(|row| row.unread()).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+
+        let repaired = cancel_left_running(&db.conn, Utc::now()).await.expect("repair");
+        assert_eq!(repaired.len(), 3);
+        for was in before {
+            let now = get_by_id(&db.conn, was.id).await.expect("row");
+            assert_eq!(now.status, "cancelled");
+            assert_eq!(now.turn_ended_at, was.turn_ended_at);
+            assert_eq!(now.read_through_at, was.read_through_at);
+            assert_eq!(now.updated_at, was.updated_at);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_repair_marks_a_recent_row_and_not_an_old_one() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-boot-repair-mark").await;
+        let started = Utc::now();
+        let mut ids = Vec::new();
+        for days in [6, 8] {
+            let conv = create(&db.conn, folder, AgentType::Codex, None, None).await;
+            let id = conv.expect("create").id;
+            conversation::ActiveModel {
+                id: Set(id),
+                updated_at: Set(started - chrono::Duration::days(days)),
+                ..Default::default()
+            }
+            .update(&db.conn)
+            .await
+            .expect("days ago");
+            ids.push(id);
+        }
+
+        let repaired = cancel_left_running(&db.conn, started).await.expect("repair");
+        assert_eq!(repaired.len(), 2);
+        let recent = get_by_id(&db.conn, ids[0]).await.expect("row");
+        assert_eq!(recent.status, "cancelled");
+        assert_eq!(recent.cut_off_at, Some(started));
+        let old = get_by_id(&db.conn, ids[1]).await.expect("row");
+        assert_eq!(old.status, "cancelled");
+        assert_eq!(old.cut_off_at, None);
+    }
+
+    /// One running conversation of every kind that never offers to continue.
+    async fn not_the_users(db: &crate::db::AppDatabase, folder: i32) -> Vec<(&'static str, i32)> {
+        use crate::db::service::conversation_stop_service::{self, NewStop, StopState};
+        use crate::db::service::{automation_service, work_task_service};
+        use crate::db::test_helpers::seed_conversation;
+        use codeg_protocol::agent::OutReason;
+        use sea_orm::sea_query::Expr;
+
+        let conn = &db.conn;
+        let parent = seed_conversation(db, folder, AgentType::Codex).await;
+        update_status(conn, parent, conversation::ConversationStatus::Completed)
+            .await
+            .expect("the parent is over");
+
+        let task = work_task_service::create(
+            conn,
+            crate::models::WorkTaskDraft {
+                folder_id: folder,
+                title: "Fix the build".into(),
+                config: serde_json::json!({
+                    "display_text": "Fix the build",
+                    "prompt_blocks": [{ "type": "text", "text": "Fix the build" }],
+                }),
+            },
+        )
+        .await
+        .expect("task");
+        let on_the_board = seed_conversation(db, folder, AgentType::Codex).await;
+        work_task::Entity::update_many()
+            .col_expr(
+                work_task::Column::ConversationId,
+                Expr::value(Some(on_the_board)),
+            )
+            .filter(work_task::Column::Id.eq(task.id))
+            .exec(conn)
+            .await
+            .expect("the task's conversation");
+
+        let automation = automation_service::create(
+            conn,
+            crate::models::AutomationDraft {
+                name: "Nightly".into(),
+                enabled: true,
+                trigger_kind: crate::models::TriggerKind::Manual,
+                cron: None,
+                timezone: "UTC".into(),
+                agent_type: "codex".into(),
+                agent_instance: None,
+                root_folder_id: None,
+                isolation: crate::models::IsolationMode::WorktreePerRun,
+                branch: None,
+                is_remote_branch: false,
+                config: serde_json::json!({ "display_text": "Nightly", "prompt_blocks": [] }),
+            },
+        )
+        .await
+        .expect("automation");
+        let run = automation_service::start_run(conn, automation.id, "manual", None)
+            .await
+            .expect("run");
+        let scheduled = seed_conversation(db, folder, AgentType::Codex).await;
+        automation_service::attach_run_runtime(conn, run.id, Some(scheduled), None, None)
+            .await
+            .expect("the run's conversation");
+
+        let assistant = create_personal(conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("assistant")
+            .id;
+        let dispatched = seed_conversation(db, folder, AgentType::Codex).await;
+        set_source(conn, dispatched, conversation::SOURCE_PERSONAL_AGENT)
+            .await
+            .expect("dispatched");
+        let check = create_check(conn, parent, folder, AgentType::Codex, None, None, None)
+            .await
+            .expect("check")
+            .id;
+        let child = create_with_delegation(
+            conn,
+            folder,
+            AgentType::Codex,
+            None,
+            None,
+            Some(DelegationLink {
+                parent_conversation_id: parent,
+                parent_tool_use_id: "toolu-1".into(),
+                delegation_call_id: "call-1".into(),
+                assistant: None,
+                agent_instance: None,
+            }),
+        )
+        .await
+        .expect("child")
+        .id;
+        let cli_run = seed_conversation(db, folder, AgentType::Codex).await;
+        set_source(conn, cli_run, conversation::SOURCE_CLI)
+            .await
+            .expect("cli run");
+        let stopped = seed_conversation(db, folder, AgentType::Codex).await;
+        let stop = NewStop {
+            conversation_id: stopped,
+            attempt_id: "turn/1".to_owned(),
+            instance: AgentInstanceId::default_for(AgentType::Codex),
+            reason: OutReason::UsageLimit,
+            until: None,
+            state: StopState::Asking,
+            failure: None,
+            input: None,
+            evidence: None,
+            owner: None,
+            unattended: false,
+        };
+        conversation_stop_service::put(conn, stop)
+            .await
+            .expect("stopped");
+        vec![
+            ("board task", on_the_board),
+            ("automation", scheduled),
+            ("assistant", assistant),
+            ("dispatched by an assistant", dispatched),
+            ("an assistant's check", check),
+            ("child", child),
+            ("cli run", cli_run),
+            ("stopped on its source", stopped),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_board_task_an_assistant_a_child_and_a_stop_are_never_marked() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-cut-off-kinds").await;
+        let own = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+        let others = not_the_users(&db, folder).await;
+
+        // A quit in the middle of all their turns.
+        let quit = Utc::now();
+        assert!(mark_cut_off(&db.conn, own, quit).await.expect("quit"));
+        for (what, id) in &others {
+            let marked = mark_cut_off(&db.conn, *id, quit).await.expect("quit");
+            assert!(!marked, "{what}");
+        }
+
+        // The next start finds them all still running.
+        take_cut_off(&db.conn, own).await.expect("take");
+        let started = Utc::now();
+        let repaired = cancel_left_running(&db.conn, started).await.expect("repair");
+        assert_eq!(repaired.len(), 1 + others.len());
+        assert_eq!(raw_row(&db.conn, own).await.cut_off_at, Some(started));
+        for (what, id) in others {
+            let row = raw_row(&db.conn, id).await;
+            assert_eq!(row.status, conversation::ConversationStatus::Cancelled);
+            assert_eq!(row.cut_off_at, None, "{what}");
+        }
+    }
+
+    /// Neither writing nor clearing the mark reorders the sidebar or turns the
+    /// conversation unread, and whoever takes it is the only one.
+    #[tokio::test]
+    async fn the_mark_is_taken_once_and_moves_nothing_else() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-cut-off-quiet").await;
+        let id = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+        left_running(&db.conn, id, 1).await;
+        let before = raw_row(&db.conn, id).await;
+
+        let at = Utc::now();
+        assert!(mark_cut_off(&db.conn, id, at).await.expect("mark"));
+        assert_eq!(take_cut_off(&db.conn, id).await.expect("take"), Some(at));
+        assert_eq!(take_cut_off(&db.conn, id).await.expect("again"), None);
+        assert_eq!(raw_row(&db.conn, id).await, before);
+
+        assert!(put_back_cut_off(&db.conn, id, at).await.expect("put back"));
+        // Marked again since: the newer mark stays.
+        let older = at - chrono::Duration::hours(1);
+        assert!(!put_back_cut_off(&db.conn, id, older).await.expect("late"));
+        let after = raw_row(&db.conn, id).await;
+        assert_eq!(
+            after,
+            conversation::Model {
+                cut_off_at: Some(at),
+                ..before
+            }
+        );
+    }
+
+    /// A conversation whose session changes under it leaves the mark with the
+    /// session that was cut off.
+    #[tokio::test]
+    async fn the_mark_stays_with_the_session_that_was_cut_off() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-cut-off-split").await;
+        let id = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+        bind_external_id(&db.conn, id, "session-1", &[])
+            .await
+            .expect("first session");
+        let at = Utc::now();
+        assert!(mark_cut_off(&db.conn, id, at).await.expect("mark"));
+
+        let preserved = bind_external_id(&db.conn, id, "session-2", &[])
+            .await
+            .expect("another session")
+            .expect("the first one gets its own row");
+        assert_eq!(raw_row(&db.conn, id).await.cut_off_at, None);
+        assert_eq!(raw_row(&db.conn, preserved).await.cut_off_at, Some(at));
+    }
+
+    #[tokio::test]
+    async fn repair_sends_no_turn_end() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-boot-repair-quiet").await;
+        let id = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+        left_running(&db.conn, id, 0).await;
+        install_recording_sink();
+        let repaired = cancel_left_running(&db.conn, Utc::now()).await.expect("repair");
+        assert_eq!(repaired, vec![id]);
+        assert_eq!(told_of(id), 0);
     }
 
     #[tokio::test]

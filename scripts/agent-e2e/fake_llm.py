@@ -1,0 +1,320 @@
+"""The scripted model: Anthropic Messages, OpenAI Responses and Chat
+Completions, all streamed. usage: fake_llm.py <port> <log>
+
+The last user text decides the reply:
+  SAY <text>    the text
+  RUN <cmd>     a shell tool call, then "ran it" once its result is back
+  BG <cmd>      the same, left running in the background (Claude, Codex)
+  AGENT <order> a background sub-agent told <order> (Claude)
+  SLOW [n]      60 (or n) words, two a second
+  FAIL <code>   that HTTP status
+  LIMIT <key>   a used-up plan (429) for the account with that key, "relayed" for others
+  RESETS <n>    a used-up plan that resets n seconds after it was first asked, then "carried on"
+Anything else: "ok".
+"""
+import json, re, socketserver, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+port, log_path = int(sys.argv[1]), sys.argv[2]
+N = [0]
+resets = {}  # order -> when that plan resets
+
+
+def text_of(c):
+    if isinstance(c, str):
+        return c
+    out = []
+    for b in c or []:
+        if isinstance(b, dict) and b.get("type") in ("text", "input_text", "output_text"):
+            out.append(b.get("text") or "")
+    return "\n".join(out)
+
+
+def orders(text):
+    return re.findall(r"^(SAY|RUN|BG|AGENT|SLOW|FAIL|LIMIT|RESETS)\b[ ]?(.*)$", text or "", re.M)
+
+
+def order(text):
+    hits = orders(text)
+    return hits[-1] if hits else None
+
+
+def times(turns, given):
+    """How often the user gives this order in the request."""
+    return sum(orders(text).count(given) for role, text, tool in turns if role == "user" and not tool)
+
+
+def plan(turns):
+    """turns: [(role, text, is_tool_result)] oldest first."""
+    if turns and turns[-1][2]:
+        return ("SAY", "ran it")
+    # Claude tells the model that a background task ended.
+    if turns and "<task-notification>" in turns[-1][1]:
+        return ("SAY", "noted")
+    for role, text, tool in reversed(turns):
+        if role == "user" and not tool:
+            o = order(text)
+            if o:
+                return o
+    return ("SAY", "ok")
+
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def note(self, **k):
+        with open(log_path, "a") as f:
+            f.write(json.dumps({"t": time.time(), "path": self.path, "key": self.key(), **k}) + "\n")
+
+    def key(self):
+        return (self.headers.get("x-api-key") or self.headers.get("Authorization") or "").split(" ")[-1]
+
+    def limit(self, kind, arg, api):
+        """Answers a used-up account, in the words of that API; for any other,
+        what to say."""
+        at = int(time.time()) + 3600
+        if kind == "LIMIT" and self.key() != arg.strip():
+            return "relayed"
+        if kind == "RESETS":
+            at = resets.setdefault(arg, int(time.time()) + int(arg))
+            if time.time() >= at:
+                return "carried on"
+        error = {"type": "usage_limit_reached", "message": "The usage limit has been reached",
+                 "plan_type": "plus", "resets_at": at}
+        if api == "anthropic":
+            # Claude Code shows the message, and the time is read from there.
+            error = {"type": "rate_limit_error", "message": f"Claude AI usage limit reached|{at}"}
+        if api == "chat":
+            error = {"type": "insufficient_quota", "code": "insufficient_quota", "message": "The quota is used up"}
+        # Codex reads the windows from the headers, not the body. The others
+        # would try again for minutes.
+        headers = {"x-codex-primary-used-percent": 100, "x-codex-primary-window-minutes": 300,
+                   "x-codex-primary-reset-at": at, "x-should-retry": "false"}
+        self.js(429, {"type": "error", "error": error}, headers)
+        return None
+
+    def js(self, st, obj, headers=None):
+        b = json.dumps(obj).encode()
+        self.send_response(st)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, str(value))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_HEAD(self):
+        self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+
+    def do_GET(self):
+        self.note(method="GET")
+        if urlparse(self.path).path.endswith("/models"):
+            return self.js(200, {"object": "list", "has_more": False, "data": [
+                {"id": "fake-1", "type": "model", "object": "model", "display_name": "Fake 1"}]})
+        self.js(404, {"error": {"message": "no"}})
+
+    def sse(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+    def ev(self, obj, name=True):
+        head = f"event: {obj['type']}\n" if name else ""
+        self.wfile.write((head + "data: " + json.dumps(obj) + "\n\n").encode())
+        self.wfile.flush()
+
+    def words(self, kind, arg):
+        if kind == "SLOW":
+            for i in range(int(arg or 60)):
+                yield f"w{i} "
+                time.sleep(0.5)
+        else:
+            yield arg or "ok"
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n)
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            self.note(bad=len(raw)); return self.js(400, {"error": {"message": "json"}})
+        N[0] += 1
+        p = urlparse(self.path).path
+        try:
+            if p.endswith("/count_tokens"):
+                return self.js(200, {"input_tokens": 10})
+            if p.endswith("/messages"):
+                return self.anthropic(body)
+            if p.endswith("/responses"):
+                return self.openai_responses(body)
+            if p.endswith("/chat/completions"):
+                return self.chat(body)
+            self.note(unknown=p); self.js(404, {"error": {"message": "no"}})
+        except (BrokenPipeError, ConnectionResetError):
+            self.note(hangup=True)
+
+    def fail(self, code):
+        self.js(int(code or 500), {"type": "error", "error": {
+            "type": "rate_limit_error" if code == "429" else "api_error", "message": f"fake {code}"}})
+
+    def anthropic(self, b):
+        turns = []
+        for m in b.get("messages", []):
+            c = m.get("content")
+            tool = isinstance(c, list) and any(x.get("type") == "tool_result" for x in c)
+            turns.append((m["role"], text_of(c), tool))
+        names = [t.get("name") for t in b.get("tools") or []]
+        kind, arg = plan([t for t in turns if t[0] == "user"]) if names else ("SAY", '{"title":"e2e"}')
+        self.note(api="anthropic", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),
+                  tools=len(names), mcp=[x for x in names if "codeg" in (x or "")][:3], messages=len(turns))
+        if kind == "FAIL":
+            return self.fail(arg.strip())
+        if kind in ("LIMIT", "RESETS"):
+            kind, arg = "SAY", self.limit(kind, arg, "anthropic")
+            if arg is None:
+                return
+        mid = f"msg_{N[0]}"
+        if not b.get("stream"):
+            return self.js(200, {"id": mid, "type": "message", "role": "assistant", "model": b.get("model"),
+                                 "content": [{"type": "text", "text": arg or "ok"}], "stop_reason": "end_turn",
+                                 "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 2}})
+        self.sse()
+        self.ev({"type": "message_start", "message": {"id": mid, "type": "message", "role": "assistant",
+                 "model": b.get("model"), "content": [], "stop_reason": None, "stop_sequence": None,
+                 "usage": {"input_tokens": 10, "output_tokens": 1}}})
+        stop = "end_turn"
+        if kind in ("RUN", "BG", "AGENT"):
+            stop = "tool_use"
+            tool, args = "Bash", {"command": arg, "description": "e2e"}
+            if kind == "BG":
+                args["run_in_background"] = True
+            if kind == "AGENT":
+                tool = "Agent" if "Agent" in names else "Task"
+                args = {"description": "e2e", "prompt": arg, "subagent_type": "general-purpose",
+                        "run_in_background": True}
+            self.ev({"type": "content_block_start", "index": 0, "content_block": {
+                "type": "tool_use", "id": f"toolu_{N[0]}", "name": tool, "input": {}}})
+            self.ev({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta",
+                     "partial_json": json.dumps(args)}})
+        else:
+            self.ev({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
+            for w in self.words(kind, arg):
+                self.ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": w}})
+        self.ev({"type": "content_block_stop", "index": 0})
+        self.ev({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
+                 "usage": {"output_tokens": 5}})
+        self.ev({"type": "message_stop"})
+
+    def openai_responses(self, b):
+        turns = []
+        inp = b.get("input") or []
+        for m in [] if isinstance(inp, str) else inp:
+            t = m.get("type", "message")
+            if t == "message":
+                turns.append((m.get("role"), text_of(m.get("content")), False))
+            elif t.endswith("_output"):
+                turns.append(("user", "", True))
+        names = [t.get("name") or t.get("type") for t in b.get("tools") or []]
+        kind, arg = plan([t for t in turns if t[0] == "user"])
+        with open(log_path + ".body", "w") as f:
+            json.dump(b, f)
+        self.note(api="responses", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),
+                  tools=names[:40], messages=len(turns))
+        if kind == "FAIL":
+            return self.fail(arg.strip())
+        if kind in ("LIMIT", "RESETS"):
+            kind, arg = "SAY", self.limit(kind, arg, "responses")
+            if arg is None:
+                return
+        rid = f"resp_{N[0]}"
+        self.sse()
+        base = {"id": rid, "object": "response", "model": b.get("model"), "status": "in_progress", "output": []}
+        self.ev({"type": "response.created", "response": base})
+        shell = {"cmd": arg, "sandbox_permissions": "require_escalated", "justification": "e2e"}
+        if kind == "BG":
+            # Returns after this long, with the command still running.
+            shell["yield_time_ms"] = 500
+        if kind in ("RUN", "BG") and "additional_tools" in json.dumps(inp)[:4000]:
+            js = f"const r = await tools.exec_command({json.dumps(shell)}); text(r.output)"
+            item = {"type": "custom_tool_call", "id": f"ctc_{N[0]}", "call_id": f"call_{N[0]}", "name": "exec",
+                    "namespace": "functions", "input": js, "status": "completed"}
+            self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "input": ""}})
+        elif kind in ("RUN", "BG"):
+            if "exec_command" in names:
+                name, args = "exec_command", shell
+            elif "shell_command" in names:
+                name, args = "shell_command", {"command": arg}
+            else:
+                name, args = "shell", {"command": ["bash", "-lc", arg]}
+            item = {"type": "function_call", "id": f"fc_{N[0]}", "call_id": f"call_{N[0]}", "name": name,
+                    "arguments": json.dumps(args), "status": "completed"}
+            self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": ""}})
+        else:
+            iid, full = f"item_{N[0]}", ""
+            self.ev({"type": "response.output_item.added", "output_index": 0, "item": {
+                "type": "message", "id": iid, "role": "assistant", "status": "in_progress", "content": []}})
+            for w in self.words(kind, arg):
+                full += w
+                self.ev({"type": "response.output_text.delta", "item_id": iid, "output_index": 0,
+                         "content_index": 0, "delta": w})
+            item = {"type": "message", "id": iid, "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": full, "annotations": []}]}
+        self.ev({"type": "response.output_item.done", "output_index": 0, "item": item})
+        self.ev({"type": "response.completed", "response": {**base, "status": "completed", "output": [item],
+                 "usage": {"input_tokens": 10, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 5,
+                           "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 15}}})
+
+    def chat(self, b):
+        turns = [(("user" if m["role"] == "tool" else m["role"]), text_of(m.get("content")), m["role"] == "tool")
+                 for m in b.get("messages", [])]
+        names = [(t.get("function") or {}).get("name") for t in b.get("tools") or []]
+        kind, arg = plan([t for t in turns if t[0] == "user"])
+        # OpenCode has the first message titled, on the side.
+        if any(role != "user" and re.search("title generator|name conversations", text) for role, text, _ in turns):
+            kind, arg = "SAY", "e2e"
+        self.note(api="chat", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),
+                  tools=names[:60], messages=len(turns))
+        if kind == "FAIL":
+            return self.fail(arg.strip())
+        if kind in ("LIMIT", "RESETS"):
+            kind, arg = "SAY", self.limit(kind, arg, "chat")
+            if arg is None:
+                return
+        self.sse()
+
+        def chunk(delta, finish=None, usage=None):
+            o = {"id": f"c{N[0]}", "object": "chat.completion.chunk", "created": 0, "model": b.get("model"),
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            if usage:
+                o["usage"] = usage
+            self.ev(o, name=False) if "type" in o else self.wfile.write(b"data: " + json.dumps(o).encode() + b"\n\n")
+            self.wfile.flush()
+
+        if kind == "RUN":
+            tool = "shell" if "shell" in names else "bash"
+            chunk({"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_{N[0]}", "type": "function",
+                   "function": {"name": tool, "arguments": json.dumps({"command": arg})}}]})
+            chunk({}, "tool_calls", {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})
+        else:
+            for w in self.words(kind, arg):
+                chunk({"role": "assistant", "content": w})
+            chunk({}, "stop", {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+
+class Model(ThreadingHTTPServer):
+    def server_bind(self):
+        # Without HTTPServer's lookup of this computer's name, which can take
+        # half a minute on macOS.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
+Model(("127.0.0.1", port), H).serve_forever()

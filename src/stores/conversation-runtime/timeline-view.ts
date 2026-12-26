@@ -1,0 +1,194 @@
+// The message list's view of a conversation: its transcript cut into turns,
+// with the prompts this client sent and the transcript doesn't hold yet.
+// Reference-stable (see `timelineViewOf`).
+
+import type { Item, TurnSummary, UserBlock } from "@/lib/agent-contract"
+import type { MessageTurn } from "@/lib/types"
+import type {
+  ConversationRuntimeSession,
+  TimelineTurnView,
+} from "@/stores/conversation-runtime/shape"
+import {
+  runningTurnOf,
+  turnOfItem,
+  type ClientTranscript,
+} from "@/stores/conversation-runtime/transcript"
+
+export const EMPTY_TIMELINE_VIEW: TimelineTurnView[] = []
+
+/** The key prefix of an optimistic prompt's view (and its item's id). */
+export const OPTIMISTIC_KEY_PREFIX = "optimistic:"
+
+interface ViewCache {
+  transcript: ClientTranscript | null
+  optimisticTurns: MessageTurn[]
+  views: TimelineTurnView[]
+  byKey: Map<string, TimelineTurnView>
+}
+
+const caches = new Map<number, ViewCache>()
+
+/** Forget the views built for one conversation, or for all (`null`). */
+export function clearTimelineViews(conversationId: number | null): void {
+  if (conversationId === null) caches.clear()
+  else caches.delete(conversationId)
+}
+
+/**
+ * The turns `session` shows, oldest first: one view per transcript turn
+ * (items before the first turn, when there is none to take them, under
+ * `pre:<first item id>`), then the prompts still on their way.
+ *
+ * Reference-stable: the same array while the transcript and the optimistic
+ * prompts are the same objects, and the same view object for a turn whose
+ * summary, items and liveness are unchanged — so a delta to one turn leaves
+ * every other view identical.
+ */
+export function timelineViewOf(
+  session: ConversationRuntimeSession | undefined
+): TimelineTurnView[] {
+  if (!session) return EMPTY_TIMELINE_VIEW
+  const t = session.transcript
+  const optimisticTurns = session.optimisticTurns
+  const cache = caches.get(session.conversationId)
+  if (
+    cache &&
+    cache.transcript === t &&
+    cache.optimisticTurns === optimisticTurns
+  ) {
+    return cache.views
+  }
+  const previous = cache?.byKey
+  const byKey = new Map<string, TimelineTurnView>()
+  const keep = (draft: TimelineTurnView): TimelineTurnView => {
+    const known = previous?.get(draft.key)
+    const view =
+      known &&
+      known.turn === draft.turn &&
+      known.live === draft.live &&
+      sameItems(known.items, draft.items)
+        ? known
+        : draft
+    byKey.set(view.key, view)
+    return view
+  }
+
+  const views: TimelineTurnView[] = t ? turnViewsOf(t).map(keep) : []
+  if (optimisticTurns.length > 0) {
+    const pending = optimisticTurns.map((turn) => keep(optimisticViewOf(turn)))
+    // A turn that started for the prompt before its message arrived: the
+    // prompt goes above it.
+    const last = views[views.length - 1]
+    const awaitsPrompt =
+      last !== undefined &&
+      last.live &&
+      !last.items.some((item) => item.type === "user_message")
+    if (awaitsPrompt) views.splice(views.length - 1, 0, ...pending)
+    else views.push(...pending)
+  }
+
+  const result =
+    views.length === 0
+      ? EMPTY_TIMELINE_VIEW
+      : cache && sameItems(cache.views, views)
+        ? cache.views
+        : views
+  caches.set(session.conversationId, {
+    transcript: t,
+    optimisticTurns,
+    views: result,
+    byKey,
+  })
+  return result
+}
+
+/** `t` cut into turns, in turn order; each turn's items in transcript order. */
+function turnViewsOf(t: ClientTranscript): TimelineTurnView[] {
+  const running = runningTurnOf(t)
+  const itemsByTurn = new Map<string, Item[]>()
+  const loose: Item[] = []
+  const known = new Set(t.turns.map((turn) => turn.turn_id))
+  for (const item of t.items) {
+    const turnId = turnOfItem(t, item)
+    if (turnId === null || !known.has(turnId)) {
+      loose.push(item)
+      continue
+    }
+    const list = itemsByTurn.get(turnId)
+    if (list) list.push(item)
+    else itemsByTurn.set(turnId, [item])
+  }
+  const views: TimelineTurnView[] = []
+  if (loose.length > 0) {
+    views.push({
+      key: `pre:${loose[0].id}`,
+      turn: null,
+      items: loose,
+      live: false,
+    })
+  }
+  const seen = new Set<string>()
+  for (const turn of t.turns) {
+    // One view per turn id (a summary is replaced in place, never repeated).
+    if (seen.has(turn.turn_id)) continue
+    seen.add(turn.turn_id)
+    views.push(turnView(turn, itemsByTurn.get(turn.turn_id), running))
+  }
+  return views
+}
+
+function turnView(
+  turn: TurnSummary,
+  items: Item[] | undefined,
+  running: TurnSummary | null
+): TimelineTurnView {
+  return {
+    key: turn.turn_id,
+    turn,
+    items: items ?? [],
+    live: running !== null && running.turn_id === turn.turn_id,
+  }
+}
+
+/** An optimistic prompt as the `user_message` it will become. Its item keeps
+ *  its object for as long as the prompt does. */
+const optimisticItems = new WeakMap<MessageTurn, Item>()
+
+function optimisticViewOf(turn: MessageTurn): TimelineTurnView {
+  let item = optimisticItems.get(turn)
+  if (!item) {
+    const content: UserBlock[] = []
+    for (const block of turn.blocks) {
+      if (block.type === "text") {
+        content.push({ type: "text", text: block.text })
+      } else if (block.type === "image") {
+        content.push({
+          type: "image",
+          data: block.data,
+          mime_type: block.mime_type,
+          ...(block.uri ? { uri: block.uri } : {}),
+        })
+      }
+    }
+    item = {
+      id: `${OPTIMISTIC_KEY_PREFIX}${turn.id}`,
+      type: "user_message",
+      source: "prompt",
+      content,
+      op_id: turn.id,
+      status: "pending",
+      ...(turn.timestamp ? { at: turn.timestamp } : {}),
+    }
+    optimisticItems.set(turn, item)
+  }
+  return {
+    key: `${OPTIMISTIC_KEY_PREFIX}${turn.id}`,
+    turn: null,
+    items: [item],
+    live: false,
+  }
+}
+
+function sameItems<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((value, i) => value === b[i])
+}

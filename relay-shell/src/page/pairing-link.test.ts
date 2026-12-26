@@ -2,7 +2,9 @@
 
 import { describe, expect, it } from "vitest"
 
+import { b64uDecode, utf8Decode } from "../proto/bytes.ts"
 import {
+  codegAppLink,
   pageAcceptsHost,
   pageHostId,
   pastedPairingFragment,
@@ -38,6 +40,15 @@ describe("pageAcceptsHost", () => {
   it("leaves a self-hosted page unchanged", () => {
     expect(pageAcceptsHost("relay.example.com", HOST_A)).toBe(true)
     expect(pageAcceptsHost("relay.example.com", HOST_B)).toBe(true)
+  })
+})
+
+describe("codegAppLink", () => {
+  it("wraps the whole link in an address the app claims", () => {
+    const link = "https://relay.example.com:8443/?hl=ja#pair=eyJ2IjoxfQ"
+    const [page, data] = codegAppLink(link).split("#d=")
+    expect(page).toBe("https://codeg.app/add")
+    expect(JSON.parse(utf8Decode(b64uDecode(data)))).toEqual({ v: 2, link })
   })
 })
 

@@ -58,24 +58,16 @@ pub(crate) fn may_look_up(host_id: &str, interval: Duration) -> bool {
 }
 
 /// The relays a catalog lists for the page `page_host`
-/// (`<hostId>.<shellDomain>`): https nodes whose host ends with the page's
-/// parent domain (the page host without its first two labels), at most 64,
-/// the nodes of the page's own region first.
+/// (`<hostId>.<shellDomain>`): its https nodes, under whatever domain, at
+/// most 64, the nodes of the page's own region first. The page's origin
+/// serves the catalog, and whoever answers on a node still has to prove it
+/// is the paired Host.
 pub(crate) fn directory_relays(doc: &Value, page_host: &str) -> Vec<RelayRoute> {
-    let labels: Vec<String> = page_host
-        .to_ascii_lowercase()
-        .split('.')
-        .map(str::to_string)
-        .collect();
-    // `<hostId>.<region>.<parent>`, the parent having at least two labels.
     let Some(regions) = doc.get("regions").and_then(Value::as_array) else {
         return Vec::new();
     };
-    if labels.len() < 4 {
-        return Vec::new();
-    }
-    let shell_domain = labels[1..].join(".");
-    let suffix = format!(".{}", labels[2..].join("."));
+    let page_host = page_host.to_ascii_lowercase();
+    let shell_domain = page_host.split_once('.').map(|(_, domain)| domain);
     let mut own = Vec::new();
     let mut others = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -83,12 +75,13 @@ pub(crate) fn directory_relays(doc: &Value, page_host: &str) -> Vec<RelayRoute> 
         let Some(nodes) = region.get("nodes").and_then(Value::as_array) else {
             continue;
         };
-        let is_own = region.get("shellDomain").and_then(Value::as_str) == Some(&shell_domain);
+        let is_own = shell_domain.is_some()
+            && region.get("shellDomain").and_then(Value::as_str) == shell_domain;
         for node in nodes {
             if seen.len() >= MAX_NODES {
                 break;
             }
-            let Some(relay) = directory_node(node, &suffix) else {
+            let Some(relay) = directory_node(node) else {
                 continue;
             };
             if !seen.insert(relay.url.clone()) {
@@ -105,7 +98,7 @@ pub(crate) fn directory_relays(doc: &Value, page_host: &str) -> Vec<RelayRoute> 
     own
 }
 
-fn directory_node(node: &Value, suffix: &str) -> Option<RelayRoute> {
+fn directory_node(node: &Value) -> Option<RelayRoute> {
     let url = node.get("url")?.as_str()?;
     // A valid catalog lists canonical origins only: anything else is
     // skipped rather than repaired.
@@ -113,14 +106,7 @@ fn directory_node(node: &Value, suffix: &str) -> Option<RelayRoute> {
         return None;
     }
     let host = url::Url::parse(url).ok()?.host_str()?.to_string();
-    if !host.ends_with(suffix) {
-        return None;
-    }
-    let id = node
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or(&host)
-        .to_string();
+    let id = node.get("id").and_then(Value::as_str).unwrap_or(&host);
     Some(RelayRoute {
         id: format!("srn-{id}"),
         url: url.to_string(),
@@ -286,7 +272,7 @@ mod tests {
             "regions": [
                 {"id": "jp", "shellDomain": "jp.relay.codeg.app", "nodes": [
                     {"id": "jp-1", "url": "https://jp-1.relay.codeg.app"},
-                    {"id": "evil", "url": "https://evil.example"},
+                    {"id": "jp-9", "url": "https://jp-9.example.org:8443"},
                     {"id": "jp-2", "url": "https://JP-2.relay.codeg.app"}
                 ]},
                 {"id": "kr", "shellDomain": "kr.relay.codeg.app", "nodes": [
@@ -301,9 +287,21 @@ mod tests {
         let ids: Vec<&str> = relays.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(
             ids,
-            vec!["srn-kr-1", "srn-kr-2.relay.codeg.app", "srn-jp-1"]
+            vec![
+                "srn-kr-1",
+                "srn-kr-2.relay.codeg.app",
+                "srn-jp-1",
+                "srn-jp-9"
+            ]
         );
-        assert!(directory_relays(&doc, "a.b.c").is_empty());
+        assert_eq!(relays[3].url, "https://jp-9.example.org:8443");
+        // The region's page domain may be under any domain too.
+        let mut moved = doc.clone();
+        moved["regions"][1]["shellDomain"] = json!("relay.example");
+        let relays = directory_relays(&moved, &format!("{HOST_ID}.relay.example"));
+        assert_eq!(relays[0].id, "srn-kr-1");
+        assert_eq!(relays.len(), 4);
+        assert!(directory_relays(&json!(null), "a.b.c").is_empty());
     }
 
     #[test]

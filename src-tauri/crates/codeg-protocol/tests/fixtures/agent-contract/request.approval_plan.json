@@ -1,0 +1,29 @@
+{
+  "request_id": "ctrl:req_8",
+  "turn_id": "turn-2",
+  "response_route": "message",
+  "type": "approval",
+  "subject": "plan",
+  "title": "Ready to code?",
+  "detail": "1. Fix the loader\n2. Re-run the suite",
+  "options": [
+    {
+      "option_id": "acceptEdits",
+      "label": "Yes, and auto-accept edits",
+      "intent": { "action": "allow", "scope": "session" },
+      "target_mode": "acceptEdits"
+    },
+    {
+      "option_id": "default",
+      "label": "Yes, and manually approve edits",
+      "intent": { "action": "allow", "scope": "once" },
+      "target_mode": "default"
+    },
+    {
+      "option_id": "plan",
+      "label": "No, keep planning",
+      "intent": { "action": "reject", "scope": "once" },
+      "target_mode": "plan"
+    }
+  ]
+}

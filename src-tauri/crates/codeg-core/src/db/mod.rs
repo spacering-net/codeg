@@ -13,7 +13,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use sea_orm::{
-    ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement,
+    ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DatabaseTransaction, DbBackend,
+    DbErr, Statement, TransactionTrait,
 };
 use sea_orm_migration::MigratorTrait;
 
@@ -104,6 +105,12 @@ pub async fn init_database_with(
 
     service::app_metadata_service::update_app_version(&conn, app_version).await?;
 
+    // Classify the install for onboarding (DESIGN §8A) before any window asks:
+    // a database from before onboarding is marked done. Never blocks startup.
+    if let Err(e) = service::onboarding_service::load_or_init(&conn).await {
+        tracing::warn!(target: "codeg_lib::db", "[onboarding] failed to classify the install: {e}");
+    }
+
     // Publish user-registered ACP agents into the process-global launch
     // registry before anything can ask for agent metadata. This is the single
     // chokepoint every runtime (desktop, server) goes through, so custom agents
@@ -126,6 +133,17 @@ pub async fn init_database_with(
     }
 
     Ok(AppDatabase { conn })
+}
+
+/// A transaction that reads what it goes on to write. SQLite refuses the
+/// write lock to one that read before another connection wrote ("database is
+/// locked", at once: `busy_timeout` doesn't apply), so the lock comes first,
+/// with a write that matches no row.
+pub async fn begin_write(conn: &DatabaseConnection) -> Result<DatabaseTransaction, DbErr> {
+    let txn = conn.begin().await?;
+    txn.execute_unprepared("UPDATE app_metadata SET key = key WHERE 0")
+        .await?;
+    Ok(txn)
 }
 
 /// `<db file>.migrate.lock` next to the database, held exclusively: waits
@@ -166,6 +184,33 @@ async fn apply_sqlite_pragmas(conn: &DatabaseConnection) -> Result<(), DbError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another connection writes between this transaction's read and its
+    /// write: it waits its turn, and this one goes through.
+    #[tokio::test]
+    async fn a_write_in_between_waits_for_the_transaction_that_read_first() {
+        use super::service::app_metadata_service::{get_value_conn, upsert_value};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = init_database_with(tmp.path(), "test", |_| Ok(()))
+            .await
+            .expect("open");
+        upsert_value(&db.conn, "count", "1").await.expect("seed");
+
+        let txn = begin_write(&db.conn).await.expect("begin");
+        let read = get_value_conn(&txn, "count").await.expect("read");
+        assert_eq!(read.as_deref(), Some("1"));
+        let other = db.conn.clone();
+        let other = tokio::spawn(async move { upsert_value(&other, "count", "other").await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!other.is_finished(), "the lock is held from the start");
+
+        upsert_value(&txn, "count", "2").await.expect("write");
+        txn.commit().await.expect("commit");
+        other.await.expect("join").expect("written after it");
+        let stored = get_value_conn(&db.conn, "count").await.expect("read");
+        assert_eq!(stored.as_deref(), Some("other"));
+    }
 
     /// `before_open` runs once the data directory exists and before the
     /// database file is created; its error aborts the open as `DbError::Io`,

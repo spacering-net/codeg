@@ -78,6 +78,7 @@ use codeg_protocol::acp::delegation::transport::{
 };
 use codeg_protocol::acp::question::parse_questions;
 use codeg_protocol::acp::session_info::MAX_SESSION_MESSAGES;
+use codeg_protocol::agent::AgentInstanceId;
 use codeg_protocol::models::automation::AutomationAction;
 
 /// Upper bound on one broker-side cancel round-trip. Bounds both
@@ -416,6 +417,11 @@ pub struct CompanionContext {
     /// flag). Disabled customs never appear here: the parent just leaves them
     /// out of `custom_agents`.
     pub disabled_agents: Vec<String>,
+    /// Added agent instances (`kind@slug`, DESIGN §5) appended to
+    /// `delegate_to_agent`'s enum at `tools/list` time, passed via
+    /// `--agent-instances`: the enabled, undeleted ones at injection time.
+    /// Empty when the parent has none (or predates the flag).
+    pub agent_instances: Vec<String>,
     /// Whether the parent's listener understands assistant delegation, learned
     /// by probing it (see [`AssistantSupportProbe`]). Shared by every clone of
     /// the context, so the answer is learned once per companion.
@@ -759,6 +765,7 @@ pub async fn dispatch_line(
             }
             remove_disabled_agents_from_delegate_enum(&mut tools, &ctx.disabled_agents);
             append_custom_agents_to_delegate_enum(&mut tools, &ctx.custom_agents);
+            append_agent_instances_to_delegate_enum(&mut tools, &ctx.agent_instances);
             if ctx.features.allows_tool("delegate_to_agent") {
                 offer_assistants_in_delegate_schema(ctx, &mut tools).await;
             }
@@ -843,6 +850,62 @@ fn append_custom_agents_to_delegate_enum(tools: &mut Value, custom_agents: &[Str
     for slug in custom_agents {
         if !variants.iter().any(|v| v.as_str() == Some(slug)) {
             variants.push(Value::String(slug.clone()));
+        }
+    }
+}
+
+/// Sentence appended to `agent_type`'s description once an added instance is
+/// offered.
+pub(crate) const AGENT_INSTANCE_SENTENCE: &str =
+    " `<agent_type>@<account>` runs it on that added account of the agent.";
+
+/// Append the parent-provided added instances (`kind@slug`, `--agent-instances`)
+/// to `delegate_to_agent`'s `agent_type` enum, after the built-ins and
+/// customs, and say what they mean in its description. Runs after the
+/// disabled subtraction and the custom append, and takes only an instance
+/// whose kind is still in the enum — a disabled or unregistered agent's
+/// accounts are never offered. Same posture as the edits above: a value that
+/// is not an added instance id is skipped, duplicates are dropped, and a
+/// missing tool / property / enum leaves the tools untouched.
+fn append_agent_instances_to_delegate_enum(tools: &mut Value, agent_instances: &[String]) {
+    if agent_instances.is_empty() {
+        return;
+    }
+    let Some(agent_type) = tools
+        .as_array_mut()
+        .and_then(|arr| {
+            arr.iter_mut()
+                .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("delegate_to_agent"))
+        })
+        .and_then(|t| t.pointer_mut("/inputSchema/properties/agent_type"))
+    else {
+        return;
+    };
+    let Some(variants) = agent_type.get_mut("enum").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let mut appended = false;
+    for raw in agent_instances {
+        let Ok(id) = raw.parse::<AgentInstanceId>() else {
+            continue;
+        };
+        if id.is_default() {
+            continue;
+        }
+        let kind = id.kind().as_wire();
+        let wire = id.to_string();
+        let kind_offered = variants.iter().any(|v| v.as_str() == Some(&*kind));
+        if kind_offered && !variants.iter().any(|v| v.as_str() == Some(wire.as_str())) {
+            variants.push(Value::String(wire));
+            appended = true;
+        }
+    }
+    if !appended {
+        return;
+    }
+    if let Some(Value::String(description)) = agent_type.get_mut("description") {
+        if !description.ends_with(AGENT_INSTANCE_SENTENCE) {
+            description.push_str(AGENT_INSTANCE_SENTENCE);
         }
     }
 }
@@ -3561,7 +3624,7 @@ fn computer_input_policy_line(input: &Value) -> &'static str {
     match (front_allowed, front_default) {
         (true, true) => {
             "Input: the user has each action bring its window to the front, then switch back to \
-             the window they were in (on Linux it stays in front) — they will see it, and a click \
+             the window they were in (on Linux it may stay in front) — they will see it, and a click \
              may move their pointer. Pass `delivery: \"background\"` to leave the window where it \
              is."
         }
@@ -4905,6 +4968,7 @@ mod tests {
             features,
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
+            agent_instances: Vec::new(),
             assistant_support: AssistantSupportProbe::default(),
             result_schema: Default::default(),
         }
@@ -5118,6 +5182,104 @@ mod tests {
         assert_eq!(agents[17], "trae");
         assert_eq!(agents[18], "command_code");
         assert_eq!(agents[19], "minimax_code");
+    }
+
+    /// `delegate_to_agent`'s `agent_type` property after a `tools/list` on `ctx`.
+    async fn listed_agent_type(ctx: &CompanionContext) -> Value {
+        let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let resp = unwrap_respond(dispatch_line(ctx, Arc::new(InflightCalls::new()), line).await);
+        let tools = resp.result.unwrap()["tools"].clone();
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "delegate_to_agent")
+            .unwrap()["inputSchema"]["properties"]["agent_type"]
+            .clone()
+    }
+
+    // Added instances append after the builtins and customs, canonical and
+    // de-duplicated; anything that is not an added instance of an offered kind
+    // (a plain kind, a bad slug, an unknown kind, an unoffered custom) is
+    // skipped — the enum narrows, never corrupts.
+    #[tokio::test]
+    async fn agent_instances_extend_the_delegate_enum_after_the_customs() {
+        let mut ctx = ctx();
+        ctx.custom_agents = vec!["custom:goose".into()];
+        ctx.agent_instances = vec![
+            "codex@work".into(),
+            "custom:goose@alt".into(),
+            "codex@work".into(),
+            "codex".into(),
+            "codex@Bad".into(),
+            "nope@work".into(),
+            "custom:amp@alt".into(),
+        ];
+        let agent_type = listed_agent_type(&ctx).await;
+        let agents = agent_type["enum"].as_array().unwrap().clone();
+        let builtin_count = codeg_protocol::models::agent::BUILTIN_AGENT_TYPES.len();
+        assert_eq!(agents.len(), builtin_count + 3);
+        assert_eq!(agents[0], "claude_code");
+        assert_eq!(agents[builtin_count], "custom:goose");
+        assert_eq!(agents[builtin_count + 1], "codex@work");
+        assert_eq!(agents[builtin_count + 2], "custom:goose@alt");
+        let description = agent_type["description"].as_str().unwrap();
+        assert!(description.ends_with(AGENT_INSTANCE_SENTENCE), "{description}");
+        assert_eq!(description.matches("@<account>").count(), 1, "{description}");
+    }
+
+    // A disabled agent's added instances go with it: the parent already
+    // leaves them out, and the companion drops any whose kind is not offered.
+    #[tokio::test]
+    async fn a_disabled_agents_instances_are_not_offered() {
+        let mut ctx = ctx();
+        ctx.disabled_agents = vec!["codex".into()];
+        ctx.agent_instances = vec!["codex@work".into(), "claude_code@team".into()];
+        let agent_type = listed_agent_type(&ctx).await;
+        let agents = agent_type["enum"].as_array().unwrap().clone();
+        assert!(!agents.contains(&json!("codex")));
+        assert!(!agents.contains(&json!("codex@work")));
+        assert_eq!(agents[agents.len() - 1], "claude_code@team");
+        assert_eq!(
+            agents.len(),
+            codeg_protocol::models::agent::BUILTIN_AGENT_TYPES.len() - 1 + 1
+        );
+    }
+
+    // Nothing offered (none passed, or none valid): the enum and description
+    // are served as they were.
+    #[tokio::test]
+    async fn no_offered_instance_leaves_the_agent_type_as_it_was() {
+        let plain = listed_agent_type(&ctx()).await;
+        let mut ctx = ctx();
+        ctx.disabled_agents = vec!["codex".into()];
+        ctx.agent_instances = vec!["codex@work".into(), "codex@Bad".into()];
+        let mut narrowed = listed_agent_type(&ctx).await;
+        assert!(!narrowed["description"]
+            .as_str()
+            .unwrap()
+            .contains(AGENT_INSTANCE_SENTENCE));
+        // The same as without the instances, codex aside.
+        narrowed["enum"]
+            .as_array_mut()
+            .unwrap()
+            .insert(1, json!("codex"));
+        assert_eq!(narrowed, plain);
+    }
+
+    #[test]
+    fn appending_instances_to_a_list_without_the_tool_is_a_no_op() {
+        let mut tools = json!([{ "name": "get_delegation_status", "inputSchema": {} }]);
+        let before = tools.clone();
+        append_agent_instances_to_delegate_enum(&mut tools, &["codex@work".to_string()]);
+        assert_eq!(tools, before);
+        let mut no_enum = json!([{
+            "name": "delegate_to_agent",
+            "inputSchema": { "properties": { "agent_type": { "type": "string" } } }
+        }]);
+        let before = no_enum.clone();
+        append_agent_instances_to_delegate_enum(&mut no_enum, &["codex@work".to_string()]);
+        assert_eq!(no_enum, before);
     }
 
     #[tokio::test]
@@ -7063,6 +7225,7 @@ mod tests {
             features: FEEDBACK_ONLY,
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
+            agent_instances: Vec::new(),
             assistant_support: AssistantSupportProbe::default(),
             result_schema: Default::default(),
         };
@@ -7150,6 +7313,7 @@ mod tests {
             features: FEEDBACK_ONLY,
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
+            agent_instances: Vec::new(),
             assistant_support: AssistantSupportProbe::default(),
             result_schema: Default::default(),
         };

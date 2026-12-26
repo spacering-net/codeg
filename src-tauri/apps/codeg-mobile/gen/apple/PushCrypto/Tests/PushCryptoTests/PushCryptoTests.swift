@@ -90,12 +90,12 @@ final class PushCryptoTests: XCTestCase {
     XCTAssertEqual(full.conversationId, 42)
     XCTAssertEqual(full.title, "Fix it")
     XCTAssertEqual(full.textKey.key, "PUSH_TURN_COMPLETE")
-    XCTAssertEqual(full.textKey.agent, "Codex")
+    XCTAssertEqual(full.textKey.name, "Codex")
     let hidden = try XCTUnwrap(
       parse(#"{"v":1,"kind":"permission_request","conversationId":7,"at":1}"#))
     XCTAssertNil(hidden.title)
     XCTAssertEqual(hidden.textKey.key, "PUSH_PERMISSION_REQUEST_GENERIC")
-    XCTAssertNil(hidden.textKey.agent)
+    XCTAssertNil(hidden.textKey.name)
     let test = try XCTUnwrap(parse(#"{"v":1,"kind":"test","at":1}"#))
     XCTAssertNil(test.conversationId)
     XCTAssertEqual(test.textKey.key, "PUSH_TEST")
@@ -112,6 +112,32 @@ final class PushCryptoTests: XCTestCase {
     ] {
       XCTAssertNil(parse(bad), bad)
     }
+  }
+
+  func testSaysWhyAConversationStopped() throws {
+    func key(_ fields: String) throws -> (key: String, name: String?) {
+      let json = #"{"v":1,"kind":"question_request","conversationId":7,"agent":"Codex""# + fields
+      return try XCTUnwrap(PushPayload.parse(Data((json + "}").utf8))).textKey
+    }
+    for (reason, expected) in [
+      ("usage_limit", "PUSH_STOP_LIMIT"),
+      ("no_balance", "PUSH_STOP_BALANCE"),
+      ("signed_out", "PUSH_STOP_SIGN_IN"),
+      ("service_down", "PUSH_STOP_UNUSABLE"),
+      ("something_new", "PUSH_STOP_UNUSABLE"),
+    ] {
+      let text = try key(#","reason":"\#(reason)","source":"Work""#)
+      XCTAssertEqual(text.key, expected)
+      XCTAssertEqual(text.name, "Work")
+    }
+    // Hidden content leaves the name out.
+    let hidden = try key(#","reason":"usage_limit""#)
+    XCTAssertEqual(hidden.key, "PUSH_STOP_GENERIC")
+    XCTAssertNil(hidden.name)
+    // A question of the agent's stays one.
+    let question = try key("")
+    XCTAssertEqual(question.key, "PUSH_QUESTION_REQUEST")
+    XCTAssertEqual(question.name, "Codex")
   }
 
   func testReadsTheKeyRing() throws {

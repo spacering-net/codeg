@@ -295,7 +295,9 @@ export function useTextWrapped(
     const frame = dom.closest<HTMLElement>("[data-composer-shape]")
     const check = () => {
       const now = state.current
-      if (editor.isEmpty) {
+      // `isEmpty` is true of blank paragraphs too, however many: only a single
+      // one is a box holding nothing, the rest are lines to open for.
+      if (editor.isEmpty && dom.childElementCount <= 1) {
         if (now.wrapped) setWrapped(false)
         return
       }

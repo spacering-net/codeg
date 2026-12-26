@@ -220,7 +220,7 @@ Global options:
 | --- | --- |
 | `-p`, `--prompt TEXT` | The prompt. `-` reads it from stdin. It can also be the last argument |
 | `-w`, `--workspace DIR` (`--cd`, `-C`) | Where the agent works. By default the current directory; a relative path is taken from it. With `--url`, a path on the server's machine: required, and sent as written |
-| `-a`, `--agent SLUG` | The agent: `claude_code`, `codex`, … (`codeg-cli agents`). Again for another run: see [Several agents at once](#several-agents-at-once) |
+| `-a`, `--agent SLUG` | The agent: `claude_code`, `codex`, … (`codeg-cli agents`), or one of its connections: `codex@work`, `codex@own` for its own settings. Again for another run: see [Several agents at once](#several-agents-at-once) |
 | `-A`, `--assistant NAME\|ID` | Run as an assistant: its agent, settings and instructions (`codeg-cli assistants`). A number is an id before it is a name |
 | `--max-parallel N` | With several `-a` and `-A`: how many run at once, 4 by default. The rest wait their turn |
 | `-m`, `--model VALUE` | The model, as the agent lists it |
@@ -271,6 +271,12 @@ takes its worktree and branch away again: nothing ran in them. The name only
 goes after `=`: `--worktree review` is an unnamed worktree, and the prompt
 `review`. `--worktree` needs git 2.33 or later.
 
+**A usage limit.** A run goes on one of its agent's connections in Codeg, by
+the rules you set there, or on the one you name. When all of them are used up
+and Codeg knows when the first one is back, the run waits for it and says so on
+stderr; `--timeout` and Ctrl-C end the wait. With no connection to use and
+nothing to wait for, the run fails with `no_connection`.
+
 **Interrupting.** Ctrl-C (SIGINT) or SIGTERM cancels the run in Codeg and
 waits up to 10 seconds for it to wind up. A second one quits within two
 seconds. The exit code is 130 or 143, also when the signal comes before the
@@ -297,8 +303,9 @@ returns once the run is under way and prints its id; `--wait DUR` waits that
 long for it to end instead, then prints the agent's reply and exits 0 when
 the run succeeded, 1 when it did not, and 6 when it has not ended yet. An
 automation that queues a work task ends when the task is queued: `task_id`
-names it, and the task's own work is no part of the run. `--json` prints the
-run:
+names it, and the task's own work is no part of the run. A run whose
+connections are all used up stays `running` and has `waits_until`, the time it
+goes on. `--json` prints the run:
 
 ```json
 {"v": 1, "type": "automation_run", "automation_id": 3, "run_id": 41, "status": "succeeded", "conversation_id": 214, "link": "codeg://session/214", "summary": "…", "error": null}
@@ -582,6 +589,7 @@ change. `next_steps` are commands or actions to try, when there are any.
 | `output_unwritable` | `error_during_execution` | The reply could not be written to `-o FILE` |
 | `agent_not_installed` | `error_during_execution` | The agent is not installed: `codeg-cli agents` says how to install it |
 | `agent_unavailable` | `error_during_execution` | The agent is disabled in Codeg's settings, or its settings cannot be read |
+| `no_connection` | `error_during_execution` | The agent has no connection the run can use: none is set up, all are turned off or need signing in, or the one named cannot be used. The message says which |
 | `agent_spawn_failed` | `error_during_execution` | The agent could not be started |
 | `agent_exited` | `error_during_execution` | The agent ended before its turn did |
 | `selectors_timeout` | `error_during_execution` | The agent did not list its options within 30 seconds, so `--model` and the like could not be checked |

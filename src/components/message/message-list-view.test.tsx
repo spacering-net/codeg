@@ -231,18 +231,18 @@ describe("advanceReplyFold", () => {
     expect(advanceReplyFold(settled, live(B)).roundOpen).toBe(false)
   })
 
-  it("treats a re-bridged live reply as the same round, not a new one", () => {
-    // The runtime completes a live reply prematurely and then re-bridges the
-    // SAME liveMessage while it is still streaming (see "drops the promoted
-    // snapshot when the same liveMessage is still streaming" in
-    // conversation-runtime-context.test.tsx). That reaches the fold state as
-    // running true → false → true for ONE reply, carrying one unchanged id.
+  it("treats a live turn that blinks idle as the same round, not a new one", () => {
+    // The transcript can read the running turn as not running for a moment
+    // and then running again — the connection status settles before the
+    // turn's own end, or a snapshot reload lands mid-turn. That reaches the
+    // fold state as running true → false → true for ONE turn, carrying one
+    // unchanged id.
     let s = advanceReplyFold(initial, live(A))
     s = { ...s, roundOpen: false } // reader folds the live reply
     const armedEpoch = s.epoch
 
-    s = advanceReplyFold(s, idle(A)) // premature COMPLETE_TURN
-    const rebridged = advanceReplyFold(s, live(A)) // same liveMessage returns
+    s = advanceReplyFold(s, idle(A)) // reads as ended
+    const rebridged = advanceReplyFold(s, live(A)) // the same turn runs on
 
     expect(rebridged.running).toBe(true)
     // Neither may move: a bump would fold history the reader had opened, and a
@@ -923,43 +923,29 @@ describe("currentNavTurnIdAt", () => {
   })
 })
 
-/**
- * The fork affordance sends a turn id to the backend, and the backend cannot
- * resolve an id this client minted for its own live stream — it tail-forks
- * instead of refusing. That is the right answer for the newest reply and a
- * silent wrong one for any earlier reply, which a steered turn creates: it
- * promotes as assistant / user message / assistant, so its first half sits
- * settled and non-tail with a fork button while the parser's name is still a
- * reparse away.
- */
 describe("isEditableUserTurn", () => {
-  function userTurn(id: string, agentMessageId?: string): MessageTurn {
+  /** A user message's turn as the timeline projects it: the item's id, and
+   *  the transcript turn it was recorded under. */
+  function userTurn(itemId: string, turnId?: string): MessageTurn {
     return {
-      id,
+      id: itemId,
       role: "user",
       blocks: [{ type: "text", text: "hi" }],
       timestamp: "",
-      ...(agentMessageId ? { agent_message_id: agentMessageId } : {}),
+      ...(turnId ? { source_turn_id: turnId } : {}),
     }
   }
 
-  it("offers a parsed message the agent can name", () => {
-    expect(isEditableUserTurn(userTurn("turn-2", "u2"), "turn-0")).toBe(true)
-  })
-
-  it("offers a message this session sent once the reparse named it", () => {
-    expect(isEditableUserTurn(userTurn("optimistic-abc"), "turn-0")).toBe(false)
-    expect(isEditableUserTurn(userTurn("optimistic-abc", "u7"), "turn-0")).toBe(
-      true
-    )
+  it("offers a message the transcript recorded under a turn", () => {
+    expect(isEditableUserTurn(userTurn("item-u2", "t2"), "item-u0")).toBe(true)
   })
 
   it("withholds the first message — there is nothing before it", () => {
-    expect(isEditableUserTurn(userTurn("turn-0", "u1"), "turn-0")).toBe(false)
+    expect(isEditableUserTurn(userTurn("item-u0", "t0"), "item-u0")).toBe(false)
   })
 
-  it("withholds a parsed message the agent has no id for", () => {
-    expect(isEditableUserTurn(userTurn("turn-2"), "turn-0")).toBe(false)
+  it("withholds a message no turn has recorded yet", () => {
+    expect(isEditableUserTurn(userTurn("item-u2"), "item-u0")).toBe(false)
   })
 
   it("withholds assistant turns", () => {
@@ -979,34 +965,16 @@ describe("isForkPointUnnamed", () => {
     }
   }
 
-  it("withholds a live-named reply that is not the thread's last item", () => {
-    expect(isForkPointUnnamed(forkTurn("live-7-lm-1"), false)).toBe(true)
+  it("withholds a reply of no turn that is not the thread's last item", () => {
+    expect(isForkPointUnnamed(forkTurn("item-7"), false)).toBe(true)
   })
 
   it("allows one at the end of the thread — there the tail IS the fork point", () => {
-    expect(isForkPointUnnamed(forkTurn("live-7-lm-1"), true)).toBe(false)
+    expect(isForkPointUnnamed(forkTurn("item-7"), true)).toBe(false)
   })
 
-  it("withholds the newest REPLY when a message follows it", () => {
-    // Steering at the very end of a turn promotes as assistant + user message
-    // with nothing after it: the reply is the newest one, and still not the
-    // tail. The backend's tail fork would land after the steered message, and
-    // a parse ending on a user turn never backfills a name to correct it — so
-    // "newest assistant run" is the wrong exception and `isThreadTail` is the
-    // right one.
-    expect(isForkPointUnnamed(forkTurn("live-7-lm"), false)).toBe(true)
-  })
-
-  it("allows it again once the reparse names it", () => {
-    expect(isForkPointUnnamed(forkTurn("live-7-lm-1", "turn-4"), false)).toBe(
-      false
-    )
-  })
-
-  it("leaves parser-named history alone", () => {
-    // Every historical turn arrives under a parser id and no `source_turn_id`;
-    // treating that as unnamed would grey out the whole thread.
-    expect(isForkPointUnnamed(forkTurn("turn-4"), false)).toBe(false)
+  it("allows a reply its logical turn names", () => {
+    expect(isForkPointUnnamed(forkTurn("item-7", "turn-4"), false)).toBe(false)
   })
 
   it("says nothing about a group with no turns", () => {

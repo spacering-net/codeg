@@ -120,6 +120,16 @@ describe("followUpComposerTarget", () => {
     ).toBe("codex")
   })
 
+  it("takes the agent alone from an override that names an account", () => {
+    expect(
+      followUpComposerTarget({
+        task: task({ config: config("gemini@work") }),
+        conversationAgentType: null,
+        folders: FOLDERS,
+      }).agentType
+    ).toBe("gemini")
+  })
+
   it("survives folders that haven't hydrated yet", () => {
     expect(
       followUpComposerTarget({

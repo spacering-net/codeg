@@ -16,11 +16,16 @@ const api = vi.hoisted(() => ({
   personalAgentThread: vi.fn(),
   personalAgentAnswerQuestion: vi.fn(),
   personalAgentRespondPermission: vi.fn(),
+  personalAgentGet: vi.fn(),
+  respondToRequest: vi.fn(),
   // A mirrored request's local images are read by absolute path.
   readWorkspaceFileBase64: vi.fn(),
   readFileBase64: vi.fn(),
 }))
 vi.mock("@/lib/api", () => api)
+vi.mock("@/lib/api/transcript", () => ({
+  respondToRequest: api.respondToRequest,
+}))
 vi.mock("@/contexts/personal-agent-context", () => ({
   useBotId: () => null,
   usePersonalAgent: () => ({
@@ -334,6 +339,93 @@ describe("MirrorCard", () => {
     draw([mirror("pending")])
     expect(screen.getByText("Dev asks you")).toBeTruthy()
     expect(screen.getAllByText("Which branch?").length).toBeGreaterThan(0)
+  })
+
+  it("answers a mirrored permission with the agent's own option", async () => {
+    api.personalAgentRespondPermission.mockResolvedValue(undefined)
+    const asked = mirror("pending", "permission")
+    draw([
+      {
+        ...asked,
+        ref_id: "req-5",
+        data: {
+          ...asked.data,
+          tool_call: { title: "Run the tests" },
+          options: [
+            { option_id: "allow", name: "Allow", kind: "allow_once" },
+            { option_id: "reject", name: "Reject", kind: "reject_once" },
+          ],
+        },
+      },
+    ])
+    expect(screen.getByText("Run the tests")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Allow" }))
+    await waitFor(() =>
+      expect(api.personalAgentRespondPermission).toHaveBeenCalledWith(
+        "req-5",
+        "allow",
+        null
+      )
+    )
+    // Locked while the answer is out.
+    expect(
+      (screen.getByRole("button", { name: "Reject" }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true)
+  })
+
+  /** A mirrored permission offering `options`. */
+  function mirroredPermission(
+    options: Array<{ option_id: string; name: string; kind: string }>
+  ): TimelineRow {
+    const asked = mirror("pending", "permission")
+    return {
+      ...asked,
+      ref_id: "req-5",
+      data: { ...asked.data, tool_call: { title: "Run the tests" }, options },
+    }
+  }
+
+  it("declines with the agent's own rejection when it offers one", async () => {
+    api.personalAgentRespondPermission.mockResolvedValue(undefined)
+    draw([
+      mirroredPermission([
+        { option_id: "allow", name: "Allow", kind: "allow_once" },
+        { option_id: "reject", name: "Reject", kind: "reject_once" },
+      ]),
+    ])
+    // No plain decline beside the agent's own.
+    expect(screen.queryByRole("button", { name: "Decline" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }))
+    await waitFor(() =>
+      expect(api.personalAgentRespondPermission).toHaveBeenCalledWith(
+        "req-5",
+        "reject",
+        null
+      )
+    )
+    expect(api.respondToRequest).not.toHaveBeenCalled()
+  })
+
+  it("declines plainly on the asking assistant's connection when the agent offers no rejection", async () => {
+    api.personalAgentGet.mockResolvedValue({
+      status: { connection_id: "conn-of-2" },
+    })
+    api.respondToRequest.mockResolvedValue("applied")
+    draw([
+      mirroredPermission([
+        { option_id: "allow", name: "Allow", kind: "allow_once" },
+      ]),
+    ])
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }))
+    // The asker is the assistant the mirror is of (bot 2).
+    await waitFor(() =>
+      expect(api.respondToRequest).toHaveBeenCalledWith("conn-of-2", "req-5", {
+        type: "decline",
+      })
+    )
+    expect(api.personalAgentGet).toHaveBeenCalledWith(2)
+    expect(api.personalAgentRespondPermission).not.toHaveBeenCalled()
   })
 
   it("says once it is answered, in either place", () => {

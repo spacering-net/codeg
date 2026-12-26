@@ -1,0 +1,656 @@
+{
+  "_comment": "Shared Rust/TS vector for the message navigator's outline. `full` is a page of a transcript, whole; `outline` the items Transcript::outline must make of it (checked in tests.rs), which src/lib/adapters/timeline-turns.test.ts checks the navigator lists exactly like `full`. `user_messages` is how many messages its cursor must count.",
+  "full": {
+    "seq": 1,
+    "turns": [
+      {
+        "turn_id": "t1",
+        "attempt": 1,
+        "stop_reason": "end_turn"
+      },
+      {
+        "turn_id": "t2",
+        "attempt": 1,
+        "stop_reason": "end_turn"
+      },
+      {
+        "turn_id": "t3",
+        "attempt": 1,
+        "stop_reason": "end_turn"
+      },
+      {
+        "turn_id": "t4",
+        "attempt": 1,
+        "stop_reason": "end_turn"
+      },
+      {
+        "turn_id": "t5",
+        "attempt": 1,
+        "stop_reason": "end_turn"
+      }
+    ],
+    "items": [
+      {
+        "id": "u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-10-01T08:00:00Z",
+        "type": "user_message",
+        "source": "prompt",
+        "content": [
+          {
+            "type": "image",
+            "data": "aGVsbG8=",
+            "mime_type": "image/png"
+          },
+          {
+            "type": "text",
+            "text": ""
+          },
+          {
+            "type": "text",
+            "text": "  Make the parser stream its output, then update the docs and the changelog so both describe the new behaviour  "
+          },
+          {
+            "type": "text",
+            "text": "a later block is never the label"
+          }
+        ],
+        "op_id": "op-1"
+      },
+      {
+        "id": "r1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-10-01T08:00:01Z",
+        "type": "reasoning",
+        "text": "Edit the parser first, then the docs."
+      },
+      {
+        "id": "a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-10-01T08:00:02Z",
+        "type": "assistant_text",
+        "text": "I'll start with the parser."
+      },
+      {
+        "id": "c-hunks",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-10-01T08:00:03Z",
+        "type": "tool_call",
+        "name": "Edit",
+        "canonical": "edit",
+        "title": "Edit parser.rs",
+        "kind": "edit",
+        "input": {
+          "file_path": "/repo/src/parser.rs",
+          "old_string": "fn parse() {}\n"
+        },
+        "output": "updated",
+        "changes": [
+          {
+            "op": "update",
+            "path": "/repo/src/parser.rs",
+            "old": "fn parse() {}\n",
+            "new": "fn parse() {\n    stream();\n}\n",
+            "hunks": [
+              {
+                "old_start": 10,
+                "old_lines": 1,
+                "new_start": 10,
+                "new_lines": 3,
+                "lines": [
+                  "-fn parse() {}",
+                  "+fn parse() {",
+                  "+    stream();",
+                  "+}"
+                ]
+              }
+            ]
+          }
+        ],
+        "locations": [
+          {
+            "path": "/repo/src/parser.rs",
+            "line": 10
+          }
+        ],
+        "approval": {
+          "request_id": "req-1",
+          "option_id": "allow",
+          "label": "Allow"
+        },
+        "extra": {
+          "native": true
+        }
+      },
+      {
+        "id": "c-read",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-10-01T08:00:04Z",
+        "type": "tool_call",
+        "name": "Read",
+        "canonical": "read",
+        "input": {
+          "file_path": "/repo/src/lib.rs"
+        },
+        "output": "pub mod parser;\n"
+      },
+      {
+        "id": "c-new",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-10-01T08:00:05Z",
+        "type": "tool_call",
+        "name": "Write",
+        "canonical": "write",
+        "input": {
+          "file_path": "/repo/docs/streaming.md",
+          "content": "# Streaming\n\nThe parser streams.\n"
+        },
+        "output": "File created",
+        "changes": [
+          {
+            "op": "add",
+            "path": "/repo/docs/streaming.md",
+            "new": "# Streaming\n\nThe parser streams.\n"
+          }
+        ]
+      },
+      {
+        "id": "c-shell",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-10-01T08:00:06Z",
+        "type": "tool_call",
+        "name": "exec_command",
+        "canonical": "shell",
+        "input": {
+          "cmd": "git apply"
+        },
+        "output": "ok",
+        "exit_code": 0,
+        "changes": [
+          {
+            "op": "move",
+            "path": "/repo/src/b.ts",
+            "from_path": "/repo/src/a.ts",
+            "old": "const a = 1\n",
+            "new": "const a = 2\n",
+            "hunks": [
+              {
+                "old_start": 1,
+                "old_lines": 1,
+                "new_start": 1,
+                "new_lines": 1,
+                "lines": [
+                  "-const a = 1",
+                  "+const a = 2"
+                ]
+              }
+            ],
+            "unified": "@@ -1,1 +1,1 @@\n-const a = 1\n+const a = 2\n"
+          }
+        ]
+      },
+      {
+        "id": "c-diff",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-10-01T08:00:07Z",
+        "type": "tool_call",
+        "name": "Edit",
+        "canonical": "edit",
+        "input": {
+          "file_path": "/repo/CHANGELOG.md",
+          "old_string": "## Unreleased\n",
+          "new_string": "## Unreleased\n\n- Streaming parser.\n"
+        },
+        "output": "Updated\n@@ -1,1 +1,3 @@\n ## Unreleased\n+\n+- Streaming parser."
+      },
+      {
+        "id": "c-plain",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-10-01T08:00:08Z",
+        "type": "tool_call",
+        "name": "Edit",
+        "canonical": "edit",
+        "input": {
+          "file_path": "/repo/README.md",
+          "old_string": "old line\n",
+          "new_string": "new line\n"
+        },
+        "output": "Updated README.md"
+      },
+      {
+        "id": "c-failed",
+        "turn_id": "t1",
+        "status": "failed",
+        "at": "2026-10-01T08:00:09Z",
+        "type": "tool_call",
+        "name": "Edit",
+        "canonical": "edit",
+        "input": {
+          "file_path": "/repo/src/lib.rs",
+          "old_string": "mod a;\n",
+          "new_string": "mod b;\n"
+        },
+        "output": "@@ -1,1 +1,1 @@\nerror: the file changed on disk"
+      },
+      {
+        "id": "n1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-10-01T08:00:10Z",
+        "type": "notice",
+        "severity": "warning",
+        "text": "API Error: 503"
+      },
+      {
+        "id": "u2",
+        "turn_id": "t2",
+        "status": "completed",
+        "at": "2026-10-01T08:01:00Z",
+        "type": "user_message",
+        "source": "prompt",
+        "content": [
+          {
+            "type": "image",
+            "data": "aGVsbG8=",
+            "mime_type": "image/png"
+          }
+        ]
+      },
+      {
+        "id": "c-del",
+        "turn_id": "t2",
+        "status": "completed",
+        "at": "2026-10-01T08:01:01Z",
+        "type": "tool_call",
+        "name": "mcp__codeg-mcp__delegate_to_agent",
+        "canonical": "codeg",
+        "input": {
+          "agent_type": "codex",
+          "task": "Review the parser"
+        },
+        "output": "task_id=task-1"
+      },
+      {
+        "id": "c-del:delegation",
+        "turn_id": "t2",
+        "parent_id": "c-del",
+        "status": "completed",
+        "at": "2026-10-01T08:01:01Z",
+        "type": "delegation",
+        "task_id": "task-1",
+        "child_conversation_id": 7,
+        "agent": "codex",
+        "preview": "Review the parser"
+      },
+      {
+        "id": "c-refused",
+        "turn_id": "t2",
+        "status": "failed",
+        "at": "2026-10-01T08:01:02Z",
+        "type": "tool_call",
+        "name": "mcp__codeg-mcp__delegate_to_agent",
+        "canonical": "codeg",
+        "input": {
+          "agent_type": "codex",
+          "task": "Review the parser"
+        },
+        "output": "depth limit"
+      },
+      {
+        "id": "c-agent",
+        "turn_id": "t2",
+        "status": "completed",
+        "at": "2026-10-01T08:01:04Z",
+        "type": "tool_call",
+        "name": "Task",
+        "canonical": "subagent",
+        "input": {
+          "description": "Explore",
+          "prompt": "Look around"
+        },
+        "output": "Done",
+        "subagent_ref": "s-1"
+      },
+      {
+        "id": "s-1",
+        "turn_id": "t2",
+        "parent_id": "c-agent",
+        "status": "completed",
+        "at": "2026-10-01T08:01:04Z",
+        "type": "subagent",
+        "agent": "Explore"
+      },
+      {
+        "id": "s-1:u",
+        "turn_id": "t2",
+        "status": "completed",
+        "at": "2026-10-01T08:01:04Z",
+        "type": "user_message",
+        "source": "prompt",
+        "content": [
+          {
+            "type": "text",
+            "text": "Look around"
+          }
+        ],
+        "parent_id": "s-1"
+      },
+      {
+        "id": "s-1:edit",
+        "turn_id": "t2",
+        "status": "completed",
+        "at": "2026-10-01T08:01:05Z",
+        "type": "tool_call",
+        "name": "Edit",
+        "canonical": "edit",
+        "input": {
+          "file_path": "/repo/README.md",
+          "old_string": "old line\n",
+          "new_string": "new line\n"
+        },
+        "parent_id": "s-1"
+      },
+      {
+        "id": "u3",
+        "turn_id": "t3",
+        "status": "completed",
+        "at": "2026-10-01T08:02:00Z",
+        "type": "user_message",
+        "source": "prompt",
+        "content": [
+          {
+            "type": "text",
+            "text": "   "
+          },
+          {
+            "type": "text",
+            "text": "the label is the blank block above"
+          }
+        ]
+      },
+      {
+        "id": "a3",
+        "turn_id": "t3",
+        "status": "completed",
+        "at": "2026-10-01T08:02:01Z",
+        "type": "assistant_text",
+        "text": "Nothing to change."
+      },
+      {
+        "id": "u3s",
+        "turn_id": "t3",
+        "status": "completed",
+        "at": "2026-10-01T08:02:02Z",
+        "type": "user_message",
+        "source": "steer",
+        "content": [
+          {
+            "type": "text",
+            "text": "one more thing"
+          }
+        ]
+      },
+      {
+        "id": "u4",
+        "turn_id": "t4",
+        "status": "completed",
+        "at": "2026-10-01T08:03:00Z",
+        "type": "user_message",
+        "source": "prompt",
+        "content": [
+          {
+            "type": "text",
+            "text": "This conversation continues from an earlier session (another account). The conversation so far, for context:\n\nUser: Fix the build\n\nAssistant: On it.\n\n[end of the earlier conversation]"
+          },
+          {
+            "type": "text",
+            "text": "The service this conversation was running on can't be used right now, so the conversation now continues on another one. Continue the task from where it stopped. Do not repeat work that is already finished. Keep using the same models as before where they are available, including for subagents."
+          }
+        ]
+      },
+      {
+        "id": "a4",
+        "turn_id": "t4",
+        "status": "completed",
+        "at": "2026-10-01T08:03:01Z",
+        "type": "assistant_text",
+        "text": "Going on."
+      },
+      {
+        "id": "u4r",
+        "turn_id": "t4",
+        "status": "completed",
+        "at": "2026-10-01T08:03:02Z",
+        "type": "user_message",
+        "source": "prompt",
+        "content": [
+          {
+            "type": "text",
+            "text": "The service can be used again. Continue from where you stopped. Do not repeat work that is already finished."
+          }
+        ]
+      },
+      {
+        "id": "u5",
+        "turn_id": "t5",
+        "status": "completed",
+        "at": "2026-10-01T08:04:00Z",
+        "type": "user_message",
+        "source": "prompt",
+        "content": [
+          {
+            "type": "text",
+            "text": "This conversation continues from an earlier session (another account). The conversation so far, for context:\n\nUser: Fix the build\n\nAssistant: On it.\n\n[end of the earlier conversation]\n\nNow the tests"
+          }
+        ]
+      }
+    ]
+  },
+  "outline": [
+    {
+      "id": "u1",
+      "turn_id": "t1",
+      "status": "completed",
+      "at": "2026-10-01T08:00:00Z",
+      "type": "user_message",
+      "source": "prompt",
+      "content": [
+        {
+          "type": "text",
+          "text": "  Make the parser stream its output, then update the docs and the changelog so both describe the new behaviour  "
+        }
+      ]
+    },
+    {
+      "id": "c-hunks",
+      "turn_id": "t1",
+      "status": "completed",
+      "at": "2026-10-01T08:00:03Z",
+      "type": "tool_call",
+      "name": "Edit",
+      "canonical": "edit",
+      "changes": [
+        {
+          "op": "update",
+          "path": "/repo/src/parser.rs",
+          "hunks": [
+            {
+              "old_start": 10,
+              "old_lines": 1,
+              "new_start": 10,
+              "new_lines": 3,
+              "lines": [
+                "-fn parse() {}",
+                "+fn parse() {",
+                "+    stream();",
+                "+}"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "c-new",
+      "turn_id": "t1",
+      "status": "completed",
+      "at": "2026-10-01T08:00:05Z",
+      "type": "tool_call",
+      "name": "Write",
+      "canonical": "write",
+      "changes": [
+        {
+          "op": "add",
+          "path": "/repo/docs/streaming.md",
+          "new": "# Streaming\n\nThe parser streams.\n"
+        }
+      ]
+    },
+    {
+      "id": "c-shell",
+      "turn_id": "t1",
+      "status": "completed",
+      "at": "2026-10-01T08:00:06Z",
+      "type": "tool_call",
+      "name": "exec_command",
+      "canonical": "shell",
+      "changes": [
+        {
+          "op": "move",
+          "path": "/repo/src/b.ts",
+          "from_path": "/repo/src/a.ts",
+          "unified": "@@ -1,1 +1,1 @@\n-const a = 1\n+const a = 2\n"
+        }
+      ]
+    },
+    {
+      "id": "c-diff",
+      "turn_id": "t1",
+      "status": "completed",
+      "at": "2026-10-01T08:00:07Z",
+      "type": "tool_call",
+      "name": "Edit",
+      "canonical": "edit",
+      "input": {
+        "file_path": "/repo/CHANGELOG.md",
+        "old_string": "## Unreleased\n",
+        "new_string": "## Unreleased\n\n- Streaming parser.\n"
+      },
+      "output": "Updated\n@@ -1,1 +1,3 @@\n ## Unreleased\n+\n+- Streaming parser."
+    },
+    {
+      "id": "c-plain",
+      "turn_id": "t1",
+      "status": "completed",
+      "at": "2026-10-01T08:00:08Z",
+      "type": "tool_call",
+      "name": "Edit",
+      "canonical": "edit",
+      "input": {
+        "file_path": "/repo/README.md",
+        "old_string": "old line\n",
+        "new_string": "new line\n"
+      }
+    },
+    {
+      "id": "c-failed",
+      "turn_id": "t1",
+      "status": "failed",
+      "at": "2026-10-01T08:00:09Z",
+      "type": "tool_call",
+      "name": "Edit",
+      "canonical": "edit",
+      "input": {
+        "file_path": "/repo/src/lib.rs",
+        "old_string": "mod a;\n",
+        "new_string": "mod b;\n"
+      }
+    },
+    {
+      "id": "u2",
+      "turn_id": "t2",
+      "status": "completed",
+      "at": "2026-10-01T08:01:00Z",
+      "type": "user_message",
+      "source": "prompt",
+      "content": []
+    },
+    {
+      "id": "c-del",
+      "turn_id": "t2",
+      "status": "completed",
+      "at": "2026-10-01T08:01:01Z",
+      "type": "tool_call",
+      "name": "mcp__codeg-mcp__delegate_to_agent",
+      "canonical": "codeg",
+      "input": {
+        "agent_type": "codex",
+        "task": "Review the parser"
+      }
+    },
+    {
+      "id": "c-del:delegation",
+      "turn_id": "t2",
+      "parent_id": "c-del",
+      "status": "completed",
+      "at": "2026-10-01T08:01:01Z",
+      "type": "delegation",
+      "task_id": "task-1",
+      "child_conversation_id": 7,
+      "agent": "codex",
+      "preview": "Review the parser"
+    },
+    {
+      "id": "u3",
+      "turn_id": "t3",
+      "status": "completed",
+      "at": "2026-10-01T08:02:00Z",
+      "type": "user_message",
+      "source": "prompt",
+      "content": [
+        {
+          "type": "text",
+          "text": "   "
+        }
+      ]
+    },
+    {
+      "id": "u3s",
+      "turn_id": "t3",
+      "status": "completed",
+      "at": "2026-10-01T08:02:02Z",
+      "type": "user_message",
+      "source": "steer",
+      "content": [
+        {
+          "type": "text",
+          "text": "one more thing"
+        }
+      ]
+    },
+    {
+      "id": "u5",
+      "turn_id": "t5",
+      "status": "completed",
+      "at": "2026-10-01T08:04:00Z",
+      "type": "user_message",
+      "source": "prompt",
+      "content": [
+        {
+          "type": "text",
+          "text": "Now the tests"
+        }
+      ]
+    }
+  ],
+  "user_messages": 5
+}

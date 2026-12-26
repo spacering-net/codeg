@@ -1,0 +1,6 @@
+{
+  "class": "overloaded",
+  "message": "The server is overloaded",
+  "native_code": "-32004",
+  "retryable": true
+}

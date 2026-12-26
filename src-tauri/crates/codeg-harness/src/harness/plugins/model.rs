@@ -164,7 +164,7 @@ pub struct PlanRevision {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PlanDetect {
     pub found: bool,
-    /// `wrapper` (the ACP wrapper's own copy) or `native` (the user's CLI).
+    /// `native` when `found`: the host's own CLI, the one its sessions run.
     pub via: Option<String>,
     pub version: Option<String>,
     pub supported: bool,

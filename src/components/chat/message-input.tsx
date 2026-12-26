@@ -94,6 +94,7 @@ import { ComposerContextUsage } from "@/components/chat/composer-context-usage"
 import { ComposerConnectionStatus } from "@/components/chat/composer-connection-status"
 import { SessionSettingsPicker } from "@/components/chat/session-settings-picker"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
+import { SourceMenuChip } from "@/components/chat/source-menu"
 import {
   buildSessionSettings,
   type SessionSettingTarget,
@@ -255,6 +256,12 @@ interface MessageInputProps {
    */
   promptSuggestion?: string | null
   /**
+   * Set while there is nothing to run a message on. Pressing send then leaves
+   * the message where it is and asks for that instead: `send` sends whatever
+   * the composer holds by the time it is called.
+   */
+  onSendHeld?: (send: () => void) => void
+  /**
    * The agent's command list is still on its way (the connection is being
    * established). The editor stays typable throughout, so `/` opens its panel
    * on a loading row instead of silently doing nothing, and fills in the moment
@@ -363,10 +370,10 @@ const HELD_WHILE_RESPONDING_TOAST = "composer-held-while-responding"
  *  extensions' buttons, the editor, the settings chip — as wide as the
  *  values it shows, which leave the editor its room (`textRef`) — the
  *  microphone and send. Open: the image strip (when there is one), the
- *  editor, then "+", the extensions' buttons, the chip (taking what room is
- *  left), the microphone and send. The extensions' buttons are in the same place in both, so they are on hand in
- *  either. Dictating, always open: the recording's bar in the place of the
- *  buttons, all but send. */
+ *  editor, then "+", the extensions' buttons, the settings chip (taking what
+ *  room is left), the microphone and send. The extensions' buttons are in the
+ *  same place in both, so they are on hand in either. Dictating, always open:
+ *  the recording's bar in the place of the buttons, all but send. */
 const SHAPE_LINE = {
   areas: '"plus ext editor capsule mic send"',
   columns: "auto auto minmax(0,1fr) auto auto auto",
@@ -537,6 +544,7 @@ export function MessageInput({
   agentPicker = null,
   availableCommands,
   promptSuggestion,
+  onSendHeld,
   commandsLoading = false,
   promptCapabilities,
   attachmentTabId,
@@ -727,6 +735,7 @@ export function MessageInput({
     // copy instead.
     saveToDraft: isEditingQueueItem ? undefined : saveVoiceToDraft,
     hints: projectName ? [projectName] : undefined,
+    folderPath: defaultPath,
     active: !hostHidden,
   })
   if (voice.phase === "idle" && voiceDraftKey !== effectiveDraftStorageKey) {
@@ -1308,11 +1317,13 @@ export function MessageInput({
   }, [hasModes, selectedModeId, availableModes])
   const showModeSelector =
     hasModes && Boolean(effectiveModeId) && !hasConfigOptions
-  const showModeLoading = modeLoading && !hasConfigOptions && !showModeSelector
-  const showConfigLoading = configOptionsLoading && !hasConfigOptions
-  const showSelectorsLoading = showConfigLoading || showModeLoading
+  const settingsLoadingLabel = configOptionsLoading
+    ? t("loadingSettings")
+    : modeLoading
+      ? t("loadingMode")
+      : null
   const hasAnySelector =
-    hasConfigOptions || showModeSelector || showSelectorsLoading
+    hasConfigOptions || showModeSelector || settingsLoadingLabel !== null
   const hasFolderBranchPicker = useConversationFolderBranchPickerVisible(
     attachmentTabId,
     folderPickerOverride
@@ -1941,6 +1952,7 @@ export function MessageInput({
       if (customEvent.detail.tabId !== attachmentTabId) return
       const editor = editorRef.current?.getEditor()
       if (!editor) return
+      customEvent.detail.accepted = true
       const { reference } = sessionToSuggestion(customEvent.detail.conversation)
       if (
         reference.uri &&
@@ -2138,6 +2150,8 @@ export function MessageInput({
   // save go through. Mirrors the legacy textarea's keydown guard.
   const canSend =
     isEditingQueueItem || (!linkDown && (!disabled || isPrompting))
+  const sendHeld =
+    onSendHeld && !isEditingQueueItem && !linkDown ? onSendHeld : null
 
   // The composer as it is now, for a send that runs later than its press: one
   // that waited for a dictated text, whose draft is what the box holds by
@@ -2232,9 +2246,20 @@ export function MessageInput({
     effectiveDraftStorageKey,
     resetComposer,
   ])
+  // How a message goes out that waited for something to run on is settled by
+  // then, not as it was pressed.
+  const currentSendRef = useRef<() => void>(() => {})
   const handleSend = useCallback(() => {
+    if (sendHeld) {
+      if (!hasSendableContent) return
+      sendHeld(() => currentSendRef.current())
+      return
+    }
     if (canSend) sendAfterDictation(sendDraft)
-  }, [canSend, sendAfterDictation, sendDraft])
+  }, [sendHeld, hasSendableContent, canSend, sendAfterDictation, sendDraft])
+  useLayoutEffect(() => {
+    currentSendRef.current = handleSend
+  }, [handleSend])
 
   // Mid-turn send over the session's live-feedback channel: a native push
   // inserts into the running turn; a pull-tool session records a waiting note
@@ -2659,7 +2684,12 @@ export function MessageInput({
       <Button
         onMouseDown={keepCaret}
         onClick={handleSend}
-        disabled={disabled || linkDown || !hasSendableContent || sendPending}
+        disabled={
+          (disabled && !sendHeld) ||
+          linkDown ||
+          !hasSendableContent ||
+          sendPending
+        }
         size="icon"
         className="h-8 w-8"
         title={t("send")}
@@ -3000,16 +3030,7 @@ export function MessageInput({
                   <SessionSettingsPicker
                     agentType={agentType ?? null}
                     settings={sessionSettings}
-                    loadingLabel={
-                      showSelectorsLoading
-                        ? showConfigLoading
-                          ? t("loadingSettings")
-                          : t("loadingMode")
-                        : // Still connecting, so not yet known to have none.
-                          agentPicker && commandsLoading
-                          ? t("loadingSettings")
-                          : null
-                    }
+                    loadingLabel={settingsLoadingLabel}
                     agentPicker={agentPicker}
                     onChange={handleSessionSettingChange}
                     // As writing in the box does: reconnects a session that
@@ -3147,8 +3168,8 @@ export function MessageInput({
           // `px-2` mirrors the action bar so this row lines up with the composer
           // above. The row only renders while attached below the composer, so
           // it always takes the rounded-bottom box treatment. Pickers sit at the
-          // left edge; the context-usage circle + agent connection status
-          // right-align at the trailing edge.
+          // left edge; which source the agent runs on, the context-usage circle
+          // + agent connection status right-align at the trailing edge.
           <div className="flex items-center justify-between gap-2 rounded-b-xl px-2 pt-1 text-xs text-muted-foreground">
             {/* `ps-1` centres the folder icon on the "+" icon's column (u =
                 `--spacing`, which canvas cards pin, hence no rem here). The
@@ -3173,8 +3194,22 @@ export function MessageInput({
                 chevron trigger, so it doesn't line up there.) Padding, not a
                 centring slot: the `size-3.5` heart would land 0.25u further in
                 than the `size-4` send icon. Logical side, so it mirrors in
-                RTL. */}
-            <div className="flex shrink-0 items-center gap-3 pe-[calc(var(--spacing)*2+1px)]">
+                RTL. It takes the room the pickers leave, for the source's
+                name: that goes before the pickers have to shorten theirs. */}
+            <div className="flex flex-1 items-center justify-end gap-3 pe-[calc(var(--spacing)*2+1px)]">
+              {agentPicker?.source ? (
+                <SourceMenuChip
+                  agentType={agentType ?? null}
+                  // What is being dictated, and a send that waits for it, go
+                  // to the one it was begun with.
+                  menu={
+                    voiceUp || sendPending
+                      ? { ...agentPicker.source, locked: true }
+                      : agentPicker.source
+                  }
+                  blocked={agentPicker.sourceBlocked}
+                />
+              ) : null}
               <ComposerContextUsage
                 tabId={attachmentTabId ?? null}
                 agentType={agentType ?? null}

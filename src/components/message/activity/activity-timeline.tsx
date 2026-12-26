@@ -27,6 +27,7 @@ import type {
   ActivityItem,
   ActivityModel,
   ActivityStep,
+  NotePart,
 } from "@/lib/activity/types"
 import { ActivityRenderProvider, useActivityRender } from "./activity-context"
 import { GOAL_ICON, IMAGE_ICON, toolIcon } from "./step-visuals"
@@ -88,6 +89,25 @@ const CARD_KINDS = new Set([
   "goal",
 ])
 
+/** The words a note step shows, for sizing it before it is drawn. */
+function noteText(part: NotePart): string {
+  switch (part.type) {
+    case "text":
+      return part.text
+    case "proposed-plan":
+      return part.markdown
+    case "turn-error":
+      return part.message
+    case "notice":
+      return part.detail ? `${part.text}\n${part.detail}` : part.text
+    case "segment-boundary":
+      // One short line, whatever the instances are called.
+      return part.toInstance
+    case "continuation":
+      return ""
+  }
+}
+
 /**
  * How tall a row is before it has been drawn (see `useTimelineWindow`): a step
  * is a one-line header, prose as many lines as its words take, a card more.
@@ -104,12 +124,7 @@ function estimateItemHeight(
   const { step } = item
   switch (step.type) {
     case "note": {
-      const text =
-        step.part.type === "text"
-          ? step.part.text
-          : step.part.type === "proposed-plan"
-            ? step.part.markdown
-            : step.part.message
+      const text = noteText(step.part)
       // text-sm: 1.25rem lines, glyphs about 0.45rem wide (CJK twice that),
       // in the column past the rail.
       const perLine = Math.max(1, (width - 2 * rem) / (0.45 * rem))
@@ -497,7 +512,7 @@ function StepView({
           status={
             step.part.status === "failed"
               ? "failed"
-              : step.part.image
+              : step.part.image || step.part.status === "completed"
                 ? "succeeded"
                 : "running"
           }

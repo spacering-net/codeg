@@ -7,7 +7,7 @@
 //! codeg turns it into a launch flag or a launch policy
 //! (`AGY_DANGEROUSLY_SKIP_PERMISSIONS` → `--dangerously-skip-permissions`,
 //! `KIRO_TRUST_ALL_TOOLS` → `--trust-all-tools`, `CURSOR_MODEL` → `--model`,
-//! `CURSOR_FORCE` → `--force`, `CODEX_CONFIG` → the merged codex config, …).
+//! `CURSOR_FORCE` → `--force`, …).
 //!
 //! Every one of those was keyed on `AgentType`, and a custom agent is
 //! `AgentType::Custom(_)`, which matched none of the arms — so its knobs were
@@ -21,7 +21,8 @@
 //! built-in CLIs are the identity, so a custom agent pinned to any version of
 //! an official adapter (including a fork that keeps the console-script name)
 //! gets the same treatment as the built-in entry, and one codeg has never seen
-//! gets none of it.
+//! gets none of it. The exceptions are the retired ACP adapters of the CLIs
+//! codeg now drives natively (see `COMMAND_FAMILIES`).
 //!
 //! This is deliberately NOT a re-typing of the agent: `AgentType` stays
 //! `Custom(id)` everywhere the *identity* matters — the binary cache directory,
@@ -61,6 +62,8 @@ fn family_of_distribution(distribution: &AgentDistribution) -> Option<AgentType>
             cmd, system_cmd, ..
         } => family_of_command(cmd)
             .or_else(|| system_cmd.and_then(|(system, _)| family_of_command(system))),
+        // Built-ins only, and never over ACP.
+        AgentDistribution::Native { .. } => None,
     }
 }
 
@@ -74,9 +77,17 @@ fn family_of_distribution(distribution: &AgentDistribution) -> Option<AgentType>
 /// absent: it is a different adapter that reads `GEMINI_HOME` and takes none of
 /// `agy acp`'s flags, so the native CLI's launch policy (which strips
 /// `GEMINI_HOME` and appends `acp` flags) would break it.
+///
+/// So are the retired ACP adapters of the CLIs codeg drives natively —
+/// `claude-agent-acp`, `codex-acp` and `pi-acp`. Claude Code, Codex and Pi no
+/// longer speak ACP here, so their kinds' codeg-side knobs (Claude's
+/// `_meta.claudeCode` session options and model-picker settings, Codex's
+/// merged config and initial mode, Pi's enabled-model patterns) belong to the
+/// native drivers. A custom recipe still running one of those adapters
+/// launches and chats as a generic ACP agent; a second Claude Code, Codex or
+/// Pi with another provider, environment or home is an instance of the
+/// built-in, not a custom agent.
 const COMMAND_FAMILIES: &[(&str, AgentType)] = &[
-    ("claude-agent-acp", AgentType::ClaudeCode),
-    ("codex-acp", AgentType::Codex),
     ("gemini", AgentType::Gemini),
     ("openclaw", AgentType::OpenClaw),
     ("cline", AgentType::Cline),
@@ -84,7 +95,6 @@ const COMMAND_FAMILIES: &[(&str, AgentType)] = &[
     ("hermes", AgentType::Hermes),
     ("codebuddy", AgentType::CodeBuddy),
     ("kimi", AgentType::KimiCode),
-    ("pi-acp", AgentType::Pi),
     ("grok", AgentType::Grok),
     ("cursor-agent", AgentType::Cursor),
     ("zcode-acp-server", AgentType::ZCode),
@@ -171,30 +181,64 @@ mod tests {
     fn a_registered_agent_joins_the_family_of_the_cli_it_launches() {
         let _guard = hydrate_test_guard();
         let defs = vec![
-            // A user's own copy of an official adapter: the id and display name
-            // say nothing (`antigravity-b` here), only the command does.
-            npx_def(
-                "antigravity-b",
-                "@agentclientprotocol/claude-agent-acp@0.117.1",
-            ),
-            npx_def("my-codex", "@agentclientprotocol/codex-acp@2.15.0"),
+            // A user's own copy of an official CLI: the id and display name say
+            // nothing (`antigravity-b` here), only the command does.
+            npx_def("antigravity-b", "cline@3.0.77"),
+            npx_def("my-qoder", "@qoder-ai/qodercli@1.2.1"),
+            npx_def("my-deepseek", "deepseek-acp@0.14.0"),
             // A newer (or forked) build of an official adapter keeps the
             // console-script name and with it the same relaunch knobs.
-            npx_def("codex-next", "@agentclientprotocol/codex-acp@9.0.0"),
+            npx_def("deepseek-next", "deepseek-acp@9.0.0"),
         ];
         let errors = hydrate(&defs);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(
             builtin_family(AgentType::custom("antigravity-b").unwrap()),
-            AgentType::ClaudeCode
+            AgentType::Cline
         );
         assert_eq!(
-            builtin_family(AgentType::custom("my-codex").unwrap()),
-            AgentType::Codex
+            builtin_family(AgentType::custom("my-qoder").unwrap()),
+            AgentType::Qoder
         );
         assert_eq!(
-            builtin_family(AgentType::custom("codex-next").unwrap()),
-            AgentType::Codex
+            builtin_family(AgentType::custom("my-deepseek").unwrap()),
+            AgentType::DeepSeek
+        );
+        assert_eq!(
+            builtin_family(AgentType::custom("deepseek-next").unwrap()),
+            AgentType::DeepSeek
+        );
+        hydrate(&[]);
+    }
+
+    /// Claude Code, Codex and Pi are driven natively, so a custom recipe still
+    /// running one of their retired ACP adapters belongs to no built-in family:
+    /// it is generic ACP under its own id, whatever npm scope or version it
+    /// installs the adapter from.
+    #[test]
+    fn a_registered_retired_adapter_is_generic_acp() {
+        let _guard = hydrate_test_guard();
+        let defs = vec![
+            npx_def(
+                "work-claude",
+                "@agentclientprotocol/claude-agent-acp@0.118.1",
+            ),
+            // The adapter's earlier npm home installs the same console script.
+            npx_def("zed-claude", "@zed-industries/claude-agent-acp@0.10.0"),
+            npx_def("my-codex", "@agentclientprotocol/codex-acp@2.16.1"),
+            npx_def("my-pi", "pi-acp@0.0.36"),
+            // Registered alongside: a CLI that still speaks ACP keeps its family.
+            npx_def("my-cline", "cline@3.0.77"),
+        ];
+        let errors = hydrate(&defs);
+        assert!(errors.is_empty(), "{errors:?}");
+        for id in ["work-claude", "zed-claude", "my-codex", "my-pi"] {
+            let agent = AgentType::custom(id).unwrap();
+            assert_eq!(builtin_family(agent), agent, "{id}");
+        }
+        assert_eq!(
+            builtin_family(AgentType::custom("my-cline").unwrap()),
+            AgentType::Cline
         );
         hydrate(&[]);
     }
@@ -219,14 +263,11 @@ mod tests {
     /// rows are keyed on.
     #[test]
     fn the_recipe_decides_and_the_identity_is_untouched() {
-        let meta = build_meta(&npx_def(
-            "work-claude",
-            "@agentclientprotocol/claude-agent-acp@0.117.1",
-        ))
-        .unwrap();
+        let def = npx_def("work-deepseek", "deepseek-acp@0.14.0");
+        let meta = build_meta(&def).unwrap();
         assert_eq!(
             family_of_distribution(&meta.distribution),
-            Some(AgentType::ClaudeCode)
+            Some(AgentType::DeepSeek)
         );
         assert!(meta.agent_type.is_custom());
     }
@@ -257,18 +298,53 @@ mod tests {
         assert_eq!(family_of_command(""), None);
     }
 
-    /// Every built-in has to be reachable by the name its own registry entry
-    /// launches, or a custom agent wrapping it would silently keep its knobs
-    /// dead. Built-ins that ship through npx, binary or system all go through
-    /// [`family_of_command`]; none ships through `uvx`.
+    /// The retired adapters name no family in any spelling the matcher
+    /// normalizes: a full path, a Windows shim or executable, another casing.
+    #[test]
+    fn retired_adapter_commands_name_no_family_in_any_spelling() {
+        for cmd in [
+            "claude-agent-acp",
+            "codex-acp",
+            "pi-acp",
+            "/usr/local/bin/claude-agent-acp",
+            "/opt/homebrew/bin/codex-acp",
+            "./node_modules/.bin/pi-acp",
+            r"C:\Users\u\AppData\Roaming\npm\claude-agent-acp.cmd",
+            r"C:\Users\u\AppData\Roaming\npm\codex-acp.exe",
+            "PI-ACP.CMD",
+            "Claude-Agent-ACP",
+        ] {
+            assert_eq!(family_of_command(cmd), None, "{cmd}");
+        }
+        // The same spellings of a CLI that still speaks ACP keep its family.
+        assert_eq!(
+            family_of_command("/usr/local/bin/deepseek-acp"),
+            Some(AgentType::DeepSeek)
+        );
+        assert_eq!(
+            family_of_command(r"C:\Users\u\AppData\Roaming\npm\CLINE.CMD"),
+            Some(AgentType::Cline)
+        );
+    }
+
+    /// The built-ins codeg drives natively. Their kinds no longer speak ACP, so
+    /// no launch command leads a custom agent back to them.
+    const NATIVE_KINDS: [AgentType; 3] = [AgentType::ClaudeCode, AgentType::Codex, AgentType::Pi];
+
+    /// Every built-in that speaks ACP has to be reachable by the name its own
+    /// registry entry launches, or a custom agent wrapping it would silently
+    /// keep its knobs dead. Built-ins that ship through npx, binary or system
+    /// all go through [`family_of_command`]; none ships through `uvx`. A copy of
+    /// a natively driven built-in's recipe is generic ACP.
     #[test]
     fn every_built_in_launch_command_resolves_back_to_itself() {
         for agent in crate::acp::registry::builtin_acp_agents() {
             let meta = crate::acp::registry::get_agent_meta(agent);
+            let expected = (!NATIVE_KINDS.contains(&agent)).then_some(agent);
             assert_eq!(
                 family_of_distribution(&meta.distribution),
-                Some(agent),
-                "{agent} is not reachable from its own launch recipe"
+                expected,
+                "{agent} resolves to the wrong family from its own launch recipe"
             );
         }
     }

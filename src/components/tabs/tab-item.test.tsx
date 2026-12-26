@@ -4,13 +4,13 @@ import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { TabItem as TabItemData } from "@/contexts/tab-context"
-import type { BlockingPromptKind } from "@/lib/blocking-prompts"
+import type { AttentionKind } from "@/lib/conversation-attention"
 import enMessages from "@/i18n/messages/en.json"
 
 // 这条标签页的等待状态来自连接 store；本次只验证「标记怎么说清原因」，
 // 所以直接把那个 hook 的值换成测试用的等待种类。
 const h = vi.hoisted(() => ({
-  awaiting: null as BlockingPromptKind | null,
+  awaiting: null as AttentionKind | null,
 }))
 
 // 拖动机制是 motion 的，不是这里要验证的东西：保留 role / data-* / 事件，
@@ -108,11 +108,12 @@ afterEach(cleanup)
 describe("TabItem awaiting-answer mark", () => {
   it("says in a tooltip WHICH decision the tab is parked on", () => {
     // 标签页只有一个状态点，没有文案的位置；悬停标题上原本只有文件夹、分支和
-    // 标题，说不出"在等什么"。三种原因复用侧栏已有的翻译，不新增文案。
+    // 标题，说不出"在等什么"。几种原因复用侧栏已有的翻译，不新增文案。
     for (const [kind, label] of [
       ["permission", "Needs your permission"],
       ["question", "Needs your answer"],
       ["plan", "Needs your approval"],
+      ["source", "Asks how to go on"],
     ] as const) {
       h.awaiting = kind
       const view = renderTab()

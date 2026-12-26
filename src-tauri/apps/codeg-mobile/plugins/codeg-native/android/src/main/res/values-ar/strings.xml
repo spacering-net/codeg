@@ -9,6 +9,11 @@
     <string name="push_permission_request_generic">يحتاج أحد الوكلاء إلى إذنك</string>
     <string name="push_question_request">%1$s ينتظر إجابتك</string>
     <string name="push_question_request_generic">ينتظر أحد الوكلاء إجابتك</string>
+    <string name="push_stop_limit">بلغ %1$s حد الاستخدام. اختر كيفية المتابعة</string>
+    <string name="push_stop_balance">نفد رصيد %1$s. اختر كيفية المتابعة</string>
+    <string name="push_stop_sign_in">يحتاج %1$s إلى تسجيل الدخول من جديد</string>
+    <string name="push_stop_unusable">يتعذّر استخدام %1$s الآن. اختر كيفية المتابعة</string>
+    <string name="push_stop_generic">توقفت محادثة. اختر كيفية المتابعة</string>
     <string name="push_error">واجه %1$s خطأً</string>
     <string name="push_error_generic">واجه أحد الوكلاء خطأً</string>
     <string name="push_test">إشعارات الدفع تعمل بشكل صحيح</string>
