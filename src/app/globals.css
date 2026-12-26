@@ -3676,6 +3676,11 @@ div.monaco-diff-editor.side-by-side .editor.modified {
   background-color: rgba(248, 81, 73, 0.12);
 }
 
+/* Center pane — conflict where both sides only insert (no line to colour) */
+.monaco-editor .merge-hunk-conflict-insertion {
+  border-top: 2px solid #f85149;
+}
+
 /* Center pane — applied hunk */
 .monaco-editor .merge-hunk-applied-bg {
   background-color: rgba(46, 160, 67, 0.08);

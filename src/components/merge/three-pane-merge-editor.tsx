@@ -299,6 +299,23 @@ export function ThreePaneMergeEditor({
               options: { isWholeLine: true, className: cssClass },
             })
           }
+        } else if (hunk.type === "conflict" && !isApplied && !isIgnored) {
+          // Both sides only insert here, so there is no line to colour: draw
+          // a rule where the text would go, below the last line at the end
+          const atEnd = resultOffset >= currentLines.length
+          const line = atEnd ? currentLines.length : resultOffset + 1
+          decorations.push({
+            range: {
+              startLineNumber: line,
+              startColumn: 1,
+              endLineNumber: line,
+              endColumn: 1,
+            },
+            options: {
+              blockClassName: "merge-hunk-conflict-insertion",
+              blockIsAfterEnd: atEnd,
+            },
+          })
         }
 
         resultOffset += lineCount
