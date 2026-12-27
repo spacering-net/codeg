@@ -85,6 +85,7 @@ import {
   jsonRenderComponents,
   renderableSpec,
 } from "@/components/message/json-render-block"
+import { CARD_BUTTON } from "@/components/message/json-render-codeg-components"
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -360,7 +361,7 @@ function PaButton(ctx: BaseComponentProps<ShadcnProps<"Button">>) {
               : "default"
         }
         size={inItem ? "sm" : "default"}
-        className="self-start"
+        className={cn(CARD_BUTTON, "self-start", inItem && "min-h-8")}
         disabled
         data-pa-card-button="read-only"
       >
@@ -402,8 +403,8 @@ function PaButton(ctx: BaseComponentProps<ShadcnProps<"Button">>) {
       type="button"
       variant={variant}
       size={inItem ? "sm" : "default"}
-      // As wide as its words, alone in a column too.
-      className="self-start"
+      // As wide as its words, alone in a column too — up to the card.
+      className={cn(CARD_BUTTON, "self-start", inItem && "min-h-8")}
       disabled={marked.disabled}
       data-pa-card-button={marked.done ? "done" : ""}
       aria-pressed={marked.done || undefined}
