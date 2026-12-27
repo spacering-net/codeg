@@ -650,7 +650,9 @@ const light = mode({
         radial([0, 100], [26, 24], [L.white(70), 0], [L.white(0), 100]),
         linear(0, [L.lilac(14), 0], [L.lilac(0), 22]),
       ],
-      shadow: [l.foot(0, 24), l.drop.wide],
+      // None outside it: the panel an island fills cuts that off square, and
+      // what is left of it shows behind the round corners.
+      shadow: [l.foot(0, 24)],
       edge: {
         color: L.line,
         width: 1,
@@ -944,7 +946,7 @@ const dark = mode({
         radial([0, 100], [26, 24], [D.ice(12), 0], [D.ice(0), 100]),
         linear(0, [D.lilac(12), 0], [D.lilac(0), 22]),
       ],
-      shadow: [d.foot(0, 24), d.drop.wide],
+      shadow: [d.foot(0, 24)],
       edge: {
         color: D.line,
         width: 1,

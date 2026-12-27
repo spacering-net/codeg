@@ -2229,13 +2229,14 @@
 }
 .welcome-figure > [data-welcome-part] {
   position: absolute;
-  visibility: hidden;
   background-size: 100% 100%;
   background-repeat: no-repeat;
   transition: translate 260ms ease-out;
 }
-.welcome-figure > [data-welcome-part][data-shown] {
-  visibility: visible;
+/* 出场的不写 visible：没选中的标签页是 visibility: hidden 藏着的，写了就会从里面透出来，盖在
+   当前会话上。 */
+.welcome-figure > [data-welcome-part]:not([data-shown]) {
+  visibility: hidden;
 }
 /* 呼气平时看不见，只在呼的那一下。 */
 .welcome-figure > [data-idle="puff"] {

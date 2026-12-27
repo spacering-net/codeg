@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import path from "node:path"
 import { act, render } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -108,6 +110,32 @@ describe("WelcomeStage", () => {
     expect(container.firstElementChild).not.toHaveAttribute("data-leaving")
     expect(mocks.start).toHaveBeenCalledTimes(2)
     expect(mocks.start.mock.calls[1][4]).toBe(7)
+  })
+
+  it("shows nothing of a tab that is hidden", () => {
+    const css = readFileSync(
+      path.join(process.cwd(), "src/app/globals.css"),
+      "utf8"
+    )
+    const rules = css.match(
+      /^\.welcome-figure > \[data-welcome-part\][^{]*\{[^}]*\}/gm
+    )
+    expect(rules).toHaveLength(2)
+    const style = document.createElement("style")
+    style.textContent = rules!.join("\n")
+    document.head.append(style)
+    try {
+      const { container } = render(<WelcomeStage active visible />)
+      const part = container.querySelector("[data-welcome-part]")!
+      expect(getComputedStyle(part).visibility).toBe("hidden")
+      part.setAttribute("data-shown", "")
+      expect(getComputedStyle(part).visibility).toBe("visible")
+      // How an unselected tab is hidden (`invisible`).
+      container.style.visibility = "hidden"
+      expect(getComputedStyle(part).visibility).toBe("hidden")
+    } finally {
+      style.remove()
+    }
   })
 
   it("goes on where it was when the theme's mode changes", () => {

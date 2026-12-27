@@ -102,6 +102,13 @@ describe("checkThemeDecor", () => {
       )
     ).not.toThrow()
   })
+
+  it("casts no shadow outside the islands, whose panels would cut it off", () => {
+    for (const mode of [winter.light, winter.dark]) {
+      const shadows = mode?.parts?.island?.shadow ?? []
+      expect(shadows.filter(({ inset }) => !inset)).toEqual([])
+    }
+  })
 })
 
 describe("sanitizeThemeDecor", () => {
