@@ -2,7 +2,8 @@
 //!
 //! The predicted next prompt. Codex offers none by itself, so once a turn the
 //! user sent has ended well, and nothing else is asked of them, the driver
-//! asks for one: `thread/sample`, one answer on a copy of the thread, which
+//! asks for one (when that turn left sub-agents at work, after the turn Codex
+//! starts for their results): `thread/sample`, one answer on a copy of the thread, which
 //! has nothing of it afterwards. It goes out as the `session.patch`
 //! `prompt_suggestion` (the composer's gray text), unless the thread went on
 //! meanwhile. Best effort: a refusal, a failed request and an answer that is
@@ -31,6 +32,8 @@ pub struct Suggestions {
     pub wanted: bool,
     /// The turn that just ended, until Codex is asked.
     ended: Option<String>,
+    /// The user's last turn left sub-agents at work.
+    waits: bool,
     /// How often the thread went on: an answer from before that is late.
     round: u64,
     /// One was offered since.
@@ -38,10 +41,12 @@ pub struct Suggestions {
 }
 
 impl Suggestions {
-    /// The user's turn `native` ended well: Codex is to be asked once that is
-    /// delivered.
-    pub fn turn_ended(&mut self, native: &str) {
-        if self.wanted {
+    /// The turn `native` ended well, one the user sent or not: Codex is to be
+    /// asked once that is delivered, unless sub-agents are still at work.
+    pub fn turn_ended(&mut self, native: &str, sent: bool, at_work: bool) {
+        let asks = sent || self.waits;
+        self.waits = asks && at_work;
+        if self.wanted && asks && !at_work {
             self.ended = Some(native.to_owned());
         }
     }
@@ -116,11 +121,11 @@ mod tests {
     #[test]
     fn only_a_turn_nothing_followed_is_asked_after() {
         let mut suggestions = Suggestions::default();
-        suggestions.turn_ended("t1");
+        suggestions.turn_ended("t1", true, false);
         assert_eq!(suggestions.take(), None, "nobody types into it");
 
         suggestions.wanted = true;
-        suggestions.turn_ended("t2");
+        suggestions.turn_ended("t2", true, false);
         let (native, round) = suggestions.take().expect("asked");
         assert_eq!(native, "t2");
         assert_eq!(suggestions.take(), None, "once");
@@ -129,8 +134,30 @@ mod tests {
         assert!(!suggestions.offer(round));
         assert!(!suggestions.went_on());
 
-        suggestions.turn_ended("t3");
+        suggestions.turn_ended("t3", true, false);
         suggestions.went_on();
         assert_eq!(suggestions.take(), None);
+    }
+
+    #[test]
+    fn sub_agents_at_work_are_waited_for() {
+        let mut suggestions = Suggestions {
+            wanted: true,
+            ..Suggestions::default()
+        };
+        suggestions.turn_ended("own", false, false);
+        assert_eq!(suggestions.take(), None, "nobody sent it");
+
+        suggestions.turn_ended("t1", true, true);
+        assert_eq!(suggestions.take(), None);
+        // One of two came back.
+        suggestions.went_on();
+        suggestions.turn_ended("woken", false, true);
+        assert_eq!(suggestions.take(), None);
+        suggestions.went_on();
+        suggestions.turn_ended("woken again", false, false);
+        assert_eq!(suggestions.take().expect("asked").0, "woken again");
+        suggestions.turn_ended("own", false, false);
+        assert_eq!(suggestions.take(), None, "once");
     }
 }

@@ -131,6 +131,22 @@ struct Background {
     stopped: bool,
 }
 
+/// What a sub-agent's thread did, as its card shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChildRun {
+    /// `InProgress` while a turn of it runs, else how the last one ended.
+    pub status: ItemStatus,
+    /// How long its turns took, once none runs.
+    pub took_ms: Option<u64>,
+}
+
+impl ChildRun {
+    pub const WORKING: Self = Self {
+        status: ItemStatus::InProgress,
+        took_ms: None,
+    };
+}
+
 /// Where a frame's item belongs.
 #[derive(Debug, Clone)]
 pub struct ItemCx<'a> {
@@ -158,6 +174,24 @@ impl<'a> ItemCx<'a> {
             user_source: UserMessageSource::Prompt,
             op_id: None,
         }
+    }
+}
+
+/// How much a command in the background may have printed, in bytes, before
+/// its call keeps only the last half of it.
+const BACKGROUND_OUTPUT_MAX: usize = 128 * 1024;
+
+/// The whole lines among the last `max` bytes of `text`; all of those bytes
+/// when no line begins there.
+fn last_lines(text: &str, max: usize) -> &str {
+    let mut from = text.len().saturating_sub(max);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    let tail = &text[from..];
+    match tail.split_once('\n') {
+        Some((_, lines)) if from > 0 && !lines.is_empty() => lines,
+        _ => tail,
     }
 }
 
@@ -194,6 +228,8 @@ struct Tracked {
     returned: bool,
     /// The user stopped it: a failure after that is the stop's.
     stopped: bool,
+    /// A sub-agent's card: what its thread did ([`Items::child_run`]).
+    child: Option<ChildRun>,
 }
 
 impl Tracked {
@@ -224,6 +260,7 @@ impl Tracked {
             process: None,
             returned: false,
             stopped: false,
+            child: None,
         }
     }
 
@@ -233,6 +270,11 @@ impl Tracked {
 
     fn is_open(&self) -> bool {
         matches!(self.status, ItemStatus::Pending | ItemStatus::InProgress)
+    }
+
+    /// The card of a sub-agent at work: its own thread says when it ends.
+    fn child_works(&self) -> bool {
+        self.child == Some(ChildRun::WORKING)
     }
 
     fn is_draft(&self) -> bool {
@@ -487,6 +529,19 @@ impl Items {
         if let (ThreadItem::AgentMessage(_), ItemBody::AssistantText { text }) = (item, &mut body) {
             *text = tracked.prose_text(text, &self.cwd, completed);
         }
+        if let ItemBody::Subagent { duration_ms, .. } = &mut body {
+            match tracked.child {
+                Some(run) => {
+                    *duration_ms = run.took_ms;
+                    status = run.status;
+                }
+                // It was sent to work, not done with it.
+                None if starts_child(item) && tracked.is_open() => {
+                    status = ItemStatus::InProgress;
+                }
+                None => {}
+            }
+        }
         merge_streamed(&mut tracked, &mut body, completed);
         if completed && tracked.is_draft() && is_blank(&body) && !asks(item) {
             self.tracked.remove(&id);
@@ -506,6 +561,61 @@ impl Items {
         let event = tracked.item(&id).map(|item| AgentEvent::ItemUpsert { item });
         self.tracked.insert(id, tracked);
         event.into_iter().collect()
+    }
+
+    /// What the sub-agent of the card `card` did changed. Its launch by an
+    /// older Codex is a call, which has its own status.
+    pub fn child_run(&mut self, card: &ItemId, run: ChildRun) -> Vec<AgentEvent> {
+        let Some(tracked) = self.tracked.get_mut(card) else {
+            return Vec::new();
+        };
+        let Some(ItemBody::Subagent { duration_ms, .. }) = &mut tracked.body else {
+            return Vec::new();
+        };
+        if tracked.child == Some(run) {
+            return Vec::new();
+        }
+        *duration_ms = run.took_ms;
+        tracked.child = Some(run);
+        tracked.status = run.status;
+        let item = tracked.item(card);
+        item.map(|item| AgentEvent::ItemUpsert { item }).into_iter().collect()
+    }
+
+    /// The task that stands for the sub-agent `thread` while it works on
+    /// without the turn that sent it; its card is `card`. Stopped by the
+    /// thread's id; its item is one of the turn `native`, since a closed one
+    /// is not told again.
+    pub fn child_task(&self, thread: &str, native: &str, card: &ItemId) -> Item {
+        let tracked = self.tracked.get(card);
+        let named = match tracked.and_then(|tracked| tracked.body.as_ref()) {
+            Some(ItemBody::Subagent { title, agent, .. }) => title.clone().or_else(|| agent.clone()),
+            _ => None,
+        };
+        Item {
+            id: ItemId::new(format!(
+                "{}:{}:{thread}:~background@{native}",
+                self.segment,
+                ids::PROVIDER,
+            )),
+            turn_id: tracked.and_then(|tracked| tracked.turn_id.clone()),
+            parent_id: Some(card.clone()),
+            status: ItemStatus::InProgress,
+            at: Some(Utc::now()),
+            body: ItemBody::BackgroundTask {
+                task_id: thread.to_owned(),
+                kind: BackgroundTaskKind::Other,
+                name: named.unwrap_or_else(|| thread.to_owned()),
+                description: None,
+                can_stop: true,
+                summary: None,
+                output_path: None,
+                tool_call: Some(card.clone()),
+                phase: None,
+                current_agent: None,
+                last_tool: None,
+            },
+        }
     }
 
     /// A text delta of a message, plan or reasoning item (`channel` text).
@@ -599,13 +709,46 @@ impl Items {
         delta: &str,
     ) -> Vec<AgentEvent> {
         let Some((id, tracked)) = self.open_entry(cx, item_type, native_id) else {
-            return Vec::new();
+            return self.background_output(cx, native_id, delta);
         };
         tracked.output.push_str(delta);
         vec![AgentEvent::ItemAppendOutput {
             item_id: id,
             text: delta.to_owned(),
             replace: false,
+        }]
+    }
+
+    /// A command in the background wrote `delta`: the call that started it,
+    /// closed with its turn, goes on showing what it prints. A server may
+    /// print for hours, so only the last of it once that is long; its end
+    /// brings the whole output.
+    fn background_output(
+        &mut self,
+        cx: &ItemCx<'_>,
+        native_id: &str,
+        delta: &str,
+    ) -> Vec<AgentEvent> {
+        if !self.background.iter().any(|task| task.terminal.item == native_id) {
+            return Vec::new();
+        }
+        let id = self.live_id(cx.thread, cx.native_turn, "commandExecution", native_id);
+        let shown = self.tracked.get_mut(&id).filter(|tracked| tracked.body.is_some());
+        let Some(tracked) = shown else {
+            return Vec::new();
+        };
+        tracked.output.push_str(delta);
+        let replace = tracked.output.len() > BACKGROUND_OUTPUT_MAX;
+        let text = if replace {
+            tracked.output = last_lines(&tracked.output, BACKGROUND_OUTPUT_MAX / 2).to_owned();
+            tracked.output.clone()
+        } else {
+            delta.to_owned()
+        };
+        vec![AgentEvent::ItemAppendOutput {
+            item_id: id,
+            text,
+            replace,
         }]
     }
 
@@ -1003,12 +1146,15 @@ impl Items {
     /// The turn ended (`status` from its end): close every item of it still
     /// open. Drafts that never completed are retracted; what the user
     /// stopped is cancelled; a background command is done as far as a
-    /// stopped turn goes; other tools take the turn's status.
+    /// stopped turn goes; a sub-agent at work goes on; other tools take the
+    /// turn's status.
     pub fn settle_turn(&mut self, thread: &str, turn: &str, status: ItemStatus) -> Vec<AgentEvent> {
         let open: Vec<ItemId> = self
             .tracked
             .iter()
-            .filter(|(_, tracked)| tracked.is_of(thread, turn) && tracked.is_open())
+            .filter(|(_, tracked)| {
+                tracked.is_of(thread, turn) && tracked.is_open() && !tracked.child_works()
+            })
             .map(|(id, _)| id.clone())
             .collect();
         let mut events = Vec::new();
@@ -1245,6 +1391,12 @@ pub fn is_counted_turn(turn: &str) -> bool {
 fn ends_child(item: &ThreadItem) -> bool {
     matches!(item, ThreadItem::SubAgentActivity(activity)
         if activity.kind == SubAgentActivityKind::Completed)
+}
+
+/// Whether `item` is the card of a sub-agent that was just sent to work.
+fn starts_child(item: &ThreadItem) -> bool {
+    matches!(item, ThreadItem::SubAgentActivity(activity)
+        if activity.kind == SubAgentActivityKind::Started)
 }
 
 /// Whether a draft's text has nothing to show.

@@ -1523,10 +1523,13 @@ impl CodexParser {
     /// it, also for what a later call had it do; its own sub-agents hang under
     /// their cards in turn, [`MAX_SUBAGENT_DEPTH`] generations down.
     ///
+    /// The card says how the thread's last turn ended and how long its turns
+    /// took, as live once none of them runs.
+    ///
     /// `lineage` is the thread `events` are of and those it continues: a card
     /// has only a thread one of them is the parent of, so addressing a sibling
     /// doesn't move that one. A thread whose rollout is gone or not its own
-    /// (see [`Self::subagent_events`]) nests nothing; a launch keeps what its
+    /// (see [`Self::subagent_work`]) nests nothing; a launch keeps what its
     /// stats say then.
     fn nest_subagents(
         &self,
@@ -1538,11 +1541,20 @@ impl CodexParser {
         let mut out = Vec::with_capacity(events.len());
         // The launches whose sub-agent was read whole.
         let mut read: HashSet<ItemId> = HashSet::new();
-        for event in events {
-            let nested = match started_thread(&event) {
-                Some((card, thread)) if depth < MAX_SUBAGENT_DEPTH => {
-                    let items = self.subagent_events(thread, lineage, children, depth);
-                    nested_items(card, items)
+        for mut event in events {
+            let work = match started_thread(&event) {
+                Some((_, thread)) if depth < MAX_SUBAGENT_DEPTH => {
+                    self.subagent_work(thread, lineage, children, depth)
+                }
+                _ => None,
+            };
+            let nested = match (&mut event, work) {
+                (AgentEvent::ItemUpsert { item }, Some(work)) => {
+                    if let ItemBody::Subagent { duration_ms, .. } = &mut item.body {
+                        *duration_ms = work.took_ms;
+                        item.status = work.status;
+                    }
+                    nested_items(item, work.events)
                 }
                 _ => Vec::new(),
             };
@@ -1560,32 +1572,35 @@ impl CodexParser {
         out
     }
 
-    /// The events of the sub-agent thread `thread` and, nested, of its own
+    /// What the sub-agent thread `thread` did and, nested, its own
     /// sub-agents. None for a thread the transcript has already, one with no
     /// rollout here that reads, one no thread of `lineage` is the parent of,
     /// and one whose rollout opens with a copy of its parent's records and
     /// doesn't say where that ends ([`is_forked_thread_header`]).
-    fn subagent_events(
+    fn subagent_work(
         &self,
         thread: &str,
         lineage: &HashSet<String>,
         children: &mut SubagentReads<'_>,
         depth: usize,
-    ) -> Vec<AgentEvent> {
+    ) -> Option<SubagentWork> {
         if children.seen.contains(thread) {
-            return Vec::new();
+            return None;
         }
-        let Some(rollout) = children
+        let rollout = children
             .current
             .get(thread)
-            .and_then(|path| self.subagent_rollout(path, thread, lineage))
-        else {
-            return Vec::new();
-        };
+            .and_then(|path| self.subagent_rollout(path, thread, lineage))?;
         children.seen.insert(thread.to_owned());
+        let took_ms = rollout.refs.took_ms;
         let events = rollout_events(rollout, thread, children.segment);
+        let status = last_turn_status(&events);
         let own = HashSet::from([thread.to_owned()]);
-        self.nest_subagents(events, &own, children, depth + 1)
+        Some(SubagentWork {
+            events: self.nest_subagents(events, &own, children, depth + 1),
+            status,
+            took_ms,
+        })
     }
 
     /// The sub-agent's own records at `path`, without what it inherits from
@@ -1618,6 +1633,29 @@ impl CodexParser {
             return None;
         }
         self.parse_rollout_lines(lines, path, thread, true).ok()
+    }
+}
+
+/// What a sub-agent's thread did ([`CodexParser::subagent_work`]).
+struct SubagentWork {
+    events: Vec<AgentEvent>,
+    /// How its last turn ended.
+    status: ItemStatus,
+    /// How long its turns took, where the rollout says.
+    took_ms: Option<u64>,
+}
+
+/// How the last turn of `events` ended, as a sub-agent's card has it live:
+/// one whose end isn't recorded counts as done.
+fn last_turn_status(events: &[AgentEvent]) -> ItemStatus {
+    let last = events.iter().rev().find_map(|event| match event {
+        AgentEvent::TurnCompleted { stop_reason, .. } => Some(*stop_reason),
+        _ => None,
+    });
+    match last {
+        Some(StopReason::Cancelled) => ItemStatus::Cancelled,
+        Some(StopReason::Error) => ItemStatus::Failed,
+        _ => ItemStatus::Completed,
     }
 }
 
@@ -6870,14 +6908,9 @@ impl CallRecord {
                     duration_ms: None,
                     progress: None,
                 };
-                // Whatever its kind, and also while the child or the parent's
-                // turn still runs: the record is the end of the activity item,
-                // not of the child. Codex persists no `item_started` (its
-                // rollout policy lists it as transient), and the flat
-                // `sub_agent_activity` event is an `item/completed` on the
-                // wire, so live has ended the card as well (0.179.0
-                // `child-unload`: started and completed 1 ms apart, long
-                // before the child ends).
+                // Whatever its kind: the record is the end of the activity
+                // item. How the child itself did, its own rollout says
+                // ([`CodexParser::nest_subagents`]).
                 item.status = ItemStatus::Completed;
             }
         }
@@ -6995,6 +7028,8 @@ struct CodexItemRefs {
     runs: HashMap<usize, String>,
     /// The turns a `turn_aborted` ended.
     aborted: HashSet<String>,
+    /// How long the turns that ended took, all together.
+    took_ms: Option<u64>,
     /// What is recorded of the tool calls, by turn and call id.
     calls: HashMap<(String, String), CallRecord>,
     reviews: Vec<ReviewStart>,
@@ -7003,6 +7038,14 @@ struct CodexItemRefs {
 impl CodexItemRefs {
     fn turn_label(&self) -> String {
         self.turn.clone().unwrap_or_else(|| LEADING_TURN.to_string())
+    }
+
+    /// A turn ended: how long it took, where its record says.
+    fn note_turn_length(&mut self, payload: &serde_json::Value) {
+        let took = payload.get("duration_ms").and_then(serde_json::Value::as_u64);
+        if let Some(took) = took {
+            self.took_ms = Some(self.took_ms.unwrap_or(0) + took);
+        }
     }
 
     /// Note one record before the parser handles it.
@@ -7068,7 +7111,9 @@ impl CodexItemRefs {
                     .map(str::to_owned)
                     .unwrap_or_else(|| self.turn_label());
                 self.aborted.insert(turn);
+                self.note_turn_length(payload);
             }
+            ("event_msg", "task_complete") => self.note_turn_length(payload),
             ("event_msg", "user_message") => {
                 let text = payload
                     .get("message")
@@ -22296,6 +22341,10 @@ mod events_tests {
     const CHILD_UNLOAD: &str = "01a29867-5829-7140-872d-7ad09669d8c1";
     /// The child `CHILD_UNLOAD` spawned: two tasks its parent started.
     const CHILD: &str = "01a29867-71b9-7cf2-ad2e-e3103b0138cc";
+    /// Its sub-agent outlived the turn, and its end started another
+    /// (0.180.0).
+    const CHILD_WAKE: &str = "01a2b74e-039c-7bf0-9c0a-2929241f6e73";
+    const CHILD_WAKE_MS: u64 = 3053;
     const FORK_PARENT: &str = "01a29863-d733-7eb2-8df5-e2cb0054e462";
     const FORK_CHILD: &str = "01a29863-eb18-73d1-afae-1a1087c41339";
 
@@ -22332,9 +22381,14 @@ mod events_tests {
     ];
 
     fn recorded_parser(case: &str) -> CodexParser {
+        parser_of("0.179.0", case)
+    }
+
+    fn parser_of(version: &str, case: &str) -> CodexParser {
         CodexParser::with_base_dir(
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../codeg-acp/tests/recordings/codex/0.179.0")
+                .join("../codeg-acp/tests/recordings/codex")
+                .join(version)
                 .join(case)
                 .join("transcript")
                 .join("sessions"),
@@ -22732,6 +22786,31 @@ mod events_tests {
         }
     }
 
+    /// The card says how the sub-agent's last turn ended and how long all of
+    /// them took, as live.
+    #[test]
+    fn a_subagent_s_card_has_its_own_status_and_duration() {
+        let card = |events: &[AgentEvent]| {
+            items(events)
+                .into_iter()
+                .find_map(|item| match &item.body {
+                    ItemBody::Subagent { duration_ms, .. } => Some((item.status, *duration_ms)),
+                    _ => None,
+                })
+                .expect("a card")
+        };
+        // Two turns.
+        let events = read(&recorded_parser("child-unload"), CHILD_UNLOAD);
+        assert_eq!(card(&events), (ItemStatus::Completed, Some(4207 + 3842)));
+        // One that ended after the conversation's own.
+        let events = read(&parser_of("0.180.0", "child-wake"), CHILD_WAKE);
+        assert_eq!(card(&events), (ItemStatus::Completed, Some(CHILD_WAKE_MS)));
+        assert_eq!(
+            starts(&events).into_iter().map(|(_, origin)| origin).collect::<Vec<_>>(),
+            [TurnOrigin::Prompt, TurnOrigin::Agent]
+        );
+    }
+
     // ---- hand-written rollouts ------------------------------------------
 
     const FIXTURE: &str = "01a2aaaa-0000-7000-8000-000000000001";
@@ -22918,6 +22997,56 @@ mod events_tests {
             command.id.as_str(),
             format!("{SEGMENT}:codex:{}:turn-4:i:cmd-4", thread(4))
         );
+    }
+
+    /// A card ends as the last turn of its sub-agent did, after the time all
+    /// of them took. One whose end isn't recorded is taken for done.
+    #[test]
+    fn a_card_ends_as_its_subagent_s_last_turn_did() {
+        let ended = |turn: &str, ms: u64| {
+            event(4, json!({"type": "task_complete", "turn_id": turn, "duration_ms": ms}))
+        };
+        let stopped = |turn: &str, ms: u64| {
+            event(6, json!({"type": "turn_aborted", "turn_id": turn, "reason": "interrupted",
+                            "duration_ms": ms}))
+        };
+        let mut failed = ended("turn-3", 30);
+        failed["payload"]["error"] = json!({"message": "boom: unexpected status 500"});
+        for (rest, status, took_ms) in [
+            (vec![], ItemStatus::Completed, None),
+            (vec![ended("turn-2", 20)], ItemStatus::Completed, Some(20)),
+            (vec![stopped("turn-2", 20)], ItemStatus::Cancelled, Some(20)),
+            (
+                vec![stopped("turn-2", 20), turn_started("turn-3"), failed],
+                ItemStatus::Failed,
+                Some(50),
+            ),
+            (
+                vec![stopped("turn-2", 20), turn_started("turn-3"), ended("turn-3", 30)],
+                ItemStatus::Completed,
+                Some(50),
+            ),
+        ] {
+            let root: Vec<Value> = opening().into_iter().chain(card(2, "spawn-2", 2)).collect();
+            let (temp, parser) = fixture(&root);
+            let child: Vec<Value> = [child_header(2, 1), turn_started("turn-2")]
+                .into_iter()
+                .chain(command(2, "cmd-2"))
+                .chain(rest)
+                .collect();
+            add_rollout(&temp, 2, &child);
+            let events = read(&parser, FIXTURE);
+            let card = items(&events)
+                .into_iter()
+                .find(|item| matches!(item.body, ItemBody::Subagent { .. }))
+                .expect("the card");
+            assert_eq!(card.status, status, "{child:?}");
+            assert!(
+                matches!(card.body, ItemBody::Subagent { duration_ms, .. }
+                    if duration_ms == took_ms),
+                "{card:?}"
+            );
+        }
     }
 
     /// A chain of sub-agents is cut after [`super::MAX_SUBAGENT_DEPTH`].

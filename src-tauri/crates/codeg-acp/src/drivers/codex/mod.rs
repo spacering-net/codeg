@@ -61,7 +61,8 @@
 //!
 //! **A turn whose end went missing.** The thread goes idle as a turn ends. One
 //! still open [`turn::IDLE_GRACE`] later may have ended in a frame Codeg
-//! couldn't read, so Codex is asked about that turn ([`Inner::look_up_end`]).
+//! couldn't read, so Codex is asked about that turn ([`Inner::look_up_end`]),
+//! a sub-agent's as well.
 //! Only its own word that the turn is over ends it: not a failed read, and
 //! nothing about any other turn.
 //!
@@ -119,7 +120,7 @@ use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
 use codeg_protocol::agent::{
     AgentEvent, CancelCause, ConfigOption, ContextUsage, DispatchOutcome, Failure, FailureClass,
-    GoalAction, InitialOptionOutcome, InitialOptionResult, Item, ItemId, NoticeSeverity,
+    GoalAction, InitialOptionOutcome, InitialOptionResult, Item, ItemId, ItemStatus, NoticeSeverity,
     OptionValue, Request, RequestAnswer, RequestId, ResolvedLaunch, RetryStatus, RewindSupport,
     SessionCapabilities, SessionPatch, SetterOutcome, SteerOutcome, StopReason, TurnId,
     UserMessageSource,
@@ -133,7 +134,7 @@ use tokio_util::sync::CancellationToken;
 
 use self::auth::InEffect;
 use self::goal::GoalCards;
-use self::items::{ItemCx, Items, StoppedCommands, Terminal};
+use self::items::{ChildRun, ItemCx, Items, StoppedCommands, Terminal};
 use self::limits::LimitCx;
 use self::options::{Effective, OptionApply as NativeApply, OptionSources, Overrides, ProfileReport};
 use self::pool::{CodexPool, PoolConfig, ServerLease};
@@ -296,6 +297,10 @@ struct Child {
     /// Its turns whose failure is told, and whether with Codex's reason; one
     /// can end again in a resync, which may be the first to have it.
     failed: HashMap<String, bool>,
+    /// How long each of its ended turns took.
+    took_ms: HashMap<String, u64>,
+    /// The task that stands for it since the root's turn ended without it.
+    task: Option<ItemId>,
 }
 
 /// A request open in the broker.
@@ -522,6 +527,7 @@ impl State {
             let left = self.items.leave_running(&thread, native);
             self.look_up |= !left.is_empty();
             self.emit_all(left);
+            self.leave_children();
         }
         let settled = self
             .items
@@ -566,8 +572,9 @@ impl State {
             }
         }
         self.finish_turn(native, stop, failure);
-        if open && sent && well && self.requests.is_empty() {
-            self.suggestions.turn_ended(native);
+        if open && well && self.requests.is_empty() {
+            let at_work = self.children.values().any(|child| child.running.is_some());
+            self.suggestions.turn_ended(native, sent, at_work);
         }
     }
 
@@ -587,10 +594,36 @@ impl State {
     fn child_turn_started(&mut self, thread: &str, turn: &types::Turn) -> bool {
         if let Some(child) = self.children.get_mut(thread) {
             child.running = Some(turn.id.clone());
+            let working = self.items.child_run(&child.parent_item, ChildRun::WORKING);
+            self.emit_all(working);
         }
-        match (&self.root, &turn.root_turn_id) {
+        let stopped = match (&self.root, &turn.root_turn_id) {
             (Some(root), Some(root_turn)) => self.items.is_stopped(root, root_turn),
             _ => false,
+        };
+        if !stopped && self.turns.open().is_empty() {
+            self.leave_children();
+        }
+        stopped
+    }
+
+    /// The root's turn ends, or none runs: each sub-agent at work, and not
+    /// being stopped, gets a task that says so and by which it is stopped.
+    fn leave_children(&mut self) {
+        let mut tasks = Vec::new();
+        for (thread, child) in &mut self.children {
+            let Some(native) = child.running.as_deref().filter(|_| child.task.is_none()) else {
+                continue;
+            };
+            if !self.items.is_stopped(thread, native) {
+                let task = self.items.child_task(thread, native, &child.parent_item);
+                child.task = Some(task.id.clone());
+                tasks.push(task);
+            }
+        }
+        tasks.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+        for item in tasks {
+            self.emit(AgentEvent::ItemUpsert { item });
         }
     }
 
@@ -600,6 +633,11 @@ impl State {
             .iter()
             .filter_map(|(thread, child)| Some((thread.clone(), child.running.clone()?)))
             .collect()
+    }
+
+    /// The native turn the sub-agent `thread` runs now.
+    fn running_child(&self, thread: &str) -> Option<String> {
+        self.children.get(thread)?.running.clone()
     }
 
     /// Whether a turn runs or is about to, the root's or a sub-agent's.
@@ -612,15 +650,14 @@ impl State {
 
     /// A `turn/completed` (or a listed terminal turn) of a sub-agent, which
     /// has no contract turn; `error` is its error, classified.
-    fn complete_child_turn(
-        &mut self,
-        thread: &str,
-        native: &str,
-        status: &TurnStatus,
-        error: Option<Failure>,
-    ) {
+    fn complete_child_turn(&mut self, thread: &str, turn: &types::Turn, error: Option<Failure>) {
+        let native = turn.id.as_str();
         let explained = error.is_some();
-        let (stop, failure) = turn::stop_of(status, error, None);
+        let (stop, failure) = turn::stop_of(&turn.status, error, None);
+        let took = turn.duration_ms.and_then(|ms| u64::try_from(ms).ok());
+        if let (Some(child), Some(took)) = (self.children.get_mut(thread), took) {
+            child.took_ms.insert(native.to_owned(), took);
+        }
         let untold = failure.is_some()
             && self.children.get_mut(thread).is_some_and(|child| {
                 let told = child.failed.get(native).copied();
@@ -637,17 +674,45 @@ impl State {
         self.settle_child_turn(thread, native, stop);
     }
 
-    /// Settle the items of a sub-agent's turn that ended with `stop`.
+    /// Settle the items of a sub-agent's turn that ended with `stop`, and,
+    /// when no other runs, its card and task.
     fn settle_child_turn(&mut self, thread: &str, native: &str, stop: StopReason) {
-        if let Some(child) = self.children.get_mut(thread) {
-            if child.running.as_deref() == Some(native) {
-                child.running = None;
-            }
-        }
         let settled = self
             .items
             .settle_turn(thread, native, turn::settle_status(stop));
         self.emit_all(settled);
+        let Some(child) = self.children.get_mut(thread) else {
+            return;
+        };
+        let ran = child.running.as_deref() == Some(native);
+        if ran {
+            child.running = None;
+        }
+        let known = stop != StopReason::Other;
+        if child.running.is_some() || !(ran || known) {
+            return;
+        }
+        let run = ChildRun {
+            status: if known {
+                turn::settle_status(stop)
+            } else {
+                ItemStatus::Completed
+            },
+            took_ms: (!child.took_ms.is_empty()).then(|| child.took_ms.values().sum()),
+        };
+        let mut over = self.items.child_run(&child.parent_item, run);
+        over.extend(child.task.take().map(|task| AgentEvent::ItemClose {
+            item_id: task,
+            status: run.status,
+        }));
+        self.emit_all(over);
+    }
+
+    /// The sub-agents still at work end with the session.
+    fn end_children(&mut self, stop: StopReason) {
+        for (thread, native) in self.running_children() {
+            self.settle_child_turn(&thread, &native, stop);
+        }
     }
 
     /// End every open turn of the root.
@@ -658,8 +723,9 @@ impl State {
     }
 
     /// The root is gone (the process went, the thread was unloaded): its open
-    /// turns fail with `failure`, and its commands end.
+    /// turns fail with `failure`, and its sub-agents and commands end.
     fn root_gone(&mut self, failure: Failure) {
+        self.end_children(StopReason::Error);
         self.finish_open_turns(StopReason::Error, Some(failure));
         let ended = self.items.end_background();
         self.emit_all(ended);
@@ -1111,6 +1177,8 @@ impl Inner {
                     turn_id,
                     running: None,
                     failed: HashMap::new(),
+                    took_ms: HashMap::new(),
+                    task: None,
                 },
             );
         }
@@ -1187,8 +1255,9 @@ impl Inner {
 
     /// Make sure the root knows the native turn `native`: bind it to a
     /// dispatch in flight, or, when it `starts` work nobody dispatched, ask
-    /// the controller for an agent turn.
-    fn own_turn(self: &Arc<Self>, native: &str, starts: bool) {
+    /// the controller for an agent turn. One Codex `woke` up for is no
+    /// dispatch's.
+    fn own_turn(self: &Arc<Self>, native: &str, starts: bool, woke: bool) {
         let (owner, interrupt) = {
             let mut state = self.state();
             if state.closed {
@@ -1198,7 +1267,7 @@ impl Inner {
             if unknown && !starts && state.turns.dispatching.is_empty() {
                 return;
             }
-            let owner = state.turns.owner(native);
+            let owner = state.turns.owner(native, woke);
             // A `cancel` waited for the dispatch's turn to be named.
             let interrupt = match owner {
                 Owner::Bound => state.turns.take_cancel().zip(state.root.clone()),
@@ -1231,7 +1300,12 @@ impl Inner {
         let root = self.state().is_root(thread);
         if root {
             if let Some((native, starts)) = turn_of(&notification) {
-                self.own_turn(&native, starts);
+                let woke = match &notification {
+                    N::TurnStarted(started) => woken(&started.turn),
+                    N::TurnCompleted(completed) => woken(&completed.turn),
+                    _ => false,
+                };
+                self.own_turn(&native, starts, woke);
             }
         }
         match notification {
@@ -1277,6 +1351,12 @@ impl Inner {
                 }
             }
             N::ThreadStatusChanged(changed) if root => self.on_status(changed.status),
+            N::ThreadStatusChanged(changed) => {
+                if matches!(changed.status, ThreadStatus::Idle | ThreadStatus::SystemError) {
+                    let running = self.state().running_child(thread);
+                    self.look_up_ends(thread.to_owned(), running.into_iter().collect());
+                }
+            }
             N::ThreadClosed(_) if root => {
                 self.root_closed.send_replace(true);
                 let mut state = self.state();
@@ -1286,6 +1366,18 @@ impl Inner {
                         FailureClass::Transport,
                         "codex app-server closed the thread",
                     ));
+                }
+            }
+            // Only a thread at rest is unloaded: the end of its turn was lost.
+            N::ThreadClosed(_) => {
+                let mut state = self.state();
+                if let Some(native) = state.running_child(thread) {
+                    let stop = if state.items.is_stopped(thread, &native) {
+                        StopReason::Cancelled
+                    } else {
+                        StopReason::Other
+                    };
+                    state.settle_child_turn(thread, &native, stop);
                 }
             }
             N::ThreadNameUpdated(named) if root => {
@@ -1361,7 +1453,7 @@ impl Inner {
                 } else {
                     let turn = &completed.turn;
                     let failure = self.classify_turn(&state, &turn.id, turn.error.as_ref());
-                    state.complete_child_turn(thread, &turn.id, &turn.status, failure);
+                    state.complete_child_turn(thread, turn, failure);
                 }
             }
             N::TurnPlanUpdated(plan) => self.with_items(thread, &plan.turn_id, |items, cx| {
@@ -1873,32 +1965,42 @@ impl Inner {
                 // whose end got lost.
                 let open = state.turns.awaiting_end();
                 drop(state);
-                if open.is_empty() {
-                    return;
-                }
-                let weak = Arc::downgrade(self);
-                tokio::spawn(async move {
-                    tokio::time::sleep(turn::IDLE_GRACE).await;
-                    for native in open {
-                        let Some(inner) = weak.upgrade() else {
-                            return;
-                        };
-                        inner.look_up_end(&thread, &native).await;
-                    }
-                });
+                self.look_up_ends(thread, open);
             }
             _ => {}
         }
     }
 
-    /// The root `thread` went idle a while ago. Ask about its turn `native`,
-    /// if that is still open, and end it when Codex says it is over (module
-    /// docs, "A turn whose end went missing").
+    /// `thread` went idle with its turns `open`: [`Self::look_up_end`] of each
+    /// in a while.
+    fn look_up_ends(self: &Arc<Self>, thread: String, open: Vec<String>) {
+        if open.is_empty() {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(turn::IDLE_GRACE).await;
+            for native in open {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                inner.look_up_end(&thread, &native).await;
+            }
+        });
+    }
+
+    /// `thread`, the root or a sub-agent's, went idle a while ago. Ask about
+    /// its turn `native`, if that is still open, and end it when Codex says it
+    /// is over (module docs, "A turn whose end went missing").
     async fn look_up_end(self: &Arc<Self>, thread: &str, native: &str) {
         let waits = |state: &State| {
-            !state.closing
-                && state.is_root(thread)
-                && state.turns.get(native).is_some_and(NativeTurn::awaits_end)
+            if state.closing {
+                return false;
+            }
+            if state.is_root(thread) {
+                return state.turns.get(native).is_some_and(NativeTurn::awaits_end);
+            }
+            state.running_child(thread).as_deref() == Some(native)
         };
         if !waits(&self.state()) {
             return;
@@ -1931,7 +2033,12 @@ impl Inner {
                 target: "codeg_lib::drivers::codex",
                 "[codex] turn {native} is over, but its end never came"
             );
-            self.root_turn_over(&mut state, thread, &turn);
+            if state.is_root(thread) {
+                self.root_turn_over(&mut state, thread, &turn);
+            } else {
+                let failure = self.classify_turn(&state, native, turn.error.as_ref());
+                state.complete_child_turn(thread, &turn, failure);
+            }
         }
         self.flush_end();
     }
@@ -1946,7 +2053,7 @@ impl Inner {
             .map(str::to_owned);
         if let Some(native) = native.as_deref() {
             if self.state().is_root(thread) {
-                self.own_turn(native, true);
+                self.own_turn(native, true, false);
             }
         }
         let mut state = self.state();
@@ -2045,7 +2152,7 @@ impl Inner {
                 .iter()
                 .filter(|turn| turn.status == TurnStatus::InProgress);
             for turn in running {
-                self.own_turn(&turn.id, true);
+                self.own_turn(&turn.id, true, woken(turn));
             }
         }
         // Its end may be among what was lost, and is never repeated.
@@ -2098,7 +2205,7 @@ impl Inner {
             if root {
                 state.complete_turn(&listed.id, &listed.status, failure);
             } else {
-                state.complete_child_turn(thread, &listed.id, &listed.status, failure);
+                state.complete_child_turn(thread, listed, failure);
             }
         }
         if !stopped.is_empty() {
@@ -2121,11 +2228,10 @@ impl Inner {
             state.finish_open_turns(stop, failure);
         } else {
             // How they ended isn't known, so no failure is told, as for the root.
-            for native in state.items.open_turns(thread) {
+            let mut over = state.items.open_turns(thread);
+            over.extend(state.running_child(thread));
+            for native in over {
                 state.settle_child_turn(thread, &native, StopReason::Other);
-            }
-            if let Some(child) = state.children.get_mut(thread) {
-                child.running = None;
             }
         }
     }
@@ -2230,8 +2336,14 @@ impl Inner {
     /// Stop `thread`'s turn `native` and `stopped`, its commands
     /// ([`Items::stop_turn`]). The interrupt is written first, so the model
     /// never goes on with a killed command's result; Codex answers it only
-    /// once the turn ended, so the rest doesn't wait for that.
-    async fn interrupt(&self, thread: String, native: String, stopped: StoppedCommands) {
+    /// once the turn ended, so the rest doesn't wait for that. Whether Codex
+    /// did it; `None` when it is gone.
+    async fn interrupt(
+        &self,
+        thread: String,
+        native: String,
+        stopped: StoppedCommands,
+    ) -> Option<bool> {
         let params = TurnInterruptParams {
             thread_id: thread.clone(),
             turn_id: native,
@@ -2247,14 +2359,18 @@ impl Inner {
                 );
             }
             // A refusal is an answer too.
-            if let Some(Ok(_) | Err(RequestError::Rpc { .. })) = answer {
-                let mut state = self.state();
-                if let Some(turn) = state.turns.get_mut(&params.turn_id) {
-                    turn.interrupting = false;
-                }
+            let did = match answer {
+                Some(Ok(_)) => true,
+                Some(Err(RequestError::Rpc { .. })) => false,
+                _ => return None,
+            };
+            let mut state = self.state();
+            if let Some(turn) = state.turns.get_mut(&params.turn_id) {
+                turn.interrupting = false;
             }
+            Some(did)
         };
-        tokio::join!(interrupt, self.terminate(&thread, stopped));
+        tokio::join!(interrupt, self.terminate(&thread, stopped)).0
     }
 
     /// End `stopped`, commands of `thread`. One that ended by itself
@@ -2505,12 +2621,16 @@ impl Inner {
             })
             .collect();
         let trust = trust::thread_trust_config(&open.trust, &open.cwd);
-        let config = session::thread_config(
+        let mut config = session::thread_config(
             &self.split.config,
             &self.connection_env,
             &open.mcp_servers,
             trust,
         );
+        if open.one_shot.is_none() {
+            let user = state.sources.config.as_ref().map(|read| &read.config);
+            session::wake_when_agents_end(&mut config, user);
+        }
         let defaults = ThreadDefaults::of(&state.overrides, &state.sources);
         (initial, config, defaults)
     }
@@ -2814,6 +2934,14 @@ fn turn_of(notification: &ServerNotification) -> Option<(String, bool)> {
         _ => return None,
     };
     (!turn.is_empty()).then(|| (turn.clone(), starts))
+}
+
+/// Whether Codex started `turn` of the root by itself, to go on with what an
+/// earlier turn began. (It says so of a sub-agent's turns as well.)
+fn woken(turn: &types::Turn) -> bool {
+    turn.root_turn_id
+        .as_ref()
+        .is_some_and(|root| *root != turn.id)
 }
 
 /// What a session reports when its app-server is gone: the transport's
@@ -3271,6 +3399,7 @@ impl AgentDriver for CodexDriver {
         }
         {
             let mut state = inner.state();
+            state.end_children(StopReason::Cancelled);
             let ended = state.items.end_background();
             state.emit_all(ended);
         }
@@ -3578,6 +3707,15 @@ impl TaskControl for CodexDriver {
         let inner = &self.inner;
         inner.check(fence)?;
         let thread = inner.root_thread()?;
+        let child = inner.state().running_child(task_id);
+        if let Some(native) = child {
+            // With what it runs: nothing else stops that once it ended. Its
+            // end is told by itself.
+            let stopped = inner.state().items.stop_turn(task_id, &native, true);
+            inner.transport.urge();
+            let did = inner.interrupt(task_id.to_owned(), native, stopped).await;
+            return did.ok_or(DriverError::Closed);
+        }
         inner.state().items.stop_process(&thread.id, task_id);
         match inner.terminate_process(&thread.id, task_id).await {
             None | Some(Err(RequestError::Closed { .. })) => Err(DriverError::Closed),

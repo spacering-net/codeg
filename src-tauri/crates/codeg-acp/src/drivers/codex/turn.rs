@@ -12,7 +12,10 @@
 //!   nobody bound yet belong to the oldest dispatch without one, so a
 //!   `turn/completed` that beats the `turn/start` response ends the right
 //!   turn. A response names the turn of the dispatch it answers, also when
-//!   the host has given that one up and sent the next.
+//!   the host has given that one up and sent the next. A turn that Codex says
+//!   goes back to an earlier one (`rootTurnId`, a sub-agent's end woke it) is
+//!   no dispatch's, unless a prompt sent meanwhile went into it: then its
+//!   answer or its echo names that turn ([`Turns::adopt`]).
 //! - **Turn ends.** `turn/completed` ends the native turn once ([`Turns::end`]
 //!   ignores repeats): `completed` → `end_turn`, `interrupted` → `cancelled`,
 //!   `failed` → `error` with D3's classification
@@ -210,12 +213,13 @@ impl Turns {
     }
 
     /// Who owns a frame of `native`; binds an unknown turn to the oldest
-    /// dispatch in flight that has none.
-    pub fn owner(&mut self, native: &str) -> Owner {
+    /// dispatch in flight that has none, unless Codex started it by itself
+    /// (`woken`).
+    pub fn owner(&mut self, native: &str, woken: bool) -> Owner {
         if self.get(native).is_some() {
             return Owner::Known;
         }
-        if self.bind(native, |_| true) {
+        if !woken && self.bind(native, |_| true) {
             Owner::Bound
         } else {
             Owner::Agent
@@ -288,9 +292,10 @@ impl Turns {
     }
 
     /// Whether Codex left a stop unanswered: the interrupt of an open turn, or
-    /// the start of one that has no name to interrupt it by.
+    /// the start of one that has no name to interrupt it by, or whose
+    /// interrupt still waits for the answer ([`Self::take_cancel`]).
     pub fn stop_unanswered(&self) -> bool {
-        let unnamed = |dispatch: &Dispatching| dispatch.native.is_none();
+        let unnamed = |dispatch: &Dispatching| dispatch.native.is_none() || dispatch.cancel;
         let interrupting = |turn: &NativeTurn| turn.interrupting && !turn.ended;
         self.dispatching.iter().any(unnamed) || self.turns.iter().any(interrupting)
     }
@@ -307,6 +312,27 @@ impl Turns {
     pub fn bind_response(&mut self, op_id: &str, native: &str) {
         if self.get(native).is_none() {
             self.bind(native, |dispatch| dispatch.op_id == op_id);
+        } else {
+            self.adopt(op_id, native);
+        }
+    }
+
+    /// The prompt of the dispatch `op_id` went into `native`, a turn Codex had
+    /// just started by itself: they end together.
+    fn adopt(&mut self, op_id: &str, native: &str) {
+        let dispatch = self
+            .dispatching
+            .iter_mut()
+            .find(|dispatch| dispatch.op_id == op_id && dispatch.native.is_none());
+        let turn = self
+            .turns
+            .iter_mut()
+            .find(|turn| turn.id == native && turn.turn.is_none() && !turn.ended);
+        if let (Some(dispatch), Some(turn)) = (dispatch, turn) {
+            dispatch.native = Some(native.to_owned());
+            turn.turn = Some(dispatch.turn.clone());
+            turn.op_id = Some(dispatch.op_id.clone());
+            turn.settings = dispatch.settings.clone();
         }
     }
 
@@ -319,6 +345,9 @@ impl Turns {
         item_id: &str,
         client_id: Option<&str>,
     ) -> Option<Echo> {
+        if let Some(op_id) = client_id {
+            self.adopt(op_id, native);
+        }
         let turn = self.get_mut(native)?;
         if turn.user_messages.iter().any(|seen| seen == item_id) {
             return None;
@@ -489,11 +518,61 @@ mod tests {
             dispatching: vec![dispatching("op-1", "t1")],
             ..Turns::default()
         };
-        assert_eq!(turns.owner("n1"), Owner::Bound);
-        assert_eq!(turns.owner("n1"), Owner::Known);
+        assert_eq!(turns.owner("n1", false), Owner::Bound);
+        assert_eq!(turns.owner("n1", false), Owner::Known);
         // The dispatch has its turn: a second unknown one is the agent's.
-        assert_eq!(turns.owner("n2"), Owner::Agent);
+        assert_eq!(turns.owner("n2", false), Owner::Agent);
         assert_eq!(turns.turn_ref("n1"), Some(turn_ref("t1")));
+    }
+
+    /// Codex woke up by itself while the prompt was on its way: that turn is
+    /// not the prompt's, unless the prompt went into it.
+    #[test]
+    fn a_turn_codex_woke_up_for_takes_a_prompt_only_when_told() {
+        let turns = || {
+            let mut turns = Turns {
+                dispatching: vec![dispatching("op-1", "t1")],
+                ..Turns::default()
+            };
+            assert_eq!(turns.owner("woken", true), Owner::Agent);
+            // The conversation's turn is the prompt's already.
+            turns.agent_turn("woken", None, Settings::default());
+            assert_eq!(turns.turn_ref("woken"), None);
+            turns
+        };
+
+        let mut apart = turns();
+        assert_eq!(apart.end("woken"), Some(None));
+        apart.bind_response("op-1", "n1");
+        assert_eq!(apart.turn_ref("n1"), Some(turn_ref("t1")));
+
+        let mut answered = turns();
+        answered.bind_response("op-1", "woken");
+        let mut echoed = turns();
+        let echo = echoed.user_message("woken", "m1", Some("op-1"));
+        assert!(matches!(echo, Some(Echo::Prompt { .. })), "{echo:?}");
+        for mut turns in [answered, echoed] {
+            assert_eq!(turns.dispatching[0].native.as_deref(), Some("woken"));
+            assert_eq!(turns.end("woken"), Some(Some(turn_ref("t1"))));
+        }
+    }
+
+    /// Stopped before the prompt had a turn, and its echo names one: the stop
+    /// is still to be sent, with Codex's answer.
+    #[test]
+    fn a_stop_waits_for_the_answer_also_when_an_echo_came_first() {
+        let mut turns = Turns {
+            dispatching: vec![dispatching("op-1", "t1")],
+            ..Turns::default()
+        };
+        turns.agent_turn("woken", None, Settings::default());
+        turns.cancel_unbound();
+        turns.user_message("woken", "m1", Some("op-1"));
+        assert!(turns.stop_unanswered());
+        turns.bind_response("op-1", "woken");
+        assert_eq!(turns.take_cancel().as_deref(), Some("woken"));
+        assert_eq!(turns.take_cancel(), None);
+        assert!(!turns.stop_unanswered());
     }
 
     #[test]
@@ -524,7 +603,7 @@ mod tests {
             }],
             ..Turns::default()
         };
-        assert_eq!(turns.owner("n1"), Owner::Bound);
+        assert_eq!(turns.owner("n1", false), Owner::Bound);
         assert!(turns.fail_review("n1", "no such branch"));
         turns.end("n1");
         assert!(!turns.fail_review("n1", "no such branch"));

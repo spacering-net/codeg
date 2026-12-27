@@ -1041,6 +1041,45 @@ pub fn subagent_transcripts_in(subagents_dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// How many threads [`read_all`] reads with.
+const READ_THREADS: usize = 4;
+
+/// `read` of each of `items`, in their order, on a few threads: a session's
+/// sub-agent transcripts are often bigger than its own, and one opening reads
+/// them all.
+pub(crate) fn read_all<T: Sync, R: Send>(items: &[T], read: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get())
+        .min(READ_THREADS)
+        .min(items.len());
+    if threads <= 1 {
+        return items.iter().map(read).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(item) = items.get(at) else {
+                return done;
+            };
+            done.push((at, read(item)));
+        }
+    };
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| match worker.join() {
+                Ok(done) => done,
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    });
+    done.sort_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
 /// Add `extra` to the assistant turn that was speaking at `at` — the latest one
 /// starting no later than it — or, when none had started yet, to the earliest
 /// one after it. Without `at`, the last assistant turn; a session with no
@@ -3079,6 +3118,22 @@ mod tests {
         path_eq_for_matching, subagent_transcript_paths, title_from_user_text,
     };
     use crate::models::{MessageTurn, SessionStats, TurnRole, TurnUsage};
+
+    #[test]
+    fn everything_is_read_once_and_in_order() {
+        for count in [0, 1, 3, 100] {
+            let items: Vec<usize> = (0..count).collect();
+            let reads = std::sync::atomic::AtomicUsize::new(0);
+            let read = super::read_all(&items, |item| {
+                reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                // The first ones take longest.
+                std::thread::sleep(std::time::Duration::from_micros((count - item) as u64));
+                item * 2
+            });
+            assert_eq!(read, items.iter().map(|item| item * 2).collect::<Vec<_>>());
+            assert_eq!(reads.into_inner(), count);
+        }
+    }
 
     #[test]
     fn folded_spend_rides_the_turn_speaking_then_matched_by_time_not_order() {

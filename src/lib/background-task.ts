@@ -136,9 +136,10 @@ function parseStopEnvelope(text: string): BackgroundTaskEnvelope | null {
   }
 }
 
-/** Statuses Grok reports for a task that was ended rather than allowed to
- *  finish — mapped to the `stop` kind so the row reads "stopped". */
-const GROK_STOPPED_STATUSES: ReadonlySet<string> = new Set([
+/** Statuses of a task that was ended rather than allowed to finish: Grok's map
+ *  to the `stop` kind so the row reads "stopped"; Claude Code says `killed` or
+ *  `stopped` of a background sub-agent. */
+export const STOPPED_STATUSES: ReadonlySet<string> = new Set([
   "killed",
   "stopped",
   "cancelled",
@@ -165,7 +166,7 @@ function grokResultToEnvelope(
       ? result.exit_code
       : null
   return {
-    kind: status != null && GROK_STOPPED_STATUSES.has(status) ? "stop" : "poll",
+    kind: status != null && STOPPED_STATUSES.has(status) ? "stop" : "poll",
     retrievalStatus: null,
     taskId,
     taskType: null,
@@ -232,7 +233,7 @@ function grokSubagentCompletedToEnvelope(
   const command =
     label && description ? `${label} ${description}` : (label ?? description)
   return {
-    kind: status != null && GROK_STOPPED_STATUSES.has(status) ? "stop" : "poll",
+    kind: status != null && STOPPED_STATUSES.has(status) ? "stop" : "poll",
     retrievalStatus: null,
     taskId,
     taskType: "subagent",
@@ -245,7 +246,7 @@ function grokSubagentCompletedToEnvelope(
 }
 
 /** Statuses CodeBuddy reports for an ended task, mapped to the `stop` kind so
- *  the row reads "stopped" (same convention as `GROK_STOPPED_STATUSES`). */
+ *  the row reads "stopped" (same convention as `STOPPED_STATUSES`). */
 const CODEBUDDY_STOPPED_STATUSES: ReadonlySet<string> = new Set([
   "cancelled",
   "canceled",

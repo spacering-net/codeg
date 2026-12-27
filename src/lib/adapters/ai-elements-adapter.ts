@@ -2141,12 +2141,8 @@ function adaptSubagent(
   const input: Record<string, unknown> = {}
   if (item.title) input.description = item.title
   if (item.agent) input.subagent_type = item.agent
-  const work = subagentWork(
-    subagentWorkItems(layout, null, item),
-    item,
-    layout,
-    ctx
-  )
+  const items = subagentWorkItems(layout, null, item)
+  const work = subagentWork(items, item, layout, ctx)
   const card: AdaptedToolCallPart = {
     type: "tool-call",
     toolCallId: item.id,
@@ -2165,6 +2161,12 @@ function adaptSubagent(
   }
   if (work.agentChildParts) card.agentChildParts = work.agentChildParts
   if (work.agentProgress) card.agentProgress = work.agentProgress
+  if (item.status === "failed") {
+    // Why its last turn failed.
+    const errors = items.filter((nested) => nested.type === "error")
+    const failure = errors[errors.length - 1]?.failure
+    if (failure?.message) card.errorText = failure.message
+  }
   return [card]
 }
 

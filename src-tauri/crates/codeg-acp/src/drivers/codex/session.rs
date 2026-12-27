@@ -17,7 +17,8 @@
 //!   connection's own variables (`CODEG_CLI_CALLER`, kept out of the shared
 //!   process) as `shell_environment_policy.set` and in every MCP server's
 //!   `env`, Codeg's MCP servers under normalized names, and the folder trust
-//!   (`projects.<root>.trust_level`, D3's [`super::trust`]).
+//!   (`projects.<root>.trust_level`, D3's [`super::trust`]). A conversation
+//!   also goes on by itself when a sub-agent ends ([`wake_when_agents_end`]).
 //! - **Paging.** History is read with `itemsView: "full"` lists, oldest
 //!   first, so message ordinals match A20b's; a page over the line limit is
 //!   asked for again at half the size ([`list_turns`]).
@@ -53,6 +54,10 @@ const SHELL_ENV_SET: [&str; 2] = ["shell_environment_policy", "set"];
 const PROVIDERS_KEY: &str = "model_providers";
 /// What Codex says about a call on an archived thread.
 const ARCHIVED: &str = " is archived";
+/// Starts a turn when another agent writes to an idle conversation.
+const WAKE: [&str; 2] = ["features", "wake_on_agent_messages"];
+/// Codex warns in every thread about a feature it calls unstable.
+const NO_UNSTABLE_WARNING: [&str; 1] = ["suppress_unstable_features_warning"];
 /// The stand-in transport of a disabled MCP entry that named none: Codex
 /// refuses an `mcp_servers` entry without one, even disabled. Never run.
 const DISABLED_MCP_COMMAND: &str = "true";
@@ -319,6 +324,39 @@ pub fn thread_config(
         }
     }
     config
+}
+
+/// Have Codex start a turn when a sub-agent ends while the conversation is
+/// idle, as Claude Code does: otherwise the result waits for the user's next
+/// message. The switch is in every version Codeg runs (0.166.0 and later), and
+/// off by default. What the user set themselves stays, in their file (`user`:
+/// the config Codex read, `config/read`) or for the launch.
+pub fn wake_when_agents_end(config: &mut ConfigOverrides, user: Option<&Map<String, Value>>) {
+    if says(config, user, &WAKE) {
+        return;
+    }
+    let switches: [&[&str]; 2] = [&WAKE, &NO_UNSTABLE_WARNING];
+    for switch in switches {
+        if !says(config, user, switch) {
+            let path: Vec<String> = switch.iter().map(|key| (*key).to_owned()).collect();
+            insert_path(config, &path, Value::Bool(true));
+        }
+    }
+}
+
+/// Whether one of the two configs has a value at `path`.
+fn says(config: &ConfigOverrides, user: Option<&Map<String, Value>>, path: &[&str]) -> bool {
+    let Some((first, rest)) = path.split_first() else {
+        return false;
+    };
+    [Some(config), user].into_iter().flatten().any(|config| {
+        rest.iter()
+            .try_fold(config.get(*first), |value, key| {
+                value.map(|value| value.get(*key))
+            })
+            .flatten()
+            .is_some_and(|value| !value.is_null())
+    })
 }
 
 fn mcp_entry(server: &McpServer, connection_env: &BTreeMap<String, String>) -> (String, Value) {

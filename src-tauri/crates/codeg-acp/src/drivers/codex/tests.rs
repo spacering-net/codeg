@@ -766,7 +766,80 @@ async fn a_conversations_thread_is_saved_and_keeps_its_servers() {
     let start = params_of(&rig.fake, "thread/start").await;
     assert!(start.get("ephemeral").is_none(), "{start}");
     assert!(start.get("environments").is_none(), "{start}");
-    assert!(start["config"].get("features").is_none(), "{start}");
+    assert!(start["config"].get("mcp_servers").is_none(), "{start}");
+}
+
+/// Codex starts a turn when a sub-agent ends after the conversation's own, if
+/// the user didn't say otherwise.
+#[tokio::test(start_paused = true)]
+async fn an_ended_sub_agent_wakes_the_conversation() {
+    let on = json!({ "wake_on_agent_messages": true });
+    for (user, features, quiet) in [
+        (json!({}), on.clone(), json!(true)),
+        (
+            json!({ "features": { "apps": false } }),
+            on.clone(),
+            json!(true),
+        ),
+        (
+            json!({ "suppress_unstable_features_warning": false }),
+            on,
+            Value::Null,
+        ),
+        (
+            json!({ "features": { "wake_on_agent_messages": false } }),
+            Value::Null,
+            Value::Null,
+        ),
+    ] {
+        let config = user.clone();
+        let rig = session(move |fake: &FakeCodex, frame: &Value| {
+            if frame["method"] != "config/read" {
+                return false;
+            }
+            fake.respond(frame, json!({ "config": config, "origins": {} }));
+            true
+        })
+        .await;
+        let start = params_of(&rig.fake, "thread/start").await;
+        let config = &start["config"];
+        assert_eq!(config["features"], features, "{user}");
+        assert_eq!(config["suppress_unstable_features_warning"], quiet, "{user}");
+    }
+}
+
+/// The end of a sub-agent woke Codex as the prompt was on its way: that turn
+/// ends by itself, and the prompt's is the one Codex names for it. Also when
+/// its end is the first Codeg can read of it.
+#[tokio::test(start_paused = true)]
+async fn a_turn_codex_woke_up_for_is_not_the_prompt_s() {
+    for started in [true, false] {
+        let rig = session(move |fake: &FakeCodex, frame: &Value| {
+            if frame["method"] != "turn/start" {
+                return false;
+            }
+            let woken = |status: &str| {
+                let mut turn = turn("woken", status);
+                turn["rootTurnId"] = json!("an-earlier-turn");
+                json!({ "threadId": THREAD, "turn": turn })
+            };
+            if started {
+                fake.notify("turn/started", woken("inProgress"));
+            }
+            fake.notify("turn/completed", woken("completed"));
+            false
+        })
+        .await;
+        let native = running(&rig).await;
+        caught_up().await;
+        let own = |log: &FakeHostLog| {
+            let ends = ends(log).into_iter();
+            ends.filter(|end| end.turn == turn_ref("t1")).count()
+        };
+        assert_eq!(own(&rig.host.log()), 0, "started: {started}");
+        complete(&rig.fake, &native, "completed");
+        until(&rig.host, "the prompt's end", |log| own(log) == 1).await;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2696,6 +2769,63 @@ async fn a_returned_command_becomes_a_background_task() {
     }
 }
 
+/// What the output of `call-1` is after the events so far.
+fn output_of(log: &FakeHostLog, id: &ItemId) -> String {
+    let mut output = String::new();
+    for event in &log.events {
+        match event {
+            AgentEvent::ItemUpsert { item } if item.id == *id => {
+                if let ItemBody::ToolCall(call) = &item.body {
+                    output = call.output.clone().unwrap_or_default();
+                }
+            }
+            AgentEvent::ItemAppendOutput {
+                item_id,
+                text,
+                replace,
+            } if item_id == id => {
+                if *replace {
+                    output.clear();
+                }
+                output.push_str(text);
+            }
+            _ => {}
+        }
+    }
+    output
+}
+
+/// Its call goes on showing what it prints: the last of it when that is a
+/// lot.
+#[tokio::test(start_paused = true)]
+async fn a_command_in_the_background_goes_on_printing() {
+    let rig = session(listing(&[("call-1", "12")])).await;
+    let native = leave_running(&rig).await;
+    let id = item_id(&native, "call-1");
+    let prints = |text: &str| {
+        rig.fake.notify(
+            "item/commandExecution/outputDelta",
+            json!({ "threadId": THREAD, "turnId": native, "itemId": "call-1", "delta": text }),
+        );
+    };
+    prints("ready\n");
+    prints("GET /\n");
+    caught_up().await;
+    let shown = output_of(&rig.host.log(), &id);
+    assert!(shown.ends_with("ready\nGET /\n"), "{shown:?}");
+    // The call itself stays closed.
+    assert_eq!(closes(&rig.host.log(), &id), [ItemStatus::Completed]);
+
+    for n in 0..40 {
+        prints(&format!("{n} {}\n", "é".repeat(2_000)));
+    }
+    caught_up().await;
+    let shown = output_of(&rig.host.log(), &id);
+    assert!(shown.len() <= 132 * 1024, "{}", shown.len());
+    assert!(shown.starts_with(char::is_numeric), "whole lines: {:?}", &shown[..20]);
+    assert!(shown.trim_end().ends_with('é') && shown.contains("\n39 "));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_command_gone_from_the_list_does_not() {
     for refused in [false, true] {
@@ -3481,11 +3611,9 @@ async fn an_agent_turn_asks_the_controller_for_a_turn() {
 // Sub-agents, lost events, requests, close.
 // ---------------------------------------------------------------------------
 
-#[tokio::test(start_paused = true)]
-async fn a_child_thread_closing_unloads_it_and_keeps_the_session() {
-    let rig = session(plain).await;
-    let native = running(&rig).await;
-    let activity = json!({
+/// What sent the sub-agent `child-1` to work, as an item of the root's.
+fn sub_agent() -> Value {
+    json!({
         "type": "subAgentActivity",
         "id": "sa-1",
         "kind": "started",
@@ -3493,8 +3621,14 @@ async fn a_child_thread_closing_unloads_it_and_keeps_the_session() {
         "agentPath": null,
         "model": null,
         "reasoningEffort": null,
-    });
-    item(&rig.fake, "item/started", &native, activity);
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_child_thread_closing_unloads_it_and_keeps_the_session() {
+    let rig = session(plain).await;
+    let native = running(&rig).await;
+    item(&rig.fake, "item/started", &native, sub_agent());
     let card = item_id(&native, "sa-1");
     until(&rig.host, "the sub-agent card", |log| {
         log.events
@@ -3527,24 +3661,18 @@ async fn a_child_thread_closing_unloads_it_and_keeps_the_session() {
         tokio::task::yield_now().await;
     }
     assert!(ends(&rig.host.log()).is_empty(), "a child's close ended the turn");
+    // A closed thread runs nothing: the end of its turn never came.
+    assert_eq!(closes(&rig.host.log(), &card), [ItemStatus::Completed]);
     complete(&rig.fake, &native, "completed");
     until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
     assert_eq!(ends(&rig.host.log())[0].stop_reason, StopReason::EndTurn);
+    assert!(tasks(&rig.host.log()).is_empty());
 }
 
 /// Announce the sub-agent `child-1` in the turn `native` and start its turn
 /// `child-turn`; the card its items hang under.
 async fn running_child(rig: &Rig, native: &str) -> ItemId {
-    let activity = json!({
-        "type": "subAgentActivity",
-        "id": "sa-1",
-        "kind": "started",
-        "agentThreadId": "child-1",
-        "agentPath": null,
-        "model": null,
-        "reasoningEffort": null,
-    });
-    item(&rig.fake, "item/started", native, activity);
+    item(&rig.fake, "item/started", native, sub_agent());
     let card = item_id(native, "sa-1");
     shown(&rig.host, &card).await;
     rig.fake.notify(
@@ -3558,6 +3686,182 @@ async fn running_child(rig: &Rig, native: &str) -> ItemId {
 
 fn child_item(native_id: &str) -> ItemId {
     history_id(SEGMENT, "child-1", "child-turn", HistoryRef::Other { native_id })
+}
+
+/// The turn `native` of `child-1` began.
+fn child_starts(fake: &FakeCodex, native: &str) {
+    fake.notify(
+        "turn/started",
+        json!({ "threadId": "child-1", "turn": turn(native, "inProgress") }),
+    );
+}
+
+/// The turn `native` of `child-1` ended, after `took` ms.
+fn child_ends(fake: &FakeCodex, native: &str, status: &str, took: i64) {
+    let mut turn = turn(native, status);
+    turn["durationMs"] = json!(took);
+    fake.notify("turn/completed", json!({ "threadId": "child-1", "turn": turn }));
+}
+
+/// The state of the card `id`, and how long its sub-agent took.
+fn card_of(log: &FakeHostLog, id: &ItemId) -> (ItemStatus, Option<u64>) {
+    let card = upserted(log, id).expect("the card");
+    match card.body {
+        ItemBody::Subagent { duration_ms, .. } => (card.status, duration_ms),
+        other => panic!("no card: {other:?}"),
+    }
+}
+
+/// The call that sends a sub-agent to work returns at once: its card shows
+/// what the sub-agent does.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agents_card_is_open_while_it_works() {
+    let rig = session(plain).await;
+    let native = running(&rig).await;
+    let card = running_child(&rig, &native).await;
+    item(&rig.fake, "item/completed", &native, sub_agent());
+    caught_up().await;
+    assert_eq!(card_of(&rig.host.log(), &card), (ItemStatus::InProgress, None));
+
+    child_ends(&rig.fake, "child-turn", "completed", 4_207);
+    caught_up().await;
+    let done = (ItemStatus::Completed, Some(4_207));
+    assert_eq!(card_of(&rig.host.log(), &card), done);
+
+    // The root has it do more.
+    child_starts(&rig.fake, "child-turn-2");
+    caught_up().await;
+    assert_eq!(card_of(&rig.host.log(), &card), (ItemStatus::InProgress, None));
+    child_ends(&rig.fake, "child-turn-2", "failed", 3_842);
+    caught_up().await;
+    let failed = (ItemStatus::Failed, Some(4_207 + 3_842));
+    assert_eq!(card_of(&rig.host.log(), &card), failed);
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    assert_eq!(card_of(&rig.host.log(), &card), failed);
+    assert!(tasks(&rig.host.log()).is_empty());
+}
+
+/// Codex never waits for a sub-agent by itself: one still at work when the
+/// turn ends is a task until it is done, and can be stopped.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_that_outlives_the_turn_is_a_task() {
+    let rig = session(plain).await;
+    let native = running(&rig).await;
+    let card = running_child(&rig, &native).await;
+    assert!(tasks(&rig.host.log()).is_empty(), "the turn shows it");
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    let log = rig.host.log();
+    assert_eq!(tasks(&log), task("child-1", ItemStatus::InProgress));
+    assert_eq!(card_of(&log, &card), (ItemStatus::InProgress, None));
+
+    child_ends(&rig.fake, "child-turn", "completed", 4_207);
+    caught_up().await;
+    let log = rig.host.log();
+    let mut expected = task("child-1", ItemStatus::Completed);
+    assert_eq!(tasks(&log), expected);
+    assert_eq!(card_of(&log, &card), (ItemStatus::Completed, Some(4_207)));
+
+    // Another agent has it go on, with the root at rest: a new item, since
+    // the closed one is over with its turn.
+    child_starts(&rig.fake, "child-turn-2");
+    caught_up().await;
+    expected.extend(task("child-1", ItemStatus::InProgress));
+    assert_eq!(tasks(&rig.host.log()), expected);
+
+    let control = rig.driver.task_control().expect("task control");
+    assert!(control.stop_task(FENCE, "child-1").await.expect("stopped"));
+    let interrupt = params_of(&rig.fake, "turn/interrupt").await;
+    assert_eq!(interrupt["threadId"], "child-1");
+    assert_eq!(interrupt["turnId"], "child-turn-2");
+    child_ends(&rig.fake, "child-turn-2", "interrupted", 100);
+    caught_up().await;
+    let log = rig.host.log();
+    expected[1].1 = ItemStatus::Cancelled;
+    assert_eq!(tasks(&log), expected);
+    assert_eq!(card_of(&log, &card).0, ItemStatus::Cancelled);
+}
+
+/// Its end came in a form Codeg can't read: Codex is asked once it rests, or
+/// failed.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_whose_end_got_lost_is_looked_up() {
+    for (thread, ended, status) in [
+        ("idle", "completed", ItemStatus::Completed),
+        ("systemError", "failed", ItemStatus::Failed),
+    ] {
+        let mut over = turn("child-turn", ended);
+        over["durationMs"] = json!(4_207);
+        let rig = session(turns_listed(json!([over]))).await;
+        let native = running(&rig).await;
+        let card = running_child(&rig, &native).await;
+        complete(&rig.fake, &native, "completed");
+        until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+        assert_eq!(tasks(&rig.host.log()), task("child-1", ItemStatus::InProgress));
+
+        rig.fake.notify(
+            "thread/status/changed",
+            json!({ "threadId": "child-1", "status": { "type": thread } }),
+        );
+        tokio::time::sleep(IDLE_GRACE * 2).await;
+        caught_up().await;
+        let log = rig.host.log();
+        assert_eq!(tasks(&log), task("child-1", status), "{thread}");
+        assert_eq!(card_of(&log, &card), (status, Some(4_207)), "{thread}");
+        assert_eq!(rig.fake.requests("thread/turns/list").len(), 1, "{thread}");
+    }
+}
+
+/// Codex refuses to stop one that has just ended: nothing was stopped.
+#[tokio::test(start_paused = true)]
+async fn a_refused_stop_of_a_sub_agent_says_so() {
+    let rig = session(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "turn/interrupt" {
+            return false;
+        }
+        fake.respond_error(frame, -32_600, "no active turn to interrupt");
+        true
+    })
+    .await;
+    let native = running(&rig).await;
+    running_child(&rig, &native).await;
+    let control = rig.driver.task_control().expect("task control");
+    assert!(!control.stop_task(FENCE, "child-1").await.expect("answered"));
+}
+
+/// Stopped, and unloaded before its end came.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_sub_agent_that_is_unloaded_was_cancelled() {
+    let rig = session(plain).await;
+    let native = running(&rig).await;
+    let card = running_child(&rig, &native).await;
+    let control = rig.driver.task_control().expect("task control");
+    assert!(control.stop_task(FENCE, "child-1").await.expect("stopped"));
+    rig.fake
+        .notify("thread/closed", json!({ "threadId": "child-1" }));
+    caught_up().await;
+    assert_eq!(card_of(&rig.host.log(), &card).0, ItemStatus::Cancelled);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_at_work_ends_with_the_session() {
+    for (lost, status) in [(false, ItemStatus::Cancelled), (true, ItemStatus::Failed)] {
+        let rig = session(plain).await;
+        let native = running(&rig).await;
+        let card = running_child(&rig, &native).await;
+        complete(&rig.fake, &native, "completed");
+        until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+        if lost {
+            rig.fake.exit();
+            exited_within(&rig.driver).await.expect("exited resolves");
+        } else {
+            rig.driver.close(FENCE).await.expect("closed");
+        }
+        let log = rig.host.log();
+        assert_eq!(tasks(&log), task("child-1", status), "lost: {lost}");
+        assert_eq!(card_of(&log, &card).0, status, "lost: {lost}");
+    }
 }
 
 /// Codex 0.180.0 leaves the sub-agents of an interrupted turn working.

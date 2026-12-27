@@ -58,6 +58,29 @@ pub const BACKGROUND_TASK_MARKER: &str = "[[codeg-background-task]]";
 /// generous for a sub-agent summary, bounded against a pathological one.
 pub const BACKGROUND_RESULT_MAX_CHARS: usize = 16_000;
 
+/// What became of a background agent, in place of the note its launch
+/// returned: `status` is `None` while nothing was heard of it, `interim` when
+/// it said it will report again. The live driver writes the same.
+pub fn background_task_marker(
+    task_id: &str,
+    status: Option<&str>,
+    summary: Option<&str>,
+    result: Option<&str>,
+    interim: bool,
+) -> String {
+    let mut payload = serde_json::json!({
+        "task_id": task_id,
+        "status": status,
+        "summary": summary,
+        "result": result,
+    });
+    // Only when set, so every other marker reads as it always did.
+    if interim {
+        payload["interim"] = serde_json::Value::Bool(true);
+    }
+    format!("{BACKGROUND_TASK_MARKER}{payload}")
+}
+
 /// Latest `<task-notification>` observed for a background task id.
 struct BackgroundNotification {
     status: String,
@@ -3009,17 +3032,13 @@ impl ClaudeRecordAccumulator {
                     continue;
                 };
                 let notification = self.background_notifications.get(task_id);
-                let mut payload = serde_json::json!({
-                    "task_id": task_id,
-                    "status": notification.map(|n| n.status.clone()),
-                    "summary": notification.and_then(|n| n.summary.clone()),
-                    "result": notification.and_then(|n| n.result.clone()),
-                });
-                // Only when set, so every other marker reads as it always did.
-                if notification.is_some_and(|n| n.interim) {
-                    payload["interim"] = serde_json::Value::Bool(true);
-                }
-                *output_preview = Some(format!("{BACKGROUND_TASK_MARKER}{payload}"));
+                *output_preview = Some(background_task_marker(
+                    task_id,
+                    notification.map(|n| n.status.as_str()),
+                    notification.and_then(|n| n.summary.as_deref()),
+                    notification.and_then(|n| n.result.as_deref()),
+                    notification.is_some_and(|n| n.interim),
+                ));
             }
         }
     }
@@ -3313,6 +3332,24 @@ impl ClaudeHistoryIds {
     }
 }
 
+impl ClaudeHistoryIds {
+    /// Take in what `other`, a later transcript's records, name their items
+    /// by: here too the first copy of a record wins.
+    fn take_in(&mut self, other: Self) {
+        fn add<T>(into: &mut HashMap<String, T>, from: HashMap<String, T>) {
+            for (key, value) in from {
+                into.entry(key).or_insert(value);
+            }
+        }
+        if self.session.is_none() {
+            self.session = other.session;
+        }
+        add(&mut self.block_indices, other.block_indices);
+        add(&mut self.steer_sources, other.steer_sources);
+        add(&mut self.agent_calls, other.agent_calls);
+    }
+}
+
 /// The default scheme ([`NativeIds`]), for a block no record names.
 fn positional_id(cx: &BlockCtx<'_>) -> Option<ItemId> {
     NativeIds {
@@ -3463,26 +3500,30 @@ fn load_item_history(
     let mut work: HashMap<String, Vec<UnifiedMessage>> = HashMap::new();
     let mut transcripts = subagent_transcript_paths(path);
     loop {
-        let before = transcripts.len();
+        // Without a `.meta.json`, a nested subagent's call is known only once
+        // the transcript of the one that made it was read.
+        let mut known = Vec::new();
         transcripts.retain(|transcript| {
-            // Without a `.meta.json`, a nested subagent's call is known only
-            // once the transcript of the one that made it was read.
-            let Some(call) = subagent_call(transcript, &ids.agent_calls) else {
-                return true;
+            let call = subagent_call(transcript, &ids.agent_calls);
+            let waits = call.is_none();
+            known.extend(call.map(|call| (transcript.clone(), call)));
+            waits
+        });
+        if known.is_empty() {
+            break;
+        }
+        let read = super::read_all(&known, |(transcript, _)| subagent_work(transcript));
+        for ((_, call), read) in known.into_iter().zip(read) {
+            let Ok((child, own)) = read else {
+                continue;
             };
-            let Ok(child) = subagent_work(transcript, &mut ids) else {
-                return false;
-            };
+            ids.take_in(own);
             for message in &child {
                 if ids.block_indices.contains_key(&message.id) {
                     ids.subagent_calls.insert(message.id.clone(), call.clone());
                 }
             }
             work.entry(call).or_default().extend(child);
-            false
-        });
-        if transcripts.is_empty() || transcripts.len() == before {
-            break;
         }
     }
     let messages = nest_subagent_work(messages, work);
@@ -3583,11 +3624,12 @@ fn subagent_call(transcript: &Path, agent_calls: &HashMap<String, String>) -> Op
 /// results of its calls. Its delegated prompt is the `Agent` call's
 /// `input.prompt`, not an item; a fork's inherited history (everything before
 /// its directive, see [`is_fork_directive_record`]) is the parent's; and
-/// what no record holds (a divider, a goal card) stays out.
+/// what no record holds (a divider, a goal card) stays out. With what its
+/// records name them by.
 fn subagent_work(
     transcript: &Path,
-    ids: &mut ClaudeHistoryIds,
-) -> Result<Vec<UnifiedMessage>, ParseError> {
+) -> Result<(Vec<UnifiedMessage>, ClaudeHistoryIds), ParseError> {
+    let mut ids = ClaudeHistoryIds::default();
     let mut own_from = 0;
     let (acc, _) = feed_transcript(
         transcript,
@@ -3609,7 +3651,7 @@ fn subagent_work(
         MessageRole::User => is_tool_result_only(message),
         _ => ids.block_indices.contains_key(&message.id),
     });
-    Ok(messages)
+    Ok((messages, ids))
 }
 
 /// Put each subagent's work right after the message holding the call that
@@ -4443,8 +4485,12 @@ fn extract_agent_execution_stats(tur: &serde_json::Value) -> AgentExecutionStats
 /// window has been read: delegated tokens are this session's *spend*, but they
 /// never occupied this session's prompt.
 fn attribute_subagent_usage(session_path: &Path, turns: &mut [MessageTurn]) {
-    for transcript in subagent_transcript_paths(session_path) {
-        let (_, _, usage, started_at, _) = parse_subagent_tool_calls(&transcript);
+    let transcripts = subagent_transcript_paths(session_path);
+    let spent = super::read_all(&transcripts, |transcript| {
+        let (_, _, usage, started_at, _) = parse_subagent_tool_calls(transcript);
+        (usage, started_at)
+    });
+    for (usage, started_at) in spent {
         let Some(extra) = usage else { continue };
         // The turn that was speaking when the sub-agent began.
         add_usage_to_turn_current_at(turns, started_at, &extra);

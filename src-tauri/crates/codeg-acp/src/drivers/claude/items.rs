@@ -54,9 +54,10 @@ use codeg_history::history_events::NATIVE_CALL_ID_KEY;
 use codeg_history::item_ids::claude::{self as item_ids, LiveRef};
 use codeg_history::models::ContentBlock;
 use codeg_history::parsers::claude::{
-    canonical_file_tool_input, extract_tool_result_text, extract_user_content,
-    unwrap_notes_without_report,
+    background_task_marker, canonical_file_tool_input, extract_tool_result_text,
+    extract_user_content, unwrap_notes_without_report, BACKGROUND_RESULT_MAX_CHARS,
 };
+use codeg_history::parsers::truncate_str;
 use codeg_protocol::agent::{
     AgentEvent, BackgroundTaskKind, DiffHunk, Failure, FailureClass, FileChange, FileOp, Image,
     Item, ItemBody, ItemId, ItemStatus, Location, StopReason, TextChannel, TodoEntry, TodoStatus,
@@ -176,7 +177,7 @@ struct Task {
 #[derive(Debug)]
 struct LeftTask {
     item: Item,
-    subagent: Option<ItemId>,
+    subagent: Option<Item>,
     /// The subagent's own calls that were still open.
     calls: Vec<ItemId>,
 }
@@ -192,6 +193,10 @@ pub struct Items {
     /// Background tasks that left the list before their notification, by task
     /// id.
     left: HashMap<String, LeftTask>,
+    /// The calls that launched the background agents, by task id.
+    launched: HashMap<String, Item>,
+    /// Where the background commands write what they print, by task id.
+    output_files: HashMap<String, String>,
     /// What `background_tasks_changed` last said of each task.
     task_info: HashMap<String, Value>,
     /// The `task_started` of the tasks running in the foreground, and the
@@ -215,6 +220,8 @@ impl Items {
             tools: HashMap::new(),
             tasks: HashMap::new(),
             left: HashMap::new(),
+            launched: HashMap::new(),
+            output_files: HashMap::new(),
             task_info: HashMap::new(),
             foreground: HashMap::new(),
             last_api_message_id: None,
@@ -1021,6 +1028,11 @@ impl Items {
             out.push(AgentEvent::ItemUpsert {
                 item: tool.item.clone(),
             });
+            let shell = structured.map_or("", |result| text_field(result, "backgroundTaskId"));
+            if let (false, Some(path)) = (shell.is_empty(), output_file(&tool.item)) {
+                set_output_path(&mut self.tasks, shell, &path, out);
+                self.output_files.insert(shell.to_string(), path);
+            }
             let Some(subagent) = tool.subagent.as_mut() else {
                 continue;
             };
@@ -1028,25 +1040,13 @@ impl Items {
                 .and_then(|result| result.get("status"))
                 .and_then(Value::as_str);
             if let ItemBody::Subagent {
-                child_session_id,
-                agent,
-                duration_ms,
-                ..
+                agent, duration_ms, ..
             } = &mut subagent.body
             {
-                let field = |key: &str| {
-                    structured
-                        .and_then(|result| result.get(key))
-                        .and_then(Value::as_str)
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_string)
-                };
-                if let Some(agent_id) = field("agentId") {
-                    *child_session_id = Some(agent_id);
-                }
                 // The agent that ran, also when the call named none.
-                if let Some(ran) = field("agentType") {
-                    *agent = Some(ran);
+                let ran = structured.map_or("", |result| text_field(result, "agentType"));
+                if !ran.is_empty() {
+                    *agent = Some(ran.to_string());
                 }
                 let took = structured
                     .and_then(|result| result.get("totalDurationMs"))
@@ -1059,6 +1059,8 @@ impl Items {
                 // Running in the background: the task's end closes it.
                 Some("async_launched") => {
                     tool.background = true;
+                    let agent = structured.map_or("", |result| text_field(result, "agentId"));
+                    self.launched.insert(agent.to_string(), tool.item.clone());
                 }
                 _ if is_error => subagent.status = ItemStatus::Failed,
                 _ => subagent.status = ItemStatus::Completed,
@@ -1147,7 +1149,8 @@ impl Items {
                 description,
                 can_stop: true,
                 summary: None,
-                output_path: text("output_file"),
+                output_path: text("output_file")
+                    .or_else(|| self.output_files.get(task_id).cloned()),
                 tool_call,
                 phase: None,
                 current_agent: None,
@@ -1256,16 +1259,35 @@ impl Items {
             return;
         };
         self.foreground.remove(task_id);
-        let summary = raw
-            .get("summary")
-            .and_then(Value::as_str)
-            .map(str::to_string);
         if self.tasks.contains_key(task_id) {
-            self.end_task(task_id, status, summary, out);
+            self.end_task(task_id, status, Some(raw), out);
         } else {
-            self.correct_end(task_id, status, summary, out);
+            self.correct_end(task_id, status, Some(raw), out);
             self.left.remove(task_id);
         }
+        let told = text_field(raw, "summary");
+        let (summary, report) = if raw.get("summary_is_report") == Some(&Value::Bool(true)) {
+            (None, Some(truncate_str(told, BACKGROUND_RESULT_MAX_CHARS)))
+        } else {
+            ((!told.is_empty()).then_some(told), None)
+        };
+        let status = Some(text_field(raw, "status"));
+        let marker = background_task_marker(task_id, status, summary, report.as_deref(), false);
+        self.tell_launch(task_id, marker, out);
+    }
+
+    /// What became of the background agent `task_id` takes the place of its
+    /// launch's note, as history has it. An agent that is sent more to do
+    /// reports again.
+    fn tell_launch(&mut self, task_id: &str, marker: String, out: &mut Vec<AgentEvent>) {
+        let Some(call) = self.launched.get_mut(task_id) else {
+            return;
+        };
+        let ItemBody::ToolCall(body) = &mut call.body else {
+            return;
+        };
+        body.output = Some(marker);
+        out.push(AgentEvent::ItemUpsert { item: call.clone() });
     }
 
     /// `system/background_tasks_changed`: the tasks running now. One that
@@ -1288,6 +1310,13 @@ impl Items {
             let told = self.tasks.get(&task_id).and_then(|task| task.ended);
             let status = told.unwrap_or(ItemStatus::Completed);
             if let Some(left) = self.end_task(&task_id, status, None, out) {
+                let word = match status {
+                    ItemStatus::Failed => "failed",
+                    ItemStatus::Cancelled => "stopped",
+                    _ => "completed",
+                };
+                let marker = background_task_marker(&task_id, Some(word), None, None, false);
+                self.tell_launch(&task_id, marker, out);
                 self.left.insert(task_id, left);
             }
         }
@@ -1303,11 +1332,12 @@ impl Items {
         }
     }
 
+    /// The task `task_id` ended with `status`; `told` is its notification.
     fn end_task(
         &mut self,
         task_id: &str,
         status: ItemStatus,
-        summary: Option<String>,
+        told: Option<&Value>,
         out: &mut Vec<AgentEvent>,
     ) -> Option<LeftTask> {
         self.task_info.remove(task_id);
@@ -1317,7 +1347,7 @@ impl Items {
             subagent: None,
             calls: Vec::new(),
         };
-        set_summary(&mut left.item, summary);
+        set_summary(&mut left.item, told);
         left.item.status = status;
         out.push(AgentEvent::ItemUpsert {
             item: left.item.clone(),
@@ -1331,10 +1361,11 @@ impl Items {
         if let Some(subagent) = tool.subagent.as_mut() {
             if is_open(subagent.status) {
                 subagent.status = status;
+                set_duration(subagent, told);
                 out.push(AgentEvent::ItemUpsert {
                     item: subagent.clone(),
                 });
-                left.subagent = Some(subagent.id.clone());
+                left.subagent = Some(subagent.clone());
             }
         }
         // The subagent's own work is over with it.
@@ -1347,35 +1378,43 @@ impl Items {
         &mut self,
         task_id: &str,
         status: ItemStatus,
-        summary: Option<String>,
+        told: Option<&Value>,
         out: &mut Vec<AgentEvent>,
     ) {
         let Some(left) = self.left.get_mut(task_id) else {
             return;
         };
         let shown = left.item.clone();
-        set_summary(&mut left.item, summary);
+        set_summary(&mut left.item, told);
         left.item.status = status;
         if left.item != shown {
             out.push(AgentEvent::ItemUpsert {
                 item: left.item.clone(),
             });
         }
+        if let Some(subagent) = &mut left.subagent {
+            let shown = subagent.clone();
+            subagent.status = status;
+            set_duration(subagent, told);
+            if *subagent != shown {
+                out.push(AgentEvent::ItemUpsert {
+                    item: subagent.clone(),
+                });
+            }
+        }
         if status == shown.status {
             return;
         }
-        let subagent = left.subagent.iter().map(|id| (id, status));
-        let calls = left.calls.iter().map(|id| (id, work_status(status)));
-        for (item_id, status) in subagent.chain(calls) {
+        for item_id in &left.calls {
             out.push(AgentEvent::ItemClose {
                 item_id: item_id.clone(),
-                status,
+                status: work_status(status),
             });
         }
     }
 
-    /// Close the open items nested under the call `call_id`; the calls among
-    /// them.
+    /// Close the open items nested under the call `call_id`, at any depth;
+    /// the calls among them.
     fn close_children(
         &mut self,
         call_id: &ItemId,
@@ -1408,6 +1447,17 @@ impl Items {
                 status,
             });
             calls.push(tool.item.id.clone());
+            if let Some(subagent) = tool.subagent.as_mut().filter(|s| is_open(s.status)) {
+                subagent.status = status;
+                out.push(AgentEvent::ItemClose {
+                    item_id: subagent.id.clone(),
+                    status,
+                });
+            }
+        }
+        let own = calls.clone();
+        for call in own {
+            calls.extend(self.close_children(&call, status, out));
         }
         calls
     }
@@ -1578,12 +1628,7 @@ impl Items {
         } else {
             ItemStatus::Cancelled
         };
-        let background: HashSet<ItemId> = self
-            .tools
-            .values()
-            .filter(|tool| tool.background)
-            .map(|tool| tool.item.id.clone())
-            .collect();
+        let background = self.background_calls();
         let outlives = |parent: Option<&ItemId>| parent.is_some_and(|id| background.contains(id));
         let (ending, kept): (Vec<Stream>, Vec<Stream>) = std::mem::take(&mut self.streams)
             .into_iter()
@@ -1626,6 +1671,29 @@ impl Items {
             self.settle_compaction(out);
         }
         self.forget_settled();
+    }
+
+    /// The calls that run in the background, and those of the agents among
+    /// them, at any depth.
+    fn background_calls(&self) -> HashSet<ItemId> {
+        let mut calls: HashSet<ItemId> = self
+            .tools
+            .values()
+            .filter(|tool| tool.background)
+            .map(|tool| tool.item.id.clone())
+            .collect();
+        loop {
+            let known = calls.len();
+            let nested = self.tools.values().filter(|tool| {
+                let parent = tool.item.parent_id.as_ref();
+                parent.is_some_and(|parent| calls.contains(parent))
+            });
+            let nested: Vec<ItemId> = nested.map(|tool| tool.item.id.clone()).collect();
+            calls.extend(nested);
+            if calls.len() == known {
+                return calls;
+            }
+        }
     }
 
     /// The process is gone: everything still open ends.
@@ -1742,12 +1810,51 @@ fn work_status(status: ItemStatus) -> ItemStatus {
     }
 }
 
-/// Set the task `item`'s summary, when there is a new one.
-fn set_summary(item: &mut Item, new: Option<String>) {
-    if let ItemBody::BackgroundTask { summary, .. } = &mut item.body {
-        if new.is_some() {
-            *summary = new;
-        }
+/// Set the task `item`'s summary, when its notification has one.
+fn set_summary(item: &mut Item, told: Option<&Value>) {
+    let new = told.and_then(|told| told.get("summary")?.as_str());
+    if let (ItemBody::BackgroundTask { summary, .. }, Some(new)) = (&mut item.body, new) {
+        *summary = Some(new.to_string());
+    }
+}
+
+/// Set how long the `subagent` took, when its notification says.
+fn set_duration(subagent: &mut Item, told: Option<&Value>) {
+    let took = told.and_then(|told| told.pointer("/usage/duration_ms")?.as_u64());
+    if let (ItemBody::Subagent { duration_ms, .. }, Some(took)) = (&mut subagent.body, took) {
+        *duration_ms = Some(took);
+    }
+}
+
+/// Where the background command of `call` writes what it prints: only its
+/// result says so, in words.
+fn output_file(call: &Item) -> Option<String> {
+    let ItemBody::ToolCall(call) = &call.body else {
+        return None;
+    };
+    let (_, rest) = call.output.as_deref()?.rsplit_once("Output is being written to: ")?;
+    let (path, _) = rest.split_once(".output")?;
+    (!path.contains('\n')).then(|| format!("{path}.output"))
+}
+
+/// The task `task_id`, if it is shown, writes to `path`.
+fn set_output_path(
+    tasks: &mut HashMap<String, Task>,
+    task_id: &str,
+    path: &str,
+    out: &mut Vec<AgentEvent>,
+) {
+    let Some(task) = tasks.get_mut(task_id) else {
+        return;
+    };
+    let ItemBody::BackgroundTask { output_path, .. } = &mut task.item.body else {
+        return;
+    };
+    if output_path.is_none() {
+        *output_path = Some(path.to_string());
+        out.push(AgentEvent::ItemUpsert {
+            item: task.item.clone(),
+        });
     }
 }
 
@@ -2697,6 +2804,142 @@ mod tests {
                 ends.push(end("s0:claude:sess:t:toolu_2").status);
             }
             assert_eq!(ends, [work_status(ended); 2], "{word}");
+        }
+    }
+
+    /// An assistant frame with the call `id`, made under the call `parent`.
+    fn call(id: &str, parent: Option<&str>, name: &str, input: Value) -> Value {
+        json!({"type": "assistant", "uuid": format!("a-{id}"), "session_id": "sess",
+            "parent_tool_use_id": parent,
+            "message": {"id": format!("msg-{id}"), "content": [
+                {"type": "tool_use", "id": id, "name": name, "input": input}]}})
+    }
+
+    /// The result `text` of the call `id`, with its structured form.
+    fn result(id: &str, structured: Value, text: &str) -> Value {
+        json!({"type": "user", "uuid": format!("u-{id}"), "session_id": "sess",
+            "parent_tool_use_id": null, "tool_use_result": structured,
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": text}]}})
+    }
+
+    /// `toolu_1` launched the background agent `k1`, and its turn ended.
+    fn launched(items: &mut Items, turn: &TurnId) -> Vec<AgentEvent> {
+        let input = json!({"description": "Look", "prompt": "Look."});
+        let mut out = feed(items, call("toolu_1", None, "Agent", input), turn);
+        let started = json!({"task_id": "k1", "tool_use_id": "toolu_1",
+            "description": "Look", "task_type": "local_agent", "is_backgrounded": true});
+        items.task_started(&started, Some(turn), &mut out);
+        let structured = json!({"status": "async_launched", "agentId": "k1"});
+        out.extend(feed(items, result("toolu_1", structured, "Launched"), turn));
+        items.settle_turn(turn, StopReason::EndTurn, &mut out);
+        out
+    }
+
+    /// The launch's note gives way to the report, as in history, and the card
+    /// says how long the agent took.
+    #[test]
+    fn a_background_agents_call_says_what_became_of_it() {
+        let turn = TurnId::new("t1");
+        for unlisted_first in [false, true] {
+            let mut items = Items::new("s0", "sess");
+            let mut out = launched(&mut items, &turn);
+            let shown = |out: &[AgentEvent], id: &str| {
+                let id = ItemId::new(format!("s0:claude:sess:t:{id}"));
+                upserted(out).into_iter().find(|item| item.id == id).expect("shown")
+            };
+            let output = |out: &[AgentEvent]| match shown(out, "toolu_1").body {
+                ItemBody::ToolCall(call) => call.output.expect("an output"),
+                other => panic!("no call: {other:?}"),
+            };
+            assert_eq!(output(&out), "Launched");
+            if unlisted_first {
+                items.background_changed(&[], &mut out);
+                let marker = background_task_marker("k1", Some("completed"), None, None, false);
+                assert_eq!(output(&out), marker);
+            }
+            let told = json!({"task_id": "k1", "status": "completed", "summary": "All is well.",
+                "summary_is_report": true, "usage": {"duration_ms": 1931}});
+            items.task_notification(&told, &mut out);
+            let report = Some("All is well.");
+            let marker = background_task_marker("k1", Some("completed"), None, report, false);
+            assert_eq!(output(&out), marker, "unlisted first: {unlisted_first}");
+            let card = shown(&out, "toolu_1:subagent");
+            assert_eq!(card.status, ItemStatus::Completed);
+            assert!(
+                matches!(card.body, ItemBody::Subagent { duration_ms, .. }
+                    if duration_ms == Some(1931)),
+                "{card:?}"
+            );
+        }
+    }
+
+    /// What an agent in the background has its own agents do goes on after the
+    /// turn, and is over with it.
+    #[test]
+    fn the_agents_of_a_background_agent_are_at_work_as_long_as_it_is() {
+        use crate::acp::session_state::Transcript;
+
+        let turn = TurnId::new("t1");
+        let mut items = Items::new("s0", "sess");
+        let input = json!({"description": "Look", "prompt": "Look."});
+        let mut out = feed(&mut items, call("toolu_1", None, "Agent", input.clone()), &turn);
+        let started = json!({"task_id": "k1", "tool_use_id": "toolu_1",
+            "description": "Look", "task_type": "local_agent", "is_backgrounded": true});
+        items.task_started(&started, Some(&turn), &mut out);
+        let nested = call("toolu_2", Some("toolu_1"), "Agent", input);
+        out.extend(feed(&mut items, nested, &turn));
+        let command = json!({"command": "sleep 60"});
+        let inner = call("toolu_3", Some("toolu_2"), "Bash", command);
+        out.extend(feed(&mut items, inner, &turn));
+
+        let work = ["toolu_2", "toolu_2:subagent", "toolu_3"];
+        let states = |out: &[AgentEvent]| {
+            let mut shown = Transcript::new();
+            for (seq, event) in (1..).zip(out) {
+                shown.apply_event(seq, event, Utc::now());
+            }
+            work.map(|id| {
+                let id = ItemId::new(format!("s0:claude:sess:t:{id}"));
+                shown.item(&id).expect("shown").status
+            })
+        };
+        items.settle_turn(&turn, StopReason::EndTurn, &mut out);
+        assert!(states(&out).into_iter().all(is_open), "{:?}", states(&out));
+        let told = json!({"task_id": "k1", "status": "completed", "summary": "Over"});
+        items.task_notification(&told, &mut out);
+        assert_eq!(states(&out), [ItemStatus::Completed; 3]);
+    }
+
+    /// The file a background command prints to is named by its result alone,
+    /// which comes before or after the task.
+    #[test]
+    fn a_background_commands_output_file_is_known() {
+        let turn = TurnId::new("t1");
+        for told_first in [false, true] {
+            let mut items = Items::new("s0", "sess");
+            let input = json!({"command": "pnpm dev", "run_in_background": true});
+            let mut out = feed(&mut items, call("toolu_1", None, "Bash", input), &turn);
+            let started = json!({"task_id": "b1", "tool_use_id": "toolu_1",
+                "description": "pnpm dev", "task_type": "local_bash", "is_backgrounded": true});
+            let returned = result(
+                "toolu_1",
+                json!({"stdout": "", "backgroundTaskId": "b1"}),
+                "Command running in background with ID: b1. Output is being written to: \
+                 /x/my tasks/b1.output. You will be notified when it completes.",
+            );
+            if told_first {
+                items.task_started(&started, Some(&turn), &mut out);
+                out.extend(feed(&mut items, returned, &turn));
+            } else {
+                out.extend(feed(&mut items, returned, &turn));
+                items.task_started(&started, Some(&turn), &mut out);
+            }
+            let path = upserted(&out).into_iter().find_map(|item| match item.body {
+                ItemBody::BackgroundTask { output_path, .. } => output_path,
+                _ => None,
+            });
+            assert_eq!(path.as_deref(), Some("/x/my tasks/b1.output"), "{told_first}");
         }
     }
 

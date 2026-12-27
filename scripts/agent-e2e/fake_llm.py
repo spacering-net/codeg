@@ -5,7 +5,7 @@ The last user text decides the reply:
   SAY <text>    the text
   RUN <cmd>     a shell tool call, then "ran it" once its result is back
   BG <cmd>      the same, left running in the background (Claude, Codex)
-  AGENT <order> a background sub-agent told <order> (Claude)
+  AGENT <order> a sub-agent told <order>, not waited for (Claude, Codex)
   SLOW [n]      60 (or n) words, two a second
   FAIL <code>   that HTTP status
   LIMIT <key>   a used-up plan (429) for the account with that key, "relayed" for others
@@ -50,8 +50,9 @@ def plan(turns):
     """turns: [(role, text, is_tool_result)] oldest first."""
     if turns and turns[-1][2]:
         return ("SAY", "ran it")
-    # Claude tells the model that a background task ended.
-    if turns and "<task-notification>" in turns[-1][1]:
+    # Claude tells the model that a background task ended, Codex that a
+    # sub-agent did.
+    if turns and re.search("<task-notification>|Message Type: FINAL_ANSWER", turns[-1][1]):
         return ("SAY", "noted")
     for role, text, tool in reversed(turns):
         if role == "user" and not tool:
@@ -224,6 +225,11 @@ class H(BaseHTTPRequestHandler):
                 turns.append((m.get("role"), text_of(m.get("content")), False))
             elif t.endswith("_output"):
                 turns.append(("user", "", True))
+            elif t == "agent_message":
+                # Between agents. What a sub-agent is told is in the field for
+                # sealed text, as the model wrote it.
+                turns.append(("user", "\n".join(
+                    c.get("text") or c.get("encrypted_content") or "" for c in m.get("content") or []), False))
         names = [t.get("name") or t.get("type") for t in b.get("tools") or []]
         kind, arg = plan([t for t in turns if t[0] == "user"])
         # Codeg has Codex predict the next message, on a copy of the thread.
@@ -252,6 +258,11 @@ class H(BaseHTTPRequestHandler):
             item = {"type": "custom_tool_call", "id": f"ctc_{N[0]}", "call_id": f"call_{N[0]}", "name": "exec",
                     "namespace": "functions", "input": js, "status": "completed"}
             self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "input": ""}})
+        elif kind == "AGENT":
+            item = {"type": "function_call", "id": f"fc_{N[0]}", "call_id": f"call_{N[0]}", "name": "spawn_agent",
+                    "namespace": "collaboration", "status": "completed",
+                    "arguments": json.dumps({"task_name": f"e2e_{N[0]}", "fork_turns": "none", "message": arg})}
+            self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": ""}})
         elif kind in ("RUN", "BG"):
             if "exec_command" in names:
                 name, args = "exec_command", shell

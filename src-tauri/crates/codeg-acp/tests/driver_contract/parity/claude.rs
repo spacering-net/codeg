@@ -153,10 +153,6 @@ const CLAUDE: &[Allow] = &[
                 .any(|kind| found.live_item(kind))
         },
     },
-    Allow {
-        why: "the link to a subagent's session opens it while it runs",
-        fits: |found| found.live_field("subagent", "child_session_id"),
-    },
 ];
 
 const BACKGROUND_SUBAGENT: &[Allow] = &[

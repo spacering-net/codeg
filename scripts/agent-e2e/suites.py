@@ -301,12 +301,18 @@ def usage_limit(r, conv, c, other):
 
 
 def trouble(r):
+    if r.agent == "codex":
+        # A model of OpenAI's brings this with it.
+        settings = r.home / ".codex/config.toml"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text("[features]\nmulti_agent_v2 = true\n")
     r.setup()
     scenes = {
         "claude_code": [
             frozen,
             background_command,
             background_agent,
+            agent_comes_back,
             deleted,
             refused_resume,
             quit_app,
@@ -316,6 +322,8 @@ def trouble(r):
             frozen,
             frozen_shared_server,
             background_command,
+            agent_comes_back,
+            agent_stopped,
             deleted,
             limit_resets,
             refused_resume,
@@ -467,6 +475,61 @@ def background_agent(r):
     r.must("acp_stop_async_task", {"connectionId": c, "taskId": task["task_id"]})
     status = task_ends(r, c, task["task_id"])
     r.check(status == "cancelled", "stopping the agent itself works", status)
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def agent_comes_back(r):
+    """An agent left at work is a task until it is done, and its end starts a
+    turn of its own."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "AGENT SLOW 10", "a turn leaves an agent at work", answering=True)
+    task = running_task(r, c, 3)
+    r.check(task and task.get("can_stop"), "it shows as running", r.items(c, "background_task"))
+    card = lambda: (r.items(c, "subagent") or [{}])[-1]
+    r.check(card().get("status") == "in_progress", "its card is open", card())
+    if task:
+        status = task_ends(r, c, task["task_id"], 30)
+        r.check(status == "completed", "it ends by itself", status)
+    done = until(lambda: card().get("status") == "completed", 5)
+    r.check(done and card().get("duration_ms", 0) >= 4000, "its card says how long it took", card())
+    woken = r.settled(c, 2, 30)
+    r.check(woken and woken["stop_reason"] == "end_turn", "its end starts a turn", r.snap(c)["turns"])
+    said = [i.get("text") for i in r.items(c, "assistant_text")]
+    r.check(said[-1:] == ["noted"], "which has its result", said)
+    asked = [x for x in r.llm_log("10") if x["kind"] == "SLOW"]
+    r.check(len(asked) == 1, "the work was done once", asked)
+
+    time.sleep(1.5)
+    live = r.snap(c)
+    saved = r.must("conversation_history_transcript", {"conversationId": conv})
+    # What live makes of the calls beside it; Claude's history has the call.
+    derived = ("background_task", "subagent") if r.agent == "claude_code" else ("background_task",)
+    states = lambda transcript: {
+        item_id(r, i): i.get("status") for i in transcript["items"] if i["type"] not in derived
+    }
+    same = states(live) == states(saved)
+    if not r.check(same, "live and history show the same"):
+        r.say("live", [brief(i) for i in live["items"]])
+        r.say("saved", [brief(i) for i in saved["items"]])
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def agent_stopped(r):
+    """One left at work can be stopped, which starts nothing."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "AGENT SLOW 90", "a turn leaves an agent at work", answering=True)
+    task = running_task(r, c, 3)
+    if not r.check(task, "it shows as running", [brief(i) for i in r.snap(c)["items"][-4:]]):
+        return
+    stopped = r.must("acp_stop_async_task", {"connectionId": c, "taskId": task["task_id"]})
+    r.check(stopped, "it can be stopped")
+    status = task_ends(r, c, task["task_id"])
+    r.check(status == "cancelled", "and shows as stopped", status)
+    time.sleep(3)
+    r.check(len(r.snap(c)["turns"]) == 1, "which starts no turn", r.snap(c)["turns"])
+    r.turn(c, conv, "SAY goes on", "and the conversation goes on")
     r.must("acp_disconnect", {"connectionId": c})
 
 

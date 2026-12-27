@@ -25,6 +25,7 @@ import {
   isAsyncLaunchAckText,
   parseBackgroundTaskMarker,
 } from "@/lib/background-agent"
+import { STOPPED_STATUSES } from "@/lib/background-task"
 import { useRunningBackgroundAgents } from "./running-background-agents-context"
 import { useSessionViewerHost } from "./session-viewer-host-context"
 import { childAccountOf, useTurnAgent } from "./turn-agent-context"
@@ -193,8 +194,13 @@ export function useAgentCallModel(
       backgroundLifecycle.status == null &&
       (agentProgress !== null || runningBackgroundAgents.has(part.toolCallId)))
   const backgroundSettled = backgroundLifecycle?.status != null
+  const backgroundStopped = STOPPED_STATUSES.has(
+    backgroundLifecycle?.status ?? ""
+  )
   const backgroundFailed =
-    backgroundSettled && backgroundLifecycle?.status !== "completed"
+    backgroundSettled &&
+    !backgroundStopped &&
+    backgroundLifecycle?.status !== "completed"
 
   // The child's timeline: the live transcript while it is attached (it stays
   // attached at settle), the parsed `agent_stats.timeline` once history
@@ -316,7 +322,7 @@ export function useAgentCallModel(
   }, [subagentType, description, t])
 
   const statusLabel = backgroundLifecycle
-    ? backgroundFailed
+    ? backgroundFailed || backgroundStopped
       ? tBg("cardFinishedWithStatus", {
           status: backgroundLifecycle.status ?? "",
         })
@@ -465,6 +471,7 @@ export function useAgentCallModel(
     isLiveBackgroundLaunch,
     backgroundSettled,
     backgroundFailed,
+    backgroundStopped,
     transcript,
     hasTimeline,
     subagentType,

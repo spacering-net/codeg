@@ -1130,6 +1130,83 @@ describe("sub-agent row: the child's own session", () => {
   })
 })
 
+describe("sub-agent row: a sub-agent that no call shows", () => {
+  // Codex's: the card is the `subagent` item itself, open while the child
+  // works and closed as its last turn ended, with its steps nested under it.
+  const card = (
+    status: "in_progress" | "completed" | "failed" | "cancelled",
+    ...nested: Item[]
+  ): Item[] => [
+    {
+      id: "sub-1",
+      turn_id: "t1",
+      type: "subagent",
+      status,
+      title: "Survey the parser",
+      ...(status === "in_progress" ? {} : { duration_ms: 4207 }),
+    },
+    ...nested,
+  ]
+  const nested = (
+    id: string,
+    body: Pick<Extract<Item, { type: "assistant_text" }>, "type" | "text">
+  ): Item => ({
+    id,
+    turn_id: "t1",
+    parent_id: "sub-1",
+    status: "completed",
+    ...body,
+  })
+  const said = (id: string, text: string) =>
+    nested(id, { type: "assistant_text", text })
+  const row = () =>
+    screen.getByText("Survey the parser").closest("[data-status]")
+
+  it("runs until the sub-agent is done", () => {
+    renderThread(launchOf(card("in_progress")), "codex")
+    expect(row()).toHaveAttribute("data-status", "running")
+  })
+
+  it("says under its title what the sub-agent said last, and how long it took", () => {
+    renderThread(
+      launchOf(
+        card(
+          "completed",
+          said("m1", "Reading the parser."),
+          said("m2", "Three files parse it.\n\nDetails follow.")
+        )
+      ),
+      "codex"
+    )
+    expect(row()).toHaveAttribute("data-status", "succeeded")
+    expect(screen.getByText(/^Three files parse it\./)).toBeInTheDocument()
+    expect(screen.queryByText("Reading the parser.")).not.toBeInTheDocument()
+    expect(screen.getByText(/^4(\.2)?s$/)).toBeInTheDocument()
+  })
+
+  it("reads one the user stopped as stopped", () => {
+    renderThread(
+      launchOf(card("cancelled", said("m1", "Reading the parser."))),
+      "codex"
+    )
+    expect(row()).toHaveAttribute("data-status", "cancelled")
+  })
+
+  it("says why one failed", () => {
+    const error: Item = {
+      id: "e1",
+      turn_id: "t1",
+      parent_id: "sub-1",
+      status: "failed",
+      type: "error",
+      failure: { class: "transport", message: "stream disconnected" },
+    }
+    renderThread(launchOf(card("failed", error)), "codex")
+    expect(row()).toHaveAttribute("data-status", "failed")
+    expect(screen.getByText("stream disconnected")).toBeInTheDocument()
+  })
+})
+
 describe("sub-agent row: an Antigravity child conversation", () => {
   const CHILD = "bd3cabb7-c298-4ced-ac05-8b72585fd4d4"
   /** agy's `invoke_subagent` launch as the transcript holds it — the call
@@ -1302,5 +1379,20 @@ describe("sub-agent row: background lifecycle", () => {
     open()
     expect(screen.getByText("Rate limited")).toBeInTheDocument()
     expect(document.body.textContent).not.toContain(BACKGROUND_TASK_MARKER)
+  })
+
+  // Claude Code says `stopped` live and `killed` in its transcript.
+  it.each(["stopped", "killed"])("doesn't call a %s one failed", (status) => {
+    renderRow(
+      launch({
+        task_id: "a0a4",
+        status,
+        summary: 'Agent "probe sub bg bash" was stopped by user',
+        result: null,
+      })
+    )
+    expect(row()).toHaveAttribute("data-status", "cancelled")
+    expect(within(header()).getByText("interrupted")).toBeInTheDocument()
+    expect(within(header()).queryByText("failed")).not.toBeInTheDocument()
   })
 })

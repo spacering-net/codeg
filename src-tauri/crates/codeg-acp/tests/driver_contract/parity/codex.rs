@@ -1,4 +1,4 @@
-//! Codex 0.179.0 against its rollout files.
+//! Codex against its rollout files.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,9 +15,11 @@ use super::{check, recording, records, Allow, Player, Step, SEGMENT};
 use crate::codex::launch;
 use crate::harness::{open_session, FENCE};
 
-const VERSION: &str = "0.179.0";
+const V179: &str = "0.179.0";
+const V180: &str = "0.180.0";
 
 struct Case {
+    version: &'static str,
     dir: &'static str,
     /// One wire per app-server: the first starts the thread, the others
     /// resume it.
@@ -29,18 +31,21 @@ struct Case {
 const CASES: &[Case] = &[
     // A command that asked first.
     Case {
+        version: V179,
         dir: "permission",
         wires: &["wire.ndjson"],
         thread: "01a29863-56f3-7bf3-a838-ac58ecc54723",
         gaps: &[],
     },
     Case {
+        version: V179,
         dir: "permission",
         wires: &["wire-convB.ndjson"],
         thread: "01a29863-7fdc-7e72-a7ff-655cd5d71553",
         gaps: &[],
     },
     Case {
+        version: V179,
         dir: "two-approvals",
         wires: &["wire.ndjson"],
         thread: "01a29866-3d28-74b2-8f00-ab22a6681907",
@@ -48,30 +53,35 @@ const CASES: &[Case] = &[
     },
     // A command and an MCP tool.
     Case {
+        version: V179,
         dir: "env",
         wires: &["wire.ndjson"],
         thread: "01a29861-f8ff-7892-add6-43bc800c57fd",
         gaps: &[],
     },
     Case {
+        version: V179,
         dir: "repeated-prompt",
         wires: &["wire.ndjson"],
         thread: "01a29864-03ea-7341-b2c1-371e4cc27369",
         gaps: &[],
     },
     Case {
+        version: V179,
         dir: "interrupted-stream",
         wires: &["wire.ndjson"],
         thread: "01a29864-d93a-7651-972e-6cbcfe294eeb",
         gaps: INTERRUPTED,
     },
     Case {
+        version: V179,
         dir: "failure",
         wires: &["wire.ndjson"],
         thread: "01a29864-fabe-7893-a0b2-1055927b411e",
         gaps: &[],
     },
     Case {
+        version: V179,
         dir: "resume",
         wires: &["wire.ndjson", "wire-convA-p2.ndjson"],
         thread: "01a2986b-90ec-7442-8804-b57fa3eb8846",
@@ -79,13 +89,24 @@ const CASES: &[Case] = &[
     },
     // Two turns with a subagent; its thread was unloaded in between.
     Case {
+        version: V179,
         dir: "child-unload",
         wires: &["wire.ndjson"],
         thread: "01a29867-5829-7140-872d-7ad09669d8c1",
         gaps: &[],
     },
+    // A subagent that outlives its turn, and the turn Codex starts for its
+    // result.
+    Case {
+        version: V180,
+        dir: "child-wake",
+        wires: &["wire.ndjson"],
+        thread: "01a2b74e-039c-7bf0-9c0a-2929241f6e73",
+        gaps: LEFT_AT_WORK,
+    },
     // A rewind, then a compaction.
     Case {
+        version: V179,
         dir: "compact",
         wires: &["wire.ndjson"],
         thread: "01a29866-c5bd-7bb0-83f5-800ea3f4d217",
@@ -120,6 +141,12 @@ const CODEX: &[Allow] = &[
         },
     },
 ];
+
+const LEFT_AT_WORK: &[Allow] = &[Allow {
+    why: "the task the driver derives from a subagent at work after its turn: history shows the \
+          subagent's card",
+    fits: |found| found.live_item("background_task"),
+}];
 
 const INTERRUPTED: &[Allow] = &[Allow {
     why: "the prompt is all there is: Codex never completes a reply that is stopped while it \
@@ -177,7 +204,7 @@ async fn codex_sessions_read_back_as_they_were_live() {
 }
 
 async fn play(case: &Case) -> Vec<String> {
-    let dir = recording("codex", VERSION, case.dir);
+    let dir = recording("codex", case.version, case.dir);
     let mut player = Player::new();
     for (at, wire) in case.wires.iter().enumerate() {
         let records = only(case.thread, records(&dir.join(wire)));
