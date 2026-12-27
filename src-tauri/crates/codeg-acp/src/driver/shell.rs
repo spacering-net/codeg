@@ -481,13 +481,12 @@ impl Published {
 
     /// Publish what `build` makes of the transcript as it is: Codeg's own
     /// word, which no generation of the agent has a part in.
-    fn emit_own(&self, build: impl FnOnce(&Transcript) -> Option<AgentEvent>) {
+    fn emit_own(&self, build: impl FnOnce(&Transcript) -> Vec<AgentEvent>) {
         {
             let mut state = lock(&self.state);
-            let Some(event) = build(&state.transcript) else {
-                return;
-            };
-            self.push(&mut state, event);
+            for event in build(&state.transcript) {
+                self.push(&mut state, event);
+            }
         }
         self.flush();
     }
@@ -517,16 +516,20 @@ impl Published {
 impl EventSink for Published {
     fn emit(&self, fence: Fence, mut event: AgentEvent) -> bool {
         // An agent repeats a prompt as it was sent, with what Codeg wrote
-        // after the user's words; history shows it without.
-        if let AgentEvent::ItemUpsert { item } = &mut event {
-            strip_message_frames(&mut item.body);
-        }
+        // after the user's words; history shows it without, and one that is
+        // nothing else not at all.
+        let hidden = match &mut event {
+            AgentEvent::ItemUpsert { item } => strip_message_frames(&mut item.body),
+            _ => false,
+        };
         {
             let mut state = lock(&self.state);
             if state.fence != fence {
                 return false;
             }
-            self.push(&mut state, event);
+            if !hidden {
+                self.push(&mut state, event);
+            }
         }
         self.flush();
         true
@@ -1189,7 +1192,7 @@ impl<C> ConnectionShell<C> {
     pub(crate) fn tell_delegation(&self, event: &AcpEvent) {
         if self.is_hosting() {
             self.published
-                .emit_own(|transcript| delegation_event(transcript, event));
+                .emit_own(|transcript| delegation_events(transcript, event));
         }
     }
 
@@ -1495,52 +1498,75 @@ impl<C> ConnectionShell<C> {
     }
 }
 
-/// What a delegation's `event` is in `transcript`; `None` when the call that
-/// asked for it is not there.
-fn delegation_event(transcript: &Transcript, event: &AcpEvent) -> Option<AgentEvent> {
-    let (AcpEvent::DelegationStarted {
-        parent_tool_use_id, ..
-    }
-    | AcpEvent::DelegationCompleted {
-        parent_tool_use_id, ..
-    }) = event
-    else {
-        return None;
-    };
-    // The id the feed told the call by. The newest: a later turn may use an
-    // id again.
-    let mut asked: Option<&Item> = None;
-    for item in transcript.items() {
-        if let ItemBody::ToolCall(call) = &item.body {
-            if native_call_id(call).unwrap_or(item.id.as_str()) == parent_tool_use_id {
-                asked = Some(item);
-            }
-        }
-    }
-    let call = asked?;
-    let known = transcript
-        .items()
-        .find(|item| {
-            item.parent_id.as_ref() == Some(&call.id)
-                && matches!(item.body, ItemBody::Delegation { .. })
+/// What a delegation's `event` is in `transcript`: nothing when the call that
+/// asked for it is not there. The child's conversation tells its row, which
+/// goes on when the child is resumed; the agent may use the call's id again
+/// while the child works.
+fn delegation_events(transcript: &Transcript, event: &AcpEvent) -> Vec<AgentEvent> {
+    let rows = |child: i32| {
+        transcript.items().filter(move |item| {
+            matches!(
+                item.body,
+                ItemBody::Delegation { child_conversation_id: Some(id), .. } if id == child
+            )
         })
-        .map(|item| item.id.clone());
-    if let AcpEvent::DelegationCompleted { result, .. } = event {
-        return Some(AgentEvent::ItemClose {
-            item_id: known?,
-            status: delegation_status(result),
-        });
+    };
+    match event {
+        AcpEvent::DelegationStarted {
+            parent_tool_use_id,
+            child_conversation_id,
+            ..
+        } => {
+            let Some(body) = delegation_body(event) else {
+                return Vec::new();
+            };
+            let (id, turn_id, parent_id) = if let Some(row) = rows(*child_conversation_id).next() {
+                (row.id.clone(), row.turn_id.clone(), row.parent_id.clone())
+            } else {
+                // The newest with the id the feed told the call by.
+                let asked = transcript.items().filter(|item| match &item.body {
+                    ItemBody::ToolCall(call) => {
+                        native_call_id(call).unwrap_or(item.id.as_str()) == parent_tool_use_id
+                    }
+                    _ => false,
+                });
+                let Some(call) = asked.last() else {
+                    return Vec::new();
+                };
+                let id = ItemId::new(format!("{}:delegation", call.id));
+                (id, call.turn_id.clone(), Some(call.id.clone()))
+            };
+            let item = Item {
+                id,
+                turn_id,
+                parent_id,
+                status: ItemStatus::InProgress,
+                at: Some(Utc::now()),
+                body,
+            };
+            vec![AgentEvent::ItemUpsert { item }]
+        }
+        AcpEvent::DelegationCompleted {
+            child_connection_id,
+            child_conversation_id,
+            result,
+            ..
+        } => rows(*child_conversation_id)
+            .filter(|row| match &row.body {
+                // Resumed since, on another connection.
+                ItemBody::Delegation {
+                    child_connection_id: Some(known),
+                    ..
+                } => known == child_connection_id,
+                _ => true,
+            })
+            .map(|row| AgentEvent::ItemClose {
+                item_id: row.id.clone(),
+                status: delegation_status(result),
+            })
+            .collect(),
+        _ => Vec::new(),
     }
-    Some(AgentEvent::ItemUpsert {
-        item: Item {
-            id: known.unwrap_or_else(|| ItemId::new(format!("{}:delegation", call.id))),
-            turn_id: call.turn_id.clone(),
-            parent_id: Some(call.id.clone()),
-            status: ItemStatus::InProgress,
-            at: Some(Utc::now()),
-            body: delegation_body(event)?,
-        },
-    })
 }
 
 /// A user message item's text: its text blocks, joined.

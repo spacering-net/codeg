@@ -29,6 +29,7 @@ use tokio::time::Instant;
 
 use super::items::{ItemCx, Items};
 use super::limits::OPENAI;
+use super::options;
 use super::pool::{CodexPool, PoolConfig};
 use super::session::{mcp_name, split_launch};
 use super::testing::{FakeCodex, ScriptedSpawner};
@@ -2231,7 +2232,7 @@ async fn a_turn_waiting_on_an_approval_takes_no_steer() {
 
 /// Codex asking whether `tool` may run (its MCP tool-call approval), or, with
 /// no `tool`, a server's own yes-or-no question.
-fn elicitation(fake: &FakeCodex, id: i64, native: &str, tool: Option<&str>) {
+fn elicitation(fake: &FakeCodex, id: i64, thread: &str, native: &str, tool: Option<&str>) {
     let meta = tool.map(|tool| {
         json!({
             "codex_approval_kind": "mcp_tool_call",
@@ -2243,7 +2244,7 @@ fn elicitation(fake: &FakeCodex, id: i64, native: &str, tool: Option<&str>) {
         id,
         "mcpServer/elicitation/request",
         json!({
-            "threadId": THREAD,
+            "threadId": thread,
             "turnId": native,
             "serverName": "codeg-mcp",
             "environmentId": null,
@@ -2255,30 +2256,62 @@ fn elicitation(fake: &FakeCodex, id: i64, native: &str, tool: Option<&str>) {
     );
 }
 
+async fn pick_mode(rig: &Rig, mode: &str) {
+    let mode = OptionValue::String(mode.to_owned());
+    let picked = rig.driver.set_option(FENCE, "mode", mode).await;
+    picked.expect("a mode");
+}
+
+/// Codex says that the thread has the policy of Full Access.
+fn full_access_applies(fake: &FakeCodex) {
+    let policy = options::full_access_policy();
+    fake.notify(
+        "thread/settings/updated",
+        json!({ "threadId": THREAD, "threadSettings": { "approvalPolicy": policy } }),
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn full_access_lets_an_mcp_tool_run_without_a_card() {
     let rig = session(plain).await;
-    let set = |mode: &str| {
-        let mode = OptionValue::String(mode.to_owned());
-        rig.driver.set_option(FENCE, "mode", mode)
-    };
-    set("full-access").await.expect("a mode");
+    pick_mode(&rig, "full-access").await;
     let native = running(&rig).await;
-    elicitation(&rig.fake, 7, &native, Some("get_delegation_status"));
-    assert_eq!(
-        reply_to(&rig.fake, 7).await["result"],
-        json!({"action": "accept", "content": {}, "_meta": null})
-    );
-    assert!(rig.host.log().opened.is_empty(), "nobody was asked");
+    // Not before Codex took it over.
+    elicitation(&rig.fake, 6, THREAD, &native, Some("delegate_to_agent"));
+    until(&rig.host, "a card", |log| log.opened.len() == 1).await;
+
+    full_access_applies(&rig.fake);
+    let allowed = json!({"action": "accept", "content": {}, "_meta": null});
+    elicitation(&rig.fake, 7, THREAD, &native, Some("get_delegation_status"));
+    assert_eq!(reply_to(&rig.fake, 7).await["result"], allowed);
+    running_child(&rig, &native).await;
+    elicitation(&rig.fake, 8, "child-1", "child-turn", Some("look"));
+    assert_eq!(reply_to(&rig.fake, 8).await["result"], allowed);
+    assert_eq!(rig.host.log().opened.len(), 1, "nobody was asked");
 
     // What a server asks the user is still theirs to answer.
-    elicitation(&rig.fake, 8, &native, None);
-    until(&rig.host, "the server's question", |log| log.opened.len() == 1).await;
+    elicitation(&rig.fake, 9, THREAD, &native, None);
+    until(&rig.host, "the server's question", |log| log.opened.len() == 2).await;
 
     // And any other mode asks before a tool runs.
-    set("auto").await.expect("a mode");
-    elicitation(&rig.fake, 9, &native, Some("delegate_to_agent"));
-    until(&rig.host, "the tool's card", |log| log.opened.len() == 2).await;
+    pick_mode(&rig, "auto").await;
+    elicitation(&rig.fake, 10, THREAD, &native, Some("delegate_to_agent"));
+    until(&rig.host, "the tool's card", |log| log.opened.len() == 3).await;
+}
+
+/// A sub-agent keeps the policy it was started with.
+#[tokio::test(start_paused = true)]
+async fn full_access_picked_later_is_not_a_sub_agent_s() {
+    let rig = session(plain).await;
+    let native = running(&rig).await;
+    running_child(&rig, &native).await;
+    pick_mode(&rig, "full-access").await;
+    full_access_applies(&rig.fake);
+    elicitation(&rig.fake, 7, THREAD, &native, Some("look"));
+    reply_to(&rig.fake, 7).await;
+    assert!(rig.host.log().opened.is_empty(), "nobody was asked");
+    elicitation(&rig.fake, 8, "child-1", "child-turn", Some("look"));
+    until(&rig.host, "the sub-agent's card", |log| log.opened.len() == 1).await;
 }
 
 #[tokio::test(start_paused = true)]

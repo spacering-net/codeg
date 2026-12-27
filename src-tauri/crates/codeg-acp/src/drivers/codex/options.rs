@@ -372,17 +372,15 @@ pub fn full_access_policy() -> AskForApproval {
     })
 }
 
-/// Whether the user lets everything run unasked: Full Access is chosen, or the
-/// thread still has the policy Codeg gave it for that. A configuration of the
-/// user's own that sandboxes nothing and has Codex ask goes on asking, though
-/// it shows as Full Access.
+/// Whether the thread runs everything unasked: Codex says that it has the
+/// policy Codeg gives it for Full Access, and nothing else was chosen since. A
+/// configuration of the user's own that sandboxes nothing and has Codex ask
+/// goes on asking, though it shows as Full Access.
 pub fn full_access(sources: &OptionSources, overrides: &Overrides) -> bool {
-    let policy = || {
-        let effective = sources.effective.as_ref()?;
-        effective.approval_policy.as_ref()
-    };
-    matches!(current_mode(sources, overrides), Some((Mode::FullAccess, _)))
-        && (overrides.mode.is_some() || policy() == Some(&full_access_policy()))
+    let effective = sources.effective.as_ref();
+    effective.and_then(|effective| effective.approval_policy.as_ref())
+        == Some(&full_access_policy())
+        && matches!(current_mode(sources, overrides), Some((Mode::FullAccess, _)))
 }
 
 /// What the user chose, as the driver sends it. Empty = nothing chosen:

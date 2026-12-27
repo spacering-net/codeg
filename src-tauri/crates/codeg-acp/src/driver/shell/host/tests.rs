@@ -1396,14 +1396,16 @@ async fn a_prompt_said_back_shows_without_what_codeg_added() {
         assert_eq!(shown.body, said(&[text]), "{id}");
         assert!(h.shell.rewind_cursor(&ItemId::new(id), text).is_ok(), "{id}");
     }
+    assert!(sink.emit(Fence(1), item("route", None, said(&[route]))));
+    assert!(h.shell.transcript_item(&ItemId::new("route")).is_none(), "nobody wrote it");
 }
 
-fn delegation_started(call: &str, child: &str) -> AcpEvent {
+fn delegation_started(call: &str, child: &str, conversation: i32) -> AcpEvent {
     AcpEvent::DelegationStarted {
         parent_connection_id: "conn-host".to_owned(),
         parent_tool_use_id: call.to_owned(),
         child_connection_id: child.to_owned(),
-        child_conversation_id: 42,
+        child_conversation_id: conversation,
         agent_type: AgentType::ClaudeCode,
         task_preview: "look at the build".to_owned(),
         task_id: "task-1".to_owned(),
@@ -1423,7 +1425,7 @@ async fn a_delegation_shows_under_its_call_until_it_ends() {
         opened(&h.shell).await;
         let sink = h.shell.event_sink(&h.emitter);
         let turn = TurnId::new("t1");
-        for (id, native) in [("call-a", "native-a"), ("call-b", "native-b")] {
+        let asks = |id: &str, native: &str| {
             let call = serde_json::from_value(json!({
                 "name": "mcp__codeg-mcp__delegate_to_agent",
                 "canonical": "codeg",
@@ -1432,13 +1434,15 @@ async fn a_delegation_shows_under_its_call_until_it_ends() {
             .expect("a tool call");
             let body = ItemBody::ToolCall(Box::new(call));
             sink.emit(Fence(1), item(id, Some(&turn), body));
-        }
+        };
+        asks("call-a", "native-a");
+        asks("call-b", "native-b");
         let child = || h.shell.transcript_item(&ItemId::new("call-b:delegation"));
 
-        h.shell.tell_delegation(&delegation_started("elsewhere", "child-0"));
+        h.shell.tell_delegation(&delegation_started("elsewhere", "child-0", 41));
         assert!(h.shell.transcript_snapshot().items.iter().all(|item| item.parent_id.is_none()));
 
-        h.shell.tell_delegation(&delegation_started("native-b", "child-1"));
+        h.shell.tell_delegation(&delegation_started("native-b", "child-1", 42));
         let shown = child().expect("under its call");
         assert_eq!(shown.parent_id, Some(ItemId::new("call-b")));
         assert_eq!(shown.turn_id, Some(turn.clone()));
@@ -1456,6 +1460,10 @@ async fn a_delegation_shows_under_its_call_until_it_ends() {
             "{shown:?}"
         );
 
+        // A later call has the same id, and its own child.
+        asks("call-c", "native-b");
+        h.shell.tell_delegation(&delegation_started("native-b", "child-3", 43));
+        let other = || h.shell.transcript_item(&ItemId::new("call-c:delegation"));
         let ended = |result| AcpEvent::DelegationCompleted {
             parent_connection_id: "conn-host".to_owned(),
             parent_tool_use_id: "native-b".to_owned(),
@@ -1472,15 +1480,16 @@ async fn a_delegation_shows_under_its_call_until_it_ends() {
         };
         h.shell.tell_delegation(&ended(canceled));
         assert_eq!(child().map(|item| item.status), Some(ItemStatus::Cancelled));
+        assert_eq!(other().map(|item| item.status), Some(ItemStatus::InProgress));
 
         // Resumed: the same row goes on, with the child's new connection.
-        h.shell.tell_delegation(&delegation_started("native-b", "child-2"));
+        h.shell.tell_delegation(&delegation_started("native-b", "child-2", 42));
         assert_eq!(child().map(|item| item.status), Some(ItemStatus::InProgress));
         let rows = h.shell.transcript_snapshot().items;
         let delegations = rows
             .iter()
             .filter(|item| matches!(item.body, ItemBody::Delegation { .. }));
-        assert_eq!(delegations.count(), 1);
+        assert_eq!(delegations.count(), 2);
         h.tx.send(ConnectionCommand::Disconnect).await.unwrap();
     };
     let (result, ()) = tokio::join!(host, test);

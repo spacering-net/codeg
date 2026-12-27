@@ -292,6 +292,9 @@ struct ThreadInfo {
 struct Child {
     parent_item: ItemId,
     turn_id: Option<TurnId>,
+    /// Whether it runs everything unasked. It keeps the policy of the turn
+    /// that started it, whatever is chosen for the root later.
+    full_access: bool,
     /// Its native turn that runs now: what a stop interrupts.
     running: Option<String>,
     /// Its turns whose failure is told, and whether with Codex's reason; one
@@ -633,6 +636,14 @@ impl State {
             .iter()
             .filter_map(|(thread, child)| Some((thread.clone(), child.running.clone()?)))
             .collect()
+    }
+
+    /// Whether `thread`, the root or a sub-agent's, runs everything unasked.
+    fn full_access(&self, thread: &str) -> bool {
+        if self.is_root(thread) {
+            return options::full_access(&self.sources, &self.overrides);
+        }
+        self.children.get(thread).is_some_and(|child| child.full_access)
     }
 
     /// The native turn the sub-agent `thread` runs now.
@@ -1164,17 +1175,25 @@ impl Inner {
     }
 
     /// Follow a sub-agent thread the root announced.
-    fn claim_child(self: &Arc<Self>, thread: &str, parent_item: ItemId, turn_id: Option<TurnId>) {
+    fn claim_child(
+        self: &Arc<Self>,
+        thread: &str,
+        parent: &str,
+        parent_item: ItemId,
+        turn_id: Option<TurnId>,
+    ) {
         {
             let mut state = self.state();
             if state.closed || state.is_root(thread) || state.children.contains_key(thread) {
                 return;
             }
+            let full_access = state.full_access(parent);
             state.children.insert(
                 thread.to_owned(),
                 Child {
                     parent_item,
                     turn_id,
+                    full_access,
                     running: None,
                     failed: HashMap::new(),
                     took_ms: HashMap::new(),
@@ -1765,7 +1784,7 @@ impl Inner {
             tokio::spawn(async move { inner.terminate(&thread, stopped).await });
         }
         for (child, card) in children {
-            self.claim_child(&child, card, turn_id.clone());
+            self.claim_child(&child, thread, card, turn_id.clone());
         }
         if list {
             self.spawn_listing(thread, native);
@@ -2096,7 +2115,7 @@ impl Inner {
         // Full Access asks nobody before a tool runs. Codex does for an MCP
         // tool, as the policy that lets the servers' own questions through
         // (`options::full_access_policy`) stands for both.
-        if options::full_access(&state.sources, &state.overrides) {
+        if state.full_access(thread) {
             if let Some(allowed) = requests::tool_call_allowance(&pending) {
                 drop(state);
                 if let Err(error) = self.transport.respond(&inbound.id, allowed) {
