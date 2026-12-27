@@ -876,7 +876,7 @@ impl ClaudeDriver {
         // came while the process started has sent `cancel` already.
         *lock(&attempt.session) = Some(Arc::clone(&session));
 
-        let request = initialize_request(&open);
+        let request = initialize_request(open);
         let answered = tokio::select! {
             answered = session.control.initialize(&request) => Some(answered),
             _ = &mut *cancel => None,

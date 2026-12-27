@@ -87,13 +87,15 @@ const CASES: &[Case] = &[
         thread: "01a2986b-90ec-7442-8804-b57fa3eb8846",
         gaps: &[],
     },
-    // Two turns with a subagent; its thread was unloaded in between.
+    // Two turns with a subagent; its thread was unloaded in between. Each was
+    // over before its turn was; but the replay sends all frames at once, and
+    // the driver reads the turn's thread to its end first.
     Case {
         version: V179,
         dir: "child-unload",
         wires: &["wire.ndjson"],
         thread: "01a29867-5829-7140-872d-7ad09669d8c1",
-        gaps: &[],
+        gaps: LEFT_AT_WORK,
     },
     // A subagent that outlives its turn, and the turn Codex starts for its
     // result.

@@ -5126,7 +5126,7 @@ async fn the_next_prompt_is_offered_after_the_users_turn() {
     complete(&rig.fake, &native, "completed");
     until(&rig.host, "the suggestion", |log| !suggested(log).is_empty()).await;
     let offer = Some("Commit this".to_owned());
-    assert_eq!(suggested(&rig.host.log()), [offer.clone()]);
+    assert_eq!(suggested(&rig.host.log()), std::slice::from_ref(&offer));
     assert_eq!(ends(&rig.host.log()).len(), 1, "after the turn's end");
     let asked = params_of(&rig.fake, SAMPLE).await;
     assert_eq!(asked["threadId"], THREAD);
