@@ -2740,30 +2740,32 @@ fn blocks_report_failure(blocks: Option<&serde_json::Value>) -> bool {
         })
 }
 
+/// The cards of a script that called nothing but MCP tools, from the calls
+/// recorded while it ran. A loop makes several calls at one place, and they
+/// are recorded as they end: only fewer calls than places, or other tools,
+/// say that something the script did isn't recorded.
 fn unwrap_completed_mcp_calls(
     script: &CodeModeScript,
     completed: Vec<CompletedMcpCall>,
 ) -> Option<(Vec<ContentBlock>, Vec<ContentBlock>)> {
-    if script.tool_names.len() != completed.len() || script.tool_names.is_empty() {
+    if script.tool_names.is_empty() || completed.len() < script.tool_names.len() {
         return None;
     }
-    let names_match = script
-        .tool_names
+    let names: Vec<String> = completed
         .iter()
-        .zip(&completed)
-        .all(|(tool_name, item)| {
-            let server = item.server.replace('-', "_");
-            tool_name == &format!("mcp__{server}__{}", item.tool)
-        });
-    if !names_match {
+        .map(|item| format!("mcp__{}__{}", item.server.replace('-', "_"), item.tool))
+        .collect();
+    if !names.iter().all(|name| script.tool_names.contains(name))
+        || !script.tool_names.iter().all(|name| names.contains(name))
+    {
         return None;
     }
     let mut uses = Vec::with_capacity(completed.len());
     let mut results = Vec::with_capacity(completed.len());
-    for (index, item) in completed.into_iter().enumerate() {
+    for (item, tool_name) in completed.into_iter().zip(names) {
         uses.push(ContentBlock::ToolUse {
             tool_use_id: Some(item.id.clone()),
-            tool_name: script.tool_names[index].clone(),
+            tool_name,
             input_preview: item.input_preview,
             // Read off the item's OWN outcome, never hardcoded: a code-mode
             // script whose MCP call failed still prints `Script completed`
@@ -17637,6 +17639,54 @@ mod tests {
                 ("exec-a".into(), Some("Delegation successful. task_id=task-a.".into())),
             ]
         );
+    }
+
+    /// One place in the script, several calls: each has its card. With a tool
+    /// of which nothing was recorded, the script stays what is shown.
+    #[test]
+    fn a_loop_over_an_mcp_tool_shows_every_call() {
+        let recorded = |id: &str, task: &str| {
+            rollout_line(
+                "2026-07-20T08:40:01Z",
+                "event_msg",
+                serde_json::json!({"type": "item_completed", "item": {
+                    "type": "McpToolCall",
+                    "id": id,
+                    "server": "codeg-mcp",
+                    "tool": "delegate_to_agent",
+                    "arguments": {"agent_type": "codex", "task": task},
+                    "status": "completed",
+                    "result": {
+                        "content": [{"type": "text", "text": format!("task_id={task}")}],
+                        "isError": false,
+                    },
+                }}),
+            )
+        };
+        let names = |script: &str| {
+            let mut lines = code_mode_rollout(
+                script,
+                serde_json::json!([
+                    {"type": "input_text", "text": "Script completed\nWall time 0.2 seconds\nOutput:\n"},
+                    {"type": "input_text", "text": "[]"},
+                ]),
+            );
+            lines.splice(2..2, [recorded("exec-b", "B"), recorded("exec-a", "A")]);
+            tool_uses(&parse_lines(&lines, "code-mode-mcp-loop"))
+                .into_iter()
+                .map(|(id, name, _)| (id, name))
+                .collect::<Vec<_>>()
+        };
+        let looped = "const r = await Promise.all(tasks.map((task) => \
+                      tools.mcp__codeg_mcp__delegate_to_agent({agent_type: \"codex\", task})));\
+                      text(JSON.stringify(r));";
+        let delegate = "mcp__codeg_mcp__delegate_to_agent".to_string();
+        assert_eq!(
+            names(looped),
+            [("exec-b".to_string(), delegate.clone()), ("exec-a".to_string(), delegate)]
+        );
+        let also = format!("{looped} await tools.mcp__probe__look(at);");
+        assert_eq!(names(&also).len(), 1);
     }
 
     #[test]

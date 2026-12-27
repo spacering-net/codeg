@@ -1,10 +1,4 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -13,11 +7,7 @@ import {
   StaticDelegationProvider,
   type DelegationBinding,
 } from "@/contexts/delegation-context"
-import type {
-  AgentRequest,
-  ConversationStop,
-  Item,
-} from "@/lib/agent-contract"
+import type { AgentRequest, ConversationStop, Item } from "@/lib/agent-contract"
 import type {
   AdaptedContentPart,
   AdaptedToolCallPart,

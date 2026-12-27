@@ -262,8 +262,7 @@ class H(BaseHTTPRequestHandler):
         if kind in ("RUN", "BG", "HELP") and "additional_tools" in json.dumps(inp)[:4000]:
             js = f"const r = await tools.exec_command({json.dumps(shell)}); text(r.output)"
             if kind == "HELP":
-                js = (f"const t = ALL_TOOLS.find((t) => t.name.endsWith({json.dumps(DELEGATE)})); "
-                      f"text(JSON.stringify(await tools[t.name]({json.dumps(helper)})))")
+                js = f"const r = await tools.mcp__codeg_mcp__{DELEGATE}({json.dumps(helper)}); text(JSON.stringify(r))"
             item = {"type": "custom_tool_call", "id": f"ctc_{N[0]}", "call_id": f"call_{N[0]}", "name": "exec",
                     "namespace": "functions", "input": js, "status": "completed"}
             self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "input": ""}})

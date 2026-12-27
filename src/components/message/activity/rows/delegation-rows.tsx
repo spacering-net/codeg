@@ -227,8 +227,7 @@ function DelegationStepRow({
       ? previewLine(latest?.report.text, RESULT_PREVIEW_CHARS)
       : null
   // While it works, what it is doing now stands where the result will be.
-  const doing =
-    progress?.lastStep ?? (words === "" ? t("row.thinking") : words)
+  const doing = progress?.lastStep ?? (words === "" ? t("row.thinking") : words)
   const current = working && status !== "awaiting" ? doing : null
   const summary = result ?? current ?? null
   const openSession =
