@@ -874,6 +874,17 @@ pub trait AcpDialect: Send + Sync {
         None
     }
 
+    /// The models to ask a session for that opened with `options`, none of
+    /// which is one its launch is for: the agent may not have found them yet.
+    fn models_to_ask_for(
+        &self,
+        state: &SessionState,
+        saved: &BTreeMap<String, String>,
+        options: &[SessionConfigOptionInfo],
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Why a session doesn't run on what its launch says it does, as a message
     /// for the user: `opened` is what it settled on, or why it didn't open.
     /// `Some`: no message is sent on it.

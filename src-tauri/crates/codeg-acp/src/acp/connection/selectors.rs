@@ -539,7 +539,18 @@ pub(super) async fn apply_and_emit_session_config_options(
         establish.await;
         return Ok(());
     }
-    let opened = map_session_config_options(&initial_config_options);
+    let mut initial_config_options = initial_config_options;
+    let mut opened = map_session_config_options(&initial_config_options);
+    let missing =
+        dialect.models_to_ask_for(&*state.read().await, preferred_config_values, &opened);
+    if let Some(options) = ask_for_models(cx, session.session_id(), agent_type, &missing).await {
+        // Asking set the session to one of them: which it goes on with is
+        // still to be judged by the one it opened on.
+        let mut offered = map_session_config_options(&options);
+        keep_model(&mut offered, &opened);
+        opened = offered;
+        initial_config_options = options;
+    }
     let preferences = dialect.preferences(&*state.read().await, preferred_config_values, &opened);
     let preferred_config_values = preferences.as_ref().unwrap_or(preferred_config_values);
     // What the agent picked on its own, read before the replay below rewrites
@@ -585,6 +596,74 @@ pub(super) async fn apply_and_emit_session_config_options(
     }
     emit_session_config_options_values(state, emitter, updated).await;
     Ok(())
+}
+
+/// The pauses between the rounds of [`ask_for_models`].
+const ASK_AGAIN_AFTER: [std::time::Duration; 4] = if cfg!(test) {
+    [std::time::Duration::from_millis(5); 4]
+} else {
+    [
+        std::time::Duration::from_millis(500),
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(2),
+        std::time::Duration::from_secs(4),
+    ]
+};
+
+/// Set the session to the first of `models` it takes, asking again for a
+/// while: an agent that is still starting may not have found them. The
+/// options it then has; `None` when it took none.
+async fn ask_for_models(
+    cx: &ConnectionTo<Agent>,
+    session_id: &SessionId,
+    agent_type: AgentType,
+    models: &[String],
+) -> Option<Vec<SessionConfigOption>> {
+    if models.is_empty() {
+        return None;
+    }
+    let mut pauses = ASK_AGAIN_AFTER.into_iter();
+    loop {
+        for model in models {
+            let value = SessionConfigOptionValue::value_id(model.clone());
+            let id = MODEL_OPTION_ID.to_string();
+            let set = set_session_config_option_inner(cx, session_id, agent_type, id, value).await;
+            match set {
+                Ok(options) if offers_model(&map_session_config_options(&options), model) => {
+                    return Some(options);
+                }
+                Ok(_) => {}
+                Err(error) => tracing::info!(target: "codeg_lib::acp::connection",
+                    "[ACP][{agent_type}] {model} isn't there yet: {error}"
+                ),
+            }
+        }
+        tokio::time::sleep(pauses.next()?).await;
+    }
+}
+
+/// Have the model selector of `options` report the model `of` does.
+fn keep_model(options: &mut [SessionConfigOptionInfo], of: &[SessionConfigOptionInfo]) {
+    let Some((model, ..)) = model_and_offers(of) else {
+        return;
+    };
+    for option in options {
+        match &mut option.kind {
+            SessionConfigKindInfo::Select(select) if option.id == MODEL_OPTION_ID => {
+                select.current_value = model.to_owned();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn offers_model(options: &[SessionConfigOptionInfo], model: &str) -> bool {
+    options.iter().any(|option| match &option.kind {
+        SessionConfigKindInfo::Select(select) if option.id == MODEL_OPTION_ID => {
+            select.options.iter().any(|offered| offered.value == model)
+        }
+        _ => false,
+    })
 }
 
 /// The model a session reports, how many it offers and the first of them, for

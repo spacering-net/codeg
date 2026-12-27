@@ -9,7 +9,7 @@ use crate::acp::dialect::opencode::{
     opencode_retry_event, OpenCodeMemory, OPENCODE_CHILD_UPDATE_METHOD,
 };
 use crate::acp::dialect::{dialect_for, OpenFailure, Spawn};
-use crate::acp::opencode_source::limit_env;
+use crate::acp::opencode_source::{limit_env, Limit};
 use crate::acp::provider_binding::OnlyProvider;
 
 /// The OpenCode dialect's live memory of a connection.
@@ -1990,6 +1990,18 @@ async fn establish_on_model(
     saved: Option<&str>,
     takes: TakesModel,
 ) -> (Vec<String>, Result<(), AcpError>) {
+    establish_on_models(state, reported, (offered, offered), saved, takes).await
+}
+
+/// [`establish_on_model`] of a session that offers `opened` when it opens, and
+/// `offered` once a model was set.
+async fn establish_on_models(
+    state: &Arc<RwLock<SessionState>>,
+    reported: &'static str,
+    (opened, offered): (&'static [&'static str], &'static [&'static str]),
+    saved: Option<&str>,
+    takes: impl Fn(String) -> Result<String, agent_client_protocol::Error> + Send + Sync + 'static,
+) -> (Vec<String>, Result<(), AcpError>) {
     use agent_client_protocol::schema::v1::SetSessionConfigOptionResponse;
 
     fn options(model: &str, offered: &[&str]) -> Vec<SessionConfigOption> {
@@ -2043,7 +2055,7 @@ async fn establish_on_model(
     let ended = Client
         .builder()
         .connect_with(client_end, async move |cx: ConnectionTo<Agent>| {
-            let initial = options(reported, offered);
+            let initial = options(reported, opened);
             let response =
                 NewSessionResponse::new(SessionId::new("s1")).config_options(initial.clone());
             let session = AgentSession::attach(&cx, response)?;
@@ -2118,8 +2130,52 @@ async fn a_session_on_another_provider_than_the_source_s_ends() {
     let error = ended.expect_err("nothing of the source is there");
     assert_eq!(error.code(), Some("source_not_in_effect"));
     assert!(error.to_string().starts_with("OpenCode offers no model of beta"), "{error}");
-    assert!(set.is_empty(), "{set:?}");
+    // It was asked for them, in case it was only not ready yet.
+    assert!(set.iter().all(|model| model.starts_with("beta/")), "{set:?}");
     assert!(state.read().await.config_options.is_none(), "no selectors to pick from");
+}
+
+/// A cold start answers with the models OpenCode brings itself, before it read
+/// the providers it was given.
+#[tokio::test]
+async fn a_session_that_opened_too_early_is_asked_again() {
+    const EARLY: &[&str] = &["opencode/free", "opencode/other"];
+    const THERE: &[&str] = &["beta/m1", "beta/m2"];
+    let mut env = BTreeMap::new();
+    limit_env(&mut env, OnlyProvider::BuiltIn("beta"), Some("m2"));
+    let state = launched_with(&env);
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let takes = move |model: String| {
+        let nth = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if nth < 3 {
+            return Err(agent_client_protocol::Error::invalid_params());
+        }
+        Ok(model)
+    };
+    let (set, ended) =
+        establish_on_models(&state, "beta/m2", (EARLY, THERE), Some("alpha/m1"), takes).await;
+    assert!(ended.is_ok(), "{ended:?}");
+    // The default, then the saved one by its name, over and over; once they
+    // are there the session opens on the saved one.
+    assert_eq!(set, ["beta/m2", "beta/m1", "beta/m2", "beta/m1", "beta/m1"]);
+}
+
+/// A session that is reopened has a model: asking for the source's default
+/// doesn't move it there.
+#[tokio::test]
+async fn a_session_reopened_too_early_stays_on_its_model() {
+    const EARLY: &[&str] = &["opencode/free"];
+    const THERE: &[&str] = &["beta/m1", "beta/m2", "beta/m3"];
+    let mut env = BTreeMap::new();
+    limit_env(&mut env, OnlyProvider::BuiltIn("beta"), Some("m2"));
+    for (saved, expected) in [(None, "beta/m3"), (Some("beta/m1"), "beta/m1")] {
+        let state = launched_with(&env);
+        state.write().await.opencode_limit = Limit::of(&env, true);
+        let (set, ended) =
+            establish_on_models(&state, "beta/m3", (EARLY, THERE), saved, Ok).await;
+        assert!(ended.is_ok(), "{ended:?}");
+        assert_eq!(set, ["beta/m2", expected], "{saved:?}");
+    }
 }
 
 /// A model of the source's provider is reported, but OpenCode refused the set

@@ -250,6 +250,17 @@ impl AcpDialect for OpenCode {
         Some(preferences)
     }
 
+    fn models_to_ask_for(
+        &self,
+        state: &SessionState,
+        saved: &BTreeMap<String, String>,
+        options: &[SessionConfigOptionInfo],
+    ) -> Vec<String> {
+        let saved = saved.get(MODEL_OPTION_ID).map(String::as_str);
+        let limit = state.opencode_limit.as_ref();
+        limit.map_or_else(Vec::new, |limit| limit.to_ask_for(saved, options))
+    }
+
     /// Beside the provider the session reports, the model must have been set and
     /// confirmed: the report alone doesn't say what the next turn runs on (see
     /// `selector_flag`).

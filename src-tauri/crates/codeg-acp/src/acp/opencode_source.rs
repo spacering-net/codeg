@@ -243,6 +243,36 @@ impl Limit {
             .map(str::to_string)
     }
 
+    /// The models to ask for when a session opened without one of the
+    /// provider's, the likeliest first; none when it offers some. OpenCode
+    /// may not have read its configuration yet and then lists what it brings
+    /// itself; asked for a model it doesn't know, it looks again
+    /// (`cli/src/acp/service.ts` `withReload`, 2.2.0 to 2.6.7).
+    pub(crate) fn to_ask_for(
+        &self,
+        saved: Option<&str>,
+        options: &[SessionConfigOptionInfo],
+    ) -> Vec<String> {
+        let Some(selector) = model_selector(options) else {
+            return Vec::new();
+        };
+        let prefix = self.prefix();
+        if selector.options.iter().any(|option| option.value.starts_with(&prefix)) {
+            return Vec::new();
+        }
+        let named = |value: &str| Some(value.split_once('/')?.1.to_string());
+        let mut models = Vec::new();
+        for model in [
+            self.model.clone(),
+            saved.and_then(named),
+            named(&selector.current_value),
+        ] {
+            let model = model.map(|model| format!("{prefix}{model}"));
+            models.extend(model.filter(|model| !models.contains(model)));
+        }
+        models
+    }
+
     /// `wanted` itself, or the model it names at another provider: a
     /// conversation that comes from another source goes on with the same one.
     fn same_model<'a>(&self, wanted: &str, offered: &[&'a str]) -> Option<&'a str> {
@@ -526,6 +556,21 @@ pub(crate) mod tests {
             Some("p/m4")
         );
         assert_eq!(limit("q", None, false).opens_on(None, &other), None);
+    }
+
+    #[test]
+    fn a_session_without_the_provider_is_asked_for_its_models() {
+        let limit = limit("p", Some("m2"), true);
+        let ask = |current, offered: &[&str], saved| limit.to_ask_for(saved, &options(current, offered));
+
+        // What OpenCode lists before it read its configuration.
+        assert_eq!(ask("p/m3", &["opencode/free"], None), ["p/m2", "p/m3"]);
+        assert_eq!(
+            ask("other/m2", &["opencode/free"], Some("other/org/m1")),
+            ["p/m2", "p/org/m1"]
+        );
+        assert!(ask("other/m1", &["other/m1", "p/m1"], None).is_empty());
+        assert!(limit.to_ask_for(None, &[]).is_empty());
     }
 
     #[test]
