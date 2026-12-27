@@ -3384,6 +3384,7 @@ async fn run_conversation_loop(
                             emitter,
                             AcpEvent::TurnComplete {
                                 origin: Default::default(),
+                                agents_at_work: false,
                                 session_id: sid.0.to_string(),
                                 stop_reason: "rejected".into(),
                                 agent_type: agent_type.to_string(),
@@ -4026,6 +4027,7 @@ async fn run_conversation_loop(
                                         emitter,
                                         AcpEvent::TurnComplete {
                                             origin: Default::default(),
+                                            agents_at_work: false,
                                             session_id: sid.0.to_string(),
                                             stop_reason: reason_str.into(),
                                             agent_type: agent_type.to_string(),
@@ -4350,6 +4352,7 @@ async fn run_conversation_loop(
                                 emitter,
                                 AcpEvent::TurnComplete {
                                     origin: Default::default(),
+                                    agents_at_work: false,
                                     session_id: sid.0.to_string(),
                                     stop_reason: reason_str.into(),
                                     agent_type: agent_type.to_string(),
@@ -4639,6 +4642,7 @@ async fn run_conversation_loop(
                                         agent_type,
                                         AcpEvent::TurnComplete {
                                             origin: Default::default(),
+                                            agents_at_work: false,
                                             session_id: sid.0.to_string(),
                                             stop_reason: "cancelled".into(),
                                             agent_type: agent_type.to_string(),

@@ -95,6 +95,9 @@ pub struct PetGlobalState {
     /// panel shows nothing). Populated by `DelegationStarted`, cleared by
     /// `DelegationCompleted`.
     delegation_children: HashSet<String>,
+    /// Connections whose last turn left sub-agents at work: its review cue
+    /// waits for their end (`TurnComplete::agents_at_work`).
+    agents_at_work: HashSet<String>,
 }
 
 impl PetGlobalState {
@@ -195,6 +198,7 @@ impl PetGlobalState {
                     self.erroring.remove(conn);
                     self.pending_permissions.retain(|_, cid| cid != conn);
                     self.pending_asks.retain(|_, cid| cid != conn);
+                    self.agents_at_work.remove(conn);
                 }
             },
             AcpEvent::Error { .. } => {
@@ -215,8 +219,16 @@ impl PetGlobalState {
                 // throughout.
                 self.pending_permissions.remove(request_id);
             }
-            AcpEvent::TurnComplete { .. } => {
+            AcpEvent::BackgroundWorkEnded { .. } => {
+                self.agents_at_work.remove(conn);
+            }
+            AcpEvent::TurnComplete { agents_at_work, .. } => {
                 self.prompting.remove(conn);
+                if *agents_at_work {
+                    self.agents_at_work.insert(conn.clone());
+                } else {
+                    self.agents_at_work.remove(conn);
+                }
                 // A permission request is bounded by the turn that raised it:
                 // by the time TurnComplete arrives the user has either
                 // approved (agent reached end_turn / refusal / max_tokens)
@@ -273,6 +285,21 @@ impl PetGlobalState {
         self.erroring.clear();
         self.pending_permissions.clear();
         self.pending_asks.clear();
+        self.agents_at_work.clear();
+    }
+
+    /// Whether `env` ends a conversation's work, for the review cue.
+    fn finishes(&self, env: &EventEnvelope) -> bool {
+        match &env.payload {
+            AcpEvent::ConversationStatusChanged {
+                status: ConversationStatus::PendingReview,
+                ..
+            } => !self.agents_at_work.contains(&env.connection_id),
+            AcpEvent::BackgroundWorkEnded { .. } => {
+                self.agents_at_work.contains(&env.connection_id)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -325,6 +352,7 @@ fn is_acp_event_relevant(payload: &AcpEvent) -> bool {
             | AcpEvent::PlanApprovalRequest { .. }
             | AcpEvent::PlanApprovalResolved { .. }
             | AcpEvent::TurnComplete { .. }
+            | AcpEvent::BackgroundWorkEnded { .. }
             | AcpEvent::ConversationStatusChanged { .. }
             // Tracked so a sub-agent's connection can be filtered out of
             // ambient state (it must not make the pet look "running" when the
@@ -449,11 +477,7 @@ pub fn pet_state_subscriber_task(
                             // ambient state, so a single un-acked review can't
                             // pin the pet on `review` for the rest of the
                             // session.
-                            if let AcpEvent::ConversationStatusChanged {
-                                status: ConversationStatus::PendingReview,
-                                ..
-                            } = &envelope.payload
-                            {
+                            if snapshot.finishes(envelope) {
                                 emit_oneshot(&emitter, PetState::Review);
                             }
 
@@ -671,6 +695,7 @@ mod tests {
             "c1",
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
                 session_id: "s".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: "codex".into(),
@@ -759,6 +784,7 @@ mod tests {
             "c1",
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
                 session_id: "s1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -837,6 +863,7 @@ mod tests {
             "c1",
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
                 session_id: "s1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -898,6 +925,7 @@ mod tests {
             "c1",
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
                 session_id: "s1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -1301,6 +1329,7 @@ mod tests {
         for terminal in [
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
                 session_id: "s".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: "codex".into(),
@@ -1349,6 +1378,7 @@ mod tests {
             },
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -1528,6 +1558,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subscriber_holds_the_review_cue_while_sub_agents_work() {
+        let (bus, _broadcaster, mut rx) = spawn_test_subscriber(new_pet_state_handle());
+        let _ = rx.recv().await; // initial idle
+
+        send_acp(
+            &bus,
+            1,
+            "c1",
+            AcpEvent::TurnComplete {
+                origin: Default::default(),
+                agents_at_work: true,
+                session_id: "s".into(),
+                stop_reason: "end_turn".into(),
+                agent_type: "claude_code".into(),
+            },
+        );
+        send_acp(
+            &bus,
+            2,
+            "c1",
+            AcpEvent::ConversationStatusChanged {
+                conversation_id: 7,
+                status: ConversationStatus::PendingReview,
+            },
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), read_until_oneshot(&mut rx))
+                .await
+                .is_err(),
+            "the cue comes when the sub-agents have ended"
+        );
+
+        send_acp(
+            &bus,
+            3,
+            "c1",
+            AcpEvent::BackgroundWorkEnded {
+                agent_type: "claude_code".into(),
+            },
+        );
+        let evt = read_until_oneshot(&mut rx).await;
+        assert_eq!(evt.payload.as_ref(), &serde_json::json!("review"));
+    }
+
+    #[tokio::test]
     async fn subscriber_does_not_promote_ambient_state_for_pending_review() {
         // Beyond firing the one-shot, the PendingReview event must not
         // bump ambient state above whatever the snapshot would compute.
@@ -1566,6 +1641,7 @@ mod tests {
             "c1",
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),

@@ -12,7 +12,9 @@ use codeg_protocol::agent::{
 use regex::Regex;
 use walkdir::WalkDir;
 
-use crate::acp::agent_mentions::{contains_only_internal_frames, strip_internal_frames};
+use crate::acp::agent_mentions::{
+    contains_only_internal_frames, strip_internal_frames, tells_of_ended_commands,
+};
 use crate::acp::js_text::is_js_whitespace;
 use crate::canonical::canonical_tool;
 use crate::history_events::{self, BlockCtx, ConvertHooks, ItemIdScheme, TurnCtx};
@@ -2166,14 +2168,15 @@ fn call_chunk_stride(chunks: &[String], calls: usize, text_run: Option<usize>) -
 fn unwrap_code_mode_script(
     call_id: &str,
     script: &CodeModeScript,
-    commands: Vec<CompletedCommand>,
     parsed: &CodeModeOutput,
     payload: &serde_json::Value,
     sessions: &mut HashMap<String, ShellSession>,
     poll_origins: &mut HashMap<String, String>,
 ) -> (Option<Vec<ContentBlock>>, Vec<ContentBlock>) {
     let calls = script.calls.as_deref().unwrap_or_default();
-    let ids = script_call_ids(call_id, calls, commands);
+    let ids: Vec<String> = (0..calls.len())
+        .map(|index| script_call_id(call_id, calls, index))
+        .collect();
 
     let result_block = |tool_use_id: Option<String>, text: Option<String>, note: Option<&str>| {
         let output_preview = with_note(text, note);
@@ -2583,8 +2586,12 @@ fn decode_json_string_prefix(s: &str) -> (String, Option<&str>) {
 #[derive(Debug, Clone)]
 struct CompletedCommand {
     id: String,
+    /// The turn it was started in.
+    turn_id: Option<String>,
     /// The script handed to the shell (`["/bin/zsh", "-lc", <this>]`).
     command: String,
+    /// The shell session it ran in.
+    session: Option<String>,
 }
 
 fn completed_command(payload: &serde_json::Value) -> Option<CompletedCommand> {
@@ -2594,36 +2601,105 @@ fn completed_command(payload: &serde_json::Value) -> Option<CompletedCommand> {
     }
     Some(CompletedCommand {
         id: item.get("id")?.as_str()?.to_string(),
+        turn_id: trimmed_str(payload, "turn_id").map(str::to_string),
         command: item.get("command")?.as_array()?.last()?.as_str()?.to_string(),
+        session: trimmed_str(item, "process_id").map(str::to_string),
     })
 }
 
-/// The id of each of a script's `calls`: that of the command recorded for it,
-/// else one derived from the script's own. A command still running when the
-/// script ended is recorded later and keeps the derived one.
-fn script_call_ids(
-    call_id: &str,
-    calls: &[CodeModeCall],
-    mut commands: Vec<CompletedCommand>,
-) -> Vec<String> {
-    calls
-        .iter()
-        .enumerate()
-        .map(|(index, call)| {
-            let recorded = (call.tool_name == "exec_command")
-                .then(|| {
-                    commands
-                        .iter()
-                        .position(|command| command.command == call.input_preview)
-                })
-                .flatten();
-            match recorded {
-                Some(at) => commands.remove(at).id,
-                None if calls.len() == 1 => call_id.to_string(),
-                None => format!("{call_id}#{index}"),
+/// The id of the card of the `index`-th of a script's `calls`, until its record
+/// names another ([`ScriptCommands`]).
+fn script_call_id(call_id: &str, calls: &[CodeModeCall], index: usize) -> String {
+    if calls.len() == 1 {
+        call_id.to_string()
+    } else {
+        format!("{call_id}#{index}")
+    }
+}
+
+/// The commands code-mode scripts ran, and the ids they were recorded under
+/// once they ended: while their script ran, or long after it and its turn.
+#[derive(Debug, Default)]
+struct ScriptCommands {
+    /// Those not recorded so far.
+    open: Vec<ScriptCommand>,
+    /// The id of a card ([`script_call_id`]) → the one its command was recorded
+    /// under.
+    recorded: HashMap<String, String>,
+}
+
+#[derive(Debug)]
+struct ScriptCommand {
+    card: String,
+    /// The turn it was started in, which its record names.
+    turn_id: Option<String>,
+    command: String,
+}
+
+impl ScriptCommands {
+    /// The script `call_id` makes `calls`.
+    fn called(&mut self, call_id: &str, calls: &[CodeModeCall], turn_id: Option<&str>) {
+        for (index, call) in calls.iter().enumerate() {
+            if call.tool_name == "exec_command" {
+                self.open.push(ScriptCommand {
+                    card: script_call_id(call_id, calls, index),
+                    turn_id: turn_id.map(str::to_owned),
+                    command: call.input_preview.clone(),
+                });
             }
-        })
-        .collect()
+        }
+    }
+
+    /// `ended` was recorded: it is the one whose output named its shell
+    /// session, else the only one of its turn with its text. Of two (one test
+    /// in two folders, say) nothing says which: they may run at once and end in
+    /// any order. They keep what their scripts printed; a guess could show the
+    /// output of the other.
+    fn ended(&mut self, ended: CompletedCommand, sessions: &HashMap<String, ShellSession>) {
+        let session = ended.session.as_ref().and_then(|session| sessions.get(session));
+        let at = match session.filter(|session| session.command == ended.command) {
+            Some(session) => self.open.iter().position(|open| open.card == session.card),
+            None => {
+                let may_be = |open: &ScriptCommand| {
+                    let turns = open.turn_id.as_ref().zip(ended.turn_id.as_ref());
+                    let mut known = sessions.values();
+                    open.command == ended.command
+                        && turns.is_none_or(|(open, ended)| open == ended)
+                        // One whose session is known ran in another.
+                        && (ended.session.is_none()
+                            || !known.any(|session| session.card == open.card))
+                };
+                let mut found = (0..self.open.len()).filter(|at| may_be(&self.open[*at]));
+                found.next().filter(|_| found.next().is_none())
+            }
+        };
+        if let Some(at) = at {
+            let command = self.open.remove(at);
+            self.recorded.insert(command.card, ended.id);
+        }
+    }
+
+    /// Give the cards the ids their commands were recorded under.
+    fn name_cards(&self, messages: &mut [UnifiedMessage]) {
+        if self.recorded.is_empty() {
+            return;
+        }
+        for block in messages.iter_mut().flat_map(|message| &mut message.content) {
+            if let ContentBlock::ToolUse {
+                tool_use_id: Some(id),
+                ..
+            }
+            | ContentBlock::ToolResult {
+                tool_use_id: Some(id),
+                ..
+            } = block
+            {
+                if let Some(recorded) = self.recorded.get(id.as_str()) {
+                    id.clone_from(recorded);
+                }
+            }
+        }
+    }
 }
 
 fn completed_mcp_call(payload: &serde_json::Value) -> Option<CompletedMcpCall> {
@@ -2868,6 +2944,8 @@ const SESSION_COMMAND_KEY: &str = "session_command";
 struct ShellSession {
     /// The command that started it. Titles the calls that address it.
     command: String,
+    /// `tool_use_id` of that command's card.
+    card: String,
     /// `tool_use_id` of the card holding that command's output, while more of
     /// it may still be appended there. `None` once the session got a card of
     /// its own (keystrokes, termination): output arriving after that card
@@ -3000,6 +3078,7 @@ fn register_announced_sessions(
             id,
             ShellSession {
                 command: command.to_string(),
+                card: origin.to_string(),
                 origin: Some(origin.to_string()),
             },
         );
@@ -4252,9 +4331,7 @@ impl CodexParser {
         // ids/results with the sole open script; its output can then replace the
         // wrapper even when several results were printed as one JSON chunk.
         let mut completed_mcp_by_exec: HashMap<String, Vec<CompletedMcpCall>> = HashMap::new();
-        // The same for the commands a script ran. Kept once read: a parked
-        // script is taken apart again when a `wait` collects it.
-        let mut commands_by_exec: HashMap<String, Vec<CompletedCommand>> = HashMap::new();
+        let mut script_commands = ScriptCommands::default();
         // `exec_command` call_id → the command it ran, and the background shell
         // sessions that command's output announced (`session id → command`).
         // A later `wait` / `write_stdin` carries only the session id, so this is
@@ -4874,9 +4951,14 @@ impl CodexParser {
                                     }
                                     continue;
                                 }
-                                let mcp_call = completed_mcp_call(payload);
-                                let command = completed_command(payload);
-                                if mcp_call.is_some() || command.is_some() {
+                                if let Some(command) = completed_command(payload) {
+                                    // A call of its own has its id already.
+                                    if !call_id_tool_names.contains_key(&command.id) {
+                                        script_commands.ended(command, &shell_sessions);
+                                    }
+                                    continue;
+                                }
+                                if let Some(call) = completed_mcp_call(payload) {
                                     let exec_id = if deferred_scripts.is_empty()
                                         && pending_exec_scripts.len() == 1
                                     {
@@ -4900,17 +4982,7 @@ impl CodexParser {
                                     } else {
                                         continue;
                                     };
-                                    if let Some(command) = command {
-                                        commands_by_exec
-                                            .entry(exec_id)
-                                            .or_default()
-                                            .push(command);
-                                    } else if let Some(call) = mcp_call {
-                                        completed_mcp_by_exec
-                                            .entry(exec_id)
-                                            .or_default()
-                                            .push(call);
-                                    }
+                                    completed_mcp_by_exec.entry(exec_id).or_default().push(call);
                                     continue;
                                 }
                                 // Plan mode's finished plan document. This is the
@@ -5401,6 +5473,11 @@ impl CodexParser {
                                             .unwrap_or("");
                                         let script = parse_code_mode_script(source);
                                         if let Some(ref id) = tool_use_id {
+                                            script_commands.called(
+                                                id,
+                                                script.calls.as_deref().unwrap_or_default(),
+                                                current_turn_id.as_deref(),
+                                            );
                                             pending_exec_scripts.insert(
                                                 id.clone(),
                                                 (messages.len(), script.clone()),
@@ -5558,10 +5635,6 @@ impl CodexParser {
                                             .collect(),
                                         note: collected.note,
                                     };
-                                    let commands = commands_by_exec
-                                        .get(&deferred.call_id)
-                                        .cloned()
-                                        .unwrap_or_default();
                                     let semantic = (parsed.status == ScriptStatus::Completed)
                                         .then(|| {
                                             completed_mcp_by_exec.remove(&deferred.call_id)
@@ -5576,7 +5649,6 @@ impl CodexParser {
                                             unwrap_code_mode_script(
                                                 &deferred.call_id,
                                                 &deferred.script,
-                                                commands,
                                                 &parsed,
                                                 payload,
                                                 &mut shell_sessions,
@@ -5603,10 +5675,6 @@ impl CodexParser {
                                 } else if let Some((message_index, script)) = pending_script {
                                     let call_id = tool_use_id.unwrap_or_default();
                                     let parsed = split_code_mode_output(payload.get("output"));
-                                    let commands = commands_by_exec
-                                        .get(&call_id)
-                                        .cloned()
-                                        .unwrap_or_default();
                                     let semantic = (parsed.status == ScriptStatus::Completed)
                                         .then(|| completed_mcp_by_exec.remove(&call_id))
                                         .flatten();
@@ -5619,7 +5687,6 @@ impl CodexParser {
                                             unwrap_code_mode_script(
                                                 &call_id,
                                                 &script,
-                                                commands,
                                                 &parsed,
                                                 payload,
                                                 &mut shell_sessions,
@@ -6551,6 +6618,8 @@ impl CodexParser {
             task_start_markers
         };
         fold_shell_session_polls(&mut messages, &poll_origins);
+        // After the polls, which find a command's card by the id it had.
+        script_commands.name_cards(&mut messages);
         // Drops the messages that were only a heartbeat block, so it runs
         // ahead of the merge below; after the promotion and dedupe passes,
         // which compare the raw text of a record's twins.
@@ -6995,10 +7064,12 @@ struct CodexItemRefs {
     /// The record being read is a prompt that opened a turn: what the
     /// prompt pushes belongs to it, anything else to the turn before.
     prompt_record: Option<ItemOrigin>,
-    /// The turns another agent started (`turn_attribution` names an
-    /// initiating agent, an `inter_agent_communication_metadata` triggered
-    /// the turn, or another agent's message is the turn's input), with the
-    /// record that first said so.
+    /// The turns nobody prompted: another agent started them
+    /// (`turn_attribution` names an initiating agent, an
+    /// `inter_agent_communication_metadata` triggered the turn, or another
+    /// agent's message is the turn's input), or Codeg did, telling of a
+    /// command that ended in the background. With the record that first said
+    /// so.
     agent_turns: HashMap<String, AgentTurnStart>,
     /// Message id → the record it was pushed for.
     origins: HashMap<String, ItemOrigin>,
@@ -7120,6 +7191,9 @@ impl CodexItemRefs {
                     .unwrap_or("")
                     .trim()
                     .to_string();
+                if tells_of_ended_commands(&text) {
+                    self.note_agent_turn(self.turn_label(), line, record);
+                }
                 self.user_texts.insert(line, text.clone());
                 self.counted.push(CountedMessage {
                     turn: self.turn_label(),
@@ -7333,6 +7407,9 @@ impl CodexItemRefs {
         } else {
             String::new()
         };
+        if tells_of_ended_commands(&text) {
+            self.note_agent_turn(turn.clone(), line, record);
+        }
         self.counted.push(CountedMessage {
             turn,
             line,
@@ -7452,7 +7529,7 @@ const AGENT_TURN_MARKER: &str = "codex-agent-turn-";
 
 /// The messages `read_events` converts, and the Codex turn of each: the
 /// rollout's, in its order, except that
-/// - a turn another agent started, which shows no prompt, opens on an empty
+/// - a turn nobody prompted (`CodexItemRefs::agent_turns`) opens on an empty
 ///   user message ([`AGENT_TURN_MARKER`]) before its first message — or, when
 ///   it shows nothing, before the first message read after it — so it is a
 ///   turn of its own (`ConvertHooks::agent_turn`); and
@@ -17497,6 +17574,50 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 
+    /// A script that runs one command in two folders at once: the records don't
+    /// say which is which, so each call keeps what the script printed of it.
+    #[test]
+    fn code_mode_commands_alike_keep_what_the_script_printed() {
+        let command = |id: &str| {
+            rollout_line(
+                "2026-07-20T08:40:01Z",
+                "event_msg",
+                serde_json::json!({"type": "item_completed", "turn_id": "t1", "item": {
+                    "type": "CommandExecution",
+                    "id": id,
+                    "command": ["/bin/zsh", "-lc", "git status"],
+                    "status": "completed",
+                    "aggregated_output": id,
+                    "exit_code": 0,
+                }}),
+            )
+        };
+        let mut lines = code_mode_rollout(
+            "const a = await tools.exec_command({cmd: \"git status\", workdir: \"/a\"});\ntext(a.output);\nconst b = await tools.exec_command({cmd: \"git status\", workdir: \"/b\"});\ntext(b.output);\n",
+            serde_json::json!([
+                {"type": "input_text", "text": "Script completed\nWall time 0.5 seconds\nOutput:\n"},
+                {"type": "input_text", "text": "one"},
+                {"type": "input_text", "text": "two"},
+            ]),
+        );
+        lines.splice(2..2, [command("exec-b"), command("exec-a")]);
+        let path = write_temp_rollout("code-mode-alike", &lines);
+        let detail = CodexParser::new()
+            .parse_conversation_detail(&path, "code-mode-alike")
+            .expect("parse ok");
+        let _ = fs::remove_file(path);
+
+        let results: Vec<_> = tool_results(&detail)
+            .into_iter()
+            .map(|(id, output, _)| (id, output.unwrap_or_default()))
+            .collect();
+        assert_eq!(
+            results,
+            [("call_1#0", "one"), ("call_1#1", "two")]
+                .map(|(id, output)| (id.to_string(), output.to_string()))
+        );
+    }
+
     /// The commands of a script are recorded beside it under the ids their
     /// live cards and approvals have, in the order they ended.
     #[test]
@@ -24195,6 +24316,244 @@ mod events_tests {
                 (TurnId::new("turn-1"), StopReason::EndTurn, None::<String>),
                 (TurnId::new("turn-2"), StopReason::Cancelled, None::<String>),
             ]
+        );
+    }
+
+    /// Codeg told Codex that a background command had ended: nobody wrote
+    /// that, so the turn it opens is the agent's and shows no message.
+    #[test]
+    fn the_turn_an_ended_command_opens_is_the_agents() {
+        // Each message twice, as Codex 0.180.0 records it.
+        let message = |second: u32, turn: &str, role: &str, text: &str| {
+            let (kind, item, part) = if role == "user" {
+                ("input_text", "UserMessage", "text")
+            } else {
+                ("output_text", "AgentMessage", "Text")
+            };
+            [
+                response(
+                    second,
+                    json!({
+                        "type": "message",
+                        "role": role,
+                        "content": [{"type": kind, "text": text}],
+                    }),
+                ),
+                event(
+                    second,
+                    json!({
+                        "type": "item_completed",
+                        "thread_id": FIXTURE,
+                        "turn_id": turn,
+                        "item": {
+                            "type": item,
+                            "id": format!("{role}-{second}"),
+                            "content": [{"type": part, "text": text}],
+                        },
+                    }),
+                ),
+            ]
+        };
+        let told = crate::acp::agent_mentions::render_ended_commands_frame(&[
+            crate::acp::agent_mentions::EndedCommand {
+                command: "pnpm test".to_owned(),
+                exit_code: Some(0),
+                output: "42 passed".to_owned(),
+            },
+        ])
+        .expect("a frame");
+        let task = |second: u32, kind: &str, turn: &str| {
+            [event(second, json!({"type": kind, "turn_id": turn}))]
+        };
+        let records: Vec<Value> = [
+            &[header()][..],
+            &task(1, "task_started", "turn-1"),
+            &message(2, "turn-1", "user", "run the tests"),
+            &message(3, "turn-1", "assistant", "They run."),
+            &task(4, "task_complete", "turn-1"),
+            &task(5, "task_started", "turn-2"),
+            &message(6, "turn-2", "user", &told),
+            &message(7, "turn-2", "assistant", "They passed."),
+            &task(8, "task_complete", "turn-2"),
+        ]
+        .concat();
+        let (_temp, parser) = fixture(&records);
+        let events = read(&parser, FIXTURE);
+        assert_eq!(
+            starts(&events),
+            [
+                (TurnId::new("turn-1"), TurnOrigin::Prompt),
+                (TurnId::new("turn-2"), TurnOrigin::Agent),
+            ]
+        );
+        let written = items(&events)
+            .into_iter()
+            .filter(|item| matches!(item.body, ItemBody::UserMessage { .. }))
+            .count();
+        assert_eq!(written, 1);
+        let said = reply(&events, "They passed.");
+        assert_eq!(said.turn_id, Some(TurnId::new("turn-2")));
+        // The live turn counts the note as its first message, too.
+        let id = history_id(SEGMENT, FIXTURE, "turn-2", HistoryRef::Message { ordinal: 1 });
+        assert_eq!(said.id, id);
+    }
+
+    /// A script that ran `command` and printed `printed` of it.
+    fn command_script(second: u32, call: &str, command: &str, printed: &str) -> [Value; 2] {
+        let input = format!(
+            "const r = await tools.exec_command({{cmd: \"{command}\"}});\ntext(r.output);\n"
+        );
+        [
+            response(
+                second,
+                json!({"type": "custom_tool_call", "name": "exec",
+                       "call_id": call, "input": input}),
+            ),
+            response(
+                second,
+                json!({
+                    "type": "custom_tool_call_output",
+                    "call_id": call,
+                    "output": [
+                        {"type": "input_text",
+                         "text": "Script completed\nWall time 0.5 seconds\nOutput:\n"},
+                        {"type": "input_text", "text": printed},
+                    ],
+                }),
+            ),
+        ]
+    }
+
+    /// The record of a script's command that ran in the shell session
+    /// `session`.
+    fn command_ended(second: u32, id: &str, session: &str, command: &str, output: &str) -> Value {
+        event(
+            second,
+            json!({
+                "type": "item_completed",
+                "thread_id": FIXTURE,
+                "turn_id": "turn-1",
+                "item": {
+                    "type": "CommandExecution",
+                    "id": id,
+                    "process_id": session,
+                    "command": ["/bin/zsh", "-lc", command],
+                    "status": "completed",
+                    "aggregated_output": output,
+                    "exit_code": 0,
+                },
+            }),
+        )
+    }
+
+    /// The native id and the output of each call of `events`, all of `turn-1`.
+    fn calls_of_turn_1(events: &[AgentEvent], ids: &[&str]) -> Vec<(String, Option<String>)> {
+        let calls = items(events).into_iter().filter_map(|item| match &item.body {
+            ItemBody::ToolCall(call) => {
+                let native = ids.iter().find(|native_id| {
+                    let native = HistoryRef::Other { native_id };
+                    item.id == history_id(SEGMENT, FIXTURE, "turn-1", native)
+                });
+                Some((native.copied().unwrap_or("unknown").to_owned(), call.output.clone()))
+            }
+            _ => None,
+        });
+        calls.collect()
+    }
+
+    /// Two late commands with the same text get their own output: by the
+    /// session a card names, else not at all.
+    #[test]
+    fn late_commands_alike_are_not_mixed_up() {
+        let running = |session: u32| {
+            format!("{{\"chunk_id\":\"a7{session}\",\"session_id\":{session},\"output\":\"\"}}")
+        };
+        let ids = ["call_1", "call_2", "exec-1", "exec-2"];
+        let read_calls = |first: &str, second: &str| {
+            let mut records = opening().to_vec();
+            records.extend(command_script(2, "call_1", "pnpm test", first));
+            records.extend(command_script(3, "call_2", "pnpm test", second));
+            records.push(event(4, json!({"type": "task_complete", "turn_id": "turn-1"})));
+            // The second one ends first.
+            records.push(command_ended(7, "exec-2", "72", "pnpm test", "two\n"));
+            records.push(command_ended(9, "exec-1", "71", "pnpm test", "one\n"));
+            let (_temp, parser) = fixture(&records);
+            calls_of_turn_1(&read(&parser, FIXTURE), &ids)
+        };
+        let call = |id: &str, output: &str| (id.to_owned(), Some(output.to_owned()));
+
+        assert_eq!(
+            read_calls(&running(71), &running(72)),
+            [call("exec-1", "one\n"), call("exec-2", "two\n")]
+        );
+        // What the first card names leaves one for the other.
+        assert_eq!(
+            read_calls(&running(71), "started"),
+            [call("exec-1", "one\n"), call("exec-2", "two\n")]
+        );
+        let unnamed = [call("call_1", "started 1"), call("call_2", "started 2")];
+        assert_eq!(read_calls("started 1", "started 2"), unnamed);
+
+        // The first one ends while the second one's script still runs.
+        let mut records = opening().to_vec();
+        records.extend(command_script(2, "call_1", "pnpm test", "started 1"));
+        let [called, printed] = command_script(3, "call_2", "pnpm test", "started 2");
+        records.push(called);
+        records.push(command_ended(4, "exec-1", "71", "pnpm test", "one\n"));
+        records.push(printed);
+        records.push(command_ended(5, "exec-2", "72", "pnpm test", "two\n"));
+        let (_temp, parser) = fixture(&records);
+        assert_eq!(calls_of_turn_1(&read(&parser, FIXTURE), &ids), unnamed);
+    }
+
+    /// One that was never recorded (its turn was stopped, say) isn't in the way
+    /// of the same command in a later turn.
+    #[test]
+    fn a_recorded_command_is_one_of_its_own_turn() {
+        let mut records = opening().to_vec();
+        records.extend(command_script(2, "call_1", "pnpm test", "started 1"));
+        records.push(turn_started("turn-2"));
+        records.push(event(3, json!({"type": "user_message", "message": "again"})));
+        records.extend(command_script(4, "call_2", "pnpm test", "started 2"));
+        let mut ended = command_ended(5, "exec-2", "72", "pnpm test", "two\n");
+        ended["payload"]["turn_id"] = json!("turn-2");
+        records.push(ended);
+        let (_temp, parser) = fixture(&records);
+        let events = read(&parser, FIXTURE);
+        let outputs: Vec<_> = items(&events)
+            .into_iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::ToolCall(call) => call.output.as_deref(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outputs, ["started 1", "two\n"]);
+    }
+
+    /// A command that outlived its script and its turn is recorded once it has
+    /// ended: its call is the one shown live, with all it printed.
+    #[test]
+    fn a_command_that_outlived_its_turn_is_the_live_call() {
+        let script = |second, call, command| command_script(second, call, command, "");
+        let ended = |second, id, command, output| command_ended(second, id, "7", command, output);
+        let mut records = opening().to_vec();
+        // `first` ends while another script runs, `last` after the turn.
+        records.extend(script(2, "call_1", "first"));
+        records.extend(script(3, "call_2", "last"));
+        let [call, output] = script(4, "call_3", "between");
+        records.push(call);
+        records.push(ended(4, "exec-1", "first", "one\n"));
+        records.push(ended(4, "exec-3", "between", "three\n"));
+        records.push(output);
+        records.push(event(5, json!({"type": "task_complete", "turn_id": "turn-1"})));
+        records.push(ended(9, "exec-2", "last", "two\n"));
+
+        let (_temp, parser) = fixture(&records);
+        let events = read(&parser, FIXTURE);
+        let call = |id: &str, output: &str| (id.to_owned(), Some(output.to_owned()));
+        assert_eq!(
+            calls_of_turn_1(&events, &["exec-1", "exec-2", "exec-3"]),
+            [call("exec-1", "one\n"), call("exec-2", "two\n"), call("exec-3", "three\n")]
         );
     }
 

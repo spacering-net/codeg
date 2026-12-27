@@ -3097,7 +3097,7 @@ export const ConversationTabView = memo(function ConversationTabView({
             insightsInSidebar
             liveRuns={liveRuns}
             stopped={stopped}
-            onContinueCutOff={continueCutOff}
+            continueCutOff={continueCutOff}
             onReload={
               canShowDetailErrorActions ? handleReloadDetail : undefined
             }

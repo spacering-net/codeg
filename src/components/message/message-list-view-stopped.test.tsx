@@ -14,6 +14,7 @@ import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
+import type { ContinueCutOff } from "@/components/chat/cut-off-turn"
 import type { Item, TurnSummary } from "@/lib/agent-contract"
 import type { ConnectionStatus } from "@/lib/types"
 import {
@@ -147,7 +148,7 @@ function view({
 }: {
   connStatus?: ConnectionStatus
   stopped?: boolean
-  onContinueCutOff?: () => void
+  continueCutOff?: ContinueCutOff
 } = {}) {
   return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
@@ -163,6 +164,10 @@ function view({
   )
 }
 
+const offer = (onContinue = vi.fn()): ContinueCutOff => ({
+  text: "Codeg closed before this turn was finished.",
+  onContinue,
+})
 const activity = () => screen.queryByTestId("live-turn")
 const line = () => screen.queryByTestId("cut-off-turn")
 
@@ -185,7 +190,7 @@ describe("MessageListView: a turn stopped by what it runs on", () => {
 
   it("is gone on with from its card only", () => {
     seed(CUT_OFF)
-    render(view({ stopped: true, onContinueCutOff: vi.fn() }))
+    render(view({ stopped: true, continueCutOff: offer() }))
     expect(line()).toBeNull()
   })
 })
@@ -194,7 +199,7 @@ describe("MessageListView: a turn that Codeg's closing cut off", () => {
   it("offers to go on under the last turn", async () => {
     const onContinue = vi.fn()
     seed(CUT_OFF)
-    render(view({ onContinueCutOff: onContinue }))
+    render(view({ continueCutOff: offer(onContinue) }))
     // Each thread item in its own box (the mock above): the last one.
     const box = line()?.parentElement
     expect(box?.previousElementSibling).not.toBeNull()
@@ -205,7 +210,7 @@ describe("MessageListView: a turn that Codeg's closing cut off", () => {
 
   it("takes the offer away while a message is on its way", () => {
     seed(CUT_OFF)
-    render(view({ onContinueCutOff: vi.fn() }))
+    render(view({ continueCutOff: offer() }))
     const { actions } = useConversationRuntimeStore.getState()
     act(() =>
       actions.appendOptimisticTurn(

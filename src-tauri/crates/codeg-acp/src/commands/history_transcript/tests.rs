@@ -335,6 +335,7 @@ fn child(
         turn_ended_at: None,
         read_through_at: None,
         cut_off_at: None,
+        background_work: Vec::new(),
         parent_id: Some(1),
         parent_tool_use_id: parent_tool_use_id.map(str::to_owned),
         delegation_call_id: Some(task_id.to_owned()),

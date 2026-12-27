@@ -9,7 +9,8 @@
 //!
 //! A conversation whose source stopped working (`sources::stops`) counts as a
 //! session too, with or without a connection: it waits on the owner while it
-//! asks what to do, and runs while it waits for the source or goes on.
+//! asks what to do, and runs while it waits for the source or goes on. One
+//! whose last turn left sub-agents at work runs until they have ended.
 
 use std::collections::HashMap;
 
@@ -287,6 +288,8 @@ pub fn build_inbox(
         } else if glance.running {
             let draft = draft_for(&mut drafts, row, InboxBucket::Running);
             draft.item.running_since = glance.turn_started_at;
+        } else if row.waits_for_background_work() {
+            draft_for(&mut drafts, row, InboxBucket::Running);
         } else if let Some(err) = &glance.last_error {
             // Idle: the database decides whether it is listed; the connection
             // only knows why the turn failed. (While a turn runs or waits,
@@ -307,6 +310,9 @@ pub fn build_inbox(
             _ => &mut unlisted.done,
         };
         *total = total.saturating_sub(1);
+        if row.waits_for_background_work() {
+            continue; // runs, as its session says above
+        }
         let draft = draft_for(&mut drafts, &row, bucket);
         draft.item.unread = true;
         if draft.item.last_error.is_none() {
@@ -349,6 +355,7 @@ mod tests {
             turn_ended_at: None,
             read_through_at: None,
             cut_off_at: None,
+            background_work: Vec::new(),
             parent_id: parent,
             parent_tool_use_id: None,
             delegation_call_id: None,
@@ -538,6 +545,30 @@ mod tests {
                 badge: 2,
             }
         );
+    }
+
+    /// One whose turn left a sub-agent at work isn't done yet; one that left
+    /// a command running is.
+    #[test]
+    fn what_waits_for_a_sub_agent_still_runs() {
+        use crate::models::BackgroundWork;
+        use codeg_protocol::agent::BackgroundTaskKind;
+        let left = |id, kind| DbConversationSummary {
+            background_work: vec![BackgroundWork::new(kind, "left behind")],
+            ..finished(id, "pending_review", 100)
+        };
+        let agent = left(1, BackgroundTaskKind::Agent);
+        let command = left(2, BackgroundTaskKind::Shell);
+        let summary = inbox(
+            &[glance(1), glance(2)],
+            &rows(vec![agent.clone(), command.clone()]),
+            vec![agent, command],
+        );
+        assert_eq!(
+            ids(&summary),
+            vec![(1, InboxBucket::Running), (2, InboxBucket::Done)]
+        );
+        assert_eq!(summary.counts.done, 1);
     }
 
     #[test]

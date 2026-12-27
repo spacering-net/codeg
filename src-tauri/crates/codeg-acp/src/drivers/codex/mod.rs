@@ -57,7 +57,8 @@
 //! Codex says nothing about it until it ends, so its running commands are
 //! listed when a turn leaves one, when a thread is reopened (the server may
 //! still run some), and every [`LOOK_UP_AGAIN`] while one runs. A sub-agent's
-//! are not shown.
+//! are not shown. Once one ends by itself, the agent is told and goes on
+//! (`ended`).
 //!
 //! **A turn whose end went missing.** The thread goes idle as a turn ends. One
 //! still open [`turn::IDLE_GRACE`] later may have ended in a frame Codeg
@@ -93,6 +94,7 @@
 
 pub mod auth;
 pub mod commands;
+mod ended;
 pub mod goal;
 mod history;
 pub mod items;
@@ -118,6 +120,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
+use codeg_history::acp::agent_mentions::EndedCommand;
 use codeg_protocol::agent::{
     AgentEvent, CancelCause, ConfigOption, ContextUsage, DispatchOutcome, Failure, FailureClass,
     GoalAction, InitialOptionOutcome, InitialOptionResult, Item, ItemId, ItemStatus, NoticeSeverity,
@@ -133,6 +136,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use self::auth::InEffect;
+use self::ended::EndedCommands;
 use self::goal::GoalCards;
 use self::items::{ChildRun, ItemCx, Items, StoppedCommands, Terminal};
 use self::limits::LimitCx;
@@ -350,6 +354,7 @@ struct State {
     look_up: bool,
     /// How often that was begun: the newest goes on asking.
     look_ups: u64,
+    ended: EndedCommands,
     suggestions: Suggestions,
     /// The session ended by itself: reported once what is in `out` was
     /// delivered ([`Inner::on_event`]).
@@ -397,6 +402,7 @@ impl State {
         self.plan = None;
         self.history.clear();
         self.unused = false;
+        self.ended.clear();
         self.out.clear();
         self.went_on();
         self.root = Some(thread.id.clone());
@@ -547,6 +553,7 @@ impl State {
                 ..SessionPatch::default()
             });
         }
+        self.turns.keep_end(native, stop, failure.clone());
         if let Some(turn) = ended {
             // The broker withdraws the turn's turn-scoped requests itself.
             self.requests.retain(|_, open| {
@@ -742,6 +749,7 @@ impl State {
         self.finish_open_turns(StopReason::Error, Some(failure));
         let ended = self.items.end_background();
         self.emit_all(ended);
+        self.ended.clear();
         self.look_up = false;
     }
 
@@ -855,6 +863,7 @@ impl CodexDriver {
             listing: HashSet::new(),
             look_up: false,
             look_ups: 0,
+            ended: EndedCommands::default(),
             suggestions: Suggestions::default(),
             exit: None,
             out: Vec::new(),
@@ -1230,13 +1239,15 @@ impl Inner {
         }
     }
 
-    /// [`Self::flush`], and ask Codex about what a turn left running.
+    /// [`Self::flush`], and ask Codex about what a turn left running, or tell
+    /// it what of that has ended.
     fn flush_end(self: &Arc<Self>) {
         self.flush();
         let look_up = std::mem::take(&mut self.state().look_up);
         if look_up {
             self.spawn_look_up(false);
         }
+        self.tell_ended();
         self.ask_next_prompt();
     }
 
@@ -1731,8 +1742,16 @@ impl Inner {
                 state.emit_all(events);
             }
             if let Some(command) = ended {
-                let ended = state.items.command_ended(thread, native, command);
-                state.emit_all(ended);
+                if let Some(end) = state.items.command_ended(thread, native, command) {
+                    state.emit(end.closed);
+                    if let Some(line) = end.by_itself {
+                        state.ended.push(EndedCommand {
+                            command: line,
+                            exit_code: command.exit_code,
+                            output: command.aggregated_output.clone().unwrap_or_default(),
+                        });
+                    }
+                }
             }
 
             if state.is_root(thread) {
@@ -2512,7 +2531,7 @@ impl Inner {
         });
     }
 
-    async fn look_up(&self, adopt: bool) {
+    async fn look_up(self: &Arc<Self>, adopt: bool) {
         let (thread, asked) = {
             let state = self.state();
             let Some(thread) = state.root.clone() else {
@@ -2527,12 +2546,21 @@ impl Inner {
             if state.closing || !state.is_root(&thread) {
                 return;
             }
-            let events = state
+            let listed = state
                 .items
                 .terminals_listed(&thread, &asked, &listed, complete, adopt);
-            state.emit_all(events);
+            state.emit_all(listed.events);
+            for command in listed.ended {
+                // How it ended, nobody said.
+                state.ended.push(EndedCommand {
+                    command,
+                    exit_code: None,
+                    output: String::new(),
+                });
+            }
         }
         self.flush();
+        self.tell_ended();
     }
 
     async fn terminate_processes(&self, thread: &str, processes: Vec<String>) {
@@ -2646,6 +2674,7 @@ impl Inner {
         let mut guard = self.state();
         let state = &mut *guard;
         state.suggestions.wanted = open.suggest_prompts;
+        state.ended.wanted = open.one_shot.is_none();
         state.items = Items::new(open.segment.clone());
         state.items.set_cwd(open.cwd.to_string_lossy());
         let initial = open
@@ -2817,6 +2846,9 @@ impl Inner {
         let cancel = {
             let mut state = self.state();
             state.turns.bind_response(op_id, native);
+            if let Some(end) = state.turns.take_end(native) {
+                state.out.push(Out::Ended(end));
+            }
             state.items.turn_started(thread, native);
             // A frame may have named it first, and interrupted it then.
             state.turns.take_cancel()

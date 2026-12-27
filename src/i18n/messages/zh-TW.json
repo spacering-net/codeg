@@ -2225,7 +2225,8 @@
         "loading": "正在讀取接入方式…",
         "loadFailed": "無法讀取接入方式：{message}",
         "saveFailed": "無法儲存此資料夾的接入方式：{message}"
-      }
+      },
+      "statusBackgroundBadge": "等待背景任務"
     },
     "conversation": {
       "reloadFailed": "會話重新載入失敗：{message}",
@@ -4324,7 +4325,10 @@
       "cutOffTurn": {
         "text": "Codeg 關閉時這一輪還沒結束。",
         "continue": "繼續",
-        "message": "Codeg 重新啟動了，上一輪被中斷。重複任何操作前，先檢查哪些已經生效，然後完成剩下的。如果當時在等回答或授權，請重新問。"
+        "message": "Codeg 重新啟動了，上一輪被中斷。重複任何操作前，先檢查哪些已經生效，然後完成剩下的。如果當時在等回答或授權，請重新問。",
+        "textTasks": "Codeg 關閉時還有 {count} 個背景任務沒跑完。",
+        "messageTasks": "Codeg 重新啟動了，你留在背景的這些任務也跟著結束了：\n{tasks}\n\n先檢查它們已經做了什麼，把還需要的重新啟動，然後接著做等它們結果的事。",
+        "lostTasks": "一起結束的還有這些背景任務：\n{tasks}"
       }
     },
     "diffPreview": {
@@ -15011,7 +15015,8 @@
         "source": "待選擇"
       },
       "cancelled": "已取消",
-      "waiting": "自動繼續"
+      "waiting": "自動繼續",
+      "background": "等待背景任務"
     },
     "filter": {
       "title": "篩選",

@@ -1362,7 +1362,7 @@ export function CanvasConversationSurface({
               checksOpenInDrawer={checksOpenInDrawer}
               liveRuns={liveRuns}
               stopped={stopped}
-              onContinueCutOff={continueCutOff}
+              continueCutOff={continueCutOff}
             />
           </OwnConnectionProvider>
         </ConversationShell>

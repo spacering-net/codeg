@@ -1,4 +1,8 @@
-import type { AgentInstanceId, Billing } from "@/lib/agent-contract"
+import type {
+  AgentInstanceId,
+  BackgroundTaskKind,
+  Billing,
+} from "@/lib/agent-contract"
 import type { InstanceId, Origin } from "@/lib/extensions/types.gen"
 
 /** The built-in agents codeg ships hand-written support for. */
@@ -601,6 +605,12 @@ export interface OpenedTab {
   is_pinned: boolean
 }
 
+/** Something the agent left running when its turn ended. */
+export interface BackgroundWork {
+  kind: BackgroundTaskKind
+  name: string
+}
+
 export interface DbConversationSummary {
   id: number
   folder_id: number
@@ -636,6 +646,10 @@ export interface DbConversationSummary {
   /** Codeg closed in the middle of the conversation's last turn (ISO string):
    *  offer to continue it. The next message clears it. */
   cut_off_at?: string | null
+  /** What still runs behind the conversation, or what was lost with it when
+   *  `cut_off_at` is set; absent when nothing. See `waitsForBackgroundWork`
+   *  (`@/lib/background-work`). */
+  background_work?: BackgroundWork[]
   parent_id?: number | null
   parent_tool_use_id?: string | null
   delegation_call_id?: string | null
@@ -6042,6 +6056,15 @@ export type AcpEvent =
       session_id: string
       stop_reason: string
       origin?: "agent_initiated" | "agent_initiated_superseded"
+      /** Sub-agents or a workflow it started still run: the work isn't
+       *  finished yet, and the user isn't told so. */
+      agents_at_work?: boolean
+    }
+  | {
+      /** The sub-agents and workflows the last turn left at work have ended,
+       *  and the agent did not go on by itself: finished now. */
+      type: "background_work_ended"
+      agent_type: string
     }
   | {
       // Synthetic notification-only event: the chat channels' "user message"

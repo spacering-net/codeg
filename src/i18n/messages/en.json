@@ -2225,7 +2225,8 @@
         "loading": "Loading connections…",
         "loadFailed": "Couldn't read the connections: {message}",
         "saveFailed": "Couldn't save the folder's connections: {message}"
-      }
+      },
+      "statusBackgroundBadge": "Waiting for background tasks"
     },
     "conversation": {
       "reloadFailed": "Failed to reload conversation: {message}",
@@ -4324,7 +4325,10 @@
       "cutOffTurn": {
         "text": "Codeg closed before this turn was finished.",
         "continue": "Continue",
-        "message": "Codeg was restarted and the last turn was cut off. Before repeating anything, check what has already taken effect, then finish the rest. If you were waiting for an answer or an approval, ask again."
+        "message": "Codeg was restarted and the last turn was cut off. Before repeating anything, check what has already taken effect, then finish the rest. If you were waiting for an answer or an approval, ask again.",
+        "textTasks": "{count, plural, one {A background task was} other {# background tasks were}} still running when Codeg closed.",
+        "messageTasks": "Codeg was restarted, and these background tasks you had left running ended with it:\n{tasks}\n\nCheck what they have already done, start again what is still needed, then go on with what waited for them.",
+        "lostTasks": "These background tasks ended with it as well:\n{tasks}"
       }
     },
     "diffPreview": {
@@ -15011,7 +15015,8 @@
         "source": "Choose"
       },
       "cancelled": "Cancelled",
-      "waiting": "Goes on by itself"
+      "waiting": "Goes on by itself",
+      "background": "Background tasks"
     },
     "filter": {
       "title": "Filter",

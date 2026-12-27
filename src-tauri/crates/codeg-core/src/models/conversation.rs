@@ -1,6 +1,7 @@
 pub use codeg_history::models::conversation::*;
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::BackgroundTaskKind;
 use serde::{Deserialize, Serialize};
 
 use super::agent::AgentType;
@@ -48,6 +49,68 @@ impl ConversationSelection {
     }
 }
 
+/// One thing that runs behind a conversation once its turn has ended, stored
+/// in a JSON list on `conversation.background_work`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundWork {
+    pub kind: BackgroundTaskKind,
+    /// What it was asked to do or runs, on one line.
+    pub name: String,
+}
+
+impl BackgroundWork {
+    /// How much of it a conversation names.
+    const MAX: usize = 10;
+    const MAX_NAME_CHARS: usize = 160;
+
+    pub fn new(kind: BackgroundTaskKind, name: &str) -> Self {
+        let line = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        Self {
+            kind,
+            name: line.chars().take(Self::MAX_NAME_CHARS).collect(),
+        }
+    }
+
+    /// Whether the conversation isn't done before this ends: the agent goes on
+    /// with a sub-agent's or a workflow's result. A command or a monitor may
+    /// run for good (a dev server), so nothing waits for one.
+    pub fn is_awaited(&self) -> bool {
+        matches!(
+            self.kind,
+            BackgroundTaskKind::Agent | BackgroundTaskKind::Workflow
+        )
+    }
+
+    /// What a conversation keeps of `all`: what is awaited first.
+    pub fn listed(mut all: Vec<Self>) -> Vec<Self> {
+        all.sort_by_key(|work| !work.is_awaited());
+        all.truncate(Self::MAX);
+        all
+    }
+
+    /// Read the stored column. What can't be read is as good as nothing.
+    pub fn parse(raw: Option<&str>) -> Vec<Self> {
+        raw.and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default()
+    }
+
+    /// The column for `list`; `None` when nothing runs.
+    pub fn to_json(list: &[Self]) -> Option<String> {
+        if list.is_empty() {
+            return None;
+        }
+        serde_json::to_string(list).ok()
+    }
+}
+
+/// A conversation a quit or a crash cut off: `conversation.cut_off_at`, with
+/// what ran behind it and is lost.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CutOff {
+    pub at: DateTime<Utc>,
+    pub lost: Vec<BackgroundWork>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DbConversationSummary {
     pub id: i32,
@@ -93,6 +156,10 @@ pub struct DbConversationSummary {
     /// the latest turn, so the conversation offers to continue. Always
     /// serialized.
     pub cut_off_at: Option<DateTime<Utc>>,
+    /// Mirror of `conversation.background_work`: what still runs behind the
+    /// conversation, or what was lost if `cut_off_at` is set.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub background_work: Vec<BackgroundWork>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -152,6 +219,15 @@ impl DbConversationSummary {
     /// [`is_unread`] of this row.
     pub fn unread(&self) -> bool {
         is_unread(self.turn_ended_at, self.read_through_at)
+    }
+
+    /// Whether its last turn ended with a sub-agent or a workflow still running
+    /// behind it: not finished yet. The frontend's `waitsForBackgroundWork`
+    /// (`src/lib/background-work.ts`) is the same rule.
+    pub fn waits_for_background_work(&self) -> bool {
+        self.status == "pending_review"
+            && self.cut_off_at.is_none()
+            && self.background_work.iter().any(BackgroundWork::is_awaited)
     }
 }
 
@@ -381,6 +457,37 @@ pub struct ImportSelectedResult {
     pub folders: Vec<ImportFolderOutcome>,
     /// Human-readable per-folder failure messages, capped by the command.
     pub errors: Vec<String>,
+}
+
+#[cfg(test)]
+mod background_work_tests {
+    use super::*;
+
+    #[test]
+    fn a_list_reads_back_and_names_fit_a_line() {
+        let work = BackgroundWork::new(BackgroundTaskKind::Shell, " pnpm\n   dev ");
+        assert_eq!(work.name, "pnpm dev");
+        let long = BackgroundWork::new(BackgroundTaskKind::Agent, &"é".repeat(500));
+        assert_eq!(long.name.chars().count(), BackgroundWork::MAX_NAME_CHARS);
+
+        let json = BackgroundWork::to_json(std::slice::from_ref(&work)).expect("a list");
+        assert_eq!(json, r#"[{"kind":"shell","name":"pnpm dev"}]"#);
+        assert_eq!(BackgroundWork::parse(Some(&json)), [work]);
+        assert_eq!(BackgroundWork::to_json(&[]), None);
+        assert!(BackgroundWork::parse(None).is_empty());
+        assert!(BackgroundWork::parse(Some("{")).is_empty());
+    }
+
+    #[test]
+    fn what_is_awaited_is_kept_first() {
+        let shell = BackgroundWork::new(BackgroundTaskKind::Shell, "pnpm dev");
+        let agent = BackgroundWork::new(BackgroundTaskKind::Agent, "Review");
+        let mut all = vec![shell; BackgroundWork::MAX];
+        all.push(agent.clone());
+        let listed = BackgroundWork::listed(all);
+        assert_eq!(listed.len(), BackgroundWork::MAX);
+        assert_eq!(listed[0], agent);
+    }
 }
 
 #[cfg(test)]

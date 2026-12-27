@@ -159,6 +159,7 @@ async fn events_of_a_stop(agent_type: AgentType) -> (Vec<String>, Vec<(String, S
         agent_type,
         AcpEvent::TurnComplete {
             origin: Default::default(),
+            agents_at_work: false,
             session_id: "s1".to_string(),
             stop_reason: "cancelled".to_string(),
             agent_type: agent_type.to_string(),

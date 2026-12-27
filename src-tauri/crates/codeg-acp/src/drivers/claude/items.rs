@@ -1130,6 +1130,7 @@ impl Items {
             }
             Some(kind) if kind.contains("monitor") => BackgroundTaskKind::Monitor,
             Some(kind) if kind.contains("workflow") => BackgroundTaskKind::Workflow,
+            Some(kind) if kind.contains("agent") => BackgroundTaskKind::Agent,
             _ => BackgroundTaskKind::Other,
         };
         let description = text("description");

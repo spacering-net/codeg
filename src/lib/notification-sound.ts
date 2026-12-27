@@ -333,14 +333,18 @@ export function previewTone(tone: SoundToneId, volume: number): boolean {
  * Which sound event (if any) an ACP envelope stands for. Mirrors the
  * backend's `parse_acp_event` so the Settings rows mean the same thing here
  * as they do for channel pushes — including the `end_turn` gate, which keeps
- * intermediate turn completions (cancelled, refusal, …) silent. A request the
- * agent opens isn't an envelope: its cue plays where it is announced
- * (`notifyRequestOpened`).
+ * intermediate turn completions (cancelled, refusal, …) silent, and the one
+ * that waits for sub-agents still at work. A request the agent opens isn't an
+ * envelope: its cue plays where it is announced (`notifyRequestOpened`).
  */
 export function soundEventIdForEnvelope(e: EventEnvelope): SoundEventId | null {
   switch (e.type) {
     case "turn_complete":
-      return e.stop_reason === "end_turn" ? "turn_complete" : null
+      return e.stop_reason === "end_turn" && !e.agents_at_work
+        ? "turn_complete"
+        : null
+    case "background_work_ended":
+      return "turn_complete"
     case "error":
       return "error"
     case "user_prompt_sent":

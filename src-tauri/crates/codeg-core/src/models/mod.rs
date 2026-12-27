@@ -36,9 +36,8 @@ pub use canvas::{CanvasBoard, CanvasBoardSummary, CanvasMutation, CanvasNode, Ca
 #[allow(unused_imports)]
 pub use chat_channel::{ChannelStatusInfo, ChatChannelInfo, ChatChannelMessageLogInfo};
 pub use conversation::{
-    AgentConversationCount, AgentStats, ConversationBranchTag, ConversationDetail,
-    ConversationSelection,
-    ConversationSummary, ConversationTagDetail,
+    AgentConversationCount, AgentStats, BackgroundWork, ConversationBranchTag, ConversationDetail,
+    ConversationSelection, ConversationSummary, ConversationTagDetail, CutOff,
     DbConversationDetail, DbConversationSummary, FolderInfo, ImportFolderOutcome, ImportResult,
     ImportSelectedResult, ScanFolder, ScanResult, ScanSession, ScanSessionStatus,
     SelectedSessionKey, SessionStats, SidebarData,

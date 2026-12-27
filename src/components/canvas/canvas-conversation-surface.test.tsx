@@ -14,6 +14,7 @@
  */
 import { act, cleanup, render } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { ContinueCutOff } from "@/components/chat/cut-off-turn"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import type {
   AcpAgentInfo,
@@ -933,7 +934,7 @@ describe("going on with a turn that Codeg's closing cut off", () => {
         isActive
       />
     )
-    return transcript.props?.onContinueCutOff as () => void
+    return (transcript.props?.continueCutOff as ContinueCutOff).onContinue
   }
 
   it("continue_twice_sends_once: the second is taken away without an error", async () => {

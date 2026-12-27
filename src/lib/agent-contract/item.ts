@@ -267,6 +267,7 @@ export const BACKGROUND_TASK_KINDS = [
   "shell",
   "monitor",
   "workflow",
+  "agent",
   "turn",
   "other",
 ] as const

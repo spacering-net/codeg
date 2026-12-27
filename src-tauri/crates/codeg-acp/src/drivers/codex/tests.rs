@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use codeg_history::acp::agent_mentions::tells_of_ended_commands;
 use codeg_history::acp::types::PromptInputBlock;
 use codeg_history::history_events::native_call_id;
 use codeg_history::item_ids::codex::{history_id, HistoryRef};
@@ -3027,8 +3028,8 @@ async fn its_late_completion_closes_the_task() {
     until(&rig.host, "the command's end", |log| tasks(log) == failed).await;
 }
 
-/// Its end belongs to a turn from before the session was opened: it starts
-/// none, and the call shows in history only.
+/// Its end belongs to a turn from before the session was opened: the call
+/// shows in history only, and the agent hears of it all the same.
 #[tokio::test(start_paused = true)]
 async fn reopening_lists_running_commands() {
     let rig = rig(listing(&[("call-1", "12")])).await;
@@ -3053,9 +3054,8 @@ async fn reopening_lists_running_commands() {
     item(&rig.fake, "item/completed", "old", ended);
     let done = task("12", ItemStatus::Completed);
     until(&rig.host, "the command's end", |log| tasks(log) == done).await;
-    let log = rig.host.log();
-    assert!(log.turns.is_empty(), "{:?}", log.turns);
-    assert_eq!(upserted(&log, &item_id("old", "call-1")), None);
+    told(&rig.fake, "turn/start", 1).await;
+    assert_eq!(upserted(&rig.host.log(), &item_id("old", "call-1")), None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -3112,10 +3112,15 @@ async fn a_background_task_is_looked_up_again_before_it_counts_as_quiet() {
     assert_eq!(*lock(&asked), 2);
     assert_eq!(renewals(&log), before + 1, "still there: it counts from now");
     assert_eq!(tasks(&log), task("12", ItemStatus::InProgress));
-    // It ended, and Codeg never heard.
+    // It ended, and Codeg never heard how: the agent is told that much.
     tokio::time::sleep(LOOK_UP_AGAIN).await;
     caught_up().await;
     assert_eq!(tasks(&rig.host.log()), task("12", ItemStatus::Completed));
+    let params = told(&rig.fake, "turn/start", 2).await;
+    let text = params["input"][0]["text"].as_str().unwrap_or_default();
+    for part in ["cargo test", "\"exitCode\":null"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
     tokio::time::sleep(LOOK_UP_AGAIN * 2).await;
     assert_eq!(*lock(&asked), 3, "nothing is left to ask about");
 }
@@ -3158,6 +3163,263 @@ async fn closing_or_losing_the_session_ends_its_background_tasks() {
             "lost: {lost}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Going on once a background command has ended.
+// ---------------------------------------------------------------------------
+
+/// The params of the `count`-th request with `method`, which tells of ended
+/// commands.
+async fn told(fake: &FakeCodex, method: &str, count: usize) -> Value {
+    let params = sent(fake, method, count).await[count - 1]["params"].clone();
+    let text = params["input"][0]["text"].as_str().unwrap_or_default();
+    assert!(tells_of_ended_commands(text), "{params}");
+    params
+}
+
+/// A turn ran `call-1` as process 12, left it running, and is over.
+async fn left_running() -> (Rig, String) {
+    let rig = session(listing(&[("call-1", "12")])).await;
+    let native = leave_running(&rig).await;
+    sent(&rig.fake, LIST_BACKGROUND, 1).await;
+    caught_up().await;
+    (rig, native)
+}
+
+/// `call-1` ends by itself, as an item of the turn that ran it.
+fn ends_by_itself(rig: &Rig, native: &str) {
+    let mut ended = model_command("call-1", "12", "failed", Some(3));
+    ended["aggregatedOutput"] = json!("1 of 7 failed\n");
+    item(&rig.fake, "item/completed", native, ended);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_agent_goes_on_once_its_background_command_has_ended() {
+    let (rig, native) = left_running().await;
+    ends_by_itself(&rig, &native);
+    let params = told(&rig.fake, "turn/start", 2).await;
+    let text = params["input"][0]["text"].as_str().unwrap_or_default();
+    for part in ["cargo test", "\"exitCode\":3", "1 of 7 failed"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let own = native_of(params["clientUserMessageId"].as_str().expect("an id"));
+    complete(&rig.fake, &own, "completed");
+    until(&rig.host, "the agent's turn", |log| ends(log).len() == 2).await;
+    let log = rig.host.log();
+    let by_agent = FakeTurnCall::AgentTurnStarted(ends(&log)[1].turn.clone());
+    assert!(log.turns.contains(&by_agent), "{:?}", log.turns);
+    caught_up().await;
+    assert_eq!(rig.fake.requests("turn/start").len(), 2, "told once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_running_turn_hears_of_the_ended_command() {
+    let (rig, native) = left_running().await;
+    let outcome = rig.driver.prompt(FENCE, dispatch("op-2", "t2")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+    ends_by_itself(&rig, &native);
+    let params = told(&rig.fake, "turn/steer", 1).await;
+    assert_eq!(params["expectedTurnId"], native_of("op-2"));
+    complete(&rig.fake, &native_of("op-2"), "completed");
+    until(&rig.host, "the turn's end", |log| ends(log).len() == 2).await;
+    caught_up().await;
+    assert_eq!(rig.fake.requests("turn/start").len(), 2, "the prompts' only");
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_the_running_turn_does_not_take_is_told_after_it() {
+    let rig = session(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "turn/steer" {
+            return listing(&[("call-1", "12")])(fake, frame);
+        }
+        fake.respond_error(frame, -32600, "cannot steer a review turn");
+        true
+    })
+    .await;
+    let native = leave_running(&rig).await;
+    sent(&rig.fake, LIST_BACKGROUND, 1).await;
+    caught_up().await;
+    let outcome = rig.driver.prompt(FENCE, dispatch("op-2", "t2")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+    ends_by_itself(&rig, &native);
+    told(&rig.fake, "turn/steer", 1).await;
+    caught_up().await;
+    assert_eq!(rig.fake.requests("turn/steer").len(), 1, "asked once");
+    complete(&rig.fake, &native_of("op-2"), "completed");
+    told(&rig.fake, "turn/start", 3).await;
+}
+
+/// Whether `frame` starts a turn that tells of ended commands.
+fn starts_told(frame: &Value) -> bool {
+    let text = frame["params"]["input"][0]["text"].as_str();
+    frame["method"] == "turn/start" && text.is_some_and(tells_of_ended_commands)
+}
+
+/// Codex starts no turn for it: the next one hears of it.
+#[tokio::test(start_paused = true)]
+async fn what_starts_no_turn_is_told_in_the_next() {
+    let rig = session(|fake: &FakeCodex, frame: &Value| {
+        if !starts_told(frame) {
+            return listing(&[("call-1", "12")])(fake, frame);
+        }
+        fake.respond_error(frame, -32600, "not now");
+        true
+    })
+    .await;
+    let native = leave_running(&rig).await;
+    sent(&rig.fake, LIST_BACKGROUND, 1).await;
+    caught_up().await;
+    ends_by_itself(&rig, &native);
+    told(&rig.fake, "turn/start", 2).await;
+    caught_up().await;
+    assert_eq!(count(&rig.fake, "turn/start"), 2, "asked once");
+    let outcome = rig.driver.prompt(FENCE, dispatch("op-2", "t2")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+    let params = told(&rig.fake, "turn/steer", 1).await;
+    assert_eq!(params["expectedTurnId"], native_of("op-2"));
+}
+
+/// The user writes before Codex says which turn is the one asked for: theirs
+/// is another, whatever comes first of that one.
+#[tokio::test(start_paused = true)]
+async fn a_message_sent_meanwhile_has_a_turn_of_its_own() {
+    for answered_first in [true, false] {
+        let held = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let rig = session({
+            let held = held.clone();
+            move |fake: &FakeCodex, frame: &Value| {
+                let first = frame["params"]["clientUserMessageId"] == "op-1";
+                if frame["method"] != "turn/start" || first {
+                    return listing(&[("call-1", "12")])(fake, frame);
+                }
+                lock(&held).push(frame.clone());
+                true
+            }
+        })
+        .await;
+        let native = leave_running(&rig).await;
+        sent(&rig.fake, LIST_BACKGROUND, 1).await;
+        caught_up().await;
+        ends_by_itself(&rig, &native);
+        let params = told(&rig.fake, "turn/start", 2).await;
+        let own_id = params["clientUserMessageId"].as_str().expect("an id");
+        let driver = rig.driver.clone();
+        let prompt =
+            tokio::spawn(async move { driver.prompt(FENCE, dispatch("op-2", "t2")).await });
+        sent(&rig.fake, "turn/start", 3).await;
+
+        let frames = lock(&held).clone();
+        let own = native_of(own_id);
+        let answer = |frame: &Value, native: &str| {
+            let answer = json!({ "turn": turn(native, "inProgress") });
+            rig.fake.respond(frame, answer);
+        };
+        if answered_first {
+            answer(&frames[0], &own);
+            caught_up().await;
+        }
+        started(&rig.fake, &own, own_id);
+        caught_up().await;
+        if !answered_first {
+            answer(&frames[0], &own);
+        }
+        complete(&rig.fake, &own, "completed");
+        until(&rig.host, "the agent's turn", |log| ends(log).len() == 2).await;
+        assert_ne!(ends(&rig.host.log())[1].turn, turn_ref("t2"));
+
+        let theirs = native_of("op-2");
+        answer(&frames[1], &theirs);
+        started(&rig.fake, &theirs, "op-2");
+        assert_eq!(prompt.await.expect("the prompt"), DispatchOutcome::Accepted);
+        complete(&rig.fake, &theirs, "completed");
+        until(&rig.host, "the prompt's end", |log| ends(log).len() == 3).await;
+        assert_eq!(ends(&rig.host.log())[2].turn, turn_ref("t2"));
+    }
+}
+
+/// The user writes while a turn is about to be asked for: theirs hears of it,
+/// and no other starts.
+#[tokio::test(start_paused = true)]
+async fn a_message_sent_first_hears_of_the_ended_command() {
+    let updates = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let rig = session({
+        let updates = updates.clone();
+        move |fake: &FakeCodex, frame: &Value| {
+            if frame["method"] != "thread/settings/update" {
+                return listing(&[("call-1", "12")])(fake, frame);
+            }
+            let mut updates = lock(&updates);
+            updates.push(frame.clone());
+            match updates.len() {
+                // The mode goes again ahead of the next turn…
+                1 => fake.respond_error(frame, -32600, "not now"),
+                // …which waits for this one.
+                2 => {}
+                _ => fake.respond(frame, json!({})),
+            }
+            true
+        }
+    })
+    .await;
+    let native = leave_running(&rig).await;
+    sent(&rig.fake, LIST_BACKGROUND, 1).await;
+    caught_up().await;
+    pick_mode(&rig, "full-access").await;
+    ends_by_itself(&rig, &native);
+    sent(&rig.fake, "thread/settings/update", 2).await;
+
+    let outcome = rig.driver.prompt(FENCE, dispatch("op-2", "t2")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+    let waits = lock(&updates)[1].clone();
+    rig.fake.respond(&waits, json!({}));
+    let params = told(&rig.fake, "turn/steer", 1).await;
+    assert_eq!(params["expectedTurnId"], native_of("op-2"));
+    assert_eq!(count(&rig.fake, "turn/start"), 2, "the prompts' only");
+}
+
+/// Stop means stop: the next message brings it, not a turn of its own.
+#[tokio::test(start_paused = true)]
+async fn after_a_stop_the_ended_command_waits_for_the_next_message() {
+    let (rig, native) = left_running().await;
+    let outcome = rig.driver.prompt(FENCE, dispatch("op-2", "t2")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+    rig.driver.cancel(FENCE).await.expect("cancel");
+    complete(&rig.fake, &native_of("op-2"), "interrupted");
+    until(&rig.host, "the stopped turn's end", |log| ends(log).len() == 2).await;
+    ends_by_itself(&rig, &native);
+    until(&rig.host, "the command's end", |log| {
+        tasks(log) == task("12", ItemStatus::Failed)
+    })
+    .await;
+    caught_up().await;
+    assert_eq!(rig.fake.requests("turn/start").len(), 2);
+    let outcome = rig.driver.prompt(FENCE, dispatch("op-3", "t3")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+    let params = told(&rig.fake, "turn/steer", 1).await;
+    assert_eq!(params["expectedTurnId"], native_of("op-3"));
+}
+
+/// Not for a command the user stopped.
+#[tokio::test(start_paused = true)]
+async fn nothing_goes_on_after_a_command_the_user_stopped() {
+    let rig = session(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != TERMINATE_BACKGROUND {
+            return listing(&[("call-1", "12")])(fake, frame);
+        }
+        fake.respond(frame, json!({ "terminated": true }));
+        true
+    })
+    .await;
+    let native = leave_running(&rig).await;
+    sent(&rig.fake, LIST_BACKGROUND, 1).await;
+    caught_up().await;
+    let control = rig.driver.task_control().expect("task control");
+    assert!(control.stop_task(FENCE, "12").await.expect("stopped"));
+    let killed = model_command("call-1", "12", "failed", Some(-1));
+    item(&rig.fake, "item/completed", &native, killed);
+    caught_up().await;
+    assert_eq!(rig.fake.requests("turn/start").len(), 1, "the prompt's only");
 }
 
 // ---------------------------------------------------------------------------
@@ -3688,6 +3950,45 @@ async fn a_usage_limit_says_when_it_resets() {
         assert_eq!(told, reset, "{bucket}: {primary}");
         let hit = failure.limit.expect("a limit");
         assert_eq!(&hit.scope, scope, "{bucket}: {primary}");
+    }
+}
+
+/// A message sent while the agent runs a turn of its own goes into that one,
+/// which then ends as the message's: also when it does before the answer.
+#[tokio::test(start_paused = true)]
+async fn a_message_during_the_agents_own_turn_ends_with_it() {
+    for ends_first in [false, true] {
+        let held = Arc::new(Mutex::new(None::<Value>));
+        let rig = session(holding_turn_start(held.clone())).await;
+        rig.fake.notify(
+            "turn/started",
+            json!({ "threadId": THREAD, "turn": turn("wake-1", "inProgress") }),
+        );
+        until(&rig.host, "the agent turn", |log| {
+            log.turns
+                .iter()
+                .any(|call| matches!(call, FakeTurnCall::AgentTurnStarted(_)))
+        })
+        .await;
+        let driver = rig.driver.clone();
+        let prompt =
+            tokio::spawn(async move { driver.prompt(FENCE, dispatch("op-1", "t1")).await });
+        sent(&rig.fake, "turn/start", 1).await;
+        if ends_first {
+            complete(&rig.fake, "wake-1", "completed");
+            until(&rig.host, "the agent turn's end", |log| !ends(log).is_empty()).await;
+        }
+        let frame = lock(&held).clone().expect("turn/start");
+        rig.fake
+            .respond(&frame, json!({ "turn": turn("wake-1", "inProgress") }));
+        assert_eq!(prompt.await.expect("the prompt task"), DispatchOutcome::Admitted);
+        if !ends_first {
+            complete(&rig.fake, "wake-1", "completed");
+        }
+        until(&rig.host, "the message's end", |log| {
+            ends(log).iter().any(|end| end.turn == turn_ref("t1"))
+        })
+        .await;
     }
 }
 

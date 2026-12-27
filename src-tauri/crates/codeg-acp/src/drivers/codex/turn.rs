@@ -15,7 +15,8 @@
 //!   the host has given that one up and sent the next. A turn that Codex says
 //!   goes back to an earlier one (`rootTurnId`, a sub-agent's end woke it) is
 //!   no dispatch's, unless a prompt sent meanwhile went into it: then its
-//!   answer or its echo names that turn ([`Turns::adopt`]).
+//!   answer or its echo names that turn ([`Turns::adopt`]). Nor is one the
+//!   driver started by itself ([`Turns::starts_own`]).
 //! - **Turn ends.** `turn/completed` ends the native turn once ([`Turns::end`]
 //!   ignores repeats): `completed` → `end_turn`, `interrupted` → `cancelled`,
 //!   `failed` → `error` with D3's classification
@@ -35,7 +36,7 @@ use codeg_protocol::agent::{Failure, FailureClass, ItemStatus, StopReason};
 
 use super::session::Settings;
 use super::types::{ImageInput, TurnStatus, UserInput};
-use crate::driver::TurnRef;
+use crate::driver::{TurnEnd, TurnRef};
 
 /// How long `prompt` waits for the user-message echo after the `turn/start`
 /// response before it returns `Admitted`.
@@ -78,6 +79,9 @@ pub struct NativeTurn {
     /// An interrupt was sent and Codex hasn't answered it.
     pub interrupting: bool,
     pub ended: bool,
+    /// How it ended while it carried no dispatch: the answer to a prompt that
+    /// went into it may still come ([`Turns::take_end`]).
+    own_end: Option<(StopReason, Option<Failure>)>,
 }
 
 impl NativeTurn {
@@ -97,6 +101,7 @@ impl NativeTurn {
             retrying: false,
             interrupting: false,
             ended: false,
+            own_end: None,
         }
     }
 
@@ -160,6 +165,17 @@ pub struct Turns {
     /// The error of a review that never began, which Codex reports again as
     /// the next turn's.
     review_error: Option<String>,
+    /// The `turn/start` nobody dispatched, until its turn is known.
+    own_start: Option<OwnStart>,
+}
+
+/// A turn the driver started by itself (`ended`), which isn't known yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OwnStart {
+    /// Codex hasn't answered.
+    Sent,
+    /// Codex named the turn.
+    Named(String),
 }
 
 impl Turns {
@@ -178,6 +194,11 @@ impl Turns {
 
     pub fn active_mut(&mut self) -> Option<&mut NativeTurn> {
         self.turns.iter_mut().rev().find(|turn| !turn.ended)
+    }
+
+    /// The newest native turn, ended or not.
+    pub fn latest(&self) -> Option<&NativeTurn> {
+        self.turns.last()
     }
 
     /// The model sent with the newest turn that carried one.
@@ -214,16 +235,44 @@ impl Turns {
 
     /// Who owns a frame of `native`; binds an unknown turn to the oldest
     /// dispatch in flight that has none, unless Codex started it by itself
-    /// (`woken`).
+    /// (`woken`), or the driver did.
     pub fn owner(&mut self, native: &str, woken: bool) -> Owner {
         if self.get(native).is_some() {
             return Owner::Known;
         }
-        if !woken && self.bind(native, |_| true) {
+        if !woken && !self.is_own_start(native) && self.bind(native, |_| true) {
             Owner::Bound
         } else {
             Owner::Agent
         }
+    }
+
+    /// The driver is about to start a turn no dispatch asked for. A prompt
+    /// sent before Codex names it may go into it, and is told then
+    /// ([`Self::adopt`]).
+    pub fn starts_own(&mut self) {
+        self.own_start = Some(OwnStart::Sent);
+    }
+
+    /// Codex answered that start with `native`, or refused it.
+    pub fn own_started(&mut self, native: Option<&str>) {
+        self.own_start = native
+            .filter(|native| self.get(native).is_none())
+            .map(|native| OwnStart::Named(native.to_owned()));
+    }
+
+    /// Whether the unknown turn `native` is the one the driver started: the
+    /// next after its start, until Codex has named it.
+    fn is_own_start(&mut self, native: &str) -> bool {
+        let own = match &self.own_start {
+            Some(OwnStart::Sent) => true,
+            Some(OwnStart::Named(named)) => named == native,
+            None => false,
+        };
+        if own {
+            self.own_start = None;
+        }
+        own
     }
 
     /// Bind the new turn `native` to the oldest dispatch without one that
@@ -317,8 +366,9 @@ impl Turns {
         }
     }
 
-    /// The prompt of the dispatch `op_id` went into `native`, a turn Codex had
-    /// just started by itself: they end together.
+    /// The prompt of the dispatch `op_id` went into `native`, a turn that runs
+    /// without one: what comes of it now is the prompt's, its end too. A
+    /// contract turn it had was closed to make room for the prompt.
     fn adopt(&mut self, op_id: &str, native: &str) {
         let dispatch = self
             .dispatching
@@ -327,7 +377,7 @@ impl Turns {
         let turn = self
             .turns
             .iter_mut()
-            .find(|turn| turn.id == native && turn.turn.is_none() && !turn.ended);
+            .find(|turn| turn.id == native && turn.op_id.is_none());
         if let (Some(dispatch), Some(turn)) = (dispatch, turn) {
             dispatch.native = Some(native.to_owned());
             turn.turn = Some(dispatch.turn.clone());
@@ -365,6 +415,27 @@ impl Turns {
         }
         turn.ended = true;
         Some(turn.turn.clone())
+    }
+
+    /// `native` ended so: keep it for a prompt that may turn out to have gone
+    /// into it.
+    pub fn keep_end(&mut self, native: &str, stop: StopReason, failure: Option<Failure>) {
+        if let Some(turn) = self.get_mut(native).filter(|turn| turn.op_id.is_none()) {
+            turn.own_end = Some((stop, failure));
+        }
+    }
+
+    /// The end of the prompt whose answer named `native` only after that had
+    /// ended.
+    pub fn take_end(&mut self, native: &str) -> Option<TurnEnd> {
+        let native = self.get_mut(native).filter(|turn| turn.op_id.is_some())?;
+        let turn = native.turn.clone()?;
+        let (stop_reason, failure) = native.own_end.take()?;
+        Some(TurnEnd {
+            turn,
+            stop_reason,
+            failure,
+        })
     }
 
     /// Forget `natives` (reverted).
@@ -555,6 +626,57 @@ mod tests {
             assert_eq!(turns.dispatching[0].native.as_deref(), Some("woken"));
             assert_eq!(turns.end("woken"), Some(Some(turn_ref("t1"))));
         }
+    }
+
+    /// The driver started a turn, and a prompt went out before Codex said
+    /// which: it isn't the prompt's, unless the prompt went into it.
+    #[test]
+    fn a_turn_the_driver_started_takes_a_prompt_only_when_told() {
+        let started = |named_first: bool| {
+            let mut turns = Turns::default();
+            turns.starts_own();
+            turns.dispatching.push(dispatching("op-1", "t1"));
+            if named_first {
+                turns.own_started(Some("own"));
+            }
+            assert_eq!(turns.owner("own", false), Owner::Agent);
+            turns.agent_turn("own", None, Settings::default());
+            turns.own_started(Some("own"));
+            assert_eq!(turns.turn_ref("own"), None);
+            turns
+        };
+        for named_first in [true, false] {
+            let mut apart = started(named_first);
+            assert_eq!(apart.end("own"), Some(None));
+            // The next one is the prompt's.
+            assert_eq!(apart.owner("n1", false), Owner::Bound);
+            assert_eq!(apart.turn_ref("n1"), Some(turn_ref("t1")));
+
+            let mut joined = started(named_first);
+            joined.bind_response("op-1", "own");
+            assert_eq!(joined.end("own"), Some(Some(turn_ref("t1"))));
+            assert_eq!(joined.take_end("own"), None);
+
+            // It ended before the answer that names it was read.
+            let mut late = started(named_first);
+            assert_eq!(late.end("own"), Some(None));
+            late.keep_end("own", StopReason::EndTurn, None);
+            assert_eq!(late.take_end("own"), None);
+            late.bind_response("op-1", "own");
+            let end = TurnEnd {
+                turn: turn_ref("t1"),
+                stop_reason: StopReason::EndTurn,
+                failure: None,
+            };
+            assert_eq!(late.take_end("own"), Some(end));
+            assert_eq!(late.take_end("own"), None);
+        }
+
+        let mut refused = Turns::default();
+        refused.starts_own();
+        refused.own_started(None);
+        refused.dispatching.push(dispatching("op-1", "t1"));
+        assert_eq!(refused.owner("n1", false), Owner::Bound);
     }
 
     /// Stopped before the prompt had a turn, and its echo names one: the stop

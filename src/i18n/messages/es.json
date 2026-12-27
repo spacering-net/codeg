@@ -2225,7 +2225,8 @@
         "loading": "Cargando conexiones…",
         "loadFailed": "No se pudieron leer las conexiones: {message}",
         "saveFailed": "No se pudieron guardar las conexiones de la carpeta: {message}"
-      }
+      },
+      "statusBackgroundBadge": "Esperando tareas en segundo plano"
     },
     "conversation": {
       "reloadFailed": "No se pudo recargar la conversación: {message}",
@@ -4324,7 +4325,10 @@
       "cutOffTurn": {
         "text": "Codeg se cerró antes de que terminara este turno.",
         "continue": "Continuar",
-        "message": "Codeg se reinició y el último turno quedó interrumpido. Antes de repetir nada, comprueba qué ya se ha aplicado y luego termina el resto. Si estabas esperando una respuesta o una aprobación, vuelve a preguntar."
+        "message": "Codeg se reinició y el último turno quedó interrumpido. Antes de repetir nada, comprueba qué ya se ha aplicado y luego termina el resto. Si estabas esperando una respuesta o una aprobación, vuelve a preguntar.",
+        "textTasks": "{count, plural, one {Una tarea en segundo plano seguía} other {# tareas en segundo plano seguían}} en marcha cuando Codeg se cerró.",
+        "messageTasks": "Codeg se reinició y estas tareas que habías dejado en segundo plano terminaron con él:\n{tasks}\n\nComprueba qué han hecho ya, vuelve a iniciar lo que siga haciendo falta y continúa con lo que dependía de ellas.",
+        "lostTasks": "Con él terminaron también estas tareas en segundo plano:\n{tasks}"
       }
     },
     "diffPreview": {
@@ -15011,7 +15015,8 @@
         "source": "Elegir"
       },
       "cancelled": "Cancelada",
-      "waiting": "Sigue sola"
+      "waiting": "Sigue sola",
+      "background": "En segundo plano"
     },
     "filter": {
       "title": "Filtrar",

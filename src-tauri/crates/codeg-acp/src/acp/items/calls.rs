@@ -16,8 +16,9 @@ use codeg_protocol::agent::{
 use serde_json::{Map, Value};
 
 use crate::acp::types::{
-    AsyncTaskDelta, AsyncTaskRecord, BackgroundOutstandingTask, BackgroundSettledInfo,
-    BackgroundTaskKind as OutstandingKind, DelegationResultSummary, ToolCallImageInfo,
+    async_task_kind, AsyncTaskDelta, AsyncTaskRecord, BackgroundOutstandingTask,
+    BackgroundSettledInfo, BackgroundTaskKind as OutstandingKind, DelegationResultSummary,
+    ToolCallImageInfo,
 };
 use crate::models::message::{MessageRole, MessageTurn, TurnRole, UnifiedMessage};
 use crate::parsers::claude::BACKGROUND_TASK_MARKER;
@@ -754,13 +755,7 @@ impl ItemMapper {
         let call = text(&record.tool_call_id);
         let body = ItemBody::BackgroundTask {
             task_id: record.task_id.clone(),
-            kind: match record.task_type.as_str() {
-                "shell" => BackgroundTaskKind::Shell,
-                "monitor" => BackgroundTaskKind::Monitor,
-                "workflow" => BackgroundTaskKind::Workflow,
-                "turn" => BackgroundTaskKind::Turn,
-                _ => BackgroundTaskKind::Other,
-            },
+            kind: async_task_kind(&record.task_type),
             name: record.name.clone(),
             description: some_text(&record.description),
             can_stop: record.can_stop,
@@ -795,7 +790,7 @@ impl ItemMapper {
                 task_id: task.task_id.clone(),
                 kind: match task.kind {
                     OutstandingKind::Shell => BackgroundTaskKind::Shell,
-                    OutstandingKind::Agent => BackgroundTaskKind::Other,
+                    OutstandingKind::Agent => BackgroundTaskKind::Agent,
                 },
                 name: description.unwrap_or_else(|| task.task_id.clone()),
                 description: None,

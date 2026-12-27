@@ -50,6 +50,7 @@ use crate::acp::types::{
 };
 use crate::models::agent::AgentType;
 use crate::models::message::MessageRole;
+use crate::models::CutOff;
 
 mod apply;
 mod background;
@@ -913,7 +914,7 @@ pub struct SessionState {
     /// `turn_in_flight`, by every prompt. It goes back when the agent refuses
     /// that prompt (`ConnectionManager::put_back_refused_cut_off`). Not
     /// serialized: backend-internal.
-    pub cut_off_taken: Option<DateTime<Utc>>,
+    pub cut_off_taken: Option<CutOff>,
 
     /// Whether the open turn is one the AGENT started on its own (Grok's
     /// follow-up to a background workflow, Codex's `/goal` continuation),

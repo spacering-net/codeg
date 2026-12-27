@@ -506,6 +506,7 @@ impl ItemMapper {
             | AcpEvent::AskForwarded { .. }
             | AcpEvent::ConversationLinked { .. }
             | AcpEvent::TranscriptRolledOver { .. }
+            | AcpEvent::BackgroundWorkEnded { .. }
             | AcpEvent::ConversationStatusChanged { .. }
             | AcpEvent::ConfigOptionRejected { .. }
             | AcpEvent::SelectorsReady

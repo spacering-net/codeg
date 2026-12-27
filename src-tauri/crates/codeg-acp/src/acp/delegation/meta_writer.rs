@@ -523,6 +523,7 @@ mod tests {
         // resurrect the id.
         state.write().await.apply_event(&AcpEvent::TurnComplete {
             origin: Default::default(),
+            agents_at_work: false,
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),

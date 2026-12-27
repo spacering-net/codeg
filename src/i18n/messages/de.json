@@ -2225,7 +2225,8 @@
         "loading": "Verbindungen werden geladen…",
         "loadFailed": "Verbindungen konnten nicht gelesen werden: {message}",
         "saveFailed": "Die Verbindungen des Ordners konnten nicht gespeichert werden: {message}"
-      }
+      },
+      "statusBackgroundBadge": "Wartet auf Hintergrundaufgaben"
     },
     "conversation": {
       "reloadFailed": "Konversation konnte nicht neu geladen werden: {message}",
@@ -4324,7 +4325,10 @@
       "cutOffTurn": {
         "text": "Codeg wurde beendet, bevor diese Runde fertig war.",
         "continue": "Weiter",
-        "message": "Codeg wurde neu gestartet und die letzte Runde wurde abgebrochen. Prüfe, bevor du etwas wiederholst, was bereits wirksam geworden ist, und erledige dann den Rest. Falls du auf eine Antwort oder eine Genehmigung gewartet hast, frag noch einmal."
+        "message": "Codeg wurde neu gestartet und die letzte Runde wurde abgebrochen. Prüfe, bevor du etwas wiederholst, was bereits wirksam geworden ist, und erledige dann den Rest. Falls du auf eine Antwort oder eine Genehmigung gewartet hast, frag noch einmal.",
+        "textTasks": "{count, plural, one {Eine Hintergrundaufgabe lief} other {# Hintergrundaufgaben liefen}} noch, als Codeg beendet wurde.",
+        "messageTasks": "Codeg wurde neu gestartet, und diese Aufgaben, die du im Hintergrund laufen hattest, endeten damit:\n{tasks}\n\nPrüfe, was sie bereits erledigt haben, starte neu, was noch gebraucht wird, und mach dann mit dem weiter, was auf sie gewartet hat.",
+        "lostTasks": "Damit endeten auch diese Hintergrundaufgaben:\n{tasks}"
       }
     },
     "diffPreview": {
@@ -15011,7 +15015,8 @@
         "source": "Auswählen"
       },
       "cancelled": "Abgebrochen",
-      "waiting": "Geht von selbst weiter"
+      "waiting": "Geht von selbst weiter",
+      "background": "Im Hintergrund"
     },
     "filter": {
       "title": "Filtern",

@@ -14,7 +14,10 @@ use crate::db::error::DbError;
 use crate::db::service::conversation_tag_service;
 use crate::db::service::import_service::ImportRules;
 use crate::models::inbox::UnreadFinishedCounts;
-use crate::models::{AgentType, AssistantRunSnapshot, ConversationSelection, DbConversationSummary};
+use crate::models::{
+    AgentType, AssistantRunSnapshot, BackgroundWork, ConversationSelection, CutOff,
+    DbConversationSummary,
+};
 
 #[codeg_macros::boxed_async]
 pub async fn create(
@@ -441,6 +444,7 @@ async fn create_inner(
         agent_instance: Set(agent_instance),
         instance_pinned: Set(false),
         cut_off_at: Set(None),
+        background_work: Set(None),
     };
     Ok(model.insert(conn).await?)
 }
@@ -498,11 +502,13 @@ pub async fn update_status_if(
     Ok(written)
 }
 
-/// Settle what a runtime that is gone left `in_progress` (a crash, a `kill
-/// -9`): rows last written before `started` become `cancelled`. Returns them.
-/// Only sound when no other runtime was alive at `started`
-/// (`runtime_lock::alone_since`). The user's own conversations active in the
-/// last [`CUT_OFF_OFFER`] are marked cut off with it ([`may_be_continued`]).
+/// Settle what a runtime that is gone left behind (a crash, a `kill -9`), in
+/// rows last written before `started`: an `in_progress` one becomes
+/// `cancelled`, and what ran behind one ([`set_background_work`]) is lost.
+/// Returns the rows it changed. Only sound when no other runtime was alive at
+/// `started` (`runtime_lock::alone_since`). The user's own conversations active
+/// in the last [`CUT_OFF_OFFER`] are marked cut off with it
+/// ([`may_be_continued`]).
 ///
 /// No turn ended just now, so nothing says one did: the [`TurnEndSink`] isn't
 /// told, `updated_at` stays, and the `turn_ended_at` the trigger stamps is put
@@ -519,6 +525,14 @@ pub async fn cancel_left_running(
         .add(conversation::Column::Status.eq(conversation::ConversationStatus::InProgress))
         .add(conversation::Column::UpdatedAt.lt(started))
         .add(conversation::Column::DeletedAt.is_null());
+    let work_lost = Condition::all()
+        .add(conversation::Column::BackgroundWork.is_not_null())
+        .add(conversation::Column::CutOffAt.is_null())
+        .add(conversation::Column::UpdatedAt.lt(started))
+        .add(conversation::Column::DeletedAt.is_null());
+    let left_behind = Condition::any()
+        .add(left_running.clone())
+        .add(work_lost.clone());
     let txn = conn.begin().await?;
     // A write that changes nothing comes first, to read under the write lock:
     // SQLite refuses the lock to a transaction that read before another wrote.
@@ -527,7 +541,7 @@ pub async fn cancel_left_running(
             conversation::Column::UpdatedAt,
             Expr::col(conversation::Column::UpdatedAt),
         )
-        .filter(left_running.clone())
+        .filter(left_behind.clone())
         .exec(&txn)
         .await?;
     if found.rows_affected == 0 {
@@ -538,15 +552,26 @@ pub async fn cancel_left_running(
         .select_only()
         .column(conversation::Column::Id)
         .column(conversation::Column::TurnEndedAt)
-        .filter(left_running.clone())
+        .filter(left_behind.clone())
         .into_tuple()
         .all(&txn)
         .await?;
     conversation::Entity::update_many()
         .col_expr(conversation::Column::CutOffAt, Expr::value(started))
-        .filter(left_running.clone())
+        .filter(left_behind)
+        // A turn the user stopped isn't taken up again for what ran behind it.
+        .filter(conversation::Column::Status.ne(conversation::ConversationStatus::Cancelled))
         .filter(conversation::Column::UpdatedAt.gte(started - CUT_OFF_OFFER))
         .filter(may_be_continued())
+        .exec(&txn)
+        .await?;
+    // What is offered keeps the list, to name what was lost.
+    conversation::Entity::update_many()
+        .col_expr(
+            conversation::Column::BackgroundWork,
+            Expr::value(None::<String>),
+        )
+        .filter(work_lost)
         .exec(&txn)
         .await?;
     conversation::Entity::update_many()
@@ -608,10 +633,37 @@ fn may_be_continued() -> Condition {
         .add(conversation::Column::Id.not_in_subquery(stops))
 }
 
-/// Mark a conversation whose open turn a quit is about to cut off, if it is
-/// one to offer for continuing ([`may_be_continued`]). A turn the user stopped
-/// isn't cut off: the stop wrote `cancelled` at once, before the agent
-/// answers. `updated_at` stays.
+/// Keep what runs behind a conversation once its turn has ended. `false`: the
+/// row said so already, or a quit cut the conversation off, and the list stays
+/// as what was lost with it. `updated_at` stays.
+pub async fn set_background_work(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    work: &[BackgroundWork],
+) -> Result<bool, DbError> {
+    use sea_orm::sea_query::Expr;
+    let list = BackgroundWork::to_json(work);
+    let column = conversation::Column::BackgroundWork;
+    let differs = match &list {
+        Some(list) => Condition::any()
+            .add(column.is_null())
+            .add(column.ne(list.as_str())),
+        None => Condition::all().add(column.is_not_null()),
+    };
+    let written = conversation::Entity::update_many()
+        .col_expr(column, Expr::value(list))
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::CutOffAt.is_null())
+        .filter(differs)
+        .exec(conn)
+        .await?;
+    Ok(written.rows_affected > 0)
+}
+
+/// Mark a conversation a quit is about to cut off, in its turn or in what runs
+/// behind it, if it is one to offer for continuing ([`may_be_continued`]). A
+/// turn the user stopped isn't cut off: the stop wrote `cancelled` at once,
+/// before the agent answers. `updated_at` stays.
 pub async fn mark_cut_off(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -633,18 +685,20 @@ pub async fn mark_cut_off(
 pub async fn take_cut_off(
     conn: &DatabaseConnection,
     conversation_id: i32,
-) -> Result<Option<chrono::DateTime<Utc>>, DbError> {
+) -> Result<Option<CutOff>, DbError> {
     use sea_orm::sea_query::Expr;
-    let mark: Option<Option<chrono::DateTime<Utc>>> =
+    let mark: Option<(Option<chrono::DateTime<Utc>>, Option<String>)> =
         conversation::Entity::find_by_id(conversation_id)
             .select_only()
             .column(conversation::Column::CutOffAt)
+            .column(conversation::Column::BackgroundWork)
             .into_tuple()
             .one(conn)
             .await?;
-    let Some(at) = mark.flatten() else {
+    let Some((Some(at), lost)) = mark else {
         return Ok(None);
     };
+    let lost = BackgroundWork::parse(lost.as_deref());
     let taken = conversation::Entity::update_many()
         .col_expr(
             conversation::Column::CutOffAt,
@@ -654,19 +708,25 @@ pub async fn take_cut_off(
         .filter(conversation::Column::CutOffAt.is_not_null())
         .exec(conn)
         .await?;
-    Ok((taken.rows_affected > 0).then_some(at))
+    Ok((taken.rows_affected > 0).then_some(CutOff { at, lost }))
 }
 
-/// Put back the mark [`take_cut_off`] took for a message that never reached
-/// the agent, unless the conversation was marked again since.
+/// Put back what [`take_cut_off`] took for a message that never reached the
+/// agent, unless the conversation was marked again since. The connection it
+/// was sent on has written that nothing runs behind it: what was lost is named
+/// again.
 pub async fn put_back_cut_off(
     conn: &DatabaseConnection,
     conversation_id: i32,
-    at: chrono::DateTime<Utc>,
+    cut_off: &CutOff,
 ) -> Result<bool, DbError> {
     use sea_orm::sea_query::Expr;
     let written = conversation::Entity::update_many()
-        .col_expr(conversation::Column::CutOffAt, Expr::value(at))
+        .col_expr(conversation::Column::CutOffAt, Expr::value(cut_off.at))
+        .col_expr(
+            conversation::Column::BackgroundWork,
+            Expr::value(BackgroundWork::to_json(&cut_off.lost)),
+        )
         .filter(conversation::Column::Id.eq(conversation_id))
         .filter(conversation::Column::CutOffAt.is_null())
         .exec(conn)
@@ -1446,8 +1506,10 @@ pub async fn bind_external_id(
                 // nothing would ever correct it. Cleared, S2 seeds itself on its
                 // next open.
                 active.model = Set(None);
-                // Nor was a turn of the new session cut off.
+                // Nor was a turn of the new session cut off, and nothing runs
+                // behind it yet.
                 active.cut_off_at = Set(None);
+                active.background_work = Set(None);
                 active.updated_at = Set(now);
                 active.update(txn).await?;
 
@@ -1575,6 +1637,7 @@ struct CarriedOverRow {
     agent_instance: Option<String>,
     instance_pinned: bool,
     cut_off_at: Option<chrono::DateTime<Utc>>,
+    background_work: Option<String>,
 }
 
 impl CarriedOverRow {
@@ -1630,6 +1693,9 @@ impl CarriedOverRow {
             instance_pinned: row.instance_pinned,
             // Moves over: what was cut off is a turn of this session.
             cut_off_at: row.cut_off_at,
+            // What was lost with it. What still runs is no part of the
+            // history.
+            background_work: row.cut_off_at.and(row.background_work.clone()),
             // Carried: the preserved history belongs to the same ask, so it
             // stays under its main conversation instead of surfacing in the
             // sidebar.
@@ -1674,6 +1740,7 @@ impl CarriedOverRow {
             agent_instance: Set(self.agent_instance),
             instance_pinned: Set(self.instance_pinned),
             cut_off_at: Set(self.cut_off_at),
+            background_work: Set(self.background_work),
         }
     }
 }
@@ -2159,6 +2226,7 @@ fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
         turn_ended_at: r.turn_ended_at,
         read_through_at: r.read_through_at,
         cut_off_at: r.cut_off_at,
+        background_work: BackgroundWork::parse(r.background_work.as_deref()),
         parent_id: r.parent_id,
         parent_tool_use_id: r.parent_tool_use_id,
         delegation_call_id: r.delegation_call_id,
@@ -6154,14 +6222,20 @@ mod tests {
 
         let at = Utc::now();
         assert!(mark_cut_off(&db.conn, id, at).await.expect("mark"));
-        assert_eq!(take_cut_off(&db.conn, id).await.expect("take"), Some(at));
+        let taken = take_cut_off(&db.conn, id).await.expect("take");
+        let cut_off = |at| CutOff {
+            at,
+            lost: Vec::new(),
+        };
+        assert_eq!(taken, Some(cut_off(at)));
         assert_eq!(take_cut_off(&db.conn, id).await.expect("again"), None);
         assert_eq!(raw_row(&db.conn, id).await, before);
 
-        assert!(put_back_cut_off(&db.conn, id, at).await.expect("put back"));
+        let back = put_back_cut_off(&db.conn, id, &cut_off(at)).await;
+        assert!(back.expect("put back"));
         // Marked again since: the newer mark stays.
-        let older = at - chrono::Duration::hours(1);
-        assert!(!put_back_cut_off(&db.conn, id, older).await.expect("late"));
+        let older = cut_off(at - chrono::Duration::hours(1));
+        assert!(!put_back_cut_off(&db.conn, id, &older).await.expect("late"));
         let after = raw_row(&db.conn, id).await;
         assert_eq!(
             after,
@@ -6170,6 +6244,70 @@ mod tests {
                 ..before
             }
         );
+    }
+
+    /// What a crash left running behind an ended turn is lost: the user's own
+    /// recent conversation offers to go on, and names it.
+    #[tokio::test]
+    async fn work_lost_behind_an_ended_turn_is_offered_and_named() {
+        use codeg_protocol::agent::BackgroundTaskKind;
+        use conversation::ConversationStatus::*;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-lost-work").await;
+        let started = Utc::now();
+        let work = [BackgroundWork::new(BackgroundTaskKind::Shell, "pnpm dev")];
+        let mut ids = Vec::new();
+        // Recent; its turn stopped by the user; long ago; nothing left behind.
+        for (status, days, work) in [
+            (PendingReview, 1, &work[..]),
+            (Cancelled, 1, &work[..]),
+            (PendingReview, 8, &work[..]),
+            (PendingReview, 1, &work[..0]),
+        ] {
+            let conv = create(&db.conn, folder, AgentType::Codex, None, None).await;
+            let id = conv.expect("create").id;
+            let changed = set_background_work(&db.conn, id, work).await.expect("set");
+            assert_eq!(changed, !work.is_empty());
+            assert!(!set_background_work(&db.conn, id, work).await.expect("again"));
+            conversation::ActiveModel {
+                id: Set(id),
+                status: Set(status),
+                updated_at: Set(started - chrono::Duration::days(days)),
+                ..Default::default()
+            }
+            .update(&db.conn)
+            .await
+            .expect("days ago");
+            ids.push(id);
+        }
+
+        let mut settled = cancel_left_running(&db.conn, started).await.expect("repair");
+        settled.sort_unstable();
+        assert_eq!(settled, ids[..3]);
+        let mut rows = Vec::new();
+        for id in ids {
+            rows.push(get_by_id(&db.conn, id).await.expect("row"));
+        }
+        assert_eq!(rows[0].cut_off_at, Some(started));
+        assert_eq!(rows[0].status, "pending_review");
+        assert_eq!(rows[0].background_work, work);
+        for row in &rows[1..] {
+            assert_eq!(row.cut_off_at, None);
+            assert!(row.background_work.is_empty());
+        }
+
+        // The list belongs to the mark now: only the next message moves it.
+        let id = rows[0].id;
+        assert!(!set_background_work(&db.conn, id, &[]).await.expect("late"));
+        let taken = take_cut_off(&db.conn, id).await.expect("take");
+        let taken = taken.expect("cut off");
+        assert_eq!(taken.lost, work);
+        assert!(set_background_work(&db.conn, id, &[]).await.expect("anew"));
+
+        // That message was refused: what was lost is named again.
+        assert!(put_back_cut_off(&db.conn, id, &taken).await.expect("back"));
+        let row = get_by_id(&db.conn, id).await.expect("row");
+        assert_eq!((row.cut_off_at, row.background_work), (Some(started), work.to_vec()));
     }
 
     /// A conversation whose session changes under it leaves the mark with the

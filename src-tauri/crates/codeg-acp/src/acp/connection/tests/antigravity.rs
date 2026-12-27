@@ -3725,6 +3725,7 @@ async fn antigravity_elicitation_update_suppression_reopen_and_turn_clear() {
         .insert("tc-leftover".to_string());
     state.write().await.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "s".to_string(),
         stop_reason: "end_turn".to_string(),
         agent_type: AgentType::Antigravity.to_string(),

@@ -2225,7 +2225,8 @@
         "loading": "正在读取接入方式…",
         "loadFailed": "无法读取接入方式：{message}",
         "saveFailed": "无法保存此文件夹的接入方式：{message}"
-      }
+      },
+      "statusBackgroundBadge": "等待后台任务"
     },
     "conversation": {
       "reloadFailed": "会话重新加载失败：{message}",
@@ -4324,7 +4325,10 @@
       "cutOffTurn": {
         "text": "Codeg 关闭时这一轮还没结束。",
         "continue": "继续",
-        "message": "Codeg 重启了，上一轮被中断。重复任何操作前，先检查哪些已经生效，然后完成剩下的。如果当时在等回答或授权，请重新问。"
+        "message": "Codeg 重启了，上一轮被中断。重复任何操作前，先检查哪些已经生效，然后完成剩下的。如果当时在等回答或授权，请重新问。",
+        "textTasks": "Codeg 关闭时还有 {count} 个后台任务没跑完。",
+        "messageTasks": "Codeg 重启了，你留在后台的这些任务也跟着结束了：\n{tasks}\n\n先检查它们已经做了什么，把还需要的重新启动，然后接着做等它们结果的事。",
+        "lostTasks": "一起结束的还有这些后台任务：\n{tasks}"
       }
     },
     "diffPreview": {
@@ -15011,7 +15015,8 @@
         "source": "待选择"
       },
       "cancelled": "已取消",
-      "waiting": "自动继续"
+      "waiting": "自动继续",
+      "background": "等待后台任务"
     },
     "filter": {
       "title": "筛选",

@@ -112,6 +112,7 @@ fn session_failure_upserts_merge_monotonically_and_settle_at_turn_end() {
     s.apply_event(&failure("s:notice", 1, "error", "auth expired"));
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "sid".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -426,6 +427,7 @@ fn an_agent_initiated_turn_end_leaves_an_admitted_prompts_gate() {
     s.turn_in_flight = true;
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "cancelled".into(),
         agent_type: "grok".into(),
@@ -440,6 +442,7 @@ fn an_agent_initiated_turn_end_leaves_an_admitted_prompts_gate() {
     });
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "grok".into(),
@@ -485,6 +488,7 @@ fn a_prompted_turn_starts_from_an_empty_live_message() {
     ));
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -611,6 +615,7 @@ fn a_turns_terminal_failure_is_kept_at_turn_complete() {
     };
     let turn_complete = || AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "s".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -719,6 +724,7 @@ fn session_failure_warnings_survive_non_clean_turn_ends() {
     fn turn_complete(stop_reason: &str) -> AcpEvent {
         AcpEvent::TurnComplete {
             origin: Default::default(),
+            agents_at_work: false,
             session_id: "sid".into(),
             stop_reason: stop_reason.into(),
             agent_type: "claude_code".into(),
@@ -833,6 +839,7 @@ fn session_failure_retry_incidents_settle_on_turn_progress() {
     // error survives it, exactly as before.
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "sid".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -852,6 +859,7 @@ fn turn_complete_clears_pending_plan_approval() {
     assert!(s.pending_plan_approval.is_some());
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "sid".into(),
         stop_reason: "end_turn".into(),
         agent_type: "grok".into(),
@@ -1004,6 +1012,56 @@ fn background_activity_records_the_last_assistant_reply() {
     );
 }
 
+/// One list out of the task table and a watcher's count: each task once, by
+/// what it was given to do, what is awaited first.
+#[test]
+fn background_work_names_each_task_once() {
+    use crate::models::BackgroundWork;
+    use codeg_protocol::agent::BackgroundTaskKind as Kind;
+    let mut s = fresh_state();
+    let mut task = |id: &str, task_type: &str, description: &str, state: &str| {
+        let delta = serde_json::json!({ "type": "async_task", "delta": {
+            "task_id": id, "spawned": true, "name": format!("name of {id}"),
+            "task_type": task_type, "description": description, "state": state,
+        }});
+        s.apply_event(&serde_json::from_value(delta).unwrap());
+    };
+    task("a", "shell", "pnpm\n  dev", "running");
+    task("b", "agent", "", "running");
+    task("c", "agent", "Done already", "completed");
+    task("d", "turn", "Its own turn", "running");
+    let counted = |task_id: &str, kind, description: Option<&str>| {
+        crate::acp::types::BackgroundOutstandingTask {
+            task_id: task_id.into(),
+            kind,
+            tool_use_id: None,
+            description: description.map(str::to_owned),
+            started_at_ms: 0,
+        }
+    };
+    s.apply_event(&AcpEvent::BackgroundActivity {
+        session_id: "sid".into(),
+        turns: vec![],
+        outstanding: 3,
+        outstanding_tasks: vec![
+            counted("a", crate::acp::types::BackgroundTaskKind::Shell, None),
+            counted("c", crate::acp::types::BackgroundTaskKind::Agent, None),
+            counted("e", crate::acp::types::BackgroundTaskKind::Agent, Some("Review")),
+        ],
+        settled: vec![],
+        watermark: 0,
+    });
+    assert_eq!(
+        s.background_work(),
+        [
+            BackgroundWork::new(Kind::Agent, "name of b"),
+            BackgroundWork::new(Kind::Agent, "Review"),
+            BackgroundWork::new(Kind::Shell, "pnpm dev"),
+        ]
+    );
+    assert!(s.agents_at_work());
+}
+
 #[test]
 fn snapshot_carries_background_outstanding_and_skips_zero_on_wire() {
     let mut s = fresh_state();
@@ -1114,6 +1172,7 @@ fn turn_complete_clears_pending_user_message() {
     assert!(s.pending_user_message.is_some());
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "sess".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -1531,6 +1590,7 @@ fn a_finished_turn_keeps_its_progress_for_the_broker() {
     let live = s.delegation_progress().expect("live progress");
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -1541,6 +1601,7 @@ fn a_finished_turn_keeps_its_progress_for_the_broker() {
     // A repeated TurnComplete (the cancel path's late response) keeps it.
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2067,6 +2128,7 @@ fn last_assistant_text_ignores_parented_blocks() {
     });
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "sess-1".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -2228,6 +2290,7 @@ fn turn_complete_clears_live_and_tool_calls_and_pending_permission() {
     assert_eq!(s.active_tool_calls.len(), 1);
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -2311,6 +2374,7 @@ fn delegated_children_track_every_running_delegation() {
     s.apply_event(&running("child-a", true));
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -2364,6 +2428,7 @@ fn active_delegations_survives_turn_complete() {
 
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -2484,6 +2549,7 @@ fn turn_complete_captures_only_trailing_text_block() {
     });
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2513,6 +2579,7 @@ fn turn_complete_no_tool_calls_captures_full_text() {
     });
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2542,6 +2609,7 @@ fn turn_complete_trailing_tool_call_captures_no_text() {
     });
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2579,6 +2647,7 @@ fn turn_complete_keeps_final_text_before_a_trailing_plan_block() {
     });
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2609,6 +2678,7 @@ fn turn_complete_clears_stale_last_assistant_text() {
     });
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2634,6 +2704,7 @@ fn turn_complete_stamps_when_the_answer_was_captured() {
     });
     let complete = AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -2665,6 +2736,7 @@ fn turn_complete_clears_stale_text_when_the_turn_produced_nothing() {
     assert!(s.live_message.is_none(), "empty chunk opens no live message");
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "codex".into(),
@@ -2692,6 +2764,7 @@ fn a_repeat_turn_complete_keeps_the_captured_text() {
     });
     let complete = AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "cancelled".into(),
         agent_type: "codex".into(),
@@ -2814,6 +2887,7 @@ fn tool_approvals_keep_one_record_per_call_across_turns() {
     // Not turn-scoped: a finished turn keeps its approvals.
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),
@@ -3575,6 +3649,7 @@ fn turn_complete_clears_plan_and_tool_refs() {
 
     s.apply_event(&AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
         session_id: "ext".into(),
         stop_reason: "end_turn".into(),
         agent_type: "claude_code".into(),

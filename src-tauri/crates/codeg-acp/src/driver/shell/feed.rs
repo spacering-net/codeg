@@ -542,6 +542,7 @@ impl Teller {
             s.turns_completed = ends - 1;
             Some(AcpEvent::TurnComplete {
                 origin,
+                agents_at_work: false,
                 session_id,
                 stop_reason: reason.to_owned(),
                 agent_type,
@@ -1244,6 +1245,7 @@ fn task_delta(item: &Item, tool_call_id: Option<String>) -> Option<AsyncTaskDelt
         BackgroundTaskKind::Shell => "shell",
         BackgroundTaskKind::Monitor => "monitor",
         BackgroundTaskKind::Workflow => "workflow",
+        BackgroundTaskKind::Agent => "agent",
         BackgroundTaskKind::Turn => "turn",
         _ => "task",
     };

@@ -150,6 +150,13 @@ pub struct Model {
     /// conversation clears it. Never bumps `updated_at`. See
     /// `m20261225_000001_conversation_cut_off`.
     pub cut_off_at: Option<DateTimeUtc>,
+    /// What still runs behind the conversation, as JSON (`models::
+    /// BackgroundWork`): sub-agents, workflows, commands the agent left
+    /// running. With `cut_off_at` set, what was lost when codeg went away.
+    /// Never bumps `updated_at`. See
+    /// `m20261227_000001_conversation_background_work`.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub background_work: Option<String>,
 }
 
 /// [`Model::source`] of a conversation a `codeg-cli` run started.

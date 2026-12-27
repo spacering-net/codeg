@@ -177,6 +177,7 @@ impl HeldTurn<'_> {
             };
             let end = AcpEvent::TurnComplete {
                 origin,
+                agents_at_work: false,
                 session_id,
                 stop_reason,
                 agent_type: self.agent_type.to_string(),

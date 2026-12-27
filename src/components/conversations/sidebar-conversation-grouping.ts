@@ -4,6 +4,7 @@ import type {
   FolderGroupDetail,
   SidebarLayoutEntry,
 } from "@/lib/types"
+import { waitsForBackgroundWork } from "@/lib/background-work"
 import {
   DEFAULT_SECTION_ORDER,
   normalizeSectionOrder,
@@ -316,8 +317,8 @@ export function selectChatConversationsWithReuse(
  *
  * - A RUNNING conversation (`in_progress`, the same status the card spins on)
  *   goes to "priorities" whatever its stamp says, so work under way sits on
- *   top. A `pending_review` one has finished its turn and is dated like any
- *   other.
+ *   top; so does one whose turn left sub-agents at work. Any other
+ *   `pending_review` one is finished and dated like the rest.
  * - Everything else is dated by `updated_at`, the stamp the section is ordered
  *   and labelled by (see {@link selectRecentConversationsWithReuse}), so each
  *   group is a contiguous run of the flat order.
@@ -330,7 +331,8 @@ export function classifyRecentConversation(
   conv: DbConversationSummary,
   now: number
 ): RecentTimeGroupId {
-  if (conv.status === "in_progress") return "priorities"
+  if (conv.status === "in_progress" || waitsForBackgroundWork(conv))
+    return "priorities"
   const ts = parseTimestamp(conv.updated_at || conv.created_at)
   if (!ts) return "older"
   const today = new Date(now)

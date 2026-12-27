@@ -668,6 +668,7 @@ mod tests {
     fn turn_complete(stop_reason: &str) -> AcpEvent {
         AcpEvent::TurnComplete {
             origin: Default::default(),
+            agents_at_work: false,
             session_id: "s".into(),
             stop_reason: stop_reason.into(),
             agent_type: "claude_code".into(),

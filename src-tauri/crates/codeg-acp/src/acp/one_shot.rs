@@ -1119,6 +1119,7 @@ mod tests {
                 },
                 AcpEvent::TurnComplete {
                     origin: TurnCompletionOrigin::Prompt,
+                    agents_at_work: false,
                     session_id: "s".to_string(),
                     stop_reason: "end_turn".to_string(),
                     agent_type: "claude_code".to_string(),

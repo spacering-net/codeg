@@ -1244,6 +1244,20 @@ describe("SidebarConversationCard unread icon", () => {
     expect(legacy.queryByTitle("Unread")).toBeNull()
   })
 
+  it("comes only once the sub-agents the turn left at work have ended", () => {
+    const left = (id: number, kind: "agent" | "shell") =>
+      renderCard({ ...done(id, null), background_work: [{ kind, name: "n" }] })
+    const waiting = left(1, "agent")
+    expect(waiting.getByTitle("Waiting for background tasks")).toBeTruthy()
+    expect(waiting.queryByTitle("Unread")).toBeNull()
+    expect(waiting.container.querySelector(".animate-spin")).toBeNull()
+    waiting.unmount()
+    // A command may run for good.
+    const finished = left(2, "shell")
+    expect(finished.queryByTitle("Waiting for background tasks")).toBeNull()
+    expect(finished.getByTitle("Unread")).toBeTruthy()
+  })
+
   it("leaves it off a running conversation and a sub-session", () => {
     const running = renderCard({ ...done(1, null), status: "in_progress" })
     expect(running.queryByTitle("Unread")).toBeNull()

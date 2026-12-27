@@ -329,6 +329,19 @@ pub fn async_task_state_is_terminal(state: &str) -> bool {
     matches!(state, "completed" | "failed" | "stopped")
 }
 
+/// What [`AsyncTaskRecord::task_type`] stands for in the agent contract.
+pub fn async_task_kind(task_type: &str) -> codeg_protocol::agent::BackgroundTaskKind {
+    use codeg_protocol::agent::BackgroundTaskKind;
+    match task_type {
+        "shell" => BackgroundTaskKind::Shell,
+        "monitor" => BackgroundTaskKind::Monitor,
+        "workflow" => BackgroundTaskKind::Workflow,
+        "agent" => BackgroundTaskKind::Agent,
+        "turn" => BackgroundTaskKind::Turn,
+        _ => BackgroundTaskKind::Other,
+    }
+}
+
 /// The turn that produced a completion. Omitted on the wire for an
 /// ordinary prompt (also the default when reading older events).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -471,10 +484,23 @@ pub enum AcpEvent {
     TurnComplete {
         #[serde(default, skip_serializing_if = "TurnCompletionOrigin::is_prompt")]
         origin: TurnCompletionOrigin,
+        /// The turn answered (`end_turn`) while sub-agents or a workflow it
+        /// started still run, so its work isn't finished: whoever tells the
+        /// user "finished" waits for the end of the turn the agent goes on
+        /// with, or for [`AcpEvent::BackgroundWorkEnded`]. Filled in where the
+        /// event is emitted (`acp::emit::emit_with_state_built`); whoever
+        /// builds the event says `false`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        agents_at_work: bool,
         session_id: String,
         stop_reason: String,
         agent_type: String,
     },
+    /// The sub-agents and workflows the last turn left at work
+    /// (`TurnComplete::agents_at_work`) have ended, and the agent did not go
+    /// on by itself: the work is finished now. Only for whoever tells the user
+    /// so.
+    BackgroundWorkEnded { agent_type: String },
     /// Session established with agent-assigned session ID
     SessionStarted { session_id: String },
     /// Backend has bound this connection to a conversation row. Emitted exactly

@@ -3,9 +3,53 @@
 
 use chrono::{DateTime, Utc};
 
-use super::SessionState;
+use super::{ActiveDelegationState, SessionState};
+use crate::acp::types::{async_task_kind, async_task_state_is_terminal};
+use crate::models::BackgroundWork;
+use codeg_protocol::agent::BackgroundTaskKind;
 
 impl SessionState {
+    /// What runs behind the conversation now, as its row keeps it: the
+    /// async-task rows, what a watcher counts beyond them, and the
+    /// conversations the agent delegated to. The agent's own turn isn't behind
+    /// it.
+    pub fn background_work(&self) -> Vec<BackgroundWork> {
+        let rows = self.async_tasks.values().filter_map(|task| {
+            let kind = async_task_kind(&task.task_type);
+            if async_task_state_is_terminal(&task.state) || kind == BackgroundTaskKind::Turn {
+                return None;
+            }
+            let given = Some(task.description.trim()).filter(|text| !text.is_empty());
+            Some(BackgroundWork::new(kind, given.unwrap_or(&task.name)))
+        });
+        let counted = self
+            .background_outstanding_tasks
+            .iter()
+            .filter(|task| !self.async_tasks.contains_key(&task.task_id))
+            .map(|task| {
+                let kind = async_task_kind(task.kind.as_str());
+                let given = task.description.as_deref().map(str::trim);
+                let given = given.filter(|text| !text.is_empty());
+                BackgroundWork::new(kind, given.unwrap_or(&task.task_id))
+            });
+        let delegated = self.delegated_children.iter().map(|child| {
+            let card = |card: &&ActiveDelegationState| card.child_connection_id == *child;
+            let card = self.active_delegations.values().find(card);
+            let given = card.map(|card| card.task_preview.trim());
+            let given = given.filter(|text| !text.is_empty());
+            // One without a card has no name but the tool's.
+            let name = given.unwrap_or("delegate_to_agent");
+            BackgroundWork::new(BackgroundTaskKind::Agent, name)
+        });
+        BackgroundWork::listed(rows.chain(counted).chain(delegated).collect())
+    }
+
+    /// Whether a sub-agent or a workflow runs behind the conversation
+    /// ([`BackgroundWork::is_awaited`]).
+    pub fn agents_at_work(&self) -> bool {
+        self.background_work().iter().any(BackgroundWork::is_awaited)
+    }
+
     /// Whether this connection has launched background work (async sub-agent /
     /// background shell task) that hasn't settled yet — the idle sweeps must
     /// not reap it (disconnecting drops the ACP connection, which

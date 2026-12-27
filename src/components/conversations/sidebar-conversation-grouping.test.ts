@@ -2097,6 +2097,15 @@ describe("classifyRecentConversation", () => {
     ).toBe("today")
   })
 
+  it("keeps one whose sub-agents still work there, not one with a server", () => {
+    const left = (kind: "agent" | "shell") => ({
+      ...at(1, local(21, 9), "pending_review"),
+      background_work: [{ kind, name: "n" }],
+    })
+    expect(classifyRecentConversation(left("agent"), now)).toBe("priorities")
+    expect(classifyRecentConversation(left("shell"), now)).toBe("today")
+  })
+
   it("dates by local calendar day", () => {
     expect(classifyRecentConversation(at(1, local(21, 0)), now)).toBe("today")
     expect(classifyRecentConversation(at(2, local(20, 23)), now)).toBe(

@@ -2225,7 +2225,8 @@
         "loading": "연결을 불러오는 중…",
         "loadFailed": "연결을 읽지 못했습니다: {message}",
         "saveFailed": "폴더의 연결을 저장하지 못했습니다: {message}"
-      }
+      },
+      "statusBackgroundBadge": "백그라운드 작업을 기다리는 중"
     },
     "conversation": {
       "reloadFailed": "대화 다시 불러오기 실패: {message}",
@@ -4324,7 +4325,10 @@
       "cutOffTurn": {
         "text": "이 턴이 끝나기 전에 Codeg가 종료되었습니다.",
         "continue": "계속",
-        "message": "Codeg가 다시 시작되어 이전 턴이 중단되었습니다. 어떤 작업이든 다시 하기 전에 이미 적용된 것을 확인한 다음 나머지를 마무리해 주세요. 답변이나 승인을 기다리고 있었다면 다시 물어봐 주세요."
+        "message": "Codeg가 다시 시작되어 이전 턴이 중단되었습니다. 어떤 작업이든 다시 하기 전에 이미 적용된 것을 확인한 다음 나머지를 마무리해 주세요. 답변이나 승인을 기다리고 있었다면 다시 물어봐 주세요.",
+        "textTasks": "Codeg가 종료될 때 백그라운드 작업 {count}개가 아직 실행 중이었습니다.",
+        "messageTasks": "Codeg가 다시 시작되어 백그라운드에 남겨 둔 다음 작업도 함께 종료되었습니다.\n{tasks}\n\n이미 처리된 것을 확인하고, 아직 필요한 것은 다시 시작한 다음, 그 결과를 기다리던 일을 이어서 해 주세요.",
+        "lostTasks": "다음 백그라운드 작업도 함께 종료되었습니다.\n{tasks}"
       }
     },
     "diffPreview": {
@@ -15011,7 +15015,8 @@
         "source": "선택 대기"
       },
       "cancelled": "취소됨",
-      "waiting": "자동으로 계속"
+      "waiting": "자동으로 계속",
+      "background": "백그라운드 대기"
     },
     "filter": {
       "title": "필터",

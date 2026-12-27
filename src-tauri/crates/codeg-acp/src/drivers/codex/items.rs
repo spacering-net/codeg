@@ -131,6 +131,24 @@ struct Background {
     stopped: bool,
 }
 
+/// The end of a command in the background ([`Items::command_ended`]).
+#[derive(Debug)]
+pub struct BackgroundEnd {
+    /// Its card closes.
+    pub closed: AgentEvent,
+    /// Its command line, unless the user stopped it.
+    pub by_itself: Option<String>,
+}
+
+/// What a list of the running commands changed ([`Items::terminals_listed`]).
+#[derive(Debug, Default)]
+pub struct Listed {
+    pub events: Vec<AgentEvent>,
+    /// The command lines of those that ended by themselves without Codex
+    /// saying so.
+    pub ended: Vec<String>,
+}
+
 /// What a sub-agent's thread did, as its card shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChildRun {
@@ -604,7 +622,7 @@ impl Items {
             at: Some(Utc::now()),
             body: ItemBody::BackgroundTask {
                 task_id: thread.to_owned(),
-                kind: BackgroundTaskKind::Other,
+                kind: BackgroundTaskKind::Agent,
                 name: named.unwrap_or_else(|| thread.to_owned()),
                 description: None,
                 can_stop: true,
@@ -972,8 +990,9 @@ impl Items {
         listed: &[Terminal],
         complete: bool,
         adopt: bool,
-    ) -> Vec<AgentEvent> {
+    ) -> Listed {
         let mut events = Vec::new();
+        let mut ended = Vec::new();
         for mut task in std::mem::take(&mut self.background) {
             if !asked.contains(&task.card.id) {
                 self.background.push(task);
@@ -994,6 +1013,9 @@ impl Items {
                     ItemStatus::Retracted
                 };
                 events.push(close_of(&task.card.id, status));
+                if task.listed && !task.stopped {
+                    ended.push(task.terminal.command);
+                }
                 continue;
             };
             if task.terminal.process.is_none() {
@@ -1013,7 +1035,7 @@ impl Items {
             self.background.push(task);
         }
         if !adopt {
-            return events;
+            return Listed { events, ended };
         }
         for terminal in listed {
             let shown = self
@@ -1021,17 +1043,17 @@ impl Items {
                 .iter()
                 .any(|task| terminal.is(&task.terminal.item, task.terminal.process.as_deref()));
             // Its end was read before the list was.
-            let ended = self.tracked.values().any(|tracked| {
+            let over = self.tracked.values().any(|tracked| {
                 tracked.thread == thread
                     && !tracked.is_open()
                     && terminal.is(&tracked.native_id, tracked.process.as_deref())
             });
-            if !shown && !ended {
+            if !shown && !over {
                 let card = self.background_card(thread, terminal, None, None);
                 events.push(self.runs_on(terminal.clone(), card, true));
             }
         }
-        events
+        Listed { events, ended }
     }
 
     /// `command` of the thread's `turn` ended ([`Items::observe`] has read
@@ -1041,15 +1063,12 @@ impl Items {
         thread: &str,
         turn: &str,
         command: &CommandExecutionItem,
-    ) -> Vec<AgentEvent> {
+    ) -> Option<BackgroundEnd> {
         let process = command.process_id.as_deref();
         let at = self
             .background
             .iter()
-            .position(|task| task.terminal.is(&command.id, process));
-        let Some(at) = at else {
-            return Vec::new();
-        };
+            .position(|task| task.terminal.is(&command.id, process))?;
         let task = self.background.remove(at);
         let id = self.live_id(thread, turn, "commandExecution", &command.id);
         let status = match self.tracked.get(&id).map(|tracked| tracked.status) {
@@ -1057,7 +1076,10 @@ impl Items {
             Some(status @ (ItemStatus::Failed | ItemStatus::Cancelled)) => status,
             _ => ItemStatus::Completed,
         };
-        vec![close_of(&task.card.id, status)]
+        Some(BackgroundEnd {
+            closed: close_of(&task.card.id, status),
+            by_itself: (!task.stopped).then_some(task.terminal.command),
+        })
     }
 
     /// Codex ended the background command that ran as `process`.

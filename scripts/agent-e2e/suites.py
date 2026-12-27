@@ -313,10 +313,12 @@ def trouble(r):
             background_command,
             background_agent,
             agent_comes_back,
+            command_comes_back,
             hands_over,
             deleted,
             refused_resume,
             quit_app,
+            quit_behind_a_turn,
             killed_app,
         ],
         "codex": [
@@ -325,11 +327,13 @@ def trouble(r):
             background_command,
             agent_comes_back,
             agent_stopped,
+            command_comes_back,
             hands_over,
             deleted,
             limit_resets,
             refused_resume,
             quit_app,
+            quit_behind_a_turn,
             killed_app,
         ],
         "pi": [frozen, deleted, refused_resume, quit_app, killed_app],
@@ -490,6 +494,8 @@ def agent_comes_back(r):
     r.check(task and task.get("can_stop"), "it shows as running", r.items(c, "background_task"))
     card = lambda: (r.items(c, "subagent") or [{}])[-1]
     r.check(card().get("status") == "in_progress", "its card is open", card())
+    behind = lambda: [w["kind"] for w in r.row(conv).get("background_work") or []]
+    r.check(until(lambda: behind() == ["agent"], 3), "its conversation waits for it", r.row(conv))
     if task:
         status = task_ends(r, c, task["task_id"], 30)
         r.check(status == "completed", "it ends by itself", status)
@@ -501,7 +507,12 @@ def agent_comes_back(r):
     r.check(said[-1:] == ["noted"], "which has its result", said)
     asked = [x for x in r.llm_log("10") if x["kind"] == "SLOW"]
     r.check(len(asked) == 1, "the work was done once", asked)
+    r.check(until(lambda: not behind(), 3), "and nothing is waited for", r.row(conv))
+    same_in_history(r, c, conv)
+    r.must("acp_disconnect", {"connectionId": c})
 
+
+def same_in_history(r, c, conv):
     time.sleep(1.5)
     live = r.snap(c)
     saved = r.must("conversation_history_transcript", {"conversationId": conv})
@@ -514,6 +525,33 @@ def agent_comes_back(r):
     if not r.check(same, "live and history show the same"):
         r.say("live", [brief(i) for i in live["items"]])
         r.say("saved", [brief(i) for i in saved["items"]])
+
+
+def command_comes_back(r):
+    """The end of a command left running starts a turn of the agent's, which
+    knows how it went and shows no message nobody wrote."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    command = "sleep 8; echo 42 passed"
+    r.turn(c, conv, "BG " + command, "a turn leaves a command running", answering=True)
+    task = running_task(r, c, 5)
+    if not r.check(task, "it shows as running", [brief(i) for i in r.snap(c)["items"][-4:]]):
+        return
+    named = lambda: [w["name"] for w in r.row(conv).get("background_work") or []]
+    r.check(until(named, 3), "its conversation knows of it", r.row(conv))
+    status = task_ends(r, c, task["task_id"], 30)
+    r.check(status == "completed", "it ends by itself", status)
+    woken = r.settled(c, 2, 30)
+    r.check(woken and woken["stop_reason"] == "end_turn", "its end starts a turn", r.snap(c)["turns"])
+    said = [i.get("text") for i in r.items(c, "assistant_text")]
+    r.check(said[-1:] == ["noted"], "which has its result", said)
+    written = r.items(c, "user_message")
+    r.check(len(written) == 1, "and shows no message", [brief(i) for i in written])
+    r.check(until(lambda: not named(), 3), "nothing is left on its row", r.row(conv))
+    time.sleep(3)
+    r.check(len(r.snap(c)["turns"]) == 2, "it is told once", r.snap(c)["turns"])
+    same_in_history(r, c, conv)
+    r.turn(c, conv, "SAY goes on", "and the conversation goes on")
     r.must("acp_disconnect", {"connectionId": c})
 
 
@@ -549,6 +587,8 @@ def hands_over(r):
     row = until(lambda: told().get("child_connection_id") and told(), 20) or {}
     if not r.check(row.get("status") == "in_progress", "its call leads there", [brief(i) for i in r.snap(c)["items"]]):
         return
+    behind = lambda: [(w["kind"], w["name"]) for w in r.row(conv).get("background_work") or []]
+    r.check(until(lambda: behind() == [("agent", "SLOW 20")], 3), "its conversation waits for it", r.row(conv))
     child = row["child_connection_id"]
     words = until(lambda: "w3 " in json.dumps(r.items(child, "assistant_text")), 20)
     r.check(words, "where the work can be followed", [brief(i) for i in r.snap(child)["items"]])
@@ -556,6 +596,8 @@ def hands_over(r):
     r.check(asked == ["SLOW 20"], "what it was asked shows as it was written", asked)
     ended = until(lambda: told().get("status") == "completed", 30)
     r.check(ended, "the call ends with the work", told())
+    # A little later: an agent may go on by itself then.
+    r.check(until(lambda: not behind(), 15), "and nothing is waited for", r.row(conv))
     saved = r.must("conversation_history_transcript", {"conversationId": conv})
     rows = lambda items: [(item_id(r, i), i["status"]) for i in items if i["type"] == "delegation"]
     r.check(rows(saved["items"]) == rows([told()]), "history shows the same", rows(saved["items"]))
@@ -670,6 +712,21 @@ def quit_app(r):
     r.restart()
     c = offers_to_continue(r, conv, "after quitting")
     r.check(not r.row(stopped).get("cut_off_at"), "a turn the user stopped offers nothing", r.row(stopped))
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def quit_behind_a_turn(r):
+    """Codeg quits with nothing but a command left running, and starts again."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "BG sleep 3129", "a turn leaves a command running", answering=True)
+    r.check(running_task(r, c, 5), "it shows as running", r.items(c, "background_task"))
+    r.restart()
+    lost = json.dumps(r.row(conv).get("background_work"))
+    r.check("sleep 3129" in lost or "e2e" in lost, "the row names what ended with Codeg", lost)
+    c = offers_to_continue(r, conv, "with a command left")
+    gone = until(lambda: not r.row(conv).get("background_work"), 5)
+    r.check(gone, "which is over then", r.row(conv))
     r.must("acp_disconnect", {"connectionId": c})
 
 

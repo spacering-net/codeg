@@ -23,6 +23,7 @@ import {
   SquareTerminal,
   ListChecks,
   Hand,
+  Hourglass,
   MessageCircleQuestionMark,
   ShieldCheck,
   Unlink,
@@ -34,6 +35,7 @@ import { emitAttachSessionToSession } from "@/lib/session-attachment-events"
 import type { DbConversationSummary, ConversationStatus } from "@/lib/types"
 import { STATUS_ORDER } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { waitsForBackgroundWork } from "@/lib/background-work"
 import { isUnread } from "@/lib/conversation-read"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import {
@@ -419,6 +421,8 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   const isCancelled = status === "cancelled" && !isAwaiting
   const isPinned = conversation.pinned_at != null
   const isCompleted = status === "completed"
+  const waitsForWork =
+    !isAwaiting && !waitsUntil && waitsForBackgroundWork(conversation)
   // Sub-sessions take no part in unread; a session that is running or waiting
   // already says more than the unread icon would. A cancelled one keeps its
   // red mark: unread then waits behind it for the same slot.
@@ -745,6 +749,21 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                           />
                           <span className="sr-only">
                             {tSidebar("statusCancelledBadge")}
+                          </span>
+                        </span>
+                      ) : waitsForWork ? (
+                        // Its turn has ended and sub-agents still work: quiet,
+                        // and before unread, which comes with their end.
+                        <span
+                          className="relative inline-flex shrink-0 items-center justify-center"
+                          title={tSidebar("statusBackgroundBadge")}
+                        >
+                          <Hourglass
+                            className="h-3.5 w-3.5 text-muted-foreground"
+                            aria-hidden
+                          />
+                          <span className="sr-only">
+                            {tSidebar("statusBackgroundBadge")}
                           </span>
                         </span>
                       ) : showUnread ? (

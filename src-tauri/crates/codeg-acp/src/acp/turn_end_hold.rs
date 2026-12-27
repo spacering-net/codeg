@@ -93,13 +93,14 @@ impl HoldTiming {
 /// starts a turn for every `<task-notification>`, and so does the native
 /// Antigravity CLI (the legacy 1.5.0 adapter has no task store, so its
 /// connections never count background work and never hold); Grok starts turns
-/// of its own on its idle loop. The others (codex's background terminals among
-/// them) wait to be prompted — keeping their connection up would only keep the
-/// run from settling, with nobody left to read what the work produced.
+/// of its own on its idle loop; Codex starts one for a sub-agent's end, and the
+/// driver has it start one for a command's (`drivers/codex/ended.rs`). The
+/// others wait to be prompted — keeping their connection up would only keep
+/// the run from settling, with nobody left to read what the work produced.
 pub fn agent_resumes_after_background_work(agent_type: AgentType) -> bool {
     matches!(
         agent_type,
-        AgentType::ClaudeCode | AgentType::Grok | AgentType::Antigravity
+        AgentType::ClaudeCode | AgentType::Codex | AgentType::Grok | AgentType::Antigravity
     )
 }
 
@@ -623,7 +624,8 @@ mod tests {
             (AgentType::ClaudeCode, true),
             (AgentType::Grok, true),
             (AgentType::Antigravity, true),
-            (AgentType::Codex, false),
+            (AgentType::Codex, true),
+            (AgentType::OpenCode, false),
         ] {
             let manager = connection(agent_type).await;
             apply(&manager, delta("b1", "shell", "running", true)).await;

@@ -32,7 +32,8 @@ pub struct Suggestions {
     pub wanted: bool,
     /// The turn that just ended, until Codex is asked.
     ended: Option<String>,
-    /// The user's last turn left sub-agents at work.
+    /// The user's last turn left work to come back to: sub-agents, or a
+    /// command that has ended since.
     waits: bool,
     /// How often the thread went on: an answer from before that is late.
     round: u64,
@@ -57,6 +58,12 @@ impl Suggestions {
         self.ended = None;
         self.round += 1;
         std::mem::take(&mut self.offered)
+    }
+
+    /// The agent is about to go on by itself with the user's work: the turn
+    /// that starts is asked after like theirs.
+    pub fn goes_on(&mut self) {
+        self.waits = true;
     }
 
     /// The turn to ask after now, and the round its answer counts in.
@@ -159,5 +166,11 @@ mod tests {
         assert_eq!(suggestions.take().expect("asked").0, "woken again");
         suggestions.turn_ended("own", false, false);
         assert_eq!(suggestions.take(), None, "once");
+
+        // A command the user's turn left running has ended.
+        suggestions.goes_on();
+        suggestions.went_on();
+        suggestions.turn_ended("told", false, false);
+        assert_eq!(suggestions.take().expect("asked").0, "told");
     }
 }

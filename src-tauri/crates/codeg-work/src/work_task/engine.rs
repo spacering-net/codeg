@@ -13539,12 +13539,12 @@ mod tests {
         }
     }
 
-    /// Codex does not carry on by itself once a background terminal ends, so
-    /// holding would only delay the settle with nobody left to read the
+    /// Gemini CLI does not carry on by itself once a background terminal ends,
+    /// so holding would only delay the settle with nobody left to read the
     /// result.
     #[tokio::test]
     async fn an_agent_that_does_not_resume_on_its_own_is_not_held() {
-        let (engine, task_id, _rx) = turn_ends_with_a_running_shell(AgentType::Codex).await;
+        let (engine, task_id, _rx) = turn_ends_with_a_running_shell(AgentType::Gemini).await;
         assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Review);
         assert!(engine.holds.lock().await.is_empty());
     }
@@ -17896,6 +17896,7 @@ mod tests {
             PARENT_CONN,
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
                 session_id: "s-1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -20244,6 +20245,7 @@ mod tests {
                 connection_id: COMPACT_CONN.to_string(),
                 payload: AcpEvent::TurnComplete {
                     origin: Default::default(),
+                    agents_at_work: false,
                     session_id: "sess".to_string(),
                     stop_reason: stop_reason.to_string(),
                     agent_type: AgentType::ClaudeCode.to_string(),
@@ -20387,6 +20389,7 @@ mod tests {
             connection_id: conn_id.to_string(),
             payload: AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
                 session_id: "sess".to_string(),
                 stop_reason: stop_reason.to_string(),
                 agent_type: AgentType::ClaudeCode.to_string(),

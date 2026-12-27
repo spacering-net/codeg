@@ -317,6 +317,7 @@ mod tests {
         );
         guard.apply_event(&AcpEvent::TurnComplete {
             origin: Default::default(),
+            agents_at_work: false,
             session_id: "s1".to_string(),
             stop_reason: "end_turn".to_string(),
             agent_type: "minimax_code".to_string(),

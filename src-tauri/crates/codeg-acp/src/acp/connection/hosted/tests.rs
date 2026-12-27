@@ -338,11 +338,12 @@ async fn the_lifecycle_worker_keeps_the_conversation_row() {
 }
 
 /// The agent proved it never took the prompt in: the turn that was cut off
-/// before it is still there to continue. When nobody can tell, it isn't
-/// offered again: the message may be with the agent.
+/// before it is still there to continue, and names what was lost. When nobody
+/// can tell, it isn't offered again: the message may be with the agent.
 #[tokio::test]
 async fn a_refused_prompt_puts_the_cut_off_mark_back_and_an_unclear_one_does_not() {
-    use crate::acp::lifecycle;
+    use crate::acp::lifecycle::connection_worker_loop;
+    use crate::models::{BackgroundWork, CutOff};
 
     for refused in [true, false] {
         let db = fresh_in_memory_db().await;
@@ -351,8 +352,11 @@ async fn a_refused_prompt_puts_the_cut_off_mark_back_and_an_unclear_one_does_not
         rig.manager.install_selection_db(db.conn.clone());
         let (live, driver) = rig.codex().await;
         let row = seed_conversation(&db, folder_id, AgentType::Codex).await;
-        let at = Utc::now();
-        assert!(conversation_service::mark_cut_off(&db.conn, row, at)
+        let cut_off = CutOff {
+            at: Utc::now(),
+            lost: vec![BackgroundWork::new(BackgroundTaskKind::Shell, "pnpm dev")],
+        };
+        assert!(conversation_service::put_back_cut_off(&db.conn, row, &cut_off)
             .await
             .unwrap());
         live.state.write().await.conversation_id = Some(row);
@@ -372,11 +376,19 @@ async fn a_refused_prompt_puts_the_cut_off_mark_back_and_an_unclear_one_does_not
         assert_eq!(cut_off_at(&db, row).await, None, "taken by the prompt");
 
         let told = live.state.read().await.in_process_events_retained_after(0);
-        for event in &told {
-            lifecycle::handle_event(&db.conn, &rig.manager, event, None, None)
-                .await
-                .unwrap();
+        let (events, worker) = tokio::sync::mpsc::channel(told.len());
+        for event in told {
+            events.send(event).await.unwrap();
         }
+        drop(events);
+        connection_worker_loop(
+            live.connection_id.clone(),
+            db.conn.clone(),
+            rig.manager.clone_ref(),
+            None,
+            worker,
+        )
+        .await;
         // It goes back in a task of its own, which holds the prompt lock from
         // its first step on.
         tokio::task::yield_now().await;
@@ -385,7 +397,10 @@ async fn a_refused_prompt_puts_the_cut_off_mark_back_and_an_unclear_one_does_not
             connections[&live.connection_id].prompt_lock.clone()
         };
         let _over = prompt_lock.lock().await;
-        assert_eq!(cut_off_at(&db, row).await, refused.then_some(at));
+        assert_eq!(cut_off_at(&db, row).await, refused.then_some(cut_off.at));
+        let left = conversation_service::get_by_id(&db.conn, row).await.unwrap();
+        let named = if refused { cut_off.lost } else { Vec::new() };
+        assert_eq!(left.background_work, named, "refused: {refused}");
     }
 }
 

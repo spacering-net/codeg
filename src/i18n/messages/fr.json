@@ -2225,7 +2225,8 @@
         "loading": "Chargement des connexions…",
         "loadFailed": "Impossible de lire les connexions : {message}",
         "saveFailed": "Impossible d'enregistrer les connexions du dossier : {message}"
-      }
+      },
+      "statusBackgroundBadge": "En attente de tâches en arrière-plan"
     },
     "conversation": {
       "reloadFailed": "Échec du rechargement de la conversation : {message}",
@@ -4324,7 +4325,10 @@
       "cutOffTurn": {
         "text": "Codeg s’est fermé avant la fin de ce tour.",
         "continue": "Continuer",
-        "message": "Codeg a redémarré et le dernier tour a été interrompu. Avant de répéter quoi que ce soit, vérifie ce qui a déjà pris effet, puis termine le reste. Si tu attendais une réponse ou une autorisation, redemande."
+        "message": "Codeg a redémarré et le dernier tour a été interrompu. Avant de répéter quoi que ce soit, vérifie ce qui a déjà pris effet, puis termine le reste. Si tu attendais une réponse ou une autorisation, redemande.",
+        "textTasks": "{count, plural, one {Une tâche en arrière-plan était} other {# tâches en arrière-plan étaient}} encore en cours quand Codeg s’est fermé.",
+        "messageTasks": "Codeg a redémarré et ces tâches que tu avais laissées en arrière-plan se sont arrêtées avec lui :\n{tasks}\n\nVérifie ce qu’elles ont déjà fait, relance ce qui est encore nécessaire, puis poursuis ce qui les attendait.",
+        "lostTasks": "Ces tâches en arrière-plan se sont arrêtées en même temps :\n{tasks}"
       }
     },
     "diffPreview": {
@@ -15011,7 +15015,8 @@
         "source": "À choisir"
       },
       "cancelled": "Annulée",
-      "waiting": "Reprise automatique"
+      "waiting": "Reprise automatique",
+      "background": "En arrière-plan"
     },
     "filter": {
       "title": "Filtrer",

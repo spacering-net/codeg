@@ -5242,6 +5242,47 @@ describe("routing survives every surface watching one connection", () => {
     expect(h.store!.getConnection(TAB)!.status).toBe("connected")
     expect(h.store!.getConnection(CHILD_VIEW)!.status).toBe("connected")
   })
+
+  it("tells of a turn that left sub-agents at work once they have ended", async () => {
+    h.acpFindConnectionForConversation.mockResolvedValue({
+      connection_id: CONN,
+      event_seq: 0,
+    })
+    mountDesktop()
+    await act(async () => {})
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+    })
+    h.notifyDesktop.mockClear()
+    h.requestWindowAttention.mockClear()
+
+    act(() => {
+      firehose()({
+        seq: 1,
+        connection_id: CONN,
+        type: "turn_complete",
+        stop_reason: "end_turn",
+        agents_at_work: true,
+      } as EventEnvelope)
+    })
+    expect(h.store!.getConnection(TAB)!.status).toBe("connected")
+    expect(h.notifyDesktop).not.toHaveBeenCalled()
+
+    act(() => {
+      firehose()({
+        seq: 2,
+        connection_id: CONN,
+        type: "background_work_ended",
+        agent_type: "claude_code",
+      } as EventEnvelope)
+    })
+    expect(h.notifyDesktop).toHaveBeenCalledTimes(1)
+    expect(h.notifyDesktop).toHaveBeenCalledWith(
+      "turn_complete",
+      expect.anything()
+    )
+    expect(h.requestWindowAttention).toHaveBeenCalledWith("turn_complete")
+  })
 })
 
 describe("a `prompting` state whose connection is gone can always recover", () => {

@@ -7,6 +7,7 @@ import {
   ClipboardList,
   Clock,
   Folder,
+  Hourglass,
   Loader2,
   MessageCircle,
   ShieldAlert,
@@ -15,6 +16,7 @@ import {
 import { useLocale, useTranslations } from "next-intl"
 
 import { AgentIcon } from "@/components/agent-icon"
+import { waitsForBackgroundWork } from "@/lib/background-work"
 import { useLongPressToOpenMenu } from "@/hooks/use-long-press-to-open-menu"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { isUnread } from "@/lib/conversation-read"
@@ -49,6 +51,8 @@ export type RowBlockKind =
 export type RowState =
   | { kind: "needs"; block: RowBlockKind; since: number | null }
   | { kind: "running"; since: number | null }
+  /** Its turn has ended, and sub-agents it started still work. */
+  | { kind: "background" }
   /** Stopped, and goes on by itself then. */
   | { kind: "waiting"; until: number }
   | { kind: "cancelled" }
@@ -113,6 +117,8 @@ export function conversationRowOf(
       block: blockKindOf(item.blocking?.kind ?? ""),
       since: parseTime(item.blocking?.since),
     }
+  } else if (conv && waitsForBackgroundWork(conv)) {
+    state = { kind: "background" }
   } else if (item?.bucket === "running") {
     state = { kind: "running", since: parseTime(item.running_since) }
   } else if (item?.bucket === "cancelled") {
@@ -164,6 +170,9 @@ function StateBadge({ state }: { state: RowState }) {
   } else if (state.kind === "running") {
     Icon = Loader2
     tone = "bg-emerald-500"
+  } else if (state.kind === "background") {
+    Icon = Hourglass
+    tone = "bg-muted-foreground"
   } else if (state.kind === "waiting") {
     Icon = Clock
     tone = "bg-muted-foreground"
@@ -250,7 +259,7 @@ function RowTime({
         "shrink-0 text-xs tabular-nums",
         state.kind === "needs"
           ? "font-semibold text-amber-600 dark:text-amber-500"
-          : row.unread
+          : row.unread && state.kind !== "background"
             ? "font-semibold text-primary"
             : "text-muted-foreground"
       )}
@@ -269,10 +278,10 @@ function StatePill({ state }: { state: RowState }) {
       </span>
     )
   }
-  if (state.kind === "waiting") {
+  if (state.kind === "waiting" || state.kind === "background") {
     return (
       <span className="shrink-0 rounded-4xl bg-muted px-1.5 text-[0.71875rem] leading-4 font-semibold text-muted-foreground">
-        {t("waiting")}
+        {t(state.kind)}
       </span>
     )
   }
@@ -361,7 +370,7 @@ function MobileConversationRowImpl({
   const live = useInboxStore((s) => s.live)
   const until = parseTime(waitsUntil)
   const state: RowState =
-    row.state.kind !== "running"
+    row.state.kind !== "running" && row.state.kind !== "background"
       ? row.state
       : !live
         ? { kind: "idle" }
@@ -383,6 +392,7 @@ function MobileConversationRowImpl({
     row.unread &&
     state.kind !== "needs" &&
     state.kind !== "running" &&
+    state.kind !== "background" &&
     state.kind !== "waiting"
 
   let where

@@ -713,6 +713,7 @@ async fn import_one_with(
         agent_instance: Set(agent_instance),
         instance_pinned: Set(false),
         cut_off_at: Set(None),
+        background_work: Set(None),
     };
     conv.insert(conn).await?;
     Ok(ImportOutcome::Imported)
@@ -1371,6 +1372,7 @@ mod tests {
             agent_instance: Set(None),
             instance_pinned: Set(false),
             cut_off_at: Set(None),
+            background_work: Set(None),
         }
         .insert(&db.conn)
         .await
@@ -1675,6 +1677,7 @@ mod tests {
             agent_instance: Set(None),
             instance_pinned: Set(false),
             cut_off_at: Set(None),
+            background_work: Set(None),
         }
         .insert(&db.conn)
         .await

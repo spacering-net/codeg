@@ -229,6 +229,7 @@ const TASK_TYPE_OF_KIND: Readonly<Record<BackgroundTaskKind, string>> = {
   shell: "shell",
   monitor: "monitor",
   workflow: "workflow",
+  agent: "agent",
   turn: "turn",
   other: "task",
 }

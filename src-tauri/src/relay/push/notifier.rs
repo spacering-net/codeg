@@ -456,10 +456,16 @@ fn event_kind(connection: &mut Connection, event: &AcpEvent) -> Option<PushKind>
             }
             None
         }
-        AcpEvent::TurnComplete { stop_reason, .. } => {
+        AcpEvent::TurnComplete {
+            stop_reason,
+            agents_at_work,
+            ..
+        } => {
             let failed = std::mem::take(&mut connection.failed_turn);
             match stop_reason.as_str() {
                 "end_turn" if failed => Some(PushKind::Error),
+                // Told when they have ended.
+                "end_turn" if *agents_at_work => None,
                 "end_turn" => Some(PushKind::TurnComplete),
                 // A rejected prompt without a failure record raised its
                 // own `Error` already.
@@ -469,6 +475,7 @@ fn event_kind(connection: &mut Connection, event: &AcpEvent) -> Option<PushKind>
                 _ => None,
             }
         }
+        AcpEvent::BackgroundWorkEnded { .. } => Some(PushKind::TurnComplete),
         AcpEvent::Error { code, .. } => {
             let quiet = code
                 .as_deref()
@@ -745,6 +752,32 @@ mod tests {
                 Some(PushKind::Error),
                 Some(PushKind::TurnComplete),
                 None,
+                None,
+                Some(PushKind::TurnComplete),
+                None,
+                Some(PushKind::Error),
+            ]
+        );
+    }
+
+    /// Told once, when the sub-agents it left at work have ended.
+    #[test]
+    fn a_turn_that_leaves_sub_agents_at_work_is_told_with_their_end() {
+        let mut held = turn("end_turn");
+        held["agents_at_work"] = json!(true);
+        let mut tracker = Tracker::default();
+        assert_eq!(
+            kinds(
+                &mut tracker,
+                vec![
+                    held.clone(),
+                    json!({"type": "background_work_ended", "agent_type": "claude_code"}),
+                    // What went wrong waits for nothing.
+                    failure("error"),
+                    held,
+                ]
+            ),
+            vec![
                 None,
                 Some(PushKind::TurnComplete),
                 None,

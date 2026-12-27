@@ -88,9 +88,20 @@ where
 {
     let (event, stream, own_stream, turn_file_jobs, mirror) = {
         let mut s = state.write().await;
-        let Some(payload) = build(&mut s) else {
+        let Some(mut payload) = build(&mut s) else {
             return false;
         };
+        if let AcpEvent::TurnComplete {
+            stop_reason,
+            agents_at_work,
+            ..
+        } = &mut payload
+        {
+            // A failed turn is told as such, not as finished later.
+            let live = s.live_message.as_ref();
+            let failed = live.is_some_and(|live| live.turn_error.is_some());
+            *agents_at_work = stop_reason == "end_turn" && !failed && s.agents_at_work();
+        }
         s.apply_event(&payload);
         let event = s.number_event(payload);
         let turn_file_jobs = std::mem::take(&mut s.turn_file_jobs);

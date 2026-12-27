@@ -78,6 +78,7 @@ import {
   deleteConversation,
   listChildConversations,
 } from "@/lib/api"
+import { waitsForBackgroundWork } from "@/lib/background-work"
 import { isDesktop, revealItemInDir } from "@/lib/platform"
 import type {
   AgentType,
@@ -1767,8 +1768,9 @@ export function SidebarConversationList({
     return map
   }, [conversations, displayChildToParent, showAssistant])
 
-  // Running (`in_progress`) sessions per display group — what the folder header
-  // badge shows. Counted off the FULL conversation list rather than `byFolder`
+  // Running sessions per display group (`in_progress`, or with sub-agents still
+  // at work behind their last turn) — what the folder header badge shows.
+  // Counted off the FULL conversation list rather than `byFolder`
   // on purpose: the badge answers "is there work running in here", so neither
   // the "Show completed" filter nor a session being pinned into the Pinned
   // section should be able to hide it. Deliberately NOT a `buildRows` input, so
@@ -1777,7 +1779,8 @@ export function SidebarConversationList({
   const folderRunningCounts = useMemo(() => {
     const map = new Map<number, number>()
     for (const conv of conversations) {
-      if (conv.status !== "in_progress") continue
+      if (conv.status !== "in_progress" && !waitsForBackgroundWork(conv))
+        continue
       const groupId = displayChildToParent.get(conv.folder_id) ?? conv.folder_id
       map.set(groupId, (map.get(groupId) ?? 0) + 1)
     }

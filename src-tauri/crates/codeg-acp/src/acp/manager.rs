@@ -48,6 +48,7 @@ use crate::driver::DriverError;
 use crate::drivers::codex::pool::{CodexPool, DrainReason, ServerPlan};
 use crate::drivers::codex::session::split_launch;
 use crate::models::agent::AgentType;
+use crate::models::CutOff;
 use crate::sources::before::{self, Finds};
 use crate::acp::emit::{emit_with_state, emit_with_state_gated};
 use crate::acp::feedback::FeedbackSubmitOutcome;
@@ -147,7 +148,7 @@ struct CutOffMark {
     db: DatabaseConnection,
     emitter: EventEmitter,
     conversation_id: i32,
-    at: chrono::DateTime<chrono::Utc>,
+    cut_off: CutOff,
 }
 
 impl PromptGuard {
@@ -169,23 +170,23 @@ impl PromptGuard {
         let taken = conversation_service::take_cut_off(db, conversation_id)
             .await
             .map_err(|e| AcpError::protocol(e.to_string()))?;
-        let Some(at) = taken else {
+        let Some(cut_off) = taken else {
             return Ok(false);
         };
         self.cut_off = Some(CutOffMark {
             db: db.clone(),
             emitter: emitter.clone(),
             conversation_id,
-            at,
+            cut_off,
         });
         crate::commands::conversation_ops::emit_conversation_upsert(emitter, db, conversation_id)
             .await;
         Ok(true)
     }
 
-    /// When the turn whose mark this holds was cut off.
-    fn cut_off_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
-        self.cut_off.as_ref().map(|mark| mark.at)
+    /// The mark this holds.
+    fn cut_off(&self) -> Option<CutOff> {
+        self.cut_off.as_ref().map(|mark| mark.cut_off.clone())
     }
 
     /// The prompt is with the connection: the mark stays off.
@@ -215,9 +216,9 @@ impl CutOffMark {
             db,
             emitter,
             conversation_id,
-            at,
+            cut_off,
         } = self;
-        match conversation_service::put_back_cut_off(&db, conversation_id, at).await {
+        match conversation_service::put_back_cut_off(&db, conversation_id, &cut_off).await {
             Ok(true) => {
                 crate::commands::conversation_ops::emit_conversation_upsert(
                     &emitter,
@@ -1995,7 +1996,7 @@ impl ConnectionManager {
         admission: Option<&PromptAdmission>,
         // The cut-off mark it took off the conversation
         // (`SessionState::cut_off_taken`).
-        cut_off_at: Option<chrono::DateTime<chrono::Utc>>,
+        cut_off: Option<CutOff>,
     ) -> Result<(), SendGateError> {
         // Reject an empty prompt BEFORE touching the concurrency gate. An empty
         // prompt produces no turn — and thus no `TurnComplete` to clear the gate
@@ -2097,7 +2098,7 @@ impl ConnectionManager {
         prompt_admission::commit_admitted(admission, || {
             s.rewind_hold = None;
             s.turn_in_flight = true;
-            s.cut_off_taken = cut_off_at;
+            s.cut_off_taken = cut_off;
             // The turn this prompt starts, by which its flag is told from a
             // stale one (`SessionHost::turn_in_flight`). An ACP turn's end
             // counts itself.
@@ -2247,7 +2248,7 @@ impl ConnectionManager {
                 None,
                 extras,
                 admission.as_ref(),
-                guard.cut_off_at(),
+                guard.cut_off(),
             )
             .await
         };
@@ -3579,7 +3580,7 @@ impl ConnectionManager {
                 hold_token.as_deref(),
                 extras,
                 commit_with,
-                prompt_guard.cut_off_at(),
+                prompt_guard.cut_off(),
             )
             .await;
         drop(admission_in_flight);
@@ -4951,6 +4952,7 @@ impl ConnectionManager {
                     // A turn that was cut off is one of S1's: the offer to
                     // continue it stays there.
                     let cut_off_at = current.cut_off_at;
+                    let background_work = cut_off_at.and(current.background_work.clone());
 
                     // UPDATE current row → S2. Writing external_id explicitly
                     // here closes the race against `refreshConversations()`
@@ -4977,6 +4979,7 @@ impl ConnectionManager {
                     active.external_id = Set(Some(forked_session_id));
                     active.updated_at = Set(now);
                     active.cut_off_at = Set(None);
+                    active.background_work = Set(None);
                     if write_current && inherited_selection.is_some() {
                         active.selector_state = Set(inherited_selection.clone());
                     }
@@ -5055,6 +5058,7 @@ impl ConnectionManager {
                         agent_instance: Set(agent_instance),
                         instance_pinned: Set(instance_pinned),
                         cut_off_at: Set(cut_off_at),
+                        background_work: Set(background_work),
                     };
                     let inserted = sibling.insert(txn).await?;
                     // The sibling keeps the pre-fork history under the
@@ -5783,9 +5787,10 @@ impl ConnectionManager {
         disconnected
     }
 
-    /// Mark every conversation whose turn is open, so it offers to continue
-    /// after the restart. Before anything is closed: the teardown settles those
-    /// turns as cancelled, and then nothing tells them from stopped ones. A
+    /// Mark every conversation whose turn is open or that has work running
+    /// behind it, so it offers to continue after the restart. Before anything
+    /// is closed: the teardown settles those turns as cancelled and that work
+    /// as stopped, and then nothing tells them from what the user stopped. A
     /// turn waiting for an answer is open too; one whose source stopped working
     /// is its stop's (`sources::stops`). Never longer than
     /// [`MARK_CUT_OFF_WITHIN`]: a quit does not hang on it.
@@ -5806,17 +5811,25 @@ impl ConnectionManager {
             for (state, emitter) in live {
                 let cut_off = {
                     let state = state.read().await;
+                    let work = state.background_work();
+                    let open = hosted::turn_in_flight(&state);
                     let stopping = hosted::of(&state.connection_id)
                         .and_then(|hosted| hosted.shell().turn_status().open)
                         .is_some_and(|turn| turn.cancel_requested);
+                    let cut_off = if open { !stopping } else { !work.is_empty() };
                     state
                         .conversation_id
-                        .filter(|_| hosted::turn_in_flight(&state) && !stopping)
+                        .filter(|_| cut_off)
+                        .map(|cid| (cid, work))
                 };
-                let Some(cid) = cut_off else {
+                let Some((cid, work)) = cut_off else {
                     continue;
                 };
-                match conversation_service::mark_cut_off(&db, cid, now).await {
+                let mark = async {
+                    conversation_service::set_background_work(&db, cid, &work).await?;
+                    conversation_service::mark_cut_off(&db, cid, now).await
+                };
+                match mark.await {
                     Ok(true) => marked.push((cid, emitter)),
                     Ok(false) => {}
                     Err(e) => tracing::warn!(target: "codeg_lib::acp::manager",
@@ -5874,12 +5887,12 @@ impl ConnectionManager {
                 let mut state = state.write().await;
                 (state.cut_off_taken.take(), state.conversation_id)
             };
-            if let (Some(at), Some(conversation_id)) = (taken, conversation_id) {
+            if let (Some(cut_off), Some(conversation_id)) = (taken, conversation_id) {
                 let mark = CutOffMark {
                     db,
                     emitter,
                     conversation_id,
-                    at,
+                    cut_off,
                 };
                 mark.put_back().await;
             }
@@ -10850,6 +10863,46 @@ mod tests {
         assert_eq!(idle, None);
     }
 
+    /// So is a conversation with nothing but background work left, named on
+    /// its row for the message that goes on with it.
+    #[tokio::test]
+    async fn quit_marks_what_only_runs_behind_an_ended_turn() {
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/cut-off-behind").await;
+        let mgr = ConnectionManager::new();
+        mgr.install_selection_db(db.conn.clone());
+        let conn_id = "conn-behind";
+        let cid = seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+        let _commands = insert_live_connection(&mgr, conn_id, AgentType::ClaudeCode, None).await;
+        let state = mgr.get_state(conn_id).await.expect("connection");
+        let task: AcpEvent = serde_json::from_value(serde_json::json!({
+            "type": "async_task",
+            "delta": {
+                "task_id": "b1", "spawned": true, "name": "pnpm test",
+                "task_type": "shell", "state": "running",
+            },
+        }))
+        .expect("a task");
+        {
+            let mut state = state.write().await;
+            state.conversation_id = Some(cid);
+            state.apply_event(&task);
+        }
+
+        mgr.disconnect_all_with(Vec::new).await;
+        let row = conversation_service::get_by_id(&db.conn, cid)
+            .await
+            .expect("row");
+        assert!(row.cut_off_at.is_some());
+        let lost: Vec<&str> = row
+            .background_work
+            .iter()
+            .map(|work| work.name.as_str())
+            .collect();
+        assert_eq!(lost, ["pnpm test"]);
+    }
+
     #[tokio::test]
     async fn stop_is_not_cut_off() {
         use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
@@ -14624,6 +14677,7 @@ mod tests {
         };
         state.write().await.apply_event(&AcpEvent::TurnComplete {
             origin: Default::default(),
+            agents_at_work: false,
             session_id: "ext".into(),
             stop_reason: "end_turn".into(),
             agent_type: "claude_code".into(),

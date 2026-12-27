@@ -100,6 +100,7 @@ impl Live {
     fn end(&mut self, stop_reason: &str) {
         self.send(AcpEvent::TurnComplete {
             origin: TurnCompletionOrigin::Prompt,
+            agents_at_work: false,
             session_id: SESSION.into(),
             stop_reason: stop_reason.into(),
             agent_type: String::new(),

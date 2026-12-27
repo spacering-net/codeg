@@ -53,9 +53,12 @@ def plan(turns):
     if turns and turns[-1][2]:
         return ("SAY", "ran it")
     # Claude tells the model that a background task ended, Codex that a
-    # sub-agent did.
-    if turns and re.search("<task-notification>|Message Type: FINAL_ANSWER", turns[-1][1]):
-        return ("SAY", "noted")
+    # sub-agent did; that a command did, Codeg tells Codex.
+    ended = "<task-notification>|Message Type: FINAL_ANSWER|Codeg background commands"
+    if turns and re.search(ended, turns[-1][1]):
+        # Claude puts what the user wrote meanwhile behind it.
+        _, told, after = turns[-1][1].rpartition("</task-notification>")
+        return (told and order(after)) or ("SAY", "noted")
     for role, text, tool in reversed(turns):
         if role == "user" and not tool:
             o = order(text)

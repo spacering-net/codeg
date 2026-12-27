@@ -169,6 +169,24 @@ describe("soundEventIdForEnvelope", () => {
     ).toBeNull()
   })
 
+  it("waits for the sub-agents a turn left at work", () => {
+    expect(
+      soundEventIdForEnvelope(
+        envelope({
+          type: "turn_complete",
+          session_id: "s",
+          stop_reason: "end_turn",
+          agents_at_work: true,
+        })
+      )
+    ).toBeNull()
+    expect(
+      soundEventIdForEnvelope(
+        envelope({ type: "background_work_ended", agent_type: "claude_code" })
+      )
+    ).toBe("turn_complete")
+  })
+
   it("ignores events with no cue", () => {
     expect(
       soundEventIdForEnvelope(envelope({ type: "selectors_ready" }))

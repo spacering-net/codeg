@@ -971,7 +971,8 @@ impl SessionState {
                     // does not lose it. A blank title is left to the clients,
                     // which word it from the category.
                     let title = record.title.trim();
-                    if record.severity == "error" && self.turn_in_flight && !title.is_empty() {
+                    let turn_open = self.turn_in_flight || self.agent_initiated_turn;
+                    if record.severity == "error" && turn_open && !title.is_empty() {
                         self.ensure_live_message().turn_error = Some(title.to_string());
                     }
                     self.session_failures
@@ -1038,9 +1039,11 @@ impl SessionState {
             | AcpEvent::NativeSessionTitle { .. }
             | AcpEvent::TranscriptRolledOver { .. }
             | AcpEvent::PromptRewritten { .. }
+            | AcpEvent::BackgroundWorkEnded { .. }
             | AcpEvent::UserPromptSent { .. } => {
                 // 这些事件不直接修改 SessionState 的可见字段。
                 // UserPromptSent 是纯通知事件，仅供 chat-channel 推送消费。
+                // BackgroundWorkEnded 同样只供「已完成」提醒消费。
                 // TurnRetrying 是前端瞬态提示（重试横幅），不进快照——回合边界会清除它。
                 // ConfigOptionRejected 是对一次交互的提示（选择器被降级/拒绝），
                 // 权威值已由紧随其后的 SessionConfigOptions 落进快照。

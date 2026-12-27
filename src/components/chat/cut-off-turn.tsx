@@ -1,9 +1,10 @@
 "use client"
 
 /**
- * Under a last turn that Codeg's closing cut off: what happened, and a way to
- * go on. "Continue" sends an ordinary user message, in the user's language,
- * that asks the agent to check what already took effect first. Nothing is
+ * Under a last turn that Codeg's closing cut off, or that left background work
+ * running which ended with it: what happened, and a way to go on. "Continue"
+ * sends an ordinary user message, in the user's language, that names what was
+ * lost and asks the agent to check what already took effect first. Nothing is
  * ever sent without that click.
  *
  * The backend marks such a conversation (`cut_off_at`) where going on is the
@@ -20,6 +21,7 @@ import { subscribe } from "@/lib/platform"
 import {
   CONVERSATION_CHANGED_EVENT,
   type AgentType,
+  type BackgroundWork,
   type ConnectionStatus,
   type ConversationChange,
   type DbConversationSummary,
@@ -27,20 +29,25 @@ import {
 } from "@/lib/types"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 
-/** The conversation's `cut_off_at` as its row has it now. A row the workspace
+const NOTHING_LOST: BackgroundWork[] = []
+
+type CutOffRow = Pick<
+  DbConversationSummary,
+  "cut_off_at" | "status" | "background_work"
+>
+
+/** The conversation's row as it is now, if it is cut off. A row the workspace
  *  list doesn't carry (an ask's) is followed here, from where it was loaded. */
-function useCutOffMark(
+function useCutOffRow(
   conversationId: number | null,
-  loadedRow: Pick<DbConversationSummary, "cut_off_at"> | null | undefined
-): string | null {
+  loadedRow: CutOffRow | null | undefined
+): CutOffRow | null {
   const listed = useAppWorkspaceStore((s) =>
     conversationId === null
       ? undefined
       : s.conversations.find((row) => row.id === conversationId)
   )
-  const [told, setTold] = useState<{ id: number; at: string | null } | null>(
-    null
-  )
+  const [told, setTold] = useState<DbConversationSummary | null>(null)
   const follow = !listed && loadedRow?.cut_off_at != null
   useEffect(() => {
     if (!follow || conversationId === null) return
@@ -49,7 +56,7 @@ function useCutOffMark(
     void subscribe<ConversationChange>(CONVERSATION_CHANGED_EVENT, (change) => {
       if (change.kind !== "upsert" || change.summary.id !== conversationId)
         return
-      setTold({ id: conversationId, at: change.summary.cut_off_at ?? null })
+      setTold(change.summary)
     }).then((dispose) => {
       if (disposed) dispose()
       else unlisten = dispose
@@ -59,16 +66,21 @@ function useCutOffMark(
       unlisten?.()
     }
   }, [conversationId, follow])
-  if (listed) return listed.cut_off_at ?? null
-  if (told !== null && told.id === conversationId) return told.at
-  return loadedRow?.cut_off_at ?? null
+  const row = listed ?? (told?.id === conversationId ? told : loadedRow)
+  return row?.cut_off_at != null ? row : null
+}
+
+/** The offer to go on: what it says, and what its button does. */
+export interface ContinueCutOff {
+  text: string
+  onContinue: () => void
 }
 
 export interface ContinueCutOffOptions {
   /** The saved conversation; `null` for a draft. */
   conversationId: number | null
   /** Its row as the open conversation loaded it. */
-  loadedRow: Pick<DbConversationSummary, "cut_off_at"> | null | undefined
+  loadedRow: CutOffRow | null | undefined
   agentType: AgentType
   /** The agent's session it goes on in. */
   sessionId: string | null | undefined
@@ -86,7 +98,7 @@ export interface ContinueCutOffOptions {
 }
 
 /**
- * What "Continue" does, or `null` where it isn't offered: no cut-off turn, a
+ * The offer to go on, or `null` where there is none: no cut-off turn, a
  * conversation that runs, connects or is somebody else's, an agent that can't
  * go on in its session. Without a connection it connects first, and sends once
  * that is up; if it doesn't come up, the click is over.
@@ -101,16 +113,25 @@ export function useContinueCutOff({
   held,
   connect,
   send,
-}: ContinueCutOffOptions): (() => void) | null {
+}: ContinueCutOffOptions): ContinueCutOff | null {
   const t = useTranslations("Folder.chat.cutOffTurn")
-  const mark = useCutOffMark(conversationId, loadedRow)
+  const row = useCutOffRow(conversationId, loadedRow)
+  const lost = row?.background_work ?? NOTHING_LOST
+  // The turn itself was cut off, unless it had ended and only what it left
+  // running was.
+  const turnCutOff = row?.status === "cancelled" || lost.length === 0
   const draft = useMemo<PromptDraft>(() => {
-    const text = t("message")
+    const tasks = lost.map(({ name }) => `- ${name}`).join("\n")
+    const text = !turnCutOff
+      ? t("messageTasks", { tasks })
+      : tasks
+        ? `${t("message")}\n\n${t("lostTasks", { tasks })}`
+        : t("message")
     return { blocks: [{ type: "text", text }], displayText: text }
-  }, [t])
+  }, [lost, t, turnCutOff])
 
   const offered =
-    mark !== null &&
+    row !== null &&
     !held &&
     !conn.isViewer &&
     // It always starts a new session.
@@ -141,10 +162,15 @@ export function useContinueCutOff({
     connect()
   }, [connect, draft, ready, send])
 
-  return offered && (ready || down) ? onContinue : null
+  const shown = offered && (ready || down)
+  const text = turnCutOff ? t("text") : t("textTasks", { count: lost.length })
+  return useMemo(
+    () => (shown ? { text, onContinue } : null),
+    [onContinue, shown, text]
+  )
 }
 
-export function CutOffTurn({ onContinue }: { onContinue: () => void }) {
+export function CutOffTurn({ text, onContinue }: ContinueCutOff) {
   const t = useTranslations("Folder.chat.cutOffTurn")
   return (
     <div
@@ -153,7 +179,7 @@ export function CutOffTurn({ onContinue }: { onContinue: () => void }) {
       className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
     >
       <CirclePause className="size-3.5 shrink-0" aria-hidden="true" />
-      <span className="min-w-0 wrap-break-word">{t("text")}</span>
+      <span className="min-w-0 wrap-break-word">{text}</span>
       <Button type="button" size="xs" variant="outline" onClick={onContinue}>
         {t("continue")}
       </Button>

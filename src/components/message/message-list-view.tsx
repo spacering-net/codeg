@@ -75,7 +75,7 @@ import { UserResourceLinks } from "./user-resource-links"
 import { UserImageAttachments } from "./user-image-attachments"
 import { AgentPlanOverlay } from "@/components/chat/agent-plan-overlay"
 import { SubAgentOverlay } from "@/components/chat/sub-agent-overlay"
-import { CutOffTurn } from "@/components/chat/cut-off-turn"
+import { CutOffTurn, type ContinueCutOff } from "@/components/chat/cut-off-turn"
 import { SessionViewerHost } from "@/components/message/session-viewer-host"
 import {
   ExtensionSurfaceVisibleProvider,
@@ -309,7 +309,7 @@ interface MessageListViewProps {
    * off (`useContinueCutOff`, which says when). Left unset where the person
    * doesn't drive the conversation.
    */
-  onContinueCutOff?: (() => void) | null
+  continueCutOff?: ContinueCutOff | null
 }
 
 /** What `MessageListView` lists under its "N running" chip. */
@@ -422,6 +422,7 @@ export type ThreadRenderItem =
       // are computed: never a turn, never the tail.
       key: string
       kind: "cut-off-turn"
+      text: string
       onContinue: () => void
     }
 
@@ -1891,7 +1892,7 @@ export function MessageListView({
   onEditUserTurn,
   liveRuns = null,
   stopped = false,
-  onContinueCutOff = null,
+  continueCutOff: cutOffOffer = null,
 }: MessageListViewProps) {
   const t = useTranslations("Folder.chat.messageList")
   const sharedT = useTranslations("Folder.chat.shared")
@@ -2262,7 +2263,7 @@ export function MessageListView({
     ) ?? false
   const transcript = session?.transcript ?? null
   // Gone while a message is on its way. A stopped one goes on from its card.
-  const continueCutOff = awaitingSend || stopped ? null : onContinueCutOff
+  const continueCutOff = awaitingSend || stopped ? null : cutOffOffer
   // What the virtualized thread draws: the thread, then the offer to go on
   // with its last turn, then — while extensions are on, for a saved
   // conversation with something in it — the extensions' timeline items (an
@@ -2285,7 +2286,7 @@ export function MessageListView({
       appended.push({
         key: "cut-off-turn",
         kind: "cut-off-turn",
-        onContinue: continueCutOff,
+        ...continueCutOff,
       })
     }
     if (extensionTimelineShown && extensionTimelineId !== null) {
@@ -2430,7 +2431,7 @@ export function MessageListView({
         case "extension-timeline":
           return <ExtensionTimelineItems conversationId={item.conversationId} />
         case "cut-off-turn":
-          return <CutOffTurn onContinue={item.onContinue} />
+          return <CutOffTurn text={item.text} onContinue={item.onContinue} />
         default:
           return null
       }

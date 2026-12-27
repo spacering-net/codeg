@@ -1946,6 +1946,22 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     [t]
   )
 
+  /** Tell the person that an agent has finished. */
+  const notifyTurnComplete = useCallback(
+    (contextKey: string, agentType: AgentType) => {
+      void notifyDesktop(
+        "turn_complete",
+        sessionNotification(contextKey, {
+          body: t("notificationTurnComplete", {
+            agent: getAgentLabel(agentType),
+          }),
+        })
+      )
+      void requestWindowAttention("turn_complete")
+    },
+    [sessionNotification, t]
+  )
+
   const handleMappedEvent = useCallback(
     (
       contextKey: string,
@@ -2477,17 +2493,17 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
                   })
                 )
                 void requestWindowAttention("error")
-              } else {
-                void notifyDesktop(
-                  "turn_complete",
-                  sessionNotification(contextKey, {
-                    body: t("notificationTurnComplete", { agent: agentLabel }),
-                  })
-                )
-                void requestWindowAttention("turn_complete")
+              } else if (!e.agents_at_work) {
+                notifyTurnComplete(contextKey, nc.agentType)
               }
             }
           }
+          break
+        }
+        case "background_work_ended": {
+          // What `agents_at_work` held back above.
+          const nc = quiet ? null : storeRef.current.connections.get(contextKey)
+          if (nc) notifyTurnComplete(contextKey, nc.agentType)
           break
         }
         case "error": {
@@ -2732,6 +2748,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     [
       dispatch,
       flushAgentDeltas,
+      notifyTurnComplete,
       notifyTurnFailure,
       rememberResolvedIdentity,
       reportConfigOptionVerdict,

@@ -81,6 +81,21 @@ describe("MobileConversationRow", () => {
     expect(view.container.textContent).toMatch(/\d:\d\d/)
   })
 
+  it("says that sub-agents still work behind an ended turn", () => {
+    act(() => useInboxStore.setState({ live: true }))
+    const view = renderRow(false, {
+      ...row,
+      state: { kind: "background" },
+      unread: true,
+      at: Date.now(),
+    })
+    expect(view.container.querySelector(".animate-spin")).toBeNull()
+    expect(screen.getByText("Background tasks")).toBeInTheDocument()
+    // Unknown while the connection is down.
+    act(() => markInboxStale())
+    expect(screen.queryByText("Background tasks")).toBeNull()
+  })
+
   it("says that one waits for what to go on with", () => {
     renderRow(false, {
       ...row,

@@ -465,6 +465,8 @@ pub enum BackgroundTaskKind {
     Shell,
     Monitor,
     Workflow,
+    /// A sub-agent.
+    Agent,
     /// A turn the agent started itself (it keeps a hold open but is not one
     /// of the things waited for).
     Turn,

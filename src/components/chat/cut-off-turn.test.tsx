@@ -81,8 +81,8 @@ const CONNECTING = {
 } as const
 
 function Offer(options: ContinueCutOffOptions) {
-  const onContinue = useContinueCutOff(options)
-  return onContinue ? <CutOffTurn onContinue={onContinue} /> : null
+  const offered = useContinueCutOff(options)
+  return offered ? <CutOffTurn {...offered} /> : null
 }
 
 const offer = (over: Partial<ContinueCutOffOptions> = {}) => (
@@ -135,6 +135,42 @@ describe("going on with a turn that Codeg's closing cut off", () => {
   ])("isn't offered %s", (_when, over) => {
     render(offer(over))
     expect(line()).toBeNull()
+  })
+
+  const TESTS = { kind: "shell", name: "pnpm test" } as const
+  const SEARCH = { kind: "agent", name: "Look for callers" } as const
+  const sentText = () => send.mock.calls[0][0].displayText as string
+
+  it("names the tasks that ended with Codeg behind a finished turn", async () => {
+    const row: DbConversationSummary = {
+      ...ROW,
+      status: "pending_review",
+      background_work: [SEARCH, TESTS],
+    }
+    useAppWorkspaceStore.setState({ conversations: [row] })
+    render(offer({ loadedRow: row }))
+    expect(line()).toHaveTextContent(
+      "2 background tasks were still running when Codeg closed."
+    )
+    await press()
+    expect(sentText()).toContain("- Look for callers\n- pnpm test")
+    expect(sentText()).not.toContain("the last turn was cut off")
+  })
+
+  it("names them with a turn that was cut off too", async () => {
+    const row: DbConversationSummary = {
+      ...ROW,
+      status: "cancelled",
+      background_work: [TESTS],
+    }
+    useAppWorkspaceStore.setState({ conversations: [row] })
+    render(offer({ loadedRow: row }))
+    expect(line()).toHaveTextContent(
+      "Codeg closed before this turn was finished."
+    )
+    await press()
+    expect(sentText()).toContain("the last turn was cut off")
+    expect(sentText()).toMatch(/- pnpm test$/)
   })
 
   it("connects first when it has to, and sends once it can", async () => {
