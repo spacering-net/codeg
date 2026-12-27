@@ -47,6 +47,7 @@ use crate::driver::{
 };
 use crate::drivers::error_output;
 use crate::drivers::unknown::testing::Heard;
+use crate::drivers::CODEG_MCP_SERVER;
 use crate::usage_limits::{self, evidence::codex_limit_hit};
 use crate::web::event_bridge::EventEmitter;
 
@@ -626,12 +627,14 @@ async fn new_session_sends_the_folder_instructions_and_thread_config() {
     rig.driver.initialize(FENCE).await.expect("initialize");
     let mut open = open_session();
     open.instructions = Some("Be brief.".to_owned());
-    open.mcp_servers = vec![McpServer::Stdio {
-        name: "codeg mcp".to_owned(),
-        command: PathBuf::from("codeg-mcp"),
-        args: Vec::new(),
-        env: BTreeMap::new(),
-    }];
+    open.mcp_servers = ["codeg mcp", CODEG_MCP_SERVER]
+        .map(|name| McpServer::Stdio {
+            name: name.to_owned(),
+            command: PathBuf::from("codeg-mcp"),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        })
+        .to_vec();
     let opened = rig.driver.new_session(FENCE, open).await.expect("opened");
     assert_eq!(opened.session_id, THREAD);
 
@@ -652,6 +655,12 @@ async fn new_session_sends_the_folder_instructions_and_thread_config() {
     let server = &config["mcp_servers"][mcp_name("codeg mcp")];
     assert_eq!(server["command"], "codeg-mcp");
     assert_eq!(server["env"][CLI_CALLER_ENV], "conversation-7");
+    assert!(server.get("tools").is_none(), "{server}");
+    // Codeg's own: what only reads, and the question tool, need no card.
+    let tools = &config["mcp_servers"][CODEG_MCP_SERVER]["tools"];
+    assert_eq!(tools["ask_user_question"], json!({"approval_mode": "approve"}));
+    assert_eq!(tools["session_list"], json!({"approval_mode": "approve"}));
+    assert!(tools.get("delegate_to_agent").is_none(), "{tools}");
     // The process never got the thread's pair.
     assert!(
         !rig.fake
@@ -2218,6 +2227,58 @@ async fn a_turn_waiting_on_an_approval_takes_no_steer() {
         .expect("steer answered");
     assert_eq!(outcome, SteerOutcome::PromptRequired);
     assert!(rig.fake.requests("turn/steer").is_empty());
+}
+
+/// Codex asking whether `tool` may run (its MCP tool-call approval), or, with
+/// no `tool`, a server's own yes-or-no question.
+fn elicitation(fake: &FakeCodex, id: i64, native: &str, tool: Option<&str>) {
+    let meta = tool.map(|tool| {
+        json!({
+            "codex_approval_kind": "mcp_tool_call",
+            "tool_name": tool,
+            "persist": ["session", "always"],
+        })
+    });
+    fake.request(
+        id,
+        "mcpServer/elicitation/request",
+        json!({
+            "threadId": THREAD,
+            "turnId": native,
+            "serverName": "codeg-mcp",
+            "environmentId": null,
+            "mode": "form",
+            "message": "Go on?",
+            "requestedSchema": {"type": "object", "properties": {}},
+            "_meta": meta,
+        }),
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn full_access_lets_an_mcp_tool_run_without_a_card() {
+    let rig = session(plain).await;
+    let set = |mode: &str| {
+        let mode = OptionValue::String(mode.to_owned());
+        rig.driver.set_option(FENCE, "mode", mode)
+    };
+    set("full-access").await.expect("a mode");
+    let native = running(&rig).await;
+    elicitation(&rig.fake, 7, &native, Some("get_delegation_status"));
+    assert_eq!(
+        reply_to(&rig.fake, 7).await["result"],
+        json!({"action": "accept", "content": {}, "_meta": null})
+    );
+    assert!(rig.host.log().opened.is_empty(), "nobody was asked");
+
+    // What a server asks the user is still theirs to answer.
+    elicitation(&rig.fake, 8, &native, None);
+    until(&rig.host, "the server's question", |log| log.opened.len() == 1).await;
+
+    // And any other mode asks before a tool runs.
+    set("auto").await.expect("a mode");
+    elicitation(&rig.fake, 9, &native, Some("delegate_to_agent"));
+    until(&rig.host, "the tool's card", |log| log.opened.len() == 2).await;
 }
 
 #[tokio::test(start_paused = true)]

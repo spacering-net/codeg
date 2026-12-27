@@ -1685,7 +1685,7 @@ mod tests {
 
     fn mcp_server() -> crate::driver::McpServer {
         crate::driver::McpServer::Stdio {
-            name: launch::CODEG_MCP_SERVER.to_string(),
+            name: crate::drivers::CODEG_MCP_SERVER.to_string(),
             command: PathBuf::from("/opt/codeg/codeg-mcp"),
             args: Vec::new(),
             env: BTreeMap::new(),

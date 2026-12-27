@@ -31,6 +31,7 @@ use crate::acp::scratch_dir::{probe_pid, PidState};
 use crate::agents::resolver::{is_credential_var, CLAUDE_ROUTED_VARS};
 use crate::driver::process::LaunchSpec;
 use crate::driver::McpServer;
+use crate::drivers::{CODEG_MCP_AUTO_ALLOWED, CODEG_MCP_SERVER};
 use crate::usage_limits::model::UsageSource;
 use crate::usage_limits::ownership::{self, DiskFacts, EffectiveEnv, Ownership};
 use crate::usage_limits::sources::{self, claude::ClaudeLocation};
@@ -115,34 +116,6 @@ pub const REMOVED_ENV: &[&str] = &[
 /// The home variable whose effective directory holds the transcripts
 /// (`<dir>/projects/<bucket>/<session id>.jsonl`).
 pub const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
-
-/// The name Codeg's own MCP server runs under (`acp::connection` injects it
-/// with this name, and every tool-name check keys on it).
-pub const CODEG_MCP_SERVER: &str = "codeg-mcp";
-
-/// codeg-mcp's tools a session may call without an approval card, allowed
-/// natively through `--allowedTools` instead of Codeg answering the request
-/// itself (§3.3, R3): the question tool (its card is the user's consent) and
-/// the tools that only read Codeg's own records. The read-only list mirrors
-/// `acp::connection::permissions::CODEG_READ_ONLY_TOOLS`.
-pub const CODEG_MCP_AUTO_ALLOWED: &[&str] = &[
-    "ask_user_question",
-    "get_session_info",
-    "project_list",
-    "item_list",
-    "item_read",
-    "timeline_read",
-    "bot_list",
-    "overview",
-    "board_status",
-    "session_list",
-    "automation_status",
-    "usage_summary",
-    "activity_summary",
-    "history_search",
-    "routine_list",
-    "plan_read",
-];
 
 /// The file names inside a session's launch directory.
 const SETTINGS_FILE: &str = "settings.json";

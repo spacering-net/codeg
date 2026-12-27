@@ -1111,14 +1111,7 @@ impl ItemMapper {
         let Some(item) = self.delegations.remove(native) else {
             return;
         };
-        let status = match result {
-            DelegationResultSummary::Ok { .. } => ItemStatus::Completed,
-            DelegationResultSummary::Err { error_code } if error_code == "canceled" => {
-                ItemStatus::Cancelled
-            }
-            DelegationResultSummary::Err { .. } => ItemStatus::Failed,
-        };
-        close(&item.id, status, out);
+        close(&item.id, super::delegation_status(result), out);
     }
 }
 

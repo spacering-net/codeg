@@ -13,8 +13,8 @@ import { StepBar } from "./step-bar"
  * The line under a sub-agent's or a delegation's title: its steps, what it is
  * doing now — or, once done, the first line of its result — and "Open
  * conversation ↗" when it has a conversation of its own. While it works with
- * nothing to show yet, a skeleton holds the place of the steps and the text,
- * so the line is neither empty nor late to appear.
+ * nothing at all to show yet, a skeleton holds the line's place, so the line
+ * is not late to appear.
  */
 export function ProgressLine({
   progress,
@@ -32,7 +32,7 @@ export function ProgressLine({
   onOpenSession: (() => void) | null
 }) {
   const t = useTranslations("Folder.chat.delegation")
-  const placeholder = working && !progress && !summary
+  const placeholder = working && !progress && !summary && !onOpenSession
   if (!progress && !summary && !onOpenSession && !placeholder) return null
   return (
     <div className="flex min-w-0 items-center gap-3 pb-0.5 text-sm">

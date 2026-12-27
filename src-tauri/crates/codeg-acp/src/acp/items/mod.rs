@@ -73,8 +73,8 @@ use codeg_protocol::agent::{
 
 use crate::acp::feedback::{FeedbackItem, FeedbackStatus};
 use crate::acp::types::{
-    AcpEvent, ConnectionStatus, PlanEntryInfo, SessionFailureRecord, TurnCompletionOrigin,
-    UserMessageBlock,
+    AcpEvent, ConnectionStatus, DelegationResultSummary, PlanEntryInfo, SessionFailureRecord,
+    TurnCompletionOrigin, UserMessageBlock,
 };
 use crate::models::agent::AgentType;
 
@@ -84,6 +84,44 @@ use self::session::SessionFacts;
 
 pub(crate) use self::session::config_options;
 pub use self::session::MODE_OPTION_ID;
+
+/// The `delegation` item of a `DelegationStarted`: what the child conversation
+/// is, for the row of the call that started it. `None` for any other event.
+pub(crate) fn delegation_body(event: &AcpEvent) -> Option<ItemBody> {
+    let AcpEvent::DelegationStarted {
+        child_connection_id,
+        child_conversation_id,
+        agent_type,
+        task_preview,
+        task_id,
+        assistant_id,
+        assistant_name,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    Some(ItemBody::Delegation {
+        task_id: task_id.clone(),
+        child_conversation_id: Some(*child_conversation_id),
+        child_connection_id: some_text(child_connection_id),
+        agent: Some(codeg_protocol::agent::AgentInstanceId::default_for(*agent_type)),
+        preview: some_text(task_preview),
+        assistant_id: *assistant_id,
+        assistant_name: assistant_name.clone(),
+    })
+}
+
+/// How a delegation that ended with `result` shows.
+pub(crate) fn delegation_status(result: &DelegationResultSummary) -> ItemStatus {
+    match result {
+        DelegationResultSummary::Ok { .. } => ItemStatus::Completed,
+        DelegationResultSummary::Err { error_code } if error_code == "canceled" => {
+            ItemStatus::Cancelled
+        }
+        DelegationResultSummary::Err { .. } => ItemStatus::Failed,
+    }
+}
 
 /// See the module docs.
 pub struct ItemMapper {
@@ -405,26 +443,11 @@ impl ItemMapper {
                 tool_use_id, meta, ..
             } => self.background_progress(tool_use_id, meta, &mut out),
             AcpEvent::DelegationStarted {
-                parent_tool_use_id,
-                child_connection_id,
-                child_conversation_id,
-                agent_type,
-                task_preview,
-                task_id,
-                assistant_id,
-                assistant_name,
-                ..
+                parent_tool_use_id, ..
             } => {
-                let body = ItemBody::Delegation {
-                    task_id: task_id.clone(),
-                    child_conversation_id: Some(*child_conversation_id),
-                    child_connection_id: some_text(child_connection_id),
-                    agent: Some(codeg_protocol::agent::AgentInstanceId::default_for(*agent_type)),
-                    preview: some_text(task_preview),
-                    assistant_id: *assistant_id,
-                    assistant_name: assistant_name.clone(),
-                };
-                self.delegation_started(parent_tool_use_id, body, now, &mut out);
+                if let Some(body) = delegation_body(event) {
+                    self.delegation_started(parent_tool_use_id, body, now, &mut out);
+                }
             }
             AcpEvent::DelegationCompleted {
                 parent_tool_use_id,

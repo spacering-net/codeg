@@ -662,31 +662,6 @@ impl AgentParser for RouteSanitized {
         segment: &str,
     ) -> Result<Vec<crate::history_events::AgentEvent>, ParseError> {
         use crate::history_events::AgentEvent;
-        use codeg_protocol::agent::{ItemBody, UserBlock};
-
-        /// Strips the frames from a user message's text parts; `true` when
-        /// it held frames and nothing else.
-        fn frames_only(body: &mut ItemBody) -> bool {
-            let ItemBody::UserMessage { content, .. } = body else {
-                return false;
-            };
-            let mut held_frames = false;
-            content.retain_mut(|block| {
-                let UserBlock::Text { text } = block else {
-                    return true;
-                };
-                let stripped = sanitize_text(text);
-                let degraded = take_degraded_frames(text, &mut None);
-                let held = stripped || degraded;
-                held_frames |= held;
-                !(held && text.trim().is_empty())
-            });
-            held_frames
-                && content.iter().all(|block| match block {
-                    UserBlock::Text { text } => text.trim().is_empty(),
-                    UserBlock::Image { .. } => false,
-                })
-        }
 
         /// A turn's events, `turn.started` first; whether the message that
         /// opened it held only frames.
@@ -714,7 +689,7 @@ impl AgentParser for RouteSanitized {
                 continue;
             }
             if let AgentEvent::ItemUpsert { item } = &mut event {
-                if frames_only(&mut item.body) {
+                if strip_message_frames(&mut item.body) {
                     if let Some(turn) = open.as_mut() {
                         // Nothing but `turn.started` before it: it opened the turn.
                         if turn.events.len() == 1 {
@@ -809,6 +784,35 @@ impl AgentParser for RouteSanitized {
         }
         Ok(kept)
     }
+}
+
+/// Takes Codeg's internal frames ([`RouteSanitized`]) out of a `user_message`
+/// item's text parts, a part that held only a frame with them; `true` when the
+/// message held frames and nothing else. Any other item is left alone. The
+/// live transcript is shown a message through this too: an agent repeats a
+/// prompt as it was sent, frames included.
+pub fn strip_message_frames(body: &mut codeg_protocol::agent::ItemBody) -> bool {
+    use codeg_protocol::agent::{ItemBody, UserBlock};
+
+    let ItemBody::UserMessage { content, .. } = body else {
+        return false;
+    };
+    let mut held_frames = false;
+    content.retain_mut(|block| {
+        let UserBlock::Text { text } = block else {
+            return true;
+        };
+        let stripped = sanitize_text(text);
+        let degraded = take_degraded_frames(text, &mut None);
+        let held = stripped || degraded;
+        held_frames |= held;
+        !(held && text.trim().is_empty())
+    });
+    held_frames
+        && content.iter().all(|block| match block {
+            UserBlock::Text { text } => text.trim().is_empty(),
+            UserBlock::Image { .. } => false,
+        })
 }
 
 fn sanitize_summary(summary: &mut ConversationSummary) {

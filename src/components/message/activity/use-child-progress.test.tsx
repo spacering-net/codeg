@@ -7,7 +7,7 @@ import {
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime/store"
 import { transcriptFromSnapshot } from "@/stores/conversation-runtime/transcript"
-import { useChildProgress } from "./use-child-progress"
+import { useChildProgress, useChildWords } from "./use-child-progress"
 
 const CHILD_CONVERSATION = 41
 
@@ -86,5 +86,21 @@ describe("useChildProgress", () => {
     expect(
       renderHook(() => useChildProgress("other")).result.current
     ).toBeNull()
+  })
+})
+
+describe("useChildWords", () => {
+  it("is what a running child said last, and empty while it only thinks", () => {
+    const { result } = renderHook(() => useChildWords("child"))
+    expect(result.current).toBeNull()
+
+    act(() => show([]))
+    expect(result.current).toBe("")
+
+    act(() => show([text("x", "Looking at it."), text("y", "")]))
+    expect(result.current).toBe("Looking at it.")
+
+    act(() => show([text("x", "Looking at it.")], true))
+    expect(result.current).toBeNull()
   })
 })

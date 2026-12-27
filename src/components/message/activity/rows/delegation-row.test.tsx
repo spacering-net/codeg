@@ -1,10 +1,23 @@
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
-import type { DelegationBinding } from "@/contexts/delegation-context"
-import type { AgentRequest, ConversationStop } from "@/lib/agent-contract"
+import {
+  StaticDelegationProvider,
+  type DelegationBinding,
+} from "@/contexts/delegation-context"
+import type {
+  AgentRequest,
+  ConversationStop,
+  Item,
+} from "@/lib/agent-contract"
 import type {
   AdaptedContentPart,
   AdaptedToolCallPart,
@@ -15,6 +28,11 @@ import {
   resetAssistantsStore,
   useAssistantsStore,
 } from "@/stores/assistants-store"
+import {
+  resetConversationRuntimeStore,
+  useConversationRuntimeStore,
+} from "@/stores/conversation-runtime/store"
+import { transcriptFromSnapshot } from "@/stores/conversation-runtime/transcript"
 import { resetConversationStopsForTest } from "@/stores/conversation-stops-store"
 import { usePersonalAgentRoster } from "@/stores/personal-agent-roster-store"
 import type { RosterEntry } from "@/lib/types"
@@ -180,6 +198,7 @@ function expectOpens(conversationId: number) {
 
 beforeEach(() => {
   resetAssistantsStore()
+  resetConversationRuntimeStore()
   resetConversationStopsForTest()
   backend.stops = []
   mockChildRequests = NO_REQUESTS
@@ -401,12 +420,90 @@ describe("delegation row: who and how it stands", () => {
 describe("delegation row: while it works", () => {
   const skeleton = () => row().querySelector('[data-slot="skeleton"]')
 
-  it("holds the line under its title with a skeleton until it has something to show", () => {
+  it("draws no skeleton once there is a way into its conversation", () => {
     bind(bindingOf({ status: "running", task: "Run the checks." }))
     renderRow(delegation())
-    expect(skeleton()).not.toBeNull()
-    // Beside the way into its conversation, which it already has.
     expect(openConversation()).toBeInTheDocument()
+    expect(skeleton()).toBeNull()
+  })
+
+  /** The child's running turn, as its own conversation shows it. */
+  function childRuns(items: Item[]) {
+    const transcript = transcriptFromSnapshot(
+      { seq: 1, turns: [{ turn_id: "t1", attempt: 1 }], items, session: {} },
+      "c1"
+    )
+    act(() =>
+      useConversationRuntimeStore
+        .getState()
+        .actions.setTranscript(99, transcript)
+    )
+  }
+
+  it("says what the child is doing: thinking, its words, then its steps", () => {
+    bind(bindingOf({ status: "running", task: "Run the checks." }))
+    renderRow(delegation())
+    childRuns([])
+    expect(within(row()).getByText("Thinking")).toBeInTheDocument()
+
+    const said: Item = {
+      id: "a1",
+      turn_id: "t1",
+      type: "assistant_text",
+      status: "in_progress",
+      text: "**Checking** the build first.\nThen",
+    }
+    childRuns([said])
+    expect(
+      within(row()).getByText("Checking the build first.")
+    ).toBeInTheDocument()
+
+    const ran: Item = {
+      id: "c1",
+      turn_id: "t1",
+      type: "tool_call",
+      status: "in_progress",
+      name: "Bash",
+      canonical: "shell",
+      title: "pnpm test",
+    }
+    childRuns([said, ran])
+    expect(within(row()).getByText("pnpm test")).toBeInTheDocument()
+    expect(
+      within(row()).queryByText("Checking the build first.")
+    ).not.toBeInTheDocument()
+  })
+
+  it("finds the connection of a running child its record only names", () => {
+    // Read back from the saved conversation: the child, not where it runs.
+    const live = bindingOf({ parentToolUseId: "elsewhere" })
+    const part = delegation({
+      input: JSON.stringify({ agent_type: "codex", task: "Run the checks." }),
+      state: "output-available",
+      meta: {
+        "codeg.delegation": {
+          status: "running",
+          child_conversation_id: 99,
+          task_id: "task-1",
+        },
+      },
+    })
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <StaticDelegationProvider
+          value={{
+            findByParentToolUseId: () => undefined,
+            findByChildConversationId: (id) => (id === 99 ? live : undefined),
+            findByTaskId: () => undefined,
+            bindingsForParent: () => [],
+          }}
+        >
+          <ContentPartsRenderer parts={[part]} role="assistant" />
+        </StaticDelegationProvider>
+      </NextIntlClientProvider>
+    )
+    childRuns([])
+    expect(within(row()).getByText("Thinking")).toBeInTheDocument()
   })
 
   it("holds the place while it starts, before there is a way in", () => {

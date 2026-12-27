@@ -19,6 +19,7 @@ import { useMemo } from "react"
 
 import { type AgentType } from "@/lib/types"
 import type { ToolCallState } from "@/lib/adapters/ai-elements-adapter"
+import { useOptionalDelegation } from "@/contexts/delegation-context"
 import { useDelegatedSubSession } from "@/hooks/use-delegated-sub-session"
 import { usePausedUntil } from "@/hooks/use-paused-until"
 import { selectOpenRequests } from "@/stores/conversation-runtime/selectors"
@@ -184,8 +185,6 @@ export function useDelegationCardModel(
 
   // Resolution order: live binding → persisted snapshot meta → the broker's
   // ack output (the synthetic-id path that emits no binding/meta).
-  const childConnectionId =
-    binding?.childConnectionId ?? parsedMeta?.childConnectionId ?? null
   const childConversationId =
     binding?.childConversationId ??
     parsedMeta?.childConversationId ??
@@ -253,6 +252,20 @@ export function useDelegationCardModel(
     resolved === "ok" || resolved === "waiting" ? null : childConversationId
   )
   const status = pausedUntil ? "running" : resolved
+  // What is read back from the saved conversation names the child but not the
+  // connection it runs on; while it runs, its live binding does. Its status is
+  // not taken from there: a binding whose end was missed stays running.
+  const delegations = useOptionalDelegation()
+  const runningChild =
+    childConversationId !== null &&
+    (status === "running" || status === "waiting")
+      ? delegations?.findByChildConversationId(childConversationId)
+      : undefined
+  const childConnectionId =
+    binding?.childConnectionId ??
+    parsedMeta?.childConnectionId ??
+    runningChild?.childConnectionId ??
+    null
   // The report is the only source for a call refused before any delegation
   // started (`assistant_not_found`, the companion's local refusals): no
   // binding, no meta.

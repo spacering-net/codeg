@@ -40,7 +40,9 @@
 //! **Full Access** sends the granular policy (`options::full_access_policy`),
 //! so MCP elicitations, and with them codeg-mcp's questions, still reach the
 //! client: under `never` Codex declines them itself (live check #1,
-//! `notes/live/codex.md`).
+//! `notes/live/codex.md`). Under it Codex also asks before every MCP tool
+//! call, which Full Access has nobody asked about: the driver says yes itself
+//! ([`tool_call_allowance`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -91,6 +93,8 @@ const APPROVAL_KIND_MCP_TOOL_CALL: &str = "mcp_tool_call";
 const PERSIST_KEY: &str = "persist";
 const TOOL_NAME_KEY: &str = "tool_name";
 const TOOL_TITLE_KEY: &str = "tool_title";
+/// The option that lets the call run this once.
+const ALLOW_ONCE: &str = "accept";
 
 /// An answer the request can't take, or anything else the caller asked that
 /// can't be done as asked: nothing was sent.
@@ -147,8 +151,14 @@ enum PendingKind {
         /// What a grant gives: the requested permissions, nulls left out.
         granted: Value,
     },
-    /// Codex's MCP tool-call approval: each option and its whole response.
-    McpToolApproval { options: Vec<(String, Value)> },
+    /// An elicitation with nothing to fill in: each option and its whole
+    /// response.
+    McpToolApproval {
+        options: Vec<(String, Value)>,
+        /// Codex asks whether a tool may run, not a server something of its
+        /// own.
+        tool_call: bool,
+    },
     Form { fields: Vec<FormField> },
     Url,
     UserInput { questions: Vec<Asked> },
@@ -448,9 +458,10 @@ pub fn answer(pending: &Pending, answer: &RequestAnswer) -> Result<Value, Driver
                 strict_auto_review: strict,
             })
         }
-        (PendingKind::McpToolApproval { options }, RequestAnswer::Option { option_id, .. }) => {
-            chosen(options, option_id).cloned()
-        }
+        (
+            PendingKind::McpToolApproval { options, .. },
+            RequestAnswer::Option { option_id, .. },
+        ) => chosen(options, option_id).cloned(),
         (PendingKind::Form { fields }, RequestAnswer::Form { values }) => {
             check_form(fields, values)?;
             let content = values
@@ -485,6 +496,18 @@ pub fn answer(pending: &Pending, answer: &RequestAnswer) -> Result<Value, Driver
             "this request can't be answered with {}",
             answer_kind(other)
         ))),
+    }
+}
+
+/// The answer that lets the MCP tool call `pending` asks about run, this once;
+/// `None` for any other request.
+pub fn tool_call_allowance(pending: &Pending) -> Option<&Value> {
+    match &pending.kind {
+        PendingKind::McpToolApproval {
+            options,
+            tool_call: true,
+        } => chosen(options, ALLOW_ONCE).ok(),
+        _ => None,
     }
 }
 
@@ -1118,8 +1141,9 @@ fn elicitation(
             )
         }
         McpElicitation::Form(form) => {
+            let tool_call = asks_for_a_tool_call(form.meta.as_ref());
             let (title, options, table) =
-                tool_call_approval(&params.server_name, form.meta.as_ref());
+                tool_call_approval(&params.server_name, tool_call, form.meta.as_ref());
             (
                 RequestPayload::Approval {
                     subject: ApprovalSubject::Tool,
@@ -1129,7 +1153,10 @@ fn elicitation(
                     entries: Vec::new(),
                     options,
                 },
-                PendingKind::McpToolApproval { options: table },
+                PendingKind::McpToolApproval {
+                    options: table,
+                    tool_call,
+                },
             )
         }
         McpElicitation::Unknown(_) => return None,
@@ -1151,18 +1178,22 @@ fn elicitation(
     })
 }
 
+/// Whether an elicitation's `_meta` says Codex sent it to ask for a tool call.
+fn asks_for_a_tool_call(meta: Option<&Value>) -> bool {
+    meta.and_then(|meta| meta.get(APPROVAL_KIND_KEY))
+        .and_then(Value::as_str)
+        == Some(APPROVAL_KIND_MCP_TOOL_CALL)
+}
+
 /// Codex's MCP tool-call approval (a form with no fields, `_meta` naming the
 /// tool and the persistence it allows): the TUI's options, each with its
-/// whole response.
+/// whole response. `tool_call`: [`asks_for_a_tool_call`].
 fn tool_call_approval(
     server: &str,
+    tool_call: bool,
     meta: Option<&Value>,
 ) -> (String, Vec<ApprovalOption>, Vec<(String, Value)>) {
     let meta = meta.and_then(Value::as_object);
-    let tool_call = meta
-        .and_then(|meta| meta.get(APPROVAL_KIND_KEY))
-        .and_then(Value::as_str)
-        == Some(APPROVAL_KIND_MCP_TOOL_CALL);
     let tool = meta
         .and_then(|meta| {
             [TOOL_NAME_KEY, TOOL_TITLE_KEY]
@@ -1185,7 +1216,7 @@ fn tool_call_approval(
     };
     let accept = |meta: Value| json!({"action": "accept", "content": {}, "_meta": meta});
     let mut choices = vec![(
-        "accept",
+        ALLOW_ONCE,
         "Allow",
         IntentScope::Once,
         IntentAction::Allow,
@@ -2217,6 +2248,16 @@ mod tests {
             json!({"action": "accept", "content": {}, "_meta": {"persist": "session"}})
         );
         assert!(answer(&opened.pending, &option("acceptAlways")).is_err());
+        assert_eq!(
+            tool_call_allowance(&opened.pending),
+            Some(&json!({"action": "accept", "content": {}, "_meta": null}))
+        );
+
+        // A server's own yes-or-no question is the user's to answer.
+        let mut own = tool.clone();
+        own["_meta"] = Value::Null;
+        let opened = open(&cx(&id), MCP_ELICITATION, &own).unwrap();
+        assert_eq!(tool_call_allowance(&opened.pending), None);
     }
 
     #[test]

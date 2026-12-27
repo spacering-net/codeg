@@ -2093,6 +2093,21 @@ impl Inner {
             self.refuse(&pending);
             return;
         }
+        // Full Access asks nobody before a tool runs. Codex does for an MCP
+        // tool, as the policy that lets the servers' own questions through
+        // (`options::full_access_policy`) stands for both.
+        if options::full_access(&state.sources, &state.overrides) {
+            if let Some(allowed) = requests::tool_call_allowance(&pending) {
+                drop(state);
+                if let Err(error) = self.transport.respond(&inbound.id, allowed) {
+                    tracing::debug!(
+                        target: "codeg_lib::drivers::codex",
+                        "[codex] could not allow tool call {}: {error}", inbound.id
+                    );
+                }
+                return;
+            }
+        }
         state.requests.insert(
             request.request_id.clone(),
             OpenRequest {

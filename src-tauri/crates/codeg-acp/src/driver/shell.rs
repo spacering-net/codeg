@@ -50,6 +50,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::SystemTime;
 
 use chrono::Utc;
+use codeg_history::history_events::native_call_id;
 use codeg_protocol::agent::{
     AgentEvent, AnswerOrigin, BackgroundTaskKind, CancelCause, DispatchOutcome, EventEnvelope,
     Failure, FailureClass, Item, ItemBody, ItemId, ItemStatus, OlderCursor, Request, RequestAnswer,
@@ -67,10 +68,12 @@ use super::{AgentDriver, BrokerHandle, Dispatch, DriverError, EventSink, Fence, 
 use crate::acp::connection::{AgentConnection, ConnectionCommand, DelegationInjection, SpawnSeed};
 use crate::acp::emit::{emit_with_state, emit_with_state_built};
 use crate::acp::error::AcpError;
+use crate::acp::items::{delegation_body, delegation_status};
 use crate::acp::rewind::{MessagePlace, Unanswered};
 use crate::acp::session_state::{SessionState, StaleCursor, Transcript};
 use crate::acp::types::{AcpEvent, ConnectionStatus};
 use crate::models::agent::AgentType;
+use crate::parsers::strip_message_frames;
 use crate::web::event_bridge::{emit_event, EventEmitter};
 
 mod acp;
@@ -459,6 +462,36 @@ impl Published {
         true
     }
 
+    /// `event` comes next: applied, and queued for sending in that order.
+    fn push(&self, state: &mut PublishedState, event: AgentEvent) {
+        let seq = state.transcript.seq() + 1;
+        state.transcript.apply_event(seq, &event, Utc::now());
+        // In `seq` order too.
+        if let Some(feed) = self.feed.get() {
+            feed.event(&event);
+        }
+        let envelope = EventEnvelope {
+            seq,
+            connection_id: self.connection_id.clone(),
+            event,
+        };
+        // Queued before the state is let go: the queue is in `seq` order.
+        lock(&self.outbox).queue.push_back(envelope);
+    }
+
+    /// Publish what `build` makes of the transcript as it is: Codeg's own
+    /// word, which no generation of the agent has a part in.
+    fn emit_own(&self, build: impl FnOnce(&Transcript) -> Option<AgentEvent>) {
+        {
+            let mut state = lock(&self.state);
+            let Some(event) = build(&state.transcript) else {
+                return;
+            };
+            self.push(&mut state, event);
+        }
+        self.flush();
+    }
+
     /// Send what is queued, unless someone else is.
     fn flush(&self) {
         let mut next = {
@@ -482,25 +515,18 @@ impl Published {
 }
 
 impl EventSink for Published {
-    fn emit(&self, fence: Fence, event: AgentEvent) -> bool {
+    fn emit(&self, fence: Fence, mut event: AgentEvent) -> bool {
+        // An agent repeats a prompt as it was sent, with what Codeg wrote
+        // after the user's words; history shows it without.
+        if let AgentEvent::ItemUpsert { item } = &mut event {
+            strip_message_frames(&mut item.body);
+        }
         {
             let mut state = lock(&self.state);
             if state.fence != fence {
                 return false;
             }
-            let seq = state.transcript.seq() + 1;
-            state.transcript.apply_event(seq, &event, Utc::now());
-            // In `seq` order too, and from nobody but the live generation.
-            if let Some(feed) = self.feed.get() {
-                feed.event(&event);
-            }
-            let envelope = EventEnvelope {
-                seq,
-                connection_id: self.connection_id.clone(),
-                event,
-            };
-            // Queued before the state is let go: the queue is in `seq` order.
-            lock(&self.outbox).queue.push_back(envelope);
+            self.push(&mut state, event);
         }
         self.flush();
         true
@@ -1154,6 +1180,19 @@ impl<C> ConnectionShell<C> {
         })
     }
 
+    // ── Codeg's own sub-agents ──────────────────────────────────────────
+
+    /// A child conversation the agent delegated to started or ended (`event`,
+    /// its broker's word): shown under the call that asked for it, as on an
+    /// ACP connection (`acp::items`) and in history. The driver knows nothing
+    /// of it. Nothing on a connection no driver hosts.
+    pub(crate) fn tell_delegation(&self, event: &AcpEvent) {
+        if self.is_hosting() {
+            self.published
+                .emit_own(|transcript| delegation_event(transcript, event));
+        }
+    }
+
     // ── Answers and generations ─────────────────────────────────────────
 
     /// Whether a native driver is (or was) hosted by this shell
@@ -1454,6 +1493,54 @@ impl<C> ConnectionShell<C> {
             hosting.driver = driver;
         }
     }
+}
+
+/// What a delegation's `event` is in `transcript`; `None` when the call that
+/// asked for it is not there.
+fn delegation_event(transcript: &Transcript, event: &AcpEvent) -> Option<AgentEvent> {
+    let (AcpEvent::DelegationStarted {
+        parent_tool_use_id, ..
+    }
+    | AcpEvent::DelegationCompleted {
+        parent_tool_use_id, ..
+    }) = event
+    else {
+        return None;
+    };
+    // The id the feed told the call by. The newest: a later turn may use an
+    // id again.
+    let mut asked: Option<&Item> = None;
+    for item in transcript.items() {
+        if let ItemBody::ToolCall(call) = &item.body {
+            if native_call_id(call).unwrap_or(item.id.as_str()) == parent_tool_use_id {
+                asked = Some(item);
+            }
+        }
+    }
+    let call = asked?;
+    let known = transcript
+        .items()
+        .find(|item| {
+            item.parent_id.as_ref() == Some(&call.id)
+                && matches!(item.body, ItemBody::Delegation { .. })
+        })
+        .map(|item| item.id.clone());
+    if let AcpEvent::DelegationCompleted { result, .. } = event {
+        return Some(AgentEvent::ItemClose {
+            item_id: known?,
+            status: delegation_status(result),
+        });
+    }
+    Some(AgentEvent::ItemUpsert {
+        item: Item {
+            id: known.unwrap_or_else(|| ItemId::new(format!("{}:delegation", call.id))),
+            turn_id: call.turn_id.clone(),
+            parent_id: Some(call.id.clone()),
+            status: ItemStatus::InProgress,
+            at: Some(Utc::now()),
+            body: delegation_body(event)?,
+        },
+    })
 }
 
 /// A user message item's text: its text blocks, joined.

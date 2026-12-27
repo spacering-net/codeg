@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use codeg_history::history_events::NATIVE_CALL_ID_KEY;
 use codeg_protocol::agent::{
     Item, ItemBody, ItemStatus, TurnId, UserBlock, UserMessageSource, ValueSource,
 };
+use serde_json::json;
 use tokio::sync::oneshot;
 
 use super::super::testing::{
@@ -14,6 +16,7 @@ use super::super::testing::{
 use super::super::ConnectionEnd;
 use super::*;
 use crate::acp::fork::ForkPoint;
+use crate::acp::types::DelegationResultSummary;
 use crate::acp::UserMessageBlock;
 use crate::driver::fake::{FakeCall, FakeCommand, FakeDriver, FakeStep};
 use crate::driver::{
@@ -1358,6 +1361,130 @@ async fn the_sink_sequences_reduces_and_sends_the_current_fence_only() {
     assert_eq!(ids, vec!["a", "b"]);
     assert!(h.shell.transcript_item(&ItemId::new("b")).is_some());
     assert!(h.shell.transcript_item(&ItemId::new("future")).is_none());
+}
+
+/// The agent says the prompt back with what Codeg wrote after it: the
+/// conversation shows the user's words, and edit-and-resend finds them.
+#[tokio::test]
+async fn a_prompt_said_back_shows_without_what_codeg_added() {
+    let (h, _wire) = harness(every_capability());
+    let sink = h.shell.event_sink(&h.emitter);
+    let mut sent = vec![block("[@Codex](codeg://agent/codex) look at the build")];
+    crate::acp::agent_mentions::append_agent_routes(&mut sent, true);
+    let [PromptInputBlock::Text { text }, PromptInputBlock::Text { text: route }] = &sent[..]
+    else {
+        panic!("no route was added: {sent:?}")
+    };
+    let said = |content: &[&str]| {
+        let content = content
+            .iter()
+            .map(|text| UserBlock::Text {
+                text: (*text).to_owned(),
+            })
+            .collect();
+        ItemBody::UserMessage {
+            source: UserMessageSource::Prompt,
+            content,
+            op_id: None,
+        }
+    };
+    // One text each, as Codex says it back, and one text in all, as others do.
+    let joined = format!("{text}\n\n{route}");
+    for (id, content) in [("two", vec![&text[..], &route[..]]), ("one", vec![&joined[..]])] {
+        sink.emit(Fence(1), item(id, None, said(&content)));
+        let shown = h.shell.transcript_item(&ItemId::new(id)).expect("shown");
+        assert_eq!(shown.body, said(&[text]), "{id}");
+        assert!(h.shell.rewind_cursor(&ItemId::new(id), text).is_ok(), "{id}");
+    }
+}
+
+fn delegation_started(call: &str, child: &str) -> AcpEvent {
+    AcpEvent::DelegationStarted {
+        parent_connection_id: "conn-host".to_owned(),
+        parent_tool_use_id: call.to_owned(),
+        child_connection_id: child.to_owned(),
+        child_conversation_id: 42,
+        agent_type: AgentType::ClaudeCode,
+        task_preview: "look at the build".to_owned(),
+        task_id: "task-1".to_owned(),
+        assistant_id: None,
+        assistant_name: None,
+        bot_uid: None,
+    }
+}
+
+/// A child conversation shows under the call that asked for it, found by the
+/// agent's own id of that call; a driver never hears of it.
+#[tokio::test]
+async fn a_delegation_shows_under_its_call_until_it_ends() {
+    let (h, _wire) = harness(every_capability());
+    let host = h.shell.host(h.launch());
+    let test = async {
+        opened(&h.shell).await;
+        let sink = h.shell.event_sink(&h.emitter);
+        let turn = TurnId::new("t1");
+        for (id, native) in [("call-a", "native-a"), ("call-b", "native-b")] {
+            let call = serde_json::from_value(json!({
+                "name": "mcp__codeg-mcp__delegate_to_agent",
+                "canonical": "codeg",
+                "extra": { (NATIVE_CALL_ID_KEY): native },
+            }))
+            .expect("a tool call");
+            let body = ItemBody::ToolCall(Box::new(call));
+            sink.emit(Fence(1), item(id, Some(&turn), body));
+        }
+        let child = || h.shell.transcript_item(&ItemId::new("call-b:delegation"));
+
+        h.shell.tell_delegation(&delegation_started("elsewhere", "child-0"));
+        assert!(h.shell.transcript_snapshot().items.iter().all(|item| item.parent_id.is_none()));
+
+        h.shell.tell_delegation(&delegation_started("native-b", "child-1"));
+        let shown = child().expect("under its call");
+        assert_eq!(shown.parent_id, Some(ItemId::new("call-b")));
+        assert_eq!(shown.turn_id, Some(turn.clone()));
+        assert_eq!(shown.status, ItemStatus::InProgress);
+        assert!(
+            matches!(
+                &shown.body,
+                ItemBody::Delegation {
+                    task_id,
+                    child_conversation_id: Some(42),
+                    child_connection_id: Some(connection),
+                    ..
+                } if task_id == "task-1" && connection == "child-1"
+            ),
+            "{shown:?}"
+        );
+
+        let ended = |result| AcpEvent::DelegationCompleted {
+            parent_connection_id: "conn-host".to_owned(),
+            parent_tool_use_id: "native-b".to_owned(),
+            child_connection_id: "child-1".to_owned(),
+            child_conversation_id: 42,
+            agent_type: AgentType::ClaudeCode,
+            result,
+            assistant_id: None,
+            assistant_name: None,
+            bot_uid: None,
+        };
+        let canceled = DelegationResultSummary::Err {
+            error_code: "canceled".to_owned(),
+        };
+        h.shell.tell_delegation(&ended(canceled));
+        assert_eq!(child().map(|item| item.status), Some(ItemStatus::Cancelled));
+
+        // Resumed: the same row goes on, with the child's new connection.
+        h.shell.tell_delegation(&delegation_started("native-b", "child-2"));
+        assert_eq!(child().map(|item| item.status), Some(ItemStatus::InProgress));
+        let rows = h.shell.transcript_snapshot().items;
+        let delegations = rows
+            .iter()
+            .filter(|item| matches!(item.body, ItemBody::Delegation { .. }));
+        assert_eq!(delegations.count(), 1);
+        h.tx.send(ConnectionCommand::Disconnect).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(host, test);
+    result.expect("a clean end");
 }
 
 #[tokio::test]

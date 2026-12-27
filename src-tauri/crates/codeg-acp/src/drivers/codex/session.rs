@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use codeg_protocol::agent::ResolvedLaunch;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use super::options::{Mode, OptionSources, Overrides};
 use super::pool;
@@ -41,6 +41,7 @@ use super::types::{
     TurnItemsView, TurnStartParams,
 };
 use crate::driver::McpServer;
+use crate::drivers::{CODEG_MCP_AUTO_ALLOWED, CODEG_MCP_SERVER};
 
 /// The first `thread/turns/list` page size; halved on an oversized page.
 pub const TURNS_PAGE: u32 = 20;
@@ -304,7 +305,10 @@ pub fn thread_config(
         insert_path(&mut config, &path, Value::Object(set));
     }
     for server in mcp_servers {
-        let (name, entry) = mcp_entry(server, connection_env);
+        let (name, mut entry) = mcp_entry(server, connection_env);
+        if name == CODEG_MCP_SERVER {
+            entry["tools"] = auto_allowed_tools();
+        }
         insert_path(&mut config, &["mcp_servers".to_owned(), name], entry);
     }
     keep_mcp_transports(&mut config);
@@ -357,6 +361,18 @@ fn says(config: &ConfigOverrides, user: Option<&Map<String, Value>>, path: &[&st
             .flatten()
             .is_some_and(|value| !value.is_null())
     })
+}
+
+/// codeg-mcp's tools that run without a card ([`CODEG_MCP_AUTO_ALLOWED`]), as
+/// its entry's `tools` says it. In Full Access none of its tools asks
+/// (`requests::tool_call_allowance`).
+fn auto_allowed_tools() -> Value {
+    let allowed = json!({ "approval_mode": "approve" });
+    CODEG_MCP_AUTO_ALLOWED
+        .iter()
+        .map(|tool| ((*tool).to_owned(), allowed.clone()))
+        .collect::<Map<String, Value>>()
+        .into()
 }
 
 fn mcp_entry(server: &McpServer, connection_env: &BTreeMap<String, String>) -> (String, Value) {

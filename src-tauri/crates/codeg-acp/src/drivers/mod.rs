@@ -22,6 +22,34 @@ pub(crate) mod unknown;
 
 use codex::pool::{CodexPool, PoolConfig};
 
+/// The name Codeg's own MCP server runs under (`acp::connection` injects it
+/// with this name, and every tool-name check keys on it).
+pub const CODEG_MCP_SERVER: &str = "codeg-mcp";
+
+/// codeg-mcp's tools a session may call without an approval card, which each
+/// CLI is told in its own way instead of Codeg answering the request itself
+/// (§3.3, R3): the question tool (its card is the user's consent) and the
+/// tools that only read Codeg's own records. The read-only list mirrors
+/// `acp::connection::permissions::CODEG_READ_ONLY_TOOLS`.
+pub const CODEG_MCP_AUTO_ALLOWED: &[&str] = &[
+    "ask_user_question",
+    "get_session_info",
+    "project_list",
+    "item_list",
+    "item_read",
+    "timeline_read",
+    "bot_list",
+    "overview",
+    "board_status",
+    "session_list",
+    "automation_status",
+    "usage_summary",
+    "activity_summary",
+    "history_search",
+    "routine_list",
+    "plan_read",
+];
+
 /// Whether a server's error text says it can't go on with what another account
 /// or endpoint wrote: thinking it didn't sign, reasoning or a summary encrypted
 /// for someone else.

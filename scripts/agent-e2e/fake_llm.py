@@ -6,6 +6,7 @@ The last user text decides the reply:
   RUN <cmd>     a shell tool call, then "ran it" once its result is back
   BG <cmd>      the same, left running in the background (Claude, Codex)
   AGENT <order> a sub-agent told <order>, not waited for (Claude, Codex)
+  HELP <order>  <order> given to another agent with Codeg's own tool (Claude, Codex)
   SLOW [n]      60 (or n) words, two a second
   FAIL <code>   that HTTP status
   LIMIT <key>   a used-up plan (429) for the account with that key, "relayed" for others
@@ -19,6 +20,7 @@ from urllib.parse import urlparse
 
 port, log_path = int(sys.argv[1]), sys.argv[2]
 N = [0]
+DELEGATE = "delegate_to_agent"
 resets = {}  # order -> when that plan resets
 
 
@@ -33,7 +35,7 @@ def text_of(c):
 
 
 def orders(text):
-    return re.findall(r"^(SAY|RUN|BG|AGENT|SLOW|FAIL|LIMIT|KEY|RESETS)\b[ ]?(.*)$", text or "", re.M)
+    return re.findall(r"^(SAY|RUN|BG|AGENT|HELP|SLOW|FAIL|LIMIT|KEY|RESETS)\b[ ]?(.*)$", text or "", re.M)
 
 
 def order(text):
@@ -194,7 +196,7 @@ class H(BaseHTTPRequestHandler):
                  "model": b.get("model"), "content": [], "stop_reason": None, "stop_sequence": None,
                  "usage": {"input_tokens": 10, "output_tokens": 1}}})
         stop = "end_turn"
-        if kind in ("RUN", "BG", "AGENT"):
+        if kind in ("RUN", "BG", "AGENT", "HELP"):
             stop = "tool_use"
             tool, args = "Bash", {"command": arg, "description": "e2e"}
             if kind == "BG":
@@ -203,6 +205,9 @@ class H(BaseHTTPRequestHandler):
                 tool = "Agent" if "Agent" in names else "Task"
                 args = {"description": "e2e", "prompt": arg, "subagent_type": "general-purpose",
                         "run_in_background": True}
+            if kind == "HELP":
+                tool = f"mcp__codeg-mcp__{DELEGATE}"
+                args = {"agent_type": "claude_code", "task": arg}
             self.ev({"type": "content_block_start", "index": 0, "content_block": {
                 "type": "tool_use", "id": f"toolu_{N[0]}", "name": tool, "input": {}}})
             self.ev({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta",
@@ -253,8 +258,12 @@ class H(BaseHTTPRequestHandler):
         if kind == "BG":
             # Returns after this long, with the command still running.
             shell["yield_time_ms"] = 500
-        if kind in ("RUN", "BG") and "additional_tools" in json.dumps(inp)[:4000]:
+        helper = {"agent_type": "codex", "task": arg}
+        if kind in ("RUN", "BG", "HELP") and "additional_tools" in json.dumps(inp)[:4000]:
             js = f"const r = await tools.exec_command({json.dumps(shell)}); text(r.output)"
+            if kind == "HELP":
+                js = (f"const t = ALL_TOOLS.find((t) => t.name.endsWith({json.dumps(DELEGATE)})); "
+                      f"text(JSON.stringify(await tools[t.name]({json.dumps(helper)})))")
             item = {"type": "custom_tool_call", "id": f"ctc_{N[0]}", "call_id": f"call_{N[0]}", "name": "exec",
                     "namespace": "functions", "input": js, "status": "completed"}
             self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "input": ""}})
@@ -262,6 +271,11 @@ class H(BaseHTTPRequestHandler):
             item = {"type": "function_call", "id": f"fc_{N[0]}", "call_id": f"call_{N[0]}", "name": "spawn_agent",
                     "namespace": "collaboration", "status": "completed",
                     "arguments": json.dumps({"task_name": f"e2e_{N[0]}", "fork_turns": "none", "message": arg})}
+            self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": ""}})
+        elif kind == "HELP":
+            server = next((n for n in names if "codeg" in (n or "")), "mcp__codeg_mcp")
+            item = {"type": "function_call", "id": f"fc_{N[0]}", "call_id": f"call_{N[0]}", "name": DELEGATE,
+                    "namespace": server, "status": "completed", "arguments": json.dumps(helper)}
             self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": ""}})
         elif kind in ("RUN", "BG"):
             if "exec_command" in names:

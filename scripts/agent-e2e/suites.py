@@ -313,6 +313,7 @@ def trouble(r):
             background_command,
             background_agent,
             agent_comes_back,
+            hands_over,
             deleted,
             refused_resume,
             quit_app,
@@ -324,6 +325,7 @@ def trouble(r):
             background_command,
             agent_comes_back,
             agent_stopped,
+            hands_over,
             deleted,
             limit_resets,
             refused_resume,
@@ -530,6 +532,33 @@ def agent_stopped(r):
     time.sleep(3)
     r.check(len(r.snap(c)["turns"]) == 1, "which starts no turn", r.snap(c)["turns"])
     r.turn(c, conv, "SAY goes on", "and the conversation goes on")
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def hands_over(r):
+    """Work given to another agent with Codeg's own tool: its call says where
+    it is done and until when, and Codex asks nothing in Full Access."""
+    r.must("set_delegation_settings", {"settings": {"enabled": True, "depth_limit": 2}})
+    conv = r.new()
+    c, _ = r.connect(conv)
+    asks = r.agent != "codex"
+    if not asks:
+        r.must("acp_set_config_option", {"connectionId": c, "configId": "mode", "valueId": "full-access"})
+    r.turn(c, conv, "HELP SLOW 20", "a turn gives another agent work", 40, answering=asks)
+    told = lambda: (r.items(c, "delegation") or [{}])[-1]
+    row = until(lambda: told().get("child_connection_id") and told(), 20) or {}
+    if not r.check(row.get("status") == "in_progress", "its call leads there", [brief(i) for i in r.snap(c)["items"]]):
+        return
+    child = row["child_connection_id"]
+    words = until(lambda: "w3 " in json.dumps(r.items(child, "assistant_text")), 20)
+    r.check(words, "where the work can be followed", [brief(i) for i in r.snap(child)["items"]])
+    asked = [b.get("text") for i in r.items(child, "user_message") for b in i["content"]]
+    r.check(asked == ["SLOW 20"], "what it was asked shows as it was written", asked)
+    ended = until(lambda: told().get("status") == "completed", 30)
+    r.check(ended, "the call ends with the work", told())
+    saved = r.must("conversation_history_transcript", {"conversationId": conv})
+    rows = lambda items: [(item_id(r, i), i["status"]) for i in items if i["type"] == "delegation"]
+    r.check(rows(saved["items"]) == rows([told()]), "history shows the same", rows(saved["items"]))
     r.must("acp_disconnect", {"connectionId": c})
 
 
