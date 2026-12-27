@@ -48,7 +48,11 @@ const toastClose =
   "{background-color:var(--secondary);color:var(--secondary-foreground);border-color:var(--border);}" +
   toastFocus(TOAST_CLOSE)
 
-const CARD = ['[data-slot="card"]', "section.bg-card.border"]
+const CARD = [
+  '[data-slot="card"]',
+  "section.bg-card.border",
+  '[data-decor-part="card"]',
+]
 
 /** Any of these, each with the weight of the heaviest. */
 const anyOf = (selectors: string[]) =>
@@ -457,6 +461,30 @@ function nativeScrollbar(style: DecorPartStyle, art: Images): string {
   )
 }
 
+/** The thumbs of an extension page. The SDK's UI kit draws them through the
+ *  pseudo-elements, which engines that have them leave alone once
+ *  `scrollbar-color` is set: that is for the others. */
+function frameScrollbar(style: DecorPartStyle, art: Images): string {
+  const gradient = style.paint?.find((paint) => paint.type !== "art")
+  if (!gradient) return ""
+  // The page's own, which may be the root's, and those inside it.
+  const thumbs = (state = "") =>
+    `${ROOT}::-webkit-scrollbar-thumb${state},${ROOT} ::-webkit-scrollbar-thumb${state}`
+  return (
+    rule(
+      thumbs(),
+      "background-color:transparent;" + background(style.paint, art)
+    ) +
+    rule(thumbs(":hover"), background(style.hover?.paint, art)) +
+    "@supports not selector(::-webkit-scrollbar){" +
+    rule(
+      `${ROOT},${ROOT} *`,
+      `scrollbar-color:${gradient.stops[0].color} transparent;`
+    ) +
+    "}"
+  )
+}
+
 function partRules(
   part: DecorPart,
   style: DecorPartStyle,
@@ -620,6 +648,38 @@ export function compileThemeDecor(decor: ThemeDecor, dark: boolean): string {
         css += rule(at.replace(ROOT, MOTION_OFF), still)
       }
     })
+  }
+  return art.css() + css
+}
+
+/** What only Codeg's own windows have; the rest an extension page has too. */
+const NOT_IN_FRAMES: ReadonlySet<DecorPart> = new Set([
+  "island",
+  "tab",
+  "composer",
+  "message",
+  "row",
+])
+
+/**
+ * The looks of components for an extension's own page (an iframe panel),
+ * whose document gets them with the theme (`FrameTheme.decor`). They find the
+ * components of the SDK's UI kit, which are Codeg's and carry the same marks,
+ * and whatever else the page marks with `data-decor-part`. The scene is not
+ * in it: the page lies on an island and lets it through.
+ */
+export function compileFrameDecor(decor: ThemeDecor, dark: boolean): string {
+  const parts = (dark ? decor.dark : decor.light)?.parts
+  if (!parts) return ""
+  const art = new Images(decor.art ?? {})
+  let css = ""
+  for (const part of Object.keys(PARTS) as DecorPart[]) {
+    const style = parts[part]
+    if (!style || NOT_IN_FRAMES.has(part)) continue
+    css +=
+      part === "scrollbar"
+        ? frameScrollbar(style, art)
+        : partRules(part, style, art)
   }
   return art.css() + css
 }

@@ -1,4 +1,4 @@
-export { compileThemeDecor } from "./compile"
+export { compileFrameDecor, compileThemeDecor } from "./compile"
 export { startParticles, type DecorRun } from "./particles"
 export { checkThemeDecor, DecorError, sanitizeThemeDecor } from "./sanitize"
 export { startWelcomeStage, type WelcomeStage } from "./welcome"

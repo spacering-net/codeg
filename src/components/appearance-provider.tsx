@@ -264,6 +264,9 @@ type AppearanceContextValue = {
   themeScene: { scene: DecorScene; art: ThemeDecor["art"] } | null
   /** 当前主题给新会话页的装饰（decor.welcome）和它用到的图，场景铺在工作区里时才有。 */
   themeWelcome: { welcome: DecorWelcome; art: ThemeDecor["art"] } | null
+  /** 当前扩展主题的装饰（明暗两套都在内），没有或已拿掉时为 undefined。扩展页面按它
+   *  自己的明暗编译一份（useFrameTheme）。 */
+  themeDecor: ThemeDecor | undefined
   /**
    * 当前主题的装饰画不出来（组件、动画帧里抛了错）：记一条日志，把整套装饰拿掉，
    * 只留配色。换主题或扩展重新加载后是另一套装饰，会再试；函数也随之换一个。
@@ -1447,6 +1450,7 @@ export function AppearanceProvider({
         themeHasScene,
         themeScene,
         themeWelcome,
+        themeDecor,
         themeDecorFailed,
         themeIslandSeam,
         setThemeSceneShown,

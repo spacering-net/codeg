@@ -90,6 +90,12 @@ always stays above `shadow`.
 `island` and `composer` also take `edge`, an outline that may be a gradient,
 and `cap`, a drawing along the top border such as snow.
 
+The page of an extension gets them too, except `island`, `tab`, `composer`,
+`message` and `row`, which are only in Codeg's own windows. They show on the
+components of the SDK's UI kit (from SDK 1.7) and on what the page marks with
+`data-decor-part`: `button`, `field`, `menu`, `menuItem`, `card` or `notice`.
+The scene shows through a page that leaves its background to the kit.
+
 Text keeps the theme's color tokens. Check its contrast against the paint, not
 the token below it: 4.5:1 for text, 3:1 for the focus ring (`ring`).
 
@@ -201,4 +207,5 @@ A change to what a decor may hold touches, in this order:
 
 A component that changes its DOM has to keep the marks of `PARTS` in
 `compile.ts`; `parts.test.tsx` and the tests of the larger components fail when
-one is lost. The winter pack is generated: see its README.
+one is lost. The UI kit of the SDK is made from the same components, so a mark
+that changes has to reach it as well. The winter pack is generated: see its README.

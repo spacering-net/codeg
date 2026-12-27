@@ -303,6 +303,16 @@ pub struct FrameTheme {
     /// versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<FrameFont>,
+    /// The looks the chosen extension theme gives components (its `decor`),
+    /// for the current mode: a style sheet (API 1.7). Put it in a `<style>`
+    /// and set `data-theme-decor` on the document's root, which every rule
+    /// is under (the SDK's `applyTheme` does both). Its selectors find the
+    /// components of the SDK's UI kit, and what the panel itself marks with
+    /// `data-decor-part`: `button`, `field`, `menu`, `menuItem`, `card` or
+    /// `notice`. Images in it are `data:` URLs. Absent when the theme has
+    /// none, and from older Codeg versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decor: Option<String>,
 }
 
 /// One of Codeg's built-in interface fonts, for the panel to register.
@@ -591,6 +601,7 @@ mod tests {
                     family: "Inter Variable".to_owned(),
                     data: "data:font/woff2;base64,d09GMg==".to_owned(),
                 }),
+                decor: Some(":root[data-theme-decor] button{}".to_owned()),
             },
             locale: "en".to_owned(),
             workspace: Some(FrameWorkspace {
@@ -615,7 +626,8 @@ mod tests {
                     "font": {
                         "family": "Inter Variable",
                         "data": "data:font/woff2;base64,d09GMg=="
-                    }
+                    },
+                    "decor": ":root[data-theme-decor] button{}"
                 },
                 "locale": "en",
                 "workspace": { "folderId": "3", "name": "codeg", "path": "/work/codeg" },

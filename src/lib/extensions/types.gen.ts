@@ -9578,6 +9578,17 @@ export interface FrameTheme {
    * versions.
    */
   font?: FrameFont | null
+  /**
+   * The looks the chosen extension theme gives components (its `decor`),
+   * for the current mode: a style sheet (API 1.7). Put it in a `<style>`
+   * and set `data-theme-decor` on the document's root, which every rule
+   * is under (the SDK's `applyTheme` does both). Its selectors find the
+   * components of the SDK's UI kit, and what the panel itself marks with
+   * `data-decor-part`: `button`, `field`, `menu`, `menuItem`, `card` or
+   * `notice`. Images in it are `data:` URLs. Absent when the theme has
+   * none, and from older Codeg versions.
+   */
+  decor?: string | null
 }
 /**
  * One of Codeg's built-in interface fonts, for the panel to register.
@@ -9786,6 +9797,17 @@ export interface FrameTheme1 {
    * versions.
    */
   font?: FrameFont | null
+  /**
+   * The looks the chosen extension theme gives components (its `decor`),
+   * for the current mode: a style sheet (API 1.7). Put it in a `<style>`
+   * and set `data-theme-decor` on the document's root, which every rule
+   * is under (the SDK's `applyTheme` does both). Its selectors find the
+   * components of the SDK's UI kit, and what the panel itself marks with
+   * `data-decor-part`: `button`, `field`, `menu`, `menuItem`, `card` or
+   * `notice`. Images in it are `data:` URLs. Absent when the theme has
+   * none, and from older Codeg versions.
+   */
+  decor?: string | null
 }
 /**
  * Params of `conversations/get`.
@@ -12617,7 +12639,7 @@ export interface WorkspaceBadgesResult {
 }
 
 /** The host API version (`x-codeg-api`): `codeg_extension::api::API_MAJOR` and `API_MINOR`. */
-export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 6 }
+export const CODEG_API_VERSION: ApiVersion = { major: 1, minor: 7 }
 
 /** The methods the Codeg window answers for a frame itself (`x-codeg-window-calls`). */
 export const FRAME_WINDOW_METHODS = [

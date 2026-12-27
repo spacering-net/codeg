@@ -2075,9 +2075,11 @@
   );
   /* 岛外和分栏的细线跟岛里的线一个颜色（主题给了岛的边线色就是那个色）。 */
   --ws-chrome-border: var(--ws-island-line);
+  /* 岛上面板的不透明度；扩展页面的卡片也用它（readFrameTheme）。 */
+  --theme-scene-surface-alpha: 0.72;
 }
 [data-theme-scene] :is(.ws-surface, .ws-surface-muted, .ws-surface-card) {
-  --ws-surface-alpha: 0.72;
+  --ws-surface-alpha: var(--theme-scene-surface-alpha);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }

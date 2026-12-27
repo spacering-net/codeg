@@ -7,6 +7,7 @@ import { CUSTOM_CSS_ELEMENT_ID, applyCustomCss } from "@/lib/custom-style"
 import {
   applyThemeDecor,
   checkThemeDecor,
+  compileFrameDecor,
   compileThemeDecor,
   DecorError,
   sanitizeThemeDecor,
@@ -138,24 +139,24 @@ describe("sanitizeThemeDecor", () => {
   })
 })
 
-describe("compileThemeDecor", () => {
-  /** Every selector of a sheet, read back by the engine. */
-  function rulesOf(css: string): CSSStyleRule[] {
-    const style = document.createElement("style")
-    style.textContent = css
-    document.head.append(style)
-    const out: CSSStyleRule[] = []
-    const walk = (rules: CSSRuleList) => {
-      for (const rule of Array.from(rules)) {
-        if ("selectorText" in rule) out.push(rule as CSSStyleRule)
-        else if ("cssRules" in rule) walk((rule as CSSMediaRule).cssRules)
-      }
+/** Every selector of a sheet, read back by the engine. */
+function rulesOf(css: string): CSSStyleRule[] {
+  const style = document.createElement("style")
+  style.textContent = css
+  document.head.append(style)
+  const out: CSSStyleRule[] = []
+  const walk = (rules: CSSRuleList) => {
+    for (const rule of Array.from(rules)) {
+      if ("selectorText" in rule) out.push(rule as CSSStyleRule)
+      else if ("cssRules" in rule) walk((rule as CSSMediaRule).cssRules)
     }
-    walk(style.sheet!.cssRules)
-    style.remove()
-    return out
   }
+  walk(style.sheet!.cssRules)
+  style.remove()
+  return out
+}
 
+describe("compileThemeDecor", () => {
   it.each([false, true])("scopes every rule and loads nothing (%s)", (dark) => {
     const css = compileThemeDecor(winter, dark)
     const rules = rulesOf(css)
@@ -318,6 +319,40 @@ describe("compileThemeDecor", () => {
     ).toHaveLength(
       winter.dark!.scene!.layers.filter((layer) => layer.motion).length
     )
+  })
+})
+
+describe("compileFrameDecor", () => {
+  it.each([false, true])("has the components, not the windows (%s)", (dark) => {
+    const css = compileFrameDecor(winter, dark)
+    const selectors = rulesOf(css).map((rule) => rule.selectorText)
+    for (const selector of selectors) {
+      expect(selector).toMatch(/^:root\[data-theme-decor\]/)
+      expect(selector).not.toMatch(/island|composer|sidebar|scene|welcome/)
+    }
+    const all = selectors.join("\n")
+    for (const slot of ["input", "select-trigger", "card", "dialog-content"]) {
+      expect(all).toContain(`[data-slot="${slot}"]`)
+    }
+    expect(all).toContain('[data-decor-part="card"]')
+    expect(css).not.toMatch(/undefined|NaN/)
+    // It goes over with every change of what a frame is told.
+    expect(css.length).toBeLessThan(96 * 1024)
+  })
+
+  it("paints the kit's scrollbars without turning them off", () => {
+    const css = compileFrameDecor(winter, false)
+    const [painted, others] = css.split(
+      "@supports not selector(::-webkit-scrollbar)"
+    )
+    expect(painted).toContain(" ::-webkit-scrollbar-thumb{")
+    expect(painted).not.toContain("scrollbar-color")
+    expect(others).toContain("scrollbar-color:")
+  })
+
+  it("is empty for a mode without looks", () => {
+    expect(compileFrameDecor({ light: { parts: {} } }, false)).toBe("")
+    expect(compileFrameDecor({ light: { parts: {} } }, true)).toBe("")
   })
 })
 
