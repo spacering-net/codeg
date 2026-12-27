@@ -1593,8 +1593,9 @@ impl CodexParser {
             .and_then(|path| self.subagent_rollout(path, thread, lineage))?;
         children.seen.insert(thread.to_owned());
         let took_ms = rollout.refs.took_ms;
+        // One whose end isn't recorded counts as done, as live.
+        let status = rollout.refs.last_end.unwrap_or(ItemStatus::Completed);
         let events = rollout_events(rollout, thread, children.segment);
-        let status = last_turn_status(&events);
         let own = HashSet::from([thread.to_owned()]);
         Some(SubagentWork {
             events: self.nest_subagents(events, &own, children, depth + 1),
@@ -1643,20 +1644,6 @@ struct SubagentWork {
     status: ItemStatus,
     /// How long its turns took, where the rollout says.
     took_ms: Option<u64>,
-}
-
-/// How the last turn of `events` ended, as a sub-agent's card has it live:
-/// one whose end isn't recorded counts as done.
-fn last_turn_status(events: &[AgentEvent]) -> ItemStatus {
-    let last = events.iter().rev().find_map(|event| match event {
-        AgentEvent::TurnCompleted { stop_reason, .. } => Some(*stop_reason),
-        _ => None,
-    });
-    match last {
-        Some(StopReason::Cancelled) => ItemStatus::Cancelled,
-        Some(StopReason::Error) => ItemStatus::Failed,
-        _ => ItemStatus::Completed,
-    }
 }
 
 /// The items of a sub-agent's `events`, under `card`.
@@ -7030,6 +7017,8 @@ struct CodexItemRefs {
     aborted: HashSet<String>,
     /// How long the turns that ended took, all together.
     took_ms: Option<u64>,
+    /// How the last turn ended; `None` while it hasn't.
+    last_end: Option<ItemStatus>,
     /// What is recorded of the tool calls, by turn and call id.
     calls: HashMap<(String, String), CallRecord>,
     reviews: Vec<ReviewStart>,
@@ -7040,8 +7029,9 @@ impl CodexItemRefs {
         self.turn.clone().unwrap_or_else(|| LEADING_TURN.to_string())
     }
 
-    /// A turn ended: how long it took, where its record says.
-    fn note_turn_length(&mut self, payload: &serde_json::Value) {
+    /// A turn ended, as `end`, after the time its record says, if it does.
+    fn note_turn_end(&mut self, payload: &serde_json::Value, end: ItemStatus) {
+        self.last_end = Some(end);
         let took = payload.get("duration_ms").and_then(serde_json::Value::as_u64);
         if let Some(took) = took {
             self.took_ms = Some(self.took_ms.unwrap_or(0) + took);
@@ -7086,6 +7076,7 @@ impl CodexItemRefs {
             ("event_msg", "task_started") => {
                 self.task_seen = true;
                 self.task_count += 1;
+                self.last_end = None;
                 let turn = trimmed_str(payload, "turn_id")
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("t{}", self.task_count));
@@ -7111,9 +7102,15 @@ impl CodexItemRefs {
                     .map(str::to_owned)
                     .unwrap_or_else(|| self.turn_label());
                 self.aborted.insert(turn);
-                self.note_turn_length(payload);
+                self.note_turn_end(payload, ItemStatus::Cancelled);
             }
-            ("event_msg", "task_complete") => self.note_turn_length(payload),
+            ("event_msg", "task_complete") => {
+                let end = match codex_turn_failure(payload) {
+                    Some(_) => ItemStatus::Failed,
+                    None => ItemStatus::Completed,
+                };
+                self.note_turn_end(payload, end);
+            }
             ("event_msg", "user_message") => {
                 let text = payload
                     .get("message")
