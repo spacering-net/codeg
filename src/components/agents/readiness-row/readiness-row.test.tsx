@@ -54,7 +54,9 @@ describe("ReadinessRow states (contract fixtures)", () => {
     )
     expect(line).toHaveAttribute(
       "title",
-      expect.stringContaining("Mine · /usr/local/bin/claude · 2.1.352")
+      expect.stringContaining(
+        "Your own install · /usr/local/bin/claude · 2.1.352"
+      )
     )
     expect(screen.getByRole("img", { name: "Ready" })).toBeInTheDocument()
     expect(screen.queryByRole("button")).toBeNull()
@@ -64,18 +66,8 @@ describe("ReadinessRow states (contract fixtures)", () => {
     renderRow(ready("codex"))
     expect(screen.getByText("Signed in · 1.0.0")).toHaveAttribute(
       "title",
-      "Signed in · Codeg's · 1.0.0"
+      "Signed in · Installed by Codeg · 1.0.0"
     )
-  })
-
-  it("ready as a part of the agent's page: its program, not its sign-in", () => {
-    renderRow(readinessFixture("ready"), { onFix: vi.fn(), bare: true })
-    expect(
-      screen.getByText("Mine · /usr/local/bin/claude · 2.1.352")
-    ).toBeInTheDocument()
-    expect(screen.getByText("Update available: 2.1.353")).toBeInTheDocument()
-    expect(screen.queryByText(/Signed in/)).toBeNull()
-    expect(screen.queryByRole("img")).toBeNull()
   })
 
   it("checking: a spinner and no action", () => {

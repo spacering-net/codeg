@@ -4,7 +4,13 @@
  * history entry of its own. The page stays one instance throughout, so what
  * it holds outlives going in and out.
  */
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { useCallback, useState } from "react"
@@ -276,8 +282,12 @@ describe("on a wide screen", () => {
 
     await userEvent.click(rowOf("claude_code"))
     expect(entries()).toEqual([null, "claude_code"])
+    await openTab("Connections")
     // A connection opens under its row there.
-    await userEvent.click(await screen.findByRole("button", { name: /^Work/ }))
+    const settings = within(screen.getByRole("tabpanel"))
+    await userEvent.click(
+      await settings.findByRole("button", { name: /^Work/ })
+    )
     expect(entries()).toEqual([null, "claude_code/claude_code@work"])
     expect(await screen.findByLabelText("Name")).toHaveValue("Work")
     expect(await title("Agents")).toBeInTheDocument()

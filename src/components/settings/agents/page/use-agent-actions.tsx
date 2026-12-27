@@ -5,7 +5,6 @@ import { useTranslations } from "next-intl"
 import {
   ArrowUpToLine,
   BookOpen,
-  Download,
   Pencil,
   RefreshCw,
   Settings2,
@@ -39,7 +38,12 @@ import {
   useDialogTarget,
 } from "./agent-dialogs"
 import type { AgentMenuItem } from "./agent-menu"
-import { isInUse, type AgentRow, type AgentRowAction } from "./agent-row"
+import {
+  isInUse,
+  programAction,
+  type AgentRow,
+  type AgentRowAction,
+} from "./agent-row"
 import type { AgentTab } from "./agent-tabs"
 import { ownCliCopy, type UiFixAction } from "./checks"
 import { ConfirmDialog } from "./confirm-dialog"
@@ -94,7 +98,7 @@ export interface AgentActionsInput {
 }
 
 /** Everything that is done to an agent as a whole, from its row, its menu and
- *  the header of its settings, with the dialogs that belong to it. */
+ *  its settings, with the dialogs that belong to it. */
 export function useAgentActions({
   agents,
   rows,
@@ -135,9 +139,17 @@ export function useAgentActions({
     },
   })
 
-  const install = (agentType: AgentType) => {
+  const install = (agent: AcpAgentInfo) => {
+    const { agent_type: agentType } = agent
     onJoining(agentType)
-    fixDialogs.handle(agentType, "install")
+    if (agent.distribution_type !== "uvx") {
+      fixDialogs.handle(agentType, "install")
+      return
+    }
+    // There is no plan of it to show first: what it prints, and what it
+    // needs, is there.
+    open(agentType, "version")
+    void installer.run(agent, "install_npx")
   }
 
   const enable = ({ agent }: AgentRow, enabled: boolean) => {
@@ -150,7 +162,7 @@ export function useAgentActions({
 
   const fix = (agent: AcpAgentInfo, wanted: ReadinessFix) => {
     const { agent_type: agentType } = agent
-    if (wanted === "install") return install(agentType)
+    if (wanted === "install") return install(agent)
     if (fixDialogs.handle(agentType, wanted)) return
     switch (wanted) {
       case "unknown":
@@ -172,6 +184,22 @@ export function useAgentActions({
     }
   }
 
+  /** Gets a program that starts, the way its readiness says: more than an
+   *  install where another copy was chosen, or what it runs on is missing. */
+  const getProgram = ({ agent, readiness: found }: AgentRow) => {
+    switch (found?.fix) {
+      case "install_runtime":
+        // Where to get it is said there, if Codeg can't install it.
+        open(agent.agent_type, "version")
+        return fix(agent, found.fix)
+      case "use_managed":
+      case "choose_binary":
+        return fix(agent, found.fix)
+      default:
+        return install(agent)
+    }
+  }
+
   const signIn = ({ agent }: AgentRow) => {
     const { agent_type: agentType } = agent
     const sources = kinds?.find(({ kind }) => kind === agentType)?.sources
@@ -189,7 +217,7 @@ export function useAgentActions({
 
   const guide = (agent: AcpAgentInfo) => {
     if (agent.install_url) void openUrl(agent.install_url)
-    else open(agent.agent_type, "installation")
+    else open(agent.agent_type, "version")
   }
 
   const update = ({ agent, readiness: found }: AgentRow) => {
@@ -207,12 +235,11 @@ export function useAgentActions({
   }
 
   const act = (row: AgentRow, action: AgentRowAction) => {
-    const { agent, state } = row
+    const { agent, program } = row
     const { agent_type: agentType } = agent
     switch (action) {
       case "install":
-        if (state.type === "broken") return fix(agent, "install_runtime")
-        return install(agentType)
+        return getProgram(row)
       case "install_guide":
         return guide(agent)
       case "cancel_install":
@@ -224,11 +251,11 @@ export function useAgentActions({
       case "sign_in":
         return signIn(row)
       case "retry":
-        if (state.type === "broken" && state.why === "install_failed") {
-          return install(agentType)
+        if (program?.type === "broken" && program.why === "install_failed") {
+          return getProgram(row)
         }
         // What is wrong with it, and what helps, is there.
-        open(agentType, "installation")
+        open(agentType, "version")
         return recheck(agentType)
     }
   }
@@ -266,16 +293,15 @@ export function useAgentActions({
     }
   }
 
-  const used = rows
-    .filter((row) => isInUse(row.enabled, row.state))
-    .map((row) => row.agent.agent_type)
+  const used = rows.filter(isInUse).map((row) => row.agent.agent_type)
 
   const menuOf = (row: AgentRow): AgentMenuItem[] => {
-    const { agent, newer, state } = row
+    const { agent, program } = row
     const { agent_type: agentType } = agent
-    const there = state.type !== "not_installed"
+    const there = program?.type !== "not_installed"
     const customId = customAgentId(agentType)
-    const changing = installer.running !== null || state.type === "installing"
+    const changing =
+      installer.running !== null || program?.type === "installing"
     const items: AgentMenuItem[] = [
       {
         id: "settings",
@@ -283,60 +309,43 @@ export function useAgentActions({
         icon: Settings2,
         onSelect: () => open(agentType),
       },
+      {
+        id: "recheck",
+        label: t("menu.recheck"),
+        icon: RefreshCw,
+        disabled: row.busy,
+        onSelect: () => recheck(agentType),
+      },
     ]
-    if (there) {
-      items.push(
-        {
-          id: "recheck",
-          label: t("menu.recheck"),
-          icon: RefreshCw,
-          disabled: row.busy,
-          onSelect: () => recheck(agentType),
-        },
-        // Its own updater can't look for a newer one without installing it.
-        newer || agent.supports_self_update
-          ? {
-              id: "update",
-              label: newer
-                ? t("menu.update", { version: newer })
-                : t("menu.ownUpdate"),
-              icon: Wrench,
-              disabled: changing,
-              onSelect: () => update(row),
-            }
-          : {
-              id: "check_update",
-              label: t("menu.checkUpdate"),
-              icon: Wrench,
-              disabled: changing,
-              onSelect: () => {
-                open(agentType, "installation")
-                recheck(agentType)
-              },
-            }
-      )
-      if (used.indexOf(agentType) > 0) {
-        items.push({
-          id: "to_front",
-          label: t("menu.toFront"),
-          icon: ArrowUpToLine,
-          onSelect: () =>
-            void agents.setOrder([
-              agentType,
-              ...used.filter((other) => other !== agentType),
-            ]),
-        })
-      }
-    } else if (agent.distribution_type !== "system") {
+    // Nobody can tell whether there is a newer one: its own updater can't
+    // look for one without installing it.
+    if (
+      there &&
+      agent.distribution_type === "system" &&
+      agent.supports_self_update
+    ) {
       items.push({
-        id: "install",
-        label: t("actions.install"),
-        icon: Download,
+        id: "own_update",
+        label: t("menu.ownUpdate"),
+        icon: Wrench,
         disabled: changing,
-        onSelect: () => install(agentType),
+        onSelect: () => update(row),
       })
     }
-    if (agent.install_url) {
+    if (used.indexOf(agentType) > 0) {
+      items.push({
+        id: "to_front",
+        label: t("menu.toFront"),
+        icon: ArrowUpToLine,
+        onSelect: () =>
+          void agents.setOrder([
+            agentType,
+            ...used.filter((other) => other !== agentType),
+          ]),
+      })
+    }
+    // Unless it is the row's button.
+    if (agent.install_url && programAction(row) !== "install_guide") {
       items.push({
         id: "install_guide",
         label: t("actions.installGuide"),
@@ -390,8 +399,8 @@ export function useAgentActions({
           installer={installer}
           onClose={close}
           onOwnUpdate={(agent) => {
-            // What it prints is with its installation.
-            open(agent.agent_type, "installation")
+            // What it prints is there.
+            open(agent.agent_type, "version")
             void installer.run(agent, "upgrade_system")
           }}
           onDelete={async (agent) => {
@@ -527,7 +536,6 @@ function Question({
       return (
         <InstallVersionDialog
           agent={agent}
-          // What it prints is with its installation.
           onInstall={(version) =>
             void installer.run(agent, "custom_install", version)
           }

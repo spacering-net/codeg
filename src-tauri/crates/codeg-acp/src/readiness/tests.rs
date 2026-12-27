@@ -1215,6 +1215,7 @@ fn acp_detection_maps_status_path_and_preflight() {
     let checks = vec![check("node_available", CheckStatus::Pass)];
     let mine_copy = acp_detected(AcpParts {
         kind: GEMINI,
+        installed: true,
         version: Some("0.30.0".to_owned()),
         path: Some(PathBuf::from("/usr/local/bin/gemini")),
         command: "gemini",
@@ -1231,6 +1232,7 @@ fn acp_detection_maps_status_path_and_preflight() {
 
     let codeg_copy = acp_detected(AcpParts {
         kind: GEMINI,
+        installed: true,
         version: Some("0.30.0".to_owned()),
         path: Some(PathBuf::from("/opt/fake/codeg/acp-binaries/gemini/bin/gemini")),
         command: "gemini",
@@ -1242,8 +1244,24 @@ fn acp_detection_maps_status_path_and_preflight() {
     assert_eq!(codeg_copy.update_command, None);
     assert_eq!(codeg_copy.candidates[0].origin, CliOrigin::Managed);
 
+    let silent = acp_detected(AcpParts {
+        kind: AgentType::Kiro,
+        installed: true,
+        version: None,
+        path: Some(PathBuf::from("/usr/local/bin/kiro-cli")),
+        command: "kiro-cli",
+        checks: &[],
+        codeg_roots: &roots,
+        installable: false,
+    });
+    assert!(silent.installed());
+    let used = silent.used.expect("found, whatever its version");
+    assert_eq!(used.source, mine("/usr/local/bin/kiro-cli"));
+    assert_eq!(used.version, None);
+
     let missing = acp_detected(AcpParts {
         kind: GEMINI,
+        installed: false,
         version: None,
         path: None,
         command: "gemini",

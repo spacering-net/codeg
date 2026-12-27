@@ -35,6 +35,7 @@ import {
   acpUpdateSystemAgent,
 } from "@/lib/api"
 import {
+  applyReadinessFix,
   listAgentReadiness,
   refreshAgentReadiness,
   subscribeAgentReadiness,
@@ -218,6 +219,7 @@ const heading = (name: string) =>
 const button = (name: string | RegExp) => screen.findByRole("button", { name })
 const openTab = (name: string) =>
   userEvent.click(screen.getByRole("tab", { name }))
+const shownTab = () => screen.getByRole("tab", { selected: true }).textContent
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -276,7 +278,9 @@ describe("the list", () => {
       expect(refreshAgentReadiness).toHaveBeenCalledWith("gemini")
     )
     await userEvent.click(await button("Not in use (1)"))
-    expect(rowOf("gemini").getAllByText("Off")).not.toHaveLength(0)
+    expect(
+      rowOf("gemini").getByRole("switch", { name: "Turn on Gemini CLI" })
+    ).not.toBeChecked()
     expect(isOpen(GEMINI)).toBe(false)
     expect(acpReorderAgents).not.toHaveBeenCalled()
   })
@@ -360,6 +364,72 @@ describe("a row's button", () => {
       expect(acpReorderAgents).toHaveBeenCalledWith(["gemini", "open_code"])
     )
   })
+
+  // The backend has no plan of such an install to ask about.
+  it("installs an agent that runs through uv at once, and shows how it goes", async () => {
+    vi.mocked(listAgentReadiness).mockResolvedValue([
+      notInstalled("custom:goose"),
+    ])
+    const goose = {
+      ...GOOSE,
+      distribution_type: "uvx",
+      registry_version: "1.2.0",
+      installed_version: null,
+    } as const
+    await show([goose])
+    await userEvent.click(await button("Install: Goose"))
+    expect(acpPrepareNpxAgent).toHaveBeenCalledWith(
+      "custom:goose",
+      "1.2.0",
+      expect.any(String),
+      false,
+      null
+    )
+    expect(screen.queryByTestId("install")).toBeNull()
+    expect(await heading("Goose")).toBeInTheDocument()
+    expect(shownTab()).toBe("Version")
+  })
+
+  it("tries again what was asked for: Codeg's copy in place of another", async () => {
+    vi.mocked(listAgentReadiness).mockResolvedValue([
+      {
+        ...ready("claude_code"),
+        launch: { type: "blocked", reason: "too_old" },
+        install: { type: "failed", log: "no network" },
+        fix: "use_managed",
+        source: { origin: "mine", path: "/usr/local/bin/claude" },
+      },
+    ])
+    await show([CLAUDE])
+    await userEvent.click(await button("Retry: Claude Code"))
+    expect(applyReadinessFix).toHaveBeenCalledWith("claude_code", "use_managed")
+    expect(screen.queryByTestId("install")).toBeNull()
+  })
+
+  it("gets what an agent runs on, and shows what comes of it", async () => {
+    vi.mocked(listAgentReadiness).mockResolvedValue([
+      {
+        ...ready("gemini"),
+        launch: { type: "blocked", reason: "needs_runtime" },
+        fix: "install_runtime",
+      },
+    ])
+    await show([GEMINI])
+    await userEvent.click(await button("Install: Gemini CLI"))
+    expect(applyReadinessFix).toHaveBeenCalledWith("gemini", "install_runtime")
+    expect(await heading("Gemini CLI")).toBeInTheDocument()
+    expect(shownTab()).toBe("Version")
+  })
+
+  it("waits while another agent's package is changed", async () => {
+    const behind = { registry_version: "2.0.0", installed_version: "1.0.0" }
+    await show([
+      { ...GEMINI, ...behind },
+      { ...GROK, ...behind },
+    ])
+    await userEvent.click(await button("Upgrade to 2.0.0: Gemini CLI"))
+    expect(await button("Upgrade to 2.0.0: Grok")).toBeDisabled()
+  })
 })
 
 describe("an agent's menu", () => {
@@ -381,7 +451,6 @@ describe("an agent's menu", () => {
     expect(await items()).toEqual([
       "Open settings",
       "Re-detect",
-      "Check for updates",
       "Move to the top",
       "Uninstall",
     ])
@@ -398,7 +467,7 @@ describe("an agent's menu", () => {
 
     await userEvent.click(await button("Not in use (1)"))
     await openMenu(OPENCODE)
-    expect(await items()).toEqual(["Open settings", "Install"])
+    expect(await items()).toEqual(["Open settings", "Re-detect"])
   })
 
   it("moves it to the top", async () => {
@@ -418,13 +487,6 @@ describe("an agent's menu", () => {
     expect(isOpen(GEMINI)).toBe(false)
   })
 
-  it("looks for an update where the answer is shown", async () => {
-    await show([GEMINI])
-    await choose(GEMINI, "Check for updates")
-    expect(await screen.findByText("Version Status")).toBeInTheDocument()
-    expect(refreshAgentReadiness).toHaveBeenCalledWith("gemini")
-  })
-
   it("asks before a program of the user's updates itself", async () => {
     const kiro = agentInfo({
       agent_type: "kiro",
@@ -433,24 +495,20 @@ describe("an agent's menu", () => {
       supports_self_update: true,
     })
     await show([kiro])
-    await openMenu(kiro)
-    // Its updater can't only look for one.
-    expect(await items()).not.toContain("Check for updates")
-    await userEvent.keyboard("{Escape}")
-
-    await choose(kiro, "Update with its own installer")
+    await choose(kiro, "Upgrade with its own installer")
     const question = within(await screen.findByRole("alertdialog"))
-    expect(question.getByText("Update Kiro?")).toBeInTheDocument()
+    expect(question.getByText("Upgrade Kiro?")).toBeInTheDocument()
     expect(acpUpdateSystemAgent).not.toHaveBeenCalled()
-    await userEvent.click(question.getByRole("button", { name: "Update" }))
+    await userEvent.click(question.getByRole("button", { name: "Upgrade" }))
     await waitFor(() =>
       expect(acpUpdateSystemAgent).toHaveBeenCalledWith(
         "kiro",
         expect.any(String)
       )
     )
-    // What it prints is with its installation.
+    // What it prints is there.
     expect(await heading("Kiro")).toBeInTheDocument()
+    expect(shownTab()).toBe("Version")
   })
 
   it("uninstalls it once that was confirmed", async () => {
@@ -499,14 +557,14 @@ describe("an agent's settings", () => {
     expect(await heading("Gemini CLI")).toBeInTheDocument()
     expect(isOpen(GEMINI)).toBe(true)
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Version",
       "Connections",
       "Defaults",
       "Instructions",
-      "MCP & tools",
-      "Installation",
+      "Tools",
       "Advanced",
     ])
-    expect(screen.getByTestId("connections")).toHaveTextContent("all of gemini")
+    expect(screen.getByText("Version 1.0.0")).toBeInTheDocument()
 
     await press(GROK)
     expect(await heading("Grok")).toBeInTheDocument()
@@ -514,33 +572,58 @@ describe("an agent's settings", () => {
     expect(isOpen(GROK)).toBe(false)
   })
 
-  it("start at the installation of one that isn't there", async () => {
-    vi.mocked(listAgentReadiness).mockResolvedValue([notInstalled("open_code")])
-    await show([OPENCODE])
-    await press(OPENCODE)
-    expect(screen.getByRole("tab", { name: "Installation" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    )
-  })
-
-  it("start at the connections of each agent", async () => {
+  it("start at the first part of each agent", async () => {
     await show([GEMINI, GROK])
     await press(GEMINI)
     await openTab("Advanced")
-    expect(screen.queryByTestId("connections")).toBeNull()
     await press(GROK)
-    expect(screen.getByTestId("connections")).toHaveTextContent("all of grok")
+    expect(shownTab()).toBe("Version")
+  })
+
+  it("start at the connections of one that has nothing to run on", async () => {
+    vi.mocked(listSources).mockResolvedValue([claude([])])
+    await show([CLAUDE])
+    await button("Connect: Claude Code")
+    await press(CLAUDE)
+    expect(screen.getByTestId("connections")).toHaveTextContent(
+      "all of claude_code"
+    )
+  })
+
+  it("show the connections for a click on one, open or not", async () => {
+    vi.mocked(listSources).mockResolvedValue([
+      claude([source("claude_code@work", { name: "Work" })]),
+    ])
+    await show([CLAUDE])
+    await userEvent.click(await button("Work: Claude Code"))
+    expect(await heading("Claude Code")).toBeInTheDocument()
+    expect(shownTab()).toBe("Connections")
+
+    await openTab("Advanced")
+    await userEvent.click(await button("Work: Claude Code"))
+    expect(isOpen(CLAUDE)).toBe(true)
+    expect(shownTab()).toBe("Connections")
+  })
+
+  it("turn the agent off", async () => {
+    await show([GEMINI])
+    await press(GEMINI)
+    const panel = within(screen.getByRole("tabpanel"))
+    await userEvent.click(
+      panel.getByRole("switch", { name: "Turn on Gemini CLI" })
+    )
+    expect(acpUpdateAgentEnv).toHaveBeenCalledWith("gemini", {
+      enabled: false,
+      env: {},
+    })
   })
 
   it("lead from a connection to the agent's own models", async () => {
     await show([GEMINI])
     await press(GEMINI)
+    await openTab("Connections")
     await userEvent.click(await button("Its models"))
-    expect(screen.getByRole("tab", { name: "Defaults" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    )
+    expect(shownTab()).toBe("Defaults")
     await waitFor(() =>
       expect(document.getElementById(OWN_MODELS_ID)).toHaveFocus()
     )
@@ -642,7 +725,22 @@ describe("a link", () => {
 
     await press(GEMINI)
     expect(await heading("Gemini CLI")).toBeInTheDocument()
-    expect(screen.getByTestId("connections")).toHaveTextContent("all of gemini")
+    expect(shownTab()).toBe("Version")
+  })
+
+  // It comes from a conversation, about what that runs on.
+  it("to an agent alone shows its connections, unless its program is the problem", async () => {
+    window.history.replaceState(null, "", "/settings/agents?agent=gemini")
+    const { unmount } = await show([GEMINI])
+    expect(await heading("Gemini CLI")).toBeInTheDocument()
+    await waitFor(() => expect(shownTab()).toBe("Connections"))
+    unmount()
+
+    vi.mocked(listAgentReadiness).mockResolvedValue([notInstalled("open_code")])
+    window.history.replaceState(null, "", "/settings/agents?agent=open_code")
+    await show([OPENCODE])
+    expect(await heading("OpenCode")).toBeInTheDocument()
+    await waitFor(() => expect(shownTab()).toBe("Version"))
   })
 
   it("to an agent that isn't there opens nothing", async () => {
@@ -701,7 +799,7 @@ describe("with an owner that keeps what is open", () => {
 
     rerender(page({ ...props, selectedSource: "gemini@work" }))
     expect(screen.getByTestId("connections")).toHaveTextContent("gemini@work")
-    // It is part of the first tab: another one leaves it.
+    // It is among the connections: another tab leaves it.
     await openTab("Advanced")
     expect(onSelectSource).toHaveBeenLastCalledWith(null)
   })
@@ -778,7 +876,6 @@ describe("the newest release", () => {
     await press(GEMINI)
     await press(GROK)
     await press(GEMINI)
-    await openTab("Installation")
     await act(async () => answerFirst({ version: "1.1.0" }))
     expect(screen.queryByRole("button", { name: OFFER })).toBeNull()
   })
@@ -789,8 +886,7 @@ describe("the newest release", () => {
     )
     await show([GEMINI])
     await press(GEMINI)
-    await openTab("Installation")
-    expect(screen.getByText("Version Status")).toBeInTheDocument()
+    expect(screen.getByText("Version 1.0.0")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: OFFER })).toBeNull()
     expect(toast.error).not.toHaveBeenCalled()
   })
@@ -801,7 +897,6 @@ describe("the newest release", () => {
     })
     await show([GEMINI])
     await press(GEMINI)
-    await openTab("Installation")
     await userEvent.click(await button("Upgrade to unreviewed latest 1.1.0"))
     let question = within(await screen.findByRole("alertdialog"))
     expect(
@@ -834,7 +929,6 @@ describe("the newest release", () => {
     vi.mocked(acpClearBinaryCache).mockResolvedValue(undefined)
     await show([OPENCODE])
     await press(OPENCODE)
-    await openTab("Installation")
     await userEvent.click(await button("Upgrade to unreviewed latest 2.1.0"))
     const question = within(await screen.findByRole("alertdialog"))
     await userEvent.click(question.getByRole("button", { name: "Upgrade" }))

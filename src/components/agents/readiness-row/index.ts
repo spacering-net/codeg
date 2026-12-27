@@ -1,6 +1,10 @@
 export { installProgressText, type Installing } from "./install-progress"
 export {
   ReadinessRow,
+  readinessAdvisoryText,
+  readinessFixLabel,
+  readinessSourceText,
+  readinessStatusText,
   type ReadinessRowProps,
   type RowAction,
 } from "./readiness-row"

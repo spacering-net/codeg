@@ -817,11 +817,11 @@
     "title": "智能體",
     "setUpAgents": "設定智能體",
     "sections": {
+      "version": "版本",
       "defaults": "預設值",
       "instructions": "指令",
-      "tools": "MCP 與工具",
+      "tools": "工具",
       "trust": "信任",
-      "installation": "安裝",
       "advanced": "進階",
       "sources": "接入方式"
     },
@@ -1397,7 +1397,7 @@
       "customInstallSubmit": "安裝",
       "confirmUpgradeToLatest": "將 {name} 升級到未經審查的 {version}？",
       "confirmUpgradeToLatestDescription": "此版本未經 codeg 審查，可能破壞 {name} 在 codeg 中的使用，偶爾甚至是已知損壞的版本。如需回退，可透過「自訂安裝」重新安裝建議版本 {recommendedVersion}。",
-      "ownUpdateTitle": "更新 {name}？",
+      "ownUpdateTitle": "升級 {name}？",
       "ownUpdateDescription": "會執行 {name} 自己的更新程式，有新版本就直接裝上。終端機裡用的是同一份，也會跟著更新。"
     },
     "errors": {
@@ -1429,25 +1429,22 @@
       "systemAgentAlreadyLatest": "{name} 已是最新版本（{version}）"
     },
     "version": {
-      "statusLabel": "版本狀態",
-      "notInstalled": "未安裝",
-      "recommendedLocal": "建議：{recommendedVersion} · 本地：{localVersion}",
-      "localOnly": "本機：{localVersion}",
-      "localUndetected": "本機：未偵測到版本",
-      "localInstalled": "{versionText}。已安裝。",
-      "systemInstalled": "{versionText}。由官方安裝程式管理，Codeg 直接啟動。",
-      "systemInstalledUpdatable": "{versionText}。官方安裝；「升級」會執行其內建更新程式。",
-      "ownInstall": "{versionText}。這是你自行安裝的版本，位於 {path}；Codeg 會直接啟動它。",
+      "current": "版本 {version}",
+      "undetected": "未偵測到版本",
+      "recommended": "建議：{version}",
+      "localInstalled": "已安裝。",
+      "systemInstalled": "由官方安裝程式管理，Codeg 直接啟動。",
+      "systemInstalledUpdatable": "官方安裝；「升級」會執行其內建更新程式。",
       "systemMissing": "本機未找到。請用官方安裝程式安裝後再重新整理。",
-      "platformUnsupported": "{versionText}。目前平台不支援該 Agent。",
-      "uvxNotReady": "{versionText}。還沒有安裝 uv，請在 uv 那一項檢查裡安裝。",
-      "clickInstall": "{versionText}。安裝後才能使用。",
-      "localUnrecognized": "{versionText}。本地版本無法識別，可升級覆蓋安裝。",
-      "upgradeAvailable": "{versionText}。發現可升級版本。",
-      "openCodeV1Unsupported": "{versionText}。不再支援 OpenCode 1.x，請升級到 OpenCode 2 後再開啟工作階段。",
-      "recommendedUnavailable": "{versionText}。暫無建議版本。",
-      "latest": "{versionText}。已是最新版本。",
-      "unreviewedAvailable": "{versionText}。有未經審查的較新版本。"
+      "platformUnsupported": "目前平台不支援該 Agent。",
+      "uvxNotReady": "還沒有安裝 uv，請在 uv 那一項檢查裡安裝。",
+      "clickInstall": "安裝後才能使用。",
+      "localUnrecognized": "本地版本無法識別，可升級覆蓋安裝。",
+      "upgradeAvailable": "發現可升級版本。",
+      "openCodeV1Unsupported": "不再支援 OpenCode 1.x，請升級到 OpenCode 2 後再開啟工作階段。",
+      "recommendedUnavailable": "暫無建議版本。",
+      "latest": "已是最新版本。",
+      "unreviewedAvailable": "有未經審查的較新版本。"
     },
     "adapter": {
       "label": "轉接器",
@@ -1583,26 +1580,27 @@
     "list": {
       "columns": {
         "agent": "智能體",
-        "state": "狀態",
+        "version": "版本",
         "connection": "接入方式"
       },
       "used": "使用中的智能體",
       "unused": "未使用（{count}）",
       "unusedLabel": "未使用的智能體",
       "custom": "自訂",
-      "running": "{count} 個會話執行中",
-      "newer": "有新版 {version}",
+      "upgradeTo": "升級到 {version}",
       "left": "剩 {percent}%",
       "metered": "按量付費",
       "others": "還有 {count} 個接入方式",
       "more": "{name} 的更多操作",
       "enable": "啟用 {name}",
+      "enabled": "啟用",
+      "enabledHint": "關閉後，新會話裡不再列出它。",
       "actionAria": "{action}：{name}",
       "action": {
         "install": "安裝",
         "install_guide": "安裝指南",
         "cancel_install": "取消安裝",
-        "update": "更新",
+        "update": "升級",
         "connect": "接入",
         "sign_in": "登入",
         "retry": "重試"
@@ -1614,18 +1612,15 @@
         "install_failed": "安裝失敗",
         "needs_runtime": "需要 Node.js",
         "broken": "無法啟動",
-        "off": "已關閉",
         "not_set_up": "未接入",
         "all_off": "接入方式全部關閉",
         "sign_in_needed": "需要登入",
         "used_up": "額度用完",
         "used_up_until": "額度用完，{time} 重置",
         "none_automatic": "沒有允許自動使用的",
-        "ready": "可以使用",
         "checking": "正在檢查…"
       },
       "settingsOf": "{name} 的設定",
-      "program": "程式",
       "installLog": "安裝記錄",
       "hint": "拖動排序，新會話裡也依這個順序。",
       "recheckAll": "全部重新偵測"
@@ -1633,10 +1628,8 @@
     "menu": {
       "settings": "開啟設定",
       "recheck": "重新偵測",
-      "update": "更新到 {version}",
-      "checkUpdate": "檢查更新",
       "toFront": "移到最前",
-      "ownUpdate": "用它自己的安裝程式更新"
+      "ownUpdate": "用它自己的安裝程式升級"
     },
     "leave": {
       "title": "有未儲存的文字",
@@ -15115,8 +15108,8 @@
       "unknown": "登入狀態不明"
     },
     "source": {
-      "mine": "我的",
-      "codeg": "Codeg 的"
+      "mine": "你自行安裝的",
+      "codeg": "由 Codeg 安裝"
     },
     "fix": {
       "enable": "啟用",

@@ -59,7 +59,7 @@ export function AgentSettingsDesktopLayout({
         <DrawerContent
           className={cn(
             SIDE_PANEL_CONTENT_CLASS,
-            // The header's own controls end where the close button begins.
+            // The name ends where the close button begins.
             "[&_[data-agent-header]]:pr-14"
           )}
         >

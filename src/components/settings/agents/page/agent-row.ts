@@ -1,11 +1,12 @@
 // What a row of the agents list says and offers, from the agent's readiness
-// and its sources. Pure, so the order of the states is written down once.
+// and its sources: about its program, and about what it runs on. Pure, so the
+// order of the states is written down once.
 
 import type { Installing } from "@/components/agents/readiness-row"
 import type {
   AgentInstanceId,
+  BlockReason,
   KindSources,
-  PickOutcome,
   ReadinessSnapshot,
   SourceSummary,
 } from "@/lib/agent-contract"
@@ -22,15 +23,18 @@ import { billingOf } from "../sources/source-view"
 import { ownCliCopy, type RunningActionKind } from "./checks"
 import { hasComparableVersion, isBehindRecommended } from "./versions"
 
-/** The one thing to know about an agent now. */
-export type AgentRowState =
+/** What is wrong with an agent's program, or being done to it. */
+export type ProgramState =
   | { type: "installing"; install: Installing }
   | { type: "removing" }
   | { type: "not_installed" }
   | { type: "too_old" }
   /** It is there and can't be started. */
   | { type: "broken"; why: "install_failed" | "needs_runtime" | "broken" }
-  | { type: "off" }
+  | { type: "checking" }
+
+/** Why a new conversation has nothing to run on without the user. */
+export type ConnectionProblem =
   | { type: "not_set_up" }
   | { type: "all_off" }
   | { type: "sign_in_needed" }
@@ -39,25 +43,15 @@ export type AgentRowState =
   | { type: "none_automatic" }
   /** The provider it would run on has no address for the agent. */
   | { type: "no_address" }
-  | { type: "ready" }
-  | { type: "checking" }
 
-export type AgentRowTone = "good" | "warn" | "bad" | "busy" | "muted"
+/** What there is to say of an agent, each about its own column; `null`:
+ *  nothing, all is well there. */
+export interface AgentState {
+  program: ProgramState | null
+  problem: ConnectionProblem | null
+}
 
-/**
- * The most urgent state: what keeps the agent from starting at all, then what
- * keeps a new conversation from having something to run on. An agent that is
- * off says so before anything about its sources.
- */
-export function agentRowState({
-  enabled,
-  readiness,
-  loaded,
-  sources,
-  usage,
-  changing = null,
-  now,
-}: {
+export interface AgentStateInput {
   enabled: boolean
   /** The agent's own snapshot, if one came. */
   readiness: ReadinessSnapshot | null
@@ -68,9 +62,26 @@ export function agentRowState({
   /** What this page does to its package now. */
   changing?: RunningActionKind | null
   now?: number
-}): AgentRowState {
-  const launch = readiness?.launch
+}
+
+export function agentState(input: AgentStateInput): AgentState {
+  const launch = input.readiness?.launch
   const reason = launch?.type === "blocked" ? launch.reason : null
+  return {
+    program: programState(input, reason),
+    // One that isn't there is installed first, and one that is off is off.
+    problem:
+      input.enabled && reason !== "not_installed"
+        ? connectionProblem(input, reason)
+        : null,
+  }
+}
+
+/** The most urgent one. */
+function programState(
+  { readiness, loaded, changing }: AgentStateInput,
+  reason: BlockReason | null
+): ProgramState | null {
   if (readiness?.install.type === "installing") {
     return { type: "installing", install: readiness.install }
   }
@@ -78,26 +89,47 @@ export function agentRowState({
     return { type: "removing" }
   }
   if (changing) return { type: "installing", install: { type: "installing" } }
-  if (readiness?.install.type === "failed" && launch?.type !== "ready") {
+  if (
+    readiness?.install.type === "failed" &&
+    readiness.launch.type !== "ready"
+  ) {
     return { type: "broken", why: "install_failed" }
   }
-  if (reason === "not_installed") return { type: "not_installed" }
-  if (!enabled) return { type: "off" }
-  if (reason === "too_old") return { type: "too_old" }
+  if (reason === "not_installed" || reason === "too_old") {
+    return { type: reason }
+  }
   if (reason === "needs_runtime") return { type: "broken", why: reason }
   if (reason === "broken" || reason === "unknown") {
     return { type: "broken", why: "broken" }
   }
+  const checking = readiness ? readiness.launch.type === "checking" : !loaded
+  return checking ? { type: "checking" } : null
+}
 
-  const bySource = sources
-    ? (pickedInVain(sources, usage, now) ?? stateOfPick(sources.next))
-    : null
-  if (bySource) return bySource
-  if (reason === "needs_sign_in") return { type: "sign_in_needed" }
-  if (readiness ? launch?.type === "checking" : !loaded) {
-    return { type: "checking" }
+function connectionProblem(
+  { sources, usage, now }: AgentStateInput,
+  reason: BlockReason | null
+): ConnectionProblem | null {
+  if (sources) {
+    const { next } = sources
+    const vain = pickedInVain(sources, usage, now)
+    if (vain) return vain
+    if (next.type === "picked") return null
+    if (next.type === "ask_user") return { type: "none_automatic" }
+    const why = next.type === "no_source" ? next.why : null
+    switch (why?.type) {
+      case "not_set_up":
+      case "all_off":
+      case "sign_in_needed":
+        return { type: why.type }
+      case "all_out":
+        return why.earliest
+          ? { type: "used_up", until: why.earliest }
+          : { type: "used_up" }
+    }
   }
-  return { type: "ready" }
+  // Without a word from its connections: what the agent's own settings say.
+  return reason === "needs_sign_in" ? { type: "sign_in_needed" } : null
 }
 
 /** With nothing better left the backend still names a source: the one that is
@@ -106,7 +138,7 @@ function pickedInVain(
   sources: KindSources,
   usage: UsageLimitsSnapshot | null,
   now?: number
-): AgentRowState | null {
+): ConnectionProblem | null {
   const { next } = sources
   const statusOf = (id: AgentInstanceId) => {
     const source = findSource([sources], id)
@@ -126,53 +158,7 @@ function pickedInVain(
     : null
 }
 
-/** `null`: it says nothing the row could show. */
-function stateOfPick(next: PickOutcome): AgentRowState | null {
-  switch (next.type) {
-    case "picked":
-      return { type: "ready" }
-    case "ask_user":
-      return { type: "none_automatic" }
-    case "no_source":
-      switch (next.why.type) {
-        case "not_set_up":
-        case "all_off":
-        case "sign_in_needed":
-          return { type: next.why.type }
-        case "all_out":
-          return next.why.earliest
-            ? { type: "used_up", until: next.why.earliest }
-            : { type: "used_up" }
-        default:
-          return null
-      }
-    default:
-      return null
-  }
-}
-
-const TONE: Record<AgentRowState["type"], AgentRowTone> = {
-  installing: "busy",
-  removing: "busy",
-  not_installed: "muted",
-  too_old: "warn",
-  broken: "bad",
-  off: "muted",
-  not_set_up: "warn",
-  all_off: "warn",
-  sign_in_needed: "warn",
-  used_up: "warn",
-  none_automatic: "warn",
-  no_address: "warn",
-  ready: "good",
-  checking: "busy",
-}
-
-export function rowTone(state: AgentRowState): AgentRowTone {
-  return TONE[state.type]
-}
-
-/** What the row's one button does. */
+/** What can be done about an agent from its row. */
 export type AgentRowAction =
   | "install"
   /** It is installed by its own installer, which its site explains. */
@@ -183,35 +169,40 @@ export type AgentRowAction =
   | "sign_in"
   | "retry"
 
-/**
- * The one thing to do now, or `null` when there is nothing. `updatable`: a
- * newer version is ready to be installed over the one there is; `guided`:
- * Codeg doesn't install this agent itself.
- */
-export function rowAction(
-  state: AgentRowState,
-  { updatable, guided }: { updatable: boolean; guided: boolean }
-): AgentRowAction | null {
-  switch (state.type) {
+/** The one thing to do about its program now, or `null`. */
+export function programAction({
+  agent,
+  program,
+  newer,
+}: Pick<AgentRow, "agent" | "program" | "newer">): AgentRowAction | null {
+  switch (program?.type) {
     case "installing":
-      return state.install.cancellable ? "cancel_install" : null
+      return program.install.cancellable ? "cancel_install" : null
+    case "removing":
+      return null
     case "not_installed":
-      return guided ? "install_guide" : "install"
+      // Codeg doesn't install a program of the system's itself.
+      return agent.distribution_type === "system" ? "install_guide" : "install"
     case "too_old":
       return "update"
     case "broken":
       // What is missing is Node.js: that is installed, not tried again.
-      return state.why === "needs_runtime" ? "install" : "retry"
+      return program.why === "needs_runtime" ? "install" : "retry"
+    default:
+      return newer ? "update" : null
+  }
+}
+
+/** The one thing to do about what it runs on, or `null`: the rest is put
+ *  right among its connections. */
+export function connectionAction(
+  problem: ConnectionProblem | null
+): AgentRowAction | null {
+  switch (problem?.type) {
     case "not_set_up":
       return "connect"
     case "sign_in_needed":
       return "sign_in"
-    case "ready":
-    case "used_up":
-    case "none_automatic":
-    case "no_address":
-    case "all_off":
-      return updatable ? "update" : null
     default:
       return null
   }
@@ -291,26 +282,45 @@ export function rowConnection(
   }
 }
 
+/** Whether there is a program to turn on and off: none before its first
+ *  install is over. */
+export function isInstalled({
+  program,
+  version,
+}: Pick<AgentRow, "program" | "version">): boolean {
+  switch (program?.type) {
+    case "not_installed":
+      return false
+    case "installing":
+      return version !== null
+    case "broken":
+      return program.why !== "install_failed" || version !== null
+    default:
+      return true
+  }
+}
+
 /** Whether the row is among those in use: on, and there. */
-export function isInUse(enabled: boolean, state: AgentRowState): boolean {
-  return enabled && state.type !== "not_installed"
+export function isInUse({
+  enabled,
+  program,
+}: Pick<AgentRow, "enabled" | "program">): boolean {
+  return enabled && program?.type !== "not_installed"
 }
 
 /** Everything one row shows. */
-export interface AgentRow {
+export interface AgentRow extends AgentState {
   agent: AcpAgentInfo
   enabled: boolean
-  state: AgentRowState
   readiness: ReadinessSnapshot | null
   connection: RowConnection | null
-  /** How many conversations it runs now. */
-  running: number
   version: string | null
   /** A newer one there is. */
   newer: string | null
-  action: AgentRowAction | null
   /** It is being looked at again, or its fix is running. */
   busy: boolean
+  /** Its package has to wait: another agent's is being changed. */
+  waiting: boolean
 }
 
 export interface AgentGroups<Row> {
@@ -319,14 +329,11 @@ export interface AgentGroups<Row> {
   unused: Row[]
 }
 
-export function groupRows<
-  Row extends { enabled: boolean; state: AgentRowState },
->(rows: readonly Row[]): AgentGroups<Row> {
+export function groupRows<Row extends Pick<AgentRow, "enabled" | "program">>(
+  rows: readonly Row[]
+): AgentGroups<Row> {
   const groups: AgentGroups<Row> = { used: [], unused: [] }
-  for (const row of rows) {
-    const group = isInUse(row.enabled, row.state) ? groups.used : groups.unused
-    group.push(row)
-  }
+  for (const row of rows) (isInUse(row) ? groups.used : groups.unused).push(row)
   return groups
 }
 

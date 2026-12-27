@@ -1,17 +1,17 @@
 import type { AcpAgentInfo, AgentType } from "@/lib/types"
 
 import { hasTrustRecords } from "../sections/trust"
-import type { AgentRowState } from "./agent-row"
+import type { AgentState } from "./agent-row"
 import { hasDefaults } from "./defaults"
 
 /** The parts of an agent's settings, in the one order every layout has. */
 export const AGENT_TABS = [
+  "version",
   "sources",
   "defaults",
   "instructions",
   "tools",
   "trust",
-  "installation",
   "advanced",
 ] as const
 
@@ -32,17 +32,9 @@ export function agentTabsFor(kind: AgentType, facts: Facts): AgentTab[] {
   return AGENT_TABS.filter((tab) => APPLIES[tab]?.(kind, facts) ?? true)
 }
 
-/** The one an agent opens at: its installation while that is what there is to
- *  do something about, else what it runs on. */
-export function firstTabFor(state: AgentRowState): AgentTab {
-  switch (state.type) {
-    case "installing":
-    case "removing":
-    case "not_installed":
-    case "too_old":
-    case "broken":
-      return "installation"
-    default:
-      return "sources"
-  }
+/** The one with something to do in it: about its program before what it runs
+ *  on. `null`: there is nothing to do, or it isn't known yet. */
+export function firstTabFor({ program, problem }: AgentState): AgentTab | null {
+  if (program && program.type !== "checking") return "version"
+  return problem ? "sources" : null
 }

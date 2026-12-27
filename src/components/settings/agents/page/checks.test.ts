@@ -65,7 +65,7 @@ describe("buildAcpAdapterCheck", () => {
     expect(buildAcpAdapterCheck(undefined)).toBeNull()
   })
 
-  // warn, not fail: Version Status below already fails; this one explains.
+  // warn, not fail: the program's own row already fails; this one explains.
   it("warns until both the bridge and the official CLI are there", () => {
     const missing = buildAcpAdapterCheck(makeAdapter({ native_path: null }))
     expect(missing?.check_id).toBe("acp_adapter")
@@ -74,12 +74,12 @@ describe("buildAcpAdapterCheck", () => {
     expect(
       buildAcpAdapterCheck(makeAdapter({ adapter_installed: false }))?.status
     ).toBe("warn")
-    // Both there → pass, so its card starts folded.
+    // Both there → pass.
     expect(buildAcpAdapterCheck(makeAdapter())?.status).toBe("pass")
   })
 
   // Exactly one action, and it never duplicates the Install button that lives
-  // on the Version Status card directly below.
+  // in the program's own row.
   it("offers only a docs link, never a second install button", () => {
     const check = buildAcpAdapterCheck(makeAdapter())
     expect(check?.fixes).toHaveLength(1)
@@ -88,11 +88,10 @@ describe("buildAcpAdapterCheck", () => {
   })
 })
 
-describe("getAgentChecks adapter ordering", () => {
-  // The explainer says what the bridge needs, and must be read BEFORE the
-  // Version Status card that offers the bridge's Install.
-  it("puts the adapter card first, then version, then backend checks", () => {
-    const checks = getAgentChecks(
+describe("getAgentChecks with an adapter", () => {
+  // The explainer says what the bridge needs, before the checks of just that.
+  it("puts the adapter before the backend's checks", () => {
+    const { version, others } = getAgentChecks(
       makeAgent({
         agent_type: "zcode" as AgentType,
         distribution_type: "npx",
@@ -128,16 +127,15 @@ describe("getAgentChecks adapter ordering", () => {
       }
     )
 
-    expect(checks.map((c) => c.check_id)).toEqual([
+    expect(version?.fixes.map((fix) => fix.kind)).toEqual(["install_npx"])
+    expect(others.map((check) => check.check_id)).toEqual([
       "acp_adapter",
-      "version_status",
       "node_available",
     ])
   })
 
-  // A plain agent's list is byte-for-byte what it was before this feature.
   it("adds nothing for an agent with no adapter relation", () => {
-    const checks = getAgentChecks(
+    const { others } = getAgentChecks(
       makeAgent({ distribution_type: "npx", installed_version: "1.0.0" }),
       {
         result: {
@@ -149,11 +147,11 @@ describe("getAgentChecks adapter ordering", () => {
         },
       }
     )
-    expect(checks.some((c) => c.check_id === "acp_adapter")).toBe(false)
+    expect(others).toEqual([])
   })
 })
 
-describe("Version Status of a native agent", () => {
+describe("the version of a native agent", () => {
   const claude = (overrides: Partial<AcpAgentInfo> = {}) =>
     makeAgent({
       agent_type: "claude_code" as AgentType,
@@ -200,16 +198,13 @@ describe("Version Status of a native agent", () => {
       version: "2.1.300",
     })
     for (const installed of ["2.1.300", null]) {
-      const card = getAgentChecks(
+      const { version } = getAgentChecks(
         claude({ installed_version: installed }),
         undefined,
         { version: "2.1.360" },
         own
-      ).find((check) => check.check_id === "version_status")
-      expect(card?.status).toBe("pass")
-      expect(card?.message).toContain("Your own install")
-      expect(card?.fixes).toEqual([])
-      expect(card?.footerFixes).toBeUndefined()
+      )
+      expect(version).toBeNull()
     }
   })
 
@@ -290,7 +285,7 @@ describe("buildVersionCheck", () => {
 
   // Antigravity's CLI ships as one self-contained executable per release
   // target, so codeg installs it the way it installs OpenCode: the same
-  // Version Status card, with Install / Upgrade / Uninstall, Custom install and
+  // version check, with Install / Upgrade / Uninstall, Custom install and
   // the unreviewed-latest offer. No Antigravity-specific copy is involved, and
   // none should become necessary — this test is the guard that the managed
   // install reaches the settings page at all.
@@ -585,7 +580,7 @@ describe("compareReleaseVersion", () => {
   })
 })
 
-describe("unreviewed latest release in Version Status", () => {
+describe("the unreviewed latest release", () => {
   const release = { version: "0.61.0" }
   const gemini = (overrides: Partial<AcpAgentInfo> = {}) =>
     makeAgent({
@@ -796,19 +791,17 @@ describe("unreviewed latest release in Version Status", () => {
     expect(check?.footerFixes?.[0].kind).toBe("upgrade_latest")
   })
 
-  it("reaches the Version Status card through getAgentChecks", () => {
-    const versionCard = (latest?: { version: string } | null) =>
-      getAgentChecks(gemini(), undefined, latest).find(
-        (check) => check.check_id === "version_status"
+  it("is offered through getAgentChecks", () => {
+    const footer = (latest?: { version: string } | null) =>
+      getAgentChecks(gemini(), undefined, latest).version?.footerFixes?.map(
+        (fix) => fix.kind
       )
-    expect(versionCard(release)?.footerFixes?.[0].kind).toBe("upgrade_latest")
-    expect(versionCard()?.footerFixes?.map((fix) => fix.kind)).toEqual([
-      "custom_install",
-    ])
+    expect(footer(release)?.[0]).toBe("upgrade_latest")
+    expect(footer()).toEqual(["custom_install"])
   })
 
   // A system agent (Kiro CLI) is installed and updated by its own installer:
-  // the card reports what was found and never offers install/upgrade/
+  // the check reports what was found and never offers install/upgrade/
   // uninstall, which the backend would refuse.
   it("reports a found system agent without any install action", () => {
     const check = buildVersionCheck(
@@ -887,36 +880,29 @@ describe("getAgentChecks for a system agent", () => {
       adapter: null,
     },
   })
-  const versionCard = (checks: ReturnType<typeof getAgentChecks>) =>
-    checks.find((c) => c.check_id === "version_status")
-
   // The preflight resolves the binary a launch runs; `--version` coming back
   // empty (a probe that timed out right after an update) does not make the
   // CLI missing, and Upgrade stays on offer.
   it("keeps a found CLI installed when its version could not be read", () => {
-    const card = versionCard(getAgentChecks(kiro(null), preflight("pass")))
-    expect(card?.status).toBe("pass")
-    expect(card?.message).toContain("its own updater")
-    expect(card?.fixes.map((fix) => fix.kind)).toEqual(["upgrade_system"])
+    const { version } = getAgentChecks(kiro(null), preflight("pass"))
+    expect(version?.status).toBe("pass")
+    expect(version?.message).toContain("its own updater")
+    expect(version?.fixes.map((fix) => fix.kind)).toEqual(["upgrade_system"])
   })
 
   // A version left over from before the CLI was removed must not offer an
   // Upgrade the backend can only refuse.
   it("reports a CLI the preflight could not find as missing", () => {
-    const card = versionCard(getAgentChecks(kiro("2.24.1"), preflight("fail")))
-    expect(card?.status).toBe("fail")
-    expect(card?.fixes).toEqual([
+    const { version } = getAgentChecks(kiro("2.24.1"), preflight("fail"))
+    expect(version?.status).toBe("fail")
+    expect(version?.fixes).toEqual([
       expect.objectContaining({ kind: "open_url", payload: url }),
     ])
   })
 
   it("goes by the version until the preflight has answered", () => {
-    expect(versionCard(getAgentChecks(kiro("2.24.1"), undefined))?.status).toBe(
-      "pass"
-    )
-    expect(versionCard(getAgentChecks(kiro(null), undefined))?.status).toBe(
-      "fail"
-    )
+    expect(getAgentChecks(kiro("2.24.1")).version?.status).toBe("pass")
+    expect(getAgentChecks(kiro(null)).version?.status).toBe("fail")
   })
 })
 
@@ -939,19 +925,18 @@ describe("getAgentChecks uv gating", () => {
     },
   }
 
-  // When uv is confirmed missing, the version-status install is blocked AND the
+  // When uv is confirmed missing, the agent's install is blocked AND the
   // actionable "Install uv" fix is present in the same result — never a dead end.
   it("pairs the blocked install with an Install-uv fix when uv is missing", () => {
-    const checks = getAgentChecks(
+    const { version, others } = getAgentChecks(
       makeAgent({ distribution_type: "uvx", available: false }),
       uvMissingPreflight
     )
 
-    const versionCheck = checks.find((c) => c.check_id === "version_status")
-    expect(versionCheck?.status).toBe("warn")
-    expect(fixDisabled(versionCheck!.fixes[0])).toBe(true)
+    expect(version?.status).toBe("warn")
+    expect(fixDisabled(version!.fixes[0])).toBe(true)
 
-    const hasInstallUv = checks.some((c) =>
+    const hasInstallUv = others.some((c) =>
       c.fixes.some((fix) => fix.kind === "install_uv")
     )
     expect(hasInstallUv).toBe(true)
@@ -961,20 +946,15 @@ describe("getAgentChecks uv gating", () => {
   // disable install while the Install-uv button is absent. Show an actionable
   // install instead.
   it("does not block (no dead end) when there is no preflight result", () => {
-    const checks = getAgentChecks(
+    const { version } = getAgentChecks(
       makeAgent({
         distribution_type: "uvx",
         available: false,
         installed_version: null,
-      }),
-      undefined
+      })
     )
 
-    const versionCheck = checks.find((c) => c.check_id === "version_status")
-    expect(versionCheck?.fixes.length).toBeGreaterThan(0)
-    const installFix = versionCheck?.fixes.find(
-      (fix) => fix.kind === "install_npx"
-    )
+    const installFix = version?.fixes.find((fix) => fix.kind === "install_npx")
     expect(installFix).toBeDefined()
     expect(fixDisabled(installFix!)).toBe(false)
   })

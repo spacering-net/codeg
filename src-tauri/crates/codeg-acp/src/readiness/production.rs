@@ -438,7 +438,9 @@ async fn node_version() -> Option<String> {
 /// What the existing ACP probes give readiness.
 pub(crate) struct AcpParts<'a> {
     pub kind: AgentType,
-    /// `acp_get_agent_status`'s installed version: installed when `Some`.
+    /// Whether it is there.
+    pub installed: bool,
+    /// `acp_get_agent_status`'s installed version.
     pub version: Option<String>,
     /// Where the launch finds the CLI.
     pub path: Option<PathBuf>,
@@ -478,7 +480,7 @@ pub(crate) fn acp_detected(parts: AcpParts<'_>) -> Detected {
         .path
         .as_ref()
         .is_some_and(|path| parts.codeg_roots.iter().any(|root| path.starts_with(root)));
-    let used = parts.version.map(|version| {
+    let used = parts.installed.then(|| {
         let program = parts
             .path
             .clone()
@@ -499,7 +501,7 @@ pub(crate) fn acp_detected(parts: AcpParts<'_>) -> Detected {
         };
         UsedCopy {
             program,
-            version: Some(version),
+            version: parts.version,
             source,
             extra_env: Vec::new(),
         }
@@ -611,11 +613,15 @@ impl AcpRuntime for ExistingAcp {
             .flatten()
             .collect();
         let available = status.as_ref().is_none_or(|status| status.available);
-        let installable =
-            available && !matches!(meta.distribution, AgentDistribution::System { .. });
+        let version = status.and_then(|status| status.installed_version);
+        let system = matches!(meta.distribution, AgentDistribution::System { .. });
+        let installable = available && !system;
         acp_detected(AcpParts {
             kind,
-            version: status.and_then(|status| status.installed_version),
+            // The vendor's own program is there when it is found, also when
+            // it didn't say its version in time.
+            installed: version.is_some() || (system && path.is_some()),
+            version,
             path,
             command: distribution_command(&meta.distribution),
             checks: &checks,

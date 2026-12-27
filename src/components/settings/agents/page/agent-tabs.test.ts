@@ -7,12 +7,12 @@ const FILE = { system_instructions_file_path: "/home/me/AGENTS.md" }
 describe("agentTabsFor", () => {
   it("shows every part, in one order, where an agent has them all", () => {
     expect(agentTabsFor("claude_code", FILE)).toEqual([
+      "version",
       "sources",
       "defaults",
       "instructions",
       "tools",
       "trust",
-      "installation",
       "advanced",
     ])
   })
@@ -24,25 +24,32 @@ describe("agentTabsFor", () => {
     expect(agentTabsFor("kimi_code", FILE)).not.toContain("defaults")
     expect(
       agentTabsFor("gemini", { system_instructions_file_path: null })
-    ).toEqual(["sources", "defaults", "tools", "installation", "advanced"])
+    ).toEqual(["version", "sources", "defaults", "tools", "advanced"])
   })
 
   it("knows an agent the user added", () => {
     expect(agentTabsFor("custom:goose", {})).toEqual([
+      "version",
       "sources",
       "tools",
-      "installation",
       "advanced",
     ])
   })
 })
 
 describe("firstTabFor", () => {
-  it("is the installation while that is what is wrong", () => {
-    expect(firstTabFor({ type: "not_installed" })).toBe("installation")
-    expect(firstTabFor({ type: "too_old" })).toBe("installation")
-    expect(firstTabFor({ type: "ready" })).toBe("sources")
-    expect(firstTabFor({ type: "sign_in_needed" })).toBe("sources")
-    expect(firstTabFor({ type: "off" })).toBe("sources")
+  it("is the one with something to do in it, the program first", () => {
+    const problem = { type: "sign_in_needed" } as const
+    expect(firstTabFor({ program: { type: "too_old" }, problem })).toBe(
+      "version"
+    )
+    expect(
+      firstTabFor({ program: { type: "not_installed" }, problem: null })
+    ).toBe("version")
+    expect(firstTabFor({ program: null, problem })).toBe("sources")
+    expect(firstTabFor({ program: { type: "checking" }, problem })).toBe(
+      "sources"
+    )
+    expect(firstTabFor({ program: null, problem: null })).toBeNull()
   })
 })

@@ -817,11 +817,11 @@
     "title": "エージェント",
     "setUpAgents": "エージェントを設定",
     "sections": {
+      "version": "バージョン",
       "defaults": "既定値",
       "instructions": "指示",
-      "tools": "MCP とツール",
+      "tools": "ツール",
       "trust": "信頼",
-      "installation": "インストール",
       "advanced": "詳細",
       "sources": "接続"
     },
@@ -1397,7 +1397,7 @@
       "customInstallSubmit": "インストール",
       "confirmUpgradeToLatest": "{name} を未レビューの {version} にアップグレードしますか？",
       "confirmUpgradeToLatestDescription": "このリリースは codeg で未レビューのため、codeg で {name} が動かなくなることがあります。まれに既知の不具合を含むリリースであることもあります。元に戻すには、「カスタムインストール」で推奨バージョン {recommendedVersion} を再インストールしてください。",
-      "ownUpdateTitle": "{name} を更新しますか？",
+      "ownUpdateTitle": "{name} をアップグレードしますか？",
       "ownUpdateDescription": "{name} 自身の更新プログラムを実行し、新しいバージョンがあればインストールします。ターミナルでも同じものを使っているため、そちらも更新されます。"
     },
     "errors": {
@@ -1429,25 +1429,22 @@
       "systemAgentAlreadyLatest": "{name} は最新です（{version}）"
     },
     "version": {
-      "statusLabel": "バージョン状態",
-      "notInstalled": "未インストール",
-      "recommendedLocal": "推奨: {recommendedVersion} · ローカル: {localVersion}",
-      "localOnly": "ローカル：{localVersion}",
-      "localUndetected": "ローカル：バージョンを検出できません",
-      "localInstalled": "{versionText}。インストール済みです。",
-      "systemInstalled": "{versionText}。公式インストーラーで管理され、Codeg はそのまま起動します。",
-      "systemInstalledUpdatable": "{versionText}。公式インストール。「アップグレード」で同梱のアップデーターを実行。",
-      "ownInstall": "{versionText}。{path} にある、自分でインストールした版です。Codeg はそのまま起動します。",
+      "current": "バージョン {version}",
+      "undetected": "バージョンを検出できません",
+      "recommended": "推奨: {version}",
+      "localInstalled": "インストール済みです。",
+      "systemInstalled": "公式インストーラーで管理され、Codeg はそのまま起動します。",
+      "systemInstalledUpdatable": "公式インストール。「アップグレード」で同梱のアップデーターを実行。",
       "systemMissing": "このマシンに見つかりません。公式インストーラーでインストールしてから更新してください。",
-      "platformUnsupported": "{versionText}。現在のプラットフォームではこのエージェントをサポートしていません。",
-      "uvxNotReady": "{versionText}。uv がまだ入っていません。uv の確認項目からインストールしてください。",
-      "clickInstall": "{versionText}。使うにはインストールしてください。",
-      "localUnrecognized": "{versionText}。ローカルバージョンを比較できません。アップグレードで上書きインストールできます。",
-      "upgradeAvailable": "{versionText}。アップグレード可能です。",
-      "openCodeV1Unsupported": "{versionText}。OpenCode 1.x は非対応です。セッションを開くには OpenCode 2 にアップグレードしてください。",
-      "recommendedUnavailable": "{versionText}。推奨バージョンはありません。",
-      "latest": "{versionText}。すでに最新です。",
-      "unreviewedAvailable": "{versionText}。未レビューの新しいリリースがあります。"
+      "platformUnsupported": "現在のプラットフォームではこのエージェントをサポートしていません。",
+      "uvxNotReady": "uv がまだ入っていません。uv の確認項目からインストールしてください。",
+      "clickInstall": "使うにはインストールしてください。",
+      "localUnrecognized": "ローカルバージョンを比較できません。アップグレードで上書きインストールできます。",
+      "upgradeAvailable": "アップグレード可能です。",
+      "openCodeV1Unsupported": "OpenCode 1.x は非対応です。セッションを開くには OpenCode 2 にアップグレードしてください。",
+      "recommendedUnavailable": "推奨バージョンはありません。",
+      "latest": "すでに最新です。",
+      "unreviewedAvailable": "未レビューの新しいリリースがあります。"
     },
     "adapter": {
       "label": "アダプター",
@@ -1583,26 +1580,27 @@
     "list": {
       "columns": {
         "agent": "エージェント",
-        "state": "状態",
+        "version": "バージョン",
         "connection": "接続"
       },
       "used": "使用中のエージェント",
       "unused": "未使用（{count}）",
       "unusedLabel": "未使用のエージェント",
       "custom": "カスタム",
-      "running": "{count} 件の会話を実行中",
-      "newer": "新しいバージョン {version}",
+      "upgradeTo": "{version} にアップグレード",
       "left": "残り {percent}%",
       "metered": "従量課金",
       "others": "ほかに {count} 件の接続",
       "more": "{name} のその他の操作",
       "enable": "{name} を有効にする",
+      "enabled": "有効",
+      "enabledHint": "オフにすると、新しい会話の選択肢に表示されません。",
       "actionAria": "{action}：{name}",
       "action": {
         "install": "インストール",
         "install_guide": "インストールガイド",
         "cancel_install": "インストールを中止",
-        "update": "更新",
+        "update": "アップグレード",
         "connect": "接続",
         "sign_in": "サインイン",
         "retry": "再試行"
@@ -1614,18 +1612,15 @@
         "install_failed": "インストール失敗",
         "needs_runtime": "Node.js が必要です",
         "broken": "起動できません",
-        "off": "オフ",
         "not_set_up": "未接続",
         "all_off": "接続はすべてオフ",
         "sign_in_needed": "サインインが必要",
         "used_up": "使用枠を使い切りました",
         "used_up_until": "使い切りました。{time} にリセット",
         "none_automatic": "自動で使う接続がありません",
-        "ready": "使用できます",
         "checking": "確認中…"
       },
       "settingsOf": "{name} の設定",
-      "program": "プログラム",
       "installLog": "インストールログ",
       "hint": "ドラッグで並べ替えます。新しい会話でもこの順番です。",
       "recheckAll": "すべて再検出"
@@ -1633,10 +1628,8 @@
     "menu": {
       "settings": "設定を開く",
       "recheck": "再検出",
-      "update": "{version} に更新",
-      "checkUpdate": "更新を確認",
       "toFront": "先頭に移動",
-      "ownUpdate": "付属のインストーラーで更新"
+      "ownUpdate": "付属のインストーラーでアップグレード"
     },
     "leave": {
       "title": "保存していないテキストがあります",

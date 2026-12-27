@@ -64,6 +64,14 @@ export interface UiCheckItem {
   status: CheckStatus
   message: string
   fixes: UiFixAction[]
+}
+
+/** How the installed version compares with the recommended one, and what can
+ *  be done about it. */
+export interface VersionCheck {
+  status: CheckStatus
+  message: string
+  fixes: UiFixAction[]
   /** What there is for another version than the recommended one, after
    *  those. */
   footerFixes?: UiFixAction[]
@@ -112,16 +120,16 @@ export const PACKAGE_ACTION_FIX_KINDS: ReadonlyArray<UiFixAction["kind"]> = [
  * Returns `null` for every other agent (backend decides, via
  * `PreflightResult.adapter`), and while preflight hasn't resolved yet.
  *
- * Deliberately carries NO install action: the Version Status card directly below
- * already has one, and two install buttons on adjacent cards only breeds doubt
- * about which is the right one.
+ * Deliberately carries NO install action: the program's own row already has
+ * one, and two install buttons in adjacent rows only breed doubt about which is
+ * the right one.
  */
 export function buildAcpAdapterCheck(
   adapter: AdapterInfo | null | undefined
 ): UiCheckItem | null {
   if (!adapter) return null
-  // Installed → `pass`, so its card starts folded: the relationship stays
-  // documented for anyone who wonders later, without nagging a working setup.
+  // Installed → `pass`: the relationship stays documented for anyone who
+  // wonders later, without nagging a working setup.
   const ready = adapter.adapter_installed && Boolean(adapter.native_path)
   return {
     check_id: "acp_adapter",
@@ -161,10 +169,10 @@ export function buildVersionCheck(
   // For a `native` agent: the user's own copy of the CLI, when that is the one
   // Codeg starts.
   ownCopy?: OwnCliCopy | null
-): UiCheckItem | null {
+): VersionCheck | null {
   // An agent codeg launches but never installs (Kiro CLI): no pin to compare
   // against, and installing or removing it is its own installer's job. The
-  // card says whether the user's install was found — where to get it when it
+  // row says whether the user's install was found — where to get it when it
   // was not — and upgrades it in place through the vendor's own updater, so
   // the copy the terminal runs and the one Codeg launches stay the same.
   if (agent.distribution_type === "system") {
@@ -178,27 +186,16 @@ export function buildVersionCheck(
     const found = systemCliFound ?? Boolean(installed)
     if (found) {
       return {
-        check_id: "version_status",
-        label: acpText("version.statusLabel", "Version Status"),
         status: "pass",
-        message: acpText(
-          agent.supports_self_update
-            ? "version.systemInstalledUpdatable"
-            : "version.systemInstalled",
-          agent.supports_self_update
-            ? "{versionText}. Official install; Upgrade runs its own updater."
-            : "{versionText}. Managed by its own installer; Codeg launches it as-is.",
-          {
-            versionText: installed
-              ? acpText("version.localOnly", "Local: {localVersion}", {
-                  localVersion: installed,
-                })
-              : acpText(
-                  "version.localUndetected",
-                  "Local: version not detected"
-                ),
-          }
-        ),
+        message: agent.supports_self_update
+          ? acpText(
+              "version.systemInstalledUpdatable",
+              "Official install; Upgrade runs its own updater."
+            )
+          : acpText(
+              "version.systemInstalled",
+              "Managed by its own installer; Codeg launches it as-is."
+            ),
         fixes: agent.supports_self_update
           ? [
               {
@@ -211,8 +208,6 @@ export function buildVersionCheck(
       }
     }
     return {
-      check_id: "version_status",
-      label: acpText("version.statusLabel", "Version Status"),
       status: "fail",
       message: acpText(
         "version.systemMissing",
@@ -238,44 +233,12 @@ export function buildVersionCheck(
     return null
 
   // The user's own copy is theirs to update and remove: Codeg starts it and
-  // offers neither. Moving to a copy of Codeg's is the overview's own button.
-  if (agent.distribution_type === "native" && ownCopy) {
-    const localVersion = ownCopy.version ?? agent.installed_version
-    return {
-      check_id: "version_status",
-      label: acpText("version.statusLabel", "Version Status"),
-      status: "pass",
-      message: acpText(
-        "version.ownInstall",
-        "{versionText}. Your own install at {path}; Codeg starts it as it is.",
-        {
-          versionText: localVersion
-            ? acpText("version.localOnly", "Local: {localVersion}", {
-                localVersion,
-              })
-            : acpText("version.localUndetected", "Local: version not detected"),
-          path: ownCopy.path,
-        }
-      ),
-      fixes: [],
-    }
-  }
+  // offers neither. Moving to a copy of Codeg's is the panel's own button.
+  if (agent.distribution_type === "native" && ownCopy) return null
 
-  // The version codeg has reviewed and pinned for this agent.
-  const recommendedVersion = agent.registry_version ?? "unknown"
-  const localVersion =
-    agent.installed_version ?? acpText("version.notInstalled", "Not installed")
-  // A manually written definition has no registry behind it — its stored
-  // version is whatever the user typed — so "Recommended:" would be comparing
-  // against noise. Every message shows the local side alone.
+  // A manually written definition has no registry behind it: its stored
+  // version is whatever the user typed, nothing to compare with.
   const manualSource = agent.custom_source === "manual"
-  const versionText = manualSource
-    ? acpText("version.localOnly", "Local: {localVersion}", { localVersion })
-    : acpText(
-        "version.recommendedLocal",
-        "Recommended: {recommendedVersion} · Local: {localVersion}",
-        { recommendedVersion, localVersion }
-      )
   const installAction: RunningActionKind =
     agent.distribution_type === "binary" ? "download_binary" : "install_npx"
   const upgradeAction: RunningActionKind =
@@ -307,13 +270,10 @@ export function buildVersionCheck(
       })
     }
     return {
-      check_id: "version_status",
-      label: acpText("version.statusLabel", "Version Status"),
       status: "warn",
       message: acpText(
         "version.uvxNotReady",
-        "{versionText}. uv isn't installed; install it via the uv check below.",
-        { versionText }
+        "uv isn't installed; install it via the uv check below."
       ),
       fixes: blockedFixes,
     }
@@ -325,13 +285,10 @@ export function buildVersionCheck(
   // install rather than a dead-end "unsupported" message.
   if (!agent.available && agent.distribution_type !== "uvx") {
     return {
-      check_id: "version_status",
-      label: acpText("version.statusLabel", "Version Status"),
       status: "fail",
       message: acpText(
         "version.platformUnsupported",
-        "{versionText}. Current platform does not support this agent.",
-        { versionText }
+        "Current platform does not support this agent."
       ),
       fixes: [],
     }
@@ -375,14 +332,8 @@ export function buildVersionCheck(
 
   if (!agent.installed_version) {
     return {
-      check_id: "version_status",
-      label: acpText("version.statusLabel", "Version Status"),
       status: "fail",
-      message: acpText(
-        "version.clickInstall",
-        "{versionText}. Click Install on the right.",
-        { versionText }
-      ),
+      message: acpText("version.clickInstall", "Click Install on the right."),
       fixes: [
         {
           label: acpText("actions.install", "Install"),
@@ -399,12 +350,8 @@ export function buildVersionCheck(
   // available" noise against a user-typed version.
   if (manualSource) {
     return {
-      check_id: "version_status",
-      label: acpText("version.statusLabel", "Version Status"),
       status: "pass",
-      message: acpText("version.localInstalled", "{versionText}. Installed.", {
-        versionText,
-      }),
+      message: acpText("version.localInstalled", "Installed."),
       fixes: [
         {
           label: acpText("actions.uninstall", "Uninstall"),
@@ -422,13 +369,10 @@ export function buildVersionCheck(
     !hasComparableVersion(agent.installed_version)
   ) {
     return {
-      check_id: "version_status",
-      label: acpText("version.statusLabel", "Version Status"),
       status: "warn",
       message: acpText(
         "version.localUnrecognized",
-        "{versionText}. Local version not comparable; upgrade to reinstall.",
-        { versionText }
+        "Local version not comparable; upgrade to reinstall."
       ),
       fixes: [
         {
@@ -455,13 +399,10 @@ export function buildVersionCheck(
     isOpenCodeV1Release(agent.installed_version)
   ) {
     return {
-      check_id: "version_status",
-      label: acpText("version.statusLabel", "Version Status"),
       status: "fail",
       message: acpText(
         "version.openCodeV1Unsupported",
-        "{versionText}. OpenCode 1.x is unsupported; upgrade to OpenCode 2 to open sessions.",
-        { versionText }
+        "OpenCode 1.x is unsupported; upgrade to OpenCode 2 to open sessions."
       ),
       fixes: [
         {
@@ -485,14 +426,8 @@ export function buildVersionCheck(
     isBehindRecommended(agent.installed_version, agent.registry_version)
   ) {
     return {
-      check_id: "version_status",
-      label: acpText("version.statusLabel", "Version Status"),
       status: "warn",
-      message: acpText(
-        "version.upgradeAvailable",
-        "{versionText}. Upgrade available.",
-        { versionText }
-      ),
+      message: acpText("version.upgradeAvailable", "Upgrade available."),
       fixes: [
         {
           label: acpText("actions.upgrade", "Upgrade"),
@@ -511,13 +446,10 @@ export function buildVersionCheck(
 
   if (!agent.registry_version) {
     return {
-      check_id: "version_status",
-      label: acpText("version.statusLabel", "Version Status"),
       status: "warn",
       message: acpText(
         "version.recommendedUnavailable",
-        "{versionText}. No recommended version is available.",
-        { versionText }
+        "No recommended version is available."
       ),
       fixes: [
         {
@@ -533,18 +465,13 @@ export function buildVersionCheck(
   // At or past the recommended version. "Already latest" would contradict an
   // offer of a newer release beside it, so name the newer release instead.
   return {
-    check_id: "version_status",
-    label: acpText("version.statusLabel", "Version Status"),
     status: "pass",
     message: latestVersion
       ? acpText(
           "version.unreviewedAvailable",
-          "{versionText}. A newer, unreviewed release is available.",
-          { versionText }
+          "A newer, unreviewed release is available."
         )
-      : acpText("version.latest", "{versionText}. Already latest.", {
-          versionText,
-        }),
+      : acpText("version.latest", "Already latest."),
     fixes: [
       {
         label: acpText("actions.uninstall", "Uninstall"),
@@ -556,12 +483,19 @@ export function buildVersionCheck(
   }
 }
 
+export interface AgentCheckList {
+  /** `null`: the copy Codeg starts is the user's own business. */
+  version: VersionCheck | null
+  /** What the agent needs besides itself. */
+  others: UiCheckItem[]
+}
+
 export function getAgentChecks(
   agent: AcpAgentInfo,
   current?: AgentCheckState,
   latestRelease?: AgentLatestRelease | null,
   ownCopy?: OwnCliCopy | null
-): UiCheckItem[] {
+): AgentCheckList {
   // For uvx agents, only treat uv as not-ready when the preflight result is
   // present AND its uv check isn't passing. With no result yet (or an errored
   // preflight) stay optimistic — otherwise we'd block the version-status
@@ -576,23 +510,15 @@ export function getAgentChecks(
   const systemCliCheck = current?.result?.checks?.find(
     (check) => check.check_id === "system_cli"
   )
-  const versionCheck = buildVersionCheck(
+  const version = buildVersionCheck(
     agent,
     uvReady,
     latestRelease ?? null,
     systemCliCheck ? systemCliCheck.status === "pass" : undefined,
     ownCopy
   )
-  const remoteChecks: UiCheckItem[] = (current?.result?.checks ?? []).map(
-    (check) => ({
-      ...check,
-      fixes: [...check.fixes],
-    })
-  )
-  // The adapter explainer goes FIRST: it says what the bridge needs before the
-  // Version Status card below it offers the bridge's own Install.
-  const adapterCheck = buildAcpAdapterCheck(current?.result?.adapter)
-  return [adapterCheck, versionCheck, ...remoteChecks].filter(
-    (check): check is UiCheckItem => check != null
-  )
+  // The adapter explainer goes FIRST: it says what the bridge needs.
+  const adapter = buildAcpAdapterCheck(current?.result?.adapter)
+  const others: UiCheckItem[] = current?.result?.checks ?? []
+  return { version, others: adapter ? [adapter, ...others] : others }
 }

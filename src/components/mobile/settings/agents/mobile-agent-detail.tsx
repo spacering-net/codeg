@@ -47,7 +47,7 @@ export function MobileAgentDetail({
             nested
           />
           {/* The name is in the bar already. */}
-          <div className="min-h-0 flex-1 [&_[data-agent-name]]:hidden">
+          <div className="min-h-0 flex-1 [&_[data-agent-header]]:hidden">
             {detail ? detail.content : <MobileAgentsLoading />}
           </div>
         </div>

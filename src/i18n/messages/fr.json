@@ -817,11 +817,11 @@
     "title": "Agents IA",
     "setUpAgents": "Configurer les agents",
     "sections": {
+      "version": "Version",
       "defaults": "Valeurs par défaut",
       "instructions": "Instructions",
-      "tools": "MCP et outils",
+      "tools": "Outils",
       "trust": "Confiance",
-      "installation": "Installation",
       "advanced": "Avancé",
       "sources": "Connexions"
     },
@@ -1397,7 +1397,7 @@
       "customInstallSubmit": "Installer",
       "confirmUpgradeToLatest": "Mettre à niveau {name} vers la version non examinée {version} ?",
       "confirmUpgradeToLatestDescription": "Cette version n’a pas été examinée par codeg. Elle peut casser {name} dans codeg, et il arrive qu’une version soit connue pour être défectueuse. Pour revenir en arrière, utilisez Installation personnalisée pour réinstaller la version recommandée {recommendedVersion}.",
-      "ownUpdateTitle": "Mettre à jour {name} ?",
+      "ownUpdateTitle": "Mettre à niveau {name} ?",
       "ownUpdateDescription": "Cela lance le programme de mise à jour de {name}, qui installe une version plus récente s'il y en a une. Votre terminal utilise la même copie : elle y change aussi."
     },
     "errors": {
@@ -1429,25 +1429,22 @@
       "systemAgentAlreadyLatest": "{name} est déjà à jour ({version})"
     },
     "version": {
-      "statusLabel": "Statut de version",
-      "notInstalled": "Non installé",
-      "recommendedLocal": "Recommandée : {recommendedVersion} · Local : {localVersion}",
-      "localOnly": "Local : {localVersion}",
-      "localUndetected": "Local : version non détectée",
-      "localInstalled": "{versionText}. Installé.",
-      "systemInstalled": "{versionText}. Géré par son propre programme d'installation ; Codeg le lance tel quel.",
-      "systemInstalledUpdatable": "{versionText}. Installation officielle ; Mettre à niveau lance son propre outil de mise à jour.",
-      "ownInstall": "{versionText}. Votre propre installation dans {path} ; Codeg la lance telle quelle.",
+      "current": "Version {version}",
+      "undetected": "Version non détectée",
+      "recommended": "Recommandée : {version}",
+      "localInstalled": "Installé.",
+      "systemInstalled": "Géré par son propre programme d'installation ; Codeg le lance tel quel.",
+      "systemInstalledUpdatable": "Installation officielle ; Mettre à niveau lance son propre outil de mise à jour.",
       "systemMissing": "Introuvable sur cette machine. Installez-le avec le programme d'installation officiel, puis actualisez.",
-      "platformUnsupported": "{versionText}. La plateforme actuelle ne prend pas en charge cet agent.",
-      "uvxNotReady": "{versionText}. uv n’est pas encore installé ; installez-le depuis la vérification uv.",
-      "clickInstall": "{versionText}. Installez-le pour utiliser l’agent.",
-      "localUnrecognized": "{versionText}. Version locale non comparable ; mettez à niveau pour réinstaller.",
-      "upgradeAvailable": "{versionText}. Mise à niveau disponible.",
-      "openCodeV1Unsupported": "{versionText}. OpenCode 1.x n’est plus pris en charge ; passez à OpenCode 2 pour ouvrir des sessions.",
-      "recommendedUnavailable": "{versionText}. Aucune version recommandée n'est disponible.",
-      "latest": "{versionText}. Déjà à jour.",
-      "unreviewedAvailable": "{versionText}. Une version plus récente, non examinée, est disponible."
+      "platformUnsupported": "La plateforme actuelle ne prend pas en charge cet agent.",
+      "uvxNotReady": "uv n’est pas encore installé ; installez-le depuis la vérification uv.",
+      "clickInstall": "Installez-le pour utiliser l’agent.",
+      "localUnrecognized": "Version locale non comparable ; mettez à niveau pour réinstaller.",
+      "upgradeAvailable": "Mise à niveau disponible.",
+      "openCodeV1Unsupported": "OpenCode 1.x n’est plus pris en charge ; passez à OpenCode 2 pour ouvrir des sessions.",
+      "recommendedUnavailable": "Aucune version recommandée n'est disponible.",
+      "latest": "Déjà à jour.",
+      "unreviewedAvailable": "Une version plus récente, non examinée, est disponible."
     },
     "adapter": {
       "label": "Adaptateur",
@@ -1583,26 +1580,27 @@
     "list": {
       "columns": {
         "agent": "Agent",
-        "state": "État",
+        "version": "Version",
         "connection": "Connexion"
       },
       "used": "Agents utilisés",
       "unused": "Non utilisés ({count})",
       "unusedLabel": "Agents non utilisés",
       "custom": "Personnalisé",
-      "running": "{count, plural, one {# conversation en cours} other {# conversations en cours}}",
-      "newer": "Nouvelle version {version}",
+      "upgradeTo": "Mettre à niveau vers {version}",
       "left": "Reste {percent} %",
       "metered": "À l’usage",
       "others": "{count, plural, one {# autre connexion} other {# autres connexions}}",
       "more": "Plus d’actions pour {name}",
       "enable": "Activer {name}",
+      "enabled": "Activé",
+      "enabledHint": "Désactivé, il n’est plus proposé pour les nouvelles conversations.",
       "actionAria": "{action} : {name}",
       "action": {
         "install": "Installer",
         "install_guide": "Guide d’installation",
         "cancel_install": "Annuler l’installation",
-        "update": "Mettre à jour",
+        "update": "Mettre à niveau",
         "connect": "Connecter",
         "sign_in": "Se connecter",
         "retry": "Réessayer"
@@ -1614,18 +1612,15 @@
         "install_failed": "Échec de l’installation",
         "needs_runtime": "Nécessite Node.js",
         "broken": "Ne démarre pas",
-        "off": "Désactivé",
         "not_set_up": "Non connecté",
         "all_off": "Toutes les connexions désactivées",
         "sign_in_needed": "Connexion au compte requise",
         "used_up": "Quota épuisé",
         "used_up_until": "Quota épuisé, se réinitialise à {time}",
         "none_automatic": "Aucune utilisée automatiquement",
-        "ready": "Prêt",
         "checking": "Vérification…"
       },
       "settingsOf": "Réglages de {name}",
-      "program": "Programme",
       "installLog": "Journal d’installation",
       "hint": "Glissez pour réordonner ; les nouvelles conversations suivent le même ordre.",
       "recheckAll": "Tout redétecter"
@@ -1633,10 +1628,8 @@
     "menu": {
       "settings": "Ouvrir les réglages",
       "recheck": "Redétecter",
-      "update": "Mettre à jour vers {version}",
-      "checkUpdate": "Rechercher des mises à jour",
       "toFront": "Mettre en premier",
-      "ownUpdate": "Mettre à jour avec son propre installateur"
+      "ownUpdate": "Mettre à niveau avec son propre installateur"
     },
     "leave": {
       "title": "Texte non enregistré",

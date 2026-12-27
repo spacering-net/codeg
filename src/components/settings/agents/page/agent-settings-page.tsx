@@ -33,16 +33,15 @@ import { AgentDetail } from "./agent-detail"
 import { AgentScope } from "./agent-dialogs"
 import { AgentList } from "./agent-list"
 import {
-  agentRowState,
+  agentState,
   groupRows,
   installedVersion,
   newerVersion,
-  rowAction,
   rowConnection,
   type AgentRow,
 } from "./agent-row"
-import { AgentStatusPanel } from "./agent-status-panel"
 import { firstTabFor, type AgentTab } from "./agent-tabs"
+import { AgentVersionPanel } from "./agent-version-panel"
 import { setAcpTranslator, type AcpTranslator } from "./common"
 import { ConfirmDialog } from "./confirm-dialog"
 import { discardTexts, useUnsavedText } from "./text-drafts"
@@ -51,7 +50,6 @@ import { useAgentReadiness } from "./use-agent-readiness"
 import { useAgents } from "./use-agents"
 import { useAgentChecks } from "./use-checks"
 import { useInstaller } from "./use-installer"
-import { useRunningSessions } from "./use-running-sessions"
 import { canCheckLatestRelease } from "./versions"
 
 export interface AcpAgentSettingsProps {
@@ -71,7 +69,7 @@ export interface AcpAgentSettingsProps {
 /** Which settings are open, and where in them. */
 interface View {
   agentType: AgentType | null
-  /** `null`: the one its state asks for. */
+  /** `null`: a link opened them, which says nothing of a part. */
   tab: AgentTab | null
   source: AgentInstanceId | null
 }
@@ -92,7 +90,7 @@ function dropLinkFromAddress() {
 }
 
 /**
- * Settings → Agents: every agent, how it stands and what it runs on, and the
+ * Settings → Agents: every agent, its version and what it runs on, and the
  * settings of the one that is open. This holds the state; `renderLayout`
  * says where its parts go.
  */
@@ -115,7 +113,6 @@ export function AcpAgentSettings({
   const { kinds } = useSources()
   const usage = useUsageLimitsStore((state) => state.snapshot)
   useEffect(() => useUsageLimitsStore.getState().watch(), [])
-  const sessions = useRunningSessions()
 
   const { update, setOrder } = agents
   const checks = useAgentChecks(update)
@@ -133,6 +130,7 @@ export function AcpAgentSettings({
       [refreshReadiness, runChecks]
     ),
   })
+  const { running } = installer
 
   const rows = useMemo(
     () =>
@@ -141,47 +139,37 @@ export function AcpAgentSettings({
         const found =
           snapshots.find(({ instance }) => instance === agentType) ?? null
         const sources = kinds?.find(({ kind }) => kind === agentType) ?? null
-        const changing =
-          installer.running?.agentType === agentType
-            ? installer.running.kind
-            : null
-        const state = agentRowState({
-          enabled,
-          readiness: found,
-          loaded,
-          sources,
-          usage,
-          changing,
-        })
-        const newer = newerVersion(agent, found)
+        const changing = running?.agentType === agentType ? running.kind : null
         return {
+          ...agentState({
+            enabled,
+            readiness: found,
+            loaded,
+            sources,
+            usage,
+            changing,
+          }),
           agent,
           enabled,
-          state,
           readiness: found,
           connection: rowConnection(sources, usage, (source) =>
             sourceLabel(source, agent.name, tLabel)
           ),
-          running: sessions[agentType] ?? 0,
           version: installedVersion(agent, found),
-          newer,
-          action: rowAction(state, {
-            updatable: newer !== null,
-            guided: agent.distribution_type === "system",
-          }),
+          newer: newerVersion(agent, found),
           busy: Boolean(
             readiness.busy[agentType] || readiness.refreshing[agentType]
           ),
+          waiting: running !== null && changing === null,
         }
       }),
     [
       agents.agents,
-      installer.running,
       kinds,
       loaded,
       readiness.busy,
       readiness.refreshing,
-      sessions,
+      running,
       snapshots,
       tLabel,
       usage,
@@ -227,7 +215,7 @@ export function AcpAgentSettings({
   const close = () => go({ ...at, agentType: null })
   const showTab = (tab: AgentTab) => {
     show({ ...at, tab })
-    // The owner's level of one source is part of the first tab.
+    // The owner's level of one source is part of the connections.
     if (controlled && selectedSource !== null) onSelectSource?.(null)
   }
   const open = (agentType: AgentType, tab?: AgentTab) => {
@@ -235,9 +223,9 @@ export function AcpAgentSettings({
       if (tab) showTab(tab)
       return
     }
-    const state = rows.find((one) => one.agent.agent_type === agentType)?.state
-    const first = state && state.type !== "checking" ? firstTabFor(state) : null
-    go({ ...viewOf(agentType), tab: tab ?? first })
+    const to = rows.find((one) => one.agent.agent_type === agentType)
+    const first = to ? firstTabFor(to) : null
+    go({ ...viewOf(agentType), tab: tab ?? first ?? "version" })
   }
 
   const actions = useAgentActions({
@@ -268,7 +256,7 @@ export function AcpAgentSettings({
       // eslint-disable-next-line react-hooks/set-state-in-effect -- applies the address once, and then takes it out of it
       go({
         ...viewOf(linked),
-        // A source is in the first part, whatever else its state asks for.
+        // A source is among the connections, whatever else there is to do.
         ...(linkedSource ? { tab: "sources", source: linkedSource } : {}),
       })
     }
@@ -352,21 +340,8 @@ export function AcpAgentSettings({
             ? (id) => onSelectSource?.(id)
             : (source) => show({ ...at, source })
         }
-        menu={actions.menuOf(shown).filter(({ id }) => id !== "settings")}
-        onAct={(action) => {
-          // How it goes is shown there.
-          if (
-            action === "install" ||
-            action === "update" ||
-            action === "retry"
-          ) {
-            showTab("installation")
-          }
-          actions.act(shown, action)
-        }}
-        onEnable={(enabled) => actions.enable(shown, enabled)}
-        installation={
-          <AgentStatusPanel
+        version={
+          <AgentVersionPanel
             row={shown}
             checks={checks.results[shown.agent.agent_type]}
             checking={Boolean(checks.running[shown.agent.agent_type])}
@@ -377,17 +352,17 @@ export function AcpAgentSettings({
             }
             fixing={Boolean(readiness.busy[shown.agent.agent_type])}
             fixError={readiness.errors[shown.agent.agent_type] ?? null}
-            changing={installer.running}
+            changing={running}
             log={
               installer.log?.agentType === shown.agent.agent_type
                 ? installer.log.lines
                 : []
             }
+            onEnable={(enabled) => actions.enable(shown, enabled)}
+            onAct={(action) => actions.act(shown, action)}
             onFix={(fix) => actions.fix(shown.agent, fix)}
-            onCancelInstall={() =>
-              readiness.cancelInstall(shown.agent.agent_type)
-            }
             onCheckFix={(fix) => actions.fixCheck(shown.agent, fix)}
+            onRecheck={() => actions.recheck(shown.agent.agent_type)}
             onDiagnose={() => actions.diagnose(shown.agent.agent_type)}
           />
         }
@@ -423,9 +398,9 @@ export function AcpAgentSettings({
               rows={rows}
               selected={selected}
               menuOf={actions.menuOf}
-              onOpen={(agentType) => {
-                if (agentType === selected) close()
-                else open(agentType)
+              onOpen={(agentType, tab) => {
+                if (agentType === selected && !tab) close()
+                else open(agentType, tab)
               }}
               onAct={actions.act}
               onEnable={actions.enable}

@@ -817,11 +817,11 @@
     "title": "智能体",
     "setUpAgents": "设置智能体",
     "sections": {
+      "version": "版本",
       "defaults": "默认值",
       "instructions": "指令",
-      "tools": "MCP 与工具",
+      "tools": "工具",
       "trust": "信任",
-      "installation": "安装",
       "advanced": "高级",
       "sources": "接入方式"
     },
@@ -1397,7 +1397,7 @@
       "customInstallSubmit": "安装",
       "confirmUpgradeToLatest": "将 {name} 升级到未经审查的 {version}？",
       "confirmUpgradeToLatestDescription": "该版本未经 codeg 审查，可能破坏 {name} 在 codeg 中的使用，偶尔甚至是已知损坏的版本。如需回退，可通过「自定义安装」重新安装推荐版本 {recommendedVersion}。",
-      "ownUpdateTitle": "更新 {name}？",
+      "ownUpdateTitle": "升级 {name}？",
       "ownUpdateDescription": "会运行 {name} 自己的更新程序，有新版本就直接装上。终端里用的是同一份，也会跟着更新。"
     },
     "errors": {
@@ -1429,25 +1429,22 @@
       "systemAgentAlreadyLatest": "{name} 已是最新版本（{version}）"
     },
     "version": {
-      "statusLabel": "版本状态",
-      "notInstalled": "未安装",
-      "recommendedLocal": "推荐：{recommendedVersion} · 本地：{localVersion}",
-      "localOnly": "本地：{localVersion}",
-      "localUndetected": "本地：未检测到版本",
-      "localInstalled": "{versionText}。已安装。",
-      "systemInstalled": "{versionText}。由官方安装程序管理，Codeg 直接启动。",
-      "systemInstalledUpdatable": "{versionText}。官方安装；「升级」会运行其自带更新程序。",
-      "ownInstall": "{versionText}。使用你自己安装的 {path}，Codeg 直接启动它。",
+      "current": "版本 {version}",
+      "undetected": "未检测到版本",
+      "recommended": "推荐：{version}",
+      "localInstalled": "已安装。",
+      "systemInstalled": "由官方安装程序管理，Codeg 直接启动。",
+      "systemInstalledUpdatable": "官方安装；「升级」会运行其自带更新程序。",
       "systemMissing": "本机未找到。请用官方安装程序安装后再刷新。",
-      "platformUnsupported": "{versionText}。当前平台不支持该 Agent。",
-      "uvxNotReady": "{versionText}。还没有安装 uv，请在 uv 那一项检查里安装。",
-      "clickInstall": "{versionText}。安装后才能使用。",
-      "localUnrecognized": "{versionText}。本地版本无法识别，可升级覆盖安装。",
-      "upgradeAvailable": "{versionText}。发现可升级版本。",
-      "openCodeV1Unsupported": "{versionText}。不再支持 OpenCode 1.x，请升级到 OpenCode 2 后再打开会话。",
-      "recommendedUnavailable": "{versionText}。暂无推荐版本。",
-      "latest": "{versionText}。已是最新版本。",
-      "unreviewedAvailable": "{versionText}。有未经审查的更新版本。"
+      "platformUnsupported": "当前平台不支持该 Agent。",
+      "uvxNotReady": "还没有安装 uv，请在 uv 那一项检查里安装。",
+      "clickInstall": "安装后才能使用。",
+      "localUnrecognized": "本地版本无法识别，可升级覆盖安装。",
+      "upgradeAvailable": "发现可升级版本。",
+      "openCodeV1Unsupported": "不再支持 OpenCode 1.x，请升级到 OpenCode 2 后再打开会话。",
+      "recommendedUnavailable": "暂无推荐版本。",
+      "latest": "已是最新版本。",
+      "unreviewedAvailable": "有未经审查的更新版本。"
     },
     "adapter": {
       "label": "适配器",
@@ -1583,26 +1580,27 @@
     "list": {
       "columns": {
         "agent": "智能体",
-        "state": "状态",
+        "version": "版本",
         "connection": "接入方式"
       },
       "used": "在用的智能体",
       "unused": "没在用的（{count}）",
       "unusedLabel": "没在用的智能体",
       "custom": "自定义",
-      "running": "{count} 个会话在运行",
-      "newer": "有新版 {version}",
+      "upgradeTo": "升级到 {version}",
       "left": "剩 {percent}%",
       "metered": "按量付费",
       "others": "还有 {count} 个接入方式",
       "more": "{name} 的更多操作",
       "enable": "启用 {name}",
+      "enabled": "启用",
+      "enabledHint": "关闭后，新会话里不再列出它。",
       "actionAria": "{action}：{name}",
       "action": {
         "install": "安装",
         "install_guide": "安装指南",
         "cancel_install": "取消安装",
-        "update": "更新",
+        "update": "升级",
         "connect": "接入",
         "sign_in": "登录",
         "retry": "重试"
@@ -1614,18 +1612,15 @@
         "install_failed": "安装失败",
         "needs_runtime": "需要 Node.js",
         "broken": "无法启动",
-        "off": "已关闭",
         "not_set_up": "未接入",
         "all_off": "接入方式全部关闭",
         "sign_in_needed": "需要登录",
         "used_up": "额度用完",
         "used_up_until": "额度用完，{time} 重置",
         "none_automatic": "没有允许自动使用的",
-        "ready": "可以使用",
         "checking": "正在检查…"
       },
       "settingsOf": "{name} 的设置",
-      "program": "程序",
       "installLog": "安装日志",
       "hint": "拖动排序，新会话里也按这个顺序。",
       "recheckAll": "全部重新检测"
@@ -1633,10 +1628,8 @@
     "menu": {
       "settings": "打开设置",
       "recheck": "重新检测",
-      "update": "更新到 {version}",
-      "checkUpdate": "检查更新",
       "toFront": "移到最前",
-      "ownUpdate": "用它自己的安装程序更新"
+      "ownUpdate": "用它自己的安装程序升级"
     },
     "leave": {
       "title": "有没保存的文字",
@@ -15115,8 +15108,8 @@
       "unknown": "登录状态未知"
     },
     "source": {
-      "mine": "我的",
-      "codeg": "Codeg 的"
+      "mine": "你自己安装的",
+      "codeg": "由 Codeg 安装"
     },
     "fix": {
       "enable": "启用",

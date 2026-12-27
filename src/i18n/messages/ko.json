@@ -817,11 +817,11 @@
     "title": "에이전트",
     "setUpAgents": "에이전트 설정",
     "sections": {
+      "version": "버전",
       "defaults": "기본값",
       "instructions": "지침",
-      "tools": "MCP 및 도구",
+      "tools": "도구",
       "trust": "신뢰",
-      "installation": "설치",
       "advanced": "고급",
       "sources": "연결"
     },
@@ -1397,7 +1397,7 @@
       "customInstallSubmit": "설치",
       "confirmUpgradeToLatest": "{name}을(를) 검토되지 않은 {version}(으)로 업그레이드하시겠습니까?",
       "confirmUpgradeToLatestDescription": "이 릴리스는 codeg에서 검토되지 않아 codeg에서 {name}이(가) 깨질 수 있으며, 간혹 알려진 문제가 있는 릴리스일 수도 있습니다. 되돌리려면 「사용자 지정 설치」로 권장 버전 {recommendedVersion}을(를) 다시 설치하세요.",
-      "ownUpdateTitle": "{name}을(를) 업데이트할까요?",
+      "ownUpdateTitle": "{name}을(를) 업그레이드할까요?",
       "ownUpdateDescription": "{name}의 자체 업데이트 프로그램을 실행하고, 새 버전이 있으면 바로 설치합니다. 터미널에서도 같은 프로그램을 쓰므로 함께 업데이트됩니다."
     },
     "errors": {
@@ -1429,25 +1429,22 @@
       "systemAgentAlreadyLatest": "{name}은(는) 이미 최신 버전입니다({version})"
     },
     "version": {
-      "statusLabel": "버전 상태",
-      "notInstalled": "설치되지 않음",
-      "recommendedLocal": "권장: {recommendedVersion} · 로컬: {localVersion}",
-      "localOnly": "로컬: {localVersion}",
-      "localUndetected": "로컬: 버전을 확인할 수 없음",
-      "localInstalled": "{versionText}. 설치되어 있습니다.",
-      "systemInstalled": "{versionText}. 공식 설치 프로그램이 관리하며 Codeg는 그대로 실행합니다.",
-      "systemInstalledUpdatable": "{versionText}. 공식 설치. 「업그레이드」는 자체 업데이트 프로그램을 실행합니다.",
-      "ownInstall": "{versionText}. 직접 설치한 {path}을(를) 사용하며, Codeg는 이를 그대로 실행합니다.",
+      "current": "버전 {version}",
+      "undetected": "버전을 확인할 수 없음",
+      "recommended": "권장: {version}",
+      "localInstalled": "설치되어 있습니다.",
+      "systemInstalled": "공식 설치 프로그램이 관리하며 Codeg는 그대로 실행합니다.",
+      "systemInstalledUpdatable": "공식 설치. 「업그레이드」는 자체 업데이트 프로그램을 실행합니다.",
       "systemMissing": "이 컴퓨터에서 찾을 수 없습니다. 공식 설치 프로그램으로 설치한 뒤 새로고침하세요.",
-      "platformUnsupported": "{versionText}. 현재 플랫폼에서는 이 에이전트를 지원하지 않습니다.",
-      "uvxNotReady": "{versionText}. uv가 아직 설치되지 않았습니다. uv 검사 항목에서 설치하세요.",
-      "clickInstall": "{versionText}. 사용하려면 설치하세요.",
-      "localUnrecognized": "{versionText}. 로컬 버전을 비교할 수 없습니다. 업그레이드로 다시 설치하세요.",
-      "upgradeAvailable": "{versionText}. 업그레이드가 가능합니다.",
-      "openCodeV1Unsupported": "{versionText}. OpenCode 1.x는 지원되지 않습니다. 세션을 열려면 OpenCode 2로 업그레이드하세요.",
-      "recommendedUnavailable": "{versionText}. 권장 버전이 없습니다.",
-      "latest": "{versionText}. 이미 최신입니다.",
-      "unreviewedAvailable": "{versionText}. 검토되지 않은 새 릴리스가 있습니다."
+      "platformUnsupported": "현재 플랫폼에서는 이 에이전트를 지원하지 않습니다.",
+      "uvxNotReady": "uv가 아직 설치되지 않았습니다. uv 검사 항목에서 설치하세요.",
+      "clickInstall": "사용하려면 설치하세요.",
+      "localUnrecognized": "로컬 버전을 비교할 수 없습니다. 업그레이드로 다시 설치하세요.",
+      "upgradeAvailable": "업그레이드가 가능합니다.",
+      "openCodeV1Unsupported": "OpenCode 1.x는 지원되지 않습니다. 세션을 열려면 OpenCode 2로 업그레이드하세요.",
+      "recommendedUnavailable": "권장 버전이 없습니다.",
+      "latest": "이미 최신입니다.",
+      "unreviewedAvailable": "검토되지 않은 새 릴리스가 있습니다."
     },
     "adapter": {
       "label": "어댑터",
@@ -1583,26 +1580,27 @@
     "list": {
       "columns": {
         "agent": "에이전트",
-        "state": "상태",
+        "version": "버전",
         "connection": "연결"
       },
       "used": "사용 중인 에이전트",
       "unused": "사용하지 않음({count})",
       "unusedLabel": "사용하지 않는 에이전트",
       "custom": "사용자 지정",
-      "running": "대화 {count}개 실행 중",
-      "newer": "새 버전 {version}",
+      "upgradeTo": "{version}(으)로 업그레이드",
       "left": "{percent}% 남음",
       "metered": "종량제",
       "others": "연결 {count}개 더 있음",
       "more": "{name} 추가 작업",
       "enable": "{name} 켜기",
+      "enabled": "사용",
+      "enabledHint": "끄면 새 대화의 선택 목록에 표시되지 않습니다.",
       "actionAria": "{action}: {name}",
       "action": {
         "install": "설치",
         "install_guide": "설치 가이드",
         "cancel_install": "설치 취소",
-        "update": "업데이트",
+        "update": "업그레이드",
         "connect": "연결",
         "sign_in": "로그인",
         "retry": "다시 시도"
@@ -1614,18 +1612,15 @@
         "install_failed": "설치 실패",
         "needs_runtime": "Node.js가 필요합니다",
         "broken": "시작할 수 없음",
-        "off": "꺼짐",
         "not_set_up": "연결 안 됨",
         "all_off": "모든 연결이 꺼짐",
         "sign_in_needed": "로그인 필요",
         "used_up": "사용량 소진",
         "used_up_until": "사용량 소진, {time}에 초기화",
         "none_automatic": "자동으로 사용할 연결 없음",
-        "ready": "사용 가능",
         "checking": "확인하는 중…"
       },
       "settingsOf": "{name} 설정",
-      "program": "프로그램",
       "installLog": "설치 로그",
       "hint": "드래그하여 순서를 바꾸세요. 새 대화에서도 이 순서를 따릅니다.",
       "recheckAll": "모두 다시 감지"
@@ -1633,10 +1628,8 @@
     "menu": {
       "settings": "설정 열기",
       "recheck": "다시 감지",
-      "update": "{version}(으)로 업데이트",
-      "checkUpdate": "업데이트 확인",
       "toFront": "맨 앞으로 이동",
-      "ownUpdate": "자체 설치 프로그램으로 업데이트"
+      "ownUpdate": "자체 설치 프로그램으로 업그레이드"
     },
     "leave": {
       "title": "저장하지 않은 내용이 있습니다",

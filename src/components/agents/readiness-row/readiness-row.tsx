@@ -59,13 +59,14 @@ export interface ReadinessRowProps {
   otherActions?: readonly RowAction[]
   /** Draws attention to the row, e.g. when a deep link lands on it. */
   highlighted?: boolean
-  /** Without its margins, its icon and its sign-in: part of a page about
-   *  that one agent, which has them. */
-  bare?: boolean
   className?: string
 }
 
-function fixLabel(t: ReadinessT, fix: ReadinessFix | undefined): string | null {
+/** What the button for `fix` says; `null`: there is none for it. */
+export function readinessFixLabel(
+  t: ReadinessT,
+  fix: ReadinessFix | undefined
+): string | null {
   switch (fix) {
     case "enable":
       return t("fix.enable")
@@ -83,35 +84,44 @@ function fixLabel(t: ReadinessT, fix: ReadinessFix | undefined): string | null {
       return t("fix.repairSharedFolder")
     case "choose_binary":
       return t("fix.chooseBinary")
+    case "use_automatic":
+      return t("fix.useAutomatic")
     default:
       return null
   }
 }
 
-function sourceText(t: ReadinessT, snapshot: ReadinessSnapshot): string {
-  const { source, version } = snapshot
-  const parts: string[] = []
-  if (source?.origin === "mine") {
-    parts.push(t("source.mine"))
-    if (source.path) parts.push(source.path)
-  } else if (source?.origin === "codeg") {
-    parts.push(t("source.codeg"))
-  } else {
-    parts.push(t("status.ready"))
+/** Whose copy of the program it is, and where the user's own one is; `null`:
+ *  nothing says so. */
+export function readinessSourceText(
+  t: ReadinessT,
+  { source }: ReadinessSnapshot
+): string | null {
+  switch (source?.origin) {
+    case "mine":
+      return [t("source.mine"), source.path].filter(Boolean).join(" · ")
+    case "codeg":
+      return t("source.codeg")
+    default:
+      return null
   }
-  if (version) parts.push(version)
-  return parts.join(" · ")
 }
 
-function statusText(
+/** How it stands, in words. */
+export function readinessStatusText(
   t: ReadinessT,
   format: Format,
-  status: ReadinessStatus,
-  snapshot: ReadinessSnapshot
+  snapshot: ReadinessSnapshot,
+  status: ReadinessStatus = readinessStatus(snapshot)
 ): string {
   switch (status) {
     case "ready":
-      return sourceText(t, snapshot)
+      return [
+        readinessSourceText(t, snapshot) ?? t("status.ready"),
+        snapshot.version,
+      ]
+        .filter(Boolean)
+        .join(" · ")
     case "checking":
       return t("status.checking")
     case "installing":
@@ -160,7 +170,8 @@ function authText(t: ReadinessT, snapshot: ReadinessSnapshot): string {
   }
 }
 
-function advisoryText(
+/** What else there is to know about it, in words; `null`: nothing to say. */
+export function readinessAdvisoryText(
   t: ReadinessT,
   format: Format,
   advisory: Advisory
@@ -206,7 +217,6 @@ export function ReadinessRow({
   action,
   otherActions = [],
   highlighted = false,
-  bare = false,
   className,
 }: ReadinessRowProps) {
   const t = useTranslations("AgentReadiness")
@@ -244,7 +254,7 @@ export function ReadinessRow({
   } else if (action) {
     main = action
   } else if (onFix && status !== "checking") {
-    const label = fixLabel(t, fix)
+    const label = readinessFixLabel(t, fix)
     if (fix && label) {
       main = {
         label: status === "install_failed" ? t("retry") : label,
@@ -277,23 +287,20 @@ export function ReadinessRow({
     }
   }
 
-  const stateText = state ?? statusText(t, format, status, snapshot)
+  const stateText = state ?? readinessStatusText(t, format, snapshot, status)
   const advisories = (snapshot.advisories ?? []).flatMap(
-    (advisory) => advisoryText(t, format, advisory) ?? []
+    (advisory) => readinessAdvisoryText(t, format, advisory) ?? []
   )
   // In a list, a ready agent says what it runs on; where its program is only
   // on hover.
   const account = connection ?? (ready ? authText(t, snapshot) : undefined)
-  const line = bare
-    ? [stateText]
-    : ready && state === undefined
+  const line =
+    ready && state === undefined
       ? [account, snapshot.version, ...advisories]
       : [stateText, connection, ...advisories]
-  const inFull = bare
-    ? stateText
-    : ready
-      ? [account, stateText, ...advisories].filter(Boolean).join(" · ")
-      : undefined
+  const inFull = ready
+    ? [account, stateText, ...advisories].filter(Boolean).join(" · ")
+    : undefined
 
   return (
     <div
@@ -302,30 +309,26 @@ export function ReadinessRow({
       data-status={status}
       data-highlighted={highlighted || undefined}
       className={cn(
-        "flex items-start gap-3",
-        !bare && "relative min-h-14 px-4 py-2",
+        "relative flex min-h-14 items-start gap-3 px-4 py-2",
         highlighted && "bg-primary/8",
         className
       )}
     >
       {/* The icon and the button stay beside the name and its line (`h-10`
           both), whatever a failure adds under them. */}
-      {bare ? null : (
-        <span aria-hidden className="flex h-10 shrink-0 items-center">
-          <AgentIcon
-            agentType={instanceKind(snapshot.instance)}
-            className="size-7"
-          />
-        </span>
-      )}
+      <span aria-hidden className="flex h-10 shrink-0 items-center">
+        <AgentIcon
+          agentType={instanceKind(snapshot.instance)}
+          className="size-7"
+        />
+      </span>
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm leading-5 font-medium">{name}</div>
         <div className="flex flex-wrap items-center gap-x-3 text-xs leading-5">
           <p
             className={cn(
-              "max-w-full min-w-0",
-              ready ? "truncate" : "break-words",
-              bare && !ready ? "text-foreground" : "text-muted-foreground"
+              "max-w-full min-w-0 text-muted-foreground",
+              ready ? "truncate" : "break-words"
             )}
             title={inFull}
             aria-live="polite"
@@ -351,13 +354,6 @@ export function ReadinessRow({
             </Button>
           ))}
         </div>
-        {bare && advisories.length > 0 ? (
-          <div className="text-xs leading-5 text-muted-foreground">
-            {advisories.map((advisory) => (
-              <p key={advisory}>{advisory}</p>
-            ))}
-          </div>
-        ) : null}
         {failure ? (
           <p className="line-clamp-3 text-xs leading-5 break-words text-destructive">
             {failure}
@@ -375,12 +371,7 @@ export function ReadinessRow({
           <Progress
             value={installing.progress ?? 0}
             // On the row's bottom edge, where it takes no height of its own.
-            className={cn(
-              "rtl:-scale-x-100",
-              bare
-                ? "mt-2 h-1"
-                : "absolute inset-x-0 bottom-0 h-0.5 rounded-none"
-            )}
+            className="absolute inset-x-0 bottom-0 h-0.5 rounded-none rtl:-scale-x-100"
             aria-label={stateText}
           />
         ) : null}
@@ -389,9 +380,9 @@ export function ReadinessRow({
         <div className="flex h-10 shrink-0 items-center">
           <Button
             type="button"
-            variant={bare && !ready && !installing ? "default" : "outline"}
+            variant="outline"
             size="sm"
-            className={cn(!bare && "min-w-24 sm:min-w-30")}
+            className="min-w-24 sm:min-w-30"
             disabled={main.busy || main.disabled}
             onClick={main.onClick}
           >
@@ -405,7 +396,7 @@ export function ReadinessRow({
         <span aria-hidden className="flex h-10 shrink-0 items-center">
           <Loader2 className="size-4 animate-spin text-muted-foreground" />
         </span>
-      ) : ready && !bare ? (
+      ) : ready ? (
         <span
           role="img"
           aria-label={t("status.ready")}

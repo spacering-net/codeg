@@ -30,7 +30,7 @@ function versionBuildSuffix(value: string): string {
 }
 
 /**
- * Whether Version Status offers the recommended version in place of the
+ * Whether the recommended version is offered in place of the
  * installed one: an older release, or another build of the same release.
  * Cursor publishes several builds a day under one date (`2026.10.14-0f9edde`,
  * then `2026.10.14-941492e`), which `compareVersion` ranks equal, so a pin
@@ -162,7 +162,7 @@ export function compareReleaseVersion(a: string, b: string): number {
 }
 
 /**
- * Whether Version Status can offer this agent's unreviewed latest release.
+ * Whether this agent's unreviewed latest release can be offered.
  * Custom install has to be able to fetch it (an npx package, a CLI Codeg
  * manages, or a binary whose URL carries its version, never uvx), and there
  * has to be a recommended version to be newer than, which a manually written

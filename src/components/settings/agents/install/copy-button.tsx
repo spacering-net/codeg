@@ -13,6 +13,7 @@ interface CopyButtonProps {
   label: string
   copiedLabel: string
   variant?: "outline" | "ghost"
+  size?: "xs" | "sm"
 }
 
 /** Copies `text`; says so on itself for a moment. */
@@ -21,6 +22,7 @@ export function CopyButton({
   label,
   copiedLabel,
   variant = "outline",
+  size = "sm",
 }: CopyButtonProps) {
   const [copied, setCopied] = useState(false)
 
@@ -34,7 +36,7 @@ export function CopyButton({
     <Button
       type="button"
       variant={variant}
-      size="sm"
+      size={size}
       onClick={() => {
         void copyTextToClipboard(text).then((ok) => {
           if (ok) setCopied(true)

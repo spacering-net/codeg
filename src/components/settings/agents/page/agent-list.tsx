@@ -1,11 +1,16 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { useFormatter, useLocale, useTranslations } from "next-intl"
-import { ChevronRight, Ellipsis, Loader2 } from "lucide-react"
+import { useTranslations } from "next-intl"
+import {
+  ArrowUp,
+  ChevronRight,
+  Ellipsis,
+  Loader2,
+  type LucideIcon,
+} from "lucide-react"
 
 import { AgentIcon } from "@/components/agent-icon"
-import { installProgressText } from "@/components/agents/readiness-row"
 import { SortableItem, SortableList } from "@/components/shared/sortable-list"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -18,20 +23,20 @@ import { Progress } from "@/components/ui/progress"
 import { Switch } from "@/components/ui/switch"
 import { isCustomAgentType } from "@/lib/custom-agents"
 import type { AgentType } from "@/lib/types"
-import { resetClock } from "@/lib/usage-limits/format"
-import { useNow } from "@/lib/usage-limits/use-now"
 import { cn } from "@/lib/utils"
 
 import { AgentContextMenu, AgentMenu, type AgentMenuItem } from "./agent-menu"
 import {
+  connectionAction,
   groupRows,
-  rowTone,
+  isInstalled,
+  programAction,
   type AgentRow,
   type AgentRowAction,
-  type AgentRowState,
-  type AgentRowTone,
   type RowConnection,
 } from "./agent-row"
+import type { AgentTab } from "./agent-tabs"
+import { useProblemText, useProgramText, useWhatIsLeft } from "./row-text"
 
 export interface AgentListProps {
   /** In their order. */
@@ -39,27 +44,29 @@ export interface AgentListProps {
   /** The one whose settings are open. */
   selected: AgentType | null
   menuOf: (row: AgentRow) => AgentMenuItem[]
-  /** The row was clicked. */
-  onOpen: (agentType: AgentType) => void
+  /** The row was clicked, or the part of it that a tab is about. */
+  onOpen: (agentType: AgentType, tab?: AgentTab) => void
   onAct: (row: AgentRow, action: AgentRowAction) => void
   onEnable: (row: AgentRow, enabled: boolean) => void
   /** The agents in use were put in this order. */
   onOrder: (order: AgentType[]) => void
 }
 
-// Columns once there is room for them, two lines before that. They line up
-// with their headings and from row to row, so none of them takes its width
-// from what is in it; only an unusually long button makes the last one wider.
+// Columns once there is room for them. Before that the version is under the
+// name, and the connection beside both, or under them where it is narrow. They
+// line up with their headings and from row to row, so none of them takes its
+// width from what is in it.
 const COLUMNS =
-  "grid grid-cols-[1.125rem_1.75rem_minmax(0,1fr)_auto] items-center gap-x-3 px-3 @2xl:grid-cols-[1.125rem_1.75rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.1fr)_minmax(10.5rem,auto)]"
+  "grid grid-cols-[1.125rem_1.75rem_minmax(0,1fr)_4.5rem] items-center gap-x-3 px-3 @2xl:grid-cols-[1.125rem_1.75rem_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1.2fr)_4.5rem]"
 
 const typeOf = (row: AgentRow): AgentType => row.agent.agent_type
 
 /**
- * The agents: how each stands and what its new conversations run on, with
- * the one thing to do about it. Those in use are dragged into their order;
- * the others are folded away under them. One list for any width, a phone's
- * too.
+ * The agents: the version each has here and what its new conversations run
+ * on. What is wrong with either is said there, with the one thing to do about
+ * it; an agent that is all right says nothing. Those in use are dragged into
+ * their order; the others are folded away under them. One list for any width,
+ * a phone's too.
  */
 export function AgentList({
   rows,
@@ -119,7 +126,7 @@ export function AgentList({
             )}
           >
             <span className="col-start-3">{t("columns.agent")}</span>
-            <span>{t("columns.state")}</span>
+            <span>{t("columns.version")}</span>
             <span>{t("columns.connection")}</span>
           </div>
           <SortableList
@@ -195,6 +202,8 @@ export function AgentList({
   )
 }
 
+type RowProps = { row: AgentRow } & Pick<AgentListProps, "onOpen" | "onAct">
+
 function Row({
   row,
   handle,
@@ -203,23 +212,17 @@ function Row({
   onOpen,
   onAct,
   onEnable,
-}: {
-  row: AgentRow
+}: RowProps & {
   handle?: ReactNode
   selected: boolean
-} & Pick<AgentListProps, "menuOf" | "onOpen" | "onAct" | "onEnable">) {
+} & Pick<AgentListProps, "menuOf" | "onEnable">) {
   const t = useTranslations("AcpAgentSettings.list")
-  const { agent, action, running, version, newer, state } = row
+  const { agent, enabled } = row
   const { name, agent_type: agentType } = agent
   const items = menuOf(row)
-  // What there is to know of its version, under its name.
-  const versions = [version, newer && t("newer", { version: newer })].filter(
-    Boolean
-  )
   return (
     <AgentContextMenu items={items}>
       <div
-        data-state-type={state.type}
         className={cn(
           COLUMNS,
           "relative min-h-14 py-2 transition-colors has-[[data-row-name]:hover]:bg-muted/40",
@@ -228,7 +231,7 @@ function Row({
       >
         <span className="flex items-center">{handle}</span>
         <AgentIcon agentType={agentType} className="size-7" />
-        <div className="col-start-3 min-w-0 space-y-0.5">
+        <div className="flex min-w-0 flex-col gap-0.5 @lg:grid @lg:grid-cols-2 @lg:gap-x-3 @2xl:contents">
           <div className="flex min-w-0 items-center gap-1.5">
             {/* The whole row is this button's (`after:inset-0`); what else
                 can be pressed stands above it. */}
@@ -247,59 +250,17 @@ function Row({
               </Badge>
             ) : null}
           </div>
-          {versions.length > 0 ? (
-            <p className="hidden truncate text-xs text-muted-foreground tabular-nums @2xl:block">
-              {versions.join(" · ")}
-            </p>
-          ) : null}
-          {/* Without columns the second line says how it stands. */}
-          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs text-muted-foreground @2xl:hidden">
-            <StateText
-              state={state}
-              busy={row.busy}
-              className="max-w-full shrink-0"
-            />
-            <ConnectionLine connection={row.connection} />
-          </div>
+          <VersionCell row={row} onAct={onAct} />
+          <ConnectionCell row={row} onAct={onAct} onOpen={onOpen} />
         </div>
-        <div className="hidden min-w-0 space-y-0.5 @2xl:block">
-          <StateCell state={state} busy={row.busy} />
-          {running > 0 ? (
-            <p className="truncate ps-5 text-xs text-muted-foreground">
-              {t("running", { count: running })}
-            </p>
-          ) : null}
-        </div>
-        <div className="hidden min-w-0 @2xl:block">
-          <ConnectionCell connection={row.connection} />
-        </div>
-        <div className="relative z-10 flex items-center justify-end gap-2">
-          {action ? (
-            <Button
-              type="button"
-              size="xs"
-              variant={
-                action === "update" || action === "cancel_install"
-                  ? "outline"
-                  : "default"
-              }
-              disabled={row.busy && action !== "cancel_install"}
-              aria-label={t("actionAria", {
-                action: t(`action.${action}`),
-                name,
-              })}
-              onClick={() => onAct(row, action)}
-            >
-              {t(`action.${action}`)}
-            </Button>
-          ) : null}
-          {state.type === "not_installed" ? null : (
+        <div className="relative z-10 flex items-center justify-end gap-2 @2xl:col-start-6">
+          {isInstalled(row) ? (
             <Switch
-              checked={row.enabled}
-              onCheckedChange={(enabled) => onEnable(row, enabled)}
+              checked={enabled}
+              onCheckedChange={(on) => onEnable(row, on)}
               aria-label={t("enable", { name })}
             />
-          )}
+          ) : null}
           <AgentMenu items={items}>
             <Button
               type="button"
@@ -316,153 +277,323 @@ function Row({
   )
 }
 
-const DOT: Record<Exclude<AgentRowTone, "busy">, string> = {
-  good: "bg-emerald-500",
-  warn: "bg-amber-500",
-  bad: "bg-destructive",
-  muted: "bg-muted-foreground/40",
-}
+/** Where a cell is, and from which width on it is a column of its own, with
+ *  two lines. */
+const CELLS = {
+  version: {
+    cell: "@2xl:col-start-4",
+    lines: "@2xl:block @2xl:space-y-0.5",
+    value: "@2xl:text-sm @2xl:text-foreground",
+  },
+  connection: {
+    cell: "@lg:col-start-2 @lg:row-span-2 @lg:row-start-1 @2xl:col-start-5 @2xl:row-span-1 @2xl:row-start-1",
+    lines: "@lg:block @lg:space-y-0.5",
+    value: "@lg:text-sm @lg:text-foreground",
+  },
+} as const
 
-/** An agent's state in words. */
-function useStateText(): (state: AgentRowState) => string {
-  const t = useTranslations("AcpAgentSettings.list.state")
-  const tStatus = useTranslations("Sources.status")
-  const tReadiness = useTranslations("AgentReadiness")
-  const format = useFormatter()
-  const locale = useLocale()
-  const now = useNow(60_000)
-  return (state) => {
-    switch (state.type) {
-      case "installing":
-        return installProgressText(tReadiness, format, state.install)
-      case "broken":
-        return t(state.why)
-      case "used_up":
-        return state.until
-          ? t("used_up_until", {
-              time: resetClock(Date.parse(state.until), now, locale),
-            })
-          : t("used_up")
-      case "no_address":
-        return tStatus("no_address")
-      default:
-        return t(state.type)
-    }
-  }
-}
-
-/** An agent's state: a dot, or that something is going on, and the words. */
-export function StateText({
-  state,
-  busy,
-  className,
+/** What a row says under one heading: a value, and under it (beside it where
+ *  it is no column) what there is to know about that; then the button for
+ *  what has to be done. */
+function Cell({
+  of,
+  value,
+  note,
+  button,
 }: {
-  state: AgentRowState
-  busy: boolean
-  className?: string
+  of: keyof typeof CELLS
+  value: ReactNode
+  note?: ReactNode
+  button?: ReactNode
 }) {
-  const text = useStateText()(state)
-  const tone = rowTone(state)
+  const at = CELLS[of]
   return (
-    <span className={cn("flex min-w-0 items-center gap-2", className)}>
-      {busy || tone === "busy" ? (
-        <Loader2
-          aria-hidden
-          className="size-3 shrink-0 animate-spin text-muted-foreground"
-        />
-      ) : (
-        <span
-          aria-hidden
-          data-tone={tone}
-          className={cn("mx-0.5 size-2 shrink-0 rounded-full", DOT[tone])}
-        />
-      )}
-      <span className="truncate" title={text}>
-        {text}
-      </span>
-    </span>
-  )
-}
-
-function StateCell({ state, busy }: { state: AgentRowState; busy: boolean }) {
-  const progress = state.type === "installing" ? state.install.progress : null
-  return (
-    <div aria-live="polite">
-      <StateText state={state} busy={busy} className="text-sm" />
-      {progress != null ? (
-        // The words beside it say how far it is.
-        <Progress value={progress} aria-hidden className="mt-1 h-1 max-w-40" />
-      ) : null}
+    <div className={cn("flex min-w-0 items-center gap-2.5", at.cell)}>
+      <div
+        className={cn(
+          "flex min-w-0 items-center gap-2 text-xs text-muted-foreground",
+          at.lines
+        )}
+      >
+        <div className={cn("flex min-w-0 items-center gap-1.5", at.value)}>
+          {value}
+        </div>
+        {note ? (
+          <div className="flex min-w-0 items-center gap-2">{note}</div>
+        ) : null}
+      </div>
+      {button}
     </div>
   )
 }
 
-/** What is left of a connection, or that it is paid by use; `null`: nothing
- *  is known. */
-function useWhatIsLeft(): (connection: RowConnection) => string | null {
+/** What a cell's action does, and to which agent. */
+function useActionLabel(row: AgentRow) {
   const t = useTranslations("AcpAgentSettings.list")
-  return ({ left, metered }) =>
-    left !== null ? t("left", { percent: left }) : metered ? t("metered") : null
+  return (action: string) => t("actionAria", { action, name: row.agent.name })
 }
 
-/** A connection behind the state, on the line they share. */
-function ConnectionLine({ connection }: { connection: RowConnection | null }) {
-  const rest = useWhatIsLeft()
-  if (!connection) return null
-  const text = [connection.name, rest(connection)].filter(Boolean).join(" · ")
+/** The button for what has to be done before the agent can be used. */
+function CellButton({
+  row,
+  action,
+  onAct,
+}: {
+  row: AgentRow
+  action: AgentRowAction
+} & Pick<AgentListProps, "onAct">) {
+  const t = useTranslations("AcpAgentSettings.list.action")
+  const labelOf = useActionLabel(row)
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      className="relative z-10 shrink-0"
+      disabled={row.busy}
+      aria-label={labelOf(t(action))}
+      onClick={() => onAct(row, action)}
+    >
+      {t(action)}
+    </Button>
+  )
+}
+
+/** Something that can be done, in the line that says so. */
+function CellLink({
+  row,
+  action,
+  label,
+  icon: Icon,
+  onAct,
+  disabled,
+}: {
+  row: AgentRow
+  action: AgentRowAction
+  label: string
+  icon?: LucideIcon
+  disabled?: boolean
+} & Pick<AgentListProps, "onAct">) {
+  const labelOf = useActionLabel(row)
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="link"
+      // Taller to the finger than to the eye.
+      className="relative z-10 h-4 min-w-0 rounded-sm px-0 font-normal after:absolute after:-inset-1.5"
+      disabled={disabled}
+      aria-label={labelOf(label)}
+      onClick={() => onAct(row, action)}
+    >
+      {Icon ? <Icon aria-hidden /> : null}
+      <span className="truncate">{label}</span>
+    </Button>
+  )
+}
+
+/** That something is wrong, and what. */
+function Trouble({ text, bad = false }: { text: string; bad?: boolean }) {
   return (
     <>
-      <span aria-hidden>·</span>
-      <span className="truncate tabular-nums" title={text}>
+      <span
+        aria-hidden
+        className={cn(
+          "size-2 shrink-0 rounded-full",
+          bad ? "bg-destructive" : "bg-amber-500"
+        )}
+      />
+      <span className="truncate" title={text}>
         {text}
       </span>
     </>
   )
 }
 
+function Spinner() {
+  return (
+    <Loader2
+      aria-hidden
+      className="size-3 shrink-0 animate-spin text-muted-foreground"
+    />
+  )
+}
+
+/** The version there is; that a newer one can be had, or what keeps it from
+ *  starting. */
+function VersionCell({ row, onAct }: Pick<RowProps, "row" | "onAct">) {
+  const t = useTranslations("AcpAgentSettings.list")
+  const textOf = useProgramText()
+  const { busy, enabled, newer, program, waiting } = row
+  const action = programAction(row)
+  if (program?.type === "installing" || program?.type === "removing") {
+    const progress =
+      program.type === "installing" ? program.install.progress : undefined
+    return (
+      <Cell
+        of="version"
+        value={
+          <>
+            <Spinner />
+            <span className="truncate tabular-nums" aria-live="polite">
+              {textOf(program)}
+            </span>
+          </>
+        }
+        note={
+          progress !== undefined || action ? (
+            <>
+              {progress !== undefined ? (
+                // The words over it say how far it is.
+                <Progress
+                  value={progress}
+                  aria-hidden
+                  className="h-1 w-14 shrink-0"
+                />
+              ) : null}
+              {action ? (
+                <CellLink
+                  row={row}
+                  action={action}
+                  label={t(`action.${action}`)}
+                  onAct={onAct}
+                />
+              ) : null}
+            </>
+          ) : null
+        }
+      />
+    )
+  }
+
+  // The last one that was there says nothing once it is gone.
+  const version = program?.type === "not_installed" ? null : row.version
+  const wrong = program && program.type !== "checking" ? program : null
+  const trouble =
+    wrong === null ? null : wrong.type === "not_installed" ? (
+      <span className="truncate text-muted-foreground">{textOf(wrong)}</span>
+    ) : (
+      <Trouble text={textOf(wrong)} bad={wrong.type === "broken"} />
+    )
+  const value = version ? (
+    <>
+      <span className="truncate tabular-nums" title={version}>
+        {version}
+      </span>
+      {busy ? <Spinner /> : null}
+    </>
+  ) : trouble ? (
+    trouble
+  ) : busy || program ? (
+    <>
+      <Spinner />
+      <span className="truncate">{t("state.checking")}</span>
+    </>
+  ) : (
+    // Only a column has a place to fill.
+    <span aria-hidden className="hidden @2xl:inline">
+      —
+    </span>
+  )
+  return (
+    <Cell
+      of="version"
+      value={value}
+      note={
+        wrong ? (
+          version && trouble
+        ) : newer && enabled ? (
+          <CellLink
+            row={row}
+            action="update"
+            label={t("upgradeTo", { version: newer })}
+            icon={ArrowUp}
+            disabled={busy || waiting}
+            onAct={onAct}
+          />
+        ) : null
+      }
+      button={
+        wrong && action ? (
+          <CellButton row={row} action={action} onAct={onAct} />
+        ) : null
+      }
+    />
+  )
+}
+
 /** Below this much left, the bar says so. */
 const LITTLE_LEFT = 20
 
-function ConnectionCell({ connection }: { connection: RowConnection | null }) {
+/** What new conversations run on: which one and what is left of it, or why
+ *  there is nothing. It leads to the agent's connections. */
+function ConnectionCell({ row, onAct, onOpen }: RowProps) {
   const t = useTranslations("AcpAgentSettings.list")
-  const rest = useWhatIsLeft()
-  if (!connection) return null
-  const { name, left, others } = connection
-  const text = rest(connection)
+  const labelOf = useActionLabel(row)
+  const textOf = useProblemText()
+  const { agent, connection, problem } = row
+  if (!connection && !problem) return null
+  const action = connectionAction(problem)
+  const trouble = problem ? <Trouble text={textOf(problem)} /> : null
   return (
-    <div className="space-y-0.5">
-      <div className="flex min-w-0 items-center gap-1.5 text-sm">
-        <span className="truncate" title={name}>
-          {name}
-        </span>
-        {others > 0 ? (
-          <span
-            title={t("others", { count: others })}
-            className="shrink-0 rounded bg-muted px-1 text-2xs text-muted-foreground"
-          >
-            +{others}
-          </span>
-        ) : null}
-      </div>
-      {text ? (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
-          {left !== null ? (
-            <span
-              aria-hidden
-              className="h-1 w-14 shrink-0 overflow-hidden rounded-full bg-muted-foreground/20"
+    <Cell
+      of="connection"
+      value={
+        connection ? (
+          <>
+            <button
+              type="button"
+              title={connection.name}
+              aria-label={labelOf(connection.name)}
+              onClick={() => onOpen(agent.agent_type, "sources")}
+              className="relative z-10 min-w-0 cursor-pointer truncate rounded-sm text-start underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50"
             >
+              {connection.name}
+            </button>
+            {connection.others > 0 ? (
               <span
-                className={cn(
-                  "block h-full rounded-full",
-                  left < LITTLE_LEFT ? "bg-amber-500" : "bg-emerald-500"
-                )}
-                style={{ width: `${left}%` }}
-              />
-            </span>
-          ) : null}
-          <span className="truncate">{text}</span>
-        </div>
+                title={t("others", { count: connection.others })}
+                className="shrink-0 rounded bg-muted px-1 text-2xs text-muted-foreground"
+              >
+                +{connection.others}
+              </span>
+            ) : null}
+          </>
+        ) : (
+          trouble
+        )
+      }
+      note={
+        connection ? (trouble ?? <WhatIsLeft connection={connection} />) : null
+      }
+      button={
+        action ? <CellButton row={row} action={action} onAct={onAct} /> : null
+      }
+    />
+  )
+}
+
+function WhatIsLeft({ connection }: { connection: RowConnection }) {
+  const text = useWhatIsLeft()(connection)
+  const { left } = connection
+  if (!text) return null
+  return (
+    <>
+      {left !== null ? (
+        <span
+          aria-hidden
+          className="h-1 w-14 shrink-0 overflow-hidden rounded-full bg-muted-foreground/20"
+        >
+          <span
+            className={cn(
+              "block h-full rounded-full",
+              left < LITTLE_LEFT ? "bg-amber-500" : "bg-emerald-500"
+            )}
+            style={{ width: `${left}%` }}
+          />
+        </span>
       ) : null}
-    </div>
+      <span className="truncate tabular-nums">{text}</span>
+    </>
   )
 }

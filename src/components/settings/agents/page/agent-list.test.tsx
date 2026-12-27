@@ -25,14 +25,14 @@ function row(
   return {
     agent: agentInfo({ agent_type, ...agent }),
     enabled: true,
-    state: { type: "ready" },
+    program: null,
+    problem: null,
     readiness: null,
     connection: null,
-    running: 0,
     version: "1.0.0",
     newer: null,
-    action: null,
     busy: false,
+    waiting: false,
     ...more,
   }
 }
@@ -44,14 +44,10 @@ const CLAUDE = row(
 )
 const CODEX = row("codex", {}, { name: "Codex" })
 const GEMINI = row("gemini", {}, { name: "Gemini CLI" })
-const OFF = row(
-  "cline",
-  { enabled: false, state: { type: "off" } },
-  { name: "Cline" }
-)
+const OFF = row("cline", { enabled: false }, { name: "Cline" })
 const MISSING = row(
   "custom:goose",
-  { state: { type: "not_installed" }, version: null, action: "install" },
+  { program: { type: "not_installed" } },
   { name: "Goose" }
 )
 
@@ -91,48 +87,103 @@ const order = () =>
 beforeEach(() => vi.clearAllMocks())
 
 describe("a row", () => {
-  it("says how the agent stands and what it runs on", () => {
-    show({
-      rows: [
-        { ...CLAUDE, running: 1, version: "2.1.0", newer: "2.2.0" },
-        row("codex", {
-          state: { type: "used_up" },
-          connection: { name: "API", left: null, metered: true, others: 0 },
-        }),
-      ],
-    })
-    // On one line for a narrow list and in columns for a wide one: a style
-    // sheet hides one of them.
+  it("says its version and what it runs on, and nothing of being all right", () => {
+    show({ rows: [CLAUDE] })
     const claude = rowOf("claude_code")
-    expect(claude.getAllByText("Ready")).toHaveLength(2)
-    expect(claude.getByText("Work · 60% left")).toBeInTheDocument()
+    expect(claude.getByText("1.0.0")).toBeInTheDocument()
     expect(claude.getByText("Work")).toBeInTheDocument()
     expect(claude.getByText("+2")).toHaveAttribute(
       "title",
       "2 more connections"
     )
     expect(claude.getByText("60% left")).toBeInTheDocument()
-    expect(claude.getByText("1 conversation running")).toBeInTheDocument()
-    expect(claude.getByText("2.1.0 · 2.2.0 available")).toBeInTheDocument()
-
-    const codex = rowOf("codex")
-    expect(codex.getAllByText("Used up")).toHaveLength(2)
-    expect(codex.getByText("API · Pay as you go")).toBeInTheDocument()
-    expect(codex.getByText("Pay as you go")).toBeInTheDocument()
+    expect(claude.queryByText("Ready")).toBeNull()
+    expect(
+      claude.queryByRole("button", { name: /^(Upgrade|Sign in|Connect)/ })
+    ).toBeNull()
   })
 
-  it("says how far an install is", () => {
-    show({
-      rows: [
-        row("codex", {
-          state: {
-            type: "installing",
-            install: { type: "installing", progress: 40 },
-          },
-        }),
-      ],
+  it("offers a newer version under the one there is", async () => {
+    const old = { ...CLAUDE, newer: "2.2.0" }
+    show({ rows: [old, { ...CODEX, newer: "3.0.0", enabled: false }] })
+    const user = userEvent.setup()
+    await user.click(
+      screen.getByRole("button", { name: "Upgrade to 2.2.0: Claude Code" })
+    )
+    expect(calls.onAct).toHaveBeenCalledWith(old, "update")
+    expect(calls.onOpen).not.toHaveBeenCalled()
+
+    // One that is off can wait.
+    await user.click(screen.getByRole("button", { name: "Not in use (1)" }))
+    expect(rowOf("codex").queryByText(/3\.0\.0/)).toBeNull()
+  })
+
+  it("says what is wrong with the program beside its version", async () => {
+    const tooOld = row("codex", {
+      program: { type: "too_old" },
+      newer: "2.0.0",
     })
-    expect(rowOf("codex").getAllByText(/40/)).toHaveLength(2)
+    const failed = row("gemini", {
+      program: { type: "broken", why: "install_failed" },
+      version: null,
+    })
+    show({ rows: [tooOld, failed] })
+    const codex = rowOf("codex")
+    expect(codex.getByText("1.0.0")).toBeInTheDocument()
+    expect(codex.getByText("Version too old")).toBeInTheDocument()
+    // The problem comes first, and has the button.
+    expect(codex.queryByText("Upgrade to 2.0.0")).toBeNull()
+    const user = userEvent.setup()
+    await user.click(codex.getByRole("button", { name: "Upgrade: codex" }))
+    expect(calls.onAct).toHaveBeenLastCalledWith(tooOld, "update")
+
+    expect(rowOf("gemini").getByText("Install failed")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "Retry: gemini" }))
+    expect(calls.onAct).toHaveBeenLastCalledWith(failed, "retry")
+  })
+
+  it("says why there is nothing to run on where the connection is", async () => {
+    const none = row("codex", { problem: { type: "not_set_up" } })
+    const out = row("claude_code", {
+      problem: { type: "used_up" },
+      connection: { name: "API", left: null, metered: true, others: 0 },
+    })
+    show({ rows: [none, out] })
+    expect(rowOf("codex").getByText("Not connected")).toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: "Connect: codex" }))
+    expect(calls.onAct).toHaveBeenCalledWith(none, "connect")
+    expect(calls.onOpen).not.toHaveBeenCalled()
+
+    const claude = rowOf("claude_code")
+    expect(claude.getByText("API")).toBeInTheDocument()
+    expect(claude.getByText("Used up")).toBeInTheDocument()
+    expect(claude.queryByText("Pay as you go")).toBeNull()
+  })
+
+  it("leads from its connection to the agent's connections", async () => {
+    show()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: "Work: Claude Code" }))
+    expect(calls.onOpen).toHaveBeenCalledTimes(1)
+    expect(calls.onOpen).toHaveBeenCalledWith("claude_code", "sources")
+  })
+
+  it("says how far an install is, and stops it", async () => {
+    const installing = row("codex", {
+      program: {
+        type: "installing",
+        install: { type: "installing", progress: 40, cancellable: true },
+      },
+      busy: true,
+    })
+    show({ rows: [installing] })
+    expect(rowOf("codex").getByText(/40/)).toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(
+      screen.getByRole("button", { name: "Cancel install: codex" })
+    )
+    expect(calls.onAct).toHaveBeenCalledWith(installing, "cancel_install")
   })
 
   it("marks an agent the user added", () => {
@@ -140,37 +191,19 @@ describe("a row", () => {
     expect(rowOf("custom:goose").getByText("Custom")).toBeInTheDocument()
   })
 
-  it("has one button at most, which doesn't open the settings", async () => {
-    const signedOut = row("codex", {
-      state: { type: "sign_in_needed" },
-      action: "sign_in",
-    })
-    show({ rows: [CLAUDE, signedOut] })
-    expect(
-      rowOf("claude_code").queryByRole("button", { name: /^(Sign in|Update)/ })
-    ).toBeNull()
-
-    const user = userEvent.setup()
-    await user.click(
-      rowOf("codex").getByRole("button", { name: "Sign in: codex" })
-    )
-    expect(calls.onAct).toHaveBeenCalledWith(signedOut, "sign_in")
-    expect(calls.onOpen).not.toHaveBeenCalled()
-  })
-
-  it("holds its button back while it is looked at, but not a cancel", () => {
+  it("holds its buttons back while it is looked at", () => {
     show({
       rows: [
-        row("codex", { action: "update", busy: true }),
-        row("gemini", { action: "cancel_install", busy: true }),
+        row("codex", { newer: "2.0.0", busy: true }),
+        row("gemini", { problem: { type: "sign_in_needed" }, busy: true }),
       ],
     })
     expect(
-      rowOf("codex").getByRole("button", { name: "Update: codex" })
+      screen.getByRole("button", { name: "Upgrade to 2.0.0: codex" })
     ).toBeDisabled()
     expect(
-      rowOf("gemini").getByRole("button", { name: "Cancel install: gemini" })
-    ).toBeEnabled()
+      screen.getByRole("button", { name: "Sign in: gemini" })
+    ).toBeDisabled()
   })
 
   it("opens the settings, and is switched without that", async () => {

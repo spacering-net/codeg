@@ -16,16 +16,20 @@ import type { AcpAgentInfo } from "@/lib/types"
 
 import { claude, fiveHours, source, usage } from "../sources/test-fixtures"
 import {
-  agentRowState,
+  agentState,
+  connectionAction,
   groupRows,
   installedVersion,
+  isInstalled,
   newerVersion,
-  rowAction,
+  programAction,
   rowConnection,
-  rowTone,
   sortAgents,
   withOrder,
-  type AgentRowState,
+  type AgentRowAction,
+  type AgentState,
+  type ConnectionProblem,
+  type ProgramState,
 } from "./agent-row"
 import { agentInfo } from "./test-fixtures"
 
@@ -40,8 +44,8 @@ const blocked = (reason: BlockReason): ReadinessSnapshot => ({
 const without = (why: NoSource): KindSources =>
   claude([WORK], { next: { type: "no_source", why } })
 
-const stateOf = (more: Partial<Parameters<typeof agentRowState>[0]> = {}) =>
-  agentRowState({
+const stateOf = (more: Partial<Parameters<typeof agentState>[0]> = {}) =>
+  agentState({
     enabled: true,
     readiness: ready(CLAUDE),
     loaded: true,
@@ -50,50 +54,60 @@ const stateOf = (more: Partial<Parameters<typeof agentRowState>[0]> = {}) =>
     ...more,
   })
 
-describe("agentRowState", () => {
-  it("is ready with something to run on, and one that can't be told isn't a problem", () => {
-    expect(stateOf()).toEqual({ type: "ready" })
+const WELL: AgentState = { program: null, problem: null }
+const program = (state: ProgramState): AgentState => ({
+  program: state,
+  problem: null,
+})
+const problem = (state: ConnectionProblem): AgentState => ({
+  program: null,
+  problem: state,
+})
+
+describe("agentState", () => {
+  it("is well with something to run on, and one that can't be told isn't a problem", () => {
+    expect(stateOf()).toEqual(WELL)
     expect(
       stateOf({ sources: claude([WORK], { next: { type: "unknown" } }) })
-    ).toEqual({ type: "ready" })
+    ).toEqual(WELL)
     // An agent whose connections weren't read yet says what readiness knows.
-    expect(stateOf({ sources: null })).toEqual({ type: "ready" })
+    expect(stateOf({ sources: null })).toEqual(WELL)
   })
 
-  it("names what keeps the program from starting before its connections", () => {
+  it("names what keeps the program from starting apart from its connections", () => {
     const signedOut = without({ type: "sign_in_needed" })
-    expect(
-      stateOf({ readiness: notInstalled(CLAUDE), sources: signedOut })
-    ).toEqual({ type: "not_installed" })
+    const signIn = { type: "sign_in_needed" }
     expect(
       stateOf({ readiness: blocked("too_old"), sources: signedOut })
-    ).toEqual({ type: "too_old" })
+    ).toEqual({ program: { type: "too_old" }, problem: signIn })
     expect(
       stateOf({ readiness: blocked("needs_runtime"), sources: signedOut })
-    ).toEqual({ type: "broken", why: "needs_runtime" })
+    ).toEqual({
+      program: { type: "broken", why: "needs_runtime" },
+      problem: signIn,
+    })
     for (const reason of ["broken", "unknown"] as const) {
-      expect(
-        stateOf({ readiness: blocked(reason), sources: signedOut })
-      ).toEqual({ type: "broken", why: "broken" })
+      expect(stateOf({ readiness: blocked(reason) })).toEqual(
+        program({ type: "broken", why: "broken" })
+      )
     }
   })
 
-  it("puts being off before its connections, and behind not being there", () => {
-    expect(
-      stateOf({ enabled: false, sources: without({ type: "not_set_up" }) })
-    ).toEqual({ type: "off" })
-    expect(
-      stateOf({ enabled: false, readiness: notInstalled(CLAUDE) })
-    ).toEqual({ type: "not_installed" })
+  it("says nothing of the connections of one that is off or not there", () => {
+    const sources = without({ type: "not_set_up" })
+    expect(stateOf({ enabled: false, sources })).toEqual(WELL)
+    expect(stateOf({ readiness: notInstalled(CLAUDE), sources })).toEqual(
+      program({ type: "not_installed" })
+    )
   })
 
   it("says what is missing to run on", () => {
     for (const type of ["not_set_up", "all_off", "sign_in_needed"] as const) {
-      expect(stateOf({ sources: without({ type }) })).toEqual({ type })
+      expect(stateOf({ sources: without({ type }) })).toEqual(problem({ type }))
     }
-    expect(stateOf({ sources: without({ type: "all_out" }) })).toEqual({
-      type: "used_up",
-    })
+    expect(stateOf({ sources: without({ type: "all_out" }) })).toEqual(
+      problem({ type: "used_up" })
+    )
     expect(
       stateOf({
         sources: without({
@@ -101,14 +115,14 @@ describe("agentRowState", () => {
           earliest: "2026-12-26T18:00:00Z",
         }),
       })
-    ).toEqual({ type: "used_up", until: "2026-12-26T18:00:00Z" })
+    ).toEqual(problem({ type: "used_up", until: "2026-12-26T18:00:00Z" }))
     expect(
       stateOf({
         sources: claude([WORK, HOME], {
           next: { type: "ask_user", candidates: [WORK.id, HOME.id] },
         }),
       })
-    ).toEqual({ type: "none_automatic" })
+    ).toEqual(problem({ type: "none_automatic" }))
   })
 
   // With nothing left anywhere the backend still picks one: the first back.
@@ -117,11 +131,11 @@ describe("agentRowState", () => {
     const now = Date.parse("2026-12-26T16:00:00Z")
     const left = (used: number, resets: string | null = null) =>
       stateOf({ usage: usage({ [WORK.id]: [fiveHours(used, resets)] }), now })
-    expect(left(100, at)).toEqual({ type: "used_up", until: at })
-    expect(left(100)).toEqual({ type: "used_up" })
-    expect(left(99, at)).toEqual({ type: "ready" })
+    expect(left(100, at)).toEqual(problem({ type: "used_up", until: at }))
+    expect(left(100)).toEqual(problem({ type: "used_up" }))
+    expect(left(99, at)).toEqual(WELL)
     // It was back before the next reading.
-    expect(left(100, "2026-12-26T15:00:00.000Z")).toEqual({ type: "ready" })
+    expect(left(100, "2026-12-26T15:00:00.000Z")).toEqual(WELL)
   })
 
   it("says that nothing it could run on has an address for it", () => {
@@ -129,68 +143,73 @@ describe("agentRowState", () => {
       source(id, { source_type: "provider", no_address: true })
     const zhipu = lost("claude_code@zhipu")
     const kimi = lost("claude_code@kimi")
-    expect(stateOf({ sources: claude([zhipu]) })).toEqual({
-      type: "no_address",
-    })
+    expect(stateOf({ sources: claude([zhipu]) })).toEqual(
+      problem({ type: "no_address" })
+    )
     const asked = (...sources: SourceSummary[]) =>
       stateOf({
         sources: claude(sources, {
           next: { type: "ask_user", candidates: sources.map(({ id }) => id) },
         }),
       })
-    expect(asked(zhipu, kimi)).toEqual({ type: "no_address" })
-    expect(asked(zhipu, WORK)).toEqual({ type: "none_automatic" })
+    expect(asked(zhipu, kimi)).toEqual(problem({ type: "no_address" }))
+    expect(asked(zhipu, WORK)).toEqual(problem({ type: "none_automatic" }))
   })
 
   it("goes by the connections where the agent's own settings are signed out", () => {
     const readiness = needsSignIn(CLAUDE)
-    expect(stateOf({ readiness })).toEqual({ type: "ready" })
-    expect(stateOf({ readiness, sources: null })).toEqual({
-      type: "sign_in_needed",
-    })
+    expect(stateOf({ readiness })).toEqual(WELL)
+    expect(stateOf({ readiness, sources: null })).toEqual(
+      problem({ type: "sign_in_needed" })
+    )
   })
 
   it("is being installed, whoever started that", () => {
     const install = { type: "installing", progress: 40 } as const
     expect(
       stateOf({ readiness: { ...notInstalled(CLAUDE), install } })
-    ).toEqual({ type: "installing", install })
-    expect(stateOf({ enabled: false, changing: "install_npx" })).toEqual({
-      type: "installing",
-      install: { type: "installing" },
-    })
-    expect(stateOf({ changing: "uninstall_npx" })).toEqual({ type: "removing" })
+    ).toEqual(program({ type: "installing", install }))
+    expect(stateOf({ enabled: false, changing: "install_npx" })).toEqual(
+      program({ type: "installing", install: { type: "installing" } })
+    )
+    expect(stateOf({ changing: "uninstall_npx" })).toEqual(
+      program({ type: "removing" })
+    )
   })
 
   it("tells of a failed install unless what was there still starts", () => {
     const install = { type: "failed", log: "no space" } as const
     expect(
       stateOf({ readiness: { ...notInstalled(CLAUDE), install } })
-    ).toEqual({ type: "broken", why: "install_failed" })
-    expect(stateOf({ readiness: { ...ready(CLAUDE), install } })).toEqual({
-      type: "ready",
-    })
+    ).toEqual(program({ type: "broken", why: "install_failed" }))
+    expect(stateOf({ readiness: { ...ready(CLAUDE), install } })).toEqual(WELL)
   })
 
   it("is being looked at until its snapshot came", () => {
-    expect(stateOf({ readiness: null, loaded: false, sources: null })).toEqual({
-      type: "checking",
-    })
+    const checking = program({ type: "checking" })
+    expect(stateOf({ readiness: null, loaded: false, sources: null })).toEqual(
+      checking
+    )
     expect(
       stateOf({
         readiness: { ...ready(CLAUDE), launch: { type: "checking" } },
         sources: null,
       })
-    ).toEqual({ type: "checking" })
-    expect(stateOf({ readiness: null, sources: null })).toEqual({
-      type: "ready",
-    })
+    ).toEqual(checking)
+    expect(stateOf({ readiness: null, sources: null })).toEqual(WELL)
   })
 })
 
-describe("the row's one button", () => {
-  const plain = { updatable: false, guided: false }
-  const cases: [AgentRowState, ReturnType<typeof rowAction>][] = [
+describe("the one thing to do", () => {
+  const actionFor = (
+    state: ProgramState | null,
+    {
+      newer = null,
+      ...agent
+    }: Partial<AcpAgentInfo> & { newer?: string | null } = {}
+  ) => programAction({ agent: agentInfo(agent), program: state, newer })
+
+  const cases: [ProgramState | null, AgentRowAction | null][] = [
     [{ type: "installing", install: { type: "installing" } }, null],
     [
       {
@@ -205,47 +224,38 @@ describe("the row's one button", () => {
     [{ type: "broken", why: "install_failed" }, "retry"],
     [{ type: "broken", why: "broken" }, "retry"],
     [{ type: "broken", why: "needs_runtime" }, "install"],
-    [{ type: "off" }, null],
-    [{ type: "not_set_up" }, "connect"],
-    [{ type: "all_off" }, null],
-    [{ type: "sign_in_needed" }, "sign_in"],
-    [{ type: "used_up" }, null],
-    [{ type: "none_automatic" }, null],
-    [{ type: "no_address" }, null],
-    [{ type: "ready" }, null],
     [{ type: "checking" }, null],
+    [null, null],
   ]
-  it.each(cases)("for %o is %s", (state, action) => {
-    expect(rowAction(state, plain)).toBe(action)
+  it.each(cases)("about the program for %o is %s", (state, action) => {
+    expect(actionFor(state)).toBe(action)
   })
 
-  it("offers a newer version once nothing else is wrong", () => {
-    const updatable = { ...plain, updatable: true }
-    for (const type of [
-      "ready",
-      "used_up",
-      "none_automatic",
-      "no_address",
-      "all_off",
-    ] as const) {
-      expect(rowAction({ type }, updatable)).toBe("update")
-    }
-    expect(rowAction({ type: "off" }, updatable)).toBeNull()
-    expect(rowAction({ type: "sign_in_needed" }, updatable)).toBe("sign_in")
+  it("is a newer version once nothing is wrong with the program", () => {
+    expect(actionFor(null, { newer: "2.0.0" })).toBe("update")
+    expect(actionFor({ type: "not_installed" }, { newer: "2.0.0" })).toBe(
+      "install"
+    )
   })
 
   it("explains the install of an agent Codeg doesn't install", () => {
     expect(
-      rowAction({ type: "not_installed" }, { ...plain, guided: true })
+      actionFor({ type: "not_installed" }, { distribution_type: "system" })
     ).toBe("install_guide")
   })
 
-  it("colours a problem of the program apart from one of its connections", () => {
-    expect(rowTone({ type: "ready" })).toBe("good")
-    expect(rowTone({ type: "sign_in_needed" })).toBe("warn")
-    expect(rowTone({ type: "broken", why: "broken" })).toBe("bad")
-    expect(rowTone({ type: "off" })).toBe("muted")
-    expect(rowTone({ type: "checking" })).toBe("busy")
+  it("about the connections is to add one or to sign in", () => {
+    expect(connectionAction({ type: "not_set_up" })).toBe("connect")
+    expect(connectionAction({ type: "sign_in_needed" })).toBe("sign_in")
+    for (const type of [
+      "all_off",
+      "used_up",
+      "none_automatic",
+      "no_address",
+    ] as const) {
+      expect(connectionAction({ type })).toBeNull()
+    }
+    expect(connectionAction(null)).toBeNull()
   })
 })
 
@@ -340,17 +350,31 @@ describe("rowConnection", () => {
   })
 })
 
-describe("the order", () => {
-  const row = (enabled: boolean, type: "ready" | "not_installed" | "off") => ({
-    enabled,
-    state: { type },
+describe("isInstalled", () => {
+  it("is so once a first install is over, and all through a later one", () => {
+    const installing = {
+      type: "installing",
+      install: { type: "installing" },
+    } as const
+    const failed = { type: "broken", why: "install_failed" } as const
+    for (const state of [installing, failed]) {
+      expect(isInstalled({ program: state, version: null })).toBe(false)
+      expect(isInstalled({ program: state, version: "1.0.0" })).toBe(true)
+    }
+    expect(
+      isInstalled({ program: { type: "not_installed" }, version: "1.0.0" })
+    ).toBe(false)
+    // Its version couldn't be read.
+    expect(isInstalled({ program: null, version: null })).toBe(true)
   })
+})
 
+describe("the order", () => {
   it("folds away what is off or not there", () => {
     const rows = [
-      row(true, "ready"),
-      row(false, "off"),
-      row(true, "not_installed"),
+      { enabled: true, program: null },
+      { enabled: false, program: null },
+      { enabled: true, program: { type: "not_installed" as const } },
     ]
     expect(groupRows(rows)).toEqual({
       used: [rows[0]],

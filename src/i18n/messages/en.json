@@ -817,11 +817,11 @@
     "title": "Agents",
     "setUpAgents": "Set up agents",
     "sections": {
+      "version": "Version",
       "defaults": "Defaults",
       "instructions": "Instructions",
-      "tools": "MCP & tools",
+      "tools": "Tools",
       "trust": "Trust",
-      "installation": "Installation",
       "advanced": "Advanced",
       "sources": "Connections"
     },
@@ -1397,7 +1397,7 @@
       "customInstallSubmit": "Install",
       "confirmUpgradeToLatest": "Upgrade {name} to unreviewed {version}?",
       "confirmUpgradeToLatestDescription": "This release hasn't been reviewed by codeg. It can break {name} in codeg, and occasionally a release is known broken. To go back, use Custom install to reinstall the recommended version {recommendedVersion}.",
-      "ownUpdateTitle": "Update {name}?",
+      "ownUpdateTitle": "Upgrade {name}?",
       "ownUpdateDescription": "This runs {name}'s own updater, which installs a newer version if there is one. Your terminal uses the same copy, so it changes there too."
     },
     "errors": {
@@ -1429,25 +1429,22 @@
       "systemAgentAlreadyLatest": "{name} is already up to date ({version})"
     },
     "version": {
-      "statusLabel": "Version Status",
-      "notInstalled": "Not installed",
-      "recommendedLocal": "Recommended: {recommendedVersion} · Local: {localVersion}",
-      "localOnly": "Local: {localVersion}",
-      "localUndetected": "Local: version not detected",
-      "localInstalled": "{versionText}. Installed.",
-      "systemInstalled": "{versionText}. Managed by its own installer; Codeg launches it as-is.",
-      "systemInstalledUpdatable": "{versionText}. Official install; Upgrade runs its own updater.",
-      "ownInstall": "{versionText}. Your own install at {path}; Codeg starts it as it is.",
+      "current": "Version {version}",
+      "undetected": "Version not detected",
+      "recommended": "Recommended: {version}",
+      "localInstalled": "Installed.",
+      "systemInstalled": "Managed by its own installer; Codeg launches it as-is.",
+      "systemInstalledUpdatable": "Official install; Upgrade runs its own updater.",
       "systemMissing": "Not found on this machine. Install it with the official installer, then refresh.",
-      "platformUnsupported": "{versionText}. Current platform does not support this agent.",
-      "uvxNotReady": "{versionText}. uv isn’t installed yet; install it from the uv check.",
-      "clickInstall": "{versionText}. Install it to use the agent.",
-      "localUnrecognized": "{versionText}. Local version not comparable; upgrade to reinstall.",
-      "upgradeAvailable": "{versionText}. Upgrade available.",
-      "openCodeV1Unsupported": "{versionText}. OpenCode 1.x is unsupported; upgrade to OpenCode 2 to open sessions.",
-      "recommendedUnavailable": "{versionText}. No recommended version is available.",
-      "latest": "{versionText}. Already latest.",
-      "unreviewedAvailable": "{versionText}. A newer, unreviewed release is available."
+      "platformUnsupported": "Current platform does not support this agent.",
+      "uvxNotReady": "uv isn’t installed yet; install it from the uv check.",
+      "clickInstall": "Install it to use the agent.",
+      "localUnrecognized": "Local version not comparable; upgrade to reinstall.",
+      "upgradeAvailable": "Upgrade available.",
+      "openCodeV1Unsupported": "OpenCode 1.x is unsupported; upgrade to OpenCode 2 to open sessions.",
+      "recommendedUnavailable": "No recommended version is available.",
+      "latest": "Already latest.",
+      "unreviewedAvailable": "A newer, unreviewed release is available."
     },
     "adapter": {
       "label": "Adapter",
@@ -1583,26 +1580,27 @@
     "list": {
       "columns": {
         "agent": "Agent",
-        "state": "Status",
+        "version": "Version",
         "connection": "Connection"
       },
       "used": "Agents in use",
       "unused": "Not in use ({count})",
       "unusedLabel": "Agents not in use",
       "custom": "Custom",
-      "running": "{count, plural, one {# conversation running} other {# conversations running}}",
-      "newer": "{version} available",
+      "upgradeTo": "Upgrade to {version}",
       "left": "{percent}% left",
       "metered": "Pay as you go",
       "others": "{count, plural, one {# more connection} other {# more connections}}",
       "more": "More for {name}",
       "enable": "Turn on {name}",
+      "enabled": "Enabled",
+      "enabledHint": "When off, it isn't offered for new conversations.",
       "actionAria": "{action}: {name}",
       "action": {
         "install": "Install",
         "install_guide": "Install guide",
         "cancel_install": "Cancel install",
-        "update": "Update",
+        "update": "Upgrade",
         "connect": "Connect",
         "sign_in": "Sign in",
         "retry": "Retry"
@@ -1614,18 +1612,15 @@
         "install_failed": "Install failed",
         "needs_runtime": "Needs Node.js",
         "broken": "Can't start",
-        "off": "Off",
         "not_set_up": "Not connected",
         "all_off": "All connections off",
         "sign_in_needed": "Needs sign-in",
         "used_up": "Used up",
         "used_up_until": "Used up, resets {time}",
         "none_automatic": "None used automatically",
-        "ready": "Ready",
         "checking": "Checking…"
       },
       "settingsOf": "{name} settings",
-      "program": "Program",
       "installLog": "Installation log",
       "hint": "Drag to reorder; new conversations list them in this order too.",
       "recheckAll": "Re-detect all"
@@ -1633,10 +1628,8 @@
     "menu": {
       "settings": "Open settings",
       "recheck": "Re-detect",
-      "update": "Update to {version}",
-      "checkUpdate": "Check for updates",
       "toFront": "Move to the top",
-      "ownUpdate": "Update with its own installer"
+      "ownUpdate": "Upgrade with its own installer"
     },
     "leave": {
       "title": "Unsaved text",
@@ -15115,8 +15108,8 @@
       "unknown": "Sign-in status unknown"
     },
     "source": {
-      "mine": "Mine",
-      "codeg": "Codeg's"
+      "mine": "Your own install",
+      "codeg": "Installed by Codeg"
     },
     "fix": {
       "enable": "Turn on",

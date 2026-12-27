@@ -817,11 +817,11 @@
     "title": "الوكلاء",
     "setUpAgents": "إعداد الوكلاء",
     "sections": {
+      "version": "الإصدار",
       "defaults": "القيم الافتراضية",
       "instructions": "التعليمات",
-      "tools": "MCP والأدوات",
+      "tools": "الأدوات",
       "trust": "الثقة",
-      "installation": "التثبيت",
       "advanced": "متقدم",
       "sources": "الاتصالات"
     },
@@ -1397,7 +1397,7 @@
       "customInstallSubmit": "تثبيت",
       "confirmUpgradeToLatest": "ترقية {name} إلى الإصدار غير المُراجَع {version}؟",
       "confirmUpgradeToLatestDescription": "لم يراجع codeg هذا الإصدار، وقد يعطّل {name} في codeg، بل قد يكون الإصدار معروفًا بأنه معطوب أحيانًا. للرجوع، استخدم التثبيت المخصص لإعادة تثبيت الإصدار الموصى به {recommendedVersion}.",
-      "ownUpdateTitle": "هل تريد تحديث {name}؟",
+      "ownUpdateTitle": "هل تريد ترقية {name}؟",
       "ownUpdateDescription": "سيُشغَّل برنامج التحديث الخاص بـ {name}، وسيثبّت إصدارًا أحدث إن وُجد. الطرفية تستخدم النسخة نفسها، لذا ستتغير هناك أيضًا."
     },
     "errors": {
@@ -1429,25 +1429,22 @@
       "systemAgentAlreadyLatest": "{name} محدَّث بالفعل ({version})"
     },
     "version": {
-      "statusLabel": "حالة الإصدار",
-      "notInstalled": "غير مثبت",
-      "recommendedLocal": "الموصى به: {recommendedVersion} · المحلي: {localVersion}",
-      "localOnly": "المحلي: {localVersion}",
-      "localUndetected": "المحلي: لم يتم اكتشاف الإصدار",
-      "localInstalled": "{versionText}. مثبت.",
-      "systemInstalled": "{versionText}. يديره مثبّته الرسمي، ويشغّله Codeg كما هو.",
-      "systemInstalledUpdatable": "{versionText}. تثبيت رسمي؛ يشغّل «ترقية» أداة التحديث الخاصة به.",
-      "ownInstall": "{versionText}. هذه نسختك التي ثبّتّها بنفسك في {path}، ويشغّلها Codeg كما هي.",
+      "current": "الإصدار {version}",
+      "undetected": "لم يتم اكتشاف الإصدار",
+      "recommended": "الموصى به: {version}",
+      "localInstalled": "مثبت.",
+      "systemInstalled": "يديره مثبّته الرسمي، ويشغّله Codeg كما هو.",
+      "systemInstalledUpdatable": "تثبيت رسمي؛ يشغّل «ترقية» أداة التحديث الخاصة به.",
       "systemMissing": "غير موجود على هذا الجهاز. ثبّته باستخدام المثبّت الرسمي ثم حدّث الصفحة.",
-      "platformUnsupported": "{versionText}. المنصة الحالية لا تدعم هذا الوكيل.",
-      "uvxNotReady": "{versionText}. لم يُثبَّت uv بعد؛ ثبّته من فحص uv.",
-      "clickInstall": "{versionText}. ثبّته لاستخدام الوكيل.",
-      "localUnrecognized": "{versionText}. الإصدار المحلي غير قابل للمقارنة؛ جرّب الترقية لإعادة التثبيت.",
-      "upgradeAvailable": "{versionText}. تتوفر ترقية.",
-      "openCodeV1Unsupported": "{versionText}. لم يعد OpenCode 1.x مدعومًا؛ قم بالترقية إلى OpenCode 2 لفتح الجلسات.",
-      "recommendedUnavailable": "{versionText}. لا يتوفر إصدار موصى به.",
-      "latest": "{versionText}. أنت على أحدث إصدار.",
-      "unreviewedAvailable": "{versionText}. يتوفر إصدار أحدث غير مُراجَع."
+      "platformUnsupported": "المنصة الحالية لا تدعم هذا الوكيل.",
+      "uvxNotReady": "لم يُثبَّت uv بعد؛ ثبّته من فحص uv.",
+      "clickInstall": "ثبّته لاستخدام الوكيل.",
+      "localUnrecognized": "الإصدار المحلي غير قابل للمقارنة؛ جرّب الترقية لإعادة التثبيت.",
+      "upgradeAvailable": "تتوفر ترقية.",
+      "openCodeV1Unsupported": "لم يعد OpenCode 1.x مدعومًا؛ قم بالترقية إلى OpenCode 2 لفتح الجلسات.",
+      "recommendedUnavailable": "لا يتوفر إصدار موصى به.",
+      "latest": "أنت على أحدث إصدار.",
+      "unreviewedAvailable": "يتوفر إصدار أحدث غير مُراجَع."
     },
     "adapter": {
       "label": "المحوّل",
@@ -1583,26 +1580,27 @@
     "list": {
       "columns": {
         "agent": "الوكيل",
-        "state": "الحالة",
+        "version": "الإصدار",
         "connection": "الاتصال"
       },
       "used": "الوكلاء المستخدمون",
       "unused": "غير مستخدمة ({count})",
       "unusedLabel": "الوكلاء غير المستخدمين",
       "custom": "مخصص",
-      "running": "{count, plural, one {محادثة واحدة قيد التشغيل} two {محادثتان قيد التشغيل} few {# محادثات قيد التشغيل} many {# محادثة قيد التشغيل} other {# محادثة قيد التشغيل}}",
-      "newer": "إصدار جديد {version}",
+      "upgradeTo": "الترقية إلى {version}",
       "left": "متبقٍ {percent}%",
       "metered": "الدفع حسب الاستخدام",
       "others": "{count, plural, one {اتصال آخر} two {اتصالان آخران} few {# اتصالات أخرى} many {# اتصالًا آخر} other {# اتصال آخر}}",
       "more": "المزيد لـ {name}",
       "enable": "تشغيل {name}",
+      "enabled": "مفعّل",
+      "enabledHint": "عند إيقافه لا يُعرض في المحادثات الجديدة.",
       "actionAria": "{action}: {name}",
       "action": {
         "install": "تثبيت",
         "install_guide": "دليل التثبيت",
         "cancel_install": "إلغاء التثبيت",
-        "update": "تحديث",
+        "update": "ترقية",
         "connect": "اتصال",
         "sign_in": "تسجيل الدخول",
         "retry": "إعادة المحاولة"
@@ -1614,18 +1612,15 @@
         "install_failed": "فشل التثبيت",
         "needs_runtime": "يحتاج إلى Node.js",
         "broken": "يتعذّر التشغيل",
-        "off": "متوقف",
         "not_set_up": "غير متصل",
         "all_off": "كل الاتصالات متوقفة",
         "sign_in_needed": "يلزم تسجيل الدخول",
         "used_up": "نفدت الحصة",
         "used_up_until": "نفدت الحصة، تُعاد في {time}",
         "none_automatic": "لا اتصال يُستخدم تلقائيًا",
-        "ready": "جاهز",
         "checking": "جارٍ التحقق…"
       },
       "settingsOf": "إعدادات {name}",
-      "program": "البرنامج",
       "installLog": "سجل التثبيت",
       "hint": "اسحب لإعادة الترتيب؛ وتظهر بالترتيب نفسه في المحادثات الجديدة.",
       "recheckAll": "إعادة اكتشاف الكل"
@@ -1633,10 +1628,8 @@
     "menu": {
       "settings": "فتح الإعدادات",
       "recheck": "إعادة الاكتشاف",
-      "update": "التحديث إلى {version}",
-      "checkUpdate": "التحقق من التحديثات",
       "toFront": "نقل إلى البداية",
-      "ownUpdate": "التحديث ببرنامج التثبيت الخاص به"
+      "ownUpdate": "الترقية ببرنامج التثبيت الخاص به"
     },
     "leave": {
       "title": "نص غير محفوظ",
