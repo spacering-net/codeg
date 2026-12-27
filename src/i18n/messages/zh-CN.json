@@ -1412,6 +1412,8 @@
     "toasts": {
       "agentActionCompleted": "{name}{action}完成",
       "agentActionFailed": "{name}{action}失败",
+      "upgradedAll": "已升级 {count} 个智能体",
+      "ownCopiesLeft": "{names} 是你自己安装的，点列表里的「升级到 …」可以查看更新命令。",
       "localVersion": "本地版本：{version}",
       "installCompletedVersionLater": "安装完成，版本将在下一次检测时更新",
       "uninstallCompleted": "{name}卸载完成",
@@ -1588,6 +1590,10 @@
       "unusedLabel": "没在用的智能体",
       "custom": "自定义",
       "upgradeTo": "升级到 {version}",
+      "upgradeAll": "全部升级",
+      "upgradingAll": "正在升级",
+      "upgradeAllOf": "升级 {count} 个智能体",
+      "upgradingAllOf": "还有 {count} 个智能体要升级",
       "left": "剩 {percent}%",
       "metered": "按量付费",
       "others": "还有 {count} 个接入方式",
@@ -1607,6 +1613,9 @@
       },
       "state": {
         "removing": "正在卸载…",
+        "upgrading": "正在升级…",
+        "upgrading_to": "正在升级到 {version}…",
+        "queued": "等待升级",
         "not_installed": "未安装",
         "too_old": "版本过旧",
         "install_failed": "安装失败",
@@ -1652,9 +1661,9 @@
       "notANumberOrShare": "请填整数，或 1% 到 99% 的比例。"
     },
     "ownModels": {
-      "title": "自己设置的模型",
-      "one": "自己设置的模型",
-      "description": "用「自己的设置」运行时使用。其他接入方式各有各的模型。",
+      "title": "「跟随终端」的模型",
+      "one": "「跟随终端」的模型",
+      "description": "用「跟随终端」运行时使用。其他接入方式各有各的模型。",
       "none": "由 {name} 决定"
     },
     "configFile": "配置文件",
@@ -15108,8 +15117,7 @@
       "unknown": "登录状态未知"
     },
     "source": {
-      "mine": "你自己安装的",
-      "codeg": "由 Codeg 安装"
+      "mine": "你自己安装的"
     },
     "fix": {
       "enable": "启用",
@@ -15655,7 +15663,7 @@
   },
   "Sources": {
     "label": {
-      "own": "自己的设置",
+      "own": "跟随终端",
       "key": "API 密钥 …{hint}",
       "login": "{agent} 账号",
       "anyKey": "API 密钥"
@@ -15892,7 +15900,7 @@
       "cancel": "取消",
       "confirm": "移除",
       "done": "已移除「{name}」",
-      "ownToo": "终端里用的是同一个，所以 {agent} 自己的设置也会一起从列表移除。",
+      "ownToo": "终端里用的是同一个，所以「跟随终端」也会一起从列表移除。",
       "retry": "重试"
     },
     "detail": {
@@ -15924,9 +15932,9 @@
       "fallbackModel": "没有同一模型时用",
       "fallbackModelHint": "会话自动换到这一条时用。",
       "noFallback": "不换到这里",
-      "ownModelsHint": "{agent} 用自己的设置时使用哪些模型",
+      "ownModelsHint": "用「跟随终端」时，{agent} 使用哪些模型",
       "otherWays": "其他方式",
-      "otherWaysHint": "写在 {agent} 自己的设置里",
+      "otherWaysHint": "写进 {agent} 的配置文件",
       "advanced": "高级",
       "folder": "文件夹",
       "id": "ID",

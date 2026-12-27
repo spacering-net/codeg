@@ -577,8 +577,8 @@ describe("TaskEditorDialog source", () => {
     const user = userEvent.setup()
     const onSubmit = renderEditor()
     await shownSource("Automatic")
-    await pickSource(user, "Its own settings")
-    await shownSource("Its own settings")
+    await pickSource(user, "Same as terminal")
+    await shownSource("Same as terminal")
 
     const config = await saveBrief(user, onSubmit)
     expect(config.agent_type).toBe("claude_code@own")

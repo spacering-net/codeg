@@ -32,7 +32,7 @@ function row(
     version: "1.0.0",
     newer: null,
     busy: false,
-    waiting: false,
+    queued: false,
     ...more,
   }
 }
@@ -184,6 +184,28 @@ describe("a row", () => {
       screen.getByRole("button", { name: "Cancel install: codex" })
     )
     expect(calls.onAct).toHaveBeenCalledWith(installing, "cancel_install")
+  })
+
+  it("keeps the version while it becomes another one", () => {
+    const install = { type: "installing", upgrading: true } as const
+    show({
+      rows: [
+        row("codex", {
+          program: { type: "installing", install },
+          newer: "2.0.0",
+        }),
+        row("gemini", { newer: "3.0.0", queued: true }),
+        row("grok", { newer: "4.0.0" }),
+      ],
+    })
+    expect(rowOf("codex").getByText("1.0.0")).toBeInTheDocument()
+    expect(rowOf("codex").getByText("Upgrading to 2.0.0…")).toBeInTheDocument()
+    expect(rowOf("gemini").getByText("Waiting to upgrade")).toBeInTheDocument()
+    expect(rowOf("gemini").queryByText(/3\.0\.0/)).toBeNull()
+    // It can join them.
+    expect(
+      screen.getByRole("button", { name: "Upgrade to 4.0.0: grok" })
+    ).toBeEnabled()
   })
 
   it("marks an agent the user added", () => {

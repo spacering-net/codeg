@@ -30,6 +30,7 @@ import { openUrl } from "@/lib/platform"
 import { sourceLabelOf } from "@/lib/source-label"
 import { customAgentId, type AcpAgentInfo, type AgentType } from "@/lib/types"
 
+import type { UpgradeAll } from "../agent-settings-parts"
 import { hasSignIn } from "../sources/source-view"
 import {
   AgentScope,
@@ -39,7 +40,11 @@ import {
 } from "./agent-dialogs"
 import type { AgentMenuItem } from "./agent-menu"
 import {
+  canUpgrade,
+  hasNewer,
   isInUse,
+  isPackage,
+  isUpgrading,
   programAction,
   type AgentRow,
   type AgentRowAction,
@@ -55,6 +60,7 @@ import {
   upgradeKind,
   type AgentInstaller,
 } from "./use-installer"
+import { useUpgrades } from "./use-upgrades"
 
 /** Something asked before it is done. */
 type Asked =
@@ -77,6 +83,7 @@ export interface AgentActions {
   recheck: (agentType: AgentType) => void
   diagnose: (agentType: AgentType) => void
   addCustomAgent: () => void
+  upgradeAll: UpgradeAll | null
   /** What an agent's menu holds. */
   menuOf: (row: AgentRow) => AgentMenuItem[]
   dialogs: ReactNode
@@ -89,6 +96,8 @@ export interface AgentActionsInput {
   readiness: AgentReadinessState
   checks: AgentChecks
   installer: AgentInstaller
+  /** An agent's package is being changed, or waits for that. */
+  blocked: boolean
   /** Opens an agent's settings, at a part of them. */
   open: (agentType: AgentType, tab?: AgentTab) => void
   /** An agent was deleted. */
@@ -106,6 +115,7 @@ export function useAgentActions({
   readiness,
   checks,
   installer,
+  blocked,
   open,
   onDeleted,
   onJoining,
@@ -129,6 +139,12 @@ export function useAgentActions({
     void readiness.refresh(agentType)
     checkAgain(agentType)
   }
+
+  const upgrade = useUpgrades({
+    agents,
+    snapshots: readiness.snapshots,
+    onEnded: checkAgain,
+  })
 
   const fixDialogs = useAgentFixDialogs({
     onSnapshot: (snapshot) => {
@@ -226,13 +242,31 @@ export function useAgentActions({
         ? setAsked({ type: "own_update", agent })
         : guide(agent)
     }
-    if (agent.distribution_type !== "native") {
-      return void installer.run(agent, upgradeKind(agent))
-    }
+    if (isPackage(agent)) return upgrade([agent])
     if (found?.fix === "use_managed") return fix(agent, "use_managed")
     if (ownCliCopy(found)) return diagnosing.show(agent.agent_type)
     void installer.run(agent, upgradeKind(agent))
   }
+
+  const upgradable = rows.filter(canUpgrade)
+  const upgrading = rows.filter(isUpgrading)
+  const upgradeAll: UpgradeAll | null =
+    upgradable.length > 0
+      ? {
+          count: upgradable.length,
+          start: () =>
+            upgrade(
+              upgradable.map(({ agent }) => agent),
+              // They keep their link: it leads to the command that updates
+              // them.
+              rows
+                .filter((row) => hasNewer(row) && !isPackage(row.agent))
+                .map(({ agent }) => agent.name)
+            ),
+        }
+      : upgrading.length > 0
+        ? { count: upgrading.length, start: null }
+        : null
 
   const act = (row: AgentRow, action: AgentRowAction) => {
     const { agent, program } = row
@@ -279,6 +313,10 @@ export function useAgentActions({
         return setAsked({ type: "own_update", agent })
       case "manage_opencode_plugins":
         return plugins.show(true)
+      case "upgrade_npx":
+      case "upgrade_binary":
+        if (isPackage(agent)) return upgrade([agent])
+        return void installer.run(agent, wanted.kind)
       case "retry_connection":
       case "open_agents_settings":
         return void checks.run(agent.agent_type)
@@ -300,8 +338,7 @@ export function useAgentActions({
     const { agent_type: agentType } = agent
     const there = program?.type !== "not_installed"
     const customId = customAgentId(agentType)
-    const changing =
-      installer.running !== null || program?.type === "installing"
+    const changing = blocked || program?.type === "installing"
     const items: AgentMenuItem[] = [
       {
         id: "settings",
@@ -367,6 +404,7 @@ export function useAgentActions({
           icon: Trash2,
           destructive: true,
           apart: true,
+          disabled: changing,
           onSelect: () => setAsked({ type: "delete", agent }),
         }
       )
@@ -475,6 +513,7 @@ export function useAgentActions({
     recheck,
     diagnose: diagnosing.show,
     addCustomAgent: () => custom.show({}),
+    upgradeAll,
     menuOf,
     dialogs,
   }

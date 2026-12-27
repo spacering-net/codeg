@@ -342,6 +342,16 @@ pub(super) async fn run_npm_streaming(
     Ok((status.success(), collected_stderr))
 }
 
+/// Held while an agent's global npm package is installed, replaced or
+/// removed. They share one folder, and two npm commands at once leave each
+/// other's packages half done there.
+static NPM_GLOBAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Waits until no other agent's package is being changed.
+pub(super) async fn npm_global() -> tokio::sync::MutexGuard<'static, ()> {
+    NPM_GLOBAL.lock().await
+}
+
 /// Install an npm package globally, streaming progress, with the proxy
 /// diagnostic attached to every failure.
 ///

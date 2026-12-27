@@ -1412,6 +1412,8 @@
     "toasts": {
       "agentActionCompleted": "{name} {action} completed",
       "agentActionFailed": "{name} {action} failed",
+      "upgradedAll": "{count, plural, one {# agent upgraded} other {# agents upgraded}}",
+      "ownCopiesLeft": "You installed {names} yourself. The upgrade link in the list shows the update command.",
       "localVersion": "Local version: {version}",
       "installCompletedVersionLater": "Install completed, version will update on next check",
       "uninstallCompleted": "{name} uninstall completed",
@@ -1588,6 +1590,10 @@
       "unusedLabel": "Agents not in use",
       "custom": "Custom",
       "upgradeTo": "Upgrade to {version}",
+      "upgradeAll": "Upgrade all",
+      "upgradingAll": "Upgrading",
+      "upgradeAllOf": "{count, plural, one {Upgrade # agent} other {Upgrade # agents}}",
+      "upgradingAllOf": "{count, plural, one {# agent left to upgrade} other {# agents left to upgrade}}",
       "left": "{percent}% left",
       "metered": "Pay as you go",
       "others": "{count, plural, one {# more connection} other {# more connections}}",
@@ -1607,6 +1613,9 @@
       },
       "state": {
         "removing": "Uninstalling…",
+        "upgrading": "Upgrading…",
+        "upgrading_to": "Upgrading to {version}…",
+        "queued": "Waiting to upgrade",
         "not_installed": "Not installed",
         "too_old": "Version too old",
         "install_failed": "Install failed",
@@ -1652,9 +1661,9 @@
       "notANumberOrShare": "Enter a whole number, or a share from 1% to 99%."
     },
     "ownModels": {
-      "title": "Models of its own settings",
-      "one": "Model of its own settings",
-      "description": "Used while it runs on its own settings. Other connections have their own models.",
+      "title": "Models for “Same as terminal”",
+      "one": "Model for “Same as terminal”",
+      "description": "Used while it runs on “Same as terminal”. Other connections have their own models.",
       "none": "{name} decides"
     },
     "configFile": "Settings file",
@@ -15108,8 +15117,7 @@
       "unknown": "Sign-in status unknown"
     },
     "source": {
-      "mine": "Your own install",
-      "codeg": "Installed by Codeg"
+      "mine": "Your own install"
     },
     "fix": {
       "enable": "Turn on",
@@ -15655,7 +15663,7 @@
   },
   "Sources": {
     "label": {
-      "own": "Its own settings",
+      "own": "Same as terminal",
       "key": "API key …{hint}",
       "login": "{agent} account",
       "anyKey": "API key"
@@ -15892,7 +15900,7 @@
       "cancel": "Cancel",
       "confirm": "Remove",
       "done": "“{name}” was removed",
-      "ownToo": "The terminal uses the same one, so {agent}'s own settings leave the list with it.",
+      "ownToo": "The terminal uses the same one, so “Same as terminal” leaves the list with it.",
       "retry": "Try again"
     },
     "detail": {
@@ -15924,9 +15932,9 @@
       "fallbackModel": "Without the same model, go on with",
       "fallbackModelHint": "For a conversation that is switched to this one by itself.",
       "noFallback": "Don't switch to this one",
-      "ownModelsHint": "Which models {agent} uses with its own settings",
+      "ownModelsHint": "Which models {agent} uses on “Same as terminal”",
       "otherWays": "Other ways",
-      "otherWaysHint": "Set up in {agent}'s own settings",
+      "otherWaysHint": "Written to {agent}'s configuration files",
       "advanced": "Advanced",
       "folder": "Folder",
       "id": "ID",

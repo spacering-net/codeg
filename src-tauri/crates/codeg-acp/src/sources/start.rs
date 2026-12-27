@@ -232,7 +232,7 @@ fn named(source: SourceSummary, account: Option<String>) -> String {
         return name;
     }
     match (source.source_type, source.key_hint) {
-        (SourceType::Own, _) => "its own settings".to_owned(),
+        (SourceType::Own, _) => "Same as terminal".to_owned(),
         (_, Some(hint)) => format!("API key …{hint}"),
         (_, None) => format!("{} account", source.id.kind()),
     }

@@ -10,7 +10,7 @@ import {
 } from "react"
 import { useSearchParams } from "next/navigation"
 import { useTranslations } from "next-intl"
-import { Loader2, Plus, RefreshCw, Sparkles } from "lucide-react"
+import { CircleArrowUp, Loader2, Plus, RefreshCw, Sparkles } from "lucide-react"
 import { toast } from "sonner"
 
 import { SettingsError } from "@/components/shared/settings-section"
@@ -28,6 +28,7 @@ import { renderAgentSettingsLayout } from "../agent-settings-layout"
 import {
   AgentSettingsLayout,
   type AgentSettingsParts,
+  type UpgradeAll,
 } from "../agent-settings-parts"
 import { AgentDetail } from "./agent-detail"
 import { AgentScope } from "./agent-dialogs"
@@ -36,6 +37,7 @@ import {
   agentState,
   groupRows,
   installedVersion,
+  isChanging,
   newerVersion,
   rowConnection,
   type AgentRow,
@@ -131,6 +133,9 @@ export function AcpAgentSettings({
     ),
   })
   const { running } = installer
+  const blocked =
+    running !== null ||
+    agents.agents.some((agent) => isChanging(agent, snapshots))
 
   const rows = useMemo(
     () =>
@@ -160,7 +165,7 @@ export function AcpAgentSettings({
           busy: Boolean(
             readiness.busy[agentType] || readiness.refreshing[agentType]
           ),
-          waiting: running !== null && changing === null,
+          queued: found?.install.type === "queued",
         }
       }),
     [
@@ -235,6 +240,7 @@ export function AcpAgentSettings({
     readiness,
     checks,
     installer,
+    blocked,
     open,
     onDeleted: (agentType) => {
       discardTexts(agentType)
@@ -353,6 +359,7 @@ export function AcpAgentSettings({
             fixing={Boolean(readiness.busy[shown.agent.agent_type])}
             fixError={readiness.errors[shown.agent.agent_type] ?? null}
             changing={running}
+            blocked={blocked}
             log={
               installer.log?.agentType === shown.agent.agent_type
                 ? installer.log.lines
@@ -385,12 +392,14 @@ export function AcpAgentSettings({
         toolbar: (
           <Toolbar
             rechecking={rechecking}
+            upgradeAll={actions.upgradeAll}
             onRecheckAll={recheckAll}
             onAddCustomAgent={actions.addCustomAgent}
           />
         ),
         recheckAll,
         rechecking,
+        upgradeAll: actions.upgradeAll,
         addCustomAgent: actions.addCustomAgent,
         list:
           rows.length > 0 ? (
@@ -451,10 +460,12 @@ export function AcpAgentSettings({
  *  is no room for their names. */
 function Toolbar({
   rechecking,
+  upgradeAll,
   onRecheckAll,
   onAddCustomAgent,
 }: {
   rechecking: boolean
+  upgradeAll: UpgradeAll | null
   onRecheckAll: () => void
   onAddCustomAgent: () => void
 }) {
@@ -486,6 +497,29 @@ function Toolbar({
             <RefreshCw aria-hidden />
           )}
         </Button>
+        {upgradeAll ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            title={t(
+              upgradeAll.start ? "list.upgradeAllOf" : "list.upgradingAllOf",
+              { count: upgradeAll.count }
+            )}
+            disabled={!upgradeAll.start}
+            onClick={upgradeAll.start ?? undefined}
+          >
+            {upgradeAll.start ? (
+              <CircleArrowUp aria-hidden />
+            ) : (
+              <Loader2 className="animate-spin" aria-hidden />
+            )}
+            {label(
+              t(upgradeAll.start ? "list.upgradeAll" : "list.upgradingAll")
+            )}
+            <span className="tabular-nums">{upgradeAll.count}</span>
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="outline"

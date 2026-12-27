@@ -175,6 +175,9 @@ pub trait AcpRuntime: Send + Sync {
     /// carries the readable reason.
     async fn install(&self, kind: AgentType) -> Result<(), String>;
 
+    /// The same in place of the version that is there.
+    async fn upgrade(&self, kind: AgentType) -> Result<(), String>;
+
     /// Install `uv` into Codeg's cache (the preflight's runtime fix).
     async fn install_uv(&self) -> Result<(), String>;
 

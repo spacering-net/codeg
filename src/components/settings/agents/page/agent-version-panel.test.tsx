@@ -39,7 +39,7 @@ function rowOf(
     version: "1.0.0",
     newer: null,
     busy: false,
-    waiting: false,
+    queued: false,
     ...more,
   }
 }
@@ -67,6 +67,7 @@ function panel(props: Partial<AgentVersionPanelProps>) {
         fixing={false}
         fixError={null}
         changing={null}
+        blocked={false}
         log={[]}
         {...calls}
         {...props}
@@ -121,12 +122,14 @@ describe("the version of an agent", () => {
     expect(screen.getAllByText(/1\.0\.0/)).toHaveLength(1)
     expect(screen.getByText("Version 1.0.0")).toBeInTheDocument()
     expect(screen.getByText("Already latest.")).toBeInTheDocument()
+    // Away from the others, and in the colour of what it does.
     expect(buttons()).toEqual([
       "Re-detect",
       "Diagnose",
-      "Uninstall",
       "Custom install",
+      "Uninstall",
     ])
+    expect(button("Uninstall")).toHaveAttribute("data-variant", "destructive")
     press("Uninstall")
     expect(calls.onCheckFix).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "uninstall_npx" })
@@ -157,8 +160,69 @@ describe("the version of an agent", () => {
     // Which one is recommended, and that it is newer, is on the button.
     expect(screen.queryByText(/Recommended|Upgrade available/)).toBeNull()
     expect(screen.queryByRole("button", { name: "Upgrade" })).toBeNull()
+    expect(button("Upgrade to 1.0.0")).toHaveAttribute(
+      "data-variant",
+      "default"
+    )
     press("Upgrade to 1.0.0")
     expect(calls.onAct).toHaveBeenCalledWith("update")
+  })
+
+  it("stays while it becomes another one", () => {
+    show({
+      row: rowOf(GEMINI, {
+        program: {
+          type: "installing",
+          install: { type: "installing", upgrading: true },
+        },
+        newer: "1.0.1",
+      }),
+      blocked: true,
+    })
+    expect(screen.getByText("Version 1.0.0")).toBeInTheDocument()
+    expect(screen.getByText("Upgrading to 1.0.1…")).toBeInTheDocument()
+    expect(buttons()).toEqual([
+      "Re-detect",
+      "Diagnose",
+      "Custom install",
+      "Uninstall",
+    ])
+    expect(button("Uninstall")).toBeDisabled()
+    expect(button("Custom install")).toBeDisabled()
+  })
+
+  it("waits for its turn", () => {
+    show({
+      row: rowOf(GEMINI, { newer: "1.0.1", queued: true }),
+      blocked: true,
+    })
+    expect(screen.getByText("Version 1.0.0")).toBeInTheDocument()
+    expect(screen.getByText("Waiting to upgrade")).toBeInTheDocument()
+    expect(button("Upgrade to 1.0.1")).toBeDisabled()
+    expect(button("Uninstall")).toBeDisabled()
+  })
+
+  it("says why it isn't the newer one", () => {
+    const readiness = {
+      ...ready("gemini"),
+      install: { type: "failed", log: "fetching\nno space left" },
+    } as const
+    const { rerender } = show({
+      row: rowOf(GEMINI, { newer: "1.0.1", readiness }),
+    })
+    expect(screen.getByText("Version 1.0.0")).toBeInTheDocument()
+    expect(screen.getByText("no space left")).toBeInTheDocument()
+    expect(button("Copy log")).toBeInTheDocument()
+    expect(button("Upgrade to 1.0.1")).toBeEnabled()
+
+    // It was brought there some other way.
+    rerender(panel({ row: rowOf(GEMINI, { readiness }) }))
+    expect(screen.queryByText("no space left")).toBeNull()
+  })
+
+  it("says whose copy it is only of the user's own", () => {
+    show({ row: rowOf(PI, { readiness: ready("pi") }) })
+    expect(screen.queryByText(/Codeg/)).toBeNull()
   })
 
   it("leaves the user's own copy to them, and offers another one", () => {
@@ -259,11 +323,11 @@ describe("the version of an agent", () => {
         },
       }),
       changing: { agentType: "pi", kind: "install_npx" },
+      blocked: true,
       log: ["fetching"],
     })
     expect(screen.getByText("Installing… 40%")).toBeInTheDocument()
     expect(screen.getByRole("progressbar")).toBeInTheDocument()
-    expect(buttons()).toEqual(["Re-detect", "Diagnose", "Cancel install"])
     press("Cancel install")
     expect(calls.onAct).toHaveBeenCalledWith("cancel_install")
     expect(screen.getByRole("log")).toHaveTextContent("fetching")
@@ -282,9 +346,11 @@ describe("the version of an agent", () => {
       row: rowOf(GEMINI, { newer: "1.0.1" }),
       latest: { version: "1.1.0" },
       changing: { agentType: "codex", kind: "install_npx" },
+      blocked: true,
     })
+    // An upgrade waits for the others by itself.
+    expect(button("Upgrade to 1.0.1")).toBeEnabled()
     for (const name of [
-      "Upgrade to 1.0.1",
       "Uninstall",
       "Custom install",
       "Upgrade to unreviewed latest 1.1.0",

@@ -2,6 +2,14 @@ import type { ReactNode } from "react"
 
 import type { AgentType } from "@/lib/types"
 
+/** Bringing every agent in use to its newer version at once. */
+export interface UpgradeAll {
+  /** How many there are to upgrade, or left of those that are being. */
+  count: number
+  /** `null` while they are being upgraded. */
+  start: (() => void) | null
+}
+
 /**
  * The seam between the agents page (`AcpAgentSettings`), which holds every
  * piece of its state, and the layout that arranges it: the desktop's list
@@ -22,6 +30,8 @@ export interface AgentSettingsParts {
   recheckAll: () => void
   rechecking: boolean
   addCustomAgent: () => void
+  /** `null`: there is nothing newer for any of them. */
+  upgradeAll: UpgradeAll | null
   /** The agents' rows, for whatever width they are given. */
   list: ReactNode
   selected: AgentType | null

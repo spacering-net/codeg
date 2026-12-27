@@ -66,7 +66,7 @@ export function SourcesOverview({
         control={
           <Button
             type="button"
-            size="sm"
+            size="xs"
             variant="outline"
             disabled={!current}
             onClick={parts.add}

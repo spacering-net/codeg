@@ -47,6 +47,8 @@ export type AuthState = "signed_in" | "signed_out" | "unknown"
 
 export type InstallState =
   | { type: "idle" }
+  /** It is upgraded once the agents before it are. */
+  | { type: "queued" }
   | {
       type: "installing"
       progress?: number
@@ -58,6 +60,8 @@ export type InstallState =
       retrying?: boolean
       /** `cancelAgentInstall` still stops it. */
       cancellable?: boolean
+      /** Another version takes the place of the one that is there. */
+      upgrading?: boolean
     }
   | { type: "failed"; log: string }
 

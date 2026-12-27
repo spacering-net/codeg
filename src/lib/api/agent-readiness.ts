@@ -8,6 +8,7 @@ import type {
 import { extractAppCommandError } from "@/lib/app-error"
 import { openUrl } from "@/lib/platform"
 import { getTransport } from "@/lib/transport"
+import type { AgentType } from "@/lib/types"
 
 /** The event every changed snapshot is published on. */
 export const READINESS_CHANGED_EVENT = "agent-readiness-changed"
@@ -118,6 +119,15 @@ export async function applyReadinessFix(
     }
     return null
   }
+}
+
+/**
+ * Bring these agents to the version this build recommends, one after another.
+ * Resolves once they wait for it: the readiness events say how far each is,
+ * and it goes on without whoever asked.
+ */
+export function upgradeAgents(agents: readonly AgentType[]): Promise<void> {
+  return getTransport().call("agent_readiness_upgrade", { agents })
 }
 
 /**

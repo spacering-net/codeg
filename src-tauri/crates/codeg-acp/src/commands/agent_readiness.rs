@@ -14,6 +14,7 @@ use crate::agent_auth::SignInService;
 use crate::app_error::AppCommandError;
 use crate::commands::sources::found_signed_in;
 use crate::db::AppDatabase;
+use crate::models::agent::AgentType;
 use crate::readiness::{
     InstanceDiagnostics, InstanceInstallPlan, ReadinessError, ReadinessService,
 };
@@ -90,6 +91,15 @@ pub async fn agent_readiness_apply_fix_core(
     Ok(service.apply_fix(&instance, fix).await?)
 }
 
+/// Upgrade these agents one after another; answers once they wait for it.
+#[codeg_macros::boxed_async]
+pub async fn agent_readiness_upgrade_core(
+    service: &ReadinessService,
+    agents: Vec<AgentType>,
+) -> Result<(), AppCommandError> {
+    Ok(service.upgrade(&agents).await?)
+}
+
 /// Stop the agent's running install, whichever window started it.
 #[codeg_macros::boxed_async]
 pub async fn agent_readiness_cancel_install_core(
@@ -162,6 +172,15 @@ pub async fn agent_readiness_apply_fix(
     fix: ReadinessFix,
 ) -> Result<ReadinessSnapshot, AppCommandError> {
     agent_readiness_apply_fix_core(&service, instance, fix).await
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+pub async fn agent_readiness_upgrade(
+    service: tauri::State<'_, std::sync::Arc<ReadinessService>>,
+    agents: Vec<AgentType>,
+) -> Result<(), AppCommandError> {
+    agent_readiness_upgrade_core(&service, agents).await
 }
 
 #[cfg(feature = "tauri-runtime")]

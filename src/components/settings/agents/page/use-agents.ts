@@ -27,7 +27,7 @@ import {
 } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { setCustomAgentDisplay } from "@/lib/custom-agents"
-import { subscribe } from "@/lib/platform"
+import { onTransportReconnect, subscribe } from "@/lib/platform"
 import type { AcpAgentInfo, AgentType } from "@/lib/types"
 
 import { sortAgents, withOrder } from "./agent-row"
@@ -203,8 +203,10 @@ export function useAgents(): AgentsState {
       .catch((err) => {
         console.warn("[Settings] agents subscription failed:", err)
       })
+    const offReconnect = onTransportReconnect(() => void refresh())
     return () => {
       gone = true
+      offReconnect?.()
       alive.current = false
       off?.()
     }

@@ -66,14 +66,13 @@ export function SourceWays({
         const name =
           found.account ||
           found.host ||
-          (found.key_hint
-            ? tLabel("key", { hint: found.key_hint })
-            : tLabel(isKey ? "anyKey" : "own"))
+          (found.key_hint && tLabel("key", { hint: found.key_hint })) ||
+          (isKey && tLabel("anyKey"))
         return (
           <WayButton
             key={found.which}
             icon={SquareTerminal}
-            title={t("found", { name })}
+            title={name ? t("found", { name }) : tLabel("own")}
             hint={
               found.found_in?.type === "variable"
                 ? t("foundInVariable", { variable: found.found_in.name })

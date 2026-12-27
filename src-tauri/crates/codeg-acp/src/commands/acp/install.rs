@@ -620,11 +620,82 @@ pub async fn acp_prepare_npx_agent_core(
     emit_agent_install_event(emitter, &task_id, AgentInstallEventKind::Started, "");
 
     let meta = registry::get_agent_meta(agent_type);
-    let result = match meta.distribution {
+    let result = prepare_npx_agent(
+        agent_type,
+        registry_version,
+        version_override,
+        clean_first,
+        &task_id,
+        db,
+        emitter,
+    )
+    .await;
+
+    match &result {
+        Ok(version) => {
+            emit_agent_install_event(
+                emitter,
+                &task_id,
+                AgentInstallEventKind::Completed,
+                format!("{} v{version} installed successfully", meta.name),
+            );
+        }
+        // Over, and nothing failed.
+        Err(e) if was_cancelled(e) => {
+            emit_agent_install_event(
+                emitter,
+                &task_id,
+                AgentInstallEventKind::Completed,
+                "Cancelled",
+            );
+        }
+        Err(e) => {
+            // When clean_first was true the uninstall step may already have
+            // succeeded by the time install failed, leaving the DB pointing at
+            // a version that no longer exists on disk. Resync the DB to the
+            // actual filesystem state so the UI doesn't mislead the user into
+            // thinking they can connect.
+            if clean_first {
+                let detected = detect_local_version(agent_type).await;
+                if let Err(sync_err) =
+                    agent_setting_service::set_installed_version(&db.conn, agent_type, detected)
+                        .await
+                {
+                    tracing::error!(target: "codeg_lib::commands::acp", 
+                        "[acp] failed to resync installed_version after clean upgrade failure: {sync_err}"
+                    );
+                }
+                emit_acp_agents_updated(emitter, "npx_prepare_failed", Some(agent_type));
+            }
+            emit_agent_install_event(
+                emitter,
+                &task_id,
+                AgentInstallEventKind::Failed,
+                e.to_string(),
+            );
+        }
+    }
+    result
+}
+
+/// [`acp_prepare_npx_agent_core`] without what is told and put right when it
+/// is over.
+async fn prepare_npx_agent(
+    agent_type: AgentType,
+    registry_version: Option<String>,
+    version_override: Option<String>,
+    clean_first: bool,
+    task_id: &str,
+    db: &AppDatabase,
+    emitter: &EventEmitter,
+) -> Result<String, AcpError> {
+    let meta = registry::get_agent_meta(agent_type);
+    match meta.distribution {
         registry::AgentDistribution::Npx { package, cmd, .. } => {
             // `version_override` of None/empty keeps the registry-pinned spec;
             // a custom version installs `<name>@<version>` instead.
             let install_spec = build_npm_install_spec(package, version_override.as_deref())?;
+            let _npm = npm_global().await;
 
             let default = agent_setting_service::AgentDefaultInput {
                 agent_type,
@@ -652,14 +723,14 @@ pub async fn acp_prepare_npx_agent_core(
                 let package_name = package_name_from_spec(package);
                 emit_agent_install_event(
                     emitter,
-                    &task_id,
+                    task_id,
                     AgentInstallEventKind::Log,
                     format!("$ npm uninstall -g {package_name} (clean reinstall)"),
                 );
                 if let Err(e) = uninstall_npm_global_package(package).await {
                     emit_agent_install_event(
                         emitter,
-                        &task_id,
+                        task_id,
                         AgentInstallEventKind::Log,
                         format!("(warning) uninstall step failed, continuing: {e}"),
                     );
@@ -668,11 +739,11 @@ pub async fn acp_prepare_npx_agent_core(
 
             emit_agent_install_event(
                 emitter,
-                &task_id,
+                task_id,
                 AgentInstallEventKind::Log,
                 format!("Installing {} ({install_spec})", meta.name),
             );
-            install_npm_global_package_streaming(&install_spec, &task_id, emitter)
+            install_npm_global_package_streaming(&install_spec, task_id, emitter)
                 .await
                 .map_err(|e| annotate_npm_bootstrap_failure(&install_spec, e))?;
 
@@ -688,7 +759,7 @@ pub async fn acp_prepare_npx_agent_core(
             if npm_package_bootstraps_runtime(&install_spec) {
                 emit_agent_install_event(
                     emitter,
-                    &task_id,
+                    task_id,
                     AgentInstallEventKind::Log,
                     format!("Verifying the {} runtime...", meta.name),
                 );
@@ -711,7 +782,7 @@ pub async fn acp_prepare_npx_agent_core(
 
             emit_agent_install_event(
                 emitter,
-                &task_id,
+                task_id,
                 AgentInstallEventKind::Log,
                 "Detecting installed version...",
             );
@@ -767,7 +838,7 @@ pub async fn acp_prepare_npx_agent_core(
             // Pre-fetch the pinned package into uvx's cache so the first
             // connect doesn't pay the download cost. The version is pinned in
             // the package spec, so `version_override` does not apply here.
-            prewarm_uvx_agent(meta.name, package, cmd, python, &task_id, emitter).await?;
+            prewarm_uvx_agent(meta.name, package, cmd, python, task_id, emitter).await?;
 
             let resolved = version.to_string();
             binary_cache::mark_uvx_agent_prepared(agent_type, &resolved)?;
@@ -790,7 +861,7 @@ pub async fn acp_prepare_npx_agent_core(
                     &service,
                     cli,
                     version_override.as_deref(),
-                    &task_id,
+                    task_id,
                     db,
                     emitter,
                 )
@@ -798,53 +869,7 @@ pub async fn acp_prepare_npx_agent_core(
             }
             Err(e) => Err(e),
         },
-    };
-
-    match &result {
-        Ok(version) => {
-            emit_agent_install_event(
-                emitter,
-                &task_id,
-                AgentInstallEventKind::Completed,
-                format!("{} v{version} installed successfully", meta.name),
-            );
-        }
-        // Over, and nothing failed.
-        Err(e) if was_cancelled(e) => {
-            emit_agent_install_event(
-                emitter,
-                &task_id,
-                AgentInstallEventKind::Completed,
-                "Cancelled",
-            );
-        }
-        Err(e) => {
-            // When clean_first was true the uninstall step may already have
-            // succeeded by the time install failed, leaving the DB pointing at
-            // a version that no longer exists on disk. Resync the DB to the
-            // actual filesystem state so the UI doesn't mislead the user into
-            // thinking they can connect.
-            if clean_first {
-                let detected = detect_local_version(agent_type).await;
-                if let Err(sync_err) =
-                    agent_setting_service::set_installed_version(&db.conn, agent_type, detected)
-                        .await
-                {
-                    tracing::error!(target: "codeg_lib::commands::acp", 
-                        "[acp] failed to resync installed_version after clean upgrade failure: {sync_err}"
-                    );
-                }
-                emit_acp_agents_updated(emitter, "npx_prepare_failed", Some(agent_type));
-            }
-            emit_agent_install_event(
-                emitter,
-                &task_id,
-                AgentInstallEventKind::Failed,
-                e.to_string(),
-            );
-        }
     }
-    result
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -908,6 +933,7 @@ pub async fn acp_uninstall_agent_core(
         AgentInstallEventKind::Log,
         format!("Uninstalling {}...", meta.name),
     );
+    crate::readiness::agent_removing(agent_type);
 
     let result: Result<(), AcpError> = async {
         // The version launches still run afterwards.
@@ -933,6 +959,7 @@ pub async fn acp_uninstall_agent_core(
                 }
             }
             registry::AgentDistribution::Npx { package, .. } => {
+                let _npm = npm_global().await;
                 uninstall_npm_global_package(package).await?;
             }
             registry::AgentDistribution::Uvx { .. } => {

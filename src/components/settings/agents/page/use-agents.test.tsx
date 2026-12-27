@@ -22,12 +22,16 @@ vi.mock("@/lib/api", () => ({
   acpUpdateAgentConfig: vi.fn(),
   acpUpdateAgentEnv: vi.fn(),
 }))
-const events = vi.hoisted(() => ({ updated: () => {} }))
+const events = vi.hoisted(() => ({ updated: () => {}, back: () => {} }))
 vi.mock("@/lib/platform", () => ({
   subscribe: vi.fn(async (_event: string, handler: () => void) => {
     events.updated = handler
     return () => {}
   }),
+  onTransportReconnect: (callback: () => void) => {
+    events.back = callback
+    return () => {}
+  },
 }))
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), info: vi.fn() } }))
 
@@ -95,6 +99,15 @@ describe("reading the agents", () => {
     stored = stored.map((agent) => ({ ...agent, enabled: false }))
     act(() => events.updated())
     await waitFor(() => expect(result.current.agents[0].enabled).toBe(false))
+  })
+
+  it("reads them again once a lost connection is back", async () => {
+    const { result } = await start()
+    store("gemini", { installed_version: "2.0.0" })
+    act(() => events.back())
+    await waitFor(() =>
+      expect(result.current.agents[0].installed_version).toBe("2.0.0")
+    )
   })
 
   it("keeps what it had when they can't be read", async () => {

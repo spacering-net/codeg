@@ -33,6 +33,22 @@ export type ReadinessStatus =
   | "broken"
   | "unknown"
 
+/** Whether an install failed and left nothing to start: what was off or signed
+ *  out before is there still, and an upgrade of it failed. */
+export function isInstallFailed({
+  install,
+  launch,
+}: ReadinessSnapshot): boolean {
+  return (
+    install.type === "failed" &&
+    launch.type !== "ready" &&
+    !(
+      launch.type === "blocked" &&
+      (launch.reason === "disabled" || launch.reason === "needs_sign_in")
+    )
+  )
+}
+
 /**
  * An install in progress wins (its progress is on the row), then a launchable
  * instance, then a failed install (its log and retry), then the launch state.
@@ -41,7 +57,7 @@ export function readinessStatus(snapshot: ReadinessSnapshot): ReadinessStatus {
   if (snapshot.install.type === "installing") return "installing"
   const launch = snapshot.launch
   if (launch.type === "ready") return "ready"
-  if (snapshot.install.type === "failed") return "install_failed"
+  if (isInstallFailed(snapshot)) return "install_failed"
   if (launch.type === "checking") return "checking"
   switch (launch.reason) {
     case "disabled":

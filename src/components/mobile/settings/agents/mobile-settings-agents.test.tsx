@@ -29,6 +29,7 @@ import { acpListAgents, acpPreflight } from "@/lib/api"
 import {
   listAgentReadiness,
   refreshAgentReadiness,
+  upgradeAgents,
 } from "@/lib/api/agent-readiness"
 import { listSources } from "@/lib/api/sources"
 import type { AgentType } from "@/lib/types"
@@ -62,6 +63,7 @@ vi.mock("@/lib/api/agent-readiness", () => ({
   listAgentReadiness: vi.fn(async () => []),
   refreshAgentReadiness: vi.fn(async () => []),
   subscribeAgentReadiness: vi.fn(() => () => {}),
+  upgradeAgents: vi.fn(async () => {}),
 }))
 
 vi.mock("@/lib/api/sources", async (orig) => ({
@@ -196,6 +198,17 @@ describe("the agents", () => {
     ).toBeEnabled()
     // The guided setup is a window of the desktop's.
     expect(screen.queryByRole("button", { name: "Set up agents" })).toBeNull()
+  })
+
+  it("are upgraded together from that bar", async () => {
+    vi.mocked(acpListAgents).mockResolvedValue([
+      { ...GEMINI, registry_version: "2.0.0" },
+      { ...GROK, registry_version: "2.0.0" },
+    ])
+    renderPage()
+    await row("Gemini CLI")
+    await press("Upgrade 2 agents")
+    expect(upgradeAgents).toHaveBeenCalledWith(["gemini", "grok"])
   })
 
   it("open on a screen of their own, and back keeps what was typed", async () => {

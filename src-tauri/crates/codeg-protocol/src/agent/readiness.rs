@@ -86,6 +86,8 @@ pub enum AuthState {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum InstallState {
     Idle,
+    /// It is upgraded once the agents before it are.
+    Queued,
     Installing {
         /// Percent done, when known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +106,9 @@ pub enum InstallState {
         /// in place, nor after it was asked to stop.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cancellable: bool,
+        /// Another version takes the place of the one that is there.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        upgrading: bool,
     },
     Failed {
         /// The log "Copy log" copies.

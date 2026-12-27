@@ -10,15 +10,25 @@ import type {
   RowConnection,
 } from "./agent-row"
 
-/** The state of an agent's program in words. */
-export function useProgramText(): (program: ProgramState) => string {
+/** The state of an agent's program in words; `newer`: the version it can be
+ *  upgraded to. */
+export function useProgramText(): (
+  program: ProgramState,
+  newer: string | null
+) => string {
   const t = useTranslations("AcpAgentSettings.list.state")
   const tReadiness = useTranslations("AgentReadiness")
   const format = useFormatter()
-  return (program) => {
+  return (program, newer) => {
     switch (program.type) {
-      case "installing":
-        return installProgressText(tReadiness, format, program.install)
+      case "installing": {
+        const { upgrading, retrying, done } = program.install
+        // How much is downloaded says more.
+        if (!upgrading || retrying || done !== undefined) {
+          return installProgressText(tReadiness, format, program.install)
+        }
+        return newer ? t("upgrading_to", { version: newer }) : t("upgrading")
+      }
       case "broken":
         return t(program.why)
       default:

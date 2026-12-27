@@ -115,7 +115,7 @@ function RemoveQuestion({
                 {impact.conversations > 0 ? (
                   <p>{t("conversations", { count: impact.conversations })}</p>
                 ) : null}
-                {ownToo ? <p>{t("ownToo", { agent })}</p> : null}
+                {ownToo ? <p>{t("ownToo")}</p> : null}
                 {source.in_terminal && !signOut ? (
                   <p>{t("terminalStays")}</p>
                 ) : null}

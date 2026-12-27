@@ -1,7 +1,7 @@
 "use client"
 
 import { useTranslations } from "next-intl"
-import { Loader2, Plus, RefreshCw } from "lucide-react"
+import { CircleArrowUp, Loader2, Plus, RefreshCw } from "lucide-react"
 
 import type { AgentSettingsParts } from "@/components/settings/agents/agent-settings-parts"
 
@@ -20,6 +20,7 @@ export function MobileAgentsBar({
 }) {
   const t = useTranslations("AcpAgentSettings")
   const tShell = useTranslations("SettingsShell")
+  const { upgradeAll } = parts
   return (
     <MobileSettingsBar
       title={tShell("nav.agents")}
@@ -39,6 +40,27 @@ export function MobileAgentsBar({
               <RefreshCw className={MOBILE_ICON} aria-hidden />
             )}
           </button>
+          {upgradeAll ? (
+            <button
+              type="button"
+              className={MOBILE_ICON_BUTTON}
+              aria-label={t(
+                upgradeAll.start ? "list.upgradeAllOf" : "list.upgradingAllOf",
+                { count: upgradeAll.count }
+              )}
+              disabled={!upgradeAll.start}
+              onClick={upgradeAll.start ?? undefined}
+            >
+              {upgradeAll.start ? (
+                <CircleArrowUp className={MOBILE_ICON} aria-hidden />
+              ) : (
+                <Loader2
+                  className={`${MOBILE_ICON} animate-spin`}
+                  aria-hidden
+                />
+              )}
+            </button>
+          ) : null}
           <button
             type="button"
             className={MOBILE_ICON_BUTTON}

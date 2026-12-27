@@ -91,20 +91,15 @@ export function readinessFixLabel(
   }
 }
 
-/** Whose copy of the program it is, and where the user's own one is; `null`:
- *  nothing says so. */
+/** That it is a copy of the user's own, and where that is; `null` for any
+ *  other: that Codeg put it there is nothing they have to know. */
 export function readinessSourceText(
   t: ReadinessT,
   { source }: ReadinessSnapshot
 ): string | null {
-  switch (source?.origin) {
-    case "mine":
-      return [t("source.mine"), source.path].filter(Boolean).join(" · ")
-    case "codeg":
-      return t("source.codeg")
-    default:
-      return null
-  }
+  return source?.origin === "mine"
+    ? [t("source.mine"), source.path].filter(Boolean).join(" · ")
+    : null
 }
 
 /** How it stands, in words. */

@@ -1,7 +1,7 @@
 //! [`ReadinessService`]: one snapshot per instance, kept current and
 //! published as `agent-readiness-changed`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -156,6 +156,9 @@ struct State {
     installs: HashMap<AgentType, InstallState>,
     /// The running installs that can still be cancelled.
     cancels: HashMap<AgentType, CancellationToken>,
+    /// The agents whose upgrade comes after the running one, in their order;
+    /// `None` while none runs ([`ReadinessService::upgrade`]).
+    upgrades: Option<VecDeque<AgentType>>,
     /// The agents that were there when an installer began to put another
     /// version in their place ([`ReadinessService::replacing`]).
     replaced: HashSet<AgentType>,
@@ -260,6 +263,14 @@ pub(crate) async fn agent_installed(kind: AgentType) {
 pub(crate) fn agent_replacing(kind: AgentType) {
     if let Some(service) = running() {
         service.replacing(kind);
+    }
+}
+
+/// Such a command is about to remove `kind`. Nothing before the service
+/// started.
+pub(crate) fn agent_removing(kind: AgentType) {
+    if let Some(service) = running() {
+        service.removing(kind);
     }
 }
 
@@ -751,27 +762,19 @@ impl ReadinessService {
 
     /// Mark an install of `kind` as running (every instance of it reads
     /// `installing`) and answer what cancels it; `None` when one runs
-    /// already. Only the installs into the runtime store can be cancelled:
-    /// npm and the other installers of the ACP agents can't be stopped
-    /// halfway without leaving something broken.
-    fn claim_install(&self, kind: AgentType) -> Option<CancellationToken> {
+    /// already or its upgrade waits for its turn. Only the installs into the
+    /// runtime store can be cancelled: npm and the other installers of the
+    /// ACP agents can't be stopped halfway without leaving something broken.
+    /// `upgrading`: in place of the version that is there.
+    fn claim_install(&self, kind: AgentType, upgrading: bool) -> Option<CancellationToken> {
         let cancel = CancellationToken::new();
         let cancellable = Cli::from_agent_type(kind).is_some();
         {
             let mut state = self.lock();
-            if matches!(state.installs.get(&kind), Some(InstallState::Installing { .. })) {
+            if under_way(state.installs.get(&kind)) {
                 return None;
             }
-            state.installs.insert(
-                kind,
-                InstallState::Installing {
-                    progress: None,
-                    done: None,
-                    total: None,
-                    retrying: false,
-                    cancellable,
-                },
-            );
+            state.installs.insert(kind, just_begun(cancellable, upgrading));
             if cancellable {
                 state.cancels.insert(kind, cancel.clone());
             }
@@ -813,7 +816,7 @@ impl ReadinessService {
         let Some(service) = self.me.upgrade() else {
             return;
         };
-        let Some(cancel) = self.claim_install(kind) else {
+        let Some(cancel) = self.claim_install(kind, false) else {
             return;
         };
         let instance = instance.clone();
@@ -927,6 +930,89 @@ impl ReadinessService {
     }
 
     // -----------------------------------------------------------------------
+    // Upgrades of the ACP agents
+    // -----------------------------------------------------------------------
+
+    /// Bring `kinds` to the version this build recommends, one after another
+    /// and after those asked for before, whatever comes of each. Answers as
+    /// soon as they wait: their snapshots say how far it is, and it goes on
+    /// without the page that asked. Those being installed already are left to
+    /// that, and the native CLIs to [`Self::upgrade_managed`].
+    pub async fn upgrade(&self, kinds: &[AgentType]) -> Result<(), ReadinessError> {
+        // The instances that read `queued` are the listed ones.
+        self.sync_instances().await?;
+        let Some(service) = self.me.upgrade() else {
+            return Err(ReadinessError::Failed("Codeg is shutting down".to_owned()));
+        };
+        let (queued, idle) = {
+            let mut state = self.lock();
+            let mut queued = Vec::new();
+            for kind in kinds {
+                let busy = under_way(state.installs.get(kind));
+                if !busy && Cli::from_agent_type(*kind).is_none() {
+                    state.installs.insert(*kind, InstallState::Queued);
+                    queued.push(*kind);
+                }
+            }
+            let idle = state.upgrades.is_none();
+            if !queued.is_empty() {
+                state.upgrades.get_or_insert_default().extend(&queued);
+            }
+            (queued, idle)
+        };
+        for kind in &queued {
+            self.publish(&self.ids_of_kind(*kind));
+        }
+        if idle && !queued.is_empty() {
+            tokio::spawn(async move {
+                while let Some(kind) = service.next_upgrade() {
+                    let ended = service.deps.acp.upgrade(kind).await.into();
+                    service.record_install(kind, ended);
+                    // After a failure too: npm takes the version before away
+                    // first.
+                    let ids = service.ids_of_kind(kind);
+                    join_all(ids.iter().map(|id| service.evaluate(id, true))).await;
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// The agent whose turn it is, marked as being upgraded; `None` when that
+    /// was the last one.
+    fn next_upgrade(&self) -> Option<AgentType> {
+        let kind = {
+            let mut state = self.lock();
+            loop {
+                let next = state.upgrades.as_mut().and_then(VecDeque::pop_front);
+                let Some(kind) = next else {
+                    state.upgrades = None;
+                    return None;
+                };
+                // Unless it was removed since.
+                if state.installs.get(&kind) == Some(&InstallState::Queued) {
+                    state.installs.insert(kind, just_begun(false, true));
+                    break kind;
+                }
+            }
+        };
+        self.publish(&self.ids_of_kind(kind));
+        Some(kind)
+    }
+
+    /// `kind` is being removed: an upgrade that waits would put it back.
+    pub(super) fn removing(&self, kind: AgentType) {
+        {
+            let mut state = self.lock();
+            if state.installs.get(&kind) != Some(&InstallState::Queued) {
+                return;
+            }
+            state.installs.remove(&kind);
+        }
+        self.publish(&self.ids_of_kind(kind));
+    }
+
+    // -----------------------------------------------------------------------
     // Automatic upgrades of Codeg's copies
     // -----------------------------------------------------------------------
 
@@ -966,7 +1052,7 @@ impl ReadinessService {
         if !self.deps.natives.upgrade_due(cli).await? {
             return Ok(());
         }
-        let Some(cancel) = self.claim_install(kind) else {
+        let Some(cancel) = self.claim_install(kind, true) else {
             return Ok(());
         };
         let reporter = Arc::clone(self);
@@ -1030,7 +1116,7 @@ impl ReadinessService {
         let Some(service) = self.me.upgrade() else {
             return Err(ReadinessError::Failed("Codeg is shutting down".to_owned()));
         };
-        let Some(cancel) = self.claim_install(kind) else {
+        let Some(cancel) = self.claim_install(kind, false) else {
             return Err(being_installed(cli));
         };
         // A task of its own: a caller that goes away (a closed page) neither
@@ -1626,6 +1712,26 @@ impl ReadinessService {
     }
 }
 
+/// Whether an install runs, or waits for its turn.
+fn under_way(install: Option<&InstallState>) -> bool {
+    matches!(
+        install,
+        Some(InstallState::Queued | InstallState::Installing { .. })
+    )
+}
+
+/// An install that has just begun.
+fn just_begun(cancellable: bool, upgrading: bool) -> InstallState {
+    InstallState::Installing {
+        progress: None,
+        done: None,
+        total: None,
+        retrying: false,
+        cancellable,
+        upgrading,
+    }
+}
+
 /// What an install that shows `shown` shows once it is at `phase`; `None`
 /// when that is the same. Nothing goes back: a file that starts over counts
 /// again from where it already was. Bytes count by the megabyte, which is
@@ -1638,6 +1744,7 @@ fn advanced(shown: &InstallState, phase: InstallPhase, cancellable: bool) -> Opt
         total,
         retrying,
         cancellable: could,
+        upgrading,
     } = shown
     else {
         return None;
@@ -1664,6 +1771,7 @@ fn advanced(shown: &InstallState, phase: InstallPhase, cancellable: bool) -> Opt
         total: next_total,
         retrying: retries,
         cancellable,
+        upgrading: *upgrading,
     })
 }
 

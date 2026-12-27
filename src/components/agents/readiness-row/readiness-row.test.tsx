@@ -62,11 +62,11 @@ describe("ReadinessRow states (contract fixtures)", () => {
     expect(screen.queryByRole("button")).toBeNull()
   })
 
-  it("ready on Codeg's copy: no path", () => {
+  it("ready on Codeg's copy: nothing of whose it is", () => {
     renderRow(ready("codex"))
     expect(screen.getByText("Signed in · 1.0.0")).toHaveAttribute(
       "title",
-      "Signed in · Installed by Codeg · 1.0.0"
+      "Signed in · Ready · 1.0.0"
     )
   })
 

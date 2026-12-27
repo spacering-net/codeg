@@ -16,6 +16,7 @@ export {
   groupReadiness,
   instanceKind,
   isDetected,
+  isInstallFailed,
   isReady,
   isSettling,
   readinessRowId,

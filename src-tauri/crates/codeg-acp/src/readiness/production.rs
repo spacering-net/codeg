@@ -552,6 +552,49 @@ impl ExistingAcp {
         Self { db, emitter }
     }
 
+    /// Puts the recommended version of `kind` there; `upgrade`: in place of
+    /// another one.
+    async fn put_in_place(&self, kind: AgentType, upgrade: bool) -> Result<(), String> {
+        let meta = registry::get_agent_meta(kind);
+        let task_id = Self::task_id(kind);
+        let result = match meta.distribution {
+            AgentDistribution::Npx { version, .. } | AgentDistribution::Uvx { version, .. } => {
+                acp_prepare_npx_agent_core(
+                    kind,
+                    Some(version.to_owned()),
+                    None,
+                    upgrade,
+                    task_id,
+                    &self.db,
+                    &self.emitter,
+                )
+                .await
+                .map(|_| ())
+            }
+            AgentDistribution::Binary { version, .. } => {
+                // The newest one there is launched: the one before goes once
+                // the new one is there, so a failed download takes nothing.
+                let installed =
+                    acp_download_agent_binary_core(kind, None, task_id, &self.emitter).await;
+                if upgrade && installed.is_ok() {
+                    if let Err(error) = binary_cache::clear_other_versions(kind, version) {
+                        tracing::warn!(target: "codeg_lib::readiness::production",
+                            %kind, %error, "the version before was not removed");
+                    }
+                }
+                installed
+            }
+            AgentDistribution::System { install_url, .. } => {
+                return Err(format!(
+                    "{} is installed with its vendor's installer: {install_url}",
+                    meta.name
+                ));
+            }
+            AgentDistribution::Native { .. } => return Err(not_an_acp_agent(meta.name)),
+        };
+        result.map_err(|error| error.to_string())
+    }
+
     fn task_id(kind: AgentType) -> String {
         format!("readiness-install-{kind}-{}", uuid::Uuid::new_v4())
     }
@@ -631,34 +674,11 @@ impl AcpRuntime for ExistingAcp {
     }
 
     async fn install(&self, kind: AgentType) -> Result<(), String> {
-        let meta = registry::get_agent_meta(kind);
-        let task_id = Self::task_id(kind);
-        let result = match meta.distribution {
-            AgentDistribution::Npx { version, .. } | AgentDistribution::Uvx { version, .. } => {
-                acp_prepare_npx_agent_core(
-                    kind,
-                    Some(version.to_owned()),
-                    None,
-                    false,
-                    task_id,
-                    &self.db,
-                    &self.emitter,
-                )
-                .await
-                .map(|_| ())
-            }
-            AgentDistribution::Binary { .. } => {
-                acp_download_agent_binary_core(kind, None, task_id, &self.emitter).await
-            }
-            AgentDistribution::System { install_url, .. } => {
-                return Err(format!(
-                    "{} is installed with its vendor's installer: {install_url}",
-                    meta.name
-                ));
-            }
-            AgentDistribution::Native { .. } => return Err(not_an_acp_agent(meta.name)),
-        };
-        result.map_err(|error| error.to_string())
+        self.put_in_place(kind, false).await
+    }
+
+    async fn upgrade(&self, kind: AgentType) -> Result<(), String> {
+        self.put_in_place(kind, true).await
     }
 
     async fn install_uv(&self) -> Result<(), String> {
@@ -1005,6 +1025,10 @@ impl AcpRuntime for Inert {
     }
 
     async fn install(&self, _kind: AgentType) -> Result<(), String> {
+        Err(INERT.to_owned())
+    }
+
+    async fn upgrade(&self, _kind: AgentType) -> Result<(), String> {
         Err(INERT.to_owned())
     }
 

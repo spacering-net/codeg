@@ -68,7 +68,9 @@ pub use seams::{
     CompatView, Detected, InstallFailure, LaunchResolver, MissingRuntime, NativeRuntime,
     NoSharedFolders, SharedFolders, SourceAuth, UpdateRun, UpdateTerminal, UsedCopy,
 };
-pub(crate) use service::{agent_installed, agent_replacing, report_auth, settings_changed};
+pub(crate) use service::{
+    agent_installed, agent_removing, agent_replacing, report_auth, settings_changed,
+};
 pub use service::{
     default_copy, InstanceDiagnostics, InstanceInstallPlan, ReadinessDeps, ReadinessService,
     MAX_ASKED_EVALUATIONS, MAX_CONCURRENT_EVALUATIONS, READINESS_CHANGED_EVENT,

@@ -1412,6 +1412,8 @@
     "toasts": {
       "agentActionCompleted": "{name} {action} abgeschlossen",
       "agentActionFailed": "{name} {action} fehlgeschlagen",
+      "upgradedAll": "{count, plural, one {# Agent aktualisiert} other {# Agenten aktualisiert}}",
+      "ownCopiesLeft": "{names}: von dir selbst installiert. Den Befehl zum Aktualisieren zeigt der Link in der Liste.",
       "localVersion": "Lokale Version: {version}",
       "installCompletedVersionLater": "Installation abgeschlossen, Version wird bei der nächsten Prüfung aktualisiert",
       "uninstallCompleted": "Deinstallation von {name} abgeschlossen",
@@ -1588,6 +1590,10 @@
       "unusedLabel": "Nicht verwendete Agenten",
       "custom": "Eigener",
       "upgradeTo": "Auf {version} aktualisieren",
+      "upgradeAll": "Alle aktualisieren",
+      "upgradingAll": "Wird aktualisiert",
+      "upgradeAllOf": "{count, plural, one {# Agent aktualisieren} other {# Agenten aktualisieren}}",
+      "upgradingAllOf": "{count, plural, one {Noch # Agent zu aktualisieren} other {Noch # Agenten zu aktualisieren}}",
       "left": "{percent}% übrig",
       "metered": "Nach Verbrauch",
       "others": "{count, plural, one {# weitere Verbindung} other {# weitere Verbindungen}}",
@@ -1607,6 +1613,9 @@
       },
       "state": {
         "removing": "Wird deinstalliert…",
+        "upgrading": "Wird aktualisiert…",
+        "upgrading_to": "Wird auf {version} aktualisiert…",
+        "queued": "Wartet auf die Aktualisierung",
         "not_installed": "Nicht installiert",
         "too_old": "Version zu alt",
         "install_failed": "Installation fehlgeschlagen",
@@ -1652,9 +1661,9 @@
       "notANumberOrShare": "Gib eine ganze Zahl oder einen Anteil von 1% bis 99% ein."
     },
     "ownModels": {
-      "title": "Modelle der eigenen Einstellungen",
-      "one": "Modell der eigenen Einstellungen",
-      "description": "Gilt, wenn er mit den eigenen Einstellungen läuft. Andere Verbindungen haben eigene Modelle.",
+      "title": "Modelle für „Wie im Terminal“",
+      "one": "Modell für „Wie im Terminal“",
+      "description": "Gilt, wenn er mit „Wie im Terminal“ läuft. Andere Verbindungen haben eigene Modelle.",
       "none": "{name} entscheidet"
     },
     "configFile": "Einstellungsdatei",
@@ -15108,8 +15117,7 @@
       "unknown": "Anmeldestatus unbekannt"
     },
     "source": {
-      "mine": "Eigene Installation",
-      "codeg": "Von Codeg installiert"
+      "mine": "Eigene Installation"
     },
     "fix": {
       "enable": "Aktivieren",
@@ -15655,7 +15663,7 @@
   },
   "Sources": {
     "label": {
-      "own": "Eigene Einstellungen",
+      "own": "Wie im Terminal",
       "key": "API-Schlüssel …{hint}",
       "login": "{agent}-Konto",
       "anyKey": "API-Schlüssel"
@@ -15892,7 +15900,7 @@
       "cancel": "Abbrechen",
       "confirm": "Entfernen",
       "done": "„{name}“ wurde entfernt",
-      "ownToo": "Das Terminal verwendet dieselbe, deshalb verschwinden auch die eigenen Einstellungen von {agent} aus der Liste.",
+      "ownToo": "Das Terminal verwendet dieselbe, deshalb verschwindet auch „Wie im Terminal“ aus der Liste.",
       "retry": "Erneut versuchen"
     },
     "detail": {
@@ -15924,9 +15932,9 @@
       "fallbackModel": "Fehlt dasselbe Modell, weiter mit",
       "fallbackModelHint": "Für eine Unterhaltung, die automatisch hierher wechselt.",
       "noFallback": "Nicht hierher wechseln",
-      "ownModelsHint": "Welche Modelle {agent} mit den eigenen Einstellungen verwendet",
+      "ownModelsHint": "Welche Modelle {agent} mit „Wie im Terminal“ verwendet",
       "otherWays": "Andere Wege",
-      "otherWaysHint": "Werden in den eigenen Einstellungen von {agent} gespeichert",
+      "otherWaysHint": "Steht in den Konfigurationsdateien von {agent}",
       "advanced": "Erweitert",
       "folder": "Ordner",
       "id": "ID",

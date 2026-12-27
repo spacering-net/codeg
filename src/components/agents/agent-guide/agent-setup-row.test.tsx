@@ -146,7 +146,7 @@ describe("AgentSetupRow", () => {
       [claude([source("claude_code", { source_type: "own" })])]
     )
     expect(row).toHaveTextContent(
-      "Its own settings · couldn't confirm the sign-in"
+      "Same as terminal · couldn't confirm the sign-in"
     )
     // It can be used all the same.
     expect(screen.getByRole("img", { name: "Ready" })).toBeInTheDocument()

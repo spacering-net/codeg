@@ -291,6 +291,15 @@ describe("the list", () => {
     expect(watch).toHaveBeenCalledTimes(1)
   })
 
+  it("says once that one is the terminal's", async () => {
+    const own = { source_type: "own", in_terminal: true } as const
+    serve(claude([source("claude_code", own)]))
+    show()
+    const row = await rowOf("claude_code")
+    expect(row.getByText("Same as terminal")).toBeInTheDocument()
+    expect(row.queryByText("Shared with the terminal")).toBeNull()
+  })
+
   it("has nothing to order or to decide with a single one", async () => {
     serve(claude([WORK]))
     show()
@@ -903,7 +912,7 @@ describe("removing one", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove" }))
     const dialog = within(await screen.findByRole("alertdialog"))
     expect(
-      await dialog.findByText(/Claude Code's own settings leave the list/)
+      await dialog.findByText(/“Same as terminal” leaves the list with it/)
     ).toBeInTheDocument()
     const stays = /The sign-in and settings of the terminal stay/
     expect(dialog.getByText(stays)).toBeInTheDocument()

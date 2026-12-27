@@ -17,8 +17,11 @@ import type { AcpAgentInfo } from "@/lib/types"
 import { claude, fiveHours, source, usage } from "../sources/test-fixtures"
 import {
   agentState,
+  canUpgrade,
   connectionAction,
   groupRows,
+  hasNewer,
+  isUpgrading,
   installedVersion,
   isInstalled,
   newerVersion,
@@ -347,6 +350,63 @@ describe("rowConnection", () => {
         label
       )
     ).toBeNull()
+  })
+})
+
+describe("an upgrade that failed", () => {
+  it("takes nothing away from what is there", () => {
+    const failed = { type: "failed", log: "no network" } as const
+    const after = (snapshot: ReadinessSnapshot) =>
+      stateOf({ readiness: { ...snapshot, install: failed } }).program
+    expect(after(ready(CLAUDE))).toBeNull()
+    expect(after(blocked("needs_sign_in"))).toBeNull()
+    expect(after(notInstalled(CLAUDE))).toEqual({
+      type: "broken",
+      why: "install_failed",
+    })
+  })
+})
+
+describe("canUpgrade", () => {
+  const newer = (
+    more: Partial<Parameters<typeof canUpgrade>[0]> = {},
+    distribution_type = "npx"
+  ) => ({
+    agent: agentInfo({ distribution_type }),
+    enabled: true,
+    program: null,
+    newer: "2.0.0",
+    queued: false,
+    ...more,
+  })
+
+  it("is for those in use that there is a newer version of", () => {
+    expect(canUpgrade(newer())).toBe(true)
+    expect(canUpgrade(newer({ program: { type: "too_old" } }))).toBe(true)
+    expect(canUpgrade(newer({ newer: null }))).toBe(false)
+    expect(canUpgrade(newer({ enabled: false }))).toBe(false)
+  })
+
+  it("isn't for one that is on its way already", () => {
+    const installing = (upgrading?: boolean) =>
+      newer({
+        program: {
+          type: "installing",
+          install: { type: "installing", upgrading },
+        },
+      })
+    for (const row of [newer({ queued: true }), installing(true)]) {
+      expect(canUpgrade(row)).toBe(false)
+      expect(isUpgrading(row)).toBe(true)
+    }
+    expect(isUpgrading(installing())).toBe(false)
+    expect(isUpgrading(newer())).toBe(false)
+  })
+
+  it("leaves the user's own copies to them", () => {
+    const own = newer({}, "native")
+    expect(hasNewer(own)).toBe(true)
+    expect(canUpgrade(own)).toBe(false)
   })
 })
 

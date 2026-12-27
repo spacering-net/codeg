@@ -94,7 +94,7 @@ describe("sourceLabel", () => {
   it("says what kind it is where nothing names it", () => {
     expect(
       sourceLabel({ id: "claude_code", source_type: "own" }, "Claude Code", t)
-    ).toBe("Its own settings")
+    ).toBe("Same as terminal")
     expect(sourceLabel(source(), "Claude Code", t)).toBe("Claude Code account")
     expect(sourceLabel(source({ by_key: true }), "Claude Code", t)).toBe(
       "API key"

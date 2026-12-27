@@ -337,6 +337,11 @@ struct FakeAcp {
     detect_gate: Gate,
     installs: AtomicUsize,
     uv_installs: AtomicUsize,
+    /// The agents upgraded, in their order.
+    upgrades: Mutex<Vec<AgentType>>,
+    upgrade_gate: Gate,
+    /// The agents whose upgrade fails, with its log.
+    broken_upgrades: Mutex<HashMap<AgentType, String>>,
 }
 
 impl FakeAcp {
@@ -361,6 +366,15 @@ impl AcpRuntime for FakeAcp {
     async fn install(&self, _kind: AgentType) -> Result<(), String> {
         self.installs.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    async fn upgrade(&self, kind: AgentType) -> Result<(), String> {
+        self.upgrades.lock().unwrap().push(kind);
+        self.upgrade_gate.pass().await;
+        match self.broken_upgrades.lock().unwrap().get(&kind) {
+            Some(log) => Err(log.clone()),
+            None => Ok(()),
+        }
     }
 
     async fn install_uv(&self) -> Result<(), String> {
@@ -1561,6 +1575,7 @@ async fn install_reads_installing_at_once_then_detects_and_probes() {
                     total: Some(16),
                     retrying: false,
                     cancellable: true,
+                    upgrading: false,
                 }
         })
     })
@@ -1976,6 +1991,74 @@ async fn an_acp_install_goes_through_the_acp_pipeline() {
     let acp = h.acp.clone();
     wait_until("the ACP install", || acp.installs.load(Ordering::SeqCst) == 1).await;
     assert_eq!(h.natives.installs.load(Ordering::SeqCst), 0);
+}
+
+/// One click for all of them, and the page may be gone by the time the first
+/// is done.
+#[tokio::test]
+async fn agents_are_upgraded_one_after_another() {
+    const OPENCODE: AgentType = AgentType::OpenCode;
+    const GROK: AgentType = AgentType::Grok;
+    const CLINE: AgentType = AgentType::Cline;
+    let h = harness_with(Vec::from([CLAUDE, GEMINI, OPENCODE, GROK, CLINE])).await;
+    for kind in [GEMINI, OPENCODE, GROK, CLINE] {
+        h.acp.set(kind, gemini_installed());
+        h.snapshot(&AgentInstanceId::default_for(kind)).await;
+    }
+    let install_of = |kind| {
+        let snapshot = h.service.snapshot(&AgentInstanceId::default_for(kind));
+        snapshot.unwrap().install
+    };
+    let upgrading = InstallState::Installing {
+        progress: None,
+        done: None,
+        total: None,
+        retrying: false,
+        cancellable: false,
+        upgrading: true,
+    };
+    let log = "npm error code ENOSPC".to_owned();
+    h.acp
+        .broken_upgrades
+        .lock()
+        .unwrap()
+        .insert(GEMINI, log.clone());
+    h.acp.upgrade_gate.close();
+
+    // The native CLIs have an upgrade of their own.
+    h.service.upgrade(&[CLAUDE, GEMINI, OPENCODE]).await.unwrap();
+    assert_eq!(install_of(CLAUDE), InstallState::Idle);
+    wait_until("the first", || install_of(GEMINI) == upgrading).await;
+    assert_eq!(install_of(OPENCODE), InstallState::Queued);
+    // One that waits can be used all the same.
+    let waiting = h.service.snapshot(&AgentInstanceId::default_for(OPENCODE));
+    assert_eq!(waiting.unwrap().launch, LaunchState::Ready);
+
+    // Asked again, only what isn't under way joins, behind the others.
+    let all = [GEMINI, GROK, CLINE, OPENCODE];
+    h.service.upgrade(&all).await.unwrap();
+    assert_eq!(install_of(GROK), InstallState::Queued);
+    assert_eq!(*h.acp.upgrades.lock().unwrap(), [GEMINI]);
+
+    // Nothing else installs one that waits, and removing it is the end of it.
+    let opencode = AgentInstanceId::default_for(OPENCODE);
+    let answer = h.service.apply_fix(&opencode, ReadinessFix::Install).await;
+    assert_eq!(answer.unwrap().install, InstallState::Queued);
+    h.service.removing(GROK);
+    assert_eq!(install_of(GROK), InstallState::Idle);
+
+    // One that fails stops none of the others.
+    h.acp.upgrade_gate.open();
+    wait_until("the last", || install_of(CLINE) == InstallState::Idle).await;
+    assert_eq!(*h.acp.upgrades.lock().unwrap(), [GEMINI, OPENCODE, CLINE]);
+    assert_eq!(h.acp.installs.load(Ordering::SeqCst), 0);
+    assert_eq!(install_of(GEMINI), InstallState::Failed { log });
+    assert_eq!(install_of(OPENCODE), InstallState::Idle);
+
+    // And it can be asked for once more.
+    h.acp.broken_upgrades.lock().unwrap().clear();
+    h.service.upgrade(&[GEMINI]).await.unwrap();
+    wait_until("upgraded", || install_of(GEMINI) == InstallState::Idle).await;
 }
 
 #[tokio::test]

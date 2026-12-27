@@ -1412,6 +1412,8 @@
     "toasts": {
       "agentActionCompleted": "{name} {action} 완료",
       "agentActionFailed": "{name} {action} 실패",
+      "upgradedAll": "에이전트 {count}개를 업그레이드했습니다",
+      "ownCopiesLeft": "{names}은(는) 직접 설치한 것입니다. 목록의 업그레이드 링크에서 업데이트 명령을 확인하세요.",
       "localVersion": "로컬 버전: {version}",
       "installCompletedVersionLater": "설치가 완료되었습니다. 버전은 다음 확인 시 업데이트됩니다",
       "uninstallCompleted": "{name} 제거 완료",
@@ -1588,6 +1590,10 @@
       "unusedLabel": "사용하지 않는 에이전트",
       "custom": "사용자 지정",
       "upgradeTo": "{version}(으)로 업그레이드",
+      "upgradeAll": "모두 업그레이드",
+      "upgradingAll": "업그레이드 중",
+      "upgradeAllOf": "에이전트 {count}개 업그레이드",
+      "upgradingAllOf": "업그레이드할 에이전트 {count}개 남음",
       "left": "{percent}% 남음",
       "metered": "종량제",
       "others": "연결 {count}개 더 있음",
@@ -1607,6 +1613,9 @@
       },
       "state": {
         "removing": "제거하는 중…",
+        "upgrading": "업그레이드 중…",
+        "upgrading_to": "{version}(으)로 업그레이드 중…",
+        "queued": "업그레이드 대기 중",
         "not_installed": "설치되지 않음",
         "too_old": "버전이 너무 오래됨",
         "install_failed": "설치 실패",
@@ -1652,9 +1661,9 @@
       "notANumberOrShare": "정수 또는 1%~99%의 비율을 입력하세요."
     },
     "ownModels": {
-      "title": "자체 설정의 모델",
-      "one": "자체 설정의 모델",
-      "description": "자체 설정으로 실행할 때 사용합니다. 다른 연결에는 각각의 모델이 있습니다.",
+      "title": "“터미널과 동일”의 모델",
+      "one": "“터미널과 동일”의 모델",
+      "description": "“터미널과 동일”로 실행할 때 사용합니다. 다른 연결에는 각각의 모델이 있습니다.",
       "none": "{name}이(가) 결정"
     },
     "configFile": "설정 파일",
@@ -15108,8 +15117,7 @@
       "unknown": "로그인 상태 알 수 없음"
     },
     "source": {
-      "mine": "내 설치본",
-      "codeg": "Codeg 설치본"
+      "mine": "내 설치본"
     },
     "fix": {
       "enable": "켜기",
@@ -15655,7 +15663,7 @@
   },
   "Sources": {
     "label": {
-      "own": "자체 설정",
+      "own": "터미널과 동일",
       "key": "API 키 …{hint}",
       "login": "{agent} 계정",
       "anyKey": "API 키"
@@ -15892,7 +15900,7 @@
       "cancel": "취소",
       "confirm": "제거",
       "done": "“{name}”을(를) 제거했습니다",
-      "ownToo": "터미널에서도 같은 것을 사용하므로 {agent} 자체 설정도 함께 목록에서 제거됩니다.",
+      "ownToo": "터미널에서도 같은 것을 사용하므로 “터미널과 동일”도 함께 목록에서 제거됩니다.",
       "retry": "다시 시도"
     },
     "detail": {
@@ -15924,9 +15932,9 @@
       "fallbackModel": "같은 모델이 없을 때 사용할 모델",
       "fallbackModelHint": "대화가 이 연결로 자동 전환될 때 사용합니다.",
       "noFallback": "이 연결로 전환하지 않음",
-      "ownModelsHint": "{agent}이(가) 자체 설정에서 사용할 모델",
+      "ownModelsHint": "{agent}이(가) “터미널과 동일”에서 사용할 모델",
       "otherWays": "다른 방법",
-      "otherWaysHint": "{agent} 자체 설정에 저장됩니다",
+      "otherWaysHint": "{agent}의 설정 파일에 기록됩니다",
       "advanced": "고급",
       "folder": "폴더",
       "id": "ID",

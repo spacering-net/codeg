@@ -115,6 +115,7 @@ export function SourceListRow({
   onOpen?: () => void
 }) {
   const t = useTranslations("SourceSettings.row")
+  const tLabel = useTranslations("Sources.label")
   const line = useSourceLine()
   const now = useNow(60_000)
   const { source, name, sub, status } = item
@@ -129,7 +130,8 @@ export function SourceListRow({
             {sub}
           </span>
         ) : null}
-        {source.in_terminal ? (
+        {/* Its own name may say so already. */}
+        {source.in_terminal && name !== tLabel("own") ? (
           <Badge variant="secondary" className="shrink-0">
             {t("inTerminal")}
           </Badge>

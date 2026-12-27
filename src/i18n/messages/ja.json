@@ -1412,6 +1412,8 @@
     "toasts": {
       "agentActionCompleted": "{name} の {action} が完了しました",
       "agentActionFailed": "{name} の {action} に失敗しました",
+      "upgradedAll": "{count} 個のエージェントをアップグレードしました",
+      "ownCopiesLeft": "{names} はご自身でインストールしたものです。更新コマンドは一覧のアップグレードのリンクから確認できます。",
       "localVersion": "ローカルバージョン: {version}",
       "installCompletedVersionLater": "インストールが完了しました。バージョンは次回チェック時に更新されます",
       "uninstallCompleted": "{name} のアンインストールが完了しました",
@@ -1588,6 +1590,10 @@
       "unusedLabel": "未使用のエージェント",
       "custom": "カスタム",
       "upgradeTo": "{version} にアップグレード",
+      "upgradeAll": "すべてアップグレード",
+      "upgradingAll": "アップグレード中",
+      "upgradeAllOf": "{count} 個のエージェントをアップグレード",
+      "upgradingAllOf": "残り {count} 個のエージェントをアップグレード中",
       "left": "残り {percent}%",
       "metered": "従量課金",
       "others": "ほかに {count} 件の接続",
@@ -1607,6 +1613,9 @@
       },
       "state": {
         "removing": "アンインストール中…",
+        "upgrading": "アップグレード中…",
+        "upgrading_to": "{version} にアップグレード中…",
+        "queued": "アップグレード待ち",
         "not_installed": "未インストール",
         "too_old": "バージョンが古すぎます",
         "install_failed": "インストール失敗",
@@ -1652,9 +1661,9 @@
       "notANumberOrShare": "整数、または 1%～99% の割合を入力してください。"
     },
     "ownModels": {
-      "title": "エージェント自身の設定で使うモデル",
-      "one": "エージェント自身の設定で使うモデル",
-      "description": "エージェント自身の設定で動くときに使います。ほかの接続にはそれぞれのモデルがあります。",
+      "title": "「ターミナルと同じ」で使うモデル",
+      "one": "「ターミナルと同じ」で使うモデル",
+      "description": "「ターミナルと同じ」で動くときに使います。ほかの接続にはそれぞれのモデルがあります。",
       "none": "{name} に任せる"
     },
     "configFile": "設定ファイル",
@@ -15108,8 +15117,7 @@
       "unknown": "サインイン状態は不明"
     },
     "source": {
-      "mine": "自分の版",
-      "codeg": "Codeg 管理の版"
+      "mine": "自分の版"
     },
     "fix": {
       "enable": "オンにする",
@@ -15655,7 +15663,7 @@
   },
   "Sources": {
     "label": {
-      "own": "エージェント自身の設定",
+      "own": "ターミナルと同じ",
       "key": "API キー …{hint}",
       "login": "{agent} アカウント",
       "anyKey": "API キー"
@@ -15892,7 +15900,7 @@
       "cancel": "キャンセル",
       "confirm": "削除",
       "done": "「{name}」を削除しました",
-      "ownToo": "ターミナルでも同じものを使っているため、{agent} 自身の設定も一緒に一覧から外れます。",
+      "ownToo": "ターミナルでも同じものを使っているため、「ターミナルと同じ」も一緒に一覧から外れます。",
       "retry": "再試行"
     },
     "detail": {
@@ -15924,9 +15932,9 @@
       "fallbackModel": "同じモデルがないとき使うもの",
       "fallbackModelHint": "会話が自動でこの接続に切り替わるときに使います。",
       "noFallback": "これには切り替えない",
-      "ownModelsHint": "{agent} が自身の設定で使うモデル",
+      "ownModelsHint": "{agent} が「ターミナルと同じ」で使うモデル",
       "otherWays": "その他の方法",
-      "otherWaysHint": "{agent} 自身の設定に保存されます",
+      "otherWaysHint": "{agent} の設定ファイルに書き込まれます",
       "advanced": "詳細",
       "folder": "フォルダー",
       "id": "ID",

@@ -81,8 +81,11 @@ export interface AgentVersionPanelProps {
   /** A fix of its readiness is running, and why the last one failed. */
   fixing: boolean
   fixError: string | null
-  /** What is done to a package now, of whichever agent. */
+  /** What this page does to a package now, of whichever agent. */
   changing: { agentType: string; kind: RunningActionKind } | null
+  /** Packages are changed one at a time, and one is: whichever agent's, and
+   *  whoever asked for it. */
+  blocked: boolean
   /** What the last package action of this agent printed. */
   log: readonly string[]
   onEnable: (enabled: boolean) => void
@@ -109,6 +112,7 @@ export function AgentVersionPanel({
   fixing,
   fixError,
   changing,
+  blocked,
   log,
   onEnable,
   onAct,
@@ -186,7 +190,7 @@ export function AgentVersionPanel({
             check={version}
             fixing={fixing}
             fixError={fixError}
-            blocked={changing !== null}
+            blocked={blocked}
             onAct={onAct}
             onFix={onFix}
             onCheckFix={onCheckFix}
@@ -198,7 +202,7 @@ export function AgentVersionPanel({
               running={
                 changing?.agentType === agent.agent_type ? changing.kind : null
               }
-              blocked={changing !== null}
+              blocked={blocked}
               onFix={onCheckFix}
             />
           ))}
@@ -281,6 +285,8 @@ interface Offer {
   busy?: boolean
   /** The fix of its readiness it is, if it is one. */
   fix?: ReadinessFix
+  /** It is what there is to do, not just something that can be done. */
+  primary?: boolean
 }
 
 /** What gets a program that starts, in place of one that isn't there or
@@ -322,17 +328,15 @@ function Program({
 }: {
   row: AgentRow
   check: VersionCheck | null
-  /** Packages are changed one at a time, whichever agent's. */
-  blocked: boolean
 } & Pick<
   AgentVersionPanelProps,
-  "fixing" | "fixError" | "onAct" | "onFix" | "onCheckFix"
+  "fixing" | "fixError" | "blocked" | "onAct" | "onFix" | "onCheckFix"
 >) {
   const t = useTranslations("AcpAgentSettings")
   const tReadiness = useTranslations("AgentReadiness")
   const format = useFormatter()
   const textOf = useProgramText()
-  const { agent, newer, program, readiness } = row
+  const { agent, newer, program, queued, readiness } = row
 
   const installing = program?.type === "installing" ? program.install : null
   const underWay = installing !== null || program?.type === "removing"
@@ -343,13 +347,13 @@ function Program({
     wrong && readiness
       ? readinessStatusText(tReadiness, format, readiness)
       : null
-  const said = program && textOf(program)
-  const title =
-    (underWay || missing) && said
-      ? said
-      : version
-        ? t("version.current", { version })
-        : (problem ?? said ?? t("version.undetected"))
+  const said = queued
+    ? t("list.state.queued")
+    : program && textOf(program, newer)
+  // The version there is stays, whatever is done to it.
+  const title = version
+    ? t("version.current", { version })
+    : (problem ?? said ?? t("version.undetected"))
 
   const offer = (): Offer | null => {
     const fix = readiness?.fix
@@ -361,7 +365,13 @@ function Program({
     ) {
       const label = readinessFixLabel(tReadiness, fix)
       return label
-        ? { label, fix, onClick: () => onFix(fix), busy: fixing }
+        ? {
+            label,
+            fix,
+            onClick: () => onFix(fix),
+            busy: fixing,
+            primary: true,
+          }
         : null
     }
     // Trying again is looking again then, and that has a button of its own.
@@ -377,8 +387,14 @@ function Program({
               ? tReadiness("fix.installRuntime")
               : t(`list.action.${action}`),
         onClick: () => onAct(action),
-        disabled: missing && check?.fixes.some(isHeldBack),
+        // An upgrade waits for the others by itself.
+        disabled:
+          action === "update"
+            ? queued
+            : (blocked && !underWay) ||
+              (missing && check?.fixes.some(isHeldBack)),
         fix: action === "retry" ? fix : undefined,
+        primary: action !== "cancel_install",
       }
     }
     const first = underWay
@@ -388,7 +404,8 @@ function Program({
       ? {
           label: first.label,
           onClick: () => onCheckFix(first),
-          disabled: isHeldBack(first),
+          disabled: blocked || isHeldBack(first),
+          primary: wrong,
         }
       : null
   }
@@ -396,15 +413,17 @@ function Program({
 
   const fixes = [
     ...(check?.fixes ?? []).filter(
-      ({ kind }) => !main || !FIRST_FIXES.includes(kind)
+      ({ kind }) => !(main || underWay) || !FIRST_FIXES.includes(kind)
     ),
     ...(check?.footerFixes ?? []),
   ]
+  const removal = fixes.find(({ kind }) => UNINSTALLS.includes(kind))
+  const held = blocked || underWay
   const copies = copyChoices(row).filter((fix) => fix !== main?.fix)
+  // An upgrade that failed is worth a word until there is nothing newer.
   const failedLog =
-    program?.type === "broken" &&
-    program.why === "install_failed" &&
-    readiness?.install.type === "failed"
+    readiness?.install.type === "failed" &&
+    (newer || (program?.type === "broken" && program.why === "install_failed"))
       ? readiness.install.log
       : null
   const updateCommand =
@@ -455,10 +474,8 @@ function Program({
           <Button
             type="button"
             size="xs"
-            variant={missing || wrong ? "default" : "outline"}
-            disabled={
-              main.disabled || (!underWay && (row.busy || fixing || blocked))
-            }
+            variant={main.primary ? "default" : "outline"}
+            disabled={main.disabled || (!underWay && (row.busy || fixing))}
             onClick={main.onClick}
           >
             {main.busy ? (
@@ -469,15 +486,14 @@ function Program({
         ) : null
       }
       below={
-        underWay ? (
-          installing?.progress === undefined ? null : (
+        <>
+          {installing?.progress === undefined ? null : (
             <Progress
               value={installing.progress}
-              aria-label={title}
+              aria-label={said ?? title}
               className="mt-2 h-1 rtl:-scale-x-100"
             />
-          )
-        ) : (
+          )}
           <Buttons>
             {copies.map((fix) => (
               <Button
@@ -485,20 +501,22 @@ function Program({
                 type="button"
                 variant="outline"
                 size="xs"
-                disabled={fixing}
+                disabled={fixing || underWay}
                 onClick={() => onFix(fix)}
               >
                 {readinessFixLabel(tReadiness, fix)}
               </Button>
             ))}
-            {fixes.map((fix, index) => (
-              <FixButton
-                key={`${fix.kind}-${index}`}
-                fix={fix}
-                blocked={blocked}
-                onClick={() => onCheckFix(fix)}
-              />
-            ))}
+            {fixes.map((fix, index) =>
+              fix === removal ? null : (
+                <FixButton
+                  key={`${fix.kind}-${index}`}
+                  fix={fix}
+                  blocked={held}
+                  onClick={() => onCheckFix(fix)}
+                />
+              )
+            )}
             {updateCommand ? (
               <CopyButton
                 size="xs"
@@ -515,12 +533,24 @@ function Program({
                 copiedLabel={tReadiness("copied")}
               />
             ) : null}
+            {removal ? (
+              <FixButton
+                fix={removal}
+                blocked={held}
+                onClick={() => onCheckFix(removal)}
+              />
+            ) : null}
           </Buttons>
-        )
+        </>
       }
     >
-      {problem && version && !underWay ? (
+      {problem && version ? (
         <Line className="text-foreground">{problem}</Line>
+      ) : null}
+      {(underWay || queued) && version ? (
+        <Line className="text-foreground" aria-live="polite">
+          {said}
+        </Line>
       ) : null}
       {failure ? (
         <Line className="line-clamp-3 text-destructive">{failure}</Line>
@@ -530,9 +560,9 @@ function Program({
           {fixError}
         </Line>
       ) : null}
+      {from ? <Line>{from}</Line> : null}
       {underWay ? null : (
         <>
-          {from ? <Line>{from}</Line> : null}
           {about ? <Line>{about}</Line> : null}
           {advisories.map((advisory) => (
             <Line key={advisory}>{advisory}</Line>
@@ -616,11 +646,12 @@ function FixButton({
   onClick: () => void
 }) {
   const Icon = FIX_ICON[fix.kind]
+  const removes = UNINSTALLS.includes(fix.kind)
   return (
     <Button
       type="button"
       size="xs"
-      variant="outline"
+      variant={removes ? "destructive" : "outline"}
       disabled={
         (blocked && PACKAGE_ACTION_FIX_KINDS.includes(fix.kind)) ||
         isHeldBack(fix)
@@ -629,6 +660,8 @@ function FixButton({
       className={cn(
         // A version can be long: it wraps rather than leaving the row.
         "h-auto min-h-6 max-w-full shrink py-0.5 text-start [overflow-wrap:anywhere] whitespace-normal",
+        // Away from what is pressed more often.
+        removes && "ms-auto",
         // Nobody has vetted that release: it wears the warning's colours.
         fix.kind === "upgrade_latest" &&
           "border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200"

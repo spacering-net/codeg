@@ -380,8 +380,8 @@ function CellLink({
       type="button"
       size="xs"
       variant="link"
-      // Taller to the finger than to the eye.
-      className="relative z-10 h-4 min-w-0 rounded-sm px-0 font-normal after:absolute after:-inset-1.5"
+      // Its words start where the line does; what lights up is around them.
+      className="relative z-10 -mx-1.5 -my-0.5 h-5 min-w-0 cursor-pointer px-1.5 font-normal after:absolute after:-inset-1 hover:bg-primary/10 hover:no-underline"
       disabled={disabled}
       aria-label={labelOf(label)}
       onClick={() => onAct(row, action)}
@@ -424,24 +424,56 @@ function Spinner() {
 function VersionCell({ row, onAct }: Pick<RowProps, "row" | "onAct">) {
   const t = useTranslations("AcpAgentSettings.list")
   const textOf = useProgramText()
-  const { busy, enabled, newer, program, waiting } = row
+  const { busy, enabled, newer, program, queued } = row
   const action = programAction(row)
+  // The last one that was there says nothing once it is gone.
+  const version = program?.type === "not_installed" ? null : row.version
+  const number = version ? (
+    <span className="truncate tabular-nums" title={version}>
+      {version}
+    </span>
+  ) : null
   if (program?.type === "installing" || program?.type === "removing") {
     const progress =
       program.type === "installing" ? program.install.progress : undefined
+    const text = textOf(program, newer)
+    const said = (
+      <>
+        <Spinner />
+        <span className="truncate tabular-nums" title={text} aria-live="polite">
+          {text}
+        </span>
+      </>
+    )
+    const stop = action ? (
+      <CellLink
+        row={row}
+        action={action}
+        label={t(`action.${action}`)}
+        onAct={onAct}
+      />
+    ) : null
+    // The version there is stays until there is another one.
+    if (number) {
+      return (
+        <Cell
+          of="version"
+          value={number}
+          note={
+            <>
+              <span className="flex min-w-0 items-center gap-1.5">{said}</span>
+              {stop}
+            </>
+          }
+        />
+      )
+    }
     return (
       <Cell
         of="version"
-        value={
-          <>
-            <Spinner />
-            <span className="truncate tabular-nums" aria-live="polite">
-              {textOf(program)}
-            </span>
-          </>
-        }
+        value={said}
         note={
-          progress !== undefined || action ? (
+          progress !== undefined || stop ? (
             <>
               {progress !== undefined ? (
                 // The words over it say how far it is.
@@ -451,14 +483,7 @@ function VersionCell({ row, onAct }: Pick<RowProps, "row" | "onAct">) {
                   className="h-1 w-14 shrink-0"
                 />
               ) : null}
-              {action ? (
-                <CellLink
-                  row={row}
-                  action={action}
-                  label={t(`action.${action}`)}
-                  onAct={onAct}
-                />
-              ) : null}
+              {stop}
             </>
           ) : null
         }
@@ -466,20 +491,18 @@ function VersionCell({ row, onAct }: Pick<RowProps, "row" | "onAct">) {
     )
   }
 
-  // The last one that was there says nothing once it is gone.
-  const version = program?.type === "not_installed" ? null : row.version
   const wrong = program && program.type !== "checking" ? program : null
   const trouble =
     wrong === null ? null : wrong.type === "not_installed" ? (
-      <span className="truncate text-muted-foreground">{textOf(wrong)}</span>
-    ) : (
-      <Trouble text={textOf(wrong)} bad={wrong.type === "broken"} />
-    )
-  const value = version ? (
-    <>
-      <span className="truncate tabular-nums" title={version}>
-        {version}
+      <span className="truncate text-muted-foreground">
+        {textOf(wrong, newer)}
       </span>
+    ) : (
+      <Trouble text={textOf(wrong, newer)} bad={wrong.type === "broken"} />
+    )
+  const value = number ? (
+    <>
+      {number}
       {busy ? <Spinner /> : null}
     </>
   ) : trouble ? (
@@ -500,15 +523,17 @@ function VersionCell({ row, onAct }: Pick<RowProps, "row" | "onAct">) {
       of="version"
       value={value}
       note={
-        wrong ? (
-          version && trouble
+        queued ? (
+          <span className="truncate">{t("state.queued")}</span>
+        ) : wrong ? (
+          number && trouble
         ) : newer && enabled ? (
           <CellLink
             row={row}
             action="update"
             label={t("upgradeTo", { version: newer })}
             icon={ArrowUp}
-            disabled={busy || waiting}
+            disabled={busy}
             onAct={onAct}
           />
         ) : null

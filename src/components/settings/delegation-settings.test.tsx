@@ -520,7 +520,7 @@ describe("DelegationSettingsSection — tabs and the saved record", () => {
 
     await user.click(source)
     await user.click(
-      await screen.findByRole("option", { name: "Its own settings" })
+      await screen.findByRole("option", { name: "Same as terminal" })
     )
     // The source alone is a change to save.
     expect(dotOn(/^Agent defaults/)).not.toBeNull()

@@ -113,7 +113,7 @@ describe("FolderConnectionsDialog", () => {
       "claude_code",
       "claude_code@work",
     ])
-    await userEvent.click(box("Its own settings"))
+    await userEvent.click(box("Same as terminal"))
     expect(save).toHaveBeenLastCalledWith(1, "claude_code", [
       "claude_code@work",
     ])
@@ -130,7 +130,7 @@ describe("FolderConnectionsDialog", () => {
     repo = folder(1, { source_limits: { claude_code: ["claude_code@work"] } })
     await open(2)
     expect(box("Work")).toBeChecked()
-    await userEvent.click(box("Its own settings"))
+    await userEvent.click(box("Same as terminal"))
     expect(save).toHaveBeenCalledExactlyOnceWith(1, "claude_code", [
       "claude_code",
       "claude_code@work",
@@ -181,11 +181,11 @@ describe("FolderConnectionsDialog", () => {
       return store(...change)
     })
     await open()
-    await userEvent.click(box("Its own settings"))
+    await userEvent.click(box("Same as terminal"))
     await userEvent.click(box("Work"))
-    await userEvent.click(box("Its own settings"))
+    await userEvent.click(box("Same as terminal"))
     // Shown at once, sent only when the first is stored.
-    expect(box("Its own settings")).toBeChecked()
+    expect(box("Same as terminal")).toBeChecked()
     expect(box("Work")).not.toBeChecked()
     expect(save).toHaveBeenCalledExactlyOnceWith(1, own, [work, home])
 
@@ -193,7 +193,7 @@ describe("FolderConnectionsDialog", () => {
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
     expect(save).toHaveBeenLastCalledWith(1, own, [own, home])
     expect(repo.source_limits).toEqual({ claude_code: [own, home] })
-    expect(box("Its own settings")).toBeChecked()
+    expect(box("Same as terminal")).toBeChecked()
     expect(box("Work")).not.toBeChecked()
   })
 
@@ -210,7 +210,7 @@ describe("FolderConnectionsDialog", () => {
     await userEvent.click(box("Work"))
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
     await waitFor(() => expect(box("Work")).not.toBeChecked())
-    expect(box("Its own settings")).toBeChecked()
+    expect(box("Same as terminal")).toBeChecked()
   })
 
   it("says why the folder couldn't be read", async () => {

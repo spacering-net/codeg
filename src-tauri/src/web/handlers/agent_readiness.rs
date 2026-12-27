@@ -13,6 +13,7 @@ use serde::Deserialize;
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
 use crate::commands::agent_readiness::{self as commands, RunUpdateResult};
+use crate::models::agent::AgentType;
 use crate::readiness::{InstanceDiagnostics, InstanceInstallPlan};
 
 /// This module's routes, merged into the authenticated API router.
@@ -21,6 +22,7 @@ pub fn routes() -> Router {
         .route("/agent_readiness_list", post(agent_readiness_list))
         .route("/agent_readiness_refresh", post(agent_readiness_refresh))
         .route("/agent_readiness_apply_fix", post(agent_readiness_apply_fix))
+        .route("/agent_readiness_upgrade", post(agent_readiness_upgrade))
         .route(
             "/agent_readiness_cancel_install",
             post(agent_readiness_cancel_install),
@@ -52,6 +54,12 @@ pub struct RefreshParams {
 pub struct ApplyFixParams {
     pub instance: AgentInstanceId,
     pub fix: ReadinessFix,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeParams {
+    pub agents: Vec<AgentType>,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +103,15 @@ pub async fn agent_readiness_apply_fix(
     Json(params): Json<ApplyFixParams>,
 ) -> Result<Json<ReadinessSnapshot>, AppCommandError> {
     commands::agent_readiness_apply_fix_core(&state.readiness, params.instance, params.fix)
+        .await
+        .map(Json)
+}
+
+pub async fn agent_readiness_upgrade(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<UpgradeParams>,
+) -> Result<Json<()>, AppCommandError> {
+    commands::agent_readiness_upgrade_core(&state.readiness, params.agents)
         .await
         .map(Json)
 }

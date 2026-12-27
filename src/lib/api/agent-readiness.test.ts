@@ -10,7 +10,7 @@ vi.mock("@/lib/transport", () => ({
 }))
 vi.mock("@/lib/platform", () => ({ openUrl: mocks.openUrl }))
 
-import { applyReadinessFix } from "./agent-readiness"
+import { applyReadinessFix, upgradeAgents } from "./agent-readiness"
 
 const NODE_PAGE = "https://nodejs.org/en/download"
 const NEEDS_NODE = {
@@ -22,6 +22,16 @@ const NEEDS_NODE = {
 beforeEach(() => {
   vi.resetAllMocks()
   mocks.openUrl.mockResolvedValue(undefined)
+})
+
+describe("upgradeAgents", () => {
+  it("asks for all of them at once", async () => {
+    mocks.call.mockResolvedValue(null)
+    await upgradeAgents(["gemini", "grok"])
+    expect(mocks.call).toHaveBeenCalledWith("agent_readiness_upgrade", {
+      agents: ["gemini", "grok"],
+    })
+  })
 })
 
 describe("applyReadinessFix", () => {

@@ -68,7 +68,7 @@ describe("TaskConversationSelection source", () => {
 
   it("names the agent's own settings when no source is recorded", async () => {
     await show(null)
-    expect(screen.getByText("Its own settings")).toBeInTheDocument()
+    expect(screen.getByText("Same as terminal")).toBeInTheDocument()
   })
 
   it("names the agent alone while it has one source", async () => {
@@ -77,6 +77,6 @@ describe("TaskConversationSelection source", () => {
     ])
     await show("codex")
     expect(screen.getByText("Codex")).toBeInTheDocument()
-    expect(screen.queryByText("Its own settings")).toBeNull()
+    expect(screen.queryByText("Same as terminal")).toBeNull()
   })
 })

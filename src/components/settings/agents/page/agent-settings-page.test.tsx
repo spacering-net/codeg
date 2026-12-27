@@ -39,6 +39,7 @@ import {
   listAgentReadiness,
   refreshAgentReadiness,
   subscribeAgentReadiness,
+  upgradeAgents,
 } from "@/lib/api/agent-readiness"
 import { openWelcomePage } from "@/lib/api/onboarding"
 import { listSources } from "@/lib/api/sources"
@@ -79,6 +80,7 @@ vi.mock("@/lib/api/agent-readiness", () => ({
   listAgentReadiness: vi.fn(async () => []),
   refreshAgentReadiness: vi.fn(async () => []),
   subscribeAgentReadiness: vi.fn(() => () => {}),
+  upgradeAgents: vi.fn(async () => {}),
 }))
 
 vi.mock("@/lib/api/sources", async (orig) => ({
@@ -91,10 +93,14 @@ vi.mock("@/lib/api/onboarding", async (orig) => ({
   openWelcomePage: vi.fn(async () => {}),
 }))
 
+const connection = vi.hoisted(() => ({ back: new Set<() => void>() }))
 vi.mock("@/lib/platform", async (orig) => ({
   ...(await orig<typeof import("@/lib/platform")>()),
   subscribe: vi.fn(async () => () => {}),
-  onTransportReconnect: () => null,
+  onTransportReconnect: (callback: () => void) => {
+    connection.back.add(callback)
+    return () => connection.back.delete(callback)
+  },
 }))
 
 vi.mock("sonner", () => ({
@@ -420,15 +426,134 @@ describe("a row's button", () => {
     expect(await heading("Gemini CLI")).toBeInTheDocument()
     expect(shownTab()).toBe("Version")
   })
+})
 
-  it("waits while another agent's package is changed", async () => {
-    const behind = { registry_version: "2.0.0", installed_version: "1.0.0" }
+describe("upgrading", () => {
+  const behind = { registry_version: "2.0.0", installed_version: "1.0.0" }
+  const installing = { type: "installing", upgrading: true } as const
+  const of = (agentType: AgentType, install: ReadinessSnapshot["install"]) => ({
+    ...ready(agentType),
+    install,
+  })
+  const tell = (...snapshots: ReadinessSnapshot[]) =>
+    act(async () => snapshots.forEach((snapshot) => push(snapshot)))
+
+  it("takes all of them with one click, and says how far that is", async () => {
+    vi.mocked(listAgentReadiness).mockResolvedValue([
+      {
+        ...ready("claude_code"),
+        source: { origin: "mine", path: "/usr/local/bin/claude" },
+        advisories: [{ type: "update_available", version: "3.0.0" }],
+      },
+    ])
+    await show([
+      { ...GEMINI, ...behind },
+      { ...GROK, ...behind },
+      { ...CLINE, ...behind, enabled: false },
+      { ...CLAUDE, distribution_type: "native", sort_order: 4 },
+    ])
+    await userEvent.click(await button(/^Upgrade all\s*2$/))
+    expect(upgradeAgents).toHaveBeenCalledTimes(1)
+    expect(upgradeAgents).toHaveBeenCalledWith(["gemini", "grok"])
+
+    await tell(of("gemini", installing), of("grok", { type: "queued" }))
+    expect(await button(/^Upgrading\s*2$/)).toBeDisabled()
+    expect(rowOf("gemini").getByText("Upgrading to 2.0.0…")).toBeInTheDocument()
+    expect(rowOf("grok").getByText("Waiting to upgrade")).toBeInTheDocument()
+
+    await tell(of("gemini", { type: "idle" }), of("grok", installing))
+    expect(await button(/^Upgrading\s*1$/)).toBeDisabled()
+    expect(rowOf("gemini").queryByText(/Upgrade to/)).toBeNull()
+    expect(toast.success).not.toHaveBeenCalled()
+
+    // The user's own copy is theirs to update.
+    await tell(of("grok", { type: "idle" }))
+    expect(toast.success).toHaveBeenCalledTimes(1)
+    expect(toast.success).toHaveBeenCalledWith("2 agents upgraded", {
+      description: expect.stringContaining("Claude Code"),
+    })
+    expect(screen.queryByRole("button", { name: /^Upgrad(e all|ing)/ })).toBe(
+      null
+    )
+  })
+
+  it("goes on without the page, which says how one ended when it is there", async () => {
+    vi.mocked(listAgentReadiness).mockResolvedValue([
+      of("gemini", installing),
+      of("grok", { type: "queued" }),
+    ])
     await show([
       { ...GEMINI, ...behind },
       { ...GROK, ...behind },
     ])
-    await userEvent.click(await button("Upgrade to 2.0.0: Gemini CLI"))
-    expect(await button("Upgrade to 2.0.0: Grok")).toBeDisabled()
+    expect(await button(/^Upgrading\s*2$/)).toBeDisabled()
+
+    await tell(
+      of("gemini", { type: "failed", log: "no space left" }),
+      of("grok", installing)
+    )
+    expect(toast.error).toHaveBeenCalledTimes(1)
+    expect(toast.error).toHaveBeenCalledWith(
+      expect.stringContaining("Gemini CLI"),
+      { description: "no space left" }
+    )
+    // It is there to try again, beside those under way.
+    expect(await button("Upgrade to 2.0.0: Gemini CLI")).toBeEnabled()
+
+    await tell(of("grok", { type: "idle" }))
+    expect(toast.success).toHaveBeenCalledTimes(1)
+    expect(toast.success).toHaveBeenCalledWith(
+      expect.stringContaining("Grok"),
+      expect.anything()
+    )
+  })
+
+  it("says nothing of one that was removed before its turn", async () => {
+    await show([
+      { ...GEMINI, ...behind },
+      { ...GROK, ...behind },
+    ])
+    await tell(of("gemini", installing), of("grok", { type: "queued" }))
+    await tell(of("grok", { type: "idle" }))
+    await tell(of("gemini", { type: "idle" }))
+    expect(toast.success).toHaveBeenCalledTimes(1)
+    expect(toast.success).toHaveBeenCalledWith(
+      expect.stringContaining("Gemini CLI"),
+      expect.anything()
+    )
+    expect(rowOf("grok").getByText("Upgrade to 2.0.0")).toBeInTheDocument()
+  })
+
+  it("hears how it ended after the connection was gone", async () => {
+    await show([{ ...GEMINI, ...behind }])
+    await tell(of("gemini", installing))
+    vi.mocked(listAgentReadiness).mockResolvedValue([
+      of("gemini", { type: "idle" }),
+    ])
+    await act(async () => connection.back.forEach((back) => back()))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1))
+    expect(rowOf("gemini").queryByText(/Upgrad/)).toBeNull()
+  })
+
+  it("is asked for one agent by its link", async () => {
+    await show([
+      { ...GEMINI, ...behind },
+      { ...GROK, ...behind },
+    ])
+    vi.mocked(upgradeAgents).mockRejectedValueOnce(new Error("offline"))
+    await userEvent.click(await button("Upgrade to 2.0.0: Grok"))
+    expect(upgradeAgents).toHaveBeenCalledWith(["grok"])
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        expect.stringContaining("Grok"),
+        { description: "offline" }
+      )
+    )
+  })
+
+  it("isn't offered when there is nothing newer", async () => {
+    await show([GEMINI])
+    expect(screen.queryByRole("button", { name: /^Upgrade all/ })).toBeNull()
   })
 })
 
@@ -468,6 +593,24 @@ describe("an agent's menu", () => {
     await userEvent.click(await button("Not in use (1)"))
     await openMenu(OPENCODE)
     expect(await items()).toEqual(["Open settings", "Re-detect"])
+  })
+
+  it("removes none while a package is changed or waits for that", async () => {
+    vi.mocked(listAgentReadiness).mockResolvedValue([
+      { ...ready("grok"), install: { type: "queued" } },
+    ])
+    await show([GEMINI, GROK, GOOSE])
+    for (const [agent, item] of [
+      [GEMINI, "Uninstall"],
+      [GROK, "Uninstall"],
+      [GOOSE, "Remove agent"],
+    ] as const) {
+      await openMenu(agent)
+      expect(
+        await screen.findByRole("menuitem", { name: item })
+      ).toHaveAttribute("aria-disabled", "true")
+      await userEvent.keyboard("{Escape}")
+    }
   })
 
   it("moves it to the top", async () => {

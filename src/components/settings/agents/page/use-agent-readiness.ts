@@ -20,6 +20,7 @@ import {
   subscribeAgentReadiness,
 } from "@/lib/api/agent-readiness"
 import { toErrorMessage } from "@/lib/app-error"
+import { onTransportReconnect } from "@/lib/platform"
 
 /** The snapshots with their open tags normalized; anything else dropped. */
 function normalize(list: readonly unknown[]): ReadinessSnapshot[] {
@@ -83,6 +84,7 @@ export function useAgentReadiness(): AgentReadinessState {
     // fails) after the effect, never inside it.
     const load = () => {
       const request = ++latest
+      changed = []
       Promise.resolve()
         .then(() => listAgentReadiness())
         .then((list) => {
@@ -108,8 +110,11 @@ export function useAgentReadiness(): AgentReadinessState {
     } catch (err) {
       console.warn("[Settings] readiness subscription failed:", err)
     }
+    // Whatever changed while the connection was gone was missed too.
+    const offReconnect = onTransportReconnect(load)
     return () => {
       active = false
+      offReconnect?.()
       if (typeof unsubscribe === "function") unsubscribe()
     }
   }, [])

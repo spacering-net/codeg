@@ -2,7 +2,10 @@
 // and its sources: about its program, and about what it runs on. Pure, so the
 // order of the states is written down once.
 
-import type { Installing } from "@/components/agents/readiness-row"
+import {
+  isInstallFailed,
+  type Installing,
+} from "@/components/agents/readiness-row"
 import type {
   AgentInstanceId,
   BlockReason,
@@ -89,10 +92,7 @@ function programState(
     return { type: "removing" }
   }
   if (changing) return { type: "installing", install: { type: "installing" } }
-  if (
-    readiness?.install.type === "failed" &&
-    readiness.launch.type !== "ready"
-  ) {
+  if (readiness && isInstallFailed(readiness)) {
     return { type: "broken", why: "install_failed" }
   }
   if (reason === "not_installed" || reason === "too_old") {
@@ -308,6 +308,54 @@ export function isInUse({
   return enabled && program?.type !== "not_installed"
 }
 
+/** Whether it is a package Codeg installs, and brings to another version when
+ *  asked. The native CLIs have copies of their own: Codeg's, which it upgrades
+ *  by itself, and the user's, updated by what they were installed with. */
+export function isPackage({
+  distribution_type: type,
+}: Pick<AcpAgentInfo, "distribution_type">): boolean {
+  return type === "npx" || type === "uvx" || type === "binary"
+}
+
+/** Whether a package of Codeg's is being changed, or is about to be. */
+export function isChanging(
+  agent: AcpAgentInfo,
+  snapshots: readonly ReadinessSnapshot[]
+): boolean {
+  const type = snapshots.find(({ instance }) => instance === agent.agent_type)
+    ?.install.type
+  return isPackage(agent) && (type === "queued" || type === "installing")
+}
+
+/** Whether Codeg can bring it to the newer version there is. */
+export function canUpgrade(
+  row: Pick<AgentRow, "agent" | "enabled" | "program" | "newer" | "queued">
+): boolean {
+  return hasNewer(row) && !row.queued && isPackage(row.agent)
+}
+
+/** Whether another version of it is on its way. */
+export function isUpgrading({
+  agent,
+  program,
+  queued,
+}: Pick<AgentRow, "agent" | "program" | "queued">): boolean {
+  return (
+    isPackage(agent) &&
+    (queued ||
+      (program?.type === "installing" && program.install.upgrading === true))
+  )
+}
+
+/** Whether it is one in use that there is a newer version of. */
+export function hasNewer(
+  row: Pick<AgentRow, "enabled" | "program" | "newer">
+): boolean {
+  return (
+    isInUse(row) && row.newer !== null && row.program?.type !== "installing"
+  )
+}
+
 /** Everything one row shows. */
 export interface AgentRow extends AgentState {
   agent: AcpAgentInfo
@@ -319,8 +367,8 @@ export interface AgentRow extends AgentState {
   newer: string | null
   /** It is being looked at again, or its fix is running. */
   busy: boolean
-  /** Its package has to wait: another agent's is being changed. */
-  waiting: boolean
+  /** It is upgraded once the agents before it are. */
+  queued: boolean
 }
 
 export interface AgentGroups<Row> {

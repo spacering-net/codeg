@@ -291,7 +291,11 @@ fn every_variant_has_a_fixture() {
         ],
     );
     expect("readiness", "/launch/type", &["ready", "checking", "blocked"]);
-    expect("readiness", "/install/type", &["idle", "installing", "failed"]);
+    expect(
+        "readiness",
+        "/install/type",
+        &["idle", "queued", "installing", "failed"],
+    );
     expect("readiness", "/auth", &["signed_in", "signed_out", "unknown"]);
     expect(
         "move_plan",
