@@ -125,6 +125,8 @@ import { usePlatform } from "@/hooks/use-platform"
 import { useZoomLevel } from "@/hooks/use-appearance"
 import { isDesktop } from "@/lib/platform"
 import { ChromeReserve } from "@/components/layout/chrome-reserve"
+import { IslandSeam } from "@/components/layout/island-seam"
+import { WelcomeStage } from "@/components/welcome-stage"
 import { leftChromeReserve, rightChromeReserve } from "@/lib/window-chrome"
 import {
   useExtensionWorkspaceActionsAuxOverhang,
@@ -3388,6 +3390,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       }
       steerChannel={feedback.channel}
     >
+      <WelcomeStage active={isWelcomeMode} visible={isVisible} />
       {isWelcomeMode ? (
         // Same overlay scrollbar as the sidebar / file lists (os-theme-codeg)
         // instead of the platform's native bar. `min-h-full` on the inner column
@@ -3983,6 +3986,7 @@ export function ConversationDetailPanel() {
             {touchesLeft && <SplitStripCornerReserve side="left" />}
             <TabBar groupId={groupId} maximizeControl={touchesRight} />
             {touchesRight && <SplitStripCornerReserve side="right" />}
+            {islands && <IslandSeam />}
           </div>
         )}
         {isSplit && selTab && (

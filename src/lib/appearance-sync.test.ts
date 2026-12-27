@@ -37,6 +37,9 @@ const DEVICE_LOCAL = new Set([
   // on one backend, and which backend a window talks to differs per window.
   appearanceScript.STORAGE_KEY_EXTENSION_THEME,
   appearanceScript.STORAGE_KEY_EXTENSION_THEME_CACHE,
+  // How much of that theme's scene to show: they go with it.
+  appearanceScript.STORAGE_KEY_THEME_SCENE,
+  appearanceScript.STORAGE_KEY_THEME_MOTION,
   appearanceScript.STORAGE_KEY_TERMINAL_COLORS,
 ])
 

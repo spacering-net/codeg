@@ -347,7 +347,7 @@ describe("a message's hairlines over a background image", () => {
     // …for a tint of the text colour, which shows on any colour of the image
     // (the theme's opaque grey vanishes where the image is that grey).
     expect(declarations(BG)["--ws-msg-border"]).toMatch(
-      /^color-mix\(in oklab, var\(--foreground\) \d+%, transparent\)$/
+      /^color-mix\(in srgb, var\(--foreground\) \d+%, transparent\)$/
     )
     // The code block's frame and title bar, and the table's card, draw in it.
     const root = container.querySelector(CODE_ROOT)!

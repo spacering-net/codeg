@@ -28,6 +28,7 @@ import {
   UnsentPromptList,
   useUnsentPrompts,
 } from "./unsent-prompts"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 const ROW = 5
 const RUNTIME = -1
@@ -140,7 +141,9 @@ describe("a message that didn't reach the agent", () => {
     const user = userEvent.setup()
     render(wrap(<Surface />))
     act(() => track().failed(new Error("no connection")))
-    await user.click(screen.getByRole("button", { name: "Dismiss" }))
+    const dismiss = screen.getByRole("button", { name: "Dismiss" })
+    expect(decorPartOf(dismiss, "notice")).not.toBeNull()
+    await user.click(dismiss)
     expect(unsent()).toHaveLength(0)
     expect(onSend).not.toHaveBeenCalled()
   })

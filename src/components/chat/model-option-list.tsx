@@ -331,6 +331,8 @@ export function ModelOptionList({
                         role="option"
                         id={optionId(optionIndex)}
                         aria-selected={selected}
+                        data-decor-part="menuItem"
+                        data-active={phone ? selected : active}
                         title={row.option.name}
                         onMouseMove={() => setActiveKey(row.key)}
                         onClick={() => onSelect(row.option.value)}

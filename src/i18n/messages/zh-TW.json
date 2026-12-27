@@ -101,6 +101,15 @@
         "violet": "Violet"
       }
     },
+    "themeDecor": {
+      "scene": "主題場景",
+      "sceneDescription": "鋪在工作區後面的畫面，以及新對話頁上的裝飾。關閉後只保留按鈕、選單、輸入框等元件的樣式。",
+      "sceneCovered": "你的工作區背景圖正顯示在場景的位置。",
+      "motion": "主題動態效果",
+      "motionDescription": "場景裡飄落和移動的東西。關閉後顯示靜止的畫面。「聊天區域動畫」是另一項獨立的設定。",
+      "motionReduced": "系統已要求減少動態效果，場景保持靜止。",
+      "motionWithoutScene": "目前沒有可以動的場景。"
+    },
     "customStyle": {
       "sectionTitle": "自訂樣式",
       "sectionDescription": "在目前主題的基礎上微調配色，或寫入自己的 CSS。覆寫疊加在基底預設之上，切換預設後依然保留。",

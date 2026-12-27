@@ -7,6 +7,7 @@ import {
   ConversationFolderBranchPicker,
   ConversationHeaderFolderPicker,
 } from "./conversation-context-bar"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 import type { FolderDetail } from "@/lib/types"
 import {
   resetAppWorkspaceStore,
@@ -176,9 +177,10 @@ describe("ConversationFolderBranchPicker on the phone", () => {
     expect(sheet).toHaveAttribute("data-slot", "drawer-popup")
     const search = within(sheet).getByRole("textbox")
     expect(search).not.toHaveFocus()
-    expect(
-      within(sheet).getByRole("button", { current: true })
-    ).toHaveTextContent("/repo")
+    const chosen = within(sheet).getByRole("button", { current: true })
+    expect(chosen).toHaveTextContent("/repo")
+    expect(decorPartOf(search, "field")).not.toBeNull()
+    expect(decorPartOf(chosen, "menuItem", "active")).toBe(chosen)
 
     await user.type(search, "acme other")
     expect(within(sheet).queryByRole("button", { current: true })).toBeNull()
@@ -195,9 +197,9 @@ describe("ConversationFolderBranchPicker on the phone", () => {
     const { user, sheet } = await openSheet()
     await user.type(within(sheet).getByRole("textbox"), "nothing like it")
     expect(sheet).toHaveTextContent("noFolders")
-    await user.click(
-      within(sheet).getByRole("button", { name: "chatModeLabel" })
-    )
+    const chat = within(sheet).getByRole("button", { name: "chatModeLabel" })
+    expect(decorPartOf(chat, "menuItem")).toBe(chat)
+    await user.click(chat)
     expect(openChatModeTab).toHaveBeenCalledWith({ retargetTabId: "tab-draft" })
   })
 })

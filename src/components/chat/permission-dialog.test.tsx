@@ -6,6 +6,7 @@ import { PermissionDialog } from "./permission-dialog"
 import enMessages from "@/i18n/messages/en.json"
 import type { AgentRequest, Item, RequestAnswer } from "@/lib/agent-contract"
 import type { ApprovalRequest } from "@/lib/permission-request"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 const h = vi.hoisted(() => ({
   items: new Map<string, unknown>(),
@@ -113,7 +114,9 @@ describe("PermissionDialog", () => {
     renderWithIntl(
       <PermissionDialog request={approval()} onRespond={onRespond} />
     )
-    expect(screen.getByText("Run unit tests")).toBeInTheDocument()
+    expect(
+      decorPartOf(screen.getByText("Run unit tests"), "notice")
+    ).not.toBeNull()
     expect(
       screen.getByText("Agent requests permission to continue this turn.")
     ).toBeInTheDocument()

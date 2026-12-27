@@ -101,6 +101,15 @@
         "violet": "Violet"
       }
     },
+    "themeDecor": {
+      "scene": "Szene des Designs",
+      "sceneDescription": "Das Bild hinter dem Arbeitsbereich und die Ausschmückung der Seite für neue Unterhaltungen. Ausgeschaltet bleibt nur das Aussehen von Schaltflächen, Menüs und Eingabefeld.",
+      "sceneCovered": "An der Stelle der Szene wird dein Hintergrundbild des Arbeitsbereichs angezeigt.",
+      "motion": "Bewegung des Designs",
+      "motionDescription": "Was in der Szene fällt und sich bewegt. Ausgeschaltet bleibt ein stehendes Bild. Die Chat-Animationen sind eine eigene Einstellung.",
+      "motionReduced": "Dein System verlangt weniger Bewegung, daher steht die Szene still.",
+      "motionWithoutScene": "Gerade gibt es keine Szene, die sich bewegen könnte."
+    },
     "customStyle": {
       "sectionTitle": "Eigener Stil",
       "sectionDescription": "Feinjustiere die Farben des aktuellen Themes oder füge eigenes CSS ein. Überschreibungen liegen über der Basisvorlage und bleiben beim Wechsel der Vorlage erhalten.",

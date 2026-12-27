@@ -320,7 +320,10 @@ export function PhoneSheetSearch({
 }: ComponentProps<"input">) {
   return (
     <div className="shrink-0 px-3 pt-1 pb-2">
-      <div className="flex h-10 items-center gap-2 rounded-xl bg-muted px-3">
+      <div
+        data-decor-part="field"
+        className="flex h-10 items-center gap-2 rounded-xl bg-muted px-3"
+      >
         <Search aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         <input
           type="text"

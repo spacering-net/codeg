@@ -9,6 +9,7 @@ import type { AgentRequest, RequestAnswer } from "@/lib/agent-contract"
 import { trustRequestFixture } from "./__fixtures__/agent-contract"
 import { RequestCard } from "./connection-blocking-prompts"
 import { isTrustRequest, TrustCard } from "./trust-card"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 vi.mock("@/components/ai-elements/message", () => ({
   MessageResponse: ({ children }: { children: string }) => (
@@ -39,9 +40,8 @@ describe("TrustCard", () => {
     renderEn(
       <TrustCard request={FOLDER} onRespond={onRespond} agentType="codex" />
     )
-    expect(
-      screen.getByRole("group", { name: "Trust this folder?" })
-    ).toBeInTheDocument()
+    const card = screen.getByRole("group", { name: "Trust this folder?" })
+    expect(decorPartOf(card, "notice")).not.toBeNull()
     expect(screen.getByText(/kept in Codex's own settings/)).toBeInTheDocument()
     expect(screen.getByText("/work/app")).toBeInTheDocument()
     expect(screen.getByText(".codex/config.toml")).toBeInTheDocument()

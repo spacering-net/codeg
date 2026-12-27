@@ -487,7 +487,7 @@ describe("activity timeline: the reference turn", () => {
     expect(
       tokens.get('[data-workspace-bg="on"] --activity-capsule-hover')
     ).toBe(
-      "color-mix(in oklab, color-mix(in oklab, var(--muted), var(--foreground) 12%) calc(var(--ws-msg-alpha) * 100%), transparent)"
+      "color-mix(in srgb, color-mix(in oklab, var(--muted), var(--foreground) 12%) calc(var(--ws-msg-alpha) * 100%), transparent)"
     )
     expect(
       flat(

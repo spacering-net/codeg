@@ -18,6 +18,7 @@ export function NoticeLine({
   return (
     <div
       data-slot={slot}
+      data-decor-part="notice"
       className="mb-1.5 rounded-2xl border bg-card px-3 py-1.5 text-xs"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">

@@ -205,6 +205,7 @@ function UnknownRequestCard({
     <div
       role="group"
       aria-label={t("unknown.title")}
+      data-decor-part="notice"
       className="mx-4 mb-3 rounded-xl border border-border/70 bg-card/95 p-3 shadow-sm"
     >
       <div className="flex items-start justify-between gap-2">
@@ -273,6 +274,7 @@ function ApprovalCard({
     <div
       role="group"
       aria-label={view.title}
+      data-decor-part="notice"
       className="mx-4 mb-3 rounded-xl border border-border/70 bg-card/95 p-3 shadow-sm"
     >
       <div

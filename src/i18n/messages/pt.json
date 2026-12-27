@@ -101,6 +101,15 @@
         "violet": "Violet"
       }
     },
+    "themeDecor": {
+      "scene": "Cena do tema",
+      "sceneDescription": "A imagem atrás do espaço de trabalho e a decoração da página de uma nova conversa. Desativada, fica só a aparência dos botões, menus e da caixa de mensagem.",
+      "sceneCovered": "A sua imagem de fundo do espaço de trabalho está no lugar da cena.",
+      "motion": "Movimento do tema",
+      "motionDescription": "O que cai e se move na cena. Desativado, fica uma imagem parada. As animações do chat são outra configuração.",
+      "motionReduced": "O sistema pede menos movimento, por isso a cena fica parada.",
+      "motionWithoutScene": "No momento não há cena para mover."
+    },
     "customStyle": {
       "sectionTitle": "Estilo personalizado",
       "sectionDescription": "Ajuste as cores do tema atual ou injete o seu próprio CSS. As substituições ficam sobre a predefinição base, por isso permanecem ao trocar de predefinição.",

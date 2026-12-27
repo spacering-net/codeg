@@ -190,6 +190,7 @@ export function UnsentPromptList({
         <li
           key={prompt.opId}
           data-delivery={prompt.delivery}
+          data-decor-part="notice"
           className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1 rounded-2xl border border-destructive/30 bg-destructive/5 px-3 py-1.5 text-xs"
         >
           <CircleAlert

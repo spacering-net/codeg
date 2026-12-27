@@ -21,6 +21,7 @@ import {
 import type { DbConversationSummary } from "@/lib/types"
 import type { AttentionKind } from "@/lib/conversation-attention"
 import enMessages from "@/i18n/messages/en.json"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 import {
   resetAssistantsStore,
   useAssistantsStore,
@@ -1250,4 +1251,28 @@ describe("SidebarConversationCard unread icon", () => {
     const child = renderCard({ ...done(2, null), parent_id: 1 })
     expect(child.queryByTitle("Unread")).toBeNull()
   })
+})
+
+it("is a chosen row to a theme while it is the open one", () => {
+  const found = (isSelected: boolean) => {
+    const { getByText, unmount } = renderWithIntl(
+      <div className="sidebar-island">
+        <SidebarConversationCard
+          conversation={conv(1)}
+          isSelected={isSelected}
+          timeLabel=""
+          onSelect={onSelect}
+          onDoubleClick={onDoubleClick}
+          onRename={onRename}
+          onDelete={onDelete}
+          onStatusChange={onStatusChange}
+        />
+      </div>
+    )
+    const row = decorPartOf(getByText("conv-1"), "row")
+    unmount()
+    return row !== null
+  }
+  expect(found(true)).toBe(true)
+  expect(found(false)).toBe(false)
 })

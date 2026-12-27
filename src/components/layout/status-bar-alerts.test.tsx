@@ -33,6 +33,7 @@ vi.mock("@/lib/api", () => ({ openSettingsWindow: vi.fn() }))
 
 import { StatusBarAlerts } from "./status-bar-alerts"
 import enMessages from "@/i18n/messages/en.json"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 const EVIDENCE =
   "dropped 1 unreadable update(s)\n" +
@@ -123,7 +124,9 @@ describe("StatusBarAlerts — the notification record", () => {
         actions: [{ label: "Sign in", run }],
       }),
     ])
-    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }))
+    const action = await screen.findByRole("button", { name: "Sign in" })
+    expect(decorPartOf(action, "button")).toBe(action)
+    fireEvent.click(action)
     expect(run).toHaveBeenCalledTimes(1)
   })
 })

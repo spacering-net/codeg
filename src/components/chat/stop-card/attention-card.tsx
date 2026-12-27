@@ -41,6 +41,7 @@ export function AttentionCard({
   return (
     <section
       data-slot={slot}
+      data-decor-part="notice"
       aria-label={title}
       className={cn(
         "ws-msg-card mb-2 rounded-xl border border-s-[3px] bg-card px-4 py-3 text-sm",

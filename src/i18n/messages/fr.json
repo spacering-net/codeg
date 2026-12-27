@@ -101,6 +101,15 @@
         "violet": "Violet"
       }
     },
+    "themeDecor": {
+      "scene": "Scène du thème",
+      "sceneDescription": "L'image derrière l'espace de travail et le décor de la page d'une nouvelle conversation. Désactivée, il ne reste que l'apparence des boutons, des menus et de la zone de saisie.",
+      "sceneCovered": "Votre image d'arrière-plan de l'espace de travail est affichée à la place de la scène.",
+      "motion": "Mouvement du thème",
+      "motionDescription": "Ce qui tombe et bouge dans la scène. Désactivé, l'image reste fixe. Les animations du chat sont un réglage à part.",
+      "motionReduced": "Votre système demande moins de mouvement : la scène reste fixe.",
+      "motionWithoutScene": "Il n'y a pas de scène à animer pour le moment."
+    },
     "customStyle": {
       "sectionTitle": "Style personnalisé",
       "sectionDescription": "Ajustez les couleurs du thème actuel ou injectez votre propre CSS. Les remplacements se superposent au préréglage de base et sont conservés lorsque vous en changez.",

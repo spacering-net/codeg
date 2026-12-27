@@ -1348,6 +1348,7 @@ function OptionsFlyout({
     <div
       ref={flyoutRef}
       data-slot="settings-options"
+      data-decor-part="menu"
       style={place ?? undefined}
       // Measured before it is seen: drawn once placed.
       className={cn(
@@ -1544,6 +1545,7 @@ function PlainList({
             key={row.key}
             type="button"
             aria-current={selected ? "true" : undefined}
+            data-decor-part="menuItem"
             title={
               option.description
                 ? `${option.name} — ${option.description}`

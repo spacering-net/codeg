@@ -995,6 +995,7 @@ export function BranchSelectorList({
       {bubble ? (
         <div
           role="menu"
+          data-decor-part="menu"
           aria-label={bubble.fullName}
           // Hovering the bubble points the single highlight back at its owner
           // leaf, so the source branch re-lights while you're over its actions.
@@ -1025,6 +1026,8 @@ export function BranchSelectorList({
                 <button
                   type="button"
                   role="menuitem"
+                  data-decor-part="menuItem"
+                  data-active={bubbleActive}
                   disabled={loading}
                   onMouseMove={() => setBubbleActiveIndex(index)}
                   onClick={() => selectBubbleAction(index)}

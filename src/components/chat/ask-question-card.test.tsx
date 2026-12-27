@@ -6,6 +6,7 @@ import { AskQuestionCard, QuestionRequestCard } from "./ask-question-card"
 import enMessages from "@/i18n/messages/en.json"
 import type { QuestionRequest } from "@/lib/permission-request"
 import type { PendingQuestionState, QuestionAnswer } from "@/lib/types"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 function renderCard(question: PendingQuestionState, onAnswer = vi.fn()) {
   render(
@@ -135,7 +136,9 @@ const twoMultiFirst: PendingQuestionState = {
 describe("AskQuestionCard", () => {
   it("submits a single-select choice keyed by question id", () => {
     const onAnswer = renderCard(single)
-    fireEvent.click(screen.getByRole("radio", { name: /Incremental/ }))
+    const choice = screen.getByRole("radio", { name: /Incremental/ })
+    expect(decorPartOf(choice, "notice")).not.toBeNull()
+    fireEvent.click(choice)
     fireEvent.click(screen.getByRole("button", { name: "Submit" }))
     expect(onAnswer).toHaveBeenCalledWith("q-1", {
       answers: [{ questionId: "qa", labels: ["Incremental"] }],

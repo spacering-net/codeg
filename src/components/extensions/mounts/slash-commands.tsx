@@ -558,6 +558,8 @@ export function ExtensionSlashCommandRows({
           key={row.key}
           type="button"
           data-slash-row=""
+          data-decor-part="menuItem"
+          data-active={i === selectedIndex}
           data-extension-slash-command={row.key}
           className={cn(
             "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm",

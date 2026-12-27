@@ -4,6 +4,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { TabItem as TabItemData } from "@/contexts/tab-context"
+import { PARTS } from "@/lib/theme-decor/compile"
 import type { AttentionKind } from "@/lib/conversation-attention"
 import enMessages from "@/i18n/messages/en.json"
 
@@ -66,12 +67,13 @@ function conversationTab(): TabItemData {
   }
 }
 
-function renderTab() {
+function renderTab(isActive = false, embedded = false) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <TabItem
         tab={conversationTab()}
-        isActive={false}
+        isActive={isActive}
+        embedded={embedded}
         isTileMode={false}
         folderName="repo"
         folderBranch="main"
@@ -104,6 +106,17 @@ beforeEach(() => {
 })
 
 afterEach(cleanup)
+
+it("takes a theme's look of a tab while it is the open one", () => {
+  const found = (isActive: boolean) => {
+    const { container, unmount } = renderTab(isActive, true)
+    const tab = container.querySelector(PARTS.tab.base.join(", "))
+    unmount()
+    return tab !== null
+  }
+  expect(found(true)).toBe(true)
+  expect(found(false)).toBe(false)
+})
 
 describe("TabItem awaiting-answer mark", () => {
   it("says in a tooltip WHICH decision the tab is parked on", () => {

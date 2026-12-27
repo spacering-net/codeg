@@ -11,6 +11,8 @@ vi.mock("@/lib/relay/embedded", () => ({
   isReachedThroughRelay: () => remoteAccess.embedded,
 }))
 
+// It is behind the page and needs the appearance provider of the root layout.
+vi.mock("@/components/theme-scene", () => ({ ThemeScene: () => null }))
 vi.mock("next/navigation", () => ({
   usePathname: () => "/settings/appearance",
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),

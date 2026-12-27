@@ -575,6 +575,7 @@ const FolderPicker = memo(function FolderPicker({
             <button
               type="button"
               aria-current={isChatMode ? "true" : undefined}
+              data-decor-part="menuItem"
               onClick={() => {
                 setOpen(false)
                 onSelectChatMode()

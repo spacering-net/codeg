@@ -69,6 +69,7 @@ import {
 } from "./roster-filter"
 import { PageScopeContext, type PageScope } from "./shared"
 import { END_LINGER_MS, StatusLine, VAGUE_DELAY_MS } from "./status-line"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 /** The sidebar's roster with the upkeep the page keeps for it. */
 function RosterWithUpkeep() {
@@ -675,10 +676,17 @@ describe("the roster", () => {
       entry(3, "Ops"),
     ])
     // The page keeps the roster's upkeep, drawn or not.
-    wrap(<RosterWithUpkeep />)
+    wrap(
+      <div className="sidebar-island">
+        <RosterWithUpkeep />
+      </div>
+    )
     await screen.findByText("Dev")
+    expect(decorPartOf(screen.getByText("Dev"), "row")).toBeNull()
     fireEvent.click(screen.getByText("Dev"))
     expect(usePersonalAgentUi.getState().viewBot).toBe(2)
+    // The open one is a chosen row of the sidebar to a theme.
+    expect(decorPartOf(screen.getByText("Dev"), "row")).not.toBeNull()
     await waitFor(() =>
       expect(api.personalAgentRosterAct).toHaveBeenCalledWith(2, {
         act: "mark_read",

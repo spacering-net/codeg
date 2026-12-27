@@ -2709,12 +2709,16 @@ export function MessageInput({
       // lets that hit-test route the drop to this session's input (see the tree
       // tab's desktop commit). Absent when there's no tab to attach to.
       data-tree-drop-composer={attachmentTabId ?? undefined}
+      // A theme's snow (or the like) lies on the box from here: the box
+      // itself may sit in a wrapper that clips it.
+      data-decor-part="composer-box"
       onKeyDown={handleContainerKeyDown}
       {...attach.containerDragProps}
     >
       {slashMenuVisible && (
         <div
           data-testid="slash-menu"
+          data-decor-part="menu"
           className="absolute bottom-full left-0 right-0 mb-1 z-50 flex max-h-[min(16rem,40dvh)] flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-lg"
         >
           {/* No search box: the user types the filter inline after `/` (like the
@@ -2736,6 +2740,8 @@ export function MessageInput({
                 key={`cmd-${cmd.name}`}
                 type="button"
                 data-slash-row=""
+                data-decor-part="menuItem"
+                data-active={i === slashSelectedIndex}
                 className={cn(
                   "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm",
                   i === slashSelectedIndex
@@ -2761,6 +2767,8 @@ export function MessageInput({
                   key={`skill-${skill.scope}-${skill.id}`}
                   type="button"
                   data-slash-row=""
+                  data-decor-part="menuItem"
+                  data-active={absoluteIndex === slashSelectedIndex}
                   className={cn(
                     "flex w-full items-start gap-2 rounded-lg px-3 py-2 text-left text-sm",
                     absoluteIndex === slashSelectedIndex

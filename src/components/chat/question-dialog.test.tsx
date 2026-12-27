@@ -6,6 +6,7 @@ import { QuestionDialog } from "./question-dialog"
 import enMessages from "@/i18n/messages/en.json"
 import type { RequestAnswer } from "@/lib/agent-contract"
 import type { QuestionRequest } from "@/lib/permission-request"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 vi.mock("@/stores/conversation-runtime/store", () => ({
   useConversationRuntimeStore: (select: (state: unknown) => unknown) =>
@@ -55,7 +56,8 @@ describe("QuestionDialog", () => {
         onRespond={() => {}}
       />
     )
-    expect(screen.getByText("Agent is asking a question")).toBeInTheDocument()
+    const title = screen.getByText("Agent is asking a question")
+    expect(decorPartOf(title, "notice")).not.toBeNull()
     expect(screen.getByText("Which file should I edit?")).toBeInTheDocument()
   })
 

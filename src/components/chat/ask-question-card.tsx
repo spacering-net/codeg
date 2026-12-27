@@ -505,6 +505,7 @@ export function AskQuestionCard({
     <div
       role="group"
       aria-label={title ?? t("title")}
+      data-decor-part="notice"
       className={cn(
         "mb-2 flex max-h-[88svh] flex-col overflow-hidden rounded-xl border border-primary/30 bg-card ws-msg-card",
         readOnly ? "shadow-sm" : "shadow-lg"

@@ -101,6 +101,15 @@
         "violet": "Violet"
       }
     },
+    "themeDecor": {
+      "scene": "主题场景",
+      "sceneDescription": "铺在工作区后面的画面，以及新会话页上的装饰。关闭后只保留按钮、菜单、输入框等组件的样式。",
+      "sceneCovered": "你的工作区背景图正显示在场景的位置。",
+      "motion": "主题动效",
+      "motionDescription": "场景里飘落和移动的东西。关闭后显示静止的画面。「聊天区域动画」是另一项单独的设置。",
+      "motionReduced": "系统已要求减少动态效果，场景保持静止。",
+      "motionWithoutScene": "当前没有可以动的场景。"
+    },
     "customStyle": {
       "sectionTitle": "自定义样式",
       "sectionDescription": "在当前主题的基础上微调配色，或写入自己的 CSS。覆盖叠加在基底预设之上，切换预设后依然保留。",

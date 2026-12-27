@@ -152,6 +152,7 @@ export function FolderSheetList({
               key={folder.id}
               type="button"
               aria-current={folder.id === value ? "true" : undefined}
+              data-decor-part="menuItem"
               onClick={() => onSelect(folder.id)}
               className={cn(
                 PHONE_SHEET_ROW,

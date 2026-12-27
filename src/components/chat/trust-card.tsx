@@ -117,6 +117,8 @@ export function TrustCard({
       role="group"
       aria-label={title}
       data-testid="trust-card"
+      // In the phone's sheet it is a part of the sheet, not a card of its own.
+      data-decor-part={embedded ? undefined : "notice"}
       className={
         embedded
           ? "px-2 pt-1 pb-2"

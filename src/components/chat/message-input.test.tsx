@@ -265,6 +265,7 @@ import {
   COMPOSER_TEXT_LINE,
   COMPOSER_TEXT_OPEN,
 } from "./composer/composer-frame"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 const CAPS: PromptCapabilitiesInfo = {
   image: true,
@@ -345,6 +346,10 @@ describe("MessageInput (RichComposer integration)", () => {
     // The same box paints the text I-beam across its blank chrome (see the
     // `.codeg-composer-chrome` rule in globals.css).
     expect(card.className).toContain("codeg-composer-chrome")
+    // A theme's look lies on it, and what a theme lays along its top on the
+    // box around it.
+    expect(decorPartOf(card, "composer")).toBe(card)
+    expect(card.closest('[data-decor-part="composer-box"]')).not.toBeNull()
     expect(firePointer(card, "pointerdown", "mouse")).toBe(false)
   })
 
@@ -1833,6 +1838,9 @@ describe("MessageInput slash menu while the agent connects", () => {
       expect(within(menu).getByText("/compact")).toBeInTheDocument()
     )
     expect(within(menu).queryByText(LOADING)).toBeNull()
+    const row = within(menu).getByText("/compact")
+    expect(decorPartOf(row, "menu")).not.toBeNull()
+    expect(decorPartOf(row, "menuItem", "active")).not.toBeNull()
   })
 
   // The wait has two legs — the transport connecting, then the session

@@ -630,6 +630,7 @@ export function SelectionActionBubble({
   return (
     <div
       ref={bubbleRef}
+      data-decor-part="menu"
       role={asking ? "dialog" : "toolbar"}
       aria-label={asking ? t("selectionAsk") : t("selectionActions")}
       className={cn(

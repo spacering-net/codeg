@@ -101,6 +101,15 @@
         "violet": "Violet"
       }
     },
+    "themeDecor": {
+      "scene": "Theme scene",
+      "sceneDescription": "The theme's picture behind the workspace, and what it puts on the page of a new conversation. Turn off to keep only the look of buttons, menus and the message input.",
+      "sceneCovered": "Your workspace background image is shown in the scene's place.",
+      "motion": "Theme motion",
+      "motionDescription": "What falls and moves in the scene. Turn off for a still picture. Chat animations are a setting of their own.",
+      "motionReduced": "Your system asks for less motion, so the scene is a still picture.",
+      "motionWithoutScene": "There is no scene to move right now."
+    },
     "customStyle": {
       "sectionTitle": "Custom Style",
       "sectionDescription": "Fine-tune the current theme's colors, or inject your own CSS. Overrides sit on top of the base preset, so switching presets keeps them.",

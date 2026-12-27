@@ -6,6 +6,7 @@ import { RequestFormCard } from "./request-form-card"
 import enMessages from "@/i18n/messages/en.json"
 import type { RequestAnswer } from "@/lib/agent-contract"
 import type { FormRequest, UrlRequest } from "@/lib/permission-request"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 const h = vi.hoisted(() => ({
   openInSystemBrowser: vi.fn<(url: string) => Promise<void>>(async () => {}),
@@ -79,7 +80,8 @@ function url(target = "https://example.com/authorize"): UrlRequest {
 describe("RequestFormCard — form", () => {
   it("names the server asking and shows its message", () => {
     renderCard(form({ server: "linear" }))
-    expect(screen.getByText("linear needs some details")).toBeInTheDocument()
+    const title = screen.getByText("linear needs some details")
+    expect(decorPartOf(title, "notice")).not.toBeNull()
     expect(screen.getByTestId("markdown-response")).toHaveTextContent(
       "The server needs your project details."
     )
@@ -179,9 +181,8 @@ describe("RequestFormCard — form", () => {
 describe("RequestFormCard — url", () => {
   it("opens a web page in the browser, then answers Done with accept", () => {
     const onRespond = renderCard(url())
-    expect(
-      screen.getByText("github asks you to open a link")
-    ).toBeInTheDocument()
+    const title = screen.getByText("github asks you to open a link")
+    expect(decorPartOf(title, "notice")).not.toBeNull()
     expect(
       screen.getByText("https://example.com/authorize")
     ).toBeInTheDocument()

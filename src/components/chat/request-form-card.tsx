@@ -81,7 +81,12 @@ function UrlCard({
     : t("url.title")
 
   return (
-    <div role="group" aria-label={title} className={CARD_CLASS}>
+    <div
+      role="group"
+      aria-label={title}
+      data-decor-part="notice"
+      className={CARD_CLASS}
+    >
       <div className="flex items-center gap-2">
         <Link2 className="size-4 shrink-0 text-primary" />
         <p className="min-w-0 flex-1 truncate text-sm font-medium">{title}</p>
@@ -321,6 +326,7 @@ function FormCard({
     <div
       role="group"
       aria-label={title}
+      data-decor-part="notice"
       className={cn(CARD_CLASS, "flex max-h-[88svh] flex-col")}
     >
       <div className="flex shrink-0 items-center gap-2">

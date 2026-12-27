@@ -101,6 +101,15 @@
         "violet": "Violet"
       }
     },
+    "themeDecor": {
+      "scene": "테마 장면",
+      "sceneDescription": "작업 공간 뒤에 깔리는 그림과 새 대화 페이지의 장식입니다. 끄면 버튼, 메뉴, 입력창 등의 모양만 남습니다.",
+      "sceneCovered": "장면 대신 직접 설정한 작업 공간 배경 이미지가 표시되고 있습니다.",
+      "motion": "테마 움직임",
+      "motionDescription": "장면에서 떨어지고 움직이는 것들입니다. 끄면 정지된 그림이 됩니다. ‘채팅 애니메이션’은 별도의 설정입니다.",
+      "motionReduced": "시스템에서 움직임 줄이기를 사용 중이라 장면이 정지되어 있습니다.",
+      "motionWithoutScene": "지금은 움직일 장면이 없습니다."
+    },
     "customStyle": {
       "sectionTitle": "사용자 지정 스타일",
       "sectionDescription": "현재 테마의 색상을 미세 조정하거나 직접 작성한 CSS를 적용합니다. 재정의는 기본 프리셋 위에 얹히므로 프리셋을 바꿔도 유지됩니다.",

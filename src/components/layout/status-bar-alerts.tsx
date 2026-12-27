@@ -120,6 +120,7 @@ function AlertActionButton({ action }: { action: AlertAction }) {
 
   return (
     <button
+      data-decor-part="button"
       onClick={handleClick}
       className="text-3xs px-1.5 py-0.5 rounded bg-accent hover:bg-accent/80 text-accent-foreground transition-colors"
     >

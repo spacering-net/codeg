@@ -70,6 +70,7 @@ import type {
   SessionConfigSelectOptionInfo,
   SessionModeInfo,
 } from "@/lib/types"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 const MSGS = enMessages.Folder.chat.messageInput
 
@@ -595,7 +596,11 @@ describe("SessionSettingsPicker — the popover", () => {
     const popover = await openPopover(user)
     await expand(user, popover, "Effort")
     const flyout = popover.querySelector('[data-slot="settings-options"]')
-    expect(flyout).not.toBeNull()
+    expect(decorPartOf(flyout!, "menu")).toBe(flyout)
+    // The chosen option is lit as the row of any menu is.
+    const chosen = flyout!.querySelectorAll('[aria-current="true"]')
+    expect(chosen).toHaveLength(1)
+    expect(decorPartOf(chosen[0], "menuItem", "active")).toBe(chosen[0])
     // Beside the settings, not among them: the rows' list does not hold it.
     expect(row(popover, "Effort").parentElement?.contains(flyout!)).toBe(false)
     // The arrow points along the way it opens.
@@ -1436,6 +1441,8 @@ describe("SessionSettingsPicker — the phone's sheet", () => {
       name: MSGS.searchModelAria,
     })
     expect(search).not.toHaveFocus()
+    const chosen = within(sheet).getByRole("option", { selected: true })
+    expect(decorPartOf(chosen, "menuItem", "active")).toBe(chosen)
     await user.type(search, "13")
     await user.click(within(sheet).getByRole("option", { name: "Model 13" }))
     expect(onChange).toHaveBeenCalledWith(
@@ -1451,6 +1458,9 @@ describe("SessionSettingsPicker — the phone's sheet", () => {
       trust: { request, onRespond },
     })
     const card = within(sheet).getByTestId("trust-card")
+    // A part of the sheet: no card of its own in a theme either.
+    expect(decorPartOf(card, "dialog")).not.toBeNull()
+    expect(decorPartOf(card, "notice")).toBeNull()
     expect(within(sheet).queryByText(MSGS.noAgentSettings)).toBeNull()
     expect(within(sheet).queryByRole("status")).toBeNull()
     await user.click(
