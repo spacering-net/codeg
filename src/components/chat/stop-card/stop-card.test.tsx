@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -23,6 +23,7 @@ const HOME = testSource("codex@home", "Home")
 const GLM = testSource("codex@glm", "GLM", {
   source_type: "provider",
   by_key: true,
+  key_hint: "1f2a",
   provider: { id: 3, name: "GLM", billing: "metered" },
 })
 const KINDS = testKinds(WORK, HOME, GLM)
@@ -37,9 +38,24 @@ vi.mock("@/lib/platform", async (importOriginal) => ({
   onTransportReconnect: () => null,
 }))
 // How each one stands comes from the usage reports, which nothing here reads.
-vi.mock("@/components/chat/source-menu/use-source-items", () => ({
-  useSourceItems: () => ({ items: [], now: 0 }),
-}))
+vi.mock("@/components/chat/source-menu/use-source-items", async () => {
+  const { itemsOf } =
+    await import("@/components/settings/agents/sources/source-view")
+  const { useSourcesStore } = await import("@/stores/sources-store")
+  return {
+    useSourceItems: (kind: string) => {
+      const kinds = useSourcesStore((state) => state.kinds)
+      const current = kinds?.find((one) => one.kind === kind)
+      const input = {
+        snapshots: [],
+        usage: null,
+        now: 0,
+        label: (source: SourceSummary) => source.name ?? source.id,
+      }
+      return { items: current ? itemsOf(current, input) : [], now: 0 }
+    },
+  }
+})
 
 const NOW = new Date(2026, 11, 26, 12, 0)
 const AT_1430 = new Date(2026, 11, 26, 14, 30).toISOString()
@@ -156,11 +172,39 @@ describe("a usage limit", () => {
 
   it("names the model it would go on with when that is another one", () => {
     show(stopOf({ offers: [TO_GLM] }))
-    press("Switch to GLM and continue (with glm-5.2)")
+    press("Switch to GLM and continue (with glm-5.2, pay per use)")
     expect(onAnswer).toHaveBeenCalledWith(
       { type: "switch", to: "codex@glm", model: "glm-5.2" },
       NONE
     )
+  })
+
+  it("switches to nothing before what it costs is known", () => {
+    useSourcesStore.setState({ kinds: null })
+    show(stopOf({ offers: [TO_GLM] }))
+    const [to, wait] = screen.getAllByRole("button")
+    expect(to).toBeDisabled()
+    expect(wait).toBeEnabled()
+    cleanup()
+    show(stopOf({ phase: "waiting", offers: [TO_GLM] }))
+    expect(screen.getAllByRole("button")[0]).toBeDisabled()
+
+    act(() => useSourcesStore.setState({ kinds: KINDS }))
+    expect(screen.getAllByRole("button")[0]).toBeEnabled()
+  })
+
+  it("nor from the list of the others", () => {
+    useSourcesStore.setState({ kinds: null })
+    show(stopOf({ phase: "waiting" }))
+    press("Use another connection")
+    const rows = () =>
+      screen
+        .getAllByRole("button")
+        .filter((row) => row.dataset.slot === "source-option")
+    expect(rows()).toHaveLength(2)
+    for (const row of rows()) expect(row).toBeDisabled()
+    act(() => useSourcesStore.setState({ kinds: KINDS }))
+    for (const row of rows()) expect(row).toBeEnabled()
   })
 
   it("tries again where the reset isn't known", () => {
@@ -271,7 +315,7 @@ describe("the other conversations stopped there, and the rule", () => {
         "Do the same for the other conversation stopped here"
       )
     ).not.toBeChecked()
-    press("Switch to GLM and continue (with glm-5.2)")
+    press("Switch to GLM and continue (with glm-5.2, pay per use)")
     expect(onAnswer).toHaveBeenCalledExactlyOnceWith(
       { type: "switch", to: "codex@glm", model: "glm-5.2" },
       NONE
@@ -335,6 +379,19 @@ describe("the other reasons", () => {
       "key_refused",
       GLM,
       "GLM doesn’t accept this key",
+      ["Change the key", "Switch to Home and continue"],
+    ],
+    // Agents report a refused key as a sign-in that is needed, too.
+    [
+      "signed_out",
+      GLM,
+      "GLM doesn’t accept this key",
+      ["Change the key", "Switch to Home and continue"],
+    ],
+    [
+      "signed_out",
+      { ...GLM, key_hint: undefined },
+      "GLM has no key",
       ["Change the key", "Switch to Home and continue"],
     ],
     [
@@ -409,6 +466,11 @@ describe("once it is answered", () => {
     )
     press("Cancel")
     expect(onAnswer).toHaveBeenLastCalledWith({ type: "cancel" }, NONE)
+  })
+
+  it("says what another choice costs", () => {
+    show(stopOf({ phase: "waiting", offers: [TO_GLM] }))
+    expect(buttons()[0]).toBe("Use GLM instead (with glm-5.2, pay per use)")
   })
 
   it("looks whether it can go on when the time has come", () => {

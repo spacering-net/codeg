@@ -854,7 +854,9 @@ describe("ConnectDeviceDialog", () => {
       await act(async () =>
         emit("direct-pairing://approval-requested", directApproval("d"))
       )
-      expect(relayApi.startDirectPairing).toHaveBeenLastCalledWith(holder, 1)
+      await waitFor(() =>
+        expect(relayApi.startDirectPairing).toHaveBeenLastCalledWith(holder, 1)
+      )
     })
 
     it("does not hold a code while direct access is off", async () => {

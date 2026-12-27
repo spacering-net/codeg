@@ -16,7 +16,6 @@ const h = vi.hoisted(() => ({
   updateSource: vi.fn(),
   addFoundSource: vi.fn(),
   getSourceEnv: vi.fn(),
-  listModelProviders: vi.fn(),
   listSources: vi.fn(),
 }))
 
@@ -26,10 +25,6 @@ vi.mock("@/lib/api/sources", async (importOriginal) => ({
   addFoundSource: h.addFoundSource,
   getSourceEnv: h.getSourceEnv,
   listSources: h.listSources,
-}))
-vi.mock("@/lib/api/model-providers", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/api/model-providers")>()),
-  listModelProviders: h.listModelProviders,
 }))
 vi.mock("@/lib/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/platform")>()),
@@ -138,7 +133,6 @@ beforeEach(async () => {
   h.updateSource.mockReset().mockResolvedValue({})
   h.addFoundSource.mockReset().mockResolvedValue({ id: "codex" })
   h.getSourceEnv.mockReset().mockResolvedValue({})
-  h.listModelProviders.mockReset().mockResolvedValue([{ id: 3, name: "GLM" }])
   h.listSources.mockReset().mockResolvedValue([CODEX])
   useSourcesStore.setState({ kinds: [CODEX] })
   render(

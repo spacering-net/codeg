@@ -86,6 +86,9 @@ pub struct SourceSummary {
     /// start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_address: bool,
+    /// Why it can't be used just now, beside its usage and its sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out: Option<SourceOut>,
     /// How a login keeps its account; absent for the other types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_mode: Option<AccountMode>,
@@ -112,6 +115,17 @@ pub struct SourceSummary {
     /// its conversations still readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_at: Option<DateTime<Utc>>,
+}
+
+/// What a source is out for that neither its usage report nor its readiness
+/// says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceOut {
+    /// Nothing is left of what its account paid.
+    NoBalance,
+    /// Its service is overloaded or can't be reached.
+    ServiceDown,
 }
 
 /// The model provider behind a source.

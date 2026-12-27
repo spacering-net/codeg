@@ -351,7 +351,8 @@
       "downloadFailed": "下载更新包失败，请稍后重试。",
       "installFailed": "安装更新失败，请关闭应用后重试。",
       "unknown": "更新失败，请稍后重试。"
-    }
+    },
+    "rollbackDatabaseChanged": "此版本更新了数据库，上一个版本打不开它，所以不能回滚。"
   },
   "VersionControlSettings": {
     "loading": "加载中...",
@@ -1610,7 +1611,8 @@
         "update": "升级",
         "connect": "接入",
         "sign_in": "登录",
-        "retry": "重试"
+        "retry": "重试",
+        "change_key": "修改密钥"
       },
       "state": {
         "removing": "正在卸载…",
@@ -1633,7 +1635,8 @@
       "settingsOf": "{name} 的设置",
       "installLog": "安装日志",
       "hint": "拖动排序，新会话里也按这个顺序。",
-      "recheckAll": "全部重新检测"
+      "recheckAll": "全部重新检测",
+      "upgradeAllHint": "会依次升级，正在运行的会话不受影响。"
     },
     "menu": {
       "settings": "打开设置",
@@ -1662,9 +1665,9 @@
       "notANumberOrShare": "请填整数，或 1% 到 99% 的比例。"
     },
     "ownModels": {
-      "title": "「跟随终端」的模型",
-      "one": "「跟随终端」的模型",
-      "description": "用「跟随终端」运行时使用。其他接入方式各有各的模型。",
+      "title": "和终端共用时的模型",
+      "one": "和终端共用时的模型",
+      "description": "用和终端共用的接入方式运行时使用。其他接入方式各有各的模型。",
       "none": "由 {name} 决定"
     },
     "configFile": "配置文件",
@@ -3565,7 +3568,7 @@
       },
       "composerNotices": {
         "agentStatus": "{agent}：{status}",
-        "setUp": "前往设置",
+        "setUp": "设置向导",
         "trustAskAgain": "重新询问",
         "signInForModels": "登录后可查看模型",
         "lock": {
@@ -3633,7 +3636,7 @@
           "subSessions": "智能体委派出去的子会话会嵌套显示在侧边栏的父会话下面，展开就能跟踪每一个子会话做了什么。",
           "liveFeedback": "「+」菜单里的「实时反馈」能把一条便条塞进智能体正在跑的这一轮，不用打断它。",
           "skillPacks": "驾驭工程 › 技能包 里打包了编程专家、科研和办公三类技能，可以按智能体分别开关。",
-          "modelProviders": "设置 → 智能体 里可以给一个智能体接上多个账号和 API 密钥，在输入框里直接切换。",
+          "modelProviders": "设置 → 智能体 里可以给一个智能体接上多个账号和 API 密钥，在输入框下方的菜单里切换。",
           "workspaceBackground": "设置 → 外观 里可以换工作区背景图、调面板不透明度，还能换应用字体。"
         },
         "quickActions": {
@@ -3809,7 +3812,8 @@
         "jumpToPreviousUserMessage": "跳转到上一条用户消息",
         "showMore": "展开",
         "showLess": "收起",
-        "resizeWidth": "拖动调整聊天区域宽度 · 双击恢复默认"
+        "resizeWidth": "拖动调整聊天区域宽度 · 双击恢复默认",
+        "remoteTooOld": "远程主机上的 Codeg 版本太旧，这里显示不了它的会话。请在那台主机上更新后，再重新加载。"
       },
       "liveTurnStats": {
         "elapsedHours": "{value} 小时",
@@ -3873,7 +3877,8 @@
             "assistant_not_found": "助手不存在",
             "assistants_unsupported": "需要重启",
             "assistant_support_unknown": "未响应"
-          }
+          },
+          "paused": "等待额度，{time} 继续"
         },
         "unknownAssistant": "助手 #{id}",
         "deletedAssistant": "（已删除）"
@@ -15060,7 +15065,7 @@
       "headingReady": "{count, plural, other {# 个智能体已就绪}}",
       "description": "每个智能体都会显示使用前还需要做什么。",
       "descriptionNoneReady": "每个智能体都会显示使用前还需要做什么，有一个就绪后即可继续。",
-      "setUpAll": "全部设置",
+      "setUpAll": "一键设置",
       "stop": "停止",
       "settingUp": "正在设置智能体…",
       "redetect": "重新检测",
@@ -15174,7 +15179,9 @@
     "browser": {
       "title": "在浏览器中继续",
       "body": "Codeg 已打开你的浏览器。在浏览器里完成登录后，此窗口会自动更新。",
-      "fallback": "浏览器没有打开？使用这个链接："
+      "fallback": "浏览器没有打开？使用这个链接：",
+      "bodyWeb": "登录页面会在新标签页中打开。在那里完成登录后，此窗口会自动更新。",
+      "open": "打开登录页面"
     },
     "deviceCode": {
       "title": "输入此代码",
@@ -15725,7 +15732,10 @@
       "needs_repair": "共享文件夹需要修复",
       "checking": "正在检查…",
       "unknown": "没能确认登录状态",
-      "no_address": "供应商没有它能用的地址"
+      "no_address": "供应商没有它能用的地址",
+      "key_refused": "密钥不可用",
+      "no_balance": "余额不足",
+      "service_down": "暂时连不上"
     },
     "picker": {
       "label": "接入方式",
@@ -15766,7 +15776,8 @@
     "actions": {
       "repair": "修复",
       "signIn": "登录",
-      "recheck": "重新检查"
+      "recheck": "重新检查",
+      "changeKey": "修改密钥"
     },
     "line": {
       "windowLeft": "{window} 剩 {percent}%",
@@ -15876,11 +15887,8 @@
       "add": "添加"
     },
     "login": {
-      "name": "名称",
-      "namePlaceholder": "选填，不填就用账号名",
       "inBrowser": "点「登录」后在浏览器里完成；在手机或别的电脑上打开时，会给一个链接和授权码。",
       "inTerminal": "点「登录」后会在这里打开终端，并运行好登录命令。",
-      "alsoTerminal": "终端里的 {agent} 也会一起登录。",
       "nothingLeft": "没登录完就关掉，不会留下任何东西。",
       "advanced": "高级选项",
       "history": "会话历史",
@@ -15930,7 +15938,8 @@
       "yes": "可以",
       "setToSwitch": "已设为：用完自动换，按顺序",
       "questionFor": "另一个用不了时，可以自动用它吗？它现在是下面智能体的第二个接入方式：",
-      "questionForHint": "新会话和后台任务也一样。以后可以在各智能体的页面里改。"
+      "questionForHint": "新会话和后台任务也一样。以后可以在各智能体的页面里改。",
+      "questionPaid": "它按量付费，自动用它也会计费。"
     },
     "remove": {
       "title": "移除「{name}」？",
@@ -15947,7 +15956,7 @@
       "cancel": "取消",
       "confirm": "移除",
       "done": "已移除「{name}」",
-      "ownToo": "终端里用的是同一个，所以「跟随终端」也会一起从列表移除。",
+      "ownToo": "终端里用的也是它：移除后，终端用的接入方式也不再列在这里。",
       "retry": "重试"
     },
     "detail": {
@@ -15979,7 +15988,7 @@
       "fallbackModel": "没有同一模型时用",
       "fallbackModelHint": "会话自动换到这一条时用。",
       "noFallback": "不换到这里",
-      "ownModelsHint": "用「跟随终端」时，{agent} 使用哪些模型",
+      "ownModelsHint": "用这个接入方式时，{agent} 使用哪些模型",
       "otherWays": "其他方式",
       "otherWaysHint": "写进 {agent} 的配置文件",
       "advanced": "高级",
@@ -16049,9 +16058,6 @@
     "manage": "管理接入方式…",
     "unread": "无法确认换过去会怎样：{error}",
     "out": {
-      "no_balance": "余额不足",
-      "key_refused": "密钥无效",
-      "service_down": "暂时连不上",
       "not_in_this_folder": "此文件夹不使用",
       "other": "暂时不能用"
     },
@@ -16095,7 +16101,8 @@
       "removed": "这个会话用的「{name}」已移除",
       "turned_off": "这个会话用的「{name}」已关闭",
       "not_in_this_folder": "此文件夹不使用「{name}」",
-      "other": "{name} 现在用不了"
+      "other": "{name} 现在用不了",
+      "no_key": "{name} 没有密钥"
     },
     "detail": {
       "resets": "{time} 重置，还有 {left}",
@@ -16110,13 +16117,10 @@
     },
     "switch": {
       "plain": "换到 {name} 继续",
-      "model": "换到 {name} 继续（用 {model}）",
-      "all": "换到 {name} 继续，共 {count} 个会话",
-      "allPaid": "换到 {name} 继续，共 {count} 个会话（按量付费）"
+      "all": "换到 {name} 继续，共 {count} 个会话"
     },
     "use": {
-      "plain": "用 {name} 继续",
-      "model": "用 {name} 继续（用 {model}）"
+      "plain": "用 {name} 继续"
     },
     "wait": "等到 {time} 自动继续",
     "retry": "重试",
@@ -16138,7 +16142,6 @@
     },
     "instead": {
       "plain": "改用 {name}",
-      "model": "改用 {name}（用 {model}）",
       "any": "改用其他接入方式"
     },
     "taken": {
@@ -16151,7 +16154,8 @@
     "saved": {
       "wait": "已保存：以后用完都等重置后继续",
       "switch": "已保存：以后用完自动换",
-      "switchAuto": "已保存：以后用完自动换，{name} 的自动使用也打开了"
+      "switchAuto": "已保存：以后用完自动换，{name} 的自动使用也打开了",
+      "paid": "{name} 按量付费"
     },
     "others": {
       "switched": "另外 {count} 个会话也换到 {name}",
@@ -16169,6 +16173,12 @@
     "notice": {
       "named": "{what}，等你选择怎么继续",
       "hidden": "有个会话停下来了，等你选择怎么继续"
+    },
+    "note": {
+      "noted": "{action}（{note}）",
+      "model": "用 {model}",
+      "paid": "按量付费",
+      "modelPaid": "用 {model}，按量付费"
     }
   },
   "SourceNeeded": {
@@ -16195,6 +16205,8 @@
     "manage": "管理接入方式",
     "thenSent": "选好后，这条消息会自动发送",
     "sending": "接好了，连上后就发送这条消息",
-    "dontSend": "先不发送"
+    "dontSend": "先不发送",
+    "changeKeyOf": "修改 {name} 的密钥",
+    "noKeyWorks": "{agent} 没有可用的密钥"
   }
 }

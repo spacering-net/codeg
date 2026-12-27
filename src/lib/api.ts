@@ -3569,8 +3569,8 @@ export async function importSelectedSessions(
  * - `{ fromIndex }` — exact slice `turns[fromIndex..]` (window refresh)
  * No window → legacy full response (also what an old server returns for any
  * request; the windowed fields are then absent).
- * `withoutReplies` leaves the agent's turns empty: nearly all of the size, and
- * the transcript has them.
+ * `withoutReplies` leaves the agent's turns empty and the user's without their
+ * pictures: nearly all of the size, and the transcript has them.
  */
 export async function getFolderConversation(
   conversationId: number,

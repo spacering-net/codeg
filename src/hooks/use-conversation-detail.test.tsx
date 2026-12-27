@@ -35,6 +35,9 @@ vi.mock("@/lib/api/history-transcript", () => ({
 
 const { getFolderConversation } = await import("@/lib/api")
 const mockGet = vi.mocked(getFolderConversation)
+const { getConversationTranscript } =
+  await import("@/lib/api/history-transcript")
+const mockTranscript = vi.mocked(getConversationTranscript)
 
 const CID = 77
 
@@ -319,6 +322,22 @@ describe("useConversationDetail after a failed fetch", () => {
       vi.advanceTimersByTime(DETAIL_RETRY_DELAYS_MS[0])
     })
     expect(mockGet).toHaveBeenCalledTimes(5)
+  })
+
+  it("asks for a transcript that failed too again with the row", async () => {
+    vi.useFakeTimers()
+    failEveryFetch("server down")
+    mockTranscript.mockClear()
+    mockTranscript.mockRejectedValueOnce(new Error("server down"))
+
+    renderHook(() => useConversationDetail(CID))
+    await act(async () => {})
+    expect(mockTranscript).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      vi.advanceTimersByTime(DETAIL_RETRY_DELAYS_MS[0])
+    })
+    expect(mockTranscript).toHaveBeenCalledTimes(2)
   })
 
   it("lands the detail when a retry succeeds", async () => {

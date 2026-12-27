@@ -351,7 +351,8 @@
       "downloadFailed": "Failed to download update package. Please try again later.",
       "installFailed": "Failed to install update. Please close the app and try again.",
       "unknown": "Update failed. Please try again later."
-    }
+    },
+    "rollbackDatabaseChanged": "This version changed the database, and the previous version can't open it. That's why you can't roll back."
   },
   "VersionControlSettings": {
     "loading": "Loading...",
@@ -1610,7 +1611,8 @@
         "update": "Upgrade",
         "connect": "Connect",
         "sign_in": "Sign in",
-        "retry": "Retry"
+        "retry": "Retry",
+        "change_key": "Change the key"
       },
       "state": {
         "removing": "Uninstalling…",
@@ -1633,7 +1635,8 @@
       "settingsOf": "{name} settings",
       "installLog": "Installation log",
       "hint": "Drag to reorder; new conversations list them in this order too.",
-      "recheckAll": "Re-detect all"
+      "recheckAll": "Re-detect all",
+      "upgradeAllHint": "One after the other. Conversations that are running go on."
     },
     "menu": {
       "settings": "Open settings",
@@ -1662,9 +1665,9 @@
       "notANumberOrShare": "Enter a whole number, or a share from 1% to 99%."
     },
     "ownModels": {
-      "title": "Models for “Same as terminal”",
-      "one": "Model for “Same as terminal”",
-      "description": "Used while it runs on “Same as terminal”. Other connections have their own models.",
+      "title": "Models on the terminal's connection",
+      "one": "Model on the terminal's connection",
+      "description": "Used while it runs on the connection shared with the terminal. Other connections have their own models.",
       "none": "{name} decides"
     },
     "configFile": "Settings file",
@@ -3633,7 +3636,7 @@
           "subSessions": "When an agent delegates, the sub-session appears nested under it in the sidebar — expand the row to follow what each one did.",
           "liveFeedback": "Live feedback in the + menu drops a note into the turn the agent is already running, without interrupting it.",
           "skillPacks": "Harness Engineering › Skill Packs bundles coding experts, scientific research, and office skills — switch them on per agent.",
-          "modelProviders": "Settings → Agents connects one agent to several accounts and API keys; switch between them right in the composer.",
+          "modelProviders": "Settings → Agents connects one agent to several accounts and API keys; switch between them in the menu under the composer.",
           "workspaceBackground": "Settings → Appearance sets a workspace background image, panel opacity, and the app's fonts."
         },
         "quickActions": {
@@ -3809,7 +3812,8 @@
         "jumpToPreviousUserMessage": "Jump to user message",
         "showMore": "Show more",
         "showLess": "Show less",
-        "resizeWidth": "Drag to resize the chat width · double-click to reset"
+        "resizeWidth": "Drag to resize the chat width · double-click to reset",
+        "remoteTooOld": "The Codeg on the remote host is too old to show its conversations here. Update it there, then reload."
       },
       "liveTurnStats": {
         "elapsedHours": "{value}h",
@@ -3873,7 +3877,8 @@
             "assistant_not_found": "Assistant not found",
             "assistants_unsupported": "needs restart",
             "assistant_support_unknown": "no answer"
-          }
+          },
+          "paused": "usage limit, continues {time}"
         },
         "unknownAssistant": "Assistant #{id}",
         "deletedAssistant": "(deleted)"
@@ -15174,7 +15179,9 @@
     "browser": {
       "title": "Continue in your browser",
       "body": "Codeg opened your browser. Finish signing in there; this window updates by itself.",
-      "fallback": "Browser didn't open? Use this link:"
+      "fallback": "Browser didn't open? Use this link:",
+      "bodyWeb": "Sign in on the page that opens in a new tab. This window updates by itself once you're done.",
+      "open": "Open the sign-in page"
     },
     "deviceCode": {
       "title": "Enter this code",
@@ -15725,7 +15732,10 @@
       "needs_repair": "Its shared folder needs a repair",
       "checking": "Checking…",
       "unknown": "Couldn't confirm the sign-in",
-      "no_address": "The provider has no address this agent can use"
+      "no_address": "The provider has no address this agent can use",
+      "key_refused": "Key not accepted",
+      "no_balance": "No balance left",
+      "service_down": "Can't be reached right now"
     },
     "picker": {
       "label": "Connection",
@@ -15766,7 +15776,8 @@
     "actions": {
       "repair": "Repair",
       "signIn": "Sign in",
-      "recheck": "Check again"
+      "recheck": "Check again",
+      "changeKey": "Change the key"
     },
     "line": {
       "windowLeft": "{window} {percent}% left",
@@ -15876,11 +15887,8 @@
       "add": "Add"
     },
     "login": {
-      "name": "Name",
-      "namePlaceholder": "Optional; without one it goes by its account",
       "inBrowser": "You finish signing in in the browser. On a phone or another computer you get a link and a code.",
       "inTerminal": "A terminal opens here with the sign-in already running.",
-      "alsoTerminal": "{agent} in the terminal is signed in with it.",
       "nothingLeft": "If you close it before it is done, nothing is left behind.",
       "advanced": "Advanced",
       "history": "Conversation history",
@@ -15930,7 +15938,8 @@
       "yes": "Yes",
       "setToSwitch": "Set: switches by itself, in order, once one can't be used",
       "questionFor": "May it be used automatically when the other one can't be? It is now the second connection of:",
-      "questionForHint": "That goes for new conversations and background work too. You can change it on each agent's page later."
+      "questionForHint": "That goes for new conversations and background work too. You can change it on each agent's page later.",
+      "questionPaid": "It is paid by use, so what runs on it is charged."
     },
     "remove": {
       "title": "Remove “{name}”?",
@@ -15947,7 +15956,7 @@
       "cancel": "Cancel",
       "confirm": "Remove",
       "done": "“{name}” was removed",
-      "ownToo": "The terminal uses the same one, so “Same as terminal” leaves the list with it.",
+      "ownToo": "The terminal uses the same one: what the terminal runs on won't be listed here any more either.",
       "retry": "Try again"
     },
     "detail": {
@@ -15979,7 +15988,7 @@
       "fallbackModel": "Without the same model, go on with",
       "fallbackModelHint": "For a conversation that is switched to this one by itself.",
       "noFallback": "Don't switch to this one",
-      "ownModelsHint": "Which models {agent} uses on “Same as terminal”",
+      "ownModelsHint": "Which models {agent} uses on this connection",
       "otherWays": "Other ways",
       "otherWaysHint": "Written to {agent}'s configuration files",
       "advanced": "Advanced",
@@ -16049,9 +16058,6 @@
     "manage": "Manage connections…",
     "unread": "Couldn't check how it would go on: {error}",
     "out": {
-      "no_balance": "No balance left",
-      "key_refused": "Key not accepted",
-      "service_down": "Can't be reached right now",
       "not_in_this_folder": "Not used in this folder",
       "other": "Can't be used right now"
     },
@@ -16095,7 +16101,8 @@
       "removed": "“{name}”, which this conversation used, was removed",
       "turned_off": "“{name}”, which this conversation uses, is turned off",
       "not_in_this_folder": "This folder doesn’t use “{name}”",
-      "other": "{name} can’t be used right now"
+      "other": "{name} can’t be used right now",
+      "no_key": "{name} has no key"
     },
     "detail": {
       "resets": "Resets at {time}, {left} left",
@@ -16110,13 +16117,10 @@
     },
     "switch": {
       "plain": "Switch to {name} and continue",
-      "model": "Switch to {name} and continue (with {model})",
-      "all": "Switch {count} conversations to {name} and continue",
-      "allPaid": "Switch {count} conversations to {name} and continue (pay per use)"
+      "all": "Switch {count} conversations to {name} and continue"
     },
     "use": {
-      "plain": "Continue with {name}",
-      "model": "Continue with {name} (with {model})"
+      "plain": "Continue with {name}"
     },
     "wait": "Continue by itself at {time}",
     "retry": "Try again",
@@ -16138,7 +16142,6 @@
     },
     "instead": {
       "plain": "Use {name} instead",
-      "model": "Use {name} instead (with {model})",
       "any": "Use another connection"
     },
     "taken": {
@@ -16151,7 +16154,8 @@
     "saved": {
       "wait": "Saved: from now on it waits for the reset and goes on",
       "switch": "Saved: from now on it switches by itself when one is used up",
-      "switchAuto": "Saved: from now on it switches by itself when one is used up. {name} is now used automatically too."
+      "switchAuto": "Saved: from now on it switches by itself when one is used up. {name} is now used automatically too.",
+      "paid": "{name} is paid by use"
     },
     "others": {
       "switched": "{count, plural, one {# other conversation went to {name} too} other {# other conversations went to {name} too}}",
@@ -16169,6 +16173,12 @@
     "notice": {
       "named": "{what}. Choose how to go on",
       "hidden": "A conversation stopped. Choose how to go on"
+    },
+    "note": {
+      "noted": "{action} ({note})",
+      "model": "with {model}",
+      "paid": "pay per use",
+      "modelPaid": "with {model}, pay per use"
     }
   },
   "SourceNeeded": {
@@ -16195,6 +16205,8 @@
     "manage": "Manage connections",
     "thenSent": "Your message is sent by itself once this is settled",
     "sending": "Connected. Your message is sent as soon as the agent is ready",
-    "dontSend": "Don’t send it"
+    "dontSend": "Don’t send it",
+    "changeKeyOf": "Change the key of {name}",
+    "noKeyWorks": "{agent} has no key that works"
   }
 }

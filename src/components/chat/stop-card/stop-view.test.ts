@@ -1,15 +1,10 @@
 import { describe, expect, it } from "vitest"
 
 import { testSource } from "@/components/agents/source-picker/test-fixtures"
-import type {
-  Failure,
-  OutReason,
-  StopOffer,
-  StopRef,
-} from "@/lib/agent-contract"
+import type { Failure, StopOffer, StopRef } from "@/lib/agent-contract"
+import type { OutCause } from "@/lib/source-label"
 
 import {
-  keyIsOurs,
   limitWords,
   resetsAt,
   stopButtons,
@@ -28,7 +23,6 @@ const GLM: StopOffer = {
   model: "glm-5.2",
 }
 
-const VENDOR_KEY = testSource("codex@key", "Key", { by_key: true })
 const PROVIDER = testSource("codex@glm", "GLM", {
   source_type: "provider",
   provider: { id: 3, name: "GLM" },
@@ -37,15 +31,16 @@ const PROVIDER = testSource("codex@glm", "GLM", {
 describe("the buttons of a stop", () => {
   /** Their kinds, best first. */
   const of = (
-    reason: OutReason,
+    reason: OutCause,
     source = WORK,
     stop: { until?: string; offers?: StopOffer[] } = { offers: [HOME, GLM] }
   ) => stopButtons(stop, reason, source, NOW).map(({ type }) => type)
 
-  it.each<[OutReason, typeof WORK, string[]]>([
+  it.each<[OutCause, typeof WORK, string[]]>([
     ["no_balance", PROVIDER, ["switch", "retry"]],
     ["signed_out", WORK, ["sign_in", "switch"]],
     ["key_refused", PROVIDER, ["change_key", "switch"]],
+    ["no_key", PROVIDER, ["change_key", "switch"]],
     ["service_down", PROVIDER, ["retry", "switch"]],
     ["removed", WORK, ["switch"]],
     ["turned_off", WORK, ["turn_on", "switch"]],
@@ -81,8 +76,6 @@ describe("the buttons of a stop", () => {
   })
 
   it("only offer what can be done to such a one", () => {
-    // It has no account to sign in to.
-    expect(of("signed_out", PROVIDER)).toEqual(["retry", "switch"])
     // Its key is in the agent's own settings.
     const own = testSource("codex", "", { by_key: true })
     expect(of("key_refused", own)).toEqual(["retry", "switch"])
@@ -119,13 +112,6 @@ describe("the others that were ticked", () => {
   it("don't once it costs something else", () => {
     expect(hold(HOME, ticked.refs, true)).toBe(false)
   })
-})
-
-it("a key of ours is one entered in Codeg", () => {
-  expect(keyIsOurs(PROVIDER)).toBe(true)
-  expect(keyIsOurs(VENDOR_KEY)).toBe(true)
-  expect(keyIsOurs(WORK)).toBe(false)
-  expect(keyIsOurs(null)).toBe(false)
 })
 
 it("a reset counts while it is ahead", () => {

@@ -35,10 +35,13 @@ import {
   bumpGeneration,
   clearGenerations,
   fetchGeneration,
+  historyIsLoading,
+  historyLoads,
   isLatestGeneration,
   itemRequests,
   olderPageRequests,
   sessionHoldsActiveTurns,
+  transcriptFailureOf,
   transcriptGeneration,
 } from "@/stores/conversation-runtime/requests"
 import {
@@ -306,6 +309,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     const rowId = rowIdOf(sessionOf(conversationId), conversationId)
     if (rowId === null) return
     const generation = supersedeTranscript(conversationId)
+    historyLoads.set(conversationId, generation)
     update(conversationId, (s) =>
       s.transcriptLoading && s.transcriptError === null
         ? s
@@ -321,14 +325,15 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
       ) {
         return
       }
-      // A live connection took the conversation over meanwhile: its snapshot
-      // is the one to show.
-      if (liveDriver?.connectionOf(conversationId)) return
-      update(
-        conversationId,
-        (s) => withTranscript(s, transcriptFromSnapshot(snapshot, null)),
-        false
-      )
+      // A live connection's transcript stays. While its snapshot is still on
+      // the way, the history is there to read.
+      const shown = sessionOf(conversationId)?.transcript ?? null
+      const live = liveDriver?.connectionOf(conversationId) ?? null
+      const next =
+        shown !== null && live !== null && shown.connectionId === live
+          ? shown
+          : transcriptFromSnapshot(snapshot, null)
+      update(conversationId, (s) => withTranscript(s, next), false)
     } catch (error) {
       if (
         !isLatestGeneration(transcriptGeneration, conversationId, generation)
@@ -340,17 +345,43 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
         (s) => ({
           ...s,
           transcriptLoading: false,
-          transcriptError: toErrorMessage(error),
+          transcriptError: transcriptFailureOf(error),
         }),
         false
       )
+    } finally {
+      if (historyLoads.get(conversationId) === generation) {
+        historyLoads.delete(conversationId)
+      }
     }
+  }
+
+  const loadLiveTranscript = async (
+    conversationId: number,
+    driver: LiveTranscriptDriver,
+    connectionId: string
+  ): Promise<void> => {
+    update(conversationId, (s) =>
+      s.transcript || s.transcriptLoading
+        ? s
+        : { ...s, transcriptLoading: true }
+    )
+    await driver.reload(connectionId)
+    // Still set where the connection ended before its snapshot came.
+    if (historyIsLoading(conversationId)) return
+    update(
+      conversationId,
+      (s) => (s.transcriptLoading ? { ...s, transcriptLoading: false } : s),
+      false
+    )
   }
 
   const loadTranscript = (conversationId: number): Promise<void> => {
     const driver = liveDriver
     const connectionId = driver?.connectionOf(conversationId) ?? null
-    if (driver && connectionId !== null) return driver.reload(connectionId)
+    if (driver && connectionId !== null) {
+      return loadLiveTranscript(conversationId, driver, connectionId)
+    }
     return loadHistoryTranscript(conversationId)
   }
 
@@ -361,6 +392,28 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     // Supersedes a history load, and an older page, still out.
     supersedeTranscript(conversationId)
     update(conversationId, (s) => withTranscript(s, transcript))
+  }
+
+  const liveTranscriptFailed = (
+    conversationId: number,
+    error: unknown
+  ): void => {
+    // The history may still come: its answer decides.
+    if (historyIsLoading(conversationId)) return
+    const failure = transcriptFailureOf(error)
+    update(
+      conversationId,
+      (s) => {
+        if (s.transcript) return s
+        // A draft has no messages to miss, but on a host that is too old
+        // none of its replies will show either.
+        if (!failure.unsupported && rowIdOf(s, conversationId) === null) {
+          return s
+        }
+        return { ...s, transcriptLoading: false, transcriptError: failure }
+      },
+      failure.unsupported
+    )
   }
 
   const applyEvents: RuntimeActions["applyAgentEvents"] = (
@@ -606,11 +659,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
   const actions: RuntimeActions = {
     fetchDetail: (conversationId) => {
       const session = sessionOf(conversationId)
-      if (
-        !session?.transcript &&
-        !session?.transcriptLoading &&
-        !session?.transcriptError
-      ) {
+      if (!session?.transcript && !session?.transcriptLoading) {
         void loadTranscript(conversationId)
       }
       if (session?.detail || session?.detailLoading) return
@@ -625,6 +674,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     },
     loadTranscript,
     setTranscript,
+    liveTranscriptFailed,
     applyAgentEvents: applyEvents,
     loadOlderTurns,
     loadOlderTurnsThrough,
@@ -952,6 +1002,7 @@ export function holdRuntimeSession(conversationId: number): () => void {
 export function resetConversationRuntimeStore(): void {
   clearGenerations(fetchGeneration)
   clearGenerations(transcriptGeneration)
+  historyLoads.clear()
   olderPageRequests.clear()
   itemRequests.clear()
   for (const pending of pendingSessionReleases.values()) clearTimeout(pending)

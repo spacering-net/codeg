@@ -193,6 +193,24 @@ describe("agentReadiness", () => {
     ).toBe(false)
   })
 
+  it("isn't signed in to while all it has are keys that aren't let in", () => {
+    const refused = claude(
+      [
+        source("claude_code@glm", {
+          source_type: "provider",
+          key_hint: "1f2a",
+        }),
+        source("claude_code@work", { enabled: false }),
+      ],
+      { next: { type: "no_source", why: { type: "sign_in_needed" } } }
+    )
+    for (const own of [ready("claude_code"), needsSignIn("claude_code")]) {
+      const [agent] = agentReadiness([own], [refused])
+      expect(readinessStatus(agent)).toBe("needs_sign_in")
+      expect(agent.fix).toBeUndefined()
+    }
+  })
+
   // Which one to turn on again is the user's to say.
   it("isn't ready while all of its sources are off, and no fix does it", () => {
     const off = claude([source("claude_code", { enabled: false })], {

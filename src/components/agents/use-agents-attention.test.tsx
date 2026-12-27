@@ -10,8 +10,12 @@ import {
   ready,
 } from "@/components/agents/readiness-row/test-fixtures"
 import enMessages from "@/i18n/messages/en.json"
-import type { ReadinessSnapshot } from "@/lib/agent-contract"
+import type { KindSources, ReadinessSnapshot } from "@/lib/agent-contract"
 
+const sources = vi.hoisted(() => ({
+  kinds: [] as KindSources[] | null,
+  error: null as string | null,
+}))
 const api = vi.hoisted(() => ({
   acpListAgents: vi.fn(),
   agentsUpdated: () => {},
@@ -42,6 +46,9 @@ vi.mock("@/lib/api/agent-readiness", () => ({
   refreshAgentReadiness: vi.fn(),
   applyReadinessFix: vi.fn(),
   subscribeAgentReadiness: api.subscribeAgentReadiness,
+}))
+vi.mock("@/stores/sources-store", () => ({
+  useSources: () => ({ ...sources, current: null }),
 }))
 vi.mock("@/components/agents/sign-in", () => ({
   AgentSignInDialog: () => null,
@@ -80,13 +87,17 @@ function Notice() {
   )
 }
 
-function renderNotice() {
-  return render(
-    <NextIntlClientProvider locale="en" messages={enMessages} timeZone="UTC">
-      <Notice />
-    </NextIntlClientProvider>
-  )
-}
+const page = () => (
+  <NextIntlClientProvider locale="en" messages={enMessages} timeZone="UTC">
+    <Notice />
+  </NextIntlClientProvider>
+)
+
+const renderNotice = () => render(page())
+
+/** Codex, with what a new conversation gets. */
+const codexThat = (next: object) =>
+  ({ kind: "codex", sources: [], next, add: {} }) as unknown as KindSources
 
 /** Renders the notice and lets what it asked for arrive. */
 async function renderSettled() {
@@ -102,6 +113,8 @@ async function renderSettled() {
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
+  sources.kinds = []
+  sources.error = null
   api.getUpgradedAgents.mockResolvedValue(["claude_code", "codex"])
   api.openWelcomePage.mockResolvedValue(undefined)
   api.acpListAgents.mockResolvedValue(agentList())
@@ -144,6 +157,36 @@ describe("useAgentsAttention", () => {
     ])
     await renderSettled()
     expect(notice()).toBeNull()
+  })
+
+  it("says nothing of one signed out in the terminal that runs on another connection", async () => {
+    sources.kinds = [codexThat({ type: "picked", instance: "codex@glm" })]
+    await renderSettled()
+    expect(notice()).toBeNull()
+  })
+
+  it("names one whose only connection wants to be signed in to", async () => {
+    sources.kinds = [
+      codexThat({ type: "no_source", why: { type: "sign_in_needed" } }),
+    ]
+    renderNotice()
+    expect(await screen.findByText(CODEX)).toBeInTheDocument()
+  })
+
+  // Turning them off is the user's choice, too.
+  it("says nothing of one whose connections are all off", async () => {
+    sources.kinds = [codexThat({ type: "no_source", why: { type: "all_off" } })]
+    await renderSettled()
+    expect(notice()).toBeNull()
+  })
+
+  it("waits for the connections, unless they can't be read", async () => {
+    sources.kinds = null
+    const { rerender } = await renderSettled()
+    expect(notice()).toBeNull()
+    sources.error = "no answer"
+    rerender(page())
+    expect(screen.getByText(CODEX)).toBeInTheDocument()
   })
 
   it("goes away when the agent is turned off", async () => {

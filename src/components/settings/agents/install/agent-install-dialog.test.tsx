@@ -259,6 +259,28 @@ describe("AgentInstallDialog plan", () => {
     await userEvent.click(button(dialog, "Try again"))
     await waitFor(() => expect(button(dialog, "Install")).toBeEnabled())
   })
+
+  it("shows the ways without the maker's host when the plan couldn't be read", async () => {
+    api.getAgentInstallPlan.mockRejectedValue(new Error("host unreachable"))
+    const onChooseBinary = vi.fn()
+    renderDialog({ onChooseBinary })
+    const dialog = await screen.findByRole("dialog", { name: "Install Codex" })
+    await within(dialog).findByRole("alert")
+    expect(dialog).toHaveTextContent("Or run it yourself:")
+    await userEvent.click(button(dialog, "Copy command"))
+    expect(copyTextToClipboard).toHaveBeenCalledWith(
+      "npm install -g @openai/codex"
+    )
+    await userEvent.click(button(dialog, "Choose an installed binary…"))
+    expect(onChooseBinary).toHaveBeenCalledTimes(1)
+  })
+
+  it("names no command it doesn't know", async () => {
+    api.getAgentInstallPlan.mockRejectedValue(new Error("no answer"))
+    renderDialog({ instance: "gemini" })
+    await screen.findByRole("alert")
+    expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull()
+  })
 })
 
 describe("AgentInstallDialog install", () => {
@@ -362,6 +384,9 @@ describe("AgentInstallDialog install", () => {
 
     await userEvent.click(button(dialog, "Copy log"))
     expect(copyTextToClipboard).toHaveBeenCalledWith(FAILED_LOG)
+
+    await userEvent.click(button(dialog, "Copy command"))
+    expect(copyTextToClipboard).toHaveBeenLastCalledWith(PLAN.command)
 
     await userEvent.click(button(dialog, "Choose an installed binary…"))
     expect(onChooseBinary).toHaveBeenCalledTimes(1)

@@ -1,7 +1,8 @@
 //! What stops a source beside its usage figures: a service that is down, an
 //! account without balance. Kept while Codeg runs, so that a pick passes such
-//! a source over instead of trying it again. A usage limit is
-//! `usage_limits`', a login or a key that was refused is `readiness`'.
+//! a source over instead of trying it again; work nobody watches tries an
+//! account without balance once more after a while ([`is_due`]). A usage limit
+//! is `usage_limits`', a login or a key that was refused is `readiness`'.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -13,6 +14,8 @@ use crate::models::model_provider::host_of;
 
 /// How long a service that failed is passed over.
 const SERVICE_PAUSE_MINUTES: i64 = 10;
+/// How long after it failed an account without balance is due again.
+const UNPAID_PAUSE_MINUTES: i64 = 60;
 
 /// Why a source can't be used now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +29,8 @@ pub struct Out {
 struct Marks {
     /// Services by [`service_of`], and until when each is passed over.
     services: HashMap<String, DateTime<Utc>>,
-    /// Accounts by [`account_of`], and since when nothing is left of each.
+    /// Accounts by [`account_of`], and when each failed last because nothing is
+    /// left of it.
     unpaid: HashMap<String, DateTime<Utc>>,
 }
 
@@ -73,9 +77,10 @@ impl Marks {
         }
     }
 
-    fn clear(&mut self, id: &AgentInstanceId, route: Option<&LastRoute>) {
-        self.services.remove(&service_of(id, route));
-        self.unpaid.remove(&account_of(id, route));
+    fn clear(&mut self, id: &AgentInstanceId, route: Option<&LastRoute>) -> bool {
+        let service = self.services.remove(&service_of(id, route)).is_some();
+        let account = self.unpaid.remove(&account_of(id, route)).is_some();
+        service || account
     }
 
     fn find(
@@ -101,6 +106,12 @@ impl Marks {
             until: Some(until),
         })
     }
+
+    fn is_due(&self, id: &AgentInstanceId, route: Option<&LastRoute>, now: DateTime<Utc>) -> bool {
+        self.unpaid
+            .get(&account_of(id, route))
+            .is_some_and(|failed| *failed + Duration::minutes(UNPAID_PAUSE_MINUTES) <= now)
+    }
 }
 
 /// A turn on `id` ended on `reason`; only a service that is down and an
@@ -109,9 +120,10 @@ pub fn mark(id: &AgentInstanceId, route: Option<&LastRoute>, reason: OutReason) 
     lock().mark(id, route, reason, Utc::now());
 }
 
-/// A turn on `id` went through, or the user says it can be used again.
-pub fn clear(id: &AgentInstanceId, route: Option<&LastRoute>) {
-    lock().clear(id, route);
+/// A turn on `id` went through, or the user says it can be used again. Whether
+/// anything was kept against it.
+pub fn clear(id: &AgentInstanceId, route: Option<&LastRoute>) -> bool {
+    lock().clear(id, route)
 }
 
 /// Whether anything is kept here at all.
@@ -128,6 +140,13 @@ pub fn find(
     topped_up: impl FnOnce(DateTime<Utc>) -> bool,
 ) -> Option<Out> {
     lock().find(id, route, topped_up, Utc::now())
+}
+
+/// Whether `id`, whose account has no balance, may be tried again by work that
+/// nobody watches: nobody is there to say that it was topped up. Each failure
+/// puts that off again.
+pub fn is_due(id: &AgentInstanceId, route: Option<&LastRoute>) -> bool {
+    lock().is_due(id, route, Utc::now())
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Marks> {
@@ -198,8 +217,25 @@ mod tests {
         );
         let codex = at(Some("https://open.bigmodel.cn/api/coding/paas/v4/"), None);
         assert!(find(&mut marks, &id("codex@glm"), Some(&codex), now).is_some());
-        marks.clear(&id("codex@glm"), Some(&codex));
+        assert!(marks.clear(&id("codex@glm"), Some(&codex)));
         assert_eq!(find(&mut marks, &id("codex@glm"), Some(&codex), now), None);
+        assert!(!marks.clear(&id("codex@glm"), Some(&codex)), "nothing is left");
+    }
+
+    #[test]
+    fn an_empty_balance_is_due_again_an_hour_after_the_last_failure() {
+        let mut marks = Marks::default();
+        let (one, now) = (id("codex@one"), Utc::now());
+        let hour = Duration::minutes(UNPAID_PAUSE_MINUTES);
+        assert!(!marks.is_due(&one, None, now), "it has balance");
+        marks.mark(&one, None, OutReason::NoBalance, now);
+        assert!(!marks.is_due(&one, None, now + hour - Duration::seconds(1)));
+        assert!(marks.is_due(&one, None, now + hour));
+        // It stays out for everyone else, and a failed try begins the next hour.
+        assert!(find(&mut marks, &one, None, now + hour).is_some());
+        marks.mark(&one, None, OutReason::NoBalance, now + hour);
+        assert!(!marks.is_due(&one, None, now + hour));
+        assert!(marks.is_due(&one, None, now + hour + hour));
     }
 
     #[test]

@@ -118,18 +118,20 @@ pub fn sweep_acp_binary_trash() {
     crate::acp::binary_cache::sweep_trash();
 }
 
-/// Reclaim per-launch ACP scratch directories left by a previous run — the
-/// crash/force-quit backstop for the in-session sweep. Same contract as
-/// [`sweep_acp_binary_trash`]: safe any time, intended for a detached startup
-/// thread, never panics.
+/// Reclaim per-launch ACP scratch directories, and Claude's launch files with
+/// the keys in them, left by a previous run — the crash/force-quit backstop
+/// for the in-session sweep. Same contract as [`sweep_acp_binary_trash`]: safe
+/// any time, intended for a detached startup thread, never panics.
 ///
 /// Deletes only directories whose recorded owner is positively confirmed dead
 /// (or is this process and not live — see `acp::scratch_dir`), and never leaves
-/// codeg's own `codeg-acp/` subtree, so a peer codeg instance's work and any
-/// other application's temp files are both out of reach by construction.
+/// codeg's own `codeg-acp/` and `claude-launch/` subtrees, so a peer codeg
+/// instance's work and any other application's temp files are both out of
+/// reach by construction.
 pub fn sweep_acp_scratch_dirs() {
     crate::acp::scratch_dir::sweep_foreign_orphans();
     crate::acp::scratch_dir::sweep_own_orphans();
+    crate::drivers::claude::sweep_launch_files();
 }
 
 #[cfg(feature = "tauri-runtime")]

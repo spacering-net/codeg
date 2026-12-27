@@ -58,8 +58,10 @@ export interface AgentSourcesParts {
 export interface SourceActions {
   setAutoUse: (item: SourceItem, on: boolean) => void
   signIn: (id: AgentInstanceId) => void
+  /** Asks for another key, where that is entered in Codeg. */
+  changeKey: (id: AgentInstanceId) => void
   repair: (id: AgentInstanceId) => void
-  /** Finds out again whether it is signed in. */
+  /** Finds out again whether it can be used. */
   recheck: (id: AgentInstanceId) => void
 }
 

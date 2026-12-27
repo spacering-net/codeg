@@ -31,23 +31,25 @@ import type {
 } from "@/lib/agent-contract"
 import { getSourceEnv, type SourcePatch } from "@/lib/api/sources"
 import { toErrorMessage } from "@/lib/app-error"
-import { accountWindows, sourceLabel } from "@/lib/source-label"
+import {
+  accountWindows,
+  hasSignIn,
+  isVendorKey,
+  sourceLabel,
+} from "@/lib/source-label"
 import { orderWindows } from "@/lib/usage-limits/format"
 import { useNow } from "@/lib/usage-limits/use-now"
 
-import { MAX_SOURCE_NAME_CHARS } from "./add-login-step"
 import { formatEnv, parseEnvLines } from "./env-lines"
 import { KeyFields, filledIn } from "./key-fields"
 import { ProviderRows } from "./provider-rows"
 import { SourceModelField } from "./source-model-field"
 import { mainModelOf } from "./source-models"
-import {
-  canBeProvider,
-  hasSignIn,
-  isVendorKey,
-  type SourceItem,
-} from "./source-view"
+import { canBeProvider, type SourceItem } from "./source-view"
 import type { OtherWay } from "./sources-parts"
+
+/** The longest name a source can have, as the backend counts it. */
+const MAX_NAME_CHARS = 64
 
 export interface SourceDetailProps {
   item: SourceItem
@@ -117,6 +119,7 @@ export function SourceDetail(props: SourceDetailProps) {
           kind={kind}
           source={source}
           provider={source.provider}
+          status={item.status}
           busy={busy}
           onUpdate={onUpdate}
         />
@@ -232,7 +235,7 @@ function NameRow({
           <Input
             id={id}
             value={name}
-            maxLength={MAX_SOURCE_NAME_CHARS}
+            maxLength={MAX_NAME_CHARS}
             // Without a name of its own it is called by what it is.
             placeholder={sourceLabel(
               { ...source, name: undefined },
@@ -569,6 +572,7 @@ function Actions({
   current,
   busy,
   onUpdate,
+  onRecheck,
   onRepair,
   onRemove,
   onSaveAsProvider,
@@ -579,6 +583,18 @@ function Actions({
   const on = source.enabled === true
   return (
     <div className="flex flex-wrap items-center gap-2 p-3">
+      {/* It may have been put right at the provider. */}
+      {item.status.type === "key_refused" ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={onRecheck}
+        >
+          {t("recheck")}
+        </Button>
+      ) : null}
       {canBeProvider(current, source) ? (
         <Button
           type="button"

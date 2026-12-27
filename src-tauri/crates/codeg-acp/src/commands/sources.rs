@@ -926,7 +926,7 @@ pub async fn source_update_core(
     }
     announce(emitter, id.kind());
     if runs_otherwise {
-        crate::readiness::settings_changed(id.kind());
+        crate::readiness::credentials_saved(std::slice::from_ref(&id));
     }
     if other_provider {
         provider_changed(id.kind());

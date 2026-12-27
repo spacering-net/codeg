@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
 import type {
   AgentInstanceId,
+  KindSources,
   OnboardingState,
   ReadinessFix,
   ReadinessSnapshot,
@@ -30,6 +31,10 @@ import {
   notInstalled,
   ready,
 } from "@/components/agents/readiness-row/test-fixtures"
+import {
+  claude,
+  source,
+} from "@/components/settings/agents/sources/test-fixtures"
 import type { ImportProgress } from "@/components/import-sessions/import-sessions-window"
 
 type StepSetter = (step: OnboardingState["step"]) => Promise<OnboardingState>
@@ -97,8 +102,15 @@ vi.mock("@/components/i18n-provider", () => ({
   }),
 }))
 vi.mock("sonner", () => ({ toast: { error: api.toastError } }))
+const sources = vi.hoisted(() => ({ kinds: null as KindSources[] | null }))
 vi.mock("@/stores/sources-store", () => ({
-  useSources: () => ({ kinds: null, current: null }),
+  useSources: (kind?: string) => ({
+    kinds: sources.kinds,
+    current: sources.kinds?.find((one) => one.kind === kind) ?? null,
+  }),
+}))
+vi.mock("@/hooks/use-acp-agents", () => ({
+  useAcpAgents: () => ({ agents: [], fresh: true }),
 }))
 vi.mock("@/components/settings/agents/sources", () => ({
   AddSourceDialog: () => null,
@@ -208,6 +220,7 @@ function folderDetail(
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
+  sources.kinds = null
   api.isWelcomeWindow.mockReturnValue(false)
   api.loadFolderHistory.mockResolvedValue([])
   api.updateFolderDefaultAgent.mockImplementation(async (id, agent) =>
@@ -415,6 +428,26 @@ describe("Agents step", () => {
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()
     )
+    expect(screen.queryByRole("button", { name: "Set up all" })).toBeNull()
+  })
+
+  // Signing in would add another connection instead of mending that one.
+  it("Set up all leaves an agent whose key isn't accepted to its row", async () => {
+    sources.kinds = [
+      claude(
+        [
+          source("claude_code@glm", {
+            source_type: "provider",
+            key_hint: "1f",
+          }),
+        ],
+        { next: { type: "no_source", why: { type: "sign_in_needed" } } }
+      ),
+    ]
+    api.listAgentReadiness.mockResolvedValue([needsSignIn("claude_code")])
+    renderPage()
+    await screen.findByRole("list", { name: "Agents" })
+    expect(button("Change the key")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: "Set up all" })).toBeNull()
   })
 

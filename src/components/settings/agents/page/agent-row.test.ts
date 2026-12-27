@@ -164,6 +164,28 @@ describe("agentState", () => {
     expect(asked(zhipu, WORK)).toEqual(problem({ type: "none_automatic" }))
   })
 
+  it("says it of the key where there is no sign-in", () => {
+    const shutOut = (...sources: SourceSummary[]) =>
+      stateOf({
+        sources: claude(sources, {
+          next: { type: "no_source", why: { type: "sign_in_needed" } },
+        }),
+      })
+    const zhipu = source("claude_code@zhipu", { source_type: "provider" })
+    const ownKey = source(CLAUDE, { source_type: "own", by_key: true })
+    expect(shutOut(zhipu)).toEqual(problem({ type: "no_key", isOurs: true }))
+    expect(shutOut({ ...zhipu, key_hint: "a1b2" })).toEqual(
+      problem({ type: "key_refused", isOurs: true })
+    )
+    expect(shutOut(ownKey)).toEqual(
+      problem({ type: "key_refused", isOurs: false })
+    )
+    // The first that can be put right from here is the one it is about.
+    expect(shutOut(ownKey, WORK, zhipu)).toEqual(
+      problem({ type: "sign_in_needed" })
+    )
+  })
+
   it("goes by the connections where the agent's own settings are signed out", () => {
     const readiness = needsSignIn(CLAUDE)
     expect(stateOf({ readiness })).toEqual(WELL)
@@ -254,9 +276,13 @@ describe("the one thing to do", () => {
     ).toBe("install_guide")
   })
 
-  it("about the connections is to add one or to sign in", () => {
+  it("about the connections is to add one, to sign in or another key", () => {
     expect(connectionAction({ type: "not_set_up" })).toBe("connect")
     expect(connectionAction({ type: "sign_in_needed" })).toBe("sign_in")
+    for (const type of ["key_refused", "no_key"] as const) {
+      expect(connectionAction({ type, isOurs: true })).toBe("change_key")
+      expect(connectionAction({ type, isOurs: false })).toBeNull()
+    }
     for (const type of [
       "all_off",
       "used_up",

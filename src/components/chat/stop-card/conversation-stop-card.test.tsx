@@ -257,6 +257,25 @@ describe("what is ticked", () => {
     )
   })
 
+  it("says that what it saved is paid by use", async () => {
+    useSourcesStore.setState({
+      kinds: testKinds(
+        testSource("codex@work", "Work"),
+        testSource("codex@home", "Home", {
+          source_type: "provider",
+          provider: { id: 3, name: "Home", billing: "metered" },
+        })
+      ),
+    })
+    await show()
+    fireEvent.click(screen.getByLabelText("Always do this from now on"))
+    await press("Switch to Home and continue (pay per use)")
+    expect(h.toast.success).toHaveBeenCalledExactlyOnceWith(
+      enMessages.StopCard.saved.switch,
+      { description: "Home is paid by use" }
+    )
+  })
+
   it("saves nothing for an answer that is no rule", async () => {
     await show()
     fireEvent.click(screen.getByLabelText("Always do this from now on"))

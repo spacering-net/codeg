@@ -22,9 +22,14 @@ import type { KindSources, ReadinessSnapshot } from "@/lib/agent-contract"
 const h = vi.hoisted(() => ({
   kinds: null as KindSources[] | null,
   openSettingsWindow: vi.fn(async () => {}),
+  openUrl: vi.fn(async () => {}),
 }))
 
 vi.mock("@/lib/api", () => ({ openSettingsWindow: h.openSettingsWindow }))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  openUrl: h.openUrl,
+}))
 vi.mock("@/stores/sources-store", () => ({
   useSources: (kind: string) => ({
     kinds: h.kinds,
@@ -37,8 +42,10 @@ import type { AgentSetup } from "./use-agent-setup"
 
 const setup = {
   fix: vi.fn(),
+  installGuide: vi.fn((): string | null => null),
   cancelInstall: vi.fn(),
   connect: vi.fn(),
+  changeKey: vi.fn(),
   recheck: vi.fn(),
 }
 
@@ -166,6 +173,55 @@ describe("AgentSetupRow", () => {
     expect(row).toHaveTextContent("Work")
     await userEvent.click(screen.getByRole("button", { name: "Sign in" }))
     expect(setup.fix).toHaveBeenCalledWith("claude_code@work", "sign_in")
+  })
+
+  it("asks for another key where the only one isn't accepted", async () => {
+    const row = renderRow(
+      [needsSignIn("claude_code"), needsSignIn("claude_code@glm")],
+      [
+        claude(
+          [
+            source("claude_code@glm", {
+              source_type: "provider",
+              name: "GLM",
+              key_hint: "1f2a",
+            }),
+          ],
+          { next: { type: "no_source", why: { type: "sign_in_needed" } } }
+        ),
+      ]
+    )
+    expect(row).toHaveTextContent("Key not accepted · GLM")
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+    await userEvent.click(
+      screen.getByRole("button", { name: "Change the key" })
+    )
+    expect(setup.changeKey).toHaveBeenCalledWith("claude_code@glm")
+  })
+
+  it("leads to the settings for a key the agent's own files hold", async () => {
+    renderRow(
+      [needsSignIn("claude_code")],
+      [
+        claude([source("claude_code", { source_type: "own", by_key: true })], {
+          next: { type: "no_source", why: { type: "sign_in_needed" } },
+        }),
+      ]
+    )
+    expect(screen.getAllByRole("button")).toHaveLength(1)
+    expect(
+      screen.getByRole("button", { name: "Open settings" })
+    ).toBeInTheDocument()
+  })
+
+  it("shows how to install one that Codeg can't install", async () => {
+    setup.installGuide.mockReturnValueOnce("https://kiro.example/install")
+    const row = renderRow([notInstalled("claude_code")], [claude([])])
+    expect(row).toHaveTextContent("Not installed")
+    expect(screen.queryByRole("button", { name: "Install" })).toBeNull()
+    await userEvent.click(screen.getByRole("button", { name: "Install guide" }))
+    expect(h.openUrl).toHaveBeenCalledWith("https://kiro.example/install")
+    expect(setup.fix).not.toHaveBeenCalled()
   })
 
   it("installs what isn't there before anything about its connections", async () => {

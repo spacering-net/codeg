@@ -14,6 +14,7 @@ use codeg_protocol::agent::{
 use tokio_util::sync::CancellationToken;
 
 use crate::acp::binary_cache;
+use crate::acp::error::AcpError;
 use crate::acp::preflight::{CheckItem, CheckStatus};
 use crate::acp::registry::{self, AgentDistribution};
 use crate::agents::catalog;
@@ -33,10 +34,10 @@ use crate::db::AppDatabase;
 use crate::driver::AuthReport;
 use crate::models::agent::AgentType;
 use crate::runtime_store::{
-    self, claude_adapter_binaries, login_shell_path, ClaudeChannel, Cli, CliCandidate, CliOrigin,
-    CliVerdict, CompatPolicy, DetectRequest, Detection, Fetch, HostEnv, HttpFetch, InstallContext,
-    InstallPhase, InstallPlan, InstallPlanRoute, InstallPrerequisite, Platform, Resolved,
-    RuntimeStore, UpgradeDecision,
+    self, claude_adapter_binaries, has_old_adapter, login_shell_path, ClaudeChannel, Cli,
+    CliCandidate, CliOrigin, CliVerdict, CompatPolicy, DetectRequest, Detection, Fetch, HostEnv,
+    HttpFetch, InstallContext, InstallPhase, InstallPlan, InstallPlanRoute, InstallPrerequisite,
+    Platform, Remembered, Resolved, RuntimeStore, UpgradeDecision,
 };
 use crate::sources::{credential_fingerprint, own};
 use crate::web::event_bridge::EventEmitter;
@@ -44,7 +45,7 @@ use crate::web::event_bridge::EventEmitter;
 use super::seams::{
     shared_folders, AcpRuntime, AgentSettler, CompatView, Detected, InstallFailure,
     LaunchResolver, MissingRuntime, NativeRuntime, SharedFolders, SourceAuth, UpdateRun,
-    UpdateTerminal, UsedCopy,
+    UpdateTerminal, UpgradeFailure, UsedCopy,
 };
 use super::settings::BinarySettings;
 use super::ReadinessError;
@@ -159,18 +160,24 @@ pub(crate) fn native_detected(parts: NativeParts<'_>) -> Detected {
 pub struct RuntimeNatives {
     store: Arc<RuntimeStore>,
     fetch: Arc<dyn Fetch>,
+    /// The same for [`RuntimeNatives::update_hint`]: every connection's check
+    /// asks what is new.
+    news: Remembered,
     compat: ManifestCompat,
 }
 
 /// How long detection waits for the vendor's word on a newer release: a
 /// network that drops packets must not keep an installed agent on "checking".
+/// The checks of a CLI's connections wait for it together.
 const UPDATE_HINT_TIMEOUT: Duration = Duration::from_secs(4);
 
 impl RuntimeNatives {
     pub fn new(store: Arc<RuntimeStore>, compat: ManifestCompat) -> Self {
+        let fetch: Arc<dyn Fetch> = Arc::new(HttpFetch::default());
         Self {
             store,
-            fetch: Arc::new(HttpFetch::default()),
+            news: Remembered::new(Arc::clone(&fetch), UPDATE_HINT_TIMEOUT),
+            fetch,
             compat,
         }
     }
@@ -182,8 +189,7 @@ impl RuntimeNatives {
         if self.store.active(Cli::Claude).is_some() {
             return None;
         }
-        let prefix = cached_npm_global_prefix().await?;
-        for binary in claude_adapter_binaries(&[prefix], ctx.platform) {
+        for binary in claude_adapter_binaries(&npm_prefixes().await, ctx.platform) {
             // Why one is not taken over is in the install log.
             if let Ok(installed) = self.store.adopt_claude(&binary, ctx).await {
                 return Some(installed.version);
@@ -217,7 +223,7 @@ impl RuntimeNatives {
         if chosen.is_managed() {
             let decision = self
                 .store
-                .check_auto_upgrade(cli, self.fetch.as_ref(), &self.compat, ClaudeChannel::Latest)
+                .check_auto_upgrade(cli, &self.news, &self.compat, ClaudeChannel::Latest)
                 .await;
             return match decision {
                 Ok(UpgradeDecision::HeldBack { version, .. }) => (None, Some(version)),
@@ -234,7 +240,7 @@ impl RuntimeNatives {
             .available_update(
                 cli,
                 &chosen.version,
-                self.fetch.as_ref(),
+                &self.news,
                 &self.compat,
                 ClaudeChannel::Latest,
             )
@@ -409,9 +415,20 @@ impl NativeRuntime for RuntimeNatives {
             .map_err(|error| ReadinessError::Failed(error.to_string()))
     }
 
+    async fn has_old_adapter(&self, cli: Cli) -> bool {
+        has_old_adapter(cli, &npm_prefixes().await)
+    }
+
     fn last_install_log(&self, cli: Cli) -> Option<String> {
         self.store.last_install_log(cli)
     }
+}
+
+/// Where the agents' npm packages are installed: npm's own folder, and the
+/// user's where that one can't be written.
+async fn npm_prefixes() -> Vec<PathBuf> {
+    let own = cached_npm_global_prefix().await;
+    own.into_iter().chain(crate::process::user_npm_prefix()).collect()
 }
 
 /// The installed Node.js's `--version`, if any answers within 5 s.
@@ -554,10 +571,10 @@ impl ExistingAcp {
 
     /// Puts the recommended version of `kind` there; `upgrade`: in place of
     /// another one.
-    async fn put_in_place(&self, kind: AgentType, upgrade: bool) -> Result<(), String> {
+    async fn put_in_place(&self, kind: AgentType, upgrade: bool) -> Result<(), AcpError> {
         let meta = registry::get_agent_meta(kind);
         let task_id = Self::task_id(kind);
-        let result = match meta.distribution {
+        match meta.distribution {
             AgentDistribution::Npx { version, .. } | AgentDistribution::Uvx { version, .. } => {
                 acp_prepare_npx_agent_core(
                     kind,
@@ -584,15 +601,14 @@ impl ExistingAcp {
                 }
                 installed
             }
-            AgentDistribution::System { install_url, .. } => {
-                return Err(format!(
-                    "{} is installed with its vendor's installer: {install_url}",
-                    meta.name
-                ));
+            AgentDistribution::System { install_url, .. } => Err(AcpError::protocol(format!(
+                "{} is installed with its vendor's installer: {install_url}",
+                meta.name
+            ))),
+            AgentDistribution::Native { .. } => {
+                Err(AcpError::protocol(not_an_acp_agent(meta.name)))
             }
-            AgentDistribution::Native { .. } => return Err(not_an_acp_agent(meta.name)),
-        };
-        result.map_err(|error| error.to_string())
+        }
     }
 
     /// The settings page tells by it whose log it is (`use-install-logs.ts`).
@@ -675,11 +691,16 @@ impl AcpRuntime for ExistingAcp {
     }
 
     async fn install(&self, kind: AgentType) -> Result<(), String> {
-        self.put_in_place(kind, false).await
+        let installed = self.put_in_place(kind, false).await;
+        installed.map_err(|error| error.to_string())
     }
 
-    async fn upgrade(&self, kind: AgentType) -> Result<(), String> {
-        self.put_in_place(kind, true).await
+    async fn upgrade(&self, kind: AgentType) -> Result<(), UpgradeFailure> {
+        let upgraded = self.put_in_place(kind, true).await;
+        upgraded.map_err(|error| UpgradeFailure {
+            not_downloaded: matches!(error, AcpError::DownloadFailed(_)),
+            log: error.to_string(),
+        })
     }
 
     async fn install_uv(&self, kind: AgentType) -> Result<(), String> {
@@ -1013,6 +1034,10 @@ impl NativeRuntime for Inert {
         Err(ReadinessError::Unsupported(INERT.to_owned()))
     }
 
+    async fn has_old_adapter(&self, _cli: Cli) -> bool {
+        false
+    }
+
     fn last_install_log(&self, _cli: Cli) -> Option<String> {
         None
     }
@@ -1028,8 +1053,11 @@ impl AcpRuntime for Inert {
         Err(INERT.to_owned())
     }
 
-    async fn upgrade(&self, _kind: AgentType) -> Result<(), String> {
-        Err(INERT.to_owned())
+    async fn upgrade(&self, _kind: AgentType) -> Result<(), UpgradeFailure> {
+        Err(UpgradeFailure {
+            log: INERT.to_owned(),
+            not_downloaded: false,
+        })
     }
 
     async fn install_uv(&self, _: AgentType) -> Result<(), String> {

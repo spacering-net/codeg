@@ -68,6 +68,9 @@ vi.mock("@/lib/api", () => ({
 vi.mock("@/stores/sources-store", () => ({
   useSources: () => ({ kinds: null, current: null }),
 }))
+vi.mock("@/hooks/use-acp-agents", () => ({
+  useAcpAgents: () => ({ agents: [], fresh: true }),
+}))
 vi.mock("@/components/settings/agents/sources", () => ({
   AddSourceDialog: () => null,
 }))

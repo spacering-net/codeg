@@ -4,6 +4,7 @@
   "enabled": true,
   "host": "open.bigmodel.cn",
   "key_hint": "a1b2",
+  "out": "no_balance",
   "provider": {
     "id": 7,
     "name": "Zhipu GLM",

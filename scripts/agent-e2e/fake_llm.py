@@ -9,6 +9,7 @@ The last user text decides the reply:
   SLOW [n]      60 (or n) words, two a second
   FAIL <code>   that HTTP status
   LIMIT <key>   a used-up plan (429) for the account with that key, "relayed" for others
+  KEY <key>     "right key" for a request with that key, 401 for any other
   RESETS <n>    a used-up plan that resets n seconds after it was first asked, then "carried on"
 Anything else: "ok".
 """
@@ -32,7 +33,7 @@ def text_of(c):
 
 
 def orders(text):
-    return re.findall(r"^(SAY|RUN|BG|AGENT|SLOW|FAIL|LIMIT|RESETS)\b[ ]?(.*)$", text or "", re.M)
+    return re.findall(r"^(SAY|RUN|BG|AGENT|SLOW|FAIL|LIMIT|KEY|RESETS)\b[ ]?(.*)$", text or "", re.M)
 
 
 def order(text):
@@ -74,8 +75,10 @@ class H(BaseHTTPRequestHandler):
         return (self.headers.get("x-api-key") or self.headers.get("Authorization") or "").split(" ")[-1]
 
     def limit(self, kind, arg, api):
-        """Answers a used-up account, in the words of that API; for any other,
-        what to say."""
+        """Answers a used-up account or a refused key, in the words of that
+        API; for any other, what to say."""
+        if kind == "KEY":
+            return "right key" if self.key() == arg.strip() else self.fail("401")
         at = int(time.time()) + 3600
         if kind == "LIMIT" and self.key() != arg.strip():
             return "relayed"
@@ -160,8 +163,9 @@ class H(BaseHTTPRequestHandler):
             self.note(hangup=True)
 
     def fail(self, code):
+        kinds = {"401": "authentication_error", "429": "rate_limit_error"}
         self.js(int(code or 500), {"type": "error", "error": {
-            "type": "rate_limit_error" if code == "429" else "api_error", "message": f"fake {code}"}})
+            "type": kinds.get(code, "api_error"), "message": f"fake {code}"}})
 
     def anthropic(self, b):
         turns = []
@@ -175,7 +179,7 @@ class H(BaseHTTPRequestHandler):
                   tools=len(names), mcp=[x for x in names if "codeg" in (x or "")][:3], messages=len(turns))
         if kind == "FAIL":
             return self.fail(arg.strip())
-        if kind in ("LIMIT", "RESETS"):
+        if kind in ("LIMIT", "KEY", "RESETS"):
             kind, arg = "SAY", self.limit(kind, arg, "anthropic")
             if arg is None:
                 return
@@ -228,7 +232,7 @@ class H(BaseHTTPRequestHandler):
                   tools=names[:40], messages=len(turns))
         if kind == "FAIL":
             return self.fail(arg.strip())
-        if kind in ("LIMIT", "RESETS"):
+        if kind in ("LIMIT", "KEY", "RESETS"):
             kind, arg = "SAY", self.limit(kind, arg, "responses")
             if arg is None:
                 return
@@ -282,7 +286,7 @@ class H(BaseHTTPRequestHandler):
                   tools=names[:60], messages=len(turns))
         if kind == "FAIL":
             return self.fail(arg.strip())
-        if kind in ("LIMIT", "RESETS"):
+        if kind in ("LIMIT", "KEY", "RESETS"):
             kind, arg = "SAY", self.limit(kind, arg, "chat")
             if arg is None:
                 return

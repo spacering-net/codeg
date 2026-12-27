@@ -318,6 +318,12 @@ class Run:
         self.wait_ready(id)
         return id
 
+    def change_key(self, name, key, id):
+        """Another key for the provider `name`, which the source `id` runs on."""
+        made = next(p for p in self.must("list_model_providers", {}) if p["name"] == name)
+        self.must("update_model_provider", {"input": {"id": made["id"], "apiKey": key}})
+        self.keys[id] = key
+
     def add_built_in(self, provider, key):
         """One of the providers in the agent's own settings, which holds `key`:
         its id."""

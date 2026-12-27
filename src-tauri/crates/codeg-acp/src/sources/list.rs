@@ -6,17 +6,19 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use codeg_protocol::agent::{
-    AddWays, AgentInstanceId, FoundSource, FoundWhich, KindSources, LastRoute, OwnSettings,
-    SourceSummary, SourceType,
+    AddWays, AgentInstanceId, FoundSource, FoundWhich, KindSources, LastRoute, OutReason,
+    OwnSettings, SourceOut, SourceSummary, SourceType,
 };
 use futures_util::future::try_join_all;
 
 use super::own::{self, OwnRead};
-use super::{picker, route, terminal};
+use super::{out, picker, route, terminal};
 use crate::acp::provider_binding::{binding_protocols, ResolvedBinding};
 use crate::acp::registry;
 use crate::agents::catalog;
+use crate::agents::resolver::LaunchCommand;
 use crate::app_error::AppCommandError;
+use crate::commands::acp::resolve_launch_for_instance;
 use crate::commands::sources::account_modes_offered;
 use crate::db::entities::agent_instance;
 use crate::db::service::{agent_instance_service, agent_setting_service, model_provider_service};
@@ -129,12 +131,14 @@ async fn of_kind(
         if summary.id.is_default() {
             if twin.is_none() {
                 fill_own(&mut summary, &read);
+                summary.out = out_of(db, data_dir, &summary.id, read.route.as_ref()).await;
                 sources.push(summary);
             }
             continue;
         }
         if let Some(added) = added.get(&summary.id) {
             fill_added(&mut summary, added);
+            summary.out = out_of(db, data_dir, &summary.id, added.route.as_ref()).await;
             summary.can_use_in_terminal =
                 terminal::offered(db, data_dir, &added.row, added.route.as_ref(), &read).await;
         }
@@ -179,6 +183,30 @@ fn fill_own(summary: &mut SourceSummary, read: &OwnRead) {
             summary.found_in = Some(found_in.clone());
         }
         _ => {}
+    }
+}
+
+/// What `id`, which leads to `route`, is passed over for beside its usage and
+/// its sign-in, as the rules that pick have it.
+async fn out_of(
+    db: &AppDatabase,
+    data_dir: &Path,
+    id: &AgentInstanceId,
+    route: Option<&LastRoute>,
+) -> Option<SourceOut> {
+    // Mostly it isn't, and then its launch isn't looked at.
+    out::find(id, route, |_| false)?;
+    let command = LaunchCommand::default();
+    let launch = resolve_launch_for_instance(db, id, command, None, data_dir, true).await;
+    let topped_up = |since| {
+        launch.as_ref().is_ok_and(|launch| {
+            usage_limits::has_balance_since(&launch.credential_binding, since)
+        })
+    };
+    match out::find(id, route, topped_up)?.reason {
+        OutReason::NoBalance => Some(SourceOut::NoBalance),
+        OutReason::ServiceDown => Some(SourceOut::ServiceDown),
+        _ => None,
     }
 }
 
@@ -304,11 +332,10 @@ mod tests {
 
     use super::own::tests::{add_provider, claude_on, db_with, Home};
     use super::*;
-    use crate::agents::resolver::LaunchCommand;
-    use crate::commands::acp::resolve_launch_for_instance;
     use crate::db::entities::model_provider;
     use crate::db::service::agent_instance_service::NewInstance;
     use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
+    use crate::sources::testing;
 
     const CLAUDE: AgentType = AgentType::ClaudeCode;
 
@@ -481,6 +508,28 @@ mod tests {
             let (command, data) = (LaunchCommand::default(), home.path("data"));
             let launch = resolve_launch_for_instance(&db, &id, command, None, &data, true).await;
             assert_eq!(launch.is_err(), no_address, "{protocol:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_source_that_is_passed_over_says_why() {
+        let home = Home::with(&[]);
+        let db = db_with(CLAUDE, &[("CLAUDE_CONFIG_DIR", home.text().as_str())]).await;
+        let data = home.path("data");
+        let id = testing::add(&db, CLAUDE, "one").await;
+        let other = testing::add(&db, CLAUDE, "other").await;
+        let route = route::route_of(&db, &data, &id).await;
+        for (reason, told) in [
+            (OutReason::ServiceDown, Some(SourceOut::ServiceDown)),
+            (OutReason::NoBalance, Some(SourceOut::NoBalance)),
+            // Its usage report says that.
+            (OutReason::UsageLimit, None),
+        ] {
+            out::mark(&id, route.as_ref(), reason);
+            let list = sources_of(&db, &home, CLAUDE).await;
+            let outs: Vec<_> = list.sources.iter().map(|source| (&source.id, source.out)).collect();
+            assert_eq!(outs, [(&id, told), (&other, None)], "{reason:?}");
+            out::clear(&id, route.as_ref());
         }
     }
 

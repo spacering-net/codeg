@@ -10,11 +10,11 @@ import {
   type AgentSetup,
 } from "@/components/agents/agent-guide"
 import {
-  FEATURED_AGENT_KINDS,
   groupReadiness,
   instanceKind,
   isReady,
   readinessRowId,
+  readinessStatus,
 } from "@/components/agents/readiness-row"
 import { SettingCard } from "@/components/shared/setting-card"
 import { Button } from "@/components/ui/button"
@@ -23,7 +23,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
-import { Skeleton } from "@/components/ui/skeleton"
 import { useReducedMotion } from "@/hooks/use-chat-motion"
 import { openSettingsWindow } from "@/lib/api"
 import type { ReadinessSnapshot } from "@/lib/agent-contract"
@@ -67,8 +66,13 @@ export function AgentsStep({
   )
   const readyCount = (snapshots ?? []).filter(isReady).length
   const looking = snapshots === null && !setup.loadError
+  // One that waits for a key or for a switch in the settings isn't set up by
+  // signing in to it.
   const toSetUp = featured.filter(
-    (s) => SET_UP_ALL_AGENTS.includes(s.instance) && !isReady(s)
+    (s) =>
+      SET_UP_ALL_AGENTS.includes(s.instance) &&
+      !isReady(s) &&
+      !(readinessStatus(s) === "needs_sign_in" && !s.fix)
   )
   const focusInMore = more.some((s) => s.instance === focused)
   const [moreChoice, setMoreChoice] = useState<boolean | null>(null)
@@ -193,17 +197,10 @@ export function AgentsStep({
         </p>
       ) : null}
       {looking ? (
-        <SettingCard aria-hidden>
-          {FEATURED_AGENT_KINDS.map((kind) => (
-            <div key={kind} className="flex h-14 items-center gap-3 px-4">
-              <Skeleton className="size-7" />
-              <div className="space-y-2">
-                <Skeleton className="h-3 w-24" />
-                <Skeleton className="h-2.5 w-44" />
-              </div>
-            </div>
-          ))}
-        </SettingCard>
+        <Loader2
+          aria-hidden
+          className="mx-auto my-10 size-5 animate-spin text-muted-foreground"
+        />
       ) : null}
       {snapshots ? (
         <SettingCard>

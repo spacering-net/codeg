@@ -12,8 +12,9 @@ import {
 import { useTranslations } from "next-intl"
 
 import type { FoundSource, KindSources } from "@/lib/agent-contract"
+import { hasSignIn } from "@/lib/source-label"
 
-import { hasSignIn, keepsProviders } from "./source-view"
+import { keepsProviders } from "./source-view"
 import type { OtherWay } from "./sources-parts"
 
 /** How a source is added: the steps of the dialog that ask for more. */

@@ -180,7 +180,40 @@ describe("history transcripts", () => {
     api.getConversationTranscript.mockRejectedValue(new Error("gone"))
     await actions().loadTranscript(CID)
     expect(session()!.transcript).toBeNull()
-    expect(session()!.transcriptError).toContain("gone")
+    expect(session()!.transcriptLoading).toBe(false)
+    expect(session()!.transcriptError).toEqual({
+      unsupported: false,
+      message: "gone",
+    })
+  })
+
+  it.each([
+    [501, "network_error", "Remote returned HTTP 501 Not Implemented", true],
+    [404, "network_error", "Remote returned HTTP 404 Not Found", true],
+    // The conversation is missing, not the command.
+    [404, "not_found", "Conversation 42 not found", false],
+    [502, "network_error", "Remote returned HTTP 502 Bad Gateway", false],
+  ])(
+    "tells a host without the command from another failure (%i, %s)",
+    async (_status, code, message, unsupported) => {
+      api.getConversationTranscript.mockRejectedValue({ code, message })
+      await actions().loadTranscript(CID)
+      expect(session()!.transcriptError).toEqual({ unsupported, message })
+    }
+  )
+
+  it("asks for the transcript again with a row that failed", async () => {
+    api.getFolderConversation.mockRejectedValue(new Error("down"))
+    api.getConversationTranscript.mockRejectedValueOnce(new Error("down"))
+    actions().fetchDetail(CID)
+    await vi.waitFor(() =>
+      expect(session()!.transcriptError?.message).toBe("down")
+    )
+    api.getConversationTranscript.mockResolvedValue(tail())
+    actions().fetchDetail(CID)
+    expect(session()!.transcriptLoading).toBe(true)
+    await vi.waitFor(() => expect(session()!.transcript).not.toBeNull())
+    expect(session()!.transcriptError).toBeNull()
   })
 
   it("asks the live connection to reload when one follows the conversation", async () => {
@@ -205,6 +238,48 @@ describe("history transcripts", () => {
     expect(session()!.transcript!.connectionId).toBe(CONN)
   })
 
+  it("shows the history until the live snapshot replaces it", async () => {
+    let answer: (snapshot: TranscriptSnapshot) => void = () => {}
+    api.getConversationTranscript.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    )
+    const load = actions().loadTranscript(CID)
+    // It connects while the history is on its way.
+    setLiveTranscriptDriver({
+      connectionOf: () => CONN,
+      reload: vi.fn(async () => {}),
+    })
+    answer(tail())
+    await load
+    expect(session()!.transcript!.connectionId).toBeNull()
+    expect(selectTimelineView(store(), CID)).toHaveLength(2)
+    expect(session()!.transcriptLoading).toBe(false)
+    showLive()
+    expect(session()!.transcript!.connectionId).toBe(CONN)
+  })
+
+  it("keeps a live transcript when a history asked for meanwhile lands", async () => {
+    showLive()
+    // Read as history while the connection was down, which is back by now.
+    let answer: (snapshot: TranscriptSnapshot) => void = () => {}
+    api.getConversationTranscript.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    )
+    const load = actions().loadTranscript(CID)
+    setLiveTranscriptDriver({
+      connectionOf: () => CONN,
+      reload: vi.fn(async () => {}),
+    })
+    answer(tail({ seq: 1, items: [] }))
+    await load
+    expect(session()!.transcript!.connectionId).toBe(CONN)
+    expect(session()!.transcriptLoading).toBe(false)
+  })
+
   it("ends a load nobody waits for any more", () => {
     const row = () => api.getFolderConversation.mock.lastCall![2].signal
     const transcript = () =>
@@ -221,6 +296,82 @@ describe("history transcripts", () => {
 
     actions().removeConversation(CID)
     expect(second.map((signal) => signal.aborted)).toEqual([true, true])
+  })
+})
+
+describe("a live snapshot on its way", () => {
+  /** A connection whose snapshot the test lets land or fail. */
+  function follow() {
+    let settle: () => void = () => {}
+    setLiveTranscriptDriver({
+      connectionOf: () => CONN,
+      reload: () =>
+        new Promise<void>((resolve) => {
+          settle = resolve
+        }),
+    })
+    return () => settle()
+  }
+
+  it("is loading until it lands", async () => {
+    const settle = follow()
+    const load = actions().loadTranscript(CID)
+    expect(session()!.transcriptLoading).toBe(true)
+    showLive()
+    settle()
+    await load
+    expect(session()!.transcriptLoading).toBe(false)
+    expect(session()!.transcriptError).toBeNull()
+  })
+
+  it("says why it failed", async () => {
+    const settle = follow()
+    const load = actions().loadTranscript(CID)
+    actions().liveTranscriptFailed(CID, new Error("gone"))
+    settle()
+    await load
+    expect(session()!.transcriptLoading).toBe(false)
+    expect(session()!.transcriptError?.message).toBe("gone")
+  })
+
+  it("is no longer loading when its connection ends first", async () => {
+    const settle = follow()
+    const load = actions().loadTranscript(CID)
+    settle()
+    await load
+    expect(session()!.transcriptLoading).toBe(false)
+  })
+
+  it("leaves the word to a history still on its way", async () => {
+    let answer: (snapshot: TranscriptSnapshot) => void = () => {}
+    api.getConversationTranscript.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    )
+    const load = actions().loadTranscript(CID)
+    actions().liveTranscriptFailed(CID, new Error("gone"))
+    expect(session()!.transcriptLoading).toBe(true)
+    expect(session()!.transcriptError).toBeNull()
+    answer(tail())
+    await load
+    // Nor does a failure take away what is shown.
+    actions().liveTranscriptFailed(CID, new Error("gone"))
+    expect(session()!.transcript).not.toBeNull()
+    expect(session()!.transcriptError).toBeNull()
+  })
+
+  it("matters to a draft only on a host that is too old", () => {
+    const DRAFT = -7
+    actions().appendOptimisticTurn(DRAFT, prompt("msg-1"), "token-1")
+    const failure = () => store().byConversationId.get(DRAFT)!.transcriptError
+    actions().liveTranscriptFailed(DRAFT, new Error("gone"))
+    expect(failure()).toBeNull()
+    actions().liveTranscriptFailed(DRAFT, {
+      code: "network_error",
+      message: "Remote returned HTTP 501 Not Implemented",
+    })
+    expect(failure()?.unsupported).toBe(true)
   })
 })
 

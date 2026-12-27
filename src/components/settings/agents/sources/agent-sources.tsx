@@ -40,6 +40,7 @@ import { refreshSources, useSources } from "@/stores/sources-store"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
 
 import { AddSourceDialog, type AddStart } from "./add-source-dialog"
+import { ChangeKeyDialog } from "./change-key-dialog"
 import { RemoveSourceDialog } from "./remove-source-dialog"
 import { SourceDetail } from "./source-detail"
 import { mainModelOf } from "./source-models"
@@ -160,6 +161,10 @@ function SourcesHolder({
   }>({ open: false })
   const [found, setFound] = useState<FoundSource["which"] | null>(null)
   const [signingIn, setSigningIn] = useState<Asked | null>(null)
+  const [keyOf, setKeyOf] = useState<{
+    id: AgentInstanceId
+    open: boolean
+  } | null>(null)
   const [removing, setRemoving] = useState<
     (Asked & { ownToo: boolean }) | null
   >(null)
@@ -271,7 +276,7 @@ function SourcesHolder({
   useEffect(() => {
     held.current = snapshots
   }, [snapshots])
-  /** Finds out again whether it is signed in. */
+  /** Finds out again whether it can be used. */
   const recheck = useCallback(
     async (id: AgentInstanceId) => {
       const shown = () =>
@@ -476,6 +481,7 @@ function SourcesHolder({
     actions: {
       setAutoUse,
       signIn,
+      changeKey: (id) => setKeyOf({ id, open: true }),
       repair: (id) => void repair(id),
       recheck: (id) =>
         void run(id, () => recheck(id), t("toasts.recheckFailed")),
@@ -522,6 +528,16 @@ function SourcesHolder({
               if (open) return
               // However it ended: the account may be another one now.
               recheck(signingIn.item.source.id).catch(() => {})
+              void refreshSources(kind)
+            }}
+          />
+        ) : null}
+        {keyOf ? (
+          <ChangeKeyDialog
+            {...keyOf}
+            onOpenChange={(open) => setKeyOf({ ...keyOf, open })}
+            onSaved={() => {
+              recheck(keyOf.id).catch(() => {})
               void refreshSources(kind)
             }}
           />

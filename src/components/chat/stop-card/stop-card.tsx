@@ -24,7 +24,7 @@ import type {
   StopAction,
   StopOffer,
 } from "@/lib/agent-contract"
-import { findSource } from "@/lib/source-label"
+import { findSource, outCause } from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
 import { resetClock } from "@/lib/usage-limits/format"
 import { useNow } from "@/lib/usage-limits/use-now"
@@ -75,18 +75,37 @@ export interface StopCardProps {
   onFront?: (to: AgentInstanceId) => void
 }
 
-/** The names and times every state of the card is worded with. */
+/** The names, times and costs every state of the card is worded with. */
 function useStopWords(kind: AgentType) {
+  const t = useTranslations("StopCard.note")
   const locale = useLocale()
   const nameOf = useSourceName()
   const modelLabel = useModelLabels(kind)
   const now = useNow(30_000)
+  const { kinds } = useSources()
+  const modelName = (id: string) => modelLabel(id) ?? id
+  const isPaid = ({ instance }: StopOffer) => {
+    const target = findSource(kinds, instance)
+    return target !== null && billingOf(target) === "metered"
+  }
   return {
     now,
     nameOf,
-    model: (offer: Pick<StopOffer, "model">) =>
-      offer.model ? (modelLabel(offer.model) ?? offer.model) : null,
-    modelName: (id: string) => modelLabel(id) ?? id,
+    modelName,
+    isPaid,
+    /** Whether what it costs is known: until then nobody can agree to it. */
+    isKnown: ({ instance }: StopOffer) => findSource(kinds, instance) !== null,
+    /** What a button does, with what else it changes: the model, the cost. */
+    noted: (
+      action: string,
+      { model, paid }: { model?: string; paid: boolean }
+    ) => {
+      if (!model && !paid) return action
+      const note = !model
+        ? t("paid")
+        : t(paid ? "modelPaid" : "model", { model: modelName(model) })
+      return t("noted", { action, note })
+    },
     clock: (at: string) => resetClock(Date.parse(at), now, locale),
   }
 }
@@ -131,7 +150,7 @@ export function StopCard(props: StopCardProps) {
 export function AskingCard({
   kind,
   stop,
-  reason,
+  reason: why,
   title,
   source,
   front,
@@ -159,7 +178,8 @@ export function AskingCard({
 }) {
   const t = useTranslations("StopCard")
   const words = useStopWords(kind)
-  const { kinds } = useSources()
+  const { isPaid } = words
+  const reason = outCause(why, source)
   const name = words.nameOf(stop.instance)
   const offers = [...(stop.offers ?? [])].sort(
     (a, b) => Number(b.instance === front) - Number(a.instance === front)
@@ -171,10 +191,6 @@ export function AskingCard({
     source,
     words.now
   )
-  const isPaid = (offer: StopOffer) => {
-    const target = findSource(kinds, offer.instance)
-    return target !== null && billingOf(target) === "metered"
-  }
   // Another offer in front, or other costs: they have to be ticked again.
   const ticked =
     best && ticks.others && tickHolds(ticks.others, best, isPaid(best))
@@ -218,25 +234,26 @@ export function AskingCard({
       })
     }
     // What the agent said, where the title alone doesn't tell the cause.
-    const said = reason === "service_down" || reason === "other"
-    return said || reason === "key_refused"
-      ? (stop.failure?.message ?? null)
-      : null
+    const said =
+      reason === "service_down" ||
+      reason === "other" ||
+      reason === "key_refused" ||
+      reason === "no_key"
+    return said ? (stop.failure?.message ?? null) : null
   }
 
   const switchText = (offer: StopOffer) => {
     const to = words.nameOf(offer.instance)
     if (ticked) {
-      return t(ticked.paid ? "switch.allPaid" : "switch.all", {
-        name: to,
-        count: others + 1,
+      return words.noted(t("switch.all", { name: to, count: others + 1 }), {
+        paid: ticked.paid,
       })
     }
-    const model = words.model(offer)
     const form = reason === "removed" ? "use" : "switch"
-    return model
-      ? t(`${form}.model`, { name: to, model })
-      : t(`${form}.plain`, { name: to })
+    return words.noted(t(`${form}.plain`, { name: to }), {
+      model: offer.model,
+      paid: isPaid(offer),
+    })
   }
 
   const textOf = (button: StopButton): string => {
@@ -310,7 +327,10 @@ export function AskingCard({
               size="sm"
               variant={index === 0 ? "default" : "outline"}
               className={ACTION_CLASS}
-              disabled={fixing}
+              disabled={
+                fixing ||
+                (button.type === "switch" && !words.isKnown(button.offer))
+              }
               onClick={() => press(button)}
             >
               {textOf(button)}
@@ -390,7 +410,6 @@ function Waiting({
   const at = resetsAt(stop, words.now)
   const offers = stop.offers ?? []
   const [only] = offers
-  const model = only ? words.model(only) : null
   return (
     <AttentionCard
       slot="stop-card"
@@ -411,14 +430,13 @@ function Waiting({
               size="sm"
               variant="outline"
               className={ACTION_CLASS}
+              disabled={!words.isKnown(only)}
               onClick={() => onAnswer(switchTo(only), NOTHING_TICKED)}
             >
-              {model
-                ? t("instead.model", {
-                    name: words.nameOf(only.instance),
-                    model,
-                  })
-                : t("instead.plain", { name: words.nameOf(only.instance) })}
+              {words.noted(
+                t("instead.plain", { name: words.nameOf(only.instance) }),
+                { model: only.model, paid: words.isPaid(only) }
+              )}
             </Button>
           ) : null}
           {offers.length > 1 ? (

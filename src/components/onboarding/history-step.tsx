@@ -2,6 +2,7 @@
 
 import { useCallback, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
+import { Loader2 } from "lucide-react"
 
 import {
   ImportSessionsWindow,
@@ -9,7 +10,6 @@ import {
 } from "@/components/import-sessions/import-sessions-window"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import { Button } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
 
 import { StepFrame, type FooterAction, type StepNav } from "./step-frame"
 
@@ -115,7 +115,10 @@ export function HistoryStep({
       primary={forward}
     >
       {sources === null ? (
-        <Skeleton className="h-16" />
+        <Loader2
+          aria-hidden
+          className="mx-auto my-10 size-5 animate-spin text-muted-foreground"
+        />
       ) : sources.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t("lockedNoAgent")}</p>
       ) : (

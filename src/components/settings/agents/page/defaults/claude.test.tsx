@@ -131,7 +131,7 @@ describe("how long the prompt cache lives", () => {
       screen.getByRole("switch", { name: "1-hour cache for subagents" })
     ).toBeDisabled()
     // The models are in that file too; the summaries are not.
-    expect(screen.queryByText("Models for “Same as terminal”")).toBeNull()
+    expect(screen.queryByText("Models on the terminal's connection")).toBeNull()
     expect(
       screen.getByRole("switch", { name: "Show Claude's thinking summaries" })
     ).toBeEnabled()

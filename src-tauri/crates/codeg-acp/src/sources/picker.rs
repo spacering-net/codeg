@@ -378,6 +378,9 @@ pub struct Candidate {
     /// nor one to use instead.
     pub model: Option<ModelThere>,
     pub out: Option<Out>,
+    /// It is out because its account had no balance a while ago: work nobody
+    /// watches tries it again ([`out::is_due`]).
+    pub due: bool,
     /// What is left of its tightest window, in percent, when known, and when
     /// that window starts over.
     pub left: Option<f64>,
@@ -459,6 +462,7 @@ impl Source {
             standing: self.standing,
             model: there,
             out: None,
+            due: false,
             left: None,
             tightest_reset: None,
             longest_reset: None,
@@ -487,6 +491,10 @@ impl Source {
                 _ => None,
             }
         });
+        candidate.due = candidate
+            .out
+            .is_some_and(|out| out.reason == OutReason::NoBalance)
+            && out::is_due(&self.id, route.as_ref());
         candidate.left = usage_limits::headroom(binding, &provider, model);
         candidate.tightest_reset = usage_limits::tightest_reset(binding, &provider, model);
         candidate.longest_reset = usage_limits::longest_reset(binding, &provider, model);
@@ -685,6 +693,13 @@ fn all_out(out: &[&Candidate]) -> NoSource {
     }
 }
 
+/// The one of `out` that work nobody watches tries again. Not while the time is
+/// known when another one is back: the work waits for that.
+fn due<'a>(out: &[&'a Candidate]) -> Option<&'a Candidate> {
+    let waits = out.iter().any(|candidate| candidate.back_at().is_some());
+    out.iter().copied().find(|candidate| candidate.due && !waits)
+}
+
 /// `of`, some of `all`, by `rule`, best first. The list's order settles a
 /// tie, and what a rule can't tell of a source puts it after the others.
 fn ranked<'a>(
@@ -741,7 +756,10 @@ fn new_session(candidates: &[Candidate], rule: NewSessionRule, keep: Option<u8>)
     }
     let out = at(Stage::Out, true);
     if !attended && !out.is_empty() {
-        return no_source(all_out(&out));
+        return match due(&out) {
+            Some(candidate) => pick(candidate),
+            None => no_source(all_out(&out)),
+        };
     }
     let by_hand = at(Stage::Fits, false);
     if !by_hand.is_empty() {
@@ -778,7 +796,7 @@ fn fixed_to(candidate: &Candidate, keep: Option<u8>) -> PickOutcome {
     match candidate.stage(false, keep) {
         Stage::NotInFolder => blocked(OutReason::NotInThisFolder),
         Stage::SignedOut => blocked(OutReason::SignedOut),
-        Stage::Out if keep.is_some() => no_source(all_out(&[candidate])),
+        Stage::Out if keep.is_some() && !candidate.due => no_source(all_out(&[candidate])),
         _ => candidate.picked(PickReason::Fixed),
     }
 }
@@ -899,6 +917,7 @@ mod tests {
             standing: Standing::Ready,
             model: None,
             out: None,
+            due: false,
             left: None,
             tightest_reset: None,
             longest_reset: None,
@@ -1114,6 +1133,37 @@ mod tests {
         assert_eq!(by(NewSessionRule::InOrder, &blocked), "a");
         let work = new_session(&blocked, NewSessionRule::InOrder, Some(0));
         assert_eq!(picked(&work), "a");
+    }
+
+    #[test]
+    fn work_tries_an_account_without_balance_again_as_the_last_resort() {
+        let unpaid = |slug: &str, due: bool| Candidate {
+            out: Some(Out {
+                reason: OutReason::NoBalance,
+                until: None,
+            }),
+            due,
+            ..source(slug)
+        };
+        let work =
+            |candidates: &[Candidate]| new_session(candidates, NewSessionRule::InOrder, Some(0));
+        let out = no_source(NoSource::AllOut {
+            instance: Some(id("a")),
+            earliest: None,
+        });
+        assert_eq!(work(&[unpaid("a", false)]), out);
+        assert_eq!(fixed_to(&unpaid("a", false), Some(0)), out);
+        assert_eq!(picked(&work(&[unpaid("a", false), unpaid("b", true)])), "b");
+        assert_eq!(picked(&fixed_to(&unpaid("a", true), Some(0))), "a");
+        // Not before one that can be used, or whose time is known.
+        assert_eq!(picked(&work(&[unpaid("a", true), source("b")])), "b");
+        assert_eq!(
+            work(&[unpaid("a", true), used_up("b", in_hours(2))]),
+            no_source(NoSource::AllOut {
+                instance: Some(id("b")),
+                earliest: in_hours(2)
+            })
+        );
     }
 
     #[test]

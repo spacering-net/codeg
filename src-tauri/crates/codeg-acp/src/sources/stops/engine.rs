@@ -16,7 +16,7 @@ use sea_orm::{DatabaseConnection, EntityTrait};
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, Notify, OwnedMutexGuard};
 
-use super::acting::{warn, Acting, Reply, Work};
+use super::acting::{warn, Acting, Answer, Reply, Work};
 use super::continuation::{delivery, AttemptFacts};
 use super::owner::owner_of;
 use super::reason::reason_of;
@@ -37,6 +37,7 @@ use crate::driver::TurnRef;
 use crate::drivers::startup::report_auth_failure;
 use crate::models::agent::AgentType;
 use crate::sources::picker::{self, GoOn, GoOnRequest};
+use crate::sources::switch::SwitchError;
 use crate::sources::{self, out, route};
 use crate::usage_limits::{self, Exhaustion};
 use crate::web::event_bridge::EventEmitter;
@@ -98,12 +99,25 @@ impl Drop for Alone {
 
 /// What is to be done with a stop whose row was taken.
 enum Task {
-    Answer(StopAction, oneshot::Sender<Reply>),
+    Answer(Answer, oneshot::Sender<Reply>),
     /// The time it waited for has come.
     Resume,
     /// What went on with it got nowhere.
     AskAgain(Option<String>),
     GiveUp,
+}
+
+/// What a pick in the menu does to the conversation's stop.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MenuPick {
+    /// Nothing: there is none, it stopped on that very source, or it goes on
+    /// already.
+    NoStop,
+    /// It goes on with the pick, at the latest once its background work is
+    /// done.
+    GoesOn,
+    /// It couldn't, for this reason, and is stopped as before.
+    Failed(String),
 }
 
 /// Why a held turn is no stop.
@@ -366,6 +380,7 @@ impl Stops {
             OutReason::ServiceDown | OutReason::NoBalance => {
                 let route = route::route_of(&self.db, &self.data_dir, instance).await;
                 out::mark(instance, route.as_ref(), reason);
+                sources::announce(&self.emitter, instance.kind());
                 tracing::info!(target: "codeg_lib::sources::stops::engine",
                     conversation_id = id, %instance, ?reason, "a source is passed over");
             }
@@ -386,9 +401,12 @@ impl Stops {
     /// `instance` can be used, by a turn that went through or by the user's
     /// word.
     pub(super) async fn works_again(&self, instance: &AgentInstanceId) {
+        crate::readiness::works_again(instance);
         if out::any() {
             let route = route::route_of(&self.db, &self.data_dir, instance).await;
-            out::clear(instance, route.as_ref());
+            if out::clear(instance, route.as_ref()) {
+                sources::announce(&self.emitter, instance.kind());
+            }
         }
     }
 
@@ -479,7 +497,12 @@ impl Stops {
         async move {
             let id = stop.conversation_id;
             let attempt = stop.attempt_id.clone();
-            let back = match stop.unattended || matches!(task, Task::Resume) {
+            let waited = match &task {
+                Task::Answer(answer, _) => answer.waited,
+                Task::Resume => true,
+                Task::AskAgain(_) | Task::GiveUp => false,
+            };
+            let back = match stop.unattended || waited {
                 true => StopState::Waiting,
                 false => StopState::Asking,
             };
@@ -510,7 +533,7 @@ impl Stops {
         };
         let mut acting = Acting::on_taken(&self, stop, &row, &alone.work).await;
         let goes_on = match task {
-            Task::Answer(action, reply) => acting.answer(action, reply).await,
+            Task::Answer(answer, reply) => acting.answer(answer, reply).await,
             Task::Resume => acting.resume().await,
             Task::AskAgain(error) => acting.ask_again(error).await,
             Task::GiveUp => acting.give_up().await,
@@ -679,6 +702,40 @@ impl Stops {
             .unwrap_or_else(|error| Err(AppCommandError::task_execution_failed(error.to_string())))
     }
 
+    /// The user picked `to` in the menu: while the conversation is stopped that
+    /// is the card's Switch.
+    pub(super) async fn picked(
+        self: &Arc<Self>,
+        id: i32,
+        to: &AgentInstanceId,
+        model: Option<String>,
+        stop_background_work: bool,
+    ) -> Result<MenuPick, AppCommandError> {
+        let row = rows::get(self.conn(), id).await?;
+        let Some(row) = row.filter(|row| Stop::of(row).is_some_and(|stop| stop.instance != *to))
+        else {
+            return Ok(MenuPick::NoStop);
+        };
+        let asked = StopRef {
+            conversation_id: id,
+            attempt_id: row.attempt_id,
+        };
+        let action = StopAction::Switch {
+            to: to.clone(),
+            model,
+            stop_background_work,
+        };
+        let answered = self.answer(asked, action, false, Vec::new()).await?;
+        Ok(match answered.into_iter().next() {
+            Some(StopAnswered { done: true, .. }) => MenuPick::GoesOn,
+            Some(StopAnswered {
+                error: Some(error), ..
+            }) => MenuPick::Failed(error),
+            _ if row.state == StopState::Taken => MenuPick::NoStop,
+            _ => MenuPick::Failed(SwitchError::Stale.to_string()),
+        })
+    }
+
     async fn take_and_go(
         self: &Arc<Self>,
         asked: StopRef,
@@ -711,7 +768,7 @@ impl Stops {
         let first = if row.state == StopState::Taken {
             // What it was answered with first may wait for background work.
             let work = self.current_work(id);
-            if !work.is_some_and(|work| work.replace(action.clone())) {
+            if !work.is_some_and(|work| work.replace(action.clone(), remember)) {
                 return nobody(None);
             }
             Reply {
@@ -722,15 +779,13 @@ impl Stops {
             if !rows::take(self.conn(), &row).await? {
                 return nobody(None);
             }
-            self.do_answer(stop, action.clone()).await
+            let answer = Answer {
+                action: action.clone(),
+                remember,
+                waited: row.state == StopState::Waiting,
+            };
+            self.do_answer(stop, answer).await
         };
-        if remember {
-            let kind = instance.kind();
-            if let Err(error) = self.remember(kind, &action).await {
-                tracing::warn!(target: "codeg_lib::sources::stops::engine",
-                    %kind, %error, "what to do next time couldn't be kept");
-            }
-        }
         let mut answers = vec![StopAnswered {
             conversation_id: id,
             done: first.done,
@@ -760,7 +815,12 @@ impl Stops {
                         _ => stop.instance.clone(),
                     };
                     stops.take_turn_on(&on).await;
-                    stops.do_answer(stop, action).await;
+                    let answer = Answer {
+                        action,
+                        remember: false,
+                        waited: false,
+                    };
+                    stops.do_answer(stop, answer).await;
                 }
             });
         }
@@ -769,9 +829,9 @@ impl Stops {
 
     /// Carry an answer out. Returns once it did, or has begun to wait for
     /// background work.
-    async fn do_answer(self: &Arc<Self>, stop: Stop, action: StopAction) -> Reply {
+    async fn do_answer(self: &Arc<Self>, stop: Stop, answer: Answer) -> Reply {
         let (reply, answered) = oneshot::channel();
-        tokio::spawn(self.act(stop, Task::Answer(action, reply)));
+        tokio::spawn(self.act(stop, Task::Answer(answer, reply)));
         answered.await.unwrap_or_default()
     }
 
@@ -813,7 +873,11 @@ impl Stops {
     }
 
     /// "Do this from now on".
-    async fn remember(&self, kind: AgentType, action: &StopAction) -> Result<(), DbError> {
+    pub(super) async fn remember(
+        &self,
+        kind: AgentType,
+        action: &StopAction,
+    ) -> Result<(), DbError> {
         let mut policy = agent_instance_service::policy_of(self.conn(), kind).await?;
         match action {
             StopAction::Switch { to, .. } => {

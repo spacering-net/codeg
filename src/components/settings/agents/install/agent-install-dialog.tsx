@@ -35,6 +35,7 @@ import {
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { formatBytes } from "@/lib/harness/display"
+import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 import { CopyButton } from "./copy-button"
@@ -110,6 +111,14 @@ export function AgentInstallDialog({
       </DialogContent>
     </Dialog>
   )
+}
+
+/** What the CLIs Codeg downloads from their makers are installed with by hand,
+ *  for where those can't be reached: Codeg finds them then. */
+const NPM_COMMANDS: Partial<Record<AgentType, string>> = {
+  claude_code: "npm install -g @anthropic-ai/claude-code",
+  codex: "npm install -g @openai/codex",
+  pi: "npm install -g @earendil-works/pi-coding-agent",
 }
 
 interface PlanResult {
@@ -248,6 +257,7 @@ function InstallBody({
   const planLoading = planResult?.load !== load
   const plan = planResult?.plan ?? null
   const blocked = plan?.prerequisites.some((p) => !p.met) ?? false
+  const byHand = plan?.command ?? NPM_COMMANDS[instanceKind(instance)] ?? null
   const canInstall = !planLoading && !!plan && !blocked && fixing === null
 
   return (
@@ -259,10 +269,12 @@ function InstallBody({
             loading={planLoading}
             plan={plan}
             error={planResult?.error ?? null}
+            byHand={byHand}
             fixing={fixing}
             fixError={fixError}
             onReload={() => setLoad((n) => n + 1)}
             onFix={fixPrerequisite}
+            onChooseBinary={onChooseBinary}
           />
         ) : (
           <InstallStatus
@@ -270,6 +282,7 @@ function InstallBody({
             agent={agent}
             view={view}
             cancelError={cancelError}
+            byHand={byHand}
             onChooseBinary={onChooseBinary}
           />
         )}
@@ -326,10 +339,13 @@ interface PlanDetailsProps {
   loading: boolean
   plan: InstallPlan | null
   error: string | null
+  /** The command that installs it without Codeg. */
+  byHand: string | null
   fixing: string | null
   fixError: string | null
   onReload(): void
   onFix(prerequisite: InstallPrerequisite): void
+  onChooseBinary?: () => void
 }
 
 function PlanDetails({
@@ -337,10 +353,12 @@ function PlanDetails({
   loading,
   plan,
   error,
+  byHand,
   fixing,
   fixError,
   onReload,
   onFix,
+  onChooseBinary,
 }: PlanDetailsProps) {
   const locale = useLocale()
   const prerequisitesId = useId()
@@ -348,13 +366,21 @@ function PlanDetails({
   if (!plan) {
     if (loading) return <ProgressLine label={t("install.loading")} />
     return (
-      <div className="grid justify-items-start gap-2">
+      <div className="grid min-w-0 gap-3">
         <p role="alert" className="text-sm break-words text-destructive">
           {t("install.loadFailed", { message: error ?? "" })}
         </p>
-        <Button variant="outline" size="sm" onClick={onReload}>
-          {t("install.reload")}
-        </Button>
+        {byHand && <CommandLine t={t} command={byHand} />}
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={onReload}>
+            {t("install.reload")}
+          </Button>
+          {onChooseBinary && (
+            <Button variant="outline" size="sm" onClick={onChooseBinary}>
+              {t("install.chooseBinary")}
+            </Button>
+          )}
+        </div>
       </div>
     )
   }
@@ -431,24 +457,27 @@ function PlanDetails({
         </section>
       )}
 
-      {plan.command && (
-        <div className="grid min-w-0 gap-1.5">
-          <p className="text-xs text-muted-foreground">
-            {t("install.command")}
-          </p>
-          <div className="flex min-w-0 flex-wrap items-start gap-2 rounded-lg border bg-muted/40 px-3 py-2">
-            <code className="min-w-0 flex-1 font-mono text-xs leading-5 break-all select-all">
-              {plan.command}
-            </code>
-            <CopyButton
-              text={plan.command}
-              label={t("copyCommand")}
-              copiedLabel={t("copied")}
-              variant="ghost"
-            />
-          </div>
-        </div>
-      )}
+      {plan.command && <CommandLine t={t} command={plan.command} />}
+    </div>
+  )
+}
+
+/** "Or run it yourself:", and what. */
+function CommandLine({ t, command }: { t: InstallT; command: string }) {
+  return (
+    <div className="grid min-w-0 gap-1.5">
+      <p className="text-xs text-muted-foreground">{t("install.command")}</p>
+      <div className="flex min-w-0 flex-wrap items-start gap-2 rounded-lg border bg-muted/40 px-3 py-2">
+        <code className="min-w-0 flex-1 font-mono text-xs leading-5 break-all select-all">
+          {command}
+        </code>
+        <CopyButton
+          text={command}
+          label={t("copyCommand")}
+          copiedLabel={t("copied")}
+          variant="ghost"
+        />
+      </div>
     </div>
   )
 }
@@ -509,6 +538,8 @@ interface InstallStatusProps {
   agent: string
   view: Exclude<InstallView, { phase: "plan" }>
   cancelError: string | null
+  /** The command that installs it without Codeg. */
+  byHand: string | null
   onChooseBinary?: () => void
 }
 
@@ -517,6 +548,7 @@ function InstallStatus({
   agent,
   view,
   cancelError,
+  byHand,
   onChooseBinary,
 }: InstallStatusProps) {
   const tr = useTranslations("AgentReadiness")
@@ -581,6 +613,7 @@ function InstallStatus({
               )}
             </div>
           </div>
+          {byHand && <CommandLine t={t} command={byHand} />}
           {(log || onChooseBinary) && (
             <div className="flex flex-wrap gap-2">
               {log && (

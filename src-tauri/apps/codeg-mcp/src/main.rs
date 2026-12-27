@@ -21,8 +21,9 @@
 //! in the parent, so `delegate_to_agent`'s schema can offer them as targets;
 //! `--disabled-agents` optionally names the built-ins to drop from that
 //! schema so only agents enabled in settings are advertised;
-//! `--agent-instances` optionally carries the enabled added agent instances
-//! (`kind@slug`), offered as targets too.
+//! `--agent-instances` optionally carries the added agent instances an agent
+//! may name (`kind@slug`, `=metered` after one that is paid by use), offered as
+//! targets too.
 //! Everything heavyweight — JSON-RPC dispatch, UDS round-trip, MCP tool
 //! schema, cancellation tracking — lives in
 //! the `codeg_mcp` library (`companion`, `parent_watcher`) and

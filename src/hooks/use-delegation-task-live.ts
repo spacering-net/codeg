@@ -2,7 +2,8 @@
 
 /**
  * The live sub-agent behind a `get_delegation_status` row: whether this window
- * holds its connection, and what it is parked on right now.
+ * holds its connection, what it is parked on right now, and until when a usage
+ * limit holds it.
  *
  * A status poll returns a SNAPSHOT — "running, awaiting your decision" at the
  * moment of the check — while the decision itself lives on the sub-agent's own
@@ -27,6 +28,7 @@ import {
   type ConnectionState,
 } from "@/contexts/acp-connections-context"
 import { useOptionalDelegation } from "@/contexts/delegation-context"
+import { usePausedUntil } from "@/hooks/use-paused-until"
 import type { AgentRequest } from "@/lib/agent-contract"
 import { blockingPrompts, type BlockingPrompts } from "@/lib/blocking-prompts"
 import type { AgentType } from "@/lib/types"
@@ -45,6 +47,9 @@ export interface DelegationTaskLive {
    *  attached, or its transcript not loaded yet — then only the polls
    *  speak. */
   notWaiting: boolean
+  /** When the running sub-agent, stopped by a usage limit, goes on by
+   *  itself. */
+  pausedUntil: string | null
 }
 
 const NO_SUBSCRIPTION = () => () => {}
@@ -100,6 +105,7 @@ export function useDelegationTaskLive(
     () => (running ? blockingPrompts(openRequests, childConversationId) : null),
     [running, openRequests, childConversationId]
   )
+  const pausedUntil = usePausedUntil(running ? childConversationId : null)
   return {
     childConnectionId,
     agentType: conn?.agentType ?? binding?.agentType ?? null,
@@ -107,5 +113,6 @@ export function useDelegationTaskLive(
     notWaiting:
       binding != null &&
       (!running || (conn != null && transcriptLoaded && prompts == null)),
+    pausedUntil,
   }
 }

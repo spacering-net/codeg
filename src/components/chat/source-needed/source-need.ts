@@ -2,7 +2,7 @@
 // runs on, worked out from what the backend answered.
 
 import type { ComposerSource } from "@/components/chat/source-menu"
-import { hasSignIn } from "@/components/settings/agents/sources/source-view"
+import { isAllowed } from "@/components/chat/source-menu/source-state"
 import type {
   AgentInstanceId,
   KindSources,
@@ -10,6 +10,7 @@ import type {
   SourceSummary,
   Timestamp,
 } from "@/lib/agent-contract"
+import { hasSignIn, keyIsOurs } from "@/lib/source-label"
 
 export type SourceNeed =
   /** There is nothing to run the agent on. */
@@ -20,7 +21,9 @@ export type SourceNeed =
   /** These could be used, but not without asking. */
   | { type: "ask"; sources: AgentInstanceId[] }
   | { type: "all_off"; sources: AgentInstanceId[] }
-  | { type: "signed_out"; sources: AgentInstanceId[] }
+  /** Every one is shut out: these can be signed in to, or given a key. With
+   *  none of them, a folder that is `limited` could use others. */
+  | { type: "signed_out"; sources: AgentInstanceId[]; limited: boolean }
   /** `first`: the one that is back first, `at` when. */
   | { type: "all_out"; first?: AgentInstanceId; at?: Timestamp }
   /** The folder doesn't use any that could be used. */
@@ -33,7 +36,8 @@ export function sourceNeedOf({
   hold,
   held,
   preview,
-}: Pick<ComposerSource, "source" | "hold" | "held" | "preview"> & {
+  limits,
+}: Pick<ComposerSource, "source" | "hold" | "held" | "preview" | "limits"> & {
   /** The agent's sources; `null` until they are read, and for an agent that
    *  has none to choose. */
   current: KindSources | null
@@ -56,8 +60,14 @@ export function sourceNeedOf({
       return {
         type: "signed_out",
         sources: ids(
-          current.sources.filter((one) => one.enabled && hasSignIn(one))
+          current.sources.filter(
+            (one) =>
+              one.enabled &&
+              isAllowed(current, one.id, limits) &&
+              (hasSignIn(one) || keyIsOurs(one))
+          )
         ),
+        limited: limits !== null,
       }
     case "all_out":
       return { type: "all_out", first: why.instance, at: why.earliest }

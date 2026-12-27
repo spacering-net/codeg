@@ -38,6 +38,8 @@ export interface SourceSummary {
   by_key?: boolean
   /** Its provider has no address in a format the agent can use. */
   no_address?: boolean
+  /** Why it can't be used just now, beside its usage and its sign-in. */
+  out?: SourceOut
   /** How a login keeps its account; absent for the other types. */
   account_mode?: AccountMode
   /** The folder of a login that has one of its own. */
@@ -55,6 +57,9 @@ export interface SourceSummary {
   /** Set once deleted: the row stays as a tombstone. */
   removed_at?: Timestamp
 }
+
+/** What neither a source's usage report nor its readiness says. */
+export type SourceOut = "no_balance" | "service_down"
 
 export interface SourceProvider {
   id: number

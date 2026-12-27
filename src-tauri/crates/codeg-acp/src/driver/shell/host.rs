@@ -1371,8 +1371,9 @@ impl<'a> Host<'a> {
 
     /// What a settled turn's failure leaves outside the session: a usage
     /// limit it hit is recorded, and a credential it was refused shows the
-    /// account signed out. On a task of its own, which nothing that ends the
-    /// loop cancels.
+    /// account signed out. Not of one that was held for its failure: that was
+    /// done as it was, and the key may be another one since. On a task of its
+    /// own, which nothing that ends the loop cancels.
     fn after_turn(&self, record: &TerminalRecord) {
         let Some(failure) = record.outcome.failure.clone() else {
             return;
@@ -1380,9 +1381,10 @@ impl<'a> Host<'a> {
         let state = Arc::clone(&self.state);
         let emitter = self.emitter.clone();
         let instance = self.launch.instance.clone();
+        let refused = failure.class == FailureClass::Auth && !record.deferred;
         tokio::spawn(async move {
             let conversation_id = state.read().await.conversation_id;
-            if failure.class == FailureClass::Auth {
+            if refused {
                 crate::drivers::startup::report_auth_failure(&instance);
             }
             crate::usage_limits::record_failure(&failure, conversation_id, &emitter);

@@ -1,7 +1,12 @@
-// Requests: fetch generations, the older page in flight, and the predicate
-// the detail hook shares with `fetchDetail`.
+// Requests: fetch generations, what is in flight, how a failed transcript load
+// is told, and the predicate the detail hook shares with `fetchDetail`.
 
-import type { ConversationRuntimeSession } from "@/stores/conversation-runtime/shape"
+import { extractAppCommandError, toErrorMessage } from "@/lib/app-error"
+import { isUnsupportedCommandError } from "@/lib/harness/errors"
+import type {
+  ConversationRuntimeSession,
+  TranscriptFailure,
+} from "@/stores/conversation-runtime/shape"
 
 // Per-conversation fetch generation, one for the conversation row and one for
 // its transcript. Each load starts a new one; an outstanding load holds the one
@@ -36,6 +41,33 @@ export function isLatestGeneration(
   generation: AbortController
 ): boolean {
   return generations.get(conversationId) === generation
+}
+
+/** The history load per conversation that has no answer yet, by its
+ *  generation. */
+export const historyLoads: Generations = new Map()
+
+/** Whether the conversation's history is on its way. */
+export function historyIsLoading(conversationId: number): boolean {
+  const load = historyLoads.get(conversationId)
+  return (
+    load !== undefined &&
+    isLatestGeneration(transcriptGeneration, conversationId, load)
+  )
+}
+
+/** What a failed transcript load is recorded as. A remote host's "no such
+ *  command" reaches the page as the bare status: the proxy can't read the
+ *  body, where a missing conversation's 404 has one of Codeg's own. */
+export function transcriptFailureOf(error: unknown): TranscriptFailure {
+  const appError = extractAppCommandError(error)
+  const unknownThere =
+    appError?.code === "network_error" &&
+    /^Remote returned HTTP 404\b/.test(appError.message)
+  return {
+    unsupported: unknownThere || isUnsupportedCommandError(error),
+    message: toErrorMessage(error),
+  }
 }
 
 // The older page in flight per conversation (at most one: paging is

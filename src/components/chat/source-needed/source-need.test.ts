@@ -23,6 +23,7 @@ const needOf = (composer: Partial<Composer>, current = CODEX) =>
     hold: null,
     held: true,
     preview: null,
+    limits: null,
     ...composer,
   })
 
@@ -36,6 +37,7 @@ describe("what is missing to send", () => {
         hold: null,
         held: true,
         preview: none({ type: "not_set_up" }),
+        limits: null,
       })
     ).toBeNull()
     expect(needOf({})).toBeNull()
@@ -71,10 +73,20 @@ describe("what is missing to send", () => {
       type: "all_off",
       sources: ["codex@work", "codex@home", "codex@glm"],
     })
-    // The ones turned on that have something to sign in to.
-    expect(why({ type: "sign_in_needed" })).toEqual({
+    // The ones turned on that can be let in again from here.
+    const ownKey = testSource("codex", "", { by_key: true })
+    const withOwn = testSources("codex", [ownKey, ...CODEX.sources])
+    const preview = none({ type: "sign_in_needed" })
+    expect(needOf({ preview }, withOwn)).toEqual({
       type: "signed_out",
-      sources: ["codex@work"],
+      sources: ["codex@work", "codex@glm"],
+      limited: false,
+    })
+    // Nor one that works, but not in this folder.
+    expect(needOf({ preview, limits: ["codex"] }, withOwn)).toEqual({
+      type: "signed_out",
+      sources: [],
+      limited: true,
     })
     expect(
       why({

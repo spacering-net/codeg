@@ -208,6 +208,10 @@ describe("the agents", () => {
     renderPage()
     await row("Gemini CLI")
     await press("Upgrade 2 agents")
+    expect(upgradeAgents).not.toHaveBeenCalled()
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Upgrade" })
+    )
     expect(upgradeAgents).toHaveBeenCalledWith(["gemini", "grok"])
   })
 

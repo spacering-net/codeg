@@ -108,6 +108,30 @@ fn npm_proxy_url_hint_leaves_unrelated_failures_alone() {
     }
 }
 
+/// The download before an upgrade fetches all that the install then takes from
+/// the cache, and runs nothing of the package.
+#[test]
+fn a_package_is_downloaded_into_a_folder_of_its_own() {
+    let args = npm_download_args("cline@3.0.77", Path::new("downloads"));
+    assert_eq!(args[..2], ["install", "-g"]);
+    assert_eq!(args.last().map(String::as_str), Some("cline@3.0.77"));
+    for flag in ["--prefix=downloads", "--ignore-scripts", NPM_INCLUDE_OPTIONAL] {
+        assert!(args.iter().any(|arg| arg == flag), "{flag}");
+    }
+}
+
+/// Told apart from an install that fails: "Upgrade all" stops for it.
+#[test]
+fn a_download_that_fails_says_so_and_keeps_npms_words() {
+    let failed = npm_download_failure("cline@3.0.77", "npm error code ENOTFOUND\n");
+    let AcpError::DownloadFailed(text) = failed else {
+        panic!("{failed:?}");
+    };
+    assert!(text.contains("cline@3.0.77"), "{text}");
+    assert!(text.contains("nothing was changed"), "{text}");
+    assert!(text.ends_with("npm error code ENOTFOUND"), "{text}");
+}
+
 /// The tracing summary is the only trace a silent optional-dependency skip
 /// leaves, so it keeps npm's warnings even on success, falls back to the
 /// tail of a failed run that tagged nothing, and never slices a multi-byte

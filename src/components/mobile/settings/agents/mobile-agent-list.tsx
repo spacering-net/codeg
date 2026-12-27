@@ -1,9 +1,11 @@
 "use client"
 
+import { useState } from "react"
 import { useTranslations } from "next-intl"
 import { CircleArrowUp, Loader2, Plus, RefreshCw } from "lucide-react"
 
 import type { AgentSettingsParts } from "@/components/settings/agents/agent-settings-parts"
+import { ConfirmDialog } from "@/components/settings/agents/page/confirm-dialog"
 
 import { MOBILE_ICON, MOBILE_ICON_BUTTON } from "../../mobile-metrics"
 import { MobileSettingsBar } from "../mobile-settings-bar"
@@ -21,6 +23,8 @@ export function MobileAgentsBar({
   const t = useTranslations("AcpAgentSettings")
   const tShell = useTranslations("SettingsShell")
   const { upgradeAll } = parts
+  // An arrow alone doesn't say that it starts them all.
+  const [asking, setAsking] = useState(false)
   return (
     <MobileSettingsBar
       title={tShell("nav.agents")}
@@ -49,7 +53,7 @@ export function MobileAgentsBar({
                 { count: upgradeAll.count }
               )}
               disabled={!upgradeAll.start}
-              onClick={upgradeAll.start ?? undefined}
+              onClick={() => setAsking(true)}
             >
               {upgradeAll.start ? (
                 <CircleArrowUp className={MOBILE_ICON} aria-hidden />
@@ -60,6 +64,15 @@ export function MobileAgentsBar({
                 />
               )}
             </button>
+          ) : null}
+          {asking && upgradeAll?.start ? (
+            <ConfirmDialog
+              title={t("list.upgradeAllOf", { count: upgradeAll.count })}
+              description={t("list.upgradeAllHint")}
+              confirm={t("list.action.update")}
+              onConfirm={upgradeAll.start}
+              onClose={() => setAsking(false)}
+            />
           ) : null}
           <button
             type="button"

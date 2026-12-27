@@ -4,6 +4,7 @@ import {
   parseAgentInstanceId,
   type AgentInstanceId,
   type KindSources,
+  type OutReason,
   type ReadinessSnapshot,
   type SourceSummary,
 } from "@/lib/agent-contract"
@@ -107,14 +108,44 @@ export function sourceLabelOf(
   return parsed.slug ?? agent
 }
 
+/** How it gets in: enough of a source to tell a login from a key. */
+type Access = Pick<SourceSummary, "source_type" | "by_key">
+
+/** A key of the agent's vendor, rather than an account it is signed in to. */
+export function isVendorKey({ source_type, by_key }: Access): boolean {
+  return source_type === "login" && by_key === true
+}
+
+/** The kind's own settings hold a key or an address. */
+export function isOwnKey({ source_type, by_key }: Access): boolean {
+  return source_type === "own" && by_key === true
+}
+
+/** There is an account to be signed in to. */
+export function hasSignIn(source: Access): boolean {
+  if (source.source_type === "own") return !isOwnKey(source)
+  return source.source_type === "login" && !isVendorKey(source)
+}
+
+/** Whether a new key can be entered in Codeg: not one a CLI's own settings
+ *  hold, or one of its own providers. */
+export function keyIsOurs(source: Access): boolean {
+  return source.source_type === "provider" || isVendorKey(source)
+}
+
 /** The one thing to know about a source now. */
 export type SourceStatus =
   | { type: "ready" }
   /** Turned off. */
   | { type: "off" }
   | { type: "signed_out" }
+  /** Its key isn't accepted. */
+  | { type: "key_refused" }
   /** Its provider's key is missing. */
   | { type: "no_key" }
+  | { type: "no_balance" }
+  /** It can't be reached. */
+  | { type: "service_down" }
   /** Its provider has no address in a format the agent can use. */
   | { type: "no_address" }
   /** Nothing left of its allowance, until then when that is known. */
@@ -124,6 +155,33 @@ export type SourceStatus =
   | { type: "checking" }
   /** Whether it is signed in can't be told. Never shown as signed out. */
   | { type: "unknown" }
+
+/** What keeps a source from being let in. */
+export type ShutOut = "signed_out" | "key_refused" | "no_key"
+export type OutCause = OutReason | ShutOut
+
+type AccessKey = Access & Pick<SourceSummary, "key_hint">
+
+/** Only an account is signed in to: anything else has a key, which is refused
+ *  or missing. */
+export function shutOutBy(source: AccessKey): ShutOut {
+  if (hasSignIn(source)) return "signed_out"
+  return source.source_type === "provider" && !source.key_hint
+    ? "no_key"
+    : "key_refused"
+}
+
+/** Why a source is out, by what it gets in with: agents report a refused key
+ *  as a sign-in that is needed, too. */
+export function outCause(
+  reason: OutReason,
+  source: AccessKey | null
+): OutCause {
+  if (!source) return reason
+  const isShutOut =
+    reason === "signed_out" || (reason === "key_refused" && !hasSignIn(source))
+  return isShutOut ? shutOutBy(source) : reason
+}
 
 /** The usage report of a source; `null` when none is read for it. */
 export function usageReportOf(
@@ -185,7 +243,13 @@ function usedUp(report: UsageReport, now: number): SourceStatus | null {
 export function sourceStatus(
   source: Pick<
     SourceSummary,
-    "id" | "source_type" | "enabled" | "by_key" | "no_address"
+    | "id"
+    | "source_type"
+    | "enabled"
+    | "by_key"
+    | "key_hint"
+    | "no_address"
+    | "out"
   >,
   readiness: ReadinessSnapshot | null,
   usage: UsageLimitsSnapshot | null,
@@ -194,20 +258,15 @@ export function sourceStatus(
   if (source.enabled !== true) return { type: "off" }
   if (source.no_address) return { type: "no_address" }
   if (readiness?.fix === "repair_shared_folder") return { type: "needs_repair" }
-  const ofProvider = source.source_type === "provider"
-  if (readiness?.auth === "signed_out") {
-    return ofProvider ? { type: "no_key" } : { type: "signed_out" }
-  }
+  if (readiness?.auth === "signed_out") return { type: shutOutBy(source) }
+  if (source.out) return { type: source.out }
   const report = usageReportOf(usage, source.id)
   const spent = report ? usedUp(report, now) : null
   if (spent) return spent
   if (!readiness || readiness.launch.type === "checking") {
     return { type: "checking" }
   }
-  // A key, and what the CLI keeps itself, has no sign-in to ask about.
-  const signsIn =
-    !source.by_key && !ofProvider && source.source_type !== "built_in"
-  return signsIn && readiness.auth === "unknown"
+  return hasSignIn(source) && readiness.auth === "unknown"
     ? { type: "unknown" }
     : { type: "ready" }
 }

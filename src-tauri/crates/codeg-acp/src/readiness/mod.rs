@@ -35,6 +35,9 @@
 //!   while an agent that is on runs one.
 //! - **Onboarding.** After the first complete pass (no built-in default
 //!   instance still `checking`), onboarding's agent pass runs once.
+//! - **Old adapters.** After that pass, once per installation, an agent that is
+//!   on and only has the npm package that earlier releases ran it through is
+//!   installed by itself.
 //!
 //! The pieces it reads and drives are small traits ([`seams`]) so the tests
 //! run on fakes; [`ReadinessService::production`] fills them for the app.
@@ -66,10 +69,12 @@ pub use production::{
 pub use seams::{
     install_shared_folders, register_auth_probe, AcpRuntime, AgentSettler, AuthProbes,
     CompatView, Detected, InstallFailure, LaunchResolver, MissingRuntime, NativeRuntime,
-    NoSharedFolders, SharedFolders, SourceAuth, UpdateRun, UpdateTerminal, UsedCopy,
+    NoSharedFolders, SharedFolders, SourceAuth, UpdateRun, UpdateTerminal, UpgradeFailure,
+    UsedCopy,
 };
 pub(crate) use service::{
-    agent_installed, agent_removing, agent_replacing, report_auth, settings_changed, switched,
+    agent_installed, agent_removing, agent_replacing, credentials_saved, report_auth,
+    settings_changed, switched, works_again,
 };
 pub use service::{
     default_copy, InstanceDiagnostics, InstanceInstallPlan, ReadinessDeps, ReadinessService,

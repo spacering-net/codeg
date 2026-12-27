@@ -254,6 +254,10 @@ function createAgentIntake(): AgentEventIntake {
       useConversationRuntimeStore
         .getState()
         .actions.setTranscript(conversationId, transcript),
+    onSnapshotFailed: (conversationId, error) =>
+      useConversationRuntimeStore
+        .getState()
+        .actions.liveTranscriptFailed(conversationId, error),
     applyEvents: (conversationId, connectionId, batch) =>
       useConversationRuntimeStore
         .getState()

@@ -10,6 +10,7 @@ import {
 import type { SourceItem } from "@/components/settings/agents/sources/source-view"
 import { useRovingFocus } from "@/hooks/use-roving-focus"
 import type { AgentInstanceId, SwitchOption } from "@/lib/agent-contract"
+import { outCause } from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -43,7 +44,8 @@ export function menuRow(phone: boolean): string {
 }
 
 /** What the row of one to go on with says, and whether it can be picked. A
- *  provider without an address for the agent never can. */
+ *  provider without an address for the agent never can, nor one of which
+ *  nothing is read yet, what it costs included. */
 export function switchChoice(
   words: SourceWords,
   option: SwitchOption | undefined,
@@ -55,10 +57,14 @@ export function switchChoice(
   return {
     standing:
       option?.blocked && !isLost
-        ? words.out(option.blocked, now, option.until)
+        ? words.out(
+            outCause(option.blocked, item?.source ?? null),
+            now,
+            option.until
+          )
         : standing,
     detail: option && !isLost ? words.goesOn(option) : null,
-    disabled: isLost || option?.carried === undefined,
+    disabled: item === null || isLost || option?.carried === undefined,
   }
 }
 

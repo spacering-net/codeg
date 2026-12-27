@@ -208,6 +208,9 @@ pub struct TerminalRecord {
     /// It ended as it rested ([`TurnController::rest`]): its agent had nothing
     /// left to stop.
     pub rested: bool,
+    /// Its end had been deferred: whoever held it knew of its failure then, and
+    /// what that said may be over by now.
+    pub deferred: bool,
     /// [`OpenTurn::started_at`].
     pub started_at: DateTime<Utc>,
     /// When it was published.
@@ -931,6 +934,7 @@ impl Txn<'_> {
             dispatch: open.dispatch,
             cancel_requested: open.cancel_requested,
             rested: open.rest.is_some(),
+            deferred: open.deferred.is_some(),
             started_at: open.started_at,
             at: Utc::now(),
         };
@@ -1990,7 +1994,8 @@ mod tests {
         assert!(turns.rest(&next, None), "someone answered");
         assert!(!turns.status().waits_for_answer());
         assert!(turns.release_deferred(&next));
-        assert!(!turns.status().last_terminal.expect("settled").rested);
+        let last = turns.status().last_terminal.expect("settled");
+        assert!(!last.rested && last.deferred);
 
         let third = turns.begin_prompt("op2").expect("idle");
         turns.turn_ended(Fence(1), ended(&third, StopReason::Error, Some(limit())));

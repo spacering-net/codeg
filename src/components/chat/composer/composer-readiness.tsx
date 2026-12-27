@@ -18,6 +18,7 @@ import {
   isReady,
   readinessStatus,
   type ReadinessStatus,
+  type RowAction,
 } from "@/components/agents/readiness-row"
 import { useSourceChoices } from "@/components/agents/source-picker"
 import { NoticeLine } from "@/components/chat/composer/composer-notice"
@@ -32,8 +33,11 @@ import type {
 import { openWelcomePage, shouldOfferAgentGuide } from "@/lib/api/onboarding"
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
+import { openUrl } from "@/lib/platform"
+import { findSource, hasSignIn, keyIsOurs, shutOutBy } from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
 import { copyTextToClipboard } from "@/lib/utils"
+import { useSources } from "@/stores/sources-store"
 
 type ReadinessT = ReturnType<typeof useTranslations<"AgentReadiness">>
 type Format = ReturnType<typeof useFormatter>
@@ -120,6 +124,8 @@ function fixLabel(t: ReadinessT, fix: ReadinessFix | undefined): string | null {
 export function ComposerReadinessLine({
   snapshot,
   name,
+  state,
+  action,
   busy = false,
   error,
   onFix,
@@ -127,6 +133,10 @@ export function ComposerReadinessLine({
 }: {
   snapshot: ReadinessSnapshot
   name: string
+  /** The state in words, where its source says more than the snapshot. */
+  state?: string
+  /** In place of the button for the snapshot's fix; `null`: none. */
+  action?: RowAction | null
   busy?: boolean
   error?: string | null
   onFix: (fix: ReadinessFix) => void
@@ -146,6 +156,14 @@ export function ComposerReadinessLine({
   const moving = status === "installing" || status === "checking"
   const fix = moving ? undefined : snapshot.fix
   const label = fixLabel(t, fix)
+  const fixIt: RowAction | null =
+    fix && label
+      ? {
+          label: status === "install_failed" ? t("retry") : label,
+          onClick: () => onFix(fix),
+        }
+      : null
+  const main = moving || action === undefined ? fixIt : action
   const command =
     status === "too_old" ? (snapshot.update_command ?? null) : null
   return (
@@ -154,7 +172,7 @@ export function ComposerReadinessLine({
       moving={moving}
       text={tn("agentStatus", {
         agent: name,
-        status: statusLabel(t, format, status, snapshot),
+        status: state ?? statusLabel(t, format, status, snapshot),
       })}
       error={error}
     >
@@ -179,15 +197,10 @@ export function ComposerReadinessLine({
           {tn("setUp")}
         </Button>
       ) : null}
-      {fix && label ? (
-        <Button
-          type="button"
-          size="xs"
-          disabled={busy}
-          onClick={() => onFix(fix)}
-        >
+      {main ? (
+        <Button type="button" size="xs" disabled={busy} onClick={main.onClick}>
           {busy ? <Loader2 className="animate-spin" aria-hidden /> : null}
-          {status === "install_failed" ? t("retry") : label}
+          {main.label}
         </Button>
       ) : null}
     </NoticeLine>
@@ -253,8 +266,11 @@ export function useComposerReadiness({
   welcome,
   onReady,
 }: UseComposerReadinessOptions): ComposerReadiness {
+  const tStatus = useTranslations("Sources.status")
+  const tAction = useTranslations("AcpAgentSettings.list.action")
   const setup = useAgentSetup({ enabled: enabled && instance !== null })
-  const { fix, busy, errors, snapshots, dialogs } = setup
+  const { fix, installGuide, changeKey, busy, errors, snapshots, dialogs } =
+    setup
   const snapshot =
     snapshots?.find((candidate) => candidate.instance === instance) ?? null
   const choices = useSourceChoices(agentType, instance)
@@ -316,9 +332,40 @@ export function useComposerReadiness({
   const signIn = useCallback(() => {
     if (instance) fix(instance, "sign_in")
   }, [fix, instance])
+  const { kinds } = useSources()
+  const source = instance ? findSource(kinds, instance) : null
+  const byKey = source !== null && !hasSignIn(source)
+  // Which of the two it is isn't known before its connections are.
+  const unread = kinds === null
   const signedOut =
     snapshot !== null &&
+    !unread &&
+    !byKey &&
     (status === "needs_sign_in" || snapshot.auth === "signed_out")
+
+  const guide =
+    instance && snapshot?.fix === "install" ? installGuide(instance) : null
+  // Nothing is signed in to with a key: another one lets it in.
+  const refused = byKey && status === "needs_sign_in" ? source : null
+  const state = refused ? tStatus(shutOutBy(refused)) : undefined
+  const refusedId = refused?.id
+  const waits = unread && snapshot?.fix === "sign_in"
+  const isOurs = refused !== null && keyIsOurs(refused)
+  const action = useMemo<RowAction | null | undefined>(() => {
+    if (guide) {
+      return {
+        label: tAction("install_guide"),
+        onClick: () => void openUrl(guide),
+      }
+    }
+    if (!refusedId) return waits ? null : undefined
+    return isOurs
+      ? {
+          label: tAction("change_key"),
+          onClick: () => changeKey(refusedId),
+        }
+      : null
+  }, [guide, refusedId, waits, isOurs, changeKey, tAction])
 
   const error = instance ? errors[instance] : undefined
   const isBusy = instance !== null && busy.has(instance)
@@ -328,6 +375,8 @@ export function useComposerReadiness({
         <ComposerReadinessLine
           snapshot={snapshot}
           name={name}
+          state={state}
+          action={action}
           busy={isBusy}
           error={error}
           onFix={(which) => fix(instance, which)}
@@ -338,7 +387,18 @@ export function useComposerReadiness({
           }}
         />
       ) : null,
-    [blocked, guideShown, snapshot, instance, name, isBusy, error, fix]
+    [
+      blocked,
+      guideShown,
+      snapshot,
+      instance,
+      name,
+      state,
+      action,
+      isBusy,
+      error,
+      fix,
+    ]
   )
 
   return {

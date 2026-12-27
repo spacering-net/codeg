@@ -76,6 +76,7 @@ use codeg_protocol::acp::delegation::transport::{
     BrokerResumeTaskRequest, BrokerSessionRequest, BrokerStatusRequest, BrokerSteerTaskRequest,
     BrokerSubmitResultRequest, BrokerTaskCompleteRequest, BrokerTaskProgressRequest, ThreadReply,
 };
+use codeg_protocol::acp::delegation::types::METERED_TARGET;
 use codeg_protocol::acp::question::parse_questions;
 use codeg_protocol::acp::session_info::MAX_SESSION_MESSAGES;
 use codeg_protocol::agent::AgentInstanceId;
@@ -419,8 +420,9 @@ pub struct CompanionContext {
     pub disabled_agents: Vec<String>,
     /// Added agent instances (`kind@slug`, DESIGN §5) appended to
     /// `delegate_to_agent`'s enum at `tools/list` time, passed via
-    /// `--agent-instances`: the enabled, undeleted ones at injection time.
-    /// Empty when the parent has none (or predates the flag).
+    /// `--agent-instances`: the enabled, undeleted ones the user lets agents use
+    /// by themselves, at injection time, with [`METERED_TARGET`] after one that
+    /// is paid by use. Empty when the parent has none (or predates the flag).
     pub agent_instances: Vec<String>,
     /// Whether the parent's listener understands assistant delegation, learned
     /// by probing it (see [`AssistantSupportProbe`]). Shared by every clone of
@@ -859,6 +861,11 @@ fn append_custom_agents_to_delegate_enum(tools: &mut Value, custom_agents: &[Str
 pub(crate) const AGENT_INSTANCE_SENTENCE: &str =
     " `<agent_type>@<account>` runs it on that added account of the agent.";
 
+/// Goes before the offered instances that are paid by use, at the end of
+/// `agent_type`'s description.
+pub(crate) const METERED_INSTANCES_SENTENCE: &str =
+    " Pay per use, every run costs the user money: ";
+
 /// Append the parent-provided added instances (`kind@slug`, `--agent-instances`)
 /// to `delegate_to_agent`'s `agent_type` enum, after the built-ins and
 /// customs, and say what they mean in its description. Runs after the
@@ -885,8 +892,10 @@ fn append_agent_instances_to_delegate_enum(tools: &mut Value, agent_instances: &
         return;
     };
     let mut appended = false;
+    let mut metered = Vec::new();
     for raw in agent_instances {
-        let Ok(id) = raw.parse::<AgentInstanceId>() else {
+        let by_use = raw.strip_suffix(METERED_TARGET);
+        let Ok(id) = by_use.unwrap_or(raw).parse::<AgentInstanceId>() else {
             continue;
         };
         if id.is_default() {
@@ -896,6 +905,9 @@ fn append_agent_instances_to_delegate_enum(tools: &mut Value, agent_instances: &
         let wire = id.to_string();
         let kind_offered = variants.iter().any(|v| v.as_str() == Some(&*kind));
         if kind_offered && !variants.iter().any(|v| v.as_str() == Some(wire.as_str())) {
+            if by_use.is_some() {
+                metered.push(wire.clone());
+            }
             variants.push(Value::String(wire));
             appended = true;
         }
@@ -904,8 +916,13 @@ fn append_agent_instances_to_delegate_enum(tools: &mut Value, agent_instances: &
         return;
     }
     if let Some(Value::String(description)) = agent_type.get_mut("description") {
-        if !description.ends_with(AGENT_INSTANCE_SENTENCE) {
+        if !description.contains(AGENT_INSTANCE_SENTENCE) {
             description.push_str(AGENT_INSTANCE_SENTENCE);
+            if !metered.is_empty() {
+                description.push_str(METERED_INSTANCES_SENTENCE);
+                description.push_str(&metered.join(", "));
+                description.push('.');
+            }
         }
     }
 }
@@ -5226,6 +5243,28 @@ mod tests {
         let description = agent_type["description"].as_str().unwrap();
         assert!(description.ends_with(AGENT_INSTANCE_SENTENCE), "{description}");
         assert_eq!(description.matches("@<account>").count(), 1, "{description}");
+    }
+
+    // One that is paid by use is offered under its id, and named as such.
+    #[tokio::test]
+    async fn an_instance_that_is_paid_by_use_is_said_to_be() {
+        let mut ctx = ctx();
+        ctx.disabled_agents = vec!["gemini".into()];
+        ctx.agent_instances = vec![
+            "codex@work".into(),
+            "codex@api=metered".into(),
+            "gemini@api=metered".into(),
+            "claude_code@deepseek=metered".into(),
+        ];
+        let agent_type = listed_agent_type(&ctx).await;
+        let agents = agent_type["enum"].as_array().unwrap().clone();
+        assert_eq!(
+            agents[agents.len() - 3..],
+            [json!("codex@work"), json!("codex@api"), json!("claude_code@deepseek")]
+        );
+        let description = agent_type["description"].as_str().unwrap();
+        let said = format!("{METERED_INSTANCES_SENTENCE}codex@api, claude_code@deepseek.");
+        assert!(description.ends_with(&said), "{description}");
     }
 
     // A disabled agent's added instances go with it: the parent already

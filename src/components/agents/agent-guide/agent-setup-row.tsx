@@ -7,11 +7,18 @@ import {
   readinessStatus,
   type RowAction,
 } from "@/components/agents/readiness-row"
-import { hasSignIn } from "@/components/settings/agents/sources/source-view"
+import { firstShutOut } from "@/components/settings/agents/sources/source-view"
 import type { KindSources, ReadinessSnapshot } from "@/lib/agent-contract"
 import { openSettingsWindow } from "@/lib/api"
 import { getAgentLabel } from "@/lib/custom-agents"
-import { findSource, sourceLabel } from "@/lib/source-label"
+import { openUrl } from "@/lib/platform"
+import {
+  findSource,
+  hasSignIn,
+  keyIsOurs,
+  shutOutBy,
+  sourceLabel,
+} from "@/lib/source-label"
 import { useSources } from "@/stores/sources-store"
 
 import type { AgentSetup } from "./use-agent-setup"
@@ -40,7 +47,8 @@ export function AgentSetupRow({
   highlighted,
 }: AgentSetupRowProps) {
   const t = useTranslations("AgentReadiness.connection")
-  const tState = useTranslations("AcpAgentSettings.list.state")
+  const tList = useTranslations("AcpAgentSettings.list")
+  const tStatus = useTranslations("Sources.status")
   const tLabel = useTranslations("Sources.label")
   const kind = snapshot.instance
   const name = getAgentLabel(kind)
@@ -73,24 +81,33 @@ export function AgentSetupRow({
   const connected = (sources: KindSources): Connected => {
     const { next, sources: listed } = sources
     if (next.type === "no_source" && next.why.type === "all_off") {
-      return { state: tState("all_off"), action: toSettings }
+      return { state: tList("state.all_off"), action: toSettings }
     }
     const snapshotOf = (id: string) =>
       setup.snapshots?.find((one) => one.instance === id)
     if (next.type === "no_source" && next.why.type === "sign_in_needed") {
-      const signedOut = listed.find(
-        (one) =>
-          one.enabled &&
-          hasSignIn(one) &&
-          snapshotOf(one.id)?.auth === "signed_out"
-      )
-      if (!signedOut) return { action: toSettings }
+      const shutOut = firstShutOut(sources)
+      if (!shutOut) return { action: toSettings }
+      const connection = sourceLabel(shutOut, name, tLabel)
+      if (hasSignIn(shutOut)) {
+        return {
+          connection,
+          action: {
+            label: t("signIn"),
+            onClick: () => setup.fix(shutOut.id, "sign_in"),
+          },
+        }
+      }
       return {
-        connection: sourceLabel(signedOut, name, tLabel),
-        action: {
-          label: t("signIn"),
-          onClick: () => setup.fix(signedOut.id, "sign_in"),
-        },
+        state: tStatus(shutOutBy(shutOut)),
+        connection,
+        action: keyIsOurs(shutOut)
+          ? {
+              label: tList("action.change_key"),
+              onClick: () => setup.changeKey(shutOut.id),
+              busy: setup.busy.has(shutOut.id),
+            }
+          : toSettings,
       }
     }
     const source =
@@ -121,13 +138,24 @@ export function AgentSetupRow({
   }
 
   // What is wrong with the agent itself comes first.
-  const said: Connected =
-    current && (status === "ready" || status === "needs_sign_in")
-      ? current.next.type === "no_source" &&
-        current.next.why.type === "not_set_up"
-        ? nothingYet(current)
-        : connected(current)
-      : {}
+  const said = (): Connected => {
+    const guide = snapshot.fix === "install" ? setup.installGuide(kind) : null
+    if (guide) {
+      return {
+        action: {
+          label: tList("action.install_guide"),
+          onClick: () => void openUrl(guide),
+        },
+      }
+    }
+    if (!current || (status !== "ready" && status !== "needs_sign_in")) {
+      return {}
+    }
+    const { next } = current
+    return next.type === "no_source" && next.why.type === "not_set_up"
+      ? nothingYet(current)
+      : connected(current)
+  }
 
   return (
     <ReadinessRow
@@ -138,7 +166,7 @@ export function AgentSetupRow({
       highlighted={highlighted}
       onFix={(fix) => setup.fix(kind, fix)}
       onCancelInstall={() => setup.cancelInstall(kind)}
-      {...said}
+      {...said()}
     />
   )
 }

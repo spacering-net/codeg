@@ -16,7 +16,7 @@ import {
 import { openSettingsWindow } from "@/lib/api"
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
-import { findSource } from "@/lib/source-label"
+import { findSource, hasSignIn } from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
 import { useSources } from "@/stores/sources-store"
 
@@ -118,7 +118,13 @@ export function SegmentBoundaryPart({
     if (reason === "went_back") return t.rich("wentBack", target)
     // A switch by hand needs no reason.
     if (reason === "manual" || because === null) return t.rich("now", target)
-    const why = t(`out.${outWords(because, part.window)}`, {
+    const source = findSource(kinds, from)
+    // Agents report a refused key as a sign-in that is needed, too.
+    const cause =
+      because === "signed_out" && source && !hasSignIn(source)
+        ? "key_refused"
+        : because
+    const why = t(`out.${outWords(cause, part.window)}`, {
       name: nameOf(from),
     })
     return t.rich("switched", { ...target, why })

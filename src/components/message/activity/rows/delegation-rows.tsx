@@ -268,6 +268,7 @@ function DelegationStepRow({
           <DelegationStatusWord
             status={model.status}
             errorCode={model.errorCode}
+            pausedUntil={model.pausedUntil}
             durationMs={latest?.report.durationMs ?? null}
             clock={
               elapsed !== null && elapsed >= LIVE_CLOCK_AFTER_MS

@@ -48,7 +48,7 @@ pub async fn start(db: &AppDatabase, data_dir: &Path, request: PickRequest<'_>) 
             }
         }
     };
-    let why = why_not(&db.conn, request.kind, &outcome).await;
+    let why = why_no_work(db, data_dir, request.kind, &outcome).await;
     match outcome {
         PickOutcome::Picked(picked) => Start::On(picked),
         PickOutcome::NoSource {
@@ -200,6 +200,34 @@ pub async fn why_not(conn: &DatabaseConnection, kind: AgentType, outcome: &PickO
     }
 }
 
+/// [`why_not`] for work nobody watches, which doesn't start either while all it
+/// may use are out: then with what is the matter with the one it is about.
+pub(crate) async fn why_no_work(
+    db: &AppDatabase,
+    data_dir: &Path,
+    kind: AgentType,
+    outcome: &PickOutcome,
+) -> String {
+    if let PickOutcome::NoSource {
+        why: NoSource::AllOut {
+            instance: Some(id),
+            earliest,
+        },
+    } = outcome
+    {
+        if let Ok(Some(out)) = picker::what_stops(db, data_dir, id, None, None).await {
+            let when = match earliest {
+                Some(at) => format!("until {}", clock(*at, Utc::now())),
+                None => "now".to_owned(),
+            };
+            let name = name_of(&db.conn, id).await;
+            let because = before::gone(&out.reason);
+            return format!("No connection of {kind} can be used {when}: {name} {because}.");
+        }
+    }
+    why_not(&db.conn, kind, outcome).await
+}
+
 async fn names_of(conn: &DatabaseConnection, ids: &[AgentInstanceId]) -> String {
     let mut names = Vec::with_capacity(ids.len());
     for id in ids {
@@ -255,6 +283,7 @@ mod tests {
     use codeg_protocol::agent::{BackgroundRule, PickReason, SourcePolicy};
 
     use super::super::picker::PickFor;
+    use super::super::{out, route, testing};
     use super::*;
     use crate::db::service::agent_instance_service::{InstancePatch, NewInstance};
     use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
@@ -385,6 +414,31 @@ mod tests {
             start(&db, dir.path(), work(None)).await,
             Start::On(picked) if picked.instance == id("a")
         ));
+    }
+
+    #[tokio::test]
+    async fn work_whose_sources_are_out_says_what_is_the_matter() {
+        let db = fresh_in_memory_db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let one = testing::add(&db, KIND, "one").await;
+        let route = route::route_of(&db, dir.path(), &one).await;
+        out::mark(&one, route.as_ref(), OutReason::NoBalance);
+        assert_eq!(
+            reason(start(&db, dir.path(), work(None)).await),
+            "No connection of Claude Code can be used now: one has no balance left."
+        );
+        out::clear(&one, route.as_ref());
+        let at = testing::take_down(&db, dir.path(), &one).await;
+        let back = clock(at, Utc::now());
+        assert_eq!(
+            start(&db, dir.path(), work(Some(&one))).await,
+            Start::Later {
+                at,
+                why: format!(
+                    "No connection of Claude Code can be used until {back}: one can't be reached."
+                ),
+            }
+        );
     }
 
     /// The words for a wait name the source that is back first and when.

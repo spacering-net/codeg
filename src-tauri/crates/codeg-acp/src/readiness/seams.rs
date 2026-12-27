@@ -116,6 +116,16 @@ pub struct InstallFailure {
     pub log: String,
 }
 
+/// Why the version that is there could not be replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpgradeFailure {
+    /// The readable reason.
+    pub log: String,
+    /// The new version was not downloaded: nothing was changed, and another
+    /// agent's download would fare no better.
+    pub not_downloaded: bool,
+}
+
 /// Claude Code, Codex and Pi through the runtime store (B6).
 #[async_trait]
 pub trait NativeRuntime: Send + Sync {
@@ -161,6 +171,10 @@ pub trait NativeRuntime: Send + Sync {
 
     async fn install_plan(&self, cli: Cli) -> Result<InstallPlan, ReadinessError>;
 
+    /// Whether the npm package that earlier releases ran `cli` through, and
+    /// that brought the CLI along, is on this computer.
+    async fn has_old_adapter(&self, cli: Cli) -> bool;
+
     /// The last failed install's log, kept by the store.
     fn last_install_log(&self, cli: Cli) -> Option<String>;
 }
@@ -175,8 +189,9 @@ pub trait AcpRuntime: Send + Sync {
     /// carries the readable reason.
     async fn install(&self, kind: AgentType) -> Result<(), String>;
 
-    /// The same in place of the version that is there.
-    async fn upgrade(&self, kind: AgentType) -> Result<(), String>;
+    /// The same in place of the version that is there, which stays until the
+    /// new one is downloaded.
+    async fn upgrade(&self, kind: AgentType) -> Result<(), UpgradeFailure>;
 
     /// Install `uv` into Codeg's cache (the preflight's runtime fix).
     async fn install_uv(&self, kind: AgentType) -> Result<(), String>;

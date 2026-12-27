@@ -6,8 +6,10 @@ import { toast } from "sonner"
 
 import { useSourceName } from "@/components/agents/source-picker"
 import { needsModel, SourceModelDialog } from "@/components/chat/source-menu"
+import { billingOf } from "@/components/settings/agents/sources/source-view"
 import type {
   AgentInstanceId,
+  SourceSummary,
   StopAction,
   StopAnswered,
 } from "@/lib/agent-contract"
@@ -68,15 +70,18 @@ export function ConversationStopCard({
     action: StopAction,
     choice: StopChoice,
     rest: readonly StopAnswered[],
-    wasAutomatic: boolean
+    to: SourceSummary | null
   ) => {
     const name = action.type === "switch" ? nameOf(action.to) : ""
     if (choice.remember && action.type === "wait") {
       toast.success(t("saved.wait"))
     } else if (choice.remember && action.type === "switch") {
-      toast.success(
-        wasAutomatic ? t("saved.switch") : t("saved.switchAuto", { name })
-      )
+      const said = to?.auto_use
+        ? t("saved.switch")
+        : t("saved.switchAuto", { name })
+      if (to && billingOf(to) === "metered") {
+        toast.success(said, { description: t("saved.paid", { name }) })
+      } else toast.success(said)
     }
     const done = rest.filter((one) => one.done).length
     if (done > 0) {
@@ -98,9 +103,9 @@ export function ConversationStopCard({
     const { open } = useConversationStopsStore.getState()
     if (open[conversationId]?.attempt_id !== of) return
     const fail = (why: string) => setFailed({ of, why })
+    // As it was before: the answer may turn its automatic use on.
     const { kinds: held } = useSourcesStore.getState()
-    const wasAutomatic =
-      action.type === "switch" && findSource(held, action.to)?.auto_use === true
+    const to = action.type === "switch" ? findSource(held, action.to) : null
     setAnswering(action)
     setFailed(null)
     try {
@@ -115,7 +120,7 @@ export function ConversationStopCard({
       })
       if (own?.error) fail(own.error)
       else if (!own?.done) toast.info(t("answeredElsewhere"))
-      else tell(action, choice, rest, wasAutomatic)
+      else tell(action, choice, rest, to)
     } catch (error) {
       fail(toErrorMessage(error))
     } finally {

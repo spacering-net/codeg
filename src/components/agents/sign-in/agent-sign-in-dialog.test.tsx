@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { StrictMode, useState } from "react"
 import {
   act,
   cleanup,
@@ -43,6 +43,15 @@ vi.mock("@/lib/api/agent-auth", () => ({
   submitAgentSignInCode: vi.fn(),
   cancelAgentSignIn: vi.fn(),
   subscribeAgentSignIn: vi.fn(),
+}))
+
+const platform = vi.hoisted(() => ({
+  isDesktop: vi.fn(() => false),
+  openUrl: vi.fn<(url: string) => Promise<void>>(async () => {}),
+}))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  ...platform,
 }))
 
 vi.mock("@/lib/api/agent-readiness", () => ({
@@ -176,6 +185,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  platform.isDesktop.mockReturnValue(false)
 })
 
 describe("AgentSignInDialog", () => {
@@ -196,11 +206,40 @@ describe("AgentSignInDialog", () => {
     expect(subscribeAgentSignIn).not.toHaveBeenCalled()
   })
 
-  it("browser: says to continue in the browser and links the page", async () => {
+  it("browser: a page has a button for it, and opens nothing by itself", async () => {
     vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
+    const user = userEvent.setup()
     render(<Harness />)
-    expect(await screen.findByText("browser.title")).toBeInTheDocument()
+    expect(await screen.findByText("browser.bodyWeb")).toBeInTheDocument()
+    expect(screen.queryByText("browser.body")).toBeNull()
+    expect(screen.queryByText("browser.fallback")).toBeNull()
+    expect(platform.openUrl).not.toHaveBeenCalled()
+    const button = screen.getByRole("link", { name: "browser.open" })
+    expect(button).toHaveAttribute("href", AUTH_URL)
+    await user.click(button)
+    expect(platform.openUrl).toHaveBeenCalledExactlyOnceWith(AUTH_URL)
+  })
+
+  it("browser: the desktop app opens the page once, and links it", async () => {
+    platform.isDesktop.mockReturnValue(true)
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
+    const view = render(<Harness />, { wrapper: StrictMode })
+    expect(await screen.findByText("browser.body")).toBeInTheDocument()
     expect(screen.getByRole("link")).toHaveAttribute("href", AUTH_URL)
+    push(waiting(BROWSER))
+    view.rerender(<Harness />)
+    expect(platform.openUrl).toHaveBeenCalledExactlyOnceWith(AUTH_URL)
+  })
+
+  it("browser: is opened again when the user tries again", async () => {
+    platform.isDesktop.mockReturnValue(true)
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
+    const user = userEvent.setup()
+    render(<Harness />)
+    await screen.findByText("browser.body")
+    push({ instance: "codex", phase: "failed", error: "no answer" })
+    await user.click(screen.getByRole("button", { name: "tryAgain" }))
+    await waitFor(() => expect(platform.openUrl).toHaveBeenCalledTimes(2))
   })
 
   it("device_code: shows the code large with a copy button and the page", async () => {

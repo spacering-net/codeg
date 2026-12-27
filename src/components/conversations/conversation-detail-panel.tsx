@@ -804,22 +804,28 @@ export const ConversationTabView = memo(function ConversationTabView({
   // session — NOT the whole session object. Every streamed event rewrites the
   // session's transcript; a whole-object selector here would re-render this
   // keep-alive panel (and the composer subtree it wraps) on every streaming
-  // token, even though neither of these two fields changes mid-stream.
+  // token, even though none of these fields changes mid-stream.
   // `useShallow` keeps the returned slice reference-stable across batches, so
   // the panel re-renders only when one of them actually changes.
   // (message-list-view subscribes to the transcript separately to render the
   // live stream; the context indicator reads its own session stats from the
   // runtime store directly.)
-  const { externalId: runtimeExternalId, syncState: runtimeSyncState } =
-    useConversationRuntimeStore(
-      useShallow((s) => {
-        const session = s.byConversationId.get(effectiveConversationId)
-        return {
-          externalId: session?.externalId ?? null,
-          syncState: session?.syncState ?? "idle",
-        }
-      })
-    )
+  const {
+    externalId: runtimeExternalId,
+    syncState: runtimeSyncState,
+    transcriptLoading,
+    transcriptError,
+  } = useConversationRuntimeStore(
+    useShallow((s) => {
+      const session = s.byConversationId.get(effectiveConversationId)
+      return {
+        externalId: session?.externalId ?? null,
+        syncState: session?.syncState ?? "idle",
+        transcriptLoading: session?.transcriptLoading ?? false,
+        transcriptError: session?.transcriptError ?? null,
+      }
+    })
+  )
 
   // Session id passed to acp_connect. `runtimeExternalId` is the single
   // resolution point, NOT a fallback behind `detail`: it is fed by BOTH
@@ -1452,7 +1458,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     const pending = pendingReloadState.current
     if (!pending) return
 
-    if (detailLoading) {
+    if (detailLoading || transcriptLoading) {
       pending.sawLoading = true
       return
     }
@@ -1461,13 +1467,25 @@ export const ConversationTabView = memo(function ConversationTabView({
 
     pendingReloadState.current = null
 
-    if (detailError) {
-      toast.error(t("reloadFailed", { message: detailError }))
+    const failure =
+      detailError ??
+      (transcriptError?.unsupported
+        ? tMessageList("remoteTooOld")
+        : transcriptError?.message)
+    if (failure) {
+      toast.error(t("reloadFailed", { message: failure }))
       return
     }
 
     toast.success(t("reloaded"))
-  }, [detailLoading, detailError, t])
+  }, [
+    detailLoading,
+    detailError,
+    transcriptLoading,
+    transcriptError,
+    t,
+    tMessageList,
+  ])
 
   // Cleanup runtime data on unmount (tab close)
   useEffect(() => {
@@ -1765,6 +1783,22 @@ export const ConversationTabView = memo(function ConversationTabView({
       const onNotSent = () =>
         markOptimisticUnsent(effectiveConversationId, optimisticTurn.id)
 
+      // The tab was closed while its conversation was being created: nothing
+      // is left here to send the message from, so it waits in the conversation
+      // as "Not sent".
+      const keepAsNotSent = (rowId: number) => {
+        addUnsentPrompt(rowId, {
+          opId: optimisticTurn.id,
+          draft,
+          modeId: selectedModeIdArg ?? null,
+          delivery: "not_sent",
+          reason: null,
+        })
+        // For the background turn_complete handler to clean up later.
+        setPendingCleanup(effectiveConversationId, true)
+        refreshConversations()
+      }
+
       // A held prompt's echo replaces the display copy shown meanwhile.
       if (opts?.promptHandle) heldSendIdsRef.current.add(optimisticTurn.id)
 
@@ -1873,8 +1907,7 @@ export const ConversationTabView = memo(function ConversationTabView({
             // window and covers the unmounted-early return just under it.
             setDbConversationId(effectiveConversationId, newConversationId)
             if (!mountedRef.current) {
-              setPendingCleanup(effectiveConversationId, true)
-              refreshConversations()
+              keepAsNotSent(newConversationId)
               return
             }
             // Seed allFolders with the hidden chat folder so the tab's new
@@ -1911,10 +1944,7 @@ export const ConversationTabView = memo(function ConversationTabView({
             // Bind the DB id BEFORE the prompt goes out (see the chat branch).
             setDbConversationId(effectiveConversationId, newConversationId)
             if (!mountedRef.current) {
-              // Component unmounted while creating — mark for deferred cleanup
-              // so the background turn_complete handler can clean up later.
-              setPendingCleanup(effectiveConversationId, true)
-              refreshConversations()
+              keepAsNotSent(newConversationId)
               return
             }
             setCreatedConversationId(newConversationId)

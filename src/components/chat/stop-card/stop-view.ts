@@ -1,19 +1,15 @@
 // What the card of a stopped conversation says and offers, worked out from
 // what the backend answered. Nothing here asks for anything.
 
-import {
-  hasSignIn,
-  isVendorKey,
-} from "@/components/settings/agents/sources/source-view"
 import type {
   AgentInstanceId,
   ConversationStop,
   Failure,
-  OutReason,
   SourceSummary,
   StopOffer,
   StopRef,
 } from "@/lib/agent-contract"
+import { keyIsOurs, type OutCause } from "@/lib/source-label"
 
 /** One button of the card. The first shown is the one to press. */
 export type StopButton =
@@ -26,12 +22,6 @@ export type StopButton =
   | { type: "turn_on" }
   /** Which sources the folder uses. */
   | { type: "folder" }
-
-/** Whether a new key can be entered in Codeg: not one a CLI's own settings
- *  hold, or one of its own providers. */
-export function keyIsOurs(source: SourceSummary | null): boolean {
-  return !!source && (source.provider !== undefined || isVendorKey(source))
-}
 
 /** When what ran out starts over; `null` when that isn't known, or passed. */
 export function resetsAt(
@@ -47,7 +37,7 @@ export function resetsAt(
  */
 export function stopButtons(
   stop: Pick<ConversationStop, "until" | "offers">,
-  reason: OutReason,
+  reason: OutCause,
   source: SourceSummary | null,
   now: number
 ): StopButton[] {
@@ -62,9 +52,13 @@ export function stopButtons(
     case "no_balance":
       return [...go, retry]
     case "signed_out":
-      return [!source || hasSignIn(source) ? { type: "sign_in" } : retry, ...go]
+      return [{ type: "sign_in" }, ...go]
     case "key_refused":
-      return [keyIsOurs(source) ? { type: "change_key" } : retry, ...go]
+    case "no_key":
+      return [
+        source && keyIsOurs(source) ? { type: "change_key" } : retry,
+        ...go,
+      ]
     case "removed":
       return go
     case "not_in_this_folder":

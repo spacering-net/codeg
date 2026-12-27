@@ -2848,8 +2848,22 @@ export function MessageListView({
   )
 
   const hasRenderableContent = threadItems.length > 0
+  // The row says nothing of the messages: only a transcript can be empty, and
+  // until there is one it is loading, or could not be loaded.
+  const transcriptLoading =
+    transcript === null && (session?.transcriptLoading ?? false)
+  const transcriptFailure =
+    transcript === null && !transcriptLoading
+      ? (session?.transcriptError ?? null)
+      : null
+  // A message sent from here goes out to such a host, and its reply never
+  // shows: that is said in its place.
+  const hostTooOld = transcriptFailure?.unsupported === true
+  const loading =
+    detailLoading ||
+    (transcriptLoading && detailError === null && acpLoadError === null)
 
-  if (detailLoading && !hasRenderableContent) {
+  if (loading && !hasRenderableContent && !hostTooOld) {
     return (
       <SessionViewerHost>
         <div className="flex h-full min-h-0 flex-col">
@@ -2874,11 +2888,14 @@ export function MessageListView({
   // New session actions), so the user still learns that a follow-up message
   // can't extend this thread.
   const blockingLoadError = hasRenderableContent ? null : (acpLoadError ?? null)
-  const fallbackLoadError =
-    detailError && !hasRenderableContent ? detailError : null
-  const renderedLoadError = blockingLoadError ?? fallbackLoadError
+  const fallbackLoadError = hasRenderableContent
+    ? null
+    : (detailError ?? transcriptFailure?.message ?? null)
+  const renderedLoadError = hostTooOld
+    ? t("remoteTooOld")
+    : (blockingLoadError ?? fallbackLoadError)
   if (renderedLoadError) {
-    const showActions = Boolean(onReload || onNewSession)
+    const showActions = Boolean(onReload || (onNewSession && !hostTooOld))
     const reloading = detailLoading
     return (
       <SessionViewerHost>
@@ -2923,7 +2940,7 @@ export function MessageListView({
                       {t("errorActionReload")}
                     </Button>
                   )}
-                  {onNewSession && (
+                  {onNewSession && !hostTooOld && (
                     <Button size="sm" variant="outline" onClick={onNewSession}>
                       <Plus aria-hidden="true" className="me-1.5 h-4 w-4" />
                       {t("errorActionNewSession")}

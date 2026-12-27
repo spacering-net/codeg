@@ -55,6 +55,7 @@ use tokio::sync::broadcast;
 pub(crate) use self::continuation::last_text;
 pub use self::continuation::{CONTINUATION_MESSAGE, RESET_MESSAGE};
 pub(crate) use self::delivery::delivered;
+pub(crate) use self::engine::MenuPick;
 pub use self::engine::Stops;
 pub(crate) use self::live::LiveStops;
 
@@ -120,10 +121,10 @@ pub async fn start() {
     }
 }
 
-/// The user moved on: a new message or a switch by hand goes out, the
-/// conversation is rewound, archived or deleted, or the work it belongs to
-/// ends. Its stop is over, and a turn held open for it ends with its original
-/// failure before this returns. Never tells [`StopOwners`]: the caller knows.
+/// The user moved on: a new message goes out, the conversation is rewound,
+/// archived or deleted, or the work it belongs to ends. Its stop is over, and a
+/// turn held open for it ends with its original failure before this returns.
+/// Never tells [`StopOwners`]: the caller knows.
 #[codeg_macros::boxed_async]
 pub async fn moved_on(conversation_id: i32) {
     if let Some(stops) = installed() {
@@ -174,6 +175,22 @@ pub async fn answer(
         attempt_id,
     };
     stops()?.answer(asked, action, remember, others).await
+}
+
+/// The user picked `to` in the conversation's menu: while it is stopped that is
+/// the answer to its card, carried out the same way.
+pub(crate) async fn picked(
+    conversation_id: i32,
+    to: &AgentInstanceId,
+    model: Option<String>,
+    stop_background_work: bool,
+) -> Result<MenuPick, AppCommandError> {
+    let Some(stops) = installed() else {
+        return Ok(MenuPick::NoStop);
+    };
+    stops
+        .picked(conversation_id, to, model, stop_background_work)
+        .await
 }
 
 /// Have the ends of the turns of `turns`, the controller of the connection

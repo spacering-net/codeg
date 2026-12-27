@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
-    AgentInstanceId, Carried, Failure, HandoffReason, Ineligible, MoveActor, MoveError,
+    AgentInstanceId, Carried, Failure, HandoffReason, Ineligible, LastRoute, MoveActor, MoveError,
     MoveOutcome, MovePlan, MoveReason, OutReason, PickReason, RefuseReason, SwitchOption,
 };
 use futures::future::join_all;
@@ -289,9 +289,20 @@ impl AccountMoves {
         conversation_id: i32,
         on: &AgentInstanceId,
     ) -> bool {
-        let Some(now) = self.route(on).await else {
-            return false;
-        };
+        match self.route(on).await {
+            Some(now) => self.went_elsewhere(conversation_id, on, &now).await,
+            None => false,
+        }
+    }
+
+    /// Whether the conversation's last turn, on `on`, went somewhere else than
+    /// `now`, where that leads.
+    async fn went_elsewhere(
+        &self,
+        conversation_id: i32,
+        on: &AgentInstanceId,
+        now: &LastRoute,
+    ) -> bool {
         let remembered = conversation_source_service::get(&self.db.conn, conversation_id)
             .await
             .ok()
@@ -300,7 +311,7 @@ impl AccountMoves {
             .as_ref()
             .and_then(conversation_source_service::last_route_of);
         if let Some(last) = last {
-            return route::leads_elsewhere(on, &last, &now);
+            return route::leads_elsewhere(on, &last, now);
         }
         if on.is_default() && on.kind() == AgentType::Codex {
             // From before that was written down: its files name the provider.
@@ -309,17 +320,34 @@ impl AccountMoves {
         match self.hosting(conversation_id).await {
             Some((_, host)) if host.launch().instance == *on => host
                 .route()
-                .is_some_and(|last| route::leads_elsewhere(on, &last, &now)),
+                .is_some_and(|last| route::leads_elsewhere(on, &last, now)),
             _ => false,
         }
     }
 
-    /// Whether `on` leads somewhere else now than where the session of `host`
-    /// was opened on it. One that had no message yet is told by that alone.
-    pub(crate) async fn opened_elsewhere(&self, host: &SessionHost, on: &AgentInstanceId) -> bool {
+    /// Whether `on` leads somewhere else now, or has another key, than when
+    /// the session of `host` was opened on it. One that had no message yet is
+    /// told by that alone.
+    pub(crate) async fn is_outdated(&self, host: &SessionHost, on: &AgentInstanceId) -> bool {
         let (then, now) = (host.route(), self.route(on).await);
         then.zip(now)
-            .is_some_and(|(then, now)| route::leads_elsewhere(on, &then, &now))
+            .is_some_and(|(then, now)| route::is_outdated(on, &then, &now))
+    }
+
+    /// Whether the conversation, whose session `host` has, is to be opened
+    /// again on `on` before its next message.
+    pub(crate) async fn opens_again(
+        &self,
+        conversation_id: i32,
+        host: &SessionHost,
+        on: &AgentInstanceId,
+    ) -> bool {
+        let Some(now) = self.route(on).await else {
+            return false;
+        };
+        host.route()
+            .is_some_and(|then| route::is_outdated(on, &then, &now))
+            || self.went_elsewhere(conversation_id, on, &now).await
     }
 
     /// Whether a Codex session's own files say that it ran on something else
@@ -411,9 +439,7 @@ impl AccountMoves {
             _ => MoveActor::Interactive,
         };
         let outdated = match &open {
-            Some(host) if in_use == to && host.is_moving() => {
-                self.opened_elsewhere(host, &to).await
-            }
+            Some(host) if in_use == to && host.is_moving() => self.is_outdated(host, &to).await,
             _ => false,
         };
         let next = if reason.by_hand() {

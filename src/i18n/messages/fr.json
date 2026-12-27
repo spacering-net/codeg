@@ -351,7 +351,8 @@
       "downloadFailed": "Impossible de télécharger le paquet de mise à jour. Veuillez réessayer plus tard.",
       "installFailed": "Impossible d’installer la mise à jour. Fermez l’app puis réessayez.",
       "unknown": "La mise à jour a échoué. Veuillez réessayer plus tard."
-    }
+    },
+    "rollbackDatabaseChanged": "Cette version a modifié la base de données et la précédente ne peut pas l’ouvrir : impossible de revenir en arrière."
   },
   "VersionControlSettings": {
     "loading": "Chargement...",
@@ -1610,7 +1611,8 @@
         "update": "Mettre à niveau",
         "connect": "Connecter",
         "sign_in": "Se connecter",
-        "retry": "Réessayer"
+        "retry": "Réessayer",
+        "change_key": "Changer la clé"
       },
       "state": {
         "removing": "Désinstallation…",
@@ -1633,7 +1635,8 @@
       "settingsOf": "Réglages de {name}",
       "installLog": "Journal d’installation",
       "hint": "Glissez pour réordonner ; les nouvelles conversations suivent le même ordre.",
-      "recheckAll": "Tout redétecter"
+      "recheckAll": "Tout redétecter",
+      "upgradeAllHint": "L’un après l’autre. Les conversations en cours continuent."
     },
     "menu": {
       "settings": "Ouvrir les réglages",
@@ -1662,9 +1665,9 @@
       "notANumberOrShare": "Saisissez un nombre entier ou une part de 1% à 99%."
     },
     "ownModels": {
-      "title": "Modèles de « Comme dans le terminal »",
-      "one": "Modèle de « Comme dans le terminal »",
-      "description": "Utilisé quand il tourne sur « Comme dans le terminal ». Les autres connexions ont leurs propres modèles.",
+      "title": "Modèles de la connexion partagée avec le terminal",
+      "one": "Modèle de la connexion partagée avec le terminal",
+      "description": "Utilisé quand il tourne sur la connexion partagée avec le terminal. Les autres connexions ont leurs propres modèles.",
       "none": "{name} décide"
     },
     "configFile": "Fichier de configuration",
@@ -3633,7 +3636,7 @@
           "subSessions": "Quand un agent délègue, la sous-session apparaît imbriquée sous lui dans la barre latérale : dépliez la ligne pour suivre ce que chacune a fait.",
           "liveFeedback": "Retour en direct, dans le menu +, glisse une note dans le tour que l'agent exécute déjà, sans l'interrompre.",
           "skillPacks": "Ingénierie du harness › Packs de compétences regroupe experts du code, recherche scientifique et bureautique ; activez-les agent par agent.",
-          "modelProviders": "Dans Paramètres → Agents IA, reliez un agent à plusieurs comptes et clés API, puis passez de l’un à l’autre depuis la zone de saisie.",
+          "modelProviders": "Dans Paramètres → Agents IA, reliez un agent à plusieurs comptes et clés API, puis passez de l’un à l’autre dans le menu sous la zone de saisie.",
           "workspaceBackground": "Paramètres → Apparence définit une image de fond pour l'espace de travail, l'opacité des panneaux et les polices de l'application."
         },
         "quickActions": {
@@ -3809,7 +3812,8 @@
         "jumpToPreviousUserMessage": "Aller au message utilisateur",
         "showMore": "Afficher plus",
         "showLess": "Afficher moins",
-        "resizeWidth": "Faites glisser pour ajuster la largeur du chat · double-clic pour réinitialiser"
+        "resizeWidth": "Faites glisser pour ajuster la largeur du chat · double-clic pour réinitialiser",
+        "remoteTooOld": "Le Codeg de l’hôte distant est trop ancien pour afficher ses conversations ici. Mettez-le à jour là-bas, puis rechargez."
       },
       "liveTurnStats": {
         "elapsedHours": "{value} h",
@@ -3873,7 +3877,8 @@
             "assistant_not_found": "Assistant introuvable",
             "assistants_unsupported": "redémarrage requis",
             "assistant_support_unknown": "pas de réponse"
-          }
+          },
+          "paused": "limite d’utilisation, reprise : {time}"
         },
         "unknownAssistant": "Assistant n° {id}",
         "deletedAssistant": "(supprimée)"
@@ -15174,7 +15179,9 @@
     "browser": {
       "title": "Continuez dans votre navigateur",
       "body": "Codeg a ouvert votre navigateur. Terminez-y la connexion ; cette fenêtre se met à jour toute seule.",
-      "fallback": "Le navigateur ne s’est pas ouvert ? Utilisez ce lien :"
+      "fallback": "Le navigateur ne s’est pas ouvert ? Utilisez ce lien :",
+      "bodyWeb": "La page de connexion s’ouvre dans un nouvel onglet. Une fois la connexion terminée, cette fenêtre se met à jour toute seule.",
+      "open": "Ouvrir la page de connexion"
     },
     "deviceCode": {
       "title": "Saisissez ce code",
@@ -15725,7 +15732,10 @@
       "needs_repair": "Son dossier partagé doit être réparé",
       "checking": "Vérification…",
       "unknown": "Connexion au compte non confirmée",
-      "no_address": "Le fournisseur n’a aucune adresse que cet agent puisse utiliser"
+      "no_address": "Le fournisseur n’a aucune adresse que cet agent puisse utiliser",
+      "key_refused": "Clé refusée",
+      "no_balance": "Solde épuisé",
+      "service_down": "Injoignable pour l’instant"
     },
     "picker": {
       "label": "Connexion",
@@ -15766,7 +15776,8 @@
     "actions": {
       "repair": "Réparer",
       "signIn": "Se connecter",
-      "recheck": "Revérifier"
+      "recheck": "Revérifier",
+      "changeKey": "Changer la clé"
     },
     "line": {
       "windowLeft": "{window} : {percent} % restants",
@@ -15876,11 +15887,8 @@
       "add": "Ajouter"
     },
     "login": {
-      "name": "Nom",
-      "namePlaceholder": "Facultatif ; à défaut, celui du compte",
       "inBrowser": "La connexion se termine dans le navigateur. Sur un téléphone ou un autre ordinateur, vous recevez un lien et un code.",
       "inTerminal": "Un terminal s’ouvre ici, avec la connexion déjà lancée.",
-      "alsoTerminal": "{agent} dans le terminal est connecté du même coup.",
       "nothingLeft": "Si vous fermez avant la fin, il n’en reste rien.",
       "advanced": "Options avancées",
       "history": "Historique des conversations",
@@ -15930,7 +15938,8 @@
       "yes": "Oui",
       "setToSwitch": "Réglé : passe automatiquement à la suivante quand l’une n’est plus utilisable",
       "questionFor": "Peut-elle être utilisée automatiquement quand l’autre ne l’est pas ? C’est maintenant la deuxième connexion de :",
-      "questionForHint": "Cela vaut aussi pour les nouvelles conversations et le travail en arrière-plan. Modifiable ensuite sur la page de chaque agent."
+      "questionForHint": "Cela vaut aussi pour les nouvelles conversations et le travail en arrière-plan. Modifiable ensuite sur la page de chaque agent.",
+      "questionPaid": "Elle est facturée à l’usage : ce qui l’utilise est payant."
     },
     "remove": {
       "title": "Retirer « {name} » ?",
@@ -15947,7 +15956,7 @@
       "cancel": "Annuler",
       "confirm": "Retirer",
       "done": "« {name} » a été retirée",
-      "ownToo": "Le terminal utilise la même : « Comme dans le terminal » quitte donc aussi la liste.",
+      "ownToo": "Le terminal utilise la même : la connexion du terminal ne sera plus listée ici non plus.",
       "retry": "Réessayer"
     },
     "detail": {
@@ -15979,7 +15988,7 @@
       "fallbackModel": "Sans le même modèle, continuer avec",
       "fallbackModelHint": "Pour une conversation qui passe automatiquement sur celle-ci.",
       "noFallback": "Ne pas passer sur celle-ci",
-      "ownModelsHint": "Les modèles que {agent} utilise avec « Comme dans le terminal »",
+      "ownModelsHint": "Les modèles que {agent} utilise avec cette connexion",
       "otherWays": "Autres moyens",
       "otherWaysHint": "Écrit dans les fichiers de configuration de {agent}",
       "advanced": "Avancé",
@@ -16049,9 +16058,6 @@
     "manage": "Gérer les connexions…",
     "unread": "Impossible de vérifier comment elle continuerait : {error}",
     "out": {
-      "no_balance": "Solde épuisé",
-      "key_refused": "Clé refusée",
-      "service_down": "Injoignable pour l’instant",
       "not_in_this_folder": "Non utilisée dans ce dossier",
       "other": "Indisponible pour l’instant"
     },
@@ -16095,7 +16101,8 @@
       "removed": "« {name} », qu’utilisait cette conversation, a été retirée",
       "turned_off": "« {name} », qu’utilise cette conversation, est désactivée",
       "not_in_this_folder": "Ce dossier n’utilise pas « {name} »",
-      "other": "{name} est inutilisable pour le moment"
+      "other": "{name} est inutilisable pour le moment",
+      "no_key": "{name} n’a pas de clé"
     },
     "detail": {
       "resets": "Réinitialisation à {time}, dans {left}",
@@ -16110,13 +16117,10 @@
     },
     "switch": {
       "plain": "Passer à {name} et continuer",
-      "model": "Passer à {name} et continuer (avec {model})",
-      "all": "Passer {count} conversations à {name} et continuer",
-      "allPaid": "Passer {count} conversations à {name} et continuer (paiement à l’usage)"
+      "all": "Passer {count} conversations à {name} et continuer"
     },
     "use": {
-      "plain": "Continuer avec {name}",
-      "model": "Continuer avec {name} (avec {model})"
+      "plain": "Continuer avec {name}"
     },
     "wait": "Attendre {time} et continuer automatiquement",
     "retry": "Réessayer",
@@ -16138,7 +16142,6 @@
     },
     "instead": {
       "plain": "Utiliser {name} à la place",
-      "model": "Utiliser {name} à la place (avec {model})",
       "any": "Utiliser une autre connexion"
     },
     "taken": {
@@ -16151,7 +16154,8 @@
     "saved": {
       "wait": "Enregistré : désormais, on attend la réinitialisation puis on continue",
       "switch": "Enregistré : désormais, on change automatiquement quand une est épuisée",
-      "switchAuto": "Enregistré : désormais, on change automatiquement quand une est épuisée. {name} est maintenant aussi utilisée automatiquement."
+      "switchAuto": "Enregistré : désormais, on change automatiquement quand une est épuisée. {name} est maintenant aussi utilisée automatiquement.",
+      "paid": "{name} est facturée à l’usage"
     },
     "others": {
       "switched": "{count, plural, one {# autre conversation est aussi passée à {name}} other {# autres conversations sont aussi passées à {name}}}",
@@ -16169,6 +16173,12 @@
     "notice": {
       "named": "{what}. Choisis comment continuer",
       "hidden": "Une conversation s’est arrêtée. Choisis comment continuer"
+    },
+    "note": {
+      "noted": "{action} ({note})",
+      "model": "avec {model}",
+      "paid": "paiement à l’usage",
+      "modelPaid": "avec {model}, paiement à l’usage"
     }
   },
   "SourceNeeded": {
@@ -16195,6 +16205,8 @@
     "manage": "Gérer les connexions",
     "thenSent": "Votre message partira tout seul une fois ce point réglé",
     "sending": "C’est prêt. Votre message part dès que l’agent est disponible",
-    "dontSend": "Ne pas l’envoyer"
+    "dontSend": "Ne pas l’envoyer",
+    "changeKeyOf": "Changer la clé de {name}",
+    "noKeyWorks": "{agent} n’a aucune clé qui fonctionne"
   }
 }

@@ -298,10 +298,27 @@ def usage_limit(r, conv, c, other):
 def trouble(r):
     r.setup()
     scenes = {
-        "claude_code": [frozen, background_command, background_agent, refused_resume, quit_app, killed_app],
-        "codex": [frozen, frozen_shared_server, background_command, limit_resets, refused_resume, quit_app, killed_app],
-        "pi": [frozen, refused_resume, quit_app, killed_app],
-        "open_code": [frozen_over_acp, quit_app, killed_app],
+        "claude_code": [
+            frozen,
+            background_command,
+            background_agent,
+            deleted,
+            refused_resume,
+            quit_app,
+            killed_app,
+        ],
+        "codex": [
+            frozen,
+            frozen_shared_server,
+            background_command,
+            deleted,
+            limit_resets,
+            refused_resume,
+            quit_app,
+            killed_app,
+        ],
+        "pi": [frozen, deleted, refused_resume, quit_app, killed_app],
+        "open_code": [frozen_over_acp, deleted, quit_app, killed_app],
     }
     play(r, scenes[r.agent])
 
@@ -448,6 +465,32 @@ def background_agent(r):
     r.must("acp_disconnect", {"connectionId": c})
 
 
+def deleted(r):
+    """Deleting a conversation ends its work, also with another one open (which
+    Codex runs in the same process)."""
+    other = r.new()
+    d, _ = r.connect(other)
+    conv = r.new()
+    c, _ = r.connect(conv)
+    beats = r.ws / "beats.txt"
+    count = lambda: len(beats.read_text().splitlines()) if beats.exists() else 0
+    quiet = r.answering_in_the_background(c)
+    r.prompt(c, conv, f"RUN for i in $(seq 60); do echo $i >> {beats}; sleep 0.5; done")
+    going = until(lambda: count() > 2, 30)
+    quiet()
+    if not r.check(going, "a command runs", r.snap(c)["items"][-1:]):
+        return
+    mark = len(r.llm_log())
+    r.must("delete_conversation", {"conversationId": conv})
+    time.sleep(5)
+    before = count()
+    time.sleep(3)
+    r.check(count() == before, "it ends with the conversation", [before, count()])
+    r.check(not r.asked_since(mark), "and the model isn't asked again", r.asked_since(mark))
+    r.turn(d, other, "SAY still here", "the other conversation goes on")
+    r.must("acp_disconnect", {"connectionId": d})
+
+
 def limit_resets(r):
     """The only source is used up for a moment: the turn waits, then goes on."""
     r.must("source_policy_set", {"kind": r.agent, "policy": {"when_out": "wait_for_reset"}})
@@ -565,17 +608,20 @@ def sources(r):
         picked,
         terminal_settings,
         next_message,
+        new_key,
         waits_over_a_restart,
         used_up,
+        picked_instead,
         two_answers,
         answered_together,
         all_removed,
     ]
     scenes = {
         "claude_code": common,
-        "codex": common,
+        # Claude Code tries a refused key again for minutes by itself.
+        "codex": [refused_key, *common],
         "pi": [pi_provider, pi_built_in, pi_fork, pi_one_shot],
-        "open_code": [picked, next_message, used_up, all_removed],
+        "open_code": [picked, next_message, new_key, used_up, picked_instead, all_removed],
     }
     r.setup()
     r.second = r.add_provider("second", "sk-two")
@@ -663,6 +709,54 @@ def next_message(r):
     r.must("acp_disconnect", {"connectionId": c})
 
 
+def new_key(r):
+    """An open conversation takes the new key of its provider from the next
+    message on."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "SAY the old key", "a conversation before its provider's key changes")
+    old = r.keys[r.source]
+    try:
+        r.change_key("fake", "sk-new", r.source)
+        mark = len(r.llm_log())
+        r.turn(c, conv, "SAY the new key", "and after it")
+        only(r, mark, r.source, "with the new key alone")
+        got = r.llm_log("the new key")
+        r.check(got and got[-1]["messages"] >= 3, "and the old context", got[-1:])
+        r.check(r.runs_on(conv)["instance"] == r.source, "on the source it had", r.runs_on(conv))
+    finally:
+        r.change_key("fake", old, r.source)
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def refused_key(r):
+    """A key that is refused stops the turn; with the right one it goes on, and
+    the source can be used as before."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "SAY a good key", "a conversation before its key is refused")
+    old = r.keys[r.source]
+    r.prompt(c, conv, "KEY sk-right")
+    stop = r.stopped(conv)
+    if not stop:
+        raise RuntimeError(f"no stop, but {r.stop(conv)} and {r.snap(c)['turns'][-1:]}")
+    r.check(stop["instance"] == r.source and stop["reason"] == "key_refused", "the card says that the key is refused", stop)
+    try:
+        r.change_key("fake", "sk-right", r.source)
+        said = r.answer_stop(conv, stop, {"type": "retry"})
+        r.check([x["done"] for x in said] == [True], "with the right key the answer is taken", said)
+        end = r.settled(c, 2)
+        text = json.dumps(r.items(c, "assistant_text"))
+        r.check(end and end["stop_reason"] == "end_turn" and "right key" in text, "and the turn goes on", end)
+        other = r.new(agentInstance=None)
+        d, _ = r.connect(other)
+        r.check(r.snap(d)["session"].get("instance") == r.source, "a new conversation takes the source again", r.snap(d)["session"].get("instance"))
+        r.must("acp_disconnect", {"connectionId": d})
+    finally:
+        r.change_key("fake", old, r.source)
+    r.must("acp_disconnect", {"connectionId": c})
+
+
 def runs_out(r, word):
     """A conversation whose second message finds the first source used up: the
     conversation, its connection, and the stop that asks what to do."""
@@ -705,6 +799,16 @@ def used_up(r):
     goes_on(r, conv, c, mark, r.second)
     r.turn(c, conv, "SAY afterwards", "and so does the next message")
     only(r, mark, r.second, "on the same source")
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def picked_instead(r):
+    """Another source picked in the menu while the card asks is an answer too."""
+    conv, c, stop = runs_out(r, "theirs")
+    mark = len(r.llm_log())
+    status, said = r.switch(conv, r.second, "now")
+    r.check(status == 200, "a source picked in the menu is taken", said)
+    goes_on(r, conv, c, mark, r.second)
     r.must("acp_disconnect", {"connectionId": c})
 
 

@@ -1,3 +1,4 @@
+pub mod before_migration;
 pub mod error;
 pub mod service;
 // The schema lives in its own crate; its modules keep their paths here.
@@ -16,10 +17,8 @@ use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DatabaseTransaction, DbBackend,
     DbErr, Statement, TransactionTrait,
 };
-use sea_orm_migration::MigratorTrait;
 
 use error::DbError;
-use migration::Migrator;
 
 pub struct AppDatabase {
     pub conn: DatabaseConnection,
@@ -39,7 +38,8 @@ pub fn database_file_name() -> &'static str {
 }
 
 /// Open (creating if needed) the database in `app_data_dir`, migrate it and
-/// load what the process needs from it before anything else runs.
+/// load what the process needs from it before anything else runs. One that
+/// existed is copied before migrations change it ([`before_migration`]).
 ///
 /// `before_open` runs once the data directory exists and before any
 /// connection to the database is opened; its error aborts the open as
@@ -86,10 +86,10 @@ pub async fn init_database_with(
         .sqlx_logging(false);
     let migrate_conn = Database::connect(migrate_opts).await?;
     apply_sqlite_pragmas(&migrate_conn).await?;
-    Migrator::up(&migrate_conn, None)
-        .await
-        .map_err(|e| DbError::Migration(e.to_string()))?;
+    let migrated = before_migration::migrate(&migrate_conn, app_data_dir, app_version).await;
+    // Closed after a failure too: the copy may be put back right behind it.
     migrate_conn.close().await?;
+    migrated?;
     drop(migrate_lock);
 
     // Runtime connection pool. Migrations are already applied above, so the

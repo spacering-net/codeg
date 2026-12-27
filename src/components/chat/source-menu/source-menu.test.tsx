@@ -239,6 +239,19 @@ describe("the chip", () => {
     expect(chip()).toHaveAccessibleName("Connection: Off, Turned off")
   })
 
+  it("says it of the key where there is no sign-in", async () => {
+    const provider = { ...ZHIPU, key_hint: "a1b2" }
+    await serve([WORK, provider])
+    show({ ...OPEN, value: ZHIPU.id }, { blocked: true })
+    expect(chip()).toHaveAccessibleName(
+      `Connection: Zhipu, ${enMessages.Sources.status.key_refused}`
+    )
+    cleanup()
+    await serve([WORK, { ...provider, out: "no_balance" }])
+    show({ ...OPEN, value: ZHIPU.id })
+    expect(chip()).toHaveAccessibleName("Connection: Zhipu, No balance left")
+  })
+
   it("says that its provider has no address for the agent", async () => {
     await serve([WORK, { ...ZHIPU, no_address: true }])
     show({ ...OPEN, value: ZHIPU.id })
@@ -403,6 +416,15 @@ describe("the menu of a conversation", () => {
     expect(row("home")).toHaveTextContent("No balance left")
     expect(row("zhipu")).toBeEnabled()
     expect(row("zhipu")).toHaveTextContent("Used up")
+  })
+
+  it("says of a key that it is the key", async () => {
+    await open(OPEN, [
+      { instance: HOME.id, blocked: "signed_out" },
+      { instance: ZHIPU.id, blocked: "signed_out" },
+    ])
+    expect(row("home")).toHaveTextContent("Needs sign-in")
+    expect(row("zhipu")).toHaveTextContent(enMessages.Sources.status.no_key)
   })
 
   it("asks before it stops work in the background", async () => {

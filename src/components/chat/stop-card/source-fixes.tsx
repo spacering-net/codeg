@@ -1,8 +1,6 @@
 "use client"
 
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react"
-import { Loader2 } from "lucide-react"
-import { useTranslations } from "next-intl"
 
 import { AgentSignInDialog } from "@/components/agents/sign-in"
 import { useSourceName } from "@/components/agents/source-picker"
@@ -11,33 +9,17 @@ import {
   AddSourceDialog,
   type AddStart,
 } from "@/components/settings/agents/sources"
-import {
-  filledIn,
-  KeyFields,
-} from "@/components/settings/agents/sources/key-fields"
-import { ModelProviderDialog } from "@/components/settings/model-provider-dialog"
-import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
-import type { AgentInstanceId, KeyForm } from "@/lib/agent-contract"
-import { listModelProviders } from "@/lib/api/model-providers"
-import { addFoundSource, getSourceEnv, updateSource } from "@/lib/api/sources"
+import { ChangeKeyDialog } from "@/components/settings/agents/sources/change-key-dialog"
+import type { AgentInstanceId } from "@/lib/agent-contract"
+import { addFoundSource, updateSource } from "@/lib/api/sources"
 import { toErrorMessage } from "@/lib/app-error"
-import { findSource } from "@/lib/source-label"
-import type { AgentType, ModelProviderInfo } from "@/lib/types"
-import { refreshSources, useSourcesStore } from "@/stores/sources-store"
+import type { AgentType } from "@/lib/types"
+import { refreshSources } from "@/stores/sources-store"
 
 type OpenDialog =
   | { type: "add"; start?: AddStart }
   | { type: "sign_in"; id: AgentInstanceId }
-  | { type: "provider"; id: AgentInstanceId; provider: ModelProviderInfo }
-  | { type: "key"; id: AgentInstanceId; form: KeyForm }
+  | { type: "key"; id: AgentInstanceId }
   | { type: "folder"; folderId: number }
 
 /** What to do once it is fixed, with the source that can be used now. */
@@ -95,17 +77,15 @@ export function useSourceFixes(kind: AgentType): SourceFixes {
     told?.onGivenUp?.()
   }, [])
 
-  /** One that needs no dialog: `run` answers the source to tell about, or
-   *  `null` when a dialog took over. */
+  /** One that needs no dialog: `run` answers the source to tell about. */
   const doIt = useCallback(
     async (
       tell: FixHandlers,
-      run: () => Promise<AgentInstanceId | null>
+      run: () => Promise<AgentInstanceId>
     ): Promise<void> => {
       setBusy(true)
       try {
         const id = await run()
-        if (id === null) return
         await refreshSources(kind)
         tell.onFixed(id)
       } catch (failure) {
@@ -126,20 +106,7 @@ export function useSourceFixes(kind: AgentType): SourceFixes {
       signIn: (id: AgentInstanceId, tell: FixHandlers) =>
         open({ type: "sign_in", id }, tell),
       changeKey: (id: AgentInstanceId, tell: FixHandlers) =>
-        void doIt(tell, async () => {
-          const { kinds } = useSourcesStore.getState()
-          const providerId = findSource(kinds, id)?.provider?.id
-          const form = kinds?.find((entry) => entry.kind === kind)?.add.key
-          if (providerId !== undefined) {
-            const provider = (await listModelProviders()).find(
-              (one) => one.id === providerId
-            )
-            if (provider) open({ type: "provider", id, provider }, tell)
-          } else if (form) {
-            open({ type: "key", id, form }, tell)
-          }
-          return null
-        }),
+        open({ type: "key", id }, tell),
       turnOn: (id: AgentInstanceId, tell: FixHandlers) =>
         void doIt(tell, async () => {
           await updateSource(id, { enabled: true })
@@ -175,19 +142,12 @@ export function useSourceFixes(kind: AgentType): SourceFixes {
         onOpenChange={onOpenChange}
         onSucceeded={() => fixed(dialog.id)}
       />
-    ) : dialog.type === "provider" ? (
-      <ModelProviderDialog
-        provider={dialog.provider}
-        open
-        onOpenChange={onOpenChange}
-        onSaved={() => fixed(dialog.id)}
-      />
     ) : dialog.type === "key" ? (
       <ChangeKeyDialog
         id={dialog.id}
-        name={nameOf(dialog.id)}
-        form={dialog.form}
-        onClose={close}
+        open
+        goesOn
+        onOpenChange={onOpenChange}
         onSaved={() => fixed(dialog.id)}
       />
     ) : (
@@ -195,90 +155,4 @@ export function useSourceFixes(kind: AgentType): SourceFixes {
     )
 
   return { dialogs, busy, ...actions }
-}
-
-/** Another key for a source that has one of its agent's vendor. */
-function ChangeKeyDialog({
-  id,
-  name,
-  form,
-  onClose,
-  onSaved,
-}: {
-  id: AgentInstanceId
-  name: string
-  form: KeyForm
-  onClose: () => void
-  onSaved: () => void
-}) {
-  const t = useTranslations("StopCard.key")
-  const [values, setValues] = useState<Record<string, string>>({})
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const save = async () => {
-    setBusy(true)
-    setError(null)
-    try {
-      // The rest of its variables stay: saving replaces them all.
-      const saved = await getSourceEnv(id)
-      await updateSource(id, { env: { ...saved, ...filledIn(values) } })
-      onSaved()
-      onClose()
-    } catch (failure) {
-      setError(toErrorMessage(failure))
-      setBusy(false)
-    }
-  }
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !busy) onClose()
-      }}
-    >
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t("title", { name })}</DialogTitle>
-          <DialogDescription>{t("hint")}</DialogDescription>
-        </DialogHeader>
-        <form
-          className="space-y-3"
-          onSubmit={(event) => {
-            event.preventDefault()
-            void save()
-          }}
-        >
-          <KeyFields
-            form={{ env: form.env }}
-            values={values}
-            disabled={busy}
-            autoFocus
-            onChange={setValues}
-          />
-          {error ? (
-            <p
-              role="alert"
-              className="text-xs wrap-break-word text-destructive"
-            >
-              {error}
-            </p>
-          ) : null}
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={onClose}
-            >
-              {t("cancel")}
-            </Button>
-            <Button type="submit" disabled={busy || !values[form.env]?.trim()}>
-              {busy ? <Loader2 className="animate-spin" aria-hidden /> : null}
-              {t("save")}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
 }

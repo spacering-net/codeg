@@ -134,7 +134,12 @@ const HOME = source("claude_code@home", {
 const ZHIPU = source("claude_code@zhipu", {
   source_type: "provider",
   account_mode: undefined,
-  provider: { id: 3, name: "Zhipu", model: JSON.stringify({ main: "glm-5" }) },
+  provider: {
+    id: 3,
+    name: "Zhipu",
+    model: JSON.stringify({ main: "glm-5" }),
+    billing: "metered",
+  },
 })
 
 const PROVIDER: ModelProviderInfo = {
@@ -362,12 +367,14 @@ describe("a login", () => {
     serve(claude([]))
     vi.mocked(addLoginSource).mockResolvedValue({ id: "claude_code" })
     show("login")
-    fireEvent.change(await screen.findByLabelText("Name"), {
-      target: { value: "Mine" },
+    // Nothing to share with, and no folder to choose: it starts at once.
+    expect(await screen.findByTestId("sign-in")).toHaveAttribute(
+      "data-instance",
+      "claude_code"
+    )
+    expect(addLoginSource).toHaveBeenCalledExactlyOnceWith({
+      kind: "claude_code",
     })
-    // Nothing to share with, and no folder to choose: it is the agent's own.
-    expect(screen.queryByRole("button", { name: "Advanced" })).toBeNull()
-    await press("Sign in")
     const own = source("claude_code", {
       source_type: "own",
       account_mode: undefined,
@@ -375,8 +382,19 @@ describe("a login", () => {
     serve(claude([own]))
     await press("succeed")
     expect(await screen.findByText("closed")).toBeInTheDocument()
-    expect(updateSource).toHaveBeenCalledWith("claude_code", { name: "Mine" })
+    expect(updateSource).not.toHaveBeenCalled()
     expect(toast.success).toHaveBeenCalledWith("Connected. You can start now.")
+  })
+
+  it("says why the first one couldn't be started, and tries again", async () => {
+    serve(claude([]))
+    vi.mocked(addLoginSource)
+      .mockRejectedValueOnce(new Error("disk full"))
+      .mockResolvedValue({ id: "claude_code" })
+    show("login")
+    expect(await screen.findByText("disk full")).toBeInTheDocument()
+    await press("Sign in")
+    expect(await screen.findByTestId("sign-in")).toBeInTheDocument()
   })
 })
 
@@ -405,6 +423,7 @@ describe("a key", () => {
 
     // It costs money: only used unasked by those who say so.
     expect(screen.getByText(/automatically \(glm-5\)/)).toBeInTheDocument()
+    expect(screen.getByText(/^It is paid by use/)).toBeInTheDocument()
     await press("Ask me each time")
     expect(await screen.findByText("closed")).toBeInTheDocument()
     expect(updateSource).toHaveBeenCalledWith(ZHIPU.id, { autoUse: false })

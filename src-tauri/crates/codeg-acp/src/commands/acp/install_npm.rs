@@ -17,6 +17,9 @@ pub const NPM_OFFICIAL_REGISTRY: &str = "https://registry.npmjs.org";
 /// guarantees the native binary lands no matter how npm is configured. Harmless
 /// for agents without optional deps.
 pub(super) const NPM_INCLUDE_OPTIONAL: &str = "--include=optional";
+/// Take what [`download_npm_package_streaming`] left in npm's cache as it is,
+/// and ask the registry only for what isn't there.
+pub(super) const NPM_PREFER_CACHE: &str = "--prefer-offline";
 /// npm ≥7 hides lifecycle-script output by default. hermes-agent's postinstall
 /// runs a multi-minute runtime bootstrap (pinned upstream checkout + isolated
 /// venv sync); without this flag the install log goes silent for the whole
@@ -352,28 +355,108 @@ pub(super) async fn npm_global() -> tokio::sync::MutexGuard<'static, ()> {
     NPM_GLOBAL.lock().await
 }
 
+/// The folder in [`binary_cache::cache_dir`] a package is installed into only
+/// to have it downloaded.
+const NPM_DOWNLOAD_DIR: &str = "npm-download";
+
+/// Get `package` with everything it depends on into npm's cache, by installing
+/// it into a folder that is thrown away: `npm cache add` would fetch the one
+/// package alone, without its dependencies and platform builds. Nothing that
+/// is installed is touched. The caller holds [`npm_global`].
+pub(super) async fn download_npm_package_streaming(
+    package: &str,
+    task_id: &str,
+    emitter: &EventEmitter,
+) -> Result<(), AcpError> {
+    let folder = binary_cache::cache_dir()?.join(NPM_DOWNLOAD_DIR);
+    // One that was cut short left its own.
+    let _ = tokio::fs::remove_dir_all(&folder).await;
+    tokio::fs::create_dir_all(&folder).await.map_err(|e| {
+        AcpError::protocol(format!("failed to create {}: {e}", folder.display()))
+    })?;
+    emit_agent_install_event(
+        emitter,
+        task_id,
+        AgentInstallEventKind::Log,
+        format!("Downloading {package}"),
+    );
+    let args = npm_download_args(package, &folder);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let downloaded = run_npm_streaming(&args, task_id, emitter).await;
+    let lacks_program = lacks_its_program(package, &folder);
+    let _ = tokio::fs::remove_dir_all(&folder).await;
+    match downloaded? {
+        (true, stderr) if lacks_program => Err(npm_download_failure(
+            package,
+            &format!("npm left out its program for this computer\n{stderr}"),
+        )),
+        (true, _) => Ok(()),
+        (false, stderr) => Err(npm_download_failure(package, &stderr)),
+    }
+}
+
+/// Whether npm, installing `package` under `prefix`, went on without the
+/// program it brings for this computer: npm doesn't fail for that.
+fn lacks_its_program(package: &str, prefix: &Path) -> bool {
+    let name = package_name_from_spec(package);
+    [prefix.join("lib").join("node_modules"), prefix.join("node_modules")]
+        .into_iter()
+        .map(|modules| name.split('/').fold(modules, |dir, part| dir.join(part)))
+        .any(|dir| crate::acp::npm_package::lacks_platform_build(&dir, prefix))
+}
+
+/// `package`'s own scripts run where it is installed, not here.
+pub(super) fn npm_download_args(package: &str, folder: &Path) -> Vec<String> {
+    vec![
+        "install".to_string(),
+        "-g".to_string(),
+        format!("--prefix={}", folder.display()),
+        "--ignore-scripts".to_string(),
+        NPM_INCLUDE_OPTIONAL.to_string(),
+        format!("--registry={NPM_OFFICIAL_REGISTRY}"),
+        package.to_string(),
+    ]
+}
+
+pub(super) fn npm_download_failure(package: &str, stderr: &str) -> AcpError {
+    let failed = AcpError::protocol(format!(
+        "npm could not download {package}, and nothing was changed\n{}",
+        stderr.trim()
+    ));
+    match annotate_npm_proxy_url_failure(failed) {
+        AcpError::Protocol(message) => AcpError::DownloadFailed(message),
+        other => other,
+    }
+}
+
 /// Install an npm package globally, streaming progress, with the proxy
-/// diagnostic attached to every failure.
+/// diagnostic attached to every failure. `downloaded`: by
+/// [`download_npm_package_streaming`], just before.
 ///
 /// The annotation lives here rather than at the call sites so it covers each
 /// entry point and cannot be forgotten by the next one.
 pub(super) async fn install_npm_global_package_streaming(
     package: &str,
+    downloaded: bool,
     task_id: &str,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
-    install_npm_global_package_streaming_inner(package, task_id, emitter)
+    install_npm_global_package_streaming_inner(package, downloaded, task_id, emitter)
         .await
         .map_err(annotate_npm_proxy_url_failure)
 }
 
 pub(super) async fn install_npm_global_package_streaming_inner(
     package: &str,
+    downloaded: bool,
     task_id: &str,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
     let registry_arg = format!("--registry={NPM_OFFICIAL_REGISTRY}");
-    let script_args = npm_run_scripts_args(package);
+    let mut package_args = npm_run_scripts_args(package);
+    if downloaded {
+        package_args.push(NPM_PREFER_CACHE.to_string());
+    }
 
     emit_agent_install_event(
         emitter,
@@ -383,7 +466,7 @@ pub(super) async fn install_npm_global_package_streaming_inner(
     );
 
     let mut args = vec!["install", "-g", NPM_INCLUDE_OPTIONAL, NPM_FOREGROUND_SCRIPTS];
-    args.extend(script_args.iter().map(String::as_str));
+    args.extend(package_args.iter().map(String::as_str));
     args.push(&registry_arg);
     args.push(package);
     let (success, stderr) = run_npm_streaming(&args, task_id, emitter).await?;
@@ -398,8 +481,14 @@ pub(super) async fn install_npm_global_package_streaming_inner(
                 AgentInstallEventKind::Log,
                 "Permission denied, retrying with user prefix...",
             );
-            return install_npm_to_user_prefix_streaming(package, &registry_arg, task_id, emitter)
-                .await;
+            return install_npm_to_user_prefix_streaming(
+                package,
+                &package_args,
+                &registry_arg,
+                task_id,
+                emitter,
+            )
+            .await;
         }
 
         // EEXIST: file conflict — retry with --force to overwrite
@@ -417,7 +506,7 @@ pub(super) async fn install_npm_global_package_streaming_inner(
                 NPM_INCLUDE_OPTIONAL,
                 NPM_FOREGROUND_SCRIPTS,
             ];
-            retry_args.extend(script_args.iter().map(String::as_str));
+            retry_args.extend(package_args.iter().map(String::as_str));
             retry_args.push(&registry_arg);
             retry_args.push(package);
             let (retry_success, retry_stderr) =
@@ -432,6 +521,7 @@ pub(super) async fn install_npm_global_package_streaming_inner(
                     );
                     return install_npm_to_user_prefix_streaming(
                         package,
+                        &package_args,
                         &registry_arg,
                         task_id,
                         emitter,
@@ -462,9 +552,11 @@ pub(super) async fn install_npm_global_package_streaming_inner(
 }
 
 /// Fallback: install an npm package into a user-local prefix (`~/.codeg/npm-global/`)
-/// when the system global prefix is not writable (EACCES).
+/// when the system global prefix is not writable (EACCES). `package_args`: what
+/// this install of `package` takes besides.
 pub(super) async fn install_npm_to_user_prefix_streaming(
     package: &str,
+    package_args: &[String],
     registry_arg: &str,
     task_id: &str,
     emitter: &EventEmitter,
@@ -485,7 +577,6 @@ pub(super) async fn install_npm_to_user_prefix_streaming(
     })?;
 
     let prefix_arg = format!("--prefix={}", prefix.display());
-    let script_args = npm_run_scripts_args(package);
 
     emit_agent_install_event(
         emitter,
@@ -498,7 +589,7 @@ pub(super) async fn install_npm_to_user_prefix_streaming(
     );
 
     let mut args = vec!["install", "-g", NPM_INCLUDE_OPTIONAL, NPM_FOREGROUND_SCRIPTS];
-    args.extend(script_args.iter().map(String::as_str));
+    args.extend(package_args.iter().map(String::as_str));
     args.push(&prefix_arg);
     args.push(registry_arg);
     args.push(package);
@@ -521,7 +612,7 @@ pub(super) async fn install_npm_to_user_prefix_streaming(
                 NPM_INCLUDE_OPTIONAL,
                 NPM_FOREGROUND_SCRIPTS,
             ];
-            force_args.extend(script_args.iter().map(String::as_str));
+            force_args.extend(package_args.iter().map(String::as_str));
             force_args.push(&prefix_arg);
             force_args.push(registry_arg);
             force_args.push(package);

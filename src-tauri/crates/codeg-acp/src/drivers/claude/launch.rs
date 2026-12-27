@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use codeg_history::parsers::claude::ForkPoint;
 use codeg_protocol::agent::{CredentialBinding, ResolvedLaunch};
@@ -26,6 +27,7 @@ use serde_json::{json, Map, Value};
 
 use super::options::{mode_name, MODES};
 use crate::acp::claude_model_picker;
+use crate::acp::scratch_dir::{probe_pid, PidState};
 use crate::agents::resolver::{is_credential_var, CLAUDE_ROUTED_VARS};
 use crate::driver::process::LaunchSpec;
 use crate::driver::McpServer;
@@ -994,6 +996,47 @@ pub fn launch_env(
 // The files on disk.
 // ---------------------------------------------------------------------------
 
+/// How this process names its launch folders: its number, by which a later
+/// start tells whether it is gone, and a mark of this run, since the next one
+/// may well have the same number (a server in a container does).
+fn own_prefix() -> &'static str {
+    static OWN: OnceLock<String> = OnceLock::new();
+    OWN.get_or_init(|| {
+        let run = uuid::Uuid::new_v4().simple().to_string();
+        format!("{}-{}-", std::process::id(), &run[..8])
+    })
+}
+
+/// A folder under `root` for the files of one launch. It isn't made yet.
+pub(super) fn new_files_dir(root: &Path) -> PathBuf {
+    root.join(format!("{}{}", own_prefix(), uuid::Uuid::new_v4()))
+}
+
+/// Remove the folders under `root` whose process is gone. Their files hold
+/// keys, and after a crash nothing else takes them away. One whose process
+/// may still run stays, as does a name that says no process.
+pub(super) fn remove_left_behind(root: &Path) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let pid = name
+            .split_once('-')
+            .and_then(|(pid, _)| pid.parse::<u32>().ok());
+        let gone = pid.is_some_and(|pid| {
+            // This process's own number, but another run's mark.
+            pid == std::process::id() || probe_pid(pid) == PidState::Dead
+        });
+        if gone && !name.starts_with(own_prefix()) {
+            LaunchFiles {
+                dir: Some(entry.path()),
+            }
+            .remove();
+        }
+    }
+}
+
 /// A launch's files on disk, readable by the user only (0600 in a 0700
 /// directory on Unix). The directory is removed when this is dropped, or by
 /// [`Self::remove`].
@@ -1884,6 +1927,35 @@ mod tests {
         assert!(dir.exists());
         drop(again);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_start_removes_the_files_of_processes_that_are_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = |name: String| {
+            let dir = root.path().join(name);
+            create_private_dir(&dir).unwrap();
+            write_private_file(&dir.join(SETTINGS_FILE), "{}").unwrap();
+            dir
+        };
+        // No system hands out this number.
+        let gone = folder(format!("{}-0a1b2c3d-l1", i32::MAX));
+        let earlier_run = folder(format!("{}-0a1b2c3d-l1", std::process::id()));
+        // Whoever started the tests is still running.
+        #[cfg(unix)]
+        let other = folder(format!("{}-0a1b2c3d-l1", std::os::unix::process::parent_id()));
+        let unnamed = folder("notes".to_string());
+        let own = new_files_dir(root.path());
+        create_private_dir(&own).unwrap();
+
+        remove_left_behind(root.path());
+
+        assert!(!gone.exists() && !earlier_run.exists());
+        assert!(own.is_dir() && unnamed.is_dir());
+        #[cfg(unix)]
+        assert!(other.is_dir());
+        // Nothing was ever started from here.
+        remove_left_behind(&root.path().join("missing"));
     }
 
     #[test]

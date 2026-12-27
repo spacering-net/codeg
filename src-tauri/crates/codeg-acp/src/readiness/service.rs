@@ -25,6 +25,7 @@ use crate::commands::acp::emit_acp_agents_updated;
 use crate::commands::onboarding::ReadinessSource;
 use crate::db::service::agent_instance_service::{self, InstancePatch};
 use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
+use crate::db::service::app_metadata_service;
 use crate::db::service::onboarding_service::AgentFact;
 use crate::db::AppDatabase;
 use crate::driver::AuthReport;
@@ -42,11 +43,16 @@ use super::production::{
 };
 use super::seams::{
     AcpRuntime, AgentSettler, AuthProbes, CompatView, Detected, InstallFailure, LaunchResolver,
-    MissingRuntime, NativeRuntime, SharedFolders, SourceAuth, UpdateTerminal, UsedCopy,
+    MissingRuntime, NativeRuntime, SharedFolders, SourceAuth, UpdateTerminal, UpgradeFailure,
+    UsedCopy,
 };
 use super::settings::{self, BinarySettings};
 use super::update_run::{build_run, split_command, update_terminal_id, PtyUpdateTerminal};
 use super::ReadinessError;
+
+/// The `app_metadata` key that says that the CLIs the old adapters had brought
+/// along were looked after ([`ReadinessService::replace_old_adapters`]).
+const OLD_ADAPTERS_REPLACED_KEY: &str = "old_adapters_replaced";
 
 /// The event each changed snapshot is published on (payload: the snapshot).
 pub const READINESS_CHANGED_EVENT: &str = "agent-readiness-changed";
@@ -266,6 +272,22 @@ pub(crate) async fn switched(instance: &AgentInstanceId, on: bool) {
     }
 }
 
+/// [`ReadinessService::credentials_saved`] on the running service. Nothing
+/// before it started.
+pub(crate) fn credentials_saved(instances: &[AgentInstanceId]) {
+    if let Some(service) = running() {
+        service.credentials_saved(instances);
+    }
+}
+
+/// [`ReadinessService::works_again`] on the running service, for the turns
+/// that go through. Nothing before it started.
+pub(crate) fn works_again(instance: &AgentInstanceId) {
+    if let Some(service) = running() {
+        service.works_again(instance);
+    }
+}
+
 /// `kind` was installed by a command that runs outside the service (the
 /// settings page's own installer of an ACP agent): turn it on if it wasn't
 /// there before. Nothing before the service started.
@@ -457,9 +479,8 @@ impl ReadinessService {
 
     /// Detect again and probe sign-in again: `instance`, which may be one
     /// still being signed in to, or every one. The answer is the snapshots of
-    /// what was refreshed. An auth failure reported earlier is forgotten: the
-    /// user asked to look again. With every one looked at, a key that was
-    /// refused stays refused.
+    /// what was refreshed. An auth failure reported earlier is forgotten, a
+    /// refused key's too: the user asked to look again.
     pub async fn refresh(
         &self,
         instance: Option<&AgentInstanceId>,
@@ -478,9 +499,7 @@ impl ReadinessService {
             let mut state = self.lock();
             for id in &targets {
                 if let Some(entry) = state.entries.get_mut(id) {
-                    if asked || entry.credential.is_none() {
-                        entry.auth_failed = false;
-                    }
+                    entry.auth_failed = false;
                 }
             }
         }
@@ -525,9 +544,60 @@ impl ReadinessService {
         join_all(checked.iter().map(|id| self.evaluate(id, true))).await;
     }
 
+    /// The key or address of `instances` was saved. Whatever refused the one
+    /// before says nothing about this one, so they are free to be used when
+    /// this returns; what they show then comes from a new check.
+    pub(crate) fn credentials_saved(&self, instances: &[AgentInstanceId]) {
+        let mut checked = Vec::new();
+        {
+            let mut state = self.lock();
+            // A check asked for before this read the key before.
+            let now = state.checks;
+            for id in instances {
+                let Some(entry) = state.entries.get_mut(id) else {
+                    continue;
+                };
+                entry.auth_failed = false;
+                entry.auth_by = now;
+                let signed_out = |report: &AuthReport| report.state == AuthState::SignedOut;
+                if entry.auth.as_ref().is_some_and(signed_out) {
+                    entry.auth = None;
+                }
+                // One whose first check is under way needs another: that one's
+                // answer isn't taken any more.
+                if entry.detected.is_some() || entry.checking {
+                    checked.push(id.clone());
+                }
+            }
+        }
+        self.publish(instances);
+        let Some(service) = self.me.upgrade() else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                join_all(checked.iter().map(|id| service.evaluate(id, true))).await;
+            });
+        }
+    }
+
+    /// `instance` answered: an auth failure reported before is over.
+    pub(crate) fn works_again(&self, instance: &AgentInstanceId) {
+        {
+            let mut state = self.lock();
+            let entry = state.entries.get_mut(instance);
+            let Some(entry) = entry.filter(|entry| entry.auth_failed) else {
+                return;
+            };
+            entry.auth_failed = false;
+        }
+        self.publish(std::slice::from_ref(instance));
+    }
+
     /// A launch failed to authenticate: the instance reads signed out (and
-    /// needs a sign-in) until a probe finds it signed in, its key is another
-    /// one, or the user refreshes it. For the shell and the drivers.
+    /// needs a sign-in) until a probe finds it signed in, its key is saved
+    /// again or another one, it answers, or the user refreshes it. For the
+    /// shell and the drivers.
     pub fn report_auth_failure(&self, instance: &AgentInstanceId) {
         self.lock()
             .entries
@@ -959,10 +1029,11 @@ impl ReadinessService {
     // -----------------------------------------------------------------------
 
     /// Bring `kinds` to the version this build recommends, one after another
-    /// and after those asked for before, whatever comes of each. Answers as
-    /// soon as they wait: their snapshots say how far it is, and it goes on
-    /// without the page that asked. Those being installed already are left to
-    /// that, and the native CLIs to [`Self::upgrade_managed`].
+    /// and after those asked for before. One that fails stops none of the
+    /// others, unless its download did: theirs would fail the same way.
+    /// Answers as soon as they wait: their snapshots say how far it is, and it
+    /// goes on without the page that asked. Those being installed already are
+    /// left to that, and the native CLIs to [`Self::upgrade_managed`].
     pub async fn upgrade(&self, kinds: &[AgentType]) -> Result<(), ReadinessError> {
         // The instances that read `queued` are the listed ones.
         self.sync_instances().await?;
@@ -991,10 +1062,22 @@ impl ReadinessService {
         if idle && !queued.is_empty() {
             tokio::spawn(async move {
                 while let Some(kind) = service.next_upgrade() {
-                    let ended = service.deps.acp.upgrade(kind).await.into();
+                    let ended = match service.deps.acp.upgrade(kind).await {
+                        Ok(()) => Ended::Installed,
+                        Err(UpgradeFailure {
+                            log,
+                            not_downloaded,
+                        }) => {
+                            let left = if not_downloaded {
+                                service.leave_waiting()
+                            } else {
+                                Vec::new()
+                            };
+                            Ended::Failed(with_left(log, &left))
+                        }
+                    };
                     service.record_install(kind, ended);
-                    // After a failure too: npm takes the version before away
-                    // first.
+                    // After a failure too: the version before may be gone.
                     let ids = service.ids_of_kind(kind);
                     join_all(ids.iter().map(|id| service.evaluate(id, true))).await;
                 }
@@ -1023,6 +1106,28 @@ impl ReadinessService {
         };
         self.publish(&self.ids_of_kind(kind));
         Some(kind)
+    }
+
+    /// Take the agents that wait for their upgrade out of the queue, as they
+    /// were, and answer which.
+    fn leave_waiting(&self) -> Vec<AgentType> {
+        let left: Vec<AgentType> = {
+            let mut state = self.lock();
+            let waiting = state.upgrades.as_mut().map(std::mem::take).unwrap_or_default();
+            let mut left = Vec::new();
+            for kind in waiting {
+                // Unless it was removed since.
+                if state.installs.get(&kind) == Some(&InstallState::Queued) {
+                    state.installs.remove(&kind);
+                    left.push(kind);
+                }
+            }
+            left
+        };
+        for kind in &left {
+            self.publish(&self.ids_of_kind(*kind));
+        }
+        left
     }
 
     /// `kind` is being removed: an upgrade that waits would put it back.
@@ -1651,12 +1756,56 @@ impl ReadinessService {
                             %error, "re-reading the agents after onboarding's pass failed"),
                     }
                 }
+                // Now it is known which agents are on and what each has.
+                if let Some(service) = self.me.upgrade() {
+                    tokio::spawn(async move { service.replace_old_adapters().await });
+                }
             }
             Err(error) => {
                 tracing::warn!(target: "codeg_lib::readiness::service",
                     %error, "onboarding's agent pass failed; it runs again after the next pass");
             }
         }
+    }
+
+    /// Once per installation: an agent that is on and has no CLI, but the npm
+    /// package that earlier releases ran it through, is installed as by its
+    /// button. That package had brought the CLI along, so it stopped working
+    /// with the update.
+    pub(super) async fn replace_old_adapters(&self) {
+        let conn = &self.deps.db.conn;
+        let done = app_metadata_service::get_value(conn, OLD_ADAPTERS_REPLACED_KEY).await;
+        // Written down before it is done: what can't be installed isn't tried
+        // again at every start.
+        let marked = match done {
+            Ok(Some(_)) => return,
+            Ok(None) => {
+                app_metadata_service::upsert_value(conn, OLD_ADAPTERS_REPLACED_KEY, "1").await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = marked {
+            tracing::warn!(target: "codeg_lib::readiness::service",
+                %error, "the old adapters were not looked for");
+            return;
+        }
+        for cli in Cli::ALL {
+            let instance = AgentInstanceId::default_for(cli.agent_type());
+            if self.waits_for_install(&instance) && self.deps.natives.has_old_adapter(cli).await {
+                tracing::info!(target: "codeg_lib::readiness::service",
+                    %cli, "installing what the old adapter had brought along");
+                self.start_job(&instance, Job::Agent);
+            }
+        }
+    }
+
+    /// Whether `instance` is on and all it needs is its install.
+    fn waits_for_install(&self, instance: &AgentInstanceId) -> bool {
+        let state = self.lock();
+        let on = state.entries.get(instance).is_some_and(|entry| entry.enabled);
+        on && self
+            .snapshot_locked(&state, instance)
+            .is_some_and(|snapshot| snapshot.fix == Some(ReadinessFix::Install))
     }
 
     /// The built-in kinds' facts, once every default instance of one has
@@ -1743,6 +1892,19 @@ fn under_way(install: Option<&InstallState>) -> bool {
         install,
         Some(InstallState::Queued | InstallState::Installing { .. })
     )
+}
+
+/// The `log` of an upgrade that failed, which says first what was `left`
+/// because of it.
+fn with_left(log: String, left: &[AgentType]) -> String {
+    if left.is_empty() {
+        return log;
+    }
+    let names: Vec<&str> = left
+        .iter()
+        .map(|kind| registry::get_agent_meta(*kind).name)
+        .collect();
+    format!("Not upgraded either: {}\n{log}", names.join(", "))
 }
 
 /// An install that has just begun.

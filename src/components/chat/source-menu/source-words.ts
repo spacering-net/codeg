@@ -13,8 +13,12 @@ import {
   type SourceItem,
 } from "@/components/settings/agents/sources/source-view"
 import { useModelLabels } from "@/hooks/use-model-labels"
-import type { OutReason, PickReason, SwitchOption } from "@/lib/agent-contract"
-import { accountWindows, sourceStatusText } from "@/lib/source-label"
+import type { PickReason, SwitchOption } from "@/lib/agent-contract"
+import {
+  accountWindows,
+  sourceStatusText,
+  type OutCause,
+} from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
 import { shownPercent } from "@/lib/usage-limits/format"
 
@@ -28,7 +32,7 @@ export function needsModel(
 
 export interface SourceWords {
   /** Why it can't be used, with when it can again where that is known. */
-  out: (reason: OutReason, now: number, until?: string) => string
+  out: (reason: OutCause, now: number, until?: string) => string
   /** How it stands: what is wrong with it, else what is left of it, else how
    *  it charges. */
   standing: (item: SourceItem, now: number) => string
@@ -58,7 +62,11 @@ export function useSourceWords(kind: AgentType): SourceWords {
             now
           )
         case "signed_out":
-          return tStatus("signed_out")
+        case "key_refused":
+        case "no_key":
+        case "no_balance":
+        case "service_down":
+          return tStatus(reason)
         case "turned_off":
           return tStatus("off")
         case "removed":

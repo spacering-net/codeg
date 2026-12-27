@@ -573,10 +573,30 @@ pub(super) async fn apply_and_emit_session_config_options(
     let settled = map_session_config_options(&updated);
     let refusal = dialect.source_refusal(&*state.read().await, Ok(&settled));
     if let Some(message) = refusal {
+        // What the message can't say: whether the agent had no such model yet,
+        // or answered with another one than it was asked for.
+        tracing::warn!(target: "codeg_lib::acp::connection",
+            "[ACP][{agent_type}] asked for {:?}; opened with {:?}, settled on {:?}",
+            preferred_config_values.get(MODEL_OPTION_ID),
+            model_and_offers(&opened),
+            model_and_offers(&settled),
+        );
         return Err(source_not_in_effect(agent_type, &message));
     }
     emit_session_config_options_values(state, emitter, updated).await;
     Ok(())
+}
+
+/// The model a session reports, how many it offers and the first of them, for
+/// the log.
+fn model_and_offers(options: &[SessionConfigOptionInfo]) -> Option<(&str, usize, Vec<&str>)> {
+    options.iter().find_map(|option| match &option.kind {
+        SessionConfigKindInfo::Select(select) if option.id == MODEL_OPTION_ID => {
+            let first = select.options.iter().take(5).map(|o| o.value.as_str());
+            Some((select.current_value.as_str(), select.options.len(), first.collect()))
+        }
+        _ => None,
+    })
 }
 
 pub(super) async fn set_session_mode(

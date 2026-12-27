@@ -392,8 +392,10 @@ describe("a conversation", () => {
     list(row())
     const { result } = await composer({ ...OPEN, folderId: 1 })
     await waitFor(() => expect(result.current.hold).toBe("not_in_this_folder"))
-    // What it is limited to, the backend says for a conversation.
+    // What can be switched to, the backend says for a conversation.
     expect(result.current.menu.limits).toBeNull()
+    // What else may be put right for it, its folder does.
+    expect(result.current.limits).toEqual(["claude_code"])
   })
 
   it("waits after a refused first message until the rules pick one", async () => {

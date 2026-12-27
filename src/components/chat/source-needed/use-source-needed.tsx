@@ -239,6 +239,7 @@ export function useSourceNeeded({
               take((tell) => fixes.useAlways(id, tell), byTheRules),
             turnOn: (id) => take((tell) => fixes.turnOn(id, tell)),
             signIn: (id) => take((tell) => fixes.signIn(id, tell)),
+            changeKey: (id) => take((tell) => fixes.changeKey(id, tell)),
             useFound: (which) => take((tell) => fixes.addFound(which, tell)),
             add: (start) => take((tell) => fixes.add(tell, start)),
             folder,

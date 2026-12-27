@@ -12,6 +12,12 @@ import {
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
 import type { ReadinessSnapshot } from "@/lib/agent-contract"
+import type { AcpAgentInfo } from "@/lib/types"
+import { resetSourcesForTest } from "@/stores/sources-store"
+import {
+  claude,
+  source,
+} from "@/components/settings/agents/sources/test-fixtures"
 
 const api = vi.hoisted(() => ({
   listAgentReadiness: vi.fn(),
@@ -24,6 +30,8 @@ const api = vi.hoisted(() => ({
   listSources: vi.fn(),
   openWelcomePage: vi.fn(),
   reconnect: vi.fn(),
+  openUrl: vi.fn(),
+  agents: [] as Partial<AcpAgentInfo>[],
 }))
 
 vi.mock("@/lib/api/agent-readiness", () => ({
@@ -46,6 +54,15 @@ vi.mock("@/lib/platform", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/platform")>()),
   subscribe: vi.fn(() => Promise.resolve(() => {})),
   onTransportReconnect: () => null,
+  openUrl: api.openUrl,
+}))
+vi.mock("@/hooks/use-acp-agents", () => ({
+  useAcpAgents: () => ({ agents: api.agents, fresh: true }),
+}))
+vi.mock("@/components/settings/agents/sources", () => ({
+  AddSourceDialog: () => null,
+  ChangeKeyDialog: ({ id, open }: { id: string; open: boolean }) =>
+    open ? <div role="dialog" aria-label={`Key of ${id}`} /> : null,
 }))
 vi.mock("@/contexts/acp-connections-context", () => {
   const actions = { reconnect: api.reconnect }
@@ -120,6 +137,7 @@ function wrap(node: ReactNode) {
   )
 }
 
+const SET_UP = enMessages.Folder.chat.composerNotices.setUp
 const line = () => document.querySelector("[data-slot='composer-readiness']")
 
 const TOO_OLD: ReadinessSnapshot = {
@@ -142,6 +160,7 @@ beforeEach(() => {
   api.shouldOfferAgentGuide.mockResolvedValue(false)
   api.listSources.mockResolvedValue([])
   api.reconnect.mockResolvedValue(true)
+  api.agents = []
   api.subscribeAgentReadiness.mockImplementation(
     (cb: (snapshot: ReadinessSnapshot) => void) => {
       emit = cb
@@ -149,7 +168,10 @@ beforeEach(() => {
     }
   )
 })
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  resetSourcesForTest()
+})
 
 describe("a source that can't run", () => {
   it.each([
@@ -167,10 +189,87 @@ describe("a source that can't run", () => {
     expect(held.blocked).toBe(true)
     // The agent is there; what it runs on is not.
     expect(held.agentMissing).toBe(false)
-    await user.click(screen.getByRole("button", { name: "Sign in" }))
+    await user.click(await screen.findByRole("button", { name: "Sign in" }))
     expect(
       await screen.findByRole("dialog", { name: "Sign in to codex" })
     ).toBeInTheDocument()
+  })
+
+  it("offers no sign-in before it is known that there is one", async () => {
+    api.listSources.mockReturnValue(new Promise(() => {}))
+    api.listAgentReadiness.mockResolvedValue([needsSignIn("codex@glm")])
+    render(wrap(<Surface instance="codex@glm" />))
+    await waitFor(() => expect(line()).not.toBeNull())
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+    expect(screen.getByRole("button", { name: SET_UP })).toBeInTheDocument()
+    expect(held.signInForModels).toBeUndefined()
+  })
+
+  it("asks for another key where the key isn't accepted", async () => {
+    const user = userEvent.setup()
+    api.listAgentReadiness.mockResolvedValue([needsSignIn("claude_code@glm")])
+    api.listSources.mockResolvedValue([
+      claude([
+        source("claude_code@glm", {
+          source_type: "provider",
+          name: "GLM",
+          key_hint: "1f2a",
+        }),
+      ]),
+    ])
+    render(wrap(<Surface instance="claude_code@glm" agentType="claude_code" />))
+    await waitFor(() => expect(line()).toHaveTextContent("Key not accepted"))
+    expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull()
+    expect(held.signInForModels).toBeUndefined()
+    await user.click(screen.getByRole("button", { name: "Change the key" }))
+    expect(
+      screen.getByRole("dialog", { name: "Key of claude_code@glm" })
+    ).toBeInTheDocument()
+  })
+
+  it("has no sign-in for a key the agent's own files hold", async () => {
+    api.listAgentReadiness.mockResolvedValue([needsSignIn("claude_code")])
+    api.listSources.mockResolvedValue([
+      claude([source("claude_code", { source_type: "own", by_key: true })]),
+    ])
+    render(wrap(<Surface instance="claude_code" agentType="claude_code" />))
+    await waitFor(() => expect(line()).toHaveTextContent("Key not accepted"))
+    expect(screen.getAllByRole("button")).toEqual([
+      screen.getByRole("button", { name: SET_UP }),
+    ])
+  })
+
+  it("shows how to install one that Codeg can't install", async () => {
+    const user = userEvent.setup()
+    api.agents = [
+      {
+        agent_type: "kiro",
+        distribution_type: "system",
+        install_url: "https://kiro.example/install",
+      },
+    ]
+    api.listAgentReadiness.mockResolvedValue([notInstalled("kiro")])
+    render(wrap(<Surface instance="kiro" agentType="kiro" />))
+    await user.click(
+      await screen.findByRole("button", { name: "Install guide" })
+    )
+    expect(api.openUrl).toHaveBeenCalledWith("https://kiro.example/install")
+    expect(screen.queryByRole("button", { name: "Install" })).toBeNull()
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("installs one that runs through uv at once: there is no plan to show", async () => {
+    const user = userEvent.setup()
+    api.agents = [{ agent_type: "custom:goose", distribution_type: "uvx" }]
+    api.listAgentReadiness.mockResolvedValue([notInstalled("custom:goose")])
+    api.applyReadinessFix.mockResolvedValue(notInstalled("custom:goose"))
+    render(wrap(<Surface instance="custom:goose" agentType="custom:goose" />))
+    await user.click(await screen.findByRole("button", { name: "Install" }))
+    expect(api.applyReadinessFix).toHaveBeenCalledWith(
+      "custom:goose",
+      "install"
+    )
+    expect(screen.queryByRole("dialog")).toBeNull()
   })
 
   it("offers the install of one that isn't there", async () => {
@@ -204,7 +303,7 @@ describe("a source that can't run", () => {
     const user = userEvent.setup()
     api.listAgentReadiness.mockResolvedValue([needsSignIn("codex@work")])
     render(wrap(<Surface instance="codex@work" />))
-    await user.click(await screen.findByRole("button", { name: "Set up" }))
+    await user.click(await screen.findByRole("button", { name: SET_UP }))
     expect(api.openWelcomePage).toHaveBeenCalledWith({ agent: "codex@work" })
   })
 

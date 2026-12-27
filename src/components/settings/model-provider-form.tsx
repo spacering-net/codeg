@@ -1,6 +1,6 @@
 "use client"
 
-import { useId, useState, type ReactNode } from "react"
+import { useId, useState, type FormEvent, type ReactNode } from "react"
 import {
   Check,
   ExternalLink,
@@ -442,7 +442,8 @@ export function ModelProviderForm({
           // It is for the addresses shown here, whatever is stored by now.
           changes.endpoints = endpoints
         }
-        if (Object.keys(changes).length > 0) {
+        // Saved as it is too: a key that was refused gets another chance.
+        if (provider || Object.keys(changes).length > 0) {
           const answer = await updateModelProvider({ id: now.id, ...changes })
           now = answer.provider
           if (answer.updatedInTerminal.length > 0) {
@@ -468,6 +469,13 @@ export function ModelProviderForm({
     } finally {
       setSaving(false)
     }
+  }
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    // The form is drawn in a portal of the page's own, maybe inside a form.
+    event.stopPropagation()
+    if (isChosen && !saving && !agentModel.isMissing) void save()
   }
 
   const choice = (
@@ -507,15 +515,15 @@ export function ModelProviderForm({
   // Laid out as below, so that the choice is the same one before and after.
   if (!isChosen) {
     return (
-      <>
+      <form onSubmit={submit} className="contents" noValidate>
         <div className="space-y-4">{choice}</div>
         <DialogFooter>{cancel}</DialogFooter>
-      </>
+      </form>
     )
   }
 
   return (
-    <>
+    <form onSubmit={submit} className="contents" noValidate>
       <div className="space-y-4">
         {choice}
 
@@ -767,16 +775,12 @@ export function ModelProviderForm({
           {testing && <Loader2 className="size-3.5 animate-spin" />}
           {t("test")}
         </Button>
-        <Button
-          type="button"
-          onClick={() => void save()}
-          disabled={saving || agentModel.isMissing}
-        >
+        <Button type="submit" disabled={saving || agentModel.isMissing}>
           {saving && <Loader2 className="size-3.5 animate-spin" />}
           {saveLabel ?? t("save")}
         </Button>
       </DialogFooter>
-    </>
+    </form>
   )
 }
 

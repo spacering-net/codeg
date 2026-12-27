@@ -127,6 +127,7 @@ const DRAFT: UseSourceNeededOptions = {
     hold: null,
     refused: null,
     held: true,
+    limits: null,
     menu: {
       conversationId: null,
       value: null,
@@ -295,6 +296,53 @@ describe("a draft with nothing to run on", () => {
     ).toBeInTheDocument()
     await press("Sign in again")
     expect(h.fix).toMatchObject({ what: "signIn", id: "codex@work" })
+  })
+
+  it("asks for another key where there is no sign-in", async () => {
+    const glm = testSource("codex@glm", "GLM", {
+      source_type: "provider",
+      key_hint: "1f2a",
+    })
+    const key = testSource("codex@key", "Paid", { by_key: true })
+    await show(without({ type: "sign_in_needed" }), {
+      sources: testSources("codex", [glm]),
+    })
+    expect(screen.getByText("GLM doesn’t accept this key")).toBeInTheDocument()
+    await press("Change the key")
+    expect(h.fix).toMatchObject({ what: "changeKey", id: "codex@glm" })
+    await act(async () => h.fix?.tell.onFixed("codex@glm"))
+    expect(pick()).toBe("codex@glm")
+    cleanup()
+    await show(without({ type: "sign_in_needed" }), {
+      sources: testSources("codex", [glm, key]),
+    })
+    expect(screen.getByText(/ has no key that works$/)).toBeInTheDocument()
+    expect(buttons()).toEqual([
+      "Change the key of GLM",
+      "Change the key of Paid",
+    ])
+    cleanup()
+    await show(without({ type: "sign_in_needed" }), {
+      sources: testSources("codex", [CODEX.sources[0], glm]),
+    })
+    expect(buttons()).toEqual(["Sign in to Work", "Change the key of GLM"])
+  })
+
+  it("leads to the folder where none it may use can be let in", async () => {
+    const refused = without({ type: "sign_in_needed" })
+    await show(
+      { ...refused, composer: { ...refused.composer, limits: ["codex"] } },
+      {
+        sources: testSources("codex", [
+          testSource("codex", "", { source_type: "own", by_key: true }),
+          ...CODEX.sources,
+        ]),
+      }
+    )
+    expect(buttons()).toEqual([
+      "Choose what this folder uses",
+      "Add connection",
+    ])
   })
 
   it("says which is back first when all are used up", async () => {

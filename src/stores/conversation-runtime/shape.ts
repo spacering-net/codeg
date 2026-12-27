@@ -17,6 +17,15 @@ import type { ClientTranscript } from "@/stores/conversation-runtime/transcript"
 
 export type ConversationSyncState = "idle" | "awaiting_persist"
 
+/** Why a transcript could not be loaded. */
+export interface TranscriptFailure {
+  /** The backend has no such command: an older Codeg on a remote host. Asking
+   *  again can't help, updating that Codeg does. */
+  unsupported: boolean
+  /** The failure's own words. */
+  message: string
+}
+
 /**
  * Default tail window of a cold detail load (the conversation's summary and
  * stats; the message list reads the transcript). The server clamps it to
@@ -56,7 +65,7 @@ export interface ConversationRuntimeSession {
    */
   transcript: ClientTranscript | null
   transcriptLoading: boolean
-  transcriptError: string | null
+  transcriptError: TranscriptFailure | null
 
   // A page of older turns is being read (drives the loader row and the
   // single-flight guard).
@@ -170,7 +179,7 @@ export interface AgentEventBatchEntry {
 
 export interface RuntimeActions {
   /** Load the conversation's row (summary, title, stats) and, unless one is
-   *  already shown, its transcript. */
+   *  already shown or on its way, its transcript. */
   fetchDetail: (conversationId: number) => void
   /** Read the row and the transcript again. Resolves once both landed (or
    *  failed, or were superseded). */
@@ -183,6 +192,9 @@ export interface RuntimeActions {
   loadTranscript: (conversationId: number) => Promise<void>
   /** Show `transcript` (a snapshot the intake loaded). */
   setTranscript: (conversationId: number, transcript: ClientTranscript) => void
+  /** The snapshot of the connection the conversation follows could not be
+   *  loaded. Recorded only where nothing else is shown or on its way. */
+  liveTranscriptFailed: (conversationId: number, error: unknown) => void
   /**
    * Apply a batch of `connectionId`'s events. Ignored unless the shown
    * transcript follows that connection (the intake loads its snapshot

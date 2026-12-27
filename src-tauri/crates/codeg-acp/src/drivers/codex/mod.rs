@@ -30,9 +30,11 @@
 //! `close` returned.
 //!
 //! `close` refuses what is still pending natively (the broker withdraws it
-//! on Codeg's side), unsubscribes the root thread and waits for its
-//! `thread/closed` (bounded), releases the lease and closes the pool's idle
-//! servers. A child's `thread/closed` only means Codex unloaded it.
+//! on Codeg's side), stops what still runs as [`AgentDriver::cancel_all`] does
+//! (Codex works on in a thread nobody is subscribed to, and only an idle one is
+//! unloaded), unsubscribes the root thread and waits for its `thread/closed`,
+//! releases the lease and closes the pool's idle servers. Each wait is bounded.
+//! A child's `thread/closed` only means Codex unloaded it.
 //!
 //! **Stop.** `turn/interrupt` ends the turn but not the command it waits on:
 //! Codex 0.179.0 keeps a started process as a background terminal. So the
@@ -161,6 +163,9 @@ use crate::driver::{
 use crate::drivers::error_output;
 use crate::drivers::unknown::Unknowns;
 
+/// How long `close` waits for what it stopped to end, and how often it looks.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+const STOP_POLL: Duration = Duration::from_millis(100);
 /// How long `close` waits for `thread/unsubscribe`'s answer, then for the
 /// root's `thread/closed`. Both are bounded: close must return promptly.
 const UNSUBSCRIBE_WAIT: Duration = Duration::from_secs(2);
@@ -505,7 +510,7 @@ impl State {
         let Some(thread) = self.root.clone() else {
             return;
         };
-        // `close` ended what ran in the background already.
+        // `close` ends what runs in the background itself.
         if !self.closing {
             let left = self.items.leave_running(&thread, native);
             self.look_up |= !left.is_empty();
@@ -572,6 +577,14 @@ impl State {
             .iter()
             .filter_map(|(thread, child)| Some((thread.clone(), child.running.clone()?)))
             .collect()
+    }
+
+    /// Whether a turn runs or is about to, the root's or a sub-agent's.
+    fn works(&self) -> bool {
+        let unnamed = |dispatch: &Dispatching| dispatch.native.is_none();
+        !self.turns.open().is_empty()
+            || self.turns.dispatching.iter().any(unnamed)
+            || self.children.values().any(|child| child.running.is_some())
     }
 
     /// A `turn/completed` (or a listed terminal turn) of a sub-agent, which
@@ -2058,8 +2071,10 @@ impl Inner {
     /// interrupted once it is. Codex leaves the sub-agents of an interrupted
     /// turn working, so theirs are stopped as well, after the root's: one that
     /// starts in between finds it stopped. With `all`, also the commands left
-    /// running in the background, by those turns or earlier ones.
-    fn stop(self: &Arc<Self>, all: bool) {
+    /// running in the background, by those turns or earlier ones. The tasks
+    /// that do it end once Codex answered.
+    fn stop(self: &Arc<Self>, all: bool) -> Vec<JoinHandle<()>> {
+        let mut stopping = Vec::new();
         let (thread, natives) = {
             let mut state = self.state();
             let thread = state.thread.as_ref().map(|thread| thread.id.clone());
@@ -2068,29 +2083,59 @@ impl Inner {
         };
         for native in natives {
             if let Some(thread) = &thread {
-                self.spawn_interrupt(thread.clone(), native, all);
+                stopping.push(self.spawn_interrupt(thread.clone(), native, all));
             }
         }
         let children = self.state().running_children();
         for (child, native) in children {
-            self.spawn_interrupt(child, native, all);
+            stopping.push(self.spawn_interrupt(child, native, all));
         }
         if let (true, Some(thread)) = (all, thread) {
             // After the turns: one that ended just now left its commands here.
             let stopped = self.state().items.stop_background();
             let weak = Arc::downgrade(self);
-            tokio::spawn(async move {
+            stopping.push(tokio::spawn(async move {
                 if let Some(inner) = weak.upgrade() {
                     inner.terminate(&thread, stopped).await;
                 }
-            });
+            }));
         }
         self.transport.urge();
+        stopping
+    }
+
+    /// For `close`: stop everything the session still runs, and wait until it
+    /// ended, [`STOP_WAIT`] at most.
+    async fn stop_work(self: &Arc<Self>) {
+        {
+            let state = self.state();
+            if !state.works() && !state.items.has_background() {
+                return;
+            }
+        }
+        let over = async {
+            join_all(self.stop(true)).await;
+            // A turn's end is told right after its interrupt is answered. One
+            // that began by itself meanwhile is stopped like the others.
+            while self.state().works() {
+                tokio::time::sleep(STOP_POLL).await;
+                join_all(self.stop(true)).await;
+            }
+        };
+        tokio::select! {
+            _ = tokio::time::timeout(STOP_WAIT, over) => {}
+            _ = self.transport.closed() => {}
+        }
     }
 
     /// [`Self::interrupt`] on a task of its own; the turn counts as stopped
     /// at once, with `all` what it left running too ([`Items::stop_turn`]).
-    fn spawn_interrupt(self: &Arc<Self>, thread: String, native: String, all: bool) {
+    fn spawn_interrupt(
+        self: &Arc<Self>,
+        thread: String,
+        native: String,
+        all: bool,
+    ) -> JoinHandle<()> {
         let stopped = {
             let mut state = self.state();
             if let Some(turn) = state.turns.get_mut(&native) {
@@ -2103,7 +2148,7 @@ impl Inner {
             if let Some(inner) = weak.upgrade() {
                 inner.interrupt(thread, native, stopped).await;
             }
-        });
+        })
     }
 
     /// Stop `thread`'s turn `native` and `stopped`, its commands
@@ -3132,23 +3177,29 @@ impl AgentDriver for CodexDriver {
                 return Ok(());
             }
             state.closing = true;
-            let ended = state.items.end_background();
-            state.emit_all(ended);
             let pending: Vec<OpenRequest> = state.requests.drain().map(|(_, open)| open).collect();
             (pending, state.root.clone(), state.unused)
         };
-        inner.flush();
         // Codex is told no; the broker withdraws them on Codeg's side.
         for open in &pending {
             inner.refuse(&open.pending);
         }
-        // Whether the thread may still be open there: Codex lets nobody else
-        // write one that is.
-        let mut held = false;
         // One that is ended with the session is asked nothing more.
         let reserved = lock(&inner.lease)
             .as_ref()
             .is_some_and(ServerLease::is_reserved);
+        if !reserved && !inner.transport.is_closed() {
+            inner.stop_work().await;
+        }
+        {
+            let mut state = inner.state();
+            let ended = state.items.end_background();
+            state.emit_all(ended);
+        }
+        inner.flush();
+        // Whether the thread may still be open there: Codex lets nobody else
+        // write one that is.
+        let mut held = false;
         if let (Some(root), false) = (root, reserved || inner.transport.is_closed()) {
             let mut closed = inner.root_closed.subscribe();
             if unused {

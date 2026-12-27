@@ -351,7 +351,8 @@
       "downloadFailed": "下載更新包失敗，請稍後再試。",
       "installFailed": "安裝更新失敗，請關閉應用程式後重試。",
       "unknown": "更新失敗，請稍後再試。"
-    }
+    },
+    "rollbackDatabaseChanged": "此版本更新了資料庫，上一個版本無法開啟它，因此不能復原。"
   },
   "VersionControlSettings": {
     "loading": "載入中...",
@@ -1610,7 +1611,8 @@
         "update": "升級",
         "connect": "接入",
         "sign_in": "登入",
-        "retry": "重試"
+        "retry": "重試",
+        "change_key": "修改金鑰"
       },
       "state": {
         "removing": "正在解除安裝…",
@@ -1633,7 +1635,8 @@
       "settingsOf": "{name} 的設定",
       "installLog": "安裝記錄",
       "hint": "拖動排序，新會話裡也依這個順序。",
-      "recheckAll": "全部重新偵測"
+      "recheckAll": "全部重新偵測",
+      "upgradeAllHint": "會依序升級，正在執行的會話不受影響。"
     },
     "menu": {
       "settings": "開啟設定",
@@ -1662,9 +1665,9 @@
       "notANumberOrShare": "請填整數，或 1% 到 99% 的比例。"
     },
     "ownModels": {
-      "title": "「跟隨終端機」的模型",
-      "one": "「跟隨終端機」的模型",
-      "description": "以「跟隨終端機」執行時使用。其他接入方式各有各的模型。",
+      "title": "和終端機共用時的模型",
+      "one": "和終端機共用時的模型",
+      "description": "以和終端機共用的接入方式執行時使用。其他接入方式各有各的模型。",
       "none": "由 {name} 決定"
     },
     "configFile": "設定檔",
@@ -3565,7 +3568,7 @@
       },
       "composerNotices": {
         "agentStatus": "{agent}：{status}",
-        "setUp": "前往設定",
+        "setUp": "設定精靈",
         "trustAskAgain": "重新詢問",
         "signInForModels": "登入後即可查看模型",
         "lock": {
@@ -3633,7 +3636,7 @@
           "subSessions": "智能體委派出去的子會話會巢狀顯示在側邊欄的父會話底下，展開就能追蹤每一個子會話做了什麼。",
           "liveFeedback": "「+」選單裡的「即時回饋」能把一則便條塞進智能體正在跑的這一輪，不用打斷它。",
           "skillPacks": "駕馭工程 › 技能包 裡打包了程式專家、科研與辦公三類技能，可以按智能體分別開關。",
-          "modelProviders": "設定 → 智能體 裡可以為一個智慧體接上多個帳號和 API 金鑰，在輸入框裡直接切換。",
+          "modelProviders": "設定 → 智能體 裡可以為一個智慧體接上多個帳號和 API 金鑰，在輸入框下方的選單裡切換。",
           "workspaceBackground": "設定 → 外觀 裡可以換工作區背景圖、調面板不透明度，還能換應用程式字型。"
         },
         "quickActions": {
@@ -3809,7 +3812,8 @@
         "jumpToPreviousUserMessage": "跳轉到上一條使用者訊息",
         "showMore": "展開",
         "showLess": "收合",
-        "resizeWidth": "拖曳調整聊天區域寬度 · 雙擊恢復預設"
+        "resizeWidth": "拖曳調整聊天區域寬度 · 雙擊恢復預設",
+        "remoteTooOld": "遠端主機上的 Codeg 版本太舊，這裡無法顯示它的會話。請在那台主機上更新後，再重新載入。"
       },
       "liveTurnStats": {
         "elapsedHours": "{value} 小時",
@@ -3873,7 +3877,8 @@
             "assistant_not_found": "助手不存在",
             "assistants_unsupported": "需要重新啟動",
             "assistant_support_unknown": "未回應"
-          }
+          },
+          "paused": "等待額度，{time} 繼續"
         },
         "unknownAssistant": "助手 #{id}",
         "deletedAssistant": "（已刪除）"
@@ -15060,7 +15065,7 @@
       "headingReady": "{count, plural, other {# 個智能體已就緒}}",
       "description": "每個智能體都會列出使用前還需要完成的事項。",
       "descriptionNoneReady": "每個智能體都會列出使用前還需要完成的事項，有一個就緒後即可繼續。",
-      "setUpAll": "全部設定",
+      "setUpAll": "一鍵設定",
       "stop": "停止",
       "settingUp": "正在設定你的智能體…",
       "redetect": "重新偵測",
@@ -15174,7 +15179,9 @@
     "browser": {
       "title": "在瀏覽器中繼續",
       "body": "Codeg 已開啟你的瀏覽器。請在瀏覽器中完成登入，這個視窗會自動更新。",
-      "fallback": "瀏覽器沒有開啟？請使用此連結："
+      "fallback": "瀏覽器沒有開啟？請使用此連結：",
+      "bodyWeb": "登入頁面會在新分頁中開啟。在那裡完成登入後，這個視窗會自動更新。",
+      "open": "開啟登入頁面"
     },
     "deviceCode": {
       "title": "輸入此代碼",
@@ -15725,7 +15732,10 @@
       "needs_repair": "共用資料夾需要修復",
       "checking": "正在檢查…",
       "unknown": "無法確認登入狀態",
-      "no_address": "供應商沒有它能用的位址"
+      "no_address": "供應商沒有它能用的位址",
+      "key_refused": "金鑰無法使用",
+      "no_balance": "餘額不足",
+      "service_down": "暫時連不上"
     },
     "picker": {
       "label": "接入方式",
@@ -15766,7 +15776,8 @@
     "actions": {
       "repair": "修復",
       "signIn": "登入",
-      "recheck": "重新檢查"
+      "recheck": "重新檢查",
+      "changeKey": "修改金鑰"
     },
     "line": {
       "windowLeft": "{window} 剩 {percent}%",
@@ -15876,11 +15887,8 @@
       "add": "新增"
     },
     "login": {
-      "name": "名稱",
-      "namePlaceholder": "選填，不填就用帳號名稱",
       "inBrowser": "點「登入」後在瀏覽器裡完成；在手機或別的電腦上開啟時，會給一個連結和授權碼。",
       "inTerminal": "點「登入」後會在這裡開啟終端機，並執行好登入命令。",
-      "alsoTerminal": "終端機裡的 {agent} 也會一起登入。",
       "nothingLeft": "沒登入完就關掉，不會留下任何東西。",
       "advanced": "進階選項",
       "history": "會話歷史",
@@ -15930,7 +15938,8 @@
       "yes": "可以",
       "setToSwitch": "已設為：用完自動換，按順序",
       "questionFor": "另一個用不了時，可以自動用它嗎？它現在是下面智慧體的第二個接入方式：",
-      "questionForHint": "新會話和背景工作也一樣。以後可以在各智慧體的頁面裡改。"
+      "questionForHint": "新會話和背景工作也一樣。以後可以在各智慧體的頁面裡改。",
+      "questionPaid": "它按量付費，自動用它也會計費。"
     },
     "remove": {
       "title": "移除「{name}」？",
@@ -15947,7 +15956,7 @@
       "cancel": "取消",
       "confirm": "移除",
       "done": "已移除「{name}」",
-      "ownToo": "終端機裡用的是同一個，所以「跟隨終端機」也會一起從清單移除。",
+      "ownToo": "終端機裡用的也是它：移除後，終端機用的接入方式也不再列在這裡。",
       "retry": "重試"
     },
     "detail": {
@@ -15979,7 +15988,7 @@
       "fallbackModel": "沒有同一模型時用",
       "fallbackModelHint": "會話自動換到這一條時用。",
       "noFallback": "不換到這裡",
-      "ownModelsHint": "以「跟隨終端機」執行時，{agent} 使用哪些模型",
+      "ownModelsHint": "用這個接入方式時，{agent} 使用哪些模型",
       "otherWays": "其他方式",
       "otherWaysHint": "寫進 {agent} 的設定檔",
       "advanced": "進階",
@@ -16049,9 +16058,6 @@
     "manage": "管理接入方式…",
     "unread": "無法確認換過去會怎樣：{error}",
     "out": {
-      "no_balance": "餘額不足",
-      "key_refused": "金鑰無效",
-      "service_down": "暫時連不上",
       "not_in_this_folder": "此資料夾不使用",
       "other": "暫時不能用"
     },
@@ -16095,7 +16101,8 @@
       "removed": "這個會話用的「{name}」已移除",
       "turned_off": "這個會話用的「{name}」已關閉",
       "not_in_this_folder": "此資料夾不使用「{name}」",
-      "other": "{name} 現在無法使用"
+      "other": "{name} 現在無法使用",
+      "no_key": "{name} 沒有金鑰"
     },
     "detail": {
       "resets": "{time} 重設，還有 {left}",
@@ -16110,13 +16117,10 @@
     },
     "switch": {
       "plain": "換到 {name} 繼續",
-      "model": "換到 {name} 繼續（用 {model}）",
-      "all": "換到 {name} 繼續，共 {count} 個會話",
-      "allPaid": "換到 {name} 繼續，共 {count} 個會話（按量付費）"
+      "all": "換到 {name} 繼續，共 {count} 個會話"
     },
     "use": {
-      "plain": "用 {name} 繼續",
-      "model": "用 {name} 繼續（用 {model}）"
+      "plain": "用 {name} 繼續"
     },
     "wait": "等到 {time} 自動繼續",
     "retry": "重試",
@@ -16138,7 +16142,6 @@
     },
     "instead": {
       "plain": "改用 {name}",
-      "model": "改用 {name}（用 {model}）",
       "any": "改用其他接入方式"
     },
     "taken": {
@@ -16151,7 +16154,8 @@
     "saved": {
       "wait": "已儲存：以後用完都等重設後繼續",
       "switch": "已儲存：以後用完自動換",
-      "switchAuto": "已儲存：以後用完自動換，{name} 的自動使用也開啟了"
+      "switchAuto": "已儲存：以後用完自動換，{name} 的自動使用也開啟了",
+      "paid": "{name} 按量付費"
     },
     "others": {
       "switched": "另外 {count} 個會話也換到 {name}",
@@ -16169,6 +16173,12 @@
     "notice": {
       "named": "{what}，等你選擇怎麼繼續",
       "hidden": "有個會話停下來了，等你選擇怎麼繼續"
+    },
+    "note": {
+      "noted": "{action}（{note}）",
+      "model": "用 {model}",
+      "paid": "按量付費",
+      "modelPaid": "用 {model}，按量付費"
     }
   },
   "SourceNeeded": {
@@ -16195,6 +16205,8 @@
     "manage": "管理接入方式",
     "thenSent": "選好後，這則訊息會自動傳送",
     "sending": "接好了，連上後就傳送這則訊息",
-    "dontSend": "先不傳送"
+    "dontSend": "先不傳送",
+    "changeKeyOf": "修改 {name} 的金鑰",
+    "noKeyWorks": "{agent} 沒有可用的金鑰"
   }
 }

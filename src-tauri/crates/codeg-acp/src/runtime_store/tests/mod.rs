@@ -10,6 +10,7 @@ mod detect;
 mod fetch;
 mod install;
 mod parsing;
+mod remembered;
 mod store;
 
 use std::collections::{BTreeMap, HashMap};

@@ -71,8 +71,8 @@ use tokio::sync::{oneshot, watch};
 
 use self::control::{check_version, ControlChannel, InitializeRequest, InitializeResponse};
 use self::launch::{
-    codeg_mcp_allowed_tools, ClaudeLaunch, ClaudeSessionPlan, ConfigDirTranscripts, LaunchFiles,
-    SessionStart, StartArgs, CONFIG_DIR_VAR, ENTRYPOINT_VAR,
+    codeg_mcp_allowed_tools, new_files_dir, ClaudeLaunch, ClaudeSessionPlan, ConfigDirTranscripts,
+    LaunchFiles, SessionStart, StartArgs, CONFIG_DIR_VAR, ENTRYPOINT_VAR,
 };
 use self::limits::LimitContext;
 use self::options::Options;
@@ -123,6 +123,12 @@ pub fn declared() -> SessionCapabilities {
 /// under Codeg's data dir, next to the ACP transcripts.
 pub fn default_files_root() -> PathBuf {
     crate::paths::codeg_acp_transcripts_root().with_file_name("claude-launch")
+}
+
+/// Remove the launch files a crash or a kill left there. For the start of the
+/// app; what this process or another running one uses stays.
+pub fn sweep_launch_files() {
+    launch::remove_left_behind(&default_files_root());
 }
 
 /// The Claude driver factory, as registered.
@@ -777,7 +783,7 @@ impl ClaudeDriver {
             failure.native_code = Some(SessionTarget::NOT_FOUND.to_owned());
             return Err(DriverError::failed(failure));
         }
-        let files_dir = host.files_root.join(uuid::Uuid::new_v4().to_string());
+        let files_dir = new_files_dir(&host.files_root);
         let launch = ClaudeLaunch::session(
             &self.launch,
             &plan,
@@ -1260,10 +1266,7 @@ impl OptionProbe for ClaudeDriver {
         if matches!(*lock(&self.state), DriverState::Closed(_)) {
             return Err(DriverError::Closed);
         }
-        let neutral_dir = self
-            .host
-            .files_root
-            .join(format!("probe-{}", uuid::Uuid::new_v4()));
+        let neutral_dir = new_files_dir(&self.host.files_root);
         std::fs::create_dir_all(&neutral_dir).map_err(|error| {
             DriverError::failed(Failure::new(
                 FailureClass::Other,

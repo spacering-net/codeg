@@ -217,6 +217,7 @@ pub fn summary_of(
         key_hint: provider.and_then(|provider| key_hint(&provider.api_key)),
         by_key: false,
         no_address: false,
+        out: None,
         account_mode: row
             .account_mode
             .as_deref()

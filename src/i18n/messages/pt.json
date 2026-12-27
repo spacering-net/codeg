@@ -351,7 +351,8 @@
       "downloadFailed": "Falha ao baixar o pacote de atualização. Tente novamente mais tarde.",
       "installFailed": "Falha ao instalar a atualização. Feche o app e tente novamente.",
       "unknown": "Falha na atualização. Tente novamente mais tarde."
-    }
+    },
+    "rollbackDatabaseChanged": "Esta versão alterou o banco de dados e a anterior não consegue abri-lo, por isso não é possível reverter."
   },
   "VersionControlSettings": {
     "loading": "Carregando...",
@@ -1610,7 +1611,8 @@
         "update": "Atualizar",
         "connect": "Conectar",
         "sign_in": "Entrar",
-        "retry": "Tentar de novo"
+        "retry": "Tentar de novo",
+        "change_key": "Trocar a chave"
       },
       "state": {
         "removing": "Desinstalando…",
@@ -1633,7 +1635,8 @@
       "settingsOf": "Configurações de {name}",
       "installLog": "Registro da instalação",
       "hint": "Arraste para reordenar; as novas conversas seguem a mesma ordem.",
-      "recheckAll": "Detectar tudo de novo"
+      "recheckAll": "Detectar tudo de novo",
+      "upgradeAllHint": "Um após o outro. As conversas em andamento continuam."
     },
     "menu": {
       "settings": "Abrir configurações",
@@ -1662,9 +1665,9 @@
       "notANumberOrShare": "Digite um número inteiro ou uma parcela de 1% a 99%."
     },
     "ownModels": {
-      "title": "Modelos de “Igual ao terminal”",
-      "one": "Modelo de “Igual ao terminal”",
-      "description": "Usado quando ele roda com “Igual ao terminal”. As outras conexões têm os próprios modelos.",
+      "title": "Modelos da conexão compartilhada com o terminal",
+      "one": "Modelo da conexão compartilhada com o terminal",
+      "description": "Usado quando ele roda na conexão compartilhada com o terminal. As outras conexões têm os próprios modelos.",
       "none": "{name} decide"
     },
     "configFile": "Arquivo de configuração",
@@ -3633,7 +3636,7 @@
           "subSessions": "Quando um agente delega, a subsessão aparece aninhada abaixo dele na barra lateral — expanda a linha para acompanhar o que cada uma fez.",
           "liveFeedback": "Feedback ao vivo, no menu +, insere uma nota no turno que o agente já está executando, sem interrompê-lo.",
           "skillPacks": "Engenharia de harness › Pacotes de habilidades reúne especialistas de código, pesquisa científica e escritório; ative por agente.",
-          "modelProviders": "Em Configurações → Agentes você liga um agente a várias contas e chaves de API e alterna entre elas direto no campo de entrada.",
+          "modelProviders": "Em Configurações → Agentes você liga um agente a várias contas e chaves de API e alterna entre elas no menu abaixo do campo de entrada.",
           "workspaceBackground": "Configurações → Aparência define uma imagem de fundo do espaço de trabalho, a opacidade dos painéis e as fontes do app."
         },
         "quickActions": {
@@ -3809,7 +3812,8 @@
         "jumpToPreviousUserMessage": "Ir para a mensagem do usuário",
         "showMore": "Mostrar mais",
         "showLess": "Mostrar menos",
-        "resizeWidth": "Arraste para ajustar a largura do chat · clique duas vezes para redefinir"
+        "resizeWidth": "Arraste para ajustar a largura do chat · clique duas vezes para redefinir",
+        "remoteTooOld": "O Codeg do host remoto é antigo demais para mostrar as conversas dele aqui. Atualize-o lá e recarregue."
       },
       "liveTurnStats": {
         "elapsedHours": "{value} h",
@@ -3873,7 +3877,8 @@
             "assistant_not_found": "Assistente não encontrado",
             "assistants_unsupported": "requer reinício",
             "assistant_support_unknown": "sem resposta"
-          }
+          },
+          "paused": "limite de uso, continua: {time}"
         },
         "unknownAssistant": "Assistente #{id}",
         "deletedAssistant": "(excluída)"
@@ -15174,7 +15179,9 @@
     "browser": {
       "title": "Continue no navegador",
       "body": "O Codeg abriu seu navegador. Conclua o login lá; esta janela se atualiza sozinha.",
-      "fallback": "O navegador não abriu? Use este link:"
+      "fallback": "O navegador não abriu? Use este link:",
+      "bodyWeb": "A página de login abre em uma nova aba. Quando você terminar lá, esta janela se atualiza sozinha.",
+      "open": "Abrir a página de login"
     },
     "deviceCode": {
       "title": "Digite este código",
@@ -15725,7 +15732,10 @@
       "needs_repair": "A pasta compartilhada precisa de reparo",
       "checking": "Verificando…",
       "unknown": "Não foi possível confirmar o login",
-      "no_address": "O provedor não tem nenhum endereço que este agente possa usar"
+      "no_address": "O provedor não tem nenhum endereço que este agente possa usar",
+      "key_refused": "Chave não aceita",
+      "no_balance": "Sem saldo",
+      "service_down": "Fora do ar no momento"
     },
     "picker": {
       "label": "Conexão",
@@ -15766,7 +15776,8 @@
     "actions": {
       "repair": "Reparar",
       "signIn": "Entrar",
-      "recheck": "Verificar de novo"
+      "recheck": "Verificar de novo",
+      "changeKey": "Trocar a chave"
     },
     "line": {
       "windowLeft": "{window}: {percent}% restantes",
@@ -15876,11 +15887,8 @@
       "add": "Adicionar"
     },
     "login": {
-      "name": "Nome",
-      "namePlaceholder": "Opcional; sem ele, vale o da conta",
       "inBrowser": "Você termina de entrar no navegador. No celular ou em outro computador, recebe um link e um código.",
       "inTerminal": "Um terminal abre aqui com o login já em andamento.",
-      "alsoTerminal": "O {agent} no terminal também entra na conta.",
       "nothingLeft": "Se fechar antes de terminar, nada fica para trás.",
       "advanced": "Opções avançadas",
       "history": "Histórico de conversas",
@@ -15930,7 +15938,8 @@
       "yes": "Sim",
       "setToSwitch": "Definido: muda sozinha, em ordem, quando uma não puder ser usada",
       "questionFor": "Pode ser usada automaticamente quando a outra não estiver disponível? Agora é a segunda conexão de:",
-      "questionForHint": "Vale também para novas conversas e trabalho em segundo plano. Você pode mudar depois na página de cada agente."
+      "questionForHint": "Vale também para novas conversas e trabalho em segundo plano. Você pode mudar depois na página de cada agente.",
+      "questionPaid": "É paga por uso: o que rodar nela é cobrado."
     },
     "remove": {
       "title": "Remover “{name}”?",
@@ -15947,7 +15956,7 @@
       "cancel": "Cancelar",
       "confirm": "Remover",
       "done": "“{name}” foi removida",
-      "ownToo": "O terminal usa a mesma, então “Igual ao terminal” sai da lista junto com ela.",
+      "ownToo": "O terminal usa a mesma: a conexão do terminal também deixa de aparecer aqui.",
       "retry": "Tentar novamente"
     },
     "detail": {
@@ -15979,7 +15988,7 @@
       "fallbackModel": "Sem o mesmo modelo, continuar com",
       "fallbackModelHint": "Para uma conversa que muda sozinha para esta conexão.",
       "noFallback": "Não mudar para esta",
-      "ownModelsHint": "Quais modelos o {agent} usa com “Igual ao terminal”",
+      "ownModelsHint": "Quais modelos o {agent} usa nesta conexão",
       "otherWays": "Outras formas",
       "otherWaysHint": "Gravado nos arquivos de configuração do {agent}",
       "advanced": "Avançado",
@@ -16049,9 +16058,6 @@
     "manage": "Gerenciar conexões…",
     "unread": "Não foi possível verificar como continuaria: {error}",
     "out": {
-      "no_balance": "Sem saldo",
-      "key_refused": "Chave não aceita",
-      "service_down": "Fora do ar no momento",
       "not_in_this_folder": "Não usada nesta pasta",
       "other": "Indisponível no momento"
     },
@@ -16095,7 +16101,8 @@
       "removed": "“{name}”, que esta conversa usava, foi removida",
       "turned_off": "“{name}”, que esta conversa usa, está desativada",
       "not_in_this_folder": "Esta pasta não usa “{name}”",
-      "other": "Não dá para usar {name} agora"
+      "other": "Não dá para usar {name} agora",
+      "no_key": "{name} não tem chave"
     },
     "detail": {
       "resets": "Reinicia às {time}, faltam {left}",
@@ -16110,13 +16117,10 @@
     },
     "switch": {
       "plain": "Trocar para {name} e continuar",
-      "model": "Trocar para {name} e continuar (com {model})",
-      "all": "Trocar {count} conversas para {name} e continuar",
-      "allPaid": "Trocar {count} conversas para {name} e continuar (pago por uso)"
+      "all": "Trocar {count} conversas para {name} e continuar"
     },
     "use": {
-      "plain": "Continuar com {name}",
-      "model": "Continuar com {name} (com {model})"
+      "plain": "Continuar com {name}"
     },
     "wait": "Esperar até {time} e continuar sozinha",
     "retry": "Tentar de novo",
@@ -16138,7 +16142,6 @@
     },
     "instead": {
       "plain": "Usar {name}",
-      "model": "Usar {name} (com {model})",
       "any": "Usar outra conexão"
     },
     "taken": {
@@ -16151,7 +16154,8 @@
     "saved": {
       "wait": "Salvo: daqui em diante espera o reinício e continua",
       "switch": "Salvo: daqui em diante troca sozinho quando uma se esgota",
-      "switchAuto": "Salvo: daqui em diante troca sozinho quando uma se esgota. {name} agora também é usada automaticamente."
+      "switchAuto": "Salvo: daqui em diante troca sozinho quando uma se esgota. {name} agora também é usada automaticamente.",
+      "paid": "{name} é paga por uso"
     },
     "others": {
       "switched": "{count, plural, one {Mais # conversa também foi para {name}} other {Mais # conversas também foram para {name}}}",
@@ -16169,6 +16173,12 @@
     "notice": {
       "named": "{what}. Escolha como continuar",
       "hidden": "Uma conversa parou. Escolha como continuar"
+    },
+    "note": {
+      "noted": "{action} ({note})",
+      "model": "com {model}",
+      "paid": "pago por uso",
+      "modelPaid": "com {model}, pago por uso"
     }
   },
   "SourceNeeded": {
@@ -16195,6 +16205,8 @@
     "manage": "Gerenciar conexões",
     "thenSent": "Sua mensagem será enviada sozinha assim que isso for resolvido",
     "sending": "Pronto. Sua mensagem é enviada assim que o agente estiver disponível",
-    "dontSend": "Não enviar"
+    "dontSend": "Não enviar",
+    "changeKeyOf": "Trocar a chave de {name}",
+    "noKeyWorks": "{agent} não tem nenhuma chave que funcione"
   }
 }

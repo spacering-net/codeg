@@ -77,6 +77,7 @@ function harness(conversations: number[] = [7]) {
   const onRequestOpened = vi.fn()
   const onRequestsChanged = vi.fn()
   const onProgress = vi.fn()
+  const onSnapshotFailed = vi.fn()
   const shown = { conversations }
   const deps: AgentEventIntakeDeps = {
     conversationsOf: () => shown.conversations,
@@ -102,6 +103,7 @@ function harness(conversations: number[] = [7]) {
     onRequestOpened,
     onRequestsChanged,
     onProgress,
+    onSnapshotFailed,
     setTimer: (callback, ms) => {
       const timer = { callback, ms, live: true }
       timers.push(timer)
@@ -132,6 +134,7 @@ function harness(conversations: number[] = [7]) {
     onRequestOpened,
     onRequestsChanged,
     onProgress,
+    onSnapshotFailed,
     shown,
     fireTimers,
     textOf,
@@ -358,6 +361,25 @@ describe("AgentEventIntake: snapshot first", () => {
       "a",
       "b",
     ])
+  })
+
+  it("tells every conversation it shows in that its snapshot failed", async () => {
+    const h = harness([7, 8])
+    const error = new Error("no such command")
+    void h.intake.bind(CONN)
+    h.fetches[0].reject(error)
+    await settle()
+    expect(h.onSnapshotFailed.mock.calls).toEqual([
+      [7, error],
+      [8, error],
+    ])
+
+    // Not of a connection that is gone by then.
+    void h.intake.bind(CONN)
+    h.intake.release(CONN)
+    h.fetches[1].reject(error)
+    await settle()
+    expect(h.onSnapshotFailed).toHaveBeenCalledTimes(2)
   })
 
   it("shows the transcript in every conversation following the connection", async () => {

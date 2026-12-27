@@ -24,7 +24,12 @@ import type {
 import { openSettingsWindow } from "@/lib/api"
 import { getSwitchOptions } from "@/lib/api/conversation-source"
 import { toErrorMessage } from "@/lib/app-error"
-import { findSource, sourceStatus, type SourceStatus } from "@/lib/source-label"
+import {
+  findSource,
+  shutOutBy,
+  sourceStatus,
+  type SourceStatus,
+} from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
 import { useNow } from "@/lib/usage-limits/use-now"
 import { cn } from "@/lib/utils"
@@ -89,8 +94,15 @@ function useDotStatus(
   const known = source ? sourceStatus(source, null, usage, now) : null
   if (known?.type === "no_address") return known
   if (value === null || gone !== null) return { type: "off" }
-  if (blocked) return { type: "signed_out" }
-  return known?.type === "used_up" ? known : { type: "ready" }
+  if (blocked) return { type: source ? shutOutBy(source) : "signed_out" }
+  switch (known?.type) {
+    case "used_up":
+    case "no_balance":
+    case "service_down":
+      return known
+    default:
+      return { type: "ready" }
+  }
 }
 
 function Chip({

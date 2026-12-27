@@ -23,15 +23,16 @@ import type {
   AgentInstanceId,
   KindSources,
   ReadinessFix,
-  ReadinessSnapshot,
 } from "@/lib/agent-contract"
 import { acpDeleteCustomAgent } from "@/lib/api"
 import { openUrl } from "@/lib/platform"
-import { sourceLabelOf } from "@/lib/source-label"
+import { hasSignIn, keyIsOurs, sourceLabelOf } from "@/lib/source-label"
 import { customAgentId, type AcpAgentInfo, type AgentType } from "@/lib/types"
+import { refreshSources } from "@/stores/sources-store"
 
 import type { UpgradeAll } from "../agent-settings-parts"
-import { hasSignIn } from "../sources/source-view"
+import { ChangeKeyDialog } from "../sources/change-key-dialog"
+import { firstShutOut } from "../sources/source-view"
 import {
   AgentScope,
   ConnectDialog,
@@ -134,10 +135,9 @@ export function useAgentActions({
   const connecting = useDialogTarget<AgentType>()
   const diagnosing = useDialogTarget<AgentType>()
   const signingIn = useDialogTarget<AgentInstanceId>()
+  const changingKey = useDialogTarget<AgentInstanceId>()
   const plugins = useDialogTarget<true>()
 
-  const snapshotOf = (id: AgentInstanceId): ReadinessSnapshot | null =>
-    readiness.snapshots.find(({ instance }) => instance === id) ?? null
   // Only of an agent that was looked at: the others are once they are shown.
   const checkAgain = (agentType: AgentType) => {
     if (checks.results[agentType]) void checks.run(agentType, true)
@@ -238,18 +238,13 @@ export function useAgentActions({
     }
   }
 
-  const signIn = ({ agent }: AgentRow) => {
-    const { agent_type: agentType } = agent
-    const sources = kinds?.find(({ kind }) => kind === agentType)?.sources
+  /** Lets the agent back in to one of its connections. */
+  const letIn = (agentType: AgentType) => {
+    const sources = kinds?.find(({ kind }) => kind === agentType)
     if (!sources) return signingIn.show(agentType)
-    const signedOut = sources.find(
-      (source) =>
-        source.enabled &&
-        hasSignIn(source) &&
-        snapshotOf(source.id)?.auth === "signed_out"
-    )
-    if (signedOut) signingIn.show(signedOut.id)
-    // What is missing isn't a sign-in: its connections say what is.
+    const source = firstShutOut(sources)
+    if (source && hasSignIn(source)) signingIn.show(source.id)
+    else if (source && keyIsOurs(source)) changingKey.show(source.id)
     else open(agentType, "sources")
   }
 
@@ -312,7 +307,8 @@ export function useAgentActions({
       case "connect":
         return connecting.show(agentType)
       case "sign_in":
-        return signIn(row)
+      case "change_key":
+        return letIn(agentType)
       case "retry":
         if (program?.type === "broken" && program.why === "install_failed") {
           return getProgram(row)
@@ -523,6 +519,20 @@ export function useAgentActions({
           onOpenChange={signingIn.onOpenChange}
           onSucceeded={() => {
             if (signingIn.value) void readiness.refresh(signingIn.value)
+          }}
+        />
+      ) : null}
+      {changingKey.value ? (
+        <ChangeKeyDialog
+          id={changingKey.value}
+          open={changingKey.open}
+          onOpenChange={changingKey.onOpenChange}
+          onSaved={() => {
+            const id = changingKey.value
+            if (!id) return
+            void readiness
+              .refresh(id)
+              .then(() => refreshSources(instanceKind(id)))
           }}
         />
       ) : null}

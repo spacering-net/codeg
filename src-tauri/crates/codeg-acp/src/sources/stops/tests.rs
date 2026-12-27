@@ -19,7 +19,7 @@ use super::testing::{
     calm, down, id, in_hours, limit, switch, until, FakeLive, Play, Stage, KIND, MODEL, ONE, THREE,
     TWO,
 };
-use super::{CONTINUATION_MESSAGE, RESET_MESSAGE};
+use super::{MenuPick, CONTINUATION_MESSAGE, RESET_MESSAGE};
 use crate::db::service::agent_instance_service::{self, InstancePatch, NewInstance};
 use crate::db::service::agent_setting_service::ProviderBindingColumns;
 use crate::db::service::model_provider_service;
@@ -447,6 +447,29 @@ async fn an_empty_balance_is_kept_and_has_no_reset() {
     assert_eq!(why_out(&stage, ONE).await, None);
 }
 
+/// A list on screen shows what is passed over; a turn like any other is no news.
+#[tokio::test]
+async fn open_lists_hear_when_a_source_goes_out_and_comes_back() {
+    let mut stage = Stage::new(&[ONE, TWO]).await;
+    let live = stage.open(ONE).await;
+    stage.lists_told();
+    live.plays([Play::Fails(down())]);
+    live.say("fix it");
+    let stop = stage.asks(&live).await;
+    assert_eq!(stage.lists_told(), 1);
+    assert!(stage.answer(&stop, StopAction::Retry).await.done);
+    assert_eq!(live.end().await, went_well(2));
+    stage.is_over(&live).await;
+    calm().await;
+    assert_eq!(stage.lists_told(), 1);
+
+    let live = stage.open(ONE).await;
+    live.say("and this");
+    live.end().await;
+    calm().await;
+    assert_eq!(stage.lists_told(), 0);
+}
+
 /// The conversation says where it is only once the first message there got
 /// through: what fails before that is still that source's.
 #[tokio::test]
@@ -657,6 +680,128 @@ async fn an_answer_can_be_what_happens_from_now_on() {
     assert!(stage.answer_all(&stop, StopAction::Wait, true, Vec::new()).await[0].done);
     stage.waits(&live).await;
     assert_eq!(when_out().await, WhenOut::WaitForReset);
+}
+
+/// What didn't work is no rule for the next time, and what still waits may be
+/// thought over.
+#[tokio::test]
+async fn only_an_answer_that_was_carried_out_is_remembered() {
+    let stage = Stage::new(&[ONE, TWO]).await;
+    let when_out = || async {
+        let policy = agent_instance_service::policy_of(&stage.db.conn, KIND).await;
+        policy.unwrap().when_out
+    };
+    let before = when_out().await;
+    let live = stage.open(ONE).await;
+    live.plays([Play::Fails(limit(None))]);
+    live.say("fix it");
+    let stop = stage.asks(&live).await;
+    stage.script().refusals.extend([refused(false)]);
+    assert!(!stage.answer_all(&stop, switch(TWO), true, Vec::new()).await[0].done);
+    assert_eq!(when_out().await, before);
+
+    let dev = vec!["dev server".to_owned()];
+    stage.script().tasks.insert(live.conversation_id, dev);
+    assert!(stage.answer_all(&stop, switch(TWO), true, Vec::new()).await[0].done);
+    stage.waits_for_tasks(&live).await;
+    assert_eq!(when_out().await, before);
+    stage.script().tasks.clear();
+    assert_eq!(live.end().await, went_well(2));
+    stage.is_over(&live).await;
+    assert_eq!(when_out().await, WhenOut::SwitchInOrder);
+}
+
+// ── The menu ────────────────────────────────────────────────────────────
+
+/// The user picks `slug` in the conversation's menu.
+async fn picks(stage: &Stage, live: &FakeLive, slug: &str) -> MenuPick {
+    let to = id(slug);
+    let picked = stage.stops.picked(live.conversation_id, &to, None, false);
+    picked.await.expect("picked")
+}
+
+#[tokio::test]
+async fn a_pick_in_the_menu_answers_the_card() {
+    let stage = Stage::new(&[ONE, TWO]).await;
+    let live = stage.open(ONE).await;
+    assert_eq!(picks(&stage, &live, TWO).await, MenuPick::NoStop);
+    live.plays([Play::Fails(limit(None))]);
+    live.say("fix it");
+    stage.asks(&live).await;
+    // The one it is on: that changes nothing.
+    assert_eq!(picks(&stage, &live, ONE).await, MenuPick::NoStop);
+    stage.asks(&live).await;
+    assert!(live.completed().is_empty());
+
+    assert_eq!(picks(&stage, &live, TWO).await, MenuPick::GoesOn);
+    assert_eq!(live.end().await, went_well(2));
+    assert_eq!(stage.on(&live).await, id(TWO));
+    assert_eq!(stage.script().switches[0].reason, PickReason::ByHand);
+    stage.is_over(&live).await;
+}
+
+#[tokio::test]
+async fn a_pick_that_does_not_work_leaves_the_stop_as_it_was() {
+    let stage = Stage::new(&[ONE, TWO]).await;
+    let reset = in_hours(2);
+    let (asks, waits) = (stage.open(ONE).await, stage.open(ONE).await);
+    for live in [&asks, &waits] {
+        live.plays([Play::Fails(limit(Some(reset)))]);
+        live.say("fix it");
+        stage.asks(live).await;
+    }
+    let stop = stage.asks(&waits).await;
+    assert!(stage.answer(&stop, StopAction::Wait).await.done);
+    for live in [&asks, &waits] {
+        stage.script().refusals.extend([refused(false)]);
+        let failed = MenuPick::Failed("it didn't start".to_owned());
+        assert_eq!(picks(&stage, live, TWO).await, failed);
+        assert!(live.completed().is_empty(), "its turn is held still");
+    }
+    stage.asks(&asks).await;
+    assert_eq!(stage.waits(&waits).await.until, Some(reset));
+    stage.later(Duration::hours(3));
+    stage.stops.resume_due().await;
+    assert_eq!(waits.end().await, went_well(2));
+    assert_eq!(stage.on(&waits).await, id(ONE));
+}
+
+/// The time has come, and the moment it is given before it goes on hasn't
+/// passed: the wait ends as it would have.
+#[tokio::test]
+async fn a_failed_pick_as_the_time_comes_does_not_end_the_wait() {
+    let stage = Stage::new(&[ONE, TWO]).await;
+    let reset = in_hours(2);
+    let live = stage.open(ONE).await;
+    live.plays([Play::Fails(limit(Some(reset)))]);
+    live.say("fix it");
+    let stop = stage.asks(&live).await;
+    assert!(stage.answer(&stop, StopAction::Wait).await.done);
+    stage.waits(&live).await;
+    stage.later(Duration::hours(2));
+    stage.script().refusals.extend([refused(false)]);
+    let failed = MenuPick::Failed("it didn't start".to_owned());
+    assert_eq!(picks(&stage, &live, TWO).await, failed);
+    assert_eq!(stage.waits(&live).await.until, Some(reset));
+
+    stage.later(Duration::minutes(1));
+    stage.stops.resume_due().await;
+    assert_eq!(live.end().await, went_well(2));
+    assert_eq!(stage.on(&live).await, id(ONE));
+}
+
+/// It is for the next message then, as while any turn runs.
+#[tokio::test]
+async fn a_pick_does_not_get_in_the_way_of_what_is_under_way() {
+    let stage = Stage::new(&[ONE, TWO, THREE]).await;
+    stage.when_out(WhenOut::SwitchInOrder).await;
+    stage.script().hangs = true;
+    let live = stage.open(ONE).await;
+    live.plays([Play::Fails(limit(None))]);
+    live.say("fix it");
+    until("it switches", || !stage.script().switches.is_empty()).await;
+    assert_eq!(picks(&stage, &live, THREE).await, MenuPick::NoStop);
+    assert_eq!(stage.script().switches.len(), 1);
 }
 
 /// How often `conversation` began to ask since the last look.

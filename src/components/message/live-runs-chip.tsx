@@ -426,8 +426,14 @@ function BoundDelegationRunRow({
     }),
     [binding.parentToolUseId, binding.taskId]
   )
-  const { identity, task, status, errorCode, childConversationId } =
-    useDelegationCardModel(source)
+  const {
+    identity,
+    task,
+    status,
+    errorCode,
+    pausedUntil,
+    childConversationId,
+  } = useDelegationCardModel(source)
   const body = (
     <>
       <DelegationIdentityAvatar identity={identity} size="overlay" />
@@ -441,7 +447,11 @@ function BoundDelegationRunRow({
         </span>
       ) : null}
       <span className="ms-auto shrink-0">
-        <StatusBadge status={status} errorCode={errorCode} />
+        <StatusBadge
+          status={status}
+          errorCode={errorCode}
+          pausedUntil={pausedUntil}
+        />
       </span>
     </>
   )

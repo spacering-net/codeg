@@ -140,7 +140,8 @@
 //! # Seams the caller fills
 //!
 //! - [`Fetch`]: every network read ([`HttpFetch`] in production, fixture
-//!   bytes in tests).
+//!   bytes in tests). [`Remembered`] asks for a document once for everybody
+//!   who looks for a newer version.
 //! - [`CompatPolicy`]: "is this version broken / supported" and the tested
 //!   version. The signed compatibility manifest (B10) implements it;
 //!   [`CatalogCompat`] is the catalog-only stand-in.
@@ -172,6 +173,7 @@ mod error;
 mod fetch;
 mod install;
 mod platform;
+mod remembered;
 mod reminder;
 mod shim;
 mod store;
@@ -190,11 +192,12 @@ pub use error::StoreError;
 pub(crate) use fetch::client as download_client;
 pub use fetch::{Downloaded, Fetch, FetchError, HttpFetch, Transfer};
 pub use install::{
-    claude_adapter_binaries, AdapterBinary, ClaudeChannel, HeldBackReason, InstallContext,
-    InstallPhase, InstallPlan, InstallPlanRoute, InstallPrerequisite, Installed,
+    claude_adapter_binaries, has_old_adapter, AdapterBinary, ClaudeChannel, HeldBackReason,
+    InstallContext, InstallPhase, InstallPlan, InstallPlanRoute, InstallPrerequisite, Installed,
     SignatureVerifier, UpgradeDecision,
 };
 pub use platform::{Arch, Os, Platform};
+pub use remembered::Remembered;
 pub use reminder::{install_method, update_command, InstallMethod};
 pub use store::{
     ActivePointer, FailedStart, GcReport, Receipt, RollBack, RuntimeStore, SignatureState,

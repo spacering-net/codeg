@@ -374,10 +374,11 @@ async fn again(
     }
 }
 
-/// Whether `on` led somewhere else when the conversation's connection started.
+/// Whether the conversation's connection started on something else than `on` is
+/// now.
 async fn started_elsewhere(moves: &AccountMoves, id: i32, on: &AgentInstanceId) -> bool {
     match moves.hosting(id).await {
-        Some((_, host)) => moves.opened_elsewhere(&host, on).await,
+        Some((_, host)) => moves.is_outdated(&host, on).await,
         None => false,
     }
 }
@@ -446,7 +447,7 @@ impl Ahead {
         }
         if self.host.is_moving() {
             // A new session waits there for this message.
-            if !moves.opened_elsewhere(&self.host, &on).await {
+            if !moves.is_outdated(&self.host, &on).await {
                 return Ok(());
             }
             return match next {
@@ -472,7 +473,7 @@ impl Ahead {
                 return Ok(());
             }
         }
-        if moves.leads_elsewhere(id, &on).await {
+        if moves.opens_again(id, &self.host, &on).await {
             return again(moves, id, &on, None).await;
         }
         let fixed = reason == Some(PickReason::Fixed);
@@ -632,8 +633,8 @@ impl Ahead {
     /// now.
     async fn start_again(&self, on: AgentInstanceId) -> Result<(), SourceError> {
         let moves = &self.moves;
-        let elsewhere = moves.opened_elsewhere(&self.host, &on).await;
-        if elsewhere && wait_until_open(&self.host).await {
+        let outdated = moves.is_outdated(&self.host, &on).await;
+        if outdated && wait_until_open(&self.host).await {
             let opened = moves.start_on(&self.live, &self.host, &on, None).await;
             opened.map_err(|error| not_switched(on, error.into()))?;
         }

@@ -17,12 +17,12 @@ import {
 import { setSourcePolicy, updateSource } from "@/lib/api/sources"
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
-import { findSource, sourceLabel } from "@/lib/source-label"
+import { findSource, hasSignIn, sourceLabel } from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
 import { refreshSources, useSourcesStore } from "@/stores/sources-store"
 
 import { mainModelOf } from "./source-models"
-import { asksAboutUse, hasSignIn } from "./source-view"
+import { asksAboutUse, billingOf } from "./source-view"
 
 /** A source just added, with the list it is in. */
 export interface AddedSource {
@@ -120,6 +120,13 @@ export function AutoUseQuestion({
   const model = modelOf(first)
   // What costs money is only used unasked by those who say so.
   const yesFirst = asked.every(({ source }) => hasSignIn(source))
+  const isPaid = asked.some(({ source }) => billingOf(source) === "metered")
+  const hint = (text: string) => (
+    <p className="text-xs leading-5 text-muted-foreground">
+      {isPaid ? <span className="block">{t("questionPaid")}</span> : null}
+      {text}
+    </p>
+  )
   return (
     <>
       <DialogHeader>
@@ -130,9 +137,7 @@ export function AutoUseQuestion({
           <p className="text-sm">
             {model ? t("questionModel", { model }) : t("question")}
           </p>
-          <p className="text-xs leading-5 text-muted-foreground">
-            {t("questionHint")}
-          </p>
+          {hint(t("questionHint"))}
         </div>
       ) : (
         <div className="space-y-2">
@@ -156,9 +161,7 @@ export function AutoUseQuestion({
               </li>
             ))}
           </ul>
-          <p className="text-xs leading-5 text-muted-foreground">
-            {t("questionForHint")}
-          </p>
+          {hint(t("questionForHint"))}
         </div>
       )}
       {error ? <SettingsError>{error}</SettingsError> : null}

@@ -40,7 +40,7 @@ use tokio::sync::{watch, Notify};
 use super::control::{
     check_version, ControlChannel, ControlError, InitializeRequest, NoHandler, CONTROL_TIMEOUT,
 };
-use super::launch::{create_private_dir, write_files, ClaudeLaunch, ENTRYPOINT_VAR};
+use super::launch::{create_private_dir, new_files_dir, write_files, ClaudeLaunch, ENTRYPOINT_VAR};
 use super::options::ProbeRouter;
 use super::transport::{ClaudeIo, ClaudeSpawner, Outbox, ProcessSpawner, Transport};
 use super::{default_files_root, lock};
@@ -102,7 +102,7 @@ impl Cli {
     }
 
     fn neutral_dir(&self) -> io::Result<NeutralDir> {
-        let dir = self.files_root.join(format!("auth-{}", uuid::Uuid::new_v4()));
+        let dir = new_files_dir(&self.files_root);
         create_private_dir(&dir)?;
         Ok(NeutralDir(dir))
     }

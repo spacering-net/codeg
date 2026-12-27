@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { AgentInstanceId } from "@/lib/agent-contract"
+import { isDesktop } from "@/lib/platform"
 import { copyTextToClipboard } from "@/lib/utils"
 
 import { signInTerminalId, type TerminalInteraction } from "./sign-in-flow"
@@ -50,15 +51,34 @@ interface BrowserPaneProps {
   error?: string
 }
 
-/** Codeg opened the browser on this computer (local clients only). */
+/** The browser on this computer (local clients only): the desktop app opened
+ *  it, a page can only offer to. */
 export function BrowserPane({ url, error }: BrowserPaneProps) {
   const t = useTranslations("AgentAuth")
   return (
     <div data-slot="sign-in-browser" className="grid min-w-0 gap-2">
       <p className="font-medium">{t("browser.title")}</p>
-      <p className="text-sm text-muted-foreground">{t("browser.body")}</p>
-      <p className="text-xs text-muted-foreground">{t("browser.fallback")}</p>
-      <SignInLink url={url} />
+      {isDesktop() ? (
+        <>
+          <p className="text-sm text-muted-foreground">{t("browser.body")}</p>
+          <p className="text-xs text-muted-foreground">
+            {t("browser.fallback")}
+          </p>
+          <SignInLink url={url} />
+        </>
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground">
+            {t("browser.bodyWeb")}
+          </p>
+          <Button asChild className="justify-self-start">
+            <BrowserLink href={url}>
+              <ExternalLink aria-hidden />
+              {t("browser.open")}
+            </BrowserLink>
+          </Button>
+        </>
+      )}
       <PaneError message={error} />
     </div>
   )

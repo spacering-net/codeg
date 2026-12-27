@@ -22,7 +22,8 @@ use super::production::{
 };
 use super::seams::{
     AcpRuntime, AgentSettler, AuthProbes, CompatView, Detected, InstallFailure, LaunchResolver,
-    MissingRuntime, NativeRuntime, SharedFolders, SourceAuth, UpdateRun, UpdateTerminal, UsedCopy,
+    MissingRuntime, NativeRuntime, SharedFolders, SourceAuth, UpdateRun, UpdateTerminal,
+    UpgradeFailure, UsedCopy,
 };
 use super::settings::{self, BinarySettings};
 use super::update_run::{split_command, update_terminal_id};
@@ -204,6 +205,8 @@ struct FakeNatives {
     due: Mutex<Option<Result<String, String>>>,
     due_checks: AtomicUsize,
     upgrades: AtomicUsize,
+    /// The CLIs whose old npm adapter is on the disk.
+    old_adapters: Mutex<HashSet<Cli>>,
 }
 
 impl FakeNatives {
@@ -325,6 +328,10 @@ impl NativeRuntime for FakeNatives {
         })
     }
 
+    async fn has_old_adapter(&self, cli: Cli) -> bool {
+        self.old_adapters.lock().unwrap().contains(&cli)
+    }
+
     fn last_install_log(&self, _cli: Cli) -> Option<String> {
         None
     }
@@ -340,8 +347,8 @@ struct FakeAcp {
     /// The agents upgraded, in their order.
     upgrades: Mutex<Vec<AgentType>>,
     upgrade_gate: Gate,
-    /// The agents whose upgrade fails, with its log.
-    broken_upgrades: Mutex<HashMap<AgentType, String>>,
+    /// The agents whose upgrade fails, and how.
+    broken_upgrades: Mutex<HashMap<AgentType, UpgradeFailure>>,
 }
 
 impl FakeAcp {
@@ -368,11 +375,11 @@ impl AcpRuntime for FakeAcp {
         Ok(())
     }
 
-    async fn upgrade(&self, kind: AgentType) -> Result<(), String> {
+    async fn upgrade(&self, kind: AgentType) -> Result<(), UpgradeFailure> {
         self.upgrades.lock().unwrap().push(kind);
         self.upgrade_gate.pass().await;
         match self.broken_upgrades.lock().unwrap().get(&kind) {
-            Some(log) => Err(log.clone()),
+            Some(failure) => Err(failure.clone()),
             None => Ok(()),
         }
     }
@@ -1425,9 +1432,10 @@ async fn saved_settings_are_probed_again() {
 }
 
 /// A source with a key has no login to ask for. A key that was refused stays
-/// refused until another one is there or the user looks at that source again.
+/// refused until another one is there, it is saved again, it works after all
+/// or the user looks again, at that source or at all of them.
 #[tokio::test]
-async fn a_refused_key_holds_until_there_is_another() {
+async fn a_refused_key_holds_until_there_is_a_reason_to_try_it() {
     let h = harness().await;
     h.natives.set(Cli::Claude, claude_installed());
     h.resolver.has_key(&claude(), "one");
@@ -1439,19 +1447,57 @@ async fn a_refused_key_holds_until_there_is_another() {
     h.service.report_auth(&claude(), AuthState::SignedOut);
     assert_eq!(auth(), AuthState::SignedIn);
 
-    h.service.report_auth_failure(&claude());
-    assert_eq!(auth(), AuthState::SignedOut);
-    h.service.refresh(None).await.unwrap();
-    assert_eq!(auth(), AuthState::SignedOut);
+    let refused = || {
+        h.service.report_auth_failure(&claude());
+        assert_eq!(auth(), AuthState::SignedOut);
+    };
+    refused();
     h.service.settings_changed(CLAUDE).await;
     assert_eq!(auth(), AuthState::SignedOut);
     h.resolver.has_key(&claude(), "two");
     h.service.settings_changed(CLAUDE).await;
     assert_eq!(auth(), AuthState::SignedIn);
 
-    h.service.report_auth_failure(&claude());
+    // Nothing is awaited here: whoever saved it can go on with it at once.
+    refused();
+    h.service.credentials_saved(&[gemini()]);
+    assert_eq!(auth(), AuthState::SignedOut);
+    h.service.credentials_saved(&[claude()]);
+    assert_eq!(auth(), AuthState::SignedIn);
+
+    refused();
+    h.service.works_again(&gemini());
+    assert_eq!(auth(), AuthState::SignedOut);
+    h.service.works_again(&claude());
+    assert_eq!(auth(), AuthState::SignedIn);
+
+    refused();
+    h.service.refresh(None).await.unwrap();
+    assert_eq!(auth(), AuthState::SignedIn);
+
+    refused();
     assert_eq!(h.snapshot(&claude()).await.auth, AuthState::SignedIn);
     assert_eq!(h.probe.calls(), 0);
+}
+
+/// Saved where there was none, a key can be used before it was looked at.
+#[tokio::test]
+async fn a_key_saved_where_there_was_none_is_used_at_once() {
+    let h = harness().await;
+    h.natives.set(Cli::Claude, claude_installed());
+    let none = SourceAuth::Known {
+        report: report(AuthState::SignedOut),
+        credential: None,
+    };
+    h.resolver.told.lock().unwrap().insert(claude(), none);
+    let snapshot = h.snapshot(&claude()).await;
+    assert_eq!(blocked_on(&snapshot), Some(BlockReason::NeedsSignIn));
+
+    h.resolver.has_key(&claude(), "one");
+    h.service.credentials_saved(&[claude()]);
+    let now = || h.service.snapshot(&claude()).unwrap();
+    assert_eq!(now().launch, LaunchState::Ready);
+    wait_until("it is looked at", || now().auth == AuthState::SignedIn).await;
 }
 
 #[tokio::test]
@@ -1993,6 +2039,52 @@ async fn an_acp_install_goes_through_the_acp_pipeline() {
     assert_eq!(h.natives.installs.load(Ordering::SeqCst), 0);
 }
 
+/// Earlier releases ran Claude Code and Codex through npm packages that brought
+/// the CLI along: what only had that is installed at the first start after the
+/// update, and never again by itself.
+#[tokio::test]
+async fn what_only_had_the_old_adapter_is_installed_once() {
+    const CODEX: AgentType = AgentType::Codex;
+    let h = harness_with(Vec::from([CLAUDE, CODEX])).await;
+    let adapters = [Cli::Claude, Cli::Codex];
+    h.natives.old_adapters.lock().unwrap().extend(adapters);
+    // Codex is there besides.
+    let codex = "/opt/fake/bin/codex";
+    h.natives.set(Cli::Codex, installed(codex, &good_version(CODEX), mine(codex)));
+    *h.natives.after_install.lock().unwrap() = Some(claude_installed());
+
+    h.service.list().await.unwrap();
+    let now = || h.service.snapshot(&claude()).unwrap();
+    wait_until("installed", || now().launch == LaunchState::Ready).await;
+    assert_eq!(*h.natives.versions.lock().unwrap(), vec![None::<String>]);
+
+    // It was removed since, and Codeg starts again.
+    h.natives.set(Cli::Claude, Detected::default());
+    let snapshot = h.snapshot(&claude()).await;
+    assert_eq!(blocked_on(&snapshot), Some(BlockReason::NotInstalled));
+    h.service.replace_old_adapters().await;
+    assert_eq!(now().install, InstallState::Idle);
+    assert_eq!(h.natives.installs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn nothing_is_installed_for_an_agent_that_is_off_or_had_no_adapter() {
+    for (enabled, adapter) in [(false, true), (true, false)] {
+        let h = harness().await;
+        if adapter {
+            h.natives.old_adapters.lock().unwrap().insert(Cli::Claude);
+        }
+        agent_setting_service::update_preferences(&h.db.conn, CLAUDE, enabled, None)
+            .await
+            .unwrap();
+        h.snapshot(&claude()).await;
+        h.service.replace_old_adapters().await;
+        let install = h.service.snapshot(&claude()).unwrap().install;
+        assert_eq!(install, InstallState::Idle, "{enabled} {adapter}");
+        assert_eq!(h.natives.installs.load(Ordering::SeqCst), 0);
+    }
+}
+
 /// One click for all of them, and the page may be gone by the time the first
 /// is done.
 #[tokio::test]
@@ -2017,12 +2109,12 @@ async fn agents_are_upgraded_one_after_another() {
         cancellable: false,
         upgrading: true,
     };
-    let log = "npm error code ENOSPC".to_owned();
-    h.acp
-        .broken_upgrades
-        .lock()
-        .unwrap()
-        .insert(GEMINI, log.clone());
+    let log = "npm error code EPERM".to_owned();
+    let failure = UpgradeFailure {
+        log: log.clone(),
+        not_downloaded: false,
+    };
+    h.acp.broken_upgrades.lock().unwrap().insert(GEMINI, failure);
     h.acp.upgrade_gate.close();
 
     // The native CLIs have an upgrade of their own.
@@ -2059,6 +2151,54 @@ async fn agents_are_upgraded_one_after_another() {
     h.acp.broken_upgrades.lock().unwrap().clear();
     h.service.upgrade(&[GEMINI]).await.unwrap();
     wait_until("upgraded", || install_of(GEMINI) == InstallState::Idle).await;
+}
+
+/// Without a network none of the others would be downloaded either: they stay
+/// as they are, and the failure names them.
+#[tokio::test]
+async fn upgrades_stop_after_one_that_was_not_downloaded() {
+    const OPENCODE: AgentType = AgentType::OpenCode;
+    const GROK: AgentType = AgentType::Grok;
+    const CLINE: AgentType = AgentType::Cline;
+    let all = [GEMINI, OPENCODE, GROK, CLINE];
+    let h = harness_with(all.to_vec()).await;
+    for kind in all {
+        h.acp.set(kind, gemini_installed());
+        h.snapshot(&AgentInstanceId::default_for(kind)).await;
+    }
+    let install_of = |kind| {
+        let snapshot = h.service.snapshot(&AgentInstanceId::default_for(kind));
+        snapshot.unwrap().install
+    };
+    let failure = UpgradeFailure {
+        log: "npm error code ENOTFOUND".to_owned(),
+        not_downloaded: true,
+    };
+    h.acp.broken_upgrades.lock().unwrap().insert(OPENCODE, failure);
+    h.service.upgrade(&all).await.unwrap();
+    wait_until("the failure", || {
+        matches!(install_of(OPENCODE), InstallState::Failed { .. })
+    })
+    .await;
+    assert_eq!(*h.acp.upgrades.lock().unwrap(), [GEMINI, OPENCODE]);
+    for kind in [GEMINI, GROK, CLINE] {
+        assert_eq!(install_of(kind), InstallState::Idle, "{kind}");
+    }
+    let name = |kind| crate::acp::registry::get_agent_meta(kind).name;
+    let log = format!(
+        "Not upgraded either: {}, {}\nnpm error code ENOTFOUND",
+        name(GROK),
+        name(CLINE)
+    );
+    assert_eq!(install_of(OPENCODE), InstallState::Failed { log });
+
+    // The next click takes them again.
+    h.acp.broken_upgrades.lock().unwrap().clear();
+    h.service.upgrade(&all[1..]).await.unwrap();
+    wait_until("the last", || {
+        *h.acp.upgrades.lock().unwrap() == [GEMINI, OPENCODE, OPENCODE, GROK, CLINE]
+    })
+    .await;
 }
 
 #[tokio::test]

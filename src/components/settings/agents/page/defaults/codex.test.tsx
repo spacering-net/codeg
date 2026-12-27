@@ -237,7 +237,7 @@ describe("the WebSocket switch", () => {
     })
     expect(websocket()).toBeInTheDocument()
     expect(
-      await screen.findByText("Models for “Same as terminal”")
+      await screen.findByText("Models on the terminal's connection")
     ).toBeInTheDocument()
   })
 
@@ -270,7 +270,7 @@ describe("the models of its own settings", () => {
 
   it("aren't shown for a ChatGPT sign-in, which runs on Codex's own list", () => {
     open({ codex_auth_json: CHATGPT })
-    expect(screen.queryByText("Models for “Same as terminal”")).toBeNull()
+    expect(screen.queryByText("Models on the terminal's connection")).toBeNull()
   })
 
   // The backend writes the list and root `model` from it.

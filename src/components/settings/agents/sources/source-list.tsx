@@ -10,12 +10,13 @@ import { SortableItem, SortableList } from "@/components/shared/sortable-list"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
+import { keyIsOurs } from "@/lib/source-label"
 import { useNow } from "@/lib/usage-limits/use-now"
 import { cn } from "@/lib/utils"
 
 import { StatusDot, useSourceLine } from "./source-status"
 import type { AgentSourcesParts } from "./sources-parts"
-import { hasSignIn, type SourceItem } from "./source-view"
+import type { SourceItem } from "./source-view"
 
 /** How a source's details are reached from its row: opened under it, or a
  *  level of their own (`null`: they are right below, on that level). */
@@ -227,7 +228,23 @@ function RowAction({
       </Button>
     )
   }
-  if (!hasSignIn(source)) return null
+  if (status.type === "key_refused" || status.type === "no_key") {
+    const isOurs = keyIsOurs(source)
+    return (
+      <Button
+        type="button"
+        size="xs"
+        variant={isOurs ? "default" : "outline"}
+        className="relative z-10"
+        disabled={disabled}
+        onClick={() =>
+          isOurs ? actions.changeKey(source.id) : actions.recheck(source.id)
+        }
+      >
+        {t(isOurs ? "changeKey" : "recheck")}
+      </Button>
+    )
+  }
   if (status.type === "signed_out") {
     return (
       <Button

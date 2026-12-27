@@ -595,6 +595,29 @@ async fn an_old_adapter_s_claude_is_adopted_when_its_checksum_matches() {
     assert!(leftovers(&store, Cli::Claude).is_empty());
 }
 
+#[test]
+fn an_old_adapter_is_found_where_npm_put_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (unix, windows) = (dir.path().join("unix"), dir.path().join("windows"));
+    let prefixes = [unix.clone(), windows.clone()];
+    let none = |cli| assert!(!has_old_adapter(cli, &prefixes), "{cli}");
+    Cli::ALL.into_iter().for_each(none);
+
+    let scope = "@agentclientprotocol";
+    write_package(
+        &unix.join("lib").join("node_modules").join(scope).join("codex-acp"),
+        json!({"name": "@agentclientprotocol/codex-acp", "version": "2.18.0"}),
+    );
+    write_package(
+        &windows.join("node_modules").join(scope).join("claude-agent-acp"),
+        json!({"name": "@agentclientprotocol/claude-agent-acp", "version": "0.119.2"}),
+    );
+    assert!(has_old_adapter(Cli::Codex, &prefixes));
+    assert!(has_old_adapter(Cli::Claude, &prefixes));
+    assert!(!has_old_adapter(Cli::Codex, &[windows]));
+    none(Cli::Pi);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn an_adapter_binary_that_differs_from_the_release_is_not_adopted() {

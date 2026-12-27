@@ -81,14 +81,23 @@ pub fn same_address(a: &LastRoute, b: &LastRoute) -> bool {
 }
 
 /// Whether the source `id` leads somewhere else `now` than its `last` turn
-/// went. Another key in Codeg's own form for the same address is the user's
-/// change of that source; the CLI's own settings may be anybody's.
+/// went, which the conversation tells. Another key in Codeg's own form for the
+/// same address is the user's change of that source ([`is_outdated`]); the
+/// CLI's own settings may be anybody's.
 pub fn leads_elsewhere(id: &AgentInstanceId, last: &LastRoute, now: &LastRoute) -> bool {
     if id.is_default() {
         moved(last, now)
     } else {
         !same_address(last, now)
     }
+}
+
+/// Whether a session opened on the source `id` when it led to `opened` has to
+/// be opened again now that it leads to `now`: a process keeps the key it was
+/// started with. A login has no key here, so one that was only renewed is the
+/// same.
+pub fn is_outdated(id: &AgentInstanceId, opened: &LastRoute, now: &LastRoute) -> bool {
+    opened.credential != now.credential || leads_elsewhere(id, opened, now)
 }
 
 fn address(route: &LastRoute) -> Option<&str> {
@@ -230,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_key_for_the_same_address_only_matters_in_the_clis_own_settings() {
+    fn a_new_key_for_the_same_address_is_only_told_in_the_clis_own_settings() {
         let own = AgentInstanceId::default_for(CLAUDE);
         let listed = AgentInstanceId::new(CLAUDE, "gw").unwrap();
         let last = on_key("k", Some("https://gw.example"));
@@ -241,6 +250,23 @@ mod tests {
         for id in [&own, &listed] {
             assert!(leads_elsewhere(id, &last, &new_address));
             assert!(!leads_elsewhere(id, &last, &last));
+        }
+    }
+
+    #[test]
+    fn a_session_is_outdated_by_a_new_key_but_not_by_a_renewed_login() {
+        let own = AgentInstanceId::default_for(CLAUDE);
+        let listed = AgentInstanceId::new(CLAUDE, "gw").unwrap();
+        let opened = on_key("k", Some("https://gw.example"));
+        let me = on_login(Some("me@example.com"));
+        for id in [&own, &listed] {
+            let outdated = |now: &LastRoute| is_outdated(id, &opened, now);
+            assert!(outdated(&on_key("other", Some("https://gw.example/"))));
+            assert!(outdated(&on_key("k", Some("https://other.example"))));
+            assert!(!outdated(&on_key("k", Some("https://gw.example/"))));
+            // What is known of a login doesn't have its token.
+            assert!(!is_outdated(id, &me, &me));
+            assert!(!is_outdated(id, &on_login(None), &me));
         }
     }
 

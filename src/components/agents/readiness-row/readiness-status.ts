@@ -4,6 +4,7 @@ import {
   type KindSources,
   type ReadinessSnapshot,
 } from "@/lib/agent-contract"
+import { hasSignIn } from "@/lib/source-label"
 import { compareAgentType, type AgentType } from "@/lib/types"
 
 /**
@@ -119,8 +120,8 @@ export function readinessRowId(instance: AgentInstanceId): string {
  * One snapshot per agent, what it runs on taken in: an agent with a model
  * provider needs no sign-in of its own, and one whose CLI is fine can't start
  * without anything to run on. What is wrong with the agent itself stays.
- * Connections that are all off are turned on again in the settings: no fix
- * does it.
+ * Connections that are all off are turned on again in the settings, and those
+ * with a key get another one: no fix does it.
  */
 export function agentReadiness(
   snapshots: readonly ReadinessSnapshot[],
@@ -130,14 +131,18 @@ export function agentReadiness(
     .filter((snapshot) => instanceKind(snapshot.instance) === snapshot.instance)
     .map((snapshot) => {
       const { launch } = snapshot
-      const next = kinds?.find((one) => one.kind === snapshot.instance)?.next
+      const sources = kinds?.find((one) => one.kind === snapshot.instance)
+      const next = sources?.next
       const ready = launch.type === "ready"
       const startable =
         ready ||
         (launch.type === "blocked" && launch.reason === "needs_sign_in")
       if (!startable || !next || next.type === "unknown") return snapshot
       const why = next.type === "no_source" ? next.why.type : null
-      if (why === "all_off") {
+      const needsKey =
+        why === "sign_in_needed" &&
+        !sources?.sources.some((one) => one.enabled && hasSignIn(one))
+      if (why === "all_off" || needsKey) {
         return {
           ...snapshot,
           launch: { type: "blocked", reason: "needs_sign_in" },

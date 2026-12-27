@@ -690,8 +690,8 @@ where
         args.push("--disabled-agents".to_string());
         args.push(disabled_builtins.join(","));
     }
-    // Enabled added instances (`kind@slug`) of the kinds offered above, read
-    // now; omitted when there are none, like the two flags above.
+    // The added instances (`kind@slug`) an agent may name of the kinds offered
+    // above, read now; omitted when there are none, like the two flags above.
     let agent_instances = if flags.delegation {
         injection.broker.delegate_instance_targets(&disabled).await
     } else {

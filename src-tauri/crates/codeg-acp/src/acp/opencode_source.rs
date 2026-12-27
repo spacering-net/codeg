@@ -306,7 +306,7 @@ impl Limit {
 
 /// How OpenCode refuses to open a session when no provider it may use has a
 /// model (`cli/src/acp/error.ts` `CatalogNotReadyError`, 2.2.0 to 2.6.7).
-const NO_MODELS: &str = "No models are available";
+pub(crate) const NO_MODELS: &str = "No models are available";
 
 fn model_selector(options: &[SessionConfigOptionInfo]) -> Option<&SessionConfigSelectInfo> {
     options.iter().find_map(|option| match &option.kind {

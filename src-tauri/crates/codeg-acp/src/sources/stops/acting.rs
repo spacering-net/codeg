@@ -58,7 +58,8 @@ pub(super) struct Work {
 struct WorkState {
     /// It waits for background work, and takes another answer meanwhile.
     waits: bool,
-    answer: Option<StopAction>,
+    /// The answer, and whether it is to be remembered.
+    answer: Option<(StopAction, bool)>,
     over: bool,
 }
 
@@ -74,12 +75,12 @@ impl Work {
 
     /// Do `action` instead of what waits for background work. `false` when
     /// nothing does, or another answer was first.
-    pub(super) fn replace(&self, action: StopAction) -> bool {
+    pub(super) fn replace(&self, action: StopAction, remember: bool) -> bool {
         let mut state = self.locked();
         if !state.waits || state.over || state.answer.is_some() {
             return false;
         }
-        state.answer = Some(action);
+        state.answer = Some((action, remember));
         drop(state);
         self.changed.notify_one();
         true
@@ -104,11 +105,21 @@ impl Work {
     }
 
     /// An answer that came until now still counts.
-    fn end_wait(&self) -> Option<StopAction> {
+    fn end_wait(&self) -> Option<(StopAction, bool)> {
         let mut state = self.locked();
         state.waits = false;
         state.answer.take()
     }
+}
+
+/// What the user answered a stop with.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Answer {
+    pub(super) action: StopAction,
+    /// "Do this from now on".
+    pub(super) remember: bool,
+    /// The stop waited for its time, and does again if this doesn't work.
+    pub(super) waited: bool,
 }
 
 /// What became of an answer.
@@ -151,7 +162,8 @@ enum Waited {
     No,
     Done,
     TooLong,
-    Answered(StopAction),
+    /// With another answer, and whether that is to be remembered.
+    Answered(StopAction, bool),
 }
 
 pub(super) struct Acting {
@@ -171,6 +183,9 @@ pub(super) struct Acting {
     /// The answer it is acted on for.
     reply: Option<oneshot::Sender<Reply>>,
     answered: bool,
+    /// As in [`Answer`].
+    remember: bool,
+    waited: bool,
 }
 
 impl Acting {
@@ -193,6 +208,8 @@ impl Acting {
             work: Arc::clone(work),
             reply: None,
             answered: false,
+            remember: false,
+            waited: false,
         }
     }
 
@@ -222,6 +239,8 @@ impl Acting {
             work: Arc::clone(work),
             reply: None,
             answered: false,
+            remember: false,
+            waited: false,
         }
     }
 
@@ -273,14 +292,24 @@ impl Acting {
     }
 
     /// Do what the user answered.
-    pub(super) async fn answer(
-        &mut self,
-        action: StopAction,
-        reply: oneshot::Sender<Reply>,
-    ) -> bool {
+    pub(super) async fn answer(&mut self, answer: Answer, reply: oneshot::Sender<Reply>) -> bool {
         self.reply = Some(reply);
         self.answered = true;
-        self.carry_on(By::User, action).await
+        self.remember = answer.remember;
+        self.waited = answer.waited;
+        self.carry_on(By::User, answer.action).await
+    }
+
+    /// `action` was carried out: do it from now on, if that was asked for.
+    async fn remember(&mut self, action: &StopAction) {
+        if !std::mem::take(&mut self.remember) {
+            return;
+        }
+        let kind = self.stop.instance.kind();
+        if let Err(error) = self.stops.remember(kind, action).await {
+            tracing::warn!(target: "codeg_lib::sources::stops::acting",
+                %kind, %error, "what to do next time couldn't be kept");
+        }
     }
 
     /// The time it waited for has come: go on, unless one usage read says that
@@ -332,7 +361,12 @@ impl Acting {
     async fn rest(&mut self, wants: bool, error: Option<String>) -> bool {
         let id = self.stop.conversation_id;
         let unattended = self.stop.unattended;
-        let waits = (wants || unattended) && self.stop.can_wait(self.stops.runtime.now());
+        // It waited, and what was tried instead sent nothing: it waits on, also
+        // when its time came meanwhile, and goes on at once then.
+        let waited = std::mem::take(&mut self.waited);
+        let as_before = waited && error.is_some() && self.stop.is_certain();
+        let can_wait = self.stop.can_wait(self.stops.runtime.now());
+        let waits = as_before || ((wants || unattended) && can_wait);
         if unattended && !waits {
             if let Some(error) = error {
                 tracing::info!(target: "codeg_lib::sources::stops::acting",
@@ -343,7 +377,7 @@ impl Acting {
         }
         self.stop.memo.answer = None;
         self.stop.memo.error = error.clone();
-        self.stop.memo.waits += u32::from(waits);
+        self.stop.memo.waits += u32::from(waits && !as_before);
         let (state, on) = match waits {
             true => (StopState::Waiting, Rest::UntilTime),
             false => (StopState::Asking, Rest::ForAnswer),
@@ -363,6 +397,9 @@ impl Acting {
         }
         if waits {
             self.stops.waits.notify_one();
+            if error.is_none() {
+                self.remember(&StopAction::Wait).await;
+            }
         } else {
             self.stops.announce_others(id, &self.stop.instance).await;
             if !self.answered {
@@ -377,6 +414,7 @@ impl Acting {
     async fn rest_as(&mut self, gone: OutReason, error: Option<String>) -> bool {
         self.stop.reason = gone;
         self.stop.until = None;
+        self.waited = false;
         self.rest(false, error).await
     }
 
@@ -441,10 +479,11 @@ impl Acting {
                     }
                     Waited::Done => {}
                     Waited::TooLong => stop_tasks = true,
-                    Waited::Answered(answer) => {
+                    Waited::Answered(answer, remember) => {
                         by = By::User;
                         self.stop.said(&answer);
                         self.answered = true;
+                        self.remember = remember;
                         action = answer;
                         continue;
                     }
@@ -469,6 +508,7 @@ impl Acting {
             }
             let (error, elsewhere) = match self.go(by, &to, model, stop_tasks, opens).await {
                 Ok(()) => {
+                    self.remember(&action).await;
                     self.reply(true, None);
                     return true;
                 }
@@ -533,7 +573,7 @@ impl Acting {
             let _ = tokio::time::timeout(BACKGROUND_LOOK, self.work.changed.notified()).await;
         };
         match self.work.end_wait() {
-            Some(answer) => Waited::Answered(answer),
+            Some((answer, remember)) => Waited::Answered(answer, remember),
             None => waited,
         }
     }
@@ -962,15 +1002,15 @@ mod tests {
     #[test]
     fn of_two_answers_while_it_waits_the_first_counts() {
         let work = Work::default();
-        assert!(!work.replace(StopAction::Retry), "nothing waits");
+        assert!(!work.replace(StopAction::Retry, false), "nothing waits");
         work.begin_wait();
-        assert!(work.replace(StopAction::Retry));
-        assert!(!work.replace(StopAction::Cancel));
-        assert_eq!(work.end_wait(), Some(StopAction::Retry));
+        assert!(work.replace(StopAction::Retry, true));
+        assert!(!work.replace(StopAction::Cancel, false));
+        assert_eq!(work.end_wait(), Some((StopAction::Retry, true)));
         // What came of it waits too, and can be thought over again.
         work.begin_wait();
-        assert!(work.replace(StopAction::Cancel));
-        assert_eq!(work.end_wait(), Some(StopAction::Cancel));
-        assert!(!work.replace(StopAction::Retry));
+        assert!(work.replace(StopAction::Cancel, false));
+        assert_eq!(work.end_wait(), Some((StopAction::Cancel, false)));
+        assert!(!work.replace(StopAction::Retry, false));
     }
 }

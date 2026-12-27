@@ -106,6 +106,8 @@ export interface ComposerSource {
   /** Nothing starts or is sent until the user does something: `hold`, or
    *  nothing is picked (`preview`). */
   held: boolean
+  /** What its folder is limited to; `null`: any. */
+  limits: readonly AgentInstanceId[] | null
   menu: ComposerSourceMenu
 }
 
@@ -275,6 +277,7 @@ export function useComposerSource({
     hold,
     refused,
     held,
+    limits: allowed,
     menu,
   }
 }

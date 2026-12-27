@@ -1496,13 +1496,17 @@ fn apply_turn_window(
 }
 
 /// Leaves the agent's turns their place, model and numbers but not what they
-/// say, which is nearly all of a detail's size. A client that has the
-/// transcript from `get_conversation_transcript` still waits for the detail
-/// before it opens the conversation, and over a slow link that is a long wait.
+/// say, and the user's their text but not their pictures: nearly all of a
+/// detail's size. A client that has the transcript from
+/// `get_conversation_transcript` still waits for the detail before it opens
+/// the conversation, and over a slow link that is a long wait.
 fn drop_replies(turns: &mut [MessageTurn]) {
     for turn in turns {
         if matches!(turn.role, TurnRole::Assistant) {
             turn.blocks = Vec::new();
+        } else {
+            turn.blocks
+                .retain(|block| !matches!(block, ContentBlock::Image { .. }));
         }
     }
 }
@@ -6360,6 +6364,22 @@ mod tests {
         assert_eq!(
             said,
             [("turn-0", 1), ("turn-1", 0), ("turn-2", 1), ("turn-3", 0)]
+        );
+    }
+
+    #[test]
+    fn a_detail_without_replies_leaves_the_pictures_to_the_transcript() {
+        let mut turns = four_turns();
+        turns[0].blocks.push(ContentBlock::Image {
+            data: "aGVsbG8=".into(),
+            mime_type: "image/png".into(),
+            uri: None,
+        });
+        drop_replies(&mut turns);
+        assert!(
+            matches!(turns[0].blocks.as_slice(), [ContentBlock::Text { text }] if text == "q1"),
+            "{:?}",
+            turns[0].blocks
         );
     }
 

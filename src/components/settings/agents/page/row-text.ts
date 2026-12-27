@@ -51,8 +51,10 @@ export function useProblemText(): (problem: ConnectionProblem) => string {
               time: resetClock(Date.parse(problem.until), now, locale),
             })
           : t("used_up")
+      case "key_refused":
+      case "no_key":
       case "no_address":
-        return tStatus("no_address")
+        return tStatus(problem.type)
       default:
         return t(problem.type)
     }

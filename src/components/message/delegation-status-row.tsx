@@ -22,6 +22,7 @@
  * by itself, and carries the prompt, answered through the sub-agent's own
  * connection (#973). Once it is answered the row goes back to what the polls
  * said, minus the stale "awaiting approval" of a poll that predates the answer.
+ * While a usage limit holds the sub-agent, the row says until when.
  *
  * Only the task's newest row in the transcript does that (see
  * `@/lib/delegation-status-index`). An agent re-polls a parked sub-agent until
@@ -48,7 +49,10 @@ import {
   RowChevron,
   RowFigure,
 } from "@/components/message/activity/activity-row"
-import { ErrorLabel } from "@/components/message/delegation-status-badge"
+import {
+  ErrorLabel,
+  PausedWord,
+} from "@/components/message/delegation-status-badge"
 import { useDelegationStatusContext } from "@/components/message/delegation-status-index-context"
 import { ShimmerText } from "@/components/ui/shimmer-text"
 import { useDelegationTaskLive } from "@/hooks/use-delegation-task-live"
@@ -262,6 +266,7 @@ export const DelegationStatusRow = memo(function DelegationStatusRow({
           status={badge.status}
           errorCode={badge.errorCode}
           duration={duration}
+          pausedUntil={pending ? null : live.pausedUntil}
         />
       </RowFigure>
     </>
@@ -375,18 +380,21 @@ export const DelegationStatusRow = memo(function DelegationStatusRow({
 })
 
 /** The end of a check's row: `done · 1.2s`; red when it failed, amber while
- *  the sub-agent waits on the user. */
+ *  the sub-agent waits on the user, and until when a usage limit holds it. */
 function PollStatusWord({
   status,
   errorCode,
   duration,
+  pausedUntil,
 }: {
   status: ResolvedBadge["status"]
   errorCode?: string
   duration: string | null
+  pausedUntil: string | null
 }) {
   const t = useTranslations("Folder.chat.delegation.status")
   const time = duration ? ` · ${duration}` : ""
+  if (pausedUntil) return <PausedWord until={pausedUntil} />
   switch (status) {
     case "err":
       return (

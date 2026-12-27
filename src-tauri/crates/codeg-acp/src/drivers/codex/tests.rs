@@ -36,7 +36,7 @@ use super::transport::TransportConfig;
 use super::turn::IDLE_GRACE;
 use super::types::ThreadItem;
 use super::{
-    lock, CodexFactory, LIST_BACKGROUND, LOOK_UP_AGAIN, QUERY_WAIT, TERMINATE_BACKGROUND,
+    lock, CodexFactory, LIST_BACKGROUND, LOOK_UP_AGAIN, QUERY_WAIT, STOP_WAIT, TERMINATE_BACKGROUND,
 };
 use crate::acp::session_state::Transcript;
 use crate::driver::fake::{FakeHost, FakeHostLog, FakeTurnCall};
@@ -3958,6 +3958,82 @@ async fn close_declines_what_is_open_and_unsubscribes() {
         Err(DriverError::Closed) => {}
         other => panic!("a closed session took an answer: {other:?}"),
     }
+}
+
+/// Codex works on in a thread nobody is subscribed to.
+#[tokio::test(start_paused = true)]
+async fn close_stops_what_still_runs_before_it_unsubscribes() {
+    // An interrupt is answered once the turn is over.
+    let rig = session(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "turn/interrupt" {
+            return listing(&[("call-1", "12")])(fake, frame) || unsubscribes(fake, frame);
+        }
+        let field = |key: &str| frame["params"][key].as_str().unwrap_or_default().to_owned();
+        fake.respond(frame, json!({}));
+        complete_on(fake, &field("threadId"), &field("turnId"), "interrupted");
+        true
+    })
+    .await;
+    let over = leave_running(&rig).await;
+    sent(&rig.fake, LIST_BACKGROUND, 1).await;
+    caught_up().await;
+    let outcome = rig.driver.prompt(FENCE, dispatch("op-2", "t2")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+    let second = native_of("op-2");
+    running_child(&rig, &second).await;
+    let shell = model_command("call-2", "13", "inProgress", None);
+    item(&rig.fake, "item/started", &second, shell);
+    shown(&rig.host, &item_id(&second, "call-2")).await;
+
+    let asked = Instant::now();
+    rig.driver.close(FENCE).await.expect("closed");
+    assert!(asked.elapsed() < Duration::from_secs(1), "it waited for the ends only");
+    let mut stopped: Vec<Value> = rig
+        .fake
+        .requests("turn/interrupt")
+        .into_iter()
+        .map(|frame| frame["params"]["turnId"].clone())
+        .collect();
+    stopped.sort_by_key(|turn| turn.to_string());
+    assert_eq!(stopped, [json!("child-turn"), json!(second)], "not {over}");
+    // The command the turn waited for, and the one left in the background.
+    let mut ended = terminated(&rig.fake);
+    ended.sort_by_key(|process| process.to_string());
+    assert_eq!(ended, [json!("12"), json!("13")]);
+    let unsubscribed = index_of(&rig.fake, "thread/unsubscribe");
+    let last = rig
+        .fake
+        .seen()
+        .iter()
+        .rposition(|frame| {
+            let method = frame["method"].as_str().unwrap_or_default();
+            matches!(method, "turn/interrupt" | TERMINATE_BACKGROUND)
+        })
+        .expect("it was stopped");
+    assert!(last < unsubscribed);
+    assert_eq!(tasks(&rig.host.log()), task("12", ItemStatus::Cancelled));
+}
+
+#[tokio::test(start_paused = true)]
+async fn close_waits_only_so_long_for_a_turn_that_goes_on() {
+    let rig = session(unsubscribes).await;
+    running(&rig).await;
+    let asked = Instant::now();
+    rig.driver.close(FENCE).await.expect("closed");
+    let waited = asked.elapsed();
+    assert!(waited >= STOP_WAIT && waited < STOP_WAIT * 2, "{waited:?}");
+    assert_eq!(count(&rig.fake, "thread/unsubscribe"), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_a_resting_session_stops_nothing() {
+    let rig = session(unsubscribes).await;
+    let native = running(&rig).await;
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    rig.driver.close(FENCE).await.expect("closed");
+    assert_eq!(count(&rig.fake, "turn/interrupt"), 0);
+    assert!(terminated(&rig.fake).is_empty());
 }
 
 /// Codex lets nobody write a thread that is open somewhere, in another

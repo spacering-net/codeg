@@ -598,6 +598,23 @@ describe("ConversationDetailPanel send-path hardening", () => {
     expect(optimisticIdx).toBeGreaterThan(guardIdx)
   })
 
+  it("keeps the first message of a tab closed while its row is created", () => {
+    // Both kinds of create (chat and folder) leave early then: the message is
+    // listed under the new conversation as "Not sent".
+    const exits = source.match(
+      /if \(!mountedRef\.current\) \{\s+keepAsNotSent\(newConversationId\)\s+return/g
+    )
+    expect(exits).toHaveLength(2)
+    const start = source.indexOf("const keepAsNotSent = (rowId: number) => {")
+    expect(start).toBeGreaterThan(-1)
+    const keep = source.slice(
+      start,
+      source.indexOf("refreshConversations()", start)
+    )
+    expect(keep).toContain("addUnsentPrompt(rowId, {")
+    expect(keep).toContain('delivery: "not_sent"')
+  })
+
   it("fully restores pre-send state when the create fails", () => {
     // A failed create must not strand the user behind a blank panel: drop the
     // optimistic turn, return to welcome mode, re-seed the draft, surface error.

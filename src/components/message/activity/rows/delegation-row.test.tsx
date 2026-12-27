@@ -4,16 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { DelegationBinding } from "@/contexts/delegation-context"
-import type { AgentRequest } from "@/lib/agent-contract"
+import type { AgentRequest, ConversationStop } from "@/lib/agent-contract"
 import type {
   AdaptedContentPart,
   AdaptedToolCallPart,
 } from "@/lib/adapters/ai-elements-adapter"
 import type { AssistantInfo } from "@/lib/types"
+import { resetClock } from "@/lib/usage-limits/format"
 import {
   resetAssistantsStore,
   useAssistantsStore,
 } from "@/stores/assistants-store"
+import { resetConversationStopsForTest } from "@/stores/conversation-stops-store"
 import { usePersonalAgentRoster } from "@/stores/personal-agent-roster-store"
 import type { RosterEntry } from "@/lib/types"
 import { mockTruncateLayout } from "@/test-layout"
@@ -27,6 +29,13 @@ import { mockTruncateLayout } from "@/test-layout"
 
 vi.mock("@/hooks/use-delegated-sub-session", () => ({
   useDelegatedSubSession: vi.fn(),
+}))
+
+const backend = vi.hoisted(() => ({ stops: [] as unknown[] }))
+vi.mock("@/lib/api/conversation-stop", () => ({
+  getConversationStop: async () => null,
+  listConversationStops: async () => backend.stops,
+  answerStop: async () => [],
 }))
 
 // The row reads the live binding from the delegation hook (mocked above) and
@@ -171,8 +180,45 @@ function expectOpens(conversationId: number) {
 
 beforeEach(() => {
   resetAssistantsStore()
+  resetConversationStopsForTest()
+  backend.stops = []
   mockChildRequests = NO_REQUESTS
   bind(undefined)
+})
+
+describe("delegation row: a usage limit holds the sub-agent", () => {
+  const until = "2099-12-28T09:00:00Z"
+  const stop: ConversationStop = {
+    conversation_id: 99,
+    attempt_id: "turn-1/1",
+    instance: "codex",
+    reason: "usage_limit",
+    until,
+    phase: "waiting",
+  }
+  // As the queries read it, which fold every space.
+  const paused = () => {
+    const time = resetClock(Date.parse(until), Date.now(), "en")
+    return `usage limit, continues ${time}`.replace(/\s+/g, " ")
+  }
+
+  it("says until when, and stays one at work", async () => {
+    backend.stops = [stop]
+    bind(bindingOf({ status: "running" }))
+    renderRow(delegation())
+    expect(await within(row()).findByText(paused())).toBeInTheDocument()
+    expect(within(row()).queryByText("running")).not.toBeInTheDocument()
+    expect(row()).toHaveAttribute("data-status", "running")
+  })
+
+  it("is not canceled by a restart it waits through", async () => {
+    backend.stops = [stop]
+    bind(bindingOf({ status: "err", errorCode: "canceled" }))
+    renderRow(delegation())
+    expect(await within(row()).findByText(paused())).toBeInTheDocument()
+    expect(within(row()).queryByText("canceled")).not.toBeInTheDocument()
+    expect(row()).toHaveAttribute("data-status", "running")
+  })
 })
 
 describe("delegation row: who and how it stands", () => {

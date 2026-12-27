@@ -144,6 +144,23 @@ vi.mock("@/components/settings/agents/sources", async (orig) => ({
     open ? <div data-testid="connect">{kind}</div> : null,
 }))
 
+vi.mock("@/components/settings/agents/sources/change-key-dialog", () => ({
+  ChangeKeyDialog: ({
+    id,
+    open,
+    onSaved,
+  }: {
+    id: string
+    open: boolean
+    onSaved: () => void
+  }) =>
+    open ? (
+      <button type="button" onClick={onSaved}>
+        save the key of {id}
+      </button>
+    ) : null,
+}))
+
 vi.mock("@/components/agents/sign-in", async (orig) => ({
   ...(await orig<typeof import("@/components/agents/sign-in")>()),
   AgentSignInDialog: ({
@@ -325,7 +342,7 @@ describe("a row's button", () => {
     vi.mocked(listSources).mockResolvedValue([
       claude(
         [
-          source("claude_code", { source_type: "own" }),
+          source("claude_code", { source_type: "own", enabled: false }),
           source("claude_code@work", { name: "Work" }),
         ],
         { next: { type: "no_source", why: { type: "sign_in_needed" } } }
@@ -343,17 +360,23 @@ describe("a row's button", () => {
     expect(isOpen(CLAUDE)).toBe(false)
   })
 
-  it("shows the connections when what is missing is no sign-in", async () => {
+  it("asks for another key where there is no sign-in, and looks again", async () => {
+    const id = "claude_code@zhipu"
     vi.mocked(listSources).mockResolvedValue([
-      claude([source("claude_code@work", { name: "Work" })], {
+      claude([source(id, { source_type: "provider", key_hint: "a1b2" })], {
         next: { type: "no_source", why: { type: "sign_in_needed" } },
       }),
     ])
-    vi.mocked(listAgentReadiness).mockResolvedValue([ready("claude_code")])
+    vi.mocked(listAgentReadiness).mockResolvedValue([
+      ready("claude_code"),
+      needsSignIn(id),
+    ])
     await show([CLAUDE])
-    await userEvent.click(await button("Sign in: Claude Code"))
-    expect(await screen.findByTestId("connections")).toBeInTheDocument()
+    await userEvent.click(await button("Change the key: Claude Code"))
     expect(screen.queryByTestId("sign-in")).toBeNull()
+    expect(refreshAgentReadiness).not.toHaveBeenCalled()
+    await userEvent.click(await button(`save the key of ${id}`))
+    expect(refreshAgentReadiness).toHaveBeenCalledExactlyOnceWith(id)
   })
 
   it("adds the first connection", async () => {

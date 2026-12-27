@@ -22,6 +22,7 @@ import {
   endpointUrl,
   sharedProtocols,
 } from "@/lib/provider-binding"
+import type { SourceStatus } from "@/lib/source-label"
 import type {
   AgentType,
   ModelProviderInfo,
@@ -39,12 +40,14 @@ export function ProviderRows({
   kind,
   source,
   provider,
+  status,
   busy,
   onUpdate,
 }: {
   kind: AgentType
   source: SourceSummary
   provider: SourceProvider
+  status: SourceStatus
   busy: boolean
   onUpdate: (patch: SourcePatch) => Promise<boolean>
 }) {
@@ -83,6 +86,11 @@ export function ProviderRows({
   const formats = info ? sharedProtocols(kind, info) : []
   const address = info ? endpointUrl(info, protocol) : null
   const model = provider.model ?? null
+  // The provider is where it is put right.
+  const isWrong =
+    status.type === "no_address" ||
+    status.type === "key_refused" ||
+    status.type === "no_key"
   return (
     <>
       <SettingRow
@@ -112,7 +120,7 @@ export function ProviderRows({
           <Button
             type="button"
             size="sm"
-            variant={source.no_address ? "default" : "outline"}
+            variant={isWrong ? "default" : "outline"}
             disabled={!info}
             onClick={() => setEditing(true)}
           >

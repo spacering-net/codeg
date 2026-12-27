@@ -13,8 +13,10 @@ import {
 import { useAgentFixDialogs } from "@/components/settings/agents/install"
 import {
   AddSourceDialog,
+  ChangeKeyDialog,
   type AddStart,
 } from "@/components/settings/agents/sources"
+import { useAcpAgents } from "@/hooks/use-acp-agents"
 import {
   parseReadinessSnapshot,
   type AgentInstanceId,
@@ -30,6 +32,7 @@ import {
 } from "@/lib/api/agent-readiness"
 import { toErrorMessage } from "@/lib/app-error"
 import type { AgentType } from "@/lib/types"
+import { refreshSources } from "@/stores/sources-store"
 
 import { runSetUpAll } from "./set-up-all"
 
@@ -53,10 +56,15 @@ export interface AgentSetup {
    * their dialogs, the rest are applied.
    */
   fix: (instance: AgentInstanceId, fix: ReadinessFix) => void
+  /** Where the maker of an agent Codeg can't install says how to; `null` for
+   *  the others. */
+  installGuide: (instance: AgentInstanceId) => string | null
   /** Stops the running install of the instance's agent. */
   cancelInstall: (instance: AgentInstanceId) => void
   /** "Add connection" for an agent, straight at signing in or at a key. */
   connect: (kind: AgentType, start: AddStart) => void
+  /** Asks for another key for a connection whose key is entered in Codeg. */
+  changeKey: (instance: AgentInstanceId) => void
   /** Checks one instance again. */
   recheck: (instance: AgentInstanceId) => void
   /** "Re-detect": checks every instance again. */
@@ -64,11 +72,12 @@ export interface AgentSetup {
   /** "Set up all" over these instances. */
   setUpAll: (instances: readonly AgentInstanceId[]) => void
   stopSetUpAll: () => void
-  /** The sign-in, add, install and choose-binary dialogs; render them once. */
+  /** The sign-in, add, key, install and choose-binary dialogs; render them
+   *  once. */
   dialogs: ReactNode
 }
 
-interface SignInTarget {
+interface InstanceTarget {
   instance: AgentInstanceId
   open: boolean
 }
@@ -117,9 +126,11 @@ export function useAgentSetup({
   >({})
   const [refreshing, setRefreshing] = useState(false)
   const [settingUpAll, setSettingUpAll] = useState(false)
-  const [signIn, setSignIn] = useState<SignInTarget | null>(null)
+  const [signIn, setSignIn] = useState<InstanceTarget | null>(null)
+  const [keyOf, setKeyOf] = useState<InstanceTarget | null>(null)
   const [connecting, setConnecting] = useState<ConnectTarget | null>(null)
   const sourceName = useSourceName()
+  const { agents } = useAcpAgents()
 
   // The runner reads the latest snapshots between awaits, so they live in a
   // ref too; `commit` keeps both in step.
@@ -283,6 +294,11 @@ export function useAgentSetup({
     []
   )
 
+  const changeKey = useCallback(
+    (instance: AgentInstanceId) => setKeyOf({ instance, open: true }),
+    []
+  )
+
   const openSignIn = useCallback(
     (instance: AgentInstanceId) =>
       new Promise<void>((resolve) => {
@@ -318,20 +334,39 @@ export function useAgentSetup({
     })
   }, [])
 
+  const agentOf = useCallback(
+    (instance: AgentInstanceId) =>
+      agents.find(({ agent_type }) => agent_type === instanceKind(instance)),
+    [agents]
+  )
+
+  const installGuide = useCallback(
+    (instance: AgentInstanceId) => {
+      const agent = agentOf(instance)
+      return (
+        (agent?.distribution_type === "system" && agent.install_url) || null
+      )
+    },
+    [agentOf]
+  )
+
   const fix = useCallback(
     (instance: AgentInstanceId, which: ReadinessFix) => {
       if (which === "sign_in") {
         void openSignIn(instance)
         return
       }
-      if (openFixDialog(instance, which)) {
+      // There is no plan of such an install to show first.
+      const isPlain =
+        which === "install" && agentOf(instance)?.distribution_type === "uvx"
+      if (!isPlain && openFixDialog(instance, which)) {
         // The dialog shows how this one goes; an older error is stale.
         setErrors((prev) => without(prev, instance))
         return
       }
       void apply(instance, which)
     },
-    [apply, openSignIn, openFixDialog]
+    [agentOf, apply, openSignIn, openFixDialog]
   )
 
   // The events say how it ends; the answer may be older than the last one.
@@ -395,6 +430,19 @@ export function useAgentSetup({
           onAdded={() => void refreshOne(connecting.kind)}
         />
       )}
+      {keyOf && (
+        <ChangeKeyDialog
+          id={keyOf.instance}
+          open={keyOf.open}
+          onOpenChange={(open) => setKeyOf({ ...keyOf, open })}
+          onSaved={() => {
+            const { instance } = keyOf
+            void whileBusy(instance, () => refreshOne(instance)).then(() =>
+              refreshSources(instanceKind(instance))
+            )
+          }}
+        />
+      )}
       {fixDialogs.dialogs}
     </>
   )
@@ -408,8 +456,10 @@ export function useAgentSetup({
     refreshing,
     settingUpAll,
     fix,
+    installGuide,
     cancelInstall,
     connect,
+    changeKey,
     recheck,
     refresh,
     setUpAll,

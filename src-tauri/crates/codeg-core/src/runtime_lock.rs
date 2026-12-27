@@ -37,6 +37,14 @@ pub struct RuntimeLock {
     _file: File,
 }
 
+impl RuntimeLock {
+    /// Let go of it now. A child being forked meanwhile has the file open too,
+    /// and after a mere drop would keep the lock until it execs.
+    pub fn release(self) {
+        let _ = self._file.unlock();
+    }
+}
+
 /// Whether `error` says the filesystem cannot lock files at all (an NFS mount
 /// without a lock manager, say). A runtime goes on without the lock there,
 /// as it always did; any other error stops it rather than run unlocked.
@@ -101,10 +109,7 @@ pub fn try_exclusive(data_dir: &Path) -> io::Result<Option<RuntimeLock>> {
 /// free, and what that one starts is from after this moment.
 pub fn alone_since(data_dir: &Path) -> Option<DateTime<Utc>> {
     let started = Utc::now();
-    let lock = try_exclusive(data_dir).ok()??;
-    // Not left to the drop: a child being forked meanwhile has the file open
-    // too, and would keep the lock until it execs.
-    let _ = lock._file.unlock();
+    try_exclusive(data_dir).ok()??.release();
     Some(started)
 }
 

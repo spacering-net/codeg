@@ -243,7 +243,10 @@ function UseProvider({
     asks: true,
   })
 
-  const add = async () => {
+  const add = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (adding || agentModel.isMissing) return
     setAdding(true)
     setError(null)
     try {
@@ -256,7 +259,7 @@ function UseProvider({
     }
   }
   return (
-    <>
+    <form onSubmit={(event) => void add(event)} className="contents" noValidate>
       <div className="space-y-4">
         <ProviderChoice
           label={tForm("choose")}
@@ -279,18 +282,14 @@ function UseProvider({
         >
           {backLabel}
         </Button>
-        <Button
-          type="button"
-          disabled={adding || agentModel.isMissing}
-          onClick={() => void add()}
-        >
+        <Button type="submit" disabled={adding || agentModel.isMissing}>
           {adding ? (
             <Loader2 aria-hidden className="size-3.5 animate-spin" />
           ) : null}
           {t("add")}
         </Button>
       </DialogFooter>
-    </>
+    </form>
   )
 }
 

@@ -13,7 +13,7 @@ import {
   afterLine,
   asksAboutUse,
   billingOf,
-  hasSignIn,
+  firstShutOut,
   inOrder,
   itemsOf,
   moved,
@@ -107,13 +107,12 @@ describe("what a source is", () => {
     account_mode: undefined,
   })
 
-  it("has a sign-in only where there is an account", () => {
-    expect(hasSignIn(WORK)).toBe(true)
-    expect(hasSignIn(own)).toBe(true)
-    // A key may be too short to show the end of: what it is says it.
-    expect(hasSignIn({ ...own, by_key: true })).toBe(false)
-    expect(hasSignIn({ ...WORK, by_key: true })).toBe(false)
-    expect(hasSignIn(ZHIPU)).toBe(false)
+  it("is let in again from Codeg where it can be, in the list's order", () => {
+    const ownKey = { ...own, by_key: true }
+    const off = { ...WORK, enabled: undefined }
+    expect(firstShutOut(claude([ownKey, off, ZHIPU, HOME]))).toBe(ZHIPU)
+    expect(firstShutOut(claude([ownKey, off]))).toBe(ownKey)
+    expect(firstShutOut(claude([off]))).toBeNull()
   })
 
   it("charges by use for a key, and as its provider says", () => {

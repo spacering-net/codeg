@@ -23,7 +23,10 @@ import { billingOf, type SourceItem } from "./source-view"
 const DOT: Record<SourceStatus["type"], string> = {
   ready: "bg-emerald-500",
   used_up: "bg-amber-500",
+  no_balance: "bg-amber-500",
+  service_down: "bg-amber-500",
   signed_out: "bg-destructive",
+  key_refused: "bg-destructive",
   no_key: "bg-destructive",
   no_address: "bg-destructive",
   needs_repair: "bg-destructive",

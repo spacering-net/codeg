@@ -38,7 +38,9 @@ use crate::models::agent::AgentType;
 use crate::sources::model_match::ModelInUse;
 use crate::sources::picker::ModelsThere;
 use crate::sources::switch::{SwitchError, SwitchRequest, Switched};
-use crate::sources::{testing as sources, CONVERSATION_STOP_CHANGED_EVENT};
+use crate::sources::{
+    testing as sources, CONVERSATION_STOP_CHANGED_EVENT, SOURCES_CHANGED_EVENT,
+};
 use crate::usage_limits::Exhaustion;
 use crate::web::event_bridge::{EventEmitter, WebEvent, WebEventBroadcaster};
 
@@ -966,6 +968,16 @@ impl Stage {
             if event.channel == CONVERSATION_STOP_CHANGED_EVENT {
                 told.extend(event.payload["conversation_id"].as_i64());
             }
+        }
+        told
+    }
+
+    /// How often open lists of sources were told to read again since the last
+    /// look.
+    pub(super) fn lists_told(&mut self) -> usize {
+        let mut told = 0;
+        while let Ok(event) = self.changes.try_recv() {
+            told += usize::from(event.channel == SOURCES_CHANGED_EVENT);
         }
         told
     }

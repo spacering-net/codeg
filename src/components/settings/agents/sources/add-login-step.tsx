@@ -1,6 +1,6 @@
 "use client"
 
-import { useId, useState, type FormEvent } from "react"
+import { useEffect, useId, useRef, useState, type FormEvent } from "react"
 import { ChevronRight, Loader2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 
@@ -26,9 +26,6 @@ import type { AddLoginInput } from "@/lib/api/sources"
 import { toErrorMessage } from "@/lib/app-error"
 import { sourceLabel } from "@/lib/source-label"
 
-/** The longest name a source can have, as the backend counts it. */
-export const MAX_SOURCE_NAME_CHARS = 64
-
 /** The agents that sign in in a browser; the others do in a terminal. */
 const IN_BROWSER: ReadonlySet<string> = new Set([
   "claude_code",
@@ -41,13 +38,10 @@ const IN_BROWSER: ReadonlySet<string> = new Set([
 const OWN_HISTORY = "@own"
 
 /**
- * Whether nothing at all is set up: the login is then the agent's own, and a
- * terminal is signed in with it.
+ * What a further login may be asked: whose history it shares, and its folder.
+ * With nothing set up it is the agent's own, and there is nothing to choose:
+ * the sign-in starts at once.
  */
-export function isFirstLogin(current: KindSources): boolean {
-  return current.sources.length === 0 && !current.found?.length
-}
-
 export function LoginStep({
   current,
   agent,
@@ -58,21 +52,24 @@ export function LoginStep({
   current: KindSources
   agent: string
   /** Asks for the login; this is left once it can be signed in to. */
-  onStart: (input: AddLoginInput, name: string) => Promise<void>
+  onStart: (input: AddLoginInput) => Promise<void>
   onBack: () => void
   backLabel: string
 }) {
   const t = useTranslations("SourceSettings.login")
   const tLabel = useTranslations("Sources.label")
   const id = useId()
-  const [name, setName] = useState("")
   const [history, setHistory] = useState<string>(OWN_HISTORY)
   const [folder, setFolder] = useState("")
-  const [starting, setStarting] = useState(false)
+  const modes = current.add.account_modes ?? []
+  const [asks] = useState(
+    () =>
+      modes.length > 0 &&
+      (current.sources.length > 0 || Boolean(current.found?.length))
+  )
+  const [starting, setStarting] = useState(!asks)
   const [error, setError] = useState<string | null>(null)
 
-  const first = isFirstLogin(current)
-  const modes = current.add.account_modes ?? []
   // A login that shares another's history has none others could share.
   const withHistory = modes.includes("share_history")
     ? current.sources.filter(
@@ -83,49 +80,47 @@ export function LoginStep({
     : []
   const inOwnFolder = history === OWN_HISTORY
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    // The form is drawn in a portal of the page's own, maybe inside a form.
-    event.stopPropagation()
-    if (starting) return
+  const begin = () => {
     const input: AddLoginInput = { kind: current.kind }
-    if (name.trim()) input.name = name.trim()
-    if (!first) {
-      if (!inOwnFolder) {
-        input.accountMode = "share_history"
-        input.shareWith = history
-      } else if (folder.trim()) {
-        input.accountMode = "separate_folder"
-        input.homeDir = folder
-      }
+    if (asks && !inOwnFolder) {
+      input.accountMode = "share_history"
+      input.shareWith = history
+    } else if (asks && folder.trim()) {
+      input.accountMode = "separate_folder"
+      input.homeDir = folder
     }
     setStarting(true)
     setError(null)
-    onStart(input, name.trim()).catch((failure: unknown) => {
+    onStart(input).catch((failure: unknown) => {
       setStarting(false)
       setError(toErrorMessage(failure))
     })
   }
+  const beginRef = useRef(begin)
+  useEffect(() => {
+    beginRef.current = begin
+  })
+  useEffect(() => {
+    if (asks) return
+    // After a tick: an effect that is run twice still starts one login.
+    const timer = setTimeout(() => beginRef.current(), 0)
+    return () => clearTimeout(timer)
+  }, [asks])
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    // The form is drawn in a portal of the page's own, maybe inside a form.
+    event.stopPropagation()
+    if (!starting) begin()
+  }
 
   return (
     <form onSubmit={submit} className="grid min-w-0 gap-4" noValidate>
-      <div className="grid gap-1.5">
-        <Label htmlFor={`${id}-name`}>{t("name")}</Label>
-        <Input
-          id={`${id}-name`}
-          value={name}
-          maxLength={MAX_SOURCE_NAME_CHARS}
-          placeholder={t("namePlaceholder")}
-          autoFocus
-          onChange={(event) => setName(event.target.value)}
-        />
-      </div>
       <p className="text-xs leading-5 text-muted-foreground">
         {IN_BROWSER.has(current.kind) ? t("inBrowser") : t("inTerminal")}{" "}
-        {first ? `${t("alsoTerminal", { agent })} ` : null}
         {t("nothingLeft")}
       </p>
-      {!first && modes.length > 0 ? (
+      {asks ? (
         <Collapsible>
           <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
             <ChevronRight
@@ -179,7 +174,7 @@ export function LoginStep({
         <Button type="button" variant="outline" onClick={onBack}>
           {backLabel}
         </Button>
-        <Button type="submit" disabled={starting}>
+        <Button type="submit" autoFocus={asks} disabled={starting}>
           {starting ? (
             <Loader2 aria-hidden className="size-3.5 animate-spin" />
           ) : null}

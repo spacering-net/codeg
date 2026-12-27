@@ -66,7 +66,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use codeg_protocol::agent::{AgentInstanceId, PickReason, Picked};
+use chrono::{DateTime, Utc};
+use codeg_protocol::agent::{AgentInstanceId, OutReason, PickReason, Picked};
 use tokio::sync::{Mutex, Notify};
 
 use crate::acp::delegation::event_emitter::{DelegationEventEmitter, NoopEventEmitter};
@@ -84,6 +85,7 @@ use crate::acp::delegation::types::{
 };
 use crate::acp::types::DelegationResultSummary;
 use crate::models::{AgentPick, AgentType};
+use crate::sources::{before, start};
 
 /// Default per-parent byte budget for cached completed-task result text. The
 /// completed-cache lets `get_delegation_status` / `cancel_delegation` return a
@@ -138,6 +140,14 @@ pub struct ChildStatusRecord {
     /// The assistant the child ran as, off its row; `None` for an agent
     /// delegation.
     pub assistant: Option<AssistantRef>,
+}
+
+/// What a stopped child waits for before it goes on by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChildWait {
+    /// What is the matter with the source it runs on.
+    pub reason: OutReason,
+    pub until: DateTime<Utc>,
 }
 
 /// Everything `resume_delegation` needs to know about an interrupted child
@@ -244,6 +254,12 @@ pub trait ChildStatusLookup: Send + Sync {
         None
     }
 
+    /// What a child waits for because its source can't be used now; `None`
+    /// when it doesn't wait.
+    async fn wait_of(&self, _child_conversation_id: i32) -> Option<ChildWait> {
+        None
+    }
+
     // The source a child runs on. On this trait because it is the broker's
     // database access for its children (the child row itself is written on its
     // source through its `DelegationLink`); the defaults (nothing refused, none
@@ -281,8 +297,15 @@ pub trait ChildStatusLookup: Send + Sync {
         None
     }
 
-    /// The added instances (`kind@slug`) `delegate_to_agent` may name now,
-    /// given the agents disabled in settings (wire slugs).
+    /// Why the delegating agent may not name `instance` itself: the user keeps
+    /// it for themselves. `None` when it may.
+    async fn naming_refusal(&self, _instance: &AgentInstanceId) -> Option<String> {
+        None
+    }
+
+    /// The added instances (`kind@slug`, `METERED_TARGET` after one that is
+    /// paid by use) `delegate_to_agent` may name now, given the agents disabled
+    /// in settings (wire slugs).
     async fn delegate_instance_targets(&self, _disabled_wire_slugs: &[String]) -> Vec<String> {
         Vec::new()
     }
@@ -1252,6 +1275,29 @@ fn attach_blocked(report: &mut DelegationTaskReport, blocked: BlockedOn) {
     report.blocked_on = Some(blocked);
 }
 
+/// Second line of the message about a child that waits for its source. The
+/// frontend anchors on it as on [`BLOCKED_LINE_PREFIX`].
+const WAITING_LINE_PREFIX: &str = "Waiting until";
+
+/// What the delegating agent does about a waiting child whose end it can wait
+/// for, and about one it can only ask for again.
+const WAIT_ON: &str = "then wait with wait_ms 0";
+const ASK_LATER: &str = "then ask again after that time";
+
+/// Say in a report that the child waits for its source: why, until when, and
+/// what to do meanwhile. It isn't finished, so it stays a running one.
+fn attach_waiting(report: &mut DelegationTaskReport, wait: &ChildWait, meanwhile: &str) {
+    let until = start::clock(wait.until, Utc::now());
+    let because = before::gone(&wait.reason);
+    report.status = TaskStatus::Running;
+    report.error_code = None;
+    report.message = Some(format!(
+        "Running.\n{WAITING_LINE_PREFIX} {until}: the connection it runs on {because}.\nThe \
+         sub-agent goes on by itself then, so don't start its work again. Tell the user, \
+         {meanwhile}."
+    ));
+}
+
 /// Status report for a still-running task.
 fn running_report(task_id: &str, task: &RunningTask) -> DelegationTaskReport {
     DelegationTaskReport {
@@ -1817,8 +1863,9 @@ impl DelegationBroker {
     }
 
     /// The added instances (`kind@slug`) a session's `delegate_to_agent` may
-    /// name, read at its launch: enabled, not deleted, of a kind that is not
-    /// in `disabled_wire_slugs` (see `instances::delegate_instance_targets`).
+    /// name, read at its launch: enabled, used automatically, not deleted, of a
+    /// kind that is not in `disabled_wire_slugs` (see
+    /// `instances::delegate_instance_targets`).
     pub async fn delegate_instance_targets(&self, disabled_wire_slugs: &[String]) -> Vec<String> {
         self.status_lookup
             .delegate_instance_targets(disabled_wire_slugs)
@@ -2896,17 +2943,31 @@ impl DelegationBroker {
         // --- Source ------------------------------------------------------------
         // A fixed source that can't be used is refused here, as a disabled
         // agent is at spawn — one the delegation defaults fix included: never
-        // quietly another one.
+        // quietly another one. So is one the agent named that is the user's to
+        // choose, which the defaults may have done.
         let agent_defaults = cfg.agent_defaults.get(&req.agent_type);
+        let chosen = agent_defaults.and_then(|defaults| defaults.agent_instance.as_ref());
+        let named = req
+            .agent_instance
+            .as_ref()
+            .filter(|named| req.assistant.is_none() && chosen != Some(*named));
+        let refused = match named {
+            Some(named) => self.status_lookup.naming_refusal(named).await,
+            None => None,
+        };
         let pick = child_pick(&req, agent_defaults);
-        let picked = self
-            .status_lookup
-            .source_of_child(
-                &pick,
-                req.parent_conversation_id,
-                req.working_dir.as_deref(),
-            )
-            .await;
+        let picked = match refused {
+            Some(why) => Err(why),
+            None => {
+                self.status_lookup
+                    .source_of_child(
+                        &pick,
+                        req.parent_conversation_id,
+                        req.working_dir.as_deref(),
+                    )
+                    .await
+            }
+        };
         let Picked {
             instance, reason, ..
         } = match picked {
@@ -4198,12 +4259,18 @@ impl DelegationBroker {
                     mut report,
                     child_connection_id,
                 } => {
-                    match blocked {
+                    let wait = match (&blocked, report.child_conversation_id) {
+                        (None, Some(child)) => self.status_lookup.wait_of(child).await,
+                        _ => None,
+                    };
+                    match (blocked, wait) {
                         // A blocked child's last reply is stale by definition —
                         // it is what it said BEFORE it stopped — so the block
-                        // replaces it rather than competing with it.
-                        Some(blocked) => attach_blocked(&mut report, blocked),
-                        None => {
+                        // replaces it rather than competing with it. The same
+                        // goes for one that waits for its source.
+                        (Some(blocked), _) => attach_blocked(&mut report, blocked),
+                        (None, Some(wait)) => attach_waiting(&mut report, &wait, WAIT_ON),
+                        (None, None) => {
                             self.attach_live_reply(&mut report, &child_connection_id)
                                 .await
                         }
@@ -4365,7 +4432,16 @@ impl DelegationBroker {
                         .spawner
                         .has_live_connection_for_conversation(rec.child_conversation_id)
                         .await;
-                db_report(task_id, &rec, stranded)
+                let mut report = db_report(task_id, &rec, stranded);
+                // A restart leaves the row of a child that waits looking
+                // interrupted, but the wait goes on.
+                if matches!(rec.status, TaskStatus::Running | TaskStatus::Canceled) {
+                    let wait = self.status_lookup.wait_of(rec.child_conversation_id).await;
+                    if let Some(wait) = wait {
+                        attach_waiting(&mut report, &wait, ASK_LATER);
+                    }
+                }
+                report
             }
             _ => unknown_report(task_id),
         }
@@ -5467,6 +5543,24 @@ impl ChildStatusLookup for DbChildStatusLookup {
         })
     }
 
+    async fn wait_of(&self, child_conversation_id: i32) -> Option<ChildWait> {
+        use crate::db::service::conversation_stop_service::{self as stops, StopState};
+        let row = match stops::get(&self.db.conn, child_conversation_id).await {
+            Ok(row) => row.filter(|row| row.state == StopState::Waiting)?,
+            Err(e) => {
+                tracing::warn!(target: "codeg_lib::acp::delegation::broker",
+                    "[delegation] could not read what child {child_conversation_id} waits \
+                     for: {e}"
+                );
+                return None;
+            }
+        };
+        Some(ChildWait {
+            reason: stops::reason_of(&row),
+            until: row.until?,
+        })
+    }
+
     async fn source_of_child(
         &self,
         pick: &AgentPick,
@@ -5500,6 +5594,10 @@ impl ChildStatusLookup for DbChildStatusLookup {
 
     async fn instance_refusal(&self, instance: &AgentInstanceId) -> Option<String> {
         crate::acp::delegation::instances::instance_refusal(&self.db.conn, instance).await
+    }
+
+    async fn naming_refusal(&self, instance: &AgentInstanceId) -> Option<String> {
+        crate::acp::delegation::instances::naming_refusal(&self.db, &self.data_dir, instance).await
     }
 
     async fn delegate_instance_targets(&self, disabled_wire_slugs: &[String]) -> Vec<String> {
@@ -6030,6 +6128,137 @@ mod tests {
             report.message.as_deref(),
             Some("Running.\nLatest sub-agent reply: Reading x")
         );
+    }
+
+    // -- Sub-agents that wait for their source -----------------------------
+
+    /// Test-only `ChildStatusLookup` whose child waits as set.
+    #[derive(Default)]
+    struct MockWaitLookup {
+        rec: Option<ChildStatusRecord>,
+        wait: Mutex<Option<ChildWait>>,
+    }
+
+    #[async_trait]
+    impl ChildStatusLookup for MockWaitLookup {
+        async fn find_by_call_id(&self, _call_id: &str) -> Option<ChildStatusRecord> {
+            self.rec.clone()
+        }
+        async fn wait_of(&self, child_conversation_id: i32) -> Option<ChildWait> {
+            assert_eq!(child_conversation_id, 42);
+            *self.wait.lock().await
+        }
+    }
+
+    fn at_its_limit() -> ChildWait {
+        ChildWait {
+            reason: OutReason::UsageLimit,
+            until: Utc::now() + chrono::Duration::hours(30),
+        }
+    }
+
+    /// The first two lines of a report on a child that waits as `wait` says.
+    fn says_it_waits(report: &DelegationTaskReport, wait: &ChildWait) {
+        assert_eq!(report.status, TaskStatus::Running);
+        assert_eq!(report.error_code, None);
+        let message = report.message.as_deref().unwrap_or_default();
+        let until = start::clock(wait.until, Utc::now());
+        let mut lines = message.lines();
+        assert_eq!(lines.next(), Some("Running."), "{message}");
+        assert_eq!(
+            lines.next(),
+            Some(
+                format!("Waiting until {until}: the connection it runs on is at its usage limit.")
+                    .as_str()
+            )
+        );
+    }
+
+    /// The delegating agent hears that the work stands still, why, and until
+    /// when; a decision the user has to take comes first.
+    #[tokio::test]
+    async fn a_child_at_its_limit_is_reported_as_waiting() {
+        let (broker, live, task_id) = broker_with_blockable_child().await;
+        let lookup = Arc::new(MockWaitLookup::default());
+        let broker = broker.with_status_lookup(lookup.clone() as Arc<dyn ChildStatusLookup>);
+        let status = |wait| broker.get_task_status("parent-conn", Some(1), &task_id, wait);
+
+        let wait = at_its_limit();
+        *lookup.wait.lock().await = Some(wait);
+        let report = status(StatusWait::Immediate).await;
+        says_it_waits(&report, &wait);
+        let message = report.message.unwrap();
+        assert!(message.contains("wait_ms 0"), "{message}");
+        assert!(!message.contains("Latest sub-agent reply"), "{message}");
+
+        live.set_blocked(Some(permission_block("req-1", "rm -rf /tmp/x")));
+        let report = status(StatusWait::Immediate).await;
+        assert!(report.blocked_on.is_some());
+        assert!(!report.message.unwrap().contains("Waiting until"));
+
+        // It goes on.
+        live.set_blocked(None);
+        *lookup.wait.lock().await = None;
+        let report = status(StatusWait::Immediate).await;
+        assert_eq!(
+            report.message.as_deref(),
+            Some("Running.\nLatest sub-agent reply: Reading x")
+        );
+    }
+
+    /// Nothing has ended: whoever waits for the result goes on waiting.
+    #[tokio::test]
+    async fn a_child_that_waits_does_not_end_the_wait_for_it() {
+        let (broker, _live, task_id) = broker_with_blockable_child().await;
+        let wait = at_its_limit();
+        let lookup = Arc::new(MockWaitLookup {
+            wait: Mutex::new(Some(wait)),
+            ..MockWaitLookup::default()
+        });
+        let broker = broker.with_status_lookup(lookup as Arc<dyn ChildStatusLookup>);
+        let started = Instant::now();
+        let report = broker
+            .get_task_status("parent-conn", Some(1), &task_id, StatusWait::Bounded(120))
+            .await;
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        says_it_waits(&report, &wait);
+    }
+
+    /// Codeg was restarted: the child's row reads canceled, but its wait goes
+    /// on, and it with it. Finished work is what it was.
+    #[tokio::test]
+    async fn a_child_that_waits_over_a_restart_is_not_interrupted() {
+        for (status, waits) in [
+            (TaskStatus::Canceled, true),
+            (TaskStatus::Running, true),
+            (TaskStatus::Completed, false),
+        ] {
+            let wait = at_its_limit();
+            let lookup = Arc::new(MockWaitLookup {
+                rec: Some(ChildStatusRecord {
+                    child_conversation_id: 42,
+                    status,
+                    agent_type: AgentType::ClaudeCode,
+                    parent_id: Some(1),
+                    assistant: None,
+                }),
+                wait: Mutex::new(Some(wait)),
+            });
+            let spawner = Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>;
+            let broker = DelegationBroker::new(spawner, shallow_lookup())
+                .with_status_lookup(lookup as Arc<dyn ChildStatusLookup>);
+            let report = broker
+                .get_task_status("parent-conn", Some(1), "task-1", StatusWait::Immediate)
+                .await;
+            if !waits {
+                assert_eq!(report.status, status);
+                continue;
+            }
+            says_it_waits(&report, &wait);
+            let message = report.message.unwrap();
+            assert!(!message.contains("resume_delegation"), "{message}");
+            assert!(message.ends_with("ask again after that time."), "{message}");
+        }
     }
 
     // -- Batch get_tasks_status --------------------------------------------
@@ -11497,6 +11726,8 @@ mod tests {
     struct MockInstanceLookup {
         ctx: Mutex<Option<ChildResumeContext>>,
         refused: Vec<(AgentInstanceId, String)>,
+        /// Only used by hand.
+        by_hand: Vec<AgentInstanceId>,
         offered: Vec<String>,
         asked_disabled: Mutex<Vec<String>>,
     }
@@ -11523,6 +11754,11 @@ mod tests {
                 .iter()
                 .find(|(id, _)| id == instance)
                 .map(|(_, reason)| reason.clone())
+        }
+        async fn naming_refusal(&self, instance: &AgentInstanceId) -> Option<String> {
+            self.by_hand
+                .contains(instance)
+                .then(|| format!("only the user can choose {instance}"))
         }
         async fn delegate_instance_targets(&self, disabled_wire_slugs: &[String]) -> Vec<String> {
             *self.asked_disabled.lock().await = disabled_wire_slugs.to_vec();
@@ -11671,6 +11907,47 @@ mod tests {
             [Some(instance("codex@work")), Some(instance("codex@team")), None],
             "each child row is written on the account it ran on"
         );
+    }
+
+    /// One the user keeps for themselves runs where they chose it: in the
+    /// agent's defaults, or for an assistant's work.
+    #[tokio::test]
+    async fn an_agent_does_not_choose_a_source_that_is_only_used_by_hand() {
+        let (mock, _lookup, broker) = instance_harness(MockInstanceLookup {
+            by_hand: vec![instance("codex@mine")],
+            ..Default::default()
+        })
+        .await;
+        let report = broker.start_delegation(on_instance("codex@mine", "pt-h1")).await;
+        assert_eq!(report.status, TaskStatus::Failed);
+        assert_eq!(report.error_code.as_deref(), Some("spawn_failed"));
+        assert!(report.message.unwrap().contains("only the user can choose codex@mine"));
+        assert!(mock.spawn_args.lock().await.is_empty(), "nothing spawned");
+        assert_eq!(broker.inflight_count().await, 0);
+
+        for (child, conversation) in [("child-h1", 61), ("child-h2", 62), ("child-h3", 63)] {
+            mock.queue_spawn(Ok(child.into())).await;
+            mock.queue_send(Ok(conversation)).await;
+        }
+        let for_an_assistant = DelegationRequest {
+            agent_type: AgentType::Codex,
+            agent_instance: Some(instance("codex@mine")),
+            ..assistant_request(1, "pt-h2")
+        };
+        let ack = broker.start_delegation(for_an_assistant).await;
+        assert_eq!(ack.status, TaskStatus::Running);
+        default_codex_account(&broker, "codex@mine").await;
+        let codex_alone = DelegationRequest {
+            agent_type: AgentType::Codex,
+            ..request(1, "pt-h3")
+        };
+        for req in [codex_alone, on_instance("codex@mine", "pt-h4")] {
+            let ack = broker.start_delegation(req).await;
+            assert_eq!(ack.status, TaskStatus::Running);
+        }
+        let spawns = mock.spawn_args.lock().await;
+        assert!(spawns.iter().all(|s| s.agent_instance == instance("codex@mine")));
+        assert_eq!(spawns.len(), 3);
     }
 
     /// An assistant whose work is by the rules stays so, whatever is fixed for
@@ -11881,5 +12158,52 @@ mod tests {
             .unwrap();
         assert_eq!(ctx.agent_instance, None);
         assert_eq!(ctx.instance(), instance("codex"));
+    }
+
+    /// What a child waits for is its conversation's stop, while it waits.
+    #[tokio::test]
+    async fn the_db_wait_is_the_childs_stop() {
+        use crate::db::service::conversation_stop_service::{put, NewStop, StopState};
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/work/child-waits").await;
+        let child = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let lookup = DbChildStatusLookup {
+            db: Arc::new(crate::db::AppDatabase {
+                conn: db.conn.clone(),
+            }),
+            data_dir: PathBuf::new(),
+        };
+        assert_eq!(lookup.wait_of(child).await, None);
+
+        let wait = at_its_limit();
+        for (state, waits) in [
+            (StopState::Waiting, true),
+            // It is being acted on, or asks: it goes on by nobody's clock.
+            (StopState::Taken, false),
+            (StopState::Asking, false),
+        ] {
+            let stop = NewStop {
+                conversation_id: child,
+                attempt_id: "turn-1/1".into(),
+                instance: instance("claude_code"),
+                reason: wait.reason,
+                until: Some(wait.until),
+                state,
+                failure: None,
+                input: None,
+                evidence: None,
+                owner: None,
+                unattended: true,
+            };
+            put(&db.conn, stop).await.unwrap();
+            let read = lookup.wait_of(child).await;
+            assert_eq!(read.is_some(), waits, "{state:?}");
+            if let Some(read) = read {
+                assert_eq!(read.reason, OutReason::UsageLimit);
+                assert_eq!(read.until.timestamp(), wait.until.timestamp());
+            }
+        }
     }
 }

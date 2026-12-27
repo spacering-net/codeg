@@ -32,6 +32,9 @@ vi.mock("@/lib/api/conversation-stop", () => ({
 vi.mock("@/lib/api/onboarding", () => ({
   shouldOfferAgentGuide: async () => h.offerGuide,
 }))
+vi.mock("@/hooks/use-acp-agents", () => ({
+  useAcpAgents: () => ({ agents: [], fresh: true }),
+}))
 vi.mock("@/lib/api/agent-readiness", () => ({
   listAgentReadiness: async () => [
     {

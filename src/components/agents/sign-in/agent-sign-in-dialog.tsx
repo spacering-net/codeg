@@ -20,6 +20,7 @@ import {
   type SignInFlow,
 } from "@/lib/agent-contract"
 import { getAgentLabel } from "@/lib/custom-agents"
+import { isDesktop, openUrl } from "@/lib/platform"
 
 import { CODEX_KIND, OTHER_METHODS, otherMethod } from "./sign-in-flow"
 import {
@@ -119,6 +120,18 @@ function SignInBody({
   const interaction = flow.interaction
   const terminal = interaction?.type === "terminal"
   const waiting = flow.phase === "waiting"
+  const page = waiting && interaction?.type === "browser" ? interaction.url : ""
+  const opened = useRef("")
+  useEffect(() => {
+    if (flow.phase === "starting") opened.current = ""
+    // A browser lets no page open another one by itself: there it is a button.
+    if (!page || page === opened.current || !isDesktop()) return
+    opened.current = page
+    openUrl(page).catch((err: unknown) => {
+      // Its link is shown, too.
+      console.error("[AgentSignIn] the browser wasn't opened:", err)
+    })
+  }, [flow.phase, page])
   const working = waiting || flow.phase === "verifying"
   // The terminal stays while the backend checks the sign-in and after a
   // failure: its output is usually why.

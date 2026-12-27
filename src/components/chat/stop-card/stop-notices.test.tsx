@@ -40,7 +40,10 @@ const STOP: ConversationStop = {
 beforeEach(() => {
   h.notify.mockReset()
   useSourcesStore.setState({
-    kinds: testKinds(testSource("codex@work", "Work")),
+    kinds: testKinds(
+      testSource("codex@work", "Work"),
+      testSource("codex@key", "Paid", { by_key: true })
+    ),
   })
   render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
@@ -78,5 +81,10 @@ it("says it for the other reasons too", () => {
   h.asks?.({ ...STOP, reason: "signed_out" })
   expect(h.notify.mock.calls[0]?.[1]).toMatchObject({
     body: "Work needs you to sign in again. Choose how to go on",
+  })
+  // One without an account to sign in to has a key.
+  h.asks?.({ ...STOP, instance: "codex@key", reason: "signed_out" })
+  expect(h.notify.mock.lastCall?.[1]).toMatchObject({
+    body: "Paid doesn’t accept this key. Choose how to go on",
   })
 })

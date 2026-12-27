@@ -131,6 +131,11 @@ beforeEach(() => {
   h.kinds.mockReturnValue(agentsWith())
   h.refresh.mockResolvedValue(undefined)
   h.updateSource.mockResolvedValue(undefined)
+  h.update.mockResolvedValue({
+    provider: RELAY,
+    updatedInTerminal: [],
+    terminalWarnings: [],
+  })
   h.setPolicy.mockResolvedValue(undefined)
   h.add.mockResolvedValue([])
 })
@@ -183,11 +188,6 @@ describe("ModelProviderDialog", () => {
   it("edits what is stored now, not what the page read before", async () => {
     // A key was entered in another window since.
     const before = { ...RELAY, has_key: false, key_hint: null, no_key: true }
-    h.update.mockResolvedValue({
-      provider: RELAY,
-      updatedInTerminal: [],
-      terminalWarnings: [],
-    })
     const { user } = renderDialog(before)
     await user.type(await screen.findByLabelText("Name"), " 2")
     expect(screen.getByLabelText("API Key")).toBeEnabled()

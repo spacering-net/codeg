@@ -8,6 +8,7 @@ export {
   type AddSourceDialogProps,
   type AddStart,
 } from "./add-source-dialog"
+export { ChangeKeyDialog } from "./change-key-dialog"
 export {
   AgentSourcesDesktopLayout,
   SourcePage,

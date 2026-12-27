@@ -410,6 +410,35 @@ describe("the list", () => {
     const zhipu = await rowOf(ZHIPU.id)
     expect(zhipu.getByText("No key")).toBeInTheDocument()
     expect(zhipu.queryByRole("button", { name: "Sign in" })).toBeNull()
+    fireEvent.click(zhipu.getByRole("button", { name: "Change the key" }))
+    expect(
+      await screen.findByRole("dialog", { name: "Edit Provider" })
+    ).toBeInTheDocument()
+  })
+
+  it("only looks again at a key the agent's own settings hold", async () => {
+    const own = source("claude_code", {
+      source_type: "own",
+      account_mode: undefined,
+      host: "relay.example",
+      by_key: true,
+    })
+    serve(claude([own]), [ready(own.id, { auth: "signed_out" })])
+    show()
+    const row = await rowOf(own.id)
+    expect(await row.findByText("Key not accepted")).toBeInTheDocument()
+    expect(row.queryByRole("button", { name: "Change the key" })).toBeNull()
+    fireEvent.click(row.getByRole("button", { name: "Check again" }))
+    await waitFor(() =>
+      expect(refreshAgentReadiness).toHaveBeenCalledWith(own.id)
+    )
+  })
+
+  it("says that a balance is gone", async () => {
+    serve(claude([{ ...ZHIPU, auto_use: true, out: "no_balance" }, WORK]))
+    show()
+    const row = await rowOf(ZHIPU.id)
+    expect(await row.findByText("No balance left")).toBeInTheDocument()
   })
 
   it("keeps a pushed state over the answer to an older question", async () => {
@@ -919,7 +948,7 @@ describe("removing one", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove" }))
     const dialog = within(await screen.findByRole("alertdialog"))
     expect(
-      await dialog.findByText(/“Same as terminal” leaves the list with it/)
+      await dialog.findByText(/what the terminal runs on won't be listed/)
     ).toBeInTheDocument()
     const stays = /The sign-in and settings of the terminal stay/
     expect(dialog.getByText(stays)).toBeInTheDocument()

@@ -13,6 +13,9 @@ vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
 vi.mock("@/lib/api/onboarding", () => ({
   shouldOfferAgentGuide: async () => false,
 }))
+vi.mock("@/hooks/use-acp-agents", () => ({
+  useAcpAgents: () => ({ agents: [], fresh: true }),
+}))
 vi.mock("@/stores/sources-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/stores/sources-store")>()),
   useSources: () => ({

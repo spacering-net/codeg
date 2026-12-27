@@ -16,13 +16,15 @@ import type {
 import {
   accountWindows,
   findSource,
+  keyIsOurs,
+  shutOutBy,
   sourceStatus,
   usageReportOf,
 } from "@/lib/source-label"
 import type { AcpAgentInfo, AgentType, UsageLimitsSnapshot } from "@/lib/types"
 import { shownPercent } from "@/lib/usage-limits/format"
 
-import { billingOf } from "../sources/source-view"
+import { billingOf, firstShutOut } from "../sources/source-view"
 import { ownCliCopy, type RunningActionKind } from "./checks"
 import { hasComparableVersion, isBehindRecommended } from "./versions"
 
@@ -41,6 +43,8 @@ export type ConnectionProblem =
   | { type: "not_set_up" }
   | { type: "all_off" }
   | { type: "sign_in_needed" }
+  /** `isOurs`: another one can be entered in Codeg. */
+  | { type: "key_refused" | "no_key"; isOurs: boolean }
   | { type: "used_up"; until?: string }
   /** There are sources to use, and none may be used without the user. */
   | { type: "none_automatic" }
@@ -133,8 +137,9 @@ function connectionProblem(
     switch (why?.type) {
       case "not_set_up":
       case "all_off":
-      case "sign_in_needed":
         return { type: why.type }
+      case "sign_in_needed":
+        return shutOutProblem(sources)
       case "all_out":
         return why.earliest
           ? { type: "used_up", until: why.earliest }
@@ -143,6 +148,16 @@ function connectionProblem(
   }
   // Without a word from its connections: what the agent's own settings say.
   return reason === "needs_sign_in" ? { type: "sign_in_needed" } : null
+}
+
+/** Every one that is on is shut out: what lets one in again. */
+function shutOutProblem(sources: KindSources): ConnectionProblem {
+  const source = firstShutOut(sources)
+  if (source) {
+    const type = shutOutBy(source)
+    if (type !== "signed_out") return { type, isOurs: keyIsOurs(source) }
+  }
+  return { type: "sign_in_needed" }
 }
 
 /** With nothing better left the backend still names a source: the one that is
@@ -180,6 +195,7 @@ export type AgentRowAction =
   | "update"
   | "connect"
   | "sign_in"
+  | "change_key"
   | "retry"
 
 /** The one thing to do about its program now, or `null`. */
@@ -216,6 +232,9 @@ export function connectionAction(
       return "connect"
     case "sign_in_needed":
       return "sign_in"
+    case "key_refused":
+    case "no_key":
+      return problem.isOurs ? "change_key" : null
     default:
       return null
   }

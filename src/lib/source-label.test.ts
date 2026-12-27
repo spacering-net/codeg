@@ -17,7 +17,11 @@ import type {
 
 import {
   findSource,
+  hasSignIn,
+  keyIsOurs,
   nativeProviderLabel,
+  outCause,
+  shutOutBy,
   sourceLabel,
   sourceLabelOf,
   sourceStatus,
@@ -232,16 +236,33 @@ describe("sourceStatus", () => {
     ).toEqual({ type: "off" })
   })
 
-  it("tells a missing sign-in from a missing key", () => {
+  it("tells a missing sign-in from a refused or missing key", () => {
     const out = readiness({
       launch: { type: "blocked", reason: "needs_sign_in" },
       auth: "signed_out",
       fix: "sign_in",
     })
     expect(of(source(), out)).toEqual({ type: "signed_out" })
-    expect(of(source({ source_type: "provider" }), out)).toEqual({
-      type: "no_key",
+    const provider = source({ source_type: "provider" })
+    expect(of(provider, out)).toEqual({ type: "no_key" })
+    expect(of({ ...provider, key_hint: "a1b2" }, out)).toEqual({
+      type: "key_refused",
     })
+    expect(of(source({ by_key: true }), out)).toEqual({ type: "key_refused" })
+  })
+
+  it("says what neither its readiness nor its usage does", () => {
+    const provider = source({ source_type: "provider", key_hint: "a1b2" })
+    for (const out of ["no_balance", "service_down"] as const) {
+      expect(of({ ...provider, out }, readiness())).toEqual({ type: out })
+      // What keeps it from being let in comes first, and so does its switch.
+      expect(
+        of({ ...provider, out }, readiness({ auth: "signed_out" }))
+      ).toEqual({ type: "key_refused" })
+      expect(of({ ...provider, out, enabled: undefined }, null)).toEqual({
+        type: "off",
+      })
+    }
   })
 
   it("can't use a provider without an address, whatever else is known", () => {
@@ -317,6 +338,50 @@ describe("sourceStatus", () => {
     })
     const plan = usage([limit({ used_percent: 20 })], [balance(0)])
     expect(of(source(), readiness(), plan)).toEqual({ type: "ready" })
+  })
+})
+
+describe("how a source gets in", () => {
+  const LOGIN = source()
+  const VENDOR_KEY = source({ by_key: true, key_hint: "a1b2" })
+  const OWN_KEY = source({ source_type: "own", by_key: true })
+  const PROVIDER = source({ source_type: "provider", key_hint: "a1b2" })
+  const BUILT_IN = source({ source_type: "built_in" })
+
+  it("is a sign-in only where there is an account", () => {
+    expect(hasSignIn(LOGIN)).toBe(true)
+    expect(hasSignIn(source({ source_type: "own" }))).toBe(true)
+    for (const other of [VENDOR_KEY, OWN_KEY, PROVIDER, BUILT_IN]) {
+      expect(hasSignIn(other)).toBe(false)
+    }
+  })
+
+  it("is a key of ours where that is entered in Codeg", () => {
+    expect(keyIsOurs(PROVIDER)).toBe(true)
+    expect(keyIsOurs(VENDOR_KEY)).toBe(true)
+    for (const other of [LOGIN, OWN_KEY, BUILT_IN]) {
+      expect(keyIsOurs(other)).toBe(false)
+    }
+  })
+
+  it("says what is wrong with that", () => {
+    expect(shutOutBy(LOGIN)).toBe("signed_out")
+    expect(shutOutBy(VENDOR_KEY)).toBe("key_refused")
+    expect(shutOutBy(OWN_KEY)).toBe("key_refused")
+    expect(shutOutBy(PROVIDER)).toBe("key_refused")
+    expect(shutOutBy({ ...PROVIDER, key_hint: undefined })).toBe("no_key")
+  })
+
+  it("puts an agent's reason right, and leaves the others", () => {
+    expect(outCause("signed_out", PROVIDER)).toBe("key_refused")
+    expect(outCause("signed_out", LOGIN)).toBe("signed_out")
+    expect(outCause("signed_out", null)).toBe("signed_out")
+    expect(outCause("key_refused", { ...PROVIDER, key_hint: undefined })).toBe(
+      "no_key"
+    )
+    // A login's agent may use a key all the same.
+    expect(outCause("key_refused", LOGIN)).toBe("key_refused")
+    expect(outCause("usage_limit", PROVIDER)).toBe("usage_limit")
   })
 })
 

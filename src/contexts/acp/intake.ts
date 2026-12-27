@@ -89,6 +89,9 @@ export interface AgentEventIntakeDeps {
   fetchSnapshot(connectionId: string): Promise<TranscriptSnapshot>
   /** Show a freshly loaded transcript. */
   setTranscript(conversationId: number, transcript: ClientTranscript): void
+  /** The snapshot could not be loaded. It is tried again on the next envelope
+   *  or reload, which an older backend never sends. */
+  onSnapshotFailed?: (conversationId: number, error: unknown) => void
   /** Apply a batch on top of the transcript shown. */
   applyEvents(
     conversationId: number,
@@ -534,6 +537,9 @@ export class AgentEventIntake {
         console.warn("[acp-intake] transcript snapshot:", error)
         // Tried again on the next envelope or reload.
         c.phase = "idle"
+        for (const id of this.deps.conversationsOf(c.connectionId)) {
+          this.deps.onSnapshotFailed?.(id, error)
+        }
       })
       .finally(() => {
         if (c.load !== load) return

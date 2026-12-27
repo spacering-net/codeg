@@ -89,6 +89,12 @@ describe("SegmentBoundaryPart", () => {
     )
   })
 
+  it("says it of the key where there is no sign-in", () => {
+    expect(
+      show({ fromInstance: ZHIPU.id, because: "signed_out" })
+    ).toHaveTextContent("Zhipu didn't accept its key, switched to Home")
+  })
+
   it("gives no reason for a switch by hand", () => {
     expect(
       show({ reason: "manual", because: null, method: "fresh_with_history" })

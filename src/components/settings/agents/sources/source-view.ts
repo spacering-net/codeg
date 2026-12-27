@@ -14,6 +14,10 @@ import {
 import { findPreset } from "@/lib/provider-presets"
 import {
   accountWindows,
+  hasSignIn,
+  isOwnKey,
+  isVendorKey,
+  keyIsOurs,
   nativeProviderLabel,
   sourceStatus,
   usageReportOf,
@@ -86,28 +90,13 @@ export function keepsProviders(kind: KindSources["kind"]): boolean {
 /** The agents whose login is found again beside a key in their settings. */
 const FINDS_LOGIN: ReadonlySet<string> = new Set(["claude_code", "codex"])
 
-/** A key of the agent's vendor, rather than an account it is signed in to. */
-export function isVendorKey(source: SourceSummary): boolean {
-  return source.source_type === "login" && source.by_key === true
-}
-
-/** The kind's own settings hold a key or an address. */
-function isOwnKey(source: SourceSummary): boolean {
-  return source.source_type === "own" && source.by_key === true
-}
-
-/** That key can be kept as a model provider the agent can use. */
+/** The key in the kind's own settings can be kept as a model provider the
+ *  agent can use. */
 export function canBeProvider(
   { add }: KindSources,
   source: SourceSummary
 ): boolean {
   return isOwnKey(source) && Boolean(add.protocols?.length)
-}
-
-/** There is an account to be signed in to. */
-export function hasSignIn(source: SourceSummary): boolean {
-  if (source.source_type === "own") return !isOwnKey(source)
-  return source.source_type === "login" && !isVendorKey(source)
 }
 
 /** How it charges, where that can be told: a key by use, unless its provider
@@ -118,6 +107,13 @@ export function billingOf(source: SourceSummary): Billing | null {
     return provider.billing ?? findPreset(provider.preset_id)?.billing ?? null
   }
   return isVendorKey(source) || isOwnKey(source) ? "metered" : null
+}
+
+/** The one to let in again where every one that is on is shut out: the first
+ *  that can be from Codeg. */
+export function firstShutOut({ sources }: KindSources): SourceSummary | null {
+  const on = sources.filter(({ enabled }) => enabled)
+  return on.find((one) => hasSignIn(one) || keyIsOurs(one)) ?? on[0] ?? null
 }
 
 /** Nothing known keeps it from being used now. */

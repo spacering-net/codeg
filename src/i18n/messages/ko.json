@@ -351,7 +351,8 @@
       "downloadFailed": "업데이트 패키지 다운로드에 실패했습니다. 잠시 후 다시 시도하세요.",
       "installFailed": "업데이트 설치에 실패했습니다. 앱을 종료한 뒤 다시 시도하세요.",
       "unknown": "업데이트에 실패했습니다. 잠시 후 다시 시도하세요."
-    }
+    },
+    "rollbackDatabaseChanged": "이 버전에서 데이터베이스가 변경되어 이전 버전으로는 열 수 없으므로 롤백할 수 없습니다."
   },
   "VersionControlSettings": {
     "loading": "로딩 중...",
@@ -1610,7 +1611,8 @@
         "update": "업그레이드",
         "connect": "연결",
         "sign_in": "로그인",
-        "retry": "다시 시도"
+        "retry": "다시 시도",
+        "change_key": "키 변경"
       },
       "state": {
         "removing": "제거하는 중…",
@@ -1633,7 +1635,8 @@
       "settingsOf": "{name} 설정",
       "installLog": "설치 로그",
       "hint": "드래그하여 순서를 바꾸세요. 새 대화에서도 이 순서를 따릅니다.",
-      "recheckAll": "모두 다시 감지"
+      "recheckAll": "모두 다시 감지",
+      "upgradeAllHint": "하나씩 차례로 업그레이드합니다. 실행 중인 대화는 그대로 계속됩니다."
     },
     "menu": {
       "settings": "설정 열기",
@@ -1662,9 +1665,9 @@
       "notANumberOrShare": "정수 또는 1%~99%의 비율을 입력하세요."
     },
     "ownModels": {
-      "title": "“터미널과 동일”의 모델",
-      "one": "“터미널과 동일”의 모델",
-      "description": "“터미널과 동일”로 실행할 때 사용합니다. 다른 연결에는 각각의 모델이 있습니다.",
+      "title": "터미널과 공유하는 연결의 모델",
+      "one": "터미널과 공유하는 연결의 모델",
+      "description": "터미널과 공유하는 연결로 실행할 때 사용합니다. 다른 연결에는 각각의 모델이 있습니다.",
       "none": "{name}이(가) 결정"
     },
     "configFile": "설정 파일",
@@ -3633,7 +3636,7 @@
           "subSessions": "에이전트가 위임하면 하위 세션이 사이드바에서 상위 세션 아래에 중첩되어 표시됩니다. 행을 펼치면 각각이 무엇을 했는지 확인할 수 있습니다.",
           "liveFeedback": "「+」 메뉴의 라이브 피드백은 에이전트가 진행 중인 턴에 메모를 끼워 넣습니다. 작업을 끊지 않아도 됩니다.",
           "skillPacks": "하네스 엔지니어링 › 스킬 팩에는 코딩 전문가, 과학 연구, 오피스 스킬이 묶여 있습니다. 에이전트별로 켜고 끌 수 있습니다.",
-          "modelProviders": "설정 → 에이전트에서 한 에이전트에 여러 계정과 API 키를 연결해 두면 입력창에서 바로 바꿔 쓸 수 있습니다.",
+          "modelProviders": "설정 → 에이전트에서 한 에이전트에 여러 계정과 API 키를 연결해 두면 입력창 아래 메뉴에서 바꿔 쓸 수 있습니다.",
           "workspaceBackground": "설정 → 외관에서 작업 공간 배경 이미지, 패널 불투명도, 앱 글꼴을 바꿀 수 있습니다."
         },
         "quickActions": {
@@ -3809,7 +3812,8 @@
         "jumpToPreviousUserMessage": "이전 사용자 메시지로 이동",
         "showMore": "더보기",
         "showLess": "접기",
-        "resizeWidth": "드래그하여 채팅 너비 조정 · 더블 클릭하여 초기화"
+        "resizeWidth": "드래그하여 채팅 너비 조정 · 더블 클릭하여 초기화",
+        "remoteTooOld": "원격 호스트의 Codeg가 너무 오래되어 그 대화를 여기에 표시할 수 없습니다. 그쪽에서 업데이트한 뒤 다시 불러오세요."
       },
       "liveTurnStats": {
         "elapsedHours": "{value}시간",
@@ -3873,7 +3877,8 @@
             "assistant_not_found": "어시스턴트를 찾을 수 없어요",
             "assistants_unsupported": "재시작 필요",
             "assistant_support_unknown": "응답 없음"
-          }
+          },
+          "paused": "사용 한도, {time}에 계속"
         },
         "unknownAssistant": "어시스턴트 #{id}",
         "deletedAssistant": "(삭제됨)"
@@ -15060,7 +15065,7 @@
       "headingReady": "{count, plural, other {에이전트 #개 준비됨}}",
       "description": "에이전트마다 사용하기 전에 필요한 작업이 표시됩니다.",
       "descriptionNoneReady": "에이전트마다 사용하기 전에 필요한 작업이 표시됩니다. 하나라도 준비되면 계속할 수 있습니다.",
-      "setUpAll": "모두 설정",
+      "setUpAll": "한 번에 설정",
       "stop": "중지",
       "settingUp": "에이전트를 설정하는 중…",
       "redetect": "다시 감지",
@@ -15174,7 +15179,9 @@
     "browser": {
       "title": "브라우저에서 계속하세요",
       "body": "Codeg가 브라우저를 열었습니다. 브라우저에서 로그인을 마치면 이 창이 자동으로 업데이트됩니다.",
-      "fallback": "브라우저가 열리지 않았나요? 이 링크를 사용하세요:"
+      "fallback": "브라우저가 열리지 않았나요? 이 링크를 사용하세요:",
+      "bodyWeb": "로그인 페이지는 새 탭에서 열립니다. 거기서 로그인을 마치면 이 창이 자동으로 업데이트됩니다.",
+      "open": "로그인 페이지 열기"
     },
     "deviceCode": {
       "title": "이 코드를 입력하세요",
@@ -15725,7 +15732,10 @@
       "needs_repair": "공유 폴더를 복구해야 합니다",
       "checking": "확인 중…",
       "unknown": "로그인 상태를 확인하지 못했습니다",
-      "no_address": "제공업체에 이 에이전트가 사용할 수 있는 주소가 없습니다"
+      "no_address": "제공업체에 이 에이전트가 사용할 수 있는 주소가 없습니다",
+      "key_refused": "키를 사용할 수 없음",
+      "no_balance": "잔액 부족",
+      "service_down": "지금은 연결되지 않음"
     },
     "picker": {
       "label": "연결",
@@ -15766,7 +15776,8 @@
     "actions": {
       "repair": "복구",
       "signIn": "로그인",
-      "recheck": "다시 확인"
+      "recheck": "다시 확인",
+      "changeKey": "키 변경"
     },
     "line": {
       "windowLeft": "{window} {percent}% 남음",
@@ -15876,11 +15887,8 @@
       "add": "추가"
     },
     "login": {
-      "name": "이름",
-      "namePlaceholder": "선택 사항. 비워 두면 계정 이름을 사용합니다",
       "inBrowser": "“로그인”을 누른 뒤 브라우저에서 마칩니다. 휴대폰이나 다른 컴퓨터에서는 링크와 코드가 표시됩니다.",
       "inTerminal": "“로그인”을 누르면 여기에서 터미널이 열리고 로그인 명령이 실행됩니다.",
-      "alsoTerminal": "터미널의 {agent}도 함께 로그인됩니다.",
       "nothingLeft": "마치기 전에 닫으면 아무것도 남지 않습니다.",
       "advanced": "고급 옵션",
       "history": "대화 기록",
@@ -15930,7 +15938,8 @@
       "yes": "네",
       "setToSwitch": "설정됨: 사용할 수 없게 되면 순서대로 자동 전환합니다",
       "questionFor": "다른 연결을 사용할 수 없을 때 자동으로 사용해도 될까요? 이제 다음 에이전트의 두 번째 연결입니다:",
-      "questionForHint": "새 대화와 백그라운드 작업에도 똑같이 적용됩니다. 나중에 각 에이전트 페이지에서 바꿀 수 있습니다."
+      "questionForHint": "새 대화와 백그라운드 작업에도 똑같이 적용됩니다. 나중에 각 에이전트 페이지에서 바꿀 수 있습니다.",
+      "questionPaid": "사용한 만큼 결제되므로 자동으로 사용해도 요금이 부과됩니다."
     },
     "remove": {
       "title": "“{name}”을(를) 제거할까요?",
@@ -15947,7 +15956,7 @@
       "cancel": "취소",
       "confirm": "제거",
       "done": "“{name}”을(를) 제거했습니다",
-      "ownToo": "터미널에서도 같은 것을 사용하므로 “터미널과 동일”도 함께 목록에서 제거됩니다.",
+      "ownToo": "터미널에서도 같은 것을 사용합니다. 제거하면 터미널에서 쓰는 연결도 여기에 더 이상 표시되지 않습니다.",
       "retry": "다시 시도"
     },
     "detail": {
@@ -15979,7 +15988,7 @@
       "fallbackModel": "같은 모델이 없을 때 사용할 모델",
       "fallbackModelHint": "대화가 이 연결로 자동 전환될 때 사용합니다.",
       "noFallback": "이 연결로 전환하지 않음",
-      "ownModelsHint": "{agent}이(가) “터미널과 동일”에서 사용할 모델",
+      "ownModelsHint": "{agent}이(가) 이 연결에서 사용할 모델",
       "otherWays": "다른 방법",
       "otherWaysHint": "{agent}의 설정 파일에 기록됩니다",
       "advanced": "고급",
@@ -16049,9 +16058,6 @@
     "manage": "연결 관리…",
     "unread": "바꾼 뒤 어떻게 이어지는지 확인하지 못했습니다: {error}",
     "out": {
-      "no_balance": "잔액 부족",
-      "key_refused": "키가 유효하지 않음",
-      "service_down": "지금은 연결되지 않음",
       "not_in_this_folder": "이 폴더에서는 사용하지 않음",
       "other": "지금은 사용할 수 없음"
     },
@@ -16095,7 +16101,8 @@
       "removed": "이 대화에서 사용하던 “{name}”이(가) 제거되었습니다",
       "turned_off": "이 대화에서 사용하는 “{name}”이(가) 꺼져 있습니다",
       "not_in_this_folder": "이 폴더에서는 “{name}”을(를) 사용하지 않습니다",
-      "other": "지금은 {name}을(를) 사용할 수 없습니다"
+      "other": "지금은 {name}을(를) 사용할 수 없습니다",
+      "no_key": "{name}에 키가 없습니다"
     },
     "detail": {
       "resets": "{time}에 초기화, {left} 남음",
@@ -16110,13 +16117,10 @@
     },
     "switch": {
       "plain": "{name}(으)로 바꿔 계속",
-      "model": "{name}(으)로 바꿔 계속({model})",
-      "all": "대화 {count}개를 {name}(으)로 바꿔 계속",
-      "allPaid": "대화 {count}개를 {name}(으)로 바꿔 계속(사용한 만큼 결제)"
+      "all": "대화 {count}개를 {name}(으)로 바꿔 계속"
     },
     "use": {
-      "plain": "{name}(으)로 계속",
-      "model": "{name}(으)로 계속({model})"
+      "plain": "{name}(으)로 계속"
     },
     "wait": "{time}까지 기다렸다가 자동으로 계속",
     "retry": "다시 시도",
@@ -16138,7 +16142,6 @@
     },
     "instead": {
       "plain": "대신 {name} 사용",
-      "model": "대신 {name} 사용({model})",
       "any": "다른 연결 사용"
     },
     "taken": {
@@ -16151,7 +16154,8 @@
     "saved": {
       "wait": "저장됨: 앞으로는 모두 사용하면 초기화를 기다렸다가 계속합니다",
       "switch": "저장됨: 앞으로는 모두 사용하면 자동으로 바꿉니다",
-      "switchAuto": "저장됨: 앞으로는 모두 사용하면 자동으로 바꿉니다. {name}의 자동 사용도 켰습니다"
+      "switchAuto": "저장됨: 앞으로는 모두 사용하면 자동으로 바꿉니다. {name}의 자동 사용도 켰습니다",
+      "paid": "{name}은(는) 사용한 만큼 결제됩니다"
     },
     "others": {
       "switched": "다른 대화 {count}개도 {name}(으)로 바꿨습니다",
@@ -16169,6 +16173,12 @@
     "notice": {
       "named": "{what}. 이어갈 방법을 선택하세요",
       "hidden": "대화가 멈췄습니다. 이어갈 방법을 선택하세요"
+    },
+    "note": {
+      "noted": "{action}({note})",
+      "model": "{model}",
+      "paid": "사용한 만큼 결제",
+      "modelPaid": "{model}, 사용한 만큼 결제"
     }
   },
   "SourceNeeded": {
@@ -16195,6 +16205,8 @@
     "manage": "연결 관리",
     "thenSent": "정하면 이 메시지가 자동으로 전송됩니다",
     "sending": "연결되었습니다. 에이전트가 준비되면 메시지를 보냅니다",
-    "dontSend": "보내지 않기"
+    "dontSend": "보내지 않기",
+    "changeKeyOf": "{name}의 키 변경",
+    "noKeyWorks": "{agent}에서 사용할 수 있는 키가 없습니다"
   }
 }

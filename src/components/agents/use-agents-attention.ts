@@ -5,11 +5,16 @@ import { toast } from "sonner"
 
 import { useAgentSetup } from "@/components/agents/agent-guide"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
-import type { AgentInstanceId, ReadinessSnapshot } from "@/lib/agent-contract"
+import type {
+  AgentInstanceId,
+  KindSources,
+  ReadinessSnapshot,
+} from "@/lib/agent-contract"
 import { getUpgradedAgents, openWelcomePage } from "@/lib/api/onboarding"
 import { toErrorMessage } from "@/lib/app-error"
 import { getActiveRemoteConnectionId } from "@/lib/transport"
 import type { AgentType } from "@/lib/types"
+import { useSources } from "@/stores/sources-store"
 
 /** Per backend: a remote workspace's window shares this one's storage. */
 function dismissedKey(): string {
@@ -30,12 +35,28 @@ function readDismissed(): AgentInstanceId[] {
   }
 }
 
-/** Can't run until the user does something. */
-function needsAttention(snapshot: ReadinessSnapshot): boolean {
+const isSignedOut = ({ launch }: ReadinessSnapshot): boolean =>
+  launch.type === "blocked" && launch.reason === "needs_sign_in"
+
+/** Can't run until the user does something. That it is signed out in the
+ *  terminal is nothing to them while it runs on another connection. */
+function needsAttention(
+  snapshot: ReadinessSnapshot,
+  kinds: readonly KindSources[] | null
+): boolean {
+  const { launch, install, instance } = snapshot
+  if (
+    launch.type !== "blocked" ||
+    launch.reason === "disabled" ||
+    install.type === "installing"
+  ) {
+    return false
+  }
+  const next = kinds?.find(({ kind }) => kind === instance)?.next
+  if (!isSignedOut(snapshot) || !next || next.type === "unknown") return true
   return (
-    snapshot.launch.type === "blocked" &&
-    snapshot.launch.reason !== "disabled" &&
-    snapshot.install.type !== "installing"
+    next.type === "no_source" &&
+    (next.why.type === "not_set_up" || next.why.type === "sign_in_needed")
   )
 }
 
@@ -75,6 +96,7 @@ export function useAgentsAttention(): AgentsAttention | null {
   // Turning an agent off is the user's choice, and changes this list without
   // a new readiness snapshot.
   const { agents: all } = useAcpAgents()
+  const { kinds, error } = useSources()
   if (!listed) return null
   // An agent's own settings go by the agent's id; the connections added since
   // the upgrade aren't what it broke.
@@ -84,7 +106,11 @@ export function useAgentsAttention(): AgentsAttention | null {
       all.some((a) => a.agent_type === s.instance && a.enabled)
   )
   if (mine.some((s) => s.launch.type === "checking")) return null
-  const needing = mine.filter(needsAttention).map((s) => s.instance)
+  // What the agents run on is still being read.
+  if (!kinds && !error && mine.some(isSignedOut)) return null
+  const needing = mine
+    .filter((s) => needsAttention(s, kinds))
+    .map((s) => s.instance)
   const agents = needing.filter((instance) => !dismissed.includes(instance))
   if (agents.length === 0) return null
 

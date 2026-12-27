@@ -2,13 +2,13 @@
 
 import { useEffect, useId, useState } from "react"
 import { useTranslations } from "next-intl"
+import { Loader2 } from "lucide-react"
 
 import { AgentIcon } from "@/components/agent-icon"
 import { instanceKind } from "@/components/agents/readiness-row"
 import { DirectoryPathInput } from "@/components/shared/directory-path-input"
 import { SettingCard, SettingRow } from "@/components/shared/setting-card"
 import { Button } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
 import { loadFolderHistory, openSettingsWindow } from "@/lib/api"
 import type { ReadinessSnapshot } from "@/lib/agent-contract"
 import { getAgentLabel } from "@/lib/custom-agents"
@@ -98,7 +98,10 @@ export function DoneStep({
           ) : defaultAgent === null ? (
             <p className="text-muted-foreground">{t("noAgent")}</p>
           ) : (
-            <Skeleton className="h-4 w-64" />
+            <Loader2
+              aria-hidden
+              className="size-4 animate-spin text-muted-foreground"
+            />
           )}
         </div>
         <SettingRow

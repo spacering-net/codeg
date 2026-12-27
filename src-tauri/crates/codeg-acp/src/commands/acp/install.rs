@@ -712,14 +712,23 @@ async fn prepare_npx_agent(
                 .flatten()
                 .and_then(|m| m.installed_version);
 
+            // What is there goes only once the new one is on this computer: a
+            // download that fails leaves the agent as it was.
+            if clean_first {
+                download_npm_package_streaming(&install_spec, task_id, emitter).await?;
+                crate::readiness::agent_replacing(agent_type);
+            }
+
             // Best-effort uninstall before reinstall. Forces npm to re-resolve
             // the dependency graph from scratch, which is required for
             // platform-specific optionalDependencies (e.g. native CLI binaries
             // shipped as `<pkg>-darwin-x64`) to be picked up after an upgrade.
             // Failures here are logged and swallowed so we still attempt the
             // install — for example when nothing is currently installed.
-            if clean_first {
-                crate::readiness::agent_replacing(agent_type);
+            // A bootstrap wrapper has none of those, and its install downloads
+            // on: npm puts the version before back when that fails, if it is
+            // still there.
+            if clean_first && !npm_package_bootstraps_runtime(&install_spec) {
                 let package_name = package_name_from_spec(package);
                 emit_agent_install_event(
                     emitter,
@@ -743,7 +752,7 @@ async fn prepare_npx_agent(
                 AgentInstallEventKind::Log,
                 format!("Installing {} ({install_spec})", meta.name),
             );
-            install_npm_global_package_streaming(&install_spec, task_id, emitter)
+            install_npm_global_package_streaming(&install_spec, clean_first, task_id, emitter)
                 .await
                 .map_err(|e| annotate_npm_bootstrap_failure(&install_spec, e))?;
 

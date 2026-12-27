@@ -373,22 +373,63 @@ async fn it_goes_on_with_what_its_own_settings_are_now() {
     assert_eq!(live.dividers(), vec![changed; 4]);
 }
 
-/// Another key for the same address is the user's change of that source.
+/// Another key for the same address is the user's change of that source: the
+/// session is opened again with it, and nothing is said.
 #[tokio::test]
-async fn another_source_goes_on_with_a_new_key_but_not_at_a_new_address() {
+async fn another_source_takes_a_new_key_quietly_and_a_new_address_is_told() {
     let rig = Rig::new().await;
     let there = rig.there();
     rig.accounts.leads_to(&there, route(RELAY, Some("one"), None));
     let (live, id) = rig.open_for(&there, SESSION).await;
-    rig.accounts.leads_to(&there, route(RELAY, Some("two"), None));
     rig.prompt(&live, "one").await;
     goes_out(&live, &*rig.factory.driver(0).await, "one", 1).await;
-    assert_eq!(rig.factory.created(), 1);
+
+    rig.accounts.leads_to(&there, route(RELAY, Some("two"), None));
+    for (turns, message) in [(2, "two"), (3, "three")] {
+        rig.prompt(&live, message).await;
+        let driver = rig.factory.driver(1).await;
+        goes_out(&live, &driver, message, turns).await;
+        assert_eq!(resumed(&driver).expect("resumed").0, SESSION);
+        assert_eq!(rig.factory.created(), 2, "it is opened again once");
+    }
+    assert!(live.dividers().is_empty());
 
     rig.accounts.leads_to(&there, route(ANOTHER, Some("two"), None));
-    rig.prompt(&live, "two").await;
-    goes_out(&live, &*rig.factory.driver(1).await, "two", 2).await;
+    rig.prompt(&live, "four").await;
+    goes_out(&live, &*rig.factory.driver(2).await, "four", 4).await;
     rig.agrees(&live, id, &there, SESSION).await;
+    let changed = (there.clone(), there, MoveReason::SourceChanged);
+    assert_eq!(live.dividers(), [changed]);
+}
+
+/// The key was changed before the page's session had a message.
+#[tokio::test]
+async fn a_session_opened_with_the_key_before_is_opened_again() {
+    let rig = Rig::new().await;
+    let there = rig.there();
+    rig.accounts.leads_to(&there, route(RELAY, Some("one"), None));
+    let (live, _) = rig.open_for(&there, SESSION).await;
+    rig.accounts.leads_to(&there, route(RELAY, Some("two"), None));
+    rig.prompt(&live, "one").await;
+    goes_out(&live, &*rig.factory.driver(1).await, "one", 1).await;
+    assert_eq!(rig.factory.created(), 2);
+    assert!(live.dividers().is_empty());
+}
+
+/// What a login's token is now isn't told apart from what it was.
+#[tokio::test]
+async fn a_renewed_login_opens_nothing_again() {
+    let rig = Rig::new().await;
+    let there = rig.there();
+    let me = || route(None, None, Some("me@example.com"));
+    rig.accounts.leads_to(&there, me());
+    let (live, _) = rig.open_for(&there, SESSION).await;
+    for (turns, message) in [(1, "one"), (2, "two")] {
+        rig.accounts.leads_to(&there, me());
+        rig.prompt(&live, message).await;
+        goes_out(&live, &*rig.factory.driver(0).await, message, turns).await;
+    }
+    assert_eq!(rig.factory.created(), 1);
 }
 
 /// A connection that asks something before it opens can't be opened again: a

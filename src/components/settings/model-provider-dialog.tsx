@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils"
 
 interface ModelProviderDialogProps {
   /** `null` adds a provider; a provider edits it, read again as this opens. */
-  provider: ModelProviderInfo | null
+  provider: Pick<ModelProviderInfo, "id"> | null
   open: boolean
   onOpenChange: (open: boolean) => void
   /** It is stored; the agents picked for it may still be on their way. */

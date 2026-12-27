@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 use crate::agent::AgentInstanceId;
 use crate::models::AgentType;
 
+/// Follows a source (`kind@slug`) handed to codeg-mcp in `--agent-instances`
+/// that is paid by use, which its tool then says.
+pub const METERED_TARGET: &str = "=metered";
+
 /// Per-agent defaults applied when codeg-mcp spawns a subagent on behalf of a
 /// `delegate_to_agent` call. Mirrors the two knobs `ConnectionManager::spawn_agent`
 /// already accepts:

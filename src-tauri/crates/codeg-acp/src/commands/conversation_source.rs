@@ -8,7 +8,7 @@ use codeg_protocol::agent::{
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
-use crate::acp::account_moves::source_of;
+use crate::acp::account_moves::{source_of, AccountMoves};
 use crate::acp::connection::session_host;
 use crate::acp::manager::ConnectionManager;
 use crate::app_error::{AppCommandError, AppErrorCode};
@@ -20,8 +20,9 @@ use crate::db::AppDatabase;
 use crate::models::ConversationSelection;
 use crate::moves;
 use crate::sources::before::{gone, has_session};
+use crate::sources::stops::{self, MenuPick};
 use crate::sources::switch::{self, SwitchError, SwitchRequest};
-use crate::sources::{announce, announce_conversation_source, picker, route, stops};
+use crate::sources::{announce, announce_conversation_source, picker, route};
 use crate::web::event_bridge::EventEmitter;
 
 fn failed(error: MoveError) -> AppCommandError {
@@ -143,9 +144,46 @@ pub async fn source_switch_options_core(
     switch::options(manager, conversation_id, &targets).await
 }
 
+/// The model to use on `to` from now on for the one it lacks, when that is what
+/// picking `model` there means.
+async fn instead_of(
+    moves: &AccountMoves,
+    conversation_id: i32,
+    on: &AgentInstanceId,
+    to: &AgentInstanceId,
+    model: Option<&String>,
+) -> Option<String> {
+    let model = model?;
+    let now = moves.model_now(conversation_id, on).await;
+    let goes = moves.model_on(conversation_id, &now, to).await;
+    (!goes.same && goes.value.as_ref() != Some(model)).then(|| model.clone())
+}
+
+/// Asked once: from now on `instead` is what `to` uses for a model it lacks.
+async fn keep_instead(
+    conn: &DatabaseConnection,
+    emitter: &EventEmitter,
+    to: &AgentInstanceId,
+    instead: Option<String>,
+) {
+    let Some(model) = instead else {
+        return;
+    };
+    let patch = InstancePatch {
+        fallback_model: Some(Some(model)),
+        ..InstancePatch::default()
+    };
+    match agent_instance_service::update(conn, to, patch).await {
+        Ok(_) => announce(emitter, to.kind()),
+        Err(error) => tracing::warn!(target: "codeg_lib::commands::conversation_source",
+            %to, %error, "the model to use instead wasn't kept"),
+    }
+}
+
 /// Have the conversation go on with `to`: at once, or with its next message
-/// while a turn runs or before its first one. The source it is on takes back
-/// what was picked for the next one.
+/// while a turn runs or before its first one. One that is stopped goes on as
+/// its card would have it. The source it is on takes back what was picked for
+/// the next one.
 #[allow(clippy::too_many_arguments)]
 #[codeg_macros::boxed_async]
 pub async fn source_switch_core(
@@ -175,9 +213,18 @@ pub async fn source_switch_core(
     }
     let model = model.filter(|model| !model.is_empty());
     if when == SwitchWhen::Now {
-        stops::moved_on(conversation_id).await;
-        if let Some((_, host)) = moves.hosting(conversation_id).await {
-            host.end_told().await;
+        // Before the lock, which opening the conversation again takes.
+        let on = in_use(manager, conn, &row).await?;
+        let instead = instead_of(&moves, conversation_id, &on, &to, model.as_ref()).await;
+        let picked =
+            stops::picked(conversation_id, &to, model.clone(), stop_background_work).await?;
+        match picked {
+            MenuPick::NoStop => {}
+            MenuPick::GoesOn => {
+                keep_instead(conn, emitter, &to, instead).await;
+                return conversation_source_get_core(manager, db, conversation_id).await;
+            }
+            MenuPick::Failed(message) => return Err(not_switched(&to, message)),
         }
     }
     let lock = moves::decision_lock(conversation_id);
@@ -205,14 +252,7 @@ pub async fn source_switch_core(
     if let Some(because) = picker::gone(db, &moves.data_dir, &to, Some(row.folder_id)).await? {
         return Err(not_switched(&to, format!("the connection {}", gone(&because))));
     }
-    let instead = match &model {
-        Some(model) => {
-            let now = moves.model_now(conversation_id, &on).await;
-            let goes = moves.model_on(conversation_id, &now, &to).await;
-            (!goes.same && goes.value.as_ref() != Some(model)).then(|| model.clone())
-        }
-        None => None,
-    };
+    let instead = instead_of(&moves, conversation_id, &on, &to, model.as_ref()).await;
     let running = match moves.hosting(conversation_id).await {
         Some((live, host)) => host.turn_in_flight(&*live.state.read().await),
         None => false,
@@ -249,18 +289,7 @@ pub async fn source_switch_core(
         announce_conversation_source(emitter, conversation_id);
     }
     drop(deciding);
-    if let Some(model) = instead {
-        // Asked once: from now on it is what `to` uses for a model it lacks.
-        let patch = InstancePatch {
-            fallback_model: Some(Some(model)),
-            ..InstancePatch::default()
-        };
-        match agent_instance_service::update(conn, &to, patch).await {
-            Ok(_) => announce(emitter, to.kind()),
-            Err(error) => tracing::warn!(target: "codeg_lib::commands::conversation_source",
-                %to, %error, "the model to use instead wasn't kept"),
-        }
-    }
+    keep_instead(conn, emitter, &to, instead).await;
     conversation_source_get_core(manager, db, conversation_id).await
 }
 

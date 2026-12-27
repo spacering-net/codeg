@@ -1,6 +1,7 @@
 //! Session open: `session/new` / `session/load` / `session/resume` requests and their retry.
 
 use super::*;
+use crate::acp::opencode_source::NO_MODELS;
 
 /// Total extra time `retry_session_establishment` may spend waiting for an
 /// agent that is still bringing its services up.
@@ -37,12 +38,17 @@ pub(super) const HANDSHAKE_STARTUP_RETRY_BUDGET: std::time::Duration = if cfg!(t
 /// `network::proxy`) — besides 1.x being refused before launch. The name is
 /// looked up in the rendered error and in `data`: ACP renders `data` into
 /// `Display`, but not every adapter puts the name there.
+///
+/// Its bridge waits five seconds for the plugins and as long again for the
+/// first model, and on a busy or slow computer then says [`NO_MODELS`]
+/// (`cli/src/acp/catalog.ts` `load`, 2.6.7), which is also what it says when
+/// it will never have any. It forgets that answer, so asking again waits anew.
 pub(super) fn agent_still_starting(e: &agent_client_protocol::Error) -> bool {
-    const STARTING: &str = "ServiceUnavailableError";
-    e.to_string().contains(STARTING)
-        || e.data
-            .as_ref()
-            .is_some_and(|data| data.to_string().contains(STARTING))
+    const STARTING: [&str; 2] = ["ServiceUnavailableError", NO_MODELS];
+    let (shown, data) = (e.to_string(), e.data.as_ref().map(ToString::to_string));
+    STARTING.iter().any(|starting| {
+        shown.contains(starting) || data.as_ref().is_some_and(|data| data.contains(starting))
+    })
 }
 
 /// Whether a session-establishing request the agent refused may succeed if

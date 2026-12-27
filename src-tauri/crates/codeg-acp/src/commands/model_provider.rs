@@ -565,6 +565,14 @@ pub async fn update_model_provider_core(
     codex_source_catalog::leave_old_host(&txn, &old, &row).await?;
     txn.commit().await.map_err(DbError::from)?;
 
+    // Saving is also how a key that was refused is given another chance, with
+    // nothing changed in it.
+    let ids: Vec<AgentInstanceId> = sources
+        .iter()
+        .filter_map(|row| agent_instance_service::id_of(row).ok())
+        .collect();
+    crate::readiness::credentials_saved(&ids);
+
     let (updated_in_terminal, terminal_warnings) =
         terminal::provider_changed(db, data_dir, emitter, &old, &row).await;
 

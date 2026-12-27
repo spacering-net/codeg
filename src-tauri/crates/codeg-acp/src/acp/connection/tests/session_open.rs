@@ -29,6 +29,11 @@ fn recognizes_an_agent_still_starting() {
         )
     ));
 
+    // OpenCode's bridge gave up on the server's first model after five seconds.
+    assert!(session_establishment_is_retryable(
+        &agent_client_protocol::util::internal_error("No models are available")
+    ));
+
     // OpenCode 1.x's catch-all and a bare 503 phrase say nothing about
     // startup: a misrouted proxy fails this way forever.
     assert!(!session_establishment_is_retryable(
@@ -174,17 +179,32 @@ async fn cancelling_during_the_backoff_stops_before_the_next_attempt() {
 }
 
 /// OpenCode 2.x still activating its plugins answers session/resume and
-/// session/load with `ServiceUnavailableError` for as long as that takes.
+/// session/load with `ServiceUnavailableError`, or that it has no models, for as
+/// long as that takes.
 /// Once the startup budget is spent the reopen fails, and no session/new
 /// goes out: it would succeed as soon as the agent is up and bind the
 /// conversation to an empty session while the original one is intact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_still_starting_past_the_budget_keeps_the_original_session() {
-    let starting = serde_json::json!({
-        "code": -32603,
-        "message": "Internal service failure",
-        "data": { "errorName": "ServiceUnavailableError" }
-    });
+    for (starting, says) in [
+        (
+            serde_json::json!({
+                "code": -32603,
+                "message": "Internal service failure",
+                "data": { "errorName": "ServiceUnavailableError" }
+            }),
+            "ServiceUnavailableError",
+        ),
+        (
+            serde_json::json!({ "code": -32603, "message": "No models are available" }),
+            "No models are available",
+        ),
+    ] {
+        keeps_the_original_session(starting, says).await;
+    }
+}
+
+async fn keeps_the_original_session(starting: serde_json::Value, says: &str) {
     // Wider than the longest backoff the test budget allows.
     let quiet_gap = HANDSHAKE_STARTUP_RETRY_BUDGET + std::time::Duration::from_secs(1);
     let (ended, emitted, requests) = reopen_with_quiet_gap(
@@ -207,7 +227,7 @@ async fn an_agent_still_starting_past_the_budget_keeps_the_original_session() {
         "no fresh session replaces the original: {requests:?}"
     );
     assert!(
-        matches!(&ended, Err(AcpError::Protocol(text)) if text.contains("ServiceUnavailableError")),
+        matches!(&ended, Err(AcpError::Protocol(text)) if text.contains(says)),
         "{ended:?}"
     );
     assert!(

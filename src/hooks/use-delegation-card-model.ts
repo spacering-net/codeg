@@ -8,10 +8,11 @@
  *   delegation and resumed-delegation rows and the top-right
  *   `SubAgentOverlay`, so they never disagree on what a sub-agent is doing.
  *
- * Pure parsing lives in `@/lib/delegation-card`; this hook adds the two
+ * Pure parsing lives in `@/lib/delegation-card`; this hook adds the three
  * React-state reads it can't do on its own: the live binding
- * (`useDelegatedSubSession`) and whether the child connection is parked on a
- * decision (so the card can badge "waiting").
+ * (`useDelegatedSubSession`), whether the child connection is parked on a
+ * decision (so the card can badge "waiting"), and until when a usage limit
+ * holds the child.
  */
 
 import { useMemo } from "react"
@@ -19,6 +20,7 @@ import { useMemo } from "react"
 import { type AgentType } from "@/lib/types"
 import type { ToolCallState } from "@/lib/adapters/ai-elements-adapter"
 import { useDelegatedSubSession } from "@/hooks/use-delegated-sub-session"
+import { usePausedUntil } from "@/hooks/use-paused-until"
 import { selectOpenRequests } from "@/stores/conversation-runtime/selectors"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime/store"
 import {
@@ -87,6 +89,9 @@ export interface DelegationCardModel {
   taskId: string | null
   status: DelegationCardStatus
   errorCode: string | undefined
+  /** When the sub-agent, stopped by a usage limit, goes on by itself; its
+   *  status is "running" then. */
+  pausedUntil: string | null
   childConversationId: number | null
   childConnectionId: string | null
   /** False when there's no live binding and the input parsed to neither an
@@ -233,7 +238,7 @@ export function useDelegationCardModel(
     [agentType, assistantId, assistantName, botUid]
   )
   const ended = useMemo(() => taskEnding(laterReport), [laterReport])
-  const status = resolveDelegationStatus({
+  const resolved = resolveDelegationStatus({
     binding,
     parsedMeta,
     toolOutput,
@@ -242,15 +247,22 @@ export function useDelegationCardModel(
     childAwaitingUser,
     ended,
   })
+  // A restart leaves the record of a child that waits looking canceled, but
+  // it goes on.
+  const pausedUntil = usePausedUntil(
+    resolved === "ok" || resolved === "waiting" ? null : childConversationId
+  )
+  const status = pausedUntil ? "running" : resolved
   // The report is the only source for a call refused before any delegation
   // started (`assistant_not_found`, the companion's local refusals): no
   // binding, no meta.
-  const errorCode =
+  const reportedError =
     binding?.errorCode ??
     parsedMeta?.errorCode ??
     toolOutput?.errorCode ??
     ended?.errorCode ??
     undefined
+  const errorCode = pausedUntil ? undefined : reportedError
 
   return {
     agentType,
@@ -264,6 +276,7 @@ export function useDelegationCardModel(
       taskId ?? taskIdHint ?? binding?.taskId ?? parsedMeta?.taskId ?? null,
     status,
     errorCode,
+    pausedUntil,
     childConversationId,
     childConnectionId,
     // Broker-stamped meta alone is proof enough of a delegation — the

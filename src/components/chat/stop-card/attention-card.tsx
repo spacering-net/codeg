@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { Loader2, X } from "lucide-react"
+import { Loader2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -31,8 +31,10 @@ export function AttentionCard({
   /** Something is on its way. */
   busy?: boolean
   inline?: boolean
-  dismiss?: { label: string; onClick: () => void }
   actions?: ReactNode
+  /** Ends it instead; in words after the actions, since it does more than
+   *  hide the card. */
+  dismiss?: { label: string; onClick: () => void }
   /** Under the actions. */
   children?: ReactNode
 }) {
@@ -41,7 +43,7 @@ export function AttentionCard({
       data-slot={slot}
       aria-label={title}
       className={cn(
-        "ws-msg-card relative mb-2 rounded-xl border border-s-[3px] bg-card px-4 py-3 text-sm",
+        "ws-msg-card mb-2 rounded-xl border border-s-[3px] bg-card px-4 py-3 text-sm",
         calm || busy ? "border-s-border" : "border-s-tone-warning"
       )}
     >
@@ -53,10 +55,7 @@ export function AttentionCard({
         <div className={cn("min-w-0", inline && "flex-1 basis-52")}>
           <p
             role="status"
-            className={cn(
-              "flex items-start gap-2 font-semibold wrap-break-word",
-              dismiss && "pe-8"
-            )}
+            className="flex items-start gap-2 font-semibold wrap-break-word"
           >
             {busy ? (
               <Loader2
@@ -72,7 +71,7 @@ export function AttentionCard({
             </div>
           ) : null}
         </div>
-        {actions ? (
+        {actions || dismiss ? (
           <div
             className={cn(
               "flex min-w-0 flex-wrap items-center gap-2",
@@ -80,6 +79,17 @@ export function AttentionCard({
             )}
           >
             {actions}
+            {dismiss ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={cn(ACTION_CLASS, "text-muted-foreground")}
+                onClick={dismiss.onClick}
+              >
+                {dismiss.label}
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -91,19 +101,6 @@ export function AttentionCard({
         >
           {error}
         </p>
-      ) : null}
-      {dismiss ? (
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          className="absolute end-2.5 top-2.5 text-muted-foreground"
-          aria-label={dismiss.label}
-          title={dismiss.label}
-          onClick={dismiss.onClick}
-        >
-          <X />
-        </Button>
       ) : null}
     </section>
   )

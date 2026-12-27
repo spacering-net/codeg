@@ -16,7 +16,12 @@ import type {
   KindSources,
 } from "@/lib/agent-contract"
 import { getAgentLabel } from "@/lib/custom-agents"
-import { sourceLabel } from "@/lib/source-label"
+import {
+  findSource,
+  hasSignIn,
+  shutOutBy,
+  sourceLabel,
+} from "@/lib/source-label"
 import { resetClock } from "@/lib/usage-limits/format"
 import { useNow } from "@/lib/usage-limits/use-now"
 
@@ -30,6 +35,7 @@ export interface SourceNeededActions {
   useAlways: (id: AgentInstanceId) => void
   turnOn: (id: AgentInstanceId) => void
   signIn: (id: AgentInstanceId) => void
+  changeKey: (id: AgentInstanceId) => void
   useFound: (which: FoundSource["which"]) => void
   add: (start?: "login" | "key") => void
   /** Which sources the folder uses; absent where there is none. */
@@ -97,6 +103,11 @@ export function SourceNeededCard({
     text: tStop("add"),
     press: () => actions.add(),
   }
+  const toFolder = actions.folder !== undefined && {
+    key: "folder",
+    text: tStop("folder"),
+    press: actions.folder,
+  }
   const choiceOf = (id: AgentInstanceId) => ({
     key: `use:${id}`,
     text: tWays("found", { name: nameOf(id) }),
@@ -149,12 +160,7 @@ export function SourceNeededCard({
           ways: buttons([
             instead !== null && choiceOf(instead),
             because === "turned_off" && turnOn(need.instance, tStop("turnOn")),
-            because === "not_in_this_folder" &&
-              actions.folder !== undefined && {
-                key: "folder",
-                text: tStop("folder"),
-                press: actions.folder,
-              },
+            because === "not_in_this_folder" && toFolder,
             instead === null && because !== "turned_off" && add,
           ]),
         }
@@ -193,19 +199,32 @@ export function SourceNeededCard({
           ),
         }
       case "signed_out": {
-        const [only] = need.sources
-        const one = only !== undefined && need.sources.length === 1
+        const out = need.sources.flatMap(
+          (id) => findSource([current], id) ?? []
+        )
+        const one = out.length === 1
         return {
           title: one
-            ? tStop("title.signed_out", { name: nameOf(only) })
-            : t("signedOut", { agent }),
+            ? tStop(`title.${shutOutBy(out[0])}`, { name: nameOf(out[0].id) })
+            : t(out.some(hasSignIn) ? "signedOut" : "noKeyWorks", { agent }),
           ways: buttons([
-            ...need.sources.map((id) => ({
-              key: `sign_in:${id}`,
-              text: one ? tStop("signIn") : t("signInTo", { name: nameOf(id) }),
-              press: () => actions.signIn(id),
-            })),
-            need.sources.length === 0 && add,
+            ...out.map((source) => {
+              const { id } = source
+              const name = nameOf(id)
+              return hasSignIn(source)
+                ? {
+                    key: `sign_in:${id}`,
+                    text: one ? tStop("signIn") : t("signInTo", { name }),
+                    press: () => actions.signIn(id),
+                  }
+                : {
+                    key: `key:${id}`,
+                    text: one ? tStop("changeKey") : t("changeKeyOf", { name }),
+                    press: () => actions.changeKey(id),
+                  }
+            }),
+            out.length === 0 && need.limited && toFolder,
+            out.length === 0 && add,
           ]),
         }
       }
@@ -232,14 +251,7 @@ export function SourceNeededCard({
       case "not_in_this_folder":
         return {
           title: t("notInThisFolder", { agent }),
-          ways: buttons([
-            actions.folder !== undefined && {
-              key: "folder",
-              text: tStop("folder"),
-              press: actions.folder,
-            },
-            add,
-          ]),
+          ways: buttons([toFolder, add]),
         }
       case "unusable":
         return {

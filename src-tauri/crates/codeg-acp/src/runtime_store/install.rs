@@ -43,6 +43,7 @@ const PI_NPM_PACKAGE: &str = "@earendil-works/pi-coding-agent";
 /// release binary.
 const CLAUDE_AGENT_ACP_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp";
 const CLAUDE_AGENT_SDK_PACKAGE: &str = "@anthropic-ai/claude-agent-sdk";
+const CODEX_ACP_PACKAGE: &str = "@agentclientprotocol/codex-acp";
 
 /// Which Claude release channel auto-upgrade follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -1702,30 +1703,44 @@ fn set_executable(path: &Path) -> Result<(), StoreError> {
 pub fn claude_adapter_binaries(npm_prefixes: &[PathBuf], platform: Platform) -> Vec<AdapterBinary> {
     let platform_package = format!("{CLAUDE_AGENT_SDK_PACKAGE}-{}", platform.claude_key());
     let mut found: Vec<AdapterBinary> = Vec::new();
-    for prefix in npm_prefixes {
-        for modules in [prefix.join("lib").join("node_modules"), prefix.join("node_modules")] {
-            let adapter = CLAUDE_AGENT_ACP_PACKAGE
-                .split('/')
-                .fold(modules, |dir, part| dir.join(part));
-            if !npm_package::is_package(&adapter, CLAUDE_AGENT_ACP_PACKAGE) {
-                continue;
-            }
-            let Some(sdk) = npm_package::resolve_from(&adapter, CLAUDE_AGENT_SDK_PACKAGE) else {
-                continue;
-            };
-            let Some(version) = npm_package::field(&sdk, "claudeCodeVersion")
-                .filter(|version| Version::parse(version).is_some())
-            else {
-                continue;
-            };
-            let Some(package) = npm_package::resolve_from(&sdk, &platform_package) else {
-                continue;
-            };
-            let path = package.join(platform.exe("claude"));
-            if path.is_file() && !found.iter().any(|binary| binary.path == path) {
-                found.push(AdapterBinary { path, version });
-            }
+    for adapter in global_packages(npm_prefixes, CLAUDE_AGENT_ACP_PACKAGE) {
+        let Some(sdk) = npm_package::resolve_from(&adapter, CLAUDE_AGENT_SDK_PACKAGE) else {
+            continue;
+        };
+        let Some(version) = npm_package::field(&sdk, "claudeCodeVersion")
+            .filter(|version| Version::parse(version).is_some())
+        else {
+            continue;
+        };
+        let Some(package) = npm_package::resolve_from(&sdk, &platform_package) else {
+            continue;
+        };
+        let path = package.join(platform.exe("claude"));
+        if path.is_file() && !found.iter().any(|binary| binary.path == path) {
+            found.push(AdapterBinary { path, version });
         }
     }
     found
+}
+
+/// Whether the npm package that earlier releases ran `cli` through, and that
+/// brought the CLI along, is installed under one of `npm_prefixes`. Pi's
+/// brought none.
+pub fn has_old_adapter(cli: Cli, npm_prefixes: &[PathBuf]) -> bool {
+    let adapter = match cli {
+        Cli::Claude => CLAUDE_AGENT_ACP_PACKAGE,
+        Cli::Codex => CODEX_ACP_PACKAGE,
+        Cli::Pi => return false,
+    };
+    !global_packages(npm_prefixes, adapter).is_empty()
+}
+
+/// The folders of the package `name`, installed globally under `npm_prefixes`.
+fn global_packages(npm_prefixes: &[PathBuf], name: &str) -> Vec<PathBuf> {
+    npm_prefixes
+        .iter()
+        .flat_map(|prefix| [prefix.join("lib").join("node_modules"), prefix.join("node_modules")])
+        .map(|modules| name.split('/').fold(modules, |dir, part| dir.join(part)))
+        .filter(|package| npm_package::is_package(package, name))
+        .collect()
 }

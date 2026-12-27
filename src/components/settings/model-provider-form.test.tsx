@@ -99,6 +99,7 @@ function renderForm(props: Partial<ModelProviderFormProps> = {}) {
   return { onSaved, user: userEvent.setup() }
 }
 
+const ADD_MODEL = enMessages.ProviderModels.list.addPlaceholder
 const keyField = () => screen.getByLabelText("API Key")
 /** Opens the choice of what it is made from. */
 const openChoice = async (user: UserEvent, name = "Provider") => {
@@ -479,11 +480,27 @@ describe("an edit", () => {
     expect(sent()).toStrictEqual({ id: 3, name: "Relay 2" })
   })
 
-  it("stores nothing when nothing was", async () => {
+  it("is saved as it is too, for a key that was refused", async () => {
     const { onSaved, user } = renderForm({ provider: provider() })
     await save(user)
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
-    expect(onSaved.mock.calls[0][0]).toEqual(provider())
+    expect(sent()).toStrictEqual({ id: 3 })
+  })
+
+  it("is saved with Enter", async () => {
+    const { onSaved, user } = renderForm({ provider: provider() })
+    await user.type(keyField(), "sk-new{Enter}")
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
+    expect(sent()).toHaveProperty("apiKey", "sk-new")
+  })
+
+  it("adds a model with Enter, without saving", async () => {
+    const { user } = renderForm({ provider: provider() })
+    await user.type(
+      screen.getByRole("textbox", { name: ADD_MODEL }),
+      "glm-6{Enter}"
+    )
+    expect(screen.getByRole("button", { name: /glm-6/ })).toBeInTheDocument()
     expect(h.update).not.toHaveBeenCalled()
   })
 
@@ -571,7 +588,7 @@ describe("the stored key", () => {
     expect(h.reveal).toHaveBeenCalledWith(3)
     await save(user)
     await waitFor(() => expect(onSaved).toHaveBeenCalled())
-    expect(h.update).not.toHaveBeenCalled()
+    expect(sent()).toStrictEqual({ id: 3 })
   })
 
   it("can't be shown through a relay; what is typed can", async () => {

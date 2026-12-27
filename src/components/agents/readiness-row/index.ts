@@ -9,7 +9,6 @@ export {
   type RowAction,
 } from "./readiness-row"
 export {
-  FEATURED_AGENT_KINDS,
   agentReadiness,
   compareByState,
   defaultReadyInstance,

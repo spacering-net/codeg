@@ -40,6 +40,8 @@ fn main() -> ExitCode {
     // lifecycle (PID 1 in Docker). It spawns `codeg-server` without this
     // flag and relaunches it after an in-place upgrade. Never returns.
     if args.iter().any(|a| a == "--supervise") {
+        // Where the worker's database is: a failed upgrade gives it back.
+        pin_data_dir();
         // This mode never reaches init_server(); install a stderr-only
         // subscriber so the supervisor's diagnostics still reach Docker logs.
         let _log_guard = codeg_lib::logging::init::init_stderr_only();
@@ -74,37 +76,7 @@ fn main() -> ExitCode {
     codeg_lib::process::ensure_node_in_path();
     codeg_lib::process::ensure_user_npm_prefix_in_path();
 
-    // Resolve and pin `CODEG_DATA_DIR` before any threads exist.
-    //
-    // Two things matter here, both single-shot:
-    //
-    // 1. Absolutize: child processes (notably the credential helper
-    //    subprocess invoked by git from inside the user's repo) inherit
-    //    the env var and use it via `keyring_store::tokens_file_path` to
-    //    find `tokens.json`. A relative `CODEG_DATA_DIR=data` would
-    //    otherwise resolve against git's CWD, not the server's startup
-    //    CWD, and the helper would silently miss the token file even
-    //    though we found the database.
-    //
-    // 2. Fill in the default if unset, so every downstream resolver —
-    //    `paths::codeg_uploads_root`, `paths::codeg_pets_root`,
-    //    the credential subprocess — converges on the same root the
-    //    server itself chose for the database. Without this, a default
-    //    deployment (env var unset) puts the DB under
-    //    `dirs::data_dir()/codeg` but uploads under `~/.codeg/uploads`,
-    //    splitting the persistent surface across two filesystem roots
-    //    and silently breaking single-volume backups, container mounts,
-    //    and any `file://` URI in session history that points at an
-    //    upload.
-    //
-    // `std::env::set_var` is not thread-safe (unsafe in Rust edition
-    // 2024); doing this before the tokio runtime is built guarantees we
-    // are still single-threaded.
-    let resolved_data_dir = std::env::var("CODEG_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| default_data_dir());
-    let resolved_data_dir = codeg_lib::git_credential::absolutize(&resolved_data_dir);
-    std::env::set_var("CODEG_DATA_DIR", &resolved_data_dir);
+    let resolved_data_dir = pin_data_dir();
     // This process's `codeg-cli` discovery file, for everything it starts: a
     // CLI run from one of its terminals or agents connects back to THIS
     // runtime, not to whichever else shares the data directory. Overrides a
@@ -183,7 +155,7 @@ fn main() -> ExitCode {
     // First, whether anyone is there at all (used once the database is open).
     let alone_since = codeg_lib::runtime_lock::alone_since(&resolved_data_dir);
     let exclusive = std::env::var(codeg_lib::runtime_lock::EXCLUSIVE_ENV).is_ok_and(|v| v == "1");
-    let _runtime_lock = match codeg_lib::runtime_lock::hold_for_server(&resolved_data_dir) {
+    let runtime_lock = match codeg_lib::runtime_lock::hold_for_server(&resolved_data_dir) {
         Ok(Some(lock)) => Some(lock),
         Ok(None) => {
             tracing::error!(
@@ -253,13 +225,23 @@ fn main() -> ExitCode {
         });
     }
 
+    // From here on the database may change. A start that fails, a panic
+    // included, puts it back if this version is on trial. It has the lock,
+    // which is held until the process ends.
+    let trial = codeg_lib::update::database::Trial::new(&resolved_data_dir, runtime_lock);
     // `main` returns the worker's exit code so `_log_guard` drops here — after
     // the runtime finishes — flushing any buffered file logs on a clean exit.
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .expect("Failed to build tokio runtime")
-        .block_on(async_main(proxy_auth_config, exit, alone_since))
+        .expect("Failed to build tokio runtime");
+    let code = runtime.block_on(async_main(proxy_auth_config, exit, alone_since));
+    // Ends what still uses the database, before the trial does.
+    drop(runtime);
+    if code == ExitCode::SUCCESS {
+        trial.passed();
+    }
+    code
 }
 
 async fn async_main(
@@ -1164,6 +1146,27 @@ fn has_desktop_session() -> bool {
 fn beside_the_desktop_app(exe: &std::path::Path) -> bool {
     exe.parent()
         .is_some_and(|dir| dir.join("codeg.exe").is_file())
+}
+
+/// Resolve `CODEG_DATA_DIR` and pin it for this process and everything it
+/// starts. Before any thread exists: `std::env::set_var` is not thread-safe.
+///
+/// - Absolute: child processes (notably the credential helper git starts from
+///   inside the user's repo) find `tokens.json` through it, and a relative
+///   path would resolve against their own working directory.
+/// - The default filled in: every resolver downstream
+///   (`paths::codeg_uploads_root`, `paths::codeg_pets_root`, the credential
+///   helper) lands on the root the database is in. Unset, uploads would go to
+///   `~/.codeg/uploads` and the database to `dirs::data_dir()/codeg`, which
+///   splits single-volume backups, container mounts and `file://` addresses
+///   in old conversations.
+fn pin_data_dir() -> PathBuf {
+    let data_dir = std::env::var("CODEG_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| default_data_dir());
+    let data_dir = codeg_lib::git_credential::absolutize(&data_dir);
+    std::env::set_var("CODEG_DATA_DIR", &data_dir);
+    data_dir
 }
 
 fn default_data_dir() -> PathBuf {

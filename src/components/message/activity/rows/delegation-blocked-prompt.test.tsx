@@ -16,10 +16,12 @@ import {
   buildDelegationStatusIndex,
   collectDelegationStatusTasks,
 } from "@/lib/delegation-status-index"
+import { resetClock } from "@/lib/usage-limits/format"
 import {
   resetConversationRuntimeStore,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime/store"
+import { resetConversationStopsForTest } from "@/stores/conversation-stops-store"
 
 // A `get_delegation_status` row whose sub-agent is parked on the user must let
 // the user answer right there (#973): the row once badged "awaiting approval"
@@ -92,6 +94,12 @@ const h = vi.hoisted(() => ({
   >(async () => "applied"),
   requests: new Map<number, unknown[]>(),
   none: [] as unknown[],
+  stops: [] as unknown[],
+}))
+vi.mock("@/lib/api/conversation-stop", () => ({
+  getConversationStop: async () => null,
+  listConversationStops: async () => h.stops,
+  answerStop: async () => [],
 }))
 vi.mock("@/stores/conversation-runtime/selectors", async (importOriginal) => ({
   ...(await importOriginal<
@@ -601,6 +609,63 @@ describe("delegation status checks — answering a parked sub-agent (#973)", () 
 
     expect(screen.getByText("done")).toBeInTheDocument()
     expect(screen.queryByTestId("permission-dialog")).not.toBeInTheDocument()
+  })
+})
+
+describe("delegation status checks — a sub-agent at its usage limit", () => {
+  const until = "2099-12-28T09:00:00Z"
+  // As the queries read it, which fold every space.
+  const paused = () => {
+    const time = resetClock(Date.parse(until), Date.now(), "en")
+    return `usage limit, continues ${time}`.replace(/\s+/g, " ")
+  }
+  const waitingPoll: AdaptedToolCallPart = {
+    type: "tool-call",
+    toolCallId: "poll-waiting",
+    toolName: "get_delegation_status",
+    input: JSON.stringify({ task_ids: [TASK] }),
+    state: "output-available",
+    output:
+      "Running.\nWaiting until 12/28: the connection it runs on is at its " +
+      "usage limit.\nThe sub-agent goes on by itself then.",
+  }
+
+  beforeEach(() => {
+    bindings.clear()
+    connections.clear()
+    h.requests.clear()
+    resetConversationRuntimeStore()
+    resetConversationStopsForTest()
+    storeCallbacks = []
+    h.stops = [
+      {
+        conversation_id: CHILD_CONVERSATION,
+        attempt_id: "turn-1/1",
+        instance: "codex",
+        reason: "usage_limit",
+        until,
+        phase: "waiting",
+      },
+    ]
+  })
+
+  it("says until when it is held, also while the agent waits for it again", async () => {
+    bindingFor(TASK, CHILD)
+    live([])
+    const { rerenderPolls } = renderCard([waitingPoll])
+    expect(await screen.findByText(paused())).toBeInTheDocument()
+    expect(screen.queryByText("checked")).not.toBeInTheDocument()
+
+    rerenderPolls([waitingPoll, inflightPoll(TASK, "poll-again")])
+    expect(screen.getByText(paused())).toBeInTheDocument()
+  })
+
+  it("says nothing of it once the delegation has ended", async () => {
+    bindingFor(TASK, CHILD, "ok")
+    renderCard([waitingPoll])
+    await act(async () => {})
+    expect(screen.queryByText(paused())).not.toBeInTheDocument()
+    expect(screen.getByText("checked")).toBeInTheDocument()
   })
 })
 

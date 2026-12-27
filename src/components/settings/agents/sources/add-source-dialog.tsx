@@ -30,12 +30,11 @@ import {
   cancelAddSource,
   finishAddSource,
   removeSource,
-  updateSource,
   type AddLoginInput,
 } from "@/lib/api/sources"
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
-import { findSource, sourceLabel } from "@/lib/source-label"
+import { findSource, hasSignIn, sourceLabel } from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import {
@@ -52,7 +51,6 @@ import {
   toAskAbout,
   type AddedSource,
 } from "./auto-use-question"
-import { hasSignIn } from "./source-view"
 import { SourceWays, waysOf, type AddWay } from "./source-ways"
 import type { OtherWay } from "./sources-parts"
 
@@ -63,10 +61,10 @@ type Step =
   | { type: "vendor_key" }
   | { type: "built_in" }
   /** The sign-in's own dialog is shown instead of this one. */
-  | { type: "signing_in"; id: AgentInstanceId; name: string }
+  | { type: "signing_in"; id: AgentInstanceId }
   | { type: "checking" }
   /** The sign-in was closed, and nothing says whether it went through. */
-  | { type: "unsure"; id: AgentInstanceId; name: string }
+  | { type: "unsure"; id: AgentInstanceId }
   /** Signed in to an account that is in the list already. */
   | { type: "same_account"; added: SourceSummary; other: SourceSummary }
   /** "Use it automatically when the others can't be?" */
@@ -153,7 +151,7 @@ export function AddSourceDialog({
   }, [beginLogin])
   useEffect(() => (open ? dropLogin : undefined), [open, dropLogin])
 
-  const startLogin = async (input: AddLoginInput, name: string) => {
+  const startLogin = async (input: AddLoginInput) => {
     const isWanted = beginLogin()
     const { id } = await addLoginSource(input)
     if (!isWanted()) {
@@ -161,7 +159,7 @@ export function AddSourceDialog({
       return
     }
     pending.current = id
-    setStep({ type: "signing_in", id, name })
+    setStep({ type: "signing_in", id })
   }
 
   const close = () => onOpenChange(false)
@@ -212,12 +210,10 @@ export function AddSourceDialog({
     )
   }
 
-  const signedIn = async (id: AgentInstanceId, name: string) => {
+  const signedIn = async (id: AgentInstanceId) => {
     if (pending.current !== id) return
     pending.current = null
     const before = heldSources(kind)
-    // The agent's own login has no row to keep the name until it exists.
-    if (name && id === kind) await updateSource(id, { name }).catch(() => {})
     await refreshSources(kind)
     const now = heldSources(kind)
     const added = now && findSource([now], id)
@@ -239,20 +235,20 @@ export function AddSourceDialog({
   }
 
   /** The sign-in went through, though its own dialog didn't say so. */
-  const keep = async (id: AgentInstanceId, name: string) => {
+  const keep = async (id: AgentInstanceId) => {
     setStep({ type: "checking" })
     setError(null)
     try {
       await finishAddSource(id)
-      await signedIn(id, name)
+      await signedIn(id)
     } catch (failure) {
-      setStep({ type: "unsure", id, name })
+      setStep({ type: "unsure", id })
       setError(toErrorMessage(failure))
     }
   }
 
   /** Closed before it said it was done: maybe it was, all the same. */
-  const signInClosed = async (id: AgentInstanceId, name: string) => {
+  const signInClosed = async (id: AgentInstanceId) => {
     if (pending.current !== id) return
     setStep({ type: "checking" })
     const auth = await refreshAgentReadiness(id).then(
@@ -261,9 +257,9 @@ export function AddSourceDialog({
     )
     if (pending.current !== id) return
     if (auth === "signed_in") {
-      await keep(id, name)
+      await keep(id)
     } else if (auth === "unknown") {
-      setStep({ type: "unsure", id, name })
+      setStep({ type: "unsure", id })
     } else {
       drop(id)
     }
@@ -391,7 +387,7 @@ export function AddSourceDialog({
               <Button variant="outline" onClick={() => drop(shown.id)}>
                 {t("add.unsureDrop")}
               </Button>
-              <Button onClick={() => void keep(shown.id, shown.name)}>
+              <Button onClick={() => void keep(shown.id)}>
                 {t("add.unsureKeep")}
               </Button>
             </DialogFooter>
@@ -419,12 +415,12 @@ export function AddSourceDialog({
       {signingIn ? (
         <AgentSignInDialog
           instance={signingIn.id}
-          name={signingIn.name || agent}
+          name={agent}
           open={open}
           onOpenChange={(next) => {
-            if (!next) void signInClosed(signingIn.id, signingIn.name)
+            if (!next) void signInClosed(signingIn.id)
           }}
-          onSucceeded={() => void signedIn(signingIn.id, signingIn.name)}
+          onSucceeded={() => void signedIn(signingIn.id)}
         />
       ) : null}
     </>
