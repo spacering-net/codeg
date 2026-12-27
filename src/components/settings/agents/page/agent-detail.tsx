@@ -1,25 +1,31 @@
 "use client"
 
-import type { ComponentType, ReactNode } from "react"
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react"
 import { useTranslations } from "next-intl"
-import { ChevronDown, Ellipsis } from "lucide-react"
+import { Ellipsis } from "lucide-react"
 
 import { AgentIcon } from "@/components/agent-icon"
 import { AgentSources } from "@/components/settings/agents/sources"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { AgentInstanceId } from "@/lib/agent-contract"
 import { isCustomAgentType } from "@/lib/custom-agents"
-import { cn } from "@/lib/utils"
 
 import { AgentTrustSection } from "../sections/trust"
 import { AgentAdvancedSection } from "./advanced"
 import { StateText } from "./agent-list"
 import { AgentMenu, type AgentMenuItem } from "./agent-menu"
-import type { AgentRow, AgentRowAction, AgentRowState } from "./agent-row"
-import { agentTabsFor, type AgentTab } from "./agent-tabs"
+import type { AgentRow, AgentRowAction } from "./agent-row"
+import { agentTabsFor, firstTabFor, type AgentTab } from "./agent-tabs"
 import { AgentDefaults, hasDefaults } from "./defaults"
 import { OWN_MODELS_ID } from "./defaults/own-models"
 import { AgentInstructionsSection } from "./instructions-section"
@@ -29,39 +35,23 @@ import { useOtherWays } from "./ways"
 
 export interface AgentDetailProps {
   row: AgentRow
-  tab: AgentTab
+  /** `null`: the one its state asks for. */
+  tab: AgentTab | null
   onTab: (tab: AgentTab) => void
   /** The source whose details are open. */
   source: AgentInstanceId | null
   onSource: (id: AgentInstanceId | null) => void
-  /** Its status is unfolded; `null`: as its state asks for. */
-  statusOpen: boolean | null
-  onStatusOpen: (open: boolean) => void
-  /** What unfolds under the header. */
-  status: ReactNode
+  /** What it is on this computer: the part of that name. */
+  installation: ReactNode
   menu: readonly AgentMenuItem[]
   onAct: (action: AgentRowAction) => void
   onEnable: (enabled: boolean) => void
 }
 
-/** Whether what there is to do about it is in its status. */
-function isAboutTheProgram(state: AgentRowState): boolean {
-  switch (state.type) {
-    case "installing":
-    case "removing":
-    case "not_installed":
-    case "too_old":
-    case "broken":
-      return true
-    default:
-      return false
-  }
-}
-
 /**
- * One agent's settings: what it is on this computer over its parts, one at a
- * time. Every switch and choice applies at once, and a text has a save of
- * its own.
+ * One agent's settings: what it is and how it stands, over its parts, one at a
+ * time. Every switch and choice applies at once, and a text has a save of its
+ * own.
  */
 export function AgentDetail({
   row,
@@ -69,9 +59,7 @@ export function AgentDetail({
   onTab,
   source,
   onSource,
-  statusOpen,
-  onStatusOpen,
-  status,
+  installation,
   menu,
   onAct,
   onEnable,
@@ -80,45 +68,52 @@ export function AgentDetail({
   const { agent, action, state, version } = row
   const { agent_type: agentType, name } = agent
   const tabs = agentTabsFor(agentType, agent)
-  const shown = tabs.includes(tab) ? tab : tabs[0]
-  const open = statusOpen ?? isAboutTheProgram(state)
+  // Where nobody said which: the one its state asks for, as soon as that is
+  // known. Never another one after that, under what is being done in it.
+  const [first, setFirst] = useState<AgentTab | null>(null)
+  if (first === null && state.type !== "checking") {
+    setFirst(firstTabFor(state))
+  }
+  const wanted = tab ?? first ?? "sources"
+  const shown = tabs.includes(wanted) ? wanted : tabs[0]
   // A connection and a sign-in are what the first part is about.
   const button = action === "connect" || action === "sign_in" ? null : action
+
+  // More tabs than there is room for: the shown one is in view.
+  const tabList = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    tabList.current
+      ?.querySelector(`[data-tab="${shown}"]`)
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+  }, [shown])
+
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header
         data-agent-header
-        className="flex shrink-0 items-center gap-3 px-4 pt-4 pb-2"
+        className="flex shrink-0 items-center gap-3 px-4 pt-3 pb-2"
       >
-        <AgentIcon agentType={agentType} className="size-7 shrink-0" />
+        <AgentIcon agentType={agentType} className="size-8 shrink-0" />
         <div className="min-w-0 flex-1">
           <div data-agent-name className="flex min-w-0 items-center gap-1.5">
-            <h2 className="truncate text-base font-semibold">{name}</h2>
+            <h2 className="truncate text-base leading-6 font-semibold">
+              {name}
+            </h2>
             {isCustomAgentType(agentType) ? (
               <Badge variant="outline" className="shrink-0">
                 {t("list.custom")}
               </Badge>
             ) : null}
           </div>
-          <button
-            type="button"
-            aria-expanded={open}
-            title={t("list.status", { name })}
-            onClick={() => onStatusOpen(!open)}
-            className="-ms-1 flex max-w-full items-center gap-1.5 rounded px-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
-          >
-            {version ? (
-              <span className="shrink-0 tabular-nums">{version}</span>
-            ) : null}
+          <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
             <StateText state={state} busy={row.busy} />
-            <ChevronDown
-              aria-hidden
-              className={cn(
-                "size-3.5 shrink-0 transition-transform",
-                open && "rotate-180"
-              )}
-            />
-          </button>
+            {version ? (
+              <>
+                <span aria-hidden>·</span>
+                <span className="shrink-0 tabular-nums">{version}</span>
+              </>
+            ) : null}
+          </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {button ? (
@@ -136,6 +131,13 @@ export function AgentDetail({
               {t(`list.action.${button}`)}
             </Button>
           ) : null}
+          {state.type === "not_installed" ? null : (
+            <Switch
+              checked={row.enabled}
+              onCheckedChange={onEnable}
+              aria-label={t("list.enable", { name })}
+            />
+          )}
           <AgentMenu items={menu}>
             <Button
               type="button"
@@ -146,41 +148,34 @@ export function AgentDetail({
               <Ellipsis aria-hidden />
             </Button>
           </AgentMenu>
-          {state.type === "not_installed" ? null : (
-            <Switch
-              checked={row.enabled}
-              onCheckedChange={onEnable}
-              aria-label={t("list.enable", { name })}
-            />
-          )}
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {open ? (
-          <section
-            aria-label={t("list.status", { name })}
-            className="px-4 pt-1 pb-3"
-          >
-            {status}
-          </section>
-        ) : null}
-        <Tabs
-          value={shown}
-          onValueChange={(value) => onTab(value as AgentTab)}
-          className="gap-0"
+      <Tabs
+        value={shown}
+        onValueChange={(value) => onTab(value as AgentTab)}
+        className="min-h-0 flex-1 gap-0"
+      >
+        <div
+          ref={tabList}
+          className="shrink-0 overflow-x-auto overflow-y-hidden border-b px-1.5 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          {/* On what the layout puts these on. */}
-          <div className="sticky top-0 z-20 overflow-x-auto overflow-y-hidden border-b bg-(--detail-surface,var(--color-background)) px-4 pb-0.5 [scrollbar-width:none]">
-            <TabsList variant="line">
-              {tabs.map((one) => (
-                <TabsTrigger key={one} value={one} className="flex-none">
-                  {t(`sections.${one}`)}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </div>
+          <TabsList variant="line">
+            {tabs.map((one) => (
+              <TabsTrigger
+                key={one}
+                value={one}
+                data-tab={one}
+                className="flex-none"
+              >
+                {t(`sections.${one}`)}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
+        {/* Each part starts at its top. */}
+        <ScrollArea key={shown} defer={false} className="min-h-0 flex-1">
           {tabs.map((one) => (
-            <TabsContent key={one} value={one} className="space-y-4 p-4">
+            <TabsContent key={one} value={one} className="space-y-5 p-4">
               {one === "sources" ? (
                 <SourcesTab
                   source={source}
@@ -195,13 +190,15 @@ export function AgentDetail({
                     })
                   }}
                 />
+              ) : one === "installation" ? (
+                installation
               ) : (
                 <Part tab={one} />
               )}
             </TabsContent>
           ))}
-        </Tabs>
-      </div>
+        </ScrollArea>
+      </Tabs>
     </div>
   )
 }
@@ -242,7 +239,10 @@ function TrustPart() {
   return <AgentTrustSection kind={agent.agent_type} />
 }
 
-const PARTS: Record<Exclude<AgentTab, "sources">, ComponentType> = {
+/** The parts that need nothing but the agent. */
+type OwnPart = Exclude<AgentTab, "sources" | "installation">
+
+const PARTS: Record<OwnPart, ComponentType> = {
   defaults: DefaultsPart,
   instructions: AgentInstructionsSection,
   tools: AgentToolsSection,
@@ -250,7 +250,7 @@ const PARTS: Record<Exclude<AgentTab, "sources">, ComponentType> = {
   advanced: AgentAdvancedSection,
 }
 
-function Part({ tab }: { tab: Exclude<AgentTab, "sources"> }) {
+function Part({ tab }: { tab: OwnPart }) {
   const Content = PARTS[tab]
   return <Content />
 }

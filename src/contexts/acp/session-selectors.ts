@@ -11,21 +11,6 @@ import type {
   PromptCapabilitiesInfo,
 } from "@/lib/types"
 
-// Per-agentType cache for selectors (modes / configOptions).
-// Populated when real data arrives from the backend.
-// Used as UI-layer fallback when the connection hasn't received real data yet.
-export const selectorsCache = new Map<
-  string,
-  {
-    modes: SessionModeStateInfo | null
-    configOptions: SessionConfigOptionInfo[] | null
-  }
->()
-
-export function getCachedSelectors(agentType: string) {
-  return selectorsCache.get(agentType) ?? null
-}
-
 export function sameModes(
   a: SessionModeStateInfo | null,
   b: SessionModeStateInfo

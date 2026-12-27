@@ -62,6 +62,9 @@ describe("office watch startup over WebTransport", () => {
     )
     await vi.advanceTimersByTimeAsync(150_000)
     expect(requestSignal.aborted).toBe(true)
-    await expect(outcome).resolves.toEqual(new Error("Request timed out"))
+    await expect(outcome).resolves.toMatchObject({
+      name: "TimeoutError",
+      message: "Request timed out",
+    })
   })
 })

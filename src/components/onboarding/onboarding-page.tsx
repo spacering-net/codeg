@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { Loader2 } from "lucide-react"
@@ -12,7 +12,7 @@ import {
   instanceKind,
   isReady,
 } from "@/components/agents/readiness-row"
-import { Button } from "@/components/ui/button"
+import type { ImportProgress } from "@/components/import-sessions/import-sessions-window"
 import type { OnboardingState } from "@/lib/agent-contract"
 import {
   finishOnboarding,
@@ -21,23 +21,27 @@ import {
 } from "@/lib/api/onboarding"
 import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
+import { cn } from "@/lib/utils"
 import { useSources } from "@/stores/sources-store"
 
-import { AgentsSection } from "./agents-section"
-import { DoneSection } from "./done-section"
-import { HistorySection } from "./history-section"
+import { AgentsStep } from "./agents-step"
+import { DoneStep } from "./done-step"
+import { HistoryStep } from "./history-step"
 import {
-  onboardingSectionId,
+  ONBOARDING_STEPS,
+  isTaskVisit,
+  openingStep,
   reachedRank,
-  scrollToSection,
   stepRank,
   type OnboardingStep,
 } from "./onboarding-steps"
 import { startInFolder } from "./start-in-folder"
-import { WelcomeSection } from "./welcome-section"
+import { STEP_COLUMN, type StepNav } from "./step-frame"
+import { StepIndicator } from "./step-indicator"
+import { WelcomeStep } from "./welcome-step"
 
 export interface OnboardingPageProps {
-  /** `?section=`: unlocked up to and scrolled to on open. */
+  /** `?section=`: the step to open at, unlocked up to there. */
   initialSection?: OnboardingStep | null
   /** `?agent=`: what a readiness link points at. */
   focusInstance?: string | null
@@ -46,9 +50,10 @@ export interface OnboardingPageProps {
 }
 
 /**
- * First-run onboarding (DESIGN §8A): one page, sections unlocking top to
- * bottom — welcome and language, agents, optional history, done. Progress is
- * saved as the user moves on, so a reopened page resumes where they left.
+ * First-run onboarding (DESIGN §8A), one step at a time: welcome and
+ * language, agents, optional history, done. Progress is saved as the user
+ * moves on, so a reopened page resumes where they left. "Set up agents" and
+ * readiness links open one step of it later on, as a task of its own.
  */
 export function OnboardingPage({
   initialSection = null,
@@ -58,6 +63,11 @@ export function OnboardingPage({
   const t = useTranslations("Onboarding")
   const [state, setState] = useState<OnboardingState | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  /** Where the user went; `null` while they are where the page opened. */
+  const [movedTo, setMovedTo] = useState<OnboardingStep | null>(null)
+  const [importing, setImporting] = useState(false)
+  const [imported, setImported] = useState(false)
+  const [folder, setFolder] = useState("")
   const [exiting, setExiting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
   const setup = useAgentSetup()
@@ -79,23 +89,12 @@ export function OnboardingPage({
     }
   }, [])
 
-  // A `?section=` link scrolls there once the page knows what's unlocked.
-  const linkedScrollDone = useRef(false)
-  useEffect(() => {
-    if (!state || !initialSection || linkedScrollDone.current) return
-    linkedScrollDone.current = true
-    scrollToSection(initialSection)
-  }, [state, initialSection])
-
-  const advance = useCallback(
+  const goTo = useCallback(
     (step: OnboardingStep) => {
       if (!state) return
-      if (state.done || stepRank(step) <= stepRank(state.step)) {
-        scrollToSection(step)
-        return
-      }
+      setMovedTo(step)
+      if (state.done || stepRank(step) <= stepRank(state.step)) return
       setState({ ...state, step })
-      scrollToSection(step)
       setOnboardingStep(step)
         .then((saved) => {
           // Never step back: a slower answer to an earlier move can land
@@ -131,35 +130,41 @@ export function OnboardingPage({
     () => setup.snapshots && agentReadiness(setup.snapshots, kinds),
     [setup.snapshots, kinds]
   )
+  // `null` until the agents are known; when they can't be read, there is
+  // nothing to wait for.
+  const unread = snapshots === null && setup.loadError === null
   const readyNames = useMemo(
     () =>
-      (snapshots ?? [])
-        .filter(isReady)
-        .map((s) => getAgentLabel(instanceKind(s.instance))),
-    [snapshots]
+      unread
+        ? null
+        : (snapshots ?? [])
+            .filter(isReady)
+            .map((s) => getAgentLabel(instanceKind(s.instance))),
+    [snapshots, unread]
   )
   const defaultAgent = useMemo(
-    () => defaultReadyInstance(snapshots ?? []),
-    [snapshots]
+    () => (unread ? undefined : defaultReadyInstance(snapshots ?? [])),
+    [snapshots, unread]
   )
+  const onImport = useCallback((phase: ImportProgress["phase"]) => {
+    setImporting(phase === "importing")
+    if (phase === "done") setImported(true)
+  }, [])
 
   // Done's Start: into the chosen folder with a new conversation, or with
   // none, the workspace as it opens. A folder that won't open keeps the page
   // here, saying why, rather than leaving for somewhere else.
   const defaultKind = defaultAgent?.instance ?? null
   const start = useCallback(
-    async (folder: string | null) => {
+    async (path: string | null) => {
       setStartError(null)
-      if (folder) {
+      if (path) {
         setExiting(true)
         try {
-          await startInFolder(folder, defaultKind)
+          await startInFolder(path, defaultKind)
         } catch (err) {
           setStartError(
-            t("done.openFailed", {
-              path: folder,
-              message: toErrorMessage(err),
-            })
+            t("done.openFailed", { path, message: toErrorMessage(err) })
           )
           setExiting(false)
           return
@@ -184,65 +189,71 @@ export function OnboardingPage({
     )
   }
 
-  const reached = reachedRank(state, initialSection)
-  const anyReady = readyNames.length > 0
+  const step = movedTo ?? openingStep(state, initialSection)
+  const rank = stepRank(step)
+  const task = isTaskVisit(state, initialSection)
+  const noneReady = readyNames?.length === 0
+
+  // One ready agent is enough to start with, whatever is left to set up.
+  // From the history step on, that is no shorter than going on.
+  let leave: string | null = null
+  if (!task && step !== "done") {
+    if (noneReady) leave = t("startWithoutAgent")
+    else if (step !== "history") leave = t("skipSetup")
+  }
+
+  const nav: StepNav = {
+    moved: movedTo !== null,
+    task,
+    busy: exiting || importing,
+    onBack:
+      task || rank === 0 ? undefined : () => goTo(ONBOARDING_STEPS[rank - 1]),
+    onNext: () => (task ? void exit() : goTo(ONBOARDING_STEPS[rank + 1])),
+    leave: leave ? { label: leave, onClick: () => void exit() } : undefined,
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <main
-        aria-labelledby={`${onboardingSectionId("welcome")}-heading`}
-        className="min-h-0 flex-1 overflow-y-auto"
-      >
-        <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-6 py-8">
-          {loadError && (
-            <p role="alert" className="text-sm text-destructive">
-              {t("loadFailed", { message: loadError })}
-            </p>
-          )}
-          <WelcomeSection
-            showGetStarted={reached < stepRank("agents")}
-            onGetStarted={() => advance("agents")}
-          />
-          <AgentsSection
-            setup={setup}
-            snapshots={snapshots}
-            locked={reached < stepRank("agents")}
-            focusInstance={focusInstance}
-            showContinue={reached === stepRank("agents")}
-            onContinue={() => advance("history")}
-          />
-          <HistorySection
-            locked={reached < stepRank("history") || !anyReady}
-            waitingForAgent={reached >= stepRank("history") && !anyReady}
-            sources={readyNames}
-            showSkip={reached === stepRank("history")}
-            onContinue={() => advance("done")}
-          />
-          <DoneSection
-            locked={reached < stepRank("done")}
-            defaultAgent={defaultAgent}
-            starting={exiting}
-            startError={startError}
-            onStart={(folder) => void start(folder)}
-          />
+      <StepIndicator
+        current={step}
+        reached={reachedRank(state, initialSection)}
+        disabled={nav.busy}
+        onSelect={goTo}
+      />
+      {loadError ? (
+        <div className={cn(STEP_COLUMN, "shrink-0 pt-4")}>
+          <p role="alert" className="text-sm text-destructive">
+            {t("loadFailed", { message: loadError })}
+          </p>
         </div>
-      </main>
-      <footer className="flex shrink-0 items-center justify-between gap-3 border-t px-6 py-3">
-        <p className="text-xs text-muted-foreground">{t("footerHint")}</p>
-        {/* One ready agent is enough to start with, whatever is left above.
-            Once the last section is open, its own Start knows the folder. */}
-        {!(anyReady && reached >= stepRank("done")) && (
-          <Button
-            type="button"
-            variant={anyReady ? "default" : "ghost"}
-            size="sm"
-            disabled={exiting}
-            onClick={() => void exit()}
-          >
-            {anyReady ? t("done.start") : t("startWithoutAgent")}
-          </Button>
-        )}
-      </footer>
+      ) : null}
+      {step === "welcome" ? <WelcomeStep nav={nav} /> : null}
+      {step === "agents" ? (
+        <AgentsStep
+          nav={nav}
+          setup={setup}
+          snapshots={snapshots}
+          focusInstance={focusInstance}
+        />
+      ) : null}
+      {step === "history" ? (
+        <HistoryStep
+          nav={nav}
+          sources={readyNames}
+          imported={imported}
+          onImport={onImport}
+        />
+      ) : null}
+      {step === "done" ? (
+        <DoneStep
+          nav={nav}
+          defaultAgent={defaultAgent}
+          folder={folder}
+          onFolderChange={setFolder}
+          startError={startError}
+          onStart={(path) => void start(path)}
+        />
+      ) : null}
       {setup.dialogs}
     </div>
   )

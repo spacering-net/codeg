@@ -41,14 +41,15 @@ export function AgentToolsSection() {
           }
         />
         {agent.agent_type === "codex" ? <CodexQuestions /> : null}
+        {agent.agent_type === "open_code" ? <OpenCodePlugins /> : null}
+        {customId ? (
+          <>
+            <CustomAgentMcpToggle registryId={customId} />
+            <CustomAgentSkillsToggle registryId={customId} />
+          </>
+        ) : null}
       </SettingCard>
-      {agent.agent_type === "open_code" ? <OpenCodeTools /> : null}
-      {customId ? (
-        <>
-          <CustomAgentMcpToggle registryId={customId} />
-          <CustomAgentSkillsToggle registryId={customId} />
-        </>
-      ) : null}
+      {agent.agent_type === "open_code" ? <OpenCodePermissions /> : null}
     </>
   )
 }
@@ -76,38 +77,42 @@ function CodexQuestions() {
   )
 }
 
-function OpenCodeTools() {
+function OpenCodePlugins() {
   const t = useTranslations("AcpAgentSettings")
-  const { save, refresh } = useAgentPage()
-  const { text, edit } = useOpenCodeConfig()
-  const [pluginsOpen, setPluginsOpen] = useState(false)
+  const { refresh } = useAgentPage()
+  const [open, setOpen] = useState(false)
   return (
     <>
-      <SettingCard>
-        <SettingRow
-          title={t("opencodePlugins.title")}
-          description={t("opencodePlugins.description")}
-          control={
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setPluginsOpen(true)}
-            >
-              {t("opencodePlugins.manage")}
-            </Button>
-          }
-        />
-      </SettingCard>
-      <OpenCodePermissionsSection
-        configText={text}
-        onChange={(change) => void save(edit(change))}
+      <SettingRow
+        title={t("opencodePlugins.title")}
+        description={t("opencodePlugins.description")}
+        control={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setOpen(true)}
+          >
+            {t("opencodePlugins.manage")}
+          </Button>
+        }
       />
       <OpencodePluginsModal
-        open={pluginsOpen}
-        onOpenChange={setPluginsOpen}
+        open={open}
+        onOpenChange={setOpen}
         onCompleted={() => void refresh()}
       />
     </>
+  )
+}
+
+function OpenCodePermissions() {
+  const { save } = useAgentPage()
+  const { text, edit } = useOpenCodeConfig()
+  return (
+    <OpenCodePermissionsSection
+      configText={text}
+      onChange={(change) => void save(edit(change))}
+    />
   )
 }

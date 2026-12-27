@@ -1,8 +1,9 @@
 "use client"
 
+import { Check } from "lucide-react"
 import { useTranslations } from "next-intl"
 
-import { useSourceName } from "@/components/agents/source-picker"
+import { SourceIcon, useSourceName } from "@/components/agents/source-picker"
 import type { SourceItem } from "@/components/settings/agents/sources/source-view"
 import { useRovingFocus } from "@/hooks/use-roving-focus"
 import type { AgentInstanceId, SwitchOption } from "@/lib/agent-contract"
@@ -15,12 +16,27 @@ import { useSourceItems } from "./use-source-items"
 export interface SourceRow {
   id: AgentInstanceId
   name: string
+  /** The colour the user gave it, for its icon. */
+  color?: string | null
   /** How it stands, at the row's end. */
   standing: string
   /** What picking it does, under the name. */
   detail: string | null
   /** Listed, but can't be picked. */
   disabled: boolean
+  /** Can't be picked yet: what picking it does is still being asked. */
+  asking?: boolean
+}
+
+/**
+ * The columns every line of the panel stands in: icon, text, what is at the
+ * end. The panel's title starts where the icons do.
+ */
+export function menuRow(phone: boolean): string {
+  return cn(
+    "grid w-full grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3 rounded-xl px-3 text-start text-sm leading-5 transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+    phone ? "min-h-12 py-2.5" : "min-h-9 py-1.5"
+  )
 }
 
 /** What the row of one to go on with says, and whether it can be picked. A
@@ -43,8 +59,8 @@ export function switchChoice(
   }
 }
 
-/** The rows of a list of sources. With `selected` one of them is marked, and
- *  every row leaves room for the mark. */
+/** The rows of a list of sources. With `selected` one of them is ticked, and
+ *  every row leaves room for the tick. */
 export function SourceRows({
   rows,
   selected,
@@ -57,7 +73,7 @@ export function SourceRows({
   phone?: boolean
 }) {
   const t = useTranslations("Sources.picker")
-  const marks = selected !== undefined
+  const ticks = selected !== undefined
   const roving = useRovingFocus(
     rows.filter((row) => !row.disabled).map((row) => row.id),
     selected ?? null
@@ -65,49 +81,62 @@ export function SourceRows({
   return (
     <div role="group" aria-label={t("label")} {...roving.groupProps}>
       {rows.map((row) => {
-        const isSelected = marks && row.id === selected
+        const isSelected = ticks && row.id === selected
+        const isOut = row.disabled && !row.asking
+        // Why it can't be picked is a sentence, and has the line under the
+        // name; the row's end is for a word or two.
+        const under = row.detail ?? (isOut ? row.standing : null)
+        const atEnd = under === row.standing ? "" : row.standing
         return (
           <button
             key={row.id}
             type="button"
             data-slot="source-option"
             data-source={row.id}
-            aria-pressed={marks ? isSelected : undefined}
+            aria-pressed={ticks ? isSelected : undefined}
             disabled={row.disabled}
             {...(row.disabled ? {} : roving.itemProps(row.id))}
             onClick={() => onPick(row.id)}
             className={cn(
-              "grid w-full items-baseline gap-x-2 rounded-xl px-2.5 text-start transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
-              phone ? "min-h-12 content-center py-2.5" : "py-1.5",
-              marks
-                ? "grid-cols-[0.75rem_minmax(0,1fr)_auto]"
-                : "grid-cols-[minmax(0,1fr)_auto]",
+              menuRow(phone),
               row.disabled
-                ? "cursor-default opacity-55"
+                ? "cursor-default"
                 : "cursor-pointer hover:bg-muted active:bg-muted"
             )}
           >
-            {marks ? (
-              <span
-                aria-hidden
-                className={cn(
-                  "size-2 self-center rounded-full",
-                  isSelected && "bg-foreground"
-                )}
-              />
-            ) : null}
-            <span className="truncate text-sm font-medium">{row.name}</span>
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {row.standing}
+            <SourceIcon
+              aria-hidden
+              className={cn(
+                "size-4 text-muted-foreground",
+                isOut && "opacity-50"
+              )}
+              style={row.color ? { color: row.color } : undefined}
+            />
+            <span
+              className={cn(
+                "truncate font-medium",
+                isOut && "text-muted-foreground"
+              )}
+            >
+              {row.name}
             </span>
-            {row.detail ? (
+            <span className="flex items-center gap-2">
               <span
-                className={cn(
-                  "text-xs text-muted-foreground",
-                  marks ? "col-start-2 col-end-4" : "col-span-2"
-                )}
+                className="max-w-44 truncate text-xs text-muted-foreground tabular-nums"
+                title={atEnd || undefined}
               >
-                {row.detail}
+                {atEnd}
+              </span>
+              {ticks ? (
+                <Check
+                  aria-hidden
+                  className={cn("size-4 shrink-0", !isSelected && "invisible")}
+                />
+              ) : null}
+            </span>
+            {under ? (
+              <span className="col-span-2 col-start-2 text-xs leading-5 text-muted-foreground">
+                {under}
               </span>
             ) : null}
           </button>
@@ -139,6 +168,7 @@ export function SourceOptions({
     return {
       id,
       name: item?.name ?? nameOf(id),
+      color: item?.source.color,
       ...switchChoice(words, option, item, now),
     }
   })

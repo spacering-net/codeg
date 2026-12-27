@@ -59,7 +59,7 @@ export function SourceModelField({
           role="combobox"
           aria-expanded={open}
           disabled={disabled}
-          className="w-52 justify-between bg-background font-normal"
+          className="w-60 justify-between bg-background font-normal"
         >
           <span
             className={cn(

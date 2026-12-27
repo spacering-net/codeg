@@ -821,6 +821,7 @@
       "instructions": "指示",
       "tools": "MCP とツール",
       "trust": "信頼",
+      "installation": "インストール",
       "advanced": "詳細",
       "sources": "接続"
     },
@@ -1583,8 +1584,7 @@
       "columns": {
         "agent": "エージェント",
         "state": "状態",
-        "connection": "接続",
-        "version": "バージョン"
+        "connection": "接続"
       },
       "used": "使用中のエージェント",
       "unused": "未使用（{count}）",
@@ -1624,16 +1624,14 @@
         "ready": "使用できます",
         "checking": "確認中…"
       },
-      "status": "{name} の状態とバージョン",
       "settingsOf": "{name} の設定",
+      "program": "プログラム",
       "installLog": "インストールログ",
       "hint": "ドラッグで並べ替えます。新しい会話でもこの順番です。",
       "recheckAll": "すべて再検出"
     },
     "menu": {
-      "newConversation": "これで新しい会話を開始",
       "settings": "設定を開く",
-      "sources": "接続を管理",
       "recheck": "再検出",
       "update": "{version} に更新",
       "checkUpdate": "更新を確認",
@@ -15035,6 +15033,18 @@
     "saveFailed": "進行状況を保存できませんでした：{message}",
     "footerHint": "これらはすべて、後から「設定」で変更できます。",
     "startWithoutAgent": "エージェントなしで始める",
+    "skipSetup": "セットアップをスキップ",
+    "back": "戻る",
+    "continue": "続ける",
+    "finish": "完了",
+    "steps": {
+      "label": "セットアップの手順",
+      "passed": "{step}（完了）",
+      "welcome": "ようこそ",
+      "agents": "エージェント",
+      "history": "履歴",
+      "done": "プロジェクト"
+    },
     "welcome": {
       "title": "Codeg へようこそ",
       "tagline": "すべてのコーディングエージェントを、ひとつのワークスペースに。",
@@ -15046,33 +15056,27 @@
       "headingNoneReady": "エージェントをセットアップ",
       "headingReady": "{count, plural, other {# 個のエージェントが準備完了}}",
       "description": "各エージェントには、使い始めるまでに必要な作業が表示されます。",
-      "locked": "続けるには、上のステップを完了してください。",
+      "descriptionNoneReady": "各エージェントには、使い始めるまでに必要な作業が表示されます。1 つでも準備ができると続行できます。",
       "setUpAll": "すべてセットアップ",
       "stop": "停止",
       "settingUp": "エージェントをセットアップ中…",
       "redetect": "再検出",
       "loading": "エージェントを探しています…",
       "loadFailed": "エージェントを確認できませんでした：{message}",
-      "featuredLabel": "おすすめのエージェント",
-      "detectedLabel": "見つかったその他のエージェント",
       "moreLabel": "その他のエージェント",
       "moreAgents": "その他のエージェント（{count}）",
-      "addAgent": "エージェントを追加…",
-      "continueHint": "エージェントの準備ができると続行できます。",
-      "continue": "続ける"
+      "addAgent": "エージェントを追加…"
     },
     "history": {
       "heading": "履歴の取り込み（任意）",
-      "description": "Codeg は {sources} の履歴を読み取り、これまで作業したフォルダーと会話を取り込めます。",
-      "descriptionNoSources": "Codeg はエージェントの履歴を読み取り、これまで作業したフォルダーと会話を取り込めます。",
-      "locked": "続けるには、上のステップを完了してください。",
+      "description": "Codeg はエージェントの履歴を読み取り、これまで作業したフォルダーと会話を取り込めます。",
+      "hint": "まず見つかったものを表示し、取り込むものを選べます。",
       "lockedNoAgent": "エージェントの準備ができると使えます。",
       "findProjects": "プロジェクトを探す",
       "skip": "スキップ"
     },
     "done": {
       "heading": "準備が整いました",
-      "locked": "続けるには、上のステップを完了してください。",
       "defaultAgent": "新しい会話は {agent} で始まります。",
       "changeDefault": "設定で変更",
       "noAgent": "準備ができたエージェントはまだありません。「設定 → エージェント」でいつでもセットアップできます。",
@@ -15749,6 +15753,7 @@
       }
     },
     "rules": {
+      "title": "選び方",
       "newSession": "新しい会話で使うもの",
       "noQuota": "残りの利用枠を読み取れる接続がないため、残量やリセット時刻では選べません。",
       "new_session": {

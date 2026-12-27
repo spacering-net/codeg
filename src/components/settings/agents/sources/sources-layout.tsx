@@ -3,11 +3,8 @@
 import { Loader2, Plus } from "lucide-react"
 import { useTranslations } from "next-intl"
 
-import { SourceIcon } from "@/components/agents/source-picker"
-import {
-  SettingsError,
-  SettingsSection,
-} from "@/components/shared/settings-section"
+import { SettingCard, SettingGroup } from "@/components/shared/setting-card"
+import { SettingsError } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
 
 import { SourceList, SourceListRow } from "./source-list"
@@ -47,29 +44,24 @@ export function SourcesOverview({
   const { agent, current, error, items, loading, notice } = parts
   if (current && items.length === 0) {
     return (
-      <div className="space-y-3">
+      <>
         {notice}
         {error ? <SettingsError>{error}</SettingsError> : null}
-        <section className="space-y-4 rounded-xl border bg-card p-4">
-          <div className="space-y-1">
-            <h2 className="text-sm font-semibold">
-              {t("empty.title", { agent })}
-            </h2>
-            <p className="text-xs leading-5 text-muted-foreground">
-              {current.removed?.length ? t("empty.hintKept") : t("empty.hint")}
-            </p>
-          </div>
+        <SettingGroup
+          title={t("empty.title", { agent })}
+          description={
+            current.removed?.length ? t("empty.hintKept") : t("empty.hint")
+          }
+        >
           {parts.start}
-        </section>
-      </div>
+        </SettingGroup>
+      </>
     )
   }
   return (
-    <div className="space-y-3">
+    <>
       {notice}
-      <SettingsSection
-        icon={SourceIcon}
-        title={t("title")}
+      <SettingGroup
         description={t("description", { agent })}
         control={
           <Button
@@ -87,16 +79,14 @@ export function SourcesOverview({
         {error ? <SettingsError>{error}</SettingsError> : null}
         {loading ? <SourcesLoading /> : null}
         {current ? (
-          <>
-            <SourceList
-              parts={parts}
-              details={detailElsewhere ? "elsewhere" : "inline"}
-            />
-            {parts.rules}
-          </>
+          <SourceList
+            parts={parts}
+            details={detailElsewhere ? "elsewhere" : "inline"}
+          />
         ) : null}
-      </SettingsSection>
-    </div>
+      </SettingGroup>
+      {current ? parts.rules : null}
+    </>
   )
 }
 
@@ -112,12 +102,12 @@ export function SourcePage({ parts }: { parts: AgentSourcesParts }) {
     )
   }
   return (
-    <>
-      <div className="relative border-b">
+    <div className="p-3">
+      <SettingCard>
         <SourceListRow item={selected} parts={parts} details={null} />
-      </div>
-      {parts.detail}
-    </>
+        {parts.detail}
+      </SettingCard>
+    </div>
   )
 }
 

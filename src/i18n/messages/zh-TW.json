@@ -821,6 +821,7 @@
       "instructions": "指令",
       "tools": "MCP 與工具",
       "trust": "信任",
+      "installation": "安裝",
       "advanced": "進階",
       "sources": "接入方式"
     },
@@ -1583,8 +1584,7 @@
       "columns": {
         "agent": "智能體",
         "state": "狀態",
-        "connection": "接入方式",
-        "version": "版本"
+        "connection": "接入方式"
       },
       "used": "使用中的智能體",
       "unused": "未使用（{count}）",
@@ -1624,16 +1624,14 @@
         "ready": "可以使用",
         "checking": "正在檢查…"
       },
-      "status": "{name} 的狀態與版本",
       "settingsOf": "{name} 的設定",
+      "program": "程式",
       "installLog": "安裝記錄",
       "hint": "拖動排序，新會話裡也依這個順序。",
       "recheckAll": "全部重新偵測"
     },
     "menu": {
-      "newConversation": "用它開新會話",
       "settings": "開啟設定",
-      "sources": "管理接入方式",
       "recheck": "重新偵測",
       "update": "更新到 {version}",
       "checkUpdate": "檢查更新",
@@ -15035,6 +15033,18 @@
     "saveFailed": "無法儲存進度：{message}",
     "footerHint": "這些之後都可以在「設定」中變更。",
     "startWithoutAgent": "不設定智能體，直接開始",
+    "skipSetup": "略過設定",
+    "back": "上一步",
+    "continue": "繼續",
+    "finish": "完成",
+    "steps": {
+      "label": "設定步驟",
+      "passed": "{step}（已完成）",
+      "welcome": "歡迎",
+      "agents": "智能體",
+      "history": "歷史記錄",
+      "done": "專案"
+    },
     "welcome": {
       "title": "歡迎使用 Codeg",
       "tagline": "一個工作區，匯集你所有的程式開發智能體。",
@@ -15046,33 +15056,27 @@
       "headingNoneReady": "設定你的智能體",
       "headingReady": "{count, plural, other {# 個智能體已就緒}}",
       "description": "每個智能體都會列出使用前還需要完成的事項。",
-      "locked": "完成上一步後即可繼續。",
+      "descriptionNoneReady": "每個智能體都會列出使用前還需要完成的事項，有一個就緒後即可繼續。",
       "setUpAll": "全部設定",
       "stop": "停止",
       "settingUp": "正在設定你的智能體…",
       "redetect": "重新偵測",
       "loading": "正在尋找智能體…",
       "loadFailed": "無法檢查智能體：{message}",
-      "featuredLabel": "精選智能體",
-      "detectedLabel": "找到的其他智能體",
       "moreLabel": "更多智能體",
       "moreAgents": "更多智能體（{count}）",
-      "addAgent": "新增智能體…",
-      "continueHint": "有智能體就緒後即可繼續。",
-      "continue": "繼續"
+      "addAgent": "新增智能體…"
     },
     "history": {
       "heading": "匯入歷史記錄（選填）",
-      "description": "Codeg 可以讀取 {sources} 的歷史記錄，匯入你使用過的資料夾和會話。",
-      "descriptionNoSources": "Codeg 可以讀取智能體的歷史記錄，匯入你使用過的資料夾和會話。",
-      "locked": "完成上一步後即可繼續。",
+      "description": "Codeg 可以讀取智能體的歷史記錄，匯入你使用過的資料夾和會話。",
+      "hint": "會先列出找到的內容，再由你選擇要匯入哪些。",
       "lockedNoAgent": "有智能體就緒後即可使用。",
       "findProjects": "尋找我的專案",
       "skip": "略過"
     },
     "done": {
       "heading": "一切就緒",
-      "locked": "完成上一步後即可繼續。",
       "defaultAgent": "新會話預設使用 {agent}。",
       "changeDefault": "在設定中變更",
       "noAgent": "目前還沒有就緒的智能體。你隨時可以在「設定 → 智能體」中設定。",
@@ -15749,6 +15753,7 @@
       }
     },
     "rules": {
+      "title": "選用規則",
       "newSession": "新會話用哪個",
       "noQuota": "這裡的接入方式都讀不到剩餘額度，所以不能按剩餘多少或重置早晚來選。",
       "new_session": {

@@ -723,6 +723,41 @@ describe("RemoteDesktopTransport connection health", () => {
     expect(listener).not.toHaveBeenCalled()
     expect(onUnauthorized).not.toHaveBeenCalled()
   })
+
+  it("asks again for an answer that got lost, when told that it may", async () => {
+    const { transport } = await connectReady()
+    invokeMock
+      .mockRejectedValueOnce({
+        code: "network_error",
+        message: "Remote HTTP request failed",
+      })
+      .mockRejectedValueOnce({
+        code: "network_error",
+        message: "Remote returned HTTP 502 Bad Gateway",
+      })
+      .mockResolvedValue("here")
+
+    const answer = transport.call("find", { id: 1 }, { untilAnswered: true })
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    await expect(answer).resolves.toBe("here")
+    expect(commandCalls("remote_http_call")).toHaveLength(3)
+  })
+
+  it.each([
+    ["network_error", "Remote returned HTTP 404 Not Found"],
+    ["network_error", "Failed to parse remote response"],
+    ["not_found", "No such conversation"],
+  ])("takes %s “%s” for the answer it is", async (code, message) => {
+    const { transport } = await connectReady()
+    const error = { code, message }
+    invokeMock.mockRejectedValue(error)
+
+    await expect(
+      transport.call("find", {}, { untilAnswered: true })
+    ).rejects.toBe(error)
+    expect(commandCalls("remote_http_call")).toHaveLength(1)
+  })
 })
 
 describe("RemoteDesktopTransport attach stream", () => {

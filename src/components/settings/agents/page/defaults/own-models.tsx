@@ -4,7 +4,11 @@ import type { ReactNode } from "react"
 import { useTranslations } from "next-intl"
 
 import { SourceModelField } from "@/components/settings/agents/sources/source-model-field"
-import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import {
+  SettingCard,
+  SettingGroup,
+  SettingRow,
+} from "@/components/shared/setting-card"
 
 import { useAgentPage } from "../use-agents"
 
@@ -18,14 +22,17 @@ export const OWN_MODELS_ID = "agent-own-models"
 export function OwnModels({ children }: { children: ReactNode }) {
   const t = useTranslations("AcpAgentSettings")
   return (
-    <SettingCard id={OWN_MODELS_ID} tabIndex={-1} className="@container">
-      <SettingRow
-        title={t("ownModels.title")}
-        description={t("ownModels.description")}
-      >
-        <div className="flex flex-col gap-3 pt-1">{children}</div>
-      </SettingRow>
-    </SettingCard>
+    <SettingGroup
+      id={OWN_MODELS_ID}
+      tabIndex={-1}
+      title={t("ownModels.title")}
+      description={t("ownModels.description")}
+      className="outline-none"
+    >
+      <SettingCard>
+        <div className="@container flex flex-col gap-3 p-3">{children}</div>
+      </SettingCard>
+    </SettingGroup>
   )
 }
 
@@ -44,10 +51,11 @@ export function OwnModel({
   const t = useTranslations("AcpAgentSettings")
   const { agent } = useAgentPage()
   return (
-    <SettingCard id={OWN_MODELS_ID} tabIndex={-1}>
+    <SettingCard id={OWN_MODELS_ID} tabIndex={-1} className="outline-none">
       <SettingRow
         title={t("ownModels.one")}
         description={t("ownModels.description")}
+        descriptionBelow
         control={
           <SourceModelField
             kind={agent.agent_type}

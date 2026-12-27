@@ -4,7 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 
 import { ProviderModelsRefreshButton } from "@/components/settings/provider-models"
-import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import {
+  SettingCard,
+  SettingGroup,
+  SettingRow,
+} from "@/components/shared/setting-card"
 import { SettingsError } from "@/components/shared/settings-section"
 import {
   Combobox,
@@ -134,34 +138,32 @@ export function CursorDefaults() {
           }
         />
       </SettingCard>
-      <SettingCard>
-        <SettingRow
-          title={t("cursor.allowRulesLabel")}
-          description={t("cursor.permissionsDescription")}
-        >
-          <AgentTextField
-            field="cursor-allow"
-            label={t("cursor.allowRulesLabel")}
-            stored={settings.permissions_allow.join("\n")}
-            write={writeAllowed}
-            placeholder={"Shell(git)\nRead(src/**)"}
-            className="min-h-20"
-          />
-        </SettingRow>
-        <SettingRow
-          title={t("cursor.denyRulesLabel")}
-          description={t("cursor.rulesSyntaxHint")}
-        >
-          <AgentTextField
-            field="cursor-deny"
-            label={t("cursor.denyRulesLabel")}
-            stored={settings.permissions_deny.join("\n")}
-            write={writeDenied}
-            placeholder="Read(.env*)"
-            className="min-h-20"
-          />
-        </SettingRow>
-      </SettingCard>
+      <SettingGroup
+        title={t("cursor.allowRulesLabel")}
+        description={t("cursor.permissionsDescription")}
+      >
+        <AgentTextField
+          field="cursor-allow"
+          label={t("cursor.allowRulesLabel")}
+          stored={settings.permissions_allow.join("\n")}
+          write={writeAllowed}
+          placeholder={"Shell(git)\nRead(src/**)"}
+          className="min-h-20"
+        />
+      </SettingGroup>
+      <SettingGroup
+        title={t("cursor.denyRulesLabel")}
+        description={t("cursor.rulesSyntaxHint")}
+      >
+        <AgentTextField
+          field="cursor-deny"
+          label={t("cursor.denyRulesLabel")}
+          stored={settings.permissions_deny.join("\n")}
+          write={writeDenied}
+          placeholder="Read(.env*)"
+          className="min-h-20"
+        />
+      </SettingGroup>
     </>
   )
 }

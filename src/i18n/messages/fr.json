@@ -821,6 +821,7 @@
       "instructions": "Instructions",
       "tools": "MCP et outils",
       "trust": "Confiance",
+      "installation": "Installation",
       "advanced": "Avancé",
       "sources": "Connexions"
     },
@@ -1583,8 +1584,7 @@
       "columns": {
         "agent": "Agent",
         "state": "État",
-        "connection": "Connexion",
-        "version": "Version"
+        "connection": "Connexion"
       },
       "used": "Agents utilisés",
       "unused": "Non utilisés ({count})",
@@ -1624,16 +1624,14 @@
         "ready": "Prêt",
         "checking": "Vérification…"
       },
-      "status": "État et version de {name}",
       "settingsOf": "Réglages de {name}",
+      "program": "Programme",
       "installLog": "Journal d’installation",
       "hint": "Glissez pour réordonner ; les nouvelles conversations suivent le même ordre.",
       "recheckAll": "Tout redétecter"
     },
     "menu": {
-      "newConversation": "Nouvelle conversation avec lui",
       "settings": "Ouvrir les réglages",
-      "sources": "Gérer les connexions",
       "recheck": "Redétecter",
       "update": "Mettre à jour vers {version}",
       "checkUpdate": "Rechercher des mises à jour",
@@ -15035,6 +15033,18 @@
     "saveFailed": "Impossible d’enregistrer votre progression : {message}",
     "footerHint": "Vous pourrez modifier tout cela plus tard dans les Paramètres.",
     "startWithoutAgent": "Commencer sans agent",
+    "skipSetup": "Passer la configuration",
+    "back": "Retour",
+    "continue": "Continuer",
+    "finish": "Terminer",
+    "steps": {
+      "label": "Étapes de la configuration",
+      "passed": "{step} (terminé)",
+      "welcome": "Bienvenue",
+      "agents": "Agents",
+      "history": "Historique",
+      "done": "Projet"
+    },
     "welcome": {
       "title": "Bienvenue dans Codeg",
       "tagline": "Un seul espace de travail pour tous vos agents de code.",
@@ -15046,33 +15056,27 @@
       "headingNoneReady": "Configurez vos agents",
       "headingReady": "{count, plural, one {# agent prêt} other {# agents prêts}}",
       "description": "Chaque agent indique ce qu’il lui manque avant que vous puissiez l’utiliser.",
-      "locked": "Terminez l’étape ci-dessus pour continuer.",
+      "descriptionNoneReady": "Chaque agent indique ce qu’il lui manque. Vous pourrez continuer dès que l’un d’eux sera prêt.",
       "setUpAll": "Tout configurer",
       "stop": "Arrêter",
       "settingUp": "Configuration de vos agents…",
       "redetect": "Relancer la détection",
       "loading": "Recherche des agents…",
       "loadFailed": "Impossible de vérifier vos agents : {message}",
-      "featuredLabel": "Agents recommandés",
-      "detectedLabel": "Autres agents trouvés",
       "moreLabel": "Plus d’agents",
       "moreAgents": "Plus d’agents ({count})",
-      "addAgent": "Ajouter un agent…",
-      "continueHint": "Vous pourrez continuer dès qu’un agent sera prêt.",
-      "continue": "Continuer"
+      "addAgent": "Ajouter un agent…"
     },
     "history": {
       "heading": "Importer votre historique (facultatif)",
-      "description": "Codeg peut lire l’historique de {sources} et importer les dossiers et les conversations sur lesquels vous avez travaillé.",
-      "descriptionNoSources": "Codeg peut lire l’historique de vos agents et importer les dossiers et les conversations sur lesquels vous avez travaillé.",
-      "locked": "Terminez l’étape ci-dessus pour continuer.",
+      "description": "Codeg peut lire l’historique de vos agents et importer les dossiers et les conversations sur lesquels vous avez travaillé.",
+      "hint": "Vous voyez d’abord ce qui a été trouvé, puis vous choisissez quoi importer.",
       "lockedNoAgent": "Disponible dès qu’un agent est prêt.",
       "findProjects": "Trouver mes projets",
       "skip": "Passer"
     },
     "done": {
       "heading": "Tout est prêt",
-      "locked": "Terminez l’étape ci-dessus pour continuer.",
       "defaultAgent": "Les nouvelles conversations commencent avec {agent}.",
       "changeDefault": "Modifier dans les Paramètres",
       "noAgent": "Aucun agent n’est encore prêt. Vous pouvez en configurer un à tout moment dans Paramètres → Agents.",
@@ -15749,6 +15753,7 @@
       }
     },
     "rules": {
+      "title": "Choix de la connexion",
       "newSession": "Les nouvelles conversations utilisent",
       "noQuota": "« Le plus de quota » et « La première réinitialisée » exigent un quota lisible. Aucune n’en a.",
       "new_session": {

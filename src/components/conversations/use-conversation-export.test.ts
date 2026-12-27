@@ -270,7 +270,7 @@ describe("useConversationExport: a conversation no connection follows", () => {
     h.getFolderConversation.mockResolvedValue(detailOf("u1", "r1", "u2", "r2"))
   })
 
-  it("uses the loaded detail when it is whole", async () => {
+  it("reads the whole record, not the loaded detail without the replies", async () => {
     h.sessions.set(
       ROW_ID,
       sessionOf({
@@ -279,19 +279,9 @@ describe("useConversationExport: a conversation no connection follows", () => {
       })
     )
 
-    expect(await exportedTurns()).toEqual(["u1", "r1"])
-    expect(h.getFolderConversation).not.toHaveBeenCalled()
-    expect(h.getTranscriptSnapshot).not.toHaveBeenCalled()
-  })
-
-  it("reads the whole record for a tail window", async () => {
-    h.sessions.set(
-      ROW_ID,
-      sessionOf({ detail: { ...detailOf("u2", "r2"), ...windowAt(2) } })
-    )
-
     expect(await exportedTurns()).toEqual(["u1", "r1", "u2", "r2"])
     expect(h.getFolderConversation).toHaveBeenCalledWith(ROW_ID)
+    expect(h.getTranscriptSnapshot).not.toHaveBeenCalled()
   })
 
   it("fails rather than export an empty file for a part of a chat", async () => {

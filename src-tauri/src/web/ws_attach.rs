@@ -141,6 +141,7 @@ pub async fn handle_attach(
         .get_state(&connection_id)
         .await
         .ok_or(DetachReason::ConnectionGone)?;
+    manager.connect_arrived(&connection_id);
 
     let transcript_seq =
         shell_of(&connection_id).map(|shell| shell.read_transcript(|transcript| transcript.seq()));

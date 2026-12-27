@@ -93,7 +93,10 @@ export function AgentGuide({ className }: AgentGuideProps) {
         </p>
       )}
       {rows.length > 0 && (
-        <ul aria-label={t("listLabel")} className="space-y-2">
+        <ul
+          aria-label={t("listLabel")}
+          className="-mx-4 divide-y divide-border/60 border-y border-border/60"
+        >
           {rows.map((snapshot) => (
             <li key={snapshot.instance}>
               <AgentSetupRow setup={setup} snapshot={snapshot} />

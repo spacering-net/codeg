@@ -52,7 +52,6 @@ import { HarnessLinkBootstrap } from "@/components/workspace/harness-link-bootst
 import { ExtensionUiEvents } from "@/components/extensions/ui-events"
 import { CommandPaletteHost } from "@/components/extensions/command-palette"
 import { WorkspaceOpenFolderListener } from "@/components/workspace/workspace-open-folder-listener"
-import { NewConversationBridge } from "@/components/workspace/new-conversation-bridge"
 import { WorkbenchRouteConversationSync } from "@/components/workspace/workbench-route-conversation-sync"
 import { PersonalAgentOpenBridge } from "@/components/personal-agent/open-bridge"
 import { WorkspaceRestoreNotices } from "@/components/workspace/workspace-restore-notices"
@@ -185,9 +184,6 @@ function WorkspaceProviderTree({
                                           {/* Another window's "open the
                                               assistants page's settings". */}
                                           <PersonalAgentOpenBridge />
-                                          {/* Another window's "new
-                                              conversation" with an agent. */}
-                                          <NewConversationBridge />
                                           {/* Inside the assistants' provider:
                                               the web's title counts them. */}
                                           <WorkspaceDocumentTitle />

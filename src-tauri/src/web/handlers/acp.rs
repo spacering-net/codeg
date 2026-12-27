@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::{extract::Extension, Json};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
+use crate::acp::connect_requests::{connect_error, ConnectAnswer, Connected};
 use crate::acp::error::AcpError;
 use crate::acp::opencode_plugins::PluginList;
 use crate::acp::preflight::PreflightResult;
@@ -91,26 +92,11 @@ pub struct AcpConnectParams {
     pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 }
 
-/// Why a connect failed, for a client that sees none of the connection's
-/// events: the step's own words, and the code it knows the reason by (that of
-/// an `error` or `session_load_failed` event) as `i18n_key`
-/// `acpConnect.<code>`.
-fn connect_error(error: AcpError) -> AppCommandError {
-    let error = match error {
-        AcpError::NoSource(refused) => return *refused,
-        error => error,
-    };
-    let told = AppCommandError::task_execution_failed(error.to_string());
-    match error.told_code() {
-        Some(code) => told.with_i18n(format!("acpConnect.{code}"), BTreeMap::new()),
-        None => told,
-    }
-}
-
-pub async fn acp_connect(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<AcpConnectParams>,
-) -> Result<Json<String>, AppCommandError> {
+/// Opens the connection for a connect.
+async fn open_connection(
+    state: Arc<AppState>,
+    params: AcpConnectParams,
+) -> Result<Connected, AppCommandError> {
     let db = &state.db;
     let manager = &state.connection_manager;
 
@@ -137,7 +123,12 @@ pub async fn acp_connect(
     .await
     .map_err(connect_error)?;
     let (instance, reason) = match on {
-        acp_commands::ConnectOn::Open(connection_id) => return Ok(Json(connection_id)),
+        acp_commands::ConnectOn::Open(connection_id) => {
+            return Ok(Connected {
+                connection_id,
+                started: false,
+            })
+        }
         acp_commands::ConnectOn::New { instance, reason } => (instance, reason),
     };
     let launch = acp_commands::resolve_for_spawn(
@@ -149,7 +140,7 @@ pub async fn acp_connect(
     .await
     .map_err(connect_error)?;
 
-    let connection_id = acp_commands::spawn_with_conversation_selection(
+    let spawned = acp_commands::spawn_and_bind_conversation_selection(
         manager,
         &db.conn,
         instance,
@@ -164,11 +155,92 @@ pub async fn acp_connect(
     )
     .await
     .map_err(connect_error)?;
+    spawned.bound.map_err(connect_error)?;
     if let Some(reason) = reason {
-        manager.note_picked(&connection_id, reason);
+        manager.note_picked(&spawned.connection_id, reason);
     }
 
-    Ok(Json(connection_id))
+    Ok(Connected {
+        connection_id: spawned.connection_id,
+        started: !spawned.reused,
+    })
+}
+
+pub async fn acp_connect(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpConnectParams>,
+) -> Result<Json<String>, AppCommandError> {
+    let connected = open_connection(state, params).await?;
+    Ok(Json(connected.connection_id))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpOpenConnectionParams {
+    /// Names this connect, so that a client whose answer got lost can ask for
+    /// the same one again.
+    pub request_id: String,
+    #[serde(flatten)]
+    pub connect: AcpConnectParams,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum AcpOpenConnectionAnswer {
+    #[serde(rename_all = "camelCase")]
+    Open {
+        connection_id: String,
+        /// This connect started it: it was not open already.
+        started: bool,
+    },
+    /// The agent is still starting, and the client asks again.
+    Starting { starting: bool },
+}
+
+/// `acp_connect` for a client that may lose the answer. A command of its own:
+/// a server without it says so, and is not asked for the same connect twice.
+pub async fn acp_open_connection(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpOpenConnectionParams>,
+) -> Result<Json<AcpOpenConnectionAnswer>, AppCommandError> {
+    let AcpOpenConnectionParams {
+        request_id,
+        connect,
+    } = params;
+    let opener = Arc::clone(&state);
+    let answer = state
+        .connection_manager
+        .connect_once(&request_id, move || open_connection(opener, connect))
+        .await;
+    Ok(Json(match answer {
+        ConnectAnswer::Done(outcome) => {
+            let connected = outcome?;
+            AcpOpenConnectionAnswer::Open {
+                connection_id: connected.connection_id,
+                started: connected.started,
+            }
+        }
+        ConnectAnswer::Starting => AcpOpenConnectionAnswer::Starting { starting: true },
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpAbandonConnectParams {
+    pub request_id: String,
+}
+
+/// The client no longer wants the connection it asked `acp_open_connection`
+/// for as `request_id`.
+pub async fn acp_abandon_connect(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpAbandonConnectParams>,
+) -> Result<Json<()>, AppCommandError> {
+    state
+        .connection_manager
+        .abandon_connect(&params.request_id)
+        .await;
+    Ok(Json(()))
 }
 
 #[derive(Deserialize)]
@@ -587,6 +659,9 @@ pub struct AcpSetConfigOptionParams {
     pub connection_id: String,
     pub config_id: String,
     pub value_id: String,
+    /// The client's id for this pick, the same when it asks again.
+    #[serde(default)]
+    pub request_id: Option<String>,
 }
 
 pub async fn acp_set_config_option(
@@ -595,7 +670,12 @@ pub async fn acp_set_config_option(
 ) -> Result<Json<()>, AppCommandError> {
     let manager = &state.connection_manager;
     manager
-        .set_config_option(&params.connection_id, params.config_id, params.value_id)
+        .set_config_option_once(
+            params.request_id,
+            &params.connection_id,
+            params.config_id,
+            params.value_id,
+        )
         .await
         .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
     Ok(Json(()))
@@ -1816,6 +1896,32 @@ mod tests {
         .expect_err("the session can't be opened");
         assert!(refused.message.contains(REFUSAL), "{refused:?}");
         assert_eq!(refused.i18n_key.as_deref(), Some("acpConnect.session_busy"));
+    }
+
+    #[test]
+    fn a_named_connect_says_whether_it_opened_the_connection_or_that_it_starts() {
+        let asked: AcpOpenConnectionParams = serde_json::from_value(serde_json::json!({
+            "requestId": "r-1",
+            "agentType": "codex",
+            "conversationId": 7
+        }))
+        .unwrap();
+        assert_eq!(asked.request_id, "r-1");
+        assert_eq!(asked.connect.conversation_id, Some(7));
+
+        let open = AcpOpenConnectionAnswer::Open {
+            connection_id: "c-1".to_string(),
+            started: false,
+        };
+        assert_eq!(
+            serde_json::to_value(open).unwrap(),
+            serde_json::json!({ "connectionId": "c-1", "started": false })
+        );
+        let starting = AcpOpenConnectionAnswer::Starting { starting: true };
+        assert_eq!(
+            serde_json::to_value(starting).unwrap(),
+            serde_json::json!({ "starting": true })
+        );
     }
 
     #[test]

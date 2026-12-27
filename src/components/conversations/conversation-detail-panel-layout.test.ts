@@ -502,7 +502,8 @@ describe("ConversationDetailPanel send-path hardening", () => {
     // term was added to `connectionReady` while the flush kept its own inlined
     // connStatus+cwd pair, so a draft whose agent had just been switched — its
     // old connection still live at the same cwd — silently ate the message.
-    // Both must read the one variable.
+    // The flush reads that one variable, and on top of it the wait for the
+    // session's settings that the send button has.
     //
     // Scoped to the flush effect's own body: `connStatus` is a legitimate gate
     // elsewhere in the file (answering a question, forking), so banning it
@@ -513,8 +514,11 @@ describe("ConversationDetailPanel send-path hardening", () => {
     expect(end).toBeGreaterThan(start)
     const flushEffect = source.slice(start, end)
 
-    expect(flushEffect).toContain("if (!connectionReady) return")
-    expect(flushEffect).toContain("if (!connectionReadyRef.current) return")
+    expect(source).toContain(
+      "const readyToSend = connectionReady && !selectorsLoading"
+    )
+    expect(flushEffect).toContain("if (!readyToSend) return")
+    expect(flushEffect).toContain("if (!readyToSendRef.current) return")
     // No re-spelling of the predicate: the connection is judged ONLY through
     // the shared variable.
     expect(flushEffect).not.toContain("connStatus")
@@ -556,12 +560,12 @@ describe("ConversationDetailPanel send-path hardening", () => {
     )
     // Set BEFORE the first await, cleared in a finally. Both must be found: a
     // missing setter's -1 would otherwise pass the ordering check.
-    const holdAt = steerHandler.indexOf("setQueueSteerInFlight(true)")
+    const holdAt = steerHandler.indexOf("setInsertInFlight(true)")
     const awaitAt = steerHandler.indexOf("await deliverQueuedSteer(")
     expect(holdAt).toBeGreaterThan(-1)
     expect(holdAt).toBeLessThan(awaitAt)
     expect(steerHandler).toContain("finally {")
-    expect(steerHandler).toContain("setQueueSteerInFlight(false)")
+    expect(steerHandler).toContain("setInsertInFlight(false)")
     // A turn-end fallback must use the existing mode/readiness/busy handling,
     // without a second prompt or optimistic-message path in this callback.
     expect(steerHandler).toContain("() => mqMoveToFront(id)")

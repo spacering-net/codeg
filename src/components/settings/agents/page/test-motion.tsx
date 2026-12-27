@@ -18,6 +18,7 @@ const MOTION_ONLY = new Set([
   "dragControls",
   "dragMomentum",
   "layout",
+  "layoutDependency",
   "onDragEnd",
 ])
 

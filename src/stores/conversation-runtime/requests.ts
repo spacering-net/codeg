@@ -3,28 +3,37 @@
 
 import type { ConversationRuntimeSession } from "@/stores/conversation-runtime/shape"
 
-// Per-conversation fetch-generation counter, one for the conversation row and
-// one for its transcript. Each load bumps its counter; an outstanding load
-// captures the value it was issued with and drops its answer if the counter
-// has moved on. Closes the stale-response-overwrite and
-// resurrection-after-remove races. Cells are kept indefinitely (small int per
-// conversation).
-export const fetchGeneration = new Map<number, number>()
-export const transcriptGeneration = new Map<number, number>()
+// Per-conversation fetch generation, one for the conversation row and one for
+// its transcript. Each load starts a new one; an outstanding load holds the one
+// it was issued with and drops its answer if that is no longer the latest.
+// Closes the stale-response-overwrite and resurrection-after-remove races. It
+// is also what ends a load nobody waits for any more, which over a dead network
+// would go on asking. Cells are kept indefinitely (one per conversation).
+export type Generations = Map<number, AbortController>
+export const fetchGeneration: Generations = new Map()
+export const transcriptGeneration: Generations = new Map()
 
+/** Starts a generation, and ends the load of the one before. */
 export function bumpGeneration(
-  generations: Map<number, number>,
+  generations: Generations,
   conversationId: number
-): number {
-  const next = (generations.get(conversationId) ?? 0) + 1
+): AbortController {
+  generations.get(conversationId)?.abort()
+  const next = new AbortController()
   generations.set(conversationId, next)
   return next
 }
 
+/** Ends every load and forgets the generations. */
+export function clearGenerations(generations: Generations): void {
+  for (const generation of generations.values()) generation.abort()
+  generations.clear()
+}
+
 export function isLatestGeneration(
-  generations: Map<number, number>,
+  generations: Generations,
   conversationId: number,
-  generation: number
+  generation: AbortController
 ): boolean {
   return generations.get(conversationId) === generation
 }

@@ -2,7 +2,8 @@
 //! model's, over `sources::switch`.
 
 use codeg_protocol::agent::{
-    AgentInstanceId, ConversationSource, MoveError, NextPick, PickReason, SwitchOption, SwitchWhen,
+    AgentInstanceId, ConversationSettings, ConversationSource, MoveError, NextPick, PickReason,
+    SwitchOption, SwitchWhen,
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
@@ -16,6 +17,7 @@ use crate::db::error::DbError;
 use crate::db::service::agent_instance_service::{self, InstancePatch};
 use crate::db::service::conversation_source_service::{self, NextSource};
 use crate::db::AppDatabase;
+use crate::models::ConversationSelection;
 use crate::moves;
 use crate::sources::before::{gone, has_session};
 use crate::sources::switch::{self, SwitchError, SwitchRequest};
@@ -101,6 +103,13 @@ pub async fn conversation_source_get_core(
         reason,
         stays: row.instance_pinned,
         gone,
+        settings: ConversationSelection::parse(row.selector_state.as_deref()).map(|selection| {
+            ConversationSettings {
+                mode: selection.mode_id,
+                next_mode: selection.composer_mode_id,
+                options: selection.config_values,
+            }
+        }),
     })
 }
 

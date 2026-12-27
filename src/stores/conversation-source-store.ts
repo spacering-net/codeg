@@ -12,6 +12,7 @@ import { create } from "zustand"
 
 import {
   parseAgentInstanceId,
+  type ConversationSettings,
   type ConversationSource,
 } from "@/lib/agent-contract"
 import {
@@ -25,6 +26,7 @@ import {
   SOURCES_CHANGED_EVENT,
   type SourcesChangedPayload,
 } from "@/lib/api/sources"
+import { rememberConversationSettings } from "@/lib/known-conversation-settings"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import type { UnsubscribeFn } from "@/lib/transport/types"
 
@@ -51,6 +53,7 @@ function apply(request: number, source: ConversationSource): void {
   const id = source.conversation_id
   if (request < Math.max(first, applied.get(id) ?? 0)) return
   applied.set(id, request)
+  if (source.settings) rememberConversationSettings(id, source.settings)
   useConversationSourceStore.setState((state) => ({
     sources: { ...state.sources, [id]: source },
   }))
@@ -199,6 +202,35 @@ export async function changeConversationStays(
     put(!stays)
     throw error
   }
+}
+
+function sameSettings(
+  a: ConversationSettings | undefined,
+  b: ConversationSettings
+): boolean {
+  if (!a || a.mode !== b.mode || a.next_mode !== b.next_mode) return false
+  const [was, is] = [a.options ?? {}, b.options ?? {}]
+  const ids = Object.keys(is)
+  return (
+    ids.length === Object.keys(was).length &&
+    ids.every((id) => was[id] === is[id])
+  )
+}
+
+/** What its session is set to now, as the backend records on its row too: so
+ *  that the conversation is shown on it again when it is next opened. */
+export function noteConversationSettings(
+  conversationId: number,
+  settings: ConversationSettings
+): void {
+  rememberConversationSettings(conversationId, settings)
+  useConversationSourceStore.setState((state) => {
+    const held = state.sources[conversationId]
+    if (!held || sameSettings(held.settings, settings)) return state
+    return {
+      sources: { ...state.sources, [conversationId]: { ...held, settings } },
+    }
+  })
 }
 
 function reset(): void {

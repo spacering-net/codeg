@@ -7,7 +7,6 @@ import { sourceArgument } from "@/contexts/acp/connection"
 import {
   useAcpActions,
   useConnectionStore,
-  getCachedSelectors,
   type ClaudeApiRetryState,
   type ConnectErrorInfo,
   type ConnectionState,
@@ -80,7 +79,6 @@ export interface UseConnectionReturn {
   composerModeId: string | null
   /** True while a draft's first send is being admitted: selectors disabled. */
   selectorsLocked: boolean
-  hasCachedSelectors: boolean
   sessionId: string | null
   /** The working directory the live connection was established with (null when
    *  not connected). Lets callers detect a connection that is mid-reconnect to a
@@ -91,6 +89,9 @@ export interface UseConnectionReturn {
   agentInstance?: AgentInstanceId | null
   modes: SessionModeStateInfo | null
   configOptions: SessionConfigOptionInfo[] | null
+  /** A pick shows in them that the agent has yet to answer: what it offers
+   *  beside it may still change. */
+  optionsUnanswered: boolean
   availableCommands: AvailableCommandInfo[] | null
   /** The prompt the agent predicts the user will send next, offered by the
    *  empty composer (Tab fills it in), or `null`. See
@@ -184,7 +185,7 @@ export interface UseConnectionReturn {
     configId: string,
     valueId: string,
     opts?: { saveAsDefault?: boolean }
-  ) => Promise<void>
+  ) => Promise<boolean>
   setComposerMode: (
     modeId: string | null,
     opts?: { initial?: boolean }
@@ -326,15 +327,11 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   const composerModeId = connection?.composerModeId ?? null
   const selectorsLocked = connection?.selectorsLocked ?? false
   const sessionId = connection?.sessionId ?? null
-  const cached = connection?.agentType
-    ? getCachedSelectors(connection.agentType)
-    : null
-  const hasCachedSelectors = cached !== null
   const connectedWorkingDir = connection?.workingDir ?? null
   const agentInstance = connection?.agentInstance ?? null
-  const modes = connection?.modes ?? cached?.modes ?? null
-  const configOptions =
-    connection?.configOptions ?? cached?.configOptions ?? null
+  const modes = connection?.modes ?? null
+  const configOptions = connection?.configOptions ?? null
+  const optionsUnanswered = connection?.agentConfigOptions != null
   const availableCommands = connection?.availableCommands ?? null
   const promptSuggestion = connection?.promptSuggestion ?? null
   const remoteControl = connection?.remoteControl ?? null
@@ -463,12 +460,12 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       selectorsReady,
       composerModeId,
       selectorsLocked,
-      hasCachedSelectors,
       sessionId,
       connectedWorkingDir,
       agentInstance,
       modes,
       configOptions,
+      optionsUnanswered,
       availableCommands,
       promptSuggestion,
       remoteControl,
@@ -513,12 +510,12 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       selectorsReady,
       composerModeId,
       selectorsLocked,
-      hasCachedSelectors,
       sessionId,
       connectedWorkingDir,
       agentInstance,
       modes,
       configOptions,
+      optionsUnanswered,
       availableCommands,
       promptSuggestion,
       remoteControl,

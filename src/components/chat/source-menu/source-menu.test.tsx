@@ -286,7 +286,7 @@ describe("the menu of a draft", () => {
     await waitFor(() => expect(row("home")).toHaveTextContent("Ready"))
     expect(row("zhipu")).toHaveTextContent("Pay as you go")
     expect(getSwitchOptions).not.toHaveBeenCalled()
-    expect(screen.queryByRole("checkbox")).toBeNull()
+    expect(screen.queryByRole("switch")).toBeNull()
     await user.click(row("home"))
     expect(onDraftPick).toHaveBeenCalledWith(HOME.id)
     await waitFor(() => expect(rows()).toEqual([]))
@@ -515,7 +515,7 @@ describe("the menu of a conversation", () => {
     })
     const user = await open(OPEN)
     await user.click(
-      screen.getByRole("checkbox", {
+      screen.getByRole("switch", {
         name: "Don't switch this conversation automatically",
       })
     )

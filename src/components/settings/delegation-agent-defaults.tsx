@@ -7,9 +7,9 @@
  * top, its options as rows of the same card below it.
  *
  * Isolation guarantees (critical — see the v2 plan):
- *   1. Options come from a LIVE probe (`describeAgentOptions`), not from the
- *      chat-side `selectorsCache`. What the user sees here is what codeg-mcp
- *      will actually receive when it spawns a subagent.
+ *   1. Options come from a LIVE probe (`describeAgentOptions`), not from what
+ *      the chat remembers (`known-agent-options`). What the user sees here is
+ *      what codeg-mcp will actually receive when it spawns a subagent.
  *   2. Saving a value here does NOT call `acpSetConfigOption` or write to
  *      `selector-prefs-storage.ts` localStorage. The chat input's own
  *      selectors are untouched. Persistence happens through the parent's

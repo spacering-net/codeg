@@ -5,11 +5,15 @@ import { ChevronDown, Plus } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 
 import { useSourceName } from "@/components/agents/source-picker"
-import { SourceOptions, SourcePopover } from "@/components/chat/source-menu"
+import {
+  menuRow,
+  SourceOptions,
+  SourcePopover,
+  SourcePopoverRule,
+} from "@/components/chat/source-menu"
 import { billingOf } from "@/components/settings/agents/sources/source-view"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Separator } from "@/components/ui/separator"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useModelLabels } from "@/hooks/use-model-labels"
 import type {
@@ -24,6 +28,7 @@ import { findSource } from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
 import { resetClock } from "@/lib/usage-limits/format"
 import { useNow } from "@/lib/usage-limits/use-now"
+import { cn } from "@/lib/utils"
 import { useSources } from "@/stores/sources-store"
 
 import { ACTION_CLASS, AttentionCard } from "./attention-card"
@@ -541,20 +546,18 @@ function OfferMenu({
           if (offer) onPick(offer)
         }}
       />
-      <Separator className="my-1.5" />
-      <Button
+      <SourcePopoverRule />
+      <button
         type="button"
-        size={phone ? "default" : "sm"}
-        variant="ghost"
-        className="w-full justify-start font-normal"
+        className={cn(menuRow(phone), "cursor-pointer hover:bg-muted")}
         onClick={() => {
           setOpen(false)
           onAdd()
         }}
       >
-        <Plus aria-hidden />
-        {t("add")}
-      </Button>
+        <Plus aria-hidden className="size-4 text-muted-foreground" />
+        <span>{t("add")}</span>
+      </button>
     </SourcePopover>
   )
 }

@@ -42,7 +42,7 @@ import {
   type AgentRow,
 } from "./agent-row"
 import { AgentStatusPanel } from "./agent-status-panel"
-import type { AgentTab } from "./agent-tabs"
+import { firstTabFor, type AgentTab } from "./agent-tabs"
 import { setAcpTranslator, type AcpTranslator } from "./common"
 import { ConfirmDialog } from "./confirm-dialog"
 import { discardTexts, useUnsavedText } from "./text-drafts"
@@ -64,24 +64,22 @@ export interface AcpAgentSettingsProps {
   selectedSource?: AgentInstanceId | null
   onSelectSource?: (id: AgentInstanceId | null) => void
   /** Lays the page's parts out: by default the list, with the settings in a
-   *  drawer beside it. */
+   *  drawer over it. */
   renderLayout?: (parts: AgentSettingsParts) => ReactNode
 }
 
 /** Which settings are open, and where in them. */
 interface View {
   agentType: AgentType | null
-  tab: AgentTab
+  /** `null`: the one its state asks for. */
+  tab: AgentTab | null
   source: AgentInstanceId | null
-  /** Its status is unfolded; `null`: as its state asks for. */
-  status: boolean | null
 }
 
 const viewOf = (agentType: AgentType | null): View => ({
   agentType,
-  tab: "sources",
+  tab: null,
   source: null,
-  status: null,
 })
 
 /** Takes a link's parameters out of the address, so that the same link works
@@ -232,16 +230,14 @@ export function AcpAgentSettings({
     // The owner's level of one source is part of the first tab.
     if (controlled && selectedSource !== null) onSelectSource?.(null)
   }
-  const open = (
-    agentType: AgentType,
-    { tab, status }: { tab?: AgentTab; status?: boolean } = {}
-  ) => {
-    if (agentType !== selected) {
-      const from = viewOf(agentType)
-      go({ ...from, tab: tab ?? from.tab, status: status ?? null })
+  const open = (agentType: AgentType, tab?: AgentTab) => {
+    if (agentType === selected) {
+      if (tab) showTab(tab)
       return
     }
-    show({ ...at, tab: tab ?? at.tab, status: status ?? at.status })
+    const state = rows.find((one) => one.agent.agent_type === agentType)?.state
+    const first = state && state.type !== "checking" ? firstTabFor(state) : null
+    go({ ...viewOf(agentType), tab: tab ?? first })
   }
 
   const actions = useAgentActions({
@@ -270,7 +266,11 @@ export function AcpAgentSettings({
     if (!linked || !read) return
     if (agents.agents.some(({ agent_type: type }) => type === linked)) {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- applies the address once, and then takes it out of it
-      go({ ...viewOf(linked), source: linkedSource })
+      go({
+        ...viewOf(linked),
+        // A source is in the first part, whatever else its state asks for.
+        ...(linkedSource ? { tab: "sources", source: linkedSource } : {}),
+      })
     }
     dropLinkFromAddress()
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each link, whatever else changes
@@ -352,12 +352,20 @@ export function AcpAgentSettings({
             ? (id) => onSelectSource?.(id)
             : (source) => show({ ...at, source })
         }
-        statusOpen={at.status}
-        onStatusOpen={(status) => show({ ...at, status })}
         menu={actions.menuOf(shown).filter(({ id }) => id !== "settings")}
-        onAct={(action) => actions.act(shown, action)}
+        onAct={(action) => {
+          // How it goes is shown there.
+          if (
+            action === "install" ||
+            action === "update" ||
+            action === "retry"
+          ) {
+            showTab("installation")
+          }
+          actions.act(shown, action)
+        }}
         onEnable={(enabled) => actions.enable(shown, enabled)}
-        status={
+        installation={
           <AgentStatusPanel
             row={shown}
             checks={checks.results[shown.agent.agent_type]}
@@ -414,7 +422,6 @@ export function AcpAgentSettings({
             <AgentList
               rows={rows}
               selected={selected}
-              squeezed={selected !== null}
               menuOf={actions.menuOf}
               onOpen={(agentType) => {
                 if (agentType === selected) close()
@@ -465,8 +472,8 @@ export function AcpAgentSettings({
   )
 }
 
-/** The page's title and its buttons; beside open settings there is only room
- *  for the buttons' icons. */
+/** The page's title and its buttons, which keep only their icons where there
+ *  is no room for their names. */
 function Toolbar({
   rechecking,
   onRecheckAll,
@@ -481,50 +488,54 @@ function Toolbar({
     <span className="@max-2xl:sr-only">{text}</span>
   )
   return (
-    <div className="flex items-center gap-2">
-      <h1 className="shrink-0 text-sm font-semibold">{t("title")}</h1>
-      <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-        <span className="@max-2xl:hidden">{t("list.hint")}</span>
-      </p>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        title={t("list.recheckAll")}
-        disabled={rechecking}
-        onClick={onRecheckAll}
-      >
-        {rechecking ? (
-          <Loader2 className="animate-spin" aria-hidden />
-        ) : (
-          <RefreshCw aria-hidden />
-        )}
-        {label(t("list.recheckAll"))}
-      </Button>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        title={t("addCustomAgent")}
-        onClick={onAddCustomAgent}
-      >
-        <Plus aria-hidden />
-        {label(t("addCustomAgent"))}
-      </Button>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        title={t("setUpAgents")}
-        onClick={() => {
-          openWelcomePage({ section: "agents" }).catch((err) =>
-            toast.error(toErrorMessage(err))
-          )
-        }}
-      >
-        <Sparkles aria-hidden />
-        {label(t("setUpAgents"))}
-      </Button>
+    <div className="flex items-center gap-3">
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <h1 className="text-sm font-semibold">{t("title")}</h1>
+        <p className="truncate text-xs text-muted-foreground">
+          {t("list.hint")}
+        </p>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          title={t("list.recheckAll")}
+          aria-label={t("list.recheckAll")}
+          disabled={rechecking}
+          onClick={onRecheckAll}
+        >
+          {rechecking ? (
+            <Loader2 className="animate-spin" aria-hidden />
+          ) : (
+            <RefreshCw aria-hidden />
+          )}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          title={t("setUpAgents")}
+          onClick={() => {
+            openWelcomePage({ section: "agents" }).catch((err) =>
+              toast.error(toErrorMessage(err))
+            )
+          }}
+        >
+          <Sparkles aria-hidden />
+          {label(t("setUpAgents"))}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          title={t("addCustomAgent")}
+          onClick={onAddCustomAgent}
+        >
+          <Plus aria-hidden />
+          {label(t("addCustomAgent"))}
+        </Button>
+      </div>
     </div>
   )
 }

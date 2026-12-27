@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useId, useMemo, useState } from "react"
-import { ArrowRight, Loader2 } from "lucide-react"
+import { ArrowRight, Loader2, Pin, Settings2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -13,7 +13,7 @@ import {
 } from "@/components/agents/source-picker"
 import { StatusDot } from "@/components/settings/agents/sources/source-status"
 import type { SourceItem } from "@/components/settings/agents/sources/source-view"
-import { Checkbox } from "@/components/ui/checkbox"
+import { Switch } from "@/components/ui/switch"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import type {
   AgentInstanceId,
@@ -32,8 +32,13 @@ import { changeConversationStays } from "@/stores/conversation-source-store"
 import { useSources } from "@/stores/sources-store"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
 
-import { SourceRows, switchChoice, type SourceRow } from "./source-options"
-import { SourcePopover } from "./source-popover"
+import {
+  menuRow,
+  SourceRows,
+  switchChoice,
+  type SourceRow,
+} from "./source-options"
+import { SourcePopover, SourcePopoverRule } from "./source-popover"
 import { isAllowed } from "./source-state"
 import { useSourceWords } from "./source-words"
 import type { ComposerSourceMenu } from "./use-composer-source"
@@ -138,12 +143,16 @@ function Chip({
     else if (next && value !== null) switcher.stay(value)
   }
 
+  // Of the one in use: with another picked for the next message it is old.
+  const why = menu.reason && !next ? words.why(menu.reason) : null
+
   return (
     <>
       <SourcePopover
         open={open}
         onOpenChange={setOpen}
         title={t("label")}
+        hint={why}
         trigger={
           <button
             type="button"
@@ -247,7 +256,6 @@ function SourceMenuBody({
 }) {
   const t = useTranslations("SourceMenu")
   const phone = useMobileUi()
-  const words = useSourceWords(kind)
   const { current, items, now } = useSourceItems(kind)
   const asked = useSwitchOptions(menu.conversationId)
   const options = asked?.state === "read" ? asked.options : null
@@ -255,7 +263,6 @@ function SourceMenuBody({
   const inUse = menu.value === null ? null : listed(menu.value)
   const next = menu.next ? listed(menu.next.instance) : null
   const rows = useMenuRows({ kind, menu, items, asked, inUse, next, now })
-  const why = menu.reason && !menu.next ? words.why(menu.reason) : null
 
   const pick = (id: AgentInstanceId) => {
     // Already what the next message goes to. In a draft it only was picked by
@@ -269,12 +276,7 @@ function SourceMenuBody({
   }
 
   return (
-    <div className="flex flex-col">
-      {why ? (
-        <p className="px-2.5 pt-1 pb-1.5 text-xs text-muted-foreground">
-          {why}
-        </p>
-      ) : null}
+    <>
       <SourceRows
         rows={rows}
         selected={next ?? inUse}
@@ -284,12 +286,12 @@ function SourceMenuBody({
       {asked?.state === "failed" ? (
         <p
           role="alert"
-          className="px-2.5 py-1.5 text-xs break-words text-destructive"
+          className="px-3 py-1.5 text-xs leading-5 break-words text-destructive"
         >
           {t("unread", { error: asked.message })}
         </p>
       ) : null}
-      <div aria-hidden className="mx-2.5 my-1.5 h-px bg-border" />
+      <SourcePopoverRule />
       {menu.conversationId !== null ? (
         <Stays
           conversationId={menu.conversationId}
@@ -299,7 +301,7 @@ function SourceMenuBody({
       ) : null}
       <button
         type="button"
-        className={actionRow(phone)}
+        className={cn(menuRow(phone), "cursor-pointer hover:bg-muted")}
         onClick={() => {
           onClose()
           openSettingsWindow("agents", {
@@ -308,17 +310,10 @@ function SourceMenuBody({
           }).catch((error: unknown) => toast.error(toErrorMessage(error)))
         }}
       >
-        <span className="col-start-2">{t("manage")}</span>
+        <Settings2 aria-hidden className="size-4 text-muted-foreground" />
+        <span>{t("manage")}</span>
       </button>
-    </div>
-  )
-}
-
-/** A row under the list, its text in line with the names. */
-function actionRow(phone: boolean): string {
-  return cn(
-    "grid w-full cursor-pointer grid-cols-[0.75rem_minmax(0,1fr)] items-center gap-x-2 rounded-xl px-2.5 text-start text-sm transition-colors outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50",
-    phone ? "min-h-11 py-2.5" : "py-1.5"
+    </>
   )
 }
 
@@ -355,6 +350,7 @@ function useMenuRows({
       return {
         id,
         name: item.name,
+        color: item.source.color,
         standing:
           allowed || isLost
             ? words.standing(item, now)
@@ -370,6 +366,7 @@ function useMenuRows({
     ): SourceRow => ({
       id,
       name: item?.name ?? nameOf(id),
+      color: item?.source.color,
       standing: item?.source.no_address
         ? words.standing(item, now)
         : words.out(why, now),
@@ -389,14 +386,16 @@ function useMenuRows({
         item,
         now
       )
-      const detail =
-        !option && asked?.state === "reading"
-          ? tStatus("checking")
-          : choice.detail
-      if (id !== next) return { id, name: item.name, ...choice, detail }
+      const { color } = item.source
+      const asking = !option && asked?.state === "reading"
+      const detail = asking ? tStatus("checking") : choice.detail
+      if (id !== next) {
+        return { id, name: item.name, color, ...choice, detail, asking }
+      }
       return {
         id,
         name: item.name,
+        color,
         standing: choice.standing,
         detail: [detail, t("fromNext")].filter(Boolean).join(" · "),
         disabled: false,
@@ -410,6 +409,7 @@ function useMenuRows({
       return {
         id,
         name: item?.name ?? nameOf(id),
+        color: item?.source.color,
         standing: item ? words.standing(item, now) : "",
         detail: next !== null ? t("keep") : null,
         disabled: false,
@@ -471,13 +471,15 @@ function Stays({
   return (
     <label
       htmlFor={id}
-      className={cn(actionRow(phone), "grid-cols-[1rem_minmax(0,1fr)]")}
+      className={cn(menuRow(phone), "cursor-pointer hover:bg-muted")}
     >
-      <Checkbox
+      <Pin aria-hidden className="size-4 text-muted-foreground" />
+      <span>{t("stays")}</span>
+      <Switch
         id={id}
         checked={stays}
         onCheckedChange={(checked) => {
-          changeConversationStays(conversationId, checked === true).catch(
+          changeConversationStays(conversationId, checked).catch(
             (error: unknown) =>
               toast.error(t("staysFailed"), {
                 description: toErrorMessage(error),
@@ -485,7 +487,6 @@ function Stays({
           )
         }}
       />
-      <span>{t("stays")}</span>
     </label>
   )
 }

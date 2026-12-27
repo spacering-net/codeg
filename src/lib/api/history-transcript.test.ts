@@ -35,9 +35,11 @@ describe("history transcript api", () => {
     const snapshot = await getConversationTranscript(42)
     expect(snapshot.seq).toBe(9)
     expect(snapshot.items?.map((item) => item.id)).toEqual(["s2:move:2"])
-    expect(mocks.call).toHaveBeenCalledWith("conversation_history_transcript", {
-      conversationId: 42,
-    })
+    expect(mocks.call).toHaveBeenCalledWith(
+      "conversation_history_transcript",
+      { conversationId: 42 },
+      undefined
+    )
   })
 
   it("fails on a snapshot it can't read", async () => {

@@ -11,7 +11,11 @@ import { useEffect, useState } from "react"
 import { useTranslations } from "next-intl"
 import { Loader2, ShieldCheck } from "lucide-react"
 
-import { SettingCard, SettingNote } from "@/components/shared/setting-card"
+import {
+  SettingCard,
+  SettingGroup,
+  SettingNote,
+} from "@/components/shared/setting-card"
 import { SettingsError } from "@/components/shared/settings-section"
 import {
   AlertDialog,
@@ -223,7 +227,7 @@ export function AgentTrustSection({ kind }: { kind: AgentType }) {
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {folders.map((folder) => (
         <FolderRecords
           key={folder.id}
@@ -282,7 +286,7 @@ function FolderRecords({
     )
   } else if (records.length === 0) {
     body = (
-      <p className="text-xs leading-5 text-muted-foreground">
+      <p className="px-1 text-xs leading-5 text-muted-foreground">
         {t("records.accountEmpty")}
       </p>
     )
@@ -300,14 +304,7 @@ function FolderRecords({
     )
   }
 
-  return (
-    <div className="space-y-2">
-      {named ? (
-        <h3 className="text-xs font-medium text-muted-foreground">{name}</h3>
-      ) : null}
-      {body}
-    </div>
-  )
+  return named ? <SettingGroup title={name}>{body}</SettingGroup> : body
 }
 
 function RecordRow({
@@ -334,7 +331,8 @@ function RecordRow({
             <span className="min-w-0 break-all">{record.detail}</span>
           ) : null}
           {/* As the CLI stored it: `trusted`, a hook's hash, … */}
-          {record.value ? (
+          {/* That it is trusted, its being listed says. */}
+          {record.value && record.value !== "true" ? (
             <code
               className="max-w-full min-w-0 truncate font-mono"
               title={record.value}

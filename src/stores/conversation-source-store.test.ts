@@ -20,6 +20,7 @@ import {
 } from "./source-refusals-store"
 import {
   changeConversationStays,
+  noteConversationSettings,
   resetConversationSourcesForTest,
   switchConversationSource,
   useConversationSource,
@@ -182,5 +183,33 @@ describe("changeConversationStays", () => {
       await expect(changeConversationStays(5, true)).rejects.toThrow("no")
     })
     expect(held()?.stays).toBe(false)
+  })
+})
+
+describe("noteConversationSettings", () => {
+  it("keeps what the session is set to now, beside what it runs on", async () => {
+    reads.mockResolvedValue(
+      on("codex", { settings: { mode: "auto", options: { model: "gpt-6" } } })
+    )
+    await shown()
+    const before = held()
+    // As the row says: no reader renders for it.
+    act(() =>
+      noteConversationSettings(5, {
+        mode: "auto",
+        next_mode: undefined,
+        options: { model: "gpt-6" },
+      })
+    )
+    expect(held()).toBe(before)
+
+    const settings = { mode: "auto", options: { model: "mini" } }
+    act(() => noteConversationSettings(5, settings))
+    expect(held()).toEqual(on("codex", { settings }))
+  })
+
+  it("says nothing of a conversation that isn't read yet", () => {
+    noteConversationSettings(5, { mode: "auto" })
+    expect(held()).toBeUndefined()
   })
 })

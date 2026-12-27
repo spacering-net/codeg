@@ -6,7 +6,6 @@ import {
   ArrowUpToLine,
   BookOpen,
   Download,
-  MessageSquarePlus,
   Pencil,
   RefreshCw,
   Settings2,
@@ -17,7 +16,6 @@ import { toast } from "sonner"
 
 import { instanceKind } from "@/components/agents/readiness-row"
 import { AgentSignInDialog } from "@/components/agents/sign-in"
-import { SourceIcon } from "@/components/agents/source-picker"
 import { AddCustomAgentDialog } from "@/components/settings/add-custom-agent-dialog"
 import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
 import { useAgentFixDialogs } from "@/components/settings/agents/install"
@@ -29,8 +27,6 @@ import type {
   ReadinessSnapshot,
 } from "@/lib/agent-contract"
 import { acpDeleteCustomAgent } from "@/lib/api"
-import { toErrorMessage } from "@/lib/app-error"
-import { openNewConversation } from "@/lib/new-conversation-open"
 import { openUrl } from "@/lib/platform"
 import { sourceLabelOf } from "@/lib/source-label"
 import { customAgentId, type AcpAgentInfo, type AgentType } from "@/lib/types"
@@ -90,10 +86,7 @@ export interface AgentActionsInput {
   checks: AgentChecks
   installer: AgentInstaller
   /** Opens an agent's settings, at a part of them. */
-  open: (
-    agentType: AgentType,
-    at?: { tab?: AgentTab; status?: boolean }
-  ) => void
+  open: (agentType: AgentType, tab?: AgentTab) => void
   /** An agent was deleted. */
   onDeleted: (agentType: AgentType) => void
   /** An agent is on its way into use: turned on, or being installed. */
@@ -191,12 +184,12 @@ export function useAgentActions({
     )
     if (signedOut) signingIn.show(signedOut.id)
     // What is missing isn't a sign-in: its connections say what is.
-    else open(agentType, { tab: "sources" })
+    else open(agentType, "sources")
   }
 
   const guide = (agent: AcpAgentInfo) => {
     if (agent.install_url) void openUrl(agent.install_url)
-    else open(agent.agent_type, { status: true })
+    else open(agent.agent_type, "installation")
   }
 
   const update = ({ agent, readiness: found }: AgentRow) => {
@@ -235,7 +228,7 @@ export function useAgentActions({
           return install(agentType)
         }
         // What is wrong with it, and what helps, is there.
-        open(agentType, { status: true })
+        open(agentType, "installation")
         return recheck(agentType)
     }
   }
@@ -283,33 +276,16 @@ export function useAgentActions({
     const there = state.type !== "not_installed"
     const customId = customAgentId(agentType)
     const changing = installer.running !== null || state.type === "installing"
-    const items: AgentMenuItem[] = []
-    if (row.enabled && there) {
-      items.push({
-        id: "new_conversation",
-        label: t("menu.newConversation"),
-        icon: MessageSquarePlus,
-        onSelect: () => {
-          openNewConversation(agentType).catch((err: unknown) =>
-            toast.error(toErrorMessage(err))
-          )
-        },
-      })
-    }
-    items.push({
-      id: "settings",
-      label: t("menu.settings"),
-      icon: Settings2,
-      onSelect: () => open(agentType),
-    })
+    const items: AgentMenuItem[] = [
+      {
+        id: "settings",
+        label: t("menu.settings"),
+        icon: Settings2,
+        onSelect: () => open(agentType),
+      },
+    ]
     if (there) {
       items.push(
-        {
-          id: "sources",
-          label: t("menu.sources"),
-          icon: SourceIcon,
-          onSelect: () => open(agentType, { tab: "sources" }),
-        },
         {
           id: "recheck",
           label: t("menu.recheck"),
@@ -334,7 +310,7 @@ export function useAgentActions({
               icon: Wrench,
               disabled: changing,
               onSelect: () => {
-                open(agentType, { status: true })
+                open(agentType, "installation")
                 recheck(agentType)
               },
             }
@@ -414,8 +390,8 @@ export function useAgentActions({
           installer={installer}
           onClose={close}
           onOwnUpdate={(agent) => {
-            // What it prints is in the agent's status.
-            open(agent.agent_type, { status: true })
+            // What it prints is with its installation.
+            open(agent.agent_type, "installation")
             void installer.run(agent, "upgrade_system")
           }}
           onDelete={async (agent) => {
@@ -551,7 +527,7 @@ function Question({
       return (
         <InstallVersionDialog
           agent={agent}
-          // What it prints is in the agent's status.
+          // What it prints is with its installation.
           onInstall={(version) =>
             void installer.run(agent, "custom_install", version)
           }

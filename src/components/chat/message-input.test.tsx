@@ -1611,6 +1611,26 @@ describe("MessageInput selector loading placeholder", () => {
     )
   })
 
+  it("reads the agent's name at once for one known to have no settings", async () => {
+    // Its session is still coming up, but there is nothing to wait for.
+    const { container } = renderInput({
+      agentType: "claude_code",
+      agentPicker: {
+        onSelect: vi.fn(),
+        locked: false,
+        error: null,
+        noneEnabled: false,
+      },
+      commandsLoading: true,
+    })
+    await waitFor(() =>
+      expect(container.querySelector('[role="textbox"]')).not.toBeNull()
+    )
+    const chip = screen.getByRole("button", { name: SETTINGS })
+    expect(chip).toHaveTextContent("Claude Code")
+    expect(chip.querySelector('[data-slot="skeleton"]')).toBeNull()
+  })
+
   it("renders no selector affordance at all when nothing is loading or known", async () => {
     // The pre-fix steady state: an agent with neither modes nor config options
     // must not grow a placeholder that never resolves.

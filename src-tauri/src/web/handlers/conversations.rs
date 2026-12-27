@@ -143,6 +143,9 @@ pub struct GetFolderConversationParams {
     pub tail_turns: Option<usize>,
     #[serde(default)]
     pub from_index: Option<usize>,
+    /// Leave out what the agent said (the transcript has it).
+    #[serde(default)]
+    pub without_replies: bool,
 }
 
 pub async fn get_folder_conversation(
@@ -158,6 +161,7 @@ pub async fn get_folder_conversation(
         &state.emitter,
         params.conversation_id,
         window,
+        params.without_replies,
     )
     .await?;
     Ok(Json(result))

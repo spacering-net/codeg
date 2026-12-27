@@ -821,6 +821,7 @@
       "instructions": "Anweisungen",
       "tools": "MCP und Werkzeuge",
       "trust": "Vertrauen",
+      "installation": "Installation",
       "advanced": "Erweitert",
       "sources": "Verbindungen"
     },
@@ -1583,8 +1584,7 @@
       "columns": {
         "agent": "Agent",
         "state": "Status",
-        "connection": "Verbindung",
-        "version": "Version"
+        "connection": "Verbindung"
       },
       "used": "Verwendete Agenten",
       "unused": "Nicht verwendet ({count})",
@@ -1624,16 +1624,14 @@
         "ready": "Bereit",
         "checking": "Wird geprüft…"
       },
-      "status": "Status und Version von {name}",
       "settingsOf": "Einstellungen von {name}",
+      "program": "Programm",
       "installLog": "Installationsprotokoll",
       "hint": "Zum Sortieren ziehen; neue Unterhaltungen zeigen sie in derselben Reihenfolge.",
       "recheckAll": "Alle neu erkennen"
     },
     "menu": {
-      "newConversation": "Neue Unterhaltung damit",
       "settings": "Einstellungen öffnen",
-      "sources": "Verbindungen verwalten",
       "recheck": "Neu erkennen",
       "update": "Auf {version} aktualisieren",
       "checkUpdate": "Nach Updates suchen",
@@ -15035,6 +15033,18 @@
     "saveFailed": "Dein Fortschritt konnte nicht gespeichert werden: {message}",
     "footerHint": "Das alles kannst du später in den Einstellungen ändern.",
     "startWithoutAgent": "Ohne Agent starten",
+    "skipSetup": "Einrichtung überspringen",
+    "back": "Zurück",
+    "continue": "Weiter",
+    "finish": "Fertig",
+    "steps": {
+      "label": "Einrichtungsschritte",
+      "passed": "{step} (erledigt)",
+      "welcome": "Willkommen",
+      "agents": "Agenten",
+      "history": "Verlauf",
+      "done": "Projekt"
+    },
     "welcome": {
       "title": "Willkommen bei Codeg",
       "tagline": "Ein Arbeitsbereich für alle deine Coding-Agenten.",
@@ -15046,33 +15056,27 @@
       "headingNoneReady": "Richte deine Agenten ein",
       "headingReady": "{count, plural, one {# Agent bereit} other {# Agenten bereit}}",
       "description": "Bei jedem Agenten siehst du, was noch fehlt, bevor du ihn nutzen kannst.",
-      "locked": "Schließe zuerst den Schritt oben ab.",
+      "descriptionNoneReady": "Bei jedem Agenten siehst du, was noch fehlt. Weiter geht es, sobald einer bereit ist.",
       "setUpAll": "Alle einrichten",
       "stop": "Stoppen",
       "settingUp": "Deine Agenten werden eingerichtet…",
       "redetect": "Erneut suchen",
       "loading": "Agenten werden gesucht…",
       "loadFailed": "Deine Agenten konnten nicht geprüft werden: {message}",
-      "featuredLabel": "Empfohlene Agenten",
-      "detectedLabel": "Weitere gefundene Agenten",
       "moreLabel": "Weitere Agenten",
       "moreAgents": "Weitere Agenten ({count})",
-      "addAgent": "Agent hinzufügen…",
-      "continueHint": "Weiter geht es, sobald ein Agent bereit ist.",
-      "continue": "Weiter"
+      "addAgent": "Agent hinzufügen…"
     },
     "history": {
       "heading": "Verlauf übernehmen (optional)",
-      "description": "Codeg kann den Verlauf von {sources} lesen und die Ordner und Unterhaltungen übernehmen, in denen du gearbeitet hast.",
-      "descriptionNoSources": "Codeg kann den Verlauf deiner Agenten lesen und die Ordner und Unterhaltungen übernehmen, in denen du gearbeitet hast.",
-      "locked": "Schließe zuerst den Schritt oben ab.",
+      "description": "Codeg kann den Verlauf deiner Agenten lesen und die Ordner und Unterhaltungen übernehmen, in denen du gearbeitet hast.",
+      "hint": "Du siehst zuerst, was gefunden wurde, und wählst dann aus, was übernommen wird.",
       "lockedNoAgent": "Verfügbar, sobald ein Agent bereit ist.",
       "findProjects": "Meine Projekte suchen",
       "skip": "Überspringen"
     },
     "done": {
       "heading": "Alles bereit",
-      "locked": "Schließe zuerst den Schritt oben ab.",
       "defaultAgent": "Neue Unterhaltungen starten mit {agent}.",
       "changeDefault": "In den Einstellungen ändern",
       "noAgent": "Noch ist kein Agent bereit. Du kannst jederzeit unter Einstellungen → Agenten einen einrichten.",
@@ -15749,6 +15753,7 @@
       }
     },
     "rules": {
+      "title": "Auswahl",
       "newSession": "Neue Unterhaltungen verwenden",
       "noQuota": "„Am meisten übrig“ und „Wird zuerst zurückgesetzt“ brauchen ein lesbares Kontingent. Hier hat keine eines.",
       "new_session": {

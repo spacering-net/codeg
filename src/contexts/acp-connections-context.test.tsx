@@ -31,6 +31,7 @@ import { subscribe } from "@/lib/platform"
 import { saveConfigPreference } from "@/lib/selector-prefs-storage"
 import type { AttachHandlers } from "@/lib/transport/types"
 import type { AgentRequest } from "@/lib/agent-contract"
+import { acpPromptOutcome, acpSetConfigOption } from "@/lib/api"
 import { getTranscriptSnapshot } from "@/lib/api/transcript"
 import { notifyRequestOpened } from "@/lib/request-notify"
 import {
@@ -197,6 +198,7 @@ vi.mock("@/lib/api", () => ({
   acpDisconnect: h.acpDisconnect,
   acpGetSessionSnapshot: h.acpGetSessionSnapshot,
   acpPrompt: vi.fn(),
+  acpPromptOutcome: vi.fn(),
   acpSetMode: vi.fn(),
   acpSetConfigOption: vi.fn(),
   acpCancel: h.acpCancel,
@@ -235,6 +237,12 @@ async function mountProvider() {
 }
 
 const TAB = "conv-1-claude_code-42"
+
+/** What a connect comes to. */
+const opened = (connectionId: string, started = true) => ({
+  connectionId,
+  started,
+})
 
 beforeEach(() => {
   agentFeed.snapshot = () => new Promise(() => {})
@@ -282,7 +290,7 @@ beforeEach(() => {
     host_tools_agent_mode: false,
     is_acp_adapter: true,
   })
-  h.acpConnect.mockResolvedValue("spawned-conn")
+  h.acpConnect.mockResolvedValue(opened("spawned-conn"))
   h.acpDisconnect.mockResolvedValue(undefined)
   h.acpGetSessionSnapshot.mockResolvedValue(null)
   h.acpTouchConnection.mockReset()
@@ -392,7 +400,8 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     expect(h.acpFindConnectionForConversation).toHaveBeenCalledWith(
       42,
       "sess-1",
-      "claude_code"
+      "claude_code",
+      expect.objectContaining({ untilAnswered: true })
     )
     expect(h.acpConnect).not.toHaveBeenCalled()
     // COLD attach: a viewer has applied no prior events, so it must request a
@@ -416,7 +425,8 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     expect(h.acpFindConnectionForConversation).toHaveBeenCalledWith(
       42,
       "sess-1",
-      "claude_code"
+      "claude_code",
+      expect.objectContaining({ untilAnswered: true })
     )
     expect(h.acpConnect).toHaveBeenCalledTimes(1)
     expect(h.attach).toHaveBeenCalledWith(
@@ -1867,7 +1877,7 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
 
   it("restarts a live owner with the same identity", async () => {
     await connectOwner()
-    h.acpConnect.mockResolvedValue("respawned-conn")
+    h.acpConnect.mockResolvedValue(opened("respawned-conn"))
 
     let result: boolean | undefined
     await act(async () => {
@@ -1884,7 +1894,9 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       "sess-1",
       undefined,
       {},
-      42
+      42,
+      undefined,
+      expect.anything()
     )
     expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
   })
@@ -1895,7 +1907,7 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
     // already gone (reaped by another window, crashed, backend restarted), so
     // the teardown 404s. That must not abort the respawn.
     h.acpDisconnect.mockRejectedValue(new Error("Connection not found"))
-    h.acpConnect.mockResolvedValue("respawned-conn")
+    h.acpConnect.mockResolvedValue(opened("respawned-conn"))
 
     let result: boolean | undefined
     await act(async () => {
@@ -1909,7 +1921,9 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       "sess-1",
       undefined,
       {},
-      42
+      42,
+      undefined,
+      expect.anything()
     )
     expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
   })
@@ -1937,7 +1951,9 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       "sess-1",
       undefined,
       {},
-      42
+      42,
+      undefined,
+      expect.anything()
     )
   })
 
@@ -1984,7 +2000,9 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       "sess-1",
       undefined,
       {},
-      42
+      42,
+      undefined,
+      expect.anything()
     )
   })
 
@@ -2060,8 +2078,8 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
     let releaseConnect: (connectionId: string) => void = () => {}
     h.acpConnect.mockImplementationOnce(
       () =>
-        new Promise<string>((resolve) => {
-          releaseConnect = resolve
+        new Promise<ReturnType<typeof opened>>((res) => {
+          releaseConnect = (id) => res(opened(id))
         })
     )
 
@@ -2082,7 +2100,7 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
     // connect() parks a same-parameter request as pending and its `finally`
     // then drops it as a duplicate — so this used to spin the button once and
     // change nothing at all.
-    h.acpConnect.mockResolvedValue("respawned-conn")
+    h.acpConnect.mockResolvedValue(opened("respawned-conn"))
     let reconnectResult: Promise<boolean> | undefined
     await act(async () => {
       reconnectResult = h.actions!.reconnect(TAB)
@@ -2104,7 +2122,9 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       "sess-1",
       undefined,
       {},
-      42
+      42,
+      undefined,
+      expect.anything()
     )
     expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
   })
@@ -2116,7 +2136,7 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       await mountProvider()
       // Never resolves: a wedged IPC, which is a state users click Reconnect
       // from. Waiting on it unbounded would spin the button forever.
-      h.acpConnect.mockImplementationOnce(() => new Promise<string>(() => {}))
+      h.acpConnect.mockImplementationOnce(() => new Promise<never>(() => {}))
       await act(async () => {
         void h
           .actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -2180,7 +2200,9 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       "minted-1",
       undefined,
       {},
-      42
+      42,
+      undefined,
+      expect.anything()
     )
   })
 })
@@ -2224,7 +2246,7 @@ describe("AcpConnectionsProvider disconnect teardown confirmation", () => {
     // A transport blip, not a missing connection: the agent process may still
     // be alive and still holding the OLD config.
     h.acpDisconnect.mockRejectedValue(new Error("request timed out"))
-    h.acpConnect.mockResolvedValue("respawned-conn")
+    h.acpConnect.mockResolvedValue(opened("respawned-conn"))
 
     let applied: boolean | undefined
     await act(async () => {
@@ -2238,7 +2260,9 @@ describe("AcpConnectionsProvider disconnect teardown confirmation", () => {
       "sess-1",
       undefined,
       {},
-      null
+      null,
+      undefined,
+      expect.anything()
     )
     // ...but the caller must not show an "applied" confirmation for a restart
     // that may have landed right back on the process it meant to replace.
@@ -2265,7 +2289,7 @@ describe("AcpConnectionsProvider abandoned connect tears down only what it creat
 
   async function connectFirstOwner() {
     h.acpFindConnectionForConversation.mockResolvedValue(null)
-    h.acpConnect.mockResolvedValue("live-conn")
+    h.acpConnect.mockResolvedValue(opened("live-conn"))
     await mountProvider()
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
@@ -2281,8 +2305,8 @@ describe("AcpConnectionsProvider abandoned connect tears down only what it creat
     let resolveConnect: (v: string) => void = () => {}
     h.acpConnect.mockImplementation(
       () =>
-        new Promise<string>((res) => {
-          resolveConnect = res
+        new Promise<ReturnType<typeof opened>>((res) => {
+          resolveConnect = (id) => res(opened(id))
         })
     )
     let connectPromise: Promise<void> | undefined
@@ -2311,8 +2335,8 @@ describe("AcpConnectionsProvider abandoned connect tears down only what it creat
     let resolveConnect: (v: string) => void = () => {}
     h.acpConnect.mockImplementation(
       () =>
-        new Promise<string>((res) => {
-          resolveConnect = res
+        new Promise<ReturnType<typeof opened>>((res) => {
+          resolveConnect = (id) => res(opened(id))
         })
     )
     let connectPromise: Promise<void> | undefined
@@ -2600,7 +2624,7 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
 
       h.acpCursorTrustWorkspace.mockResolvedValue(FOLDER)
       h.acpConnect.mockClear()
-      h.acpConnect.mockResolvedValue("respawned-conn")
+      h.acpConnect.mockResolvedValue(opened("respawned-conn"))
       act(() => options.action!.onClick())
       await settle()
 
@@ -2624,7 +2648,7 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
     it("does not restart a surface that has moved on", async () => {
       const { options } = await refusedCursorConnection()
       // The user reconnected some other way before clicking.
-      h.acpConnect.mockResolvedValue("respawned-conn")
+      h.acpConnect.mockResolvedValue(opened("respawned-conn"))
       await act(async () => {
         await h.actions!.reconnect(TAB)
       })
@@ -2650,10 +2674,14 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
         h.actions!.registerOpenTabKeys(new Set([TAB]))
         latestAttachHandlers().onDetached("connection_gone")
       })
-      expect(h.store!.getConnection(TAB)).toBeUndefined()
+      // The surface goes on telling why it ended.
+      expect(h.store!.getConnection(TAB)).toMatchObject({
+        status: "error",
+        errorCode: "cursor_workspace_trust_required",
+      })
       h.acpCursorTrustWorkspace.mockResolvedValue(FOLDER)
       h.acpConnect.mockClear()
-      h.acpConnect.mockResolvedValue("respawned-conn")
+      h.acpConnect.mockResolvedValue(opened("respawned-conn"))
 
       act(() => options.action!.onClick())
       await settle()
@@ -2676,6 +2704,7 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
         h.actions!.registerOpenTabKeys(new Set())
         latestAttachHandlers().onDetached("connection_gone")
       })
+      expect(h.store!.getConnection(TAB)).toBeUndefined()
       h.acpCursorTrustWorkspace.mockResolvedValue(FOLDER)
       h.acpConnect.mockClear()
 
@@ -2697,7 +2726,7 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
         latestAttachHandlers().onDetached("connection_gone")
       })
       // The draft moved to another folder, and that connection went too.
-      h.acpConnect.mockResolvedValue("other-conn")
+      h.acpConnect.mockResolvedValue(opened("other-conn"))
       await act(async () => {
         await h.actions!.connect(TAB, "cursor", "/tmp/other")
       })
@@ -2773,7 +2802,7 @@ describe("AcpConnectionsProvider Grok cross-agent-type model switch", () => {
       act(() => {
         cursorHandlers.onDetached("connection_gone")
       })
-      h.acpConnect.mockResolvedValue("codex-conn")
+      h.acpConnect.mockResolvedValue(opened("codex-conn"))
       releasePreflight()
       await act(async () => {
         await switched
@@ -3234,6 +3263,147 @@ describe("AcpConnectionsProvider boolean config option (cline auto-approve)", ()
     })
 
     expect(autoApproveValue()).toBe(false)
+  })
+
+  it("takes back a pick the agent refuses", async () => {
+    // It answers with the error alone, and no list, as nothing changed.
+    const handlers = await connectClineOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_config_options",
+      config_options: clineOptions(false),
+    })
+    await act(async () => {
+      await h.actions!.setConfigOption(TAB, "auto_approve", "true")
+    })
+    expect(autoApproveValue()).toBe(true)
+
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "error",
+      message: "Failed to set config option: boom",
+      agent_type: "cline",
+      code: "set_config_option_failed",
+    })
+
+    expect(autoApproveValue()).toBe(false)
+  })
+
+  it("leaves a pick the agent took alone when a later one is refused", async () => {
+    const handlers = await connectClineOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_config_options",
+      config_options: clineOptions(false),
+    })
+    await act(async () => {
+      await h.actions!.setConfigOption(TAB, "auto_approve", "true")
+    })
+    emitAcpEvent(handlers, {
+      seq: 2,
+      connection_id: "spawned-conn",
+      type: "session_config_options",
+      config_options: clineOptions(true),
+    })
+    await act(async () => {
+      await h.actions!.setConfigOption(TAB, "mode", "plan")
+    })
+    emitAcpEvent(handlers, {
+      seq: 3,
+      connection_id: "spawned-conn",
+      type: "error",
+      message: "Failed to set config option: boom",
+      agent_type: "cline",
+      code: "set_config_option_failed",
+    })
+
+    expect(h.store!.getConnection(TAB)!.configOptions).toEqual(
+      clineOptions(true)
+    )
+  })
+
+  it("takes back a pick that didn't get to the agent", async () => {
+    const handlers = await connectClineOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_config_options",
+      config_options: clineOptions(false),
+    })
+    vi.mocked(acpSetConfigOption).mockRejectedValueOnce(new Error("boom"))
+    await act(async () => {
+      await expect(
+        h.actions!.setConfigOption(TAB, "auto_approve", "true")
+      ).rejects.toThrow("boom")
+    })
+    expect(autoApproveValue()).toBe(false)
+    expect(h.store!.getConnection(TAB)!.status).not.toBe("disconnected")
+  })
+
+  it("sends a message after the pick that took the place of the one it waited for", async () => {
+    const handlers = await connectClineOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_config_options",
+      config_options: clineOptions(false),
+    })
+    vi.mocked(acpPromptOutcome).mockResolvedValue({
+      kind: "admitted",
+      conversationId: null,
+    })
+    // Asked for until it is answered, or until a newer pick ends it.
+    const answers: Array<() => void> = []
+    vi.mocked(acpSetConfigOption).mockImplementation(
+      (_connection, _option, _value, ask) =>
+        new Promise((resolve, reject) => {
+          answers.push(resolve)
+          ask?.signal?.addEventListener("abort", () => reject(new Error("off")))
+        })
+    )
+    let sent: Promise<unknown> | undefined
+    await act(async () => {
+      void h.actions!.setConfigOption(TAB, "auto_approve", "true")
+      sent = h.actions!.sendPrompt(TAB, [{ type: "text", text: "go" }])
+      void h.actions!.setConfigOption(TAB, "auto_approve", "false")
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(answers).toHaveLength(2)
+    expect(vi.mocked(acpPromptOutcome)).not.toHaveBeenCalled()
+    await act(async () => {
+      answers[1]()
+      await sent
+    })
+    expect(vi.mocked(acpPromptOutcome)).toHaveBeenCalledTimes(1)
+    vi.mocked(acpSetConfigOption).mockReset()
+  })
+
+  it("says so when there is no connection any more to take a pick", async () => {
+    const handlers = await connectClineOwner()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "session_config_options",
+      config_options: clineOptions(false),
+    })
+    vi.mocked(acpSetConfigOption).mockRejectedValueOnce(
+      new Error("connection not found: spawned-conn")
+    )
+    let taken: boolean | undefined
+    await act(async () => {
+      taken = await h.actions!.setConfigOption(TAB, "auto_approve", "true")
+    })
+    expect(taken).toBe(false)
+    expect(autoApproveValue()).toBe(false)
+    expect(h.store!.getConnection(TAB)!.status).toBe("disconnected")
+
+    await act(async () => {
+      taken = await h.actions!.setConfigOption("no-such-tab", "mode", "plan")
+    })
+    expect(taken).toBe(false)
   })
 
   it("ignores a value that is neither on nor off", async () => {
@@ -4599,7 +4769,10 @@ describe("desktop: a sub-agent already parked when this window attaches", () => 
     expect(h.store!.getConnection(CHILD)?.isDelegationChild).toBe(true)
     // No view shows the child: its transcript loads under its own
     // conversation all the same.
-    expect(vi.mocked(getTranscriptSnapshot)).toHaveBeenCalledWith(CHILD)
+    expect(vi.mocked(getTranscriptSnapshot)).toHaveBeenCalledWith(
+      CHILD,
+      expect.objectContaining({ untilAnswered: true })
+    )
     const runtime = useConversationRuntimeStore.getState()
     expect(
       selectOpenRequests(runtime, 4242).map((request) => request.request_id)
@@ -5119,7 +5292,7 @@ describe("a `prompting` state whose connection is gone can always recover", () =
     // The backend disowned the connection while the frontend missed the
     // terminal event (a board task disconnects within ~3ms of TurnComplete).
     h.acpTouchConnection.mockResolvedValue(false)
-    h.acpConnect.mockResolvedValue("respawned-conn")
+    h.acpConnect.mockResolvedValue(opened("respawned-conn"))
 
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
@@ -5212,7 +5385,7 @@ describe("a `prompting` state whose connection is gone can always recover", () =
       // connect()'s own liveness check finds the old connection gone and
       // re-spawns while the keepalive probe for it is still in flight.
       h.acpTouchConnection.mockResolvedValueOnce(false)
-      h.acpConnect.mockResolvedValue("respawned-conn")
+      h.acpConnect.mockResolvedValue(opened("respawned-conn"))
       await act(async () => {
         await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
       })
@@ -5268,7 +5441,7 @@ describe("a `prompting` state whose connection is gone can always recover", () =
       event_seq: 3,
     })
     h.acpGetSessionSnapshot.mockResolvedValue(null)
-    h.acpConnect.mockResolvedValue("fresh-conn")
+    h.acpConnect.mockResolvedValue(opened("fresh-conn"))
     mountDesktop()
     await act(async () => {})
 
@@ -5382,8 +5555,8 @@ describe("connect() teardown races", () => {
     let resolveConnect: (v: string) => void = () => {}
     h.acpConnect.mockImplementation(
       () =>
-        new Promise<string>((res) => {
-          resolveConnect = res
+        new Promise<ReturnType<typeof opened>>((res) => {
+          resolveConnect = (id) => res(opened(id))
         })
     )
     let connectPromise: Promise<void> | undefined
@@ -5505,7 +5678,7 @@ describe("connect() teardown races", () => {
           resolveProbe = res
         })
     )
-    h.acpConnect.mockResolvedValue("rebuilt-conn")
+    h.acpConnect.mockResolvedValue(opened("rebuilt-conn"))
     let connectPromise: Promise<void> | undefined
     await act(async () => {
       connectPromise = h.actions!.connect(
@@ -5565,7 +5738,7 @@ describe("connect() teardown races", () => {
           resolveProbe = res
         })
     )
-    h.acpConnect.mockResolvedValue("rebuilt-conn")
+    h.acpConnect.mockResolvedValue(opened("rebuilt-conn"))
     let connectPromise: Promise<void> | undefined
     await act(async () => {
       connectPromise = h.actions!.connect(
@@ -5676,7 +5849,7 @@ describe("connect() teardown races", () => {
     // entry down — which abandons the parked generation — then asks for the
     // SAME connection back. That request can only be queued, because the
     // abandoned generation still holds the key.
-    h.acpConnect.mockResolvedValue("replacement-conn")
+    h.acpConnect.mockResolvedValue(opened("replacement-conn"))
     let reapply: Promise<boolean> | undefined
     await act(async () => {
       reapply = h.actions!.reapplyConfig(TAB)
@@ -6093,8 +6266,8 @@ describe("connect() is observable while it is still in flight", () => {
     let resolveConnect: (id: string) => void = () => {}
     h.acpConnect.mockImplementation(
       () =>
-        new Promise<string>((res) => {
-          resolveConnect = res
+        new Promise<ReturnType<typeof opened>>((res) => {
+          resolveConnect = (id) => res(opened(id))
         })
     )
 
@@ -6158,8 +6331,8 @@ describe("connect() is observable while it is still in flight", () => {
     let resolveConnect: (id: string) => void = () => {}
     h.acpConnect.mockImplementation(
       () =>
-        new Promise<string>((res) => {
-          resolveConnect = res
+        new Promise<ReturnType<typeof opened>>((res) => {
+          resolveConnect = (id) => res(opened(id))
         })
     )
 
@@ -6194,10 +6367,9 @@ describe("the source a draft connects on", () => {
     })
   }
 
-  it("goes with the connect, and nothing extra without a pick", async () => {
+  it("goes with the connect, and none without a pick", async () => {
     await mountProvider()
     await connectDraftOn(WORK)
-    expect(h.acpConnect.mock.calls[0]).toHaveLength(7)
     expect(h.acpConnect.mock.calls[0]?.[6]).toBe(WORK)
     expect(h.store!.getConnection(TAB)?.agentInstance).toBe(WORK)
 
@@ -6206,18 +6378,18 @@ describe("the source a draft connects on", () => {
     expect(h.acpConnect).toHaveBeenCalledTimes(1)
 
     // Another one: the agent starts again on it.
-    h.acpConnect.mockResolvedValue("default-conn")
+    h.acpConnect.mockResolvedValue(opened("default-conn"))
     await connectDraftOn()
     expect(h.acpDisconnect).toHaveBeenCalledWith("spawned-conn")
     expect(h.acpConnect).toHaveBeenCalledTimes(2)
-    expect(h.acpConnect.mock.calls[1]).toHaveLength(6)
+    expect(h.acpConnect.mock.calls[1]?.[6]).toBeUndefined()
     expect(h.store!.getConnection(TAB)?.agentInstance).toBeUndefined()
   })
 
   it("is asked for again by a reconnect", async () => {
     await mountProvider()
     await connectDraftOn(WORK)
-    h.acpConnect.mockResolvedValue("respawned-conn")
+    h.acpConnect.mockResolvedValue(opened("respawned-conn"))
     await act(async () => {
       await h.actions!.reconnect(TAB)
     })
@@ -6231,7 +6403,7 @@ describe("the source a draft connects on", () => {
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42, WORK)
     })
-    expect(h.acpConnect.mock.calls[0]).toHaveLength(6)
+    expect(h.acpConnect.mock.calls[0]?.[6]).toBeUndefined()
   })
 })
 
@@ -6272,8 +6444,8 @@ describe("a switch that lands while another agent is still connecting", () => {
     const spawns: Array<() => void> = []
     h.acpConnect.mockImplementation(
       (agentType: string) =>
-        new Promise<string>((res) => {
-          spawns.push(() => res(`${agentType}-conn`))
+        new Promise<ReturnType<typeof opened>>((res) => {
+          spawns.push(() => res(opened(`${agentType}-conn`)))
         })
     )
 
@@ -6281,6 +6453,8 @@ describe("a switch that lands while another agent is still connecting", () => {
     let second: Promise<void> | undefined
     await act(async () => {
       first = h.actions!.connect(TAB, "claude_code", "/tmp/x")
+    })
+    await act(async () => {
       await h.actions!.connect(TAB, "codex", "/tmp/x")
       second = h.actions!.connect(TAB, "gemini", "/tmp/x")
     })
@@ -6311,11 +6485,23 @@ describe("a switch that lands while another agent is still connecting", () => {
     expect(h.store!.getConnection(TAB)?.agentType).toBe("gemini")
   })
 
+  it("spawns nothing for a choice replaced during its preflight", async () => {
+    await mountProvider()
+    await act(async () => {
+      void h.actions!.connect(TAB, "claude_code", "/tmp/x")
+      await h.actions!.connect(TAB, "codex", "/tmp/x")
+      void h.actions!.connect(TAB, "gemini", "/tmp/x")
+    })
+
+    expect(h.acpConnect.mock.calls.map(([agent]) => agent)).toEqual(["gemini"])
+    expect(h.store!.getConnection(TAB)?.agentType).toBe("gemini")
+  })
+
   it("replaces a registered connection before its startup finishes", async () => {
     await mountProvider()
     h.acpConnect
-      .mockResolvedValueOnce("starting-claude")
-      .mockResolvedValueOnce("starting-codex")
+      .mockResolvedValueOnce(opened("starting-claude"))
+      .mockResolvedValueOnce(opened("starting-codex"))
     await act(async () => {
       await h.actions!.connect(TAB, "claude_code", "/tmp/x")
     })
@@ -6652,6 +6838,224 @@ describe("connect failures land on the surface that asked", () => {
       stale()
     })
     expect(h.acpConnect).not.toHaveBeenCalled()
+  })
+})
+
+// A lost answer, or a connection the backend let go of while the phone was
+// locked, is not an agent that can't run: the provider asks again by itself,
+// and stops once nobody waits for it.
+describe("a conversation on a bad network", () => {
+  /** A question whose answer never comes: it ends only by its signal. */
+  const unanswered = ({ signal }: { signal: AbortSignal }) =>
+    new Promise<never>((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason))
+    })
+
+  const connect = () =>
+    h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1", 42)
+  const requestIdOf = (call: number): string =>
+    h.acpConnect.mock.calls[call][7].requestId
+
+  beforeEach(() => {
+    h.acpFindConnectionForConversation.mockResolvedValue(null)
+  })
+
+  /** Opens the conversation, with its first snapshot in. */
+  async function openConversation(onScreen = true) {
+    await mountProvider()
+    act(() => {
+      h.actions!.registerOpenTabKeys(new Set([TAB]))
+      if (onScreen) h.actions!.setActiveKey(TAB)
+    })
+    await act(connect)
+    firstSnapshot("spawned-conn")
+  }
+
+  function firstSnapshot(connectionId: string) {
+    h.denormalizeSnapshot.mockReturnValue({ ...snapshotBase(), connectionId })
+    hydrateSnapshot(latestAttachHandlers(), {
+      event_seq: 1,
+    } as LiveSessionSnapshot)
+  }
+
+  async function letGo() {
+    await act(async () => latestAttachHandlers().onDetached("connection_gone"))
+  }
+
+  it("asks at once for all it has to know first", async () => {
+    await mountProvider()
+    h.acpGetAgentStatus.mockImplementation((_agent, asking) =>
+      unanswered(asking)
+    )
+    await act(async () => {
+      void connect()
+    })
+
+    expect(h.acpGetAgentStatus).toHaveBeenCalledTimes(1)
+    expect(h.acpFindConnectionForConversation).toHaveBeenCalledTimes(1)
+    expect(h.store!.getConnectPending(TAB)).toBeDefined()
+    await act(async () => {
+      await h.actions!.disconnect(TAB)
+    })
+  })
+
+  it("follows one that another client opened while this one asked", async () => {
+    await mountProvider()
+    h.acpConnect.mockResolvedValue(opened("theirs", false))
+    await act(connect)
+
+    expect(h.store!.getConnection(TAB)).toMatchObject({
+      connectionId: "theirs",
+      isViewer: true,
+    })
+    // Closing it here leaves it to them.
+    await act(async () => {
+      await h.actions!.disconnect(TAB)
+    })
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+  })
+
+  it("stops asking once the conversation is closed, without a word", async () => {
+    await mountProvider()
+    h.acpGetAgentStatus.mockImplementation((_agent, asking) =>
+      unanswered(asking)
+    )
+    let connecting: Promise<void> | undefined
+    await act(async () => {
+      connecting = connect()
+    })
+    await act(async () => {
+      await h.actions!.disconnect(TAB)
+      await connecting
+    })
+
+    expect(h.acpConnect).not.toHaveBeenCalled()
+    expect(h.store!.getConnectPending(TAB)).toBeUndefined()
+    expect(h.store!.getConnectError(TAB)).toBeUndefined()
+    expect(h.toastError).not.toHaveBeenCalled()
+  })
+
+  it("ends a connect under way for the one that was asked for after it", async () => {
+    await mountProvider()
+    h.acpConnect.mockImplementationOnce((...args: unknown[]) =>
+      unanswered(args[7] as { signal: AbortSignal })
+    )
+    let first: Promise<void> | undefined
+    await act(async () => {
+      first = connect()
+    })
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      await h.actions!.connect(TAB, "codex", "/tmp/x")
+      await first
+    })
+
+    expect(h.acpConnect).toHaveBeenCalledTimes(2)
+    expect(requestIdOf(1)).not.toBe(requestIdOf(0))
+    expect(h.store!.getConnection(TAB)?.agentType).toBe("codex")
+    expect(h.toastError).not.toHaveBeenCalled()
+  })
+
+  it("opens the conversation on screen again when the backend let go of it", async () => {
+    await openConversation()
+    h.acpConnect.mockResolvedValue(opened("second-conn"))
+
+    act(() => latestAttachHandlers().onDetached("connection_gone"))
+    // What it showed stays meanwhile, and it reads as connecting.
+    expect(h.store!.getConnection(TAB)).toMatchObject({
+      connectionId: "spawned-conn",
+      status: "disconnected",
+      error: null,
+    })
+    expect(h.store!.getConnectPending(TAB)).toBeDefined()
+    await act(async () => {})
+
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("second-conn")
+    expect(h.acpConnect).toHaveBeenCalledTimes(2)
+    expect(h.acpConnect.mock.calls[1].slice(0, 3)).toEqual([
+      "claude_code",
+      "/tmp/x",
+      "sess-1",
+    ])
+    // A connect of its own: the first one is over.
+    expect(requestIdOf(1)).not.toBe(requestIdOf(0))
+    expect(h.toastError).not.toHaveBeenCalled()
+  })
+
+  it("does so too when a keepalive finds the connection gone", async () => {
+    vi.useFakeTimers()
+    try {
+      await openConversation()
+      h.acpConnect.mockResolvedValue(opened("second-conn"))
+      h.acpTouchConnection.mockResolvedValue(false)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(CONNECTION_KEEPALIVE_INTERVAL_MS)
+      })
+      expect(h.store!.getConnection(TAB)?.connectionId).toBe("second-conn")
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("leaves a conversation nobody looks at until it is shown", async () => {
+    await openConversation(false)
+    await letGo()
+
+    expect(h.store!.getConnection(TAB)).toBeUndefined()
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not go on opening one that keeps being ended", async () => {
+    await openConversation()
+    h.acpConnect.mockResolvedValue(opened("second-conn"))
+    await letGo()
+    firstSnapshot("second-conn")
+    await letGo()
+
+    expect(h.acpConnect).toHaveBeenCalledTimes(2)
+    expect(h.store!.getConnection(TAB)).toBeUndefined()
+  })
+
+  it("asks for the same connect again when its connection was gone before it was seen", async () => {
+    await mountProvider()
+    act(() => h.actions!.setActiveKey(TAB))
+    await act(connect)
+    // Asked again by its id, the backend says why the agent did not start.
+    h.acpConnect.mockRejectedValue({
+      code: "task_execution_failed",
+      message: "the agent quit",
+    })
+    await letGo()
+
+    expect(h.acpConnect).toHaveBeenCalledTimes(2)
+    expect(requestIdOf(1)).toBe(requestIdOf(0))
+    expect(h.store!.getConnectError(TAB)?.detail).toBe("the agent quit")
+  })
+
+  it("waits for a connection that is still being ended before it opens another", async () => {
+    await openConversation()
+    let ended: () => void = () => {}
+    h.acpDisconnect.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        ended = resolve
+      })
+    )
+    h.acpConnect.mockResolvedValue(opened("second-conn"))
+    let closing: Promise<boolean> | undefined
+    let opening: Promise<void> | undefined
+    await act(async () => {
+      closing = h.actions!.disconnect(TAB)
+      opening = connect()
+    })
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      ended()
+      await closing
+      await opening
+    })
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("second-conn")
   })
 })
 
@@ -7508,7 +7912,7 @@ describe("hasPrompted: whether a turn has run on the connection", () => {
     await act(async () => {
       await h.actions!.disconnect(TAB)
     })
-    h.acpConnect.mockResolvedValue("respawned-conn")
+    h.acpConnect.mockResolvedValue(opened("respawned-conn"))
     await act(async () => {
       await h.actions!.connect(TAB, "codex", "/tmp/x")
     })

@@ -13,7 +13,6 @@ export {
   streamFlushDelayMs,
 } from "@/contexts/acp/intake"
 export {
-  getCachedSelectors,
   modeOptionsPointedAt,
   modesFollowingModeOption,
 } from "@/contexts/acp/session-selectors"

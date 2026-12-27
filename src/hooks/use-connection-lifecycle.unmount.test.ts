@@ -49,7 +49,6 @@ vi.mock("@/hooks/use-connection", () => {
       agentType: "codex",
       connectError: null,
       selectorsReady: true,
-      hasCachedSelectors: true,
       connect: noop,
       disconnect: conn.disconnect,
       sendPrompt: noop,

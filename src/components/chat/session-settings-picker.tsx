@@ -58,8 +58,9 @@ interface SessionSettingsPickerProps {
   agentType: AgentType | null
   /** Ordered by `buildSessionSettings`. Empty → the placeholder, or nothing. */
   settings: SessionSetting[]
-  /** While no setting is known yet and they are on their way: the label of
-   *  the placeholder held in their place. `null` when nothing is loading. */
+  /** While they, or what they are set to, are on their way: the label of the
+   *  placeholder held in the place of what isn't known. `null` when nothing
+   *  is loading. */
   loadingLabel: string | null
   onChange: OnChange
   /** The popover was opened, by the user: the host's moment to bring back a
@@ -319,14 +320,15 @@ export function SessionSettingsPicker({
   const offLabel = t("toggleOff")
   const label = `${t("agentSettings")}: ${[
     ...(agentPicker && agentType ? [getAgentLabel(agentType)] : []),
-    ...settings.map((setting) => {
+    ...settings.flatMap((setting) => {
       const value =
         setting.kind === "switch"
           ? setting.checked
             ? onLabel
             : offLabel
           : setting.currentLabel
-      return `${setting.title} ${value}`
+      // One whose value isn't known yet has nothing to say.
+      return value ? [`${setting.title} ${value}`] : []
     }),
     ...(agentPicker?.error ? [agentPicker.error] : []),
   ].join(", ")}`
@@ -488,8 +490,8 @@ function SettingsChip({
   // rather than a list that will not come.
   const signIn = agentPicker?.signInForModels
   const signInInstead = settings.length === 0 && !empty && signIn !== undefined
-  const loading =
-    settings.length === 0 && !error && !signInInstead ? loadingLabel : null
+  const awaited = !error && !signInInstead ? loadingLabel : null
+  const loading = settings.length === 0 ? awaited : null
   const openSignIn = () => {
     handleOpenChange(false)
     signIn?.()
@@ -542,7 +544,7 @@ function SettingsChip({
           >
             {/* No value to read: the agent's name, or the values' own
                 placeholder while they load. */}
-            {parts.length > 0 ? null : loading ? (
+            {parts.length > 0 ? null : awaited ? (
               <SummarySkeleton />
             ) : agentType ? (
               <span className="min-w-0 truncate">
@@ -843,9 +845,14 @@ function SettingsPlaceholder({
   )
 }
 
+/** A placeholder's bars take their room at once, and are drawn only when the
+ *  wait lasts long enough to be one: a moment's would just flash. */
+const LATE_BARS =
+  "animate-in fade-in-0 delay-150 fill-mode-backwards motion-reduce:animate-none"
+
 function SummarySkeleton() {
   return (
-    <span className="flex shrink-0 items-center gap-1.5">
+    <span className={cn("flex shrink-0 items-center gap-1.5", LATE_BARS)}>
       <Skeleton className="h-3 w-16 rounded-sm bg-foreground/10" />
       <Skeleton className="h-3 w-10 rounded-sm bg-foreground/10" />
     </span>
@@ -860,7 +867,7 @@ function SettingsLoading({ label }: { label: string }) {
       aria-live="polite"
       aria-label={label}
       title={label}
-      className="flex flex-col gap-3 px-2 py-1.5"
+      className={cn("flex flex-col gap-3 px-2 py-1.5", LATE_BARS)}
     >
       {["w-1/2", "w-3/4", "w-2/3", "w-1/2"].map((width, index) => (
         <Skeleton
@@ -1113,7 +1120,9 @@ function ChoiceSetting({
     <button
       type="button"
       data-setting-row={setting.key}
-      aria-label={`${setting.title}, ${setting.currentLabel}`}
+      aria-label={[setting.title, setting.currentLabel]
+        .filter(Boolean)
+        .join(", ")}
       aria-expanded={expanded}
       title={setting.description ?? undefined}
       // `detail === 0`: activated from the keyboard, which goes on into a

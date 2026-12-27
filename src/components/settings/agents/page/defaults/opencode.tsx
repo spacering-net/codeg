@@ -4,7 +4,11 @@ import { type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { ExternalLink } from "lucide-react"
 
-import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import {
+  SettingCard,
+  SettingGroup,
+  SettingRow,
+} from "@/components/shared/setting-card"
 import { SettingsError } from "@/components/shared/settings-section"
 import { BrowserLink } from "@/components/ui/browser-link"
 import { Button } from "@/components/ui/button"
@@ -138,123 +142,130 @@ export function OpenCodeDefaults() {
         </SettingRow>
       </SettingCard>
 
-      <SettingCard>
-        <SettingRow
-          title={t("openCode.behavior.title")}
-          description={t("openCode.behavior.description")}
-          control={
-            <BrowserLink
-              href={DOCS_URL}
-              className="inline-flex shrink-0 items-center gap-1 text-xs text-primary hover:underline"
+      <SettingGroup
+        title={t("openCode.behavior.title")}
+        description={t("openCode.behavior.description")}
+        control={
+          <BrowserLink
+            href={DOCS_URL}
+            className="inline-flex shrink-0 items-center gap-1 text-xs text-primary hover:underline"
+          >
+            {t("openCode.behavior.docsLink")}
+            <ExternalLink className="size-3" aria-hidden="true" />
+          </BrowserLink>
+        }
+      >
+        {editable && view.ignoredLegacyKeys.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <p className="min-w-0 flex-1 text-xs leading-5 text-amber-600 dark:text-amber-400">
+              {t("openCode.behavior.ignoredLegacyKeys", {
+                keys: view.ignoredLegacyKeys.join(", "),
+              })}
+            </p>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={locked}
+              onClick={() => void save(edit(removeIgnoredLegacyKeys))}
             >
-              {t("openCode.behavior.docsLink")}
-              <ExternalLink className="size-3" aria-hidden="true" />
-            </BrowserLink>
-          }
-        >
-          {editable && view.ignoredLegacyKeys.length > 0 ? (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="min-w-0 flex-1 text-xs leading-5 text-amber-600 dark:text-amber-400">
-                {t("openCode.behavior.ignoredLegacyKeys", {
-                  keys: view.ignoredLegacyKeys.join(", "),
-                })}
-              </p>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={locked}
-                onClick={() => void save(edit(removeIgnoredLegacyKeys))}
-              >
-                {t("openCode.behavior.removeIgnoredLegacyKeys")}
-              </Button>
-            </div>
-          ) : null}
-        </SettingRow>
-        <TextSetting
-          field="opencode-default-agent"
-          title={t("openCode.behavior.defaultAgent")}
-          description={t("openCode.behavior.defaultAgentHint")}
-          stored={view.defaultAgent}
-          placeholder="build"
-          disabled={locked}
-          write={(next) =>
-            edit((now) => setOpenCodeDefaultAgent(now, next), false)
-          }
-        />
-        <SelectSetting
-          title={t("openCode.behavior.autoUpdate")}
-          description={t("openCode.behavior.autoUpdateHint")}
-          value={view.update ?? ""}
-          disabled={locked}
-          options={[
-            { value: "", label: t("openCode.behavior.unset") },
-            ...OPENCODE_UPDATE_MODES.map((mode) => ({
-              value: mode,
-              label: t(UPDATE_LABEL[mode]),
-            })),
-          ]}
-          onChange={(mode) =>
-            void save(
-              edit((now) =>
-                setOpenCodeUpdate(
-                  now,
-                  (mode || null) as OpenCodeUpdateMode | null
-                )
-              )
-            )
-          }
-        />
-        {TOGGLES.map(({ field, label, hint }) => (
-          <SwitchSetting
-            key={field}
-            title={t(label)}
-            description={t(hint)}
-            checked={view.toggles[field] ?? OPENCODE_TOGGLE_DEFAULTS[field]}
+              {t("openCode.behavior.removeIgnoredLegacyKeys")}
+            </Button>
+          </div>
+        ) : null}
+        <SettingCard>
+          <TextSetting
+            field="opencode-default-agent"
+            title={t("openCode.behavior.defaultAgent")}
+            description={t("openCode.behavior.defaultAgentHint")}
+            stored={view.defaultAgent}
+            placeholder="build"
+            short
             disabled={locked}
-            onChange={(on) =>
+            write={(next) =>
+              edit((now) => setOpenCodeDefaultAgent(now, next), false)
+            }
+          />
+          <SelectSetting
+            title={t("openCode.behavior.autoUpdate")}
+            description={t("openCode.behavior.autoUpdateHint")}
+            value={view.update ?? ""}
+            disabled={locked}
+            options={[
+              { value: "", label: t("openCode.behavior.unset") },
+              ...OPENCODE_UPDATE_MODES.map((mode) => ({
+                value: mode,
+                label: t(UPDATE_LABEL[mode]),
+              })),
+            ]}
+            onChange={(mode) =>
               void save(
                 edit((now) =>
-                  // Back to OpenCode's own default takes the key out.
-                  setOpenCodeToggle(
+                  setOpenCodeUpdate(
                     now,
-                    field,
-                    on === OPENCODE_TOGGLE_DEFAULTS[field] ? null : on
+                    (mode || null) as OpenCodeUpdateMode | null
                   )
                 )
               )
             }
           />
-        ))}
-        {OPENCODE_NUMBER_FIELDS.map(({ field, placeholder, min, percent }) => (
-          <TextSetting
-            key={field}
-            field={`opencode-${field}`}
-            title={t(NUMBER_LABEL[field])}
-            description={t.rich(NUMBER_HINT[field], { code: hintLiteral })}
-            stored={view.numbers[field]?.toString() ?? ""}
-            placeholder={placeholder}
-            disabled={locked}
-            check={(raw) => {
-              const value = parseOpenCodeNumberInput(field, raw)
-              if (value === undefined) {
-                return percent
-                  ? t("fields.notANumberOrShare")
-                  : t("fields.notANumber")
+          {TOGGLES.map(({ field, label, hint }) => (
+            <SwitchSetting
+              key={field}
+              title={t(label)}
+              description={t(hint)}
+              checked={view.toggles[field] ?? OPENCODE_TOGGLE_DEFAULTS[field]}
+              disabled={locked}
+              onChange={(on) =>
+                void save(
+                  edit((now) =>
+                    // Back to OpenCode's own default takes the key out.
+                    setOpenCodeToggle(
+                      now,
+                      field,
+                      on === OPENCODE_TOGGLE_DEFAULTS[field] ? null : on
+                    )
+                  )
+                )
               }
-              return typeof value === "number" && value < min
-                ? t("fields.tooSmall", { min })
-                : null
-            }}
-            write={async (raw) => {
-              const value = parseOpenCodeNumberInput(field, raw)
-              if (value !== undefined) {
-                await edit((now) => setOpenCodeNumber(now, field, value), false)
-              }
-            }}
-          />
-        ))}
-      </SettingCard>
+            />
+          ))}
+          {OPENCODE_NUMBER_FIELDS.map(
+            ({ field, placeholder, min, percent }) => (
+              <TextSetting
+                key={field}
+                field={`opencode-${field}`}
+                title={t(NUMBER_LABEL[field])}
+                description={t.rich(NUMBER_HINT[field], { code: hintLiteral })}
+                stored={view.numbers[field]?.toString() ?? ""}
+                placeholder={placeholder}
+                short
+                disabled={locked}
+                check={(raw) => {
+                  const value = parseOpenCodeNumberInput(field, raw)
+                  if (value === undefined) {
+                    return percent
+                      ? t("fields.notANumberOrShare")
+                      : t("fields.notANumber")
+                  }
+                  return typeof value === "number" && value < min
+                    ? t("fields.tooSmall", { min })
+                    : null
+                }}
+                write={async (raw) => {
+                  const value = parseOpenCodeNumberInput(field, raw)
+                  if (value !== undefined) {
+                    await edit(
+                      (now) => setOpenCodeNumber(now, field, value),
+                      false
+                    )
+                  }
+                }}
+              />
+            )
+          )}
+        </SettingCard>
+      </SettingGroup>
     </>
   )
 }

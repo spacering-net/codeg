@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react"
 import {
   forwardRef,
   useEffect,
@@ -9,7 +9,10 @@ import {
 import { NextIntlClientProvider } from "next-intl"
 import enMessages from "@/i18n/messages/en.json"
 import type { ScanResult } from "@/lib/types"
-import { ImportSessionsWindow } from "./import-sessions-window"
+import {
+  ImportSessionsWindow,
+  type ImportProgress,
+} from "./import-sessions-window"
 import { recentSessionKeys } from "./import-sessions-rows"
 
 // Render every row (windowing off) and expose a controllable handle, mirroring
@@ -441,6 +444,34 @@ describe("ImportSessionsWindow", () => {
     expect(sessionCheckbox("Beta gone")).not.toBeChecked()
     expect(sessionCheckbox("Beta new")).toBeChecked()
     expect(screen.getByText("2 selected")).toBeVisible()
+  })
+
+  it("leaves importing and closing to a page that has its own buttons", async () => {
+    const onProgress = vi.fn<(progress: ImportProgress) => void>()
+    const last = () => onProgress.mock.lastCall?.[0]
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <ImportSessionsWindow focusPath={null} onProgress={onProgress} />
+      </NextIntlClientProvider>
+    )
+    expect(last()).toMatchObject({ phase: "scanning" })
+
+    await screen.findByText("alpha")
+    expect(last()).toMatchObject({ phase: "ready", importable: 3, selected: 0 })
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Import selected" })).toBeNull()
+
+    fireEvent.click(sessionCheckbox("Alpha one"))
+    expect(last()).toMatchObject({ selected: 1 })
+    act(() => last()?.importSelected())
+    expect(last()).toMatchObject({ phase: "importing" })
+
+    await screen.findByText("Import finished")
+    expect(importMock).toHaveBeenCalledWith([
+      { agentType: "claude_code", externalId: "a1" },
+    ])
+    expect(last()).toMatchObject({ phase: "done" })
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull()
   })
 
   it("checks nothing by default", async () => {

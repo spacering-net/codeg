@@ -90,7 +90,7 @@ export function AgentTextField({
         {covered ? (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-md bg-background/10 backdrop-blur-[3px] transition-opacity duration-200 group-focus-within:opacity-0"
+            className="pointer-events-none absolute inset-0 rounded-xl bg-background/10 backdrop-blur-[3px] transition-opacity duration-200 group-focus-within:opacity-0"
           />
         ) : null}
       </div>

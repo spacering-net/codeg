@@ -3,7 +3,11 @@
 import { useId, type ReactNode } from "react"
 import { useLocale, useTranslations } from "next-intl"
 
-import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import {
+  SettingCard,
+  SettingGroup,
+  SettingRow,
+} from "@/components/shared/setting-card"
 import {
   Select,
   SelectContent,
@@ -64,24 +68,31 @@ export function SourceRules({
   policy: SourcePolicy
   onChange: (policy: SourcePolicy) => void
 }) {
+  const t = useTranslations("SourceSettings.rules")
   const several = items.length > 1
+  const preview = (
+    <Preview
+      current={current}
+      items={items}
+      policy={policy}
+      several={several}
+    />
+  )
+  if (!several) {
+    return <SettingCard className="empty:hidden">{preview}</SettingCard>
+  }
   return (
-    <>
-      <Preview
-        current={current}
-        items={items}
-        policy={policy}
-        several={several}
-      />
-      {several ? (
+    <SettingGroup title={t("title")}>
+      <SettingCard>
+        {preview}
         <Questions
           current={current}
           items={items}
           policy={policy}
           onChange={onChange}
         />
-      ) : null}
-    </>
+      </SettingCard>
+    </SettingGroup>
   )
 }
 
@@ -101,10 +112,7 @@ function Preview({
   const start = startLine(current.next, items)
   if (!start || (!several && start.type === "picked")) return null
   return (
-    <div
-      role="status"
-      className="space-y-0.5 rounded-xl border border-border/70 bg-muted/40 p-3 text-sm"
-    >
+    <div role="status" className="space-y-0.5 p-3 text-sm">
       {start.type === "picked" ? (
         <>
           <Picked current={current} item={start.item} now={now} />
@@ -220,7 +228,7 @@ function Questions({
       : null
 
   return (
-    <SettingCard>
+    <>
       <Question
         title={t("newSession")}
         note={byQuota ? undefined : t("noQuota")}
@@ -298,7 +306,7 @@ function Questions({
           disabled: share > 0 && !byQuota,
         }))}
       />
-    </SettingCard>
+    </>
   )
 }
 
@@ -324,10 +332,11 @@ function Question({
       htmlFor={id}
       title={title}
       description={note}
+      descriptionBelow
       className={nested ? "ps-8" : undefined}
       control={
         <Select value={value} onValueChange={onChange}>
-          <SelectTrigger id={id} size="sm" className="w-52 bg-background">
+          <SelectTrigger id={id} size="sm" className="w-60 bg-background">
             <SelectValue />
           </SelectTrigger>
           <SelectContent position="popper" align="end">

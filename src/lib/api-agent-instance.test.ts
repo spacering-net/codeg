@@ -12,6 +12,7 @@ import {
 const { call } = vi.hoisted(() => ({ call: vi.fn() }))
 vi.mock("@/lib/transport", () => ({
   getTransport: () => ({ call }),
+  isDesktop: () => false,
 }))
 
 describe("a source on the wire", () => {
@@ -67,6 +68,7 @@ describe("a source on the wire", () => {
   })
 
   it("connects on the source it was given", async () => {
+    call.mockResolvedValue({ connectionId: "c-1", started: true })
     await acpConnect(
       "codex",
       "/repo",
@@ -76,7 +78,7 @@ describe("a source on the wire", () => {
       null,
       "codex@work"
     )
-    expect(call.mock.calls[0][0]).toBe("acp_connect")
+    expect(call.mock.calls[0][0]).toBe("acp_open_connection")
     expect(call.mock.calls[0][1].agentInstance).toBe("codex@work")
   })
 

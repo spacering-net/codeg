@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * MCP declaration card on a custom agent's settings page.
+ * MCP declaration on a custom agent's settings page: a row of its card.
  *
  * codeg injects its built-in codeg-mcp companion into `session/new`'s
  * `mcpServers` — that is what backs delegation, live feedback and the task
@@ -19,10 +19,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
-import { Plug } from "lucide-react"
 import { toast } from "sonner"
 
-import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import { SettingRow } from "@/components/shared/setting-card"
 import { Switch } from "@/components/ui/switch"
 import {
   acpListCustomAgents,
@@ -53,7 +52,7 @@ export function CustomAgentMcpToggle({
         setInfo(list.find((a) => a.registryId === registryId) ?? null)
       })
       .catch(() => {
-        // Leave the card hidden; the surrounding page already surfaces
+        // Leave the row out; the surrounding page already surfaces
         // list/load errors.
       })
     return () => {
@@ -87,21 +86,18 @@ export function CustomAgentMcpToggle({
   if (!info) return null
 
   return (
-    <SettingCard>
-      <SettingRow
-        icon={Plug}
-        title={t("customAgentMcpLabel")}
-        description={t("customAgentMcpHint")}
-        htmlFor={MCP_SWITCH_ID}
-        control={
-          <Switch
-            id={MCP_SWITCH_ID}
-            checked={info.supportsMcp}
-            disabled={saving}
-            onCheckedChange={(v) => void handleToggle(v)}
-          />
-        }
-      />
-    </SettingCard>
+    <SettingRow
+      title={t("customAgentMcpLabel")}
+      description={t("customAgentMcpHint")}
+      htmlFor={MCP_SWITCH_ID}
+      control={
+        <Switch
+          id={MCP_SWITCH_ID}
+          checked={info.supportsMcp}
+          disabled={saving}
+          onCheckedChange={(v) => void handleToggle(v)}
+        />
+      }
+    />
   )
 }

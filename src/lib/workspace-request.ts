@@ -1,6 +1,6 @@
 /**
- * What another window asks the workspace to open: the settings window's "new
- * conversation with this agent", "open the assistants page".
+ * What another window asks the workspace to open: the settings window's "open
+ * the assistants page".
  *
  * - Asked from the page the workspace is in (the phone UI): opened there.
  * - Desktop: a command brings the workspace window the asking one was opened

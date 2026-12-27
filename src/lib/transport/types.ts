@@ -116,6 +116,15 @@ export interface CallOptions {
    * WebTransport only; the Tauri and remote-desktop transports ignore it.
    */
   authToken?: string
+  /**
+   * The call may be made twice (it reads, or the server knows a repeated one
+   * by an id in its arguments), so an answer lost on the way is asked for
+   * again until the server gives one: it then fails only by the server's
+   * word, never for the network (`ask-until-answered.ts`). `timeoutMs` is
+   * what the first ask waits. End it with `signal` once nobody wants the
+   * answer. Tauri ignores this: its calls are always answered.
+   */
+  untilAnswered?: boolean
 }
 
 /** The detail of a call made with {@link CallOptions.authToken} that the

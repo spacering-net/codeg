@@ -192,7 +192,8 @@ export function useMessageQueue(owner: PromptOwner): UseMessageQueueReturn {
 
   const dequeue = useCallback((): QueuedMessage | undefined => {
     const [head, ...rest] = current()
-    if (!head) return undefined
+    // On its way into the running turn: sent now, it would arrive twice.
+    if (!head || head.steering) return undefined
     // Out of the storage before it is sent: a crash in between loses it
     // rather than showing a message that went out as "Not sent".
     commit(rest)

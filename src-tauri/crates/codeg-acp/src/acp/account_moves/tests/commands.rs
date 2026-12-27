@@ -2,7 +2,8 @@
 //! (`commands::conversation_source`).
 
 use codeg_protocol::agent::{
-    CancelCause, ConversationSource, NextPick, RequestId, SwitchOption, SwitchWhen,
+    CancelCause, ConversationSettings, ConversationSource, NextPick, RequestId, SwitchOption,
+    SwitchWhen,
 };
 use serde_json::{json, Value};
 
@@ -19,9 +20,19 @@ use crate::driver::shell::testing::trust_card;
 use crate::models::model_provider::ProviderProtocol;
 use crate::sources::before::{before_message, Finds, SourceError};
 
+/// What it runs on, without the settings it ran with: `on` says nothing of
+/// those.
+fn bare(source: ConversationSource) -> ConversationSource {
+    ConversationSource {
+        settings: None,
+        ..source
+    }
+}
+
 async fn get(rig: &Rig, id: i32) -> ConversationSource {
     conversation_source_get_core(&rig.manager, &rig.db, id)
         .await
+        .map(bare)
         .expect("its source")
 }
 
@@ -33,7 +44,9 @@ async fn change(
     when: SwitchWhen,
 ) -> Result<ConversationSource, AppCommandError> {
     let (to, model) = (to.clone(), model.map(str::to_owned));
-    source_switch_core(&rig.manager, &rig.db, &EventEmitter::Noop, id, to, model, when, false).await
+    source_switch_core(&rig.manager, &rig.db, &EventEmitter::Noop, id, to, model, when, false)
+        .await
+        .map(bare)
 }
 
 async fn options(rig: &Rig, id: i32) -> Vec<SwitchOption> {
@@ -51,6 +64,7 @@ fn on(id: i32, instance: &AgentInstanceId, reason: Option<PickReason>) -> Conver
         reason,
         stays: false,
         gone: None,
+        settings: None,
     }
 }
 
@@ -319,6 +333,36 @@ async fn a_conversation_says_that_its_source_is_gone_and_that_it_stays() {
 
     let nobodys = stays(id + 1, true).await.unwrap_err();
     assert_eq!(json!(nobodys.code), json!("not_found"));
+}
+
+/// Known before its session is up, so the composer can show them.
+#[tokio::test]
+async fn a_conversation_says_what_it_last_ran_with() {
+    let rig = Rig::new().await;
+    let id = rig.saved(&rig.here(), SESSION).await;
+    let settings = || async {
+        conversation_source_get_core(&rig.manager, &rig.db, id)
+            .await
+            .expect("its source")
+            .settings
+    };
+    assert_eq!(settings().await, None, "never recorded");
+
+    let options = BTreeMap::from([(MODEL_OPTION.to_owned(), SMALL.to_owned())]);
+    let saved = crate::models::ConversationSelection {
+        mode_id: Some("plan".to_owned()),
+        composer_mode_id: Some("default".to_owned()),
+        config_values: options.clone(),
+    };
+    conversation_service::set_selector_state(&rig.db.conn, id, &saved)
+        .await
+        .unwrap();
+    let ran_with = ConversationSettings {
+        mode: Some("plan".to_owned()),
+        next_mode: Some("default".to_owned()),
+        options,
+    };
+    assert_eq!(settings().await, Some(ran_with));
 }
 
 #[tokio::test]

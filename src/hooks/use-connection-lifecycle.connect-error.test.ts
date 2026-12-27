@@ -54,7 +54,6 @@ vi.mock("@/hooks/use-connection", () => {
       connectError: conn.connectError,
       error: conn.error,
       selectorsReady: conn.selectorsReady,
-      hasCachedSelectors: false,
       connect,
       disconnect: noop,
       sendPrompt: noop,

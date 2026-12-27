@@ -1169,6 +1169,60 @@ describe("SessionSettingsPicker — the agents", () => {
     expect(onOpen).toHaveBeenCalledOnce()
   })
 
+  describe("while what it is set to isn't known", () => {
+    // What the agent offers is, from the last time it was used here.
+    const settings = buildSessionSettings({
+      configOptions: CLAUDE.slice(0, 3).map(
+        (option) =>
+          ({
+            ...option,
+            kind: { ...option.kind, current_value: "" },
+          }) as SessionConfigOptionInfo
+      ),
+      modes: [],
+      currentModeId: null,
+      modeTitle: MSGS.modeLabel,
+    })
+    const bars = () => trigger().querySelectorAll('[data-slot="skeleton"]')
+
+    it("claims no value, and can be changed already", async () => {
+      const user = userEvent.setup()
+      const onChange = vi.fn()
+      const { update } = renderWithAgents({
+        settings,
+        onChange,
+        loadingLabel: MSGS.loadingSettings,
+      })
+      expect(bars()).not.toHaveLength(0)
+      expect(trigger()).toHaveAccessibleName(
+        `${MSGS.agentSettings}: Claude Code`
+      )
+
+      const popover = await openPopover(user)
+      expect(within(popover).queryByRole("status")).toBeNull()
+      expect(popover.querySelector("[aria-current]")).toBeNull()
+      const effort = within(popover).getByRole("button", { name: "Effort" })
+      await user.click(within(popover).getByRole("button", { name: /^Opus/ }))
+      expect(onChange).toHaveBeenCalledWith(
+        { type: "config", configId: "model" },
+        "opus"
+      )
+
+      // The values come in under the open panel, which stays as it is.
+      update({ onChange })
+      expect(bars()).toHaveLength(0)
+      expect(summary()).toBe("Opus 5.5/High")
+      expect(popover).toBeInTheDocument()
+      expect(row(popover, "Effort")).toBe(effort)
+    })
+
+    it("reads the agent's name with nothing on its way", () => {
+      renderWithAgents({ settings })
+      expect(bars()).toHaveLength(0)
+      expect(summary()).toBe("Claude Code")
+    })
+  })
+
   it("only shows the agent of an existing conversation", async () => {
     const user = userEvent.setup()
     const { onSelect } = renderWithAgents({}, { locked: true })

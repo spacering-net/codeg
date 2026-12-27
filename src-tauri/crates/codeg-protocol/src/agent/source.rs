@@ -6,6 +6,8 @@
 //! the CLI's own settings make: Codeg passes it nothing, so it is whatever a
 //! terminal on this computer would use.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -761,6 +763,23 @@ pub struct ConversationSource {
     /// turns this one on again: `Removed`, `TurnedOff`, `NotInThisFolder`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gone: Option<OutReason>,
+    /// What it last ran with; absent when that was never recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<ConversationSettings>,
+}
+
+/// The settings a conversation last ran with and goes on with, so a client
+/// can show them before its session is up.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Picked for the next message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_mode: Option<String>,
+    /// By option id: a choice's value, `"true"` or `"false"` for a switch.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, String>,
 }
 
 /// A source picked for the next message.

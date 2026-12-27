@@ -1,21 +1,12 @@
 "use client"
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type PointerEvent,
-  type ReactNode,
-} from "react"
-import { Reorder, useDragControls } from "motion/react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { useFormatter, useLocale, useTranslations } from "next-intl"
-import { ChevronRight, Ellipsis, GripVertical, Loader2 } from "lucide-react"
+import { ChevronRight, Ellipsis, Loader2 } from "lucide-react"
 
 import { AgentIcon } from "@/components/agent-icon"
 import { installProgressText } from "@/components/agents/readiness-row"
+import { SortableItem, SortableList } from "@/components/shared/sortable-list"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -47,9 +38,6 @@ export interface AgentListProps {
   rows: readonly AgentRow[]
   /** The one whose settings are open. */
   selected: AgentType | null
-  /** Its settings stand beside the list: where that leaves it little room,
-   *  a row keeps its name and its state. */
-  squeezed?: boolean
   menuOf: (row: AgentRow) => AgentMenuItem[]
   /** The row was clicked. */
   onOpen: (agentType: AgentType) => void
@@ -59,27 +47,28 @@ export interface AgentListProps {
   onOrder: (order: AgentType[]) => void
 }
 
-// The columns line up with their headings, so none of them takes its width
-// from what is in it.
+// Columns once there is room for them, two lines before that. They line up
+// with their headings and from row to row, so none of them takes its width
+// from what is in it; only an unusually long button makes the last one wider.
 const COLUMNS =
-  "grid grid-cols-[1.125rem_1.625rem_minmax(0,1fr)_auto] items-center gap-x-3 px-3 @3xl:grid-cols-[1.125rem_1.625rem_minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,1.3fr)_5.5rem_11rem]"
+  "grid grid-cols-[1.125rem_1.75rem_minmax(0,1fr)_auto] items-center gap-x-3 px-3 @2xl:grid-cols-[1.125rem_1.75rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.1fr)_minmax(10.5rem,auto)]"
 
 const typeOf = (row: AgentRow): AgentType => row.agent.agent_type
 
 /**
  * The agents: how each stands and what its new conversations run on, with
  * the one thing to do about it. Those in use are dragged into their order;
- * the others are folded away under them. One list for a wide page, for the
- * strip beside the open settings and for a phone.
+ * the others are folded away under them. One list for any width, a phone's
+ * too.
  */
 export function AgentList({
   rows,
   selected,
-  squeezed = false,
   onOrder,
   ...actions
 }: AgentListProps) {
   const t = useTranslations("AcpAgentSettings.list")
+  const tActions = useTranslations("AcpAgentSettings.actions")
   const { used, unused } = useMemo(() => groupRows(rows), [rows])
 
   // The order a drag has reached, until it is dropped.
@@ -126,42 +115,49 @@ export function AgentList({
             aria-hidden
             className={cn(
               COLUMNS,
-              "hidden h-9 border-b text-xs text-muted-foreground @3xl:grid"
+              "hidden h-8 border-b text-xs text-muted-foreground @2xl:grid"
             )}
           >
             <span className="col-start-3">{t("columns.agent")}</span>
             <span>{t("columns.state")}</span>
             <span>{t("columns.connection")}</span>
-            <span>{t("columns.version")}</span>
           </div>
-          <Reorder.Group
-            as="ul"
-            axis="y"
-            values={order}
+          <SortableList
+            order={order}
             onReorder={setDragged}
             aria-label={t("used")}
             className="divide-y"
           >
             {shown.map((row) => (
-              <SortableRow
+              <SortableItem
                 key={typeOf(row)}
-                row={row}
-                alone={shown.length < 2}
+                id={typeOf(row)}
+                data-agent-type={typeOf(row)}
+                handle={
+                  shown.length < 2
+                    ? null
+                    : {
+                        title: tActions("dragSort"),
+                        label: tActions("dragSortAgent", {
+                          name: row.agent.name,
+                        }),
+                      }
+                }
                 onDrop={drop}
                 onMove={(step) => move(typeOf(row), step)}
+                className="data-held:bg-card data-held:shadow-md"
               >
                 {(handle) => (
                   <Row
                     row={row}
                     handle={handle}
                     selected={typeOf(row) === selected}
-                    squeezed={squeezed}
                     {...actions}
                   />
                 )}
-              </SortableRow>
+              </SortableItem>
             ))}
-          </Reorder.Group>
+          </SortableList>
         </div>
       ) : null}
       {unused.length > 0 ? (
@@ -187,7 +183,6 @@ export function AgentList({
                   <Row
                     row={row}
                     selected={typeOf(row) === selected}
-                    squeezed={squeezed}
                     {...actions}
                   />
                 </li>
@@ -200,69 +195,10 @@ export function AgentList({
   )
 }
 
-function SortableRow({
-  row,
-  alone,
-  onDrop,
-  onMove,
-  children,
-}: {
-  row: AgentRow
-  /** There is nothing to sort it among. */
-  alone: boolean
-  onDrop: () => void
-  onMove: (step: 1 | -1) => void
-  children: (handle: ReactNode) => ReactNode
-}) {
-  const t = useTranslations("AcpAgentSettings.actions")
-  const controls = useDragControls()
-  const start = useCallback(
-    (event: PointerEvent<HTMLButtonElement>) => {
-      event.preventDefault()
-      controls.start(event)
-    },
-    [controls]
-  )
-  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return
-    event.preventDefault()
-    onMove(event.key === "ArrowUp" ? -1 : 1)
-  }
-  return (
-    <Reorder.Item
-      as="li"
-      value={typeOf(row)}
-      data-agent-type={typeOf(row)}
-      dragListener={false}
-      dragControls={controls}
-      dragMomentum={false}
-      layout="position"
-      onDragEnd={onDrop}
-      className="relative bg-card"
-    >
-      {children(
-        alone ? null : (
-          <button
-            type="button"
-            title={t("dragSort")}
-            aria-label={t("dragSortAgent", { name: row.agent.name })}
-            onPointerDown={start}
-            onKeyDown={onKeyDown}
-            className="relative z-10 -mx-1 inline-flex h-7 w-6 cursor-grab touch-none items-center justify-center rounded text-muted-foreground/60 outline-none after:absolute after:-inset-2 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:cursor-grabbing"
-          >
-            <GripVertical className="size-4" aria-hidden />
-          </button>
-        )
-      )}
-    </Reorder.Item>
-  )
-}
-
 function Row({
   row,
   handle,
   selected,
-  squeezed,
   menuOf,
   onOpen,
   onAct,
@@ -271,12 +207,15 @@ function Row({
   row: AgentRow
   handle?: ReactNode
   selected: boolean
-  squeezed: boolean
 } & Pick<AgentListProps, "menuOf" | "onOpen" | "onAct" | "onEnable">) {
   const t = useTranslations("AcpAgentSettings.list")
   const { agent, action, running, version, newer, state } = row
   const { name, agent_type: agentType } = agent
   const items = menuOf(row)
+  // What there is to know of its version, under its name.
+  const versions = [version, newer && t("newer", { version: newer })].filter(
+    Boolean
+  )
   return (
     <AgentContextMenu items={items}>
       <div
@@ -287,14 +226,9 @@ function Row({
           selected && "bg-muted has-[[data-row-name]:hover]:bg-muted"
         )}
       >
-        <span className="row-span-3 row-start-1 flex items-center @3xl:row-span-1">
-          {handle}
-        </span>
-        <AgentIcon
-          agentType={agentType}
-          className="row-span-3 row-start-1 size-6 @3xl:row-span-1"
-        />
-        <div className="col-start-3 row-start-1 min-w-0">
+        <span className="flex items-center">{handle}</span>
+        <AgentIcon agentType={agentType} className="size-7" />
+        <div className="col-start-3 min-w-0 space-y-0.5">
           <div className="flex min-w-0 items-center gap-1.5">
             {/* The whole row is this button's (`after:inset-0`); what else
                 can be pressed stands above it. */}
@@ -313,32 +247,33 @@ function Row({
               </Badge>
             ) : null}
           </div>
+          {versions.length > 0 ? (
+            <p className="hidden truncate text-xs text-muted-foreground tabular-nums @2xl:block">
+              {versions.join(" · ")}
+            </p>
+          ) : null}
+          {/* Without columns the second line says how it stands. */}
+          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs text-muted-foreground @2xl:hidden">
+            <StateText
+              state={state}
+              busy={row.busy}
+              className="max-w-full shrink-0"
+            />
+            <ConnectionLine connection={row.connection} />
+          </div>
+        </div>
+        <div className="hidden min-w-0 space-y-0.5 @2xl:block">
+          <StateCell state={state} busy={row.busy} />
           {running > 0 ? (
-            <p className="hidden truncate text-xs text-muted-foreground @3xl:block">
+            <p className="truncate ps-5 text-xs text-muted-foreground">
               {t("running", { count: running })}
             </p>
           ) : null}
         </div>
-        <div className="col-start-3 row-start-2 min-w-0 @3xl:col-start-4 @3xl:row-start-1">
-          <StateCell state={state} busy={row.busy} />
-        </div>
-        <div className="col-start-3 row-start-3 min-w-0 @3xl:col-start-5 @3xl:row-start-1">
+        <div className="hidden min-w-0 @2xl:block">
           <ConnectionCell connection={row.connection} />
         </div>
-        <div className="hidden min-w-0 text-xs @3xl:col-start-6 @3xl:row-start-1 @3xl:block">
-          <p className="truncate tabular-nums">{version ?? "—"}</p>
-          {newer ? (
-            <p className="truncate text-muted-foreground">
-              {t("newer", { version: newer })}
-            </p>
-          ) : null}
-        </div>
-        <div
-          className={cn(
-            "relative z-10 col-start-4 row-span-3 row-start-1 flex items-center justify-end gap-2 @3xl:col-start-7 @3xl:row-span-1",
-            squeezed && "@max-md:hidden"
-          )}
-        >
+        <div className="relative z-10 flex items-center justify-end gap-2">
           {action ? (
             <Button
               type="button"
@@ -358,6 +293,13 @@ function Row({
               {t(`action.${action}`)}
             </Button>
           ) : null}
+          {state.type === "not_installed" ? null : (
+            <Switch
+              checked={row.enabled}
+              onCheckedChange={(enabled) => onEnable(row, enabled)}
+              aria-label={t("enable", { name })}
+            />
+          )}
           <AgentMenu items={items}>
             <Button
               type="button"
@@ -368,13 +310,6 @@ function Row({
               <Ellipsis aria-hidden />
             </Button>
           </AgentMenu>
-          {state.type === "not_installed" ? null : (
-            <Switch
-              checked={row.enabled}
-              onCheckedChange={(enabled) => onEnable(row, enabled)}
-              aria-label={t("enable", { name })}
-            />
-          )}
         </div>
       </div>
     </AgentContextMenu>
@@ -453,11 +388,7 @@ function StateCell({ state, busy }: { state: AgentRowState; busy: boolean }) {
   const progress = state.type === "installing" ? state.install.progress : null
   return (
     <div aria-live="polite">
-      <StateText
-        state={state}
-        busy={busy}
-        className="text-xs text-muted-foreground @3xl:text-sm @3xl:text-foreground"
-      />
+      <StateText state={state} busy={busy} className="text-sm" />
       {progress != null ? (
         // The words beside it say how far it is.
         <Progress value={progress} aria-hidden className="mt-1 h-1 max-w-40" />
@@ -466,43 +397,59 @@ function StateCell({ state, busy }: { state: AgentRowState; busy: boolean }) {
   )
 }
 
+/** What is left of a connection, or that it is paid by use; `null`: nothing
+ *  is known. */
+function useWhatIsLeft(): (connection: RowConnection) => string | null {
+  const t = useTranslations("AcpAgentSettings.list")
+  return ({ left, metered }) =>
+    left !== null ? t("left", { percent: left }) : metered ? t("metered") : null
+}
+
+/** A connection behind the state, on the line they share. */
+function ConnectionLine({ connection }: { connection: RowConnection | null }) {
+  const rest = useWhatIsLeft()
+  if (!connection) return null
+  const text = [connection.name, rest(connection)].filter(Boolean).join(" · ")
+  return (
+    <>
+      <span aria-hidden>·</span>
+      <span className="truncate tabular-nums" title={text}>
+        {text}
+      </span>
+    </>
+  )
+}
+
 /** Below this much left, the bar says so. */
 const LITTLE_LEFT = 20
 
 function ConnectionCell({ connection }: { connection: RowConnection | null }) {
   const t = useTranslations("AcpAgentSettings.list")
-  if (!connection) {
-    return <p className="hidden text-sm text-muted-foreground @3xl:block">—</p>
-  }
-  const { name, left, metered, others } = connection
-  const rest =
-    left !== null ? t("left", { percent: left }) : metered ? t("metered") : null
+  const rest = useWhatIsLeft()
+  if (!connection) return null
+  const { name, left, others } = connection
+  const text = rest(connection)
   return (
-    // One line where the row is narrow, two in its own column.
-    <div className="flex min-w-0 items-center gap-x-1.5 text-xs text-muted-foreground @3xl:block">
-      <div className="flex min-w-0 items-center gap-1.5 @3xl:text-sm @3xl:text-foreground">
+    <div className="space-y-0.5">
+      <div className="flex min-w-0 items-center gap-1.5 text-sm">
         <span className="truncate" title={name}>
           {name}
         </span>
         {others > 0 ? (
           <span
             title={t("others", { count: others })}
-            className="shrink-0 rounded border px-1 text-2xs text-muted-foreground"
+            className="shrink-0 rounded bg-muted px-1 text-2xs text-muted-foreground"
           >
             +{others}
           </span>
         ) : null}
       </div>
-      {rest ? (
-        <div className="flex shrink-0 items-center gap-2">
-          <span aria-hidden className="@3xl:hidden">
-            ·
-          </span>
-          <span className="tabular-nums">{rest}</span>
+      {text ? (
+        <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
           {left !== null ? (
             <span
               aria-hidden
-              className="hidden h-1 w-16 overflow-hidden rounded-full bg-muted-foreground/20 @3xl:block"
+              className="h-1 w-14 shrink-0 overflow-hidden rounded-full bg-muted-foreground/20"
             >
               <span
                 className={cn(
@@ -513,6 +460,7 @@ function ConnectionCell({ connection }: { connection: RowConnection | null }) {
               />
             </span>
           ) : null}
+          <span className="truncate">{text}</span>
         </div>
       ) : null}
     </div>

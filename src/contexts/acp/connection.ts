@@ -92,6 +92,12 @@ export const MAX_RECONNECT_SETTLE_WAITS = 3
  * expiring just returns the button to the user to try again.
  */
 export const CONNECT_SETTLE_WAIT_TIMEOUT_MS = 15_000
+/** How long a connect waits for the answer to one of its questions before it
+ *  asks again: the backend has both at hand. */
+export const CONNECT_QUESTION_TIMEOUT_MS = 15_000
+/** A connection lost sooner than this after it was opened was ended by
+ *  something, not left alone for too long. */
+export const BRIEF_CONNECTION_MS = 30_000
 
 type AlertedError = Error & { alerted: true }
 

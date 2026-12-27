@@ -10,7 +10,7 @@ import {
   parseTranscriptPage,
   parseTranscriptSnapshot,
 } from "@/lib/agent-contract"
-import { getTransport } from "@/lib/transport"
+import { type CallOptions, getTransport } from "@/lib/transport"
 import type { AgentType } from "@/lib/types"
 
 function snapshotOf(value: unknown): TranscriptSnapshot {
@@ -25,11 +25,13 @@ function snapshotOf(value: unknown): TranscriptSnapshot {
  * boundaries included. `older` pages back.
  */
 export async function getConversationTranscript(
-  conversationId: number
+  conversationId: number,
+  options?: CallOptions
 ): Promise<TranscriptSnapshot> {
   const value = await getTransport().call<unknown>(
     "conversation_history_transcript",
-    { conversationId }
+    { conversationId },
+    options
   )
   return snapshotOf(value)
 }

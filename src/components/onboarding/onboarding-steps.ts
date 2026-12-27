@@ -2,7 +2,7 @@ import type { OnboardingState } from "@/lib/agent-contract"
 
 export type OnboardingStep = OnboardingState["step"]
 
-/** The page's sections, top to bottom; each unlocks the next. */
+/** The page's steps, in their order; each unlocks the next. */
 export const ONBOARDING_STEPS: readonly OnboardingStep[] = [
   "welcome",
   "agents",
@@ -14,16 +14,11 @@ export function stepRank(step: OnboardingStep): number {
   return ONBOARDING_STEPS.indexOf(step)
 }
 
-/** A `?section=` value, or `null` when it names no section. */
+/** A `?section=` value, or `null` when it names no step. */
 export function parseOnboardingStep(
   value: string | null | undefined
 ): OnboardingStep | null {
   return ONBOARDING_STEPS.find((step) => step === value) ?? null
-}
-
-/** The DOM id of a section, for `?section=` links and scrolling. */
-export function onboardingSectionId(step: OnboardingStep): string {
-  return `onboarding-${step}`
 }
 
 /** How far the page is unlocked: everything once onboarding is done. */
@@ -33,6 +28,25 @@ export function reachedRank(
 ): number {
   if (state.done) return stepRank("done")
   return Math.max(stepRank(state.step), linked ? stepRank(linked) : 0)
+}
+
+/** The step the page opens at: the linked one, else where the user left, or
+ *  the first again once they had finished. */
+export function openingStep(
+  state: OnboardingState,
+  linked: OnboardingStep | null
+): OnboardingStep {
+  return linked ?? (state.done ? "welcome" : state.step)
+}
+
+/** Whether a finished onboarding was opened for one of its steps alone ("Set
+ *  up agents", a readiness link). Opened at the first, it is gone through as
+ *  a whole again. */
+export function isTaskVisit(
+  state: OnboardingState,
+  linked: OnboardingStep | null
+): boolean {
+  return state.done === true && linked !== null && linked !== "welcome"
 }
 
 /**
@@ -49,13 +63,4 @@ export function welcomeAddress(search: string): string {
 /** The query `next` carried, `""` for none: only ever a query, never a path. */
 export function resumeQuery(next: string | null): string {
   return next?.startsWith("?") ? next : ""
-}
-
-export function scrollToSection(step: OnboardingStep): void {
-  // After the commit that unlocked it, so its content is there to scroll to.
-  requestAnimationFrame(() => {
-    document
-      .getElementById(onboardingSectionId(step))
-      ?.scrollIntoView({ behavior: "smooth", block: "start" })
-  })
 }

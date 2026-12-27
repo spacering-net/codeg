@@ -20,6 +20,7 @@ use crate::acp::connection::{
 };
 use crate::acp::account_moves::AccountMoves;
 use crate::acp::agent_mentions::strip_route_separator_from_prompt;
+use crate::acp::connect_requests::ConnectRequests;
 use crate::acp::error::AcpError;
 use crate::acp::feedback::{
     bounded_feedback_batch, FeedbackItem, FeedbackStatus, PendingFeedback,
@@ -720,6 +721,8 @@ pub struct ConnectionManager {
     history: Arc<std::sync::OnceLock<(DatabaseConnection, PathBuf)>>,
     /// What moves a conversation to another source ([`Self::install_moves`]).
     moves: Arc<std::sync::OnceLock<Arc<AccountMoves>>>,
+    /// The connects clients ask for over a network, by the id they gave them.
+    pub(crate) connect_requests: Arc<ConnectRequests>,
 }
 
 /// A live connection, as an account move works on it.
@@ -1055,6 +1058,7 @@ impl ConnectionManager {
             selection: Arc::new(crate::acp::selection::SelectionPersister::default()),
             history: Arc::default(),
             moves: Arc::default(),
+            connect_requests: Arc::default(),
         }
     }
 
@@ -1077,6 +1081,7 @@ impl ConnectionManager {
             selection: self.selection.clone(),
             history: self.history.clone(),
             moves: self.moves.clone(),
+            connect_requests: self.connect_requests.clone(),
         }
     }
 
@@ -1165,6 +1170,7 @@ impl ConnectionManager {
             selection: Arc::new(crate::acp::selection::SelectionPersister::default()),
             history: Arc::default(),
             moves: Arc::default(),
+            connect_requests: Arc::default(),
         }
     }
 
@@ -1672,6 +1678,11 @@ impl ConnectionManager {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take();
             }
+        } else {
+            // Nobody waits for a new session to open: should it fail to, a
+            // client that had not followed it yet asks why.
+            self.connect_requests
+                .note_start(&connection_id, start_failure);
         }
         // session_started_rx (in the no-dedup branch) is dropped here. tx
         // staying inside SessionState gets dropped naturally when the
@@ -3769,16 +3780,36 @@ impl ConnectionManager {
         config_id: String,
         value_id: String,
     ) -> Result<(), AcpError> {
-        let reply = self.setter_reply(conn_id, Some(config_id.clone())).await;
-        self.cmd_sender(conn_id)
-            .await?
-            .send(ConnectionCommand::SetConfigOption {
-                config_id,
-                value_id,
-                reply,
-            })
+        self.set_config_option_once(None, conn_id, config_id, value_id)
             .await
-            .map_err(|_| AcpError::ProcessExited)
+    }
+
+    /// [`Self::set_config_option`], once for each `request_id` however often
+    /// it is asked for.
+    pub async fn set_config_option_once(
+        &self,
+        request_id: Option<String>,
+        conn_id: &str,
+        config_id: String,
+        value_id: String,
+    ) -> Result<(), AcpError> {
+        let reply = self.setter_reply(conn_id, Some(config_id.clone())).await;
+        let commands = self.cmd_sender(conn_id).await?;
+        let room = commands
+            .reserve()
+            .await
+            .map_err(|_| AcpError::ProcessExited)?;
+        // Only once there is room: nothing is waited for between this and the
+        // pick being sent, so no other ask for it can come in between.
+        if request_id.is_some_and(|id| !self.connect_requests.note_pick(id)) {
+            return Ok(());
+        }
+        room.send(ConnectionCommand::SetConfigOption {
+            config_id,
+            value_id,
+            reply,
+        });
+        Ok(())
     }
 
     /// The reply of a setter nobody waits for. An ACP connection needs none:

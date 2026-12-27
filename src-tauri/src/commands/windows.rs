@@ -2495,25 +2495,6 @@ pub async fn open_personal_agent_page(
     )
 }
 
-/// A new conversation with an agent, from the agents page. The workspace's
-/// `NewConversationBridge` takes it.
-#[cfg(feature = "tauri-runtime")]
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn open_new_conversation(
-    app: AppHandle,
-    window: tauri::WebviewWindow,
-    state: tauri::State<'_, SettingsWindowState>,
-    agent_type: String,
-) -> Result<(), AppCommandError> {
-    tell_owning_workspace(
-        &app,
-        &window,
-        &state,
-        "workspace://new-conversation",
-        serde_json::json!({ "agentType": agent_type }),
-    )
-}
-
 /// Bring the main workspace to the foreground and ask it to focus a specific
 /// conversation. Uses an event (not a URL reload) so the in-memory tab/session
 /// state survives — `PetFocusBridge` in the main window calls `openTab`.

@@ -20,6 +20,7 @@ import type {
   DbConversationSummary,
   FolderDetail,
   PromptDraft,
+  SessionConfigOptionInfo,
 } from "@/lib/types"
 
 vi.mock("next-intl", () => ({
@@ -46,13 +47,6 @@ vi.mock("@/components/message/message-list-view", () => ({
   },
 }))
 
-const cachedSelectors = vi.hoisted(
-  () =>
-    new Map<
-      string,
-      { modes: unknown; configOptions: unknown; availableCommands?: unknown }
-    >()
-)
 vi.mock("@/contexts/acp-connections-context", () => {
   // One identity for the card's whole life, like the real provider's actions:
   // the transcript-view binding effect depends on it.
@@ -60,11 +54,7 @@ vi.mock("@/contexts/acp-connections-context", () => {
     bindTranscriptView: () => () => {},
     dismissSessionFailures: vi.fn(),
   }
-  return {
-    useAcpActions: () => actions,
-    getCachedSelectors: (agentType: string) =>
-      cachedSelectors.get(agentType) ?? null,
-  }
+  return { useAcpActions: () => actions }
 })
 
 const lifecycle = vi.hoisted(() => ({
@@ -72,15 +62,14 @@ const lifecycle = vi.hoisted(() => ({
   /** What the card last asked of its connection. */
   options: null as { isActive: boolean } | null,
   handleSend: vi.fn(),
-  handleSetConfigOption: vi.fn(),
+  handleSetConfigOption: vi.fn(async () => true),
 }))
 vi.mock("@/hooks/use-connection-lifecycle", () => ({
   useConnectionLifecycle: (options: { isActive: boolean }) => {
     lifecycle.options = options
     return {
       conn: lifecycle.conn,
-      modeLoading: false,
-      configOptionsLoading: false,
+      selectorsPending: false,
       selectorsLoading: false,
       autoConnectError: null,
       handleFocus: vi.fn(),
@@ -175,6 +164,9 @@ vi.mock("@/lib/notify", () => ({ notify: vi.fn() }))
 
 const prefs = vi.hoisted(() => ({
   getSavedModeId: vi.fn((): string | null => null),
+  getSavedPrefsForConnect: vi.fn(() => ({})),
+  hasConnectSelection: vi.fn(() => false),
+  saveConfigPreference: vi.fn(),
   saveModePreference: vi.fn(),
 }))
 vi.mock("@/lib/selector-prefs-storage", () => prefs)
@@ -185,6 +177,10 @@ import {
 } from "@/components/agents/source-picker/test-fixtures"
 import { CanvasConversationSurface } from "@/components/canvas/canvas-conversation-surface"
 import type { ConversationStop } from "@/lib/agent-contract"
+import {
+  rememberAgentOptions,
+  resetKnownAgentOptionsForTest,
+} from "@/lib/known-agent-options"
 import { notify } from "@/lib/notify"
 import {
   resetAppWorkspaceStore,
@@ -200,6 +196,7 @@ import {
   resetDraftSourcesForTest,
   setDraftSource,
 } from "@/stores/draft-sources-store"
+import { resetHeldPicksForTest } from "@/stores/held-picks-store"
 import { refreshSources } from "@/stores/sources-store"
 import {
   resetUnsentPrompts,
@@ -218,30 +215,42 @@ const CLAUDE_MODES = {
   ],
 }
 const CLAUDE_CONFIG = [
-  {
-    id: "model",
-    name: "Model",
-    type: "select",
-    current_value: "sonnet",
-    options: [{ value: "sonnet", name: "Sonnet" }],
-  },
+  modelOption("sonnet", [{ value: "sonnet", name: "Sonnet" }]),
 ]
 const CODEX_MODES = {
   current_mode_id: "auto",
   available_modes: [{ id: "auto", name: "Auto" }],
 }
-const CODEX_CONFIG = [
-  {
+const CODEX_MODELS = [
+  { value: "gpt-5.5", name: "GPT-5.5" },
+  { value: "gpt-5.4", name: "GPT-5.4" },
+]
+const CODEX_CONFIG = [modelOption("gpt-5.5", CODEX_MODELS)]
+
+function modelOption(
+  current: string,
+  options: { value: string; name: string }[]
+): SessionConfigOptionInfo {
+  return {
     id: "model",
     name: "Model",
-    type: "select",
-    current_value: "gpt-5.5",
-    options: [
-      { value: "gpt-5.5", name: "GPT-5.5" },
-      { value: "gpt-5.4", name: "GPT-5.4" },
-    ],
-  },
-]
+    category: "model",
+    kind: { type: "select", current_value: current, options, groups: [] },
+  }
+}
+
+/** As a device that has used Codex remembers it. */
+function rememberCodex() {
+  rememberAgentOptions(
+    "codex",
+    "codex",
+    { modes: CODEX_MODES.available_modes, options: CODEX_CONFIG },
+    {
+      folder: "/tmp/proj",
+      values: { mode: "auto", options: { model: "gpt-5.5" } },
+    }
+  )
+}
 
 function agent(
   agentType: string,
@@ -261,6 +270,7 @@ function connection(agentType: string, status: string) {
     connectionId: `${agentType}-conn`,
     agentType,
     status,
+    selectorsReady: status !== "connecting",
     sessionId: `${agentType}-session`,
     modes: agentType === "claude_code" ? CLAUDE_MODES : null,
     configOptions: agentType === "claude_code" ? CLAUDE_CONFIG : null,
@@ -279,8 +289,8 @@ function agentPicker() {
   return shell.props?.agentPicker as ComposerAgentPicker | undefined
 }
 
-function renderDraftCard(onAgentTypeChange = vi.fn()) {
-  return render(
+function draftCard(onAgentTypeChange = vi.fn()) {
+  return (
     <CanvasConversationSurface
       contextKey="canvas-draft-1"
       conversationId={null}
@@ -290,6 +300,10 @@ function renderDraftCard(onAgentTypeChange = vi.fn()) {
       isActive
     />
   )
+}
+
+function renderDraftCard(onAgentTypeChange = vi.fn()) {
+  return render(draftCard(onAgentTypeChange))
 }
 
 const draft: PromptDraft = {
@@ -304,18 +318,22 @@ beforeEach(() => {
   stops.stop = null
   resetConversationStopsForTest()
   resetDraftSourcesForTest()
+  resetHeldPicksForTest()
+  localStorage.clear()
+  resetKnownAgentOptionsForTest()
   resetUnsentPrompts()
 })
 
 describe("a draft card whose connection still belongs to the previous agent", () => {
   beforeEach(() => {
     shell.props = null
-    cachedSelectors.clear()
     registry.agents = [agent("claude_code", "1.0.0"), agent("codex", "2.0.0")]
     lifecycle.handleSend.mockReset()
     api.createConversation.mockReset()
     api.createChatConversation.mockReset()
     prefs.saveModePreference.mockReset()
+    prefs.saveConfigPreference.mockReset()
+    lifecycle.handleSetConfigOption.mockClear()
   })
   afterEach(() => cleanup())
 
@@ -371,30 +389,64 @@ describe("a draft card whose connection still belongs to the previous agent", ()
 
   it("presents the switch as still connecting, with the picked agent's chips", () => {
     // Codex is installed, so its connect is on its way and will replace this.
-    cachedSelectors.set("codex", {
-      modes: CODEX_MODES,
-      configOptions: CODEX_CONFIG,
-    })
+    rememberCodex()
     lifecycle.conn = connection("claude_code", "connected")
     renderDraftCard()
 
     expect(shell.props?.status).toBe("connecting")
     expect(shell.props?.modes).toEqual(CODEX_MODES.available_modes)
-    // Codex's own list, not Claude's. An edit to it is kept off Claude's
-    // connection by the lifecycle hook (use-connection-lifecycle.agent-switch).
-    expect(shell.props?.configOptions).toEqual(CODEX_CONFIG)
-    // A draft's pick goes through and becomes the new-conversation default.
-    const onConfig = shell.props?.onConfigOptionChange as
-      | ((configId: string, valueId: string) => void)
-      | undefined
-    onConfig?.("model", "gpt-5")
-    expect(lifecycle.handleSetConfigOption).toHaveBeenCalledWith(
-      "model",
-      "gpt-5",
-      { saveAsDefault: true }
-    )
     expect(shell.props?.selectedModeId).toBe("auto")
     expect(shell.props?.availableCommands).toEqual([])
+    // Codex's own list, not Claude's, and nothing to wait for.
+    expect(shell.props?.configOptions).toEqual(CODEX_CONFIG)
+    expect(shell.props?.configOptionsLoading).toBe(false)
+
+    // A pick shows at once and becomes the new-conversation default; Claude's
+    // connection never hears of it.
+    const onConfig = shell.props?.onConfigOptionChange as (
+      configId: string,
+      valueId: string
+    ) => void
+    act(() => onConfig("model", "gpt-5.4"))
+    expect(shell.props?.configOptions).toEqual([
+      modelOption("gpt-5.4", CODEX_MODELS),
+    ])
+    expect(prefs.saveConfigPreference).toHaveBeenCalledWith(
+      "codex",
+      "model",
+      "gpt-5.4"
+    )
+    expect(lifecycle.handleSetConfigOption).not.toHaveBeenCalled()
+  })
+
+  it("sets what was picked meanwhile before it takes a message", async () => {
+    rememberCodex()
+    lifecycle.conn = connection("codex", "connecting")
+    const card = render(draftCard())
+    await act(async () => {})
+    const onConfig = shell.props?.onConfigOptionChange as (
+      configId: string,
+      valueId: string
+    ) => void
+    act(() => onConfig("model", "gpt-5.4"))
+
+    lifecycle.conn = {
+      ...connection("codex", "connected"),
+      configOptions: CODEX_CONFIG,
+    }
+    let taken: (value: boolean) => void = () => {}
+    lifecycle.handleSetConfigOption.mockImplementationOnce(
+      () => new Promise((resolve) => (taken = resolve))
+    )
+    act(() => card.rerender(draftCard()))
+    expect(lifecycle.handleSetConfigOption).toHaveBeenCalledExactlyOnceWith(
+      "model",
+      "gpt-5.4"
+    )
+    expect(shell.props?.selectorsLoading).toBe(true)
+
+    await act(async () => taken(true))
+    expect(shell.props?.selectorsLoading).toBe(false)
   })
 
   it("reads as disconnected when the picked agent is not installed", () => {
@@ -454,7 +506,6 @@ describe("a draft card whose connection still belongs to the previous agent", ()
 describe("a draft card on a picked source", () => {
   beforeEach(() => {
     shell.props = null
-    cachedSelectors.clear()
     registry.agents = [agent("codex", "2.0.0")]
     lifecycle.handleSend.mockReset()
     api.createConversation.mockReset().mockResolvedValue(42)

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest"
 
 import {
   ONBOARDING_STEPS,
+  isTaskVisit,
+  openingStep,
   parseOnboardingStep,
   reachedRank,
   resumeQuery,
@@ -10,7 +12,7 @@ import {
 } from "./onboarding-steps"
 
 describe("onboarding steps", () => {
-  it("orders the sections top to bottom", () => {
+  it("has its steps in order", () => {
     expect(ONBOARDING_STEPS).toEqual(["welcome", "agents", "history", "done"])
     expect(ONBOARDING_STEPS.map((step) => stepRank(step))).toEqual([0, 1, 2, 3])
   })
@@ -26,6 +28,20 @@ describe("onboarding steps", () => {
     expect(reachedRank({ step: "welcome" }, "history")).toBe(2)
     expect(reachedRank({ step: "history" }, "agents")).toBe(2)
     expect(reachedRank({ done: true, step: "agents" }, null)).toBe(3)
+  })
+
+  it("opens at the link, else where the user left, else at the start", () => {
+    expect(openingStep({ step: "history" }, null)).toBe("history")
+    expect(openingStep({ step: "history" }, "agents")).toBe("agents")
+    expect(openingStep({ done: true, step: "done" }, null)).toBe("welcome")
+    expect(openingStep({ done: true, step: "done" }, "agents")).toBe("agents")
+  })
+
+  it("is a task only when a finished one is opened past its start", () => {
+    expect(isTaskVisit({ done: true, step: "done" }, "agents")).toBe(true)
+    expect(isTaskVisit({ done: true, step: "done" }, "welcome")).toBe(false)
+    expect(isTaskVisit({ done: true, step: "done" }, null)).toBe(false)
+    expect(isTaskVisit({ step: "agents" }, "agents")).toBe(false)
   })
 
   it("carries the workspace's entry query to /welcome and back", () => {

@@ -821,6 +821,7 @@
       "instructions": "Instruções",
       "tools": "MCP e ferramentas",
       "trust": "Confiança",
+      "installation": "Instalação",
       "advanced": "Avançado",
       "sources": "Conexões"
     },
@@ -1583,8 +1584,7 @@
       "columns": {
         "agent": "Agente",
         "state": "Status",
-        "connection": "Conexão",
-        "version": "Versão"
+        "connection": "Conexão"
       },
       "used": "Agentes em uso",
       "unused": "Sem uso ({count})",
@@ -1624,16 +1624,14 @@
         "ready": "Pronto",
         "checking": "Verificando…"
       },
-      "status": "Status e versão de {name}",
       "settingsOf": "Configurações de {name}",
+      "program": "Programa",
       "installLog": "Registro da instalação",
       "hint": "Arraste para reordenar; as novas conversas seguem a mesma ordem.",
       "recheckAll": "Detectar tudo de novo"
     },
     "menu": {
-      "newConversation": "Nova conversa com ele",
       "settings": "Abrir configurações",
-      "sources": "Gerenciar conexões",
       "recheck": "Detectar de novo",
       "update": "Atualizar para {version}",
       "checkUpdate": "Verificar atualizações",
@@ -15035,6 +15033,18 @@
     "saveFailed": "Não foi possível salvar seu progresso: {message}",
     "footerHint": "Você pode mudar tudo isso depois em Configurações.",
     "startWithoutAgent": "Começar sem um agente",
+    "skipSetup": "Pular a configuração",
+    "back": "Voltar",
+    "continue": "Continuar",
+    "finish": "Concluir",
+    "steps": {
+      "label": "Etapas da configuração",
+      "passed": "{step} (concluído)",
+      "welcome": "Boas-vindas",
+      "agents": "Agentes",
+      "history": "Histórico",
+      "done": "Projeto"
+    },
     "welcome": {
       "title": "Boas-vindas ao Codeg",
       "tagline": "Um só espaço de trabalho para todos os seus agentes de programação.",
@@ -15046,33 +15056,27 @@
       "headingNoneReady": "Configure seus agentes",
       "headingReady": "{count, plural, one {# agente pronto} other {# agentes prontos}}",
       "description": "Cada agente mostra o que ainda falta para você poder usá-lo.",
-      "locked": "Conclua a etapa anterior para continuar.",
+      "descriptionNoneReady": "Cada agente mostra o que ainda falta. Você poderá continuar quando um deles estiver pronto.",
       "setUpAll": "Configurar todos",
       "stop": "Parar",
       "settingUp": "Configurando seus agentes…",
       "redetect": "Detectar de novo",
       "loading": "Procurando agentes…",
       "loadFailed": "Não foi possível verificar seus agentes: {message}",
-      "featuredLabel": "Agentes em destaque",
-      "detectedLabel": "Outros agentes encontrados",
       "moreLabel": "Mais agentes",
       "moreAgents": "Mais agentes ({count})",
-      "addAgent": "Adicionar um agente…",
-      "continueHint": "Você poderá continuar quando houver um agente pronto.",
-      "continue": "Continuar"
+      "addAgent": "Adicionar um agente…"
     },
     "history": {
       "heading": "Importe seu histórico (opcional)",
-      "description": "O Codeg pode ler o histórico de {sources} e importar as pastas e conversas em que você trabalhou.",
-      "descriptionNoSources": "O Codeg pode ler o histórico dos seus agentes e importar as pastas e conversas em que você trabalhou.",
-      "locked": "Conclua a etapa anterior para continuar.",
+      "description": "O Codeg pode ler o histórico dos seus agentes e importar as pastas e conversas em que você trabalhou.",
+      "hint": "Primeiro você vê o que foi encontrado e depois escolhe o que importar.",
       "lockedNoAgent": "Disponível quando houver um agente pronto.",
       "findProjects": "Encontrar meus projetos",
       "skip": "Pular"
     },
     "done": {
       "heading": "Tudo pronto",
-      "locked": "Conclua a etapa anterior para continuar.",
       "defaultAgent": "As novas conversas começam com {agent}.",
       "changeDefault": "Alterar em Configurações",
       "noAgent": "Ainda não há nenhum agente pronto. Você pode configurar um quando quiser em Configurações → Agentes.",
@@ -15749,6 +15753,7 @@
       }
     },
     "rules": {
+      "title": "Como é escolhida",
       "newSession": "Novas conversas usam",
       "noQuota": "“A com mais cota” e “A que redefine primeiro” precisam de uma cota legível, e nenhuma tem.",
       "new_session": {

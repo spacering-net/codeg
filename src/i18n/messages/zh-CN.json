@@ -821,6 +821,7 @@
       "instructions": "指令",
       "tools": "MCP 与工具",
       "trust": "信任",
+      "installation": "安装",
       "advanced": "高级",
       "sources": "接入方式"
     },
@@ -1583,8 +1584,7 @@
       "columns": {
         "agent": "智能体",
         "state": "状态",
-        "connection": "接入方式",
-        "version": "版本"
+        "connection": "接入方式"
       },
       "used": "在用的智能体",
       "unused": "没在用的（{count}）",
@@ -1624,16 +1624,14 @@
         "ready": "可以使用",
         "checking": "正在检查…"
       },
-      "status": "{name} 的状态和版本",
       "settingsOf": "{name} 的设置",
+      "program": "程序",
       "installLog": "安装日志",
       "hint": "拖动排序，新会话里也按这个顺序。",
       "recheckAll": "全部重新检测"
     },
     "menu": {
-      "newConversation": "用它开新会话",
       "settings": "打开设置",
-      "sources": "管理接入方式",
       "recheck": "重新检测",
       "update": "更新到 {version}",
       "checkUpdate": "检查更新",
@@ -15035,6 +15033,18 @@
     "saveFailed": "无法保存进度：{message}",
     "footerHint": "这些以后都可以在“设置”中修改。",
     "startWithoutAgent": "不设置智能体，直接开始",
+    "skipSetup": "跳过设置",
+    "back": "上一步",
+    "continue": "继续",
+    "finish": "完成",
+    "steps": {
+      "label": "设置步骤",
+      "passed": "{step}（已完成）",
+      "welcome": "欢迎",
+      "agents": "智能体",
+      "history": "历史记录",
+      "done": "项目"
+    },
     "welcome": {
       "title": "欢迎使用 Codeg",
       "tagline": "一个工作区，汇聚你所有的编码智能体。",
@@ -15046,33 +15056,27 @@
       "headingNoneReady": "设置你的智能体",
       "headingReady": "{count, plural, other {# 个智能体已就绪}}",
       "description": "每个智能体都会显示使用前还需要做什么。",
-      "locked": "完成上一步后继续。",
+      "descriptionNoneReady": "每个智能体都会显示使用前还需要做什么，有一个就绪后即可继续。",
       "setUpAll": "全部设置",
       "stop": "停止",
       "settingUp": "正在设置智能体…",
       "redetect": "重新检测",
       "loading": "正在查找智能体…",
       "loadFailed": "无法检查智能体：{message}",
-      "featuredLabel": "推荐的智能体",
-      "detectedLabel": "找到的其他智能体",
       "moreLabel": "更多智能体",
       "moreAgents": "更多智能体（{count}）",
-      "addAgent": "添加智能体…",
-      "continueHint": "有智能体就绪后即可继续。",
-      "continue": "继续"
+      "addAgent": "添加智能体…"
     },
     "history": {
       "heading": "导入历史记录（可选）",
-      "description": "Codeg 可以读取 {sources} 的历史记录，导入你工作过的文件夹和会话。",
-      "descriptionNoSources": "Codeg 可以读取智能体的历史记录，导入你工作过的文件夹和会话。",
-      "locked": "完成上一步后继续。",
+      "description": "Codeg 可以读取智能体的历史记录，导入你工作过的文件夹和会话。",
+      "hint": "会先列出找到的内容，再由你选择要导入哪些。",
       "lockedNoAgent": "有智能体就绪后可用。",
       "findProjects": "查找我的项目",
       "skip": "跳过"
     },
     "done": {
       "heading": "一切就绪",
-      "locked": "完成上一步后继续。",
       "defaultAgent": "新会话默认使用 {agent}。",
       "changeDefault": "在设置中修改",
       "noAgent": "还没有就绪的智能体。随时可以在“设置 → 智能体”中设置。",
@@ -15749,6 +15753,7 @@
       }
     },
     "rules": {
+      "title": "选用规则",
       "newSession": "新会话用哪个",
       "noQuota": "这里的接入方式都读不到剩余额度，所以不能按剩余多少或重置早晚来选。",
       "new_session": {

@@ -1,5 +1,9 @@
 export { installProgressText, type Installing } from "./install-progress"
-export { ReadinessRow, type ReadinessRowProps } from "./readiness-row"
+export {
+  ReadinessRow,
+  type ReadinessRowProps,
+  type RowAction,
+} from "./readiness-row"
 export {
   FEATURED_AGENT_KINDS,
   agentReadiness,

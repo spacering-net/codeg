@@ -821,6 +821,7 @@
       "instructions": "지침",
       "tools": "MCP 및 도구",
       "trust": "신뢰",
+      "installation": "설치",
       "advanced": "고급",
       "sources": "연결"
     },
@@ -1583,8 +1584,7 @@
       "columns": {
         "agent": "에이전트",
         "state": "상태",
-        "connection": "연결",
-        "version": "버전"
+        "connection": "연결"
       },
       "used": "사용 중인 에이전트",
       "unused": "사용하지 않음({count})",
@@ -1624,16 +1624,14 @@
         "ready": "사용 가능",
         "checking": "확인하는 중…"
       },
-      "status": "{name} 상태 및 버전",
       "settingsOf": "{name} 설정",
+      "program": "프로그램",
       "installLog": "설치 로그",
       "hint": "드래그하여 순서를 바꾸세요. 새 대화에서도 이 순서를 따릅니다.",
       "recheckAll": "모두 다시 감지"
     },
     "menu": {
-      "newConversation": "이 에이전트로 새 대화",
       "settings": "설정 열기",
-      "sources": "연결 관리",
       "recheck": "다시 감지",
       "update": "{version}(으)로 업데이트",
       "checkUpdate": "업데이트 확인",
@@ -15035,6 +15033,18 @@
     "saveFailed": "진행 상황을 저장하지 못했습니다: {message}",
     "footerHint": "모두 나중에 설정에서 바꿀 수 있습니다.",
     "startWithoutAgent": "에이전트 없이 시작",
+    "skipSetup": "설정 건너뛰기",
+    "back": "뒤로",
+    "continue": "계속",
+    "finish": "완료",
+    "steps": {
+      "label": "설정 단계",
+      "passed": "{step}(완료)",
+      "welcome": "환영",
+      "agents": "에이전트",
+      "history": "기록",
+      "done": "프로젝트"
+    },
     "welcome": {
       "title": "Codeg에 오신 것을 환영합니다",
       "tagline": "모든 코딩 에이전트를 하나의 작업 공간에서.",
@@ -15046,33 +15056,27 @@
       "headingNoneReady": "에이전트 설정",
       "headingReady": "{count, plural, other {에이전트 #개 준비됨}}",
       "description": "에이전트마다 사용하기 전에 필요한 작업이 표시됩니다.",
-      "locked": "계속하려면 위 단계를 완료하세요.",
+      "descriptionNoneReady": "에이전트마다 사용하기 전에 필요한 작업이 표시됩니다. 하나라도 준비되면 계속할 수 있습니다.",
       "setUpAll": "모두 설정",
       "stop": "중지",
       "settingUp": "에이전트를 설정하는 중…",
       "redetect": "다시 감지",
       "loading": "에이전트를 찾는 중…",
       "loadFailed": "에이전트를 확인하지 못했습니다: {message}",
-      "featuredLabel": "추천 에이전트",
-      "detectedLabel": "발견된 다른 에이전트",
       "moreLabel": "더 많은 에이전트",
       "moreAgents": "더 많은 에이전트({count})",
-      "addAgent": "에이전트 추가…",
-      "continueHint": "에이전트가 준비되면 계속할 수 있습니다.",
-      "continue": "계속"
+      "addAgent": "에이전트 추가…"
     },
     "history": {
       "heading": "기록 가져오기(선택)",
-      "description": "Codeg가 {sources}의 기록을 읽어 그동안 작업한 폴더와 대화를 가져올 수 있습니다.",
-      "descriptionNoSources": "Codeg가 에이전트의 기록을 읽어 그동안 작업한 폴더와 대화를 가져올 수 있습니다.",
-      "locked": "계속하려면 위 단계를 완료하세요.",
+      "description": "Codeg가 에이전트의 기록을 읽어 그동안 작업한 폴더와 대화를 가져올 수 있습니다.",
+      "hint": "찾은 항목을 먼저 보여 주고, 그중 가져올 항목을 선택할 수 있습니다.",
       "lockedNoAgent": "에이전트가 준비되면 사용할 수 있습니다.",
       "findProjects": "내 프로젝트 찾기",
       "skip": "건너뛰기"
     },
     "done": {
       "heading": "준비가 끝났습니다",
-      "locked": "계속하려면 위 단계를 완료하세요.",
       "defaultAgent": "새 대화는 {agent}(으)로 시작합니다.",
       "changeDefault": "설정에서 변경",
       "noAgent": "아직 준비된 에이전트가 없습니다. 언제든지 설정 → 에이전트에서 설정할 수 있습니다.",
@@ -15749,6 +15753,7 @@
       }
     },
     "rules": {
+      "title": "선택 규칙",
       "newSession": "새 대화에 사용할 연결",
       "noQuota": "남은 한도를 읽을 수 있는 연결이 없어 남은 양이나 초기화 시각으로는 고를 수 없습니다.",
       "new_session": {

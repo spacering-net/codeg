@@ -54,8 +54,6 @@ export function ClaudeDefaults() {
             void save(writeEnv(agent.agent_type, thinkingSummariesChange(on)))
           }
         />
-      </SettingCard>
-      <SettingCard>
         <SwitchSetting
           title={t("claude.promptCacheMain")}
           description={t("claude.promptCacheHint")}
@@ -69,8 +67,6 @@ export function ClaudeDefaults() {
           disabled={locked}
           onChange={(on) => setCache(SUBAGENT_PROMPT_CACHE_KEY, on)}
         />
-      </SettingCard>
-      <SettingCard>
         <SwitchSetting
           title={t("claude.sendAttributionHeader")}
           checked={settings.attributionHeader}

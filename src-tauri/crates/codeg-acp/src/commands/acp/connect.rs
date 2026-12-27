@@ -535,6 +535,8 @@ pub async fn spawn_with_conversation_selection(
 /// if it gave one).
 pub struct SpawnedConversationConnection {
     pub connection_id: String,
+    /// It was open already.
+    pub reused: bool,
     pub bound: Result<(), AcpError>,
 }
 
@@ -548,6 +550,7 @@ pub struct SpawnedConversationConnection {
 /// process holds is `session_busy`, with Reload). Refusing the id instead
 /// showed every such ending as a bare "connection not found".
 #[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
 pub async fn spawn_and_bind_conversation_selection(
     manager: &ConnectionManager,
     db: &sea_orm::DatabaseConnection,
@@ -601,6 +604,7 @@ pub async fn spawn_and_bind_conversation_selection(
         )
         .await?;
     let connection_id = spawned.connection_id;
+    let reused = spawned.reused;
     // Before returning, so a setter right after connect finds the binding.
     let bound = match (spawned.failure, selection.row_id) {
         (Some(failure), _) => Err(AcpError::SessionNotOpened {
@@ -616,6 +620,7 @@ pub async fn spawn_and_bind_conversation_selection(
     };
     Ok(SpawnedConversationConnection {
         connection_id,
+        reused,
         bound,
     })
 }

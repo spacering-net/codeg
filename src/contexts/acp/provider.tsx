@@ -84,6 +84,7 @@ import {
   routeAcpError,
 } from "@/lib/acp-error-presentation"
 import { toErrorMessage } from "@/lib/app-error"
+import { randomUUID } from "@/lib/utils"
 import { dismissNotification, notify, type NotifyAction } from "@/lib/notify"
 import { parseSourceError } from "@/lib/source-error"
 import { admittedOrThrow, promptSendArgs } from "@/lib/extensions/acp-compat"
@@ -141,12 +142,13 @@ import {
   sourceToReopen,
   MAX_RECONNECT_SETTLE_WAITS,
   CONNECT_SETTLE_WAIT_TIMEOUT_MS,
+  CONNECT_QUESTION_TIMEOUT_MS,
+  BRIEF_CONNECTION_MS,
   createAlertedError,
   isAlertedError,
   connectErrorNotificationKey,
   type ConnectRequest,
 } from "@/contexts/acp/connection"
-import { selectorsCache } from "@/contexts/acp/session-selectors"
 import { EMPTY_BACKGROUND_TASKS } from "@/contexts/acp/background"
 import {
   SESSION_UUID,
@@ -240,7 +242,14 @@ function answeringKeyOf(
 function createAgentIntake(): AgentEventIntake {
   return new AgentEventIntake({
     conversationsOf: () => [],
-    fetchSnapshot: (connectionId) => getTranscriptSnapshot(connectionId),
+    // Nothing else would load it again while the conversation is quiet, so a
+    // lost answer is asked for until it comes. A connection that ended
+    // meanwhile is an answer too.
+    fetchSnapshot: (connectionId) =>
+      getTranscriptSnapshot(connectionId, {
+        untilAnswered: true,
+        timeoutMs: CONNECT_QUESTION_TIMEOUT_MS,
+      }),
     setTranscript: (conversationId, transcript) =>
       useConversationRuntimeStore
         .getState()
@@ -412,8 +421,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     return all
   }, [])
 
-  // Guard against concurrent connect() calls
-  const connectingKeysRef = useRef(new Set<string>())
+  // Guard against concurrent connect() calls: the one in flight per key. Its
+  // `stop` ends it once nobody wants what it asks for (its surface closed or
+  // reconnects, or a different request waits behind it): over a dead network
+  // its answer may be a long time coming.
+  const connectingKeysRef = useRef(
+    new Map<string, { request: ConnectRequest; stop: AbortController }>()
+  )
   const pendingConnectRequestsRef = useRef(new Map<string, ConnectRequest>())
   // Last params `connect()` was called with, per contextKey — kept AFTER the
   // connection is gone (teardown removes the store entry entirely, so a
@@ -432,8 +446,17 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // folder, another agent) — `lastConnectParamsRef` alone holds only the
   // latest.
   const connectAttemptsRef = useRef(new Map<string, number>())
-  // Keys whose disconnect was requested while connect was still in flight
-  const abandonedKeysRef = useRef(new Set<string>())
+  // The connect that made each key's connection, until its first snapshot is
+  // here. A connection that is gone before that is asked for under the same id
+  // once more: the backend then says why its agent didn't start.
+  const unseenConnectsRef = useRef(
+    new Map<string, { request: ConnectRequest; requestId: string }>()
+  )
+  // When each key's connection was opened, and how many in a row were lost
+  // soon after (see `connectionLost`).
+  const openedRef = useRef(new Map<string, { at: number; brief: number }>())
+  // Connections being ended for a surface that let go of them, by key.
+  const endingRef = useRef(new Map<string, Promise<unknown>>())
   // Resolvers waiting for an in-flight connect() on a key to settle. Only a
   // user-driven `reconnect` uses this: connect() parks a same-parameter request
   // in `pendingConnectRequestsRef` and its `finally` then DROPS it as a
@@ -2104,15 +2127,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             contextKey,
             modes: e.modes,
           })
-          const modeConn = storeRef.current.connections.get(contextKey)
-          if (modeConn) {
-            const entry = selectorsCache.get(modeConn.agentType) ?? {
-              modes: null,
-              configOptions: null,
-            }
-            entry.modes = e.modes
-            selectorsCache.set(modeConn.agentType, entry)
-          }
           break
         }
         case "session_config_options": {
@@ -2126,12 +2140,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           })
           const cfgConn = storeRef.current.connections.get(contextKey)
           if (cfgConn) {
-            const entry = selectorsCache.get(cfgConn.agentType) ?? {
-              modes: null,
-              configOptions: null,
-            }
-            entry.configOptions = e.config_options
-            selectorsCache.set(cfgConn.agentType, entry)
             // This is the only place a model's DISPLAY name and its id are seen
             // together. Transcripts record the id alone, so without capturing
             // the pair here an agent with opaque ids (qoder's `qfmodel`) can
@@ -2173,16 +2181,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             type: "SELECTORS_READY",
             contextKey,
           })
-          // Cache for agent types that may not emit session_modes /
-          // session_config_options at all (no selectors).
           const rdyConn = storeRef.current.connections.get(contextKey)
           if (rdyConn) {
-            if (!selectorsCache.has(rdyConn.agentType)) {
-              selectorsCache.set(rdyConn.agentType, {
-                modes: rdyConn.modes,
-                configOptions: rdyConn.configOptions,
-              })
-            }
             // Also covers the replay path, where the options were restored onto
             // the connection without a fresh `session_config_options` event.
             rememberModelLabels(rdyConn.agentType, rdyConn.configOptions)
@@ -2517,6 +2517,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
               message: rejectedPromptText(e.message),
               fromAgent: true,
             })
+          }
+
+          // A refused pick shows since it was made. Most agents say nothing
+          // of the options then, as they are what they were.
+          if (e.code === "set_config_option_failed") {
+            dispatch({ type: "CONFIG_OPTIONS_RESTORED", contextKey })
           }
 
           // Already shown by a transcript card (a failed compaction): the
@@ -2913,6 +2919,136 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     presentSnapshotPatchRef.current = presentSnapshotPatch
   }, [presentSnapshotPatch])
 
+  // Tear down an attach subscription: detach the WS subscription so the
+  // server-side forwarder task exits, and clear the local handle.
+  // Idempotent — safe to call from disconnect, idle sweep, REKEY, and
+  // REMOVE_ALL paths without checking whether a sub exists. No-op for
+  // legacy (Tauri) connections that never went through
+  // `setupAttachSubscription`.
+  const teardownAttachSubscription = useCallback((contextKey: string) => {
+    const sub = attachSubscriptionsRef.current.get(contextKey)
+    if (!sub) return
+    attachSubscriptionsRef.current.delete(contextKey)
+    try {
+      sub.detach()
+    } catch (err) {
+      console.warn("[acp-context] attach detach threw:", err)
+    }
+  }, [])
+
+  /**
+   * Settle a ConnectionState whose backend connection is gone but whose
+   * terminal event never arrived.
+   *
+   * Without this the entry is IMMORTAL: `prompting` / `connecting` are skipped
+   * by the idle sweep and (previously) by the keepalive touch, `connect()` and
+   * `handleFocus` only act on `disconnected`/`error`, and `cancel()` swallows
+   * the backend's "connection not found" — so the tab shows "responding" with a
+   * dead Stop button until the app restarts. Flipping to `disconnected` (rather
+   * than dropping the entry) keeps the agent/session identity around, so the
+   * composer's Reconnect and the next `connect()` resume this session instead
+   * of starting a new one.
+   *
+   * No-op unless the entry still points at THIS connection, so a settle racing
+   * a re-spawn can't knock out the replacement.
+   */
+  const markConnectionGone = useCallback(
+    (contextKey: string, connectionId: string): boolean => {
+      const conn = storeRef.current.connections.get(contextKey)
+      if (!conn || conn.connectionId !== connectionId) return false
+      if (conn.status === "disconnected" || conn.status === "error")
+        return false
+      releaseConnectionRoute(connectionId, contextKey)
+      teardownAttachSubscription(contextKey)
+      pendingUnmappedEventsRef.current.delete(connectionId)
+      // Land what the intake is still coalescing while the connection still
+      // has its entry: once it reads `disconnected` no conversation follows
+      // it, and `streamFlushDelayMs` can be holding up to STREAM_FLUSH_MAX_MS
+      // of a live reply when the liveness probe settles it.
+      flushAgentDeltas(contextKey)
+      dispatch({ type: "STATUS_CHANGED", contextKey, status: "disconnected" })
+      return true
+    },
+    [
+      dispatch,
+      flushAgentDeltas,
+      releaseConnectionRoute,
+      teardownAttachSubscription,
+    ]
+  )
+
+  // Params a reconnect would use: the LIVE connection wins (it carries what the
+  // backend actually resolved — notably a sessionId minted after connect), with
+  // the remembered request filling in what the store doesn't hold
+  // (conversationId, and everything at all once the entry is gone).
+  const resolveReconnectRequest = useCallback(
+    (contextKey: string): ConnectRequest | null => {
+      const conn = storeRef.current.connections.get(contextKey)
+      // Broker-owned: its lifetime is the parent's delegation_started /
+      // _completed pair, and disconnecting would kill a child the user never
+      // spawned. Bail before falling back to any remembered params.
+      if (conn?.isDelegationChild) return null
+      const remembered = lastConnectParamsRef.current.get(contextKey)
+      const agentType = conn?.agentType ?? remembered?.agentType
+      if (!agentType) return null
+      const agentInstance = conn
+        ? sourceToReopen(conn)
+        : remembered?.agentInstance
+      return {
+        agentType,
+        ...(agentInstance ? { agentInstance } : {}),
+        workingDir: conn?.workingDir ?? remembered?.workingDir ?? undefined,
+        sessionId: conn?.sessionId ?? remembered?.sessionId ?? undefined,
+        conversationId: remembered?.conversationId,
+      }
+    },
+    []
+  )
+
+  /**
+   * The backend let go of a connection without a word of why: it heard nothing
+   * of this page for too long (a locked phone, a network that was gone), or it
+   * was restarted. Settles the entry, and opens the conversation on screen
+   * again; any other one is opened when it is shown. True when it does so now.
+   *
+   * Not when the entry says that it ended: the agent quit, or somebody ended
+   * it. And not when the connection before this one was lost right after it was
+   * opened as well: something ends them, and would go on doing so.
+   */
+  const connectionLost = useCallback(
+    (contextKey: string, connectionId: string): boolean => {
+      const conn = storeRef.current.connections.get(contextKey)
+      if (!conn || conn.isDelegationChild) return false
+      const onScreen = storeRef.current.activeKey === contextKey
+      if (!markConnectionGone(contextKey, connectionId)) return false
+      const opened = openedRef.current.get(contextKey)
+      const brief =
+        opened && Date.now() - opened.at < BRIEF_CONNECTION_MS
+          ? opened.brief + 1
+          : 0
+      openedRef.current.set(contextKey, { at: 0, brief })
+      if (!onScreen || brief > 1) return false
+      // A connect under way finds out by itself.
+      if (connectingKeysRef.current.has(contextKey)) return true
+      const request = resolveReconnectRequest(contextKey)
+      if (!request) return false
+      connectRef
+        .current?.(
+          contextKey,
+          request.agentType,
+          request.workingDir,
+          request.sessionId,
+          request.conversationId,
+          ...sourceArgument(request.agentInstance)
+        )
+        .catch(() => {
+          // It publishes its own failure.
+        })
+      return true
+    },
+    [markConnectionGone, resolveReconnectRequest]
+  )
+
   // Open a Subscribe-with-Snapshot stream for `connectionId` and route its
   // frames into the store under `contextKey`. Returns the subscription
   // handle for cleanup, or `null` when the active transport doesn't
@@ -2923,8 +3059,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   // `WebEventStream.reattachAll`. Detach reasons are handled here:
   //   - lagged / server_shutdown: re-attach with current cursor so the
   //     consumer doesn't have to think about transient disconnects
-  //   - connection_gone: terminal; clean up store entry and let the next
-  //     user interaction surface the failure
+  //   - connection_gone: open the conversation on screen again, clean up the
+  //     store entry of any other (`connectionLost`)
   const setupAttachSubscription = useCallback(
     (
       contextKey: string,
@@ -2949,6 +3085,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           agentIntake.requireSeq(connectionId, seq)
         },
         onSnapshot: (snapshot) => {
+          unseenConnectsRef.current.delete(contextKey)
           const seq = takeAnsweredSeq()
           // The session snapshot carries connection state only; the
           // transcript reloads through the intake (`agent://event`). Land
@@ -3018,13 +3155,24 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             attachSubscriptionsRef.current.set(contextKey, newSub)
             return
           }
-          // connection_gone: backend GC'd the connection. Mirror to UI
-          // so the user sees the conversation tab go away rather than
-          // staring at stale state forever.
+          // connection_gone: the backend has no such connection any more.
+          const conn = storeRef.current.connections.get(contextKey)
+          // The surface is on another one by now.
+          if (conn && conn.connectionId !== connectionId) return
           attachSubscriptionsRef.current.delete(contextKey)
           // The composer that survives this is exactly the one whose Reconnect
           // button has to resume the session rather than start a new one.
           captureIdentityBeforeRemoval(contextKey)
+          // It ended with an error, which the entry goes on telling for as long
+          // as a surface shows it.
+          if (
+            conn?.error &&
+            (conn.status === "disconnected" || conn.status === "error") &&
+            heldOpenKeys().has(contextKey)
+          ) {
+            return
+          }
+          if (connectionLost(contextKey, connectionId)) return
           dispatch({ type: "CONNECTION_REMOVED", contextKey })
         },
       }
@@ -3037,29 +3185,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       agentIntake,
       applyMappedEnvelope,
       captureIdentityBeforeRemoval,
+      connectionLost,
       dispatch,
       flushAgentDeltas,
+      heldOpenKeys,
       reloadAfterReattach,
       seedDelegationsFromSnapshot,
     ]
   )
-
-  // Tear down an attach subscription: detach the WS subscription so the
-  // server-side forwarder task exits, and clear the local handle.
-  // Idempotent — safe to call from disconnect, idle sweep, REKEY, and
-  // REMOVE_ALL paths without checking whether a sub exists. No-op for
-  // legacy (Tauri) connections that never went through
-  // `setupAttachSubscription`.
-  const teardownAttachSubscription = useCallback((contextKey: string) => {
-    const sub = attachSubscriptionsRef.current.get(contextKey)
-    if (!sub) return
-    attachSubscriptionsRef.current.delete(contextKey)
-    try {
-      sub.detach()
-    } catch (err) {
-      console.warn("[acp-context] attach detach threw:", err)
-    }
-  }, [])
 
   // Single global event listener
   useEffect(() => {
@@ -3217,47 +3350,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     []
   )
 
-  /**
-   * Settle a ConnectionState whose backend connection is gone but whose
-   * terminal event never arrived.
-   *
-   * Without this the entry is IMMORTAL: `prompting` / `connecting` are skipped
-   * by the idle sweep and (previously) by the keepalive touch, `connect()` and
-   * `handleFocus` only act on `disconnected`/`error`, and `cancel()` swallows
-   * the backend's "connection not found" — so the tab shows "responding" with a
-   * dead Stop button until the app restarts. Flipping to `disconnected` (rather
-   * than dropping the entry) keeps the agent/session identity around, so the
-   * composer's Reconnect and the next `connect()` resume this session instead
-   * of starting a new one.
-   *
-   * No-op unless the entry still points at THIS connection, so a settle racing
-   * a re-spawn can't knock out the replacement.
-   */
-  const markConnectionGone = useCallback(
-    (contextKey: string, connectionId: string): boolean => {
-      const conn = storeRef.current.connections.get(contextKey)
-      if (!conn || conn.connectionId !== connectionId) return false
-      if (conn.status === "disconnected" || conn.status === "error")
-        return false
-      releaseConnectionRoute(connectionId, contextKey)
-      teardownAttachSubscription(contextKey)
-      pendingUnmappedEventsRef.current.delete(connectionId)
-      // Land what the intake is still coalescing while the connection still
-      // has its entry: once it reads `disconnected` no conversation follows
-      // it, and `streamFlushDelayMs` can be holding up to STREAM_FLUSH_MAX_MS
-      // of a live reply when the liveness probe settles it.
-      flushAgentDeltas(contextKey)
-      dispatch({ type: "STATUS_CHANGED", contextKey, status: "disconnected" })
-      return true
-    },
-    [
-      dispatch,
-      flushAgentDeltas,
-      releaseConnectionRoute,
-      teardownAttachSubscription,
-    ]
-  )
-
   // ── Backend keepalive + liveness reconciliation timer ──
   // Frontend is the only side that knows which conversation tabs the
   // user has open. Without this, the backend's idle sweep
@@ -3302,7 +3394,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         pending.set(connectionId, contexts)
         void isConnectionLiveOnBackend(connectionId)
           .then((live) => {
-            if (!disposed && !live) markConnectionGone(contextKey, connectionId)
+            if (!disposed && !live) connectionLost(contextKey, connectionId)
           })
           .finally(() => {
             contexts.delete(contextKey)
@@ -3315,7 +3407,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       disposed = true
       clearInterval(timer)
     }
-  }, [heldOpenKeys, isConnectionLiveOnBackend, markConnectionGone])
+  }, [connectionLost, heldOpenKeys, isConnectionLiveOnBackend])
 
   /**
    * Let go of `contextKey`'s connection without ending it, when another view
@@ -3450,6 +3542,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     const attachSubs = attachSubscriptionsRef.current
     const hydrationOwners = hydrationEchoOwnersRef.current
     const pendingConnectRequests = pendingConnectRequestsRef.current
+    const connecting = connectingKeysRef.current
     // Capture the store ref at effect-setup time so the cleanup
     // function doesn't read a moving target (`storeRef.current` is the
     // same object across renders by design, but the lint rule
@@ -3460,6 +3553,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // Cancelled waits settle immediately; their finally blocks must not
       // replay a queued connect into a Provider that has just unmounted.
       pendingConnectRequests.clear()
+      for (const { stop } of connecting.values()) stop.abort()
       for (const owner of Array.from(hydrationOwners.values())) {
         owner.cancel()
       }
@@ -3540,6 +3634,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     return false
   }, [])
 
+  const noteOpened = useCallback((contextKey: string) => {
+    openedRef.current.set(contextKey, {
+      at: Date.now(),
+      brief: openedRef.current.get(contextKey)?.brief ?? 0,
+    })
+  }, [])
+
   // Attach this client to a backend connection ANOTHER client owns
   // (cross-client live streaming). The viewer is a NON-OWNING, co-controlling
   // client: it streams the same turn and may also drive the shared agent
@@ -3574,6 +3675,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         workingDir,
         isViewer: true,
       })
+      noteOpened(contextKey)
       lastActivityRef.current.set(contextKey, Date.now())
 
       const stream = getEventStream()
@@ -3660,6 +3762,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       beginHydrationEchoes,
       bindConnectionRoute,
       dispatch,
+      noteOpened,
       releaseConnectionRoute,
       seedDelegationsFromSnapshot,
       setupAttachSubscription,
@@ -3691,12 +3794,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         contextKey,
         (connectAttemptsRef.current.get(contextKey) ?? 0) + 1
       )
-      if (connectingKeysRef.current.has(contextKey)) {
+      const inFlight = connectingKeysRef.current.get(contextKey)
+      if (inFlight) {
         // Parked: the call in flight runs this next, unless a newer request
         // replaces it first. The surface is waiting on THIS request from now
         // on, so it is what the pending marker names — a draft that switched
         // agents mid-connect shows the agent picked last, not the one it left.
         pendingConnectRequestsRef.current.set(contextKey, request)
+        if (!sameConnectRequest(inFlight.request, request)) {
+          inFlight.stop.abort()
+        }
         setConnectPending(contextKey, {
           agentType,
           workingDir: workingDir ?? null,
@@ -3704,7 +3811,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         setConnectError(contextKey, null)
         return
       }
-      connectingKeysRef.current.add(contextKey)
+      const stop = new AbortController()
+      const { signal } = stop
+      connectingKeysRef.current.set(contextKey, { request, stop })
       // Reactive twin of `connectingKeysRef` (a plain ref nothing can observe).
       // Published BEFORE the first await so the establishment leg — which for a
       // historical session is the whole multi-second resume — reads as
@@ -3720,15 +3829,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // the `connecting` state and turns red again only if THIS attempt fails
       // too.
       setConnectError(contextKey, null)
-      // Publish THIS attempt's failure — unless the surface let go of the
-      // attempt meanwhile (`disconnect()` marks it abandoned) or parked a
-      // different request behind it: a late rejection must not report a
-      // failure over whatever it does next.
+      // Publish THIS attempt's failure.
       const publishConnectError = (info: ConnectErrorInfo) => {
-        if (abandonedKeysRef.current.has(contextKey)) return
-        const pendingRequest = pendingConnectRequestsRef.current.get(contextKey)
-        if (pendingRequest && !sameConnectRequest(pendingRequest, request))
-          return
         setConnectError(contextKey, info)
         // The banner over the conversation says it, and only the banner.
         if (!info.loadFailure) notifyConnectError(contextKey, info)
@@ -3737,6 +3839,55 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // Declared outside the try so the catch below can still tell whether this
       // agent is an ACP adapter when picking its "not installed" wording.
       let configuredAgent: AcpAgentStatus | null = null
+
+      // An answer lost on the way is asked for again: only the server's own
+      // word that it can't be done is a failure of this connect.
+      const asking = {
+        untilAnswered: true,
+        timeoutMs: CONNECT_QUESTION_TIMEOUT_MS,
+        signal,
+      }
+      const discover = async (
+        id: number
+      ): Promise<ConversationConnectionInfo | null> => {
+        try {
+          // Pass sessionId so discovery can fall back to external_id when the
+          // live owner hasn't bound its conversation_id yet (pre-first-prompt
+          // window) — without it a second client would reuse the owner's
+          // connection as a mis-tagged owner and kill it on tab close. The
+          // external_id fallback is matched WITH agentType (external_id is
+          // unique only per agent).
+          return await acpFindConnectionForConversation(
+            id,
+            sessionId,
+            agentType,
+            asking
+          )
+        } catch (e) {
+          if (!signal.aborted) {
+            console.warn(
+              "[acp-context] connection discovery failed for conversation",
+              id,
+              e
+            )
+          }
+          return null
+        }
+      }
+      // Only real persisted conversations (id > 0) can be live elsewhere: a
+      // brand-new one has no owner yet, so we spawn + own.
+      const discoverableId =
+        conversationId != null && conversationId > 0 ? conversationId : null
+      // A surface without a live connection needs this answer as well as the
+      // preflight's. Asked for together: over a slow link every answer waited
+      // for on its own keeps the conversation closed that much longer.
+      const heldStatus = storeRef.current.connections.get(contextKey)?.status
+      const holdsNone =
+        heldStatus === undefined ||
+        heldStatus === "disconnected" ||
+        heldStatus === "error"
+      const discovery =
+        discoverableId !== null && holdsNone ? discover(discoverableId) : null
 
       try {
         // Preflight: read agent status and block if the SDK / binary is
@@ -3750,8 +3901,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // "alerted" error so the catch-all at the bottom doesn't publish a
         // second, vaguer copy of it.
         try {
-          configuredAgent = await acpGetAgentStatus(agentType)
+          configuredAgent = await acpGetAgentStatus(agentType, asking)
         } catch (error) {
+          if (signal.aborted) return
           const reason = t("unableReadAgentConfig", {
             message: toErrorMessage(error),
           })
@@ -3763,6 +3915,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           })
           throw createAlertedError(reason)
         }
+        if (signal.aborted) return
 
         const blocked = resolveConnectBlockState(configuredAgent)
         if (blocked.kind !== "none") {
@@ -3788,6 +3941,15 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           throw createAlertedError(blocked.reason)
         }
 
+        // The surface was closed a moment ago and its connection is still being
+        // ended (over a slow link that takes a while). Taken for an open one,
+        // it would end under the surface that just opened.
+        const ending = endingRef.current.get(contextKey)
+        if (ending) {
+          await ending
+          if (signal.aborted) return
+        }
+
         const nextWorkingDir = workingDir ?? null
         let existing = storeRef.current.connections.get(contextKey)
         // Stale-state gate. The fast path below trusts any non-terminal status
@@ -3810,9 +3972,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // Re-read: the probe awaited, and `markConnectionGone` (or a live
           // event, or a concurrent disconnect) may have moved this entry.
           existing = storeRef.current.connections.get(contextKey)
-          if (abandonedKeysRef.current.has(contextKey)) {
-            return
-          }
+          if (signal.aborted) return
           // The entry we were probing LEFT this key while we awaited
           // (`markConnectionGone` keeps it — it only flips the status — and the
           // sweeps skip the two states we probe, so something else moved it).
@@ -3834,14 +3994,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           if (
             !existing &&
             (rekeyGenerationRef.current.get(contextKey) ?? 0) !== rekeysBefore
-          ) {
-            return
-          }
-          const pendingAfterProbe =
-            pendingConnectRequestsRef.current.get(contextKey)
-          if (
-            pendingAfterProbe &&
-            !sameConnectRequest(pendingAfterProbe, request)
           ) {
             return
           }
@@ -3966,45 +4118,14 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // whether another client already holds a LIVE connection for this
         // persisted conversation; if so, attach to it as a (co-controlling)
         // both clients stream the same in-flight turn (fixes desktop→browser
-        // streaming). Only for real persisted conversations (id > 0) — a
-        // brand-new conversation has no live owner yet, so we spawn + own.
+        // streaming).
         // Best-effort: a discovery failure falls through to the owner spawn.
-        if (conversationId != null && conversationId > 0) {
-          let discovered: ConversationConnectionInfo | null = null
-          try {
-            // Pass sessionId so discovery can fall back to external_id when the
-            // live owner hasn't bound its conversation_id yet (pre-first-prompt
-            // window) — without it a second client would reuse the owner's
-            // connection as a mis-tagged owner and kill it on tab close. The
-            // external_id fallback is matched WITH agentType (external_id is
-            // unique only per agent).
-            discovered = await acpFindConnectionForConversation(
-              conversationId,
-              sessionId,
-              agentType
-            )
-          } catch (e) {
-            console.warn(
-              "[acp-context] connection discovery failed for conversation",
-              conversationId,
-              e
-            )
-          }
-          // Discovery awaited: re-check the abandon/supersede guards in case a
-          // disconnect() or a newer connect() for this key landed meanwhile
-          // (mirrors the post-acpConnect guards below). The finally block
-          // clears connectingKeys/abandoned, so a bare return is safe.
-          if (abandonedKeysRef.current.has(contextKey)) {
-            return
-          }
-          const pendingAfterDiscovery =
-            pendingConnectRequestsRef.current.get(contextKey)
-          if (
-            pendingAfterDiscovery &&
-            !sameConnectRequest(pendingAfterDiscovery, request)
-          ) {
-            return
-          }
+        if (discoverableId !== null) {
+          const discovered = await (discovery ?? discover(discoverableId))
+          // Discovery awaited: a disconnect() or a newer connect() for this key
+          // may have landed meanwhile. The finally block clears up, so a bare
+          // return is safe.
+          if (signal.aborted) return
           // Attach as a viewer unless WE are the owner. The question is
           // deliberately "owned by this contextKey", not "owned locally at
           // all": the guard exists to stop a surface demoting ITSELF to a
@@ -4058,41 +4179,54 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // With any one-off selection this surface was opened with (the ask
         // composer's pick, `setConnectSelection`) laid over the default.
         const savedPrefs = getSavedPrefsForConnect(agentType, contextKey)
-        const connectionId = await acpConnect(
+        const unseen = unseenConnectsRef.current.get(contextKey)
+        unseenConnectsRef.current.delete(contextKey)
+        const requestId =
+          unseen && sameConnectRequest(unseen.request, request)
+            ? unseen.requestId
+            : randomUUID()
+        const { connectionId, started } = await acpConnect(
           agentType,
           workingDir,
           sessionId,
           savedPrefs.modeId,
           savedPrefs.configValues,
-          conversationId != null && conversationId > 0 ? conversationId : null,
-          ...sourceArgument(source)
+          discoverableId,
+          source,
+          { requestId, signal }
         )
 
-        // If disconnect was requested while connect was in flight, tear down
-        // immediately instead of registering the connection — but tear down
+        // If this connect was stopped while it was in flight and there is a
+        // connection all the same (a transport that can't end the call), tear
+        // it down immediately instead of registering it — but tear down
         // ONLY what this connect actually created. The backend dedups by
         // (agent, cwd, session), so `acpConnect` may have handed back a
         // connection this client already holds under another contextKey (a
         // session still running in / behind another tab). Killing that one
         // would end a turn nobody asked to stop; it stays reachable at its own
-        // key and is reclaimed by the sweeps.
-        // Peek, don't consume: the `finally` clears the flag, and it has to
-        // still see it to know this call established nothing (see there).
-        if (abandonedKeysRef.current.has(contextKey)) {
-          if (!isConnectionReferencedLocally(connectionId)) {
+        // key and is reclaimed by the sweeps. The same goes for one another
+        // client holds.
+        if (signal.aborted) {
+          if (started && !isConnectionReferencedLocally(connectionId)) {
             acpDisconnect(connectionId).catch(() => {})
           }
           return
         }
-        const pendingRequest = pendingConnectRequestsRef.current.get(contextKey)
-        if (pendingRequest && !sameConnectRequest(pendingRequest, request)) {
-          if (!isConnectionReferencedLocally(connectionId)) {
-            acpDisconnect(connectionId).catch(() => {})
-          }
-          return
+        // Open already, though discovery found none a moment ago: another
+        // client opened it meanwhile, and closing this surface must not end it.
+        if (!started && localOwnerKeyOf(connectionId) !== contextKey) {
+          const attached = await connectAsViewer(
+            contextKey,
+            connectionId,
+            agentType,
+            nextWorkingDir
+          )
+          if (attached || signal.aborted) return
         }
 
         lastActivityRef.current.set(contextKey, Date.now())
+        noteOpened(contextKey)
+        unseenConnectsRef.current.set(contextKey, { request, requestId })
         dispatch({
           type: "CONNECTION_CREATED",
           contextKey,
@@ -4179,13 +4313,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           }
         }
       } catch (err) {
-        const pendingRequest = pendingConnectRequestsRef.current.get(contextKey)
-        const superseded =
-          pendingRequest != null && !sameConnectRequest(pendingRequest, request)
+        // Stopped: nobody waits for this one, and it must not report a failure
+        // over whatever its surface does next.
+        if (signal.aborted) return
         // Refused for what it runs on: the composer says so, and offers the
         // others.
         const isAboutSource = parseSourceError(err) !== null
-        if (!superseded && !isAboutSource && !isAlertedError(err)) {
+        if (!isAboutSource && !isAlertedError(err)) {
           const message = toErrorMessage(err)
           // Off the desktop the answer is all this client learns: the
           // connection ended before it could follow its events. A reason the
@@ -4227,9 +4361,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           ) {
             // The banner over the conversation says it, and only the banner.
             told = loadFailure.message
-            if (!abandonedKeysRef.current.has(contextKey)) {
-              dispatch({ type: "ACP_LOAD_ERROR", contextKey, ...loadFailure })
-            }
+            dispatch({ type: "ACP_LOAD_ERROR", contextKey, ...loadFailure })
           } else {
             const { route, text, reason } = presentBackendError(
               code,
@@ -4253,16 +4385,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // The composer repeats what this rejects with.
           if (code !== null) throw createAlertedError(told)
         }
-        if (!superseded) {
-          throw err
-        }
+        throw err
       } finally {
-        // Read before the clear below: the abandon branches leave the flag set
-        // so this is the one place that consumes it.
-        const wasAbandoned = abandonedKeysRef.current.has(contextKey)
         connectingKeysRef.current.delete(contextKey)
         setConnectPending(contextKey, null)
-        abandonedKeysRef.current.delete(contextKey)
         const settledWaiters = connectSettledWaitersRef.current.get(contextKey)
         if (settledWaiters) {
           connectSettledWaitersRef.current.delete(contextKey)
@@ -4272,14 +4398,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         if (pendingRequest) {
           pendingConnectRequestsRef.current.delete(contextKey)
           // A same-parameter pending request is normally a duplicate of the
-          // connection THIS call just established, so it is dropped. An
-          // ABANDONED call established nothing, though — `disconnect()` cancels
-          // it precisely so it won't — and the queued request is then the only
-          // one left to run. Dropping it there is how `reapplyConfig` (and a
-          // fast close/reopen of the same key) ended up with no connection at
-          // all while still reporting success.
-          if (wasAbandoned || !sameConnectRequest(pendingRequest, request)) {
+          // connection THIS call just established, so it is dropped. A STOPPED
+          // call established nothing, though, and the queued request is then
+          // the only one left to run. Dropping it there is how `reapplyConfig`
+          // (and a fast close/reopen of the same key) ended up with no
+          // connection at all while still reporting success.
+          if (signal.aborted) {
+            const attempt = connectAttemptsRef.current.get(contextKey)
             queueMicrotask(() => {
+              // Not over something the surface asked for since.
+              if (connectAttemptsRef.current.get(contextKey) !== attempt) return
               connectRef
                 .current?.(
                   contextKey,
@@ -4308,6 +4436,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       isConnectionReferencedLocally,
       localOwnerKeyOf,
       markConnectionGone,
+      noteOpened,
       notifyConnectError,
       presentBackendError,
       presentLoadFailure,
@@ -4332,13 +4461,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // An in-flight connect() must abandon its result whether or not it has
       // already put an entry in the store. It awaits several times after that
       // point (liveness probe, discovery, acpConnect), and each of those
-      // resumption points re-checks `abandonedKeys` — so marking only the
+      // resumption points re-checks its signal — so stopping only the
       // no-entry case let a mid-flight connect resurrect a surface the caller
       // had just closed: re-attaching a viewer, or spawning an agent for a tab
       // that is gone.
-      if (connectingKeysRef.current.has(contextKey)) {
-        abandonedKeysRef.current.add(contextKey)
-      }
+      connectingKeysRef.current.get(contextKey)?.stop.abort()
+      unseenConnectsRef.current.delete(contextKey)
+      openedRef.current.delete(contextKey)
       const conn = storeRef.current.connections.get(contextKey)
       if (!conn) {
         return true
@@ -4395,7 +4524,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // the follow-up connect can re-attach to the process it believed it had
       // replaced. Report which happened and let the caller decide.
       let tornDown = true
-      const released = await (
+      const ending = (
         onlyIfIdle
           ? acpDisconnect(conn.connectionId, true)
           : acpDisconnect(conn.connectionId)
@@ -4404,6 +4533,11 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         console.warn("[Acp] backend teardown failed, releasing locally:", error)
         tornDown = false
       })
+      endingRef.current.set(contextKey, ending)
+      const released = await ending
+      if (endingRef.current.get(contextKey) === ending) {
+        endingRef.current.delete(contextKey)
+      }
       if (released === false) return false
       releaseConnectionRoute(conn.connectionId, contextKey)
       teardownAttachSubscription(contextKey)
@@ -4475,34 +4609,6 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     [connect, disconnect]
   )
 
-  // Params a reconnect would use: the LIVE connection wins (it carries what the
-  // backend actually resolved — notably a sessionId minted after connect), with
-  // the remembered request filling in what the store doesn't hold
-  // (conversationId, and everything at all once the entry is gone).
-  const resolveReconnectRequest = useCallback(
-    (contextKey: string): ConnectRequest | null => {
-      const conn = storeRef.current.connections.get(contextKey)
-      // Broker-owned: its lifetime is the parent's delegation_started /
-      // _completed pair, and disconnecting would kill a child the user never
-      // spawned. Bail before falling back to any remembered params.
-      if (conn?.isDelegationChild) return null
-      const remembered = lastConnectParamsRef.current.get(contextKey)
-      const agentType = conn?.agentType ?? remembered?.agentType
-      if (!agentType) return null
-      const agentInstance = conn
-        ? sourceToReopen(conn)
-        : remembered?.agentInstance
-      return {
-        agentType,
-        ...(agentInstance ? { agentInstance } : {}),
-        workingDir: conn?.workingDir ?? remembered?.workingDir ?? undefined,
-        sessionId: conn?.sessionId ?? remembered?.sessionId ?? undefined,
-        conversationId: remembered?.conversationId,
-      }
-    },
-    []
-  )
-
   const getReconnectInfo = useCallback(
     (contextKey: string) => {
       const request = resolveReconnectRequest(contextKey)
@@ -4565,11 +4671,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       // connect is what connectingKeysRef already exists to serialise.
       //
       // Each wait is also time-bounded, because the connect this one is stuck
-      // behind may never answer at all. Rebuilding anyway would be worse than
+      // behind may never answer at all (one asked over a network ends as soon
+      // as it is stopped). Rebuilding anyway would be worse than
       // useless — connect() would park it as a duplicate and drop it — so give
       // up and hand the button back instead of spinning on a wedged IPC.
       for (let i = 0; i < MAX_RECONNECT_SETTLE_WAITS; i++) {
-        if (!connectingKeysRef.current.has(contextKey)) break
+        const inFlight = connectingKeysRef.current.get(contextKey)
+        if (!inFlight) break
+        // What waits behind it is what this rebuilds.
+        pendingConnectRequestsRef.current.delete(contextKey)
+        inFlight.stop.abort()
         if (!(await waitForConnectSettled(contextKey))) return false
       }
       // Resolved AFTER the wait: the connect we just waited on may have minted
@@ -4627,6 +4738,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     const promises: Promise<void>[] = []
     cancelAllHydrationEchoes()
     pendingConnectRequestsRef.current.clear()
+    for (const { stop } of connectingKeysRef.current.values()) stop.abort()
+    unseenConnectsRef.current.clear()
+    openedRef.current.clear()
     for (const [contextKey, conn] of storeRef.current.connections) {
       // Viewers attach to a connection another client owns — detach our
       // read-only subscription but never acpDisconnect (that would kill the
@@ -4664,7 +4778,8 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     teardownAttachSubscription,
   ])
 
-  // The newest setter still in flight per contextKey and selector. A
+  // The newest setter still in flight per connection (two views can share
+  // one) and selector. A
   // setter's IPC returns once its command is enqueued on the connection, and
   // the prompt goes through the same queue — so a prompt issued after the
   // newest pick of every selector was enqueued runs with what the composer
@@ -4676,16 +4791,17 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     new Map<string, Map<string, Promise<unknown>>>()
   )
   const trackSetter = useCallback(
-    <T,>(contextKey: string, selector: string, p: Promise<T>): Promise<T> => {
-      let bySelector = inflightSettersRef.current.get(contextKey)
+    <T,>(connectionId: string, selector: string, p: Promise<T>): Promise<T> => {
+      const inflight = inflightSettersRef.current
+      let bySelector = inflight.get(connectionId)
       if (!bySelector) {
         bySelector = new Map()
-        inflightSettersRef.current.set(contextKey, bySelector)
+        inflight.set(connectionId, bySelector)
       }
       const tracked = Promise.resolve(p).finally(() => {
-        const cur = inflightSettersRef.current.get(contextKey)
+        const cur = inflight.get(connectionId)
         if (cur?.get(selector) === tracked) cur.delete(selector)
-        if (cur && cur.size === 0) inflightSettersRef.current.delete(contextKey)
+        if (cur && cur.size === 0) inflight.delete(connectionId)
       })
       bySelector.set(selector, tracked)
       return tracked
@@ -4708,12 +4824,19 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         onDispatch?: () => void
       }
     ) => {
-      // Cut-off taken synchronously: only the setters already in flight.
-      const pendingSetters = [
-        ...(inflightSettersRef.current.get(contextKey)?.values() ?? []),
-      ]
-      if (pendingSetters.length > 0) {
-        await Promise.allSettled(pendingSetters)
+      // Cut-off taken synchronously: only the settings already being set. One
+      // that a newer pick took the place of ends there, and that one counts.
+      const settingOn =
+        storeRef.current.connections.get(contextKey)?.connectionId ?? ""
+      const setting = new Map(inflightSettersRef.current.get(settingOn))
+      while (setting.size > 0) {
+        await Promise.allSettled(setting.values())
+        const now = inflightSettersRef.current.get(settingOn)
+        for (const [selector, done] of setting) {
+          const newer = now?.get(selector)
+          if (newer && newer !== done) setting.set(selector, newer)
+          else setting.delete(selector)
+        }
       }
       const conn = storeRef.current.connections.get(contextKey)
       // Resolves whether the prompt went out: `false` when there is no
@@ -4739,13 +4862,13 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // surfaces its toast / rolls back its optimistic turn) so the composer
         // doesn't keep sending into a connection that no longer exists.
         if (isConnectionGoneError(e)) {
-          markConnectionGone(contextKey, conn.connectionId)
+          connectionLost(contextKey, conn.connectionId)
         }
         throw e
       }
       return true
     },
-    [markConnectionGone]
+    [connectionLost]
   )
 
   // Never writes the new-conversation default: this mostly runs as a send's
@@ -4757,7 +4880,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       if (!conn) return
       lastActivityRef.current.set(contextKey, Date.now())
       await trackSetter(
-        contextKey,
+        conn.connectionId,
         "mode",
         acpSetMode(conn.connectionId, modeId)
       )
@@ -4765,15 +4888,17 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     [trackSetter]
   )
 
+  // The pick of each option that is being asked for, by connection and option.
+  const askedPicksRef = useRef(new Map<string, AbortController>())
   const setConfigOption = useCallback(
     async (
       contextKey: string,
       configId: string,
       valueId: string,
       opts?: { saveAsDefault?: boolean }
-    ) => {
+    ): Promise<boolean> => {
       const conn = storeRef.current.connections.get(contextKey)
-      if (!conn) return
+      if (!conn) return false
       dispatch({
         type: "CONFIG_OPTION_CHANGED",
         contextKey,
@@ -4787,13 +4912,41 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         saveConfigPreference(conn.agentType, configId, valueId)
       }
       lastActivityRef.current.set(contextKey, Date.now())
-      await trackSetter(
-        contextKey,
-        `config:${configId}`,
-        acpSetConfigOption(conn.connectionId, configId, valueId)
-      )
+      // Asked for until it is answered: given up on, a message that waits for
+      // it would go out on the settings before. The same pick twice is one, but
+      // not over a newer pick of the option, which ends the asking for this.
+      const pickKey = `${conn.connectionId}:${configId}`
+      askedPicksRef.current.get(pickKey)?.abort()
+      const asking = new AbortController()
+      askedPicksRef.current.set(pickKey, asking)
+      try {
+        await trackSetter(
+          conn.connectionId,
+          `config:${configId}`,
+          acpSetConfigOption(conn.connectionId, configId, valueId, {
+            untilAnswered: true,
+            timeoutMs: CONNECT_QUESTION_TIMEOUT_MS,
+            signal: asking.signal,
+          })
+        )
+      } catch (e) {
+        if (asking.signal.aborted) return true
+        const cur = storeRef.current.connections.get(contextKey)
+        if (cur?.connectionId === conn.connectionId) {
+          dispatch({ type: "CONFIG_OPTIONS_RESTORED", contextKey })
+        }
+        // As in `sendPrompt`: the backend disowning the id settles the state.
+        if (!isConnectionGoneError(e)) throw e
+        connectionLost(contextKey, conn.connectionId)
+        return false
+      } finally {
+        if (askedPicksRef.current.get(pickKey) === asking) {
+          askedPicksRef.current.delete(pickKey)
+        }
+      }
+      return true
     },
-    [dispatch, trackSetter]
+    [connectionLost, dispatch, trackSetter]
   )
 
   const setComposerMode = useCallback(
@@ -4870,15 +5023,15 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         // and, before this, the point where the bug became visible: the
         // rejection was logged to the console and the button just did nothing,
         // forever. Settle the state instead so the UI leaves "responding" and
-        // offers a reconnect.
+        // connects again.
         if (isConnectionGoneError(e)) {
-          markConnectionGone(contextKey, conn.connectionId)
+          connectionLost(contextKey, conn.connectionId)
           return
         }
         throw e
       }
     },
-    [markConnectionGone]
+    [connectionLost]
   )
 
   const goalControl = useCallback(

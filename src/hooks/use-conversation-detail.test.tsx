@@ -167,7 +167,11 @@ describe("useConversationDetail visibility gating", () => {
     })
 
     expect(mockGet).toHaveBeenCalledTimes(1)
-    expect(mockGet).toHaveBeenCalledWith(CID, { tailTurns: TAIL_TURNS_DEFAULT })
+    expect(mockGet).toHaveBeenCalledWith(
+      CID,
+      { tailTurns: TAIL_TURNS_DEFAULT, withoutReplies: true },
+      expect.objectContaining({ untilAnswered: true })
+    )
   })
 
   // A hidden tab is not session-less: the panel's mount effects (the runtime

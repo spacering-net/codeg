@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { useImeGuard } from "@/hooks/use-ime-guard"
+import { cn } from "@/lib/utils"
 
 import { OutdatedNotice, useSaveState } from "./save-row"
 import { useTextDraft } from "./text-drafts"
@@ -96,6 +97,7 @@ export function SelectSetting({
     <SettingRow
       title={title}
       description={description}
+      descriptionBelow
       htmlFor={id}
       control={
         <Select
@@ -103,7 +105,12 @@ export function SelectSetting({
           onValueChange={(next) => onChange(next === NOT_SET ? "" : next)}
           disabled={disabled}
         >
-          <SelectTrigger id={id} aria-label={title} className="w-52">
+          <SelectTrigger
+            id={id}
+            size="sm"
+            aria-label={title}
+            className="w-60 bg-background"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent align="end">
@@ -136,6 +143,8 @@ export interface TextSettingProps {
   check?: (text: string) => string | null
   placeholder?: string
   disabled?: boolean
+  /** A short value: the input is beside the title. */
+  short?: boolean
   /** Another input than a plain one (one with a list to pick from). */
   input?: (props: {
     value: string
@@ -154,6 +163,7 @@ export function TextSetting({
   check,
   placeholder,
   disabled,
+  short = false,
   input,
 }: TextSettingProps) {
   const t = useTranslations("AcpAgentSettings")
@@ -180,46 +190,56 @@ export function TextSetting({
     })
   }
 
+  const line = (
+    <div
+      data-field={short || undefined}
+      className={cn("flex items-center gap-2", short && "w-60")}
+    >
+      <div className="min-w-0 flex-1">
+        {input ? (
+          input({ value: text, onChange: change, label: title })
+        ) : (
+          <Input
+            id={id}
+            value={text}
+            placeholder={placeholder}
+            disabled={disabled}
+            className={cn("bg-background", short && "h-8")}
+            onChange={(event) => change(event.target.value)}
+            {...ime.props}
+            onKeyDown={(event) => {
+              if (ime.isComposing(event) || event.key !== "Enter") return
+              event.preventDefault()
+              void store()
+            }}
+          />
+        )}
+      </div>
+      {dirty || saving ? (
+        <Button
+          type="button"
+          size="sm"
+          disabled={saving || problem !== null}
+          onClick={() => void store()}
+        >
+          {saving ? (
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          ) : null}
+          {t("saves.save")}
+        </Button>
+      ) : null}
+    </div>
+  )
+
   return (
     <SettingRow
       title={title}
       description={description}
+      descriptionBelow
       htmlFor={input ? undefined : id}
+      control={short ? line : undefined}
     >
-      <div className="flex items-center gap-2">
-        <div className="min-w-0 flex-1">
-          {input ? (
-            input({ value: text, onChange: change, label: title })
-          ) : (
-            <Input
-              id={id}
-              value={text}
-              placeholder={placeholder}
-              disabled={disabled}
-              onChange={(event) => change(event.target.value)}
-              {...ime.props}
-              onKeyDown={(event) => {
-                if (ime.isComposing(event) || event.key !== "Enter") return
-                event.preventDefault()
-                void store()
-              }}
-            />
-          )}
-        </div>
-        {dirty || saving ? (
-          <Button
-            type="button"
-            size="sm"
-            disabled={saving || problem !== null}
-            onClick={() => void store()}
-          >
-            {saving ? (
-              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
-            ) : null}
-            {t("saves.save")}
-          </Button>
-        ) : null}
-      </div>
+      {short ? null : line}
       {outdated && !saving ? (
         <OutdatedNotice
           onLoad={() => {

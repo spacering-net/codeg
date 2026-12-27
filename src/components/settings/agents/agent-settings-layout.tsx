@@ -9,6 +9,7 @@ import {
   DrawerTitle,
   SIDE_PANEL_CONTENT_CLASS,
 } from "@/components/ui/drawer"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
 
 import type { AgentSettingsParts } from "./agent-settings-parts"
@@ -20,8 +21,8 @@ export function renderAgentSettingsLayout(parts: AgentSettingsParts) {
 
 /**
  * The agents over the whole page, and the settings of one in a drawer over
- * its right side. Where the page is wide enough the list makes room for the
- * drawer, so another agent is one click away.
+ * its right side. The list keeps its width under the drawer; what is still
+ * seen of it opens another agent.
  */
 export function AgentSettingsDesktopLayout({
   parts,
@@ -40,21 +41,14 @@ export function AgentSettingsDesktopLayout({
     )
   }
   return (
-    <div className="@container h-full">
-      <div className="flex h-full">
-        <div className="@container min-w-0 flex-1 space-y-3 overflow-y-auto p-3 md:p-4">
+    <>
+      <ScrollArea className="h-full">
+        <div className="@container space-y-3 p-3 md:p-4">
           {toolbar}
           {error}
           {list}
         </div>
-        {selected !== null ? (
-          // The drawer's width, which stands over the page.
-          <div
-            aria-hidden
-            className="hidden w-[36.5rem] shrink-0 @min-[50rem]:block"
-          />
-        ) : null}
-      </div>
+      </ScrollArea>
       <Drawer
         open={selected !== null}
         onOpenChange={(open) => {
@@ -66,7 +60,7 @@ export function AgentSettingsDesktopLayout({
           className={cn(
             SIDE_PANEL_CONTENT_CLASS,
             // The header's own controls end where the close button begins.
-            "[--detail-surface:var(--color-popover)] [&_[data-agent-header]]:pe-14"
+            "[&_[data-agent-header]]:pr-14"
           )}
         >
           <DrawerTitle className="sr-only">
@@ -76,6 +70,6 @@ export function AgentSettingsDesktopLayout({
         </DrawerContent>
       </Drawer>
       {dialogs}
-    </div>
+    </>
   )
 }

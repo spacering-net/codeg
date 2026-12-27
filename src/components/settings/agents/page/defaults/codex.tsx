@@ -8,7 +8,11 @@ import {
   CodexSavePreview,
   type CodexCatalogEndpoint,
 } from "@/components/settings/codex-catalog-source"
-import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import {
+  SettingCard,
+  SettingGroup,
+  SettingRow,
+} from "@/components/shared/setting-card"
 import { SettingsError } from "@/components/shared/settings-section"
 import {
   describeCodexSaveError,
@@ -128,133 +132,133 @@ function CodexSandboxFields() {
     void save(write(next))
 
   return (
-    <SettingCard>
-      <SettingRow
-        title={t("codex.sandboxGroupTitle")}
-        description={t("codex.sandboxGroupHint")}
-      >
-        {shadowed ? (
-          <Warning>{t("codex.sandboxShadowedWarning")}</Warning>
-        ) : held.has_permissions_table ? (
-          <Warning>{t("codex.sandboxPermissionsTableWarning")}</Warning>
-        ) : null}
-      </SettingRow>
-      <SelectSetting
-        title={t("codex.approvalPolicyLabel")}
-        value={policy}
-        options={[
-          { value: "", label: t("codex.approvalPolicyUnset") },
-          ...CODEX_APPROVAL_POLICY_VALUES.map((value) => ({
-            value,
-            label: t(`codex.approvalPolicy_${value}`),
-          })),
-          // Named when config.toml holds it; it can't be picked.
-          ...(retired
-            ? [
-                {
-                  value: CODEX_RETIRED_APPROVAL_POLICY,
-                  label: t("codex.approvalPolicy_untrusted"),
-                  disabled: true,
-                },
-              ]
-            : []),
-        ]}
-        onChange={(value) => change((now) => codexApprovalChange(now, value))}
-      >
-        {/* codex refuses to load a config carrying `untrusted`: no Codex
-            session starts, here or in the Codex CLI. */}
-        {retired ? (
-          <SettingsError>
-            {t("codex.approvalPolicyUntrustedRetired")}
-          </SettingsError>
-        ) : null}
-      </SelectSetting>
-      {granular ? (
-        <>
-          <p className="p-3 text-xs leading-5 text-muted-foreground">
-            {t("codex.granularHint")}
-          </p>
-          {CODEX_GRANULAR_KEYS.map((key) => (
-            <SwitchSetting
-              key={key}
-              title={t(`codex.granular_${key}`)}
-              checked={granular[key]}
-              onChange={(on) =>
-                change((now) =>
-                  codexApprovalChange(now, "granular", {
-                    ...(now.granular ?? granular),
-                    [key]: on,
-                  })
-                )
-              }
-            />
-          ))}
-        </>
+    <SettingGroup
+      title={t("codex.sandboxGroupTitle")}
+      description={t("codex.sandboxGroupHint")}
+    >
+      {shadowed ? (
+        <Warning>{t("codex.sandboxShadowedWarning")}</Warning>
+      ) : held.has_permissions_table ? (
+        <Warning>{t("codex.sandboxPermissionsTableWarning")}</Warning>
       ) : null}
-      <SelectSetting
-        title={t("codex.sandboxModeLabel")}
-        description={
-          shadowed
-            ? t("codex.sandboxModeHint")
-            : `${t("codex.sandboxModeHint")} ${t("codex.sandboxModeSeedsPresetHint")}`
-        }
-        value={held.sandbox_mode ?? ""}
-        disabled={shadowed}
-        options={[
-          { value: "", label: t("codex.sandboxModeUnset") },
-          ...CODEX_SANDBOX_MODE_VALUES.map((value) => ({
-            value,
-            label: t(`codex.sandboxMode_${value}`),
-          })),
-        ]}
-        onChange={(value) =>
-          change((now) => codexSandboxModeChange(now, value))
-        }
-      />
-      {codexWorkspaceWriteApplies(held.sandbox_mode) && !shadowed ? (
-        <>
-          <SettingRow
-            title={t("codex.writableRootsLabel")}
-            description={t("codex.writableRootsHint")}
-          >
-            <AgentTextField
-              field="codex-writable-roots"
-              label={t("codex.writableRootsLabel")}
-              stored={workspace.writable_roots.join("\n")}
-              write={(text) =>
-                write((now) => codexWritableRootsChange(now, text), false)
-              }
-              check={(text) => {
-                const path = firstRelativeWritableRoot(text)
-                return path
-                  ? t("codex.sandboxRootsRelativeError", { path })
-                  : null
-              }}
-              placeholder={"/Users/me/shared\n/srv/cache"}
-              className="min-h-16"
-            />
-          </SettingRow>
-          {(
-            Object.keys(CODEX_WORKSPACE_SWITCHES) as CodexWorkspaceSwitch[]
-          ).map((key) => (
-            <SwitchSetting
-              key={key}
-              title={t(WORKSPACE_SWITCH_LABEL[key])}
-              checked={workspace[key]}
-              onChange={(on) =>
-                change((now) => codexWorkspaceSwitchChange(now, key, on))
-              }
-            />
-          ))}
-        </>
-      ) : null}
-    </SettingCard>
+      <SettingCard>
+        <SelectSetting
+          title={t("codex.approvalPolicyLabel")}
+          value={policy}
+          options={[
+            { value: "", label: t("codex.approvalPolicyUnset") },
+            ...CODEX_APPROVAL_POLICY_VALUES.map((value) => ({
+              value,
+              label: t(`codex.approvalPolicy_${value}`),
+            })),
+            // Named when config.toml holds it; it can't be picked.
+            ...(retired
+              ? [
+                  {
+                    value: CODEX_RETIRED_APPROVAL_POLICY,
+                    label: t("codex.approvalPolicy_untrusted"),
+                    disabled: true,
+                  },
+                ]
+              : []),
+          ]}
+          onChange={(value) => change((now) => codexApprovalChange(now, value))}
+        >
+          {/* codex refuses to load a config carrying `untrusted`: no Codex
+              session starts, here or in the Codex CLI. */}
+          {retired ? (
+            <SettingsError>
+              {t("codex.approvalPolicyUntrustedRetired")}
+            </SettingsError>
+          ) : null}
+        </SelectSetting>
+        {granular ? (
+          <>
+            <p className="p-3 text-xs leading-5 text-muted-foreground">
+              {t("codex.granularHint")}
+            </p>
+            {CODEX_GRANULAR_KEYS.map((key) => (
+              <SwitchSetting
+                key={key}
+                title={t(`codex.granular_${key}`)}
+                checked={granular[key]}
+                onChange={(on) =>
+                  change((now) =>
+                    codexApprovalChange(now, "granular", {
+                      ...(now.granular ?? granular),
+                      [key]: on,
+                    })
+                  )
+                }
+              />
+            ))}
+          </>
+        ) : null}
+        <SelectSetting
+          title={t("codex.sandboxModeLabel")}
+          description={
+            shadowed
+              ? t("codex.sandboxModeHint")
+              : `${t("codex.sandboxModeHint")} ${t("codex.sandboxModeSeedsPresetHint")}`
+          }
+          value={held.sandbox_mode ?? ""}
+          disabled={shadowed}
+          options={[
+            { value: "", label: t("codex.sandboxModeUnset") },
+            ...CODEX_SANDBOX_MODE_VALUES.map((value) => ({
+              value,
+              label: t(`codex.sandboxMode_${value}`),
+            })),
+          ]}
+          onChange={(value) =>
+            change((now) => codexSandboxModeChange(now, value))
+          }
+        />
+        {codexWorkspaceWriteApplies(held.sandbox_mode) && !shadowed ? (
+          <>
+            <SettingRow
+              title={t("codex.writableRootsLabel")}
+              description={t("codex.writableRootsHint")}
+            >
+              <AgentTextField
+                field="codex-writable-roots"
+                label={t("codex.writableRootsLabel")}
+                stored={workspace.writable_roots.join("\n")}
+                write={(text) =>
+                  write((now) => codexWritableRootsChange(now, text), false)
+                }
+                check={(text) => {
+                  const path = firstRelativeWritableRoot(text)
+                  return path
+                    ? t("codex.sandboxRootsRelativeError", { path })
+                    : null
+                }}
+                placeholder={"/Users/me/shared\n/srv/cache"}
+                className="min-h-16"
+              />
+            </SettingRow>
+            {(
+              Object.keys(CODEX_WORKSPACE_SWITCHES) as CodexWorkspaceSwitch[]
+            ).map((key) => (
+              <SwitchSetting
+                key={key}
+                title={t(WORKSPACE_SWITCH_LABEL[key])}
+                checked={workspace[key]}
+                onChange={(on) =>
+                  change((now) => codexWorkspaceSwitchChange(now, key, on))
+                }
+              />
+            ))}
+          </>
+        ) : null}
+      </SettingCard>
+    </SettingGroup>
   )
 }
 
 function Warning({ children }: { children: string }) {
   return (
-    <p className="text-xs leading-5 text-amber-600 dark:text-amber-400">
+    <p className="px-1 text-xs leading-5 text-amber-600 dark:text-amber-400">
       {children}
     </p>
   )

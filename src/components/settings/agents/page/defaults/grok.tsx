@@ -66,6 +66,7 @@ export function GrokDefaults() {
         description={t("grok.autoCompactHint")}
         stored={held?.auto_compact_threshold_percent?.toString() ?? ""}
         placeholder="85"
+        short
         check={(text) =>
           parsePercent(text) === undefined ? t("fields.notAPercentage") : null
         }

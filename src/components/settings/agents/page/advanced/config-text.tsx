@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl"
 import { FolderOpen } from "lucide-react"
 import { toast } from "sonner"
 
-import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import { SettingGroup } from "@/components/shared/setting-card"
 import { Button } from "@/components/ui/button"
 import { isLocalDesktop, revealItemInDir } from "@/lib/platform"
 import { copyTextToClipboard } from "@/lib/utils"
@@ -26,12 +26,10 @@ export function ConfigText({
   path?: string | null
 }) {
   return (
-    <SettingCard>
-      <SettingRow title={title} description={description}>
-        {path ? <ConfigPath path={path} /> : null}
-        <AgentTextField label={title} {...field} />
-      </SettingRow>
-    </SettingCard>
+    <SettingGroup title={title} description={description}>
+      {path ? <ConfigPath path={path} /> : null}
+      <AgentTextField label={title} {...field} />
+    </SettingGroup>
   )
 }
 
@@ -71,10 +69,8 @@ export function ConfigFileRow({ hint }: { hint?: string }) {
   const { agent } = useAgentPage()
   if (!agent.config_file_path) return null
   return (
-    <SettingCard>
-      <SettingRow title={t("configFile")} description={hint}>
-        <ConfigPath path={agent.config_file_path} />
-      </SettingRow>
-    </SettingCard>
+    <SettingGroup title={t("configFile")} description={hint}>
+      <ConfigPath path={agent.config_file_path} />
+    </SettingGroup>
   )
 }

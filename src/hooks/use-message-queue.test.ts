@@ -144,6 +144,9 @@ describe("a message under way when its tab closes", () => {
     const before = result.current.queue
     act(() => result.current.setSteering(before[0].id, true))
     expect(result.current.queue[0].steering).toBe(true)
+    // It may have arrived already: it doesn't go out as a message of its own.
+    act(() => expect(result.current.dequeue()).toBeUndefined())
+    expect(result.current.queue).toHaveLength(1)
     act(() => result.current.setSteering(before[0].id, false))
     expect(result.current.queue).toEqual(before)
   })

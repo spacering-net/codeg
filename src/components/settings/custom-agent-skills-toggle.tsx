@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * Skills declaration card on a custom agent's settings page.
+ * Skills declarations on a custom agent's settings page: rows of its card.
  *
  * codeg cannot detect where an arbitrary ACP agent loads skills from, so the
  * user declares it: the agent reads the shared `.agents/skills` store, a
@@ -17,10 +17,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
-import { FolderCog, Loader2, Sparkles } from "lucide-react"
+import { Loader2 } from "lucide-react"
 import { toast } from "sonner"
 
-import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import { SettingRow } from "@/components/shared/setting-card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
@@ -60,7 +60,7 @@ export function CustomAgentSkillsToggle({
         setDirDraft(found?.skillsDir ?? "")
       })
       .catch(() => {
-        // Leave the card hidden; the surrounding page already surfaces
+        // Leave the rows out; the surrounding page already surfaces
         // list/load errors.
       })
     return () => {
@@ -123,13 +123,9 @@ export function CustomAgentSkillsToggle({
 
   const dirDirty = dirDraft.trim() !== (info.skillsDir ?? "")
 
-  // The two declarations are one decision ("where does this agent read skills
-  // from"), so they share a card and the hairline between them, rather than
-  // reading as two unrelated settings.
   return (
-    <SettingCard>
+    <>
       <SettingRow
-        icon={Sparkles}
         title={t("customAgentSkillsLabel")}
         description={t("customAgentSkillsHint")}
         htmlFor={SHARED_STORE_SWITCH_ID}
@@ -143,7 +139,6 @@ export function CustomAgentSkillsToggle({
         }
       />
       <SettingRow
-        icon={FolderCog}
         title={t("customAgentSkillsDirLabel")}
         description={t("customAgentSkillsDirHint")}
         htmlFor={SKILLS_DIR_INPUT_ID}
@@ -171,6 +166,6 @@ export function CustomAgentSkillsToggle({
           )}
         </div>
       </SettingRow>
-    </SettingCard>
+    </>
   )
 }

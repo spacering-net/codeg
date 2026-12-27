@@ -50,7 +50,8 @@ describe("transcript api", () => {
     expect(snapshot.items?.map((it) => it.id)).toEqual(["item-1"])
     expect(mocks.call).toHaveBeenCalledWith(
       "conversation_transcript_snapshot",
-      { connectionId: "conn-1" }
+      { connectionId: "conn-1" },
+      undefined
     )
   })
 

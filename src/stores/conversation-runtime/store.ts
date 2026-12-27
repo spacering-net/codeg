@@ -13,6 +13,7 @@ import {
   type OlderCursor,
 } from "@/lib/agent-contract"
 import { toErrorMessage } from "@/lib/app-error"
+import type { CallOptions } from "@/lib/transport/types"
 import { registerBackendScopedStoreReset } from "@/stores/backend-scoped-store-reset"
 import {
   TAIL_TURNS_DEFAULT,
@@ -32,6 +33,7 @@ import {
 } from "@/stores/conversation-runtime/transcript"
 import {
   bumpGeneration,
+  clearGenerations,
   fetchGeneration,
   isLatestGeneration,
   itemRequests,
@@ -163,6 +165,16 @@ function deliveredOpIds(
   return found
 }
 
+/** What the first ask for a conversation waits, with nothing arriving. The
+ *  backend may have a long session file to read. */
+const LOAD_TIMEOUT_MS = 30_000
+
+/** How a conversation is loaded: a lost answer is asked for again, so a load
+ *  fails only by the backend's word. */
+function untilAnswered(signal: AbortSignal): CallOptions {
+  return { untilAnswered: true, timeoutMs: LOAD_TIMEOUT_MS, signal }
+}
+
 /** Reads of one item before giving up on it while it keeps moving. */
 const MAX_ITEM_READS = 3
 
@@ -215,7 +227,13 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
       detailLoading: true,
       detailError: null,
     }))
-    return getFolderConversation(rowId, { tailTurns: TAIL_TURNS_DEFAULT })
+    // The transcript has what the agent said; opening the conversation waits
+    // for the rest.
+    return getFolderConversation(
+      rowId,
+      { tailTurns: TAIL_TURNS_DEFAULT, withoutReplies: true },
+      untilAnswered(generation.signal)
+    )
       .then((detail) => {
         if (!isLatestGeneration(fetchGeneration, conversationId, generation)) {
           return
@@ -271,7 +289,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
    * would otherwise stay set and keep paging off for good. A page asked for
    * from here on is a request of its own.
    */
-  const supersedeTranscript = (conversationId: number): number => {
+  const supersedeTranscript = (conversationId: number): AbortController => {
     const generation = bumpGeneration(transcriptGeneration, conversationId)
     olderPageRequests.delete(conversationId)
     update(
@@ -294,7 +312,10 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
         : { ...s, transcriptLoading: true, transcriptError: null }
     )
     try {
-      const snapshot = await getConversationTranscript(rowId)
+      const snapshot = await getConversationTranscript(
+        rowId,
+        untilAnswered(generation.signal)
+      )
       if (
         !isLatestGeneration(transcriptGeneration, conversationId, generation)
       ) {
@@ -929,8 +950,8 @@ export function holdRuntimeSession(conversationId: number): () => void {
  * lifetime and is never reset.
  */
 export function resetConversationRuntimeStore(): void {
-  fetchGeneration.clear()
-  transcriptGeneration.clear()
+  clearGenerations(fetchGeneration)
+  clearGenerations(transcriptGeneration)
   olderPageRequests.clear()
   itemRequests.clear()
   for (const pending of pendingSessionReleases.values()) clearTimeout(pending)

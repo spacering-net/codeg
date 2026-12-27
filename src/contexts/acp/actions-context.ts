@@ -68,14 +68,16 @@ export interface AcpActionsValue {
    * Apply a config option pick. `saveAsDefault` also records it as the
    * new-conversation default — only an explicit pick in a DRAFT does that
    * (codeg#1179); a pick in an existing conversation is persisted on its row
-   * by the backend and never touches the default.
+   * by the backend and never touches the default. Resolves to `false` when
+   * there is no connection any more, so that nobody took it; one the agent
+   * refuses goes back to what it was.
    */
   setConfigOption(
     contextKey: string,
     configId: string,
     valueId: string,
     opts?: { saveAsDefault?: boolean }
-  ): Promise<void>
+  ): Promise<boolean>
   /**
    * Record the composer's pending mode pick for a persisted conversation
    * (optimistic; rolled back when the backend refuses or vetoes it).

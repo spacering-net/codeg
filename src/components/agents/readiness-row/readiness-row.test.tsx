@@ -4,7 +4,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
-import type { ReadinessFix, ReadinessSnapshot } from "@/lib/agent-contract"
+import type { ReadinessSnapshot } from "@/lib/agent-contract"
 
 const copyMock = vi.hoisted(() =>
   vi.fn<(text: string) => Promise<boolean>>(async () => true)
@@ -15,7 +15,7 @@ vi.mock("@/lib/utils", async (importOriginal) => ({
 }))
 
 import type { Installing } from "./install-progress"
-import { ReadinessRow } from "./readiness-row"
+import { ReadinessRow, type ReadinessRowProps } from "./readiness-row"
 import {
   notInstalled,
   readinessFixture,
@@ -25,12 +25,7 @@ import {
 
 function renderRow(
   snapshot: ReadinessSnapshot,
-  props: {
-    onFix?: (fix: ReadinessFix) => void
-    onCancelInstall?: () => void
-    busy?: boolean
-    error?: string
-  } = {}
+  props: Partial<ReadinessRowProps> = {}
 ) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages} timeZone="UTC">
@@ -52,19 +47,35 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe("ReadinessRow states (contract fixtures)", () => {
-  it("ready: the source badge, version and sign-in state", () => {
+  it("ready: one line and a check mark, its program on hover", () => {
     renderRow(readinessFixture("ready"), { onFix: vi.fn() })
-    expect(
-      screen.getByText("Mine · /usr/local/bin/claude · 2.1.352")
-    ).toBeInTheDocument()
-    expect(screen.getByText("Signed in")).toBeInTheDocument()
-    expect(screen.getByText("Update available: 2.1.353")).toBeInTheDocument()
+    const line = screen.getByText(
+      "Signed in · 2.1.352 · Update available: 2.1.353 · Sign-in expires Dec 28, 2026"
+    )
+    expect(line).toHaveAttribute(
+      "title",
+      expect.stringContaining("Mine · /usr/local/bin/claude · 2.1.352")
+    )
+    expect(screen.getByRole("img", { name: "Ready" })).toBeInTheDocument()
     expect(screen.queryByRole("button")).toBeNull()
   })
 
   it("ready on Codeg's copy: no path", () => {
     renderRow(ready("codex"))
-    expect(screen.getByText("Codeg's · 1.0.0")).toBeInTheDocument()
+    expect(screen.getByText("Signed in · 1.0.0")).toHaveAttribute(
+      "title",
+      "Signed in · Codeg's · 1.0.0"
+    )
+  })
+
+  it("ready as a part of the agent's page: its program, not its sign-in", () => {
+    renderRow(readinessFixture("ready"), { onFix: vi.fn(), bare: true })
+    expect(
+      screen.getByText("Mine · /usr/local/bin/claude · 2.1.352")
+    ).toBeInTheDocument()
+    expect(screen.getByText("Update available: 2.1.353")).toBeInTheDocument()
+    expect(screen.queryByText(/Signed in/)).toBeNull()
+    expect(screen.queryByRole("img")).toBeNull()
   })
 
   it("checking: a spinner and no action", () => {
@@ -77,7 +88,7 @@ describe("ReadinessRow states (contract fixtures)", () => {
     const onFix = vi.fn()
     renderRow(readinessFixture("blocked"), { onFix })
     expect(
-      screen.getByText("Version 1.4.0 is too old (needs 1.5.1 or later)")
+      screen.getByText(/^Version 1\.4\.0 is too old \(needs 1\.5\.1 or later\)/)
     ).toBeInTheDocument()
     await userEvent.click(
       screen.getByRole("button", { name: "Use Codeg's copy" })
@@ -211,14 +222,16 @@ describe("ReadinessRow install progress", () => {
 describe("ReadinessRow sign-in state", () => {
   it("shows unknown as unknown, never as signed out", () => {
     renderRow(ready("open_code", "unknown"))
-    expect(screen.getByText("Sign-in status unknown")).toBeInTheDocument()
-    expect(screen.queryByText("Not signed in")).toBeNull()
-    expect(screen.queryByText("Needs sign-in")).toBeNull()
+    expect(
+      screen.getByText("Sign-in status unknown · 1.0.0")
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Not signed in/)).toBeNull()
+    expect(screen.queryByText(/Needs sign-in/)).toBeNull()
   })
 
   it("shows signed out only when the snapshot says so", () => {
     renderRow(ready("open_code", "signed_out"))
-    expect(screen.getByText("Not signed in")).toBeInTheDocument()
+    expect(screen.getByText("Not signed in · 1.0.0")).toBeInTheDocument()
   })
 })
 
@@ -242,6 +255,25 @@ describe("ReadinessRow behaviour", () => {
       error: "download failed",
     })
     expect(screen.getByRole("alert")).toHaveTextContent("download failed")
+  })
+
+  it("takes another button and other ways from its list", async () => {
+    const signIn = vi.fn()
+    const useKey = vi.fn()
+    renderRow(notInstalled("codex"), {
+      onFix: vi.fn(),
+      state: "No connection yet",
+      action: { label: "Sign in", onClick: signIn },
+      otherActions: [{ label: "Use an API key", onClick: useKey }],
+    })
+    expect(screen.getByText("No connection yet")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Install" })).toBeNull()
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }))
+    expect(signIn).toHaveBeenCalledTimes(1)
+    await userEvent.click(
+      screen.getByRole("button", { name: "Use an API key" })
+    )
+    expect(useKey).toHaveBeenCalledTimes(1)
   })
 
   it("shows no actions without onFix", async () => {

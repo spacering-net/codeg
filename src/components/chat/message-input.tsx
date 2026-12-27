@@ -1317,11 +1317,13 @@ export function MessageInput({
   }, [hasModes, selectedModeId, availableModes])
   const showModeSelector =
     hasModes && Boolean(effectiveModeId) && !hasConfigOptions
-  const showModeLoading = modeLoading && !hasConfigOptions && !showModeSelector
-  const showConfigLoading = configOptionsLoading && !hasConfigOptions
-  const showSelectorsLoading = showConfigLoading || showModeLoading
+  const settingsLoadingLabel = configOptionsLoading
+    ? t("loadingSettings")
+    : modeLoading
+      ? t("loadingMode")
+      : null
   const hasAnySelector =
-    hasConfigOptions || showModeSelector || showSelectorsLoading
+    hasConfigOptions || showModeSelector || settingsLoadingLabel !== null
   const hasFolderBranchPicker = useConversationFolderBranchPickerVisible(
     attachmentTabId,
     folderPickerOverride
@@ -3028,16 +3030,7 @@ export function MessageInput({
                   <SessionSettingsPicker
                     agentType={agentType ?? null}
                     settings={sessionSettings}
-                    loadingLabel={
-                      showSelectorsLoading
-                        ? showConfigLoading
-                          ? t("loadingSettings")
-                          : t("loadingMode")
-                        : // Still connecting, so not yet known to have none.
-                          agentPicker && commandsLoading
-                          ? t("loadingSettings")
-                          : null
-                    }
+                    loadingLabel={settingsLoadingLabel}
                     agentPicker={agentPicker}
                     onChange={handleSessionSettingChange}
                     // As writing in the box does: reconnects a session that

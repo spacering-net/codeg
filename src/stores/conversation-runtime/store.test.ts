@@ -159,7 +159,11 @@ describe("history transcripts", () => {
   it("loads a conversation's transcript when no connection follows it", async () => {
     api.getConversationTranscript.mockResolvedValue(tail())
     await actions().loadTranscript(CID)
-    expect(api.getConversationTranscript).toHaveBeenCalledWith(CID)
+    // Over a bad network it is asked for again, not given up on.
+    expect(api.getConversationTranscript).toHaveBeenCalledWith(
+      CID,
+      expect.objectContaining({ untilAnswered: true })
+    )
     const t = session()!.transcript!
     expect(t.connectionId).toBeNull()
     expect(t.items.map((item) => item.id)).toEqual([
@@ -199,6 +203,24 @@ describe("history transcripts", () => {
     answer(tail({ seq: 1, items: [] }))
     await load
     expect(session()!.transcript!.connectionId).toBe(CONN)
+  })
+
+  it("ends a load nobody waits for any more", () => {
+    const row = () => api.getFolderConversation.mock.lastCall![2].signal
+    const transcript = () =>
+      api.getConversationTranscript.mock.lastCall![1].signal
+    api.getFolderConversation.mockReturnValue(new Promise(() => {}))
+    api.getConversationTranscript.mockReturnValue(new Promise(() => {}))
+
+    void actions().refetchDetail(CID)
+    const first = [row(), transcript()]
+    void actions().refetchDetail(CID)
+    const second = [row(), transcript()]
+    expect(first.map((signal) => signal.aborted)).toEqual([true, true])
+    expect(second.map((signal) => signal.aborted)).toEqual([false, false])
+
+    actions().removeConversation(CID)
+    expect(second.map((signal) => signal.aborted)).toEqual([true, true])
   })
 })
 

@@ -89,6 +89,9 @@ export interface ConnectionState {
   sessionId: string | null
   modes: SessionModeStateInfo | null
   configOptions: SessionConfigOptionInfo[] | null
+  /** While picks the agent hasn't answered are laid over them in
+   *  `configOptions`: the options as it last sent them, for one it refuses. */
+  agentConfigOptions?: SessionConfigOptionInfo[] | null
   availableCommands: AvailableCommandInfo[] | null
   usage: SessionUsageUpdateInfo | null
   /**

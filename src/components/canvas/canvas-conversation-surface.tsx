@@ -13,7 +13,6 @@ import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { ConversationShell } from "@/components/chat/conversation-shell"
 import type { ConversationFolderPickerOverride } from "@/components/chat/conversation-context-bar"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
-import { useComposerOptions } from "@/components/chat/composer/composer-options"
 import {
   useComposerReadiness,
   useComposerTrustNotice,
@@ -23,6 +22,7 @@ import {
   UnsentPromptList,
   useUnsentPrompts,
 } from "@/components/chat/composer/unsent-prompts"
+import { useComposerSettings } from "@/components/chat/composer/use-composer-settings"
 import { useContinueCutOff } from "@/components/chat/cut-off-turn"
 import {
   connectionOnOtherSource,
@@ -39,10 +39,7 @@ import {
   OwnConnectionProvider,
   type OwnConnection,
 } from "@/components/message/own-connection-context"
-import {
-  getCachedSelectors,
-  useAcpActions,
-} from "@/contexts/acp-connections-context"
+import { useAcpActions } from "@/contexts/acp-connections-context"
 import {
   useAgentAvailability,
   useAgentFallback,
@@ -69,10 +66,7 @@ import {
   getPromptDraftDisplayText,
   promptDraftTitleSeed,
 } from "@/lib/prompt-draft"
-import {
-  getSavedModeId,
-  saveModePreference,
-} from "@/lib/selector-prefs-storage"
+import { getSavedModeId } from "@/lib/selector-prefs-storage"
 import type {
   AgentType,
   ContentBlock,
@@ -489,9 +483,8 @@ export function CanvasConversationSurface({
 
   const {
     conn,
-    modeLoading,
-    configOptionsLoading,
-    selectorsLoading,
+    selectorsPending,
+    selectorsLoading: sessionSettingUp,
     autoConnectError,
     handleFocus,
     handleSend: lifecycleSend,
@@ -600,12 +593,6 @@ export function CanvasConversationSurface({
       ? "disconnected"
       : "connecting"
     : sendStatus
-  const effectiveModes = connIsForOtherAgent
-    ? (getCachedSelectors(agentType)?.modes ?? null)
-    : conn.modes
-  const effectiveConfigOptions = connIsForOtherAgent
-    ? (getCachedSelectors(agentType)?.configOptions ?? null)
-    : conn.configOptions
   const connectionCommands = connIsForOtherAgent ? null : conn.availableCommands
 
   /**
@@ -692,61 +679,56 @@ export function CanvasConversationSurface({
     setExternalId(effectiveConversationId, connSessionId)
   }, [connSessionId, effectiveConversationId, setExternalId])
 
-  // For the first send's draft → persisted hand-over and the pick handlers
-  // (read inside async continuations).
-  const draftModeIdRef = useRef(modeId)
-  const appliedModeIdRef = useRef(effectiveModes?.current_mode_id ?? null)
-  const connRef = useRef(conn)
-  useEffect(() => {
-    draftModeIdRef.current = modeId
-    appliedModeIdRef.current = effectiveModes?.current_mode_id ?? null
-    connRef.current = conn
-  })
   // Whether a pick here is still a DRAFT's — the only picks that write the
   // new-conversation default (codeg#1179): no row yet and none being created.
   const isDraftForDefaults = useCallback(
     () => dbConversationIdRef.current == null && !creatingRef.current,
     []
   )
-  const handleConfigOptionChange = useCallback(
-    (configId: string, valueId: string) => {
-      if (connRef.current.selectorsLocked) return
-      handleSetConfigOption(configId, valueId, {
-        saveAsDefault: isDraftForDefaults(),
-      })
-    },
-    [handleSetConfigOption, isDraftForDefaults]
+  const {
+    modes: sessionModes,
+    configOptions: connectionConfigOptions,
+    modelsNeedSignIn,
+    selectedModeId,
+    loading: settingsLoading,
+    holding: settingsHeld,
+    changeOption: handleConfigOptionChange,
+    changeMode: handleModeChange,
+  } = useComposerSettings({
+    contextKey,
+    agentType,
+    composerSource,
+    conversationId: dbConversationId,
+    folder: boundFolderId === null ? null : (workingDir ?? null),
+    runtimeConversationId: effectiveConversationId,
+    conn,
+    connIsForOtherAgent,
+    usable:
+      agentBlockedMessage === null &&
+      !sourceBlocked &&
+      signInForModels === undefined,
+    starting: selectorsPending || composerStatus === "connecting",
+    modeId,
+    setModeId,
+    isDraftForDefaults,
+    setConfigOption: handleSetConfigOption,
+  })
+  const connectionModes = useMemo(
+    () => sessionModes?.available_modes ?? [],
+    [sessionModes]
   )
-
-  const handleModeChange = useCallback(
-    (nextModeId: string) => {
-      if (connRef.current.selectorsLocked) return
-      if (!isDraftForDefaults()) {
-        // An existing conversation: record the pick on its connection (the
-        // backend persists it on the row); the send applies it. Never the
-        // new-conversation default.
-        connRef.current.setComposerMode(nextModeId).catch((e: unknown) => {
-          // An older server without the composer record: keep the pick
-          // locally, as before — the send applies it.
-          console.error("[canvas] setComposerMode:", e)
-          setModeId(nextModeId)
-        })
-        return
-      }
-      setModeId(nextModeId)
-      // The preference stores the whole mode SHAPE, not just the id, so it can
-      // be shipped to the backend at connect time. Reconciled to the selected
-      // agent, so a change made mid-switch can't save the previous agent's
-      // mode list under this one.
-      if (effectiveModes) {
-        saveModePreference(agentType, {
-          ...effectiveModes,
-          current_mode_id: nextModeId,
-        })
-      }
-    },
-    [agentType, effectiveModes, isDraftForDefaults]
-  )
+  // A session that is still being set up takes no message yet.
+  const selectorsLoading = sessionSettingUp || settingsHeld
+  // For the first send's draft → persisted hand-over (read inside an async
+  // continuation).
+  const draftModeIdRef = useRef(modeId)
+  const appliedModeIdRef = useRef(sessionModes?.current_mode_id ?? null)
+  const connRef = useRef(conn)
+  useEffect(() => {
+    draftModeIdRef.current = modeId
+    appliedModeIdRef.current = sessionModes?.current_mode_id ?? null
+    connRef.current = conn
+  })
 
   const handleSend = useCallback(
     (
@@ -1110,36 +1092,6 @@ export function CanvasConversationSurface({
     })
   }, [handleSend])
 
-  const connectionModes = useMemo(
-    () => effectiveModes?.available_modes ?? [],
-    [effectiveModes]
-  )
-  const { configOptions: connectionConfigOptions, modelsNeedSignIn } =
-    useComposerOptions({
-      runtimeConversationId: effectiveConversationId,
-      connectionId: connIsForOtherAgent ? null : conn.connectionId,
-      published: effectiveConfigOptions,
-      turnOpen: connStatus === "prompting",
-    })
-  // A persisted conversation follows the backend's record of the composer's
-  // pending pick; a draft its local pick (codeg#1179).
-  const composerPick =
-    createdConversationId != null || conversationId != null
-      ? connIsForOtherAgent
-        ? null
-        : (conn.composerModeId ?? modeId)
-      : modeId
-  const selectedModeId = useMemo(() => {
-    if (connectionModes.length === 0) return null
-    if (
-      composerPick &&
-      connectionModes.some((mode) => mode.id === composerPick)
-    ) {
-      return composerPick
-    }
-    return effectiveModes?.current_mode_id ?? connectionModes[0]?.id ?? null
-  }, [effectiveModes, connectionModes, composerPick])
-
   // The initial message goes out under the same readiness rule the tab view's
   // queue flush uses: connected, to THIS agent, at THIS cwd — a connection still
   // settling onto either would take the message to the wrong place. A
@@ -1357,8 +1309,8 @@ export function CanvasConversationSurface({
           admitting={admitting}
           modes={connectionModes}
           configOptions={connectionConfigOptions}
-          modeLoading={modeLoading}
-          configOptionsLoading={configOptionsLoading}
+          modeLoading={settingsLoading}
+          configOptionsLoading={settingsLoading}
           selectorsLoading={selectorsLoading}
           selectedModeId={selectedModeId}
           onModeChange={handleModeChange}

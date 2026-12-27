@@ -23,6 +23,7 @@ pub mod codex_runtime;
 pub mod codex_source_catalog;
 pub mod command_code;
 pub mod computer_tools;
+pub mod connect_requests;
 pub mod connection;
 pub mod cursor_acp_retry_compat;
 pub mod cursor_ext;

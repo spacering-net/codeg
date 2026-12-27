@@ -41,7 +41,6 @@ import {
 } from "@/lib/api/agent-readiness"
 import { openWelcomePage } from "@/lib/api/onboarding"
 import { listSources } from "@/lib/api/sources"
-import { openNewConversation } from "@/lib/new-conversation-open"
 import type { AcpAgentInfo, AgentLatestRelease, AgentType } from "@/lib/types"
 import { resetSourcesForTest } from "@/stores/sources-store"
 
@@ -89,10 +88,6 @@ vi.mock("@/lib/api/sources", async (orig) => ({
 vi.mock("@/lib/api/onboarding", async (orig) => ({
   ...(await orig<typeof import("@/lib/api/onboarding")>()),
   openWelcomePage: vi.fn(async () => {}),
-}))
-
-vi.mock("@/lib/new-conversation-open", () => ({
-  openNewConversation: vi.fn(async () => {}),
 }))
 
 vi.mock("@/lib/platform", async (orig) => ({
@@ -281,7 +276,7 @@ describe("the list", () => {
       expect(refreshAgentReadiness).toHaveBeenCalledWith("gemini")
     )
     await userEvent.click(await button("Not in use (1)"))
-    expect(rowOf("gemini").getByText("Off")).toBeInTheDocument()
+    expect(rowOf("gemini").getAllByText("Off")).not.toHaveLength(0)
     expect(isOpen(GEMINI)).toBe(false)
     expect(acpReorderAgents).not.toHaveBeenCalled()
   })
@@ -384,9 +379,7 @@ describe("an agent's menu", () => {
     await show([GEMINI, GROK, GOOSE, OPENCODE])
     await openMenu(GROK)
     expect(await items()).toEqual([
-      "New conversation with it",
       "Open settings",
-      "Manage connections",
       "Re-detect",
       "Check for updates",
       "Move to the top",
@@ -406,17 +399,6 @@ describe("an agent's menu", () => {
     await userEvent.click(await button("Not in use (1)"))
     await openMenu(OPENCODE)
     expect(await items()).toEqual(["Open settings", "Install"])
-  })
-
-  it("starts a conversation, and says so when there is no window for it", async () => {
-    await show([GEMINI])
-    await choose(GEMINI, "New conversation with it")
-    expect(openNewConversation).toHaveBeenCalledWith("gemini")
-    expect(toast.error).not.toHaveBeenCalled()
-
-    vi.mocked(openNewConversation).mockRejectedValue(new Error("no window"))
-    await choose(GEMINI, "New conversation with it")
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("no window"))
   })
 
   it("moves it to the top", async () => {
@@ -439,7 +421,7 @@ describe("an agent's menu", () => {
   it("looks for an update where the answer is shown", async () => {
     await show([GEMINI])
     await choose(GEMINI, "Check for updates")
-    expect(await button(/^Version Status/)).toBeInTheDocument()
+    expect(await screen.findByText("Version Status")).toBeInTheDocument()
     expect(refreshAgentReadiness).toHaveBeenCalledWith("gemini")
   })
 
@@ -467,7 +449,7 @@ describe("an agent's menu", () => {
         expect.any(String)
       )
     )
-    // What it prints is in its status.
+    // What it prints is with its installation.
     expect(await heading("Kiro")).toBeInTheDocument()
   })
 
@@ -521,6 +503,7 @@ describe("an agent's settings", () => {
       "Defaults",
       "Instructions",
       "MCP & tools",
+      "Installation",
       "Advanced",
     ])
     expect(screen.getByTestId("connections")).toHaveTextContent("all of gemini")
@@ -529,6 +512,16 @@ describe("an agent's settings", () => {
     expect(await heading("Grok")).toBeInTheDocument()
     await press(GROK)
     expect(isOpen(GROK)).toBe(false)
+  })
+
+  it("start at the installation of one that isn't there", async () => {
+    vi.mocked(listAgentReadiness).mockResolvedValue([notInstalled("open_code")])
+    await show([OPENCODE])
+    await press(OPENCODE)
+    expect(screen.getByRole("tab", { name: "Installation" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    )
   })
 
   it("start at the connections of each agent", async () => {
@@ -754,8 +747,6 @@ describe("the newest release", () => {
     vi
       .mocked(acpFetchAgentLatestRelease)
       .mock.calls.map(([agentType]) => agentType)
-  const openStatus = ({ name }: AcpAgentInfo) =>
-    userEvent.click(screen.getByTitle(`Status and version of ${name}`))
 
   it("is asked for on each visit, not when the agent's details change", async () => {
     vi.mocked(acpFetchAgentLatestRelease).mockResolvedValue(null)
@@ -787,7 +778,7 @@ describe("the newest release", () => {
     await press(GEMINI)
     await press(GROK)
     await press(GEMINI)
-    await openStatus(GEMINI)
+    await openTab("Installation")
     await act(async () => answerFirst({ version: "1.1.0" }))
     expect(screen.queryByRole("button", { name: OFFER })).toBeNull()
   })
@@ -798,8 +789,8 @@ describe("the newest release", () => {
     )
     await show([GEMINI])
     await press(GEMINI)
-    await openStatus(GEMINI)
-    expect(await button(/^Version Status/)).toBeInTheDocument()
+    await openTab("Installation")
+    expect(screen.getByText("Version Status")).toBeInTheDocument()
     expect(screen.queryByRole("button", { name: OFFER })).toBeNull()
     expect(toast.error).not.toHaveBeenCalled()
   })
@@ -810,7 +801,7 @@ describe("the newest release", () => {
     })
     await show([GEMINI])
     await press(GEMINI)
-    await openStatus(GEMINI)
+    await openTab("Installation")
     await userEvent.click(await button("Upgrade to unreviewed latest 1.1.0"))
     let question = within(await screen.findByRole("alertdialog"))
     expect(
@@ -843,7 +834,7 @@ describe("the newest release", () => {
     vi.mocked(acpClearBinaryCache).mockResolvedValue(undefined)
     await show([OPENCODE])
     await press(OPENCODE)
-    await openStatus(OPENCODE)
+    await openTab("Installation")
     await userEvent.click(await button("Upgrade to unreviewed latest 2.1.0"))
     const question = within(await screen.findByRole("alertdialog"))
     await userEvent.click(question.getByRole("button", { name: "Upgrade" }))

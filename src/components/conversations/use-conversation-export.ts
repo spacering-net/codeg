@@ -24,8 +24,7 @@ import {
   exportAsMarkdown,
   ExportTooLongError,
 } from "@/lib/export-conversation"
-import { isWindowedDetail } from "@/lib/turn-window"
-import type { DbConversationDetail, MessageTurn } from "@/lib/types"
+import type { MessageTurn } from "@/lib/types"
 import { useExportLabels } from "@/lib/use-export-labels"
 import {
   getRuntimeSession,
@@ -46,11 +45,6 @@ export function hasExportableTranscript(
     session != null &&
     (session.detail != null || (session.transcript?.items.length ?? 0) > 0)
   )
-}
-
-/** Whether `detail` is a tail window, with older turns left out. */
-function isPartialDetail(detail: DbConversationDetail): boolean {
-  return isWindowedDetail(detail) && detail.turns_offset > 0
 }
 
 /** How many trimmed items are read back at a time. */
@@ -183,17 +177,13 @@ export function useConversationExport(
       }
     }
 
-    let detail = session.detail
-    // The loaded detail may be a tail WINDOW (paginated loading); an export
-    // must cover the whole transcript, so fetch the legacy full response on
-    // demand. The window is full when it starts at offset 0.
-    if (!detail || isPartialDetail(detail)) {
-      detail = await getFolderConversation(rowId)
-      // A transcript that is gone (deleted, or under a session id the agent
-      // replaced) reads as an empty one, not as an error; an empty file is
-      // never passed off as the conversation.
-      if (detail.turns.length === 0) throw new Error("The transcript is empty")
-    }
+    // Not the loaded detail: that one leaves out what the agent said, and may
+    // start in the middle.
+    const detail = await getFolderConversation(rowId)
+    // A transcript that is gone (deleted, or under a session id the agent
+    // replaced) reads as an empty one, not as an error; an empty file is
+    // never passed off as the conversation.
+    if (detail.turns.length === 0) throw new Error("The transcript is empty")
     return {
       summary: detail.summary,
       turns: detail.turns,

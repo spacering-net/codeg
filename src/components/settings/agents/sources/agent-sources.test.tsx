@@ -147,6 +147,7 @@ vi.mock("motion/react", () => {
     "dragControls",
     "dragMomentum",
     "layout",
+    "layoutDependency",
     "onDragEnd",
   ])
   const domProps = (props: Record<string, unknown>) =>

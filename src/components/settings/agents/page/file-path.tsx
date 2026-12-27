@@ -30,7 +30,7 @@ export function FilePath({
 }) {
   const { dir, name } = splitPath(path)
   return (
-    <div className="flex items-center gap-1.5 rounded-md border bg-background/60 py-0.5 ps-2 pe-0.5">
+    <div className="flex items-center gap-1.5 rounded-lg bg-muted/60 py-0.5 ps-2.5 pe-0.5">
       <span
         dir="ltr"
         className="flex min-w-0 flex-1 font-mono text-2xs"

@@ -21,7 +21,6 @@ import { noteTurnFailure } from "@/lib/usage-limits/turn-failures"
 import type { ConnectionsMap } from "@/contexts/acp/types"
 import type { Action } from "@/contexts/acp/reducer-actions"
 import {
-  selectorsCache,
   sameModes,
   samePromptCapabilities,
   modeOptionsPointedAt,
@@ -306,6 +305,7 @@ export function connectionsReducer(
         sessionId: action.patch.sessionId,
         modes: action.patch.modes,
         configOptions: action.patch.configOptions,
+        agentConfigOptions: null,
         availableCommands: action.patch.availableCommands,
         usage: action.patch.usage,
         // Current state like `usage`; a stale snapshot never reaches here, so
@@ -525,9 +525,18 @@ export function connectionsReducer(
       const conn = state.get(action.contextKey)
       if (!conn) return state
       const modes = modesFollowingModeOption(conn.modes, action.configOptions)
+      // Kept as it is while the agent says the same, as when it only confirms
+      // a pick that shows already.
+      const configOptions = sameConfigOptions(
+        conn.configOptions,
+        action.configOptions
+      )
+        ? conn.configOptions
+        : action.configOptions
       if (
         modes === conn.modes &&
-        sameConfigOptions(conn.configOptions, action.configOptions)
+        configOptions === conn.configOptions &&
+        !conn.agentConfigOptions
       ) {
         return state
       }
@@ -535,7 +544,8 @@ export function connectionsReducer(
       next.set(action.contextKey, {
         ...conn,
         modes,
-        configOptions: action.configOptions,
+        configOptions,
+        agentConfigOptions: null,
       })
       return next
     }
@@ -653,9 +663,13 @@ export function connectionsReducer(
       const configOptions = conn.configOptions
         ? modeOptionsPointedAt(conn.configOptions, action.modeId)
         : conn.configOptions
+      const agentConfigOptions = conn.agentConfigOptions
+        ? modeOptionsPointedAt(conn.agentConfigOptions, action.modeId)
+        : conn.agentConfigOptions
       if (
         conn.modes.current_mode_id === action.modeId &&
-        configOptions === conn.configOptions
+        configOptions === conn.configOptions &&
+        agentConfigOptions === conn.agentConfigOptions
       ) {
         return state
       }
@@ -667,18 +681,15 @@ export function connectionsReducer(
           current_mode_id: action.modeId,
         },
         configOptions,
+        agentConfigOptions,
       })
       return next
     }
 
     case "CONFIG_OPTION_CHANGED": {
       const conn = state.get(action.contextKey)
-      if (!conn) return state
-      const options =
-        conn.configOptions ??
-        selectorsCache.get(conn.agentType)?.configOptions ??
-        null
-      if (!options) return state
+      if (!conn?.configOptions) return state
+      const options = conn.configOptions
       const idx = options.findIndex((o) => o.id === action.configId)
       if (idx === -1) return state
       const opt = options[idx]
@@ -687,7 +698,23 @@ export function connectionsReducer(
       const updated = [...options]
       updated[idx] = { ...opt, kind }
       const next = new Map(state)
-      next.set(action.contextKey, { ...conn, configOptions: updated })
+      next.set(action.contextKey, {
+        ...conn,
+        configOptions: updated,
+        agentConfigOptions: conn.agentConfigOptions ?? options,
+      })
+      return next
+    }
+
+    case "CONFIG_OPTIONS_RESTORED": {
+      const conn = state.get(action.contextKey)
+      if (!conn?.agentConfigOptions) return state
+      const next = new Map(state)
+      next.set(action.contextKey, {
+        ...conn,
+        configOptions: conn.agentConfigOptions,
+        agentConfigOptions: null,
+      })
       return next
     }
 

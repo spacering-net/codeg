@@ -9,6 +9,10 @@ import {
 } from "@/components/agents/source-picker/test-fixtures"
 import enMessages from "@/i18n/messages/en.json"
 import type { KindSources } from "@/lib/agent-contract"
+import {
+  rememberAgentOptions,
+  resetKnownAgentOptionsForTest,
+} from "@/lib/known-agent-options"
 import { saveConfigPreference } from "@/lib/selector-prefs-storage"
 import type {
   AgentOptionsSnapshot,
@@ -180,6 +184,7 @@ function pickOption(id: string, value: string) {
 describe("SelectionAskComposer", () => {
   beforeEach(() => {
     localStorage.clear()
+    resetKnownAgentOptionsForTest()
     inputProps = {}
     probeCalls.length = 0
     staleModels.clear()
@@ -313,6 +318,76 @@ describe("SelectionAskComposer", () => {
     expect(onSubmit.mock.calls[0][1]).toMatchObject({
       configValues: { model: "sonnet" },
     })
+  })
+
+  it("shows what the agent offered before until it answers, and runs with that", () => {
+    rememberAgentOptions(
+      "claude_code",
+      "claude_code",
+      {
+        modes: [],
+        options: [select("model", "opus", ["opus", "sonnet"]), toggle],
+      },
+      {
+        folder: "/repo",
+        values: { mode: null, options: { model: "sonnet", fast: "true" } },
+      }
+    )
+    probeSnapshots = {}
+    const onSubmit = renderComposer()
+    const shown = () =>
+      (inputProps.configOptions as SessionConfigOptionInfo[]).map(
+        (option) => option.kind.current_value
+      )
+    expect(shown()).toEqual(["sonnet", true])
+    send()
+    expect(onSubmit.mock.calls[0][1]).toHaveProperty("configValues", {
+      model: "sonnet",
+      fast: "true",
+    })
+
+    pickOption("model", "opus")
+    expect(shown()).toEqual(["opus", true])
+    send()
+    expect(onSubmit.mock.calls[1][1]).toHaveProperty("configValues", {
+      model: "opus",
+      fast: "true",
+    })
+  })
+
+  it("says no value that it knows from another folder only", () => {
+    rememberAgentOptions(
+      "claude_code",
+      "claude_code",
+      {
+        modes: [],
+        options: [select("model", "opus", ["opus", "sonnet"]), toggle],
+      },
+      {
+        folder: "/elsewhere",
+        values: { mode: null, options: { model: "sonnet", fast: "true" } },
+      }
+    )
+    probeSnapshots = {}
+    const onSubmit = renderComposer()
+    const options = inputProps.configOptions as SessionConfigOptionInfo[]
+    expect(options.map((o) => [o.id, o.kind.current_value])).toEqual([
+      ["model", ""],
+    ])
+    send()
+    expect(onSubmit.mock.calls[0][1]).toHaveProperty("configValues", {})
+  })
+
+  it("waits for no settings of an agent known to have none", () => {
+    rememberAgentOptions(
+      "claude_code",
+      "claude_code",
+      { modes: [], options: [] },
+      { folder: "/repo", values: { mode: null, options: {} } }
+    )
+    probeSnapshots = {}
+    renderComposer()
+    expect(inputProps.configOptionsLoading).toBe(false)
   })
 
   it("keeps the agent's prompt capabilities through a model re-probe", () => {

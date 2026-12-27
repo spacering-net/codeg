@@ -30,6 +30,8 @@ import {
 import { OutdatedNotice } from "@/components/settings/agents/page/save-row"
 import { useTextDraft } from "@/components/settings/agents/page/text-drafts"
 import { FetchedModelPicker } from "@/components/settings/provider-models"
+import { SettingCard, SettingGroup } from "@/components/shared/setting-card"
+import { Badge } from "@/components/ui/badge"
 import {
   useProviderModels,
   type ProviderModelsInput,
@@ -478,35 +480,31 @@ export function DeepSeekModelListEditor({
     !draft.some((model) => model.id.trim() === effectiveLaunchModel)
 
   return (
-    <div className="space-y-3 rounded-md border bg-muted/10 p-3">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <label className="text-xs font-medium">{t("title")}</label>
-          <p className="mt-1 text-2xs text-muted-foreground">
-            {t("description")}
-          </p>
-        </div>
-        {catalog && !catalog.configured && !catalog.error && (
-          <span className="shrink-0 rounded-4xl border px-2 py-0.5 text-2xs text-muted-foreground">
+    <SettingGroup
+      title={t("title")}
+      description={t("description")}
+      control={
+        catalog && !catalog.configured && !catalog.error ? (
+          <Badge variant="outline" className="text-muted-foreground">
             {t("inheritedBadge")}
-          </span>
-        )}
-      </div>
-
+          </Badge>
+        ) : null
+      }
+    >
       {loading ? (
-        <p className="flex items-center gap-1.5 py-2 text-2xs text-muted-foreground">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        <p className="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">
+          <Loader2 className="size-3.5 animate-spin" />
           {t("loading")}
         </p>
       ) : !catalog ? (
-        <p className="rounded-md border border-dashed px-3 py-3 text-center text-2xs text-muted-foreground">
+        <p className="rounded-xl border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
           {t("loadFailed")}
         </p>
       ) : catalog.error ? (
         // An unreadable document is never overwritten from here: the panel
         // would be rewriting something it could not read in the first place.
-        <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-2xs text-amber-500">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <div className="min-w-0 space-y-1">
             <p>{t("unreadable")}</p>
             <p className="break-all font-mono opacity-80">{catalog.error}</p>
@@ -520,8 +518,8 @@ export function DeepSeekModelListEditor({
             // last good configuration, which is the built-in catalog. Say so —
             // otherwise the rows below read as "what a session can pick" while
             // no session can pick any of them.
-            <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-2xs text-amber-500">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
               <div className="min-w-0 space-y-1">
                 <p>{t("invalidStored")}</p>
                 <p className="break-all font-mono opacity-80">
@@ -532,13 +530,13 @@ export function DeepSeekModelListEditor({
           )}
 
           {draft.length === 0 ? (
-            <p className="rounded-md border border-dashed px-3 py-3 text-center text-2xs text-muted-foreground">
+            <p className="rounded-xl border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
               {t("empty")}
             </p>
           ) : (
-            <div className="space-y-2">
+            <SettingCard>
               {draft.map((model, index) => (
-                <div key={index} className="rounded-md border p-2">
+                <div key={index} className="p-3">
                   <div className="flex items-start gap-2">
                     <div className="grid flex-1 grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_8rem]">
                       <Input
@@ -601,7 +599,7 @@ export function DeepSeekModelListEditor({
                       }}
                       aria-label={t("remove")}
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="size-3.5" />
                     </Button>
                   </div>
 
@@ -613,15 +611,15 @@ export function DeepSeekModelListEditor({
                     className="mt-1.5 flex items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
                   >
                     {expanded === index ? (
-                      <ChevronDown className="h-3 w-3" />
+                      <ChevronDown className="size-3" />
                     ) : (
-                      <ChevronRight className="h-3 w-3" />
+                      <ChevronRight className="size-3" />
                     )}
                     {t("advanced")}
                   </button>
 
                   {expanded === index && (
-                    <div className="mt-2 space-y-2 border-t pt-2">
+                    <div className="mt-3 space-y-3">
                       <div className="space-y-1">
                         <Label className="text-2xs font-medium text-muted-foreground">
                           {t("fieldDescription")}
@@ -663,7 +661,7 @@ export function DeepSeekModelListEditor({
                         />
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 rounded-md border px-2 py-1.5">
+                      <div className="flex min-h-8 items-center justify-between gap-2">
                         <Label className="text-2xs font-medium text-muted-foreground">
                           {t("fieldAcceptsImages")}
                         </Label>
@@ -774,7 +772,7 @@ export function DeepSeekModelListEditor({
                   )}
                 </div>
               ))}
-            </div>
+            </SettingCard>
           )}
 
           <div className="flex flex-wrap items-center gap-2">
@@ -782,14 +780,13 @@ export function DeepSeekModelListEditor({
               type="button"
               variant="outline"
               size="sm"
-              className="h-7 text-xs"
               disabled={saving}
               onClick={() => {
                 setDraft([...draft, { id: "" }])
                 setExpanded(null)
               }}
             >
-              <Plus className="mr-1 h-3.5 w-3.5" />
+              <Plus className="size-3.5" />
               {t("addModel")}
             </Button>
             {endpoint && (
@@ -806,18 +803,18 @@ export function DeepSeekModelListEditor({
           </div>
 
           {issue && (
-            <p className="text-2xs text-destructive">{issueMessage(issue)}</p>
+            <p className="text-xs text-destructive">{issueMessage(issue)}</p>
           )}
 
           {!issue && hidesSelector && (
-            <p className="flex items-start gap-1.5 text-2xs text-muted-foreground">
-              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+              <Info className="mt-0.5 size-3.5 shrink-0" />
               {t("warnSingleModel")}
             </p>
           )}
           {!issue && launchModelMissing && (
-            <p className="flex items-start gap-1.5 text-2xs text-muted-foreground">
-              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+              <Info className="mt-0.5 size-3.5 shrink-0" />
               {t("warnLaunchModelMissing", {
                 model: effectiveLaunchModel,
                 variable: DEEPSEEK_LAUNCH_MODEL_ENV,
@@ -825,7 +822,7 @@ export function DeepSeekModelListEditor({
             </p>
           )}
 
-          <p className="break-all text-2xs text-muted-foreground">
+          <p className="break-all text-xs text-muted-foreground">
             {catalog.configured ? t("storedHint") : t("inheritedHint")}{" "}
             <span className="font-mono opacity-80">{catalog.path}</span>
           </p>
@@ -842,7 +839,7 @@ export function DeepSeekModelListEditor({
                 onClick={discard}
                 className="gap-1.5"
               >
-                <Undo2 className="h-3.5 w-3.5" />
+                <Undo2 className="size-3.5" />
                 {tPage("saveBar.discard")}
               </Button>
             ) : null}
@@ -855,7 +852,7 @@ export function DeepSeekModelListEditor({
                 disabled={saving}
                 className="gap-1.5"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RotateCcw className="size-3.5" />
                 {t("restoreDefaults")}
               </Button>
             )}
@@ -868,12 +865,12 @@ export function DeepSeekModelListEditor({
             >
               {saving ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="size-3.5 animate-spin" />
                   {t("saving")}
                 </>
               ) : (
                 <>
-                  <Save className="h-3.5 w-3.5" />
+                  <Save className="size-3.5" />
                   {t("save")}
                 </>
               )}
@@ -881,6 +878,6 @@ export function DeepSeekModelListEditor({
           </div>
         </>
       )}
-    </div>
+    </SettingGroup>
   )
 }

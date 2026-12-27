@@ -71,9 +71,6 @@ function panel(props: Partial<AgentStatusPanelProps>) {
 const show = (props: Partial<AgentStatusPanelProps> = {}) =>
   render(panel(props))
 
-const versionCard = () =>
-  screen.getByRole("button", { name: /^Version Status/ })
-
 beforeEach(() => {
   vi.clearAllMocks()
   setAcpTranslator(
@@ -112,10 +109,9 @@ describe("copyChoices", () => {
 describe("AgentStatusPanel", () => {
   it("leaves the user's own copy to them, and offers another one", () => {
     show({ row: rowOf(PI, MINE) })
-    fireEvent.click(versionCard())
-    expect(
-      screen.getByText(/Your own install at \/opt\/pi\/bin\/pi/)
-    ).toBeInTheDocument()
+    // Where it is and its version, once: in the program's own row.
+    expect(screen.getAllByText(/\/opt\/pi\/bin\/pi/)).toHaveLength(1)
+    expect(screen.queryByText("Version Status")).toBeNull()
     expect(screen.queryByRole("button", { name: "Uninstall" })).toBeNull()
 
     fireEvent.click(screen.getByRole("button", { name: "Use Codeg's copy" }))
@@ -124,11 +120,9 @@ describe("AgentStatusPanel", () => {
     expect(calls.onDiagnose).toHaveBeenCalled()
   })
 
-  it("folds a check that passed, and leaves one that didn't open", () => {
+  it("has what can be done about each thing in its row", () => {
     const { rerender } = show()
-    expect(versionCard()).toHaveAttribute("aria-expanded", "false")
-    expect(screen.queryByRole("button", { name: "Uninstall" })).toBeNull()
-    fireEvent.click(versionCard())
+    expect(screen.getByText("Version Status")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Uninstall" }))
     expect(calls.onCheckFix).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "uninstall_npx" })
@@ -138,32 +132,14 @@ describe("AgentStatusPanel", () => {
     expect(screen.getByRole("button", { name: "Install" })).toBeEnabled()
   })
 
-  it("opens for a newer release, at the start of a line it shares with Custom install", () => {
-    const { rerender } = show()
-    rerender(panel({ latest: { version: "1.1.0" } }))
-    const offer = screen.getByRole("button", {
-      name: "Upgrade to unreviewed latest 1.1.0",
-    })
-    expect(offer.nextElementSibling).toBe(
-      screen.getByRole("button", { name: "Custom install" })
+  it("offers a newer release, reviewed or not", () => {
+    show({ latest: { version: "1.1.0" } })
+    fireEvent.click(
+      screen.getByRole("button", { name: "Upgrade to unreviewed latest 1.1.0" })
     )
-    expect(offer.parentElement?.children).toHaveLength(2)
-    expect(offer).toHaveClass("me-auto")
-    fireEvent.click(offer)
     expect(calls.onCheckFix).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "upgrade_latest", payload: "1.1.0" })
     )
-  })
-
-  it("leaves a card the user folded by hand", () => {
-    const { rerender } = show()
-    fireEvent.click(versionCard())
-    fireEvent.click(versionCard())
-    rerender(panel({ latest: { version: "1.1.0" } }))
-    const offer = { name: "Upgrade to unreviewed latest 1.1.0" }
-    expect(screen.queryByRole("button", offer)).toBeNull()
-    fireEvent.click(versionCard())
-    expect(screen.getByRole("button", offer)).toBeInTheDocument()
   })
 
   it("changes one package at a time, whichever agent's", () => {

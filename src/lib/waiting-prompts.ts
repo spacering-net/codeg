@@ -1,9 +1,6 @@
 import { stripUploadedImagePayloads } from "@/lib/api"
-import {
-  getActiveRemoteConnectionId,
-  getServerBaseUrl,
-  isDesktop,
-} from "@/lib/transport"
+import { backendStorageKey } from "@/lib/backend-storage-key"
+import { getActiveRemoteConnectionId, isDesktop } from "@/lib/transport"
 import type { PromptDraft, PromptInputBlock } from "@/lib/types"
 import { randomUUID } from "@/lib/utils"
 
@@ -53,16 +50,9 @@ const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
  *  and drafts share the few megabytes a browser gives a page. */
 const MAX_CHARS_WITH_PICTURES = 1_000_000
 
-/** `codeg:queue:<backend>:<owner>:<page>`. Backends share a localStorage only
- *  in the desktop app's remote windows; elsewhere each has its own origin. A
- *  remote one is its address: a saved connection can be pointed at another
- *  server, whose conversations have the same ids. */
+/** `codeg:queue:<backend>:<owner>:<page>`. */
 function listKey(owner: PromptOwner, page: string): string {
-  const backend =
-    getActiveRemoteConnectionId() === null
-      ? "local"
-      : `remote-${encodeURIComponent(getServerBaseUrl())}`
-  return `${LIST_PREFIX}${backend}:${owner}:${page}`
+  return `${LIST_PREFIX}${backendStorageKey()}:${owner}:${page}`
 }
 
 function storedKeys(prefix: string): string[] {

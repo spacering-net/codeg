@@ -71,7 +71,8 @@ describe("AgentSetupRow", () => {
       [ready("claude_code")],
       [claude([source("claude_code", { account: "you@example.com" })])]
     )
-    expect(row).toHaveTextContent("you@example.com")
+    expect(row).toHaveTextContent("you@example.com · 1.0.0")
+    expect(screen.getByRole("img", { name: "Ready" })).toBeInTheDocument()
     expect(screen.queryByRole("button")).toBeNull()
   })
 
@@ -107,6 +108,18 @@ describe("AgentSetupRow", () => {
     expect(setup.fix).not.toHaveBeenCalled()
   })
 
+  it("offers a key alone as the one thing to do", async () => {
+    renderRow(
+      [needsSignIn("claude_code")],
+      [claude([], { add: { key: { env: "ANTHROPIC_API_KEY" } } })]
+    )
+    expect(screen.getAllByRole("button")).toHaveLength(1)
+    await userEvent.click(
+      screen.getByRole("button", { name: "Use an API key" })
+    )
+    expect(setup.connect).toHaveBeenLastCalledWith("claude_code", "key")
+  })
+
   it("leads to the settings of an agent that is connected its own way", async () => {
     renderRow([needsSignIn("claude_code")], [claude([], { add: {} })])
     await userEvent.click(screen.getByRole("button", { name: "Open settings" }))
@@ -135,6 +148,8 @@ describe("AgentSetupRow", () => {
     expect(row).toHaveTextContent(
       "Its own settings · couldn't confirm the sign-in"
     )
+    // It can be used all the same.
+    expect(screen.getByRole("img", { name: "Ready" })).toBeInTheDocument()
     await userEvent.click(screen.getByRole("button", { name: "Check again" }))
     expect(setup.recheck).toHaveBeenCalledWith("claude_code")
   })

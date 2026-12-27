@@ -452,7 +452,6 @@ mod group_10 {
         crate::commands::windows::resize_pet_panel,
         crate::commands::windows::focus_conversation,
         crate::commands::windows::open_personal_agent_page,
-        crate::commands::windows::open_new_conversation,
         crate::commands::windows::update_traffic_light_position,
         crate::commands::windows::update_appearance_mode,
         crate::commands::windows::set_tray_locale,

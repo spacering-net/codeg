@@ -17,7 +17,7 @@ import { homeRoute, replaceInto } from "@/lib/mobile-ui"
 
 const TOAST_DURATION_MS = 6000
 
-// `/welcome?section=agents` opens at a section (Settings → Agents' "Set up
+// `/welcome?section=agents` opens at a step (Settings → Agents' "Set up
 // agents"); `/welcome?agent=<instance>` at an agent's row (a readiness link).
 // `next` is the workspace's entry query a first run arrived with (`?srn=`,
 // `?harness=`); the way out hands back that and nothing of this page's own.

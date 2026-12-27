@@ -137,7 +137,7 @@ export function ProviderRows({
               <SelectTrigger
                 id={formatId}
                 size="sm"
-                className="w-52 bg-background"
+                className="w-60 bg-background"
               >
                 <SelectValue />
               </SelectTrigger>

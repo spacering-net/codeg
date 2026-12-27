@@ -101,8 +101,11 @@ describe("a row", () => {
         }),
       ],
     })
+    // On one line for a narrow list and in columns for a wide one: a style
+    // sheet hides one of them.
     const claude = rowOf("claude_code")
-    expect(claude.getByText("Ready")).toBeInTheDocument()
+    expect(claude.getAllByText("Ready")).toHaveLength(2)
+    expect(claude.getByText("Work · 60% left")).toBeInTheDocument()
     expect(claude.getByText("Work")).toBeInTheDocument()
     expect(claude.getByText("+2")).toHaveAttribute(
       "title",
@@ -110,11 +113,11 @@ describe("a row", () => {
     )
     expect(claude.getByText("60% left")).toBeInTheDocument()
     expect(claude.getByText("1 conversation running")).toBeInTheDocument()
-    expect(claude.getByText("2.1.0")).toBeInTheDocument()
-    expect(claude.getByText("2.2.0 available")).toBeInTheDocument()
+    expect(claude.getByText("2.1.0 · 2.2.0 available")).toBeInTheDocument()
 
     const codex = rowOf("codex")
-    expect(codex.getByText("Used up")).toBeInTheDocument()
+    expect(codex.getAllByText("Used up")).toHaveLength(2)
+    expect(codex.getByText("API · Pay as you go")).toBeInTheDocument()
     expect(codex.getByText("Pay as you go")).toBeInTheDocument()
   })
 
@@ -129,7 +132,7 @@ describe("a row", () => {
         }),
       ],
     })
-    expect(rowOf("codex").getByText(/40/)).toBeInTheDocument()
+    expect(rowOf("codex").getAllByText(/40/)).toHaveLength(2)
   })
 
   it("marks an agent the user added", () => {

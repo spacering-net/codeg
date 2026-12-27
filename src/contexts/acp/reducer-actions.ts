@@ -173,6 +173,8 @@ export type Action =
       configId: string
       valueId: string
     }
+  /** The picks the agent hasn't taken are taken back. */
+  | { type: "CONFIG_OPTIONS_RESTORED"; contextKey: string }
   | {
       type: "STEERING_MESSAGE"
       contextKey: string

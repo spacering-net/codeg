@@ -821,6 +821,7 @@
       "instructions": "Instructions",
       "tools": "MCP & tools",
       "trust": "Trust",
+      "installation": "Installation",
       "advanced": "Advanced",
       "sources": "Connections"
     },
@@ -1583,8 +1584,7 @@
       "columns": {
         "agent": "Agent",
         "state": "Status",
-        "connection": "Connection",
-        "version": "Version"
+        "connection": "Connection"
       },
       "used": "Agents in use",
       "unused": "Not in use ({count})",
@@ -1624,16 +1624,14 @@
         "ready": "Ready",
         "checking": "Checking…"
       },
-      "status": "Status and version of {name}",
       "settingsOf": "{name} settings",
+      "program": "Program",
       "installLog": "Installation log",
       "hint": "Drag to reorder; new conversations list them in this order too.",
       "recheckAll": "Re-detect all"
     },
     "menu": {
-      "newConversation": "New conversation with it",
       "settings": "Open settings",
-      "sources": "Manage connections",
       "recheck": "Re-detect",
       "update": "Update to {version}",
       "checkUpdate": "Check for updates",
@@ -15035,6 +15033,18 @@
     "saveFailed": "Couldn't save your progress: {message}",
     "footerHint": "You can change all of this later in Settings.",
     "startWithoutAgent": "Start without an agent",
+    "skipSetup": "Skip setup",
+    "back": "Back",
+    "continue": "Continue",
+    "finish": "Done",
+    "steps": {
+      "label": "Setup steps",
+      "passed": "{step} (done)",
+      "welcome": "Welcome",
+      "agents": "Agents",
+      "history": "History",
+      "done": "Project"
+    },
     "welcome": {
       "title": "Welcome to Codeg",
       "tagline": "One workspace for all your coding agents.",
@@ -15046,33 +15056,27 @@
       "headingNoneReady": "Set up your agents",
       "headingReady": "{count, plural, one {# agent ready} other {# agents ready}}",
       "description": "Each agent shows what it still needs before you can use it.",
-      "locked": "Finish the step above to continue.",
+      "descriptionNoneReady": "Each agent shows what it still needs. You can continue once one of them is ready.",
       "setUpAll": "Set up all",
       "stop": "Stop",
       "settingUp": "Setting up your agents…",
       "redetect": "Re-detect",
       "loading": "Looking for agents…",
       "loadFailed": "Couldn't check your agents: {message}",
-      "featuredLabel": "Featured agents",
-      "detectedLabel": "Other agents found",
       "moreLabel": "More agents",
       "moreAgents": "More agents ({count})",
-      "addAgent": "Add an agent…",
-      "continueHint": "Continue once an agent is ready.",
-      "continue": "Continue"
+      "addAgent": "Add an agent…"
     },
     "history": {
       "heading": "Bring in your history (optional)",
-      "description": "Codeg can read the history of {sources} and bring in the folders and conversations you've worked in.",
-      "descriptionNoSources": "Codeg can read your agents' history and bring in the folders and conversations you've worked in.",
-      "locked": "Finish the step above to continue.",
+      "description": "Codeg can read your agents' history and bring in the folders and conversations you've worked in.",
+      "hint": "You see what was found first, then choose what to bring in.",
       "lockedNoAgent": "Available once an agent is ready.",
       "findProjects": "Find my projects",
       "skip": "Skip"
     },
     "done": {
       "heading": "You're all set",
-      "locked": "Finish the step above to continue.",
       "defaultAgent": "New conversations start with {agent}.",
       "changeDefault": "Change in Settings",
       "noAgent": "No agent is ready yet. You can set one up any time in Settings → Agents.",
@@ -15749,6 +15753,7 @@
       }
     },
     "rules": {
+      "title": "How one is picked",
       "newSession": "New conversations use",
       "noQuota": "“Most left” and “Resets first” need a limit that can be read. None of these has one.",
       "new_session": {

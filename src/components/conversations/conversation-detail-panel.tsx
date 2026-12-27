@@ -24,11 +24,7 @@ import {
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import {
-  getCachedSelectors,
-  useAcpActions,
-  useAcpEvent,
-} from "@/contexts/acp-connections-context"
+import { useAcpActions, useAcpEvent } from "@/contexts/acp-connections-context"
 import { ActivityLiveProvider } from "@/components/message/activity/activity-live-context"
 import {
   SelectionAskComposer,
@@ -84,7 +80,6 @@ import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
 import { useSessionFeedback } from "@/hooks/use-session-feedback"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { ChatInput } from "@/components/chat/chat-input"
-import { useComposerOptions } from "@/components/chat/composer/composer-options"
 import {
   useComposerReadiness,
   useComposerTrustNotice,
@@ -94,6 +89,7 @@ import {
   UnsentPromptList,
   useUnsentPrompts,
 } from "@/components/chat/composer/unsent-prompts"
+import { useComposerSettings } from "@/components/chat/composer/use-composer-settings"
 import { useContinueCutOff } from "@/components/chat/cut-off-turn"
 import { useSourceNeeded } from "@/components/chat/source-needed"
 import {
@@ -161,6 +157,10 @@ import { useExtensionsEnabled } from "@/lib/extensions/experimental"
 import { useExtensionText } from "@/lib/extensions/text"
 import type { InstanceId } from "@/lib/extensions/types.gen"
 import { useExtensionsStore } from "@/stores/extensions-store"
+import {
+  addUnsentPrompt,
+  deliveryOfFailedSend,
+} from "@/stores/unsent-prompts-store"
 import { toErrorMessage } from "@/lib/app-error"
 import { awaitingItemId, blockingPrompts } from "@/lib/blocking-prompts"
 import {
@@ -215,10 +215,7 @@ import {
 import { userPromptHistory } from "@/lib/composer-history"
 import { contentBlocksFromUserMessage } from "@/lib/user-message-blocks"
 import { getAgentLabel } from "@/lib/custom-agents"
-import {
-  getSavedModeId,
-  saveModePreference,
-} from "@/lib/selector-prefs-storage"
+import { getSavedModeId } from "@/lib/selector-prefs-storage"
 import {
   adoptLegacyNewConversationDraft,
   buildConversationDraftStorageKey,
@@ -565,7 +562,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   // mode for this agent immediately on mount. Without this seed, a reuse-
   // path connect (idle window after a refresh, before the agent is GC'd)
   // would silently fall back to whatever `current_mode_id` the backend
-  // happens to be on: `handleModeChange` updates only React state and
+  // happens to be on: a draft's mode pick updates only React state and
   // localStorage, not the agent — the agent gets synced inside
   // `handleSend` by diffing `modeId` against `modes.current_mode_id`.
   // A null seed here means that diff is "agent default vs null", which
@@ -933,9 +930,8 @@ export const ConversationTabView = memo(function ConversationTabView({
 
   const {
     conn,
-    modeLoading,
-    configOptionsLoading,
-    selectorsLoading,
+    selectorsPending,
+    selectorsLoading: sessionSettingUp,
     autoConnectError,
     handleFocus,
     handleSend: lifecycleSend,
@@ -1023,8 +1019,8 @@ export const ConversationTabView = memo(function ConversationTabView({
   // must NOT surface the previous agent's selectors / ready-state as the
   // selected one's: doing so showed the old agent's model + config list and
   // (worse) let a send reach the wrong agent. Reconcile everything the composer
-  // reads against `selectedAgent`, falling back to that agent's own cached
-  // selectors (empty until it connects).
+  // reads against `selectedAgent`; its settings are what is known of that agent
+  // until it connects (`useComposerSettings`).
   // The same goes for a draft whose source was switched: the connection up
   // until the switch completes runs on the one left behind. And for one with
   // nothing to run on: nothing is sent until that changes, though a turn that
@@ -1033,12 +1029,6 @@ export const ConversationTabView = memo(function ConversationTabView({
     (conn.agentType != null && conn.agentType !== selectedAgent) ||
     (sourceHeld && connStatus !== "prompting") ||
     (dbConversationId == null && connectionOnOtherSource(conn, agentInstance))
-  const effectiveModes = connIsForOtherAgent
-    ? (getCachedSelectors(selectedAgent)?.modes ?? null)
-    : conn.modes
-  const effectiveConfigOptions = connIsForOtherAgent
-    ? (getCachedSelectors(selectedAgent)?.configOptions ?? null)
-    : conn.configOptions
   // The live connection is ready for THIS tab only when it's connected AND its
   // cwd matches the tab's intended working dir. A just-retargeted chat draft (or
   // any mid-reconnect) can briefly read a stale "connected" for the PREVIOUS cwd;
@@ -1056,12 +1046,6 @@ export const ConversationTabView = memo(function ConversationTabView({
       conn.agentType,
       selectedAgent
     )
-  // Read by the queue auto-flush's deferred timer, which must not act on a
-  // readiness reading captured a tick ago.
-  const connectionReadyRef = useRef(connectionReady)
-  useEffect(() => {
-    connectionReadyRef.current = connectionReady
-  }, [connectionReady])
   const isWelcomeMode = !hasPersistedConversation && !hasSentMessage
   // No error for a conversation its agent is answering in, whatever the
   // registry says about that agent since.
@@ -1112,53 +1096,12 @@ export const ConversationTabView = memo(function ConversationTabView({
     : sendStatus === "connected" && !connectionReady
       ? "connecting"
       : sendStatus
-  const connectionModes = useMemo(
-    () => effectiveModes?.available_modes ?? [],
-    [effectiveModes]
-  )
-  const { configOptions: connectionConfigOptions, modelsNeedSignIn } =
-    useComposerOptions({
-      runtimeConversationId: effectiveConversationId,
-      connectionId: connIsForOtherAgent ? null : conn.connectionId,
-      published: effectiveConfigOptions,
-      turnOpen: connStatus === "prompting",
-    })
   // `null` until this tab's agent has advertised (no connection, one still
   // coming up, or one still bound to another agent), never `[]`, which is an
   // answer: the agent offers no commands. The composers read the two alike;
   // the transcript tells them apart, badging from what this agent last
   // advertised in this folder while the list is unknown.
   const connectionCommands = connIsForOtherAgent ? null : conn.availableCommands
-  // A persisted conversation follows the backend's record of the composer's
-  // pending pick; a draft its local pick (codeg#1179).
-  const isPersistedConversation = dbConversationId != null
-  // `modeId` stays null for a persisted conversation, except as the fallback
-  // when the server predates the composer record (the send applies it then).
-  const composerPick = isPersistedConversation
-    ? connIsForOtherAgent
-      ? null
-      : (conn.composerModeId ?? modeId)
-    : modeId
-  const selectedModeId = useMemo(() => {
-    if (connectionModes.length === 0) return null
-    if (
-      composerPick &&
-      connectionModes.some((mode) => mode.id === composerPick)
-    ) {
-      return composerPick
-    }
-    return effectiveModes?.current_mode_id ?? connectionModes[0]?.id ?? null
-  }, [effectiveModes, connectionModes, composerPick])
-  // For the first send's draft → persisted hand-over (read inside an async
-  // continuation, after the row exists).
-  const draftModeIdRef = useRef(modeId)
-  const appliedModeIdRef = useRef(effectiveModes?.current_mode_id ?? null)
-  const connRef = useRef(conn)
-  useEffect(() => {
-    draftModeIdRef.current = modeId
-    appliedModeIdRef.current = effectiveModes?.current_mode_id ?? null
-    connRef.current = conn
-  })
   // Whether a pick here is still a DRAFT's — the only picks that write the
   // new-conversation default. Decided synchronously at pick time: no row id
   // yet AND no row creation in flight (a failed create re-opens it).
@@ -1166,17 +1109,60 @@ export const ConversationTabView = memo(function ConversationTabView({
     () => dbConvIdRef.current == null && !createConversationPendingRef.current,
     []
   )
-  const handleConfigOptionChange = useCallback(
-    (configId: string, valueId: string) => {
-      // The first send is being admitted: the prompt runs with what was
-      // showing at submit.
-      if (connRef.current.selectorsLocked) return
-      handleSetConfigOption(configId, valueId, {
-        saveAsDefault: isDraftForDefaults(),
-      })
-    },
-    [handleSetConfigOption, isDraftForDefaults]
+  const {
+    modes: sessionModes,
+    configOptions: connectionConfigOptions,
+    modelsNeedSignIn,
+    selectedModeId,
+    loading: settingsLoading,
+    holding: settingsHeld,
+    changeOption: handleConfigOptionChange,
+    changeMode: handleModeChange,
+  } = useComposerSettings({
+    contextKey: tabId,
+    agentType: selectedAgent,
+    composerSource,
+    conversationId: dbConversationId,
+    folder: sourceFolderId === null ? null : (workingDirForConnection ?? null),
+    runtimeConversationId: effectiveConversationId,
+    conn,
+    connIsForOtherAgent,
+    usable:
+      agentBlockedMessage === null &&
+      !sourceBlocked &&
+      signInForModels === undefined,
+    starting: selectorsPending || composerConnStatus === "connecting",
+    // `modeId` stays null for a persisted conversation, except as the fallback
+    // when the server predates the composer record (the send applies it then).
+    modeId,
+    setModeId,
+    isDraftForDefaults,
+    setConfigOption: handleSetConfigOption,
+  })
+  const connectionModes = useMemo(
+    () => sessionModes?.available_modes ?? [],
+    [sessionModes]
   )
+  // A session that is still being set up takes no message yet.
+  const selectorsLoading = sessionSettingUp || settingsHeld
+  // Whether a message can go out right now.
+  const readyToSend = connectionReady && !selectorsLoading
+  // Read by the queue auto-flush's deferred timer, which must not act on a
+  // readiness reading captured a tick ago.
+  const readyToSendRef = useRef(readyToSend)
+  useEffect(() => {
+    readyToSendRef.current = readyToSend
+  }, [readyToSend])
+  // For the first send's draft → persisted hand-over (read inside an async
+  // continuation, after the row exists).
+  const draftModeIdRef = useRef(modeId)
+  const appliedModeIdRef = useRef(sessionModes?.current_mode_id ?? null)
+  const connRef = useRef(conn)
+  useEffect(() => {
+    draftModeIdRef.current = modeId
+    appliedModeIdRef.current = sessionModes?.current_mode_id ?? null
+    connRef.current = conn
+  })
   // Read by the queue auto-flush for items that were queued before this tab knew
   // its modes (it runs from a timer, so it must not close over a stale value).
   const selectedModeIdRef = useRef(selectedModeId)
@@ -1231,8 +1217,12 @@ export const ConversationTabView = memo(function ConversationTabView({
   // admitted against the ending turn AND re-sent as the next turn's prompt,
   // i.e. the agent reads the same instruction twice. Holding the flush for one
   // round-trip is enough, and cannot strand the queue: `handleQueueSteer`
-  // always clears this in a `finally`, which re-runs the flush effect.
-  const [queueSteerInFlight, setQueueSteerInFlight] = useState(false)
+  // always clears this in a `finally`, which re-runs the flush effect. The row
+  // says it too, to a panel that was mounted anew meanwhile (its tab moved to
+  // another tile).
+  const [insertInFlight, setInsertInFlight] = useState(false)
+  const queueSteerInFlight =
+    insertInFlight || msgQueue.some((item) => item.steering)
   // Resends of unread notes still trading their note for a prompt handle
   // (`useSessionFeedback`, plan §7.3 "resend"). The flush holds meanwhile: a
   // turn it started would clear the notes before the backend kept their
@@ -1261,15 +1251,15 @@ export const ConversationTabView = memo(function ConversationTabView({
   // bounces and rolls back to idle to retry the next item). A bounce backoff
   // rate-limits retries against a still-busy backend.
   useEffect(() => {
-    // The SAME readiness predicate `handleSend` gates on — deliberately the one
-    // variable, not a re-spelling of it. This effect DEQUEUES before handing the
-    // message over, so any gate weaker than the send's own check takes a message
+    // Never less than the readiness `handleSend` gates on, plus the wait for
+    // the session's settings that the send button has. This effect DEQUEUES
+    // before handing the message over, so any weaker gate takes a message
     // off the queue and then watches `handleSend` silently drop it. Bare
     // "connected" is two such weakenings: a just-bound chat conversation can
     // read a stale "connected" for the PREVIOUS cwd, and a draft whose agent was
     // switched keeps the OLD agent's connection live at the same cwd until the
     // lifecycle reconnects — which, for a not-installed target, never happens.
-    if (!connectionReady) return
+    if (!readyToSend) return
     if (runtimeSyncState === "awaiting_persist") return
     // A row being inserted into the (just-ended) turn is still queued; sending
     // it now would deliver it twice. See `queueSteerInFlight`.
@@ -1285,7 +1275,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     // a just-bounced retry waits out the backoff window before re-sending.
     const wait = flushRetryDelayMs(Date.now(), lastFlushBounceAtRef.current)
     const timer = setTimeout(() => {
-      if (!connectionReadyRef.current) return
+      if (!readyToSendRef.current) return
       if (editInFlightRef.current) return
       const next = autoSendQueueRef.current()
       if (next) {
@@ -1306,10 +1296,10 @@ export const ConversationTabView = memo(function ConversationTabView({
       }
     }, wait)
     return () => clearTimeout(timer)
-    // `connectionReady` subsumes connStatus, the connection's cwd and its agent,
+    // `readyToSend` subsumes connStatus, the connection's cwd and its agent,
     // so it is the only connection dependency this effect needs.
   }, [
-    connectionReady,
+    readyToSend,
     runtimeSyncState,
     msgQueue.length,
     resendsPending,
@@ -2138,7 +2128,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       if (!connectionId || connStatusRef.current !== "connected") return false
       // The same readiness the send itself gates on (a connection still in
       // the folder a conversation was moved out of reads "connected").
-      if (!connectionReadyRef.current || !dbConvIdRef.current) return false
+      if (!readyToSendRef.current || !dbConvIdRef.current) return false
       if (editInFlightRef.current) return false
       // A send of this tab still on its way: its turn would complete into the
       // middle of the edit (busy otherwise when it reaches the agent).
@@ -2415,36 +2405,6 @@ export const ConversationTabView = memo(function ConversationTabView({
     [setDraftAgentFromFallback, tabId]
   )
 
-  const handleModeChange = useCallback(
-    (newModeId: string) => {
-      if (connRef.current.selectorsLocked) return
-      if (!isDraftForDefaults()) {
-        // An existing conversation: record the pick on its connection (the
-        // backend persists it on the row and every attached client follows);
-        // the send applies it. Never the new-conversation default.
-        connRef.current.setComposerMode(newModeId).catch((e: unknown) => {
-          // An older server without the composer record: keep the pick
-          // locally, as before — the send applies it.
-          console.error("[ConversationTabView] setComposerMode:", e)
-          setModeId(newModeId)
-        })
-        return
-      }
-      setModeId(newModeId)
-      // A draft's pick IS the new-conversation default. Use effectiveModes
-      // (reconciled to selectedAgent) rather than the raw connection modes, so a
-      // mode change made during a cross-agent switch window can't save the
-      // previous agent's mode shape under the selected agent.
-      if (effectiveModes) {
-        saveModePreference(selectedAgent, {
-          ...effectiveModes,
-          current_mode_id: newModeId,
-        })
-      }
-    },
-    [effectiveModes, isDraftForDefaults, selectedAgent]
-  )
-
   // The conversation's open requests — the cards above the composer — and
   // their answers: one `respondToRequest` on this conversation's connection
   // for every card (approval, question, plan, form, link). The card goes when
@@ -2544,7 +2504,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   const canSendAgain =
     !editInFlight &&
     !connIsForOtherAgent &&
-    (sendStatus === "prompting" || (connectionReady && !selectorsLoading))
+    (sendStatus === "prompting" || readyToSend)
   // Going on with a last turn that Codeg's closing cut off. One that finds a
   // turn running is dropped rather than queued: it would go out after that
   // turn, which has continued the conversation already.
@@ -2564,7 +2524,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     agentType: selectedAgent,
     sessionId: externalId,
     conn,
-    ready: connectionReady && !selectorsLoading,
+    ready: readyToSend,
     held: !canAutoConnect || sourceHeld || editInFlight || msgQueue.length > 0,
     connect: handleFocus,
     send: sendContinue,
@@ -2578,7 +2538,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     composer: composerSource,
     enabled: !agentMissing && !(noAgentEnabled && !hasPersistedConversation),
     guided,
-    ready: connectionReady && !selectorsLoading,
+    ready: readyToSend,
     failed: autoConnectError !== null || connStatus === "error",
   })
   const composerNotices = useMemo(
@@ -3229,7 +3189,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       if (!payload) return
       // Set before the first await so the flush effect above is already held
       // when the turn-end edge lands mid-round-trip.
-      setQueueSteerInFlight(true)
+      setInsertInFlight(true)
       mqSetSteering(id, true)
       try {
         const delivered = await deliverQueuedSteer(
@@ -3249,6 +3209,19 @@ export const ConversationTabView = memo(function ConversationTabView({
         if (delivered) mqRemove(id, item.draft)
         else toast.info(tCmp("steerQueuedInstead"))
       } catch (err: unknown) {
+        // Its answer was lost, so the agent may have it: left in the queue it
+        // would go out again by itself. The user is asked instead.
+        if (deliveryOfFailedSend(err, true) === "unconfirmed") {
+          mqRemove(id, item.draft)
+          addUnsentPrompt(promptOwner, {
+            opId: `inserted-${id}`,
+            draft: item.draft,
+            modeId: item.modeId,
+            delivery: "unconfirmed",
+            reason: toErrorMessage(err),
+          })
+          return
+        }
         notify({
           level: "error",
           key: `steer-failed:${tabId}`,
@@ -3258,7 +3231,7 @@ export const ConversationTabView = memo(function ConversationTabView({
           description: toErrorMessage(err),
         })
       } finally {
-        setQueueSteerInFlight(false)
+        setInsertInFlight(false)
         mqSetSteering(id, false)
       }
     },
@@ -3272,6 +3245,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       tCmp,
       mqMoveToFront,
       mqHoldItem,
+      promptOwner,
     ]
   )
 
@@ -3305,8 +3279,8 @@ export const ConversationTabView = memo(function ConversationTabView({
       admitting={admitting}
       modes={connectionModes}
       configOptions={connectionConfigOptions}
-      modeLoading={modeLoading}
-      configOptionsLoading={configOptionsLoading}
+      modeLoading={settingsLoading}
+      configOptionsLoading={settingsLoading}
       selectorsLoading={selectorsLoading}
       selectedModeId={selectedModeId}
       onModeChange={handleModeChange}
@@ -3412,8 +3386,8 @@ export const ConversationTabView = memo(function ConversationTabView({
                 admitting={admitting}
                 modes={connectionModes}
                 configOptions={connectionConfigOptions}
-                modeLoading={modeLoading}
-                configOptionsLoading={configOptionsLoading}
+                modeLoading={settingsLoading}
+                configOptionsLoading={settingsLoading}
                 selectorsLoading={selectorsLoading}
                 selectedModeId={selectedModeId}
                 onModeChange={handleModeChange}

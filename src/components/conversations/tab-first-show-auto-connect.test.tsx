@@ -56,7 +56,6 @@ const stubs = vi.hoisted(() => {
       cancel: vi.fn(),
       modes: null,
       configOptions: null,
-      hasCachedSelectors: false,
       isViewer: false,
       backgroundOutstanding: 0,
       backgroundTasks: [],

@@ -379,6 +379,18 @@ export interface ConversationSource {
    * this one on again: `removed`, `turned_off`, `not_in_this_folder`.
    */
   gone?: OutReason
+  /** What it last ran with; absent when that was never recorded. */
+  settings?: ConversationSettings
+}
+
+/** The settings a conversation last ran with and goes on with, known before
+ *  its session is up. */
+export interface ConversationSettings {
+  mode?: string
+  /** Picked for the next message. */
+  next_mode?: string
+  /** By option id: a choice's value, `"true"` or `"false"` for a switch. */
+  options?: Record<string, string>
 }
 
 /** A source picked for the next message. */

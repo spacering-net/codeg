@@ -10,5 +10,13 @@
     "from": "codex@work",
     "because": "usage_limit"
   },
-  "stays": true
+  "stays": true,
+  "settings": {
+    "mode": "auto",
+    "next_mode": "plan",
+    "options": {
+      "effort": "high",
+      "model": "glm-5.2"
+    }
+  }
 }

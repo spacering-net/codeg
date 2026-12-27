@@ -9,14 +9,17 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
+import { ScrollArea } from "@/components/ui/scroll-area"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
 
 interface SourcePopoverProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** What the list is of; the title of the phone's sheet. */
+  /** What the list is of. */
   title: string
+  /** What is to be said of it as it is. */
+  hint?: string | null
   /** The button it opens from. */
   trigger: ReactElement
   align?: "start" | "center" | "end"
@@ -34,6 +37,7 @@ function Panel({
   open,
   onOpenChange,
   title,
+  hint,
   trigger,
   align = "end",
   children,
@@ -44,11 +48,18 @@ function Panel({
       <PopoverContent
         side="top"
         align={align}
+        sideOffset={8}
         collisionPadding={8}
         aria-label={title}
-        className="max-h-(--radix-popover-content-available-height) w-[23rem] max-w-[calc(100vw-1rem)] gap-0 overflow-y-auto overscroll-contain p-1.5"
+        className="max-h-(--radix-popover-content-available-height) w-88 max-w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 ring-border"
       >
-        {children}
+        <header className="shrink-0 px-4.5 pt-3 pb-1 text-xs leading-5">
+          <p className="font-medium">{title}</p>
+          {hint ? <p className="text-muted-foreground">{hint}</p> : null}
+        </header>
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="p-1.5 pt-0">{children}</div>
+        </ScrollArea>
       </PopoverContent>
     </Popover>
   )
@@ -58,6 +69,7 @@ function Sheet({
   open,
   onOpenChange,
   title,
+  hint,
   trigger,
   children,
 }: SourcePopoverProps) {
@@ -82,16 +94,24 @@ function Sheet({
           showCloseButton={false}
           className="max-h-[80vh] p-0 pb-[var(--safe-bottom)] md:mx-auto md:max-w-lg"
         >
-          <div className="shrink-0 border-b border-border/60 px-4 pt-4 pb-3">
+          <div className="shrink-0 px-4.5 pt-4 pb-1.5">
             <DrawerTitle className="truncate text-base font-semibold">
               {title}
             </DrawerTitle>
+            {hint ? (
+              <p className="text-xs leading-5 text-muted-foreground">{hint}</p>
+            ) : null}
           </div>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5 pt-0">
             {children}
           </div>
         </DrawerContent>
       </Drawer>
     </>
   )
+}
+
+/** Between the list and what else can be done. */
+export function SourcePopoverRule() {
+  return <div aria-hidden className="mx-3 my-1.5 h-px bg-border" />
 }

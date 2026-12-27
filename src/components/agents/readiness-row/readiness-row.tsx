@@ -1,8 +1,8 @@
 "use client"
 
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
-import { Check, Copy, Loader2 } from "lucide-react"
+import { Check, Loader2 } from "lucide-react"
 
 import { AgentIcon } from "@/components/agent-icon"
 import { failureReason } from "@/components/settings/agents/install/install-model"
@@ -24,8 +24,18 @@ import {
 } from "./readiness-status"
 
 type ReadinessT = ReturnType<typeof useTranslations<"AgentReadiness">>
+type Format = ReturnType<typeof useFormatter>
 
 const COPIED_RESET_MS = 2000
+
+/** Something to press in a row. */
+export interface RowAction {
+  label: string
+  onClick: () => void
+  disabled?: boolean
+  /** Under way: a spinner, and it can't be pressed again. */
+  busy?: boolean
+}
 
 export interface ReadinessRowProps {
   snapshot: ReadinessSnapshot
@@ -43,10 +53,15 @@ export interface ReadinessRowProps {
   state?: string
   /** What the agent runs on, said where its sign-in would be. */
   connection?: string
-  /** The row's buttons, in place of the one for its fix. */
-  actions?: ReactNode
+  /** The row's button, in place of the one for its fix. */
+  action?: RowAction
+  /** The other ways to go on, as links after the state. */
+  otherActions?: readonly RowAction[]
   /** Draws attention to the row, e.g. when a deep link lands on it. */
   highlighted?: boolean
+  /** Without its margins, its icon and its sign-in: part of a page about
+   *  that one agent, which has them. */
+  bare?: boolean
   className?: string
 }
 
@@ -90,7 +105,7 @@ function sourceText(t: ReadinessT, snapshot: ReadinessSnapshot): string {
 
 function statusText(
   t: ReadinessT,
-  format: ReturnType<typeof useFormatter>,
+  format: Format,
   status: ReadinessStatus,
   snapshot: ReadinessSnapshot
 ): string {
@@ -145,48 +160,39 @@ function authText(t: ReadinessT, snapshot: ReadinessSnapshot): string {
   }
 }
 
-function AdvisoryLine({ advisory }: { advisory: Advisory }) {
-  const t = useTranslations("AgentReadiness")
-  const format = useFormatter()
-  let text: string
+function advisoryText(
+  t: ReadinessT,
+  format: Format,
+  advisory: Advisory
+): string | null {
   switch (advisory.type) {
     case "update_available":
-      text = t("advisory.updateAvailable", { version: advisory.version })
-      break
+      return t("advisory.updateAvailable", { version: advisory.version })
     case "held_back":
-      text = t("advisory.heldBack", { version: advisory.version })
-      break
+      return t("advisory.heldBack", { version: advisory.version })
     case "rolled_back":
-      text = t("advisory.rolledBack", { from: advisory.from, to: advisory.to })
-      break
+      return t("advisory.rolledBack", {
+        from: advisory.from,
+        to: advisory.to,
+      })
     case "credential_expiring": {
       const at = new Date(advisory.at)
       if (Number.isNaN(at.getTime())) return null
-      text = t("advisory.credentialExpiring", {
+      return t("advisory.credentialExpiring", {
         at: format.dateTime(at, { dateStyle: "medium" }),
       })
-      break
     }
     default:
       return null
   }
-  return <p>{text}</p>
-}
-
-/** Under the text, at the end, where both don't fit (a phone). */
-function Buttons({ children }: { children: ReactNode }) {
-  return (
-    <div className="ms-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1.5">
-      {children}
-    </div>
-  )
 }
 
 /**
- * One agent instance's readiness: icon, name, its one state and the one
- * action that fixes it. Takes everything as props and fetches nothing, so the
- * onboarding page, the agent guide and the settings list all show the same
- * row for the same snapshot.
+ * One agent instance's readiness, a row of a divided list: icon, name, one
+ * line on how it stands and, at the end, the one thing to do about it, or a
+ * check mark. Takes everything as props and fetches nothing, so the
+ * onboarding page, the agent guide and the settings all show the same row for
+ * the same snapshot.
  */
 export function ReadinessRow({
   snapshot,
@@ -197,8 +203,10 @@ export function ReadinessRow({
   onCancelInstall,
   state,
   connection,
-  actions,
+  action,
+  otherActions = [],
   highlighted = false,
+  bare = false,
   className,
 }: ReadinessRowProps) {
   const t = useTranslations("AgentReadiness")
@@ -211,22 +219,16 @@ export function ReadinessRow({
     return () => clearTimeout(timer)
   }, [copied])
 
+  const { fix } = snapshot
   const status = readinessStatus(snapshot)
-  const moving = status === "installing" || status === "checking"
-  const primaryLabel = moving ? null : fixLabel(t, snapshot.fix)
-  const failedLog =
-    snapshot.install.type === "failed" ? snapshot.install.log : null
+  const ready = status === "ready"
   const installing =
     snapshot.install.type === "installing" ? snapshot.install : null
+  const failedLog =
+    snapshot.install.type === "failed" ? snapshot.install.log : null
   const failure = status === "install_failed" ? failureReason(failedLog) : null
-  const stateText = state ?? statusText(t, format, status, snapshot)
   const updateCommand =
     status === "too_old" ? (snapshot.update_command ?? null) : null
-  const account =
-    connection ?? (status === "ready" ? authText(t, snapshot) : null)
-  const advisories = (snapshot.advisories ?? []).filter(
-    (a) => a.type !== "unknown"
-  )
 
   const copy = (what: "log" | "command", text: string) => {
     void copyTextToClipboard(text).then((ok) => {
@@ -234,143 +236,184 @@ export function ReadinessRow({
     })
   }
 
-  let buttons: ReactNode = null
-  if (installing?.cancellable && onCancelInstall) {
-    buttons = (
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="ms-auto"
-        onClick={onCancelInstall}
-      >
-        {t("cancelInstall")}
-      </Button>
-    )
-  } else if (actions) {
-    buttons = <Buttons>{actions}</Buttons>
-  } else if (onFix) {
-    buttons = (
-      <Buttons>
-        {updateCommand && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => copy("command", updateCommand)}
-          >
-            {copied === "command" ? <Check /> : <Copy />}
-            {copied === "command" ? t("copied") : t("copyCommand")}
-          </Button>
-        )}
-        {failedLog !== null && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => copy("log", failedLog)}
-          >
-            {copied === "log" ? <Check /> : <Copy />}
-            {copied === "log" ? t("copied") : t("copyLog")}
-          </Button>
-        )}
-        {failedLog !== null && snapshot.fix !== "choose_binary" && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            onClick={() => onFix("choose_binary")}
-          >
-            {t("fix.chooseBinary")}
-          </Button>
-        )}
-        {primaryLabel && snapshot.fix && (
-          <Button
-            type="button"
-            variant={status === "ready" ? "outline" : "default"}
-            size="sm"
-            disabled={busy}
-            onClick={() => {
-              if (snapshot.fix) onFix(snapshot.fix)
-            }}
-          >
-            {busy && <Loader2 className="animate-spin" aria-hidden />}
-            {status === "install_failed" ? t("retry") : primaryLabel}
-          </Button>
-        )}
-      </Buttons>
-    )
+  let main: RowAction | null = null
+  if (installing) {
+    if (installing.cancellable && onCancelInstall) {
+      main = { label: t("cancelInstall"), onClick: onCancelInstall }
+    }
+  } else if (action) {
+    main = action
+  } else if (onFix && status !== "checking") {
+    const label = fixLabel(t, fix)
+    if (fix && label) {
+      main = {
+        label: status === "install_failed" ? t("retry") : label,
+        onClick: () => onFix(fix),
+        busy,
+      }
+    }
   }
+
+  const others = [...otherActions]
+  if (onFix && !action) {
+    if (updateCommand) {
+      others.push({
+        label: copied === "command" ? t("copied") : t("copyCommand"),
+        onClick: () => copy("command", updateCommand),
+      })
+    }
+    if (failedLog !== null) {
+      others.push({
+        label: copied === "log" ? t("copied") : t("copyLog"),
+        onClick: () => copy("log", failedLog),
+      })
+      if (fix !== "choose_binary") {
+        others.push({
+          label: t("fix.chooseBinary"),
+          onClick: () => onFix("choose_binary"),
+          disabled: busy,
+        })
+      }
+    }
+  }
+
+  const stateText = state ?? statusText(t, format, status, snapshot)
+  const advisories = (snapshot.advisories ?? []).flatMap(
+    (advisory) => advisoryText(t, format, advisory) ?? []
+  )
+  // In a list, a ready agent says what it runs on; where its program is only
+  // on hover.
+  const account = connection ?? (ready ? authText(t, snapshot) : undefined)
+  const line = bare
+    ? [stateText]
+    : ready && state === undefined
+      ? [account, snapshot.version, ...advisories]
+      : [stateText, connection, ...advisories]
+  const inFull = bare
+    ? stateText
+    : ready
+      ? [account, stateText, ...advisories].filter(Boolean).join(" · ")
+      : undefined
 
   return (
     <div
       id={readinessRowId(snapshot.instance)}
       data-slot="readiness-row"
       data-status={status}
+      data-highlighted={highlighted || undefined}
       className={cn(
-        "flex flex-col gap-2 rounded-lg border bg-card px-3 py-2.5 transition-shadow",
-        highlighted && "ring-2 ring-ring/50",
+        "flex items-start gap-3",
+        !bare && "relative min-h-14 px-4 py-2",
+        highlighted && "bg-primary/8",
         className
       )}
     >
-      <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-        <span aria-hidden className="mt-0.5 flex shrink-0">
+      {/* The icon and the button stay beside the name and its line (`h-10`
+          both), whatever a failure adds under them. */}
+      {bare ? null : (
+        <span aria-hidden className="flex h-10 shrink-0 items-center">
           <AgentIcon
             agentType={instanceKind(snapshot.instance)}
-            className="size-6"
+            className="size-7"
           />
         </span>
-        <div className="min-w-0 flex-[1_1_8rem]">
-          <div className="truncate text-sm font-medium">{name}</div>
+      )}
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm leading-5 font-medium">{name}</div>
+        <div className="flex flex-wrap items-center gap-x-3 text-xs leading-5">
           <p
             className={cn(
-              "flex min-w-0 items-center gap-1.5 text-xs",
-              status === "ready" ? "text-muted-foreground" : "text-foreground"
+              "max-w-full min-w-0",
+              ready ? "truncate" : "break-words",
+              bare && !ready ? "text-foreground" : "text-muted-foreground"
             )}
+            title={inFull}
             aria-live="polite"
             aria-atomic="true"
           >
-            {moving && (
-              <Loader2
-                className="size-3 shrink-0 animate-spin text-muted-foreground"
-                aria-hidden
-              />
-            )}
-            <span className="truncate">{stateText}</span>
+            {line.filter(Boolean).join(" · ")}
           </p>
-          {account && (
-            <p className="text-xs break-words text-muted-foreground">
-              {account}
-            </p>
-          )}
-          {advisories.length > 0 && (
-            <div className="mt-0.5 space-y-0.5 text-xs text-muted-foreground">
-              {advisories.map((advisory, index) => (
-                <AdvisoryLine key={index} advisory={advisory} />
-              ))}
-            </div>
-          )}
+          {others.map((other, index) => (
+            <Button
+              key={index}
+              type="button"
+              variant="link"
+              size="xs"
+              // Taller to the finger than to the eye.
+              className="relative h-5 rounded-sm px-0 after:absolute after:-inset-x-1.5 after:-inset-y-1"
+              disabled={other.busy || other.disabled}
+              onClick={other.onClick}
+            >
+              {other.busy ? (
+                <Loader2 className="animate-spin" aria-hidden />
+              ) : null}
+              {other.label}
+            </Button>
+          ))}
         </div>
-        {buttons}
+        {bare && advisories.length > 0 ? (
+          <div className="text-xs leading-5 text-muted-foreground">
+            {advisories.map((advisory) => (
+              <p key={advisory}>{advisory}</p>
+            ))}
+          </div>
+        ) : null}
+        {failure ? (
+          <p className="line-clamp-3 text-xs leading-5 break-words text-destructive">
+            {failure}
+          </p>
+        ) : null}
+        {error ? (
+          <p
+            role="alert"
+            className="text-xs leading-5 break-words text-destructive"
+          >
+            {error}
+          </p>
+        ) : null}
+        {installing ? (
+          <Progress
+            value={installing.progress ?? 0}
+            // On the row's bottom edge, where it takes no height of its own.
+            className={cn(
+              "rtl:-scale-x-100",
+              bare
+                ? "mt-2 h-1"
+                : "absolute inset-x-0 bottom-0 h-0.5 rounded-none"
+            )}
+            aria-label={stateText}
+          />
+        ) : null}
       </div>
-      {status === "installing" && (
-        <Progress
-          value={installing?.progress ?? 0}
-          className="h-1"
-          aria-label={stateText}
-        />
-      )}
-      {failure && (
-        <p className="line-clamp-3 text-xs break-words text-destructive">
-          {failure}
-        </p>
-      )}
-      {error && (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      )}
+      {main ? (
+        <div className="flex h-10 shrink-0 items-center">
+          <Button
+            type="button"
+            variant={bare && !ready && !installing ? "default" : "outline"}
+            size="sm"
+            className={cn(!bare && "min-w-24 sm:min-w-30")}
+            disabled={main.busy || main.disabled}
+            onClick={main.onClick}
+          >
+            {main.busy ? (
+              <Loader2 className="animate-spin" aria-hidden />
+            ) : null}
+            {main.label}
+          </Button>
+        </div>
+      ) : installing || status === "checking" ? (
+        <span aria-hidden className="flex h-10 shrink-0 items-center">
+          <Loader2 className="size-4 animate-spin text-muted-foreground" />
+        </span>
+      ) : ready && !bare ? (
+        <span
+          role="img"
+          aria-label={t("status.ready")}
+          className="flex h-10 shrink-0 items-center text-primary"
+        >
+          <Check aria-hidden className="size-4" />
+        </span>
+      ) : null}
     </div>
   )
 }

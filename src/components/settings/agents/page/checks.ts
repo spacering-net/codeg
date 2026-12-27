@@ -64,8 +64,8 @@ export interface UiCheckItem {
   status: CheckStatus
   message: string
   fixes: UiFixAction[]
-  /** Actions on a row of their own along the card's bottom edge, right-aligned
-   * and never wrapped apart. */
+  /** What there is for another version than the recommended one, after
+   *  those. */
   footerFixes?: UiFixAction[]
 }
 
@@ -354,10 +354,10 @@ export function buildVersionCheck(
     kind: "custom_install",
     payload: agent.agent_type,
   }
-  // Offered on the card's bottom row, which it shares with Custom install:
-  // both install a version other than the recommended one, through the same
-  // path. The offer never changes a branch's status, which still judges the
-  // installed version against the recommended one.
+  // Offered next to Custom install: both install a version other than the
+  // recommended one, through the same path. The offer never changes a branch's
+  // status, which still judges the installed version against the recommended
+  // one.
   const latestVersion = latestReleaseOffer(agent, latestRelease)
   const footerFixes: UiFixAction[] = []
   if (latestVersion) {

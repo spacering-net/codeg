@@ -2,15 +2,13 @@
 
 import { useCallback, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
-import {
-  ChevronDown,
-  ExternalLink,
-  Plus,
-  ShieldCheck,
-  Trash2,
-} from "lucide-react"
+import { ChevronDown, ExternalLink, Plus, Trash2 } from "lucide-react"
 
-import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import {
+  SettingCard,
+  SettingGroup,
+  SettingRow,
+} from "@/components/shared/setting-card"
 import { Badge } from "@/components/ui/badge"
 import { BrowserLink } from "@/components/ui/browser-link"
 import { Button } from "@/components/ui/button"
@@ -269,117 +267,122 @@ export function OpenCodePermissionsSection({
   const customEntries = view.entries.filter((entry) => entry.custom)
 
   return (
-    <SettingCard>
-      <SettingRow
+    <>
+      <SettingGroup
         title={t("openCode.permissions.title")}
         description={t("openCode.permissions.description")}
         control={
           <BrowserLink
             href={DOCS_URL}
-            className="inline-flex shrink-0 items-center gap-1 text-xs text-primary hover:underline"
+            className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
           >
             {t("openCode.permissions.docsLink")}
             <ExternalLink className="size-3" aria-hidden="true" />
           </BrowserLink>
         }
       >
-        {editable ? null : (
-          <Warning>{t("openCode.permissions.unparsableConfig")}</Warning>
-        )}
-        {editable && view.invalid ? (
-          <Warning>{t("openCode.permissions.invalidBlock")}</Warning>
-        ) : null}
-        {editable && !view.invalid && view.orderingUnsafe ? (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Warning>
+        <SettingCard>
+          {editable ? null : (
+            <Warning>{t("openCode.permissions.unparsableConfig")}</Warning>
+          )}
+          {editable && view.invalid ? (
+            <Warning>{t("openCode.permissions.invalidBlock")}</Warning>
+          ) : null}
+          {editable && !view.invalid && view.orderingUnsafe ? (
+            <Warning
+              action={
+                view.orderingFixable ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onChange(normalizeOpenCodePermissionOrder)}
+                  >
+                    {t("openCode.permissions.fixOrder")}
+                  </Button>
+                ) : null
+              }
+            >
               {view.orderingFixable
                 ? t("openCode.permissions.orderingUnsafe")
                 : t("openCode.permissions.orderingUnsafeManual")}{" "}
               {t("openCode.permissions.orderingLocked")}
             </Warning>
-            {view.orderingFixable ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => onChange(normalizeOpenCodePermissionOrder)}
-              >
-                {t("openCode.permissions.fixOrder")}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
-        {editable && view.agentOverrides.length > 0 ? (
-          <Warning>
-            {t("openCode.permissions.agentOverrides", {
-              agents: view.agentOverrides.join(", "),
-            })}
-          </Warning>
-        ) : null}
-        {editable && !view.invalid && view.legacy ? (
-          <p className="text-xs text-muted-foreground">
-            {t("openCode.permissions.legacyRules")}
-          </p>
-        ) : null}
-      </SettingRow>
+          ) : null}
+          {editable && view.agentOverrides.length > 0 ? (
+            <Warning>
+              {t("openCode.permissions.agentOverrides", {
+                agents: view.agentOverrides.join(", "),
+              })}
+            </Warning>
+          ) : null}
 
-      {/* The headline knob. */}
-      <SettingRow
-        icon={ShieldCheck}
-        title={t("openCode.permissions.autoAcceptTitle")}
-        description={t("openCode.permissions.autoAcceptHint")}
-        htmlFor="opencode-auto-accept"
-        control={
-          <Switch
-            id="opencode-auto-accept"
-            checked={view.autoAcceptAll}
-            // Auto-accept replaces every rule, so it stays available while the
-            // order is off (it is never on then: see `autoAcceptAll`).
-            disabled={!editable || view.invalid}
-            onCheckedChange={(checked) => {
-              // Off only drops the global "*" — anything the user set per tool
-              // survives, and a block that held nothing else disappears anyway.
-              onChange((now) =>
-                checked
-                  ? applyOpenCodeAutoAccept(now)
-                  : setOpenCodeGlobalPermission(now, null)
-              )
-            }}
+          {/* The headline knob. */}
+          <SettingRow
+            title={t("openCode.permissions.autoAcceptTitle")}
+            description={t("openCode.permissions.autoAcceptHint")}
+            htmlFor="opencode-auto-accept"
+            control={
+              <Switch
+                id="opencode-auto-accept"
+                checked={view.autoAcceptAll}
+                // Auto-accept replaces every rule, so it stays available while
+                // the order is off (it is never on then: see `autoAcceptAll`).
+                disabled={!editable || view.invalid}
+                onCheckedChange={(checked) => {
+                  // Off only drops the global "*" — anything the user set per
+                  // tool survives, and a block that held nothing else
+                  // disappears anyway.
+                  onChange((now) =>
+                    checked
+                      ? applyOpenCodeAutoAccept(now)
+                      : setOpenCodeGlobalPermission(now, null)
+                  )
+                }}
+              />
+            }
           />
-        }
-      />
 
-      <SettingRow
-        title={t("openCode.permissions.globalLabel")}
-        description={t("openCode.permissions.globalHint")}
-        control={
-          <Select
-            value={view.globalAction ?? UNSET}
-            disabled={locked}
-            onValueChange={handleGlobalChange}
-          >
-            <SelectTrigger
-              className="w-44"
-              aria-label={t("openCode.permissions.globalLabel")}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="end">
-              <SelectItem value={UNSET}>
-                {t("openCode.permissions.actionUnset")}
-              </SelectItem>
-              {OPENCODE_PERMISSION_ACTIONS.map((action) => (
-                <SelectItem key={action} value={action}>
-                  {actionLabel(action)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        }
-      />
+          <SettingRow
+            title={t("openCode.permissions.globalLabel")}
+            description={t("openCode.permissions.globalHint")}
+            descriptionBelow
+            control={
+              <Select
+                value={view.globalAction ?? UNSET}
+                disabled={locked}
+                onValueChange={handleGlobalChange}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-60"
+                  aria-label={t("openCode.permissions.globalLabel")}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  <SelectItem value={UNSET}>
+                    {t("openCode.permissions.actionUnset")}
+                  </SelectItem>
+                  {OPENCODE_PERMISSION_ACTIONS.map((action) => (
+                    <SelectItem key={action} value={action}>
+                      {actionLabel(action)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            }
+          />
+        </SettingCard>
+      </SettingGroup>
 
-      <SettingRow
+      <SettingGroup
         title={t("openCode.permissions.perToolTitle")}
+        description={
+          editable && !view.invalid && view.legacy
+            ? t("openCode.permissions.legacyRules")
+            : undefined
+        }
         control={
           <Button
             type="button"
@@ -394,7 +397,7 @@ export function OpenCodePermissionsSection({
           </Button>
         }
       >
-        <div className="space-y-1">
+        <SettingCard>
           {knownEntries.map((entry) => (
             <PermissionRow
               key={entry.key}
@@ -418,12 +421,12 @@ export function OpenCodePermissionsSection({
               onActionChange={handleKeyChange}
             />
           ))}
-        </div>
-      </SettingRow>
+        </SettingCard>
+      </SettingGroup>
 
       {customEntries.length > 0 ? (
-        <SettingRow title={t("openCode.permissions.customKeys")}>
-          <div className="space-y-1">
+        <SettingGroup title={t("openCode.permissions.customKeys")}>
+          <SettingCard>
             {customEntries.map((entry) => (
               <PermissionRow
                 key={entry.key}
@@ -450,18 +453,28 @@ export function OpenCodePermissionsSection({
                 onActionChange={handleKeyChange}
               />
             ))}
-          </div>
-        </SettingRow>
+          </SettingCard>
+        </SettingGroup>
       ) : null}
-    </SettingCard>
+    </>
   )
 }
 
-function Warning({ children }: { children: ReactNode }) {
+/** A row of the card: what is wrong with the rules as they are written. */
+function Warning({
+  children,
+  action,
+}: {
+  children: ReactNode
+  action?: ReactNode
+}) {
   return (
-    <p className="min-w-0 flex-1 text-xs leading-5 text-amber-600 dark:text-amber-400">
-      {children}
-    </p>
+    <div className="flex items-start justify-between gap-3 p-3">
+      <p className="min-w-0 text-xs leading-5 text-amber-600 dark:text-amber-400">
+        {children}
+      </p>
+      {action ? <div className="shrink-0">{action}</div> : null}
+    </div>
   )
 }
 
@@ -516,16 +529,18 @@ function PermissionRow({
       open={expanded}
       onOpenChange={() => onToggleExpanded(entry.key)}
     >
-      <div className="rounded-md border bg-muted/10">
-        <div className="flex flex-wrap items-center gap-2 px-2.5 py-1.5">
-          <div className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate font-mono text-xs">{label}</span>
-            <span className="truncate text-3xs text-muted-foreground">
+      <div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2">
+          <div className="flex min-w-0 flex-[1_1_9rem] flex-col">
+            <span className="truncate font-mono text-xs leading-5">
+              {label}
+            </span>
+            <span className="text-xs leading-5 text-muted-foreground">
               {hint}
             </span>
           </div>
           {entry.rules.length > 0 && (
-            <Badge variant="secondary" className="text-3xs">
+            <Badge variant="secondary">
               {t("openCode.permissions.ruleCount", {
                 count: entry.rules.length,
               })}
@@ -538,7 +553,8 @@ function PermissionRow({
               onValueChange={(value) => onActionChange(entry.key, value)}
             >
               <SelectTrigger
-                className={cn("h-7 w-40 text-xs", actionTone(entry.action))}
+                size="sm"
+                className={cn("w-40", actionTone(entry.action))}
               >
                 <SelectValue />
               </SelectTrigger>
@@ -552,13 +568,13 @@ function PermissionRow({
               </SelectContent>
             </Select>
           )}
-          {fineGrained && (
+          {fineGrained ? (
             <CollapsibleTrigger asChild>
               <Button
                 type="button"
                 size="icon"
                 variant="ghost"
-                className="h-7 w-7 shrink-0"
+                className="size-7 shrink-0"
                 disabled={locked}
                 aria-label={t("openCode.permissions.rulesToggle", {
                   tool: entry.key,
@@ -566,33 +582,36 @@ function PermissionRow({
               >
                 <ChevronDown
                   className={cn(
-                    "h-3.5 w-3.5 text-muted-foreground transition-transform",
+                    "size-3.5 text-muted-foreground transition-transform",
                     expanded && "rotate-180"
                   )}
                 />
               </Button>
             </CollapsibleTrigger>
+          ) : (
+            // Its room, so that the selects stand in one column.
+            <span aria-hidden className="size-7 shrink-0" />
           )}
         </div>
 
         {fineGrained && (
-          <CollapsibleContent className="px-2.5 pb-2.5">
-            <div className="space-y-1.5 border-t pt-2">
-              <p className="text-3xs text-muted-foreground">
+          <CollapsibleContent className="px-3 pb-3">
+            <div className="space-y-2">
+              <p className="text-xs leading-5 text-muted-foreground">
                 {t("openCode.permissions.rulesHint")}
               </p>
 
               {entry.rules.length === 0 ? (
-                <p className="text-2xs text-muted-foreground">
+                <p className="text-xs leading-5 text-muted-foreground">
                   {t("openCode.permissions.noRules")}
                 </p>
               ) : (
                 entry.rules.map((rule, index) => (
                   // Keyed by position: the pattern is what the input edits.
-                  <div className="flex items-center gap-1.5" key={index}>
+                  <div className="flex items-center gap-2" key={index}>
                     <Input
                       className={cn(
-                        "h-7 flex-1 font-mono text-xs",
+                        "h-8 flex-1 font-mono text-xs",
                         editingRule?.index === index &&
                           editRejected &&
                           "border-destructive/50"
@@ -629,10 +648,8 @@ function PermissionRow({
                       }
                     >
                       <SelectTrigger
-                        className={cn(
-                          "h-7 w-32 text-xs",
-                          actionTone(rule.action)
-                        )}
+                        size="sm"
+                        className={cn("w-32", actionTone(rule.action))}
                       >
                         <SelectValue />
                       </SelectTrigger>
@@ -648,7 +665,7 @@ function PermissionRow({
                       type="button"
                       size="icon"
                       variant="ghost"
-                      className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
+                      className="size-7 shrink-0 text-muted-foreground hover:text-destructive"
                       disabled={locked}
                       onClick={() =>
                         ruleEditor.onRulesChange(entry.key, (rules) =>
@@ -659,15 +676,15 @@ function PermissionRow({
                         pattern: rule.pattern,
                       })}
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="size-3.5" />
                     </Button>
                   </div>
                 ))
               )}
 
-              <div className="flex items-center gap-1.5 pt-0.5">
+              <div className="flex items-center gap-2">
                 <Input
-                  className="h-7 flex-1 font-mono text-xs"
+                  className="h-8 flex-1 font-mono text-xs"
                   disabled={locked}
                   value={draftPattern}
                   placeholder={patternExample}
@@ -689,7 +706,7 @@ function PermissionRow({
                     )
                   }
                 >
-                  <SelectTrigger className="h-7 w-32 text-xs">
+                  <SelectTrigger size="sm" className="w-32">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent align="end">
@@ -704,16 +721,16 @@ function PermissionRow({
                   type="button"
                   size="sm"
                   variant="outline"
-                  className="h-7 shrink-0 gap-1 px-2 text-xs"
+                  className="shrink-0"
                   disabled={locked || !trimmedDraft || duplicate}
                   onClick={() => ruleEditor.onAddRule(entry)}
                 >
-                  <Plus className="h-3 w-3" />
+                  <Plus aria-hidden />
                   {t("openCode.permissions.addRule")}
                 </Button>
               </div>
               {(duplicate || editRejected) && (
-                <p className="text-3xs text-destructive">
+                <p className="text-xs leading-5 text-destructive">
                   {editRejected && editedText.length === 0
                     ? t("openCode.permissions.blankRule")
                     : t("openCode.permissions.duplicateRule")}

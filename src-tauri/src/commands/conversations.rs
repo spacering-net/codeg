@@ -1495,6 +1495,18 @@ fn apply_turn_window(
     detail.uncovered_prefix_max_ts = meta.uncovered_prefix_max_ts;
 }
 
+/// Leaves the agent's turns their place, model and numbers but not what they
+/// say, which is nearly all of a detail's size. A client that has the
+/// transcript from `get_conversation_transcript` still waits for the detail
+/// before it opens the conversation, and over a slow link that is a long wait.
+fn drop_replies(turns: &mut [MessageTurn]) {
+    for turn in turns {
+        if matches!(turn.role, TurnRole::Assistant) {
+            turn.blocks = Vec::new();
+        }
+    }
+}
+
 /// `get_folder_conversation_core` plus live in-flight correlation: when a turn is
 /// currently running on the conversation's connection, stamp the persisted
 /// in-flight user turn with the broadcast `message_id` so a cross-client viewer
@@ -1505,7 +1517,8 @@ fn apply_turn_window(
 ///
 /// `window`: when set, the response's `turns` are sliced to the requested
 /// window AFTER all full-list post-processing (the summary counts, stats and
-/// watermark keep describing the full transcript).
+/// watermark keep describing the full transcript). `without_replies`: see
+/// [`drop_replies`].
 pub async fn get_folder_conversation_with_live_core(
     conn: &sea_orm::DatabaseConnection,
     manager: &crate::acp::manager::ConnectionManager,
@@ -1513,6 +1526,7 @@ pub async fn get_folder_conversation_with_live_core(
     emitter: &EventEmitter,
     conversation_id: i32,
     window: Option<crate::commands::turn_window::TurnWindowReq>,
+    without_replies: bool,
 ) -> Result<DbConversationDetail, AppCommandError> {
     let (mut detail, parsed_title) = get_folder_conversation_core(conn, conversation_id).await?;
 
@@ -1588,11 +1602,15 @@ pub async fn get_folder_conversation_with_live_core(
     if let Some(req) = window {
         apply_turn_window(&mut detail, req);
     }
+    if without_replies {
+        drop_replies(&mut detail.turns);
+    }
     Ok(detail)
 }
 
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
 pub async fn get_folder_conversation(
     app: tauri::AppHandle,
     db: tauri::State<'_, AppDatabase>,
@@ -1601,6 +1619,7 @@ pub async fn get_folder_conversation(
     conversation_id: i32,
     tail_turns: Option<usize>,
     from_index: Option<usize>,
+    without_replies: Option<bool>,
 ) -> Result<DbConversationDetail, AppCommandError> {
     let window = resolve_turn_window_req(tail_turns, from_index)?;
     get_folder_conversation_with_live_core(
@@ -1610,6 +1629,7 @@ pub async fn get_folder_conversation(
         &EventEmitter::from_app(&app),
         conversation_id,
         window,
+        without_replies.unwrap_or(false),
     )
     .await
 }
@@ -6329,6 +6349,17 @@ mod tests {
         assert_eq!(
             detail.prefix_hash.as_deref(),
             Some(crate::commands::turn_window::prefix_fingerprint(&full[..2]).as_str())
+        );
+    }
+
+    #[test]
+    fn a_detail_without_replies_keeps_its_turns_and_what_the_user_said() {
+        let mut turns = four_turns();
+        drop_replies(&mut turns);
+        let said: Vec<_> = turns.iter().map(|t| (t.id.as_str(), t.blocks.len())).collect();
+        assert_eq!(
+            said,
+            [("turn-0", 1), ("turn-1", 0), ("turn-2", 1), ("turn-3", 0)]
         );
     }
 

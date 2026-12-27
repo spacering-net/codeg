@@ -82,8 +82,9 @@ interface UseConnectionLifecycleOptions {
 
 export interface UseConnectionLifecycleReturn {
   conn: UseConnectionReturn
-  modeLoading: boolean
-  configOptionsLoading: boolean
+  /** A session is on its way that will say what the agent can be set to. */
+  selectorsPending: boolean
+  /** One is there, but isn't ready to be sent to. */
   selectorsLoading: boolean
   autoConnectError: string | null
   handleFocus: () => void
@@ -151,12 +152,13 @@ export interface UseConnectionLifecycleReturn {
     }
   ) => Promise<void>
   /** `saveAsDefault`: the pick also becomes the new-conversation default —
-   *  only for an explicit pick in a draft (codeg#1179). */
+   *  only for an explicit pick in a draft (codeg#1179). Resolves to `false`
+   *  when no connection of this agent was there to take it. */
   handleSetConfigOption: (
     configId: string,
     valueId: string,
     opts?: { saveAsDefault?: boolean }
-  ) => void
+  ) => Promise<boolean>
   handleCancel: () => void
   /**
    * A prompt this surface sent is still being admitted — the extensions'
@@ -250,16 +252,12 @@ export function useConnectionLifecycle({
     cancel: connCancel,
     modes,
     configOptions,
-    hasCachedSelectors,
   } = conn
   const isInteractiveStatus = status === "connected" || status === "prompting"
   const hasSelectorsData = modes !== null || configOptions !== null
   const effectiveSelectorsReady = selectorsReady || hasSelectorsData
   const selectorTaskIdRef = useRef<string | null>(null)
-  // Visual-only loading indicators for selector chips.
-  // Skip loading indicators when we have cached selectors — even if the
-  // cache contains no modes/configOptions (the agent simply doesn't have
-  // them), we already know what to show and don't need a loading state.
+  // Visual only: whether the selector chips are worth waiting for.
   // `preparing` is the leg BEFORE `connecting`, when the caller is still
   // resolving what to connect to; the selectors are just as unknown there, and
   // leaving it out is what made an opening conversation show a bare composer.
@@ -267,8 +265,6 @@ export function useConnectionLifecycle({
     preparing ||
     status === "connecting" ||
     (isInteractiveStatus && !effectiveSelectorsReady)
-  const modeLoading = !hasCachedSelectors && selectorsPending
-  const configOptionsLoading = !hasCachedSelectors && selectorsPending
   // Gate for send button: block until the backend session is fully
   // initialized (selectorsReady from the real backend event, not cache).
   const selectorsLoading = isInteractiveStatus && !selectorsReady
@@ -770,14 +766,19 @@ export function useConnectionLifecycle({
     (configId: string, valueId: string, opts?: { saveAsDefault?: boolean }) => {
       // The connection here still belongs to another agent (a draft mid-switch,
       // or one whose new pick could not connect), so the options on screen are
-      // the selected agent's cached ones. Applying the edit would hand the
+      // the selected agent's remembered ones. Applying the edit would hand the
       // other agent a value from a list that isn't its own, and file it under
-      // that agent's saved preferences. Dropped, as an edit is when there is
+      // that agent's saved preferences. Not taken, as an edit is when there is
       // no connection here at all.
-      if (connAgentType != null && connAgentType !== agentType) return
+      if (connAgentType != null && connAgentType !== agentType) {
+        return Promise.resolve(false)
+      }
       touchActivity(contextKey)
-      connSetConfigOption(configId, valueId, opts).catch((e: unknown) =>
-        console.error("[ConnLifecycle] setConfigOption:", e)
+      return connSetConfigOption(configId, valueId, opts).catch(
+        (e: unknown) => {
+          console.error("[ConnLifecycle] setConfigOption:", e)
+          return true
+        }
       )
     },
     [agentType, connAgentType, connSetConfigOption, contextKey, touchActivity]
@@ -785,8 +786,7 @@ export function useConnectionLifecycle({
 
   return {
     conn,
-    modeLoading,
-    configOptionsLoading,
+    selectorsPending,
     selectorsLoading,
     autoConnectError,
     handleFocus,

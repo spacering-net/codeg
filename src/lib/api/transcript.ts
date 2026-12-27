@@ -19,7 +19,7 @@ import {
 } from "@/lib/agent-contract"
 import { extractAppCommandError } from "@/lib/app-error"
 import { subscribe } from "@/lib/platform"
-import { getTransport } from "@/lib/transport"
+import { type CallOptions, getTransport } from "@/lib/transport"
 
 /** The channel a connection's contract events go out on. */
 export const AGENT_EVENT_CHANNEL = "agent://event"
@@ -41,11 +41,13 @@ export function isStaleTranscriptCursor(error: unknown): boolean {
  * a gap.
  */
 export async function getTranscriptSnapshot(
-  connectionId: string
+  connectionId: string,
+  options?: CallOptions
 ): Promise<TranscriptSnapshot> {
   const value = await getTransport().call<unknown>(
     "conversation_transcript_snapshot",
-    { connectionId }
+    { connectionId },
+    options
   )
   const snapshot = parseTranscriptSnapshot(value)
   if (!snapshot) throw new Error("The backend sent an unreadable transcript")

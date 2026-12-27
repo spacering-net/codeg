@@ -12,11 +12,7 @@ import {
 import { useTranslations } from "next-intl"
 
 import { SourceColorPicker } from "@/components/agents/source-picker"
-import {
-  SettingCard,
-  SettingNote,
-  SettingRow,
-} from "@/components/shared/setting-card"
+import { SettingRow } from "@/components/shared/setting-card"
 import { Button } from "@/components/ui/button"
 import {
   Collapsible,
@@ -78,8 +74,9 @@ export interface SourceDetailProps {
 }
 
 /**
- * Everything about one source. What is picked applies at once; what is typed
- * has a save of its own. What a source has depends on what it runs on.
+ * Everything about one source, as rows of the card it is in. What is picked
+ * applies at once; what is typed has a save of its own. What a source has
+ * depends on what it runs on.
  */
 export function SourceDetail(props: SourceDetailProps) {
   const { item, current, agent, busy, onUpdate, onOpenOwnModels, others } =
@@ -91,112 +88,108 @@ export function SourceDetail(props: SourceDetailProps) {
   const isOwn = source.source_type === "own"
   const vendorKey = isVendorKey(source) ? current.add.key : undefined
   return (
-    <div className="space-y-3 p-3">
-      {isOwn ? <SettingNote>{t("ownNote")}</SettingNote> : null}
-      <SettingCard>
-        <NameRow
+    <div className="divide-y divide-border/60">
+      {isOwn ? (
+        <p className="p-3 text-xs leading-5 text-muted-foreground">
+          {t("ownNote")}
+        </p>
+      ) : null}
+      <NameRow source={source} agent={agent} busy={busy} onUpdate={onUpdate} />
+      <SettingRow
+        title={<span id={colorId}>{t("color")}</span>}
+        control={
+          <div data-field>
+            <SourceColorPicker
+              value={source.color ?? null}
+              onChange={(color) => void onUpdate({ color })}
+              disabled={busy}
+              labelledBy={colorId}
+            />
+          </div>
+        }
+      />
+      {isOwn ? <FoundInRow foundIn={source.found_in} /> : null}
+      {hasSignIn(source) ? <SignInRow {...props} /> : null}
+      <QuotaRow item={item} />
+
+      {source.provider ? (
+        <ProviderRows
+          kind={kind}
           source={source}
-          agent={agent}
+          provider={source.provider}
           busy={busy}
           onUpdate={onUpdate}
         />
-        <SettingRow title={<span id={colorId}>{t("color")}</span>}>
-          <SourceColorPicker
-            value={source.color ?? null}
-            onChange={(color) => void onUpdate({ color })}
-            disabled={busy}
-            labelledBy={colorId}
-          />
-        </SettingRow>
-        {isOwn ? <FoundInRow foundIn={source.found_in} /> : null}
-        {hasSignIn(source) ? <SignInRow {...props} /> : null}
-        <QuotaRow item={item} />
-      </SettingCard>
-
-      {source.provider ? (
-        <SettingCard>
-          <ProviderRows
-            kind={kind}
-            source={source}
-            provider={source.provider}
-            busy={busy}
-            onUpdate={onUpdate}
-          />
-        </SettingCard>
       ) : null}
       {vendorKey ? (
-        <SettingCard>
-          <VendorKeyRow
-            source={source}
-            form={vendorKey}
-            busy={busy}
-            onUpdate={onUpdate}
-          />
-        </SettingCard>
+        <VendorKeyRow
+          source={source}
+          form={vendorKey}
+          busy={busy}
+          onUpdate={onUpdate}
+        />
       ) : null}
 
-      <SettingCard>
+      <ModelRow
+        title={t("defaultModel")}
+        kind={kind}
+        source={source}
+        value={source.default_model ?? null}
+        noneLabel={
+          mainModelOf(kind, source.provider?.model) ?? t("followAgent")
+        }
+        busy={busy}
+        onChange={(defaultModel) => void onUpdate({ defaultModel })}
+      />
+      {current.sources.length > 1 ? (
         <ModelRow
-          title={t("defaultModel")}
+          title={t("fallbackModel")}
+          hint={t("fallbackModelHint")}
           kind={kind}
           source={source}
-          value={source.default_model ?? null}
-          noneLabel={
-            mainModelOf(kind, source.provider?.model) ?? t("followAgent")
-          }
+          value={source.fallback_model ?? null}
+          noneLabel={t("noFallback")}
           busy={busy}
-          onChange={(defaultModel) => void onUpdate({ defaultModel })}
+          onChange={(fallbackModel) => void onUpdate({ fallbackModel })}
         />
-        {current.sources.length > 1 ? (
-          <ModelRow
-            title={t("fallbackModel")}
-            hint={t("fallbackModelHint")}
-            kind={kind}
-            source={source}
-            value={source.fallback_model ?? null}
-            noneLabel={t("noFallback")}
-            busy={busy}
-            onChange={(fallbackModel) => void onUpdate({ fallbackModel })}
-          />
-        ) : null}
-        {isOwn && onOpenOwnModels ? (
-          <SettingRow
-            title={t("modelTable")}
-            description={t("ownModelsHint", { agent })}
-            control={
+      ) : null}
+      {isOwn && onOpenOwnModels ? (
+        <SettingRow
+          title={t("modelTable")}
+          description={t("ownModelsHint", { agent })}
+          control={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={onOpenOwnModels}
+            >
+              {t("edit")}
+            </Button>
+          }
+        />
+      ) : null}
+      {isOwn && others.length > 0 ? (
+        <SettingRow
+          title={t("otherWays")}
+          description={t("otherWaysHint", { agent })}
+        >
+          <div className="flex flex-wrap gap-2">
+            {others.map((other) => (
               <Button
+                key={other.id}
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={onOpenOwnModels}
+                title={other.hint}
+                onClick={other.open}
               >
-                {t("edit")}
+                {other.label}
               </Button>
-            }
-          />
-        ) : null}
-        {isOwn && others.length > 0 ? (
-          <SettingRow
-            title={t("otherWays")}
-            description={t("otherWaysHint", { agent })}
-          >
-            <div className="flex flex-wrap gap-2">
-              {others.map((other) => (
-                <Button
-                  key={other.id}
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  title={other.hint}
-                  onClick={other.open}
-                >
-                  {other.label}
-                </Button>
-              ))}
-            </div>
-          </SettingRow>
-        ) : null}
-      </SettingCard>
+            ))}
+          </div>
+        </SettingRow>
+      ) : null}
 
       {source.source_type === "login" && !vendorKey ? (
         <Advanced source={source} busy={busy} onUpdate={onUpdate} />
@@ -231,33 +224,38 @@ function NameRow({
     })
   }
   return (
-    <SettingRow htmlFor={id} title={t("name")}>
-      <div className="flex gap-2">
-        <Input
-          id={id}
-          value={name}
-          maxLength={MAX_SOURCE_NAME_CHARS}
-          // Without a name of its own it is called by what it is.
-          placeholder={sourceLabel(
-            { ...source, name: undefined },
-            agent,
-            tLabel
-          )}
-          disabled={busy}
-          onChange={(event) => setTyped(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" || event.nativeEvent.isComposing) return
-            event.preventDefault()
-            save()
-          }}
-        />
-        {changed ? (
-          <Button type="button" size="sm" disabled={busy} onClick={save}>
-            {t("save")}
-          </Button>
-        ) : null}
-      </div>
-    </SettingRow>
+    <SettingRow
+      htmlFor={id}
+      title={t("name")}
+      control={
+        <div data-field className="flex w-60 items-center gap-2">
+          <Input
+            id={id}
+            value={name}
+            maxLength={MAX_SOURCE_NAME_CHARS}
+            // Without a name of its own it is called by what it is.
+            placeholder={sourceLabel(
+              { ...source, name: undefined },
+              agent,
+              tLabel
+            )}
+            disabled={busy}
+            className="h-8 min-w-0 flex-1 bg-background"
+            onChange={(event) => setTyped(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return
+              event.preventDefault()
+              save()
+            }}
+          />
+          {changed ? (
+            <Button type="button" size="sm" disabled={busy} onClick={save}>
+              {t("save")}
+            </Button>
+          ) : null}
+        </div>
+      }
+    />
   )
 }
 
@@ -302,44 +300,48 @@ function SignInRow({
     state = auth === "unknown" ? t("signInUnknown") : t("signInChecking")
   }
   return (
-    <SettingRow title={t("signInTitle")} description={state}>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          size="sm"
-          variant={auth === "signed_out" ? "default" : "outline"}
-          disabled={disabled}
-          onClick={onSignIn}
-        >
-          {auth === "signed_out" ? t("signIn") : t("signInAgain")}
-        </Button>
-        {auth === "unknown" ? (
+    <SettingRow
+      title={t("signInTitle")}
+      description={state}
+      control={
+        <div className="flex flex-wrap justify-end gap-2">
+          {auth === "unknown" ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={disabled}
+              onClick={onRecheck}
+            >
+              {t("recheck")}
+            </Button>
+          ) : null}
+          {/* One in the agent's own folder is the terminal's login too. */}
+          {signedIn &&
+          (source.account_mode === "separate_folder" ||
+            source.account_mode === "share_history") ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={onSignOut}
+            >
+              {t("signOut")}
+            </Button>
+          ) : null}
           <Button
             type="button"
             size="sm"
-            variant="outline"
+            variant={auth === "signed_out" ? "default" : "outline"}
             disabled={disabled}
-            onClick={onRecheck}
+            onClick={onSignIn}
           >
-            {t("recheck")}
+            {auth === "signed_out" ? t("signIn") : t("signInAgain")}
           </Button>
-        ) : null}
-        {/* One in the agent's own folder is the terminal's login too. */}
-        {signedIn &&
-        (source.account_mode === "separate_folder" ||
-          source.account_mode === "share_history") ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={busy}
-            onClick={onSignOut}
-          >
-            {t("signOut")}
-          </Button>
-        ) : null}
-      </div>
-    </SettingRow>
+        </div>
+      }
+    />
   )
 }
 
@@ -384,6 +386,7 @@ function ModelRow({
       htmlFor={id}
       title={title}
       description={hint}
+      descriptionBelow
       control={
         <SourceModelField
           id={id}
@@ -487,24 +490,22 @@ function Advanced({ source, busy, onUpdate }: RowProps) {
   const t = useTranslations("SourceSettings.detail")
   return (
     <Collapsible>
-      <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
+      <CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-1.5 p-3 text-sm font-medium outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">
+        {t("advanced")}
         <ChevronRight
           aria-hidden
-          className="size-3.5 transition-transform group-data-[state=open]:rotate-90 rtl:-scale-x-100"
+          className="ms-auto size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-90 rtl:rotate-180 rtl:group-data-[state=open]:rotate-90"
         />
-        {t("advanced")}
       </CollapsibleTrigger>
-      <CollapsibleContent className="pt-2">
-        <SettingCard>
-          {source.home_dir ? (
-            <SettingRow
-              title={t("folder")}
-              description={<Mono>{source.home_dir}</Mono>}
-            />
-          ) : null}
-          <SettingRow title={t("id")} description={<Mono>{source.id}</Mono>} />
-          <EnvRow source={source} busy={busy} onUpdate={onUpdate} />
-        </SettingCard>
+      <CollapsibleContent className="divide-y divide-border/60 border-t border-border/60">
+        {source.home_dir ? (
+          <SettingRow
+            title={t("folder")}
+            description={<Mono>{source.home_dir}</Mono>}
+          />
+        ) : null}
+        <SettingRow title={t("id")} description={<Mono>{source.id}</Mono>} />
+        <EnvRow source={source} busy={busy} onUpdate={onUpdate} />
       </CollapsibleContent>
     </Collapsible>
   )
@@ -577,7 +578,7 @@ function Actions({
   const { source } = item
   const on = source.enabled === true
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2 p-3">
       {canBeProvider(current, source) ? (
         <Button
           type="button"

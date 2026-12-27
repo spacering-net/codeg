@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 import { X } from "lucide-react"
 
@@ -14,6 +14,17 @@ import {
 } from "@/components/chat/message-input"
 import { referenceToMarkdown } from "@/components/chat/composer/reference-text"
 import type { AgentInstanceId } from "@/lib/agent-contract"
+import {
+  configOptionAt,
+  configOptionOffers,
+  configOptionValue,
+} from "@/lib/config-option-values"
+import { expectedOptions } from "@/lib/expected-settings"
+import {
+  getKnownAgentOptions,
+  knownStartAt,
+  subscribeKnownAgentOptions,
+} from "@/lib/known-agent-options"
 import { buildQuotedMarkdown } from "@/lib/message-quote"
 import {
   getSavedModeId,
@@ -82,10 +93,9 @@ export interface SelectionAskPick {
   /** The standalone mode pick (an agent with modes but no config options). */
   modeId: string | null
   /** Every config option as the composer showed it, plus any pick it could
-   *  not show yet (a re-probe for a picked model still on its way) — the new
-   *  conversation's connection starts from these, over the agent's saved
-   *  new-conversation default. A value the agent turns out not to offer is
-   *  skipped by the backend at connect. */
+   *  not show yet — the new conversation's connection starts from these, over
+   *  the agent's saved new-conversation default. A value the agent turns out
+   *  not to offer is skipped by the backend at connect. */
   configValues: Record<string, string>
 }
 
@@ -96,26 +106,6 @@ const NO_PROMPT_CAPABILITIES: PromptCapabilitiesInfo = {
   image: false,
   audio: false,
   embedded_context: false,
-}
-
-/** Whether `value` is one the option can take. */
-export function configOptionOffers(
-  option: SessionConfigOptionInfo,
-  value: string
-): boolean {
-  if (option.kind.type === "boolean")
-    return value === "true" || value === "false"
-  return (
-    option.kind.options.some((o) => o.value === value) ||
-    option.kind.groups.some((g) => g.options.some((o) => o.value === value))
-  )
-}
-
-/** The option's current value, in the string form a pick is made in. */
-function configOptionValue(option: SessionConfigOptionInfo): string {
-  return option.kind.type === "boolean"
-    ? String(option.kind.current_value)
-    : option.kind.current_value
 }
 
 /**
@@ -133,10 +123,7 @@ export function askConfigOptions(
     const pick = [picks[option.id], saved[option.id]].find(
       (value) => value != null && configOptionOffers(option, value)
     )
-    if (pick == null || pick === configOptionValue(option)) return option
-    return option.kind.type === "boolean"
-      ? { ...option, kind: { ...option.kind, current_value: pick === "true" } }
-      : { ...option, kind: { ...option.kind, current_value: pick } }
+    return pick == null ? option : configOptionAt(option, pick)
   })
 }
 
@@ -252,7 +239,27 @@ export function SelectionAskComposer({
   // — an effort the user never picked — with the new model.
   const snapshot = probe.current ? probe.snapshot : null
   const probing = !probe.current && probe.error == null
-  const sourceOptions = snapshot?.config_options ?? null
+  // What the agent is known to offer stands in until it answers, on what a new
+  // conversation in this folder last began with; elsewhere it may begin with
+  // something else, so no value is shown then.
+  const getKnown = useCallback(
+    () => getKnownAgentOptions(agentType, source),
+    [agentType, source]
+  )
+  const known = useSyncExternalStore(
+    subscribeKnownAgentOptions,
+    getKnown,
+    getKnown
+  )
+  const expected = useMemo(
+    () =>
+      known && probing
+        ? expectedOptions(known, knownStartAt(known, defaultPath ?? null))
+        : null,
+    [defaultPath, known, probing]
+  )
+  const settingsLoading = probing && known === null
+  const sourceOptions = snapshot?.config_options ?? expected
   const configOptions = useMemo(
     () => askConfigOptions(sourceOptions ?? [], saved, picks),
     [sourceOptions, saved, picks]
@@ -292,9 +299,11 @@ export function SelectionAskComposer({
   )
   const handleSend = useCallback(
     (draft: PromptDraft, selectedModeId?: string | null) => {
+      // It runs with what was showing.
       const configValues: Record<string, string> = { ...picks }
       for (const option of configOptions) {
-        configValues[option.id] = configOptionValue(option)
+        const value = configOptionValue(option)
+        if (value) configValues[option.id] = value
       }
       const pick: SelectionAskPick = {
         agentType,
@@ -346,8 +355,8 @@ export function SelectionAskComposer({
         promptCapabilities={promptCapabilities}
         modes={modes ?? undefined}
         configOptions={configOptions}
-        modeLoading={probing}
-        configOptionsLoading={probing}
+        modeLoading={settingsLoading}
+        configOptionsLoading={settingsLoading}
         selectedModeId={modeId}
         onModeChange={setModeId}
         onConfigOptionChange={handleConfigOptionChange}
