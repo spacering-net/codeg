@@ -36,6 +36,20 @@ import type { ToolStep } from "./explore-rows"
 /** Longest result line shown under a finished sub-agent. */
 const RESULT_PREVIEW_CHARS = 240
 
+/** Whether `report` is what the sub-agent said in `message`, or that below a
+ *  note on how it ended. Blanks at the ends of lines may have been lost on
+ *  the way back. */
+function isReportOf(report: string, message: string): boolean {
+  const [whole, said] = [report, message].map((text) =>
+    text
+      .split("\n")
+      .map((line) => line.trimEnd())
+      .join("\n")
+      .trim()
+  )
+  return said !== "" && (whole === said || whole.endsWith(`\n${said}`))
+}
+
 /**
  * A sub-agent the turn launched (Claude Code's Agent/Task, codex's spawned
  * agents, Grok's sub-agents): `Explore  Find binding consumers  Find every
@@ -80,12 +94,32 @@ export const AgentRow = memo(function AgentRow({ step }: { step: ToolStep }) {
       ? formatClock(elapsed)
       : null
 
+  // A background launch's lifecycle marker stands for its output: the result
+  // it settled with, or none — never the marker itself, which is what
+  // `part.output` holds then. A settle may carry no result at all (OpenCode's,
+  // for a sub-agent that ended without writing a reply).
+  const output = m.backgroundLifecycle
+    ? m.backgroundLifecycle.result
+    : ((m.taskOutcome || m.isLiveBackgroundLaunch ? null : step.part.output) ??
+      null)
+  // The report a finished sub-agent left, though its call failed.
+  const recovered =
+    m.isError && m.agentStats?.status === "completed"
+      ? (m.agentStats.recovered_result ?? null)
+      : null
+  const report = m.isError ? recovered : output
+
   // The sub-agent's own steps, as a timeline: its transcript in arrival order
-  // when there is prose to interleave, else its tool calls alone.
+  // when there is prose to interleave, else its tool calls alone. The message
+  // it ended on is mostly its report, which the panel shows below the steps.
   const childModel = useMemo(() => {
     const parts: AdaptedContentPart[] = []
     if (m.hasTimeline) {
+      const last = m.transcript[m.transcript.length - 1]
+      const reported =
+        !!report && last.type === "text" && isReportOf(report, last.text)
       m.transcript.forEach((entry, at) => {
+        if (reported && entry === last) return
         if (entry.type === "tool_call") {
           const call = m.childCallParts[entry.childIndex]
           if (call) parts.push(...call)
@@ -107,7 +141,7 @@ export const AgentRow = memo(function AgentRow({ step }: { step: ToolStep }) {
     return parts.length > 0
       ? buildActivity(parts, { isStreaming: m.isRunning, keepAnswer: true })
       : null
-  }, [m.hasTimeline, m.transcript, m.childCallParts, m.isRunning])
+  }, [m.hasTimeline, m.transcript, m.childCallParts, m.isRunning, report])
 
   // Its finished steps, one segment each, from the calls it recorded.
   const progress = useMemo(
@@ -132,14 +166,6 @@ export const AgentRow = memo(function AgentRow({ step }: { step: ToolStep }) {
     [m.adaptedToolCalls]
   )
 
-  // A background launch's lifecycle marker stands for its output: the result
-  // it settled with, or none — never the marker itself, which is what
-  // `part.output` holds then. A settle may carry no result at all (OpenCode's,
-  // for a sub-agent that ended without writing a reply).
-  const output = m.backgroundLifecycle
-    ? m.backgroundLifecycle.result
-    : ((m.taskOutcome || m.isLiveBackgroundLaunch ? null : step.part.output) ??
-      null)
   const latest = live
     ? (m.progressLine ??
       (m.hasTimeline
@@ -283,17 +309,13 @@ export const AgentRow = memo(function AgentRow({ step }: { step: ToolStep }) {
                 </pre>
               </DetailBox>
             ) : null}
-            {m.isError &&
-            m.agentStats?.status === "completed" &&
-            m.agentStats.recovered_result ? (
+            {recovered ? (
               <div className="space-y-1">
                 <p className="text-xs text-muted-foreground">
                   {t("agentRecoveredNote")}
                 </p>
                 <div className="prose prose-sm dark:prose-invert max-w-none text-sm">
-                  <MessageResponse>
-                    {m.agentStats.recovered_result}
-                  </MessageResponse>
+                  <MessageResponse>{recovered}</MessageResponse>
                 </div>
               </div>
             ) : null}

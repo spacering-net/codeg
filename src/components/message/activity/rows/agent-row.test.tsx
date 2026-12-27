@@ -733,6 +733,88 @@ describe("sub-agent row: its own steps", () => {
     ).toBeTruthy()
   })
 
+  describe("the report it ended on", () => {
+    const REPORT = "Build passed.\n\nNo warnings."
+    const panelOf = (part: ToolCallPart) => {
+      renderRow(part)
+      open()
+      return within(row().querySelector(".activity-detail") as HTMLElement)
+    }
+    const ended = (said: string, extra: Partial<ToolCallPart>) =>
+      withTranscript(
+        [
+          { type: "text", text: "Building now." },
+          { type: "tool_call", childIndex: 0 },
+          { type: "text", text: said },
+        ],
+        {
+          state: "output-available",
+          agentStats: {
+            tool_calls: [
+              {
+                tool_name: "Read",
+                input_preview: JSON.stringify({ file_path: "/r/report.py" }),
+                is_error: false,
+              },
+            ],
+          },
+          ...extra,
+        }
+      )
+
+    it("stands once, below its steps", () => {
+      const panel = panelOf(ended(`${REPORT}\n`, { output: REPORT }))
+      expect(panel.getByText("Building now.")).toBeInTheDocument()
+      const fold = panel.getByRole("button", { name: /^Collapse/ })
+      const report = panel.getByText("No warnings.")
+      expect(
+        fold.compareDocumentPosition(report) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy()
+    })
+
+    it("stands once below a note on how it ended", () => {
+      const note = "[Agent stopped at its turn limit]"
+      const panel = panelOf(
+        ended("Build passed.  \n\nNo warnings.", {
+          output: `${note}\n\n${REPORT}`,
+        })
+      )
+      expect(panel.getByText(note)).toBeInTheDocument()
+      expect(panel.getByText("No warnings.")).toBeInTheDocument()
+    })
+
+    it("stands once where its call failed after it", () => {
+      const settled = ended(REPORT, {
+        state: "output-error",
+        errorText: "Error: tool execution produced no result",
+      })
+      settled.agentStats = {
+        ...settled.agentStats,
+        status: "completed",
+        recovered_result: REPORT,
+      }
+      renderRow(settled)
+      expect(screen.getByText("No warnings.")).toBeInTheDocument()
+    })
+
+    it("needs no steps when it said nothing else", () => {
+      const panel = panelOf(
+        withTranscript([{ type: "text", text: REPORT }], {
+          state: "output-available",
+          output: REPORT,
+        })
+      )
+      expect(panel.getByText("No warnings.")).toBeInTheDocument()
+      expect(panel.queryByRole("button", { name: /^Collapse/ })).toBeNull()
+    })
+
+    it("leaves a last message that is not the report among its steps", () => {
+      const panel = panelOf(ended("I sent the report.", { output: REPORT }))
+      expect(panel.getByText("I sent the report.")).toBeInTheDocument()
+      expect(panel.getByText("No warnings.")).toBeInTheDocument()
+    })
+  })
+
   it("ends its steps on the turning ring while it runs, then a row that folds it", () => {
     const steps: NonNullable<ToolCallPart["agentTranscript"]> = [
       { type: "text", text: "scanning the tree" },
