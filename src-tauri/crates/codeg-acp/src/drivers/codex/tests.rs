@@ -95,6 +95,7 @@ fn open_session() -> OpenSession {
         instructions: None,
         trust: TrustDecision::NotAsked,
         one_shot: None,
+        suggest_prompts: false,
     }
 }
 
@@ -4768,4 +4769,133 @@ async fn a_turn_that_goes_through_ends_the_limit() {
     complete(&rig.fake, &native, "completed");
     until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
     assert!(!exhausted());
+}
+
+// ---------------------------------------------------------------------------
+// The next prompt.
+// ---------------------------------------------------------------------------
+
+const SAMPLE: &str = "thread/sample";
+
+/// A session somebody types into.
+async fn typed_into(script: impl Fn(&FakeCodex, &Value) -> bool + Send + Sync + 'static) -> Rig {
+    let open = OpenSession {
+        suggest_prompts: true,
+        ..open_session()
+    };
+    opened_with(rig(script).await, open).await
+}
+
+/// Answers every question about the next prompt with `text`.
+fn predicts(text: &'static str) -> impl Fn(&FakeCodex, &Value) -> bool + Send + Sync + 'static {
+    move |fake, frame| {
+        let asked = frame["method"] == SAMPLE;
+        if asked {
+            fake.respond(frame, json!({ "responseId": "r1", "text": text }));
+        }
+        asked
+    }
+}
+
+/// What the composer was offered (`None`: it was taken back), in order.
+fn suggested(log: &FakeHostLog) -> Vec<Option<String>> {
+    log.events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::SessionPatch { patch } => patch.prompt_suggestion.clone(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Let everything that was started run to where it waits.
+async fn quiet() {
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_next_prompt_is_offered_after_the_users_turn() {
+    let rig = typed_into(predicts("Commit this")).await;
+    let native = running(&rig).await;
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the suggestion", |log| !suggested(log).is_empty()).await;
+    let offer = Some("Commit this".to_owned());
+    assert_eq!(suggested(&rig.host.log()), [offer.clone()]);
+    assert_eq!(ends(&rig.host.log()).len(), 1, "after the turn's end");
+    let asked = params_of(&rig.fake, SAMPLE).await;
+    assert_eq!(asked["threadId"], THREAD);
+    assert_eq!(asked["expectedTurnId"], native.as_str());
+
+    // Codex says a second time that the turn is over: not asked again.
+    complete(&rig.fake, &native, "completed");
+    quiet().await;
+    assert_eq!(count(&rig.fake, SAMPLE), 1);
+
+    // The user says something: what was offered is taken back, also from a
+    // composer it reached while their message was on its way.
+    let outcome = rig.driver.prompt(FENCE, dispatch("op-2", "t2")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+    assert_eq!(suggested(&rig.host.log()), [offer, None]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_next_prompt_is_asked_for_where_nobody_types_or_a_turn_went_wrong() {
+    let rig = session(predicts("Commit this")).await;
+    let native = running(&rig).await;
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| ends(log).len() == 1).await;
+    quiet().await;
+    assert_eq!(count(&rig.fake, SAMPLE), 0, "nobody types into it");
+
+    let rig = typed_into(predicts("Commit this")).await;
+    let native = running(&rig).await;
+    complete(&rig.fake, &native, "interrupted");
+    until(&rig.host, "the stop", |log| ends(log).len() == 1).await;
+    // One Codex began by itself.
+    fake_turn(&rig.fake, "own");
+    until(&rig.host, "its own turn's end", |log| ends(log).len() == 2).await;
+    quiet().await;
+    assert_eq!(count(&rig.fake, SAMPLE), 0);
+}
+
+/// A turn nobody sent, from its start to its end.
+fn fake_turn(fake: &FakeCodex, native: &str) {
+    fake.notify(
+        "turn/started",
+        json!({ "threadId": THREAD, "turn": turn(native, "inProgress") }),
+    );
+    item(fake, "item/completed", native, agent_message("m-own", "Going on."));
+    complete(fake, native, "completed");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_or_useless_next_prompt_is_not_offered() {
+    let rig = typed_into(|_, frame| frame["method"] == SAMPLE).await;
+    let native = running(&rig).await;
+    complete(&rig.fake, &native, "completed");
+    let first = sent(&rig.fake, SAMPLE, 1).await.remove(0);
+    // The user was faster.
+    let outcome = rig.driver.prompt(FENCE, dispatch("op-2", "t2")).await;
+    assert_eq!(outcome, DispatchOutcome::Accepted);
+    rig.fake.respond(&first, json!({ "text": "Commit this" }));
+    quiet().await;
+    complete(&rig.fake, &native_of("op-2"), "completed");
+    let second = sent(&rig.fake, SAMPLE, 2).await.remove(1);
+    rig.fake.respond(&second, json!({ "text": "NONE" }));
+    quiet().await;
+    let offered = suggested(&rig.host.log());
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fork_leaves_the_next_prompt_behind() {
+    let rig = typed_into(predicts("Commit this")).await;
+    let native = running(&rig).await;
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the suggestion", |log| !suggested(log).is_empty()).await;
+    let forking = rig.driver.forking().expect("forking");
+    forking.fork(FENCE, None).await.expect("forked");
+    assert_eq!(suggested(&rig.host.log()), [Some("Commit this".to_owned()), None]);
 }

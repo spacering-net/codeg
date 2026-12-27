@@ -281,6 +281,10 @@ impl Teller {
             AgentEvent::ThreadReset | AgentEvent::ThreadTruncate { .. } => {
                 let items = &self.items;
                 self.told.retain(|id, _| items.item(id).is_some());
+                // It was to follow what is gone.
+                if self.state.read().await.prompt_suggestion.is_some() {
+                    self.tell(AcpEvent::PromptSuggestion { text: None }).await;
+                }
                 Vec::new()
             }
             AgentEvent::TurnStarted {

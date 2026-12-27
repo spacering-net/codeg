@@ -241,8 +241,9 @@ class Run:
 
     def asked_since(self, mark):
         """The model's requests after the first `mark` of the log; lists of
-        models aren't any."""
-        return [x for x in self.llm_log()[mark:] if x.get("api")]
+        models aren't any, nor are Codex's predictions of the next message,
+        which come when a turn is over."""
+        return [x for x in self.llm_log()[mark:] if x.get("api") and x.get("kind") != "NEXT"]
 
     # --- setting up ---------------------------------------------------------
 

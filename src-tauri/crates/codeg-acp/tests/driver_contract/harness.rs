@@ -872,5 +872,6 @@ pub fn open_session() -> OpenSession {
         instructions: None,
         trust: TrustDecision::NotAsked,
         one_shot: None,
+        suggest_prompts: false,
     }
 }

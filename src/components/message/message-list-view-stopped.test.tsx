@@ -1,7 +1,8 @@
 /**
- * A last turn that isn't running: one stopped by what the conversation runs
- * on isn't shown as working while the card over the composer asks about it,
- * and one that Codeg's closing cut off can be gone on with.
+ * What the thread ends with while no reply streams: a turn stopped by what
+ * the conversation runs on isn't shown as working while the card over the
+ * composer asks about it, one that Codeg's closing cut off can be gone on
+ * with, and a message the agent said nothing to yet is shown as worked on.
  *
  * Renders the real `MessageListView` against the runtime store, with the
  * virtual list replaced by a plain one.
@@ -13,13 +14,14 @@ import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
-import type { TurnSummary } from "@/lib/agent-contract"
+import type { Item, TurnSummary } from "@/lib/agent-contract"
 import type { ConnectionStatus } from "@/lib/types"
 import {
   resetConversationRuntimeStore,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
 import {
+  applyFixtureEvents,
   fixtureTranscript,
   replyItem,
   runtimeSession,
@@ -227,5 +229,68 @@ describe("MessageListView: a turn that Codeg's closing cut off", () => {
     seed(CUT_OFF)
     render(view())
     expect(line()).toBeNull()
+  })
+})
+
+describe("MessageListView: a message nothing was said to yet", () => {
+  const DONE: TurnSummary = { ...OPEN, stop_reason: "end_turn" }
+  const RUNNING: TurnSummary = { turn_id: "t2", attempt: 1 }
+  const EARLIER = [
+    userItem("u1", "t1", "Hello"),
+    replyItem("a1", "t1", "Hi.", "completed"),
+  ]
+  const working = () => screen.queryAllByText("Working").length
+
+  /** The agent has taken the second message. */
+  const taken = () =>
+    seedRuntimeSessions(
+      runtimeSession(CID, {
+        transcript: fixtureTranscript(
+          [DONE, RUNNING],
+          [...EARLIER, userItem("u2", "t2", "And the tests")]
+        ),
+      })
+    )
+
+  it("shows it as worked on from the send to the reply", () => {
+    seedRuntimeSessions(
+      runtimeSession(CID, { transcript: fixtureTranscript([DONE], EARLIER) })
+    )
+    render(view({ connStatus: "prompting" }))
+    expect(working()).toBe(0)
+    act(() =>
+      useConversationRuntimeStore.getState().actions.appendOptimisticTurn(
+        CID,
+        {
+          id: "msg-1",
+          role: "user",
+          blocks: [{ type: "text", text: "And the tests" }],
+          timestamp: "2026-12-20T00:00:00Z",
+        },
+        "msg-1"
+      )
+    )
+    expect(working()).toBe(1)
+    act(taken)
+    expect(working()).toBe(1)
+    const says = (item: Item) =>
+      act(() => applyFixtureEvents(CID, { type: "item.upsert", item }))
+    says(replyItem("a2", "t2", "Running them."))
+    expect(working()).toBe(1)
+    // Sent into the reply: that one goes on, no second one begins.
+    says({ ...userItem("u3", "t2", "All of them"), source: "steer" } as Item)
+    expect(working()).toBe(1)
+  })
+
+  it("doesn't while a card asks, nor in a conversation nobody runs", () => {
+    taken()
+    const { rerender } = render(
+      view({ connStatus: "prompting", stopped: true })
+    )
+    expect(working()).toBe(0)
+    rerender(view({ connStatus: "connected" }))
+    expect(working()).toBe(0)
+    rerender(view({ connStatus: "prompting" }))
+    expect(working()).toBe(1)
   })
 })

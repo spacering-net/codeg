@@ -598,7 +598,8 @@ fn object<const N: usize>(fields: [(&str, Value); N]) -> Map<String, Value> {
 pub struct InitializeRequest {
     /// SDK hook callbacks (`{event: [{matcher, hookCallbackIds}]}`).
     pub hooks: Option<Value>,
-    /// `prompt_suggestion` messages after each turn.
+    /// `prompt_suggestion` messages after each turn, each a request to the
+    /// model.
     pub prompt_suggestions: bool,
     /// Subagents' text as `stream_event`s with their `parent_tool_use_id`.
     pub forward_subagent_text: bool,
@@ -615,9 +616,10 @@ impl InitializeRequest {
         if let Some(hooks) = &self.hooks {
             fields.insert("hooks".to_string(), hooks.clone());
         }
-        if self.prompt_suggestions {
-            fields.insert("promptSuggestions".to_string(), Value::Bool(true));
-        }
+        fields.insert(
+            "promptSuggestions".to_string(),
+            Value::Bool(self.prompt_suggestions),
+        );
         if self.forward_subagent_text {
             fields.insert("forwardSubagentText".to_string(), Value::Bool(true));
         }

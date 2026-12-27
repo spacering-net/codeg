@@ -613,6 +613,32 @@ export function messagePhase(
   return view.live ? "streaming" : "persisted"
 }
 
+/**
+ * Whether the thread ends with a message the agent has said nothing to yet:
+ * one on its way, or one it took, in a turn that runs and has no reply. A
+ * message sent into a reply is part of that reply, which says itself that it
+ * goes on. A turn the conversation's `stopped` card asks about isn't at work.
+ */
+function awaitsReply(
+  timeline: readonly TimelineTurnView[],
+  phases: readonly ThreadPhase[],
+  messages: readonly AdaptedMessage[],
+  stopped: boolean
+): boolean {
+  const last = messages[messages.length - 1]
+  if (!last) return false
+  if (phases[phases.length - 1] === "optimistic") return true
+  const turn = timeline[timeline.length - 1]
+  return (
+    !stopped &&
+    turn !== undefined &&
+    turn.live &&
+    turn.items.some((item) => item.id === last.id) &&
+    last.role === "user" &&
+    !phases.includes("streaming")
+  )
+}
+
 /** The running turn's key, which names the reply the fold follows. */
 function liveRunId(timeline: readonly TimelineTurnView[]): string | null {
   for (let i = timeline.length - 1; i >= 0; i--) {
@@ -2194,11 +2220,9 @@ export function MessageListView({
     }
     markThreadTail(items)
 
-    const lastPhase = phases[phases.length - 1] ?? null
-    if (
-      lastPhase === "optimistic" &&
-      (connStatus === "prompting" || sessionSyncState === "awaiting_persist")
-    ) {
+    const waiting =
+      connStatus === "prompting" || sessionSyncState === "awaiting_persist"
+    if (waiting && awaitsReply(timeline, phases, allAdapted, stopped)) {
       items.push({ key: "pending-typing", kind: "typing" })
     }
 
@@ -2218,6 +2242,7 @@ export function MessageListView({
     replyStats,
     connStatus,
     sessionSyncState,
+    stopped,
     timeline,
     turnAdapter,
     groupCache,

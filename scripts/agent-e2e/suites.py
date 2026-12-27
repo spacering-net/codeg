@@ -37,6 +37,11 @@ def basics(r):
     r.turn(c, conv, "SAY hello there", "a turn completes")
     replies = [i for i in r.snap(c)["items"] if i.get("type") != "user_message"]
     r.check("hello there" in json.dumps(replies), "its reply is shown", [brief(i) for i in replies])
+    if r.agent == "codex":
+        offered = until(lambda: r.snap(c)["session"].get("prompt_suggestion"), 30)
+        r.check(offered == "SAY hello again", "the next message is predicted", offered)
+        asked = [x["arg"] for x in r.llm_log() if x.get("kind") == "NEXT"]
+        r.check(len(asked) == 1, "with one request", asked)
 
     out = r.root / "outside.txt"
     r.prompt(c, conv, f"RUN touch {out}")

@@ -349,6 +349,7 @@ fn open_session(cwd: &Path) -> OpenSession {
         instructions: None,
         trust: TrustDecision::NotAsked,
         one_shot: None,
+        suggest_prompts: false,
     }
 }
 

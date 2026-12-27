@@ -1235,4 +1235,13 @@ async fn a_session_is_told_whole_once_and_then_by_what_changes() {
             "remote_control"
         ]
     );
+
+    // Going back takes the next prompt along.
+    let back = || AgentEvent::ThreadTruncate {
+        item_id: ItemId::new("gone"),
+    };
+    let told = fed.hears(vec![back()]).await;
+    assert_eq!(types(&told), ["prompt_suggestion"]);
+    assert!(fed.state.read().await.prompt_suggestion.is_none());
+    assert!(fed.hears(vec![back()]).await.is_empty());
 }

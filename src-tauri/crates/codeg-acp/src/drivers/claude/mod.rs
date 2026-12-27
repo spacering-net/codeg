@@ -86,7 +86,7 @@ use crate::acp::stderr_tail::StderrTail;
 use crate::driver::shell::SessionTarget;
 use crate::driver::{
     AgentDriver, Dispatch, DriverContext, DriverError, DriverFactory, Fence, Forked, Forking,
-    Initialized, McpServer, OneShot, OpenSession, OptionProbe, ResumeSession, Rewinding,
+    Initialized, McpServer, OpenSession, OptionProbe, ResumeSession, Rewinding,
     SessionOpened, Steering, StopVerdict, TaskControl,
 };
 use crate::drivers::error_output;
@@ -876,7 +876,7 @@ impl ClaudeDriver {
         // came while the process started has sent `cancel` already.
         *lock(&attempt.session) = Some(Arc::clone(&session));
 
-        let request = initialize_request(open.one_shot.as_ref());
+        let request = initialize_request(&open);
         let answered = tokio::select! {
             answered = session.control.initialize(&request) => Some(answered),
             _ = &mut *cancel => None,
@@ -925,14 +925,13 @@ impl ClaudeDriver {
 }
 
 /// What a session's `initialize` asks for. A one-shot session's fields are
-/// the ones the Agent SDK sends for `systemPrompt`, `title` and
-/// `promptSuggestions` (0.3.353's `sdk.mjs`): with a title of its own the
-/// session asks the model for none, a whole second request that would carry
-/// the prompt again, and suggesting a next prompt would cost another.
-fn initialize_request(one_shot: Option<&OneShot>) -> InitializeRequest {
-    let Some(one_shot) = one_shot else {
+/// the ones the Agent SDK sends for `systemPrompt` and `title` (0.3.353's
+/// `sdk.mjs`): with a title of its own the session asks the model for none, a
+/// whole second request that would carry the prompt again.
+fn initialize_request(open: &OpenSession) -> InitializeRequest {
+    let Some(one_shot) = &open.one_shot else {
         return InitializeRequest {
-            prompt_suggestions: true,
+            prompt_suggestions: open.suggest_prompts,
             forward_subagent_text: true,
             per_task_stop: true,
             ..InitializeRequest::default()
@@ -941,7 +940,6 @@ fn initialize_request(one_shot: Option<&OneShot>) -> InitializeRequest {
     let extra = [
         ("systemPrompt", json!([one_shot.system_prompt])),
         ("title", json!(one_shot.title)),
-        ("promptSuggestions", json!(false)),
     ];
     InitializeRequest {
         extra: extra
@@ -1310,7 +1308,7 @@ mod tests {
     use super::*;
     use crate::acp::claude_model_picker;
     use crate::driver::fake::FakeHost;
-    use crate::driver::TrustDecision;
+    use crate::driver::{OneShot, TrustDecision};
     use crate::drivers::unknown::testing::Heard;
 
     const FENCE: Fence = Fence(1);
@@ -1350,6 +1348,7 @@ mod tests {
             instructions: Some("Be brief.".to_string()),
             trust: TrustDecision::NotAsked,
             one_shot: None,
+            suggest_prompts: true,
         }
     }
 
@@ -1827,6 +1826,7 @@ mod tests {
                 system_prompt: "You write text.".to_string(),
                 title: "Text".to_string(),
             }),
+            suggest_prompts: false,
             ..open_session(Vec::new())
         };
         let opened = rig.driver.new_session(FENCE, open).await.unwrap();
@@ -1913,6 +1913,7 @@ mod tests {
         let open = OpenSession {
             cwd: folder.clone(),
             trust: TrustDecision::Unattended,
+            suggest_prompts: false,
             ..open_session(Vec::new())
         };
         rig.driver.new_session(FENCE, open).await.unwrap();
@@ -1922,6 +1923,9 @@ mod tests {
         let settings: Value =
             serde_json::from_str(&std::fs::read_to_string(settings).unwrap()).unwrap();
         assert_eq!(settings["disabledMcpjsonServers"], json!(["team-db"]));
+        // Nor does anybody type a next message.
+        let peer = rig.spawner.peers().pop().unwrap();
+        assert_eq!(peer.received()[0]["request"]["promptSuggestions"], false);
         // Nothing was approved on the user's behalf either.
         assert!(!folder.join(".claude").exists());
         rig.driver.close(FENCE).await.unwrap();

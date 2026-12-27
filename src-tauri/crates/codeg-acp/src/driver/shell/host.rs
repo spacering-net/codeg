@@ -913,6 +913,7 @@ impl<'a> Host<'a> {
             instructions: self.instructions.clone(),
             trust,
             one_shot: self.one_shot.clone(),
+            suggest_prompts: self.state.read().await.wants_prompt_suggestions,
         };
         let mut opens_new = target == SessionTarget::New;
         let may_be_empty = restarting.unwrap_or(never_prompted);

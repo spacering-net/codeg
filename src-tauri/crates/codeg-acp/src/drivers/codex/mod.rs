@@ -65,6 +65,9 @@
 //! Only its own word that the turn is over ends it: not a failed read, and
 //! nothing about any other turn.
 //!
+//! **Next prompt** ([`suggestions`]). Once the user's turn has ended well,
+//! Codex is asked what they are likely to say next.
+//!
 //! **Fork.** On success the root thread is the fork, opened with what the
 //! parent ran with; items, turns and requests start over, as on a resume.
 //! The parent's tasks end before the switch, so nothing of it is read as the
@@ -97,6 +100,7 @@ pub mod options;
 pub mod pool;
 pub mod requests;
 pub mod session;
+pub mod suggestions;
 pub mod transport;
 pub mod trust;
 pub mod turn;
@@ -135,6 +139,7 @@ use self::options::{Effective, OptionApply as NativeApply, OptionSources, Overri
 use self::pool::{CodexPool, PoolConfig, ServerLease};
 use self::requests::{Opened, Refusal, RequestCx};
 use self::session::{Settings, SplitLaunch, ThreadDefaults};
+use self::suggestions::Suggestions;
 use self::transport::{
     CodexTransport, EventKind, InboundRequest, RequestError, ThreadSubscription, TransportClosed,
 };
@@ -147,7 +152,7 @@ use self::types::{
     ThreadGoalClear, ThreadGoalClearParams, ThreadGoalGet, ThreadGoalSet, ThreadGoalSetParams,
     ThreadGoalStatus, ThreadIdParams, ThreadInjectItems, ThreadInjectItemsParams, ThreadItem,
     ThreadRead, ThreadReadParams, ThreadResume, ThreadResumeParams, ThreadRevert,
-    ThreadRevertParams, ThreadSetName, ThreadSetNameParams, ThreadSettingsUpdate,
+    ThreadRevertParams, ThreadSample, ThreadSetName, ThreadSetNameParams, ThreadSettingsUpdate,
     ThreadSettingsUpdateParams, ThreadStart, ThreadStartParams, ThreadStatus, ThreadTokenUsage,
     ThreadUnsubscribe, ThreadUnsubscribeStatus, TurnError, TurnInterrupt, TurnInterruptParams,
     TurnStart, TurnStartParams, TurnStatus, TurnSteer, TurnSteerParams, UserInput, UserMessageItem,
@@ -336,6 +341,7 @@ struct State {
     look_up: bool,
     /// How often that was begun: the newest goes on asking.
     look_ups: u64,
+    suggestions: Suggestions,
     /// The session ended by itself: reported once what is in `out` was
     /// delivered ([`Inner::on_event`]).
     exit: Option<Failure>,
@@ -383,6 +389,7 @@ impl State {
         self.history.clear();
         self.unused = false;
         self.out.clear();
+        self.went_on();
         self.root = Some(thread.id.clone());
         self.thread = Some(thread);
         self.sources.effective = Some(effective);
@@ -550,6 +557,8 @@ impl State {
         // Its reply shows no trace of the failure (one cut off at the output
         // token limit just stops), so the transcript says it.
         let open = self.turns.get(native).is_some_and(|turn| !turn.ended);
+        let sent = self.turns.get(native).is_some_and(|turn| turn.op_id.is_some());
+        let well = stop == StopReason::EndTurn && failure.is_none();
         if let (TurnStatus::Failed, true, Some(failure)) = (status, open, &failure) {
             if let Some(thread) = self.root.clone() {
                 let event = self.items.turn_failed(&self.cx(&thread, native), failure.clone());
@@ -557,6 +566,20 @@ impl State {
             }
         }
         self.finish_turn(native, stop, failure);
+        if open && sent && well && self.requests.is_empty() {
+            self.suggestions.turn_ended(native);
+        }
+    }
+
+    /// The thread goes on, or goes back: a next prompt offered so far is
+    /// taken back, and an answer still to come is late.
+    fn went_on(&mut self) {
+        if self.suggestions.went_on() {
+            self.patch(SessionPatch {
+                prompt_suggestion: Some(None),
+                ..SessionPatch::default()
+            });
+        }
     }
 
     /// A sub-agent's turn began. Whether the user already stopped the root's
@@ -753,6 +776,7 @@ impl CodexDriver {
             listing: HashSet::new(),
             look_up: false,
             look_ups: 0,
+            suggestions: Suggestions::default(),
             exit: None,
             out: Vec::new(),
         };
@@ -1120,6 +1144,7 @@ impl Inner {
         if look_up {
             self.spawn_look_up(false);
         }
+        self.ask_next_prompt();
     }
 
     /// The session can say nothing more ([`AgentDriver::exited`]); never
@@ -1320,6 +1345,9 @@ impl Inner {
                 let stopped = {
                     let mut state = self.state();
                     state.items.turn_started(thread, native);
+                    if root {
+                        state.went_on();
+                    }
                     !root && state.child_turn_started(thread, &started.turn)
                 };
                 if stopped {
@@ -1467,6 +1495,54 @@ impl Inner {
             self.review_plan(state, thread, native);
         }
         state.complete_turn(native, &turn.status, failure);
+    }
+
+    /// Ask Codex for the user's next message, if a turn of theirs has just
+    /// ended.
+    fn ask_next_prompt(self: &Arc<Self>) {
+        let (thread, native, round) = {
+            let mut state = self.state();
+            let Some((native, round)) = state.suggestions.take() else {
+                return;
+            };
+            let Some(thread) = state.root.clone() else {
+                return;
+            };
+            (thread, native, round)
+        };
+        let inner = Arc::clone(self);
+        tokio::spawn(async move {
+            let question = suggestions::question(thread, native);
+            let sample = inner.transport.call::<ThreadSample>(&question);
+            let answer = match inner
+                .guarded(tokio::time::timeout(suggestions::SAMPLE_WAIT, sample))
+                .await
+            {
+                Some(Ok(Ok(sampled))) => sampled.text,
+                Some(Ok(Err(error))) => {
+                    tracing::debug!(
+                        target: "codeg_lib::drivers::codex",
+                        "[codex] no next prompt: {error}"
+                    );
+                    None
+                }
+                Some(Err(_)) | None => None,
+            };
+            let Some(text) = answer.as_deref().and_then(suggestions::suggestion_of) else {
+                return;
+            };
+            {
+                let mut state = inner.state();
+                if state.closing || !state.suggestions.offer(round) {
+                    return;
+                }
+                state.patch(SessionPatch {
+                    prompt_suggestion: Some(Some(text)),
+                    ..SessionPatch::default()
+                });
+            }
+            inner.flush();
+        });
     }
 
     fn notice(&self, thread: &str, severity: NoticeSeverity, text: String, detail: Option<String>) {
@@ -2410,6 +2486,7 @@ impl Inner {
     ) -> (Vec<InitialOptionResult>, ConfigOverrides, ThreadDefaults) {
         let mut guard = self.state();
         let state = &mut *guard;
+        state.suggestions.wanted = open.suggest_prompts;
         state.items = Items::new(open.segment.clone());
         state.items.set_cwd(open.cwd.to_string_lossy());
         let initial = open
@@ -2917,6 +2994,7 @@ impl AgentDriver for CodexDriver {
                 };
             };
             state.withdraw_plan_review();
+            state.went_on();
             opened
         };
         inner.flush();
@@ -3420,6 +3498,7 @@ impl Forking for CodexDriver {
         for open in &pending {
             inner.refuse(&open.pending);
         }
+        inner.flush();
         inner.unsubscribe(&parent.id).await;
         Ok(Forked { session_id })
     }
@@ -3461,6 +3540,7 @@ impl Rewinding for CodexDriver {
             state.emit(AgentEvent::ThreadTruncate { item_id: first });
             state.items.forget_turns(&thread.id, &reverted);
             state.turns.forget(&reverted);
+            state.went_on();
         }
         inner.flush();
         Ok(())

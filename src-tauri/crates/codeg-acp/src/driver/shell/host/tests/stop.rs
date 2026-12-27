@@ -425,6 +425,29 @@ async fn a_stop_of_a_turn_that_rests_asks_the_agent_nothing() {
     }
 }
 
+/// Each predicted prompt is a request to the model: none for a session no
+/// one types into.
+#[tokio::test(start_paused = true)]
+async fn only_a_session_with_a_composer_wants_the_next_prompt() {
+    for typed_into in [true, false] {
+        let (h, _wire) = harness(every_capability());
+        h.state.write().await.wants_prompt_suggestions = typed_into;
+        let host = h.shell.host(h.launch());
+        let test = async {
+            let driver = h.factory.driver(0).await;
+            opened(&h.shell).await;
+            let opens = driver.commands().into_iter().find_map(|command| match command {
+                FakeCommand::NewSession(open) => Some(open),
+                _ => None,
+            });
+            assert_eq!(opens.expect("a new session").suggest_prompts, typed_into);
+            disconnect(&h).await;
+        };
+        let (result, ()) = tokio::join!(host, test);
+        result.expect("a clean end");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_one_shot_session_is_not_restarted() {
     let (h, mut wire) = harness(every_capability());

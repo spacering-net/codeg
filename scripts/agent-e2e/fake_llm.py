@@ -226,6 +226,9 @@ class H(BaseHTTPRequestHandler):
                 turns.append(("user", "", True))
         names = [t.get("name") or t.get("type") for t in b.get("tools") or []]
         kind, arg = plan([t for t in turns if t[0] == "user"])
+        # Codeg has Codex predict the next message, on a copy of the thread.
+        if turns and "most likely to send you next" in turns[-1][1]:
+            kind, arg = "NEXT", "SAY hello again"
         with open(log_path + ".body", "w") as f:
             json.dump(b, f)
         self.note(api="responses", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),

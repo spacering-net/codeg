@@ -472,6 +472,7 @@ fn resume_of(claude: &ClaudeUnderTest, session_id: &str) -> ResumeSession {
             instructions: None,
             trust: TrustDecision::NotAsked,
             one_shot: None,
+            suggest_prompts: true,
         },
     }
 }

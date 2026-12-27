@@ -518,6 +518,7 @@ client_methods! {
     ThreadItemsList = "thread/items/list" (ThreadItemsListParams) -> ThreadItemsListResponse;
     ThreadDelete = "thread/delete" (ThreadIdParams) -> Empty;
     ThreadInjectItems = "thread/inject_items" (ThreadInjectItemsParams) -> Empty;
+    ThreadSample = "thread/sample" (ThreadSampleParams) -> ThreadSampleResponse;
     ThreadCompactStart = "thread/compact/start" (ThreadIdParams) -> Empty;
     ThreadSettingsUpdate = "thread/settings/update" (ThreadSettingsUpdateParams) -> Empty;
     ThreadSetName = "thread/name/set" (ThreadSetNameParams) -> Empty;
@@ -1855,6 +1856,29 @@ impl fmt::Debug for ThreadForkParams {
             .field("exclude_turns", &self.exclude_turns)
             .finish()
     }
+}
+
+/// One answer of the model on a copy of the thread, which has nothing of it
+/// afterwards. The thread must be idle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSampleParams {
+    pub thread_id: String,
+    /// The thread's latest turn; refused when it has gone on since.
+    pub expected_turn_id: String,
+    pub prompt: String,
+    /// Taken only where it leaves the prompt cache as it is.
+    pub effort: Option<String>,
+    /// Starts no MCP servers for the copy, where the model needs none to see
+    /// the same tools.
+    pub disable_mcp: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSampleResponse {
+    /// `None` when it called a tool or said nothing.
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

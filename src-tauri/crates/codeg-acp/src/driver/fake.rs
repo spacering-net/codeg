@@ -990,6 +990,7 @@ mod tests {
             instructions: None,
             trust: TrustDecision::NotAsked,
             one_shot: None,
+            suggest_prompts: false,
         }
     }
 

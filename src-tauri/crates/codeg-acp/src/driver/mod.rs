@@ -202,6 +202,12 @@ pub struct OpenSession {
     pub trust: TrustDecision,
     /// The session writes one text and ends; `None` for a conversation.
     pub one_shot: Option<OneShot>,
+    /// Somebody types into the session: predict their next message after a
+    /// turn ([`SessionPatch::prompt_suggestion`]), where the agent can. Each
+    /// one is a request to the model.
+    ///
+    /// [`SessionPatch::prompt_suggestion`]: codeg_protocol::agent::SessionPatch::prompt_suggestion
+    pub suggest_prompts: bool,
 }
 
 /// A session opened for a single generated text (`acp::one_shot`: a commit
