@@ -1,10 +1,9 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import { useAgentInstallStream } from "@/hooks/use-agent-install-stream"
 import {
   getInstallErrorHintKey,
   isInstallCancelled,
@@ -23,12 +22,11 @@ import type { AcpAgentInfo, AgentType } from "@/lib/types"
 import { randomUUID } from "@/lib/utils"
 
 import type { RunningActionKind } from "./checks"
+import type { InstallLogs } from "./use-install-logs"
 
 export interface AgentInstaller {
   /** The one agent whose package is being changed: they take turns. */
   running: { agentType: AgentType; kind: RunningActionKind } | null
-  /** What the last run printed, of the agent it was for. */
-  log: { agentType: AgentType; lines: string[] } | null
   /** Resolves once it is over, whatever came of it. `version`: another one
    *  than the recommended. */
   run: (
@@ -103,20 +101,18 @@ function isUninstall(kind: RunningActionKind): boolean {
 /** Installs, upgrades and removes agents' packages: Codeg's own copies of
  *  them, or what an agent of the user's needs. */
 export function useInstaller({
+  follow,
   update,
   onDone,
-}: {
+}: Pick<InstallLogs, "follow"> & {
   update: (agentType: AgentType, known: Partial<AcpAgentInfo>) => void
   /** Something changed on this computer: look at the agent again. */
   onDone: (agentType: AgentType) => Promise<void>
 }): AgentInstaller {
   const t = useTranslations("AcpAgentSettings")
-  const { logs, start, reset } = useAgentInstallStream()
   const [running, setRunning] = useState<AgentInstaller["running"]>(null)
-  const [logOf, setLogOf] = useState<AgentType | null>(null)
   // Two clicks before the first one has rendered.
   const busy = useRef(false)
-  useEffect(() => () => reset(), [reset])
 
   const run = useCallback(
     async (agent: AcpAgentInfo, kind: RunningActionKind, version?: string) => {
@@ -124,7 +120,6 @@ export function useInstaller({
       busy.current = true
       const { agent_type: agentType, installed_version: before } = agent
       setRunning({ agentType, kind })
-      setLogOf(agentType)
       const removing = isUninstall(kind)
       const name = kind === "install_uv" ? "uv" : agent.name
       const action =
@@ -135,7 +130,7 @@ export function useInstaller({
             : t("actions.install")
       try {
         const taskId = randomUUID()
-        await start(taskId)
+        await follow(taskId, agentType)
         let now = await carryOut(agent, kind, version ?? null, taskId)
         await onDone(agentType)
         if (now === undefined) now = await acpDetectAgentLocalVersion(agentType)
@@ -183,12 +178,8 @@ export function useInstaller({
         setRunning(null)
       }
     },
-    [onDone, start, t, update]
+    [follow, onDone, t, update]
   )
 
-  return {
-    running,
-    log: logOf && logs.length > 0 ? { agentType: logOf, lines: logs } : null,
-    run,
-  }
+  return { running, run }
 }

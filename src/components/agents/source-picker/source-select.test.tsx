@@ -22,7 +22,7 @@ vi.mock("@/lib/platform", () => ({
 }))
 
 const ME = testSource("claude_code", "", { account: "me@example.com" })
-const WORK = testSource("claude_code@work", "Work", { color: "#2563eb" })
+const WORK = testSource("claude_code@work", "Work", { color: "blue" })
 
 const listed = vi.mocked(listSources)
 const select = () => screen.queryByRole("combobox", { name: "Connection" })

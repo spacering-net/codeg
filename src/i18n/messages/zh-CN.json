@@ -1414,6 +1414,7 @@
       "agentActionFailed": "{name}{action}失败",
       "upgradedAll": "已升级 {count} 个智能体",
       "ownCopiesLeft": "{names} 是你自己安装的，点列表里的「升级到 …」可以查看更新命令。",
+      "packageBusy": "正在安装、升级或卸载智能体，完成后再试。",
       "localVersion": "本地版本：{version}",
       "installCompletedVersionLater": "安装完成，版本将在下一次检测时更新",
       "uninstallCompleted": "{name}卸载完成",

@@ -51,7 +51,8 @@ import { useAgentActions } from "./use-agent-actions"
 import { useAgentReadiness } from "./use-agent-readiness"
 import { useAgents } from "./use-agents"
 import { useAgentChecks } from "./use-checks"
-import { useInstaller } from "./use-installer"
+import { useInstallLogs } from "./use-install-logs"
+import { upgradeKind, useInstaller } from "./use-installer"
 import { canCheckLatestRelease } from "./versions"
 
 export interface AcpAgentSettingsProps {
@@ -120,7 +121,9 @@ export function AcpAgentSettings({
   const checks = useAgentChecks(update)
   const { run: runChecks } = checks
   const { refresh: refreshReadiness, snapshots, loaded } = readiness
+  const { logs, follow } = useInstallLogs()
   const installer = useInstaller({
+    follow,
     update,
     onDone: useCallback(
       async (agentType: AgentType) => {
@@ -356,15 +359,16 @@ export function AcpAgentSettings({
                 ? latest.release
                 : null
             }
-            fixing={Boolean(readiness.busy[shown.agent.agent_type])}
+            fixing={readiness.busy[shown.agent.agent_type] ?? null}
             fixError={readiness.errors[shown.agent.agent_type] ?? null}
-            changing={running}
-            blocked={blocked}
-            log={
-              installer.log?.agentType === shown.agent.agent_type
-                ? installer.log.lines
-                : []
+            doing={
+              running?.agentType === shown.agent.agent_type
+                ? running.kind
+                : actions.asking.includes(shown.agent.agent_type)
+                  ? upgradeKind(shown.agent)
+                  : null
             }
+            log={logs[shown.agent.agent_type] ?? []}
             onEnable={(enabled) => actions.enable(shown, enabled)}
             onAct={(action) => actions.act(shown, action)}
             onFix={(fix) => actions.fix(shown.agent, fix)}

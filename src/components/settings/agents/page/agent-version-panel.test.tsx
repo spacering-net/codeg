@@ -11,7 +11,7 @@ import enMessages from "@/i18n/messages/en.json"
 import type { ReadinessSnapshot } from "@/lib/agent-contract"
 import type { AcpAgentInfo } from "@/lib/types"
 
-import type { AgentRow } from "./agent-row"
+import type { AgentRow, ProgramState } from "./agent-row"
 import {
   AgentVersionPanel,
   copyChoices,
@@ -33,6 +33,7 @@ function rowOf(
     agent: agentInfo(agent),
     enabled: true,
     program: null,
+    settled: null,
     problem: null,
     readiness: null,
     connection: null,
@@ -64,10 +65,9 @@ function panel(props: Partial<AgentVersionPanelProps>) {
         checks={undefined}
         checking={false}
         latest={null}
-        fixing={false}
+        fixing={null}
         fixError={null}
-        changing={null}
-        blocked={false}
+        doing={null}
         log={[]}
         {...calls}
         {...props}
@@ -79,6 +79,19 @@ function panel(props: Partial<AgentVersionPanelProps>) {
 const show = (props: Partial<AgentVersionPanelProps> = {}) =>
   render(panel(props))
 const button = (name: string) => screen.getByRole("button", { name })
+/** What is wrong with a program nothing is being done to. */
+const state = (program: ProgramState) => ({ program, settled: program })
+/** The buttons that turn, and those that can't be pressed. */
+const turning = () =>
+  screen
+    .getAllByRole("button")
+    .filter((one) => one.getAttribute("aria-busy") === "true")
+    .map((one) => one.textContent)
+const disabled = () =>
+  screen
+    .getAllByRole<HTMLButtonElement>("button")
+    .filter((one) => one.disabled)
+    .map((one) => one.textContent)
 const press = (name: string) => fireEvent.click(button(name))
 const buttons = () =>
   screen.getAllByRole("button").map((one) => one.textContent)
@@ -144,9 +157,7 @@ describe("the version of an agent", () => {
     expect(calls.onEnable).toHaveBeenCalledWith(false)
 
     // One that isn't there is installed first.
-    rerender(
-      panel({ row: rowOf(GEMINI, { program: { type: "not_installed" } }) })
-    )
+    rerender(panel({ row: rowOf(GEMINI, state({ type: "not_installed" })) }))
     expect(screen.queryByRole("switch")).toBeNull()
   })
 
@@ -168,38 +179,71 @@ describe("the version of an agent", () => {
     expect(calls.onAct).toHaveBeenCalledWith("update")
   })
 
-  it("stays while it becomes another one", () => {
-    show({
-      row: rowOf(GEMINI, {
-        program: {
-          type: "installing",
-          install: { type: "installing", upgrading: true },
-        },
-        newer: "1.0.1",
-      }),
-      blocked: true,
-    })
-    expect(screen.getByText("Version 1.0.0")).toBeInTheDocument()
-    expect(screen.getByText("Upgrading to 1.0.1…")).toBeInTheDocument()
-    expect(buttons()).toEqual([
-      "Re-detect",
-      "Diagnose",
-      "Custom install",
-      "Uninstall",
-    ])
-    expect(button("Uninstall")).toBeDisabled()
-    expect(button("Custom install")).toBeDisabled()
+  it("changes nothing but its button while it becomes another one", () => {
+    const { rerender } = show({ row: rowOf(GEMINI, { newer: "1.0.1" }) })
+    const before = buttons()
+    const card = button("Uninstall").closest("section")!
+    const words = card.textContent
+    const same = () => {
+      expect(card.textContent).toBe(words)
+      expect(buttons()).toEqual(before)
+      expect(turning()).toEqual(["Upgrade to 1.0.1"])
+      expect(disabled()).toEqual(["Upgrade to 1.0.1"])
+    }
+
+    // Asked for, waiting for its turn, under way, and looked at afterwards.
+    rerender(
+      panel({ row: rowOf(GEMINI, { newer: "1.0.1" }), doing: "upgrade_npx" })
+    )
+    same()
+    expect(screen.queryByRole("log")).toBeNull()
+    rerender(panel({ row: rowOf(GEMINI, { newer: "1.0.1", queued: true }) }))
+    same()
+    expect(screen.getByRole("log")).toHaveTextContent("Waiting to upgrade")
+    rerender(
+      panel({
+        row: rowOf(GEMINI, {
+          program: {
+            type: "installing",
+            install: { type: "installing", upgrading: true },
+          },
+          newer: "1.0.1",
+          busy: true,
+        }),
+        checks: {},
+        checking: true,
+        log: ["$ npm install"],
+      })
+    )
+    same()
+    expect(screen.getByRole("log")).toHaveTextContent(
+      "$ npm installUpgrading to 1.0.1…"
+    )
   })
 
-  it("waits for its turn", () => {
+  it.each([
+    ["custom_install", "Custom install"],
+    ["uninstall_npx", "Uninstall"],
+    ["upgrade_latest", "Upgrade to unreviewed latest 1.1.0"],
+  ] as const)("turns the button it was asked with (%s)", (doing, name) => {
     show({
-      row: rowOf(GEMINI, { newer: "1.0.1", queued: true }),
-      blocked: true,
+      row: rowOf(GEMINI, {
+        program:
+          doing === "uninstall_npx"
+            ? { type: "removing" }
+            : { type: "installing", install: { type: "installing" } },
+      }),
+      latest: { version: "1.1.0" },
+      doing,
     })
-    expect(screen.getByText("Version 1.0.0")).toBeInTheDocument()
-    expect(screen.getByText("Waiting to upgrade")).toBeInTheDocument()
-    expect(button("Upgrade to 1.0.1")).toBeDisabled()
-    expect(button("Uninstall")).toBeDisabled()
+    expect(turning()).toEqual([name])
+    expect(disabled()).toEqual([name])
+  })
+
+  it("keeps the log once it is over", () => {
+    show({ log: ["$ npm install", "Installed"] })
+    expect(screen.getByRole("log")).toHaveTextContent("Installed")
+    expect(turning()).toEqual([])
   })
 
   it("says why it isn't the newer one", () => {
@@ -242,7 +286,7 @@ describe("the version of an agent", () => {
       row: rowOf(
         { ...GEMINI, installed_version: null },
         {
-          program: { type: "not_installed" },
+          ...state({ type: "not_installed" }),
           readiness: notInstalled("gemini"),
           version: null,
         }
@@ -264,7 +308,7 @@ describe("the version of an agent", () => {
     show({
       row: rowOf(
         { ...GEMINI, installed_version: null, available: false },
-        { program: { type: "not_installed" }, version: null }
+        { ...state({ type: "not_installed" }), version: null }
       ),
     })
     expect(
@@ -277,29 +321,42 @@ describe("the version of an agent", () => {
     const readiness = readinessFor("pi", "blocked", {
       update_command: "pi update",
     })
-    show({
+    const needs = "Version 1.4.0 is too old (needs 1.5.1 or later)"
+    const { rerender } = show({
       row: rowOf(PI, {
-        program: { type: "too_old" },
+        ...state({ type: "too_old" }),
         readiness,
         version: "1.4.0",
       }),
     })
     expect(screen.getByText("Version 1.4.0")).toBeInTheDocument()
-    expect(
-      screen.getByText("Version 1.4.0 is too old (needs 1.5.1 or later)")
-    ).toBeInTheDocument()
+    expect(screen.getByText(needs)).toBeInTheDocument()
     expect(
       screen.getAllByRole("button", { name: "Use Codeg's copy" })
     ).toHaveLength(1)
     press("Use Codeg's copy")
     expect(calls.onFix).toHaveBeenCalledWith("use_managed")
     expect(button("Copy command")).toBeInTheDocument()
+
+    // And goes on saying so while that is under way.
+    const install = { type: "installing", progress: 40 } as const
+    rerender(
+      panel({
+        row: rowOf(PI, {
+          program: { type: "installing", install },
+          settled: { type: "too_old" },
+          readiness: { ...readiness, install },
+          version: "1.4.0",
+        }),
+      })
+    )
+    expect(screen.getByText(needs)).toBeInTheDocument()
   })
 
   it("that couldn't be installed says why", () => {
     show({
       row: rowOf(PI, {
-        program: { type: "broken", why: "install_failed" },
+        ...state({ type: "broken", why: "install_failed" }),
         readiness: {
           ...notInstalled("pi"),
           install: { type: "failed", log: "fetching\nno space left" },
@@ -314,23 +371,47 @@ describe("the version of an agent", () => {
     expect(calls.onAct).toHaveBeenCalledWith("retry")
   })
 
-  it("while it is installed is how far that is", () => {
-    show({
-      row: rowOf(PI, {
-        program: {
-          type: "installing",
-          install: { type: "installing", progress: 40, cancellable: true },
-        },
-      }),
-      changing: { agentType: "pi", kind: "install_npx" },
-      blocked: true,
-      log: ["fetching"],
+  it("says in the log how far an install is, and stops it there", () => {
+    const installing = {
+      type: "installing",
+      install: { type: "installing", progress: 40, cancellable: true },
+    } as const
+    const { rerender } = show({
+      row: rowOf(
+        { ...PI, installed_version: null },
+        {
+          program: installing,
+          settled: { type: "not_installed" },
+          readiness: notInstalled("pi"),
+          version: null,
+        }
+      ),
     })
-    expect(screen.getByText("Installing… 40%")).toBeInTheDocument()
-    expect(screen.getByRole("progressbar")).toBeInTheDocument()
+    expect(screen.getByText("Not installed")).toBeInTheDocument()
+    expect(turning()).toEqual(["Install"])
+    expect(screen.getByRole("log")).toHaveTextContent("Installing… 40%")
     press("Cancel install")
     expect(calls.onAct).toHaveBeenCalledWith("cancel_install")
-    expect(screen.getByRole("log")).toHaveTextContent("fetching")
+
+    // Beside a copy of the user's it is Codeg's that is installed.
+    rerender(
+      panel({ row: rowOf(PI, { program: installing, readiness: MINE }) })
+    )
+    expect(turning()).toEqual(["Use Codeg's copy"])
+  })
+
+  it("turns the fix that is running", () => {
+    show({
+      row: rowOf(PI, {
+        readiness: { ...MINE, source_chosen: true },
+        busy: true,
+      }),
+      checks: {},
+      fixing: "use_automatic",
+    })
+    expect(turning()).toHaveLength(1)
+    expect(disabled()).toEqual(turning())
+    expect(button("Use Codeg's copy")).toBeEnabled()
   })
 
   it("can be a newer release than the recommended one", () => {
@@ -339,25 +420,6 @@ describe("the version of an agent", () => {
     expect(calls.onCheckFix).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "upgrade_latest", payload: "1.1.0" })
     )
-  })
-
-  it("is changed one agent at a time", () => {
-    show({
-      row: rowOf(GEMINI, { newer: "1.0.1" }),
-      latest: { version: "1.1.0" },
-      changing: { agentType: "codex", kind: "install_npx" },
-      blocked: true,
-    })
-    // An upgrade waits for the others by itself.
-    expect(button("Upgrade to 1.0.1")).toBeEnabled()
-    for (const name of [
-      "Uninstall",
-      "Custom install",
-      "Upgrade to unreviewed latest 1.1.0",
-    ]) {
-      expect(button(name)).toBeDisabled()
-    }
-    expect(button("Diagnose")).toBeEnabled()
   })
 })
 
@@ -402,8 +464,18 @@ describe("what an agent needs", () => {
   })
 
   it("says that it is looked at, and why that failed", () => {
-    show({ checking: true, checks: { error: "no answer" } })
-    expect(button("Re-detect")).toBeDisabled()
+    const { rerender } = show({ checking: true })
+    expect(turning()).toEqual(["Re-detect"])
+    // Later ones where they were asked for.
+    const checks = { error: "no answer" }
+    rerender(panel({ checks }))
     expect(screen.getByRole("alert")).toHaveTextContent("no answer")
+    rerender(panel({ checks, checking: true }))
+    expect(turning()).toEqual([])
+    press("Re-detect")
+    expect(calls.onRecheck).toHaveBeenCalled()
+    expect(turning()).toEqual(["Re-detect"])
+    rerender(panel({ checks }))
+    expect(turning()).toEqual([])
   })
 })

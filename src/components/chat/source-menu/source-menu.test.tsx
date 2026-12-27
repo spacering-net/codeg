@@ -32,6 +32,7 @@ import {
   switchSource,
 } from "@/lib/api/conversation-source"
 import { listSources } from "@/lib/api/sources"
+import { THEME_COLOR_PREVIEW } from "@/lib/theme-presets"
 import type { AgentOptionsSnapshot } from "@/lib/types"
 import {
   resetConversationSourcesForTest,
@@ -203,9 +204,11 @@ describe("the chip", () => {
   })
 
   it("has the connection's colour, once it has one", async () => {
-    await serve([{ ...WORK, color: "rgb(1, 2, 3)" }, HOME])
+    await serve([{ ...WORK, color: "blue" }, HOME])
     show(OPEN)
-    expect(chip()!.querySelector("svg")).toHaveStyle({ color: "rgb(1, 2, 3)" })
+    expect(
+      chip()!.querySelector("svg")!.style.getPropertyValue("--source-tint")
+    ).toBe(THEME_COLOR_PREVIEW.blue)
     cleanup()
     show({ ...OPEN, value: HOME.id })
     expect(chip()!.querySelector("svg")).not.toHaveAttribute("style")

@@ -253,7 +253,6 @@ function Questions({
       />
       {switches ? (
         <Question
-          nested
           title={t("onceBack")}
           value={policy.once_back}
           onChange={(value) => change({ once_back: value as OnceBack })}
@@ -295,7 +294,6 @@ function Questions({
         ]}
       />
       <Question
-        nested
         title={t("keepForMe")}
         note={byQuota ? t("keepForMeHint") : t("noQuotaKeep")}
         value={String(policy.keep_for_me ?? 0)}
@@ -313,15 +311,12 @@ function Questions({
 function Question({
   title,
   note,
-  nested = false,
   value,
   options,
   onChange,
 }: {
   title: string
   note?: ReactNode
-  /** It belongs to the question above it. */
-  nested?: boolean
   value: string
   options: { value: string; label: string; disabled?: boolean }[]
   onChange: (value: string) => void
@@ -333,7 +328,6 @@ function Question({
       title={title}
       description={note}
       descriptionBelow
-      className={nested ? "ps-8" : undefined}
       control={
         <Select value={value} onValueChange={onChange}>
           <SelectTrigger id={id} size="sm" className="w-60 bg-background">

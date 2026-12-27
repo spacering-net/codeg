@@ -1414,6 +1414,7 @@
       "agentActionFailed": "{name} {action} failed",
       "upgradedAll": "{count, plural, one {# agent upgraded} other {# agents upgraded}}",
       "ownCopiesLeft": "You installed {names} yourself. The upgrade link in the list shows the update command.",
+      "packageBusy": "An agent is being installed, upgraded or uninstalled. Try again when that's done.",
       "localVersion": "Local version: {version}",
       "installCompletedVersionLater": "Install completed, version will update on next check",
       "uninstallCompleted": "{name} uninstall completed",

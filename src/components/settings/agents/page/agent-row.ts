@@ -51,6 +51,8 @@ export type ConnectionProblem =
  *  nothing, all is well there. */
 export interface AgentState {
   program: ProgramState | null
+  /** `program` without what is being done to it now. */
+  settled: ProgramState | null
   problem: ConnectionProblem | null
 }
 
@@ -70,8 +72,10 @@ export interface AgentStateInput {
 export function agentState(input: AgentStateInput): AgentState {
   const launch = input.readiness?.launch
   const reason = launch?.type === "blocked" ? launch.reason : null
+  const settled = settledState(input, reason)
   return {
-    program: programState(input, reason),
+    program: underWay(input) ?? settled,
+    settled,
     // One that isn't there is installed first, and one that is off is off.
     problem:
       input.enabled && reason !== "not_installed"
@@ -80,18 +84,27 @@ export function agentState(input: AgentStateInput): AgentState {
   }
 }
 
-/** The most urgent one. */
-function programState(
-  { readiness, loaded, changing }: AgentStateInput,
-  reason: BlockReason | null
-): ProgramState | null {
+/** What is being done to it, by this page or by the backend. */
+function underWay({
+  readiness,
+  changing,
+}: AgentStateInput): ProgramState | null {
   if (readiness?.install.type === "installing") {
     return { type: "installing", install: readiness.install }
   }
   if (changing === "uninstall_binary" || changing === "uninstall_npx") {
     return { type: "removing" }
   }
-  if (changing) return { type: "installing", install: { type: "installing" } }
+  return changing
+    ? { type: "installing", install: { type: "installing" } }
+    : null
+}
+
+/** The most urgent one. */
+function settledState(
+  { readiness, loaded }: AgentStateInput,
+  reason: BlockReason | null
+): ProgramState | null {
   if (readiness && isInstallFailed(readiness)) {
     return { type: "broken", why: "install_failed" }
   }
@@ -347,12 +360,18 @@ export function isUpgrading({
   )
 }
 
-/** Whether it is one in use that there is a newer version of. */
-export function hasNewer(
-  row: Pick<AgentRow, "enabled" | "program" | "newer">
-): boolean {
+/** Whether it is one in use that there is a newer version of, and that nothing
+ *  is done to now. */
+export function hasNewer({
+  enabled,
+  program,
+  newer,
+}: Pick<AgentRow, "enabled" | "program" | "newer">): boolean {
   return (
-    isInUse(row) && row.newer !== null && row.program?.type !== "installing"
+    isInUse({ enabled, program }) &&
+    newer !== null &&
+    program?.type !== "installing" &&
+    program?.type !== "removing"
   )
 }
 

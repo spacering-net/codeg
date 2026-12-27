@@ -1414,6 +1414,7 @@
       "agentActionFailed": "{name} {action} 실패",
       "upgradedAll": "에이전트 {count}개를 업그레이드했습니다",
       "ownCopiesLeft": "{names}은(는) 직접 설치한 것입니다. 목록의 업그레이드 링크에서 업데이트 명령을 확인하세요.",
+      "packageBusy": "에이전트를 설치, 업그레이드 또는 제거하는 중입니다. 완료된 후 다시 시도하세요.",
       "localVersion": "로컬 버전: {version}",
       "installCompletedVersionLater": "설치가 완료되었습니다. 버전은 다음 확인 시 업데이트됩니다",
       "uninstallCompleted": "{name} 제거 완료",

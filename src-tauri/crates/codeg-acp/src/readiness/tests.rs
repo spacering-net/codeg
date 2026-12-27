@@ -377,7 +377,7 @@ impl AcpRuntime for FakeAcp {
         }
     }
 
-    async fn install_uv(&self) -> Result<(), String> {
+    async fn install_uv(&self, _: AgentType) -> Result<(), String> {
         self.uv_installs.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }

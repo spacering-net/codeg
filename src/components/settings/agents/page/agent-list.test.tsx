@@ -26,6 +26,7 @@ function row(
     agent: agentInfo({ agent_type, ...agent }),
     enabled: true,
     program: null,
+    settled: null,
     problem: null,
     readiness: null,
     connection: null,
@@ -202,6 +203,14 @@ describe("a row", () => {
     expect(rowOf("codex").getByText("Upgrading to 2.0.0…")).toBeInTheDocument()
     expect(rowOf("gemini").getByText("Waiting to upgrade")).toBeInTheDocument()
     expect(rowOf("gemini").queryByText(/3\.0\.0/)).toBeNull()
+    // The words are under the version, whatever is beside them.
+    for (const line of [
+      rowOf("codex").getByText("Upgrading to 2.0.0…"),
+      rowOf("grok").getByText("Upgrade to 4.0.0"),
+    ]) {
+      expect(line.previousSibling).toBeNull()
+      expect(line.nextSibling).not.toBeNull()
+    }
     // It can join them.
     expect(
       screen.getByRole("button", { name: "Upgrade to 4.0.0: grok" })

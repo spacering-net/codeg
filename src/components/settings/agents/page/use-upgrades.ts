@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import { toast } from "sonner"
 
@@ -16,12 +16,21 @@ import type { AgentsState } from "./use-agents"
 const isUpgrading = (install: InstallState | undefined): boolean =>
   install?.type === "installing" && install.upgrading === true
 
+export interface Upgrades {
+  /** `ownCopies`: the agents left out, because the user installed them. */
+  upgrade: (
+    upgraded: readonly AcpAgentInfo[],
+    ownCopies?: readonly string[]
+  ) => void
+  /** Asked for, and not answered yet. */
+  asking: readonly AgentType[]
+}
+
 /**
  * Upgrades the agents that are packages of Codeg's. The backend does it, one
  * after another, and goes on without this page. How each of them ended is
  * said here while the page is open, whoever asked for it: a failure at once,
- * the rest when all of them are over. `ownCopies`: the agents left out,
- * because the user installed them.
+ * the rest when all of them are over.
  */
 export function useUpgrades({
   agents: { agents, update },
@@ -32,9 +41,10 @@ export function useUpgrades({
   snapshots: readonly ReadinessSnapshot[]
   /** An upgrade is over: look at the agent again. */
   onEnded: (agentType: AgentType) => void
-}): (upgraded: readonly AcpAgentInfo[], ownCopies?: readonly string[]) => void {
+}): Upgrades {
   const t = useTranslations("AcpAgentSettings")
   const format = useFormatter()
+  const [asking, setAsking] = useState<readonly AgentType[]>([])
   const before = useRef(snapshots)
   const done = useRef<AcpAgentInfo[]>([])
   const left = useRef<readonly string[]>([])
@@ -99,11 +109,13 @@ export function useUpgrades({
     )
   }, [agents, format, onEnded, snapshots, t, update])
 
-  return useCallback(
+  const upgrade = useCallback<Upgrades["upgrade"]>(
     (upgraded, ownCopies = []) => {
       left.current = ownCopies
-      upgradeAgents(upgraded.map((agent) => agent.agent_type)).catch(
-        (err: unknown) => {
+      const types = upgraded.map((agent) => agent.agent_type)
+      setAsking((prev) => [...prev, ...types])
+      upgradeAgents(types)
+        .catch((err: unknown) => {
           const names = upgraded.map(({ name }) => name)
           toast.error(
             t("toasts.agentActionFailed", {
@@ -112,9 +124,12 @@ export function useUpgrades({
             }),
             { description: toErrorMessage(err) }
           )
-        }
-      )
+        })
+        .finally(() =>
+          setAsking((prev) => prev.filter((type) => !types.includes(type)))
+        )
     },
     [format, t]
   )
+  return { upgrade, asking }
 }

@@ -1414,6 +1414,7 @@
       "agentActionFailed": "{name} の {action} に失敗しました",
       "upgradedAll": "{count} 個のエージェントをアップグレードしました",
       "ownCopiesLeft": "{names} はご自身でインストールしたものです。更新コマンドは一覧のアップグレードのリンクから確認できます。",
+      "packageBusy": "エージェントのインストール、アップグレード、またはアンインストール中です。完了してからもう一度お試しください。",
       "localVersion": "ローカルバージョン: {version}",
       "installCompletedVersionLater": "インストールが完了しました。バージョンは次回チェック時に更新されます",
       "uninstallCompleted": "{name} のアンインストールが完了しました",

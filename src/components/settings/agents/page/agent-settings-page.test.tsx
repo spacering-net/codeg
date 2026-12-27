@@ -96,7 +96,10 @@ vi.mock("@/lib/api/onboarding", async (orig) => ({
 const connection = vi.hoisted(() => ({ back: new Set<() => void>() }))
 vi.mock("@/lib/platform", async (orig) => ({
   ...(await orig<typeof import("@/lib/platform")>()),
-  subscribe: vi.fn(async () => () => {}),
+  subscribe: vi.fn(async (event: string, handler: (value: unknown) => void) => {
+    if (event === "app://agent-install") print = handler
+    return () => {}
+  }),
   onTransportReconnect: (callback: () => void) => {
     connection.back.add(callback)
     return () => connection.back.delete(callback)
@@ -193,6 +196,8 @@ const GOOSE = agentInfo({
 
 /** What the backend has of the agents. */
 let stored: AcpAgentInfo[] = []
+/** An install prints something. */
+let print: (event: unknown) => void = () => {}
 /** The backend says an agent's readiness changed. */
 let push: (snapshot: ReadinessSnapshot) => void = () => {}
 
@@ -549,6 +554,51 @@ describe("upgrading", () => {
         { description: "offline" }
       )
     )
+  })
+
+  it("shows what it prints, and nothing else of the agent is done then", async () => {
+    await show([
+      { ...GEMINI, ...behind },
+      { ...GROK, ...behind },
+    ])
+    await press(GEMINI)
+    await tell(of("gemini", installing))
+    act(() => {
+      print({ task_id: "readiness-install/gemini/1", kind: "started" })
+      print({
+        task_id: "readiness-install/gemini/1",
+        kind: "log",
+        payload: "$ npm install",
+      })
+    })
+    expect(screen.getByRole("log")).toHaveTextContent("$ npm install")
+
+    // They look the same, and say why they do nothing now.
+    await userEvent.click(await button("Uninstall"))
+    expect(toast.info).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole("alertdialog")).toBeNull()
+    await userEvent.click(await button("Custom install"))
+    expect(toast.info).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole("dialog", { name: /version/i })).toBeNull()
+
+    // Another agent's upgrade waits for it by itself.
+    await userEvent.click(await button("Upgrade to 2.0.0: Grok"))
+    expect(upgradeAgents).toHaveBeenCalledWith(["grok"])
+  })
+
+  it("has nothing else installed meanwhile", async () => {
+    vi.mocked(listAgentReadiness).mockResolvedValue([
+      of("gemini", installing),
+      notInstalled("open_code"),
+    ])
+    await show([
+      { ...GEMINI, ...behind },
+      { ...OPENCODE, sort_order: 1 },
+    ])
+    await userEvent.click(await button("Not in use (1)"))
+    await userEvent.click(await button("Install: OpenCode"))
+    expect(toast.info).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId("install")).toBeNull()
   })
 
   it("isn't offered when there is nothing newer", async () => {

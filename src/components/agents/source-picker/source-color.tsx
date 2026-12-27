@@ -1,48 +1,89 @@
 "use client"
 
+import type { CSSProperties } from "react"
 import { Check } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import {
-  TAG_COLOR_PRESETS,
-  TAG_COLOR_STRONG_COUNT,
-} from "@/lib/conversation-tags"
+  FOLDER_THEME_COLOR_INHERIT,
+  normalizeFolderThemeColor,
+  THEME_COLORS,
+  THEME_COLOR_PREVIEW,
+  THEME_COLOR_TITLE,
+  type ThemeColor,
+} from "@/lib/theme-presets"
 import { cn } from "@/lib/utils"
 
-const STRONG_TAG_COLORS = TAG_COLOR_PRESETS.slice(0, TAG_COLOR_STRONG_COUNT)
+import { SourceIcon } from "./source-icon"
 
-/** The colours a source can take: the strong tag swatches. */
-export const SOURCE_COLORS: readonly string[] = STRONG_TAG_COLORS
+/** Near-black as swatches, which a dark surface swallows. */
+const GREYS: ReadonlySet<ThemeColor> = new Set([
+  "neutral",
+  "zinc",
+  "slate",
+  "stone",
+  "gray",
+] as const)
 
-/** The first colour no other source of the kind has, if any is left. */
-export function freeSourceColor(
-  taken: readonly (string | null)[]
-): string | null {
-  return SOURCE_COLORS.find((color) => !taken.includes(color)) ?? null
+/** The theme colour a source has; `null`: none, or nothing known. */
+function themeColorOf(color: string | null | undefined): ThemeColor | null {
+  const known = normalizeFolderThemeColor(color)
+  return known === FOLDER_THEME_COLOR_INHERIT ? null : known
 }
 
-/** A source's colour as a dot; a dashed ring when it has none. */
-export function SourceColorDot({
+/** What makes a mark's `currentColor` a theme colour as its swatch has it, the
+ *  greys in the dark as light as the theme is there. */
+function tint(color: ThemeColor): { className: string; style: CSSProperties } {
+  const swatch = THEME_COLOR_PREVIEW[color]
+  return {
+    className: "text-(--source-tint) dark:text-(--source-tint-dark)",
+    style: {
+      "--source-tint": swatch,
+      "--source-tint-dark": GREYS.has(color)
+        ? THEME_COLOR_TITLE[color].dark
+        : swatch,
+    } as CSSProperties,
+  }
+}
+
+/** The icon of a source in its colour, or as `className` has it. */
+export function TintedSourceIcon({
   color,
   className,
 }: {
-  color: string | null
+  color: string | null | undefined
   className?: string
 }) {
+  const known = themeColorOf(color)
+  const tinted = known && tint(known)
   return (
-    <span
+    <SourceIcon
       aria-hidden
-      className={cn(
-        "inline-block size-2.5 shrink-0 rounded-full",
-        !color && "border border-dashed border-muted-foreground/60",
-        className
-      )}
-      style={color ? { backgroundColor: color } : undefined}
+      className={cn(className, tinted?.className)}
+      style={tinted?.style}
     />
   )
 }
 
-/** "No colour", then the swatches; the chosen one is checked. */
+/** A source's colour as a dot; nothing when it has none. */
+export function SourceColorDot({
+  color,
+}: {
+  color: string | null | undefined
+}) {
+  const known = themeColorOf(color)
+  if (!known) return null
+  const { className, style } = tint(known)
+  return (
+    <span
+      aria-hidden
+      className={cn("size-2.5 shrink-0 rounded-full bg-current", className)}
+      style={style}
+    />
+  )
+}
+
+/** "No colour", then the theme's; the chosen one is checked. */
 export function SourceColorPicker({
   value,
   onChange,
@@ -50,59 +91,54 @@ export function SourceColorPicker({
   labelledBy,
 }: {
   value: string | null
-  onChange: (color: string | null) => void
+  onChange: (color: ThemeColor | null) => void
   disabled?: boolean
   /** The id of the label naming the group. */
   labelledBy?: string
 }) {
   const t = useTranslations("Sources.color")
-  const swatch = cn(
-    "flex size-6 cursor-pointer items-center justify-center rounded-full border border-black/10 outline-none dark:border-white/15",
-    "transition-transform duration-100 hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-    "disabled:cursor-not-allowed disabled:opacity-50"
-  )
-  const ring = "ring-2 ring-foreground/70 ring-offset-1 ring-offset-background"
+  const tColor = useTranslations("AppearanceSettings.themeColor.options")
+  const chosen = themeColorOf(value)
+  const option = (color: ThemeColor | null) => {
+    const name = color ? tColor(color) : t("none")
+    const active = color === chosen
+    const tinted = color && tint(color)
+    return (
+      <button
+        key={color ?? "none"}
+        type="button"
+        role="radio"
+        aria-checked={active}
+        aria-label={name}
+        title={name}
+        disabled={disabled}
+        onClick={() => onChange(color)}
+        className={cn(
+          "flex size-6 cursor-pointer items-center justify-center rounded-full outline-none sm:size-5",
+          "transition-transform duration-100 hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+          "disabled:cursor-not-allowed disabled:opacity-50",
+          tinted
+            ? ["bg-current", tinted.className]
+            : "border border-dashed border-muted-foreground/60",
+          active &&
+            "ring-2 ring-foreground/70 ring-offset-1 ring-offset-background"
+        )}
+        style={tinted?.style}
+      >
+        {active && color ? (
+          <Check aria-hidden className="size-3.5 text-background" />
+        ) : null}
+      </button>
+    )
+  }
   return (
     <div
       role="radiogroup"
       aria-labelledby={labelledBy}
-      className="flex flex-wrap items-center gap-1.5"
+      // One line, or two of a length where that is too long.
+      className="grid w-fit grid-cols-7 items-center gap-1.5 sm:flex"
     >
-      <button
-        type="button"
-        role="radio"
-        aria-checked={value === null}
-        aria-label={t("none")}
-        title={t("none")}
-        disabled={disabled}
-        onClick={() => onChange(null)}
-        className={cn(
-          swatch,
-          "border-dashed border-muted-foreground/60",
-          value === null && ring
-        )}
-      />
-      {SOURCE_COLORS.map((color) => {
-        const active = color === value
-        return (
-          <button
-            key={color}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            aria-label={color}
-            title={color}
-            disabled={disabled}
-            onClick={() => onChange(color)}
-            className={cn(swatch, active && ring)}
-            style={{ backgroundColor: color }}
-          >
-            {active ? (
-              <Check aria-hidden className="size-3.5 text-white" />
-            ) : null}
-          </button>
-        )
-      })}
+      {[null, ...THEME_COLORS].map(option)}
     </div>
   )
 }

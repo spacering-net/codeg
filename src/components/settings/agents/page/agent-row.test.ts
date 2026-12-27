@@ -57,13 +57,18 @@ const stateOf = (more: Partial<Parameters<typeof agentState>[0]> = {}) =>
     ...more,
   })
 
-const WELL: AgentState = { program: null, problem: null }
-const program = (state: ProgramState): AgentState => ({
+const WELL: AgentState = { program: null, settled: null, problem: null }
+const program = (
+  state: ProgramState,
+  settled: ProgramState | null = state
+): AgentState => ({
   program: state,
+  settled,
   problem: null,
 })
 const problem = (state: ConnectionProblem): AgentState => ({
   program: null,
+  settled: null,
   problem: state,
 })
 
@@ -82,11 +87,11 @@ describe("agentState", () => {
     const signIn = { type: "sign_in_needed" }
     expect(
       stateOf({ readiness: blocked("too_old"), sources: signedOut })
-    ).toEqual({ program: { type: "too_old" }, problem: signIn })
+    ).toEqual({ ...program({ type: "too_old" }), problem: signIn })
     expect(
       stateOf({ readiness: blocked("needs_runtime"), sources: signedOut })
     ).toEqual({
-      program: { type: "broken", why: "needs_runtime" },
+      ...program({ type: "broken", why: "needs_runtime" }),
       problem: signIn,
     })
     for (const reason of ["broken", "unknown"] as const) {
@@ -171,12 +176,14 @@ describe("agentState", () => {
     const install = { type: "installing", progress: 40 } as const
     expect(
       stateOf({ readiness: { ...notInstalled(CLAUDE), install } })
-    ).toEqual(program({ type: "installing", install }))
+    ).toEqual(
+      program({ type: "installing", install }, { type: "not_installed" })
+    )
     expect(stateOf({ enabled: false, changing: "install_npx" })).toEqual(
-      program({ type: "installing", install: { type: "installing" } })
+      program({ type: "installing", install: { type: "installing" } }, null)
     )
     expect(stateOf({ changing: "uninstall_npx" })).toEqual(
-      program({ type: "removing" })
+      program({ type: "removing" }, null)
     )
   })
 
@@ -400,6 +407,7 @@ describe("canUpgrade", () => {
       expect(isUpgrading(row)).toBe(true)
     }
     expect(isUpgrading(installing())).toBe(false)
+    expect(canUpgrade(newer({ program: { type: "removing" } }))).toBe(false)
     expect(isUpgrading(newer())).toBe(false)
   })
 

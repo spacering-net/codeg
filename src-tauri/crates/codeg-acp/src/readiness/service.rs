@@ -822,7 +822,7 @@ impl ReadinessService {
         let instance = instance.clone();
         tokio::spawn(async move {
             let ended = match (job, Cli::from_agent_type(kind)) {
-                (Job::Uv, _) => service.deps.acp.install_uv().await.into(),
+                (Job::Uv, _) => service.deps.acp.install_uv(kind).await.into(),
                 (Job::Agent, Some(cli)) => {
                     let installed = service
                         .run_cli_install(cli, None, Arc::new(|_| {}), &cancel)

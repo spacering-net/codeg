@@ -595,8 +595,9 @@ impl ExistingAcp {
         result.map_err(|error| error.to_string())
     }
 
+    /// The settings page tells by it whose log it is (`use-install-logs.ts`).
     fn task_id(kind: AgentType) -> String {
-        format!("readiness-install-{kind}-{}", uuid::Uuid::new_v4())
+        format!("readiness-install/{}/{}", kind.as_wire(), uuid::Uuid::new_v4())
     }
 }
 
@@ -681,9 +682,8 @@ impl AcpRuntime for ExistingAcp {
         self.put_in_place(kind, true).await
     }
 
-    async fn install_uv(&self) -> Result<(), String> {
-        let task_id = format!("readiness-install-uv-{}", uuid::Uuid::new_v4());
-        acp_install_uv_tool_core(task_id, &self.emitter)
+    async fn install_uv(&self, kind: AgentType) -> Result<(), String> {
+        acp_install_uv_tool_core(Self::task_id(kind), &self.emitter)
             .await
             .map_err(|error| error.to_string())
     }
@@ -1032,7 +1032,7 @@ impl AcpRuntime for Inert {
         Err(INERT.to_owned())
     }
 
-    async fn install_uv(&self) -> Result<(), String> {
+    async fn install_uv(&self, _: AgentType) -> Result<(), String> {
         Err(INERT.to_owned())
     }
 

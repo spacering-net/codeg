@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
 import {
-  SourceIcon,
+  TintedSourceIcon,
   listedAs,
   useSourceChoices,
   useSourceName,
@@ -167,11 +167,7 @@ function Chip({
               <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" />
             ) : (
               <span className="relative inline-flex shrink-0">
-                <SourceIcon
-                  aria-hidden
-                  className="size-3.5"
-                  style={color ? { color } : undefined}
-                />
+                <TintedSourceIcon color={color} className="size-3.5" />
                 {status.type === "ready" ? null : (
                   <StatusDot
                     status={status}

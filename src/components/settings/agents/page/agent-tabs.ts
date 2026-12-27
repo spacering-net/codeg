@@ -34,7 +34,10 @@ export function agentTabsFor(kind: AgentType, facts: Facts): AgentTab[] {
 
 /** The one with something to do in it: about its program before what it runs
  *  on. `null`: there is nothing to do, or it isn't known yet. */
-export function firstTabFor({ program, problem }: AgentState): AgentTab | null {
+export function firstTabFor({
+  program,
+  problem,
+}: Pick<AgentState, "program" | "problem">): AgentTab | null {
   if (program && program.type !== "checking") return "version"
   return problem ? "sources" : null
 }

@@ -71,7 +71,7 @@ export function SourceName({
 }) {
   return (
     <span className={cn("flex min-w-0 items-center gap-2", className)}>
-      {color ? <SourceColorDot color={color} /> : null}
+      <SourceColorDot color={color} />
       <span className="truncate">{name}</span>
     </span>
   )

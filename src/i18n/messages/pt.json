@@ -1414,6 +1414,7 @@
       "agentActionFailed": "{name} {action} falhou",
       "upgradedAll": "{count, plural, one {# agente atualizado} other {# agentes atualizados}}",
       "ownCopiesLeft": "{names}: instalado por você. O link de atualização na lista mostra o comando para atualizar.",
+      "packageBusy": "Um agente está sendo instalado, atualizado ou desinstalado. Tente novamente quando terminar.",
       "localVersion": "Versão local: {version}",
       "installCompletedVersionLater": "Instalação concluída, a versão será atualizada na próxima verificação",
       "uninstallCompleted": "Desinstalação de {name} concluída",

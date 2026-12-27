@@ -1,21 +1,34 @@
 "use client"
 
-import { useEffect, useRef, type ComponentProps, type ReactNode } from "react"
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react"
 import { useFormatter, useTranslations } from "next-intl"
 import {
+  ArrowUp,
+  BookOpen,
   CircleAlert,
   CircleCheck,
   CircleX,
   Download,
+  FolderOpen,
   Loader2,
   Package,
+  PackageCheck,
   PackagePlus,
   Power,
   Puzzle,
   RefreshCw,
+  RotateCcw,
   Stethoscope,
   Trash2,
+  Undo2,
   Wrench,
+  X,
   type LucideIcon,
 } from "lucide-react"
 
@@ -30,7 +43,6 @@ import { failureReason } from "@/components/settings/agents/install/install-mode
 import { SettingCard, SettingGroup } from "@/components/shared/setting-card"
 import { SettingsError } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
-import { Progress } from "@/components/ui/progress"
 import { Switch } from "@/components/ui/switch"
 import type { ReadinessFix } from "@/lib/agent-contract"
 import type { AgentLatestRelease } from "@/lib/types"
@@ -45,7 +57,6 @@ import {
 import {
   getAgentChecks,
   ownCliCopy,
-  PACKAGE_ACTION_FIX_KINDS,
   type AgentCheckState,
   type RunningActionKind,
   type UiCheckItem,
@@ -78,15 +89,12 @@ export interface AgentVersionPanelProps {
   checking: boolean
   /** A release newer than the recommended one. */
   latest: AgentLatestRelease | null
-  /** A fix of its readiness is running, and why the last one failed. */
-  fixing: boolean
+  /** The fix of its readiness that is running, and why the last one failed. */
+  fixing: ReadinessFix | null
   fixError: string | null
-  /** What this page does to a package now, of whichever agent. */
-  changing: { agentType: string; kind: RunningActionKind } | null
-  /** Packages are changed one at a time, and one is: whichever agent's, and
-   *  whoever asked for it. */
-  blocked: boolean
-  /** What the last package action of this agent printed. */
+  /** What this page does to its package now. */
+  doing: RunningActionKind | null
+  /** What the last install, upgrade or removal of it printed. */
   log: readonly string[]
   onEnable: (enabled: boolean) => void
   onAct: (action: AgentRowAction) => void
@@ -103,7 +111,10 @@ const INSTALLED_CHECKS = ["binary_cached", "zcode_bridge"]
 
 /** What an agent is on this computer: whether it is used, which version there
  *  is and which copy, what it needs, and what can be done about each. What is
- *  as it should be isn't listed. */
+ *  as it should be isn't listed.
+ *
+ *  While something is done to it only the button for that turns: how far it is
+ *  is the last line of the log, and the rest stays as it was. */
 export function AgentVersionPanel({
   row,
   checks,
@@ -111,8 +122,7 @@ export function AgentVersionPanel({
   latest,
   fixing,
   fixError,
-  changing,
-  blocked,
+  doing,
   log,
   onEnable,
   onAct,
@@ -122,9 +132,21 @@ export function AgentVersionPanel({
   onDiagnose,
 }: AgentVersionPanelProps) {
   const t = useTranslations("AcpAgentSettings")
-  const { agent, program, readiness } = row
-  const there = program?.type !== "not_installed"
+  const textOf = useProgramText()
+  const { agent, newer, program, queued, readiness, settled } = row
+  const there = settled?.type !== "not_installed"
+  // The first look says that it is one; later ones only where they were asked
+  // for, not after everything that was done.
   const looking = row.busy || checking
+  const [asked, setAsked] = useState(false)
+  if (asked && !looking) setAsked(false)
+  const now = queued
+    ? t("list.state.queued")
+    : program?.type === "installing" || program?.type === "removing"
+      ? textOf(program, newer)
+      : null
+  const stoppable =
+    program?.type === "installing" && program.install.cancellable
   const { version, others } = getAgentChecks(
     agent,
     checks,
@@ -143,34 +165,24 @@ export function AgentVersionPanel({
         description={agent.description}
         control={
           <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              disabled={looking}
-              onClick={onRecheck}
+            <Action
+              icon={RefreshCw}
+              loading={looking && (asked || !checks)}
+              onClick={() => {
+                setAsked(true)
+                onRecheck()
+              }}
             >
-              {looking ? (
-                <Loader2 className="animate-spin" aria-hidden />
-              ) : (
-                <RefreshCw aria-hidden />
-              )}
               {t("menu.recheck")}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={onDiagnose}
-            >
-              <Stethoscope aria-hidden />
+            </Action>
+            <Action icon={Stethoscope} onClick={onDiagnose}>
               {t("actions.diagnose")}
-            </Button>
+            </Action>
           </div>
         }
       >
         <SettingCard>
-          {isInstalled(row) ? (
+          {isInstalled({ program: settled, version: row.version }) ? (
             <Item
               icon={Power}
               title={t("list.enabled")}
@@ -190,7 +202,7 @@ export function AgentVersionPanel({
             check={version}
             fixing={fixing}
             fixError={fixError}
-            blocked={blocked}
+            doing={doing}
             onAct={onAct}
             onFix={onFix}
             onCheckFix={onCheckFix}
@@ -199,19 +211,25 @@ export function AgentVersionPanel({
             <Check
               key={check.check_id}
               check={check}
-              running={
-                changing?.agentType === agent.agent_type ? changing.kind : null
-              }
-              blocked={blocked}
+              doing={doing}
               onFix={onCheckFix}
             />
           ))}
         </SettingCard>
         {checks?.error ? <SettingsError>{checks.error}</SettingsError> : null}
       </SettingGroup>
-      {log.length > 0 ? (
-        <SettingGroup title={t("list.installLog")}>
-          <InstallLog lines={log} />
+      {log.length > 0 || now ? (
+        <SettingGroup
+          title={t("list.installLog")}
+          control={
+            stoppable ? (
+              <Action icon={X} onClick={() => onAct("cancel_install")}>
+                {t("list.action.cancel_install")}
+              </Action>
+            ) : null
+          }
+        >
+          <InstallLog lines={log} now={now} />
         </SettingGroup>
       ) : null}
     </>
@@ -277,12 +295,39 @@ function Buttons({ children }: { children: ReactNode }) {
   )
 }
 
+/** A button that turns while what it began is under way. */
+function Action({
+  icon: Icon,
+  loading = false,
+  disabled,
+  children,
+  ...props
+}: ComponentProps<typeof Button> & { icon?: LucideIcon; loading?: boolean }) {
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      {...props}
+    >
+      {loading ? (
+        <Loader2 className="animate-spin" aria-hidden />
+      ) : Icon ? (
+        <Icon aria-hidden />
+      ) : null}
+      {children}
+    </Button>
+  )
+}
+
 /** What can be done with the program first of all. */
 interface Offer {
   label: string
+  icon?: LucideIcon
   onClick: () => void
   disabled?: boolean
-  busy?: boolean
   /** The fix of its readiness it is, if it is one. */
   fix?: ReadinessFix
   /** It is what there is to do, not just something that can be done. */
@@ -310,6 +355,19 @@ const UNINSTALLS: readonly UiFixAction["kind"][] = [
   "uninstall_npx",
 ]
 
+const ACTION_ICON: Partial<Record<AgentRowAction, LucideIcon>> = {
+  install: Download,
+  install_guide: BookOpen,
+  update: ArrowUp,
+  retry: RotateCcw,
+}
+const READINESS_ICON: Partial<Record<ReadinessFix, LucideIcon>> = {
+  use_managed: PackageCheck,
+  choose_binary: FolderOpen,
+  use_automatic: Undo2,
+  repair_shared_folder: Wrench,
+}
+
 /** What it is installed with isn't there yet. */
 const isHeldBack = (fix: UiFixAction): boolean =>
   "disabled" in fix && fix.disabled === true
@@ -321,7 +379,7 @@ function Program({
   check,
   fixing,
   fixError,
-  blocked,
+  doing,
   onAct,
   onFix,
   onCheckFix,
@@ -330,30 +388,31 @@ function Program({
   check: VersionCheck | null
 } & Pick<
   AgentVersionPanelProps,
-  "fixing" | "fixError" | "blocked" | "onAct" | "onFix" | "onCheckFix"
+  "fixing" | "fixError" | "doing" | "onAct" | "onFix" | "onCheckFix"
 >) {
   const t = useTranslations("AcpAgentSettings")
   const tReadiness = useTranslations("AgentReadiness")
   const format = useFormatter()
   const textOf = useProgramText()
-  const { agent, newer, program, queued, readiness } = row
+  const { agent, newer, readiness, settled: program } = row
 
-  const installing = program?.type === "installing" ? program.install : null
-  const underWay = installing !== null || program?.type === "removing"
   const missing = program?.type === "not_installed"
   const wrong = program?.type === "too_old" || program?.type === "broken"
   const version = missing ? null : row.version
+  // What is being done to it isn't what is wrong with it.
   const problem =
     wrong && readiness
-      ? readinessStatusText(tReadiness, format, readiness)
+      ? readinessStatusText(
+          tReadiness,
+          format,
+          readiness.install.type === "installing"
+            ? { ...readiness, install: { type: "idle" } }
+            : readiness
+        )
       : null
-  const said = queued
-    ? t("list.state.queued")
-    : program && textOf(program, newer)
-  // The version there is stays, whatever is done to it.
   const title = version
     ? t("version.current", { version })
-    : (problem ?? said ?? t("version.undetected"))
+    : (problem ?? (program ? textOf(program, newer) : t("version.undetected")))
 
   const offer = (): Offer | null => {
     const fix = readiness?.fix
@@ -367,44 +426,41 @@ function Program({
       return label
         ? {
             label,
+            icon: READINESS_ICON[fix],
             fix,
             onClick: () => onFix(fix),
-            busy: fixing,
             primary: true,
           }
         : null
     }
     // Trying again is looking again then, and that has a button of its own.
-    const action = broken ? null : programAction(row)
+    const action = broken ? null : programAction({ agent, program, newer })
     if (action) {
       // There is none for this computer.
       if (missing && check?.fixes.length === 0) return null
+      const runtime =
+        program?.type === "broken" && program.why === "needs_runtime"
       return {
         label:
           action === "update" && newer
             ? t("list.upgradeTo", { version: newer })
-            : program?.type === "broken" && program.why === "needs_runtime"
+            : runtime
               ? tReadiness("fix.installRuntime")
               : t(`list.action.${action}`),
+        icon: ACTION_ICON[action],
         onClick: () => onAct(action),
-        // An upgrade waits for the others by itself.
-        disabled:
-          action === "update"
-            ? queued
-            : (blocked && !underWay) ||
-              (missing && check?.fixes.some(isHeldBack)),
-        fix: action === "retry" ? fix : undefined,
-        primary: action !== "cancel_install",
+        disabled: missing && check?.fixes.some(isHeldBack),
+        fix: action === "retry" || runtime ? fix : undefined,
+        primary: true,
       }
     }
-    const first = underWay
-      ? undefined
-      : check?.fixes.find(({ kind }) => !UNINSTALLS.includes(kind))
+    const first = check?.fixes.find(({ kind }) => !UNINSTALLS.includes(kind))
     return first
       ? {
           label: first.label,
+          icon: FIX_ICON[first.kind],
           onClick: () => onCheckFix(first),
-          disabled: blocked || isHeldBack(first),
+          disabled: isHeldBack(first),
           primary: wrong,
         }
       : null
@@ -413,13 +469,26 @@ function Program({
 
   const fixes = [
     ...(check?.fixes ?? []).filter(
-      ({ kind }) => !(main || underWay) || !FIRST_FIXES.includes(kind)
+      ({ kind }) => !main || !FIRST_FIXES.includes(kind)
     ),
     ...(check?.footerFixes ?? []),
   ]
   const removal = fixes.find(({ kind }) => UNINSTALLS.includes(kind))
-  const held = blocked || underWay
   const copies = copyChoices(row).filter((fix) => fix !== main?.fix)
+
+  // The one button that what is under way belongs to.
+  const turning = (): "main" | RunningActionKind | ReadinessFix | null => {
+    // uv has a row of its own.
+    const own =
+      doing === "install_uv" || fixes.some(({ kind }) => kind === doing)
+    if (doing) return own ? doing : "main"
+    if (fixing) return fixing === main?.fix ? "main" : fixing
+    if (!row.queued && row.program?.type !== "installing") return null
+    // What is installed beside a copy of the user's is Codeg's.
+    return copies.includes("use_managed") ? "use_managed" : "main"
+  }
+  const turns = turning()
+
   // An upgrade that failed is worth a word until there is nothing newer.
   const failedLog =
     readiness?.install.type === "failed" &&
@@ -454,9 +523,8 @@ function Program({
       : (readinessAdvisoryText(tReadiness, format, advisory) ?? [])
   )
 
-  const look = underWay
-    ? { icon: Loader2, tone: "animate-spin text-muted-foreground" }
-    : program?.type === "broken"
+  const look =
+    program?.type === "broken"
       ? CHECK_ICON.fail
       : program?.type === "too_old" || (check?.status === "fail" && !missing)
         ? CHECK_ICON.warn
@@ -471,86 +539,67 @@ function Program({
       }
       control={
         main ? (
-          <Button
-            type="button"
-            size="xs"
+          <Action
+            icon={main.icon}
+            loading={turns === "main"}
             variant={main.primary ? "default" : "outline"}
-            disabled={main.disabled || (!underWay && (row.busy || fixing))}
+            disabled={main.disabled}
             onClick={main.onClick}
           >
-            {main.busy ? (
-              <Loader2 className="animate-spin" aria-hidden />
-            ) : null}
             {main.label}
-          </Button>
+          </Action>
         ) : null
       }
       below={
-        <>
-          {installing?.progress === undefined ? null : (
-            <Progress
-              value={installing.progress}
-              aria-label={said ?? title}
-              className="mt-2 h-1 rtl:-scale-x-100"
-            />
-          )}
-          <Buttons>
-            {copies.map((fix) => (
-              <Button
-                key={fix}
-                type="button"
-                variant="outline"
-                size="xs"
-                disabled={fixing || underWay}
-                onClick={() => onFix(fix)}
-              >
-                {readinessFixLabel(tReadiness, fix)}
-              </Button>
-            ))}
-            {fixes.map((fix, index) =>
-              fix === removal ? null : (
-                <FixButton
-                  key={`${fix.kind}-${index}`}
-                  fix={fix}
-                  blocked={held}
-                  onClick={() => onCheckFix(fix)}
-                />
-              )
-            )}
-            {updateCommand ? (
-              <CopyButton
-                size="xs"
-                text={updateCommand}
-                label={tReadiness("copyCommand")}
-                copiedLabel={tReadiness("copied")}
-              />
-            ) : null}
-            {failedLog ? (
-              <CopyButton
-                size="xs"
-                text={failedLog}
-                label={tReadiness("copyLog")}
-                copiedLabel={tReadiness("copied")}
-              />
-            ) : null}
-            {removal ? (
+        <Buttons>
+          {copies.map((fix) => (
+            <Action
+              key={fix}
+              icon={READINESS_ICON[fix]}
+              loading={turns === fix}
+              onClick={() => onFix(fix)}
+            >
+              {readinessFixLabel(tReadiness, fix)}
+            </Action>
+          ))}
+          {fixes.map((fix, index) =>
+            fix === removal ? null : (
               <FixButton
-                fix={removal}
-                blocked={held}
-                onClick={() => onCheckFix(removal)}
+                key={`${fix.kind}-${index}`}
+                fix={fix}
+                loading={turns === fix.kind}
+                onClick={() => onCheckFix(fix)}
               />
-            ) : null}
-          </Buttons>
-        </>
+            )
+          )}
+          {updateCommand ? (
+            <CopyButton
+              size="xs"
+              text={updateCommand}
+              label={tReadiness("copyCommand")}
+              copiedLabel={tReadiness("copied")}
+            />
+          ) : null}
+          {failedLog ? (
+            <CopyButton
+              size="xs"
+              text={failedLog}
+              label={tReadiness("copyLog")}
+              copiedLabel={tReadiness("copied")}
+            />
+          ) : null}
+          {removal ? (
+            <FixButton
+              fix={removal}
+              loading={turns === removal.kind}
+              onClick={() => onCheckFix(removal)}
+            />
+          ) : null}
+        </Buttons>
       }
     >
       {problem && version ? (
         <Line className="text-foreground">{problem}</Line>
-      ) : null}
-      {(underWay || queued) && version ? (
-        <Line className="text-foreground" aria-live="polite">
-          {said}
-        </Line>
       ) : null}
       {failure ? (
         <Line className="line-clamp-3 text-destructive">{failure}</Line>
@@ -561,14 +610,10 @@ function Program({
         </Line>
       ) : null}
       {from ? <Line>{from}</Line> : null}
-      {underWay ? null : (
-        <>
-          {about ? <Line>{about}</Line> : null}
-          {advisories.map((advisory) => (
-            <Line key={advisory}>{advisory}</Line>
-          ))}
-        </>
-      )}
+      {about ? <Line>{about}</Line> : null}
+      {advisories.map((advisory) => (
+        <Line key={advisory}>{advisory}</Line>
+      ))}
     </Item>
   )
 }
@@ -585,14 +630,11 @@ const CHECK_ICON: Record<
 /** One thing the agent needs: how it stands, and what can be done about it. */
 function Check({
   check,
-  running,
-  blocked,
+  doing,
   onFix,
 }: {
   check: UiCheckItem
-  /** What is done to this agent's package now. */
-  running: RunningActionKind | null
-  blocked: boolean
+  doing: RunningActionKind | null
   onFix: (fix: UiFixAction) => void
 }) {
   return (
@@ -605,8 +647,7 @@ function Check({
             <FixButton
               key={`${fix.kind}-${index}`}
               fix={fix}
-              running={fix.kind === running}
-              blocked={blocked}
+              loading={fix.kind === doing}
               onClick={() => onFix(fix)}
             />
           ))}
@@ -635,27 +676,20 @@ const FIX_ICON: Partial<Record<UiFixAction["kind"], LucideIcon>> = {
 
 function FixButton({
   fix,
-  running = false,
-  blocked,
+  loading,
   onClick,
 }: {
   fix: UiFixAction
-  running?: boolean
-  /** A package is being changed: they take turns, whichever agent's. */
-  blocked: boolean
+  loading: boolean
   onClick: () => void
 }) {
-  const Icon = FIX_ICON[fix.kind]
   const removes = UNINSTALLS.includes(fix.kind)
   return (
-    <Button
-      type="button"
-      size="xs"
+    <Action
+      icon={FIX_ICON[fix.kind]}
+      loading={loading}
       variant={removes ? "destructive" : "outline"}
-      disabled={
-        (blocked && PACKAGE_ACTION_FIX_KINDS.includes(fix.kind)) ||
-        isHeldBack(fix)
-      }
+      disabled={isHeldBack(fix)}
       onClick={onClick}
       className={cn(
         // A version can be long: it wraps rather than leaving the row.
@@ -667,23 +701,25 @@ function FixButton({
           "border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200"
       )}
     >
-      {running ? (
-        <Loader2 className="animate-spin" aria-hidden />
-      ) : Icon ? (
-        <Icon aria-hidden />
-      ) : null}
       {fix.label}
-    </Button>
+    </Action>
   )
 }
 
-function InstallLog({ lines }: { lines: readonly string[] }) {
+function InstallLog({
+  lines,
+  now,
+}: {
+  lines: readonly string[]
+  /** How far it is, while it goes on. */
+  now: string | null
+}) {
   const t = useTranslations("AcpAgentSettings.list")
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const element = box.current
     if (element) element.scrollTop = element.scrollHeight
-  }, [lines])
+  }, [lines, now])
   return (
     <div
       ref={box}
@@ -699,6 +735,8 @@ function InstallLog({ lines }: { lines: readonly string[] }) {
           {line}
         </div>
       ))}
+      {/* A number that counts up isn't read out each time. */}
+      {now ? <div aria-live="off">{now}</div> : null}
     </div>
   )
 }

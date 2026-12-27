@@ -50,7 +50,12 @@ import {
   type AgentRowAction,
 } from "./agent-row"
 import type { AgentTab } from "./agent-tabs"
-import { ownCliCopy, type UiFixAction } from "./checks"
+import {
+  ownCliCopy,
+  PACKAGE_ACTION_FIX_KINDS,
+  type RunningActionKind,
+  type UiFixAction,
+} from "./checks"
 import { ConfirmDialog } from "./confirm-dialog"
 import type { AgentReadinessState } from "./use-agent-readiness"
 import type { AgentsState } from "./use-agents"
@@ -84,6 +89,8 @@ export interface AgentActions {
   diagnose: (agentType: AgentType) => void
   addCustomAgent: () => void
   upgradeAll: UpgradeAll | null
+  /** The agents whose upgrade was asked for and isn't answered yet. */
+  asking: readonly AgentType[]
   /** What an agent's menu holds. */
   menuOf: (row: AgentRow) => AgentMenuItem[]
   dialogs: ReactNode
@@ -140,11 +147,25 @@ export function useAgentActions({
     checkAgain(agentType)
   }
 
-  const upgrade = useUpgrades({
+  const { upgrade, asking } = useUpgrades({
     agents,
     snapshots: readiness.snapshots,
     onEnded: checkAgain,
   })
+
+  // Packages are changed one at a time. The buttons for it look the same all
+  // through that, so it is said when one is pressed.
+  const taken = () => {
+    if (blocked) toast.info(t("toasts.packageBusy"))
+    return blocked
+  }
+  const change = (
+    agent: AcpAgentInfo,
+    kind: RunningActionKind,
+    version?: string
+  ) => {
+    if (!taken()) void installer.run(agent, kind, version)
+  }
 
   const fixDialogs = useAgentFixDialogs({
     onSnapshot: (snapshot) => {
@@ -157,6 +178,7 @@ export function useAgentActions({
 
   const install = (agent: AcpAgentInfo) => {
     const { agent_type: agentType } = agent
+    if (isPackage(agent) && taken()) return
     onJoining(agentType)
     if (agent.distribution_type !== "uvx") {
       fixDialogs.handle(agentType, "install")
@@ -165,7 +187,7 @@ export function useAgentActions({
     // There is no plan of it to show first: what it prints, and what it
     // needs, is there.
     open(agentType, "version")
-    void installer.run(agent, "install_npx")
+    change(agent, "install_npx")
   }
 
   const enable = ({ agent }: AgentRow, enabled: boolean) => {
@@ -236,16 +258,23 @@ export function useAgentActions({
     else open(agent.agent_type, "version")
   }
 
+  // It waits for the others by itself, not for what this page does to the
+  // same agent.
+  const upgradePackage = (agent: AcpAgentInfo) => {
+    if (installer.running?.agentType !== agent.agent_type) upgrade([agent])
+    else taken()
+  }
+
   const update = ({ agent, readiness: found }: AgentRow) => {
     if (agent.distribution_type === "system") {
       return agent.supports_self_update
         ? setAsked({ type: "own_update", agent })
         : guide(agent)
     }
-    if (isPackage(agent)) return upgrade([agent])
+    if (isPackage(agent)) return upgradePackage(agent)
     if (found?.fix === "use_managed") return fix(agent, "use_managed")
     if (ownCliCopy(found)) return diagnosing.show(agent.agent_type)
-    void installer.run(agent, upgradeKind(agent))
+    change(agent, upgradeKind(agent))
   }
 
   const upgradable = rows.filter(canUpgrade)
@@ -295,6 +324,15 @@ export function useAgentActions({
   }
 
   const fixCheck = (agent: AcpAgentInfo, wanted: UiFixAction) => {
+    const { kind } = wanted
+    if (
+      isPackage(agent) &&
+      (kind === "upgrade_npx" || kind === "upgrade_binary")
+    ) {
+      return upgradePackage(agent)
+    }
+    // Before it is asked about: nothing would come of the answer.
+    if (PACKAGE_ACTION_FIX_KINDS.includes(kind) && taken()) return
     switch (wanted.kind) {
       case "open_url":
         return void openUrl(wanted.payload)
@@ -313,10 +351,6 @@ export function useAgentActions({
         return setAsked({ type: "own_update", agent })
       case "manage_opencode_plugins":
         return plugins.show(true)
-      case "upgrade_npx":
-      case "upgrade_binary":
-        if (isPackage(agent)) return upgrade([agent])
-        return void installer.run(agent, wanted.kind)
       case "retry_connection":
       case "open_agents_settings":
         return void checks.run(agent.agent_type)
@@ -327,7 +361,7 @@ export function useAgentActions({
         ) {
           onJoining(agent.agent_type)
         }
-        void installer.run(agent, wanted.kind)
+        change(agent, wanted.kind)
     }
   }
 
@@ -434,12 +468,12 @@ export function useAgentActions({
       {asked ? (
         <Question
           asked={asked}
-          installer={installer}
+          onChange={change}
           onClose={close}
           onOwnUpdate={(agent) => {
             // What it prints is there.
             open(agent.agent_type, "version")
-            void installer.run(agent, "upgrade_system")
+            change(agent, "upgrade_system")
           }}
           onDelete={async (agent) => {
             const id = customAgentId(agent.agent_type)
@@ -514,6 +548,7 @@ export function useAgentActions({
     diagnose: diagnosing.show,
     addCustomAgent: () => custom.show({}),
     upgradeAll,
+    asking,
     menuOf,
     dialogs,
   }
@@ -521,13 +556,17 @@ export function useAgentActions({
 
 function Question({
   asked,
-  installer,
+  onChange,
   onDelete,
   onOwnUpdate,
   onClose,
 }: {
   asked: Asked
-  installer: AgentInstaller
+  onChange: (
+    agent: AcpAgentInfo,
+    kind: RunningActionKind,
+    version?: string
+  ) => void
   onOwnUpdate: (agent: AcpAgentInfo) => void
   onDelete: (agent: AcpAgentInfo) => Promise<void>
   onClose: () => void
@@ -554,9 +593,9 @@ function Question({
           description={t("dialogs.confirmUninstallDescription")}
           confirm={t("actions.confirmUninstall")}
           destructive
-          onConfirm={async () => {
+          onConfirm={() => {
             const kind = uninstallKind(agent)
-            if (kind) await installer.run(agent, kind)
+            if (kind) onChange(agent, kind)
           }}
           onClose={onClose}
         />
@@ -575,9 +614,7 @@ function Question({
       return (
         <InstallVersionDialog
           agent={agent}
-          onInstall={(version) =>
-            void installer.run(agent, "custom_install", version)
-          }
+          onInstall={(version) => onChange(agent, "custom_install", version)}
           onClose={onClose}
         />
       )
@@ -593,9 +630,7 @@ function Question({
             recommendedVersion: agent.registry_version ?? "",
           })}
           confirm={t("actions.upgrade")}
-          onConfirm={() => {
-            void installer.run(agent, "upgrade_latest", asked.version)
-          }}
+          onConfirm={() => onChange(agent, "upgrade_latest", asked.version)}
           onClose={onClose}
         />
       )

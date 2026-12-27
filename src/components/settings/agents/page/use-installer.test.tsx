@@ -29,7 +29,6 @@ vi.mock("@/lib/api", () => ({
   acpUninstallAgent: vi.fn(async () => {}),
   acpUpdateSystemAgent: vi.fn(),
 }))
-vi.mock("@/lib/platform", () => ({ subscribe: vi.fn(async () => () => {}) }))
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 const NPX = agentInfo({ name: "Gemini CLI", registry_version: "1.1.0" })
@@ -56,15 +55,17 @@ function wrapper({ children }: { children: ReactNode }) {
 function start() {
   const update = vi.fn()
   const onDone = vi.fn(async () => {})
-  const { result } = renderHook(() => useInstaller({ update, onDone }), {
-    wrapper,
-  })
+  const follow = vi.fn(async () => {})
+  const { result } = renderHook(
+    () => useInstaller({ follow, update, onDone }),
+    { wrapper }
+  )
   const run = (
     agent: AcpAgentInfo,
     kind: RunningActionKind,
     version?: string
   ) => act(() => result.current.run(agent, kind, version))
-  return { result, update, onDone, run }
+  return { result, follow, update, onDone, run }
 }
 
 beforeEach(() => {
@@ -87,7 +88,7 @@ describe("what an agent's package can be asked", () => {
 
 describe("useInstaller", () => {
   it("installs the recommended version, and starts afresh on an upgrade", async () => {
-    const { run, update, onDone } = start()
+    const { run, follow, update, onDone } = start()
     await run(NPX, "install_npx")
     expect(acpPrepareNpxAgent).toHaveBeenLastCalledWith(
       "gemini",
@@ -95,6 +96,11 @@ describe("useInstaller", () => {
       expect.any(String),
       false,
       null
+    )
+    // What it prints is that agent's.
+    expect(follow).toHaveBeenCalledWith(
+      vi.mocked(acpPrepareNpxAgent).mock.lastCall?.[2],
+      "gemini"
     )
     expect(onDone).toHaveBeenCalledWith("gemini")
     expect(update).toHaveBeenCalledWith("gemini", {

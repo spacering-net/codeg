@@ -38,8 +38,8 @@ export interface AgentReadinessState {
   /** The first list came back (or failed): an instance without a snapshot
    *  now has none, rather than one still on its way. */
   loaded: boolean
-  /** Instances whose fix is running. */
-  busy: Partial<Record<AgentInstanceId, boolean>>
+  /** The fix that is running, of the instances that have one. */
+  busy: Partial<Record<AgentInstanceId, ReadinessFix>>
   /** Instances being detected again. */
   refreshing: Partial<Record<AgentInstanceId, boolean>>
   /** Why an instance's last fix or refresh failed. */
@@ -64,9 +64,7 @@ export interface AgentReadinessState {
 export function useAgentReadiness(): AgentReadinessState {
   const [snapshots, setSnapshots] = useState<ReadinessSnapshot[]>([])
   const [loaded, setLoaded] = useState(false)
-  const [busy, setBusy] = useState<Partial<Record<AgentInstanceId, boolean>>>(
-    {}
-  )
+  const [busy, setBusy] = useState<AgentReadinessState["busy"]>({})
   const [refreshing, setRefreshing] = useState<
     Partial<Record<AgentInstanceId, boolean>>
   >({})
@@ -154,7 +152,7 @@ export function useAgentReadiness(): AgentReadinessState {
 
   const apply = useCallback(
     async (instance: AgentInstanceId, fix: ReadinessFix) => {
-      setBusy((prev) => ({ ...prev, [instance]: true }))
+      setBusy((prev) => ({ ...prev, [instance]: fix }))
       setInstanceError(instance, null)
       try {
         const snapshot = parseReadinessSnapshot(
@@ -164,7 +162,7 @@ export function useAgentReadiness(): AgentReadinessState {
       } catch (err) {
         setInstanceError(instance, toErrorMessage(err))
       } finally {
-        setBusy((prev) => ({ ...prev, [instance]: false }))
+        setBusy((prev) => ({ ...prev, [instance]: undefined }))
       }
     },
     [setInstanceError]

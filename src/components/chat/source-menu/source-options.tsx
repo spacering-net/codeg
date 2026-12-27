@@ -3,7 +3,10 @@
 import { Check } from "lucide-react"
 import { useTranslations } from "next-intl"
 
-import { SourceIcon, useSourceName } from "@/components/agents/source-picker"
+import {
+  TintedSourceIcon,
+  useSourceName,
+} from "@/components/agents/source-picker"
 import type { SourceItem } from "@/components/settings/agents/sources/source-view"
 import { useRovingFocus } from "@/hooks/use-roving-focus"
 import type { AgentInstanceId, SwitchOption } from "@/lib/agent-contract"
@@ -104,13 +107,12 @@ export function SourceRows({
                 : "cursor-pointer hover:bg-muted active:bg-muted"
             )}
           >
-            <SourceIcon
-              aria-hidden
+            <TintedSourceIcon
+              color={row.color}
               className={cn(
                 "size-4 text-muted-foreground",
                 isOut && "opacity-50"
               )}
-              style={row.color ? { color: row.color } : undefined}
             />
             <span
               className={cn(

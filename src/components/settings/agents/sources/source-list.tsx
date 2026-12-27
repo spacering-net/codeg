@@ -4,7 +4,7 @@ import { useId, type ReactNode } from "react"
 import { ChevronRight } from "lucide-react"
 import { useTranslations } from "next-intl"
 
-import { SourceIcon } from "@/components/agents/source-picker"
+import { TintedSourceIcon } from "@/components/agents/source-picker"
 import { SettingCard } from "@/components/shared/setting-card"
 import { SortableItem, SortableList } from "@/components/shared/sortable-list"
 import { Badge } from "@/components/ui/badge"
@@ -31,14 +31,20 @@ export function SourceList({
 }) {
   const t = useTranslations("SourceSettings")
   const { items, order, selectedId, select } = parts
+  const sortable = items.length > 1
   return (
     <SettingCard>
-      {/* Over the switches, so that they needn't each say it. */}
+      {/* Over the names and the switches, so that these needn't each say what
+          they are for. */}
       {items.some((item) => hasAutoUse(item, parts)) ? (
         <div
           aria-hidden
-          className="flex h-8 items-center justify-end ps-3 pe-10 text-xs text-muted-foreground"
+          className={cn(
+            "flex h-8 items-center justify-between gap-3 pe-10 text-xs text-muted-foreground",
+            sortable ? "ps-17" : "ps-10"
+          )}
         >
+          <span>{t("detail.name")}</span>
           <span className="truncate" title={t("row.autoUseHint")}>
             {t("row.autoUse")}
           </span>
@@ -59,7 +65,7 @@ export function SourceList({
               id={id}
               data-source={id}
               handle={
-                items.length > 1
+                sortable
                   ? {
                       title: t("row.drag"),
                       label: t("row.dragOne", { name: item.name }),
@@ -156,10 +162,9 @@ export function SourceListRow({
     >
       <div className="flex min-w-0 flex-[1_1_9rem] items-center gap-3">
         {handle}
-        <SourceIcon
-          aria-hidden
+        <TintedSourceIcon
+          color={source.color}
           className="size-4 shrink-0 text-muted-foreground"
-          style={source.color ? { color: source.color } : undefined}
         />
         {details === null ? (
           <div className="min-w-0 flex-1">{text}</div>

@@ -1414,6 +1414,7 @@
       "agentActionFailed": "فشل {action} لـ {name}",
       "upgradedAll": "{count, plural, one {تمت ترقية وكيل واحد} two {تمت ترقية وكيلين} few {تمت ترقية # وكلاء} other {تمت ترقية # وكيل}}",
       "ownCopiesLeft": "{names}: ثبّتّه بنفسك. يعرض رابط الترقية في القائمة أمر التحديث.",
+      "packageBusy": "يجري تثبيت وكيل أو ترقيته أو إلغاء تثبيته. حاول مرة أخرى بعد الانتهاء.",
       "localVersion": "الإصدار المحلي: {version}",
       "installCompletedVersionLater": "اكتمل التثبيت، سيتم تحديث الإصدار عند الفحص التالي",
       "uninstallCompleted": "اكتملت إزالة تثبيت {name}",

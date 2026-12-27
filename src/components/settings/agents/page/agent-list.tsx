@@ -380,14 +380,15 @@ function CellLink({
       type="button"
       size="xs"
       variant="link"
-      // Its words start where the line does; what lights up is around them.
-      className="relative z-10 -mx-1.5 -my-0.5 h-5 min-w-0 cursor-pointer px-1.5 font-normal after:absolute after:-inset-1 hover:bg-primary/10 hover:no-underline"
+      // Its words start where the line does, under those above it: what lights
+      // up is around them, and the icon behind them.
+      className="relative z-10 -mx-1.5 -my-0.5 h-5 min-w-0 cursor-pointer border-0 px-1.5 font-normal after:absolute after:-inset-1 hover:bg-primary/10 hover:no-underline"
       disabled={disabled}
       aria-label={labelOf(label)}
       onClick={() => onAct(row, action)}
     >
-      {Icon ? <Icon aria-hidden /> : null}
       <span className="truncate">{label}</span>
+      {Icon ? <Icon aria-hidden /> : null}
     </Button>
   )
 }
@@ -439,10 +440,10 @@ function VersionCell({ row, onAct }: Pick<RowProps, "row" | "onAct">) {
     const text = textOf(program, newer)
     const said = (
       <>
-        <Spinner />
         <span className="truncate tabular-nums" title={text} aria-live="polite">
           {text}
         </span>
+        <Spinner />
       </>
     )
     const stop = action ? (

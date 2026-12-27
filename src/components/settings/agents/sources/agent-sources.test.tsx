@@ -345,6 +345,13 @@ describe("the list", () => {
     )
   })
 
+  it("has a heading over the names and the switches", async () => {
+    show()
+    await rows()
+    expect(screen.getByText("Name")).toBeInTheDocument()
+    expect(screen.getByText("Use automatically")).toBeInTheDocument()
+  })
+
   it("goes back to the stored order when it can't be saved", async () => {
     vi.mocked(reorderSources).mockRejectedValue(new Error("locked"))
     show()

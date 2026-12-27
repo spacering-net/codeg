@@ -1414,6 +1414,7 @@
       "agentActionFailed": "{name} {action} échoué",
       "upgradedAll": "{count, plural, one {# agent mis à niveau} other {# agents mis à niveau}}",
       "ownCopiesLeft": "{names} : installé par vos soins. Le lien de mise à niveau de la liste indique la commande à utiliser.",
+      "packageBusy": "Un agent est en cours d’installation, de mise à niveau ou de désinstallation. Réessayez une fois terminé.",
       "localVersion": "Version locale : {version}",
       "installCompletedVersionLater": "Installation terminée, la version sera mise à jour à la prochaine vérification",
       "uninstallCompleted": "Désinstallation de {name} terminée",

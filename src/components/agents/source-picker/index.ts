@@ -8,12 +8,7 @@ export {
   type SourceChoice,
   type SourceChoices,
 } from "./source-choices"
-export {
-  SOURCE_COLORS,
-  SourceColorDot,
-  SourceColorPicker,
-  freeSourceColor,
-} from "./source-color"
+export { SourceColorPicker, TintedSourceIcon } from "./source-color"
 export { SourceIcon } from "./source-icon"
 export { SourceRow } from "./source-row"
 export {
