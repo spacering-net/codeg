@@ -1521,6 +1521,9 @@ pub(crate) fn setter_failed(agent_type: AgentType, option: Option<&str>, why: &s
 
 /// A session's options, commands and prompt content in the shape the probe's
 /// callers and `SessionState`'s readers (`crate::driver::shell`'s feed) take.
+/// The mode is both the session's modes and one of its options, as ACP agents
+/// send it: whoever lists the options takes the mode from them, and reads
+/// `modes` only for an agent that has no options.
 pub(crate) fn probe_snapshot(
     options: Vec<ConfigOption>,
     commands: Vec<SlashCommand>,
@@ -1534,11 +1537,10 @@ pub(crate) fn probe_snapshot(
     let mut modes = None;
     let mut config_options = Vec::new();
     for option in options {
-        if option.category == OptionCategory::Mode {
-            modes = modes.or_else(|| mode_state(option));
-        } else {
-            config_options.push(config_option_info(option, &levels));
+        if option.category == OptionCategory::Mode && modes.is_none() {
+            modes = mode_state(option.clone());
         }
+        config_options.push(config_option_info(option, &levels));
     }
     AgentOptionsSnapshot {
         modes,

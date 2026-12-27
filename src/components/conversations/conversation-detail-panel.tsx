@@ -98,6 +98,7 @@ import {
   useSourceRefusal,
 } from "@/components/chat/source-menu"
 import { ConversationStopCard } from "@/components/chat/stop-card"
+import { openTrustRequest } from "@/components/chat/trust-card"
 import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
 import { AgentGuide } from "@/components/agents/agent-guide"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
@@ -2462,6 +2463,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     []
   )
   const agentPickerError = agentAnswering ? null : composerBlockedMessage
+  const trustRequest = openTrustRequest(openRequests)
   const agentPicker = useMemo<ComposerAgentPicker>(
     () => ({
       onSelect: handleAgentSelect,
@@ -2475,8 +2477,14 @@ export const ConversationTabView = memo(function ConversationTabView({
       signInForModels: modelsNeedSignIn
         ? (signInForModels ?? handleOpenAgentsSettings)
         : signInForModels,
+      trust: trustRequest && {
+        request: trustRequest,
+        onRespond: handleRespondRequest,
+      },
     }),
     [
+      trustRequest,
+      handleRespondRequest,
       composerSource.menu,
       sourceBlocked,
       modelsNeedSignIn,

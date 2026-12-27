@@ -31,7 +31,7 @@ use crate::acp::preflight::{CheckItem, CheckStatus};
 use crate::agents::catalog;
 use crate::agents::manifest::{Compat, CompatManifest};
 use crate::db::error::DbError;
-use crate::db::service::agent_instance_service::{self, NewInstance};
+use crate::db::service::agent_instance_service::{self, InstancePatch, NewInstance};
 use crate::db::service::agent_setting_service::{self, AgentDefaultInput, ProviderBindingColumns};
 use crate::db::service::model_provider_service::{self, ProviderPatch};
 use crate::db::service::onboarding_service::{AgentFact, AgentPlan};
@@ -2399,6 +2399,33 @@ async fn enable_turns_the_kind_on() {
         .unwrap()
         .unwrap();
     assert!(row.enabled);
+}
+
+/// A source that was off when it was looked at, and is on again, is not
+/// passed over until somebody lists the instances.
+#[tokio::test]
+async fn a_source_that_is_on_again_is_known_to_be() {
+    let h = harness().await;
+    h.natives.set(Cli::Claude, claude_installed());
+    let new = NewInstance::login(CLAUDE, "work");
+    let work = agent_instance_service::create(&h.db.conn, new).await.unwrap().id;
+    for on in [false, true] {
+        let patch = InstancePatch {
+            enabled: Some(on),
+            ..InstancePatch::default()
+        };
+        agent_instance_service::update(&h.db.conn, &work, patch)
+            .await
+            .unwrap();
+        if on {
+            h.service.follow_switches(CLAUDE).await.unwrap();
+        } else {
+            h.snapshot(&work).await;
+        }
+        let snapshot = h.service.snapshot(&work).unwrap();
+        let off = blocked_on(&snapshot) == Some(BlockReason::Disabled);
+        assert_eq!(off, !on, "{snapshot:?}");
+    }
 }
 
 #[tokio::test]

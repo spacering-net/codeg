@@ -69,7 +69,7 @@ pub use seams::{
     NoSharedFolders, SharedFolders, SourceAuth, UpdateRun, UpdateTerminal, UsedCopy,
 };
 pub(crate) use service::{
-    agent_installed, agent_removing, agent_replacing, report_auth, settings_changed,
+    agent_installed, agent_removing, agent_replacing, report_auth, settings_changed, switched,
 };
 pub use service::{
     default_copy, InstanceDiagnostics, InstanceInstallPlan, ReadinessDeps, ReadinessService,

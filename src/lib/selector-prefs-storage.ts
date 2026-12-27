@@ -184,7 +184,9 @@ export function getSavedPrefsForConnect(
       ? { ...saved, ...own.configValues }
       : saved
   return {
-    modeId: prefs?.modeId ?? null,
+    // An agent that takes its mode as an option has the last pick there: a
+    // mode saved beside it is from before it did.
+    modeId: configValues?.mode ? null : (prefs?.modeId ?? null),
     configValues,
   }
 }

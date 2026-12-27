@@ -3,11 +3,12 @@
 /**
  * An agent asking whether it may trust a folder, or something that folder
  * brings along: its hooks, its MCP servers, files it imports. The options are
- * the agent's own, in its own order; the answer goes back to the agent, which
- * keeps it where its terminal keeps it.
+ * the agent's own, in its own order, their words in the user's language
+ * (`trustText`); the answer goes back to the agent, which keeps it where its
+ * terminal keeps it.
  */
 
-import { useMemo } from "react"
+import { useCallback, useMemo } from "react"
 import { useTranslations } from "next-intl"
 import { FolderOpen, ShieldQuestion } from "lucide-react"
 
@@ -31,6 +32,7 @@ import {
   optionAnswer,
   type ApprovalRequest,
 } from "@/lib/permission-request"
+import { trustText, type TrustTextKey } from "@/lib/trust-card-text"
 import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -52,11 +54,20 @@ export function isTrustRequest(request: AgentRequest): request is TrustRequest {
   )
 }
 
+/** The trust question among a conversation's open requests, if any: an agent
+ *  asks it before it opens its session, so before it has any settings. */
+export function openTrustRequest(
+  requests: readonly AgentRequest[]
+): TrustRequest | null {
+  return requests.find(isTrustRequest) ?? null
+}
+
 export function TrustCard({
   request,
   onRespond,
   agentType,
   queued = 0,
+  embedded = false,
 }: {
   request: TrustRequest
   onRespond: RequestResponder
@@ -64,6 +75,9 @@ export function TrustCard({
   agentType?: AgentType | null
   /** Approvals waiting behind this one. */
   queued?: number
+  /** Inside a panel that scrolls (the agent settings): no box of its own, all
+   *  of it out. */
+  embedded?: boolean
 }) {
   const t = useTranslations("WorkspaceTrust.card")
   const tPermission = useTranslations("Folder.chat.permissionDialog")
@@ -72,7 +86,27 @@ export function TrustCard({
   const collapse = useBlockingCardCollapse(request.request_id, {
     locked: answer.sending,
   })
-  const view = useMemo(() => approvalView(request), [request])
+  const collapsed = collapse.collapsed && !embedded
+  const translate = useCallback(
+    (key: TrustTextKey, values: Record<string, string>) =>
+      t(`text.${key}`, values),
+    [t]
+  )
+  const view = useMemo(() => {
+    const own = approvalView(request)
+    const say = (text: string) => trustText(text, translate)
+    return {
+      ...own,
+      title: say(own.title),
+      detail: own.detail && say(own.detail),
+      entries: own.entries.map(say),
+      options: own.options.map((option) => ({
+        ...option,
+        label: say(option.label),
+        description: option.description && say(option.description),
+      })),
+    }
+  }, [request, translate])
   // Options that explain themselves read as a list, each with its words
   // under it.
   const described = view.options.some((option) => option.description !== null)
@@ -83,22 +117,24 @@ export function TrustCard({
       role="group"
       aria-label={title}
       data-testid="trust-card"
-      className="mx-4 mb-3 rounded-xl border border-border/70 bg-card/95 p-3 shadow-sm"
+      className={
+        embedded
+          ? "px-2 pt-1 pb-2"
+          : "mx-4 mb-3 rounded-xl border border-border/70 bg-card/95 p-3 shadow-sm"
+      }
     >
       <div
         className={cn(
           "flex justify-between gap-2",
-          collapse.collapsed ? "items-center" : "items-start"
+          collapsed ? "items-center" : "items-start"
         )}
       >
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-1.5 text-sm font-medium">
             <ShieldQuestion className="size-4 shrink-0 text-amber-500" />
-            <span className={collapse.collapsed ? "truncate" : undefined}>
-              {title}
-            </span>
+            <span className={collapsed ? "truncate" : undefined}>{title}</span>
           </div>
-          {collapse.collapsed ? null : (
+          {collapsed ? null : (
             <p className="text-xs text-muted-foreground">
               {agentType
                 ? t("kept", { agent: getAgentLabel(agentType) })
@@ -112,12 +148,17 @@ export function TrustCard({
               {tPermission("queuedCount", { count: queued })}
             </Badge>
           ) : null}
-          <BlockingCardCollapseButton collapse={collapse} />
+          {embedded ? null : <BlockingCardCollapseButton collapse={collapse} />}
         </div>
       </div>
 
-      <div id={collapse.bodyId} hidden={collapse.collapsed}>
-        <div className="mt-3 max-h-[min(36vh,18rem)] space-y-2 overflow-y-auto pe-1 text-xs">
+      <div id={collapse.bodyId} hidden={collapsed}>
+        <div
+          className={cn(
+            "mt-3 space-y-2 text-xs",
+            !embedded && "max-h-[min(36vh,18rem)] overflow-y-auto pe-1"
+          )}
+        >
           {view.path ? (
             <div className="flex items-center gap-2 rounded-md border border-border/60 bg-muted/20 p-2">
               <FolderOpen

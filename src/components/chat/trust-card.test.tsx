@@ -3,6 +3,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
+import zhMessages from "@/i18n/messages/zh-CN.json"
 import type { AgentRequest, RequestAnswer } from "@/lib/agent-contract"
 
 import { trustRequestFixture } from "./__fixtures__/agent-contract"
@@ -54,6 +55,23 @@ describe("TrustCard", () => {
       "Decline",
     ])
     fireEvent.click(screen.getByRole("button", { name: "Open restricted" }))
+    expect(onRespond).toHaveBeenCalledWith({
+      type: "option",
+      option_id: "untrusted",
+    })
+  })
+
+  it("speaks the user's language, and answers with the agent's own id", () => {
+    const onRespond = vi.fn()
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <TrustCard request={FOLDER} onRespond={onRespond} agentType="codex" />
+      </NextIntlClientProvider>
+    )
+    expect(
+      screen.getByRole("group", { name: "信任此文件夹？" })
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "受限打开" }))
     expect(onRespond).toHaveBeenCalledWith({
       type: "option",
       option_id: "untrusted",

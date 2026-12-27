@@ -1,9 +1,8 @@
 "use client"
 
 import type { ReactElement, ReactNode } from "react"
-import { Slot } from "radix-ui"
 
-import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
+import { PhoneSheet } from "@/components/shared/phone-sheet"
 import {
   Popover,
   PopoverContent,
@@ -11,7 +10,6 @@ import {
 } from "@/components/ui/popover"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
-import { useHistoryBackDismiss } from "@/hooks/use-history-back-dismiss"
 
 interface SourcePopoverProps {
   open: boolean
@@ -30,7 +28,20 @@ interface SourcePopoverProps {
 /** Where a list of sources opens: over its button on the desktop, as a sheet
  *  from the bottom on the phone. */
 export function SourcePopover(props: SourcePopoverProps) {
-  return useMobileUi() ? <Sheet {...props} /> : <Panel {...props} />
+  const phone = useMobileUi()
+  if (!phone) return <Panel {...props} />
+  const { open, onOpenChange, title, hint, trigger, children } = props
+  return (
+    <PhoneSheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title={title}
+      hint={hint}
+      trigger={trigger}
+    >
+      {children}
+    </PhoneSheet>
+  )
 }
 
 function Panel({
@@ -62,52 +73,6 @@ function Panel({
         </ScrollArea>
       </PopoverContent>
     </Popover>
-  )
-}
-
-function Sheet({
-  open,
-  onOpenChange,
-  title,
-  hint,
-  trigger,
-  children,
-}: SourcePopoverProps) {
-  useHistoryBackDismiss(open, () => onOpenChange(false))
-  return (
-    <>
-      <Slot.Root
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => onOpenChange(true)}
-      >
-        {trigger}
-      </Slot.Root>
-      <Drawer
-        open={open}
-        onOpenChange={onOpenChange}
-        swipeDirection="down"
-        modal
-        disablePointerDismissal={false}
-      >
-        <DrawerContent
-          showCloseButton={false}
-          className="max-h-[80vh] p-0 pb-[var(--safe-bottom)] md:mx-auto md:max-w-lg"
-        >
-          <div className="shrink-0 px-4.5 pt-4 pb-1.5">
-            <DrawerTitle className="truncate text-base font-semibold">
-              {title}
-            </DrawerTitle>
-            {hint ? (
-              <p className="text-xs leading-5 text-muted-foreground">{hint}</p>
-            ) : null}
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5 pt-0">
-            {children}
-          </div>
-        </DrawerContent>
-      </Drawer>
-    </>
   )
 }
 

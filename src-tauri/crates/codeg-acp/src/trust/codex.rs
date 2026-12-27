@@ -7,6 +7,11 @@
 //! is the only writer of its file. ConnectionShell's launch names the binary
 //! to run; the settings page's doesn't, so there the installed one is looked
 //! up first ([`CodexLocator`]).
+//!
+//! **Temporary chat folders** (`<data dir>/chat-sessions/…`) get no folder
+//! card: each chat has a new, empty one, made by Codeg. Its thread is started
+//! with the folder untrusted ([`own_answer`](TrustStore::own_answer)), so
+//! Codex doesn't save a trust for every chat in the user's config.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -76,6 +81,8 @@ impl CodexLocator for InstalledCodex {
 pub struct CodexTrustStore {
     pool: CodexPool,
     locator: Arc<dyn CodexLocator>,
+    /// `<data dir>/chat-sessions`.
+    chat_sessions_dir: Option<PathBuf>,
 }
 
 impl CodexTrustStore {
@@ -85,7 +92,22 @@ impl CodexTrustStore {
     }
 
     pub fn with_locator(pool: CodexPool, locator: Arc<dyn CodexLocator>) -> Self {
-        Self { pool, locator }
+        Self {
+            pool,
+            locator,
+            chat_sessions_dir: None,
+        }
+    }
+
+    pub fn with_chat_sessions_dir(mut self, dir: PathBuf) -> Self {
+        self.chat_sessions_dir = Some(dir);
+        self
+    }
+
+    fn is_temporary_chat(&self, cwd: &Path) -> bool {
+        self.chat_sessions_dir
+            .as_deref()
+            .is_some_and(|dir| trust::canonical_path(cwd).starts_with(trust::canonical_path(dir)))
     }
 
     /// `launch` with a program to run.
@@ -104,6 +126,18 @@ impl CodexTrustStore {
 
 #[async_trait]
 impl TrustStore for CodexTrustStore {
+    async fn own_answer(
+        &self,
+        launch: &ResolvedLaunch,
+        cwd: &Path,
+    ) -> Result<Option<TrustAnswer>, DriverError> {
+        if !self.is_temporary_chat(cwd) {
+            return Ok(None);
+        }
+        let launch = self.runnable(launch).await?;
+        trust::restrict_undecided(&self.pool, &launch, cwd).await
+    }
+
     async fn pending_card(
         &self,
         launch: &ResolvedLaunch,
@@ -111,7 +145,10 @@ impl TrustStore for CodexTrustStore {
         answered: &[TrustAnswer],
     ) -> Result<Option<Request>, DriverError> {
         let launch = self.runnable(launch).await?;
-        trust::pending_card(&self.pool, &launch, cwd, answered).await
+        // A chat's folder is restricted without asking; the user's own hooks
+        // are still theirs to review.
+        let hooks_when_restricted = self.is_temporary_chat(cwd);
+        trust::pending_card(&self.pool, &launch, cwd, answered, hooks_when_restricted).await
     }
 
     async fn record(

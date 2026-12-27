@@ -31,6 +31,7 @@ import {
 } from "@/components/chat/source-menu"
 import { useSourceNeeded } from "@/components/chat/source-needed"
 import { ConversationStopCard } from "@/components/chat/stop-card"
+import { openTrustRequest } from "@/components/chat/trust-card"
 import {
   MessageListView,
   type LiveRunsSource,
@@ -1165,6 +1166,7 @@ export function CanvasConversationSurface({
   const agentPickerError = agentAnswering
     ? null
     : (agentBlockedMessage ?? autoConnectError)
+  const trustRequest = openTrustRequest(openRequests)
   const openAgentsSettings = useCallback(() => {
     openSettingsWindow("agents", { agentType }).catch((err) => {
       console.error("[CanvasCard] failed to open settings window:", err)
@@ -1182,8 +1184,14 @@ export function CanvasConversationSurface({
       signInForModels: modelsNeedSignIn
         ? (signInForModels ?? openAgentsSettings)
         : signInForModels,
+      trust: trustRequest && {
+        request: trustRequest,
+        onRespond: handleRespondRequest,
+      },
     }),
     [
+      trustRequest,
+      handleRespondRequest,
       agentPickerError,
       noAgentEnabled,
       canSwitchAgent,

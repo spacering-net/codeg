@@ -1342,7 +1342,7 @@ async fn a_session_that_is_gone_shows_the_reload_banner() {
 }
 
 #[test]
-fn a_probe_lists_the_mode_apart_and_the_levels_with_the_models() {
+fn a_probe_lists_the_mode_twice_and_the_levels_with_the_models() {
     let mut effort = select("effort", OptionCategory::ThoughtLevel, "high", &["low", "high"]);
     effort.model_levels =
         BTreeMap::from([("fast".to_string(), vec!["low".to_string(), "high".to_string()])]);
@@ -1368,8 +1368,9 @@ fn a_probe_lists_the_mode_apart_and_the_levels_with_the_models() {
         .iter()
         .map(|option| option.id.as_str())
         .collect();
-    assert_eq!(ids, ["model", "effort"]);
-    let SessionConfigKindInfo::Select(model) = &snapshot.config_options[0].kind else {
+    assert_eq!(ids, ["mode", "model", "effort"]);
+    assert_eq!(snapshot.config_options[0].category.as_deref(), Some("mode"));
+    let SessionConfigKindInfo::Select(model) = &snapshot.config_options[1].kind else {
         panic!("a select");
     };
     let levels = |index: usize| {

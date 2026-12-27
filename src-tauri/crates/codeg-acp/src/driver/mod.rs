@@ -612,6 +612,18 @@ pub trait AuthProbe: Send + Sync {
 /// answer where the CLI keeps it, lists and revokes saved entries.
 #[async_trait]
 pub trait TrustStore: Send + Sync {
+    /// The answer Codeg gives in the user's place, for a folder that is its
+    /// own (a temporary chat's) and has nothing in it to trust: not shown,
+    /// not [recorded](Self::record), passed on to the driver with the others.
+    /// Default: `None`.
+    async fn own_answer(
+        &self,
+        _launch: &ResolvedLaunch,
+        _cwd: &Path,
+    ) -> Result<Option<TrustAnswer>, DriverError> {
+        Ok(None)
+    }
+
     /// The next card to show before starting in `cwd`, given the cards
     /// answered so far; `None` when nothing (more) needs asking. Default:
     /// `None` (no native trust).

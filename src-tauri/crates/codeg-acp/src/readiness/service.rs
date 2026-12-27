@@ -247,6 +247,25 @@ pub(crate) fn settings_changed(kind: AgentType) {
     }
 }
 
+/// `instance` was turned on or off in its agent's list. Awaited, so the next
+/// pick doesn't pass over one that is on again. Nothing before the service
+/// started.
+pub(crate) async fn switched(instance: &AgentInstanceId, on: bool) {
+    let Some(service) = running() else {
+        return;
+    };
+    if let Err(error) = service.follow_switches(instance.kind()).await {
+        tracing::warn!(target: "codeg_lib::readiness::service",
+            %instance, %error, "readiness could not follow a switch");
+        return;
+    }
+    if on {
+        // It may have been off since before anything looked at it.
+        let instance = instance.clone();
+        tokio::spawn(async move { service.evaluate(&instance, false).await });
+    }
+}
+
 /// `kind` was installed by a command that runs outside the service (the
 /// settings page's own installer of an ACP agent): turn it on if it wasn't
 /// there before. Nothing before the service started.
@@ -669,6 +688,12 @@ impl ReadinessService {
             .await?;
         }
         emit_acp_agents_updated(&self.deps.emitter, "readiness_enabled", Some(kind));
+        self.follow_switches(kind).await
+    }
+
+    /// Take over which of `kind`'s instances are on, and publish what that
+    /// changes.
+    pub(super) async fn follow_switches(&self, kind: AgentType) -> Result<(), ReadinessError> {
         let ids = self.sync_instances().await?;
         let of_kind: Vec<AgentInstanceId> =
             ids.into_iter().filter(|id| id.kind() == kind).collect();

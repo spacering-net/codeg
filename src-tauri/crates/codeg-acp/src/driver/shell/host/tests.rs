@@ -414,6 +414,50 @@ async fn an_unattended_start_never_shows_a_trust_card() {
     );
 }
 
+#[tokio::test]
+async fn an_answer_codeg_gives_itself_is_neither_shown_nor_recorded() {
+    let own = TrustAnswer {
+        subject: ApprovalSubject::WorkspaceTrust,
+        answer: RequestAnswer::Option {
+            option_id: "untrusted".to_string(),
+            feedback: None,
+        },
+    };
+    for (policy, decided) in [
+        (
+            TrustPolicy::Interactive,
+            TrustDecision::Answered(vec![own.clone()]),
+        ),
+        (TrustPolicy::Unattended, TrustDecision::Unattended),
+    ] {
+        let (h, mut wire) = harness(every_capability());
+        let trust = FakeTrust::answering(own.clone());
+        let mut launch = h.launch();
+        launch.trust_store = Some(trust.clone() as Arc<dyn TrustStore>);
+        launch.trust = policy;
+
+        let host = h.shell.host(launch);
+        let test = async {
+            let driver = h.factory.driver(0).await;
+            opened(&h.shell).await;
+            h.tx.send(ConnectionCommand::Disconnect).await.unwrap();
+            driver
+        };
+        let (result, driver) = tokio::join!(host, test);
+        result.expect("a clean end");
+
+        let FakeCommand::NewSession(open) = &driver.commands()[1] else {
+            panic!("the session opens");
+        };
+        assert_eq!(open.trust, decided);
+        assert!(trust.recorded().is_empty());
+        assert!(!wire
+            .events()
+            .iter()
+            .any(|event| matches!(event, AgentEvent::RequestOpen { .. })));
+    }
+}
+
 // ── Serve (module docs, 2) ──────────────────────────────────────────────
 
 #[tokio::test]

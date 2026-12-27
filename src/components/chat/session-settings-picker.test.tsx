@@ -54,6 +54,7 @@ vi.mock("@/hooks/use-acp-agents", () => ({
 
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
+import { trustRequestFixture } from "./__fixtures__/agent-contract"
 import { SessionSettingsPicker } from "./session-settings-picker"
 import type { ComposerAgentPicker } from "./settings-agent-rail"
 import {
@@ -1345,5 +1346,153 @@ describe("SessionSettingsPicker — settings held for now", () => {
     )
     const popover = await openPopover(user)
     expect(within(popover).getByText(reason)).toBeInTheDocument()
+  })
+})
+
+describe("SessionSettingsPicker — the phone's sheet", () => {
+  const MODELS = Array.from({ length: 14 }, (_, i) => ({
+    value: `m${i}`,
+    name: `Model ${i}`,
+    description: null,
+  }))
+
+  async function openSheet(
+    configOptions: ComposerConfigOption[] = CLAUDE,
+    agentPicker: Partial<ComposerAgentPicker> | null = null
+  ) {
+    registry.agents = ["codex", "claude_code"].map((agent_type) => ({
+      agent_type,
+      enabled: true,
+      available: true,
+      installed_version: "1.0.0",
+    }))
+    const onChange = vi.fn()
+    const onSelect = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <MobileUiProvider>
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <SessionSettingsPicker
+            agentType="claude_code"
+            settings={buildSessionSettings({
+              configOptions,
+              modes: [],
+              currentModeId: null,
+              modeTitle: MSGS.modeLabel,
+            })}
+            loadingLabel={agentPicker?.trust ? MSGS.loadingSettings : null}
+            onChange={onChange}
+            agentPicker={
+              agentPicker && {
+                onSelect,
+                locked: false,
+                error: null,
+                noneEnabled: false,
+                ...agentPicker,
+              }
+            }
+          />
+        </NextIntlClientProvider>
+      </MobileUiProvider>
+    )
+    return { user, sheet: await openPopover(user), onChange, onSelect }
+  }
+
+  it("lists the models at once, as the popover does", async () => {
+    const { user, sheet, onChange } = await openSheet()
+    expect(sheet).toHaveAttribute("data-slot", "drawer-popup")
+    await user.click(within(sheet).getByRole("button", { name: /^Sonnet 5.5/ }))
+    expect(onChange).toHaveBeenCalledWith(
+      { type: "config", configId: "model" },
+      "sonnet"
+    )
+    expect(sheet).toBeInTheDocument()
+  })
+
+  it("opens any other setting's options a level down, and comes back", async () => {
+    const { user, sheet, onChange } = await openSheet()
+    await user.click(row(sheet, "Effort"))
+    const page = sheet.querySelector<HTMLElement>(
+      "[data-slot=phone-sheet-page]"
+    )
+    expect(page).toHaveAccessibleName("Effort")
+    await user.click(within(page!).getByRole("button", { name: /^Low/ }))
+    expect(onChange).toHaveBeenCalledWith(
+      { type: "config", configId: "effort" },
+      "low"
+    )
+    // Back at the settings, for the next one.
+    expect(row(sheet, "Effort")).toBeEnabled()
+    expect(
+      sheet.querySelector("[data-slot=phone-sheet-page]")
+    ).not.toBeInTheDocument()
+  })
+
+  it("searches a long model list without bringing the keyboard up first", async () => {
+    const { user, sheet, onChange } = await openSheet([
+      select("model", "Model", "model", "m0", MODELS),
+    ])
+    const search = within(sheet).getByRole("combobox", {
+      name: MSGS.searchModelAria,
+    })
+    expect(search).not.toHaveFocus()
+    await user.type(search, "13")
+    await user.click(within(sheet).getByRole("option", { name: "Model 13" }))
+    expect(onChange).toHaveBeenCalledWith(
+      { type: "config", configId: "model" },
+      "m13"
+    )
+  })
+
+  it("asks what the agent waits for in place of its settings", async () => {
+    const onRespond = vi.fn()
+    const request = trustRequestFixture("workspace_trust")
+    const { user, sheet } = await openSheet([], {
+      trust: { request, onRespond },
+    })
+    const card = within(sheet).getByTestId("trust-card")
+    expect(within(sheet).queryByText(MSGS.noAgentSettings)).toBeNull()
+    expect(within(sheet).queryByRole("status")).toBeNull()
+    await user.click(
+      within(card).getByRole("button", { name: "Trust and continue" })
+    )
+    expect(onRespond).toHaveBeenCalledWith(request, {
+      type: "option",
+      option_id: "trusted",
+    })
+  })
+
+  it("flips a switch in place", async () => {
+    const { user, sheet, onChange } = await openSheet()
+    await user.click(within(sheet).getByText("Fast mode"))
+    expect(onChange).toHaveBeenCalledWith(
+      { type: "config", configId: "fast" },
+      "on"
+    )
+  })
+
+  it("has the agents down its side, the picked one named beside them", async () => {
+    const { user, sheet, onSelect } = await openSheet(CLAUDE, {})
+    const rail = within(sheet).getByRole("group", { name: MSGS.agentList })
+    expect(
+      within(rail).getByRole("button", { pressed: true })
+    ).toHaveAccessibleName("Claude Code")
+    // The icons carry an SVG <title> of the same name.
+    expect(
+      within(sheet).getByText("Claude Code", { selector: "div" })
+    ).toBeInTheDocument()
+    // The sheet's own name is only read out.
+    expect(within(sheet).getByText(MSGS.agentSettings)).toHaveClass("sr-only")
+    await user.click(within(rail).getByRole("button", { name: "Codex" }))
+    expect(onSelect).toHaveBeenCalledWith("codex")
+  })
+
+  it("says why a conversation can't switch, as nothing hovers there", async () => {
+    const { sheet } = await openSheet(CLAUDE, { locked: true })
+    const rail = within(sheet).getByRole("group", { name: MSGS.agentList })
+    for (const agent of within(rail).getAllByRole("button")) {
+      expect(agent).toBeDisabled()
+    }
+    expect(within(sheet).getByText(MSGS.agentLocked)).toBeInTheDocument()
   })
 })

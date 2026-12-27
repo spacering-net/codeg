@@ -56,7 +56,13 @@ import {
   localBranchItems,
   worktreeBranchNodes,
 } from "@/lib/branch-tree"
-import { BranchSelectorList } from "@/components/layout/branch-selector-list"
+import {
+  BranchLeafActions,
+  BranchSelectorList,
+  type BranchLeafTarget,
+} from "@/components/layout/branch-selector-list"
+import { PHONE_SHEET_ROW, PhoneSheet } from "@/components/shared/phone-sheet"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import type {
   BranchLeafAction,
   BranchOperationMeta,
@@ -144,6 +150,8 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
   const t = useTranslations("Folder.branchDropdown")
   const ime = useImeGuard()
   const tCommon = useTranslations("Folder.common")
+  const tBar = useTranslations("Folder.conversationContextBar")
+  const phone = useMobileUi()
   const activeFolder = folder
   const refreshFolder = useAppWorkspaceStore((s) => s.refreshFolder)
   const openWorktreeFolder = useAppWorkspaceStore((s) => s.openWorktreeFolder)
@@ -197,6 +205,8 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
   const [newBranchOpen, setNewBranchOpen] = useState(false)
   const [newBranchName, setNewBranchName] = useState("")
   const [dropdownOpen, setDropdownOpen] = useState(false)
+  // The branch whose actions the phone's sheet shows.
+  const [openLeaf, setOpenLeaf] = useState<BranchLeafTarget | null>(null)
   const [branchLoading, setBranchLoading] = useState(false)
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
   const [worktreeOpen, setWorktreeOpen] = useState(false)
@@ -388,6 +398,8 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
 
   function handleDropdownOpenChange(open: boolean) {
     setDropdownOpen(open)
+    // On opening, not on closing: the sheet goes down as it is.
+    if (open) setOpenLeaf(null)
     if (open && isRepo) {
       void loadAllBranches()
     }
@@ -701,26 +713,49 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
   if (!isRepo) {
     // Non-git folder: no branch and nothing to pull, so a single chip (no split
     // pull half) opening a one-item popover that offers to init a repo.
-    return (
-      <Popover open={dropdownOpen} onOpenChange={handleDropdownOpenChange}>
-        <PopoverTrigger asChild>
+    const chip = (
+      <button
+        type="button"
+        title={t("noBranch")}
+        className="flex h-6 min-w-0 items-center gap-1.5 rounded-4xl px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-foreground/10 hover:text-foreground"
+      >
+        <GitFork className="size-3 shrink-0" />
+        <span className="max-w-[10rem] truncate">{t("noBranch")}</span>
+      </button>
+    )
+    const initRepo = () => {
+      setDropdownOpen(false)
+      void runGitTask(t("tasks.initGitRepo"), () => gitInit(folderPath))
+    }
+    if (phone) {
+      return (
+        <PhoneSheet
+          open={dropdownOpen}
+          onOpenChange={handleDropdownOpenChange}
+          title={tBar("branchTitle")}
+          hint={t("noBranch")}
+          trigger={chip}
+        >
           <button
             type="button"
-            title={t("noBranch")}
-            className="flex h-6 min-w-0 items-center gap-1.5 rounded-4xl px-2 text-xs text-muted-foreground outline-none transition-colors hover:bg-foreground/10 hover:text-foreground"
+            disabled={loading}
+            onClick={initRepo}
+            className={PHONE_SHEET_ROW}
           >
-            <GitFork className="size-3 shrink-0" />
-            <span className="max-w-[10rem] truncate">{t("noBranch")}</span>
+            <GitBranch aria-hidden className="size-4 shrink-0 opacity-70" />
+            {t("initGitRepo")}
           </button>
-        </PopoverTrigger>
+        </PhoneSheet>
+      )
+    }
+    return (
+      <Popover open={dropdownOpen} onOpenChange={handleDropdownOpenChange}>
+        <PopoverTrigger asChild>{chip}</PopoverTrigger>
         <PopoverContent side="top" align="start" className="w-64 p-1">
           <button
             type="button"
             disabled={loading}
-            onClick={() => {
-              setDropdownOpen(false)
-              void runGitTask(t("tasks.initGitRepo"), () => gitInit(folderPath))
-            }}
+            onClick={initRepo}
             className="flex w-full select-none items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground disabled:pointer-events-none disabled:opacity-50"
           >
             <GitBranch className="size-3.5 shrink-0" />
@@ -731,37 +766,85 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
     )
   }
 
+  // Single chip: the branch name + chevron opens the searchable popup (pull
+  // lives inside it now). Matches the sibling folder chip's ghost xs feel.
+  const headLabel = isDetached
+    ? t("detachedHead", { sha: head?.short_sha ?? "" })
+    : (branch ?? undefined)
+  const chip = (
+    <Button
+      variant="ghost"
+      size="xs"
+      title={headLabel}
+      // `shrink` overrides the Button's `shrink-0` so a narrow composer
+      // row ellipsizes the branch name instead of pushing the chip into
+      // the trailing status icons.
+      className="min-w-0 shrink gap-0.5 px-1.5"
+    >
+      {isDetached ? (
+        <GitCommitHorizontal className="me-0.5 size-3 shrink-0 text-muted-foreground" />
+      ) : (
+        <GitBranch className="me-0.5 size-3 shrink-0 text-muted-foreground" />
+      )}
+      <span className="max-w-[10rem] truncate">
+        {branch ?? head?.branch ?? head?.short_sha ?? t("noBranch")}
+      </span>
+      <ChevronDown className="size-3 shrink-0 text-muted-foreground/60" />
+    </Button>
+  )
+  const list = (
+    <BranchSelectorList
+      operations={operations}
+      worktreeNodes={worktreeNodes}
+      localNodes={localNodes}
+      remoteSections={remoteSections}
+      localCount={branchList.local.length}
+      remoteCount={branchList.remote.length}
+      branch={branch}
+      worktreeBranchSet={worktreeBranchSet}
+      mainWorktreeBranch={branchList.main_worktree_branch}
+      branchLoading={branchLoading}
+      loading={loading}
+      onRunOperation={runOperation}
+      onLeafAction={runLeafAction}
+      onOpenLeaf={phone ? setOpenLeaf : undefined}
+    />
+  )
+
   return (
     <>
-      {/* Single chip: the branch name + chevron opens the searchable popup (pull
-          lives inside it now). Matches the sibling folder chip's ghost xs feel. */}
-      <Popover open={dropdownOpen} onOpenChange={handleDropdownOpenChange}>
-        <PopoverTrigger asChild>
-          <Button
-            variant="ghost"
-            size="xs"
-            title={
-              isDetached
-                ? t("detachedHead", { sha: head?.short_sha ?? "" })
-                : (branch ?? undefined)
+      {phone ? (
+        <PhoneSheet
+          open={dropdownOpen}
+          onOpenChange={handleDropdownOpenChange}
+          title={tBar("branchTitle")}
+          // Whole: the chip cuts a long one.
+          hint={headLabel}
+          trigger={chip}
+          tall
+          page={
+            openLeaf && {
+              title: openLeaf.fullName,
+              onBack: () => setOpenLeaf(null),
+              children: (
+                <BranchLeafActions
+                  leaf={openLeaf}
+                  branch={branch}
+                  loading={loading}
+                  onSelect={(action) =>
+                    runLeafAction(action, openLeaf.fullName, openLeaf.isRemote)
+                  }
+                />
+              ),
             }
-            // `shrink` overrides the Button's `shrink-0` so a narrow composer
-            // row ellipsizes the branch name instead of pushing the chip into
-            // the trailing status icons.
-            className="min-w-0 shrink gap-0.5 px-1.5"
-          >
-            {isDetached ? (
-              <GitCommitHorizontal className="me-0.5 size-3 shrink-0 text-muted-foreground" />
-            ) : (
-              <GitBranch className="me-0.5 size-3 shrink-0 text-muted-foreground" />
-            )}
-            <span className="max-w-[10rem] truncate">
-              {branch ?? head?.branch ?? head?.short_sha ?? t("noBranch")}
-            </span>
-            <ChevronDown className="size-3 shrink-0 text-muted-foreground/60" />
-          </Button>
-        </PopoverTrigger>
-        {/* No `overflow-hidden`: the list's inner shell clips to the rounding so
+          }
+        >
+          {list}
+        </PhoneSheet>
+      ) : (
+        <Popover open={dropdownOpen} onOpenChange={handleDropdownOpenChange}>
+          <PopoverTrigger asChild>{chip}</PopoverTrigger>
+          {/* No `overflow-hidden`: the list's inner shell clips to the rounding so
             the right-side action bubble can overflow past this edge.
             `max-h-(--radix-popover-content-available-height)` is the vertical twin
             of the `max-w` guard: the trigger sits in the status bar, so the popup
@@ -770,31 +853,18 @@ export function BranchDropdown({ folder, isChatMode }: BranchDropdownProps) {
             and the top of the list ran off the window. Radix publishes the room it
             actually has on that side; the list below is flex-shrinkable so it
             gives way to this cap instead of overflowing it. */}
-        <PopoverContent
-          ref={contentRef}
-          side="top"
-          align="start"
-          onPointerDownOutside={onPointerDownOutside}
-          onFocusOutside={onFocusOutside}
-          className="max-h-(--radix-popover-content-available-height) w-[22rem] max-w-[calc(100vw-1rem)] p-0"
-        >
-          <BranchSelectorList
-            operations={operations}
-            worktreeNodes={worktreeNodes}
-            localNodes={localNodes}
-            remoteSections={remoteSections}
-            localCount={branchList.local.length}
-            remoteCount={branchList.remote.length}
-            branch={branch}
-            worktreeBranchSet={worktreeBranchSet}
-            mainWorktreeBranch={branchList.main_worktree_branch}
-            branchLoading={branchLoading}
-            loading={loading}
-            onRunOperation={runOperation}
-            onLeafAction={runLeafAction}
-          />
-        </PopoverContent>
-      </Popover>
+          <PopoverContent
+            ref={contentRef}
+            side="top"
+            align="start"
+            onPointerDownOutside={onPointerDownOutside}
+            onFocusOutside={onFocusOutside}
+            className="max-h-(--radix-popover-content-available-height) w-[22rem] max-w-[calc(100vw-1rem)] p-0"
+          >
+            {list}
+          </PopoverContent>
+        </Popover>
+      )}
 
       <AlertDialog
         open={confirmAction !== null}

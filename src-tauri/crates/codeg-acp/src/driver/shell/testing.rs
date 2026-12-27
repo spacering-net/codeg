@@ -227,6 +227,8 @@ impl DriverFactory for FakeFactory {
 #[derive(Default)]
 pub(crate) struct FakeTrust {
     cards: Vec<Request>,
+    /// What it answers itself, before any card.
+    own: Option<TrustAnswer>,
     /// How many answers each `pending_card` call was given.
     asked: Mutex<Vec<usize>>,
     recorded: Mutex<Vec<TrustAnswer>>,
@@ -236,6 +238,14 @@ impl FakeTrust {
     pub(crate) fn asking(cards: Vec<Request>) -> Arc<Self> {
         Arc::new(Self {
             cards,
+            ..Self::default()
+        })
+    }
+
+    /// One that answers `own` itself and asks nothing after it.
+    pub(crate) fn answering(own: TrustAnswer) -> Arc<Self> {
+        Arc::new(Self {
+            own: Some(own),
             ..Self::default()
         })
     }
@@ -251,6 +261,14 @@ impl FakeTrust {
 
 #[async_trait]
 impl TrustStore for FakeTrust {
+    async fn own_answer(
+        &self,
+        _launch: &ResolvedLaunch,
+        _cwd: &Path,
+    ) -> Result<Option<TrustAnswer>, DriverError> {
+        Ok(self.own.clone())
+    }
+
     async fn pending_card(
         &self,
         _launch: &ResolvedLaunch,

@@ -26,7 +26,7 @@ use crate::drivers::codex::pool::{CodexPool, PoolConfig, PoolMode};
 pub mod claude;
 pub mod codex;
 
-use claude::{ClaudeTrustHost, ClaudeTrustStore, CliVersionLookup};
+use claude::{ClaudeTrustHost, ClaudeTrustStore, CliVersionLookup, CHAT_SESSIONS_DIR};
 use codex::CodexTrustStore;
 
 /// The native trust store of each kind that has one.
@@ -44,7 +44,10 @@ impl TrustStores {
         let claude = ClaudeTrustHost::from_process(data_dir, claude_version);
         Self {
             claude: Arc::new(ClaudeTrustStore::new(claude)),
-            codex: Arc::new(CodexTrustStore::new(codex_pool)),
+            codex: Arc::new(
+                CodexTrustStore::new(codex_pool)
+                    .with_chat_sessions_dir(data_dir.join(CHAT_SESSIONS_DIR)),
+            ),
             pi: crate::drivers::pi::trust::trust_store(),
         }
     }

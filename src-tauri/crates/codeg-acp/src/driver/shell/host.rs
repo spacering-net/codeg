@@ -1054,7 +1054,14 @@ impl<'a> Host<'a> {
         let Some(store) = self.trust_store.clone() else {
             return Ok(TrustDecision::NotAsked);
         };
+        let own = store.own_answer(&self.launch, &self.cwd);
+        let own = during(shell, &self.state, live, own)
+            .await?
+            .map_err(|source| HostError::Driver { op: "trust", source });
         if self.trust == TrustPolicy::Unattended {
+            if matches!(own, Ok(Some(_))) {
+                return Ok(TrustDecision::Unattended);
+            }
             // Never block: a folder with nothing to ask keeps its saved
             // answer; one with a question runs without its own config.
             let asked = store.pending_card(&self.launch, &self.cwd, &[]);
@@ -1064,7 +1071,7 @@ impl<'a> Host<'a> {
                 Ok(Some(_)) | Err(_) => TrustDecision::Unattended,
             });
         }
-        let mut answered: Vec<TrustAnswer> = Vec::new();
+        let mut answered: Vec<TrustAnswer> = own?.into_iter().collect();
         loop {
             let asked = store.pending_card(&self.launch, &self.cwd, &answered);
             let pending = during(shell, &self.state, live, asked)

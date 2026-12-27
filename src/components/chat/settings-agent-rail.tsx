@@ -3,8 +3,11 @@
 import { useCallback, useRef } from "react"
 import { useTranslations } from "next-intl"
 import { AgentIcon } from "@/components/agent-icon"
+import type { RequestAnswerer } from "@/components/chat/connection-blocking-prompts"
 import type { ComposerSourceMenu } from "@/components/chat/source-menu"
+import type { TrustRequest } from "@/components/chat/trust-card"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
 import { useRovingFocus } from "@/hooks/use-roving-focus"
 import { getAgentLabel } from "@/lib/custom-agents"
@@ -32,6 +35,9 @@ export interface ComposerAgentPicker {
   source?: ComposerSourceMenu
   /** That one can't start as it is: signed out, not installed. */
   sourceBlocked?: boolean
+  /** What the agent asks before it opens the folder, and so before it has any
+   *  settings: asked in their place. */
+  trust?: { request: TrustRequest; onRespond: RequestAnswerer } | null
   /** The agent is signed out, so it lists no models: opens its sign-in. */
   signInForModels?: () => void
 }
@@ -40,7 +46,8 @@ export interface ComposerAgentPicker {
  * The enabled agents, top to bottom in the user's order (Settings → Agents),
  * as a strip of icons down the side of the agent settings popover. Its height
  * is the popover's, never the other way round: it is laid over the column kept
- * for it and scrolls on its own.
+ * for it and scrolls on its own. On the phone, the same down the side of the
+ * sheet, in icons a finger wide.
  */
 export function SettingsAgentRail({
   agentType,
@@ -53,6 +60,7 @@ export function SettingsAgentRail({
 }) {
   const t = useTranslations("Folder.chat.messageInput")
   const tSelector = useTranslations("Folder.chat.agentSelector")
+  const phone = useMobileUi()
   const { agents: allAgents } = useAcpAgents()
   const agents = allAgents.filter((agent) => agent.enabled)
   const roving = useRovingFocus(
@@ -73,14 +81,17 @@ export function SettingsAgentRail({
   }, [])
 
   return (
-    <div className="relative w-12 shrink-0 border-e">
+    <div className={cn("relative shrink-0 border-e", phone ? "w-16" : "w-12")}>
       <div className="absolute inset-0 flex flex-col">
         <ScrollArea className="min-h-0 flex-1" onViewportRef={handleViewport}>
           <div
             role="group"
             aria-label={t("agentList")}
             {...roving.groupProps}
-            className="relative flex flex-col items-center gap-0.5 p-1.5"
+            className={cn(
+              "relative flex flex-col items-center p-1.5",
+              phone ? "gap-1" : "gap-0.5"
+            )}
           >
             {agents.map((agent) => {
               const selected = agent.agent_type === agentType
@@ -106,13 +117,17 @@ export function SettingsAgentRail({
                   {...(disabled ? {} : roving.itemProps(agent.agent_type))}
                   onClick={() => onSelect(agent.agent_type)}
                   className={cn(
-                    "relative flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+                    "relative flex shrink-0 items-center justify-center transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+                    phone ? "size-11 rounded-xl" : "size-8 rounded-lg",
                     selected ? "bg-primary/10" : !disabled && "hover:bg-muted",
                     disabled && "cursor-not-allowed",
                     disabled && !selected && "opacity-40"
                   )}
                 >
-                  <AgentIcon agentType={agent.agent_type} className="size-4" />
+                  <AgentIcon
+                    agentType={agent.agent_type}
+                    className={phone ? "size-5" : "size-4"}
+                  />
                   {notInstalled ? (
                     <span
                       aria-hidden

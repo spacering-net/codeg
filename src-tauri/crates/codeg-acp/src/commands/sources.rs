@@ -903,6 +903,7 @@ pub async fn source_update_core(
     };
     let other_provider = provider_binding.is_some();
     let runs_otherwise = other_provider || env.is_some();
+    let switched = patch.enabled;
     let updated = agent_instance_service::update(
         &db.conn,
         &id,
@@ -920,6 +921,9 @@ pub async fn source_update_core(
     )
     .await
     .map_err(command_error)?;
+    if let Some(on) = switched {
+        crate::readiness::switched(&id, on).await;
+    }
     announce(emitter, id.kind());
     if runs_otherwise {
         crate::readiness::settings_changed(id.kind());

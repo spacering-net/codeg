@@ -119,7 +119,7 @@ pub fn trust_keys(path: &Path) -> Vec<String> {
 /// `dunce::canonicalize`: the real path, without Windows' verbatim `\\?\`
 /// prefix where a plain path says the same; the path as given when it can't
 /// be resolved.
-fn canonical_path(path: &Path) -> PathBuf {
+pub(crate) fn canonical_path(path: &Path) -> PathBuf {
     let Ok(canonical) = std::fs::canonicalize(path) else {
         return path.to_path_buf();
     };
@@ -481,17 +481,19 @@ pub fn trust_records(config: &Map<String, Value>) -> Vec<TrustRecord> {
 /// the folder is trusted and user hooks wait for review; `None` once
 /// nothing (more) asks. A "Trust all" given for a set of hooks other than
 /// the one waiting now (a hook changed or appeared while the card was open)
-/// gets a new card for the current set.
+/// gets a new card for the current set. `hooks_when_restricted`: the hooks
+/// are asked about in a folder answered as restricted too.
 pub async fn pending_card(
     pool: &CodexPool,
     launch: &ResolvedLaunch,
     cwd: &Path,
     answered: &[TrustAnswer],
+    hooks_when_restricted: bool,
 ) -> Result<Option<Request>, DriverError> {
     let target = trust_target(cwd);
     let lease = lease(pool, launch).await?;
     let restricted = match answer_for(answered, ApprovalSubject::WorkspaceTrust) {
-        Some(answer) => !chose(answer, TRUSTED),
+        Some(answer) => !hooks_when_restricted && !chose(answer, TRUSTED),
         None => match saved_trust_level(&read_config(&lease, Some(cwd)).await?, cwd) {
             Some(level) => level != TRUSTED,
             None => return Ok(Some(workspace_card(&target.key))),
@@ -517,6 +519,26 @@ pub async fn pending_card(
         return Ok(None);
     }
     Ok(Some(hooks_card(&target.key, &pending)))
+}
+
+/// "Open restricted" for `cwd`, unless a trust level is saved for it: that
+/// one stands.
+pub async fn restrict_undecided(
+    pool: &CodexPool,
+    launch: &ResolvedLaunch,
+    cwd: &Path,
+) -> Result<Option<TrustAnswer>, DriverError> {
+    let lease = lease(pool, launch).await?;
+    if saved_trust_level(&read_config(&lease, Some(cwd)).await?, cwd).is_some() {
+        return Ok(None);
+    }
+    Ok(Some(TrustAnswer {
+        subject: ApprovalSubject::WorkspaceTrust,
+        answer: RequestAnswer::Option {
+            option_id: UNTRUSTED.to_owned(),
+            feedback: None,
+        },
+    }))
 }
 
 /// Save an answer where Codex keeps it: a trusted folder's
@@ -749,6 +771,8 @@ async fn write(
 mod tests {
     use super::super::auth::test_server::{self, result, Script};
     use super::*;
+    use crate::driver::TrustStore;
+    use crate::trust::codex::CodexTrustStore;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -1070,7 +1094,7 @@ mod tests {
         // Undecided: the folder card first, for the key Codex saves.
         let script = trust_script(Value::Null, "untrusted", &["sha256:abc"]);
         let (pool, _) = test_server::pool(script);
-        let card = pending_card(&pool, &launch, &inner, &[]).await.unwrap().unwrap();
+        let card = pending_card(&pool, &launch, &inner, &[], false).await.unwrap().unwrap();
         assert_eq!(
             payload(&card),
             (ApprovalSubject::WorkspaceTrust, vec![TRUSTED, UNTRUSTED])
@@ -1082,7 +1106,7 @@ mod tests {
         assert_eq!(path.as_deref(), Some(canonical_key(dir.path()).as_str()));
 
         // Trusted: the user's unreviewed hook, its trust bound to the set.
-        let card = pending_card(&pool, &launch, &inner, &[trusted()])
+        let card = pending_card(&pool, &launch, &inner, &[trusted()], false)
             .await
             .unwrap()
             .unwrap();
@@ -1093,14 +1117,14 @@ mod tests {
         );
         // Answered for this set, or skipped: nothing more asks.
         for answer in [trust_hooks_at("sha256:abc"), skip_hooks()] {
-            assert!(pending_card(&pool, &launch, &inner, &[trusted(), answer])
+            assert!(pending_card(&pool, &launch, &inner, &[trusted(), answer], false)
                 .await
                 .unwrap()
                 .is_none());
         }
 
         // Restricted: hooks don't load, nothing more asks.
-        assert!(pending_card(&pool, &launch, &inner, &[restricted()])
+        assert!(pending_card(&pool, &launch, &inner, &[restricted()], false)
             .await
             .unwrap()
             .is_none());
@@ -1109,7 +1133,7 @@ mod tests {
         // nothing asks.
         let saved = json!({ path_key(dir.path()): { "trust_level": "trusted" } });
         let (pool, _) = test_server::pool(trust_script(saved, "trusted", &["sha256:abc"]));
-        assert!(pending_card(&pool, &launch, &inner, &[])
+        assert!(pending_card(&pool, &launch, &inner, &[], false)
             .await
             .unwrap()
             .is_none());
@@ -1123,6 +1147,54 @@ mod tests {
                 feedback: None,
             },
         }
+    }
+
+    #[tokio::test]
+    async fn a_temporary_chats_folder_is_restricted_without_asking() {
+        let data = tempfile::tempdir().unwrap();
+        let chats = data.path().join("chat-sessions");
+        let chat = chats.join("2026-12-27/abc");
+        let project = data.path().join("project");
+        std::fs::create_dir_all(&chat).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let launch = test_server::launch("codex:trust-chat");
+        let store = |projects: Value, hooks: &'static str| {
+            let (pool, spawner) = test_server::pool(trust_script(projects, hooks, &["sha256:abc"]));
+            let store = CodexTrustStore::new(pool).with_chat_sessions_dir(chats.clone());
+            (store, spawner)
+        };
+
+        let (undecided, spawner) = store(Value::Null, "trusted");
+        let own = undecided.own_answer(&launch, &chat).await.unwrap();
+        assert_eq!(own, Some(restricted()));
+        let answered = [own.unwrap()];
+        assert!(undecided
+            .pending_card(&launch, &chat, &answered)
+            .await
+            .unwrap()
+            .is_none());
+        // The thread names the folder untrusted: Codex saves nothing for it.
+        let decision = TrustDecision::Answered(answered.to_vec());
+        let (_, config) = thread_trust_config(&decision, &chat).unwrap();
+        assert_eq!(
+            config,
+            json!({ canonical_key(&chat): { "trust_level": "untrusted" } })
+        );
+        assert!(writes(&spawner).is_empty());
+        // Any other folder is asked about.
+        assert_eq!(undecided.own_answer(&launch, &project).await.unwrap(), None);
+        let card = undecided.pending_card(&launch, &project, &[]).await.unwrap();
+        assert_eq!(payload(&card.unwrap()).0, ApprovalSubject::WorkspaceTrust);
+
+        // The user's hooks still wait for their review.
+        let (hooks, _) = store(Value::Null, "untrusted");
+        let card = hooks.pending_card(&launch, &chat, &answered).await.unwrap();
+        assert_eq!(payload(&card.unwrap()).0, ApprovalSubject::Hooks);
+
+        // A level saved for it stands.
+        let saved = json!({ canonical_key(&chat): { "trust_level": "trusted" } });
+        let (decided, _) = store(saved, "trusted");
+        assert_eq!(decided.own_answer(&launch, &chat).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -1171,7 +1243,7 @@ mod tests {
             "modified",
             &["sha256:abc", "sha256:new"],
         ));
-        let shown = pending_card(&pool, &launch, &inner, &[trusted()])
+        let shown = pending_card(&pool, &launch, &inner, &[trusted()], false)
             .await
             .unwrap()
             .unwrap();
@@ -1179,7 +1251,7 @@ mod tests {
         record(&pool, &launch, &inner, &answer).await.unwrap();
         assert!(writes(&spawner).is_empty(), "the changed hook isn't trusted blind");
 
-        let again = pending_card(&pool, &launch, &inner, &[trusted(), answer])
+        let again = pending_card(&pool, &launch, &inner, &[trusted(), answer], false)
             .await
             .unwrap()
             .expect("a new card for the current hooks");
