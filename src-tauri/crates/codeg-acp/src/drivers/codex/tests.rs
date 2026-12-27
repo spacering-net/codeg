@@ -2314,6 +2314,31 @@ async fn full_access_picked_later_is_not_a_sub_agent_s() {
     until(&rig.host, "the sub-agent's card", |log| log.opened.len() == 1).await;
 }
 
+/// Unloaded, a sub-agent comes back with the policy of the turn that calls on
+/// it.
+#[tokio::test(start_paused = true)]
+async fn a_sub_agent_loaded_again_has_the_policy_of_then() {
+    let rig = session(plain).await;
+    pick_mode(&rig, "full-access").await;
+    full_access_applies(&rig.fake);
+    let native = running(&rig).await;
+    running_child(&rig, &native).await;
+    child_ends(&rig.fake, "child-turn", "completed", 10);
+    rig.fake
+        .notify("thread/closed", json!({ "threadId": "child-1" }));
+    caught_up().await;
+
+    pick_mode(&rig, "auto").await;
+    let mut called_on = sub_agent();
+    called_on["id"] = json!("sa-2");
+    called_on["kind"] = json!("interacted");
+    item(&rig.fake, "item/started", &native, called_on);
+    caught_up().await;
+    child_starts(&rig.fake, "child-turn-2");
+    elicitation(&rig.fake, 7, "child-1", "child-turn-2", Some("look"));
+    until(&rig.host, "the sub-agent's card", |log| log.opened.len() == 1).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn cancel_interrupts_the_running_turn() {
     let rig = session(plain).await;

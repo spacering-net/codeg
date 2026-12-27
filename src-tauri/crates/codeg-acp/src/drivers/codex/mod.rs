@@ -293,8 +293,9 @@ struct Child {
     parent_item: ItemId,
     turn_id: Option<TurnId>,
     /// Whether it runs everything unasked. It keeps the policy of the turn
-    /// that started it, whatever is chosen for the root later.
-    full_access: bool,
+    /// that loaded it, whatever is chosen for the root later; `None` while it
+    /// is unloaded.
+    full_access: Option<bool>,
     /// Its native turn that runs now: what a stop interrupts.
     running: Option<String>,
     /// Its turns whose failure is told, and whether with Codex's reason; one
@@ -643,7 +644,8 @@ impl State {
         if self.is_root(thread) {
             return options::full_access(&self.sources, &self.overrides);
         }
-        self.children.get(thread).is_some_and(|child| child.full_access)
+        let child = self.children.get(thread);
+        child.is_some_and(|child| child.full_access == Some(true))
     }
 
     /// The native turn the sub-agent `thread` runs now.
@@ -1184,10 +1186,14 @@ impl Inner {
     ) {
         {
             let mut state = self.state();
-            if state.closed || state.is_root(thread) || state.children.contains_key(thread) {
+            if state.closed || state.is_root(thread) {
                 return;
             }
-            let full_access = state.full_access(parent);
+            let full_access = Some(state.full_access(parent));
+            if let Some(child) = state.children.get_mut(thread) {
+                child.full_access = child.full_access.or(full_access);
+                return;
+            }
             state.children.insert(
                 thread.to_owned(),
                 Child {
@@ -1397,6 +1403,9 @@ impl Inner {
                         StopReason::Other
                     };
                     state.settle_child_turn(thread, &native, stop);
+                }
+                if let Some(child) = state.children.get_mut(thread) {
+                    child.full_access = None;
                 }
             }
             N::ThreadNameUpdated(named) if root => {
