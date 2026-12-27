@@ -16,32 +16,36 @@ import { cn } from "@/lib/utils"
 
 import { SourceIcon } from "./source-icon"
 
-/** Near-black as swatches, which a dark surface swallows. */
-const GREYS: ReadonlySet<ThemeColor> = new Set([
-  "neutral",
+/** The theme has five greys, which look the same as a dot or an icon. */
+const GREY = "neutral"
+const OTHER_GREYS: ReadonlySet<ThemeColor> = new Set([
   "zinc",
   "slate",
   "stone",
   "gray",
 ] as const)
 
-/** The theme colour a source has; `null`: none, or nothing known. */
-function themeColorOf(color: string | null | undefined): ThemeColor | null {
+/** The theme's colours a source can have. */
+const SOURCE_COLORS = THEME_COLORS.filter((color) => !OTHER_GREYS.has(color))
+
+/** The colour a source has; `null`: none, or nothing known. */
+function sourceColorOf(color: string | null | undefined): ThemeColor | null {
   const known = normalizeFolderThemeColor(color)
-  return known === FOLDER_THEME_COLOR_INHERIT ? null : known
+  if (known === FOLDER_THEME_COLOR_INHERIT) return null
+  return OTHER_GREYS.has(known) ? GREY : known
 }
 
-/** What makes a mark's `currentColor` a theme colour as its swatch has it, the
- *  greys in the dark as light as the theme is there. */
+/** What makes a mark's `currentColor` a theme colour as its swatch has it. The
+ *  grey is near-black, which a dark surface swallows: there it is as light as
+ *  the theme has it. */
 function tint(color: ThemeColor): { className: string; style: CSSProperties } {
   const swatch = THEME_COLOR_PREVIEW[color]
   return {
     className: "text-(--source-tint) dark:text-(--source-tint-dark)",
     style: {
       "--source-tint": swatch,
-      "--source-tint-dark": GREYS.has(color)
-        ? THEME_COLOR_TITLE[color].dark
-        : swatch,
+      "--source-tint-dark":
+        color === GREY ? THEME_COLOR_TITLE[color].dark : swatch,
     } as CSSProperties,
   }
 }
@@ -54,7 +58,7 @@ export function TintedSourceIcon({
   color: string | null | undefined
   className?: string
 }) {
-  const known = themeColorOf(color)
+  const known = sourceColorOf(color)
   const tinted = known && tint(known)
   return (
     <SourceIcon
@@ -71,7 +75,7 @@ export function SourceColorDot({
 }: {
   color: string | null | undefined
 }) {
-  const known = themeColorOf(color)
+  const known = sourceColorOf(color)
   if (!known) return null
   const { className, style } = tint(known)
   return (
@@ -98,7 +102,7 @@ export function SourceColorPicker({
 }) {
   const t = useTranslations("Sources.color")
   const tColor = useTranslations("AppearanceSettings.themeColor.options")
-  const chosen = themeColorOf(value)
+  const chosen = sourceColorOf(value)
   const option = (color: ThemeColor | null) => {
     const name = color ? tColor(color) : t("none")
     const active = color === chosen
@@ -135,10 +139,9 @@ export function SourceColorPicker({
     <div
       role="radiogroup"
       aria-labelledby={labelledBy}
-      // One line, or two of a length where that is too long.
-      className="grid w-fit grid-cols-7 items-center gap-1.5 sm:flex"
+      className="flex flex-wrap items-center gap-1.5"
     >
-      {[null, ...THEME_COLORS].map(option)}
+      {[null, ...SOURCE_COLORS].map(option)}
     </div>
   )
 }
