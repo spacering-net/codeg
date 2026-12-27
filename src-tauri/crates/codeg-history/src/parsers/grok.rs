@@ -27,6 +27,8 @@ use crate::parsers::{
     ParseError,
 };
 
+mod agent_host;
+
 /// Cap for a single tool result / tool input preview stored on a turn. Grok's
 /// `tool_call_update.content` is **cumulative** (each update carries the whole
 /// output so far), and long-running commands can emit tens of KB — bound it so
@@ -230,6 +232,10 @@ fn grok_context_window_from_config_toml(raw: &str, model: &str) -> Option<u64> {
 /// Turn model: one user turn per `user_message_chunk`, then a single assistant
 /// turn accumulating every reasoning/text/tool block until `turn_completed`
 /// (or the next user prompt), preserving interleave order.
+///
+/// All of the above is Grok 1.x. Grok 2.x keeps its sessions elsewhere in the
+/// home and in another format: see [`agent_host`], which every lookup here asks
+/// too.
 pub struct GrokParser {
     base_dir: PathBuf,
 }
@@ -274,7 +280,7 @@ impl GrokParser {
         // Code / CodeBuddy subagent transcripts never surface as sessions.
         // `get_conversation` deliberately keeps resolving the child by id.
         let meta = read_summary_json(session_dir);
-        if meta.session_kind.as_deref() == Some("subagent") {
+        if is_subagent_session(&meta) {
             return None;
         }
         let parsed = parse_updates(&session_dir.join("updates.jsonl"));
@@ -427,6 +433,24 @@ impl GrokParser {
         None
     }
 
+    /// The conversation from whichever store has it. One that 1.x began and 2.x
+    /// went on with is in both, and is put together from the two.
+    fn detail_of(
+        &self,
+        conversation_id: &str,
+    ) -> Result<(ConversationDetail, GrokPrompts), ParseError> {
+        let home = self.grok_home();
+        let legacy = self
+            .find_session_dir(conversation_id)
+            .map(|dir| self.build_detail(&dir, conversation_id));
+        match agent_host::HostSession::open(&home, conversation_id) {
+            Some(session) => Ok(session.detail(&home, conversation_id, legacy)),
+            None => {
+                legacy.ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))
+            }
+        }
+    }
+
     /// Enrich each `spawn_subagent` ("Agent") call with its child's execution:
     ///
     /// * `agent_stats` — nested tool calls parsed from the CHILD session's own
@@ -570,9 +594,7 @@ impl Default for GrokParser {
 impl AgentParser for GrokParser {
     fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError> {
         let mut conversations = Vec::new();
-        if !self.base_dir.is_dir() {
-            return Ok(conversations);
-        }
+        let mut hosted = agent_host::list(&self.grok_home());
         for group in read_subdirs(&self.base_dir) {
             for session_dir in read_subdirs(&group) {
                 let Some(session_id) = session_dir
@@ -581,23 +603,26 @@ impl AgentParser for GrokParser {
                 else {
                     continue;
                 };
-                if let Some(summary) = self.build_summary(&session_dir, &session_id) {
-                    conversations.push(summary);
-                }
+                let summary = match hosted.remove(&session_id) {
+                    // Begun by 1.x, gone on with by 2.x: counted over both.
+                    Some(_) if !is_subagent_session(&read_summary_json(&session_dir)) => {
+                        self.detail_of(&session_id).ok().map(|(d, _)| d.summary)
+                    }
+                    _ => self.build_summary(&session_dir, &session_id),
+                };
+                conversations.extend(summary);
             }
         }
+        conversations.extend(hosted.into_values());
         conversations.sort_by_key(|c| std::cmp::Reverse(c.started_at));
         Ok(conversations)
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
-        let session_dir = self
-            .find_session_dir(conversation_id)
-            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
-        Ok(self.build_detail(&session_dir, conversation_id).0)
+        self.detail_of(conversation_id).map(|(detail, _)| detail)
     }
 
-    /// The turns `get_conversation` builds, as messages (Grok's store is an
+    /// The turns `get_conversation` builds, as messages (Grok 1.x's store is an
     /// update stream with no message records of its own), with an empty
     /// opener where Grok started a turn itself ([`grok_messages`]), named and
     /// closed by [`GrokHistory`].
@@ -606,10 +631,7 @@ impl AgentParser for GrokParser {
         conversation_id: &str,
         segment: &str,
     ) -> Result<Vec<AgentEvent>, ParseError> {
-        let session_dir = self
-            .find_session_dir(conversation_id)
-            .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
-        let (detail, prompts) = self.build_detail(&session_dir, conversation_id);
+        let (detail, prompts) = self.detail_of(conversation_id)?;
         let messages = grok_messages(detail.turns, &prompts.agent_turns);
         let history = GrokHistory {
             native: NativeIds {
@@ -653,6 +675,8 @@ struct GrokPromptEnd {
     prompt_id: Option<String>,
     /// Its `stop_reason`, `max_tokens` when the output token limit ended it.
     stop_reason: Option<String>,
+    /// What it failed with, when Grok kept that (2.x).
+    error: Option<String>,
 }
 
 /// A turn Grok started on its own: after a prompt had ended, a hidden
@@ -718,7 +742,12 @@ impl ConvertHooks for GrokHistory<'_> {
         cx: &TurnCtx<'_>,
         _messages: &[UnifiedMessage],
     ) -> Option<(StopReason, Option<Failure>)> {
-        grok_turn_end(self.end_of(cx)?.stop_reason.as_deref()?)
+        let end = self.end_of(cx)?;
+        let (stop_reason, mut failure) = grok_turn_end(end.stop_reason.as_deref()?)?;
+        if let (Some(failure), Some(error)) = (&mut failure, &end.error) {
+            failure.message = error.clone();
+        }
+        Some((stop_reason, failure))
     }
 
     fn agent_turn(&self, message: &UnifiedMessage) -> bool {
@@ -824,6 +853,10 @@ struct SummaryMeta {
     /// `"primary"` for a normal session, `"subagent"` for a `spawn_subagent`
     /// child (grok 0.2.9x+ writes this discriminator; absent on older files).
     session_kind: Option<String>,
+}
+
+fn is_subagent_session(meta: &SummaryMeta) -> bool {
+    meta.session_kind.as_deref() == Some("subagent")
 }
 
 fn read_summary_json(session_dir: &Path) -> SummaryMeta {
@@ -1208,6 +1241,7 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
                     } else {
                         field("stop_reason")
                     },
+                    error: None,
                 };
                 // Content after the prompt in progress had ended, closed by
                 // another prompt's `turn_completed`: a turn Grok ran on its
@@ -2233,14 +2267,18 @@ fn read_subagent_meta(session_dir: &Path, subagent_id: &str) -> Option<GrokSubag
 }
 
 /// Nested tool calls from a CHILD session's `updates.jsonl` — the same
-/// wire format as the parent, so the child runs through [`parse_updates`]
-/// and its ToolUse/ToolResult pairs (kept adjacent by that parser) fold into
-/// the `AgentToolCall` list the Agent card renders. Previews are capped like
-/// `claude.rs`/`codebuddy.rs` nested calls. Missing/empty file → empty vec.
+/// wire format as the parent, so the child runs through [`parse_updates`].
+/// Missing/empty file → empty vec.
 fn subagent_tool_calls(child_updates: &Path) -> Vec<AgentToolCall> {
-    let parsed = parse_updates(child_updates);
+    nested_tool_calls(&parse_updates(child_updates).turns)
+}
+
+/// A child session's ToolUse/ToolResult pairs (kept adjacent by both parsers),
+/// folded into the `AgentToolCall` list the Agent card renders. Previews are
+/// capped like `claude.rs`/`codebuddy.rs` nested calls.
+fn nested_tool_calls(turns: &[MessageTurn]) -> Vec<AgentToolCall> {
     let mut out = Vec::new();
-    for turn in &parsed.turns {
+    for turn in turns {
         let mut pending: Option<(String, String, Option<String>)> = None;
         for block in &turn.blocks {
             match block {
