@@ -11,20 +11,24 @@ use codeg_protocol::agent::{
 };
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
-    IntoActiveModel, QueryFilter, QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
+    IntoActiveModel, NotSet, QueryFilter, QueryOrder, Set,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use super::files::PlannedFile;
 use super::MoveOpts;
+use crate::acp::account_moves::MODEL_OPTION;
 use crate::db::begin_write;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
 use crate::db::entities::{chat_channel_sender_context, conversation, personal_agent_segment};
 use crate::db::error::DbError;
 use crate::db::service::conversation_service::holds_session_on;
-use crate::db::service::conversation_source_service;
+use crate::db::service::conversation_source_service::{self, NextSource};
+use crate::db::service::{sent_prompt_service, token_usage_service};
+use crate::models::agent::AgentType;
+use crate::models::ConversationSelection;
 
 pub(super) type MoveRow = conversation_instance_move::Model;
 
@@ -44,6 +48,18 @@ pub(super) fn from_wire<T: DeserializeOwned>(text: &str) -> Option<T> {
 /// How a conversation row stores an instance: `None` for the default one.
 pub(super) fn instance_column(instance: &AgentInstanceId) -> Option<String> {
     (!instance.is_default()).then(|| instance.to_string())
+}
+
+/// The agent an instance column names.
+fn kind_of(instance: &str) -> Option<AgentType> {
+    instance.parse::<AgentInstanceId>().ok().map(|id| id.kind())
+}
+
+/// Whether the row takes its conversation to another agent.
+pub(super) fn changes_agent(row: &MoveRow) -> bool {
+    kind_of(&row.from_instance)
+        .zip(kind_of(&row.to_instance))
+        .is_some_and(|(from, to)| from != to)
 }
 
 /// The row's method.
@@ -95,6 +111,14 @@ pub(super) fn planned_of(row: &MoveRow) -> Vec<PlannedFile> {
     serde_json::from_str(&row.planned_files).unwrap_or_default()
 }
 
+/// The message another agent is told first: its text, and the id it is sent
+/// under (`sent_prompt`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FirstMessage {
+    pub text: String,
+    pub id: String,
+}
+
 /// What a new pending row holds.
 pub(super) struct NewMove<'a> {
     pub conversation_id: i32,
@@ -107,14 +131,67 @@ pub(super) struct NewMove<'a> {
     pub method: MoveMethod,
     pub opts: &'a MoveOpts,
     pub anchor_item: Option<String>,
+    /// The conversation's `selector_state`.
+    pub from_selection: Option<String>,
+    /// Where an earlier session it goes back to ended.
+    pub to_start: Option<String>,
+    /// What the message that settles it says, when it is sent right away. Its id
+    /// comes with the sending ([`set_first_message`]).
+    pub first: Option<&'a str>,
+    /// What another agent is opened with.
+    pub with: Option<&'a NextSource>,
+}
+
+/// What a switch to another agent has to do with the pick for the conversation's
+/// next message: while the move is pending that is what the agent was opened
+/// with, so whoever commits the move finds the agent's settings there.
+#[derive(Debug, Clone)]
+pub(super) enum Pick {
+    /// The move was found pending, or isn't to another agent. What is picked
+    /// stays when it is taken back: the next message goes there.
+    Found,
+    /// It was found pending, and the user goes on somewhere else: what is picked
+    /// for its target goes with it.
+    Dropped,
+    /// This move wrote `with` over `before`, which is picked again when it is
+    /// taken back.
+    Written {
+        with: NextSource,
+        before: Option<Box<NextSource>>,
+    },
+}
+
+/// The pick for the conversation's next message.
+async fn picked(
+    conn: &impl ConnectionTrait,
+    conversation_id: i32,
+) -> Result<Option<NextSource>, DbError> {
+    let row = conversation_source_service::get(conn, conversation_id).await?;
+    Ok(row.as_ref().and_then(conversation_source_service::next_of))
+}
+
+/// The same, when it is for `instance`, and then it is used. A pick of anything
+/// else stays.
+async fn take_pick(
+    conn: &impl ConnectionTrait,
+    conversation_id: i32,
+    instance: &str,
+) -> Result<Option<NextSource>, DbError> {
+    let next = picked(conn, conversation_id)
+        .await?
+        .filter(|next| next.instance.to_string() == instance);
+    if next.is_some() {
+        conversation_source_service::set_next(conn, conversation_id, None).await?;
+    }
+    Ok(next)
 }
 
 /// Step 1: the `pending` row, with every column, at the conversation's next
-/// `seq`.
+/// `seq`; and what became of the pick.
 pub(super) async fn insert_pending(
     conn: &DatabaseConnection,
     new: NewMove<'_>,
-) -> Result<MoveRow, DbError> {
+) -> Result<(MoveRow, Pick), DbError> {
     let txn = begin_write(conn).await?;
     let last = conversation_instance_move::Entity::find()
         .filter(conversation_instance_move::Column::ConversationId.eq(new.conversation_id))
@@ -147,6 +224,11 @@ pub(super) async fn insert_pending(
         from_model: Set(new.opts.from_model.clone()),
         to_model: Set(new.opts.other_model.clone()),
         carried: Set(Some(wire(&carried_by(new.method)))),
+        from_selection: Set(new.from_selection),
+        from_end: Set(None),
+        to_start: Set(new.to_start),
+        first_message: Set(new.first.map(str::to_owned)),
+        first_message_id: Set(None),
         created_at: Set(Utc::now()),
         committed_at: Set(None),
         rolled_back_at: Set(None),
@@ -154,11 +236,22 @@ pub(super) async fn insert_pending(
     }
     .insert(&txn)
     .await?;
+    let pick = match new.with {
+        Some(with) => {
+            let before = picked(&txn, new.conversation_id).await?;
+            conversation_source_service::set_next(&txn, new.conversation_id, Some(with)).await?;
+            Pick::Written {
+                with: with.clone(),
+                before: before.map(Box::new),
+            }
+        }
+        None => Pick::Found,
+    };
     txn.commit().await?;
-    Ok(row)
+    Ok((row, pick))
 }
 
-async fn find(conn: &impl ConnectionTrait, id: i32) -> Result<MoveRow, DbError> {
+pub(super) async fn find(conn: &impl ConnectionTrait, id: i32) -> Result<MoveRow, DbError> {
     conversation_instance_move::Entity::find_by_id(id)
         .one(conn)
         .await?
@@ -183,6 +276,42 @@ pub(super) async fn session_held_on(
     Ok(held.is_some())
 }
 
+/// Whether another conversation has the native session `external_id` of an
+/// agent of `kind`, a deleted one included: on its row, or as one of the
+/// segments its moves name (a fork goes on from the same session).
+pub(super) async fn session_shared(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    external_id: &str,
+    kind: AgentType,
+) -> Result<bool, DbError> {
+    let on_a_row = conversation::Entity::find()
+        .filter(conversation::Column::Id.ne(conversation_id))
+        .filter(conversation::Column::ExternalId.eq(external_id))
+        .filter(conversation::Column::AgentType.eq(kind.as_wire().into_owned()))
+        .one(conn)
+        .await?;
+    if on_a_row.is_some() {
+        return Ok(true);
+    }
+    let named = conversation_instance_move::Entity::find()
+        .filter(conversation_instance_move::Column::ConversationId.ne(conversation_id))
+        .filter(conversation_instance_move::Column::Status.ne(MoveStatus::RolledBack))
+        .filter(
+            Condition::any()
+                .add(conversation_instance_move::Column::FromExternalId.eq(external_id))
+                .add(conversation_instance_move::Column::ToExternalId.eq(external_id)),
+        )
+        .all(conn)
+        .await?;
+    let is = |session: &Option<String>, instance: &str| {
+        session.as_deref() == Some(external_id) && kind_of(instance) == Some(kind)
+    };
+    Ok(named.iter().any(|row| {
+        is(&row.from_external_id, &row.from_instance) || is(&row.to_external_id, &row.to_instance)
+    }))
+}
+
 /// Keep what the move plans or has published, before each step that
 /// changes the disk.
 pub(super) async fn set_planned_files(
@@ -198,7 +327,8 @@ pub(super) async fn set_planned_files(
 }
 
 /// A row's method once a plan turned into another (a transplant whose
-/// destination differs starts fresh).
+/// destination differs starts fresh, an earlier session that doesn't open is
+/// replaced by a new one).
 pub(super) async fn set_method(
     conn: &DatabaseConnection,
     id: i32,
@@ -206,6 +336,37 @@ pub(super) async fn set_method(
 ) -> Result<(), DbError> {
     let mut row = find(conn, id).await?.into_active_model();
     row.method = Set(wire(&method));
+    row.carried = Set(Some(wire(&carried_by(method))));
+    if method != MoveMethod::ResumeWithHandoff {
+        row.to_start = Set(None);
+    }
+    row.update(conn).await?;
+    Ok(())
+}
+
+/// Where the session the conversation leaves ended.
+pub(super) async fn set_from_end(
+    conn: &DatabaseConnection,
+    id: i32,
+    end: &str,
+) -> Result<(), DbError> {
+    let mut row = find(conn, id).await?.into_active_model();
+    row.from_end = Set(Some(end.to_owned()));
+    row.update(conn).await?;
+    Ok(())
+}
+
+/// The message that settles the move, once it goes out: written together with its
+/// `sent_prompt`, so that a row names only a message that went. `None`: the next
+/// one settles it.
+pub(super) async fn set_first_message(
+    conn: &impl ConnectionTrait,
+    id: i32,
+    first: Option<&FirstMessage>,
+) -> Result<(), DbError> {
+    let mut row = find(conn, id).await?.into_active_model();
+    row.first_message = Set(first.map(|first| first.text.clone()));
+    row.first_message_id = Set(first.map(|first| first.id.clone()));
     row.update(conn).await?;
     Ok(())
 }
@@ -222,20 +383,75 @@ pub(super) async fn set_to_external_id(
     Ok(())
 }
 
-/// The row is rolled back (its files already undone).
+/// The row is rolled back, and `pick` with it. A first message nobody knows the
+/// fate of may be sent again under its id.
 pub(super) async fn mark_rolled_back(
     conn: &DatabaseConnection,
     id: i32,
     failure_code: Option<&str>,
+    pick: &Pick,
 ) -> Result<(), DbError> {
-    let mut row = find(conn, id).await?.into_active_model();
+    let txn = begin_write(conn).await?;
+    let row = find(&txn, id).await?;
+    let conversation_id = row.conversation_id;
+    if let Some(message) = row.first_message_id.as_deref() {
+        sent_prompt_service::forget(&txn, message).await?;
+    }
+    match pick {
+        Pick::Dropped if changes_agent(&row) => {
+            take_pick(&txn, conversation_id, &row.to_instance).await?;
+        }
+        Pick::Found | Pick::Dropped => {}
+        // Unless the user picked something else since.
+        Pick::Written { with, before } => {
+            if conversation_source_service::clear_next(&txn, conversation_id, with).await? {
+                let before = before.as_deref();
+                conversation_source_service::set_next(&txn, conversation_id, before).await?;
+            }
+        }
+    }
+    let mut row = row.into_active_model();
     row.status = Set(MoveStatus::RolledBack);
     row.rolled_back_at = Set(Some(Utc::now()));
+    row.first_message = Set(None);
+    row.first_message_id = Set(None);
     if let Some(code) = failure_code {
         row.failure_code = Set(Some(code.to_owned()));
     }
-    row.update(conn).await?;
+    row.update(&txn).await?;
+    txn.commit().await?;
     Ok(())
+}
+
+/// What another agent was opened with, as its conversation keeps it; `None` when
+/// nothing was said.
+fn selection_of(with: &NextSource) -> Option<ConversationSelection> {
+    let mut config_values = with.start.options.clone();
+    if let Some(model) = &with.model {
+        config_values.insert(MODEL_OPTION.to_owned(), model.clone());
+    }
+    let selection = ConversationSelection {
+        mode_id: with.start.mode.clone(),
+        composer_mode_id: None,
+        config_values,
+    };
+    (selection != ConversationSelection::default()).then_some(selection)
+}
+
+/// What [`commit`] writes.
+pub(super) struct Commit<'a> {
+    pub to: &'a AgentInstanceId,
+    /// The session it goes on in. `None`: the one it is in, or, with another
+    /// agent, none yet.
+    pub external_id: Option<&'a str>,
+    pub method: MoveMethod,
+    pub pick: &'a Pick,
+    /// The agent is known to have the row's first message. Not when it is only
+    /// the user who goes on there.
+    pub arrived: bool,
+    /// It happens now, so the conversation was active now. Not one that is made
+    /// up for at the start of Codeg.
+    pub active_now: bool,
 }
 
 /// Step 5, one transaction: the conversation's instance and external id, why
@@ -243,33 +459,66 @@ pub(super) async fn mark_rolled_back(
 /// instance (its personal-agent segment, the chat senders currently on it).
 /// Work tasks and automation runs name the conversation, not an instance. A
 /// pick for the next message that it is on now is used.
+///
+/// To another agent the conversation's agent changes with them. Its settings are
+/// the ones that agent was opened with ([`Pick`]), and what it spent until now
+/// stays the agent's it leaves.
 pub(super) async fn commit(
     conn: &DatabaseConnection,
     row_id: i32,
-    to: &AgentInstanceId,
-    external_id: Option<&str>,
-    method: MoveMethod,
+    new: Commit<'_>,
 ) -> Result<(), DbError> {
+    let Commit {
+        to,
+        external_id,
+        method,
+        ..
+    } = new;
     let txn = begin_write(conn).await?;
     let row = find(&txn, row_id).await?;
     if row.status != MoveStatus::Pending {
         return Err(DbError::Conflict(format!("move {row_id} is no longer pending")));
     }
     let conversation_id = row.conversation_id;
-    let picked = picked_by(&row);
+    let reason = picked_by(&row);
+    let other_agent = changes_agent(&row);
+    let agent_type = to.kind().as_wire().into_owned();
     let column = instance_column(to);
     let now = Utc::now();
+    if let Some(message) = row.first_message_id.as_deref().filter(|_| new.arrived) {
+        sent_prompt_service::note_confirmed(&txn, message).await?;
+    }
+    let with = match new.pick {
+        Pick::Written { with, .. } => {
+            // One made since stays.
+            conversation_source_service::clear_next(&txn, conversation_id, with).await?;
+            Some(with.clone())
+        }
+        Pick::Found | Pick::Dropped => take_pick(&txn, conversation_id, &to.to_string()).await?,
+    };
 
-    let mut conv = conversation::Entity::find_by_id(conversation_id)
+    let left = conversation::Entity::find_by_id(conversation_id)
         .one(&txn)
         .await?
-        .ok_or_else(|| DbError::NotFound(format!("conversation {conversation_id}")))?
-        .into_active_model();
+        .ok_or_else(|| DbError::NotFound(format!("conversation {conversation_id}")))?;
+    if other_agent {
+        token_usage_service::stamp_agent(&txn, conversation_id, &left.agent_type).await?;
+    }
+    let mut conv = left.into_active_model();
     conv.agent_instance = Set(column.clone());
     if let Some(external_id) = external_id {
         conv.external_id = Set(Some(external_id.to_owned()));
     }
-    conv.updated_at = Set(now);
+    if other_agent {
+        let selection = with.as_ref().and_then(selection_of);
+        conv.agent_type = Set(agent_type.clone());
+        conv.external_id = Set(external_id.map(str::to_owned));
+        conv.selector_state = Set(selection.map(|selection| selection.to_json()));
+        conv.model = Set(None);
+    }
+    if new.active_now {
+        conv.updated_at = Set(now);
+    }
     conv.update(&txn).await?;
 
     let mut active = row.into_active_model();
@@ -280,17 +529,12 @@ pub(super) async fn commit(
     if let Some(external_id) = external_id {
         active.to_external_id = Set(Some(external_id.to_owned()));
     }
+    active.first_message = Set(None);
+    active.first_message_id = Set(None);
     active.update(&txn).await?;
 
-    if picked.is_some() {
-        conversation_source_service::set_reason(&txn, conversation_id, picked.as_ref()).await?;
-    }
-    let next = conversation_source_service::get(&txn, conversation_id)
-        .await?
-        .as_ref()
-        .and_then(conversation_source_service::next_of);
-    if next.is_some_and(|next| next.instance == *to) {
-        conversation_source_service::set_next(&txn, conversation_id, None).await?;
+    if reason.is_some() {
+        conversation_source_service::set_reason(&txn, conversation_id, reason.as_ref()).await?;
     }
     // What its last turn ran on says nothing of where it is now.
     conversation_source_service::set_last_route(&txn, conversation_id, None).await?;
@@ -310,14 +554,19 @@ pub(super) async fn commit(
     }
     segments.exec(&txn).await?;
 
-    chat_channel_sender_context::Entity::update_many()
+    let mut senders = chat_channel_sender_context::Entity::update_many()
         .col_expr(
             chat_channel_sender_context::Column::CurrentAgentInstance,
             Expr::value(column),
         )
-        .filter(chat_channel_sender_context::Column::CurrentConversationId.eq(conversation_id))
-        .exec(&txn)
-        .await?;
+        .filter(chat_channel_sender_context::Column::CurrentConversationId.eq(conversation_id));
+    if other_agent {
+        senders = senders.col_expr(
+            chat_channel_sender_context::Column::CurrentAgentType,
+            Expr::value(Some(agent_type)),
+        );
+    }
+    senders.exec(&txn).await?;
 
     txn.commit().await?;
     Ok(())
@@ -357,6 +606,61 @@ pub(super) async fn last_committed(
         .order_by_desc(conversation_instance_move::Column::Seq)
         .one(conn)
         .await?)
+}
+
+/// The conversation's committed moves, oldest first.
+async fn committed(
+    conn: &impl ConnectionTrait,
+    conversation_id: i32,
+) -> Result<Vec<MoveRow>, DbError> {
+    Ok(conversation_instance_move::Entity::find()
+        .filter(conversation_instance_move::Column::ConversationId.eq(conversation_id))
+        .filter(conversation_instance_move::Column::Status.eq(MoveStatus::Committed))
+        .order_by_asc(conversation_instance_move::Column::Seq)
+        .all(conn)
+        .await?)
+}
+
+/// The move by which the conversation last left a session with an agent of
+/// `kind`: that session, where it is and where it ended are its `from_*`.
+pub(super) async fn last_with(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    kind: AgentType,
+) -> Result<Option<MoveRow>, DbError> {
+    let rows = committed(conn, conversation_id).await?;
+    Ok(rows.into_iter().rev().find(|row| {
+        fresh_method_of(row).is_some() && kind_of(&row.from_instance) == Some(kind)
+    }))
+}
+
+/// The other agents than `than` that had the conversation, which is with `now`:
+/// each once, in their order. `since`: only from the move with that `seq` on.
+pub(super) async fn other_agents(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    now: AgentType,
+    than: AgentType,
+    since: Option<i32>,
+) -> Result<Vec<AgentType>, DbError> {
+    let rows = committed(conn, conversation_id).await?;
+    let began = rows.first().filter(|_| since.is_none());
+    let mut had: Vec<AgentType> = Vec::new();
+    let kinds = began
+        .and_then(|row| kind_of(&row.from_instance))
+        .into_iter()
+        .chain(
+            rows.iter()
+                .filter(|row| since.is_none_or(|seq| row.seq >= seq))
+                .filter_map(|row| kind_of(&row.to_instance)),
+        )
+        .chain([now]);
+    for kind in kinds {
+        if kind != than && !had.contains(&kind) {
+            had.push(kind);
+        }
+    }
+    Ok(had)
 }
 
 /// The model the conversation was on when it last left `instance`, as that
@@ -429,6 +733,88 @@ pub(super) async fn referenced_paths(
         .collect())
 }
 
+/// The session a fork made, and who goes on in it.
+pub struct ForkedSession<'a> {
+    /// The forked conversation or its copy; the other one keeps the session
+    /// that was forked.
+    pub conversation_id: i32,
+    pub session_id: &'a str,
+    /// What an item of the session that was forked, given by its id, is called
+    /// in the new one. `None`: it isn't there.
+    pub item: &'a (dyn Fn(&str) -> Option<String> + Send + Sync),
+}
+
+/// Give `copy`, made of the conversation `original` by a fork, its earlier
+/// segments: both show what came before. The one that goes on in the new
+/// session has it on its last move too, or that would name the other's session
+/// once it moves on; where such a segment begins in its session is found again
+/// in the new one, and when it isn't there nothing is written and the fork can't
+/// be made ([`DbError::Conflict`]).
+///
+/// Inside the transaction that forks. A copy that has moves of its own keeps
+/// them; an `original` that never moved has nothing to give.
+pub async fn copy_moves_for_fork<C: ConnectionTrait>(
+    conn: &C,
+    original: i32,
+    copy: i32,
+    forked: &ForkedSession<'_>,
+) -> Result<(), DbError> {
+    let rows = committed(conn, original).await?;
+    let Some(last) = rows.last().map(|row| row.id) else {
+        return Ok(());
+    };
+    // The move that opened the segment they both are in.
+    let opened = rows.iter().rev().find(|row| fresh_method_of(row).is_some());
+    let begins = match opened.and_then(|row| Some((row.id, row.to_start.as_deref()?))) {
+        Some((id, start)) => {
+            let there = (forked.item)(start).ok_or_else(|| {
+                DbError::Conflict(format!(
+                    "the forked session doesn't have the item its part of conversation \
+                     {original} begins after ({start})"
+                ))
+            })?;
+            Some((id, there))
+        }
+        None => None,
+    };
+    let goes_on = |row: &MoveRow| {
+        let mut row = row.clone();
+        if row.id == last {
+            row.to_external_id = Some(forked.session_id.to_owned());
+        }
+        if let Some((_, there)) = begins.as_ref().filter(|(id, _)| *id == row.id) {
+            row.to_start = Some(there.clone());
+        }
+        row
+    };
+
+    if committed(conn, copy).await?.is_empty() {
+        for row in &rows {
+            let row = if forked.conversation_id == copy {
+                goes_on(row)
+            } else {
+                row.clone()
+            };
+            let mut active = row.into_active_model().reset_all();
+            active.id = NotSet;
+            active.conversation_id = Set(copy);
+            active.insert(conn).await?;
+        }
+    }
+    if forked.conversation_id == original {
+        for row in &rows {
+            let changed = goes_on(row);
+            if changed != *row {
+                let mut active = row.clone().into_active_model();
+                active.to_external_id = Set(changed.to_external_id);
+                active.to_start = Set(changed.to_start);
+                active.update(conn).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The conversation's row.
 pub(super) async fn conversation_row(
     conn: &DatabaseConnection,
@@ -464,7 +850,6 @@ mod tests {
 
     #[test]
     fn a_default_instance_is_stored_as_none() {
-        use crate::models::agent::AgentType;
         assert_eq!(
             instance_column(&AgentInstanceId::default_for(AgentType::Codex)),
             None

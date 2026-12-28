@@ -993,6 +993,13 @@ mod tauri_app {
                     web::event_bridge::EventEmitter::from_app(app.handle()),
                     app.state::<db::AppDatabase>().conn.clone(),
                 );
+                // A switch to another agent that a crash cut off, before the
+                // turns it cut off: the conversation's agent is told by it
+                // (mirrored in `bin/codeg_server.rs`).
+                tauri::async_runtime::block_on(crate::moves::recover_agent_switches(
+                    &app.state::<db::AppDatabase>().conn,
+                    alone_since,
+                ));
                 // What a crash left running, isn't (mirrored in
                 // `bin/codeg_server.rs`).
                 tauri::async_runtime::block_on(crate::commands::conversations::repair_left_running(

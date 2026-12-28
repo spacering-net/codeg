@@ -791,6 +791,25 @@ pub async fn expand_folder_ids(
     Ok(out)
 }
 
+/// The conversation leaves the agent `agent_type`: what it spent until now, on
+/// rows that name no agent, stays that agent's.
+pub async fn stamp_agent<C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    conversation_id: i32,
+    agent_type: &str,
+) -> Result<(), DbError> {
+    token_usage_turn::Entity::update_many()
+        .col_expr(
+            token_usage_turn::Column::AgentType,
+            sea_orm::sea_query::Expr::value(agent_type),
+        )
+        .filter(token_usage_turn::Column::ConversationId.eq(conversation_id))
+        .filter(token_usage_turn::Column::AgentType.is_null())
+        .exec(conn)
+        .await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1524,5 +1543,47 @@ mod tests {
                 .expect("count"),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn what_was_spent_stays_with_the_agent_that_is_left() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/tu-left").await;
+        let conv = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let other = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        for id in [conv, other] {
+            replace_conversation_facts(
+                &db.conn,
+                id,
+                at("2026-08-01T12:00:00Z"),
+                &[fact("t1", "2026-08-01T10:00:00Z", 100, 20)],
+            )
+            .await
+            .expect("write facts");
+        }
+        let agents = |id: i32| {
+            let conn = db.conn.clone();
+            async move {
+                let rows = token_usage_turn::Entity::find()
+                    .filter(token_usage_turn::Column::ConversationId.eq(id))
+                    .all(&conn)
+                    .await
+                    .expect("rows");
+                rows.into_iter()
+                    .map(|row| row.agent_type)
+                    .collect::<Vec<_>>()
+            }
+        };
+
+        stamp_agent(&db.conn, conv, "claude_code")
+            .await
+            .expect("stamp");
+        assert_eq!(agents(conv).await, [Some("claude_code".to_owned())]);
+        assert_eq!(agents(other).await, [None::<String>]);
+        // Leaving the next agent doesn't take it away from the first.
+        stamp_agent(&db.conn, conv, "codex")
+            .await
+            .expect("stamp");
+        assert_eq!(agents(conv).await, [Some("claude_code".to_owned())]);
     }
 }

@@ -36,12 +36,27 @@ pub(crate) fn takes_history(kind: AgentType) -> bool {
     kind == AgentType::Codex
 }
 
+/// Kinds a conversation goes back to in the session it had there: what the
+/// session holds is cut at the same item by the live reader and the history
+/// one, so a new segment of it begins where the last one ended.
+///
+/// Only these are asked after a crash whether they have a message
+/// ([`super::files::SentMessage`]): their records say when each was written.
+/// Other kinds' parsers fill in a time of some other record or of the session
+/// where a message has none, which proves nothing, so there the user is asked.
+pub(super) fn returns_to_sessions(kind: AgentType) -> bool {
+    matches!(
+        kind,
+        AgentType::ClaudeCode | AgentType::Codex | AgentType::Pi | AgentType::OpenCode
+    )
+}
+
 /// The plan for moving a conversation on `source` to `target`, the first of
 /// these that holds:
 ///
 /// | Plan | When |
 /// |---|---|
-/// | `Refuse` | another kind (this release), target not ready |
+/// | `Refuse` | target not ready |
 /// | `ResumeInGroup` | the session can go on ([`native`]) and both read one store |
 /// | `Transplant` | it can go on, and its files can be copied |
 /// | `FreshWithHistory` | it can't, the kind's driver takes a history, and it fits the model |
@@ -53,6 +68,17 @@ pub(crate) fn takes_history(kind: AgentType) -> bool {
 /// On the source it is on, the session is opened again; only a Codex one can't
 /// always go on, where that source leads somewhere else since.
 ///
+/// To another agent the session the conversation is in goes nowhere, and
+/// `facts` are about the one it had with that agent before; `files_missing`
+/// when there is none it can go back to:
+///
+/// | Plan | When |
+/// |---|---|
+/// | `Refuse` | target not ready, or no saved transcript |
+/// | `ResumeWithHandoff` | the earlier session can go on, and the kind goes back to them |
+/// | `FreshWithHistory` | the kind's driver takes a history, and it fits the model |
+/// | `FreshWithHandoff` | otherwise |
+///
 /// Eligibility ([`super::move_eligibility`]) is checked on its own.
 pub fn plan_move(
     source: &AgentInstanceId,
@@ -60,12 +86,19 @@ pub fn plan_move(
     facts: &MoveFacts,
 ) -> MovePlan {
     let refuse = |reason| MovePlan::Refuse { reason };
-    let kind = source.kind();
-    if kind != target.kind() {
-        return refuse(RefuseReason::DifferentKind);
-    }
+    let kind = target.kind();
     if !facts.target_ready {
         return refuse(RefuseReason::TargetNotReady);
+    }
+    if source.kind() != kind {
+        let why = HandoffReason::OtherAgent;
+        return if facts.nothing_saved {
+            refuse(RefuseReason::NoHistory)
+        } else if returns_to_sessions(kind) && native(kind, facts).is_ok() {
+            MovePlan::ResumeWithHandoff { why }
+        } else {
+            fresh(kind, facts, why)
+        };
     }
     if source == target && kind != AgentType::Codex {
         return MovePlan::ResumeInGroup;
@@ -73,11 +106,18 @@ pub fn plan_move(
     match native(kind, facts) {
         Ok(plan) => plan,
         Err(_) if facts.nothing_saved => refuse(RefuseReason::NoHistory),
-        Err(why) if takes_history(kind) && !facts.too_long => MovePlan::FreshWithHistory { why },
-        Err(_) if takes_history(kind) => MovePlan::FreshWithHandoff {
+        Err(why) => fresh(kind, facts, why),
+    }
+}
+
+/// A new session of `kind`, with as much as that takes.
+fn fresh(kind: AgentType, facts: &MoveFacts, why: HandoffReason) -> MovePlan {
+    match (takes_history(kind), facts.too_long) {
+        (true, false) => MovePlan::FreshWithHistory { why },
+        (true, true) => MovePlan::FreshWithHandoff {
             why: HandoffReason::TooLong,
         },
-        Err(why) => MovePlan::FreshWithHandoff { why },
+        (false, _) => MovePlan::FreshWithHandoff { why },
     }
 }
 
@@ -122,10 +162,9 @@ fn native(kind: AgentType, facts: &MoveFacts) -> Result<MovePlan, HandoffReason>
 /// with; `None`: there is none.
 pub(crate) fn below(kind: AgentType, method: MoveMethod) -> Option<MoveMethod> {
     match method {
-        MoveMethod::ResumeInGroup | MoveMethod::Transplant if takes_history(kind) => {
-            Some(MoveMethod::FreshWithHistory)
-        }
         MoveMethod::FreshWithHandoff => None,
+        MoveMethod::FreshWithHistory => Some(MoveMethod::FreshWithHandoff),
+        _ if takes_history(kind) => Some(MoveMethod::FreshWithHistory),
         _ => Some(MoveMethod::FreshWithHandoff),
     }
 }
@@ -248,23 +287,112 @@ mod tests {
     fn refusals_for_every_native_kind() {
         for kind in NATIVE {
             let (a, b) = ids(kind);
-            let facts = elsewhere();
             let not_ready = MoveFacts {
                 target_ready: false,
                 ..elsewhere()
             };
-            assert_eq!(
-                plan_move(&a, &b, &not_ready),
-                refuse(RefuseReason::TargetNotReady)
-            );
-            let other_kind = if kind == AgentType::Pi {
-                AgentInstanceId::default_for(AgentType::Codex)
+            for target in [b, AgentInstanceId::default_for(AgentType::Gemini)] {
+                assert_eq!(
+                    plan_move(&a, &target, &not_ready),
+                    refuse(RefuseReason::TargetNotReady)
+                );
+            }
+        }
+    }
+
+    /// The conversation never was with that agent before, or can't go back.
+    #[test]
+    fn another_agent_starts_with_as_much_as_it_takes() {
+        let other = HandoffReason::OtherAgent;
+        for (source, target, expected) in [
+            (AgentType::ClaudeCode, AgentType::Codex, full(other)),
+            (AgentType::Gemini, AgentType::Codex, full(other)),
+            (AgentType::Codex, AgentType::ClaudeCode, recent(other)),
+            (AgentType::ClaudeCode, AgentType::Pi, recent(other)),
+            (AgentType::Pi, AgentType::OpenCode, recent(other)),
+            (AgentType::OpenCode, AgentType::Gemini, recent(other)),
+            (AgentType::ZCode, AgentType::ClaudeCode, recent(other)),
+            (AgentType::ClaudeCode, AgentType::ZCode, recent(other)),
+        ] {
+            let source = AgentInstanceId::default_for(source);
+            let target = AgentInstanceId::default_for(target);
+            let gone = MoveFacts {
+                files_missing: true,
+                ..elsewhere()
+            };
+            assert_eq!(plan_move(&source, &target, &gone), expected, "{target}");
+            let too_long = MoveFacts {
+                too_long: true,
+                ..gone.clone()
+            };
+            let cut = if target.kind() == AgentType::Codex {
+                recent(HandoffReason::TooLong)
             } else {
-                AgentInstanceId::default_for(AgentType::Pi)
+                recent(other)
+            };
+            assert_eq!(plan_move(&source, &target, &too_long), cut, "{target}");
+            let nothing = MoveFacts {
+                nothing_saved: true,
+                ..gone
             };
             assert_eq!(
-                plan_move(&a, &other_kind, &facts),
-                refuse(RefuseReason::DifferentKind)
+                plan_move(&source, &target, &nothing),
+                refuse(RefuseReason::NoHistory)
+            );
+        }
+    }
+
+    #[test]
+    fn a_conversation_goes_back_to_the_session_it_had_with_an_agent() {
+        let back = MovePlan::ResumeWithHandoff {
+            why: HandoffReason::OtherAgent,
+        };
+        let from = |kind| {
+            AgentInstanceId::default_for(match kind {
+                AgentType::Codex => AgentType::ClaudeCode,
+                _ => AgentType::Codex,
+            })
+        };
+        for kind in [
+            AgentType::ClaudeCode,
+            AgentType::Codex,
+            AgentType::Pi,
+            AgentType::OpenCode,
+        ] {
+            let target = AgentInstanceId::default_for(kind);
+            let source = from(kind);
+            assert_eq!(plan_move(&source, &target, &same_folder()), back, "{kind}");
+            let new = if kind == AgentType::Codex {
+                full(HandoffReason::OtherAgent)
+            } else {
+                recent(HandoffReason::OtherAgent)
+            };
+            // Another conversation has it too.
+            let shared = MoveFacts {
+                held_on_target: true,
+                ..same_folder()
+            };
+            assert_eq!(plan_move(&source, &target, &shared), new, "{kind}");
+            // On another source of the agent, its files go along.
+            let copied = if transplant_supported(kind) { &back } else { &new };
+            assert_eq!(&plan_move(&source, &target, &elsewhere()), copied, "{kind}");
+        }
+        // What the Codex source can't read isn't gone back to.
+        let foreign = MoveFacts {
+            issuer: Issuer::Other,
+            ..same_folder()
+        };
+        let codex = AgentInstanceId::default_for(AgentType::Codex);
+        assert_eq!(
+            plan_move(&from(AgentType::Codex), &codex, &foreign),
+            full(HandoffReason::OtherAgent)
+        );
+        // The others start anew each time.
+        for kind in [AgentType::Gemini, AgentType::ZCode] {
+            let target = AgentInstanceId::default_for(kind);
+            assert_eq!(
+                plan_move(&from(kind), &target, &same_folder()),
+                recent(HandoffReason::OtherAgent)
             );
         }
     }
@@ -447,7 +575,11 @@ mod tests {
 
     #[test]
     fn a_refused_level_goes_down_one_at_a_time() {
-        for native in [MoveMethod::ResumeInGroup, MoveMethod::Transplant] {
+        for native in [
+            MoveMethod::ResumeInGroup,
+            MoveMethod::Transplant,
+            MoveMethod::ResumeWithHandoff,
+        ] {
             assert_eq!(
                 below(AgentType::Codex, native),
                 Some(MoveMethod::FreshWithHistory)

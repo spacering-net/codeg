@@ -502,6 +502,9 @@ async fn async_main(
         state.emitter.clone(),
         state.db.conn.clone(),
     );
+    // A switch to another agent that a crash cut off, before the turns it cut
+    // off (mirrors lib.rs setup).
+    codeg_lib::moves::recover_agent_switches(&state.db.conn, alone_since).await;
     // What a crash left running, isn't (mirrors lib.rs setup).
     codeg_lib::commands::conversations::repair_left_running(
         &state.emitter,

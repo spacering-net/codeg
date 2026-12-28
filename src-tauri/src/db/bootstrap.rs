@@ -40,7 +40,9 @@ pub async fn init_database(
     // tables they belong in, before anything reads them. What cannot be
     // kept is dropped, never taken from the backup.
     finish_restored_access(app_data_dir)?;
-    // Moves that didn't commit before the last exit roll back (DESIGN §5B).
+    // Moves between sources that didn't commit before the last exit roll back
+    // (DESIGN §5B); switches to another agent are settled further on, once it is
+    // known that no other runtime is at them.
     crate::moves::recover_pending_moves(&db.conn).await;
     Ok(db)
 }

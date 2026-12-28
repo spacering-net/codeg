@@ -1,6 +1,8 @@
 //! The move engine end to end: a fake runtime, tempdir stores, an in-memory
 //! database. Never the real home.
 
+mod other_agent;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1538,10 +1540,15 @@ async fn pending_row(
             method: MoveMethod::Transplant,
             opts: &by_hand(),
             anchor_item: None,
+            from_selection: None,
+            to_start: None,
+            first: None,
+            with: None,
         },
     )
     .await
     .unwrap()
+    .0
 }
 
 #[tokio::test]
@@ -1722,10 +1729,11 @@ async fn ineligible_and_refused_moves_change_nothing() {
     );
     h.runtime.set(|state| state.live.background_tasks.clear());
 
+    // Another agent is the user's to choose, not the rules'.
     let codex = work(AgentType::Codex);
     h.instance(&codex, CODEX_HOME, &h.dir("codex"));
     assert_eq!(
-        h.move_to(conv, &codex, by_hand()).await,
+        h.move_to(conv, &codex, by_the_rules(None)).await,
         Err(MoveError::Refused {
             reason: RefuseReason::DifferentKind
         })

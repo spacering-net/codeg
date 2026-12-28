@@ -211,13 +211,24 @@ pub trait MoveRuntime: Send + Sync {
         start: &SwitchStart,
     ) -> Result<Resumed, MoveError>;
 
-    /// Send the first message of a fresh session: `handoff` (the earlier
+    /// Send the first message of a new segment: `handoff` (the earlier
     /// conversation, [`super::build_handoff`]; empty for a session that was
-    /// given it already) ahead of `first_message`, as one user message that
-    /// holds `first_message` (what [`Self::confirm_in_store`] looks for). `turn`
+    /// given it already, and ahead of a slash command, which has to start the
+    /// message) ahead of `first_message`, as one user message that holds
+    /// `first_message` (what [`Self::confirm_in_store`] looks for). `turn`
     /// names the held turn whose next attempt it is, with the whole message;
-    /// else it is the one the send gate kept. The outcome is the delivery
-    /// evidence; the engine never sends twice.
+    /// else it is the one the send gate kept, or the one the move was asked for
+    /// with ([`MoveOpts::first_message`](super::MoveOpts::first_message)). The
+    /// outcome is the delivery evidence; the engine never sends twice.
+    ///
+    /// To another agent `Rejected` takes the move back, so it is only for a
+    /// message that certainly didn't arrive, as with no connection open: one that
+    /// was written and not answered is `Unknown`, whatever ended the connection,
+    /// or `Admitted`, which proves as little. The engine writes the message's
+    /// `sent_prompt` down as sent right before this and settles it by the outcome.
+    /// A runtime that sees the evidence before the outcome is out may confirm it
+    /// there and then (`sent_prompt_service::note_confirmed`): that only shortens
+    /// the time in which a crash leaves the user to say.
     async fn send_handoff(
         &self,
         conversation_id: i32,
@@ -254,7 +265,10 @@ pub trait MoveRuntime: Send + Sync {
     }
 
     /// Hand the parked prompts on: to B after a commit, back to A after a
-    /// rollback.
+    /// rollback, which is open there again after a move to another agent. A new
+    /// session may still wait for its first message, and has the conversation
+    /// open. Not called while nobody knows whether another agent has its first
+    /// message, nor after a rollback that failed.
     async fn restore_queue(&self, conversation_id: i32);
 
     /// The conversation's items, oldest first: the live transcript's, else the
@@ -306,6 +320,8 @@ pub struct FakeState {
     pub live: LiveState,
     pub release_error: Option<MoveError>,
     pub resume_error: Option<MoveError>,
+    /// What stops an earlier session only ([`ResumePlan::Returned`]).
+    pub return_error: Option<MoveError>,
     /// The id a new session gets.
     pub new_session_id: String,
     pub dispatch: DispatchOutcome,
@@ -325,6 +341,7 @@ impl Default for FakeState {
             live: LiveState::default(),
             release_error: None,
             resume_error: None,
+            return_error: None,
             new_session_id: "fresh-session".to_owned(),
             dispatch: DispatchOutcome::Accepted,
             confirm: Some(true),
@@ -428,6 +445,9 @@ impl MoveRuntime for FakeMoveRuntime {
         });
         let state = self.lock();
         if let Some(error) = state.resume_error.clone() {
+            return Err(error);
+        }
+        if let (ResumePlan::Returned { .. }, Some(error)) = (&plan, state.return_error.clone()) {
             return Err(error);
         }
         Ok(Resumed {

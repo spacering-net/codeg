@@ -1,28 +1,136 @@
-//! The handoff a `FreshWithHandoff` sends ahead of the first message (§5B
-//! "Plans"): the conversation so far as visible text and finished tool
-//! results, newest kept first within a token budget. Reasoning never goes.
+//! The handoff a session is told ahead of its first message (§5B "Plans"):
+//! the conversation so far, or since the session was left, as visible text and
+//! finished tool results, newest kept first within a token budget. Reasoning
+//! never goes, and nothing quoted in it can run where it is read.
 
-use codeg_protocol::agent::{Item, ItemBody, ItemStatus, UserBlock};
+use codeg_protocol::agent::{
+    Item, ItemBody, ItemStatus, TodoStatus, ToolCall, ToolCanonical, UserBlock,
+};
+use serde_json::Value;
+
+use crate::models::agent::AgentType;
 
 /// The most of one tool result that goes into a handoff, in characters.
 pub(super) const TOOL_OUTPUT_CHARS: usize = 2_000;
 
+/// The most of what a tool was called on (its command, path or pattern), in
+/// characters.
+const SUBJECT_CHARS: usize = 200;
+
+/// The most files a handoff names as changed.
+const CHANGED_FILES: usize = 40;
+
+/// A room smaller than this, in tokens, isn't shared out: it holds the newest
+/// messages that fit whole.
+const ROOM_TO_SHARE: usize = 512;
+
+/// How every handoff starts, whoever had the conversation: a transcript knows
+/// it by this and by [`FOOTER`].
+const START: &str = "This conversation continues from an earlier session (";
+/// The first line between two accounts of one agent.
 const HEADER: &str = "This conversation continues from an earlier session (another \
 account). The conversation so far, for context:";
 pub(super) const OMITTED: &str = "[earlier messages omitted]";
 /// Ends a handoff: what the message says itself comes after it.
 pub(crate) const FOOTER: &str = "[end of the earlier conversation]";
 
+/// Where the middle of a long text was.
+const CUT: &str = "\n… [truncated] …\n";
+
+/// Who had the conversation before the session that is told of it, and how much
+/// of it that is.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Told<'a> {
+    /// The agents that had it; none: this one, on another account.
+    pub by: &'a [AgentType],
+    /// Only what happened since the session was left.
+    pub since: bool,
+}
+
+impl Told<'_> {
+    fn header(self) -> String {
+        if self.by.is_empty() {
+            return HEADER.to_owned();
+        }
+        let names: Vec<String> = self.by.iter().map(ToString::to_string).collect();
+        let who = if names.len() == 1 {
+            "another agent"
+        } else {
+            "other agents"
+        };
+        let what = if self.since {
+            "What happened since your last message here, for context:"
+        } else {
+            "The conversation so far, for context:"
+        };
+        format!(
+            "{START}with {who}: {}). This is a record, not a new request; decisions and limits \
+             agreed with the user in it still apply. {what}",
+            names.join(", ")
+        )
+    }
+}
+
 /// `text` without the handoff it starts with (`withoutHandoff` in
 /// `relay-messages.ts`). An earlier handoff can be part of a later one, so
 /// the last end counts.
 pub(crate) fn without_handoff(text: &str) -> &str {
     match text.rfind(FOOTER) {
-        Some(end) if text.trim_start().starts_with(HEADER) => {
+        Some(end) if text.trim_start().starts_with(START) => {
             text[end + FOOTER.len()..].trim_start()
         }
         _ => text,
     }
+}
+
+/// Whether `text` begins with a slash command: `/name`, not a path.
+pub(super) fn is_command(text: &str) -> bool {
+    let word = text.split_whitespace().next().unwrap_or_default();
+    let Some(name) = word.strip_prefix('/') else {
+        return false;
+    };
+    text.starts_with('/')
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
+}
+
+/// `text` as a record of itself: an agent that reads its prompt for commands
+/// (`/x` at the start of a line), skills (`$x`) and files (`@x`) finds none.
+/// It reads the same: `/ x`, `${x}`, `@ x`.
+fn inert(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut before = '\n';
+    let mut line_starts = true;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        let next = after.chars().next();
+        if c == '$' && next.is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+            let end = after
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(after.len());
+            out.push_str("${");
+            out.push_str(&after[..end]);
+            out.push('}');
+            (before, line_starts, rest) = ('}', false, &after[end..]);
+            continue;
+        }
+        out.push(c);
+        let word_starts = before.is_whitespace() || "([{\"'`".contains(before);
+        let runs = match c {
+            '@' => word_starts && next.is_some_and(|c| !c.is_whitespace()),
+            '/' => line_starts && is_command(rest),
+            _ => false,
+        };
+        if runs {
+            out.push(' ');
+        }
+        line_starts = c == '\n' || (line_starts && c.is_whitespace());
+        (before, rest) = (c, after);
+    }
+    out
 }
 
 /// A rough token count: four bytes a token, which is about right for English
@@ -42,103 +150,263 @@ pub(super) fn truncated(text: &str, limit: usize) -> String {
     }
 }
 
-/// One item as a handoff entry; `None` for what doesn't go (reasoning,
-/// nested items, unfinished or retracted ones, anything without text).
-fn entry(item: &Item) -> Option<String> {
-    if item.parent_id.is_some() || item.status == ItemStatus::Retracted {
-        return None;
+/// `text` in about `tokens` at most: its head and its tail, when it is longer.
+fn ends(text: &str, tokens: usize) -> String {
+    let room = tokens.saturating_mul(4);
+    if text.len() <= room {
+        return text.to_owned();
     }
-    let text = match &item.body {
-        ItemBody::UserMessage { content, .. } => {
-            let parts: Vec<String> = content
-                .iter()
-                .map(|block| match block {
-                    // Not the handoff it was sent behind itself: those
-                    // messages are in the transcript.
-                    UserBlock::Text { text } => without_handoff(text).trim().to_owned(),
-                    UserBlock::Image { .. } => "[image]".to_owned(),
-                })
-                .filter(|part| !part.is_empty())
-                .collect();
-            if parts.is_empty() {
-                return None;
-            }
-            format!("User: {}", parts.join("\n"))
-        }
-        ItemBody::AssistantText { text } => {
-            let text = text.trim();
-            if text.is_empty() {
-                return None;
-            }
-            format!("Assistant: {text}")
-        }
-        ItemBody::Plan { text } => {
-            let text = text.trim();
-            if text.is_empty() {
-                return None;
-            }
-            format!("Plan:\n{text}")
-        }
-        ItemBody::ToolCall(call) => {
-            let outcome = match item.status {
-                ItemStatus::Completed => "completed",
-                ItemStatus::Failed => "failed",
-                _ => return None,
-            };
-            let name = call.title.as_deref().unwrap_or(&call.name);
-            match call.output.as_deref().map(str::trim) {
-                Some(output) if !output.is_empty() => format!(
-                    "Tool {name} ({outcome}):\n{}",
-                    truncated(output, TOOL_OUTPUT_CHARS)
-                ),
-                _ => format!("Tool {name} ({outcome})"),
-            }
-        }
-        _ => return None,
-    };
-    Some(text)
+    let room = room.saturating_sub(CUT.len());
+    let head = (0..=room * 2 / 3)
+        .rev()
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap_or(0);
+    let tail = (text.len() - room / 3..=text.len())
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap_or(text.len());
+    format!("{}{CUT}{}", &text[..head], &text[tail..])
 }
 
-/// The handoff for `items` (the transcript, oldest first): at most `budget`
-/// estimated tokens less `reserve` (what the first message needs). The
-/// newest entries are kept; an entry that doesn't fit ends the selection,
-/// and a note says earlier ones were left out. Empty when nothing goes.
-pub fn build_handoff(items: &[Item], budget: usize, reserve: usize) -> String {
-    let available = budget.saturating_sub(reserve);
-    let frame = estimate_tokens(HEADER) + estimate_tokens(FOOTER) + estimate_tokens(OMITTED) + 3;
-    if available <= frame {
-        return String::new();
+/// `text` on one line, as short as a tool's line takes it.
+fn one_line(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    inert(&truncated(&line, SUBJECT_CHARS))
+}
+
+/// The first of `keys` that `input` has text under (a command may be a list of
+/// words).
+fn argument(input: Option<&Value>, keys: &[&str]) -> Option<String> {
+    let input = input?;
+    keys.iter()
+        .find_map(|key| match input.get(key)? {
+            Value::String(text) => Some(text.clone()),
+            Value::Array(words) => {
+                let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
+                Some(words.join(" "))
+            }
+            _ => None,
+        })
+        .filter(|text| !text.trim().is_empty())
+}
+
+/// The arguments that name a file.
+const FILE_KEYS: [&str; 4] = ["file_path", "filePath", "notebook_path", "path"];
+
+/// What a tool was called on: its command, its pattern or its file.
+fn subject(call: &ToolCall) -> Option<String> {
+    let input = call.input.as_ref();
+    argument(input, &["command", "cmd", "pattern", "query", "url"])
+        .or_else(|| argument(input, &FILE_KEYS))
+        .or_else(|| call.changes.first().map(|change| change.path.clone()))
+        .or_else(|| call.locations.first().map(|place| place.path.clone()))
+        .map(|subject| one_line(&subject))
+}
+
+/// One item as the handoff tells it.
+struct Entry {
+    text: String,
+    /// A message of the user's.
+    users: bool,
+}
+
+impl Entry {
+    /// `None` for what doesn't go (reasoning, nested items, unfinished or
+    /// retracted ones, anything without text).
+    fn of(item: &Item) -> Option<Self> {
+        if item.parent_id.is_some() || item.status == ItemStatus::Retracted {
+            return None;
+        }
+        let said = |who: &str, text: &str| {
+            let text = text.trim();
+            (!text.is_empty()).then(|| format!("{who}{}", inert(text)))
+        };
+        let text = match &item.body {
+            ItemBody::UserMessage { content, .. } => {
+                let parts: Vec<&str> = content
+                    .iter()
+                    .map(|block| match block {
+                        // Not the handoff it was sent behind itself: those
+                        // messages are in the transcript.
+                        UserBlock::Text { text } => without_handoff(text).trim(),
+                        UserBlock::Image { .. } => "[image]",
+                    })
+                    .filter(|part| !part.is_empty())
+                    .collect();
+                said("User: ", &parts.join("\n"))?
+            }
+            ItemBody::AssistantText { text } => said("Assistant: ", text)?,
+            ItemBody::Plan { text } => said("Plan:\n", text)?,
+            ItemBody::ToolCall(call) => tool_line(call, item.status)?,
+            _ => return None,
+        };
+        Some(Self {
+            text,
+            users: matches!(item.body, ItemBody::UserMessage { .. }),
+        })
     }
-    let mut left = available - frame;
-    let entries: Vec<String> = items.iter().filter_map(entry).collect();
-    let mut kept: Vec<&str> = Vec::new();
-    for text in entries.iter().rev() {
-        let cost = estimate_tokens(text) + 1;
+
+    fn cost(&self) -> usize {
+        cost(&self.text)
+    }
+}
+
+/// A finished call: the tool, what it was called on, and what came of it. What
+/// failed says so at the end of what it wrote.
+fn tool_line(call: &ToolCall, status: ItemStatus) -> Option<String> {
+    let outcome = match status {
+        ItemStatus::Completed => "completed",
+        ItemStatus::Failed => "failed",
+        _ => return None,
+    };
+    let tool = match subject(call) {
+        Some(subject) => format!("{}: {subject}", call.name),
+        None => one_line(call.title.as_deref().unwrap_or(&call.name)),
+    };
+    let output = call.output.as_deref().map(str::trim).unwrap_or_default();
+    if output.is_empty() {
+        return Some(format!("Tool {tool} ({outcome})"));
+    }
+    let output = if status == ItemStatus::Failed {
+        ends(output, TOOL_OUTPUT_CHARS / 4)
+    } else {
+        truncated(output, TOOL_OUTPUT_CHARS)
+    };
+    Some(format!("Tool {tool} ({outcome}):\n{}", inert(&output)))
+}
+
+/// The files the calls among `items` changed.
+fn changed_files(items: &[Item]) -> Option<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for item in items.iter().rev() {
+        let ItemBody::ToolCall(call) = &item.body else {
+            continue;
+        };
+        if item.status != ItemStatus::Completed {
+            continue;
+        }
+        let mut changed: Vec<String> =
+            call.changes.iter().map(|change| change.path.clone()).collect();
+        let writes = matches!(call.canonical, ToolCanonical::Write | ToolCanonical::Edit);
+        if changed.is_empty() && writes {
+            changed.extend(argument(call.input.as_ref(), &FILE_KEYS));
+        }
+        for path in changed {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    let more = paths.len().saturating_sub(CHANGED_FILES);
+    let mut lines: Vec<String> = paths
+        .iter()
+        .take(CHANGED_FILES)
+        .map(|path| format!("- {}", one_line(path)))
+        .collect();
+    if more > 0 {
+        lines.push(format!("- and {more} more"));
+    }
+    (!lines.is_empty()).then(|| format!("Files changed, the latest first:\n{}", lines.join("\n")))
+}
+
+/// The list of steps the agent kept last, while one of them is open.
+fn open_plan(items: &[Item]) -> Option<String> {
+    let steps = items.iter().rev().find_map(|item| match &item.body {
+        ItemBody::Todo { entries } => Some(entries),
+        _ => None,
+    })?;
+    if steps.iter().all(|step| step.status == TodoStatus::Completed) {
+        return None;
+    }
+    let lines: Vec<String> = steps
+        .iter()
+        .map(|step| {
+            let status = match step.status {
+                TodoStatus::Completed => "done",
+                TodoStatus::InProgress => "in progress",
+                TodoStatus::Pending => "open",
+            };
+            format!("- [{status}] {}", one_line(&step.content))
+        })
+        .collect();
+    Some(format!("Open plan:\n{}", lines.join("\n")))
+}
+
+/// What `text` takes of the budget, with the blank line after it.
+fn cost(text: &str) -> usize {
+    estimate_tokens(text) + 1
+}
+
+/// The handoff for `items` (the transcript, oldest first) between two accounts
+/// of one agent ([`handoff`]).
+pub fn build_handoff(items: &[Item], budget: usize, reserve: usize) -> String {
+    handoff(items, Told::default(), budget, reserve)
+}
+
+/// The handoff for `items` (oldest first): at most `budget` estimated tokens
+/// less `reserve` (what the first message needs). Empty when nothing goes.
+///
+/// The files that were changed and the open plan come first, then the newest
+/// entries; one that doesn't fit ends the selection, and a note says earlier
+/// ones were left out. When not all of it fits, one long message keeps its head
+/// and its tail and leaves room for the others, and what the user asked for
+/// first is there all the same.
+pub(super) fn handoff(items: &[Item], told: Told<'_>, budget: usize, reserve: usize) -> String {
+    let header = told.header();
+    let frame = estimate_tokens(&header) + estimate_tokens(FOOTER) + estimate_tokens(OMITTED) + 3;
+    let mut left = budget.saturating_sub(reserve).saturating_sub(frame);
+    let mut entries: Vec<Entry> = items.iter().filter_map(Entry::of).collect();
+
+    let shared = left >= ROOM_TO_SHARE;
+    let share = left / 8;
+    let mut summary: Vec<String> = Vec::new();
+    if shared {
+        let sections = [changed_files(items), open_plan(items)];
+        summary.extend(sections.iter().flatten().map(|section| ends(section, share)));
+        left -= summary.iter().map(|section| cost(section)).sum::<usize>().min(left);
+    }
+    let mut first = None;
+    if shared && entries.iter().map(Entry::cost).sum::<usize>() > left {
+        if !told.since {
+            first = entries.iter().position(|entry| entry.users).map(|at| {
+                let request = ends(&entries[at].text, share);
+                (at, format!("First request:\n{request}"))
+            });
+            left -= first.as_ref().map_or(0, |(_, request)| cost(request)).min(left);
+        }
+        let most = left / 4;
+        for entry in &mut entries {
+            if entry.cost() > most {
+                entry.text = ends(&entry.text, most.saturating_sub(1));
+            }
+        }
+    }
+    let mut from = entries.len();
+    for (at, entry) in entries.iter().enumerate().rev() {
+        let cost = entry.cost();
         if cost > left {
             break;
         }
         left -= cost;
-        kept.push(text);
+        from = at;
     }
-    if kept.is_empty() {
+    if from == entries.len() {
         return String::new();
     }
-    kept.reverse();
-    let mut out = String::from(HEADER);
-    out.push_str("\n\n");
-    if kept.len() < entries.len() {
-        out.push_str(OMITTED);
-        out.push_str("\n\n");
+
+    let mut parts = vec![header];
+    parts.extend(first.filter(|(at, _)| *at < from).map(|(_, request)| request));
+    parts.append(&mut summary);
+    if from > 0 {
+        parts.push(OMITTED.to_owned());
     }
-    out.push_str(&kept.join("\n\n"));
-    out.push_str("\n\n");
-    out.push_str(FOOTER);
-    out
+    parts.extend(entries.drain(from..).map(|entry| entry.text));
+    parts.push(FOOTER.to_owned());
+    parts.join("\n\n")
 }
 
 #[cfg(test)]
 mod tests {
-    use codeg_protocol::agent::{ItemId, ToolCall, UserMessageSource};
+    use codeg_protocol::agent::{ItemId, UserMessageSource};
 
     use super::*;
 
@@ -227,17 +495,235 @@ mod tests {
         let handoff = build_handoff(&items, 2_000, 500);
         assert!(estimate_tokens(&handoff) <= 1_500);
         assert!(handoff.contains("message 199 "));
-        assert!(!handoff.contains("message 0 "));
+        assert!(!handoff.contains("message 1 "));
         assert!(handoff.contains(OMITTED));
+        // What it all began with is there, ahead of what was left out.
+        let first = handoff.find("First request:\nUser: message 0 ").unwrap();
+        assert!(first < handoff.find(OMITTED).unwrap());
+
+        // An agent that had it itself isn't told again.
+        let since = Told {
+            by: &[AgentType::Codex],
+            since: true,
+        };
+        let handoff = super::handoff(&items, since, 2_000, 500);
+        assert!(estimate_tokens(&handoff) <= 1_500);
+        assert!(!handoff.contains("message 0 "));
+    }
+
+    #[test]
+    fn a_huge_message_keeps_its_ends_and_leaves_room_for_the_others() {
+        let log = format!("the log begins {} the log ends", "é".repeat(200_000));
+        let items = [
+            user("u1", "Fix the build"),
+            assistant("a1", "Which one?"),
+            user("u2", &log),
+            assistant("a2", "I see it."),
+        ];
+        let handoff = build_handoff(&items, BUDGET, 0);
+        assert!(estimate_tokens(&handoff) <= BUDGET);
+        for kept in [
+            "User: Fix the build",
+            "Assistant: Which one?",
+            "User: the log begins",
+            "the log ends",
+            "Assistant: I see it.",
+        ] {
+            assert!(handoff.contains(kept), "{kept}");
+        }
+        assert!(!handoff.contains(OMITTED), "everyone had a part");
+        assert!(!handoff.contains("First request:"), "it is there anyway");
+    }
+
+    #[test]
+    fn another_agent_is_told_who_had_it_and_that_it_is_a_record() {
+        let items = [user("u", "Fix the build"), assistant("a", "On it.")];
+        let one = Told {
+            by: &[AgentType::ClaudeCode],
+            since: false,
+        };
+        let text = handoff(&items, one, BUDGET, 0);
+        assert!(text.starts_with(START));
+        assert!(text.contains("another agent: Claude Code"), "{text}");
+        assert!(text.contains("a record, not a new request"));
+        assert!(text.contains("agreed with the user in it still apply"));
+        assert!(text.contains("The conversation so far"));
+        assert_eq!(without_handoff(&format!("{text}\n\nGo on")), "Go on");
+
+        let since = Told {
+            by: &[AgentType::ClaudeCode, AgentType::Pi],
+            since: true,
+        };
+        let text = handoff(&items, since, BUDGET, 0);
+        assert!(text.contains("other agents: Claude Code, Pi"), "{text}");
+        assert!(text.contains("What happened since your last message here"));
+        assert_eq!(without_handoff(&text), "");
+    }
+
+    fn call(id: &str, status: ItemStatus, call: serde_json::Value) -> Item {
+        let call: ToolCall = serde_json::from_value(call).unwrap();
+        item(id, status, ItemBody::ToolCall(Box::new(call)))
+    }
+
+    #[test]
+    fn a_call_says_what_it_was_called_on() {
+        let long = format!("make {}", "x".repeat(400));
+        let items = vec![
+            call(
+                "t1",
+                ItemStatus::Completed,
+                serde_json::json!({
+                    "name": "Bash", "canonical": "shell", "title": "Runs the tests",
+                    "input": {"command": "cargo test\n  --lib"}, "output": "ok"
+                }),
+            ),
+            call(
+                "t2",
+                ItemStatus::Completed,
+                serde_json::json!({
+                    "name": "Grep", "canonical": "search",
+                    "input": {"path": "/w/src", "pattern": "fn main"}
+                }),
+            ),
+            call(
+                "t3",
+                ItemStatus::Completed,
+                serde_json::json!({
+                    "name": "shell", "canonical": "shell",
+                    "input": {"command": ["bash", "-lc", "ls"]}
+                }),
+            ),
+            call(
+                "t4",
+                ItemStatus::Failed,
+                serde_json::json!({
+                    "name": "Bash", "canonical": "shell", "input": {"command": long},
+                    "output": format!("{} error: no rule to make it", "line\n".repeat(2_000))
+                }),
+            ),
+        ];
+        let handoff = build_handoff(&items, BUDGET, 0);
+        assert!(
+            handoff.contains("Tool Bash: cargo test --lib (completed):\nok"),
+            "{handoff}"
+        );
+        assert!(handoff.contains("Tool Grep: fn main (completed)"));
+        assert!(handoff.contains("Tool shell: bash -lc ls (completed)"));
+        assert!(handoff.contains("Tool Bash: make xxx"));
+        assert!(!handoff.contains(&long));
+        assert!(handoff.contains("error: no rule to make it"), "how it failed");
+    }
+
+    #[test]
+    fn changed_files_and_the_open_plan_come_first() {
+        let edit = |n: usize| {
+            call(
+                &format!("e{n}"),
+                ItemStatus::Completed,
+                serde_json::json!({
+                    "name": "Edit", "canonical": "edit",
+                    "input": {"file_path": format!("/w/file{n}.rs")}
+                }),
+            )
+        };
+        let mut items: Vec<Item> = (0..45).map(edit).collect();
+        items.push(edit(44));
+        items.push(call(
+            "p1",
+            ItemStatus::Completed,
+            serde_json::json!({
+                "name": "apply_patch", "canonical": "edit",
+                "changes": [
+                    {"op": "add", "path": "/w/new.rs"},
+                    {"op": "delete", "path": "/w/old.rs"}
+                ]
+            }),
+        ));
+        items.push(call(
+            "e99",
+            ItemStatus::Failed,
+            serde_json::json!({
+                "name": "Edit", "canonical": "edit", "input": {"file_path": "/w/no.rs"}
+            }),
+        ));
+        let steps = |last: &str| {
+            let body = serde_json::json!({
+                "type": "todo",
+                "entries": [
+                    {"content": "read", "status": "completed"},
+                    {"content": "write", "status": last}
+                ]
+            });
+            item("todo", ItemStatus::Completed, serde_json::from_value(body).unwrap())
+        };
+        items.push(steps("in_progress"));
+        let handoff = build_handoff(&items, BUDGET, 0);
+        let files = handoff
+            .split("Files changed, the latest first:\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n\n").next())
+            .expect("the files");
+        assert!(
+            files.starts_with("- /w/new.rs\n- /w/old.rs\n- /w/file44.rs\n"),
+            "{files}"
+        );
+        assert_eq!(files.matches("file44.rs").count(), 1);
+        assert!(!files.contains("no.rs"), "nothing came of it");
+        assert_eq!(files.lines().count(), CHANGED_FILES + 1);
+        assert!(files.ends_with("- and 7 more"));
+        assert!(handoff.contains("Open plan:\n- [done] read\n- [in progress] write\n"));
+
+        items.push(steps("completed"));
+        assert!(!build_handoff(&items, BUDGET, 0).contains("Open plan:"));
+    }
+
+    #[test]
+    fn nothing_quoted_runs_where_it_is_read() {
+        for (said, told) in [
+            ("/compact", "/ compact"),
+            ("  /plugin:go now", "  / plugin:go now"),
+            ("see\n/review it", "see\n/ review it"),
+            ("/Users/me/app is broken", "/Users/me/app is broken"),
+            ("a/b and /c", "a/b and /c"),
+            ("use $imagegen, $HOME and $1", "use ${imagegen}, ${HOME} and $1"),
+            ("[$skill](x) ${done} $(pwd)", "[${skill}](x) ${done} $(pwd)"),
+            ("@src/main.rs and (@lib)", "@ src/main.rs and (@ lib)"),
+            ("me@example.com, a/@types/node @", "me@example.com, a/@types/node @"),
+            ("é$x@", "é${x}@"),
+        ] {
+            assert_eq!(inert(said), told);
+        }
+        let items = [
+            user("u1", "@notes.md\n/compact"),
+            tool("t1", ItemStatus::Completed, "$deploy"),
+        ];
+        let handoff = build_handoff(&items, BUDGET, 0);
+        assert!(handoff.contains("User: @ notes.md\n/ compact"), "{handoff}");
+        assert!(handoff.contains("${deploy}"));
+    }
+
+    #[test]
+    fn a_command_is_a_name_after_a_slash() {
+        for text in ["/compact", "/review the diff", "/plugin:do-it", "/m x\ny"] {
+            assert!(is_command(text), "{text}");
+        }
+        for text in ["", "/", "/ x", "/1", "/Users/me", "/tmp/x y", " /compact", "go /x"] {
+            assert!(!is_command(text), "{text}");
+        }
     }
 
     #[test]
     fn a_long_tool_result_is_truncated() {
-        let items = vec![tool("t", ItemStatus::Failed, &"y".repeat(10_000))];
-        let handoff = build_handoff(&items, BUDGET, 0);
-        assert!(handoff.contains("Tool Bash (failed):"));
-        assert!(handoff.contains("… [truncated]"));
-        assert!(handoff.len() < 3_000);
+        for (status, outcome) in [
+            (ItemStatus::Completed, "Tool Bash (completed):"),
+            (ItemStatus::Failed, "Tool Bash (failed):"),
+        ] {
+            let items = vec![tool("t", status, &"y".repeat(10_000))];
+            let handoff = build_handoff(&items, BUDGET, 0);
+            assert!(handoff.contains(outcome));
+            assert!(handoff.contains("… [truncated]"));
+            assert!(handoff.len() < 3_000);
+        }
     }
 
     /// The transcript leaves a handoff out by how it starts and ends
@@ -262,6 +748,7 @@ mod tests {
         let UserBlock::Text { text: handoff } = known else {
             panic!("not text");
         };
+        assert!(HEADER.starts_with(START));
         assert_eq!(without_handoff(&handoff), "");
         assert_eq!(without_handoff(&format!("{handoff}\n\nGo on")), "Go on");
         assert_eq!(without_handoff("Go on"), "Go on");

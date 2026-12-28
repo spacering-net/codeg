@@ -46,13 +46,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
+use chrono::{DateTime, Utc};
 use codeg_history::models::{ContentBlock, TurnRole};
 use codeg_history::parsers::{build_agent_parser, AgentParser};
 use codeg_history::segments::SegmentStore;
-use codeg_protocol::agent::DestinationState;
+use codeg_protocol::agent::{AgentEvent, DestinationState, Item, ItemBody, UserBlock};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::handoff::without_handoff;
+use super::plan::returns_to_sessions;
 use super::remember::{Remembered, Stamp};
 use crate::agents::history_group::normalized_real_path;
 use crate::models::agent::AgentType;
@@ -785,6 +788,82 @@ pub(crate) fn store_holds_message(
     }
     first_user_text(kind, store, session_id)
         .is_some_and(|text| text.contains(wanted))
+}
+
+/// A message another agent was sent, as its own saved session would have it.
+pub(super) struct SentMessage {
+    /// All it says.
+    pub text: String,
+    /// The item of the session it came after, by its id in whatever segment;
+    /// `None`: the session was new.
+    pub after: Option<String>,
+    /// When it went out. The agent's records go by the same clock.
+    pub sent_at: DateTime<Utc>,
+    /// It went behind a handoff.
+    pub behind_handoff: bool,
+}
+
+impl SentMessage {
+    /// Whether the session `session_id` in `store`, the part of it read as
+    /// `segment`, proves that the message arrived: it has a message with exactly
+    /// this text, written down after it went out, and behind a handoff if it went
+    /// behind one: the same words may have been said there in a terminal, before
+    /// or since. Whatever leaves a doubt proves nothing.
+    ///
+    /// Only for the kinds whose sessions say when each message was written.
+    pub fn is_in(
+        &self,
+        kind: AgentType,
+        store: &SegmentStore,
+        session_id: &str,
+        segment: &str,
+    ) -> bool {
+        if !returns_to_sessions(kind) || self.text.trim().is_empty() {
+            return false;
+        }
+        let read_at = Utc::now();
+        let parser: Box<dyn AgentParser> = build_agent_parser(kind, &store.to_agent_env());
+        let Ok(events) = parser.read_events(session_id, segment) else {
+            return false;
+        };
+        let mut items = events.iter().filter_map(|event| match event {
+            AgentEvent::ItemUpsert { item } => Some(item),
+            _ => None,
+        });
+        if let Some(after) = &self.after {
+            // The segment an item is read in is ahead of the first `:`.
+            let of_session = |id: &str| id.split_once(':').map(|(_, item)| item.to_owned());
+            let after = of_session(after);
+            if !items.any(|item| of_session(item.id.as_str()) == after) {
+                return false;
+            }
+        }
+        items.any(|item| self.is(item, read_at))
+    }
+
+    /// `read_at`: when the reading began. A record without a time of its own is
+    /// given the one it is read at.
+    fn is(&self, item: &Item, read_at: DateTime<Utc>) -> bool {
+        let ItemBody::UserMessage { content, .. } = &item.body else {
+            return false;
+        };
+        let since = item.at.is_some_and(|at| self.sent_at <= at && at < read_at);
+        if !since || item.parent_id.is_some() {
+            return false;
+        }
+        let texts: Vec<&str> = content
+            .iter()
+            .filter_map(|block| match block {
+                UserBlock::Text { text } if !text.trim().is_empty() => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let all = texts.join("\n");
+        let own = without_handoff(&all);
+        // What stands around a text is the agent's: how it puts the handoff and
+        // the message together, and what it trims.
+        (own.len() < all.len()) == self.behind_handoff && own.trim() == self.text.trim()
+    }
 }
 
 #[cfg(test)]
