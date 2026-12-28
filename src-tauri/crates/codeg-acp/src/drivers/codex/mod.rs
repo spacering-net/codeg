@@ -3023,6 +3023,7 @@ fn woken(turn: &types::Turn) -> bool {
 /// close (cause, exit status, last stderr line, sanitized), retryable.
 fn exit_failure(closed: &TransportClosed) -> Failure {
     let mut failure = Failure::new(FailureClass::Transport, closed.to_string());
+    failure.native_code = Some(Failure::PROCESS_EXITED.to_owned());
     failure.retryable = true;
     failure
 }

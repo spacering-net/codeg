@@ -37,6 +37,16 @@ pub struct Failure {
 }
 
 impl Failure {
+    /// The [`native_code`](Self::native_code) of a turn's failure when the
+    /// agent's process went in the middle of it. The session ends next and
+    /// says so itself.
+    pub const PROCESS_EXITED: &'static str = "process_exited";
+
+    /// Whether the agent's process went ([`Self::PROCESS_EXITED`]).
+    pub fn is_process_exit(&self) -> bool {
+        self.native_code.as_deref() == Some(Self::PROCESS_EXITED)
+    }
+
     /// A failure of `class` with nothing but the message.
     pub fn new(class: FailureClass, message: impl Into<String>) -> Self {
         Self {

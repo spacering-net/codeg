@@ -591,6 +591,8 @@ async fn the_history_a_session_starts_with_is_not_told() {
 #[tokio::test]
 async fn every_end_has_the_reason_the_readers_know() {
     let failed = |class| Some(Failure::new(class, "it broke"));
+    let mut gone = Failure::new(FailureClass::Transport, "it broke");
+    gone.native_code = Some(Failure::PROCESS_EXITED.to_string());
     // The end, whether the agent went, and: the reason, the kinds before it.
     let cases = [
         (StopReason::EndTurn, None, false, "end_turn", vec![]),
@@ -617,6 +619,14 @@ async fn every_end_has_the_reason_the_readers_know() {
             StopReason::Error,
             failed(FailureClass::Transport),
             true,
+            "rejected",
+            vec!["session_failure"],
+        ),
+        // Its driver says so before the connection hears of it.
+        (
+            StopReason::Error,
+            Some(gone),
+            false,
             "rejected",
             vec!["session_failure"],
         ),

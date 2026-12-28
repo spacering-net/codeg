@@ -584,6 +584,63 @@ async fn a_process_that_exits_ends_the_connection_with_its_error() {
     panic!("the ended connection stayed in the map");
 }
 
+/// An agent that goes in a turn is told once, by the connection's error:
+/// whether its driver ended the turn on the way out or left it open, and also
+/// when somebody disconnects on that end, before the exit is heard of.
+#[tokio::test]
+async fn an_exit_in_a_turn_is_told_once() {
+    for (ended, disconnected) in [(true, false), (false, false), (true, true)] {
+        let rig = Rig::new();
+        let (live, driver) = rig.codex().await;
+        let mut events = live.state.read().await.in_process_stream().subscribe();
+        rig.prompt(&live, "work").await.expect("admitted");
+        let turn = turn_of(&driver, 1).await;
+        let mut gone = Failure::new(FailureClass::Transport, "codex went away");
+        gone.native_code = Some(Failure::PROCESS_EXITED.to_string());
+        if ended {
+            driver
+                .play(vec![FakeStep::TurnEnded(TurnEnd {
+                    turn,
+                    stop_reason: StopReason::Error,
+                    failure: Some(gone.clone()),
+                })])
+                .await;
+            // Its readers hear of the end before the process is gone.
+            settled(&live, 1).await;
+        }
+        if disconnected {
+            let left = rig.manager.disconnect(&live.connection_id).await;
+            left.expect("it was connected");
+        } else {
+            driver.exit(gone);
+        }
+        ended_connection(&live.connection_id).await;
+
+        let label = format!("ended: {ended}, disconnected: {disconnected}");
+        let payloads = payloads(&mut events);
+        let ends: Vec<_> = payloads
+            .iter()
+            .filter_map(|event| match event {
+                AcpEvent::TurnComplete {
+                    stop_reason,
+                    failure,
+                    ..
+                } => Some((stop_reason.as_str(), failure.as_deref())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, [("rejected", None)], "{label}: {payloads:?}");
+        let errors: Vec<_> = payloads
+            .iter()
+            .filter_map(|event| match event {
+                AcpEvent::Error { code, terminal, .. } => Some((code.as_deref(), *terminal)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors, [(Some("process_exited"), true)], "{label}: {payloads:?}");
+    }
+}
+
 #[tokio::test]
 async fn the_idle_sweep_spares_a_working_session() {
     let rig = Rig::new();

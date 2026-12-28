@@ -505,14 +505,16 @@ impl Teller {
             let record = failure_record(turn_id, failure, self.agent);
             self.tell(AcpEvent::SessionFailure { record }).await;
         }
+        // The agent went in the middle of it. A driver ends its turn on that
+        // before the connection hears of it.
+        let exited = self.exited || failure.is_some_and(Failure::is_process_exit);
         let reason = match stop_reason {
             StopReason::EndTurn => "end_turn",
             StopReason::Cancelled | StopReason::Superseded => "cancelled",
             StopReason::MaxTokens => "max_tokens",
             StopReason::MaxTurnRequests => "max_turn_requests",
             StopReason::Refusal => "refusal",
-            // The agent went in the middle of it.
-            StopReason::Error if self.exited => "rejected",
+            StopReason::Error if exited => "rejected",
             StopReason::Error if failure.is_some_and(|f| f.class == FailureClass::Auth) => {
                 "auth_required"
             }
@@ -533,7 +535,6 @@ impl Teller {
         };
         let session_id = self.items.session().session_id.clone().unwrap_or_default();
         let agent_type = self.agent.to_string();
-        let exited = self.exited;
         emit_with_state_built(&self.state, &self.emitter, |s| {
             // A prompt admitted since the shell ended the turn holds the gate
             // for its own turn (`ConnectionManager` stamps the count with it),

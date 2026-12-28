@@ -3138,6 +3138,7 @@ async fn a_process_that_goes_in_a_turn_is_reported_after_the_turn_s_end() {
     assert_eq!(ends.len(), 1, "{ends:?}");
     assert_eq!(ends[0].turn, t1);
     assert_eq!(ends[0].stop_reason, StopReason::Error);
+    assert!(failure.is_process_exit(), "{failure:?}");
     assert_eq!(ends[0].failure, Some(failure));
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(rig.host.log().len(), told_at, "nothing comes after it");

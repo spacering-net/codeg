@@ -2065,7 +2065,8 @@ async fn handle_exit(shared: &Shared, report: ExitReport) -> Ended {
         // Its dialogs went with it.
         let orphans = state.dialogs.drain();
         effects.extend(events(state.projector.finish(&records)));
-        let failure = limits::transport_failure(report.describe());
+        let mut failure = limits::transport_failure(report.describe());
+        failure.native_code = Some(Failure::PROCESS_EXITED.to_owned());
         let ended = if state.closing {
             Ended::Closed
         } else {

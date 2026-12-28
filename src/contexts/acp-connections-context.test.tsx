@@ -7880,6 +7880,7 @@ describe("taskbar / Dock attention rides along with every desktop alert", () => 
       type: "turn_complete",
       session_id: "sess-1",
       stop_reason: "end_turn",
+      failure: "The connection to Claude was lost.",
     })
 
     expect(h.requestWindowAttention).toHaveBeenCalledTimes(1)

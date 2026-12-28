@@ -4825,6 +4825,7 @@ async fn an_exit_settles_the_running_turn_before_it_is_reported() {
     assert_eq!(ends.len(), 1, "{ends:?}");
     assert_eq!(ends[0].turn, turn_ref("t1"));
     assert_eq!(ends[0].stop_reason, StopReason::Error);
+    assert!(ends[0].failure.as_ref().is_some_and(Failure::is_process_exit));
 }
 
 #[tokio::test(start_paused = true)]

@@ -1373,7 +1373,8 @@ impl TurnState {
                 Some(code) => format!("Claude Code exited with code {code}"),
                 None => "Claude Code exited".to_string(),
             };
-            let failure = Failure::new(FailureClass::Transport, message);
+            let mut failure = Failure::new(FailureClass::Transport, message);
+            failure.native_code = Some(Failure::PROCESS_EXITED.to_owned());
             let mut out = Vec::new();
             for turn in std::mem::take(&mut inner.turns) {
                 inner.finish(turn, StopReason::Error, Some(failure.clone()), None, &mut out);

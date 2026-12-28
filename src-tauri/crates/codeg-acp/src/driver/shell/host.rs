@@ -465,11 +465,26 @@ impl ConnectionShell {
         };
         let (mut host, target) = Host::new(self, launch, inbox);
         let result = match host.run(target).await {
-            Ok(()) | Err(Halt::Stopped) => Ok(()),
+            Ok(()) | Err(Halt::Stopped) => match self.untold_exit() {
+                Some(failure) => Err(HostError::Exited(Box::new(failure))),
+                None => Ok(()),
+            },
             Err(Halt::Failed(error)) => Err(error),
         };
         host.teardown(&result).await;
         result
+    }
+
+    /// The exit the last turn ended on, which that end left to the
+    /// connection's error (the feed): whoever waited for the turn may
+    /// disconnect before the loop hears of the exit.
+    fn untold_exit(&self) -> Option<Failure> {
+        let moving = self.close_cause().is_some_and(CloseCause::continues_elsewhere);
+        let last = self.turns.status().last_terminal?;
+        if moving || last.cancel_requested {
+            return None;
+        }
+        last.outcome.failure.filter(Failure::is_process_exit)
     }
 
     /// The session of `fence` was replaced on the same generation (a fork):

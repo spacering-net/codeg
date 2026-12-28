@@ -1607,6 +1607,7 @@ mod tests {
             ends[0].failure.as_ref().map(|failure| failure.message.as_str()),
             Some("Claude Code exited with code 1")
         );
+        assert!(ends[0].failure.as_ref().is_some_and(Failure::is_process_exit));
         rig.driver.close(FENCE).await.unwrap();
     }
 
