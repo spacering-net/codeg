@@ -1,7 +1,8 @@
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 
-/// Where a move stands. Startup rolls back every `pending` row (DESIGN §5B).
+/// Where a move stands. Startup settles every `pending` row: it is rolled back,
+/// but for a switch to another agent whose message went out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter, DeriveActiveEnum, Serialize, Deserialize)]
 #[sea_orm(rs_type = "String", db_type = "String(StringLen::None)")]
 #[serde(rename_all = "snake_case")]

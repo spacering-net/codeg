@@ -99,8 +99,8 @@ pub enum RefuseReason {
     /// `move_eligibility` said no.
     Ineligible { reason: Ineligible },
     TargetNotReady,
-    /// Moving across kinds is refused this release (the contract allows
-    /// segments of different kinds, §16.8).
+    /// Only the user takes a conversation to another agent: no rule does, and
+    /// a connection stays with its own.
     DifferentKind,
     /// Neither the session's own files nor a saved transcript is left to go
     /// on from.
