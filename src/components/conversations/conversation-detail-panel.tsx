@@ -181,6 +181,7 @@ import {
   useConversationRuntimeActions,
   useConversationRuntimeStore,
   userTurnExtensionFieldsOf,
+  type LoadOutcome,
 } from "@/stores/conversation-runtime-store"
 import { useShallow } from "zustand/react/shallow"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
@@ -677,10 +678,6 @@ export const ConversationTabView = memo(function ConversationTabView({
   }, [effectiveConversationId, setPendingCleanup])
 
   const latestReloadSignal = useRef(reloadSignal)
-  const pendingReloadState = useRef<{
-    signal: number
-    sawLoading: boolean
-  } | null>(null)
   const dbConvIdRef = useRef<number | null>(conversationId)
   const mountedRef = useRef(true)
   const selectedAgentRef = useRef(selectedAgent)
@@ -812,22 +809,16 @@ export const ConversationTabView = memo(function ConversationTabView({
   // (message-list-view subscribes to the transcript separately to render the
   // live stream; the context indicator reads its own session stats from the
   // runtime store directly.)
-  const {
-    externalId: runtimeExternalId,
-    syncState: runtimeSyncState,
-    transcriptLoading,
-    transcriptError,
-  } = useConversationRuntimeStore(
-    useShallow((s) => {
-      const session = s.byConversationId.get(effectiveConversationId)
-      return {
-        externalId: session?.externalId ?? null,
-        syncState: session?.syncState ?? "idle",
-        transcriptLoading: session?.transcriptLoading ?? false,
-        transcriptError: session?.transcriptError ?? null,
-      }
-    })
-  )
+  const { externalId: runtimeExternalId, syncState: runtimeSyncState } =
+    useConversationRuntimeStore(
+      useShallow((s) => {
+        const session = s.byConversationId.get(effectiveConversationId)
+        return {
+          externalId: session?.externalId ?? null,
+          syncState: session?.syncState ?? "idle",
+        }
+      })
+    )
 
   // Session id passed to acp_connect. `runtimeExternalId` is the single
   // resolution point, NOT a fallback behind `detail`: it is fed by BOTH
@@ -874,11 +865,12 @@ export const ConversationTabView = memo(function ConversationTabView({
   // reports the fetch it is about to start as loading for exactly this.
   const awaitingHistoricalSessionId =
     hasPersistedConversation && selectedAgent !== "cline" && detailLoading
-  // Install status of the currently selected agent. An agent can be enabled and
-  // platform-available yet have no CLI/SDK installed; selecting one can never
-  // connect. Rather than firing a doomed (and racy) auto-connect whose only
-  // outcome is a transient "not installed" toast, we skip the connect and
-  // surface a persistent install prompt instead (see composerBlockedMessage).
+  // Whether the selected agent can be used at all. One can be enabled and
+  // platform-available yet not be on this machine, and then it can't connect.
+  // Rather than firing a doomed (and racy) auto-connect whose only outcome is
+  // a transient "not installed" toast, we skip the connect and surface a
+  // persistent install prompt instead (see composerBlockedMessage). Anything
+  // less certain connects, and the backend's answer counts.
   const {
     usable: selectedAgentUsable,
     notInstalled: selectedAgentNotInstalled,
@@ -1022,9 +1014,9 @@ export const ConversationTabView = memo(function ConversationTabView({
     isViewerRef.current = conn.isViewer
   }, [conn.isViewer])
   // The tab's connection is keyed by a stable tabId, but agent switching is
-  // async — and for a not-installed target, connect()'s preflight throws BEFORE
-  // it tears down the old connection. So `conn` can still describe the PREVIOUS
-  // agent while `selectedAgent` has already advanced. When that's the case we
+  // async — and a target known not to be installed is never connected to, so
+  // nothing tears the old connection down. So `conn` can still describe the
+  // PREVIOUS agent while `selectedAgent` has already advanced. Then we
   // must NOT surface the previous agent's selectors / ready-state as the
   // selected one's: doing so showed the old agent's model + config list and
   // (worse) let a send reach the wrong agent. Reconcile everything the composer
@@ -1152,8 +1144,12 @@ export const ConversationTabView = memo(function ConversationTabView({
     () => sessionModes?.available_modes ?? [],
     [sessionModes]
   )
-  // A session that is still being set up takes no message yet.
-  const selectorsLoading = sessionSettingUp || settingsHeld
+  // A session that is still being set up takes no message yet, nor does a new
+  // conversation while the row its first message goes to is being created.
+  const selectorsLoading =
+    sessionSettingUp ||
+    settingsHeld ||
+    (hasSentMessage && !hasPersistedConversation)
   // Whether a message can go out right now.
   const readyToSend = connectionReady && !selectorsLoading
   // Read by the queue auto-flush's deferred timer, which must not act on a
@@ -1183,7 +1179,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   // (and marked on their chip). The not-installed prompt takes priority: it's the
   // actionable one and, unlike the connect-time toast, it's deterministic — it
   // appears the moment a not-installed agent is selected, independent of whether
-  // a (deduped/superseded) connect attempt ever reached the preflight.
+  // a (deduped/superseded) connect attempt was ever answered.
   const composerBlockedMessage = agentBlockedMessage ?? autoConnectError
 
   useEffect(() => {
@@ -1430,14 +1426,15 @@ export const ConversationTabView = memo(function ConversationTabView({
   // renders — its runtime key, not the row id. For a tab that started as a
   // draft the two differ, and reloading the row filled a second session nothing
   // shows: the transcript stayed as it was and the reload never reported back.
-  const reloadRuntimeDetail = useCallback(() => {
-    if (dbConversationId == null) return
+  // Resolves with what became of it; what is shown stays unless it landed.
+  const reloadRuntimeDetail = useCallback(async (): Promise<LoadOutcome> => {
+    if (dbConversationId == null) return null
     // The row binding is restated first, in case the session was recreated
     // without it; `refetchDetail` fetches with it.
     if (dbConversationId !== effectiveConversationId) {
       setDbConversationId(effectiveConversationId, dbConversationId)
     }
-    void refetchDetail(effectiveConversationId)
+    return refetchDetail(effectiveConversationId)
   }, [
     dbConversationId,
     effectiveConversationId,
@@ -1445,48 +1442,37 @@ export const ConversationTabView = memo(function ConversationTabView({
     setDbConversationId,
   ])
 
+  /** Tell that a reload failed, and why. */
+  const reportReloadFailure = useCallback(
+    (outcome: LoadOutcome) => {
+      if (outcome === null || outcome === "cancelled") return
+      const message = outcome.unsupported
+        ? tMessageList("remoteTooOld")
+        : outcome.message
+      toast.error(t("reloadFailed", { message }))
+    },
+    [t, tMessageList]
+  )
+
   useEffect(() => {
     if (dbConversationId == null) return
     if (reloadSignal === latestReloadSignal.current) return
     latestReloadSignal.current = reloadSignal
-    pendingReloadState.current = {
-      signal: reloadSignal,
-      sawLoading: false,
-    }
-    reloadRuntimeDetail()
-  }, [dbConversationId, reloadSignal, reloadRuntimeDetail])
-
-  useEffect(() => {
-    const pending = pendingReloadState.current
-    if (!pending) return
-
-    if (detailLoading || transcriptLoading) {
-      pending.sawLoading = true
-      return
-    }
-
-    if (!pending.sawLoading) return
-
-    pendingReloadState.current = null
-
-    const failure =
-      detailError ??
-      (transcriptError?.unsupported
-        ? tMessageList("remoteTooOld")
-        : transcriptError?.message)
-    if (failure) {
-      toast.error(t("reloadFailed", { message: failure }))
-      return
-    }
-
-    toast.success(t("reloaded"))
+    void reloadRuntimeDetail().then((outcome) => {
+      // Asked for once more meanwhile, or the tab is closed: not this one's
+      // to report.
+      if (latestReloadSignal.current !== reloadSignal || !mountedRef.current) {
+        return
+      }
+      if (outcome === null) toast.success(t("reloaded"))
+      else reportReloadFailure(outcome)
+    })
   }, [
-    detailLoading,
-    detailError,
-    transcriptLoading,
-    transcriptError,
+    dbConversationId,
+    reloadSignal,
+    reloadRuntimeDetail,
+    reportReloadFailure,
     t,
-    tMessageList,
   ])
 
   // Cleanup runtime data on unmount (tab close)
@@ -1564,7 +1550,7 @@ export const ConversationTabView = memo(function ConversationTabView({
          *  out only if nobody has continued it yet. */
         continuesCutOff?: boolean
       }
-    ): Promise<unknown> | void => {
+    ): Promise<unknown> | false | void => {
       // Capture the tab's chat-draft state + eager scratch dir synchronously,
       // before any await. A folderless chat draft is NOT special-cased here:
       // its first send takes the exact same gated, inline path as a normal new
@@ -1574,19 +1560,24 @@ export const ConversationTabView = memo(function ConversationTabView({
       // is live and the prompt is delivered inline — never parked in the queue.
       const sendOwnTab = ownTab
 
-      if (!hasPersistedConversation && !canAutoConnect) {
-        notify({
-          level: "warning",
-          key: `enable-agent-first:${tabId}`,
-          title: tWelcome("enableAgentFirstPlaceholder"),
-        })
-        return
-      }
       // Connected AND the connection's cwd matches this tab's working dir. Bare
       // `connStatus === "connected"` is not enough: a chat draft mid-reconnect can
       // read a stale "connected" for the old cwd, and an inline send then would
       // deliver to the wrong workspace. Same predicate the flush effect uses.
-      if (!connectionReady) return
+      //
+      // Asked first: a connection that is ready takes the message, whatever has
+      // been said of its agent since. `false` has the composer keep one that
+      // isn't taken.
+      if (!connectionReady) {
+        if (!hasPersistedConversation && !canAutoConnect) {
+          notify({
+            level: "warning",
+            key: `enable-agent-first:${tabId}`,
+            title: tWelcome("enableAgentFirstPlaceholder"),
+          })
+        }
+        return false
+      }
 
       // While an edited message is on its way nothing else is sent or queued:
       // if the edit does not go through, a follow-up typed meanwhile must not
@@ -1623,7 +1614,7 @@ export const ConversationTabView = memo(function ConversationTabView({
           createConversationPendingRef.current
         )
       ) {
-        return
+        return false
       }
 
       const builtTurn = buildOptimisticUserTurnFromDraft(
@@ -1775,7 +1766,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       const onAlreadyContinued = () => {
         dropUnsentTurn()
         refreshConversations()
-        reloadRuntimeDetail()
+        void reloadRuntimeDetail()
       }
 
       // Nothing went out: there was no connection to send on by the time the
@@ -2494,7 +2485,8 @@ export const ConversationTabView = memo(function ConversationTabView({
     () => setComposerDiagnosticsOpen(true),
     []
   )
-  const agentPickerError = agentAnswering ? null : composerBlockedMessage
+  const agentPickerError =
+    agentAnswering || connectionReady ? null : composerBlockedMessage
   const trustRequest = openTrustRequest(openRequests)
   const agentPicker = useMemo<ComposerAgentPicker>(
     () => ({
@@ -2724,8 +2716,17 @@ export const ConversationTabView = memo(function ConversationTabView({
     if (acpLoadError) {
       acpActions.clearAcpLoadError(tabId)
     }
-    reloadRuntimeDetail()
-  }, [acpActions, acpLoadError, dbConversationId, reloadRuntimeDetail, tabId])
+    void reloadRuntimeDetail().then((outcome) => {
+      if (mountedRef.current) reportReloadFailure(outcome)
+    })
+  }, [
+    acpActions,
+    acpLoadError,
+    dbConversationId,
+    reloadRuntimeDetail,
+    reportReloadFailure,
+    tabId,
+  ])
   // Open (or re-activate) the singleton draft tab BEFORE closing the failing
   // tab. closeTab auto-creates a replacement draft when it removes the last
   // tab, and `openNewConversationTab` reads `rawTabsRef.current` which
@@ -3296,7 +3297,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       resizableWidth={!mobileUi}
       getSentHistory={getSentHistory}
       topBanner={<SessionConfigStaleBanner contextKey={tabId} />}
-      status={sendStatus}
+      status={composerConnStatus}
       promptCapabilities={conn.promptCapabilities}
       defaultPath={workingDirForConnection}
       agentName={getAgentLabel(selectedAgent)}

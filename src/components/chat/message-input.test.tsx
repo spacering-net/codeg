@@ -1146,6 +1146,23 @@ describe("MessageInput mid-turn send with no queue", () => {
     }
   })
 
+  it("keeps a message that was not taken, in the box and stored", async () => {
+    const onSend = vi.fn<() => unknown>(() => false)
+    const { editor } = await mountWithDraft({ onSend })
+
+    pressEnter(editor)
+    expect(onSend).toHaveBeenCalledTimes(1)
+    expect(composerHandle.current?.getText()).toBe("12")
+    expect(loadMessageInputDraftV2(DRAFT_KEY)).not.toBeNull()
+
+    // Taken the next time: gone from both.
+    onSend.mockReturnValue(undefined)
+    pressEnter(editor)
+    expect(onSend).toHaveBeenCalledTimes(2)
+    expect(composerHandle.current?.getText()).toBe("")
+    expect(loadMessageInputDraftV2(DRAFT_KEY)).toBeNull()
+  })
+
   it("sends the held message once the turn is over", async () => {
     const onSend = vi.fn()
     const { view, editor } = await mountWithDraft({ onSend, isPrompting: true })

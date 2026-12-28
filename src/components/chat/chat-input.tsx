@@ -31,7 +31,8 @@ interface ChatInputProps {
   defaultPath?: string
   agentName?: string
   onFocus?: () => void
-  onSend: (draft: PromptDraft, modeId?: string | null) => void
+  /** Pass-through: see `MessageInput.onSend`. */
+  onSend: (draft: PromptDraft, modeId?: string | null) => unknown
   onCancel: () => void
   /** Pass-through: see `MessageInput.isAdmitting`. */
   admitting?: boolean

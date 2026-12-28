@@ -222,7 +222,9 @@ export type ComposerInjectContent =
     }
 
 interface MessageInputProps {
-  onSend: (draft: PromptDraft, modeId?: string | null) => void
+  /** Answers `false` when the message was not taken: the box and the saved
+   *  draft keep it then. Any other answer clears both. */
+  onSend: (draft: PromptDraft, modeId?: string | null) => unknown
   placeholder?: string
   defaultPath?: string
   disabled?: boolean
@@ -2228,7 +2230,8 @@ export function MessageInput({
       return
     }
 
-    onSend(draft, showModeSelector ? effectiveModeId : null)
+    const taken = onSend(draft, showModeSelector ? effectiveModeId : null)
+    if (taken === false) return
     if (effectiveDraftStorageKey) {
       clearMessageInputDraftV2(effectiveDraftStorageKey)
     }

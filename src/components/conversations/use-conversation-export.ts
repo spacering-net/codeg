@@ -11,6 +11,7 @@ import { legacyTurnOfMessage } from "@/lib/adapters/timeline-turns"
 import { timelineViewsOf } from "@/lib/adapters/timeline-views"
 import type { Item, OlderCursor } from "@/lib/agent-contract"
 import { getFolderConversation } from "@/lib/api"
+import { getReplyStats, type ReplyStats } from "@/lib/api/reply-stats"
 import {
   getTranscriptItem,
   getTranscriptPage,
@@ -111,19 +112,28 @@ async function readLiveTranscript(
   }
 }
 
-/** `t` read back as turns, the way the thread renders it. A running turn
- *  comes as far as it has got. */
+/** `t` read back as turns, the way the thread renders it, each reply with what
+ *  it cost and which models gave it. A running turn comes as far as it has
+ *  got. */
 function transcriptTurns(
   t: ClientTranscript,
-  text: AdapterMessageText
+  text: AdapterMessageText,
+  replies: readonly ReplyStats[]
 ): MessageTurn[] {
   const adapter = createTimelineAdapter()
-  const ctx = { text, trimmed: t.trimmed }
+  const ctx = {
+    text,
+    trimmed: t.trimmed,
+    replyStats: new Map(replies.map((reply) => [reply.item_id, reply])),
+  }
   return timelineViewsOf(t.items, t.turns, false).flatMap((view) => {
     const turnId = view.turn?.turn_id ?? null
-    return adapter
-      .adapt(view, ctx)
-      .map((message) => legacyTurnOfMessage(message, turnId))
+    return adapter.adapt(view, ctx).map((message) => ({
+      ...legacyTurnOfMessage(message, turnId),
+      usage: message.usage,
+      duration_ms: message.duration_ms,
+      model: message.models?.join(", ") ?? message.model,
+    }))
   })
 }
 
@@ -159,12 +169,20 @@ export function useConversationExport(
     const connectionId = session.transcript?.connectionId ?? null
 
     if (connectionId !== null) {
-      const transcript = await readLiveTranscript(connectionId)
-      const turns = transcriptTurns(transcript, {
-        attachedResources: sharedT("attachedResources"),
-        toolCallFailed: sharedT("toolCallFailed"),
-        pageHandoffName,
-      })
+      const [transcript, replies] = await Promise.all([
+        readLiveTranscript(connectionId),
+        // Nothing of the conversation is missing without its numbers.
+        getReplyStats(rowId, connectionId).catch(() => []),
+      ])
+      const turns = transcriptTurns(
+        transcript,
+        {
+          attachedResources: sharedT("attachedResources"),
+          toolCallFailed: sharedT("toolCallFailed"),
+          pageHandoffName,
+        },
+        replies
+      )
       if (turns.length === 0) throw new Error("The transcript is empty")
       // The row for its summary and stats; the turns are the transcript's.
       const row =

@@ -20,6 +20,7 @@ import {
   type ConversationRuntimeSession,
   type ConversationRuntimeState,
   type ConversationRuntimeStore,
+  type LoadOutcome,
   type PromptRewriteRecord,
   type RuntimeActions,
 } from "@/stores/conversation-runtime/shape"
@@ -62,9 +63,10 @@ import { clearTimelineViews } from "@/stores/conversation-runtime/timeline-view"
 export interface LiveTranscriptDriver {
   /** The live connection the conversation follows, if any. */
   connectionOf(conversationId: number): string | null
-  /** Load the connection's snapshot again (replaying what arrived meanwhile);
-   *  resolves once it landed or failed. */
-  reload(connectionId: string): Promise<void>
+  /** Load the connection's snapshot again (replaying what arrived meanwhile).
+   *  Resolves with why it could not be loaded, `"cancelled"` if the connection
+   *  ended before it was, `null` once it is shown. */
+  reload(connectionId: string): Promise<{ error: unknown } | "cancelled" | null>
 }
 
 let liveDriver: LiveTranscriptDriver | null = null
@@ -221,9 +223,9 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
 
   // ── Conversation row ──
 
-  const loadRow = (conversationId: number): Promise<void> => {
+  const loadRow = (conversationId: number): Promise<LoadOutcome> => {
     const rowId = rowIdOf(sessionOf(conversationId), conversationId)
-    if (rowId === null) return Promise.resolve()
+    if (rowId === null) return Promise.resolve(null)
     const generation = bumpGeneration(fetchGeneration, conversationId)
     update(conversationId, (s) => ({
       ...s,
@@ -237,9 +239,9 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
       { tailTurns: TAIL_TURNS_DEFAULT, withoutReplies: true },
       untilAnswered(generation.signal)
     )
-      .then((detail) => {
+      .then((detail): LoadOutcome => {
         if (!isLatestGeneration(fetchGeneration, conversationId, generation)) {
-          return
+          return "cancelled"
         }
         const externalId = detail.summary.external_id ?? null
         set((state) => {
@@ -269,16 +271,20 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
             ),
           }
         })
+        return null
       })
-      .catch((error: unknown) => {
+      .catch((error: unknown): LoadOutcome => {
         if (!isLatestGeneration(fetchGeneration, conversationId, generation)) {
-          return
+          return "cancelled"
         }
+        const message = toErrorMessage(error)
         update(conversationId, (s) => ({
           ...s,
           detailLoading: false,
-          detailError: toErrorMessage(error),
+          // A row read before is still good to go on with.
+          detailError: s.detail ? null : message,
         }))
+        return { unsupported: false, message }
       })
   }
 
@@ -305,9 +311,9 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
 
   const loadHistoryTranscript = async (
     conversationId: number
-  ): Promise<void> => {
+  ): Promise<LoadOutcome> => {
     const rowId = rowIdOf(sessionOf(conversationId), conversationId)
-    if (rowId === null) return
+    if (rowId === null) return null
     const generation = supersedeTranscript(conversationId)
     historyLoads.set(conversationId, generation)
     update(conversationId, (s) =>
@@ -323,7 +329,7 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
       if (
         !isLatestGeneration(transcriptGeneration, conversationId, generation)
       ) {
-        return
+        return "cancelled"
       }
       // A live connection's transcript stays. While its snapshot is still on
       // the way, the history is there to read.
@@ -334,21 +340,24 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
           ? shown
           : transcriptFromSnapshot(snapshot, null)
       update(conversationId, (s) => withTranscript(s, next), false)
+      return null
     } catch (error) {
       if (
         !isLatestGeneration(transcriptGeneration, conversationId, generation)
       ) {
-        return
+        return "cancelled"
       }
+      const failure = transcriptFailureOf(error)
       update(
         conversationId,
         (s) => ({
           ...s,
           transcriptLoading: false,
-          transcriptError: transcriptFailureOf(error),
+          transcriptError: failure,
         }),
         false
       )
+      return failure
     } finally {
       if (historyLoads.get(conversationId) === generation) {
         historyLoads.delete(conversationId)
@@ -360,23 +369,26 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     conversationId: number,
     driver: LiveTranscriptDriver,
     connectionId: string
-  ): Promise<void> => {
+  ): Promise<LoadOutcome> => {
     update(conversationId, (s) =>
       s.transcript || s.transcriptLoading
         ? s
         : { ...s, transcriptLoading: true }
     )
-    await driver.reload(connectionId)
+    const outcome = await driver.reload(connectionId)
     // Still set where the connection ended before its snapshot came.
-    if (historyIsLoading(conversationId)) return
-    update(
-      conversationId,
-      (s) => (s.transcriptLoading ? { ...s, transcriptLoading: false } : s),
-      false
-    )
+    if (!historyIsLoading(conversationId)) {
+      update(
+        conversationId,
+        (s) => (s.transcriptLoading ? { ...s, transcriptLoading: false } : s),
+        false
+      )
+    }
+    if (outcome === null || outcome === "cancelled") return outcome
+    return transcriptFailureOf(outcome.error)
   }
 
-  const loadTranscript = (conversationId: number): Promise<void> => {
+  const loadTranscript = (conversationId: number): Promise<LoadOutcome> => {
     const driver = liveDriver
     const connectionId = driver?.connectionOf(conversationId) ?? null
     if (driver && connectionId !== null) {
@@ -667,10 +679,12 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
       void loadRow(conversationId)
     },
     refetchDetail: async (conversationId) => {
-      await Promise.all([
+      const [row, transcript] = await Promise.all([
         loadRow(conversationId),
         loadTranscript(conversationId),
       ])
+      if (row !== null && row !== "cancelled") return row
+      return transcript ?? row
     },
     loadTranscript,
     setTranscript,

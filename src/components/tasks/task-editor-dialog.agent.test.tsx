@@ -35,6 +35,10 @@ vi.mock("@/lib/api/sources", async (orig) => ({
   ...(await orig<typeof import("@/lib/api/sources")>()),
   listSources: vi.fn(),
 }))
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: async () => [],
+  subscribeAgentReadiness: () => () => {},
+}))
 vi.mock("@/lib/platform", async (orig) => ({
   ...(await orig<typeof import("@/lib/platform")>()),
   subscribe: () => Promise.resolve(() => {}),

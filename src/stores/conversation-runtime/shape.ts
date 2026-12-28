@@ -17,7 +17,7 @@ import type { ClientTranscript } from "@/stores/conversation-runtime/transcript"
 
 export type ConversationSyncState = "idle" | "awaiting_persist"
 
-/** Why a transcript could not be loaded. */
+/** Why a transcript, or the conversation's row, could not be loaded. */
 export interface TranscriptFailure {
   /** The backend has no such command: an older Codeg on a remote host. Asking
    *  again can't help, updating that Codeg does. */
@@ -25,6 +25,11 @@ export interface TranscriptFailure {
   /** The failure's own words. */
   message: string
 }
+
+/** What became of a load: `null` once what it asked for is shown,
+ *  `"cancelled"` if it never will be, as a newer load took its place or the
+ *  connection it read from ended. */
+export type LoadOutcome = TranscriptFailure | "cancelled" | null
 
 /**
  * Default tail window of a cold detail load (the conversation's summary and
@@ -181,15 +186,16 @@ export interface RuntimeActions {
   /** Load the conversation's row (summary, title, stats) and, unless one is
    *  already shown or on its way, its transcript. */
   fetchDetail: (conversationId: number) => void
-  /** Read the row and the transcript again. Resolves once both landed (or
-   *  failed, or were superseded). */
-  refetchDetail: (conversationId: number) => Promise<void>
+  /** Read the row and the transcript again. Resolves once both are done, with
+   *  the failure of either, else `"cancelled"` if either was. What was shown
+   *  before stays unless what was asked for landed. */
+  refetchDetail: (conversationId: number) => Promise<LoadOutcome>
   /**
    * (Re)load the transcript: the live connection's snapshot when the
-   * conversation is bound to one (`setTranscriptConnectionResolver`), else
-   * its history. Resolves once it landed or failed.
+   * conversation follows one (`setLiveTranscriptDriver`), else its history.
+   * Resolves once done, with what became of it.
    */
-  loadTranscript: (conversationId: number) => Promise<void>
+  loadTranscript: (conversationId: number) => Promise<LoadOutcome>
   /** Show `transcript` (a snapshot the intake loaded). */
   setTranscript: (conversationId: number, transcript: ClientTranscript) => void
   /** The snapshot of the connection the conversation follows could not be

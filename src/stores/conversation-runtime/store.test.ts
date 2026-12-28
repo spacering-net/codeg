@@ -217,7 +217,7 @@ describe("history transcripts", () => {
   })
 
   it("asks the live connection to reload when one follows the conversation", async () => {
-    const reload = vi.fn(async () => {})
+    const reload = vi.fn(async () => null)
     setLiveTranscriptDriver({ connectionOf: () => CONN, reload })
     await actions().loadTranscript(CID)
     expect(reload).toHaveBeenCalledWith(CONN)
@@ -249,7 +249,7 @@ describe("history transcripts", () => {
     // It connects while the history is on its way.
     setLiveTranscriptDriver({
       connectionOf: () => CONN,
-      reload: vi.fn(async () => {}),
+      reload: vi.fn(async () => null),
     })
     answer(tail())
     await load
@@ -272,7 +272,7 @@ describe("history transcripts", () => {
     const load = actions().loadTranscript(CID)
     setLiveTranscriptDriver({
       connectionOf: () => CONN,
-      reload: vi.fn(async () => {}),
+      reload: vi.fn(async () => null),
     })
     answer(tail({ seq: 1, items: [] }))
     await load
@@ -306,8 +306,8 @@ describe("a live snapshot on its way", () => {
     setLiveTranscriptDriver({
       connectionOf: () => CONN,
       reload: () =>
-        new Promise<void>((resolve) => {
-          settle = resolve
+        new Promise<null>((resolve) => {
+          settle = () => resolve(null)
         }),
     })
     return () => settle()
@@ -375,6 +375,99 @@ describe("a live snapshot on its way", () => {
   })
 })
 
+describe("reading a conversation again", () => {
+  const row = { summary: { id: CID, external_id: null } }
+
+  /** A conversation with its row read and its messages on screen. */
+  async function shown() {
+    api.getFolderConversation.mockResolvedValueOnce(row)
+    api.getConversationTranscript.mockResolvedValueOnce(tail())
+    expect(await actions().refetchDetail(CID)).toBeNull()
+  }
+
+  it("says that the live snapshot failed, and keeps the messages", async () => {
+    await shown()
+    showLive()
+    const before = session()!.transcript
+    setLiveTranscriptDriver({
+      connectionOf: () => CONN,
+      reload: async () => ({ error: new Error("gone") }),
+    })
+    api.getFolderConversation.mockResolvedValue(row)
+    expect(await actions().refetchDetail(CID)).toEqual({
+      unsupported: false,
+      message: "gone",
+    })
+    expect(session()!.transcript).toBe(before)
+    expect(session()!.transcriptLoading).toBe(false)
+  })
+
+  it("says that the history failed, and keeps the messages", async () => {
+    await shown()
+    const before = session()!.transcript
+    api.getFolderConversation.mockResolvedValue(row)
+    api.getConversationTranscript.mockRejectedValue(new Error("gone"))
+    expect(await actions().refetchDetail(CID)).toEqual({
+      unsupported: false,
+      message: "gone",
+    })
+    expect(session()!.transcript).toBe(before)
+  })
+
+  it("says that the row failed, and goes on with the one it has", async () => {
+    await shown()
+    const before = session()!.detail
+    api.getFolderConversation.mockRejectedValue(new Error("down"))
+    api.getConversationTranscript.mockResolvedValue(tail())
+    expect(await actions().refetchDetail(CID)).toEqual({
+      unsupported: false,
+      message: "down",
+    })
+    expect(session()!.detail).toBe(before)
+    // Which would keep the conversation from connecting.
+    expect(session()!.detailError).toBeNull()
+    expect(session()!.detailLoading).toBe(false)
+  })
+
+  it("leaves the word to the load that superseded it", async () => {
+    api.getFolderConversation.mockResolvedValue(row)
+    let fail: (error: Error) => void = () => {}
+    api.getConversationTranscript.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject
+      })
+    )
+    const first = actions().refetchDetail(CID)
+    api.getConversationTranscript.mockResolvedValueOnce(tail())
+    const second = actions().refetchDetail(CID)
+    fail(new Error("gone"))
+    expect(await first).toBe("cancelled")
+    expect(await second).toBeNull()
+    expect(session()!.transcript).not.toBeNull()
+  })
+
+  it("tells a live snapshot that never came from one that landed", async () => {
+    await shown()
+    showLive()
+    const before = session()!.transcript
+    setLiveTranscriptDriver({
+      connectionOf: () => CONN,
+      reload: async () => "cancelled",
+    })
+    api.getFolderConversation.mockResolvedValue(row)
+    expect(await actions().refetchDetail(CID)).toBe("cancelled")
+    expect(session()!.transcript).toBe(before)
+    expect(session()!.transcriptLoading).toBe(false)
+
+    // The row's failure is still told.
+    api.getFolderConversation.mockRejectedValue(new Error("down"))
+    expect(await actions().refetchDetail(CID)).toEqual({
+      unsupported: false,
+      message: "down",
+    })
+  })
+})
+
 describe("older pages", () => {
   it("prepends a history page and bumps the prepend epoch", async () => {
     api.getConversationTranscript.mockResolvedValue(tail())
@@ -422,7 +515,7 @@ describe("older pages", () => {
   })
 
   it("reloads the snapshot on a stale cursor", async () => {
-    const reload = vi.fn(async () => {})
+    const reload = vi.fn(async () => null)
     setLiveTranscriptDriver({ connectionOf: () => CONN, reload })
     showLive()
     api.getTranscriptPage.mockRejectedValue(new Error("stale cursor"))
@@ -458,7 +551,7 @@ describe("older pages", () => {
   })
 
   it("leaves a removed conversation removed when its page comes in", async () => {
-    const reload = vi.fn(async () => {})
+    const reload = vi.fn(async () => null)
     setLiveTranscriptDriver({ connectionOf: () => CONN, reload })
     showLive()
     let answer: (p: TranscriptPage) => void = () => {}
@@ -490,7 +583,7 @@ describe("older pages", () => {
   })
 
   it("does not reload for a failed page a newer snapshot superseded", async () => {
-    const reload = vi.fn(async () => {})
+    const reload = vi.fn(async () => null)
     setLiveTranscriptDriver({ connectionOf: () => CONN, reload })
     showLive()
     let fail: (error: Error) => void = () => {}

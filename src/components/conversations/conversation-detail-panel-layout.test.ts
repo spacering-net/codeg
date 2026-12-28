@@ -483,6 +483,15 @@ describe("ConversationDetailPanel chat-mode send path", () => {
 })
 
 describe("ConversationDetailPanel send-path hardening", () => {
+  /** `handleSend` up to where the message is put on the list. */
+  const sendHandler = () => {
+    const start = source.indexOf("const handleSend = useCallback(")
+    const end = source.indexOf("const builtTurn =", start)
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
+    return source.slice(start, end)
+  }
+
   // Guards for the production-readiness fixes from the Codex review of the
   // chat-mode work. The behavioral cores (readiness predicate, duplicate-create
   // rejection) are unit-tested in src/lib/queue-flush.test.ts; these assert they
@@ -492,7 +501,38 @@ describe("ConversationDetailPanel send-path hardening", () => {
     // cwd; sending then would hit the wrong workspace. handleSend must gate on
     // the readiness predicate (connected AND cwd matches), like the flush effect.
     expect(source).toContain("isConnectionReady(")
-    expect(source).toContain("if (!connectionReady) return")
+    expect(sendHandler()).toContain("if (!connectionReady) {")
+  })
+
+  it("lets a ready connection take the message, whatever the agent list says", () => {
+    // An agent can be reported missing after the draft connected to it. What
+    // the list says is only a reason to give where there is no connection.
+    const send = sendHandler()
+    const refusal = send.slice(
+      send.indexOf("if (!connectionReady) {"),
+      send.indexOf("return false")
+    )
+    expect(refusal).toContain(
+      "if (!hasPersistedConversation && !canAutoConnect)"
+    )
+    expect(refusal).toContain("enable-agent-first:")
+    expect(send.match(/canAutoConnect/g)).toHaveLength(1)
+  })
+
+  it("answers false for a message it does not take, so the box keeps it", () => {
+    // Nothing before the optimistic turn returns bare, save the two that put
+    // the message somewhere: back into the composer, or into the queue.
+    const send = sendHandler()
+    expect(send.match(/return false\n/g)).toHaveLength(2)
+    expect(send.match(/return\n/g)).toHaveLength(2)
+    expect(send).toMatch(/handBackToComposer\(draft\.blocks\)\s+return\n/)
+    expect(send).toMatch(/mqEnqueue\([^)]*\)\s+return\n/)
+  })
+
+  it("takes no second message while the first one's row is being created", () => {
+    expect(source).toMatch(
+      /const selectorsLoading =\s+sessionSettingUp \|\|\s+settingsHeld \|\|\s+\(hasSentMessage && !hasPersistedConversation\)/
+    )
   })
 
   it("gates the queue auto-flush on the SAME readiness predicate as the send", () => {
@@ -578,11 +618,11 @@ describe("ConversationDetailPanel send-path hardening", () => {
     expect(steerHandler).not.toContain("appendOptimisticTurn(")
   })
 
-  it("disables the welcome composer while connected-but-not-ready", () => {
-    // The composer reads a downgraded status so its send affordance is disabled
+  it("disables both composers while connected-but-not-ready", () => {
+    // They read a downgraded status so their send affordance is disabled
     // during the transient mismatch window instead of inviting a rejected send.
     expect(source).toContain("composerConnStatus")
-    expect(source).toContain("status={composerConnStatus}")
+    expect(source.match(/status=\{composerConnStatus\}/g)).toHaveLength(2)
   })
 
   it("single-flights the unbound create before any optimistic mutation", () => {
@@ -645,16 +685,29 @@ describe("ConversationDetailPanel session-load failure surface", () => {
     // A persisted draft tab can still subscribe under its virtual key.
     const start = source.indexOf("const reloadRuntimeDetail = useCallback")
     expect(start).toBeGreaterThan(-1)
-    const reload = source.slice(start, source.indexOf("const pending =", start))
+    const reload = source.slice(
+      start,
+      source.indexOf("// Cleanup runtime data on unmount", start)
+    )
     expect(reload).toContain(
       "setDbConversationId(effectiveConversationId, dbConversationId)"
     )
     expect(reload).toContain("refetchDetail(effectiveConversationId)")
     expect(reload).not.toContain("refetchDetail(dbConversationId")
-    expect(reload).toContain("reloadRuntimeDetail()")
+    // The menu's says how the reload itself went, not how the row's did, and
+    // says nothing of one that was cut short.
+    expect(reload).toContain(
+      'if (outcome === null || outcome === "cancelled") return'
+    )
+    expect(reload).toContain('t("reloadFailed"')
+    expect(reload).toMatch(
+      /reloadRuntimeDetail\(\)\.then\([\s\S]*if \(outcome === null\) toast\.success\(t\("reloaded"\)\)\s+else reportReloadFailure\(outcome\)/
+    )
+    expect(reload.match(/toast\.success\(/g)).toHaveLength(1)
+    // The banner's fails the same way.
     const retry = source.slice(source.indexOf("const handleReloadDetail ="))
-    expect(retry.slice(0, retry.indexOf("}, ["))).toContain(
-      "reloadRuntimeDetail()"
+    expect(retry.slice(0, retry.indexOf("  }, ["))).toMatch(
+      /reloadRuntimeDetail\(\)\.then\([\s\S]*reportReloadFailure\(outcome\)/
     )
   })
 

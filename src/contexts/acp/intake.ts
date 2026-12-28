@@ -128,6 +128,15 @@ export type AgentEventIntakeHost = Required<
   >
 >
 
+/** Why a connection's snapshot could not be loaded. */
+export interface SnapshotFailure {
+  error: unknown
+}
+
+/** What became of a load: `null` once the snapshot is shown, `"cancelled"` if
+ *  it never will be, as the connection ended or no conversation shows it. */
+export type SnapshotOutcome = SnapshotFailure | "cancelled" | null
+
 interface ConnectionIntake {
   connectionId: string
   /** `ready` once a snapshot is shown and envelopes apply on top of it. */
@@ -139,7 +148,8 @@ interface ConnectionIntake {
   /** Deltas taken but not yet applied: the batch the window coalesces. */
   pending: AgentEventBatchEntry[]
   timer: unknown
-  load: Promise<void> | null
+  /** The load under way; resolves with what became of it. */
+  load: Promise<SnapshotOutcome> | null
   /** Load the snapshot once more when the one in flight lands: it may have
    *  been cut before what made this client ask again (a gap found while it
    *  replayed, a reload asked for meanwhile). */
@@ -212,7 +222,7 @@ export class AgentEventIntake {
    * snapshot for it. A connection whose snapshot is already shown reloads,
    * so the new conversation gets the transcript too.
    */
-  bind(connectionId: string): Promise<void> {
+  bind(connectionId: string): Promise<SnapshotOutcome> {
     const c = this.stateOf(connectionId)
     return this.loadSnapshot(c)
   }
@@ -220,15 +230,16 @@ export class AgentEventIntake {
   /**
    * Load the connection's snapshot again (`loadTranscript`, a stale page
    * cursor, a rewind before the loaded window). A load already under way
-   * may predate what prompted this, so one more follows it.
+   * may predate what prompted this, so one more follows it, and that one's
+   * outcome is the answer.
    */
-  reload(connectionId: string): Promise<void> {
+  reload(connectionId: string): Promise<SnapshotOutcome> {
     const c = this.stateOf(connectionId)
-    if (c.load) {
-      c.followUp = true
-      return c.load
-    }
-    return this.loadSnapshot(c)
+    if (!c.load) return this.loadSnapshot(c)
+    c.followUp = true
+    // By the time a load resolves, the one that follows it is under way,
+    // unless there is nothing left to load it for.
+    return c.load.then(() => c.load ?? "cancelled")
   }
 
   /**
@@ -515,31 +526,33 @@ export class AgentEventIntake {
     this.deps.onRequestOpened(c.connectionId, request, conversationId ?? null)
   }
 
-  private loadSnapshot(c: ConnectionIntake): Promise<void> {
+  private loadSnapshot(c: ConnectionIntake): Promise<SnapshotOutcome> {
     if (c.load) return c.load
     if (this.deps.conversationsOf(c.connectionId).length === 0) {
       // Nobody shows it yet: keep its envelopes until a conversation does.
       c.phase = "idle"
-      return Promise.resolve()
+      return Promise.resolve("cancelled")
     }
     // What was taken before this point is in the snapshot the server cuts
     // now; what arrives from here on waits for it.
     this.flushPending(c)
     c.phase = "loading"
-    const load = this.deps
+    const load: Promise<SnapshotOutcome> = this.deps
       .fetchSnapshot(c.connectionId)
-      .then((snapshot) => {
-        if (this.connections.get(c.connectionId) !== c) return
+      .then((snapshot): SnapshotOutcome => {
+        if (this.connections.get(c.connectionId) !== c) return "cancelled"
         this.show(c, snapshot)
+        return null
       })
-      .catch((error: unknown) => {
-        if (this.connections.get(c.connectionId) !== c) return
+      .catch((error: unknown): SnapshotOutcome => {
+        if (this.connections.get(c.connectionId) !== c) return "cancelled"
         console.warn("[acp-intake] transcript snapshot:", error)
         // Tried again on the next envelope or reload.
         c.phase = "idle"
         for (const id of this.deps.conversationsOf(c.connectionId)) {
           this.deps.onSnapshotFailed?.(id, error)
         }
+        return { error }
       })
       .finally(() => {
         if (c.load !== load) return

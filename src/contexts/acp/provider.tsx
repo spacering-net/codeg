@@ -602,7 +602,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   type ConnectBlockState =
     | { kind: "none"; reason: "" }
     | {
-        kind: "missing_config" | "disabled" | "unavailable" | "sdk_missing"
+        kind: "missing_config" | "disabled" | "unavailable"
         reason: string
       }
 
@@ -627,20 +627,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      if (agent.installed_version) {
-        return { kind: "none", reason: "" }
-      }
-
-      return {
-        kind: "sdk_missing",
-        // Claude Code / Codex install a separate ACP adapter package, not the
-        // vendor CLI — saying "{agent} is not installed" to someone who has
-        // `claude` on their PATH reads as a bug in codeg. Name what's actually
-        // missing instead.
-        reason: agent.is_acp_adapter
-          ? t("blocked.adapterMissing", { agent: agentLabel })
-          : t("blocked.sdkMissing", { agent: agentLabel }),
-      }
+      // Whether it is installed is the backend's to say when it starts the
+      // agent: one found on this machine can start though its version is
+      // unknown.
+      return { kind: "none", reason: "" }
     },
     [t]
   )
@@ -3901,10 +3891,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         discoverableId !== null && holdsNone ? discover(discoverableId) : null
 
       try {
-        // Preflight: read agent status and block if the SDK / binary is
-        // not installed. The session page must never trigger a download
-        // or install — if the agent is not ready, prompt the user to
-        // install it from Agent Settings instead.
+        // Preflight: read the agent's status and stop here if it is off or
+        // not offered on this platform. One that isn't installed is refused
+        // by the backend, which never downloads or installs it for a
+        // connection: that is up to the user, in Agent Settings.
         //
         // Every failure below is published with `publishConnectError` — a
         // notification with the settings / retry actions, and the error state
@@ -3930,25 +3920,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
 
         const blocked = resolveConnectBlockState(configuredAgent)
         if (blocked.kind !== "none") {
-          // "…is not installed" is a whole headline on its own; the other
-          // blocks read as the reason a connect failed.
-          publishConnectError(
-            blocked.kind === "sdk_missing"
-              ? {
-                  agentType,
-                  title: blocked.reason,
-                  detail: null,
-                  opensAgentSettings: true,
-                }
-              : {
-                  agentType,
-                  title: t("connectFailedTitle", {
-                    agent: getAgentLabel(agentType),
-                  }),
-                  detail: blocked.reason,
-                  opensAgentSettings: true,
-                }
-          )
+          publishConnectError({
+            agentType,
+            title: t("connectFailedTitle", { agent: getAgentLabel(agentType) }),
+            detail: blocked.reason,
+            opensAgentSettings: true,
+          })
           throw createAlertedError(blocked.reason)
         }
 
@@ -4340,12 +4317,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           const loadFailure = isSessionLoadFailure(code)
             ? presentLoadFailure(code, message, sessionId, agentType)
             : null
+          const notInstalled = message.includes("is not installed")
           let told: string
-          // Backend safety net: if the agent turned out to be not
-          // installed (e.g. the binary was removed between preflight
-          // and spawn), surface the same install prompt with a direct
-          // "Open Agent Settings" action. Title is localized via the
-          // same i18n key the preflight path uses.
+          // Not installed: an install prompt with a direct "Open Agent
+          // Settings" action, a whole headline on its own.
           //
           // INVARIANT: `AcpError::SdkNotInstalled` renders its payload
           // unchanged, and its producers in codeg-acp (`commands::acp`'s
@@ -4356,7 +4331,10 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // a stable identifier, since `AcpError::Serialize` flattens to a
           // bare message string and does not expose the error `code` for
           // synchronous Tauri command rejections.
-          if (message.includes("is not installed")) {
+          if (notInstalled) {
+            // An agent with an ACP adapter installs that, not the vendor's
+            // CLI: "{agent} is not installed" reads as a mistake to someone
+            // who has the CLI.
             told = configuredAgent?.is_acp_adapter
               ? t("blocked.adapterMissing", { agent: agentLabel })
               : t("blocked.sdkMissing", { agent: agentLabel })
@@ -4394,7 +4372,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             })
           }
           // The composer repeats what this rejects with.
-          if (code !== null) throw createAlertedError(told)
+          if (code !== null || notInstalled) throw createAlertedError(told)
         }
         throw err
       } finally {

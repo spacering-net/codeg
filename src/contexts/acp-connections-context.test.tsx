@@ -567,6 +567,29 @@ describe("AcpConnectionsProvider cross-client viewer lifecycle", () => {
     expect(h.acpConnect).toHaveBeenCalledTimes(1)
   })
 
+  it("keeps a draft's one connection when it is asked for again", async () => {
+    // As when its agent is reported missing and then found: the gate in front
+    // of the connect closes and opens again over a connection that is up.
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x")
+    })
+    emitAcpEvent(latestAttachHandlers(), {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "connected",
+    })
+
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x")
+    })
+
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    expect(h.acpDisconnect).not.toHaveBeenCalled()
+    expect(h.store!.getConnection(TAB)?.connectionId).toBe("spawned-conn")
+  })
+
   it("viewer teardown detaches WITHOUT acpDisconnect (never kills the owner's agent)", async () => {
     h.acpFindConnectionForConversation.mockResolvedValue({
       connection_id: "owner-conn",
@@ -6370,13 +6393,13 @@ describe("connect() is observable while it is still in flight", () => {
 
   it("clears the marker when the connect fails, leaving no phantom `connecting`", async () => {
     await mountProvider()
-    // The preflight rejection path: the agent is not installed, so connect()
-    // throws before it ever reaches the backend.
+    // The preflight rejection path: the agent is off, so connect() throws
+    // before it ever reaches the backend.
     h.acpGetAgentStatus.mockResolvedValue({
       agent_type: "claude_code",
-      enabled: true,
+      enabled: false,
       available: true,
-      installed_version: null,
+      installed_version: "1.0.0",
       host_tools_agent_mode: false,
       is_acp_adapter: true,
     })
@@ -6629,7 +6652,7 @@ describe("connect failures land on the surface that asked", () => {
     }
   }
 
-  it("records a blocked agent together with its settings fix", async () => {
+  it("connects an agent whose version is unknown", async () => {
     h.acpGetAgentStatus.mockResolvedValue({
       agent_type: "claude_code",
       enabled: true,
@@ -6640,9 +6663,26 @@ describe("connect failures land on the surface that asked", () => {
     })
     await mountProvider()
     await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
+    })
+
+    expect(h.acpConnect).toHaveBeenCalledTimes(1)
+    expect(h.store!.getConnection(TAB)).toBeDefined()
+    expect(h.store!.getConnectError(TAB)).toBeUndefined()
+    expect(h.toastError).not.toHaveBeenCalled()
+  })
+
+  it("records an agent that isn't installed together with its settings fix", async () => {
+    // As the desktop is told: the words alone, without a code.
+    h.acpConnect.mockRejectedValueOnce(
+      "Claude Code is not installed. Please install it in Agent Settings."
+    )
+    await mountProvider()
+    await act(async () => {
+      // What the composer repeats is in the user's language.
       await expect(
         h.actions!.connect(TAB, "claude_code", "/tmp/x", "sess-1")
-      ).rejects.toThrow()
+      ).rejects.toThrow("blocked.adapterMissing")
     })
 
     expect(h.store!.getConnectError(TAB)).toEqual({
@@ -6651,8 +6691,6 @@ describe("connect failures land on the surface that asked", () => {
       detail: null,
       opensAgentSettings: true,
     })
-    // The preflight stops it before anything is spawned.
-    expect(h.acpConnect).not.toHaveBeenCalled()
 
     // Notified once, with the way out: the settings page first, a retry second.
     expect(h.toastError).toHaveBeenCalledTimes(1)

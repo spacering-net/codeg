@@ -255,6 +255,54 @@ describe("AgentEventIntake: snapshot first", () => {
     expect(h.fetches).toHaveLength(2)
   })
 
+  it("answers a reload with what became of the snapshot asked for", async () => {
+    const h = harness()
+    void h.intake.bind(CONN)
+    const outcome = vi.fn()
+    void h.intake.reload(CONN).then(outcome)
+    // From before the reload was asked for: not its answer.
+    h.fetches[0].resolve(snapshotAt(1))
+    await settle()
+    expect(outcome).not.toHaveBeenCalled()
+
+    const gone = new Error("gone")
+    h.fetches[1].reject(gone)
+    await settle()
+    expect(outcome).toHaveBeenCalledExactlyOnceWith({ error: gone })
+
+    const again = h.intake.reload(CONN)
+    h.fetches[2].resolve(snapshotAt(1))
+    expect(await again).toBeNull()
+  })
+
+  it("answers a reload that nothing came of as cancelled", async () => {
+    const h = harness()
+    void h.intake.bind(CONN)
+    // Behind the load under way, which is all there will be: the connection
+    // ends before the one asked for is sent.
+    const behind = h.intake.reload(CONN)
+    h.intake.release(CONN)
+    h.fetches[0].resolve(snapshotAt(1))
+    expect(await behind).toBe("cancelled")
+    expect(h.fetches).toHaveLength(1)
+    expect(h.transcripts.has(7)).toBe(false)
+
+    // Ends while the one asked for is on its way, answered or not.
+    const landing = h.intake.reload(CONN)
+    h.intake.release(CONN)
+    h.fetches[1].resolve(snapshotAt(1))
+    expect(await landing).toBe("cancelled")
+    const failing = h.intake.reload(CONN)
+    h.intake.release(CONN)
+    h.fetches[2].reject(new Error("gone"))
+    expect(await failing).toBe("cancelled")
+
+    // Nobody shows it.
+    h.shown.conversations = []
+    expect(await h.intake.reload(CONN)).toBe("cancelled")
+    expect(h.fetches).toHaveLength(3)
+  })
+
   it("loads once more when the snapshot was cut before the attach", async () => {
     const h = harness()
     void h.intake.bind(CONN)

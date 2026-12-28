@@ -1084,9 +1084,8 @@ export interface DbConversationDetail {
   /**
    * Turn-window metadata, present only when the request asked for a window
    * (`tailTurns`/`fromIndex`); their absence marks a legacy full response
-   * (old server) and disables windowed merging. `turns` then holds
-   * `full[turns_offset..]` while every other field still describes the full
-   * transcript. See `src/lib/turn-window.ts` for the derivation helpers.
+   * (old server). `turns` then holds `full[turns_offset..]` while every other
+   * field still describes the full transcript.
    */
   turns_offset?: number | null
   turns_total?: number | null

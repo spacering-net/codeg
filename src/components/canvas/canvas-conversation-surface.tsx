@@ -481,6 +481,11 @@ export function CanvasConversationSurface({
   })
   const { agentInstance, held: sourceHeld } = composerSource
   const tellSourceRefusal = useSourceRefusal()
+  const {
+    notInstalled: selectedAgentNotInstalled,
+    noneEnabled: noAgentEnabled,
+    blockedMessage: agentBlockedMessage,
+  } = useAgentAvailability(agentType)
 
   const {
     conn,
@@ -498,12 +503,14 @@ export function CanvasConversationSurface({
     agentInstance,
     // Without a cwd there is nothing to connect to yet (a chat draft before its
     // scratch dir lands); auto-connect would fire with an undefined dir. Nor
-    // without a source it can use, which no other one stands in for.
+    // without a source it can use, which no other one stands in for, nor for a
+    // draft whose agent isn't installed: its settings say so instead.
     isActive:
       isActive &&
       workingDir != null &&
       !awaitingHistoricalSessionId &&
-      !sourceHeld,
+      !sourceHeld &&
+      !(selectedAgentNotInstalled && dbConversationId == null),
     // The historical-session wait is a WAIT, not idleness — surface it so the
     // card's composer shows selector placeholders instead of a bare row (the
     // cwd wait has nothing to report: a dormant draft card isn't opening).
@@ -531,8 +538,8 @@ export function CanvasConversationSurface({
   const connSessionId = conn.sessionId
 
   // A draft card can switch agents, and `connect()` tears the previous agent's
-  // connection down only once the new pick gets past its preflight. Until then
-  // — and for good when the pick can't connect at all — the connection under
+  // connection down only once the new pick starts to connect. Until then — and
+  // for good when the pick can't connect at all — the connection under
   // this key still belongs to the agent the user just left, often already
   // `connected`. Never present it as the selected agent's: its mode and config
   // chips are not this agent's, and a send would reach the agent the user left
@@ -545,14 +552,6 @@ export function CanvasConversationSurface({
     (conn.agentType != null && conn.agentType !== agentType) ||
     (sourceHeld && connStatus !== "prompting") ||
     (dbConversationId == null && connectionOnOtherSource(conn, agentInstance))
-  // Enabled and platform-available, yet nothing installed: the preflight
-  // refuses such an agent before it tears anything down, so a switch to one
-  // never gets past the old connection.
-  const {
-    notInstalled: selectedAgentNotInstalled,
-    noneEnabled: noAgentEnabled,
-    blockedMessage: agentBlockedMessage,
-  } = useAgentAvailability(agentType)
   // An agent that is answering here can run, whatever is said of it since.
   const agentAnswering =
     !connIsForOtherAgent &&
@@ -718,8 +717,10 @@ export function CanvasConversationSurface({
     () => sessionModes?.available_modes ?? [],
     [sessionModes]
   )
-  // A session that is still being set up takes no message yet.
-  const selectorsLoading = sessionSettingUp || settingsHeld
+  // A session that is still being set up takes no message yet, nor does a
+  // draft while the row its first message goes to is being created.
+  const selectorsLoading =
+    sessionSettingUp || settingsHeld || (creating && dbConversationId == null)
   // For the first send's draft → persisted hand-over (read inside an async
   // continuation).
   const draftModeIdRef = useRef(modeId)
@@ -744,11 +745,14 @@ export function CanvasConversationSurface({
       // row to send it against yet), and painting it into the transcript first
       // would leave the user looking at a message that was never delivered and
       // never rolled back.
+      // `false`: not taken, so the composer keeps it.
       const alreadyPersisted = dbConversationIdRef.current != null
-      if (!alreadyPersisted && (creatingRef.current || !draftTarget)) return
+      if (!alreadyPersisted && (creatingRef.current || !draftTarget)) {
+        return false
+      }
       // The composer already reads as not ready while the connection belongs
       // to another agent; this catches a submit that races the switch.
-      if (connIsForOtherAgent) return
+      if (connIsForOtherAgent) return false
 
       const optimisticTurn = buildOptimisticUserTurn(
         draft,

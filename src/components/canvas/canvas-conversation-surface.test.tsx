@@ -1,7 +1,7 @@
 /**
  * A draft card's agent picker stays usable while the card connects, and
  * `connect()` tears the previous agent's connection down only once the new
- * pick gets past its preflight. Until then — and for good when the pick can't
+ * pick starts to connect. Until then — and for good when the pick can't
  * connect at all (not installed) — the connection under the card's key still
  * belongs to the agent the user just left, often already `connected`.
  *
@@ -99,6 +99,22 @@ vi.mock("@/hooks/use-acp-agents", () => ({
   }),
 }))
 
+const found = vi.hoisted(() => ({
+  snapshots: [] as ReadinessSnapshot[],
+  changed: null as ((snapshot: ReadinessSnapshot) => void) | null,
+  refresh: vi.fn(),
+}))
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: async () => found.snapshots,
+  refreshAgentReadiness: found.refresh,
+  subscribeAgentReadiness: (
+    listener: (snapshot: ReadinessSnapshot) => void
+  ) => {
+    found.changed = listener
+    return () => {}
+  },
+}))
+
 const api = vi.hoisted(() => ({
   acpStopAsyncTask: vi.fn(),
   createChatConversation: vi.fn(),
@@ -173,11 +189,16 @@ const prefs = vi.hoisted(() => ({
 vi.mock("@/lib/selector-prefs-storage", () => prefs)
 
 import {
+  notInstalled,
+  ready,
+} from "@/components/agents/readiness-row/test-fixtures"
+import {
   testKinds,
   testSource,
 } from "@/components/agents/source-picker/test-fixtures"
 import { CanvasConversationSurface } from "@/components/canvas/canvas-conversation-surface"
-import type { ConversationStop } from "@/lib/agent-contract"
+import { resetAgentAvailability } from "@/hooks/use-agent-availability"
+import type { ConversationStop, ReadinessSnapshot } from "@/lib/agent-contract"
 import {
   rememberAgentOptions,
   resetKnownAgentOptionsForTest,
@@ -317,6 +338,8 @@ beforeEach(() => {
   readiness.agentMissing = false
   needed.onSendHeld = undefined
   stops.stop = null
+  found.snapshots = []
+  resetAgentAvailability()
   resetConversationStopsForTest()
   resetDraftSourcesForTest()
   resetHeldPicksForTest()
@@ -358,11 +381,56 @@ describe("a draft card whose connection still belongs to the previous agent", ()
     expect(agentPicker()?.locked).toBe(true)
   })
 
-  it("says in the agent settings that the picked agent is not installed", () => {
-    registry.agents = [agent("claude_code", "1.0.0"), agent("codex", null)]
+  it("says in the agent settings that the picked agent is not installed", async () => {
+    found.snapshots = [notInstalled("codex")]
     lifecycle.conn = connection("claude_code", "connected")
     renderDraftCard()
+    await act(async () => {})
     expect(agentPicker()?.error).toBe("agentNotInstalled")
+    // And nothing tries to connect to it.
+    expect(lifecycle.options?.isActive).toBe(false)
+  })
+
+  it("connects once an agent installed elsewhere is found, coming back to it", async () => {
+    found.snapshots = [notInstalled("codex")]
+    found.refresh.mockReset().mockImplementation(async () => {
+      found.changed?.(ready("codex"))
+      return []
+    })
+    lifecycle.conn = connection("codex", "disconnected")
+    renderDraftCard()
+    await act(async () => {})
+    expect(lifecycle.options?.isActive).toBe(false)
+
+    await act(async () => void window.dispatchEvent(new Event("focus")))
+    expect(found.refresh).toHaveBeenCalledExactlyOnceWith("codex")
+    expect(lifecycle.options?.isActive).toBe(true)
+    expect(agentPicker()?.error).toBeNull()
+  })
+
+  it("connects to an agent that was found without a version", async () => {
+    registry.agents = [agent("claude_code", "1.0.0"), agent("codex", null)]
+    lifecycle.conn = connection("codex", "connecting")
+    renderDraftCard()
+    await act(async () => {})
+    expect(agentPicker()?.error).toBeNull()
+    expect(lifecycle.options?.isActive).toBe(true)
+  })
+
+  it("lets the server answer for the agent of a conversation there is", async () => {
+    found.snapshots = [notInstalled("codex")]
+    lifecycle.conn = connection("codex", "disconnected")
+    render(
+      <CanvasConversationSurface
+        contextKey="canvas-1"
+        conversationId={12}
+        agentType="codex"
+        draftTarget={{ kind: "folder", folderId: 7, workingDir: "/tmp/proj" }}
+        isActive
+      />
+    )
+    await act(async () => {})
+    expect(lifecycle.options?.isActive).toBe(true)
   })
 
   it("tells the picker when no agent is enabled at all", () => {
@@ -450,25 +518,64 @@ describe("a draft card whose connection still belongs to the previous agent", ()
     expect(shell.props?.selectorsLoading).toBe(false)
   })
 
-  it("reads as disconnected when the picked agent is not installed", () => {
-    // The preflight refused Codex before tearing Claude's connection down, so
-    // that connection stays here, live, for as long as Codex is selected.
-    registry.agents = [agent("claude_code", "1.0.0"), agent("codex", null)]
+  it("reads as disconnected when the picked agent is not installed", async () => {
+    // Codex is never connected to, which would tear Claude's connection down:
+    // that one stays here, live, for as long as Codex is selected.
+    found.snapshots = [notInstalled("codex")]
     lifecycle.conn = connection("claude_code", "connected")
     renderDraftCard()
+    await act(async () => {})
     expect(shell.props?.status).toBe("disconnected")
   })
 
+  it("sends on the connection it has, though the agent is reported missing", async () => {
+    let created: (id: number) => void = () => {}
+    api.createConversation.mockReturnValue(
+      new Promise<number>((resolve) => {
+        created = resolve
+      })
+    )
+    found.snapshots = [notInstalled("codex")]
+    lifecycle.conn = connection("codex", "connected")
+    renderDraftCard()
+    await act(async () => {})
+    expect(lifecycle.options?.isActive).toBe(false)
+    expect(shell.props?.status).toBe("connected")
+    expect(shell.props?.selectorsLoading).toBe(false)
+
+    const send = async () => {
+      const onSend = shell.props?.onSend as (draft: PromptDraft) => unknown
+      let answer: unknown
+      await act(async () => {
+        answer = onSend(draft)
+      })
+      return answer
+    }
+    expect(await send()).not.toBe(false)
+    // Until its row is there, another one is not taken, and Send says so.
+    expect(shell.props?.selectorsLoading).toBe(true)
+    expect(await send()).toBe(false)
+
+    await act(async () => created(43))
+    expect(api.createConversation).toHaveBeenCalledTimes(1)
+    expect(lifecycle.handleSend).toHaveBeenCalledTimes(1)
+    expect(shell.props?.selectorsLoading).toBe(false)
+  })
+
   it("does not send to the previous agent or file a conversation for it", async () => {
-    registry.agents = [agent("claude_code", "1.0.0"), agent("codex", null)]
+    found.snapshots = [notInstalled("codex")]
     lifecycle.conn = connection("claude_code", "connected")
     renderDraftCard()
+    await act(async () => {})
 
-    const onSend = shell.props?.onSend as (draft: PromptDraft) => void
+    const onSend = shell.props?.onSend as (draft: PromptDraft) => unknown
+    let answer: unknown
     await act(async () => {
-      onSend(draft)
+      answer = onSend(draft)
     })
 
+    // Not taken: the composer keeps it.
+    expect(answer).toBe(false)
     expect(api.createConversation).not.toHaveBeenCalled()
     expect(api.createChatConversation).not.toHaveBeenCalled()
     expect(lifecycle.handleSend).not.toHaveBeenCalled()
@@ -903,7 +1010,7 @@ describe("going on with a turn that Codeg's closing cut off", () => {
     vi.mocked(notify).mockReset()
     refreshConversations.mockClear()
     refetchDetail.mockReset()
-    refetchDetail.mockResolvedValue()
+    refetchDetail.mockResolvedValue(null)
     resetConversationRuntimeStore()
     resetAppWorkspaceStore()
     useAppWorkspaceStore.setState({

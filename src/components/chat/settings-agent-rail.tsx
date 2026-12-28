@@ -9,6 +9,7 @@ import type { TrustRequest } from "@/components/chat/trust-card"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
+import { useNotInstalledAgents } from "@/hooks/use-agent-availability"
 import { useRovingFocus } from "@/hooks/use-roving-focus"
 import { getAgentLabel } from "@/lib/custom-agents"
 import type { AgentType } from "@/lib/types"
@@ -62,6 +63,7 @@ export function SettingsAgentRail({
   const tSelector = useTranslations("Folder.chat.agentSelector")
   const phone = useMobileUi()
   const { agents: allAgents } = useAcpAgents()
+  const notInstalledAgents = useNotInstalledAgents()
   const agents = allAgents.filter((agent) => agent.enabled)
   const roving = useRovingFocus(
     agents.filter((agent) => agent.available).map((agent) => agent.agent_type),
@@ -95,7 +97,8 @@ export function SettingsAgentRail({
           >
             {agents.map((agent) => {
               const selected = agent.agent_type === agentType
-              const notInstalled = agent.available && !agent.installed_version
+              const notInstalled =
+                agent.available && notInstalledAgents.includes(agent.agent_type)
               const label = getAgentLabel(agent.agent_type)
               const hint = notInstalled
                 ? tSelector("notInstalled")

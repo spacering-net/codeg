@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import type { ItemId, TurnId } from "@/lib/agent-contract"
 import { getReplyStats, type ReplyStats } from "@/lib/api/reply-stats"
+import type { ConnectionStatus } from "@/lib/types"
 import type { ClientTranscript } from "@/stores/conversation-runtime/transcript"
 
 export type ReplyStatsByItem = ReadonlyMap<ItemId, ReplyStats>
@@ -12,8 +13,22 @@ export type ReplyStatsByItem = ReadonlyMap<ItemId, ReplyStats>
  *  left out once the newest reply has its own. */
 const DELAYS_AT_OPEN_MS = [0, 4000]
 const DELAYS_AFTER_TURN_MS = [1000, 3000]
+/** A history's: long enough to know whether a connection is coming up, which
+ *  only starts once the conversation is there. */
+const DELAYS_OF_HISTORY_MS = [1000, 4000]
+/** How much longer a history waits for a connection that does. Its own copy
+ *  replaces the history, and the numbers are read by that one's items then;
+ *  an agent may take far longer to start, though. */
+const LIVE_COPY_WAIT_MS = 4000
 
 const NO_STATS: ReplyStatsByItem = new Map()
+
+/** Whether the connection's own copy of the conversation is on its way. */
+function isLiveCopyComing(status: ConnectionStatus | null | undefined) {
+  return (
+    status === "connecting" || status === "connected" || status === "prompting"
+  )
+}
 
 function newestEndedTurn(transcript: ClientTranscript | null) {
   const turns = transcript?.turns ?? []
@@ -58,19 +73,25 @@ function byItem(
  * item each is named by: read when the conversation is opened (or its
  * transcript comes from somewhere else) and each time a turn ends. A read
  * that fails leaves what there is.
+ *
+ * Every read goes through the agent's whole session file, so a history that
+ * the connection of `connStatus` is about to replace waits for it.
  */
 export function useReplyStats(
   conversationId: number | null,
-  transcript: ClientTranscript | null
+  transcript: ClientTranscript | null,
+  connStatus: ConnectionStatus | null | undefined
 ): ReplyStatsByItem {
   const [read, setRead] = useState<{
     conversationId: number | null
     stats: ReplyStatsByItem
   }>({ conversationId: null, stats: NO_STATS })
   const latest = useRef(transcript)
+  const latestStatus = useRef(connStatus)
   useEffect(() => {
     latest.current = transcript
-  }, [transcript])
+    latestStatus.current = connStatus
+  }, [transcript, connStatus])
 
   const loaded = transcript !== null
   const connectionId = transcript?.connectionId ?? null
@@ -83,15 +104,25 @@ export function useReplyStats(
     if (conversationId === null || !loaded) return
     const source = `${conversationId}:${connectionId}`
     const delays =
-      opened.current === source ? DELAYS_AFTER_TURN_MS : DELAYS_AT_OPEN_MS
+      connectionId === null
+        ? DELAYS_OF_HISTORY_MS
+        : opened.current === source
+          ? DELAYS_AFTER_TURN_MS
+          : DELAYS_AT_OPEN_MS
     opened.current = source
     if (endedTurnId === null) return
 
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const readAfter = (attempt: number) => {
+    let mayWait = connectionId === null
+    const readAfter = (attempt: number, delay = delays[attempt]) => {
       if (attempt >= delays.length) return
       timer = setTimeout(() => {
+        if (mayWait && isLiveCopyComing(latestStatus.current)) {
+          mayWait = false
+          readAfter(attempt, LIVE_COPY_WAIT_MS)
+          return
+        }
         void getReplyStats(conversationId, connectionId)
           .catch(() => null)
           .then((replies) => {
@@ -107,7 +138,7 @@ export function useReplyStats(
             }
             readAfter(attempt + 1)
           })
-      }, delays[attempt])
+      }, delay)
     }
     readAfter(0)
     return () => {

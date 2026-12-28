@@ -2051,7 +2051,8 @@ export function MessageListView({
   const trimmedItems = session?.transcript?.trimmed
   const replyStats = useReplyStats(
     turnAgent.conversationId,
-    session?.transcript ?? null
+    session?.transcript ?? null,
+    connStatus
   )
 
   // Sibling cache mapping each cached `AdaptedMessage` to its derived

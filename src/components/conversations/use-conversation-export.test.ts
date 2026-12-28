@@ -15,7 +15,6 @@ import type {
   TurnSummary,
 } from "@/lib/agent-contract"
 import type { DbConversationDetail, MessageTurn } from "@/lib/types"
-import { FNV_SEED_HEX } from "@/lib/turn-window"
 import type { ConversationRuntimeSession } from "@/stores/conversation-runtime-store"
 
 const h = vi.hoisted(() => ({
@@ -24,6 +23,7 @@ const h = vi.hoisted(() => ({
   getTranscriptSnapshot: vi.fn(),
   getTranscriptPage: vi.fn(),
   getTranscriptItem: vi.fn(),
+  getReplyStats: vi.fn(),
   exportAsMarkdown: vi.fn(),
 }))
 
@@ -43,6 +43,7 @@ vi.mock("@/lib/api/transcript", () => ({
   isStaleTranscriptCursor: (err: unknown) =>
     (err as { stale?: boolean } | null)?.stale === true,
 }))
+vi.mock("@/lib/api/reply-stats", () => ({ getReplyStats: h.getReplyStats }))
 vi.mock("@/lib/export-conversation", () => ({
   exportAsMarkdown: h.exportAsMarkdown,
   exportAsHtml: vi.fn(),
@@ -58,6 +59,7 @@ import { useConversationExport } from "./use-conversation-export"
 
 const ROW_ID = 42
 const DRAFT_ID = -7
+const PREFIX_HASH = "cbf29ce484222325"
 
 /** `u…` is a prompt, anything else a reply; the text is the id's first two
  *  characters. */
@@ -73,7 +75,7 @@ const detailOf = (...ids: string[]) =>
 const windowAt = (offset: number) => ({
   turns_offset: offset,
   turns_total: offset + 2,
-  prefix_hash: FNV_SEED_HEX,
+  prefix_hash: PREFIX_HASH,
 })
 const ended = (turnId: string): TurnSummary => ({
   turn_id: turnId,
@@ -108,7 +110,7 @@ const toolItem = (id: string, turnId: string, output?: string): Item => ({
 })
 const cursor = (before: number): OlderCursor => ({
   before,
-  prefix_hash: FNV_SEED_HEX,
+  prefix_hash: PREFIX_HASH,
 })
 
 async function exportedTurnsWhole(
@@ -182,6 +184,7 @@ describe("useConversationExport: a conversation a connection follows", () => {
     h.getTranscriptItem.mockImplementation(async (_: string, id: string) =>
       toolItem(id, `t${id[1]}`, `${id} read back`)
     )
+    h.getReplyStats.mockResolvedValue([])
   })
 
   it("exports the whole transcript, its trimmed calls read back", async () => {
@@ -203,6 +206,56 @@ describe("useConversationExport: a conversation a connection follows", () => {
     expect(h.getFolderConversation).not.toHaveBeenCalled()
     expect(h.sessions.get(ROW_ID)).toBe(session)
     expect(session.transcript).toEqual(followed())
+  })
+
+  it("exports each reply's numbers with it", async () => {
+    const usage = {
+      input_tokens: 12,
+      output_tokens: 34,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+    }
+    // Named by the last item of the reply, which goes by its first.
+    h.getReplyStats.mockResolvedValue([
+      { item_id: "r1", usage, models: ["m-1"] },
+      { item_id: "r3", models: ["m-1", "m-2"] },
+    ])
+    h.getTranscriptSnapshot.mockResolvedValue({
+      ...SNAPSHOT,
+      items: SNAPSHOT.items?.map((item, i) => ({
+        ...item,
+        at: `2026-01-01T00:00:0${i}.000Z`,
+      })),
+    })
+    h.sessions.set(
+      DRAFT_ID,
+      sessionOf({ dbConversationId: ROW_ID, transcript: followed() })
+    )
+
+    const turns = await exportedTurnsWhole(DRAFT_ID)
+    expect(h.getReplyStats).toHaveBeenCalledWith(ROW_ID, FIXTURE_CONNECTION)
+    expect(
+      turns?.map(({ id, usage, model, duration_ms }) => ({
+        id,
+        usage,
+        model,
+        duration_ms,
+      }))
+    ).toEqual([
+      { id: "u1" },
+      { id: "r1", usage, model: "m-1" },
+      { id: "u2" },
+      { id: "c2" },
+      { id: "u3" },
+      { id: "c3", model: "m-1, m-2", duration_ms: 2000 },
+    ])
+  })
+
+  it("exports the conversation without them when they can't be read", async () => {
+    h.getReplyStats.mockRejectedValue(new Error("offline"))
+    h.sessions.set(ROW_ID, followedSession())
+
+    expect(await exportedTurns()).toEqual(WHOLE)
   })
 
   it("exports a running turn as far as it has got", async () => {

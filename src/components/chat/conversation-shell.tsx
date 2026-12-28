@@ -68,7 +68,8 @@ interface ConversationShellProps {
    *  returned promise gives the card its in-flight state and inline failure. */
   onRespondRequest?: RequestAnswerer
   onFocus: () => void
-  onSend: (draft: PromptDraft, modeId?: string | null) => void
+  /** Pass-through: see `MessageInput.onSend`. */
+  onSend: (draft: PromptDraft, modeId?: string | null) => unknown
   onCancel: () => void
   /** Pass-through: see `MessageInput.isAdmitting`. */
   admitting?: boolean

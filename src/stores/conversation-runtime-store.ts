@@ -23,6 +23,7 @@ export type {
   ConversationSyncState,
   ConversationRuntimeSession,
   ConversationRuntimeState,
+  LoadOutcome,
   PromptRewriteRecord,
   ViewerUserTurnMarks,
   PromptExtensionMark,

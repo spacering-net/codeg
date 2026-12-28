@@ -7,10 +7,10 @@ import {
   type ReactNode,
   type Ref,
 } from "react"
-import { cleanup, render, screen, within } from "@testing-library/react"
+import { act, cleanup, render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createTranslator, NextIntlClientProvider } from "next-intl"
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 // A long list renders `ModelOptionList`, which needs the same three stand-ins
 // as its own suite: the zoom level (it sizes in rem, and throws outside an
@@ -51,12 +51,24 @@ const registry = vi.hoisted(() => ({ agents: [] as unknown[] }))
 vi.mock("@/hooks/use-acp-agents", () => ({
   useAcpAgents: () => ({ agents: registry.agents, fresh: true }),
 }))
+const found = vi.hoisted(() => ({ snapshots: [] as ReadinessSnapshot[] }))
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: async () => found.snapshots,
+  subscribeAgentReadiness: () => () => {},
+}))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  onTransportReconnect: () => null,
+}))
 
+import { notInstalled } from "@/components/agents/readiness-row/test-fixtures"
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
+import { resetAgentAvailability } from "@/hooks/use-agent-availability"
 import enMessages from "@/i18n/messages/en.json"
 import { trustRequestFixture } from "./__fixtures__/agent-contract"
 import { SessionSettingsPicker } from "./session-settings-picker"
 import type { ComposerAgentPicker } from "./settings-agent-rail"
+import type { ReadinessSnapshot } from "@/lib/agent-contract"
 import {
   localizeConfigOptions,
   type AgentVocabularyTranslator,
@@ -74,6 +86,10 @@ import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 const MSGS = enMessages.Folder.chat.messageInput
 
+beforeEach(() => {
+  found.snapshots = []
+  resetAgentAvailability()
+})
 afterEach(() => cleanup())
 
 function select(
@@ -954,13 +970,8 @@ describe("SessionSettingsPicker — the popover", () => {
 describe("SessionSettingsPicker — the agents", () => {
   const agent = (
     agent_type: string,
-    { installed = true, enabled = true, available = true } = {}
-  ) => ({
-    agent_type,
-    enabled,
-    available,
-    installed_version: installed ? "1.0.0" : null,
-  })
+    { enabled = true, available = true } = {}
+  ) => ({ agent_type, enabled, available, installed_version: null })
 
   function renderWithAgents(
     initial: Partial<ComponentProps<typeof SessionSettingsPicker>> = {},
@@ -970,7 +981,7 @@ describe("SessionSettingsPicker — the agents", () => {
       agent("codex"),
       agent("claude_code"),
       agent("gemini", { enabled: false }),
-      agent("cursor", { installed: false }),
+      agent("cursor"),
       agent("grok", { available: false }),
     ]
     const onSelect = vi.fn()
@@ -1017,8 +1028,10 @@ describe("SessionSettingsPicker — the agents", () => {
 
   it("lists the enabled agents in the user's order, the current one marked", async () => {
     const user = userEvent.setup()
+    found.snapshots = [notInstalled("cursor")]
     renderWithAgents()
     const list = agents(await openPopover(user))
+    await act(async () => {})
     expect(list.map((button) => button.dataset.agentType)).toEqual([
       "codex",
       "claude_code",
@@ -1038,9 +1051,13 @@ describe("SessionSettingsPicker — the agents", () => {
       false,
       true,
     ])
-    expect(list[2].title).toContain(
-      enMessages.Folder.chat.agentSelector.notInstalled
-    )
+    const hint = enMessages.Folder.chat.agentSelector.notInstalled
+    expect(list.map((button) => button.title.includes(hint))).toEqual([
+      false,
+      false,
+      true,
+      false,
+    ])
   })
 
   it("stays open over a switch: loading, then the picked agent's settings", async () => {

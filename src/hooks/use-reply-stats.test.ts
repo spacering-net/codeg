@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import type { Item, TurnSummary } from "@/lib/agent-contract"
 import type { ReplyStats } from "@/lib/api/reply-stats"
+import type { ConnectionStatus } from "@/lib/types"
 import {
   transcriptFromSnapshot,
   type ClientTranscript,
@@ -43,10 +44,24 @@ function stats(item_id: string): ReplyStats {
   return { item_id, models: ["m-1"] }
 }
 
-function open(initial: ClientTranscript | null) {
-  return renderHook(({ shown }) => useReplyStats(7, shown), {
-    initialProps: { shown: initial },
-  })
+function open(
+  initial: ClientTranscript | null,
+  initialStatus: ConnectionStatus | null = null
+) {
+  let status = initialStatus
+  let shown = initial
+  const view = renderHook(() => useReplyStats(7, shown, status))
+  return {
+    result: view.result,
+    rerender: (next: {
+      shown?: ClientTranscript
+      status?: ConnectionStatus
+    }) => {
+      shown = next.shown ?? shown
+      status = next.status ?? status
+      view.rerender()
+    },
+  }
 }
 
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
@@ -103,8 +118,53 @@ describe("useReplyStats", () => {
     const { rerender } = open(transcript(1))
     await pass(0)
     rerender({ shown: transcript(1, false, null) })
-    await pass(0)
+    await pass(1000)
     expect(getReplyStats).toHaveBeenLastCalledWith(7, null)
+  })
+
+  it("leaves out the history that a connection's own copy replaces", async () => {
+    getReplyStats.mockResolvedValue([stats("r1")])
+    const { rerender } = open(transcript(1, false, null))
+    // It connects only once the conversation is there.
+    await pass(500)
+    rerender({ status: "connecting" })
+    await pass(1500)
+    rerender({ status: "connected" })
+    rerender({ shown: transcript(1) })
+    await pass(20_000)
+    expect(getReplyStats).toHaveBeenCalledExactlyOnceWith(7, "c")
+  })
+
+  it("reads the history's when the connection takes long to come up", async () => {
+    getReplyStats.mockResolvedValue([stats("r1")])
+    const { result } = open(transcript(1, false, null), "connecting")
+    await pass(4999)
+    expect(getReplyStats).not.toHaveBeenCalled()
+    await pass(1)
+    expect(getReplyStats).toHaveBeenCalledExactlyOnceWith(7, null)
+    expect([...result.current.keys()]).toEqual(["r1"])
+    await pass(20_000)
+    expect(getReplyStats).toHaveBeenCalledTimes(1)
+  })
+
+  it("reads the history's soon when no connection is coming", async () => {
+    getReplyStats.mockResolvedValue([stats("r1")])
+    open(transcript(1, false, null), "disconnected")
+    await pass(999)
+    expect(getReplyStats).not.toHaveBeenCalled()
+    await pass(1)
+    expect(getReplyStats).toHaveBeenCalledExactlyOnceWith(7, null)
+  })
+
+  it("reads nothing again for a connection that changes its state", async () => {
+    getReplyStats.mockResolvedValue([stats("r1")])
+    const { rerender } = open(transcript(1), "connected")
+    await pass(0)
+    rerender({ status: "prompting" })
+    await pass(10_000)
+    rerender({ status: "connected" })
+    await pass(10_000)
+    expect(getReplyStats).toHaveBeenCalledTimes(1)
   })
 
   it("keeps what there is when a read fails", async () => {
