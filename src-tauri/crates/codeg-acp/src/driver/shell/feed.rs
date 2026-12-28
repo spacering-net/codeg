@@ -51,7 +51,6 @@ pub(crate) use self::asks::{
     contract_origin, contract_permission_origin, question_answer, question_origin, question_specs,
     request_answer,
 };
-use crate::acp::codex_goal::LEGACY_GOAL_ACTIONS;
 use crate::acp::connection::hosted::{permission_option, probe_snapshot};
 use crate::acp::connection::{
     turn_failure_error_event, CONTEXT_COMPACTION_TITLE, PARENT_TOOL_CALL_META_KEY,
@@ -71,6 +70,8 @@ use crate::web::event_bridge::EventEmitter;
 
 /// The frame a compaction is.
 const COMPACTION: &str = "context_compaction";
+/// What the goal card offers, where the driver takes a goal.
+const GOAL_ACTIONS: [&str; 3] = ["pause", "resume", "clear"];
 
 /// Where a connection's published events go for the readers inside Codeg.
 /// The events are told on a task of their own, in order.
@@ -366,7 +367,7 @@ impl Teller {
                         .then_some(NativeSteering::SessionSteering);
                     // What the goal card offers.
                     state.goal_actions = Some(if capabilities.goal {
-                        Vec::from(LEGACY_GOAL_ACTIONS.map(str::to_owned))
+                        Vec::from(GOAL_ACTIONS.map(str::to_owned))
                     } else {
                         Vec::new()
                     });
@@ -380,7 +381,9 @@ impl Teller {
                 let supported = capabilities.fork != ForkSupport::None;
                 self.tell(AcpEvent::ForkSupported { supported }).await;
                 let supported = capabilities.rewind != RewindSupport::None;
-                self.tell(AcpEvent::RewindSupported { supported }).await;
+                let files = capabilities.rewind == RewindSupport::Files;
+                self.tell(AcpEvent::RewindSupported { supported, files })
+                    .await;
             }
             if started || now.commands != before.commands {
                 let commands = snapshot.available_commands;

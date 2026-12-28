@@ -900,9 +900,11 @@ impl State {
         if info.location != self.at {
             effects.extend(self.moved(&info.location));
         }
+        let now = self.selection.clone();
         effects.extend(self.select(Selection {
-            model: info.model.clone().or_else(|| self.selection.model.clone()),
-            agent: info.agent.clone().or_else(|| self.selection.agent.clone()),
+            // One without a model has one that isn't offered.
+            model: now.model.map(|now| info.model.clone().unwrap_or(now)),
+            agent: info.agent.clone().or(now.agent),
         }));
         if let Some(title) = &info.title {
             effects.extend(self.renamed(title));
@@ -957,7 +959,7 @@ pub fn claim_of(op: &Op) -> Claim {
         op_id: op.op_id.clone(),
         source: match op.kind {
             OpKind::Prompt => UserMessageSource::Prompt,
-            OpKind::Steer => UserMessageSource::Steer,
+            OpKind::Steer | OpKind::Resume => UserMessageSource::Steer,
         },
     }
 }

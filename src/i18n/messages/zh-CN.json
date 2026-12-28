@@ -1454,7 +1454,6 @@
       "clickInstall": "安装后才能使用。",
       "localUnrecognized": "本地版本无法识别，可升级覆盖安装。",
       "upgradeAvailable": "发现可升级版本。",
-      "openCodeV1Unsupported": "不再支持 OpenCode 1.x，请升级到 OpenCode 2 后再打开会话。",
       "recommendedUnavailable": "暂无推荐版本。",
       "latest": "已是最新版本。",
       "unreviewedAvailable": "有未经审查的更新版本。"
@@ -3851,7 +3850,8 @@
         "showMore": "展开",
         "showLess": "收起",
         "resizeWidth": "拖动调整聊天区域宽度 · 双击恢复默认",
-        "remoteTooOld": "远程主机上的 Codeg 版本太旧，这里显示不了它的会话。请在那台主机上更新后，再重新加载。"
+        "remoteTooOld": "远程主机上的 Codeg 版本太旧，这里显示不了它的会话。请在那台主机上更新后，再重新加载。",
+        "editMessageRestoreFiles": "同时把文件恢复到这条消息之前"
       },
       "liveTurnStats": {
         "elapsedHours": "{value} 小时",
@@ -3959,7 +3959,8 @@
             "budgetLimited": "预算受限",
             "complete": "已完成",
             "limited": "已达上限"
-          }
+          },
+          "resume": "恢复"
         },
         "search": {
           "noMatches": "无匹配结果",

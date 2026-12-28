@@ -61,21 +61,6 @@ export function hasComparableVersion(
   return Boolean(value && /\d/.test(value) && value.includes("."))
 }
 
-/**
- * Whether an installed OpenCode is a 1.x (or older) release, which codeg no
- * longer launches — mirror of `is_pre_v2_release` in the backend's
- * `opencode_launch.rs`. Only a release is judged: opencode's preview channels
- * publish as `0.0.0-<tag>` whatever the build's age, and an unparsable version
- * says nothing, so neither is flagged.
- */
-export function isOpenCodeV1Release(version: string): boolean {
-  const match = SEMVER_PATTERN.exec(version.trim())
-  if (!match) return false
-  const [major, minor, patch] = [match[1], match[2], match[3]].map(Number)
-  if (major === 0 && minor === 0 && patch === 0) return false
-  return major < 2
-}
-
 // Mirror of the backend `sanitize_custom_version`: a custom install version
 // tolerates a leading `v`, must start with a digit, must be dotted (e.g.
 // `1.2.3`), and may only contain `[0-9A-Za-z.-+]` (semver pre-release/build +

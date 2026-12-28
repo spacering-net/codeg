@@ -1,4 +1,4 @@
-//! Install, uninstall and version of Claude Code, Codex and Pi
+//! Install, uninstall and version of Claude Code, Codex, OpenCode and Pi
 //! ([`registry::AgentDistribution::Native`]): Codeg's own copies in the
 //! runtime store, through the readiness service that detects what a launch
 //! runs. A copy the user installed is found and used, never changed.

@@ -518,8 +518,8 @@ pub(super) fn apply_custom_adapter_env_policy(
     apply_prompt_suggestion_env_policy(family, merged, prompt_suggestions);
 }
 
-/// Claude Code, Codex and Pi run on their native drivers: there is no ACP
-/// command to build for them.
+/// A built-in with a native driver runs on that: there is no ACP command to
+/// build for it.
 fn runs_natively(name: &str) -> AcpError {
     AcpError::protocol(format!("{name} runs on its native driver, not over ACP"))
 }
@@ -693,7 +693,7 @@ pub(super) async fn build_agent(
             // localized install prompt. Do not change the wording.
             let cached =
                 crate::acp::binary_cache::find_best_cached_binary_for_agent(agent_type, cmd)?;
-            let (binary_path, cached_version) = match cached {
+            let binary_path = match cached {
                 Some((path, cached_version)) => {
                     if cached_version == registry_version {
                         tracing::info!(target: "codeg_lib::acp::connection", 
@@ -706,7 +706,7 @@ pub(super) async fn build_agent(
                             meta.name
                         );
                     }
-                    (path, Some(cached_version))
+                    path
                 }
                 None => {
                     let system =
@@ -722,7 +722,7 @@ pub(super) async fn build_agent(
                         meta.name,
                         system.display()
                     );
-                    (system, None)
+                    system
                 }
             };
 
@@ -733,17 +733,6 @@ pub(super) async fn build_agent(
             let mut server = McpServerStdio::new(meta.name, &binary_str);
             let mut cmd_args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
             dialect.launch_args(&dialect_launch, &mut cmd_args);
-            // A binary that is found but cannot run this connection is refused
-            // here, with the way out (OpenCode's dialect refuses a 1.x build of
-            // the built-in agent, which codeg configures in OpenCode 2's terms).
-            if let Some(check) = dialect.check_launch(
-                &dialect_launch,
-                &binary_path,
-                cached_version.as_deref(),
-                registry_version,
-            ) {
-                check.await?;
-            }
             let cmd_args_for_log = cmd_args.clone();
             if !cmd_args.is_empty() {
                 server = server.args(cmd_args);

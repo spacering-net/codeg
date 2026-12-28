@@ -857,8 +857,12 @@ pub(super) async fn emit_conversation_update(
                         .any(|cmd| dialect.rewinds_by_command(&cmd.name, &s))
             };
             if can_rewind {
-                emit_with_state(state, emitter, AcpEvent::RewindSupported { supported: true })
-                    .await;
+                emit_with_state(
+                    state,
+                    emitter,
+                    AcpEvent::RewindSupported { supported: true, files: false },
+                )
+                .await;
             }
         }
         SessionUpdate::UsageUpdate(update) => {

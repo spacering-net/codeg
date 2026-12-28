@@ -40,10 +40,12 @@ pub enum SteerOutcome {
     PromptRequired,
 }
 
-/// The goal controls a running goal offers (starting one is a prompt).
+/// The controls a goal offers (starting one is a prompt).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GoalAction {
     Pause,
+    /// Go on with a paused one.
+    Resume,
     Clear,
 }

@@ -71,6 +71,8 @@ export interface ConnectionState {
   /** Whether a sent message can be edited and resent in place
    *  (`_session/rewind`; see the `rewind_supported` event). */
   supportsRewind: boolean
+  /** Whether that can put the files back, too. */
+  rewindsFiles: boolean
   selectorsReady: boolean
   /**
    * The composer's pending mode pick on this connection (codeg#1179): a mode

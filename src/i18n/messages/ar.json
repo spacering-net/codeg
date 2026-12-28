@@ -1454,7 +1454,6 @@
       "clickInstall": "ثبّته لاستخدام الوكيل.",
       "localUnrecognized": "الإصدار المحلي غير قابل للمقارنة؛ جرّب الترقية لإعادة التثبيت.",
       "upgradeAvailable": "تتوفر ترقية.",
-      "openCodeV1Unsupported": "لم يعد OpenCode 1.x مدعومًا؛ قم بالترقية إلى OpenCode 2 لفتح الجلسات.",
       "recommendedUnavailable": "لا يتوفر إصدار موصى به.",
       "latest": "أنت على أحدث إصدار.",
       "unreviewedAvailable": "يتوفر إصدار أحدث غير مُراجَع."
@@ -3851,7 +3850,8 @@
         "showMore": "عرض المزيد",
         "showLess": "طي",
         "resizeWidth": "اسحب لتغيير عرض المحادثة · انقر مرتين للإعادة",
-        "remoteTooOld": "إصدار Codeg على المضيف البعيد أقدم من أن تُعرض محادثاته هنا. حدِّثه هناك ثم أعد التحميل."
+        "remoteTooOld": "إصدار Codeg على المضيف البعيد أقدم من أن تُعرض محادثاته هنا. حدِّثه هناك ثم أعد التحميل.",
+        "editMessageRestoreFiles": "استعادة الملفات أيضًا إلى ما قبل هذه الرسالة"
       },
       "liveTurnStats": {
         "elapsedHours": "{value}س",
@@ -3959,7 +3959,8 @@
             "budgetLimited": "الميزانية محدودة",
             "complete": "مكتمل",
             "limited": "تم بلوغ الحد"
-          }
+          },
+          "resume": "استئناف"
         },
         "search": {
           "noMatches": "لا توجد نتائج مطابقة",

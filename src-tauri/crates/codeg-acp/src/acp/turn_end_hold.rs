@@ -95,19 +95,22 @@ impl HoldTiming {
 /// connections never count background work and never hold); Grok starts turns
 /// of its own on its idle loop, and Copilot one for a background command's or
 /// sub-agent's end; Codex starts one for a sub-agent's end, and the
-/// driver has it start one for a command's (`drivers/codex/ended.rs`). The
-/// others wait to be prompted — keeping their connection up would only keep
-/// the run from settling, with nobody left to read what the work produced.
-/// A custom agent is as the built-in one whose CLI it launches.
+/// driver has it start one for a command's (`drivers/codex/ended.rs`); OpenCode
+/// starts one for the end of either, which only its own server tells: one that
+/// a custom agent runs over ACP counts among the others. Those wait to be
+/// prompted — keeping their connection up would only keep the run from
+/// settling, with nobody left to read what the work produced.
+/// Otherwise a custom agent is as the built-in one whose CLI it launches.
 pub fn agent_resumes_after_background_work(agent_type: AgentType) -> bool {
-    matches!(
-        crate::acp::agent_family::builtin_family(agent_type),
-        AgentType::ClaudeCode
-            | AgentType::Codex
-            | AgentType::Grok
-            | AgentType::Antigravity
-            | AgentType::Copilot
-    )
+    agent_type == AgentType::OpenCode
+        || matches!(
+            crate::acp::agent_family::builtin_family(agent_type),
+            AgentType::ClaudeCode
+                | AgentType::Codex
+                | AgentType::Grok
+                | AgentType::Antigravity
+                | AgentType::Copilot
+        )
 }
 
 /// A wire label for a [`ConnectionBusy`] reason (timeline payloads, logs).
@@ -632,7 +635,8 @@ mod tests {
             (AgentType::Antigravity, true),
             (AgentType::Copilot, true),
             (AgentType::Codex, true),
-            (AgentType::OpenCode, false),
+            (AgentType::OpenCode, true),
+            (AgentType::Gemini, false),
         ] {
             let manager = connection(agent_type).await;
             apply(&manager, delta("b1", "shell", "running", true)).await;

@@ -33,14 +33,14 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 const NPX = agentInfo({ name: "Gemini CLI", registry_version: "1.1.0" })
 const BINARY = agentInfo({
-  agent_type: "open_code",
-  name: "OpenCode",
+  agent_type: "antigravity",
+  name: "Google Antigravity",
   distribution_type: "binary",
   registry_version: "1.1.0",
 })
 const SYSTEM = agentInfo({
-  agent_type: "antigravity",
-  name: "Antigravity",
+  agent_type: "cursor",
+  name: "Cursor",
   distribution_type: "system",
 })
 
@@ -126,9 +126,9 @@ describe("useInstaller", () => {
 
       // Without the download there was: it would be used instead.
       await run(BINARY, kind, "1.2.0")
-      expect(acpClearBinaryCache).toHaveBeenCalledWith("open_code")
+      expect(acpClearBinaryCache).toHaveBeenCalledWith("antigravity")
       expect(acpDownloadAgentBinary).toHaveBeenCalledWith(
-        "open_code",
+        "antigravity",
         expect.any(String),
         "1.2.0"
       )
@@ -140,12 +140,12 @@ describe("useInstaller", () => {
     await run(BINARY, "download_binary")
     expect(acpClearBinaryCache).not.toHaveBeenCalled()
     expect(acpDownloadAgentBinary).toHaveBeenCalledWith(
-      "open_code",
+      "antigravity",
       expect.any(String),
       null
     )
     // The download doesn't say which version it is.
-    expect(update).toHaveBeenCalledWith("open_code", {
+    expect(update).toHaveBeenCalledWith("antigravity", {
       installed_version: "1.1.0",
     })
   })

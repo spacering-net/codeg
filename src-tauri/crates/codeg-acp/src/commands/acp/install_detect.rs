@@ -1014,29 +1014,6 @@ pub async fn system_probed_version(
     system_probed_version_with(declared_probe, resolved_bin, npm_package).await
 }
 
-/// What [`system_probed_version`] last read for `resolved_bin`, while the
-/// binary is unchanged since; `None` when it has not been asked. Runs
-/// nothing: for a caller that must not start the agent's CLI.
-pub fn known_system_probed_version(
-    agent_type: AgentType,
-    resolved_bin: &std::path::Path,
-) -> Option<String> {
-    // Read through its own probe, never this cache.
-    if cfg!(windows) && agent_type == AgentType::Qoder {
-        return None;
-    }
-    let declared_probe = agent_type
-        .custom_id()
-        .and_then(crate::acp::custom_registry::version_probe_of);
-    let mtime = std::fs::metadata(resolved_bin).ok()?.modified().ok()?;
-    let key = probe_cache_key(resolved_bin, declared_probe, None);
-    let cache = SYSTEM_PROBE_CACHE.lock().ok()?;
-    match cache.as_ref()?.get(&key) {
-        Some((cached_mtime, version)) if *cached_mtime == mtime => version.clone(),
-        _ => None,
-    }
-}
-
 /// Probe order: the declared `version_probe` command wins when it yields a
 /// version; then `npm list -g` for npx packages (exact installed version,
 /// both prefixes); then the near-universal `<cmd> --version` convention. A

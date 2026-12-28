@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 use codeg_protocol::agent::{
-    AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, StopReason, TurnId, UserBlock,
+    AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, StopReason, TurnId, TurnOrigin,
+    UserBlock,
 };
 use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, QueryResult,
@@ -17,6 +18,7 @@ use crate::item_ids::opencode::{
     assistant_refs, history_id, output_limit_error, HistoryRef, StoredRow,
 };
 use crate::models::*;
+use crate::parsers::acp_native::agent_turn_opener;
 use crate::parsers::opencode_context_window::{database_catalog, ModelLimitSources, ModelRef};
 use crate::parsers::{folder_name_from_path, truncate_str, AgentEnv, AgentParser, ParseError};
 
@@ -259,11 +261,13 @@ impl OpenCodeParser {
             summary,
             store,
             LoadedMessages {
-                messages,
+                mut messages,
                 latest_model,
+                own_turns,
                 ..
             },
         ) = self.load_session(&conn, conversation_id).await?;
+        messages.retain(|message| !own_turns.contains_key(&message.id));
         let mut turns = group_into_turns(messages);
         super::relocate_orphaned_tool_results(&mut turns);
         super::structurize_read_tool_output(&mut turns);
@@ -546,6 +550,7 @@ impl OpenCodeParser {
             latest_model,
             assistant_rows,
             turn_ends: HashMap::new(),
+            own_turns: HashMap::new(),
         })
     }
 
@@ -902,9 +907,10 @@ impl OpenCodeParser {
     /// background work, which arrive as one: a sub-agent's
     /// ([`background_subagent_child`]), and a command's or an image job's
     /// ([`background_job_notice_key`]), and for the goal cards that the
-    /// `/goal` plugin's notices mark ([`V2GoalRuns`]). `idle` rows are
-    /// read only for how the turn before them ended, and for the line of a run
-    /// the output token limit ended ([`output_limit_error`]).
+    /// `/goal` plugin's notices mark ([`V2GoalRuns`]). `idle` rows, one at the
+    /// end of every turn, are read for how it ended, for the line of a run the
+    /// output token limit ended ([`output_limit_error`]), and for where a turn
+    /// begins that no message opens ([`LoadedMessages::own_turns`]).
     /// The rest are text for the model too (`system`, such as the "the
     /// available tools have changed" notice its 1.x migration appends to a
     /// session that called a renamed tool, or a code-mode catalog update;
@@ -990,9 +996,37 @@ impl OpenCodeParser {
         let mut latest_model = None;
         let mut assistant_rows = HashMap::new();
         let mut turn_ends = HashMap::new();
+        let mut own_turns = HashMap::new();
+        // Whether a turn has ended and no other begun.
+        let mut is_idle = false;
         for (msg_id, msg_type, row_time_created, value) in entries {
             let timestamp = millis_to_datetime(v2_created_ms(&value).unwrap_or(row_time_created));
             let goal_notice = V2GoalRuns::notice_goal_id(&value);
+            let begins_turn = match msg_type.as_str() {
+                "user" | "shell" => {
+                    is_idle = false;
+                    false
+                }
+                // Other text for the model may come ahead of the user's next
+                // message, as the one a fork begins with does.
+                "synthetic" => goal_notice.is_some(),
+                _ => true,
+            };
+            if is_idle && begins_turn {
+                is_idle = false;
+                // A goal's rounds follow each other in one turn: a notice that
+                // begins one is what `/goal` sent.
+                let is_asked = goal_notice.is_some()
+                    || pick_str(Some(&value), &["reason"]) == Some("manual");
+                let origin = if is_asked {
+                    TurnOrigin::Prompt
+                } else {
+                    TurnOrigin::Agent
+                };
+                let opener = agent_turn_opener(format!("{msg_id}-turn"), timestamp);
+                own_turns.insert(opener.id.clone(), origin);
+                messages.push(opener);
+            }
             if msg_type == "synthetic" {
                 if let Some(goal_id) = goal_notice {
                     goals.on_notice(goal_id, &value, timestamp, &mut messages);
@@ -1000,6 +1034,7 @@ impl OpenCodeParser {
                 continue;
             }
             if msg_type == "idle" {
+                is_idle = true;
                 // Bookkeeping: `read_events` reads how the turn ended from it.
                 if let (Some(end), Some(last)) = (RowEnd::of_idle(&value), messages.last()) {
                     turn_ends.insert(last.id.clone(), end);
@@ -1043,6 +1078,7 @@ impl OpenCodeParser {
             latest_model,
             assistant_rows,
             turn_ends,
+            own_turns,
         })
     }
 }
@@ -1244,9 +1280,11 @@ pub fn v2_row_items(
         );
     }
     let turn_ends = HashMap::new();
+    let own_turns = HashMap::new();
     let items = OpenCodeItems {
         rows: &rows,
         turn_ends: &turn_ends,
+        own_turns: &own_turns,
     };
     history_events::events_from_messages(
         AgentType::OpenCode,
@@ -1280,6 +1318,13 @@ struct LoadedMessages {
     /// writes when the session goes idle records it, by the id of the
     /// message before that row.
     turn_ends: HashMap<String, RowEnd>,
+    /// The turns of a 2.x session that no message of the user's opens: what the
+    /// agent does once its background work is done, and what the user asked for
+    /// with a command (`TurnOrigin::Prompt`), a goal or a compaction. OpenCode
+    /// writes an `idle` row at the end of every turn, so each begins with what
+    /// follows one. By the id of the message put there to open it, which
+    /// [`agent_turn_opener`] makes and only `read_events` keeps.
+    own_turns: HashMap<String, TurnOrigin>,
 }
 
 /// A 1.x message's parts, as [`OpenCodeParser::load_sqlite_parts`] reads them.
@@ -1411,7 +1456,8 @@ fn v2_kept_reasoning(message: &serde_json::Value) -> Vec<usize> {
 /// - A user message (a `user` row, a 1.x user message) is one item on its
 ///   first text or image, holding all of them; a `shell` row, the command the
 ///   user ran, is one on its call. Both are `<msg>`, and each opens a turn
-///   keyed by its row id.
+///   keyed by its row id. The turns nobody wrote a message for are keyed by
+///   their first row's, `<msg>-turn`.
 /// - A compaction (a `compaction` row, a 1.x message holding only the
 ///   compaction part) is `<msg>`.
 /// - An assistant row: each kept reasoning part by its ordinal; one text item
@@ -1425,6 +1471,8 @@ struct OpenCodeItems<'a> {
     rows: &'a HashMap<String, AssistantRow>,
     /// See [`LoadedMessages::turn_ends`].
     turn_ends: &'a HashMap<String, RowEnd>,
+    /// See [`LoadedMessages::own_turns`].
+    own_turns: &'a HashMap<String, TurnOrigin>,
 }
 
 /// What a block is an item of.
@@ -1582,8 +1630,8 @@ impl ItemIdScheme for OpenCodeItems<'_> {
         })
     }
 
-    /// The row id of the prompt (or command) that opened the turn: the
-    /// durable id OpenCode gives a turn's start.
+    /// The row id of the prompt (or command) that opened the turn, the durable
+    /// id OpenCode gives a turn's start; of a turn without one, its opener's.
     fn turn_id(&self, cx: &TurnCtx<'_>) -> TurnId {
         match cx.opener {
             Some(opener) if !opener.id.is_empty() => TurnId::new(opener.id.clone()),
@@ -1642,9 +1690,16 @@ impl ConvertHooks for OpenCodeItems<'_> {
         }
     }
 
-    /// A `shell` row, the command the user ran: a user message holding its
-    /// call and no text.
+    fn agent_turn(&self, message: &UnifiedMessage) -> bool {
+        self.own_turns.get(&message.id) == Some(&TurnOrigin::Agent)
+    }
+
+    /// What the user asked for with a command, or a `shell` row, the command
+    /// they ran: a user message holding its call and no text.
     fn prompt_turn(&self, message: &UnifiedMessage) -> bool {
+        if self.own_turns.contains_key(&message.id) {
+            return true;
+        }
         !message.content.iter().any(is_prose)
             && message
                 .content
@@ -1690,6 +1745,7 @@ impl AgentParser for OpenCodeParser {
         let items = OpenCodeItems {
             rows: &loaded.assistant_rows,
             turn_ends: &loaded.turn_ends,
+            own_turns: &loaded.own_turns,
         };
         Ok(history_events::events_from_messages(
             AgentType::OpenCode,
@@ -9444,7 +9500,8 @@ mod tests {
         use crate::parsers::{AgentParser, ParseError};
         use crate::segments::Stretch;
         use codeg_protocol::agent::{
-            AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, StopReason, UserBlock,
+            AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, StopReason, TurnOrigin,
+            UserBlock,
         };
         use serde_json::{json, Value};
         use std::path::PathBuf;
@@ -9476,6 +9533,7 @@ mod tests {
         /// One turn as read back.
         struct ReadTurn {
             id: String,
+            origin: TurnOrigin,
             items: Vec<ItemId>,
             stop: StopReason,
             failure: Option<Failure>,
@@ -9498,6 +9556,7 @@ mod tests {
                     }
                     AgentEvent::TurnCompleted {
                         turn_id,
+                        origin,
                         stop_reason,
                         failure,
                         ..
@@ -9506,6 +9565,7 @@ mod tests {
                         assert_eq!(id, turn_id.as_str());
                         turns.push(ReadTurn {
                             id,
+                            origin: *origin,
                             items,
                             stop: *stop_reason,
                             failure: failure.clone(),
@@ -10215,6 +10275,116 @@ mod tests {
             assert_eq!(ended[1].id, "msg_u2");
             assert_eq!(ended[1].stop, StopReason::EndTurn);
             assert!(ended[1].failure.is_none());
+        }
+
+        /// An `idle` row ends every turn, so what follows one without a message
+        /// of the user's is a turn of its own, as it was live: what the agent
+        /// does once its background work is done, a goal that is set or resumed,
+        /// a compaction. Its end is its own too. A text ahead of the user's next
+        /// message begins none, and `get_conversation` shows no opener.
+        #[test]
+        fn what_follows_an_idle_row_is_a_turn_of_its_own() {
+            let t0: i64 = 1_797_930_000_000;
+            let at = |seq: i64| json!({ "created": t0 + seq });
+            let user = |seq: i64| json!({ "time": at(seq), "text": "go on" });
+            let note = |seq: i64, metadata: Value| {
+                json!({ "time": at(seq), "text": "For the model.", "metadata": metadata })
+            };
+            let reply = |seq: i64, text: &str| {
+                json!({ "time": at(seq), "content": [{ "type": "text", "text": text }] })
+            };
+            let compaction = |seq: i64, reason: &str| {
+                json!({ "time": at(seq), "status": "completed", "reason": reason })
+            };
+            let idle = |seq: i64, outcome: &str| json!({ "time": at(seq), "outcome": outcome });
+            let goal = json!({ "source": "goal", "goalID": "g1" });
+            let mut kickoff = note(8, goal.clone());
+            kickoff["text"] = json!("<untrusted_objective>\nship it\n</untrusted_objective>");
+
+            let mut fx = DbFixture::new(&V2_TABLES);
+            fx.v2_session("ses_own", None, Some("Own turns"), t0, t0 + 100);
+            fx.v2_rows(
+                "ses_own",
+                &[
+                    (1, "user", "u1", user(1)),
+                    (2, "assistant", "a1", reply(2, "started")),
+                    (3, "idle", "i1", idle(3, "succeeded")),
+                    (4, "synthetic", "s1", note(4, json!({ "source": "shell" }))),
+                    (5, "assistant", "a2", reply(5, "it is done")),
+                    (6, "assistant", "a3", reply(6, "all of it")),
+                    (7, "idle", "i2", idle(7, "interrupted")),
+                    (8, "synthetic", "g1", kickoff),
+                    (9, "assistant", "a4", reply(9, "round 1")),
+                    (10, "idle", "i3", idle(10, "succeeded")),
+                    (11, "synthetic", "g2", note(11, goal)),
+                    (12, "compaction", "c1", compaction(12, "auto")),
+                    (13, "assistant", "a5", reply(13, "round 2")),
+                    (14, "idle", "i4", idle(14, "succeeded")),
+                    (15, "compaction", "c2", compaction(15, "manual")),
+                    (16, "idle", "i5", idle(16, "succeeded")),
+                    // It failed before it wrote anything.
+                    (17, "idle", "i6", idle(17, "failed")),
+                    (18, "synthetic", "s2", note(18, Value::Null)),
+                    (19, "user", "u2", user(19)),
+                    (20, "assistant", "a6", reply(20, "bye")),
+                ],
+            );
+            let (_dir, parser) = fx.build();
+
+            let text = |message_id| HistoryRef::AssistantText { message_id };
+            let message = |message_id| HistoryRef::Message { message_id };
+            let card = |call_id| HistoryRef::ToolCall { call_id };
+            let turns: [(&str, TurnOrigin, StopReason, Vec<HistoryRef<'_>>); 7] = [
+                (
+                    "u1",
+                    TurnOrigin::Prompt,
+                    StopReason::EndTurn,
+                    vec![message("u1"), text("a1")],
+                ),
+                (
+                    "a2-turn",
+                    TurnOrigin::Agent,
+                    StopReason::Cancelled,
+                    vec![text("a2"), text("a3")],
+                ),
+                (
+                    "g1-turn",
+                    TurnOrigin::Prompt,
+                    StopReason::EndTurn,
+                    vec![card("opencode-goal-g1-1"), text("a4")],
+                ),
+                (
+                    "g2-turn",
+                    TurnOrigin::Prompt,
+                    StopReason::EndTurn,
+                    vec![message("c1"), text("a5")],
+                ),
+                (
+                    "c2-turn",
+                    TurnOrigin::Prompt,
+                    StopReason::EndTurn,
+                    vec![message("c2"), card("opencode-goal-g1-1-end")],
+                ),
+                ("i6-turn", TurnOrigin::Agent, StopReason::Error, Vec::new()),
+                (
+                    "u2",
+                    TurnOrigin::Prompt,
+                    StopReason::EndTurn,
+                    vec![message("u2"), text("a6")],
+                ),
+            ];
+            let turns = turns.map(|(id, origin, stop, items)| {
+                let items = items.into_iter();
+                let items = items.map(|item| history_id(SEG, "ses_own", item));
+                (id.to_owned(), origin, stop, items.collect::<Vec<_>>())
+            });
+            let events = parser.read_events("ses_own", SEG).expect("read_events");
+            let read = read_turns(&events).into_iter();
+            let read = read.map(|turn| (turn.id, turn.origin, turn.stop, turn.items));
+            assert_eq!(read.collect::<Vec<_>>(), turns);
+
+            let detail = parser.get_conversation("ses_own").expect("detail");
+            assert!(detail.turns.iter().all(|turn| !turn.blocks.is_empty()));
         }
 
         /// A 1.x session (`message` / `part`) reads under the same references:

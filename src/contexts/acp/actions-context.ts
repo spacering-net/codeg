@@ -3,7 +3,7 @@
 // Connection actions API (`AcpActionsValue`), its context and hook.
 
 import { createContext, useContext } from "react"
-import type { AgentInstanceId } from "@/lib/agent-contract"
+import type { AgentInstanceId, GoalAction } from "@/lib/agent-contract"
 import type { PromptRewindTarget } from "@/lib/api"
 import type { AgentType, PromptHandle, PromptInputBlock } from "@/lib/types"
 import type { SessionFailureAction } from "@/lib/session-failures"
@@ -103,8 +103,13 @@ export interface AcpActionsValue {
    *  never unlocks a newer attempt. */
   releaseFirstSend(contextKey: string, token: number): void
   cancel(contextKey: string): Promise<void>
-  /** Pause or clear the session's active Codex goal (codex-acp #293). */
-  goalControl(contextKey: string, action: "pause" | "clear"): Promise<void>
+  /** Pause, resume or clear the goal of the session on `connectionId`. Nothing
+   *  happens once the key is on another connection, whose goal is another. */
+  goalControl(
+    contextKey: string,
+    connectionId: string,
+    action: GoalAction
+  ): Promise<void>
   setActiveKey(key: string | null): void
   /**
    * Give the active key back — but only while it is still `key`. A view that

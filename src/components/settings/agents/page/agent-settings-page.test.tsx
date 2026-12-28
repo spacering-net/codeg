@@ -201,6 +201,13 @@ const CLAUDE = agentInfo({ agent_type: "claude_code", name: "Claude Code" })
 const OPENCODE = agentInfo({
   agent_type: "open_code",
   name: "OpenCode",
+  distribution_type: "native",
+  registry_version: "2.0.0",
+  installed_version: "2.0.0",
+})
+const ANTIGRAVITY = agentInfo({
+  agent_type: "antigravity",
+  name: "Google Antigravity",
   distribution_type: "binary",
   registry_version: "2.0.0",
   installed_version: "2.0.0",
@@ -612,14 +619,14 @@ describe("upgrading", () => {
   it("has nothing else installed meanwhile", async () => {
     vi.mocked(listAgentReadiness).mockResolvedValue([
       of("gemini", installing),
-      notInstalled("open_code"),
+      notInstalled("antigravity"),
     ])
     await show([
       { ...GEMINI, ...behind },
-      { ...OPENCODE, sort_order: 1 },
+      { ...ANTIGRAVITY, sort_order: 1 },
     ])
     await userEvent.click(await button("Not in use (1)"))
-    await userEvent.click(await button("Install: OpenCode"))
+    await userEvent.click(await button("Install: Google Antigravity"))
     expect(toast.info).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId("install")).toBeNull()
   })
@@ -1143,18 +1150,18 @@ describe("the newest release", () => {
       version: "2.1.0",
     })
     vi.mocked(acpClearBinaryCache).mockResolvedValue(undefined)
-    await show([OPENCODE])
-    await press(OPENCODE)
+    await show([ANTIGRAVITY])
+    await press(ANTIGRAVITY)
     await userEvent.click(await button("Upgrade to unreviewed latest 2.1.0"))
     const question = within(await screen.findByRole("alertdialog"))
     await userEvent.click(question.getByRole("button", { name: "Upgrade" }))
     await waitFor(() =>
       expect(acpDownloadAgentBinary).toHaveBeenCalledWith(
-        "open_code",
+        "antigravity",
         expect.any(String),
         "2.1.0"
       )
     )
-    expect(acpClearBinaryCache).toHaveBeenCalledWith("open_code")
+    expect(acpClearBinaryCache).toHaveBeenCalledWith("antigravity")
   })
 })

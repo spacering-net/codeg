@@ -27,7 +27,7 @@ pub enum AgentDistribution {
         env: &'static [(&'static str, &'static str)],
         platforms: &'static [PlatformBinary],
         /// `None`: the archive contains one self-contained binary named `cmd`,
-        /// which is copied out into the cache (OpenCode). `Some`: the archive
+        /// which is copied out into the cache (Antigravity). `Some`: the archive
         /// is a whole directory tree that must stay intact (bundled runtime,
         /// e.g. Cursor's agent-cli-package); everything is extracted into the
         /// per-version cache dir and the entry path inside it is launched.
@@ -81,11 +81,11 @@ pub enum AgentDistribution {
         /// or `None` when the CLI has no such command (no Upgrade button then).
         update_args: Option<&'static [&'static str]>,
     },
-    /// Claude Code, Codex and Pi: the vendor's own CLI, run by a native driver
-    /// and never over ACP, so there is no package, argument or variable to
-    /// launch here. Which copy runs (the user's own, else the one Codeg
-    /// installed beside it) and how Codeg's copy is installed, upgraded and
-    /// removed is `runtime_store`'s in `codeg-acp`; its versions are the
+    /// Claude Code, Codex, Pi and OpenCode: the vendor's own CLI, run by a
+    /// native driver and never over ACP, so there is no package, argument or
+    /// variable to launch here. Which copy runs (the user's own, else the one
+    /// Codeg installed beside it) and how Codeg's copy is installed, upgraded
+    /// and removed is `runtime_store`'s in `codeg-acp`; its versions are the
     /// catalog's ([`crate::agents::catalog`]).
     Native {
         /// The CLI's command name, e.g. "claude".
@@ -460,7 +460,8 @@ pub fn acp_adapter_relation(agent_type: AgentType) -> Option<AcpAdapterRelation>
 ///
 /// Distinct from [`AcpAdapterRelation::extra_dirs`], which describes a vendor
 /// CLI codeg never launches; these are launchable binaries, just not where a
-/// GUI-inherited PATH can see them. OpenCode's official install script uses
+/// GUI-inherited PATH can see them, for the built-in agent and a custom one of
+/// its family alike. OpenCode's official install script uses
 /// `INSTALL_DIR=$HOME/.opencode/bin` and appends it to the user's shell rc — a
 /// file a desktop app launched from Finder or the Dock never reads, which is
 /// exactly how a working install reads as missing.
@@ -1016,668 +1017,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             supports_mcp: true,
             name: "OpenCode",
             description: "The open source coding agent",
-            // OpenCode 2. 2.2.0 (2026-10-27) is the first 2.x release on
-            // GitHub, and the ACP registry's `opencode` entry moved to it the
-            // same day. This pin is 2.6.7 (2026-12-22), which the registry
-            // entry names too, with the same sha256s; GitHub's "latest" marks
-            // it as well (it still marked 1.19.6 when 2.4.3 was pinned). The
-            // archives keep the 1.x names and layout, a single `opencode` /
-            // `opencode.exe` at the root, and the darwin binaries carry the
-            // Developer ID signature 1.18.34 introduced: 2.6.7's darwin-arm64
-            // and darwin-x64 pass `codesign --verify --strict`.
-            //
-            // codeg no longer runs 1.x (`opencode_launch` refuses it). 2.x
-            // reads only `opencode.json` / `opencode.jsonc` and normalizes the
-            // 1.x keys it still accepts in memory, keeps credentials in the
-            // `credential` table of `opencode.db` (it imports `auth.json` when
-            // it first upgrades a 1.x database and, since 2.2.7, when it creates
-            // a fresh one), and stores sessions in
-            // `session_v2` / `session_message`, into which it migrates 1.x
-            // sessions once. codeg's settings write the 2.x shapes. Since 2.2.5
-            // it also reads an assistant message's content from a
-            // `session_part` table when the message has rows there. 2.2.6
-            // writes such rows only with `experimental.part_rows: true` (off by
-            // default, and not among the flags `OPENCODE_FLAGS=all` turns on),
-            // so none of the 29 databases 2.2.5 and 2.2.6 wrote in testing had
-            // any; the parser reads them first all the same, the way 2.2.6
-            // does (the rows, then any inline content). 2.4.0 turns
-            // `part_rows` on by default: every assistant part now goes to a
-            // row and the message's own `content` stays `[]` (measured on
-            // 2.4.1), which that order reads as it is.
-            //
-            // `acp` takes no options besides `--login` (an interactive `auth
-            // login`). It starts a private `serve --stdio` server on an
-            // automatic loopback port that reads no `server.*` config, so the
-            // listen flags 1.x needed (codeg#860) are gone, and the CLI would
-            // reject them. It never runs the self-updater, which only the
-            // default (TUI) command starts. The ACP bridge is byte-identical
-            // between 2.1.4 and 2.2.0 and differs from 2.0.28 only in how the
-            // server is wired up; 2.2.5 changes one call, registering an MCP
-            // server through `client.experimental.mcp.add`, the same
-            // `PUT /api/experimental/mcp/:server`. 2.2.6 changes only
-            // `service.ts`, so that `session/close` deletes a session that
-            // `session/new` created and nothing ever prompted. 2.2.7 adds the
-            // `_session/steering` extension, advertised as
-            // `_meta.steering.supported` in `initialize`: it answers
-            // `promptRequired` (`noRunningTurn`) when no turn runs and
-            // otherwise feeds the text to the running turn, whose
-            // `session/prompt` stays open. codeg does not steer OpenCode
-            // natively (`steering_prompt_required_min_version`): by the source
-            // a session kept busy without a prompt, as `/goal` keeps it, would
-            // answer `injected` too.
-            //
-            // Two launch details moved in 2.2.4. The CLI now puts
-            // `127.0.0.1,localhost,::1` into both `NO_PROXY` spellings of its
-            // own environment at startup (`cli/src/index.ts`). codeg already
-            // exports those hosts, so its value passes through, except `*`,
-            // which codeg sends alone because Python and curl skip a `*`
-            // inside a list: OpenCode turns it into
-            // `*,127.0.0.1,localhost,::1`. If the commands the agent runs
-            // inherit that value (not checked), then with a proxy configured
-            // and a `*` bypass list, their Python and curl requests go through
-            // the proxy again. And every server process, the private one `acp`
-            // starts and codeg's credential helper alike, runs the automation
-            // loop (scheduled prompts until 2.3.1 renamed them). Through 2.3.x
-            // it fired only where `experimental.automations` (or the older
-            // `experimental.schedules`) was on and automations existed; 2.4.0
-            // turns them on by default (see the 2.4.1 paragraph). It fires from
-            // whichever process holds the 60 s `automation:leader` lease, and
-            // otherwise does one kv write and delete per start (read in the
-            // 2.3.2 source).
-            //
-            // A live A/B against 2.2.0, with codeg's client capabilities and
-            // a stdio MCP server handed over on `session/new`, matched on
-            // `initialize` (`protocolVersion: 1`), the model, effort and mode
-            // values, the tool, permission, question and sub-agent frames,
-            // Stop, `/compact`, the credential API calls codeg makes, and
-            // `session/load`, including a database the other version wrote,
-            // in both directions (2.2.0 opens one 2.2.5 migrated without a
-            // warning). What differs: `/goal` (2.2.1) joins the slash
-            // commands (below); a call to a tool named `bash` runs as `shell`
-            // where 2.2.0 failed it, the row keeping the name and its output
-            // gaining a note saying so; `read` in a missing folder names the
-            // nearest folder that exists; and a code-mode `execute` row gets
-            // one progress update fewer. With a provider that has an image
-            // model, `experimental_image_generate` (2.2.2; `generate_image`
-            // since 2.4.0, and only inside Code Mode since 2.4.2) is offered by
-            // default. Its job, like a command moved to the background (2.2.0
-            // too), ends in a message ACP does not forward, so the call's card
-            // settles only when the parser reads that message back. The new
-            // `claude-agent` integration (2.2.3) offers only an external
-            // `claude auth login` method, so codeg's connect dialog, which
-            // connects with keys, does not list it. `compaction.buffer` also
-            // takes a share of the window ("20%"), which 2.2.0 dropped with a
-            // warning; codeg's settings write either form.
-            //
-            // A live A/B of 2.2.6 against 2.2.5, set up the same way, matched on
-            // `initialize` (`protocolVersion: 1`), the model, effort and mode
-            // values, the slash commands, every frame of the scripted tool turn
-            // except one config update that arrives a frame later, Stop,
-            // `/compact`, the credential API calls, the error texts codeg
-            // classifies, and `session/load` of a database the other version
-            // wrote, in both directions (no new migrations). What differs: a
-            // model call now waits up to 2 s for MCP servers still connecting,
-            // so the server handed over on `session/new` reaches the first
-            // request, where 2.2.5 failed a code-mode call to it in the first
-            // step and offered its tools only from the next. And `session/close`
-            // of a session created with `session/new` and never prompted now
-            // deletes it; a loaded, resumed or forked session closed the same
-            // way stays. codeg closes only the session a fork left, and OpenCode
-            // refuses to fork an empty session, so none of codeg's is removed.
-            // The new per-server `pool` is on by default since 2.5.0 (remote
-            // servers on the 2026-07-28 revision only), and codeg writes none.
-            // The flags 2.2.6 moved behind `Flag.resolve` (`todo`,
-            // `background_compaction`, `media_blob`, `schedules`) stay off in
-            // this `latest`-channel build unless `experimental.<flag>`,
-            // `experimental.all_flags` or `OPENCODE_FLAGS` turns them on
-            // (2.3.1 retired `background_compaction` for `compaction.background`
-            // and renamed `schedules` to `automations`). A turn
-            // whose provider host cannot be resolved now retries for up to an
-            // hour (read in the source, not run).
-            //
-            // A live A/B of 2.2.7 against 2.2.6, set up the same way, matched on
-            // `initialize` (`protocolVersion: 1`, plus the steering `_meta`),
-            // the model, effort and mode values, the slash commands, the tool,
-            // permission and question frames, Stop, `/compact`, `/goal` (it
-            // still answers `end_turn` at once, sends no `session/update` and
-            // keeps running after `session/cancel`), the
-            // credential API calls, the error texts codeg classifies, the
-            // background shell and image job rows, and `session/load` of a
-            // database the other version wrote, in both directions (no new
-            // migrations). What differs: a command's closing notice reads `Exit
-            // code: 3` where 2.2.6 said `Exited with code 3`, and a command a
-            // signal ended or a timeout stopped reads `Exit code: 143
-            // (SIGTERM)`. A numeric exit still rides `metadata.exit`; a signal
-            // rides `metadata.signal` (now also on a timeout) with no `exit`,
-            // and codeg, which lifts only `exit` into the card's `_meta`,
-            // reads the signal from that closing line
-            // (`extractAgentReportedExit`). `read` takes a negative offset
-            // (lines counted from the end), answers an offset past the end with
-            // the file's last lines and a header saying so, where 2.2.6 failed
-            // both, and suggests close names for a missing file. An MCP result
-            // that does not match its tool's output schema no longer fails the
-            // call. And the integration list no longer waits for the plugins,
-            // so asked first thing it answers an empty list (22 entries on
-            // 2.2.6); codeg's helper asks for the default model first, which
-            // still waits, and then gets the same 22 (2.4.0 stopped that wait
-            // too, see the 2.4.1 paragraph).
-            //
-            // codeg lists `/goal` like any other command and leaves it to
-            // OpenCode to make it work over ACP. It keeps the session working
-            // on an objective, up to 50 rounds with a reviewer call after
-            // each, until the reviewer judges it met
-            // (`core/src/plugin/goal.ts`), but the ACP bridge answers every
-            // server command as soon as OpenCode has taken it
-            // (`cli/src/acp/turn.ts`: `if (prompt.command) return
-            // "succeeded"`), so nothing the command sets off reaches codeg
-            // except, since 2.4.6, the goal's state (see the 2.4.6
-            // paragraph).
-            // Measured on 2.2.5, and again on 2.2.6, with codeg's client
-            // capabilities: `/goal …`
-            // answers `end_turn` within 10 ms, before the first model request;
-            // the rounds then run with no `session/update`; `session/cancel`
-            // does not stop them (the model was called 4 times before it and
-            // 43 times a minute later), only `/goal pause` or `/goal clear`
-            // does; and an approval a round needs is never asked, so the
-            // session hangs and the next prompt gets no answer. `/init` and
-            // `/review` go the same way (2.2.0 and 2.2.5 alike), though each
-            // is one prompt.
-            //
-            // 2.3.0 (2026-11-13) follows 2.2.7 directly; the registry entry
-            // names it with the same sha256s, the six archives keep one
-            // `opencode` / `opencode.exe` at the root, and both darwin builds
-            // pass `codesign --verify --strict`. Measured over stdio with
-            // codeg's client capabilities against 2.2.7: `initialize` and
-            // `session/new` match apart from the version (the steering and
-            // child-session `_meta`, the model, effort and mode values, the
-            // four slash commands, the tool list), the database schema and its
-            // 59 migrations are unchanged, and `session/load` reads a database
-            // the other version wrote in both directions. Only `translate.ts`
-            // and `turn.ts` of the ACP bridge changed, and none of the
-            // credential and integration routes codeg's helper calls.
-            //
-            // What moved is the sub-agent. `subagent` lost its `background`
-            // input: every launch now returns at once, completed with
-            // `metadata.status: "running"`, and the child's work, and its end,
-            // arrive afterwards as `opencode/session/child_update`, in the
-            // same shapes as 2.2.7's background launches. codeg keys a
-            // background launch on that status, not on the input, so the path
-            // built for them now carries every launch. What is new on the
-            // wire: when the child reports back, OpenCode wakes the parent,
-            // and since 2.3.0 the bridge forwards that turn's updates (2.2.7's
-            // background follow-up dropped them). They come after the
-            // prompt's `end_turn`, with no frame before or after to say where
-            // that turn starts or ends (measured: the answer to the report
-            // arrived 3 s after `end_turn`, then nothing). On the idle loop
-            // the frontend drops such chunks and offers to load the
-            // background activity, which re-reads the session through
-            // `parsers::opencode`; the parser already renders that shape (the
-            // launch, the `<subagent>` notice it settles the card with (since
-            // 2.4.0 `<background-result kind="subagent">`), and
-            // the parent's answer). Nothing marks the end of such a turn, so
-            // it cannot be shown as a turn of its own the way Grok's is.
-            //
-            // Shell commands now run under the process daemon bundled in the
-            // binary, which 2.3.0 extracts to
-            // `$XDG_CACHE_HOME/opencode/bin/opencode-pty/<version>-<hash>/` on
-            // the first command (2.2.7 never extracted it on this path; when
-            // it cannot start, the server spawns the command itself, as
-            // before). A command is the daemon's child, not the server's, but
-            // the daemon stops with its owner: killing `opencode acp` with a
-            // command running leaves neither alive (measured, as on 2.2.7). A
-            // Stop still ends the call `failed` and kills the command; its
-            // result is now the output so far, where the full output was saved
-            // and `Command interrupted by the user (shell ID: …).`, with
-            // `metadata.interrupted`, where 2.2.7 said `Tool execution
-            // interrupted`, and nothing in codeg reads either text. A stdio
-            // MCP server handed over on `session/new` and called from
-            // code-mode `execute` gives the same frames as on 2.2.7. Read in
-            // the source, not run: every fork now gets a synthetic
-            // `<fork-notice>` row, which the parser skips like any synthetic
-            // row; a report's text may end in a "Background work still
-            // running:" list, and its tag may say `running` while
-            // `metadata.state`, which codeg reads, keeps the real status; and
-            // `/goal`, `/init` and `/review` still answer at once.
-            //
-            // 2.3.2 (2026-11-18) comes 78 minutes after 2.3.1 and adds only a
-            // change to how Responses-API models get the system prompt and a
-            // slimmer structured `webfetch` result, which neither the wire nor
-            // the database carries. Measured over stdio against 2.3.0, set up
-            // the same way: `initialize` (`protocolVersion: 1`) and
-            // `session/new` match apart from the version, as do the scripted
-            // tool turn, Stop, `/compact`, `/goal`, the error texts codeg
-            // classifies and the credential calls, and the MCP server handed
-            // over on `session/new` reaches the model. Three migrations (62 in
-            // all) replace the `schedule` table with `automation`; the session
-            // tables keep their shapes, `session/load` reads the other
-            // version's database in both directions, and 2.3.0 opens a
-            // migrated one without a warning. A request the server fails on
-            // now answers 500 with a JSON `message` (and a `ref`) where it
-            // sent an empty body, and the credential helper shows that message.
-            //
-            // What moved is the shell timeout. A foreground command still
-            // running when its `timeout` runs out (120 s by default, which
-            // `timeout: 0` now means too) is no longer killed with `Exit code:
-            // 143 (SIGTERM)`: the call completes at once as a background
-            // launch, `Command moved to the background (shell ID: …)` with
-            // `metadata.status: "running"`, a `shellID` and no exit, which
-            // codeg already reads as one, and the command's result arrives
-            // later in the stored `<shell>` notice (`<background-result
-            // kind="shell">` since 2.4.0) the parser settles the card with. Such a command outlives Stop (read in the source). The
-            // turn its end wakes is now forwarded after `end_turn`, like a
-            // sub-agent's report and with no frame to mark it either (2.3.0
-            // woke the model but sent nothing; measured: one chunk 4 s after
-            // `end_turn`, then nothing). Background compaction is on by
-            // default (`compaction.background`), and
-            // `experimental.background_compaction`, which the behaviour
-            // section used to write, is dropped without a word; the section
-            // now writes the new key and lists the old one as ignored.
-            // OpenCode again reads a directory's `CLAUDE.md` where it has no
-            // `AGENTS.md`, and `~/.claude/CLAUDE.md` where the global
-            // `AGENTS.md` is missing (measured: the marker reached 2.3.2's
-            // model only), unless `OPENCODE_DISABLE_CLAUDE_CODE` or
-            // `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT` is set; codeg sets neither.
-            //
-            // 2.4.1 (2026-11-23) follows 2.4.0 the same day, which could not
-            // save assistant messages with macOS 12's SQLite. Measured over
-            // stdio with codeg's client capabilities against 2.3.2:
-            // `initialize` (`protocolVersion: 1`) and the model, effort and
-            // mode values match, the slash commands gain `/automation`, and a
-            // mode change once also pushed a `config_option_update` (not seen
-            // again on 2.4.1 or 2.4.2, so it depends on timing). The scripted
-            // tool turn, the shell results (exit 0, `Exit code: 3`, `Exit
-            // code: 143 (SIGTERM)`, and a timeout moved to the background with
-            // its woken chunk after `end_turn`), `/goal` and the error texts
-            // codeg classifies match. The ACP bridge changed in one place
-            // only, no longer rebuilding diffs for `execute`. A stdio MCP
-            // server handed over on `session/new` is now first sent
-            // `server/discover` (protocol 2026-07-28); codeg-mcp answers it
-            // with -32601, gets the legacy `initialize` next, and its tools
-            // reach the model, as do a server's that knows only 2024-11-05 or
-            // 2025-06-18. Two migrations (64 in all) add a `machine` table; the
-            // session tables keep their shapes, `session/load` reads the other
-            // version's database in both directions, and 2.3.2 opens a
-            // migrated one without a warning. Three changes reached codeg:
-            //   * The image tool is now `generate_image` (also the `source` of
-            //     its notice), and `generate_video` is new, a background job
-            //     that ends the same way. The parser keys both names, and
-            //     the video job, on the notice's `jobID`
-            //     (`background_job_of_call`).
-            //   * Every background notice, a command's, an image or video
-            //     job's or a sub-agent's report, is now wrapped in
-            //     `<background-result kind="…" …>` with the old attributes
-            //     after the kind and the same metadata; the parser strips it
-            //     as it stripped `<shell>`, `<image>` and `<subagent>`, which
-            //     older sessions keep.
-            //   * No endpoint waits for the plugins any more, so the default
-            //     model answers `null` at once and the integration list, asked
-            //     first thing, held 0, 9 or 14 entries where 2.3.2 had 22, and
-            //     connecting a key answered 404 (5 of 5 fresh starts). The
-            //     credential helper now also polls the plugin list until it is
-            //     non-empty, as OpenCode's own CLI does
-            //     (`opencode_credentials`); the two lists fill together.
-            // Automations are now on unless the config says
-            // `"automations": false`, which codeg does not write: the
-            // `automation` tools and `/automation` are offered, and one the
-            // model created to run a prompt 5 s later fired into the same
-            // session and ran a turn, tools included, that sent nothing over
-            // ACP. codeg shows such a run only when it reads the session back.
-            //
-            // 2.4.2 (2026-11-26) follows 2.4.1. Measured over stdio with
-            // codeg's client capabilities against 2.4.1: `initialize`
-            // (`protocolVersion: 1`), the model, effort and mode values, the
-            // slash commands, the scripted tool turn, the shell results, the
-            // error texts codeg classifies, the credential calls and an
-            // automation run match, and a stdio MCP server handed over on
-            // `session/new` (codeg-mcp too) still reaches the model. There are
-            // no new migrations (64), and `session/load` reads the other
-            // version's database in both directions. The ACP bridge changed
-            // only how it builds an added file's diff. "Always allow" for
-            // `webfetch` now saves the site (`origin` and `origin/*`), not `*`.
-            // Plan mode's rules are stored as `system` rows instead of
-            // synthetic `<system-update>` rows; the parser reads neither. Stop
-            // before the model's first byte still keeps the user's message:
-            // the release's "Esc takes back your last message" is the TUI's
-            // own revert, and `session/cancel` only interrupts (measured: the
-            // message stays in the database and `session/load` replays it).
-            // What reached codeg: `generate_image` and `generate_video` run
-            // only inside Code Mode now, so a job is an `execute` call whose
-            // `metadata.toolCalls` names the tool, with no `jobID`, and the
-            // tool's result is a plain string. Its `<background-result>`
-            // notice is unchanged, and only the "Image job <id> started …" /
-            // "Video job <id> started …" text the script returns links the two;
-            // the parser settles the script's card from it
-            // (`code_mode_background_jobs`). A script that does not return
-            // that text leaves its jobs unlinked.
-            // A plugin given as a package name that follows a version
-            // (`@latest`, a range, a git branch) now updates itself every
-            // 24 h; the plugins the Harness installs are absolute local paths,
-            // which OpenCode never updates.
-            //
-            // 2.4.3 (2026-11-29) follows 2.4.2. Measured over stdio with
-            // codeg's client capabilities against 2.4.2: `initialize`
-            // (`protocolVersion: 1`), the model, effort and mode values, the
-            // scripted tool turn, Stop, `/compact`, the shell results, the
-            // error texts codeg classifies (a load from another directory now
-            // also names the session's `directory` in `data`), the
-            // credential calls, an automation run, webfetch's "Always
-            // allow", a Stop before the model's first byte (the message
-            // stays) and a Code Mode image job match, and a stdio MCP server
-            // handed over on `session/new` (codeg-mcp too) still reaches the
-            // model. One migration (65 in all) adds a `space` table; the
-            // session tables keep their shapes, `session/load` reads the
-            // other version's database in both directions, and 2.4.2 opens a
-            // migrated one without a warning. What reached codeg:
-            //   * The model options name the provider by its display name
-            //     (`Fake / Test Model`, 2.4.2: `fake/Test Model`); the values
-            //     are unchanged, and the picker groups on those.
-            //   * Every skill the session loads is now a command too, unless
-            //     a command already has its name: the built-in `opencode` and
-            //     `report`, plugin skills and the ones on disk. `/<skill> …`
-            //     sends the text as written with the skill attached, so the
-            //     model gets its `<skill_content>` in front of the message and
-            //     calls no `skill` tool, and the user row keeps the text plus
-            //     a `skills` list the parser does not show. A `/<name>` that
-            //     is neither still reaches the model as written. codeg's disk
-            //     skills leave the `/` menu as duplicates once the commands
-            //     arrive (`skillsForMenu`).
-            //   * A session's new title reaches codeg as
-            //     `session_info_update.title` once OpenCode names it (or a
-            //     client renames it): the title, at most 100 characters, that
-            //     the parser reads from `session_v2`.
-            // Read in the source, not run: a session moved into a worktree of
-            // the project now loads from the project's directory; a command
-            // OpenCode cannot find or run answers -32602 or the command's own
-            // message where it failed with an internal error; a failed turn's
-            // `data` may carry `status` and `retryAfterMs`; `usage_update`'s
-            // `cost` now adds the sub-agents' spend (codeg reads no cost
-            // there); MCP servers handed over on `session/new` are added again
-            // after the session's location shuts down; and Code Mode lists a
-            // `Bun.file` / `Bun.Glob` / `Bun.write` call as `read` / `glob` /
-            // `write` where it said `Bun`, which codeg shows as given.
-            //
-            // 2.4.5 (2026-12-04) follows 2.4.4 (2026-12-03), and both are
-            // covered here. Measured over stdio with codeg's client
-            // capabilities against 2.4.3: `initialize` (`protocolVersion: 1`),
-            // the model, effort and mode values, the slash commands, the
-            // scripted tool turn and its permission options, a rejection,
-            // Stop, `/compact`, the shell results, the error texts codeg
-            // classifies, the credential calls, an automation run, webfetch's
-            // "Always allow", a Stop before the model's first byte and a Code
-            // Mode image job match, the stored token counts are the same, and
-            // a stdio MCP server handed over on `session/new` (codeg-mcp too)
-            // still reaches the model. The ACP bridge changed in one place: a
-            // permission request OpenCode could not save as a rule leaves out
-            // "Always allow" (every request measured still offered it). Five
-            // migrations (70 in all) add `blob_v2` and a `session_inbox`
-            // column and replace `session_v2`'s parent index with one on
-            // `parent_id` and `time_updated`; the session tables keep their
-            // columns, `session/load` reads the other version's database in
-            // both directions, and 2.4.3 opens a migrated one without a
-            // warning. What reached codeg:
-            //   * With no `model` configured, a new session starts on the
-            //     model the latest session anywhere ran on, where 2.4.3 took
-            //     the provider's default (measured: after one session ran
-            //     `other-model`, the next `session/new` reported it as the
-            //     current value), and a session keeps the model it last ran
-            //     on. codeg shows the value OpenCode reports.
-            //   * A command that prints nothing and exits 0 now reads `(no
-            //     output, exit code 0)` (2.4.3: `(no output)`), live and in the
-            //     database; a failing one keeps `(no output)` and `Exit code:
-            //     N`. A call's `cwd` is now taken as its `workdir`.
-            //   * A session run in the global config directory now reads the
-            //     `.claude`, `.agents` and `.opencode` folders inside it, still
-            //     none above it (measured), which `opencode_skills` mirrors.
-            //   * Code Mode's catalog lists only pinned tools, and no MCP tool
-            //     is pinned: codeg-mcp shows as `<name> (4 tools, none shown)`
-            //     (2.4.3 listed one), so the model finds its tools with
-            //     `search` first.
-            // Read in the source, not run: a dropped MCP server stays listed
-            // and reconnects on the next call, and a new session starts from
-            // a listing saved in `kv` for 30 days, keyed by the server's
-            // command line, so codeg-mcp's per-launch arguments add a row per
-            // launch (4 after one measured run); the new `cancel` tool, which
-            // ends background work with no `<background-result>`, exists only
-            // under the `full_codemode` flag; a shell result's `outputPath` is
-            // now `fullOutputPath`, which codeg does not read; and each
-            // model's recommended API from models.dev is now the default.
-            //
-            // 2.4.6 (2026-12-08) follows 2.4.5. Measured over stdio with
-            // codeg's client capabilities against 2.4.5: `initialize`
-            // (`protocolVersion: 1`), the model, effort and mode values, the
-            // slash commands, the scripted tool turn and its permission
-            // options, a rejection, Stop, `/compact`, the shell results, the
-            // error texts codeg classifies, the credential calls, an
-            // automation run, webfetch's "Always allow", a Code Mode image
-            // job and the model a new session starts on match, the stored
-            // rows differ only in ids and times, and a stdio MCP server handed
-            // over on `session/new` (codeg-mcp too) still reaches the model.
-            // The ACP bridge changed only in `sessions.ts` (the goal below).
-            // Four migrations (74 in all) add an `artifact` table and three
-            // `codemode_repl_*` tables; the session tables keep their shapes,
-            // `session/load` reads the other version's database in both
-            // directions, and 2.4.5 opens a migrated one without a warning.
-            // What reached codeg:
-            //   * Each change to a session's `/goal` now arrives as a
-            //     `session_info_update` carrying the goal in
-            //     `_meta["opencode/goal"]` (`id`, `objective`, `status`:
-            //     `active`, `paused` or `complete`, `reason`, `rounds`,
-            //     `maxRounds`, ...) and `null` once it is cleared (measured:
-            //     one each for the new goal, a round's review, `/goal pause`
-            //     and `/goal clear`), all after the command's turn has ended,
-            //     and the rounds themselves still send nothing. codeg turns
-            //     each into a goal card (`opencode_goal_value`), which raises
-            //     the out-of-turn notice, and history draws the cards from the
-            //     plugin's `synthetic` notices (`source: "goal"`) and the goal
-            //     it keeps in `kv` (`parsers::opencode`'s `V2GoalRuns`). There
-            //     is no control request, so the cards offer no Pause or Clear;
-            //     `/goal pause`, `/goal resume` and `/goal clear` do it.
-            //   * A 403 whose body carries OpenCode Console's Go refusal
-            //     (`metadata.workspace` and `metadata.reason`) now fails the
-            //     turn with -32603, `data.errorName: "provider.go-access"` and
-            //     the provider's message, where 2.4.5 answered -32000; codeg
-            //     shows a failed turn instead of asking to sign in. Any other
-            //     403 still answers -32000 (both measured with a fake model).
-            //   * Code Mode's `opencode` namespace lists 10 tools (2.4.5: 9);
-            //     by the source the new one is `session.interrupt`, which no
-            //     longer needs `full_codemode` and stops a session's
-            //     background jobs without a `<background-result>`.
-            // Read in the source, not run: `read` of an audio or video file
-            // (Gemini's native APIs only) answers `Audio read successfully` /
-            // `Video read successfully`, which the parser keeps as text like
-            // `Image read successfully`; a native compaction window stored
-            // with `providerMetadata` is renamed to `native` as it is read;
-            // and the experimental `/speed` and `/fast` commands are gone
-            // (never offered over ACP here).
-            //
-            // 2.5.1 (2026-12-09) follows 2.5.0 the same day; there was no
-            // 2.4.7, and both are covered here. Measured over stdio with
-            // codeg's client capabilities against 2.4.6: `initialize`
-            // (`protocolVersion: 1`), the model, effort and mode values, the
-            // slash commands, the scripted tool turn and its permission
-            // options, a rejection, Stop, `/compact`, the shell results, the
-            // error texts codeg classifies (the Go refusal too), the
-            // credential calls, an automation run, a Code Mode image job,
-            // `/goal` and its `_meta["opencode/goal"]` updates, and the model
-            // a new session starts on match, the stored rows differ only in
-            // ids and times, and a stdio MCP server handed over on
-            // `session/new` (codeg-mcp too) still reaches the model. The ACP
-            // bridge (`cli/src/acp`) is byte-identical to 2.4.6's. One
-            // migration (75 in all) adds an `env_secret` table for the
-            // experimental `request_secret` tool (off unless `env_secrets` is
-            // on); the session tables keep their shapes, `session/load` reads
-            // the other version's database in both directions, and 2.4.6
-            // opens a migrated one without a warning. The integration list
-            // gains `google-ai-plan` (no longer behind a flag; 23 entries),
-            // which offers only `oauth`, so codeg's connect dialog, which
-            // lists integrations with a key method, does not show it. What
-            // reached codeg:
-            //   * A Code Mode call still pending when its script ends is now
-            //     `interrupted` in `metadata.toolCalls`, live and in the
-            //     database, where 2.4.6 said `error` (measured with a call
-            //     the script did not await); the script's card shows it as
-            //     interrupted (`codeModeCalls`). A row may also carry the
-            //     call's own `metadata` (a `generate_image` row: `jobID`,
-            //     `model`, `path`), which the parser reads to link the
-            //     script's jobs (`code_mode_background_jobs`).
-            //   * A structured refusal (`delta.refusal`, on OpenAI-compatible
-            //     hosts too) now ends the turn with `stopReason: "refusal"`
-            //     where 2.4.6 answered `end_turn`, and the message is stored
-            //     with `finish: "content-filter"` and `error.type:
-            //     "provider.content-filter"` ("Provider blocked the
-            //     response"), which history shows after the refusal's text
-            //     (measured with a fake model).
-            //   * The models.dev catalog is cached as `models-dev:v7:catalog`
-            //     (2.4.6–2.5.0: v5), `base` holding the gzipped normalized
-            //     provider list (since 2.4.6; `body` before);
-            //     `opencode_context_window` reads the newest key present in
-            //     either shape. It had read only v2's `body`, so since 2.4.3
-            //     the context gauge had fallen back to the bundled snapshot.
-            // Read in the source, not run: remote MCP servers that negotiate
-            // the 2026-07-28 revision now share one connection across
-            // directories unless `pool: false` (stdio servers, such as the
-            // ones codeg hands over, never do); a Claude Agent plan limit
-            // fails as a quota error with its reset instead of being retried;
-            // `identities`, and `identity` on a provider or remote MCP server,
-            // are new keys behind the `identities` flag, which codeg writes
-            // none of; and forks and reverts rebuild the instruction state
-            // from an `instructionDelta` on the `system` notice rows the
-            // parser skips.
-            //
-            // 2.6.6 (2026-12-20) is the sixth 2.6 release since 2.6.0
-            // (2026-12-17; there was no 2.6.2), all covered here; most of
-            // 2.6 is the new Rust desktop app. Measured over stdio with
-            // codeg's client capabilities against 2.5.1: `initialize`
-            // (`protocolVersion: 1`), the model, effort and mode values, the
-            // slash commands (only `/automation`'s description changed), the
-            // scripted tool turn and its permission options, a rejection,
-            // Stop, `/compact`, the shell results, the error texts codeg
-            // classifies (the Go refusal too), the credential calls, an
-            // automation run, a Code Mode image job and an `interrupted`
-            // call, a refusal, and `/goal` with its `_meta["opencode/goal"]`
-            // updates match, the stored rows differ only in ids and times,
-            // and a stdio MCP server handed over on `session/new` (codeg-mcp
-            // too) still reaches the model. The ACP bridge (`cli/src/acp`)
-            // is byte-identical to 2.5.1's. Four migrations (79 in all) add
-            // the `blob_ref_v2` and `session_asset` tables (empty unless the
-            // `media_blob` / `session_asset` flags are on), a `timeout`
-            // column on `automation` and a `doorbell` column on
-            // `session_v2`; the session tables keep their other columns,
-            // `session/load` reads the other version's database in both
-            // directions, and 2.5.1 opens a migrated one without a warning.
-            // The integration list gains `kong`, `litellm` (no longer behind
-            // a flag) and `perplexity` (26 entries); Kong and LiteLLM offer a
-            // key method with a base-URL field. Code Mode's catalog lists an
-            // MCP server (codeg-mcp too) as a bare namespace line, without
-            // the tool counts 2.4.5 showed. What reached codeg:
-            //   * The models.dev catalog is cached as `models-dev:v9:catalog`
-            //     (2.6.0 on; no release wrote v8) in the same `base` shape,
-            //     and 2.6.x deletes the older keys when it starts (measured:
-            //     a database a 2.5.1 run had cached under v7 held only v9
-            //     after a 2.6.6 run). `opencode_context_window` read v7 at
-            //     newest, so every reopened session's gauge would have fallen
-            //     back to the bundled snapshot; it now reads v9 first.
-            //   * A Claude model (`family` starting `claude`) whose input
-            //     window passes 432,000 tokens now runs with a 432,000-token
-            //     `limit.context` (`opencode.provider.claude-context-caps`),
-            //     which `usage_update.size` reports: measured 432000 for a 1M
-            //     `claude-opus` catalog model (2.5.1: 1000000), while a window
-            //     the config declares is kept. The history gauge caps a
-            //     catalog's Claude windows the same way
-            //     (`catalog_model_window`); the bundled snapshot has no
-            //     `family`, so its windows stay as listed.
-            //   * The sub-agent depth defaults to 2 (was 1), so a sub-agent
-            //     may launch its own: measured, a child's `subagent` call ran
-            //     a grandchild whose `opencode/session/child_update` frames
-            //     carry `depth: 2` and the child as `parentID`, the shape
-            //     codeg nests under the child's launch (2.5.1 offered the
-            //     child no `subagent` tool). The behaviour section's
-            //     placeholder for `experimental.subagent_depth` now says 2.
-            // Read in the source, not run: the OpenAI caps plugin now also caps
-            // metered GPT models at their first price-tier increase and Sol /
-            // Terra on direct API keys at 500k, which codeg mirrors no more
-            // than it mirrored the ChatGPT sign-in cap; a foreground command
-            // waits at most 10 minutes before it moves to the background; long
-            // tool output keeps its head and tail around one marker in the
-            // middle, where it kept only the head (codeg shows the text as
-            // given); MCP server skills (`<server>:<skill>`) and `identities`
-            // are on by default (codeg-mcp offers no skills, and codeg writes
-            // no `identities`); OpenCode Console's workspace config now applies
-            // `model`, `compaction` and more beneath the user's own; and
-            // Windows Group Policy (`HKLM\SOFTWARE\Policies\opencode`) is a new
-            // managed config source, which the gauge's config walk leaves out
-            // like MDM preferences.
-            //
-            // 2.6.7 (2026-12-22) follows 2.6.6 directly. Run beside it with
-            // codeg's client capabilities, `initialize` (`protocolVersion: 1`),
-            // the config options, the scripted tool turn and its permission
-            // options, a rejection, Stop, `/compact`, the shell results, the Go
-            // refusal, a Code Mode call and an interrupted one, a refusal, the
-            // credential calls and the stdio MCP servers (codeg-mcp too) match.
-            // One migration (80 in all) only empties the `env_secret` table;
-            // `session/load` reads the other version's database in both
-            // directions. What moved:
-            //   * The models.dev catalog is cached as `models-dev:v10:catalog`,
-            //     in v9's shape, and the older keys are deleted at start
-            //     (measured: a 2.6.7 run leaves only v10), so
-            //     `opencode_context_window` reads v10 first; without it every
-            //     reopened session's gauge falls back to the bundled snapshot.
-            //   * An exhausted provider quota rejects the prompt with -32003 "You
-            //     exceeded your current quota" (`data.errorName:
-            //     "provider.quota"`), where 2.6.6 answered -32603 "Internal
-            //     error: ...". It still ends only the turn
-            //     (`prompt_rejection_is_terminal`).
-            //   * The bridge keeps forwarding a session's events after a turn has
-            //     ended. An automation that fires between turns, a custom slash
-            //     command and `/goal` (a command prompt answers `end_turn` at
-            //     once in both versions) now send their tool calls and reply out
-            //     of turn, where 2.6.6 sent nothing. codeg records them like any
-            //     agent's work between turns.
-            // Read in the source, not run: the `wait` tool and the `env_secrets`
-            // and `idle_compaction` experiments are gone and `identity_status` is
-            // no longer one (codeg writes none of them); a Responses-API model
-            // that declares the `disabled` effort gains a `persistent` variant,
-            // one more value in the effort option; and Code Mode caps a shell
-            // call's output at 1 MiB.
-            distribution: AgentDistribution::Binary {
-                version: "2.6.7",
-                cmd: "opencode",
-                args: &["acp"],
-                env: &[],
-                platforms: &[
-                    PlatformBinary {
-                        platform: "darwin-aarch64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-darwin-arm64.zip",
-                        sha256: None,
-                    },
-                    PlatformBinary {
-                        platform: "darwin-x86_64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-darwin-x64.zip",
-                        sha256: None,
-                    },
-                    PlatformBinary {
-                        platform: "linux-aarch64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-arm64.tar.gz",
-                        sha256: None,
-                    },
-                    PlatformBinary {
-                        platform: "linux-x86_64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-x64.tar.gz",
-                        sha256: None,
-                    },
-                    PlatformBinary {
-                        platform: "windows-aarch64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-windows-arm64.zip",
-                        sha256: None,
-                    },
-                    PlatformBinary {
-                        platform: "windows-x86_64",
-                        url: "https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-windows-x64.zip",
-                        sha256: None,
-                    },
-                ],
-                dir_entry: None,
-            },
+            distribution: AgentDistribution::Native { cmd: "opencode" },
         },
         AgentType::Hermes => AcpAgentMeta {
             agent_type,
@@ -8600,11 +7940,6 @@ mod tests {
             }
             other => panic!("expected binary distribution for Cursor, got {other:?}"),
         }
-        // OpenCode stays on the single-binary copy-out path.
-        match get_agent_meta(AgentType::OpenCode).distribution {
-            AgentDistribution::Binary { dir_entry, .. } => assert!(dir_entry.is_none()),
-            other => panic!("expected binary distribution for OpenCode, got {other:?}"),
-        }
     }
 
     // Kiro is the one SYSTEM agent: its installers (a .dmg, an .msi, a Linux
@@ -8919,7 +8254,6 @@ mod tests {
             "@github/copilot@1.0.129",
             Some("20.6.0"),
         );
-        assert_binary_version(AgentType::OpenCode, "2.6.7", "/releases/download/v2.6.7/");
         // Hermes rides the community npm bridge (upstream retired its PyPI
         // channel at 0.19.0; see the registry entry). The npm package version
         // tracks the upstream version 1:1, and the pin must stay EXACT — the
@@ -8932,14 +8266,15 @@ mod tests {
         );
     }
 
-    /// Claude Code, Codex and Pi name their CLI and nothing an ACP launch
-    /// could start; their versions are the catalog's.
+    /// The agents Codeg drives natively name their CLI and nothing an ACP
+    /// launch could start; their versions are the catalog's.
     #[test]
     fn the_native_agents_name_a_cli_and_nothing_to_launch_over_acp() {
         for (agent, command) in [
             (AgentType::ClaudeCode, "claude"),
             (AgentType::Codex, "codex"),
             (AgentType::Pi, "pi"),
+            (AgentType::OpenCode, "opencode"),
         ] {
             let meta = get_agent_meta(agent);
             let record = crate::agents::catalog::record(agent).expect("a catalog record");
@@ -8960,10 +8295,8 @@ mod tests {
             );
             assert_eq!(
                 native,
-                matches!(
-                    agent,
-                    AgentType::ClaudeCode | AgentType::Codex | AgentType::Pi
-                ),
+                crate::agents::catalog::record(agent)
+                    .is_some_and(|record| record.protocol.is_native()),
                 "{agent:?}"
             );
         }

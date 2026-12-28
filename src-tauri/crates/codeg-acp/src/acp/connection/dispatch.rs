@@ -138,11 +138,9 @@ pub(super) fn goal_control<'a>(
             }
         };
         if let Some(reply) = reply {
-            // Reply — never drop: the manager awaits this oneshot to decide
-            // whether to follow up with an interrupt. A dead receiver is fine
-            // — that caller went away, and the control itself already
-            // happened. (Between turns there is no turn for the interrupt to
-            // stop anyway.)
+            // Reply — never drop: the manager waits for it. A dead receiver is
+            // fine — that caller went away, and the control itself already
+            // happened.
             let _ = reply.send(landed);
         }
         None
@@ -252,7 +250,7 @@ pub(super) fn rewind<'a>(
                     emit_with_state(
                         state,
                         emitter,
-                        AcpEvent::RewindSupported { supported: false },
+                        AcpEvent::RewindSupported { supported: false, files: false },
                     )
                     .await;
                 }

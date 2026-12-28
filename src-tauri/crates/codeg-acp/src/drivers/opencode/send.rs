@@ -8,23 +8,27 @@
 //! for. One that isn't found is `Unknown`, and is never sent again. The client's
 //! own tries end with a stop, and once the agent has the message: a later one
 //! would put it back after it was taken out of the inbox, or rewound.
+//!
+//! A goal that is resumed goes the same way, since OpenCode sends a message for
+//! it ([`Live::resume_goal`]).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use codeg_protocol::agent::{
-    DispatchOutcome, Failure, FailureClass, SteerOutcome, StopReason, TurnId,
+    DispatchOutcome, Failure, FailureClass, GoalAction, SteerOutcome, StopReason, TurnId,
 };
 
 use super::client::{ApiError, ApiResult, ErrorTag};
 use super::commands::{asked, slash, Asked, COMPACT};
 use super::limits::api_failure;
+use super::open::{failed, request_failure};
 use super::session::{
     claim_of, transport_failure, turn_effects, Effect, State, Task, EVENT_WAIT,
 };
 use super::turn::{self, Op, OpKind, Stage};
 use super::types::{new_message_id, CommandInput, Delivery, InboxKind, PromptInput};
-use super::{one_shot, prompt, Live};
+use super::{goal, one_shot, prompt, Live};
 use crate::driver::{Dispatch, DriverError, OneShot};
 
 /// How long a steer waits for the prompt before it to be in the inbox: it would
@@ -235,7 +239,7 @@ impl Live {
             shared.take_back(&[id]).await;
             return;
         }
-        if kind == OpKind::Steer {
+        if kind != OpKind::Prompt {
             return;
         }
         let is_settled = |state: &State| !state.turns.is_open(op_id);
@@ -304,6 +308,64 @@ impl Live {
                 Err(DriverError::failed(transport_failure(why)))
             }
         }
+    }
+
+    /// Have the paused goal go on. OpenCode refuses that of any other, and sends
+    /// itself a message for it: nothing that was stopped goes with that one, and
+    /// a stop takes it back. The turn that starts for it is the agent's own.
+    pub(super) async fn resume_goal(&self) -> Result<(), DriverError> {
+        let op_id = new_message_id();
+        self.shared.update(|state| {
+            state.turns.add(Op::resume(&op_id));
+            Vec::new()
+        });
+        let resumed = self.resume_as(&op_id).await;
+        self.shared.update(|state| {
+            let op = state.turns.op(&op_id);
+            // Without its message there is nothing to stop, nor to deliver.
+            if op.is_some_and(|op| op.message_id.is_some()) {
+                state.turns.returned(&op_id);
+            } else {
+                state.turns.forget(&op_id);
+            }
+            Vec::new()
+        });
+        resumed
+    }
+
+    async fn resume_as(&self, op_id: &str) -> Result<(), DriverError> {
+        let shared = &self.shared;
+        self.mount().await;
+        self.make_way().await?;
+        if !self.goes_out(op_id, None) {
+            return Err(request_failure("The goal was stopped before it went on"));
+        }
+        let (api, session) = (shared.api.as_ref(), shared.session());
+        let lost = match api.command(&session, &goal::command(GoalAction::Resume)).await {
+            Ok(()) => {
+                self.sent_something(op_id).await;
+                None
+            }
+            Err(error)
+                if error.did_nothing() || error.tag() == Some(ErrorTag::CommandExecution) =>
+            {
+                return Err(failed(error));
+            }
+            Err(error) => {
+                // It may go on all the same, once OpenCode is through with it.
+                // Its message has no id of Codeg's to be found by.
+                self.look_for(op_id, false).await;
+                self.sent_something(op_id).await;
+                Some(error)
+            }
+        };
+        let is_stopped = shared.lock().turns.op(op_id).is_some_and(|op| op.stopped);
+        self.follow_up(op_id, OpKind::Resume).await;
+        if is_stopped {
+            // OpenCode would have it run still, with nothing that works on it.
+            let _ = api.command(&session, &goal::command(GoalAction::Pause)).await;
+        }
+        lost.map_or(Ok(()), |error| Err(failed(error)))
     }
 
     /// Have a text written for `dispatch`, without a session ([`one_shot`]).

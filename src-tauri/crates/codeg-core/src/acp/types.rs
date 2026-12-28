@@ -600,9 +600,10 @@ pub enum AcpEvent {
     },
     /// Whether the agent supports session/fork
     ForkSupported { supported: bool },
-    /// Whether the agent offers `_session/rewind` (the "edit and resend" of a
-    /// user message; see `crate::acp::rewind`).
-    RewindSupported { supported: bool },
+    /// Whether the session can be cut back to before a user message (its "edit
+    /// and resend"; see `crate::acp::rewind`), and whether that can put the
+    /// files back, too.
+    RewindSupported { supported: bool, files: bool },
     /// The usage-limits report this session's own login draws on (the
     /// session's passive binding, `usage_limits::claude_binding` /
     /// `codex_binding`): the

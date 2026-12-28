@@ -48,7 +48,11 @@ import {
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
 import { noteAgentFound } from "@/stores/conversation-source-store"
-import type { AgentInstanceId, AgentRequest } from "@/lib/agent-contract"
+import type {
+  AgentInstanceId,
+  AgentRequest,
+  GoalAction,
+} from "@/lib/agent-contract"
 import { CONVERSATION_SOURCE_CHANGED_EVENT } from "@/lib/api/sources"
 import {
   getTranscriptSnapshot,
@@ -2257,6 +2261,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             type: "REWIND_SUPPORTED",
             contextKey,
             supported: e.supported,
+            files: e.files ?? false,
           })
           break
         case "mode_changed":
@@ -5361,15 +5366,16 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
   )
 
   const goalControl = useCallback(
-    async (contextKey: string, action: "pause" | "clear") => {
+    async (contextKey: string, connectionId: string, action: GoalAction) => {
       const conn = storeRef.current.connections.get(contextKey)
-      if (!conn) return
-      // Fire-and-forget: there is no in-flight card UI to settle. The resulting goal snapshot arrives as a normal
-      // session_info_update, and a wire failure is surfaced by the backend's
-      // recoverable Error event — so log here and don't rethrow.
+      if (conn?.connectionId !== connectionId) return
+      // Settled once the agent has done it or refused: the card's button waits
+      // for that. How the goal stands then comes with the transcript, and why
+      // it was refused with the backend's recoverable Error event — so log here
+      // and don't rethrow.
       try {
         lastActivityRef.current.set(contextKey, Date.now())
-        await acpGoalControl(conn.connectionId, action)
+        await acpGoalControl(connectionId, action)
       } catch (e) {
         console.error("[AcpConnections] goalControl failed:", e)
       }

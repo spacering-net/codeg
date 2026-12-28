@@ -26,7 +26,7 @@ pub struct SessionCapabilities {
     pub steering: SteeringMode,
     /// Read by the composer: attachments allowed while steering.
     pub steering_accepts_attachments: bool,
-    /// Read by the goal controls (pause / clear): `AgentDriver::goals`.
+    /// Read by the goal controls (pause / resume / clear): `AgentDriver::goals`.
     pub goal: bool,
     /// Read by the background-task strip and its stop button:
     /// `AgentDriver::task_control`.

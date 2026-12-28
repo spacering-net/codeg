@@ -13,6 +13,7 @@ export const SET_UP_ALL_AGENTS: readonly AgentInstanceId[] = [
   "claude_code",
   "codex",
   "pi",
+  "open_code",
 ]
 
 /**

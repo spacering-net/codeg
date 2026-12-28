@@ -1454,7 +1454,6 @@
       "clickInstall": "Instálalo para usar el agente.",
       "localUnrecognized": "Versión local no comparable; actualiza para reinstalar.",
       "upgradeAvailable": "Hay actualización disponible.",
-      "openCodeV1Unsupported": "OpenCode 1.x ya no es compatible; actualiza a OpenCode 2 para abrir sesiones.",
       "recommendedUnavailable": "No hay una versión recomendada disponible.",
       "latest": "Ya está en la última versión.",
       "unreviewedAvailable": "Hay una versión más reciente sin revisar."
@@ -3851,7 +3850,8 @@
         "showMore": "Mostrar más",
         "showLess": "Mostrar menos",
         "resizeWidth": "Arrastra para cambiar el ancho del chat · doble clic para restablecer",
-        "remoteTooOld": "El Codeg del host remoto es demasiado antiguo para mostrar aquí sus conversaciones. Actualízalo allí y vuelve a cargar."
+        "remoteTooOld": "El Codeg del host remoto es demasiado antiguo para mostrar aquí sus conversaciones. Actualízalo allí y vuelve a cargar.",
+        "editMessageRestoreFiles": "Restaurar también los archivos a como estaban antes de este mensaje"
       },
       "liveTurnStats": {
         "elapsedHours": "{value} h",
@@ -3959,7 +3959,8 @@
             "budgetLimited": "presupuesto limitado",
             "complete": "completo",
             "limited": "límite alcanzado"
-          }
+          },
+          "resume": "Reanudar"
         },
         "search": {
           "noMatches": "Sin coincidencias",

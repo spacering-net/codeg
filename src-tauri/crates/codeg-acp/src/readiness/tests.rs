@@ -909,6 +909,25 @@ fn precedence_table() {
             )
         },
         Case {
+            want: Some(BlockReason::TooOld),
+            want_fix: Some(ReadinessFix::Install),
+            ..case(
+                "only a too-old copy of Codeg's found",
+                Some(Detected {
+                    too_old: Some("0.0.1".to_owned()),
+                    managed_available: true,
+                    candidates: vec![CliCandidate {
+                        path: "/opt/codeg/old/claude".to_owned(),
+                        version: Some("0.0.1".to_owned()),
+                        origin: CliOrigin::Managed,
+                        verdict: CliVerdict::TooOld,
+                        detail: None,
+                    }],
+                    ..Detected::default()
+                }),
+            )
+        },
+        Case {
             shared_conflict: true,
             auth: Some(AuthState::SignedOut),
             want: Some(BlockReason::Broken),
@@ -1018,7 +1037,11 @@ fn every_blocked_state_has_exactly_its_fixes() {
             BlockReason::Disabled => &[ReadinessFix::Enable],
             BlockReason::NotInstalled => &[ReadinessFix::Install, ReadinessFix::ChooseBinary],
             BlockReason::NeedsRuntime => &[ReadinessFix::InstallRuntime],
-            BlockReason::TooOld => &[ReadinessFix::UseManaged, ReadinessFix::UpdateMine],
+            BlockReason::TooOld => &[
+                ReadinessFix::Install,
+                ReadinessFix::UseManaged,
+                ReadinessFix::UpdateMine,
+            ],
             BlockReason::Broken => &[
                 ReadinessFix::RepairSharedFolder,
                 ReadinessFix::UseManaged,
@@ -1162,6 +1185,15 @@ fn snapshot_reports_source_versions_and_update_command() {
         catalog::record(CLAUDE).and_then(|record| record.tested_version.clone())
     );
     assert_eq!(snapshot.update_command.as_deref(), Some("claude update"));
+
+    // One that can't be used is named all the same.
+    let old = Detected {
+        too_old: Some("0.0.1".to_owned()),
+        ..Detected::default()
+    };
+    let snapshot = run_case(&case("too old", Some(old)), &compat);
+    assert_eq!(snapshot.source, None);
+    assert_eq!(snapshot.version.as_deref(), Some("0.0.1"));
 }
 
 // ---------------------------------------------------------------------------
@@ -2125,11 +2157,11 @@ async fn nothing_is_installed_for_an_agent_that_is_off_or_had_no_adapter() {
 /// is done.
 #[tokio::test]
 async fn agents_are_upgraded_one_after_another() {
-    const OPENCODE: AgentType = AgentType::OpenCode;
+    const KIMI: AgentType = AgentType::KimiCode;
     const GROK: AgentType = AgentType::Grok;
     const CLINE: AgentType = AgentType::Cline;
-    let h = harness_with(Vec::from([CLAUDE, GEMINI, OPENCODE, GROK, CLINE])).await;
-    for kind in [GEMINI, OPENCODE, GROK, CLINE] {
+    let h = harness_with(Vec::from([CLAUDE, GEMINI, KIMI, GROK, CLINE])).await;
+    for kind in [GEMINI, KIMI, GROK, CLINE] {
         h.acp.set(kind, gemini_installed());
         h.snapshot(&AgentInstanceId::default_for(kind)).await;
     }
@@ -2154,23 +2186,23 @@ async fn agents_are_upgraded_one_after_another() {
     h.acp.upgrade_gate.close();
 
     // The native CLIs have an upgrade of their own.
-    h.service.upgrade(&[CLAUDE, GEMINI, OPENCODE]).await.unwrap();
+    h.service.upgrade(&[CLAUDE, GEMINI, KIMI]).await.unwrap();
     assert_eq!(install_of(CLAUDE), InstallState::Idle);
     wait_until("the first", || install_of(GEMINI) == upgrading).await;
-    assert_eq!(install_of(OPENCODE), InstallState::Queued);
+    assert_eq!(install_of(KIMI), InstallState::Queued);
     // One that waits can be used all the same.
-    let waiting = h.service.snapshot(&AgentInstanceId::default_for(OPENCODE));
+    let waiting = h.service.snapshot(&AgentInstanceId::default_for(KIMI));
     assert_eq!(waiting.unwrap().launch, LaunchState::Ready);
 
     // Asked again, only what isn't under way joins, behind the others.
-    let all = [GEMINI, GROK, CLINE, OPENCODE];
+    let all = [GEMINI, GROK, CLINE, KIMI];
     h.service.upgrade(&all).await.unwrap();
     assert_eq!(install_of(GROK), InstallState::Queued);
     assert_eq!(*h.acp.upgrades.lock().unwrap(), [GEMINI]);
 
     // Nothing else installs one that waits, and removing it is the end of it.
-    let opencode = AgentInstanceId::default_for(OPENCODE);
-    let answer = h.service.apply_fix(&opencode, ReadinessFix::Install).await;
+    let kimi = AgentInstanceId::default_for(KIMI);
+    let answer = h.service.apply_fix(&kimi, ReadinessFix::Install).await;
     assert_eq!(answer.unwrap().install, InstallState::Queued);
     h.service.removing(GROK);
     assert_eq!(install_of(GROK), InstallState::Idle);
@@ -2178,10 +2210,10 @@ async fn agents_are_upgraded_one_after_another() {
     // One that fails stops none of the others.
     h.acp.upgrade_gate.open();
     wait_until("the last", || install_of(CLINE) == InstallState::Idle).await;
-    assert_eq!(*h.acp.upgrades.lock().unwrap(), [GEMINI, OPENCODE, CLINE]);
+    assert_eq!(*h.acp.upgrades.lock().unwrap(), [GEMINI, KIMI, CLINE]);
     assert_eq!(h.acp.installs.load(Ordering::SeqCst), 0);
     assert_eq!(install_of(GEMINI), InstallState::Failed { log });
-    assert_eq!(install_of(OPENCODE), InstallState::Idle);
+    assert_eq!(install_of(KIMI), InstallState::Idle);
 
     // And it can be asked for once more.
     h.acp.broken_upgrades.lock().unwrap().clear();
@@ -2193,10 +2225,10 @@ async fn agents_are_upgraded_one_after_another() {
 /// as they are, and the failure names them.
 #[tokio::test]
 async fn upgrades_stop_after_one_that_was_not_downloaded() {
-    const OPENCODE: AgentType = AgentType::OpenCode;
+    const KIMI: AgentType = AgentType::KimiCode;
     const GROK: AgentType = AgentType::Grok;
     const CLINE: AgentType = AgentType::Cline;
-    let all = [GEMINI, OPENCODE, GROK, CLINE];
+    let all = [GEMINI, KIMI, GROK, CLINE];
     let h = harness_with(all.to_vec()).await;
     for kind in all {
         h.acp.set(kind, gemini_installed());
@@ -2210,13 +2242,13 @@ async fn upgrades_stop_after_one_that_was_not_downloaded() {
         log: "npm error code ENOTFOUND".to_owned(),
         not_downloaded: true,
     };
-    h.acp.broken_upgrades.lock().unwrap().insert(OPENCODE, failure);
+    h.acp.broken_upgrades.lock().unwrap().insert(KIMI, failure);
     h.service.upgrade(&all).await.unwrap();
     wait_until("the failure", || {
-        matches!(install_of(OPENCODE), InstallState::Failed { .. })
+        matches!(install_of(KIMI), InstallState::Failed { .. })
     })
     .await;
-    assert_eq!(*h.acp.upgrades.lock().unwrap(), [GEMINI, OPENCODE]);
+    assert_eq!(*h.acp.upgrades.lock().unwrap(), [GEMINI, KIMI]);
     for kind in [GEMINI, GROK, CLINE] {
         assert_eq!(install_of(kind), InstallState::Idle, "{kind}");
     }
@@ -2226,13 +2258,13 @@ async fn upgrades_stop_after_one_that_was_not_downloaded() {
         name(GROK),
         name(CLINE)
     );
-    assert_eq!(install_of(OPENCODE), InstallState::Failed { log });
+    assert_eq!(install_of(KIMI), InstallState::Failed { log });
 
     // The next click takes them again.
     h.acp.broken_upgrades.lock().unwrap().clear();
     h.service.upgrade(&all[1..]).await.unwrap();
     wait_until("the last", || {
-        *h.acp.upgrades.lock().unwrap() == [GEMINI, OPENCODE, OPENCODE, GROK, CLINE]
+        *h.acp.upgrades.lock().unwrap() == [GEMINI, KIMI, KIMI, GROK, CLINE]
     })
     .await;
 }
@@ -3080,7 +3112,7 @@ async fn evaluations_are_bounded_across_every_entry_path() {
     let kinds = vec![
         AgentType::Gemini,
         AgentType::OpenClaw,
-        AgentType::OpenCode,
+        AgentType::Qoder,
         AgentType::Cline,
         AgentType::Hermes,
         AgentType::CodeBuddy,
@@ -3109,9 +3141,9 @@ async fn evaluations_are_bounded_across_every_entry_path() {
         let service = h.service.clone();
         tokio::spawn(async move { service.refresh(Some(&gemini())).await })
     };
-    let open_code = AgentInstanceId::default_for(AgentType::OpenCode);
+    let cline = AgentInstanceId::default_for(AgentType::Cline);
     h.service
-        .apply_fix(&open_code, ReadinessFix::Install)
+        .apply_fix(&cline, ReadinessFix::Install)
         .await
         .unwrap();
 
@@ -3153,7 +3185,7 @@ async fn an_asked_check_does_not_wait_for_the_first_pass() {
     let slow = [
         AgentType::Gemini,
         AgentType::OpenClaw,
-        AgentType::OpenCode,
+        AgentType::KimiCode,
         AgentType::Cline,
         AgentType::Hermes,
     ];

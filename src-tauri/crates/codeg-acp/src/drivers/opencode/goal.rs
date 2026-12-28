@@ -37,6 +37,7 @@ pub const COMMAND: &str = "goal";
 pub fn command(action: GoalAction) -> CommandInput {
     let text = match action {
         GoalAction::Pause => "pause",
+        GoalAction::Resume => "resume",
         GoalAction::Clear => "clear",
     };
     CommandInput {
@@ -127,6 +128,20 @@ impl GoalCards {
         let mut cards: Vec<AgentEvent> = rows.iter().flat_map(|row| self.row(row, None)).collect();
         cards.extend(self.told(self.goal.clone().as_ref(), None));
         cards
+    }
+
+    /// The notice among the session's messages `rows` that the step `item` was
+    /// told for, by its place. `None` for one that was told for the goal's state.
+    pub fn row_of(&self, rows: &[SessionMessage], item: &ItemId) -> Option<usize> {
+        let mut cards = Self::new(&self.segment, &self.session);
+        cards.goal = self.goal.clone();
+        rows.iter().position(|row| {
+            let steps = cards.row(row, None);
+            let is_it = |step: &AgentEvent| {
+                matches!(step, AgentEvent::ItemUpsert { item: step } if step.id == *item)
+            };
+            steps.iter().any(is_it)
+        })
     }
 
     /// The goal as last told.
@@ -445,6 +460,10 @@ mod tests {
         // Resumed: the card history shows as paused goes on.
         let resumed = cards.told(Some(&goal("g1", GoalStatus::Active)), None);
         assert_eq!(steps(resumed), one("g1-2-end", "-"));
+        let row_of = |step: &str| cards.row_of(&rows, &cards.item_id(step));
+        assert_eq!((row_of("g0-1"), row_of("g1-2")), (Some(0), Some(2)));
+        assert_eq!(row_of("g0-1-end"), Some(2), "the next goal's notice ended it");
+        assert_eq!((row_of("g1-2-end"), row_of("g1-3")), (None, None));
         assert_eq!(quoted_objective(quoted).as_deref(), Some("Make a <b> & c"));
     }
 }

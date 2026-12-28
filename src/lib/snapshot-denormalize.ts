@@ -63,6 +63,7 @@ export interface SnapshotPatch {
   composerModeId: string | null
   supportsFork: boolean
   supportsRewind: boolean
+  rewindsFiles: boolean
   /** The usage-limits report this session's own login draws on, or `null`.
    *  Set once per connection, so merged like the latched fields. */
   usageReportId?: string | null
@@ -151,6 +152,7 @@ export function denormalizeSnapshot(wire: LiveSessionSnapshot): SnapshotPatch {
     composerModeId: wire.composer_mode_id ?? null,
     supportsFork: wire.fork_supported,
     supportsRewind: wire.rewind_supported ?? false,
+    rewindsFiles: wire.rewind_files ?? false,
     usageReportId: wire.usage_report_id ?? null,
     configStale: wire.config_stale ?? false,
     configStaleKind: wire.config_stale_kind ?? null,

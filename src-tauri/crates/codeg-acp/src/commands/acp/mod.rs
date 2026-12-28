@@ -190,11 +190,10 @@ pub use self::install::{
 };
 pub use self::install_detect::{
     acp_detect_agent_local_version_core, cached_npm_global_prefix, detect_npm_global_version,
-    is_cmd_available, known_system_probed_version, npx_command_name, resolve_launchable_binary_for,
-    resolve_npx_command, resolve_npx_command_for, resolve_system_agent_binary,
-    resolve_system_agent_binary_for, resolve_uvx_command, resolve_vendor_cli, slow_to_answer,
-    system_dir_agent_version, system_probed_version, uvx_python_args, verify_agent_installed,
-    QODER_CLI_CMD,
+    is_cmd_available, npx_command_name, resolve_launchable_binary_for, resolve_npx_command,
+    resolve_npx_command_for, resolve_system_agent_binary, resolve_system_agent_binary_for,
+    resolve_uvx_command, resolve_vendor_cli, slow_to_answer, system_dir_agent_version,
+    system_probed_version, uvx_python_args, verify_agent_installed, QODER_CLI_CMD,
 };
 pub(crate) use self::install_detect::uvx_own_program;
 #[cfg(feature = "tauri-runtime")]

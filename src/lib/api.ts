@@ -38,7 +38,12 @@ import {
   readPermissionSettlement,
   readPromptOutcome,
 } from "./extensions/acp-compat"
-import type { AgentInstanceId, ItemId, TurnId } from "./agent-contract"
+import type {
+  AgentInstanceId,
+  GoalAction,
+  ItemId,
+  TurnId,
+} from "./agent-contract"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
 import type {
@@ -516,6 +521,9 @@ export function stripUploadedImagePayloads(
 export interface PromptRewindTarget {
   itemId: ItemId
   text: string
+  /** Put the files back to before the message, too. Only where the session
+   *  rewinds files (`ConnectionState.rewindsFiles`). */
+  restoreFiles?: boolean
 }
 
 /** What a prompt is sent with, besides its blocks. */
@@ -671,12 +679,11 @@ export async function acpSetConfigOption(
   )
 }
 
-/** Pause or clear the session's active Codex goal (codex-acp #293). The backend
- *  sources the sessionId from the live session, so only the connection + action
- *  are needed here. */
+/** Pause, resume or clear the session's goal. The backend sources the sessionId
+ *  from the live session, so only the connection + action are needed here. */
 export async function acpGoalControl(
   connectionId: string,
-  action: "pause" | "clear"
+  action: GoalAction
 ): Promise<void> {
   return getTransport().call("acp_goal_control", { connectionId, action })
 }

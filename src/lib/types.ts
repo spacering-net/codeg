@@ -6156,10 +6156,12 @@ export type AcpEvent =
       report_id: string
     }
   | {
-      /** Whether the agent offers `_session/rewind`, behind a sent message's
-       *  "edit and resend" (claude-agent-acp 0.112.0, codex-acp 2.12.0). */
+      /** Whether the session can be cut back to before a sent message, behind
+       *  that message's "edit and resend"; `files`: whether that can put the
+       *  files back, too. */
       type: "rewind_supported"
       supported: boolean
+      files?: boolean
     }
   | {
       type: "mode_changed"
@@ -6899,8 +6901,9 @@ export interface LiveSessionSnapshot {
    *  event). Absent when it is off. */
   remote_control?: RemoteControlInfo | null
   fork_supported: boolean
-  /** See the `rewind_supported` event. Omitted when false. */
+  /** See the `rewind_supported` event. Both omitted when false. */
   rewind_supported?: boolean
+  rewind_files?: boolean
   /** See the `usage_limits_report` event. Omitted when there is none. */
   usage_report_id?: string | null
   available_commands: AvailableCommandInfo[]

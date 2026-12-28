@@ -396,6 +396,27 @@ async fn the_opencode_downloaded_for_acp_stays_where_the_user_decided_otherwise(
 }
 
 #[tokio::test]
+async fn an_opencode_downloaded_for_acp_that_is_too_old_is_told_not_taken_over() {
+    let f = fixture();
+    let path = f.path("acp-binaries/opencode");
+    script(&path, "opencode v2.4.1");
+    let detection = f
+        .opencode_after_acp(SourceSetting::Auto, None, "2.4.1")
+        .await;
+    assert_eq!(detection.chosen, None);
+    let expected = CliCandidate {
+        path: shown(&path),
+        version: Some("2.4.1".to_owned()),
+        origin: CliOrigin::Managed,
+        verdict: CliVerdict::TooOld,
+        detail: Some("Codeg needs 2.6.6 or newer".to_owned()),
+    };
+    assert_eq!(detection.candidates, [expected]);
+    assert!(path.exists(), "it stays where it is");
+    assert!(f.store.installed_versions(Cli::OpenCode).is_empty());
+}
+
+#[tokio::test]
 async fn a_downloaded_opencode_that_does_not_run_is_tried_once() {
     let f = fixture();
     let path = f.path("acp-binaries/opencode");

@@ -47,6 +47,7 @@ impl SessionState {
             remote_control: self.remote_control.clone(),
             fork_supported: self.fork_supported,
             rewind_supported: self.rewind_supported,
+            rewind_files: self.rewind_files,
             usage_report_id: self
                 .usage_limits_binding
                 .as_ref()
@@ -151,6 +152,9 @@ pub struct LiveSessionSnapshot {
     /// shape; the frontend reads a missing key as false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rewind_supported: bool,
+    /// Whether a rewind can put the files back, too. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rewind_files: bool,
     /// The usage-limits report this session's own login draws on (see
     /// `SessionState.usage_limits_binding` and the `usage_limits_report`
     /// event). Omitted when there is none, so the common snapshot keeps its

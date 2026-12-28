@@ -504,6 +504,16 @@ describe("groupGoalRuns", () => {
       marker("create_goal", null, "active"),
     ])
     expect(anonymous.map((p) => p.type)).toEqual(["goal-run"])
+
+    // One that was paused is resumed by it: how it stands now has a card.
+    const resumed = groupGoalRuns([
+      marker("create_goal", null, "active"),
+      marker("update_goal", null, "paused"),
+      marker("create_goal", null, "active"),
+      text,
+    ])
+    expect(resumed.map((p) => p.type)).toEqual(["goal-run", "goal-run", "text"])
+    expect(goalRunOf(resumed[1]).end).toBeNull()
   })
 
   it("wraps create_goal through update_goal with intervening process parts", () => {

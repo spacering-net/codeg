@@ -130,6 +130,7 @@ use self::updates::*;
 use self::usage::*;
 
 pub use self::errors::agent_error_text;
+pub(crate) use self::errors::GOAL_CONTROL_FAILED_ERROR_CODE;
 pub(crate) use self::fork_rewind::compaction_failure_error;
 pub(crate) use self::handshake::version_at_least;
 pub use self::launch::{
@@ -173,16 +174,18 @@ pub(crate) use self::standard::service_of;
 pub use self::standard::StandardSession;
 pub(crate) use self::standard::{rejection_record_class, PROBE_OWNER};
 
-/// The two actions codex's bespoke `_codex/session/goal_control` request
-/// accepts (codex-acp #293, v1.1.4). Start / resume / re-objective are NOT part
-/// of this method — those go through the `/goal` prompt (a real slash command;
-/// only `/plan`, a config-option state toggle, is suppressed). Serializes to the
-/// lowercase wire value codex expects (`"pause"` / `"clear"`) and deserializes
+/// What the goal card's buttons ask for. Which of them a session offers is its
+/// `goal_actions`: codex's bespoke `_codex/session/goal_control` request
+/// (codex-acp #293, v1.1.4) accepts pause and clear only. Starting a goal or
+/// giving it another objective goes through the `/goal` prompt (a real slash
+/// command; only `/plan`, a config-option state toggle, is suppressed).
+/// Serializes to the lowercase wire value the adapters expect and deserializes
 /// from the same string coming off the tauri command / HTTP endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GoalControlAction {
     Pause,
+    Resume,
     Clear,
 }
 
@@ -271,11 +274,8 @@ pub enum ConnectionCommand {
     },
     GoalControl {
         action: GoalControlAction,
-        /// Did the goal-control request LAND? Attached only by a caller that
-        /// intends to follow a successful control with an interrupt
-        /// (`ConnectionManager::goal_control`), because aborting the turn is
-        /// destructive and must not happen on the strength of a request the
-        /// agent rejected. `None` = fire-and-forget, nobody is listening.
+        /// Whether the agent did it, for a caller that waits for that
+        /// (`ConnectionManager::goal_control`). `None`: nobody does.
         reply: Option<tokio::sync::oneshot::Sender<bool>>,
     },
     Cancel,
@@ -388,6 +388,9 @@ pub enum ConnectionCommand {
     /// `TurnInProgress` rather than dropping the reply.
     Rewind {
         cursor_id: String,
+        /// Put the files back, too: a native driver's alone (the manager
+        /// refuses it where the session doesn't rewind files).
+        restore_files: bool,
         reply: tokio::sync::oneshot::Sender<Result<crate::acp::rewind::RewindOutcome, AcpError>>,
     },
     Disconnect,
@@ -1757,6 +1760,7 @@ async fn run_connection(
                 &emitter_clone,
                 AcpEvent::RewindSupported {
                     supported: supports_rewind,
+                    files: false,
                 },
             )
             .await;
@@ -5006,7 +5010,9 @@ async fn run_conversation_loop(
                     reply,
                 );
             }
-            Some(ConnectionCommand::Rewind { cursor_id, reply }) => {
+            Some(ConnectionCommand::Rewind {
+                cursor_id, reply, ..
+            }) => {
                 if !state.read().await.rewind_supported {
                     let _ = reply.send(Err(AcpError::protocol(
                         "This agent does not support editing a sent message".to_string(),

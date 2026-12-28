@@ -27,7 +27,7 @@ export const DISPATCH_OUTCOME_TYPES = [
 export type SteerOutcome = "injected" | "prompt_required"
 
 /** The controls a running goal offers. */
-export type GoalAction = "pause" | "clear"
+export type GoalAction = "pause" | "resume" | "clear"
 
 /** A rejection without a readable failure reads as `"unknown"` too. */
 export function parseDispatchOutcome(value: unknown): DispatchOutcome {

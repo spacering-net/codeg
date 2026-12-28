@@ -9,7 +9,8 @@ use std::sync::atomic::AtomicU64;
 use codeg_history::acp::types::PromptInputBlock;
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, ContextUsage, CredentialBinding, FailureClass, InitialOption,
-    InitialOptionOutcome, ItemBody, ItemStatus, RewindSupport, SessionPatch, StopReason, TurnId,
+    InitialOptionOutcome, ItemBody, ItemStatus, OptionKind, RewindSupport, SessionPatch,
+    StopReason, TurnId,
 };
 use futures::FutureExt;
 use serde_json::{json, Value};
@@ -23,7 +24,7 @@ use super::*;
 use crate::acp::opencode_source::NO_MODELS;
 use crate::driver::fake::{FakeHost, FakeTurnCall};
 use crate::driver::shell::SessionTarget;
-use crate::driver::{create_driver, McpServer, OneShot, TrustDecision, TurnRef};
+use crate::driver::{create_driver, DispatchUpdate, McpServer, OneShot, TrustDecision, TurnRef};
 use crate::drivers::{CODEG_MCP_AUTO_ALLOWED, CODEG_MCP_SERVER};
 
 const FENCE: Fence = Fence(3);
@@ -252,6 +253,16 @@ impl Play {
         self.says("session.inbox.enqueued", json!({ "inboxID": id, "item": item }));
     }
 
+    /// What a goal goes on with is in the inbox, as the message `id`.
+    fn round_enqueued(&self, id: &str) {
+        let payload = json!({
+            "text": "The user resumed the goal.",
+            "metadata": { "source": "goal", "goalID": "goal_1" },
+        });
+        let item = json!({ "type": "synthetic", "delivery": "steer", "payload": payload });
+        self.says("session.inbox.enqueued", json!({ "inboxID": id, "item": item }));
+    }
+
     fn delivered(&self, id: &str) {
         self.says("session.inbox.delivered", json!({ "inboxID": id }));
     }
@@ -346,6 +357,12 @@ impl Play {
     fn cancel(&self) -> JoinHandle<Result<(), DriverError>> {
         let driver = Arc::clone(&self.driver);
         tokio::spawn(async move { driver.cancel(FENCE).await })
+    }
+
+    /// The user has the goal go on.
+    fn resume_goal(&self) -> JoinHandle<Result<(), DriverError>> {
+        let driver = Arc::clone(&self.driver);
+        tokio::spawn(async move { driver.goals().unwrap().goal(FENCE, GoalAction::Resume).await })
     }
 
     fn close(&self) -> JoinHandle<Result<(), DriverError>> {
@@ -606,6 +623,80 @@ async fn a_session_goes_on_where_it_was_whoever_made_it() {
     assert_eq!(play.patch(|patch| patch.title), None, "that is no news");
 }
 
+/// One that ran on a source's provider, which this launch doesn't have.
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_model_is_gone_goes_on_with_the_default_one() {
+    let play = Play::new().await;
+    // Its model could still turn up, so the folder is asked for a while.
+    for _ in 0..100 {
+        play.offers();
+    }
+    let info = json!({ "agent": "build", "model": { "providerID": "codeg-1", "id": "m" } });
+    let open = OpenSession {
+        initial_options: vec![InitialOption {
+            id: "model".to_owned(),
+            value: OptionValue::String("codeg-1/m".to_owned()),
+        }],
+        ..opening()
+    };
+    let opened = play.resume(info, open).await.unwrap();
+    let model = play.api().called("select_model", 1).await;
+    assert_eq!(model["model"], json!({ "providerID": "p", "id": "m" }));
+    // Who insists on that model is told that it isn't on it.
+    assert_eq!(opened.initial_options[0].outcome, InitialOptionOutcome::NotExecuted);
+    let OptionKind::Select { value, choices } = &opened.options[0].kind else {
+        panic!("not a list: {:?}", opened.options[0]);
+    };
+    assert_eq!((value.as_deref(), choices.len()), (Some("p/m"), 2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_with_nothing_to_run_on_opens_but_takes_no_message() {
+    let play = Play::new().await;
+    let info = json!({
+        "id": "ses_a", "location": { "directory": "/project" },
+        "agent": "build", "model": { "providerID": "codeg-1", "id": "m" },
+    });
+    let open = OpenSession {
+        initial_options: vec![InitialOption {
+            id: "model".to_owned(),
+            value: OptionValue::String("codeg-1/m".to_owned()),
+        }],
+        ..opening()
+    };
+    // The models are gone from the second look on.
+    let opened = play.resume(info.clone(), open).await.unwrap();
+    assert_eq!(opened.initial_options[0].outcome, InitialOptionOutcome::NotExecuted);
+    let OptionKind::Select { value, choices } = &opened.options[0].kind else {
+        panic!("not a list: {:?}", opened.options[0]);
+    };
+    assert_eq!((value, choices.len()), (&None, 0));
+    match play.send("a", "t1", "hello").await.unwrap() {
+        DispatchOutcome::Rejected { failure } => assert_eq!(failure.message, NO_MODELS),
+        outcome => panic!("it was sent: {outcome:?}"),
+    }
+    assert!(play.api().calls_of("prompt").is_empty());
+
+    // There are some again.
+    play.api().answer("session", info);
+    play.offers();
+    play.run("b", "t2").await;
+    let model = &play.api().calls_of("select_model")[0]["model"];
+    assert_eq!(*model, json!({ "providerID": "p", "id": "m" }));
+    assert!(play.patch(|patch| patch.options).is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_keeps_a_model_that_turns_up_late() {
+    let play = Play::new().await;
+    play.api().answer("models", json!([{ "id": "n", "providerID": "p", "name": "N" }]));
+    play.api().answer("agents", json!([]));
+    let info = json!({ "agent": "build", "model": { "providerID": "p", "id": "m" } });
+    play.resume(info, opening()).await.unwrap();
+    assert!(play.api().calls_of("select_model").is_empty());
+    assert_eq!(play.api().calls_of("models").len(), 2);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_session_of_an_unrelated_folder_isnt_opened() {
     // Folders in no project are all in the global one.
@@ -781,11 +872,6 @@ async fn an_execution_is_a_turn_and_ends_as_its_last_step_did() {
     let sent = &play.api().calls_of("prompt")[0]["prompt"];
     assert_eq!((&sent["text"], &sent["delivery"]), (&json!("hello"), &json!("steer")));
 
-    let first = play.host.log().turns.remove(0);
-    let FakeTurnCall::DispatchUpdate(update) = first else {
-        panic!("the delivery comes first");
-    };
-    assert_eq!((update.op_id.as_str(), update.outcome), ("t1", DispatchOutcome::Accepted));
     let full = ContextUsage {
         used: 120,
         size: 1000,
@@ -833,7 +919,25 @@ async fn events_may_come_before_the_answer() {
     assert_eq!(play.ends(), [ended("t1", StopReason::EndTurn)]);
     assert_eq!(sending.await.unwrap(), DispatchOutcome::Accepted);
     assert_eq!(play.ends().len(), 1);
-    assert_eq!(play.host.log().turns.len(), 2, "no turn of the agent's");
+    assert_eq!(play.host.log().turns.len(), 1, "no turn of the agent's, and no update");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delivery_after_the_answer_is_told_once() {
+    let play = Play::opened().await;
+    play.run("a", "t1").await;
+    let (sending, id) = play.sent("b", "t2", "next").await;
+    play.enqueued(&id, "next");
+    assert_eq!(sending.await.unwrap(), DispatchOutcome::Admitted);
+    play.delivered(&id);
+    play.delivered(&id);
+    play.read().await;
+    let update = DispatchUpdate {
+        op_id: "b".to_owned(),
+        turn: turn("t2"),
+        outcome: DispatchOutcome::Accepted,
+    };
+    assert_eq!(play.host.log().turns, [FakeTurnCall::DispatchUpdate(update)]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1014,8 +1118,8 @@ async fn what_ran_and_ended_in_a_break_has_a_turn_of_its_own() {
     play.read().await;
     let agents = FakeTurnCall::AgentTurnStarted(turn("agent-turn-1"));
     let turns = play.host.log().turns;
-    assert_eq!(turns.len(), 4);
-    assert_eq!(turns[2], agents, "after the end of the first");
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[1], agents, "after the end of the first");
     assert_eq!(
         play.ends(),
         [ended("t1", StopReason::EndTurn), ended("agent-turn-1", StopReason::EndTurn)]
@@ -1283,7 +1387,7 @@ async fn a_steer_that_comes_too_late_is_a_turn_of_the_agents_and_not_of_the_old_
     let turns = play.host.log().turns;
     let agents = FakeTurnCall::AgentTurnStarted(turn("agent-turn-1"));
     let consumed = FakeTurnCall::SteerConsumed("b".to_owned());
-    assert_eq!(turns[2..4], [agents, consumed]);
+    assert_eq!(turns[1..3], [agents, consumed]);
     assert_eq!(
         play.ends(),
         [ended("t1", StopReason::EndTurn), ended("agent-turn-1", StopReason::EndTurn)]
@@ -1658,10 +1762,127 @@ async fn a_goal_another_server_paused_is_no_longer_said_to_run() {
     assert_eq!(play.host.log().goal_runs, [false, true, false]);
     assert!(play.api().calls_of("command").is_empty(), "it isn't resumed");
 
+    // The user goes on with it, and gives it up.
     let goals = play.driver.goals().unwrap();
+    goals.goal(FENCE, GoalAction::Resume).await.unwrap();
     goals.goal(FENCE, GoalAction::Clear).await.unwrap();
-    let command = &play.api().calls_of("command")[0]["command"];
-    assert_eq!((&command["name"], &command["text"]), (&json!("goal"), &json!("clear")));
+    let commands = play.api().calls_of("command");
+    let said = |at: usize| (&commands[at]["command"]["name"], &commands[at]["command"]["text"]);
+    assert_eq!(said(0), (&json!("goal"), &json!("resume")));
+    assert_eq!(said(1), (&json!("goal"), &json!("clear")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_goal_goes_on_behind_nothing_that_was_stopped() {
+    let play = Play::opened().await;
+    let (steer, inbox) = a_steer_left(&play).await;
+    play.api().answer("inbox", inbox);
+    let error = play.resume_goal().await.unwrap().unwrap_err();
+    assert!(failure(error).message.contains("a message that was stopped"));
+    assert!(play.api().calls_of("command").is_empty());
+
+    // It is gone the next time.
+    play.resume_goal().await.unwrap().unwrap();
+    assert_eq!(play.api().calls_of("command").len(), 1);
+    let taken_out = play.api().calls_of("cancel_inbox");
+    assert_eq!(taken_out.len(), 4);
+    assert!(taken_out.iter().all(|call| call["id"] == steer.as_str()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_takes_back_what_a_resumed_goal_goes_on_with() {
+    // The agent is at work, and hasn't got it yet.
+    let play = Play::opened().await;
+    play.run("a", "t1").await;
+    let answering = play.api().hold("command");
+    let resuming = play.resume_goal();
+    play.api().called("command", 1).await;
+    play.round_enqueued("msg_round");
+    play.read().await;
+    answering.send(()).unwrap();
+    resuming.await.unwrap().unwrap();
+    let stopping = play.cancel();
+    assert_eq!(play.api().called("cancel_inbox", 1).await["id"], "msg_round");
+    play.says("session.execution.interrupted", json!({ "reason": "user" }));
+    play.cancelled("msg_round");
+    stopping.await.unwrap().unwrap();
+    assert_eq!(play.ends(), [ended("t1", StopReason::Cancelled)]);
+    assert_eq!(play.api().calls_of("command").len(), 1, "OpenCode paused the goal itself");
+
+    // The stop comes before OpenCode is through with it.
+    let play = Play::opened().await;
+    play.run("a", "t1").await;
+    let answering = play.api().hold("command");
+    let resuming = play.resume_goal();
+    play.api().called("command", 1).await;
+    let stopping = play.cancel();
+    play.api().called("interrupt", 1).await;
+    play.says("session.execution.interrupted", json!({ "reason": "user" }));
+    play.round_enqueued("msg_round");
+    play.read().await;
+    answering.send(()).unwrap();
+    assert_eq!(play.api().called("cancel_inbox", 1).await["id"], "msg_round");
+    play.cancelled("msg_round");
+    stopping.await.unwrap().unwrap();
+    resuming.await.unwrap().unwrap();
+    let last = &play.api().calls_of("command")[1]["command"];
+    assert_eq!((&last["name"], &last["text"]), (&json!("goal"), &json!("pause")));
+}
+
+/// Neither the answer to the command came nor the event that tells of its message.
+#[tokio::test(start_paused = true)]
+async fn a_stop_takes_back_what_a_goal_goes_on_with_that_nothing_told_of() {
+    let play = Play::opened().await;
+    play.run("a", "t1").await;
+    play.api().fail("command", unclear());
+    play.api().answer("last_seq", json!(1_000));
+    let payload = json!({
+        "text": "The user resumed the goal.",
+        "metadata": { "source": "goal", "goalID": "goal_1" },
+    });
+    let inbox = json!([{
+        "id": "msg_round", "sessionID": play.session(), "type": "synthetic",
+        "delivery": "steer", "payload": payload,
+    }]);
+    for _ in 0..2 {
+        play.api().answer("inbox", inbox.clone());
+    }
+    play.resume_goal().await.unwrap().unwrap_err();
+    let stopping = play.cancel();
+    assert_eq!(play.api().called("cancel_inbox", 1).await["id"], "msg_round");
+    play.says("session.execution.interrupted", json!({ "reason": "user" }));
+    play.cancelled("msg_round");
+    stopping.await.unwrap().unwrap();
+    assert_eq!(play.ends(), [ended("t1", StopReason::Cancelled)]);
+    assert_eq!(play.api().calls_of("command").len(), 1, "it isn't asked for again");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_goal_runs_in_a_turn_of_the_agents() {
+    let play = Play::opened().await;
+    let answering = play.api().hold("command");
+    let resuming = play.resume_goal();
+    play.api().called("command", 1).await;
+    play.round_enqueued("msg_round");
+    play.starts();
+    play.delivered("msg_round");
+    play.read().await;
+    answering.send(()).unwrap();
+    resuming.await.unwrap().unwrap();
+    play.succeeds();
+    play.read().await;
+    let agents = FakeTurnCall::AgentTurnStarted(turn("agent-turn-1"));
+    assert_eq!(play.host.log().turns[0], agents);
+    assert_eq!(play.ends(), [ended("agent-turn-1", StopReason::EndTurn)]);
+
+    // OpenCode refuses one that isn't paused, and nothing is left of that.
+    let why = refused(400, "CommandExecutionError", "No paused goal to resume.");
+    play.api().fail("command", why);
+    let error = play.resume_goal().await.unwrap().unwrap_err();
+    assert_eq!(failure(error).message, "No paused goal to resume.");
+    play.run("a", "t1").await;
+    play.cancel().await.unwrap().unwrap();
+    assert!(play.api().calls_of("cancel_inbox").is_empty());
 }
 
 // -- options, requests, background work
@@ -1776,6 +1997,48 @@ async fn a_fork_keeps_the_whole_turn_and_takes_the_sessions_place() {
     let error = play.fork("msg_1").await.unwrap_err();
     assert_eq!(failure(error).class, FailureClass::Request, "it is at work");
     assert_eq!(play.api().calls_of("fork_session").len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fork_keeps_a_steer_the_same_execution_took_up() {
+    let play = Play::opened().await;
+    let first = play.run("a", "t1").await;
+    // The agent had said its last words, but a goal kept it at work.
+    play.enqueued("msg_steer", "more");
+    play.delivered("msg_steer");
+    play.succeeds();
+    play.read().await;
+    let user = |id: &str| json!({ "id": id, "type": "user", "text": "hello" });
+    let answer = |id: &str| json!({ "id": id, "type": "assistant", "finish": "stop" });
+    let rows = json!({
+        "data": [
+            user(&first), answer("msg_x"), user("msg_steer"), answer("msg_y"),
+            user("msg_next"), answer("msg_z"),
+        ],
+    });
+    play.api().answer("messages", rows);
+    play.fork(&first).await.unwrap();
+    assert_eq!(play.api().calls_of("fork_session")[0]["before"], "msg_next");
+}
+
+/// Such a turn begins with the goal's card, which is no message.
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_is_only_a_goals_can_be_forked() {
+    let play = Play::opened().await;
+    let mut rows = two_turns();
+    rows["data"][0] = json!({
+        "id": "msg_1", "type": "synthetic", "time": { "created": 1 },
+        "text": "<untrusted_objective>\nShip it\n</untrusted_objective>",
+        "metadata": { "source": "goal", "goalID": "goal_1" },
+    });
+    play.api().answer("messages", rows.clone());
+    play.fork("tool:opencode-goal-goal_1-1").await.unwrap();
+    assert_eq!(play.api().calls_of("fork_session")[0]["before"], "msg_4");
+
+    let other = Play::opened().await;
+    other.api().answer("messages", rows);
+    let error = other.fork("tool:opencode-goal-goal_1-2").await.unwrap_err();
+    assert_eq!(failure(error).class, FailureClass::Request);
 }
 
 #[tokio::test(start_paused = true)]

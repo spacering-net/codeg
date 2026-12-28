@@ -844,7 +844,7 @@ async fn a_goal_keeps_the_session_busy_until_it_rests() {
         let state = fed.state.read().await;
         assert!(state.goal_active);
         let actions = state.goal_actions.clone().expect("the card's controls");
-        assert_eq!(actions, ["pause", "clear"]);
+        assert_eq!(actions, ["pause", "resume", "clear"]);
     }
     fed.feed.goal(false);
     fed.hears(Vec::new()).await;
@@ -1208,7 +1208,8 @@ async fn a_session_is_told_whole_once_and_then_by_what_changes() {
     {
         let state = fed.state.read().await;
         assert_eq!(state.external_id.as_deref(), Some("native-1"));
-        assert!(state.fork_supported && state.rewind_supported && state.selectors_ready);
+        assert!(state.fork_supported && state.selectors_ready);
+        assert!(state.rewind_supported && state.rewind_files);
         assert!(state.native_steering.is_some());
         assert_eq!(state.available_commands.len(), 1);
         // The clients' composer reads these too.

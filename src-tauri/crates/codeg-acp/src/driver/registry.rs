@@ -2,7 +2,7 @@
 //! and the per-kind trust stores ConnectionShell asks before a session
 //! starts (DESIGN §2.1, §6).
 //!
-//! Process-global. `drivers::register_builtin` registers the three native
+//! Process-global. `drivers::register_builtin` registers the native
 //! drivers at startup, in both entry points. The manager asks
 //! [`hosts_natively`] before it picks a path; a test process registers
 //! nothing, so there every kind runs on the ACP path unless the test hands

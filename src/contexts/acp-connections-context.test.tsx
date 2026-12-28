@@ -31,7 +31,7 @@ import { subscribe } from "@/lib/platform"
 import { saveConfigPreference } from "@/lib/selector-prefs-storage"
 import type { AttachHandlers } from "@/lib/transport/types"
 import type { AgentRequest } from "@/lib/agent-contract"
-import { acpPromptOutcome, acpSetConfigOption } from "@/lib/api"
+import { acpGoalControl, acpPromptOutcome, acpSetConfigOption } from "@/lib/api"
 import { getConversationSource } from "@/lib/api/conversation-source"
 import { getTranscriptSnapshot } from "@/lib/api/transcript"
 import { notifyRequestOpened } from "@/lib/request-notify"
@@ -211,6 +211,7 @@ vi.mock("@/lib/api", () => ({
   acpPromptOutcome: vi.fn(),
   acpSetMode: vi.fn(),
   acpSetConfigOption: vi.fn(),
+  acpGoalControl: vi.fn(),
   acpCancel: h.acpCancel,
   acpCursorTrustWorkspace: h.acpCursorTrustWorkspace,
   acpTouchConnection: h.acpTouchConnection,
@@ -8748,6 +8749,21 @@ describe("a conversation that goes on with another agent", () => {
     expect(acpSetConfigOption).toHaveBeenCalledTimes(1)
     expect(entry()?.connectionId).toBe(NEW)
     vi.mocked(acpSetConfigOption).mockReset()
+  })
+
+  it("controls the goal of the connection asked for, or none", async () => {
+    await mountProvider()
+    act(() => h.actions!.setActiveKey(TAB))
+    await openOnClaude()
+    h.acpFollowConversation.mockResolvedValue(onCodex(NEW))
+    await act(async () => latestAttachHandlers().onDetached("connection_gone"))
+    expect(entry()?.connectionId).toBe(NEW)
+
+    vi.mocked(acpGoalControl).mockReset()
+    await act(async () => h.actions!.goalControl(TAB, OLD, "resume"))
+    expect(acpGoalControl).not.toHaveBeenCalled()
+    await act(async () => h.actions!.goalControl(TAB, NEW, "resume"))
+    expect(acpGoalControl).toHaveBeenCalledExactlyOnceWith(NEW, "resume")
   })
 
   it("goes along when the conversation is told to have changed meanwhile", async () => {

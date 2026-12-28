@@ -1279,6 +1279,15 @@ function goalRunKeyFromTool(part: AdaptedToolCallPart): string | null {
   return id ? `${objective}\u0000${id}` : objective
 }
 
+/** Whether a goal marker says that the goal rests until it is resumed. */
+function isPausedGoal(part: AdaptedToolCallPart): boolean {
+  const goal = nestedRecord(parseJsonRecord(part.output), "goal")
+  const status =
+    stringProperty(goal, "status") ??
+    stringProperty(parseJsonRecord(part.input), "status")
+  return status?.toLowerCase() === "paused"
+}
+
 function goalRunKeyFromRun(part: AdaptedGoalRunPart): string | null {
   return (
     (part.end ? goalRunKeyFromTool(part.end) : null) ??
@@ -1377,6 +1386,8 @@ export function groupGoalRuns(
     start: AdaptedToolCallPart,
     end: AdaptedToolCallPart | null
   ) => {
+    // Its next opening is the user resuming it.
+    if (end && isPausedGoal(end)) return
     const objective =
       (end ? goalRunKeyFromTool(end) : null) ?? goalRunKeyFromTool(start)
     if (objective) completedGoalObjectives.add(objective)

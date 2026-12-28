@@ -1454,7 +1454,6 @@
       "clickInstall": "사용하려면 설치하세요.",
       "localUnrecognized": "로컬 버전을 비교할 수 없습니다. 업그레이드로 다시 설치하세요.",
       "upgradeAvailable": "업그레이드가 가능합니다.",
-      "openCodeV1Unsupported": "OpenCode 1.x는 지원되지 않습니다. 세션을 열려면 OpenCode 2로 업그레이드하세요.",
       "recommendedUnavailable": "권장 버전이 없습니다.",
       "latest": "이미 최신입니다.",
       "unreviewedAvailable": "검토되지 않은 새 릴리스가 있습니다."
@@ -3851,7 +3850,8 @@
         "showMore": "더보기",
         "showLess": "접기",
         "resizeWidth": "드래그하여 채팅 너비 조정 · 더블 클릭하여 초기화",
-        "remoteTooOld": "원격 호스트의 Codeg가 너무 오래되어 그 대화를 여기에 표시할 수 없습니다. 그쪽에서 업데이트한 뒤 다시 불러오세요."
+        "remoteTooOld": "원격 호스트의 Codeg가 너무 오래되어 그 대화를 여기에 표시할 수 없습니다. 그쪽에서 업데이트한 뒤 다시 불러오세요.",
+        "editMessageRestoreFiles": "파일도 이 메시지 이전 상태로 되돌리기"
       },
       "liveTurnStats": {
         "elapsedHours": "{value}시간",
@@ -3959,7 +3959,8 @@
             "budgetLimited": "예산 제한",
             "complete": "완료",
             "limited": "한도 도달"
-          }
+          },
+          "resume": "재개"
         },
         "search": {
           "noMatches": "일치하는 결과 없음",

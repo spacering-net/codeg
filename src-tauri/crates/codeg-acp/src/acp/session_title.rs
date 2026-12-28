@@ -5,8 +5,8 @@
 //! conversation was loaded from disk. These helpers extract a usable title
 //! from the live notification so the lifecycle worker can write it immediately.
 //!
-//! This is the ACP path's half. Claude Code, Codex and Pi run on their native
-//! drivers, whose titles arrive as session patches.
+//! This is the ACP path's half. An agent with a native driver sends its titles
+//! as session patches.
 
 pub use codeg_history::acp::session_title::*;
 

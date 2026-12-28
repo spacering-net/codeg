@@ -527,7 +527,12 @@ fn the_bundled_manifest_parses_and_matches_the_catalog() {
     let raw: Value = serde_json::from_str(BUNDLED).expect("JSON");
     assert_eq!(raw["schema_version"], json!(SCHEMA_VERSION));
 
-    for kind in [AgentType::ClaudeCode, AgentType::Codex, AgentType::Pi] {
+    for kind in [
+        AgentType::ClaudeCode,
+        AgentType::Codex,
+        AgentType::OpenCode,
+        AgentType::Pi,
+    ] {
         let rule = bundled
             .rule_for(kind)
             .unwrap_or_else(|| panic!("no bundled rule for {kind:?}"));
@@ -546,9 +551,6 @@ fn the_bundled_manifest_parses_and_matches_the_catalog() {
     assert_eq!(bundled.compat(AgentType::Codex, "0.180.1"), Compat::Unsupported);
 
     // So does OpenCode, from the first version whose server Codeg can drive.
-    let open_code = bundled.rule_for(AgentType::OpenCode).expect("a rule");
-    let record = catalog::record(AgentType::OpenCode).expect("a catalog record");
-    assert_eq!(open_code.tested(), record.tested_version.as_deref());
     for (version, verdict) in [
         ("2.6.5", Compat::Unsupported),
         ("2.6.6", Compat::Supported),

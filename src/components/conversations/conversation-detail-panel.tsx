@@ -155,6 +155,7 @@ import {
 } from "@/lib/queue-flush"
 import { TurnBusyError } from "@/lib/turn-busy"
 import { deliverQueuedSteer } from "@/lib/queued-steer"
+import type { RewindRefusedError } from "@/lib/rewind-refused"
 import {
   deniedDraftBlocks,
   draftFromDisplayCopy,
@@ -188,6 +189,7 @@ import {
   userTurnExtensionFieldsOf,
   type LoadOutcome,
 } from "@/stores/conversation-runtime-store"
+import { currentGoalStep } from "@/stores/conversation-runtime/transcript"
 import { useShallow } from "zustand/react/shallow"
 import { useConversationDetail } from "@/hooks/use-conversation-detail"
 import { useUnrecordedEdits } from "@/hooks/use-unrecorded-edits"
@@ -1599,7 +1601,7 @@ export const ConversationTabView = memo(function ConversationTabView({
          *  as the send (`acpPrompt`). Persisted conversations only. */
         rewind?: PromptRewindTarget
         /** The agent declined `rewind`: nothing changed, nothing was sent. */
-        onRewindRefused?: (reason: string) => void
+        onRewindRefused?: (refusal: RewindRefusedError) => void
         /** Replaces the busy bounce's re-queue: a caller that cannot let its
          *  message go out later as an ordinary prompt (an edited message
          *  without its rewind) settles it itself. */
@@ -1910,9 +1912,9 @@ export const ConversationTabView = memo(function ConversationTabView({
           onRerouted,
           onPromptDenied,
           onRewindRefused: opts?.onRewindRefused
-            ? (reason: string) => {
+            ? (refusal: RewindRefusedError) => {
                 removeOptimisticTurn(effectiveConversationId, optimisticTurn.id)
-                opts.onRewindRefused?.(reason)
+                opts.onRewindRefused?.(refusal)
               }
             : undefined,
           onNotSent,
@@ -2239,7 +2241,11 @@ export const ConversationTabView = memo(function ConversationTabView({
   )
 
   const handleEditUserTurn = useCallback(
-    async (turnId: string, text: string): Promise<boolean> => {
+    async (
+      turnId: string,
+      text: string,
+      restoreFiles: boolean
+    ): Promise<boolean> => {
       const connectionId = conn.connectionId
       if (!connectionId || connStatusRef.current !== "connected") return false
       // The same readiness the send itself gates on (a connection still in
@@ -2306,8 +2312,8 @@ export const ConversationTabView = memo(function ConversationTabView({
       // narrowed to the initial value).
       const result: {
         outcome: "sent" | "refused" | "busy" | "failed"
-        reason: string
-      } = { outcome: "sent", reason: "other" }
+        refusal: RewindRefusedError | null
+      } = { outcome: "sent", refusal: null }
       editInFlightRef.current = true
       setEditInFlight(true)
       const blocks: PromptInputBlock[] = [{ type: "text", text }, ...images]
@@ -2340,10 +2346,10 @@ export const ConversationTabView = memo(function ConversationTabView({
             // Not behind anything typed while this was on its way.
             fromQueueFlush: true,
             clientMessageId,
-            rewind: { itemId: target.id, text: originalText },
-            onRewindRefused: (reason) => {
+            rewind: { itemId: target.id, text: originalText, restoreFiles },
+            onRewindRefused: (refusal) => {
               result.outcome = "refused"
-              result.reason = reason
+              result.refusal = refusal
             },
             onTurnInProgress: () => {
               result.outcome = "busy"
@@ -2361,7 +2367,10 @@ export const ConversationTabView = memo(function ConversationTabView({
           notify({
             level: "warning",
             key: `edit-message-refused:${connectionId}`,
-            title: t("editMessageRefused", { reason: result.reason }),
+            title: t("editMessageRefused", {
+              reason: result.refusal?.reason ?? "other",
+            }),
+            description: result.refusal?.detail,
           })
           return false
         }
@@ -2975,12 +2984,11 @@ export const ConversationTabView = memo(function ConversationTabView({
       </div>
     ) : null
 
-  // Goal pause/clear is a live, owner-only action, so decide availability once
+  // Goal control is a live, owner-only action, so decide availability once
   // here (where the connection is owned) rather than in the deep goal card.
   // `null` when the session isn't live or the user is a viewer → the card hides
-  // its buttons. Codex is the only agent that produces goal cards, so no
-  // agent-type gate is needed. Provided only around the main panel's list; the
-  // read-only sub-agent dialog renders its own MessageListView with no provider.
+  // its buttons. Provided only around the main panel's list; the read-only
+  // sub-agent dialog renders its own MessageListView with no provider.
   // The adapter's ADVERTISED goal-control vocabulary (fail-closed: no
   // controls until the snapshot for this exact connectionId reports a known
   // one — see `useAdvertisedGoalActions`). `connStatus` is what brings the
@@ -2988,28 +2996,29 @@ export const ConversationTabView = memo(function ConversationTabView({
   // connection id while `initialize` is still in flight, and the vocabulary
   // isn't decided until that response lands.
   const goalActions = useAdvertisedGoalActions(conn.connectionId, connStatus)
+  const goalConnection =
+    (connStatus === "connected" || connStatus === "prompting") &&
+    !conn.isViewer &&
+    goalActions.length > 0
+      ? conn.connectionId
+      : null
+  const goalStep = useConversationRuntimeStore((s) => {
+    if (goalConnection === null) return null
+    const session = s.byConversationId.get(effectiveConversationId)
+    return currentGoalStep(session?.transcript, goalConnection)
+  })
 
-  const goalControlValue = useMemo<GoalControlValue>(() => {
-    const live =
-      conn.connectionId !== null &&
-      (connStatus === "connected" || connStatus === "prompting") &&
-      !conn.isViewer
-    return {
-      onGoalControl: live
-        ? (action) => {
-            void acpActions.goalControl(tabId, action)
-          }
-        : null,
+  const goalControlValue = useMemo<GoalControlValue>(
+    () => ({
+      onGoalControl:
+        goalConnection !== null && goalStep !== null
+          ? (action) => acpActions.goalControl(tabId, goalConnection, action)
+          : null,
+      currentStep: goalStep,
       actions: goalActions,
-    }
-  }, [
-    conn.connectionId,
-    conn.isViewer,
-    connStatus,
-    acpActions,
-    tabId,
-    goalActions,
-  ])
+    }),
+    [goalConnection, goalStep, acpActions, tabId, goalActions]
+  )
 
   // AIR session-failure recovery actions — the buttons on a failed turn's
   // notification (the provider raises it; this view answers it). `retry`
@@ -3279,6 +3288,7 @@ export const ConversationTabView = memo(function ConversationTabView({
                 ? handleEditUserTurn
                 : undefined
             }
+            editRestoresFiles={conn.rewindsFiles}
           />
         </ActivityLiveProvider>
       </GoalControlProvider>

@@ -381,7 +381,26 @@ impl SessionMessage {
     }
 
     pub fn created(&self) -> Option<Millis> {
-        Millis::deserialize(self.data.get("time")?.get("created")?).ok()
+        self.time("created")
+    }
+
+    /// When a message of the agent was done.
+    pub fn completed(&self) -> Option<Millis> {
+        self.time("completed")
+    }
+
+    fn time(&self, field: &str) -> Option<Millis> {
+        Millis::deserialize(self.data.get("time")?.get(field)?).ok()
+    }
+
+    /// For how many milliseconds a message of the user waited until the agent
+    /// took it up: it got its id when it was sent, and an id holds the last 36
+    /// bits of that time.
+    pub fn waited(&self) -> Option<i64> {
+        const SPAN: i64 = 1 << 36;
+        let sent = i64::from_str_radix(self.id.strip_prefix("msg_")?.get(..9)?, 16).ok()?;
+        let waited = (self.created()?.0 - sent).rem_euclid(SPAN);
+        Some(if waited < SPAN / 2 { waited } else { waited - SPAN })
     }
 }
 

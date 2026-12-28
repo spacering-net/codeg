@@ -804,17 +804,6 @@ pub trait AcpDialect: Send + Sync {
         false
     }
 
-    /// Refuse a binary that is found but cannot run this connection.
-    fn check_launch<'a>(
-        &'a self,
-        launch: &'a Launch<'a>,
-        binary: &'a Path,
-        cached_version: Option<&'a str>,
-        registry_version: &'a str,
-    ) -> Option<BoxFuture<'a, Result<(), AcpError>>> {
-        None
-    }
-
     /// The variable that switches the agent's predicted follow-up prompt.
     fn prompt_suggestions_env(&self) -> Option<&'static str> {
         None
@@ -1682,7 +1671,6 @@ mod tests {
         assert_eq!(args, ["acp"]);
         assert!(!d.launch_env(&launch, &mut launch_env));
         assert_eq!(launch_env, [("A".to_string(), "1".to_string())]);
-        assert!(d.check_launch(&launch, cwd, Some("1.0.0"), "2.0.0").is_none());
         assert!(d.prompt_suggestions_env().is_none());
         let spawn = Spawn {
             agent: launch.agent,

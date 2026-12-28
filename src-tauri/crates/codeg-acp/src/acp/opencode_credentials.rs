@@ -47,7 +47,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::acp::error::AcpError;
-use crate::acp::registry::{self, AgentDistribution};
 use crate::acp::stderr_tail::StderrTail;
 use crate::driver::process::{ChildProcess, LaunchSpec};
 use crate::drivers::opencode::client::SERVER_USER;
@@ -525,49 +524,13 @@ impl Helper {
     }
 }
 
-/// The OpenCode codeg would launch for a session: the best managed install,
-/// else one on PATH. A 1.x build has no credential API, so it is refused the
-/// same way a session refuses it.
+/// The OpenCode a session runs.
 async fn resolve_binary() -> Result<PathBuf, AcpError> {
-    if let Some(clis) = crate::drivers::runtime::for_kind(AgentType::OpenCode) {
-        let own = AgentInstanceId::default_for(AgentType::OpenCode);
-        return Ok(clis.locate(&own).await?.program);
-    }
-    let meta = registry::get_agent_meta(AgentType::OpenCode);
-    let AgentDistribution::Binary {
-        cmd,
-        version: pinned,
-        ..
-    } = meta.distribution
-    else {
-        return Err(AcpError::protocol("OpenCode is not a binary agent"));
+    let Some(clis) = crate::drivers::runtime::for_kind(AgentType::OpenCode) else {
+        return Err(AcpError::protocol("Codeg is still starting; try again in a moment"));
     };
-    let (bin, label) =
-        match crate::acp::binary_cache::find_best_cached_binary_for_agent(AgentType::OpenCode, cmd)? {
-            Some((path, version)) => (path, Some(version)),
-            None => (
-                crate::commands::acp::resolve_system_agent_binary_for(AgentType::OpenCode, cmd)
-                    .ok_or_else(|| {
-                        AcpError::SdkNotInstalled(
-                            "OpenCode is not installed. Install it in Agent Settings to connect providers."
-                                .to_string(),
-                        )
-                    })?,
-                None,
-            ),
-        };
-    if let Some(version) = crate::acp::opencode_launch::pre_v2_runtime(&bin, label.as_deref()).await
-    {
-        return Err(AcpError::AgentRuntimeOutdated(
-            crate::acp::opencode_launch::runtime_outdated_message(
-                &version,
-                &bin,
-                label.is_some(),
-                pinned,
-            ),
-        ));
-    }
-    Ok(bin)
+    let own = AgentInstanceId::default_for(AgentType::OpenCode);
+    Ok(clis.locate(&own).await?.program)
 }
 
 /// The empty directory the helper runs in, so no project's config is loaded.

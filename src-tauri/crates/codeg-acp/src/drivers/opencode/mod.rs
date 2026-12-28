@@ -309,9 +309,11 @@ impl Live {
         Ok(is_done)
     }
 
-    /// See to it that the next message sets off nothing but itself: that no
-    /// rewind is staged, and nothing the user stopped waits in the inbox.
+    /// See to it that the next message has a model to go to, and sets off nothing
+    /// but itself: that no rewind is staged, and nothing the user stopped waits in
+    /// the inbox.
     async fn make_way(&self) -> Result<(), DriverError> {
+        self.settle_model().await?;
         self.unstage().await?;
         if self.shared.is_rid_of_stopped().await {
             return Ok(());
@@ -690,8 +692,10 @@ impl Forking for OpenCodeDriver {
             Some(item) => {
                 let rows = read_rows(api, &session).await.map_err(failed)?;
                 let at = row_of(&rows, &live.open.segment, &session, item)
+                    .or_else(|| shared.lock().goal.row_of(&rows, item))
                     .ok_or_else(|| request_failure("OpenCode doesn't have this message"))?;
-                rewind::after_turn(&rows, at).map(str::to_owned)
+                let joined = |id: &str| shared.lock().turns.has_joined(id);
+                rewind::after_turn(&rows, at, joined).map(str::to_owned)
             }
         };
         let forked = api.fork_session(&session, before.as_deref()).await;
@@ -813,10 +817,16 @@ impl TaskControl for OpenCodeDriver {
 impl Goals for OpenCodeDriver {
     async fn goal(&self, fence: Fence, action: GoalAction) -> Result<(), DriverError> {
         let live = self.live(fence)?;
-        let (api, session) = (&live.shared.api, live.shared.session());
-        let changed = api.command(&session, &goal::command(action)).await;
+        let changed = match action {
+            GoalAction::Resume => live.resume_goal().await,
+            GoalAction::Pause | GoalAction::Clear => {
+                let (api, session) = (&live.shared.api, live.shared.session());
+                let changed = api.command(&session, &goal::command(action)).await;
+                changed.map_err(failed)
+            }
+        };
         // The event tells of the change; it is only made sure of.
         live.shared.update(|_| vec![Effect::Task(Task::ReadGoal)]);
-        changed.map_err(failed)
+        changed
     }
 }

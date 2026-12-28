@@ -12,8 +12,8 @@
 //!   the repository's resume list in the agent's own CLI, and skipped by
 //!   codeg's session scans ([`GenerationPaths`]).
 //! - **Nothing to run.** No MCP server is offered, neither the user's nor
-//!   codeg-mcp. Claude Code, Codex and Pi run on their native drivers, which
-//!   also leave out the tools and keep no session on disk
+//!   codeg-mcp. Claude Code, Codex, OpenCode and Pi run on their native
+//!   drivers, which also leave out the tools and keep no session on disk
 //!   ([`crate::driver::OneShot`]). No ACP agent takes such options.
 //! - **No one to ask.** Permission requests are refused once, questions are
 //!   declined and plan approvals abandoned the moment they arrive. No folder

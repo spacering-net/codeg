@@ -28,7 +28,7 @@ pub struct ReadinessSnapshot {
     /// of leaving it to detection; [`ReadinessFix::UseAutomatic`] goes back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub source_chosen: bool,
-    /// Its version.
+    /// Its version; of a copy too old to use, when there is no other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// The oldest version Codeg supports (the version floor).

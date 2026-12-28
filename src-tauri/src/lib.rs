@@ -1087,7 +1087,7 @@ mod tauri_app {
                     runtime_store.clone(),
                 );
                 tauri::async_runtime::block_on(async {
-                    // Claude, Codex and Pi run on their native drivers.
+                    // The agents with a native driver run on it.
                     crate::drivers::startup::install(crate::drivers::startup::Startup {
                         db: &db,
                         data_dir: effective_data_dir.clone(),

@@ -2488,6 +2488,7 @@ mod tests {
             },
             ConnectionCommand::Rewind {
                 cursor_id: "u".into(),
+                restore_files: false,
                 reply: oneshot::channel().0,
             },
         ];

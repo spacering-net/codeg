@@ -4,15 +4,16 @@ Completions, all streamed. usage: fake_llm.py <port> <log>
 The last user text decides the reply:
   SAY <text>    the text
   RUN <cmd>     a shell tool call, then "ran it" once its result is back
-  BG <cmd>      the same, left running in the background (Claude, Codex)
-  AGENT <order> a sub-agent told <order>, not waited for (Claude, Codex)
-  HELP <order>  <order> given to another agent with Codeg's own tool (Claude, Codex)
+  BG <cmd>      the same, left running in the background (not Pi)
+  AGENT <order> a sub-agent told <order>, not waited for (not Pi)
+  HELP <order>  <order> given to another agent with Codeg's own tool (not Pi)
   SLOW [n]      60 (or n) words, two a second
   FAIL <code>   that HTTP status
   LIMIT <key>   a used-up plan (429) for the account with that key, "relayed" for others
   KEY <key>     "right key" for a request with that key, 401 for any other
   RESETS <n>    a used-up plan that resets n seconds after it was first asked, then "carried on"
-Anything else: "ok".
+Anything else: "ok". A reviewer of OpenCode's, asked about a goal, says that
+it is reached.
 """
 import json, re, socketserver, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -52,9 +53,9 @@ def plan(turns):
     """turns: [(role, text, is_tool_result)] oldest first."""
     if turns and turns[-1][2]:
         return ("SAY", "ran it")
-    # Claude tells the model that a background task ended, Codex that a
-    # sub-agent did; that a command did, Codeg tells Codex.
-    ended = "<task-notification>|Message Type: FINAL_ANSWER|Codeg background commands"
+    # Claude and OpenCode tell the model that a background task ended, Codex
+    # that a sub-agent did; that a command did, Codeg tells Codex.
+    ended = "<task-notification>|<background-result|Message Type: FINAL_ANSWER|Codeg background commands"
     if turns and re.search(ended, turns[-1][1]):
         # Claude puts what the user wrote meanwhile behind it.
         _, told, after = turns[-1][1].rpartition("</task-notification>")
@@ -98,7 +99,8 @@ class H(BaseHTTPRequestHandler):
             # Claude Code shows the message, and the time is read from there.
             error = {"type": "rate_limit_error", "message": f"Claude AI usage limit reached|{at}"}
         if api == "chat":
-            error = {"type": "insufficient_quota", "code": "insufficient_quota", "message": "The quota is used up"}
+            error = {"type": "insufficient_quota", "code": "insufficient_quota", "message": "The quota is used up",
+                     "resets_at": at}
         # Codex reads the windows from the headers, not the body. The others
         # would try again for minutes.
         headers = {"x-codex-primary-used-percent": 100, "x-codex-primary-window-minutes": 300,
@@ -314,6 +316,9 @@ class H(BaseHTTPRequestHandler):
         # OpenCode has the first message titled, on the side.
         if any(role != "user" and re.search("title generator|name conversations", text) for role, text, _ in turns):
             kind, arg = "SAY", "e2e"
+        # It asks whether a goal is reached, too. The goal itself is quoted there.
+        if turns and "the reviewer for the session's goal" in turns[-1][1]:
+            kind, arg = "SAY", '{"verdict": "done", "reason": "all said"}'
         self.note(api="chat", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),
                   tools=names[:60], messages=len(turns))
         if kind == "FAIL":
@@ -332,10 +337,17 @@ class H(BaseHTTPRequestHandler):
             self.ev(o, name=False) if "type" in o else self.wfile.write(b"data: " + json.dumps(o).encode() + b"\n\n")
             self.wfile.flush()
 
-        if kind == "RUN":
-            tool = "shell" if "shell" in names else "bash"
+        if kind in ("RUN", "BG", "AGENT", "HELP"):
+            tool, args = "shell" if "shell" in names else "bash", {"command": arg}
+            if kind == "BG":
+                args["background"] = True
+            if kind == "AGENT":
+                tool, args = "subagent", {"description": "e2e", "prompt": arg, "agent": "general"}
+            if kind == "HELP":
+                tool = next((n for n in names if DELEGATE in (n or "")), DELEGATE)
+                args = {"agent_type": "open_code", "task": arg}
             chunk({"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_{N[0]}", "type": "function",
-                   "function": {"name": tool, "arguments": json.dumps({"command": arg})}}]})
+                   "function": {"name": tool, "arguments": json.dumps(args)}}]})
             chunk({}, "tool_calls", {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})
         else:
             for w in self.words(kind, arg):

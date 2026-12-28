@@ -148,7 +148,7 @@ pub struct UpgradeFailure {
     pub not_downloaded: bool,
 }
 
-/// Claude Code, Codex and Pi through the runtime store (B6).
+/// Claude Code, Codex, OpenCode and Pi through the runtime store (B6).
 #[async_trait]
 pub trait NativeRuntime: Send + Sync {
     /// Detection in the §4 order under the instance's binary settings.

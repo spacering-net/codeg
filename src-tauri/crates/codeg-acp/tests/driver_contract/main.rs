@@ -117,7 +117,6 @@ async fn the_codex_driver_keeps_the_contract_in_every_scenario_it_plays() {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "the driver opens no session yet"]
 async fn the_opencode_driver_keeps_the_contract_in_every_scenario_it_plays() {
     let mut found = Vec::new();
     let mut skipped = Vec::new();

@@ -50,12 +50,13 @@ fn custom_agents_have_no_record_and_get_the_generic_caps() {
 }
 
 #[test]
-fn claude_codex_and_pi_are_native() {
+fn claude_codex_pi_and_opencode_are_native() {
     for record in all() {
         let expected = match record.kind {
             AgentType::ClaudeCode => Protocol::NativeClaude,
             AgentType::Codex => Protocol::NativeCodex,
             AgentType::Pi => Protocol::NativePi,
+            AgentType::OpenCode => Protocol::NativeOpenCode,
             _ => Protocol::Acp,
         };
         assert_eq!(record.protocol, expected, "{:?}", record.kind);
@@ -111,6 +112,7 @@ fn versions_parse_and_the_floor_is_at_most_the_tested_version() {
         (Some("0.166.0"), Some("0.180.0"))
     );
     assert_eq!(versions(AgentType::Pi), (Some("1.5.1"), Some("1.11.0")));
+    assert_eq!(versions(AgentType::OpenCode), (Some("2.6.6"), Some("2.6.7")));
 }
 
 #[test]
@@ -458,11 +460,10 @@ fn settings_sections_are_in_page_order_and_follow_the_record() {
         ] {
             assert!(sections.contains(&required), "{kind:?}: no {required:?}");
         }
-        assert_eq!(
-            sections.contains(&SettingsSection::Trust),
-            record.protocol.is_native(),
-            "{kind:?}: trust records belong to the native drivers (§6)"
-        );
+        // Codeg reads the trust records of the CLIs it drives that keep any,
+        // and OpenCode has none.
+        let keeps_trust = record.protocol.is_native() && kind != AgentType::OpenCode;
+        assert_eq!(sections.contains(&SettingsSection::Trust), keeps_trust, "{kind:?}");
         let caps = &record.static_caps;
         let servers_reach_it = caps.mcp_delivery != McpDelivery::None || caps.reads_own_mcp_config;
         assert_eq!(
@@ -474,7 +475,7 @@ fn settings_sections_are_in_page_order_and_follow_the_record() {
 }
 
 #[test]
-fn featured_rows_are_the_natives_then_opencode_and_gemini() {
+fn featured_rows_are_the_natives_then_gemini() {
     let kinds: Vec<AgentType> = featured().iter().map(|record| record.kind).collect();
     assert_eq!(
         kinds,
@@ -553,8 +554,8 @@ fn acp_records_differ_from_the_generic_caps_only_in_kind_facts() {
 
 #[test]
 fn native_caps_name_their_own_mcp_routes() {
-    for kind in [AgentType::ClaudeCode, AgentType::Codex, AgentType::Pi] {
-        let caps = kind_record(kind).static_caps;
+    for record in all().iter().filter(|record| record.protocol.is_native()) {
+        let (kind, caps) = (record.kind, record.static_caps);
         assert_eq!(caps.fork, ForkSupport::Checkpoint, "{kind:?}");
         assert_eq!(caps.steering, SteeringMode::Inject, "{kind:?}");
         assert!(caps.rewind >= RewindSupport::Conversation, "{kind:?}");
@@ -563,7 +564,9 @@ fn native_caps_name_their_own_mcp_routes() {
     }
     let caps = |kind| kind_record(kind).static_caps;
     assert_eq!(caps(AgentType::ClaudeCode).rewind, RewindSupport::Files);
+    assert_eq!(caps(AgentType::OpenCode).rewind, RewindSupport::Files);
     assert_eq!(caps(AgentType::Codex).mcp_delivery, McpDelivery::Wire);
+    assert_eq!(caps(AgentType::OpenCode).mcp_delivery, McpDelivery::Wire);
     assert_eq!(caps(AgentType::Pi).mcp_delivery, McpDelivery::Extension);
 }
 

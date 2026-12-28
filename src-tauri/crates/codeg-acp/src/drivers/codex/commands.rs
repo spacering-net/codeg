@@ -23,7 +23,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone};
 use codeg_history::acp::types::PromptInputBlock;
-use codeg_protocol::agent::{DispatchOutcome, NoticeSeverity, SessionPatch, SlashCommand};
+use codeg_protocol::agent::{
+    DispatchOutcome, Failure, FailureClass, NoticeSeverity, SessionPatch, SlashCommand,
+};
 use serde_json::Value;
 use tokio::time::Instant;
 
@@ -36,8 +38,8 @@ use super::types::{
     McpServerOauthLoginParams, McpServerReload, McpServerStatus, McpServerStatusList,
     McpServerStatusListParams, ModeKind, RateLimitSnapshot, ReviewStart, ReviewStartParams,
     ReviewTarget, SandboxPolicy, ServerNotification, SkillMetadata, SkillsList, SkillsListParams,
-    ThreadCompactStart, ThreadGoalSet, ThreadGoalSetParams, ThreadGoalStatus, ThreadIdParams,
-    ThreadSettingsUpdate, ThreadSettingsUpdateParams, ThreadTokenUsage,
+    ThreadCompactStart, ThreadGoalGet, ThreadGoalSet, ThreadGoalSetParams, ThreadGoalStatus,
+    ThreadIdParams, ThreadSettingsUpdate, ThreadSettingsUpdateParams, ThreadTokenUsage,
 };
 use super::{compact_settings, Inner, State, ThreadInfo, MODEL_PAGES, QUERY_WAIT};
 use crate::driver::{Dispatch, DriverError};
@@ -318,6 +320,26 @@ impl Inner {
         self.end_dispatch(&dispatch.op_id);
         self.flush();
         outcome
+    }
+
+    /// Go on with the paused goal. The turn that starts for it is Codex's own.
+    /// Codex would set any goal the thread has to work again, so it is asked
+    /// first how that one stands.
+    pub(super) async fn resume_goal(self: &Arc<Self>, thread: &str) -> Result<(), DriverError> {
+        let params = ThreadIdParams::new(thread);
+        let read = self
+            .call_ok(self.transport.call::<ThreadGoalGet>(&params))
+            .await?;
+        if read.goal.is_none_or(|goal| goal.status != ThreadGoalStatus::Paused) {
+            let why = "There is no paused goal to go on with";
+            return Err(DriverError::failed(Failure::new(FailureClass::Request, why)));
+        }
+        let update = {
+            let state = self.state();
+            compact_settings(&state.overrides, &state.sources, thread)
+        };
+        self.start_turn("", thread, &update, TurnCommand::Goal(None))
+            .await
     }
 
     /// Send `command`, after the settings its turn runs with.

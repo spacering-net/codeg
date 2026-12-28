@@ -199,7 +199,7 @@ pub(super) fn tag_mcp_suspect(
 pub(super) const SESSION_LOAD_FALLBACK_ERROR_CODE: &str = "session_load_fallback";
 pub(super) const SET_MODE_FAILED_ERROR_CODE: &str = "set_mode_failed";
 pub(super) const SET_CONFIG_OPTION_FAILED_ERROR_CODE: &str = "set_config_option_failed";
-pub(super) const GOAL_CONTROL_FAILED_ERROR_CODE: &str = "goal_control_failed";
+pub(crate) const GOAL_CONTROL_FAILED_ERROR_CODE: &str = "goal_control_failed";
 /// Accompanies a grok FAILED compaction card (see `compaction_failure_error`).
 /// The frontend draws nothing for it — the card already shows the failure.
 pub(super) const COMPACTION_FAILED_ERROR_CODE: &str = "compaction_failed";

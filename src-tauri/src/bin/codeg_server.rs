@@ -444,7 +444,7 @@ async fn async_main(
         &compat_manifest,
         runtime_store.clone(),
     );
-    // Claude, Codex and Pi run on their native drivers (mirrors lib.rs).
+    // The agents with a native driver run on it (mirrors lib.rs).
     codeg_lib::drivers::startup::install(codeg_lib::drivers::startup::Startup {
         db: &db,
         data_dir: data_dir.clone(),

@@ -16,6 +16,7 @@ export interface ReadinessSnapshot {
   source?: BinarySource
   /** The user chose that copy; left out while Codeg finds one itself. */
   source_chosen?: boolean
+  /** Its version; of a copy too old to use, when there is no other. */
   version?: string
   /** The oldest version Codeg supports. */
   min_version?: string

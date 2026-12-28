@@ -1,13 +1,15 @@
 {
   "kind": "open_code",
-  "protocol": "acp",
+  "protocol": "native_open_code",
   "command": "opencode",
   "install": [
     {
-      "type": "binary_release",
-      "source": "https://github.com/anomalyco/opencode/releases"
+      "type": "managed_download",
+      "source": "https://github.com/anomalyco/opencode/releases",
+      "integrity": "sha256_sums"
     }
   ],
+  "floor_version": "2.6.6",
   "tested_version": "2.6.7",
   "update_command": "opencode upgrade",
   "home_vars": [["XDG_DATA_HOME"]],
@@ -16,8 +18,8 @@
   "sign_in": ["terminal"],
   "login": { "args": ["auth", "login"] },
   "static_caps": {
-    "fork": "tip",
-    "rewind": "none",
+    "fork": "checkpoint",
+    "rewind": "files",
     "compact": true,
     "steering": "inject",
     "steering_accepts_attachments": true,
@@ -30,8 +32,8 @@
     "approval_enforcement": "agent",
     "reports_rate_limits": true,
     "context_usage": "report",
-    "resumes_after_background_work": false,
-    "out_of_turn_activity": false
+    "resumes_after_background_work": true,
+    "out_of_turn_activity": true
   },
   "settings_sections": [
     "sources",

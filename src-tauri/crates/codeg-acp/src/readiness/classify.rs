@@ -12,6 +12,7 @@ use crate::agents::catalog::{self, Version};
 use crate::agents::manifest::Compat;
 use crate::driver::AuthReport;
 use crate::models::agent::AgentType;
+use crate::runtime_store::{CliOrigin, CliVerdict};
 
 use super::seams::{CompatView, Detected};
 
@@ -82,7 +83,12 @@ pub(crate) fn classify(
         fix,
         source: used.map(|used| used.source.clone()),
         source_chosen: known.source_chosen,
-        version: used.and_then(|used| used.version.clone()),
+        version: match used {
+            Some(used) => used.version.clone(),
+            None => detected
+                .and_then(|detected| detected.too_old.clone())
+                .filter(|version| !version.is_empty()),
+        },
         min_version: catalog::record(kind).and_then(|record| record.floor_version.clone()),
         tested_version: compat.tested_version(kind),
         update_command: detected.and_then(|detected| detected.update_command.clone()),
@@ -136,7 +142,11 @@ fn launch_state(
         None => used.is_none() && detected.too_old.is_some(),
     };
     if too_old {
-        let fix = if detected.managed_available && mine {
+        let first = detected.candidates.iter().find(|one| one.verdict == CliVerdict::TooOld);
+        let fix = if first.is_some_and(|one| one.origin == CliOrigin::Managed) {
+            // Codeg's own to replace: there is no other copy to choose.
+            ReadinessFix::Install
+        } else if detected.managed_available && mine {
             ReadinessFix::UseManaged
         } else {
             ReadinessFix::UpdateMine

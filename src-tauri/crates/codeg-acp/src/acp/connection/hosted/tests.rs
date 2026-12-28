@@ -874,6 +874,7 @@ async fn an_edited_message_and_a_fork_go_by_the_transcripts_ids() {
     let edit = |item_id: &str| RewindTarget {
         item_id: item_id.to_string(),
         text: "first".to_string(),
+        restore_files: true,
     };
     let unknown = rig
         .manager
@@ -885,10 +886,11 @@ async fn an_edited_message_and_a_fork_go_by_the_transcripts_ids() {
         .await
         .expect("cut and sent");
     let edited = turn_of(&driver, 2).await;
-    assert!(driver
-        .commands()
-        .iter()
-        .any(|command| matches!(command, FakeCommand::Rewind { before, .. } if before.as_str() == "u1")));
+    let rewound = FakeCommand::Rewind {
+        before: ItemId::new("u1"),
+        restore_files: true,
+    };
+    assert!(driver.commands().contains(&rewound));
     driver
         .play(vec![FakeStep::Emit(user_item(
             "u2",
@@ -942,6 +944,7 @@ async fn what_came_before_the_last_change_is_neither_edited_nor_forked() {
     let edit = RewindTarget {
         item_id: message.to_string(),
         text: "first".to_string(),
+        restore_files: false,
     };
     let edited = rig
         .manager
@@ -1051,6 +1054,7 @@ async fn the_message_that_told_the_agent_the_past_is_neither_edited_nor_forked_b
                 let target = RewindTarget {
                     item_id: item_id.to_string(),
                     text: text.to_string(),
+                    restore_files: false,
                 };
                 rig.manager.send_prompt_linked_rewinding(
                     &db,

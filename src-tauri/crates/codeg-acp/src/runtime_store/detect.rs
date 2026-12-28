@@ -362,6 +362,28 @@ pub async fn detect(request: &DetectRequest<'_>) -> Detection {
     run.finish()
 }
 
+/// Why `version` of `cli` can't be used, if it can't.
+pub(super) fn rejection(
+    cli: Cli,
+    version: &str,
+    compat: &dyn CompatPolicy,
+) -> Option<(CliVerdict, String)> {
+    if compat.is_broken(cli, version) {
+        return Some((
+            CliVerdict::Broken,
+            "marked broken by the compatibility manifest".to_owned(),
+        ));
+    }
+    if !cli.meets_floor(version) {
+        let detail = match cli.floor_version() {
+            Some(floor) => format!("Codeg needs {floor} or newer"),
+            None => "not a release version".to_owned(),
+        };
+        return Some((CliVerdict::TooOld, detail));
+    }
+    None
+}
+
 struct Run<'r, 'a> {
     request: &'r DetectRequest<'a>,
     candidates: Vec<CliCandidate>,
@@ -405,25 +427,6 @@ impl Run<'_, '_> {
             return Some(first.clone());
         }
         self.seen.push((real.to_path_buf(), found.to_path_buf()));
-        None
-    }
-
-    /// Why `version` can't be used, if it can't.
-    fn rejection(&self, version: &str) -> Option<(CliVerdict, String)> {
-        let cli = self.request.cli;
-        if self.request.compat.is_broken(cli, version) {
-            return Some((
-                CliVerdict::Broken,
-                "marked broken by the compatibility manifest".to_owned(),
-            ));
-        }
-        if !cli.meets_floor(version) {
-            let detail = match cli.floor_version() {
-                Some(floor) => format!("Codeg needs {floor} or newer"),
-                None => "not a release version".to_owned(),
-            };
-            return Some((CliVerdict::TooOld, detail));
-        }
         None
     }
 
@@ -480,7 +483,7 @@ impl Run<'_, '_> {
             }
         };
         let method = install_method(cli, &real);
-        if let Some((verdict, detail)) = self.rejection(&version) {
+        if let Some((verdict, detail)) = rejection(cli, &version, request.compat) {
             if self.mine.is_none() {
                 self.mine = Some(MineCopy {
                     method,
@@ -528,7 +531,7 @@ impl Run<'_, '_> {
             self.push(&program, Some(version), origin, CliVerdict::ExcludedBySource, Some(detail));
             return;
         }
-        if let Some((verdict, detail)) = self.rejection(&version) {
+        if let Some((verdict, detail)) = rejection(cli, &version, request.compat) {
             self.push(&program, Some(version), origin, verdict, Some(detail));
             return;
         }

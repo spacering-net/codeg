@@ -1,8 +1,8 @@
 //! opencode driver: `limits`. OpenCode's errors as contract [`Failure`]s.
 //!
 //! An error that ended a step or an execution has a `type`, and the class goes
-//! by it, never by the text; history classes the same rows the same way, so
-//! the turn's failure and the line history shows for it agree.
+//! by it, never by the text. History tells fewer classes apart, and has the same
+//! text and type.
 //!
 //! What ends with a plan, a quota or a budget is a usage limit: the
 //! conversation may go on with another source then ([`limit_kind`]). When it is

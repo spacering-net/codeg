@@ -103,7 +103,7 @@ use super::{
 use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes};
 use crate::acp::connection::{
     hosted, ConnectionCommand, DelegationInjection, GoalControlAction, SetterOutcome, SetterReply,
-    SteerOutcome,
+    SteerOutcome, GOAL_CONTROL_FAILED_ERROR_CODE,
 };
 use crate::acp::emit::emit_with_state;
 use crate::acp::error::{AcpError, SOURCE_NOT_IN_EFFECT};
@@ -1741,8 +1741,12 @@ impl<'a> Host<'a> {
                 }
                 let action = match action {
                     GoalControlAction::Pause => GoalAction::Pause,
+                    GoalControlAction::Resume => GoalAction::Resume,
                     GoalControlAction::Clear => GoalAction::Clear,
                 };
+                let state = Arc::clone(&self.state);
+                let emitter = self.emitter.clone();
+                let agent_type = self.launch.instance.kind();
                 Next::Dispatch(
                     async move {
                         let result = match driver.goals() {
@@ -1751,7 +1755,22 @@ impl<'a> Host<'a> {
                         };
                         let done = match &result {
                             Ok(()) => Done::Idle,
-                            Err(error) => Done::after(error, "goal"),
+                            Err(error) => {
+                                // Whoever pressed the button hears of it.
+                                emit_with_state(
+                                    &state,
+                                    &emitter,
+                                    AcpEvent::Error {
+                                        message: format!("Failed to control goal: {error}"),
+                                        agent_type: agent_type.to_string(),
+                                        code: Some(GOAL_CONTROL_FAILED_ERROR_CODE.to_string()),
+                                        details: None,
+                                        terminal: false,
+                                    },
+                                )
+                                .await;
+                                Done::after(error, "goal")
+                            }
                         };
                         if let Some(reply) = reply {
                             let _ = reply.send(result.is_ok());
@@ -1778,7 +1797,11 @@ impl<'a> Host<'a> {
                 }));
                 Next::Continue
             }
-            ConnectionCommand::Rewind { cursor_id, reply } => {
+            ConnectionCommand::Rewind {
+                cursor_id,
+                restore_files,
+                reply,
+            } => {
                 if self.caps.rewind == RewindSupport::None || driver.rewinding().is_none() {
                     let _ = reply.send(Err(AcpError::protocol(
                         "This agent does not support editing a sent message",
@@ -1799,9 +1822,6 @@ impl<'a> Host<'a> {
                     }));
                     return Next::Continue;
                 }
-                // The conversation only: files are restored only when the
-                // user asks for it, and the command carries no such choice.
-                let restore_files = false;
                 Next::Dispatch(
                     async move {
                         let result = match driver.rewinding() {

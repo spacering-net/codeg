@@ -4,7 +4,8 @@
 //! The recordings' client was none of Codeg's, so what is played is what the
 //! server said: the events go to the driver's [`Projector`], and its turns are
 //! made of them here the way `drivers::opencode::turn` has them. Each user
-//! message is taken for one Codeg sent, in the middle of a turn for a steer.
+//! message, and what `/goal` sent, is taken for one Codeg sent, in the middle of
+//! a turn for a steer.
 //!
 //! Every process of a session has a projector of its own, as every connection
 //! has.
@@ -12,6 +13,7 @@
 use std::collections::BTreeSet;
 
 use codeg_acp::drivers::opencode::events::Standing;
+use codeg_acp::drivers::opencode::goal::is_notice;
 use codeg_acp::drivers::opencode::items::{Claim, Out, Projector, ProjectorCx};
 use codeg_acp::drivers::opencode::types::{Event, EventBody, InboxKind, SessionMessage};
 use codeg_history::item_ids::opencode::{history_id, HistoryRef};
@@ -73,54 +75,24 @@ const WHOLE: &[Case] = &[
         ..Case::new("question", "ses_d450e02cdffe324qOeFfgXAtcK")
     },
     // Into a command, with nothing running, and into one that went to the
-    // background.
-    Case {
-        gaps: &[Allow {
-            why: WAKE,
-            fits: |found| matches!(found, Difference::Turns { live: 7, history: 6 }),
-        }],
-        ..Case::new("steer", "ses_d4510e673ffeQBB7YsSU04w5sn")
-    },
+    // background: what it does once that is done is a turn it started.
+    Case::new("steer", "ses_d4510e673ffeQBB7YsSU04w5sn"),
     // One command that ends, and one that is stopped.
-    Case {
-        gaps: &[Allow {
-            why: WAKE,
-            fits: |found| matches!(found, Difference::Turns { live: 3, history: 2 }),
-        }],
-        ..Case::new("background", "ses_d450f2b5bffeVUOCzT3nqejZjh")
-    },
-    Case {
-        gaps: &[Allow {
-            why: WAKE,
-            fits: |found| matches!(found, Difference::Turns { live: 2, history: 1 }),
-        }],
-        ..Case::new("subagent", "ses_d450f3029ffeZ1bNp0VWvsNmSW")
-    },
-    Case {
-        gaps: &[Allow {
-            why: "a compaction the user asks for is a turn of its own, and in history part of \
-                  the one before",
-            fits: |found| matches!(found, Difference::Turns { live: 4, history: 3 }),
-        }],
-        ..Case::new("compact", "ses_d450f3470ffeuYgIgFcdF2Zlvv")
-    },
+    Case::new("background", "ses_d450f2b5bffeVUOCzT3nqejZjh"),
+    Case::new("subagent", "ses_d450f3029ffeZ1bNp0VWvsNmSW"),
+    Case::new("compact", "ses_d450f3470ffeuYgIgFcdF2Zlvv"),
+    // Set, paused by another server, resumed, and paused by the user.
     Case {
         wires: &["wire.a.ndjson"],
-        gaps: &[
-            Allow {
-                why: "each round of a goal is a turn, and in history part of the one before",
-                fits: |found| matches!(found, Difference::Turns { live: 3, history: 1 }),
+        gaps: &[Allow {
+            why: "the goal's cards are the driver's (`drivers::opencode::goal`): no event tells \
+                  of the goal",
+            fits: |found| {
+                let card = found.history_item("tool_call");
+                let name = card.and_then(|item| item.body.get("name")?.as_str());
+                name.is_some_and(|name| name.ends_with("_goal"))
             },
-            Allow {
-                why: "the goal's cards are the driver's (`drivers::opencode::goal`): no event \
-                      tells of the goal",
-                fits: |found| {
-                    let card = found.history_item("tool_call");
-                    let name = card.and_then(|item| item.body.get("name")?.as_str());
-                    name.is_some_and(|name| name.ends_with("_goal"))
-                },
-            },
-        ],
+        }],
         ..Case::new("goal", "ses_d450eccdfffeRV4jjjveE4XRpo")
     },
 ];
@@ -151,9 +123,6 @@ const PARTIAL: &[Case] = &[
         ..Case::new("interrupted-stream", "ses_d45089bc9ffe5PyeRF0iR567Mf")
     },
 ];
-
-const WAKE: &str = "what the agent does once its background work is done is a turn it started, and \
-                    in history part of the one before";
 
 const OPENCODE: &[Allow] = &[
     Allow {
@@ -312,7 +281,8 @@ impl Played {
         let own = event.is_of(self.session);
         match &event.body {
             EventBody::InboxEnqueued(enqueued) if own => {
-                if enqueued.item.kind != InboxKind::Synthetic {
+                let item = &enqueued.item;
+                if item.kind != InboxKind::Synthetic || is_notice(&item.payload) {
                     self.waiting.insert(enqueued.inbox_id.clone());
                 }
             }

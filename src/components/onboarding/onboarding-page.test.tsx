@@ -397,7 +397,7 @@ describe("Agents step", () => {
     expect(pi).not.toHaveTextContent("Not signed in")
   })
 
-  it("Set up all sets up Claude Code, Codex and Pi, and no other", async () => {
+  it("Set up all sets up the agents Codeg runs itself, and no other", async () => {
     api.listAgentReadiness.mockResolvedValue(FEATURED_NONE_READY)
     api.refreshAgentReadiness.mockImplementation(async (instance) =>
       instance ? [ready(instance)] : []
@@ -414,16 +414,19 @@ describe("Agents step", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "Sign in to claude_code",
     })
-    expect(api.applyReadinessFix.mock.calls).toEqual([["codex", "install"]])
+    expect(api.applyReadinessFix.mock.calls).toEqual([
+      ["codex", "install"],
+      ["open_code", "enable"],
+    ])
     expect(button("Stop")).toBeInTheDocument()
 
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Close sign-in" })
     )
 
-    await step("3 agents ready")
+    await step("4 agents ready")
     expect(api.refreshAgentReadiness).toHaveBeenCalledWith("claude_code")
-    expect(api.applyReadinessFix).toHaveBeenCalledTimes(1)
+    expect(api.applyReadinessFix).toHaveBeenCalledTimes(2)
     // Nothing left for it to do.
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Stop" })).toBeNull()

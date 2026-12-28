@@ -1022,14 +1022,21 @@ async fn read_again(
     }
 }
 
-/// Refuse an edited message the session can't rewind for (`rewind`).
-fn check_rewind_capability(capabilities: &SessionCapabilities) -> Result<(), AcpError> {
-    if capabilities.rewind == RewindSupport::None {
-        return Err(AcpError::protocol(
+/// Refuse an edited message the session can't rewind for (`rewind`), the files
+/// with it when `restore_files`.
+fn check_rewind_capability(
+    capabilities: &SessionCapabilities,
+    restore_files: bool,
+) -> Result<(), AcpError> {
+    match capabilities.rewind {
+        RewindSupport::None => Err(AcpError::protocol(
             "This agent does not support editing a sent message".to_string(),
-        ));
+        )),
+        RewindSupport::Conversation if restore_files => Err(AcpError::protocol(
+            "This agent does not support restoring files".to_string(),
+        )),
+        RewindSupport::Conversation | RewindSupport::Files => Ok(()),
     }
-    Ok(())
 }
 
 /// Whether a live-feedback note is injected into the running turn
@@ -1663,7 +1670,7 @@ impl ConnectionManager {
             crate::cli_run::CLI_CALLER_ENV.to_string(),
             connection_id.clone(),
         );
-        // A native driver hosts the three kinds that have one
+        // A native driver hosts the kinds that have one
         // (`connection::hosted`); every other connection runs on ACP.
         let driver = seed
             .driver
@@ -4235,10 +4242,13 @@ impl ConnectionManager {
         });
     }
 
-    /// Pause or clear the session's active goal via the connection loop
+    /// Pause, resume or clear the session's goal via the connection loop
     /// (codex-acp #293; the provider-neutral `_session/goal` since codex 1.2 /
     /// claude 0.66). Looked up by connectionId; the loop sources the sessionId
     /// from the live session, so callers only supply the action.
+    ///
+    /// Returns once the agent has done it or refused. Why it refused, the
+    /// connection's `Error` event says, to everyone who watches it.
     #[codeg_macros::boxed_async]
     pub async fn goal_control(
         &self,
@@ -4253,12 +4263,17 @@ impl ConnectionManager {
                 .cmd_tx
                 .clone()
         };
+        let (reply, answered) = tokio::sync::oneshot::channel();
         cmd_tx
             .send(ConnectionCommand::GoalControl {
                 action,
-                reply: None,
+                reply: Some(reply),
             })
             .await
+            .map_err(|_| AcpError::ProcessExited)?;
+        answered
+            .await
+            .map(|_landed| ())
             .map_err(|_| AcpError::ProcessExited)
     }
 
@@ -4374,7 +4389,7 @@ impl ConnectionManager {
                 session_capabilities(&state),
             )
         };
-        check_rewind_capability(&capabilities)?;
+        check_rewind_capability(&capabilities, target.restore_files)?;
         let hosted = hosted::of(conn_id);
         not_while_moving(conn_id)?;
         let item_id = ItemId::new(target.item_id.as_str());
@@ -4434,6 +4449,7 @@ impl ConnectionManager {
             if let Some(cursor_id) = cursor_id {
                 permit.send(ConnectionCommand::Rewind {
                     cursor_id,
+                    restore_files: target.restore_files,
                     reply: reply_tx,
                 });
             }
@@ -10654,17 +10670,22 @@ mod tests {
         mark_prompting(&mgr, "c-goal").await;
         state_of(&mgr, "c-goal").await.write().await.goal_active = true;
 
-        mgr.goal_control("c-goal", GoalControlAction::Clear)
-            .await
-            .unwrap();
-
-        assert!(matches!(
-            rx.try_recv(),
-            Ok(ConnectionCommand::GoalControl {
-                action: GoalControlAction::Clear,
-                reply: None,
-            })
-        ));
+        let controlling = mgr.goal_control("c-goal", GoalControlAction::Clear);
+        tokio::pin!(controlling);
+        let command = tokio::select! {
+            biased;
+            _ = &mut controlling => panic!("the agent hasn't answered"),
+            command = rx.recv() => command,
+        };
+        let Some(ConnectionCommand::GoalControl {
+            action: GoalControlAction::Clear,
+            reply: Some(reply),
+        }) = command
+        else {
+            panic!("another command");
+        };
+        reply.send(false).unwrap();
+        controlling.await.expect("the refusal is told by an event");
         assert!(rx.try_recv().is_err(), "the turn goes on");
     }
 
@@ -11865,6 +11886,7 @@ mod tests {
                 crate::acp::rewind::RewindTarget {
                     item_id: "u2".into(),
                     text: "original".into(),
+                    restore_files: false,
                 },
             )
             .await
@@ -15914,9 +15936,10 @@ mod tests {
     #[test]
     fn the_rewind_gate_follows_the_rewind_capability() {
         use crate::acp::session_state::SessionState;
-        let allowed = |declared: SessionCapabilities, state: &SessionState| {
-            check_rewind_capability(&negotiated_capabilities(&declared, state)).is_ok()
+        let allows = |declared: SessionCapabilities, state: &SessionState, files: bool| {
+            check_rewind_capability(&negotiated_capabilities(&declared, state), files).is_ok()
         };
+        let allowed = |declared, state: &SessionState| allows(declared, state, false);
         let state = negotiated_state();
         for rewind in [RewindSupport::Conversation, RewindSupport::Files] {
             let declared = SessionCapabilities {
@@ -15924,6 +15947,8 @@ mod tests {
                 ..declared_caps()
             };
             assert!(allowed(declared, &state), "{rewind:?}");
+            let files = rewind == RewindSupport::Files;
+            assert_eq!(allows(declared, &state, true), files, "{rewind:?}");
         }
         let cannot = SessionCapabilities {
             rewind: RewindSupport::None,

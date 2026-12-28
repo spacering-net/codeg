@@ -125,6 +125,7 @@ import {
 } from "lucide-react"
 import { useCreateTaskFromMessage } from "./use-create-task-from-message"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Textarea } from "@/components/ui/textarea"
 import { useTranslations } from "next-intl"
 import {
@@ -179,6 +180,14 @@ import { unescapeComposerText } from "@/lib/composer-copy-text"
 import { useStickToBottomContext } from "use-stick-to-bottom"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
+
+/** Sends `text` in place of the message `turnId`, with the files put back to
+ *  before it when `restoreFiles`. Resolves whether it went through. */
+type EditUserTurn = (
+  turnId: string,
+  text: string,
+  restoreFiles: boolean
+) => Promise<boolean>
 
 interface MessageListViewProps {
   conversationId: number
@@ -296,7 +305,10 @@ interface MessageListViewProps {
    *
    * Like fork, a turn in flight greys the button out rather than hiding it.
    */
-  onEditUserTurn?: (turnId: string, text: string) => Promise<boolean>
+  onEditUserTurn?: EditUserTurn
+  /** Whether an edit can put the files back to before the message, too
+   *  (`rewindsFiles`): the editor then offers it. */
+  editRestoresFiles?: boolean
   /**
    * The connection's work that can outlive a turn, for the "N running" chip
    * on the live activity row above the composer (see `LiveRunsChip`). Every
@@ -1492,16 +1504,20 @@ const UserMessageEditButton = memo(function UserMessageEditButton({
 function UserMessageEditor({
   initialText,
   disabled,
+  restoresFiles,
   onCancel,
   onSubmit,
 }: {
   initialText: string
   disabled: boolean
+  /** See `MessageListViewProps.editRestoresFiles`. */
+  restoresFiles: boolean
   onCancel: () => void
-  onSubmit: (text: string) => Promise<void>
+  onSubmit: (text: string, restoreFiles: boolean) => Promise<void>
 }) {
   const t = useTranslations("Folder.chat.messageList")
   const [text, setText] = useState(initialText)
+  const [restoreFiles, setRestoreFiles] = useState(false)
   const [pending, setPending] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
@@ -1517,7 +1533,7 @@ function UserMessageEditor({
     if (!canSend) return
     setPending(true)
     try {
-      await onSubmit(text)
+      await onSubmit(text, restoresFiles && restoreFiles)
     } finally {
       setPending(false)
     }
@@ -1536,6 +1552,16 @@ function UserMessageEditor({
         onChange={(e) => setText(e.target.value)}
         {...keys}
       />
+      {restoresFiles ? (
+        <label className="flex cursor-pointer items-center gap-2 self-start text-xs text-muted-foreground">
+          <Checkbox
+            checked={restoreFiles}
+            disabled={pending}
+            onCheckedChange={(on) => setRestoreFiles(on === true)}
+          />
+          {t("editMessageRestoreFiles")}
+        </label>
+      ) : null}
       <div className="flex items-center justify-end gap-2">
         <span className="mr-auto text-xs text-muted-foreground">
           {t("editMessageHint")}
@@ -1592,6 +1618,7 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
   previousUserGroup = null,
   checkKey,
   onEditUserTurn,
+  editRestoresFiles = false,
   editable = false,
   editDisabled = false,
   onExpandItems,
@@ -1617,7 +1644,9 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
    *  sentence of it (10.3). */
   checkKey?: string
   /** See `MessageListViewProps.onEditUserTurn`. */
-  onEditUserTurn?: (turnId: string, text: string) => Promise<boolean>
+  onEditUserTurn?: EditUserTurn
+  /** See `MessageListViewProps.editRestoresFiles`. */
+  editRestoresFiles?: boolean
   /** Whether this user message can be edited (`isEditableUserTurn`). */
   editable?: boolean
   /** A turn is in flight: the edit button greys out. */
@@ -1690,9 +1719,12 @@ const HistoricalMessageGroup = memo(function HistoricalMessageGroup({
               extractTextFromParts(group.parts)
             )}
             disabled={editDisabled}
+            restoresFiles={editRestoresFiles}
             onCancel={() => setEditing(false)}
-            onSubmit={async (text) => {
-              if (await onEditUserTurn(editTurn.id, text)) setEditing(false)
+            onSubmit={async (text, restoreFiles) => {
+              if (await onEditUserTurn(editTurn.id, text, restoreFiles)) {
+                setEditing(false)
+              }
             }}
           />
         ) : group.role === "user" ? (
@@ -1899,6 +1931,7 @@ export function MessageListView({
   onSaveNoteSelection,
   onForkFromTurn,
   onEditUserTurn,
+  editRestoresFiles = false,
   liveRuns = null,
   stopped = false,
   continueCutOff: cutOffOffer = null,
@@ -2435,6 +2468,7 @@ export function MessageListView({
                   previousUserGroup={item.previousUserGroup}
                   checkKey={item.key}
                   onEditUserTurn={reachable ? onEditUserTurn : undefined}
+                  editRestoresFiles={editRestoresFiles}
                   editable={
                     item.group.role === "user" &&
                     isEditableUserTurn(item.sourceTurns?.[0], firstUserTurnId)
@@ -2486,6 +2520,7 @@ export function MessageListView({
       onForkFromTurn,
       forkBusy,
       onEditUserTurn,
+      editRestoresFiles,
       firstUserTurnId,
       handleExpandItems,
       sessions,

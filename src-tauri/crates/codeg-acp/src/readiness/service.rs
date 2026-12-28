@@ -1377,7 +1377,7 @@ impl ReadinessService {
         if Cli::from_agent_type(instance.kind()).is_none() {
             return Err(ReadinessError::Unsupported(format!(
                 "{} runs the copy its install found; choosing another binary is for \
-                 Claude Code, Codex and Pi",
+                 Claude Code, Codex, OpenCode and Pi",
                 instance.kind()
             )));
         }

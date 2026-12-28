@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 use super::live::OpenCodeLiveCall;
 use super::*;
 use crate::acp::dialect::selectors::testing::FakeHost;
-use crate::acp::dialect::{dialect_for, LaunchChannel};
+use crate::acp::dialect::dialect_for;
 
 fn state() -> SharedState {
     Arc::new(RwLock::new(SessionState::new(
@@ -398,22 +398,4 @@ fn a_model_is_named_without_its_provider() {
     ] {
         assert_eq!(OpenCode.model_name(value), model);
     }
-}
-
-/// The 1.x refusal is the built-in agent's: a custom agent of the family is
-/// not checked at all (so no binary is run here).
-#[test]
-fn check_launch_leaves_a_custom_agent_alone() {
-    let env = BTreeMap::new();
-    let launch = Launch {
-        agent: AgentType::Custom("my-opencode"),
-        family: AgentType::OpenCode,
-        channel: LaunchChannel::Binary,
-        knob_env: &env,
-        runtime_env: &env,
-        cwd: Path::new("/work/project"),
-    };
-    assert!(OpenCode
-        .check_launch(&launch, Path::new("/opt/opencode"), Some("1.18.30"), "2.6.6")
-        .is_none());
 }

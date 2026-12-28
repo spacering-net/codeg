@@ -1,27 +1,24 @@
 """What is checked. Each suite takes a harness.Run that hasn't been set up."""
 
 import json
+import platform
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from harness import alive, brief, processes, until
+from harness import PROGRAM, alive, brief, processes, until
 from host_os import KILL, PACE, WINDOWS, runs
 
 
-def item_id(r, item):
-    """What an item is known by. OpenCode gives a prompt and a failure their
-    ids in its own store only (item_ids/opencode.rs), so live they are known by
-    what they are."""
-    if r.agent == "open_code" and item.get("type") in ("user_message", "error"):
-        return item["type"]
+def item_id(item):
     return item.get("item_id") or item.get("id")
 
 
-def ids(r, transcript):
-    return [item_id(r, i) for i in transcript.get("items", [])]
+def ids(transcript):
+    return [item_id(i) for i in transcript.get("items", [])]
 
 
 # --- basics: a conversation from its first message to the end of the app ----
@@ -38,6 +35,7 @@ def basics(r):
 
     r.turn(c, conv, "SAY hello there", "a turn completes")
     r.announced(heard, 0, "turn_complete", "and is announced as finished")
+    in_the_list(r, conv, "pending_review", "and in the list")
     replies = [i for i in r.snap(c)["items"] if i.get("type") != "user_message"]
     r.check("hello there" in json.dumps(replies), "its reply is shown", [brief(i) for i in replies])
     if r.agent == "codex":
@@ -59,8 +57,7 @@ def basics(r):
     if r.agent == "pi":
         r.check(request == "ended", "Pi runs it without asking, as Pi does")
     elif r.check(isinstance(request, list), "the command asks for approval", [brief(i) for i in r.snap(c)["items"][-3:]]):
-        if r.agent != "open_code":
-            r.answer(c, request[0])
+        r.answer(c, request[0])
     # OpenCode may ask once more, for the folder outside of the workspace.
     end = r.settled(c, 2, answering=r.agent == "open_code")
     r.check(end and end["stop_reason"] == "end_turn", "the tool turn completes", end)
@@ -83,15 +80,16 @@ def basics(r):
     end = r.settled(c, n, 60)
     r.check(end and (end.get("failure") or end["stop_reason"] != "end_turn"), "a refused request is reported", end)
     r.announced(heard, since, "error", "and announced as an error, once")
+    in_the_list(r, conv, "failed", "and in the list")
     r.turn(c, conv, "SAY after failure", "the next message works after a failure")
 
     time.sleep(1.5 * PACE)
     live = r.snap(c)
     saved = r.must("conversation_history_transcript", {"conversationId": conv})
-    same = ids(r, live) == ids(r, saved)
+    same = ids(live) == ids(saved)
     if not r.check(same, f"live and history show the same items ({len(live['items'])})"):
-        r.say("only live", [brief(i) for i in live["items"] if item_id(r, i) not in ids(r, saved)][:8])
-        r.say("only saved", [brief(i) for i in saved["items"] if item_id(r, i) not in ids(r, live)][:8])
+        r.say("only live", [brief(i) for i in live["items"] if item_id(i) not in ids(saved)][:8])
+        r.say("only saved", [brief(i) for i in saved["items"] if item_id(i) not in ids(live)][:8])
 
     c = r.reopen(conv, c)
     n = len(r.snap(c)["turns"])
@@ -114,6 +112,7 @@ def basics(r):
 
     r.check(until(told, 20), f"a killed CLI ends the turn ({time.time() - t:.1f}s)")
     r.announced(heard, since, "error", "and is announced as an error, once")
+    in_the_list(r, conv, "failed", "and in the list")
     c = r.reopen(conv)
     r.turn(c, conv, "SAY back again", "the conversation goes on after a crash")
 
@@ -122,6 +121,16 @@ def basics(r):
     t = time.time()
     r.check(r.quit(20), f"the server stops ({time.time() - t:.1f}s)")
     r.check(until(lambda: not alive(left), 6), f"no process is left behind (of {len(left)})", alive(left))
+
+
+def in_the_list(r, conv, state, what):
+    """What the conversation's row says of its last turn."""
+
+    def says():
+        row = r.row(conv)
+        return "failed" if row.get("turn_failed") else row["status"]
+
+    r.check(until(lambda: says() == state, 5), what, says())
 
 
 # --- accounts: several sources of one agent, and moving between them --------
@@ -342,7 +351,26 @@ def trouble(r):
             killed_app,
         ],
         "pi": [frozen, deleted, refused_resume, quit_app, killed_app],
-        "open_code": [frozen_over_acp, deleted, quit_app, killed_app],
+        "open_code": [
+            frozen,
+            background_command,
+            agent_comes_back,
+            agent_stopped,
+            command_comes_back,
+            agents_command,
+            hands_over,
+            deleted,
+            limit_resets,
+            refused_resume,
+            rewound,
+            forked,
+            goal_survives,
+            quit_app,
+            quit_behind_a_turn,
+            killed_app,
+            # Leaves no OpenCode but the one it is about.
+            downloaded_before,
+        ],
     }
     if WINDOWS:
         # Nothing can be frozen there, and whether Claude ends a command it
@@ -387,20 +415,6 @@ def frozen(r):
     r.check(got and got[-1]["messages"] > 3, "with the old context", got[-1:])
     r.check(until(lambda: not alive(old), 10), "the frozen process is gone", alive(old))
     r.check(len(r.notices(c, "agent_restarted")) == 2, "the transcript says so", r.items(c, "notice"))
-    r.must("acp_disconnect", {"connectionId": c})
-
-
-def frozen_over_acp(r):
-    """Codeg ends the turn itself; the process goes with the connection."""
-    conv = r.new()
-    c, _ = r.connect(conv)
-    r.turn(c, conv, "SAY before the hang", "a conversation starts")
-    old = freeze_and_stop(r, c, conv, "stop works on a frozen agent", 15)
-    c = r.reopen(conv, c)
-    r.turn(c, conv, "SAY after the hang", "reopened, the next message is answered")
-    got = r.llm_log("after the hang")
-    r.check(got and got[-1]["messages"] >= 3, "with the old context", got[-1:])
-    r.check(until(lambda: not alive(old), 20), "the frozen process is gone", alive(old))
     r.must("acp_disconnect", {"connectionId": c})
 
 
@@ -510,8 +524,8 @@ def agent_comes_back(r):
     if task:
         status = task_ends(r, c, task["task_id"], 30)
         r.check(status == "completed", "it ends by itself", status)
-    done = until(lambda: card().get("status") == "completed", 5)
-    r.check(done and card().get("duration_ms", 0) >= 4000, "its card says how long it took", card())
+    done = lambda: card().get("status") == "completed" and card().get("duration_ms", 0) >= 4000
+    r.check(until(done, 5), "its card says how long it took", card())
     woken = r.settled(c, 2, 30)
     r.check(woken and woken["stop_reason"] == "end_turn", "its end starts a turn", r.snap(c)["turns"])
     said = [i.get("text") for i in r.items(c, "assistant_text")]
@@ -530,7 +544,7 @@ def same_in_history(r, c, conv):
     # What live makes of the calls beside it; Claude's history has the call.
     derived = ("background_task", "subagent") if r.agent == "claude_code" else ("background_task",)
     states = lambda transcript: {
-        item_id(r, i): i.get("status") for i in transcript["items"] if i["type"] not in derived
+        item_id(i): i.get("status") for i in transcript["items"] if i["type"] not in derived
     }
     same = states(live) == states(saved)
     if not r.check(same, "live and history show the same"):
@@ -566,8 +580,32 @@ def command_comes_back(r):
     r.must("acp_disconnect", {"connectionId": c})
 
 
+def agents_command(r):
+    """A command that an agent left running goes on after the agent, and its
+    end wakes first the agent, then the conversation."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    quiet = r.answering_in_the_background(c)
+    r.turn(c, conv, "AGENT BG sleep 12; echo 42 passed", "a turn leaves an agent at work")
+    woken = r.settled(c, 2, 30)
+    r.check(woken and woken["stop_reason"] == "end_turn", "the agent's end starts a turn", r.snap(c)["turns"])
+    task = running_task(r, c, 1)
+    quiet()
+    if not r.check(task and task["kind"] == "shell", "its command runs on", r.items(c, "background_task")):
+        return
+    r.check(until(lambda: r.row(conv).get("background_work"), 3), "the conversation knows of it", r.row(conv))
+    status = task_ends(r, c, task["task_id"], 30)
+    r.check(status == "completed", "it ends by itself", status)
+    woken = r.settled(c, 3, 30)
+    r.check(woken and woken["stop_reason"] == "end_turn", "and what the agent says then, another", r.snap(c)["turns"])
+    r.check(until(lambda: not r.row(conv).get("background_work"), 3), "and nothing is waited for", r.row(conv))
+    same_in_history(r, c, conv)
+    r.must("acp_disconnect", {"connectionId": c})
+
+
 def agent_stopped(r):
-    """One left at work can be stopped, which starts nothing."""
+    """One left at work can be stopped. That starts nothing, but OpenCode
+    tells its agent, which says something to it once."""
     conv = r.new()
     c, _ = r.connect(conv)
     r.turn(c, conv, "AGENT SLOW 90", "a turn leaves an agent at work", answering=True)
@@ -579,7 +617,9 @@ def agent_stopped(r):
     status = task_ends(r, c, task["task_id"])
     r.check(status == "cancelled", "and shows as stopped", status)
     time.sleep(3)
-    r.check(len(r.snap(c)["turns"]) == 1, "which starts no turn", r.snap(c)["turns"])
+    turns, told = r.snap(c)["turns"], 2 if r.agent == "open_code" else 1
+    over = len(turns) == told and all(t.get("stop_reason") for t in turns)
+    r.check(over, "which starts no work", turns)
     r.turn(c, conv, "SAY goes on", "and the conversation goes on")
     r.must("acp_disconnect", {"connectionId": c})
 
@@ -610,7 +650,7 @@ def hands_over(r):
     # A little later: an agent may go on by itself then.
     r.check(until(lambda: not behind(), 15), "and nothing is waited for", r.row(conv))
     saved = r.must("conversation_history_transcript", {"conversationId": conv})
-    rows = lambda items: [(item_id(r, i), i["status"]) for i in items if i["type"] == "delegation"]
+    rows = lambda items: [(item_id(i), i["status"]) for i in items if i["type"] == "delegation"]
     r.check(rows(saved["items"]) == rows([told()]), "history shows the same", rows(saved["items"]))
     r.must("acp_disconnect", {"connectionId": c})
 
@@ -676,7 +716,9 @@ def refused_resume(r):
     r.must("acp_disconnect", {"connectionId": c})
     time.sleep(1)
     moved = 0
-    for f in list(r.home.rglob(f"*{session}*")):
+    # OpenCode has all its sessions in one database.
+    name = "opencode.db*" if r.agent == "open_code" else f"*{session}*"
+    for f in list(r.home.rglob(name)):
         if f.exists():
             shutil.move(str(f), str(r.root / "tmp" / f"{moved}-{f.name}"))
             moved += 1
@@ -691,6 +733,111 @@ def refused_resume(r):
         text = json.dumps(answer)
         r.say("refused", status, text[:300])
         r.check("not found" not in text.lower() or session in text, "a session that is gone is refused, and says why", text)
+
+
+def repository(r, name):
+    """A Git repository with one commit."""
+    repo = r.root / name
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=e2e", "-c", "user.email=e2e@localhost"]
+    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "start"]):
+        subprocess.run([*git, *args], env=r.env(), check=True)
+    return repo
+
+
+def rewound(r):
+    """A message that is edited goes out in place of what came since, and the
+    files are put back when that is asked for."""
+    before = r.ws, r.folder
+    # The only place where OpenCode keeps what files were like.
+    r.ws = repository(r, "rewound")
+    r.folder = r.must("open_folder_in_workspace", {"path": str(r.ws)})["id"]
+    try:
+        conv = r.new()
+        c, _ = r.connect(conv)
+        note = r.ws / "note.txt"
+
+        def edited(word, files):
+            last = r.items(c, "user_message")[-1]
+            text = "".join(b.get("text") or "" for b in last["content"])
+            n, size = len(r.snap(c)["turns"]), r.asked_since(0)[-1]["messages"]
+            r.prompt(c, conv, "SAY " + word, rewind={"itemId": item_id(last), "text": text, "restoreFiles": files})
+            until(lambda: word in json.dumps(r.items(c, "assistant_text")), 30)
+            end = r.settled(c, n)
+            r.check(end and end["stop_reason"] == "end_turn", "a message is sent in place of the last one", end)
+            shown = json.dumps(r.items(c, "user_message"))
+            r.check(text not in shown and word in shown, "which is gone", shown)
+            got = r.llm_log(word)
+            r.check(got and got[-1]["messages"] < size, "for the model, too", [size, got[-1:]])
+
+        for word in ("one", "two"):
+            r.turn(c, conv, f"RUN echo {word} > {note}", f"the agent writes {word}", answering=True)
+        r.check(r.must("acp_get_session_snapshot", {"connectionId": c}).get("rewind_files"), "files can be put back")
+        edited("put back", True)
+        r.check(note.read_text() == "one\n", "the file is as it was before it", note.read_text())
+        r.turn(c, conv, f"RUN echo three > {note}", "the agent writes three", answering=True)
+        edited("left alone", False)
+        r.check(note.read_text() == "three\n", "the file stays unless that is asked for", note.read_text())
+        same_in_history(r, c, conv)
+        r.must("acp_disconnect", {"connectionId": c})
+    finally:
+        r.ws, r.folder = before
+
+
+def forked(r):
+    """A fork from an earlier turn has what there was up to it, and the
+    conversation it comes from keeps the rest."""
+    conv = r.new()
+    c, _ = r.connect(conv)
+    for word in ("root", "trunk"):
+        r.turn(c, conv, "SAY " + word, "a conversation to fork")
+    first = r.snap(c)["turns"][0]["turn_id"]
+    where = {"connectionId": c, "conversationId": conv, "folderId": r.folder, "forkFromTurnId": first}
+    fork = r.must("acp_fork", where, 120)
+    r.check(fork["forkedSessionId"] != fork["originalSessionId"], "the fork is a session of its own", fork)
+    r.turn(c, conv, "SAY branch", "it goes on")
+    kept = fork["siblingConversationId"]
+    d = r.reopen(kept)
+    r.turn(d, kept, "SAY trunk again", "and so does the one it comes from")
+    said = lambda one: [
+        i["text"]
+        for i in r.must("conversation_history_transcript", {"conversationId": one})["items"]
+        if i["type"] == "assistant_text"
+    ]
+    r.check(said(conv) == ["root", "branch"], "the fork has the turn it was taken from and its own", said(conv))
+    r.check(said(kept) == ["root", "trunk", "trunk again"], "the other one all but those", said(kept))
+    lengths = [r.llm_log(word)[-1]["messages"] for word in ("branch", "trunk again")]
+    r.check(lengths[0] < lengths[1], "and so it is for the model", lengths)
+    same_in_history(r, c, conv)
+    for x in (c, d):
+        r.must("acp_disconnect", {"connectionId": x})
+
+
+def goal_survives(r):
+    """Every conversation has an OpenCode of its own, and one that starts
+    pauses the goals of the others in its folder. The goal's card says so, and
+    goes on from there."""
+    conv, other = r.new(), r.new()
+    c, _ = r.connect(conv)
+    steps = lambda: [
+        json.loads(i["output"])["goal"]["status"] for i in r.items(c, "tool_call") if i["name"] == "update_goal"
+    ]
+    r.prompt(c, conv, "/goal SLOW 30")
+    going = until(lambda: "w1 " in json.dumps(r.items(c, "assistant_text")), 30)
+    if not r.check(going, "a goal is worked on", [brief(i) for i in r.snap(c)["items"]]):
+        return
+    d, _ = r.connect(other)
+    r.turn(d, other, "SAY beside it", "another conversation opens in the same folder")
+    end = r.settled(c, 1, 40)
+    r.check(end and end["stop_reason"] == "end_turn", "what the goal was at ends", end)
+    r.check(until(lambda: steps() == ["paused"], 10), "its card says that it is paused", steps())
+    r.must("acp_goal_control", {"connectionId": c, "action": "resume"})
+    end = r.settled(c, 2, 60)
+    r.check(end and end["stop_reason"] == "end_turn", "resumed, it goes on", end)
+    r.check(until(lambda: steps() == ["complete"], 10), "until it is reached", steps())
+    same_in_history(r, c, conv)
+    for x in (c, d):
+        r.must("acp_disconnect", {"connectionId": x})
 
 
 def offers_to_continue(r, conv, how):
@@ -752,7 +899,7 @@ def killed_app(r):
     r.server.kill()
     r.server.wait(10)
     t = time.time()
-    # Codex and Pi go at once, Claude once it has finished the turn.
+    # The others go at once, Claude once it has finished the turn.
     gone = until(lambda: not alive(left), 40)
     detail = [processes().get(p) for p in alive(left)]
     r.check(gone, f"the CLI goes away by itself after a crash ({time.time() - t:.1f}s)", detail)
@@ -763,6 +910,37 @@ def killed_app(r):
     n = len(r.snap(c)["turns"])
     r.check(n >= 2, f"the conversation still has its turns ({n})")
     r.turn(c, conv, "SAY after the kill", "and goes on")
+    r.must("acp_disconnect", {"connectionId": c})
+
+
+def downloaded_before(r):
+    """The first start after an update: the only OpenCode there is is the one
+    Codeg downloaded while it ran it over ACP."""
+    rows = lambda: [x for x in r.must("agent_readiness_list") if x["instance"].split("@")[0] == r.agent]
+    version = next(x["version"] for x in rows() if x["instance"] == r.source)
+    if not r.check(r.quit(30), "the server stops"):
+        return
+    machine = {"arm64": "aarch64"}.get(platform.machine(), platform.machine())
+    old = r.root / "data/acp-binaries/opencode" / version / f"{sys.platform}-{machine}"
+    old.mkdir(parents=True)
+    program = r.root / "bin" / PROGRAM[r.agent]
+    shutil.copy(program, old / program.name)
+    program.unlink()
+    r.start_server()
+    told = set()
+
+    def ready():
+        now = {x["instance"]: x["launch"] for x in rows()}
+        told.update(x.get("reason") or x["type"] for x in now.values())
+        return now.get(r.source, {}).get("type") == "ready"
+
+    r.check(until(ready, 60) and "not_installed" not in told, "nothing says that it has to be installed", told)
+    used = next(x.get("source") for x in rows() if x["instance"] == r.source)
+    r.check(used and used["origin"] == "codeg", "it is Codeg's own copy now", used)
+    conv = r.new()
+    c, _ = r.connect(conv)
+    r.turn(c, conv, "SAY as before", "and a conversation runs on it")
+    r.must("acp_disconnect", {"connectionId": c})
 
 
 # --- sources: which one a conversation runs on, and when that stops working -
@@ -785,8 +963,9 @@ def sources(r):
         "claude_code": common,
         # Claude Code tries a refused key again for minutes by itself.
         "codex": [refused_key, *common],
-        "pi": [pi_provider, pi_built_in, pi_fork, pi_one_shot],
-        "open_code": [picked, next_message, new_key, used_up, picked_instead, all_removed],
+        "pi": [pi_provider, pi_built_in, pi_fork, one_shot],
+        # What OpenCode's own settings name is a part of `accounts`.
+        "open_code": [refused_key, one_shot, *[x for x in common if x is not terminal_settings]],
     }
     r.setup()
     r.second = r.add_provider("second", "sk-two")
@@ -1130,13 +1309,9 @@ def pi_fork(r):
         r.must("acp_disconnect", {"connectionId": x})
 
 
-def pi_one_shot(r):
+def one_shot(r):
     """A commit message: a session nobody sees, without tools."""
-    repo = r.root / "repo"
-    repo.mkdir()
-    git = ["git", "-C", str(repo), "-c", "user.name=e2e", "-c", "user.email=e2e@localhost"]
-    for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "start"]):
-        subprocess.run([*git, *args], env=r.env(), check=True)
+    repo = repository(r, "repo")
     (repo / "note.txt").write_text("one line\n")
     mark = len(r.llm_log())
     request = {

@@ -574,6 +574,7 @@ async fn an_edited_message_that_is_on_its_way_goes_out_before_the_switch() {
         let target = RewindTarget {
             item_id: "u1".to_owned(),
             text: "fix the build".to_owned(),
+            restore_files: false,
         };
         let (db, on) = (AppDatabase { conn }, connection_id.as_str());
         let (folder, id) = (Some(folder), Some(id));

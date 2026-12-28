@@ -63,6 +63,7 @@ export function connectionsReducer(
         },
         supportsFork: false,
         supportsRewind: false,
+        rewindsFiles: false,
         selectorsReady: false,
         sessionId: null,
         modes: null,
@@ -125,6 +126,7 @@ export function connectionsReducer(
         },
         supportsFork: false,
         supportsRewind: false,
+        rewindsFiles: false,
         selectorsReady: true,
         sessionId: null,
         modes: null,
@@ -194,6 +196,8 @@ export function connectionsReducer(
         action.patch.supportsFork || current.supportsFork
       const mergedSupportsRewind =
         action.patch.supportsRewind || current.supportsRewind
+      const mergedRewindsFiles =
+        action.patch.rewindsFiles || current.rewindsFiles
       // Fill-null like `modes`: set once per connection, by an event a
       // refresh may have missed.
       const mergedUsageReportId =
@@ -267,6 +271,7 @@ export function connectionsReducer(
           mergedSelectorsReady === current.selectorsReady &&
           mergedSupportsFork === current.supportsFork &&
           mergedSupportsRewind === current.supportsRewind &&
+          mergedRewindsFiles === current.rewindsFiles &&
           mergedUsageReportId === (current.usageReportId ?? null) &&
           mergedModes === current.modes &&
           mergedConfigOptions === current.configOptions &&
@@ -289,6 +294,7 @@ export function connectionsReducer(
           selectorsReady: mergedSelectorsReady,
           supportsFork: mergedSupportsFork,
           supportsRewind: mergedSupportsRewind,
+          rewindsFiles: mergedRewindsFiles,
           usageReportId: mergedUsageReportId,
           hasPrompted: mergedHasPrompted,
           sessionFailures: mergedSessionFailures,
@@ -320,6 +326,7 @@ export function connectionsReducer(
         composerModeId: action.patch.composerModeId,
         supportsFork: mergedSupportsFork,
         supportsRewind: mergedSupportsRewind,
+        rewindsFiles: mergedRewindsFiles,
         usageReportId: mergedUsageReportId,
         hasPrompted: mergedHasPrompted,
         // Staleness is a current-state field (like status): apply the snapshot's
@@ -630,11 +637,17 @@ export function connectionsReducer(
     case "REWIND_SUPPORTED": {
       const conn = state.get(action.contextKey)
       if (!conn) return state
-      if (conn.supportsRewind === action.supported) return state
+      if (
+        conn.supportsRewind === action.supported &&
+        conn.rewindsFiles === action.files
+      ) {
+        return state
+      }
       const next = new Map(state)
       next.set(action.contextKey, {
         ...conn,
         supportsRewind: action.supported,
+        rewindsFiles: action.files,
       })
       return next
     }

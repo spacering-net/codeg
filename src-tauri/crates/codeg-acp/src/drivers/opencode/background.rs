@@ -15,8 +15,8 @@
 //! job under the same id, told apart by when it started: another item.
 //!
 //! When a job ends, OpenCode tells its agent: the note is in the inbox, and
-//! starts an execution when the session is idle. A job the user stopped is
-//! cancelled quietly, so there is no note.
+//! starts an execution when the session is idle. So it does for one the user
+//! stopped, though Codeg asks it to be quiet about that (2.6.7).
 //!
 //! [`Standing::jobs`]: super::events::Standing::jobs
 //! [`cancel_job`]: super::client::OpenCodeApi::cancel_job
@@ -144,31 +144,24 @@ impl Background {
             _ => None,
         };
         let title = job.title.clone();
-        let (kind, name, description, file) = match &job.kind {
+        let (kind, name, file) = match &job.kind {
             JobKind::Shell { shell_id, command } => (
                 BackgroundTaskKind::Shell,
                 title.unwrap_or_else(|| command.clone()),
-                None,
                 self.files.get(shell_id).cloned(),
             ),
-            JobKind::Subagent {
-                agent, description, ..
-            } => (
-                BackgroundTaskKind::Agent,
-                description.clone(),
-                Some(agent.clone()),
-                None,
-            ),
+            // Which agent it is, its launch says.
+            JobKind::Subagent { description, .. } => {
+                (BackgroundTaskKind::Agent, description.clone(), None)
+            }
             JobKind::Image { path, .. } | JobKind::Video { path } => (
                 BackgroundTaskKind::Other,
                 title.unwrap_or_else(|| path.clone()),
-                None,
                 Some(path.clone()),
             ),
             JobKind::CodeMode | JobKind::Unknown => (
                 BackgroundTaskKind::Other,
                 title.unwrap_or_else(|| job.id.clone()),
-                None,
                 None,
             ),
         };
@@ -183,7 +176,7 @@ impl Background {
                 task_id: job.id.clone(),
                 kind,
                 name,
-                description,
+                description: None,
                 can_stop: job.status == JobStatus::Running,
                 summary: progress.message,
                 output_path: file.or(known_file),
@@ -328,8 +321,9 @@ mod tests {
         }));
         assert!(matches!(
             item(background.job(&agent, cx(None))).body,
-            ItemBody::BackgroundTask { kind: BackgroundTaskKind::Agent, name, .. }
-                if name == "Count the files"
+            ItemBody::BackgroundTask {
+                kind: BackgroundTaskKind::Agent, name, description: None, ..
+            } if name == "Count the files"
         ));
         let video = job(json!({
             "kind": "video", "id": "video_1", "sessionID": "ses_a", "status": "running",

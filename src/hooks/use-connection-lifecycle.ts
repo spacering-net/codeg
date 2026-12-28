@@ -108,7 +108,7 @@ export interface UseConnectionLifecycleReturn {
        * Called instead of the error toast when the agent declined the
        * `rewind`: nothing changed and nothing was sent.
        */
-      onRewindRefused?: (reason: string) => void
+      onRewindRefused?: (refusal: RewindRefusedError) => void
       /**
        * Called when nothing was sent because there was no connection to send
        * on (a reconnect removed it while the send waited for a setter).
@@ -664,7 +664,7 @@ export function useConnectionLifecycle({
         conversationId?: number | null
         clientMessageId?: string | null
         rewind?: PromptRewindTarget | null
-        onRewindRefused?: (reason: string) => void
+        onRewindRefused?: (refusal: RewindRefusedError) => void
         onNotSent?: () => void
         onTurnInProgress?: () => void
         onSendFailed?: (error: unknown) => void
@@ -723,7 +723,7 @@ export function useConnectionLifecycle({
             ? new Error(t("errors.connectionFailed"))
             : failure
         if (e instanceof RewindRefusedError && opts?.onRewindRefused) {
-          opts.onRewindRefused(e.reason)
+          opts.onRewindRefused(e)
           return
         }
         // Admitted, then held for later because a turn was in flight: queue

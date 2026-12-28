@@ -1,4 +1,5 @@
-//! ACP dialect for OpenCode 2 (`opencode acp`).
+//! ACP dialect for OpenCode 2 (`opencode acp`), for the custom agents that
+//! launch it. The built-in agent has a driver of its own (`drivers::opencode`).
 //!
 //! What OpenCode says differently from generic ACP, and what codeg asks of it:
 //!
@@ -18,11 +19,10 @@
 //! - A **model** counts only once it is set: until then a session may run on
 //!   another than the one it reports. A launch limited to one provider is
 //!   checked against it after every open (`acp::opencode_source`).
-//! - A **1.x binary** is refused for the built-in agent, and a session OpenCode
-//!   has no record of is "not found", not a reason for `session/new`.
+//! - A **session** OpenCode has no record of is "not found", not a reason for
+//!   `session/new`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 
 use serde_json::{Map, Value};
 
@@ -38,12 +38,11 @@ use self::tools::{
 };
 use super::{
     AcpDialect, BoxFuture, ChunkEdit, ChunkFrame, ChunkStream, ClientCapabilityExtras,
-    CodegToolSpelling, ConnectionFrame, DialectState, GoalReport, HandshakeFlag, InitInfo, Launch,
+    CodegToolSpelling, ConnectionFrame, DialectState, GoalReport, HandshakeFlag, InitInfo,
     OpenFailure, RawFrame, SelectorFlag, SessionEvents, SessionInfoEdit, SharedState, Spawn,
     ToolEdit, ToolFrame, TurnFlag,
 };
 use crate::acp::dialect::selectors::MODEL_OPTION_ID;
-use crate::acp::error::AcpError;
 use crate::acp::opencode_source::Limit;
 use crate::acp::question::ElicitationPeer;
 use crate::acp::session_state::SessionState;
@@ -112,45 +111,6 @@ struct FrameCall {
 
 impl AcpDialect for OpenCode {
     // -- launch ------------------------------------------------------------
-
-    /// codeg configures OpenCode in OpenCode 2's terms, which 1.x does not
-    /// read, so a 1.x build is refused with the way to upgrade rather than
-    /// started half-configured (see `opencode_launch`). Deliberately the
-    /// built-in agent only, not the family: the refusal exists because codeg
-    /// configures OpenCode in OpenCode 2's terms and its message sends the
-    /// user to Settings → OpenCode. A custom agent is configured by its own
-    /// recipe, and refusing to start it would be codeg deciding something it
-    /// did not write.
-    fn check_launch<'a>(
-        &'a self,
-        launch: &'a Launch<'a>,
-        binary: &'a Path,
-        cached_version: Option<&'a str>,
-        registry_version: &'a str,
-    ) -> Option<BoxFuture<'a, Result<(), AcpError>>> {
-        if launch.agent.is_custom() {
-            return None;
-        }
-        Some(Box::pin(async move {
-            let Some(version) =
-                crate::acp::opencode_launch::pre_v2_runtime(binary, cached_version).await
-            else {
-                return Ok(());
-            };
-            tracing::warn!(target: "codeg_lib::acp::connection",
-                "[ACP][OpenCode] refusing {} (version {version}): codeg runs OpenCode 2",
-                binary.display()
-            );
-            Err(AcpError::AgentRuntimeOutdated(
-                crate::acp::opencode_launch::runtime_outdated_message(
-                    &version,
-                    binary,
-                    cached_version.is_some(),
-                    registry_version,
-                ),
-            ))
-        }))
-    }
 
     fn seed_session_state(&self, spawn: &Spawn<'_>, state: &mut SessionState) -> bool {
         state.opencode_limit = Limit::of(spawn.runtime_env, spawn.session_id.is_some());
@@ -710,11 +670,7 @@ async fn edit_tool_frame(
 /// opens the very `opencode.db` and config files a session would — the XDG
 /// roots or `OPENCODE_DB` a user set in the agent's env included.
 pub fn opencode_helper_env(runtime_env: &BTreeMap<String, String>) -> Vec<(String, String)> {
-    let env = match crate::acp::registry::get_agent_meta(AgentType::OpenCode).distribution {
-        crate::acp::registry::AgentDistribution::Binary { env, .. } => env,
-        _ => &[],
-    };
-    let mut merged = crate::acp::connection::merge_agent_env(env, runtime_env, None);
+    let mut merged = crate::acp::connection::merge_agent_env(&[], runtime_env, None);
     crate::acp::connection::prepend_agent_install_dirs_path(&mut merged, AgentType::OpenCode);
     merged
 }

@@ -49,6 +49,10 @@ pub struct RewindTarget {
     pub item_id: String,
     /// The message's text as the user saw it, checked against the transcript.
     pub text: String,
+    /// The user asked for the files as they were before the message, too.
+    /// Only a session that rewinds files takes it (`RewindSupport::Files`).
+    #[serde(default)]
+    pub restore_files: bool,
 }
 
 /// A safety net only: the hold is released by the edited prompt itself a

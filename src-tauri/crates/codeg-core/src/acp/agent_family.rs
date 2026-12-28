@@ -67,8 +67,11 @@ fn family_of_distribution(distribution: &AgentDistribution) -> Option<AgentType>
     }
 }
 
-/// Console-script / executable names of the built-in CLIs, as each built-in
-/// registry entry launches them (see `registry::builtin_acp_agents`).
+/// Console-script / executable names of the CLIs that speak ACP, as each
+/// built-in registry entry launches them (see `registry::builtin_acp_agents`),
+/// and `opencode`: Codeg drives its own OpenCode natively, but the same program
+/// still speaks ACP as `opencode acp`, and a custom agent that launches it so
+/// keeps that dialect.
 ///
 /// `qodercli` is the name `commands::acp::npx_command_name` resolves Qoder to
 /// outside Windows; `agy` is the Antigravity CLI's own name.
@@ -78,9 +81,9 @@ fn family_of_distribution(distribution: &AgentDistribution) -> Option<AgentType>
 /// `agy acp`'s flags, so the native CLI's launch policy (which strips
 /// `GEMINI_HOME` and appends `acp` flags) would break it.
 ///
-/// So are the retired ACP adapters of the CLIs codeg drives natively —
-/// `claude-agent-acp`, `codex-acp` and `pi-acp`. Claude Code, Codex and Pi no
-/// longer speak ACP here, so their kinds' codeg-side knobs (Claude's
+/// So are the retired ACP adapters of Claude Code, Codex and Pi —
+/// `claude-agent-acp`, `codex-acp` and `pi-acp`. Those three speak no ACP
+/// themselves, so their kinds' codeg-side knobs (Claude's
 /// `_meta.claudeCode` session options and model-picker settings, Codex's
 /// merged config and initial mode, Pi's enabled-model patterns) belong to the
 /// native drivers. A custom recipe still running one of those adapters
@@ -142,8 +145,8 @@ fn family_of_command(cmd: &str) -> Option<AgentType> {
 mod tests {
     use super::*;
     use crate::acp::custom_registry::{
-        build_meta, hydrate, hydrate_test_guard, CustomAgentDef, CustomAgentSpec,
-        CustomDistributionKind, NpxSpec,
+        build_meta, hydrate, hydrate_test_guard, BinaryPlatformSpec, CustomAgentDef,
+        CustomAgentSpec, CustomDistributionKind, NpxSpec,
     };
 
     /// A definition that launches `package` through npx, the way the settings
@@ -212,8 +215,8 @@ mod tests {
         hydrate(&[]);
     }
 
-    /// Claude Code, Codex and Pi are driven natively, so a custom recipe still
-    /// running one of their retired ACP adapters belongs to no built-in family:
+    /// Claude Code, Codex and Pi speak no ACP themselves, so a custom recipe
+    /// still running one of their retired adapters belongs to no built-in family:
     /// it is generic ACP under its own id, whatever npm scope or version it
     /// installs the adapter from.
     #[test]
@@ -328,25 +331,67 @@ mod tests {
         );
     }
 
-    /// The built-ins codeg drives natively. Their kinds no longer speak ACP, so
-    /// no launch command leads a custom agent back to them.
+    /// The built-ins whose own program speaks no ACP: no launch command leads a
+    /// custom agent back to them. OpenCode is driven natively too, but isn't one
+    /// of them (`a_custom_opencode_keeps_its_dialect_beside_the_native_one`).
     const NATIVE_KINDS: [AgentType; 3] = [AgentType::ClaudeCode, AgentType::Codex, AgentType::Pi];
 
     /// Every built-in that speaks ACP has to be reachable by the name its own
     /// registry entry launches, or a custom agent wrapping it would silently
     /// keep its knobs dead. Built-ins that ship through npx, binary or system
-    /// all go through [`family_of_command`]; none ships through `uvx`. A copy of
-    /// a natively driven built-in's recipe is generic ACP.
+    /// all go through [`family_of_command`]; none ships through `uvx`. A native
+    /// built-in's entry launches nothing, so only its command name is asked for.
     #[test]
     fn every_built_in_launch_command_resolves_back_to_itself() {
         for agent in crate::acp::registry::builtin_acp_agents() {
-            let meta = crate::acp::registry::get_agent_meta(agent);
+            let distribution = crate::acp::registry::get_agent_meta(agent).distribution;
+            let family = match &distribution {
+                AgentDistribution::Native { cmd } => {
+                    assert_eq!(family_of_distribution(&distribution), None, "{agent}");
+                    family_of_command(cmd)
+                }
+                distribution => family_of_distribution(distribution),
+            };
             let expected = (!NATIVE_KINDS.contains(&agent)).then_some(agent);
-            assert_eq!(
-                family_of_distribution(&meta.distribution),
-                expected,
-                "{agent} resolves to the wrong family from its own launch recipe"
-            );
+            assert_eq!(family, expected, "{agent} resolves to the wrong family");
         }
+    }
+
+    /// The built-in OpenCode is driven natively. A custom agent that launches
+    /// `opencode acp`, however it was installed, still speaks ACP: its family is
+    /// OpenCode's, whose dialect it keeps, and it stays an agent of its own.
+    #[test]
+    fn a_custom_opencode_keeps_its_dialect_beside_the_native_one() {
+        use crate::agents::catalog::{record, Protocol};
+
+        let _guard = hydrate_test_guard();
+        let mut npm = npx_def("npm-opencode", "opencode-ai@2.5.1");
+        if let Some(npx) = &mut npm.spec.npx {
+            npx.cmd = Some("opencode".to_string());
+        }
+        let mut download = npx_def("downloaded-opencode", "");
+        download.version = "2.5.1".to_string();
+        download.distribution_kind = CustomDistributionKind::Binary;
+        download.spec = CustomAgentSpec::default();
+        download.spec.binary.insert(
+            crate::acp::registry::current_platform().to_string(),
+            BinaryPlatformSpec {
+                archive: "https://example.invalid/2.5.1/opencode.zip".to_string(),
+                cmd: "./opencode".to_string(),
+                args: vec!["acp".to_string()],
+                ..Default::default()
+            },
+        );
+        let defs = vec![npm, download];
+        let errors = hydrate(&defs);
+        assert!(errors.is_empty(), "{errors:?}");
+        for id in ["npm-opencode", "downloaded-opencode"] {
+            let agent = AgentType::custom(id).unwrap();
+            assert_eq!(builtin_family(agent), AgentType::OpenCode, "{id}");
+            assert!(agent.is_custom() && record(agent).is_none(), "{id}");
+        }
+        let built_in = record(AgentType::OpenCode).expect("a catalog record");
+        assert_eq!(built_in.protocol, Protocol::NativeOpenCode);
+        hydrate(&[]);
     }
 }

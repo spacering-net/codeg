@@ -2,8 +2,8 @@
 //!
 //! A small signed document Codeg can change without a release. Per native
 //! agent kind it says which version the managed copy installs (`tested`),
-//! which versions Codex may auto-upgrade to (`supported`), and which versions
-//! are marked broken: the kill switch. Everything static (models, featured
+//! which versions Codex and OpenCode may auto-upgrade to (`supported`), and
+//! which versions are marked broken: the kill switch. Everything static (models, featured
 //! order, the floor) stays in the [catalog](super::catalog); fields are added
 //! here only when a real CLI needs one.
 //!
@@ -96,8 +96,8 @@
 //!   [`CompatManifest::tested_version`] is the rule's `tested`, else the
 //!   catalog's.
 //! - Consumers: install and upgrade install the managed copy at
-//!   `tested_version`, never pick a broken version, and auto-upgrade Codex
-//!   only to `Supported` versions (§4). Readiness maps `Broken` to
+//!   `tested_version`, never pick a broken version, and auto-upgrade Codex and
+//!   OpenCode only to `Supported` versions (§4). Readiness maps `Broken` to
 //!   `BlockReason::Broken` and a newer version that isn't eligible to
 //!   `Advisory::HeldBack`.
 //!

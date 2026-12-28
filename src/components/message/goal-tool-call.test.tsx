@@ -1,5 +1,5 @@
 import { type ReactElement } from "react"
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it } from "vitest"
 
@@ -9,6 +9,7 @@ import type {
   AdaptedContentPart,
   AdaptedGoalRunPart,
 } from "@/lib/adapters/ai-elements-adapter"
+import type { GoalAction } from "@/lib/agent-contract"
 import enMessages from "@/i18n/messages/en.json"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 
@@ -296,15 +297,21 @@ describe("GoalRunPart error", () => {
 describe("GoalCard goal control (codex-acp #293)", () => {
   function renderGoal(
     ui: ReactElement,
-    onGoalControl: ((action: "pause" | "clear") => void) | null,
+    onGoalControl: ((action: GoalAction) => void | Promise<void>) | null,
     // Defaults to the legacy vocabulary so pre-extension expectations hold;
     // pass the advertised list to exercise per-adapter gating (claude
     // advertises ["set","clear"] — no pause).
-    actions: readonly string[] = ["pause", "clear"]
+    actions: readonly string[] = ["pause", "clear"],
+    currentStep: string | null = "goal"
   ) {
+    const control = onGoalControl
+      ? async (action: GoalAction) => onGoalControl(action)
+      : null
     return render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
-        <GoalControlProvider value={{ onGoalControl, actions }}>
+        <GoalControlProvider
+          value={{ onGoalControl: control, currentStep, actions }}
+        >
           {ui}
         </GoalControlProvider>
       </NextIntlClientProvider>
@@ -317,7 +324,7 @@ describe("GoalCard goal control (codex-acp #293)", () => {
       <GoalToolCallPart
         part={{
           type: "tool-call",
-          toolCallId: `g-${status}`,
+          toolCallId: "goal",
           toolName,
           input: JSON.stringify({ status }),
           state: "output-available",
@@ -331,7 +338,7 @@ describe("GoalCard goal control (codex-acp #293)", () => {
 
   it("offers Pause + Clear on a live active goal and routes the action", () => {
     const calls: string[] = []
-    renderGoal(goalWith("active"), (a) => calls.push(a))
+    renderGoal(goalWith("active"), (a) => void calls.push(a))
     // Controls live in the (collapsed) body — expand first.
     fireEvent.click(screen.getByRole("button"))
     fireEvent.click(screen.getByText("Pause"))
@@ -339,11 +346,90 @@ describe("GoalCard goal control (codex-acp #293)", () => {
     expect(calls).toEqual(["pause", "clear"])
   })
 
-  it("offers only Clear on a paused goal (codex has no resume control)", () => {
+  it("offers only Clear on a paused goal that can't be resumed", () => {
     renderGoal(goalWith("paused"), () => {})
     fireEvent.click(screen.getByRole("button"))
     expect(screen.getByText("Clear")).toBeInTheDocument()
     expect(screen.queryByText("Pause")).not.toBeInTheDocument()
+    expect(screen.queryByText("Resume")).not.toBeInTheDocument()
+  })
+
+  it("offers Resume on a paused goal, and only there", async () => {
+    const calls: string[] = []
+    const all = ["pause", "resume", "clear"]
+    const paused = renderGoal(
+      goalWith("paused"),
+      (action) => void calls.push(action),
+      all
+    )
+    fireEvent.click(screen.getByRole("button"))
+    expect(screen.queryByText("Pause")).not.toBeInTheDocument()
+    await act(async () => {
+      fireEvent.click(screen.getByText("Resume"))
+    })
+    expect(calls).toEqual(["resume"])
+    paused.unmount()
+
+    renderGoal(goalWith("active"), () => {}, all)
+    fireEvent.click(screen.getByRole("button"))
+    expect(screen.getByText("Pause")).toBeInTheDocument()
+    expect(screen.queryByText("Resume")).not.toBeInTheDocument()
+  })
+
+  it("asks once to resume, until the agent has answered", async () => {
+    const calls: string[] = []
+    let answer = () => {}
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    renderGoal(
+      goalWith("paused"),
+      (action) => {
+        calls.push(action)
+        return answered
+      },
+      ["pause", "resume", "clear"]
+    )
+    fireEvent.click(screen.getByRole("button"))
+    const resume = screen.getByRole("button", { name: "Resume" })
+    fireEvent.click(resume)
+    expect(resume).toBeDisabled()
+    expect(resume).toHaveAttribute("aria-busy", "true")
+    expect(screen.getByRole("button", { name: "Clear" })).toBeEnabled()
+    fireEvent.click(resume)
+    expect(calls).toEqual(["resume"])
+
+    // It was refused: the goal is paused still, and may be tried again.
+    await act(async () => answer())
+    expect(resume).toBeEnabled()
+  })
+
+  it("offers nothing on a card whose goal isn't the session's any more", () => {
+    // An earlier card, or one of the agent the conversation was with before.
+    const all = ["pause", "resume", "clear"]
+    renderGoal(goalWith("paused"), () => {}, all, "a later step")
+    fireEvent.click(screen.getByRole("button"))
+    expect(screen.queryByText("Resume")).not.toBeInTheDocument()
+    expect(screen.queryByText("Clear")).not.toBeInTheDocument()
+  })
+
+  it("controls a run by the step that closed it", () => {
+    const step = (status: string): AdaptedGoalRunPart["start"] => ({
+      type: "tool-call",
+      toolCallId: `goal-${status}`,
+      toolName: status === "active" ? "create_goal" : "update_goal",
+      input: JSON.stringify({ objective: "Ship the release", status }),
+      state: "output-available",
+    })
+    const run: AdaptedGoalRunPart = {
+      type: "goal-run",
+      start: step("active"),
+      end: step("paused"),
+      items: [],
+      isRunning: false,
+    }
+    const all = ["pause", "resume", "clear"]
+    renderGoal(<Run part={run} />, () => {}, all, "goal-paused")
+    fireEvent.click(screen.getByRole("button"))
+    expect(screen.getByText("Resume")).toBeInTheDocument()
   })
 
   it("shows no controls on a terminal goal", () => {
@@ -366,7 +452,7 @@ describe("GoalCard goal control (codex-acp #293)", () => {
     // claude's neutral goal extension advertises ["set","clear"] — offering
     // Pause there would fire a request the adapter rejects.
     const calls: string[] = []
-    renderGoal(goalWith("active"), (a) => calls.push(a), ["set", "clear"])
+    renderGoal(goalWith("active"), (a) => void calls.push(a), ["set", "clear"])
     fireEvent.click(screen.getByRole("button"))
     expect(screen.queryByText("Pause")).not.toBeInTheDocument()
     fireEvent.click(screen.getByText("Clear"))

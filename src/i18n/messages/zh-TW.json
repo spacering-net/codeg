@@ -1454,7 +1454,6 @@
       "clickInstall": "安裝後才能使用。",
       "localUnrecognized": "本地版本無法識別，可升級覆蓋安裝。",
       "upgradeAvailable": "發現可升級版本。",
-      "openCodeV1Unsupported": "不再支援 OpenCode 1.x，請升級到 OpenCode 2 後再開啟工作階段。",
       "recommendedUnavailable": "暫無建議版本。",
       "latest": "已是最新版本。",
       "unreviewedAvailable": "有未經審查的較新版本。"
@@ -3851,7 +3850,8 @@
         "showMore": "展開",
         "showLess": "收合",
         "resizeWidth": "拖曳調整聊天區域寬度 · 雙擊恢復預設",
-        "remoteTooOld": "遠端主機上的 Codeg 版本太舊，這裡無法顯示它的會話。請在那台主機上更新後，再重新載入。"
+        "remoteTooOld": "遠端主機上的 Codeg 版本太舊，這裡無法顯示它的會話。請在那台主機上更新後，再重新載入。",
+        "editMessageRestoreFiles": "同時將檔案恢復到這則訊息之前"
       },
       "liveTurnStats": {
         "elapsedHours": "{value} 小時",
@@ -3959,7 +3959,8 @@
             "budgetLimited": "預算受限",
             "complete": "已完成",
             "limited": "已達上限"
-          }
+          },
+          "resume": "恢復"
         },
         "search": {
           "noMatches": "無相符結果",

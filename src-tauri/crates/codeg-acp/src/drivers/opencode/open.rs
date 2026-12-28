@@ -19,7 +19,7 @@ use super::client::{ApiError, ApiResult, ErrorTag, OpenCodeApi};
 use super::events::{standing, Inbound, Standing};
 use super::items::{Projector, ProjectorCx};
 use super::limits::api_failure;
-use super::options::{opens_on, options, outcomes, Catalog, Selection};
+use super::options::{lacks_its_model, opens_on, options, outcomes, Catalog, Selection};
 use super::server::Started;
 use super::session::{
     lock, read_rows, run_actor, transport_failure, Connection, Shared, State, Subject,
@@ -29,6 +29,7 @@ use super::types::{
     PermissionEffect, PermissionRule, SessionCreate, SessionInfo, SessionMessage, GLOBAL_PROJECT,
 };
 use super::{declared_caps, keeps_snapshots, rewind, Live, OpenCodeDriver};
+use crate::acp::error::SOURCE_NOT_IN_EFFECT;
 use crate::acp::opencode_source::Limit;
 use crate::driver::process::LaunchSpec;
 use crate::driver::shell::SessionTarget;
@@ -79,13 +80,15 @@ fn launch_spec(launch: &ResolvedLaunch, folder: &Path) -> LaunchSpec {
     }
 }
 
-/// What the folder `at` offers, and what the session runs on of it.
+/// What the folder `at` offers, and what the session runs on of it. Without any
+/// model it is an error, unless the session `may_lack` one.
 async fn choose(
     api: &dyn OpenCodeApi,
     at: &LocationRef,
     has: &Selection,
     initial: &[InitialOption],
     limit: Option<&Limit>,
+    may_lack: bool,
 ) -> Result<(Catalog, Selection), DriverError> {
     let deadline = Instant::now() + PLUGINS_WAIT;
     while api.plugins(at).await.map_err(failed)?.is_empty() && Instant::now() < deadline {
@@ -94,10 +97,23 @@ async fn choose(
     let deadline = Instant::now() + MODELS_WAIT;
     loop {
         let catalog = Catalog::read(api, at).await.map_err(failed)?;
+        let is_last = Instant::now() >= deadline;
+        // A limited launch never has another provider's.
+        let may_come = !is_last && limit.is_none() && lacks_its_model(&catalog, has, initial);
         match opens_on(&catalog, has, initial, limit) {
-            Ok(selection) => return Ok((catalog, selection)),
-            Err(why) if Instant::now() >= deadline => return Err(request_failure(why)),
-            Err(_) => tokio::time::sleep(LOOK_AGAIN).await,
+            Ok(selection) if !may_come => return Ok((catalog, selection)),
+            Err(_) if is_last && may_lack => {
+                let agent = has.agent.clone();
+                return Ok((catalog, Selection { model: None, agent }));
+            }
+            Err(why) if is_last => {
+                let mut failure = Failure::new(FailureClass::Request, why);
+                if limit.is_some() {
+                    failure.native_code = Some(SOURCE_NOT_IN_EFFECT.to_owned());
+                }
+                return Err(DriverError::failed(failure));
+            }
+            _ => tokio::time::sleep(LOOK_AGAIN).await,
         }
     }
 }
@@ -139,6 +155,14 @@ async fn belongs(
 async fn resolved(at: &LocationRef) -> PathBuf {
     let folder = PathBuf::from(&at.directory);
     tokio::fs::canonicalize(&folder).await.unwrap_or(folder)
+}
+
+/// What the session `info` is set to.
+fn selection_of(info: &SessionInfo) -> Selection {
+    Selection {
+        model: info.model.clone(),
+        agent: info.agent.clone(),
+    }
 }
 
 /// Set `session`, which runs on `has`, to `wanted`.
@@ -283,7 +307,8 @@ impl OpenCodeDriver {
     ) -> Result<(SessionOpened, Arc<Live>), DriverError> {
         let limit = Limit::of(&self.launch.env_set, false);
         let (has, initial) = (Selection::default(), &open.initial_options);
-        let chosen = choose(started.api.as_ref(), &at, &has, initial, limit.as_ref()).await?;
+        let api = started.api.as_ref();
+        let chosen = choose(api, &at, &has, initial, limit.as_ref(), false).await?;
         let mut state = self.state(new_session_id(), at, &open, chosen);
         state.one_shot = true;
         let shared = self.connect(&started, state);
@@ -307,14 +332,15 @@ impl OpenCodeDriver {
             }
         };
         let limit = Limit::of(&self.launch.env_set, known.is_some());
-        let has = known.as_ref().map_or_else(Selection::default, |info| Selection {
-            model: info.model.clone(),
-            agent: info.agent.clone(),
-        });
+        let has = known.as_ref().map_or_else(Selection::default, selection_of);
         // One that exists goes on where it was.
         let at = known.as_ref().map_or(at, |info| info.location.clone());
-        let chosen = choose(api, &at, &has, &open.initial_options, limit.as_ref()).await?;
         let is_new = known.is_none();
+        // One that exists can be read all the same. A message to it is told what
+        // is the matter ([`Live::settle_model`]).
+        let may_lack = !is_new && limit.is_none();
+        let initial = &open.initial_options;
+        let chosen = choose(api, &at, &has, initial, limit.as_ref(), may_lack).await?;
         let info = match known {
             Some(info) => {
                 select(api, &info.id, &has, &chosen.1).await.map_err(failed)?;
@@ -432,6 +458,29 @@ fn run(
 }
 
 impl Live {
+    /// See to it that the session has a model to run on: one that was opened while
+    /// the folder offered none takes what there is by now.
+    pub(super) async fn settle_model(&self) -> Result<(), DriverError> {
+        let shared = &self.shared;
+        let (session, at) = {
+            let state = shared.lock();
+            if state.selection.model.is_some() {
+                return Ok(());
+            }
+            (state.session.clone(), state.at.clone())
+        };
+        let api = shared.api.as_ref();
+        let has = selection_of(&existing(api, &session).await?);
+        let catalog = Catalog::read(api, &at).await.map_err(failed)?;
+        let selection = opens_on(&catalog, &has, &[], None).map_err(request_failure)?;
+        select(api, &session, &has, &selection).await.map_err(failed)?;
+        shared.update(|state| {
+            state.catalog = catalog;
+            state.select(selection)
+        });
+        Ok(())
+    }
+
     /// See to it that Codeg's MCP servers run in the session's folder, and wait
     /// until they do: OpenCode drops them with the folder's services.
     pub(super) async fn mount(&self) {

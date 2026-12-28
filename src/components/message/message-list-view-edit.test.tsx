@@ -131,11 +131,11 @@ afterEach(cleanup)
 
 describe("MessageListView: editing a sent message", () => {
   const labels = enMessages.Folder.chat.messageList
-  const onEdit = vi.fn<(turnId: string, text: string) => Promise<boolean>>(
-    async () => true
-  )
+  const onEdit = vi.fn<
+    (turnId: string, text: string, restoreFiles: boolean) => Promise<boolean>
+  >(async () => true)
 
-  async function openEditor() {
+  async function openEditor(restoresFiles = false) {
     render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <MessageListView
@@ -145,6 +145,7 @@ describe("MessageListView: editing a sent message", () => {
           availableCommands={[]}
           connStatus="connected"
           onEditUserTurn={onEdit}
+          editRestoresFiles={restoresFiles}
         />
       </NextIntlClientProvider>
     )
@@ -168,7 +169,21 @@ describe("MessageListView: editing a sent message", () => {
 
   it("sends the edited text", async () => {
     await startEditing()
-    expect(onEdit).toHaveBeenCalledWith("u2", "Run the tests again")
+    expect(onEdit).toHaveBeenCalledWith("u2", "Run the tests again", false)
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
+  })
+
+  it("restores the files, too, only when asked to", async () => {
+    const { user } = await openEditor(true)
+    const files = screen.getByRole("checkbox", {
+      name: labels.editMessageRestoreFiles,
+    })
+    expect(files).not.toBeChecked()
+    await user.click(files)
+    await user.click(
+      screen.getByRole("button", { name: labels.editMessageSend })
+    )
+    expect(onEdit).toHaveBeenCalledWith("u2", "Run the tests again", true)
   })
 
   it("can be written but not sent while the link is down", async () => {
@@ -195,6 +210,10 @@ describe("MessageListView: editing a sent message", () => {
 
     await user.keyboard("{Control>}{Enter}{/Control}")
     expect(onEdit).toHaveBeenCalledTimes(1)
-    expect(onEdit).toHaveBeenCalledWith("u2", "Run the tests again\nplease")
+    expect(onEdit).toHaveBeenCalledWith(
+      "u2",
+      "Run the tests again\nplease",
+      false
+    )
   })
 })

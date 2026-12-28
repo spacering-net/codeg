@@ -562,6 +562,8 @@ pub struct SessionState {
     pub fork_supported: bool,
     /// Whether the agent offers `_session/rewind` (`AcpEvent::RewindSupported`).
     pub rewind_supported: bool,
+    /// Whether a rewind can put the files back, too.
+    pub rewind_files: bool,
     /// A rewound session waiting for the edited message that replaces what it
     /// cut (see `crate::acp::rewind::RewindHold`). While it holds, every other
     /// prompt, fork and rewind on this connection is turned away as busy.
@@ -1273,6 +1275,7 @@ impl SessionState {
             prompt_capabilities: None,
             fork_supported: false,
             rewind_supported: false,
+            rewind_files: false,
             rewind_hold: None,
             fork_writes_session: false,
             available_commands: Vec::new(),

@@ -28,6 +28,7 @@ import {
   agentOf,
   applyAgentEvent,
   applyAgentEvents,
+  currentGoalStep,
   hadSeveralAgents,
   lastOutOfReach,
   mergeChanges,
@@ -1471,6 +1472,46 @@ describe("accountLeftWith", () => {
     expect(accountLeftWith(sessionsOf(t), "c4")).toBeNull()
     expect(accountLeftWith(sessionsOf(t), "c5")).toBeNull()
     expect(accountLeftWith(sessionsOf(t), "not loaded")).toBeNull()
+  })
+})
+
+describe("currentGoalStep", () => {
+  const goal = (id: string, name: string, parent: string | null = null) =>
+    ({ ...toolCall(id, parent), name, canonical: "goal" }) as Item
+  const stepOf = (items: Item[], connectionId = "conn-1") =>
+    currentGoalStep({ ...empty(), items }, connectionId)
+
+  it("is the latest of the session the agent is in", () => {
+    const items = [
+      goal("g1", "create_goal"),
+      goal("g2", "update_goal"),
+      goal("asked", "get_goal"),
+      goal("child", "create_goal", "c1"),
+      toolCall("c1"),
+    ]
+    expect(stepOf(items)).toBe("g2")
+    // Another source of the same session: the goal is there still.
+    const taken = move("m1", "resume_in_group", "codex", "codex@work")
+    expect(stepOf([...items, taken])).toBe("g2")
+  })
+
+  it("is none while the transcript shown is another connection's", () => {
+    const items = [goal("g1", "update_goal")]
+    expect(stepOf(items, "conn-2")).toBeNull()
+    // Read from the history.
+    expect(currentGoalStep({ ...empty(null), items }, "conn-1")).toBeNull()
+    expect(currentGoalStep(null, "conn-1")).toBeNull()
+  })
+
+  it("is none that an earlier session left behind", () => {
+    const items = [
+      goal("g1", "update_goal"),
+      move("m1", "fresh_with_handoff", "open_code", "codex"),
+      toolCall("c1"),
+    ]
+    expect(stepOf(items)).toBeNull()
+    expect(stepOf([...items, goal("g2", "create_goal")])).toBe("g2")
+    expect(stepOf([])).toBeNull()
   })
 })
 

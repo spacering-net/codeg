@@ -42,7 +42,6 @@ for more in (suites_switch, suites_delivery, suites_restart, suites_provider):
 CORE = HERE.parents[1] / "src-tauri/crates/codeg-core/src"
 MANIFEST = CORE / "agents/manifest/bundled.json"
 CATALOG = CORE / "agents/catalog/data"
-REGISTRY = CORE / "acp/registry.rs"
 PACKAGE = {
     "claude_code": "@anthropic-ai/claude-code",
     "codex": "@openai/codex",
@@ -64,8 +63,6 @@ def tested(agent):
     """The version Codeg installs."""
     if agent in suites_provider.OWN:
         return json.loads((CATALOG / f"{agent}.json").read_text("utf-8"))["tested_version"]
-    if agent == "open_code":
-        return re.search(re.escape(OPENCODE) + r"/download/v(\d+\.\d+\.\d+)/", REGISTRY.read_text("utf-8")).group(1)
     return json.loads(MANIFEST.read_text("utf-8"))["agents"][agent][0]["tested"]
 
 

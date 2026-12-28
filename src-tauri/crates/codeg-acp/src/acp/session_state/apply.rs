@@ -324,8 +324,9 @@ impl SessionState {
             AcpEvent::ForkSupported { supported } => {
                 self.fork_supported = *supported;
             }
-            AcpEvent::RewindSupported { supported } => {
+            AcpEvent::RewindSupported { supported, files } => {
                 self.rewind_supported = *supported;
+                self.rewind_files = *files;
             }
             // The binding it names is written with it, under the same lock
             // (`connection::spawn_agent_connection`); the snapshot reads the

@@ -3975,15 +3975,18 @@ impl Goals for CodexDriver {
         let inner = &self.inner;
         inner.check(fence)?;
         let thread = inner.root_thread()?;
-        // Goal control stops the turn working on the goal first.
+        if action == GoalAction::Resume {
+            return inner.resume_goal(&thread.id).await;
+        }
+        // The turn working on the goal is stopped first.
         let active = inner.state().turns.active().map(|turn| turn.id.clone());
         if let Some(native) = active {
             let stop = inner.state().stop_turn(thread.id.clone(), native, false);
             inner.interrupt(stop).await;
         }
         match action {
-            GoalAction::Pause => inner.pause_goal(&thread.id).await,
             GoalAction::Clear => inner.clear_goal(&thread.id).await,
+            _ => inner.pause_goal(&thread.id).await,
         }
     }
 }

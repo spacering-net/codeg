@@ -119,6 +119,15 @@ pub async fn run_preflight_with_env(
         )],
     };
 
+    // OpenCode plugins: what its global config declares. OpenCode 2 installs
+    // package plugins itself when a session starts, so there is nothing for
+    // codeg to install or find in a cache — only declarations that cannot work.
+    if agent_type == AgentType::OpenCode {
+        checks.extend(opencode_plugin_checks(
+            crate::acp::opencode_plugins::list_plugins(),
+        ));
+    }
+
     let mut adapter = probe_adapter(&meta).await;
     if agent_type == AgentType::ZCode {
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
@@ -772,15 +781,6 @@ async fn check_binary_environment(
             },
         };
         checks.push(cache_check);
-    }
-
-    // OpenCode plugins: what its global config declares. OpenCode 2 installs
-    // package plugins itself when a session starts, so there is nothing for
-    // codeg to install or find in a cache — only declarations that cannot work.
-    if agent_type == AgentType::OpenCode {
-        checks.extend(opencode_plugin_checks(
-            crate::acp::opencode_plugins::list_plugins(),
-        ));
     }
 
     checks

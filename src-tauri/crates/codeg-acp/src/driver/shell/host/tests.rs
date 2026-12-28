@@ -172,6 +172,7 @@ fn rewind_to(cursor_id: &str) -> (ConnectionCommand, RewindReply) {
     let (reply, rewound) = oneshot::channel();
     let command = ConnectionCommand::Rewind {
         cursor_id: cursor_id.to_string(),
+        restore_files: false,
         reply,
     };
     (command, rewound)
@@ -985,6 +986,38 @@ async fn a_setter_reaches_the_driver_and_its_outcome_comes_back() {
     };
     let (result, ()) = tokio::join!(host, test);
     result.expect("a clean end");
+}
+
+#[tokio::test]
+async fn whoever_controls_a_goal_hears_that_it_failed() {
+    let (h, _wire) = harness(every_capability());
+    let mut told = h.state.read().await.in_process_stream().subscribe();
+    let host = h.shell.host(h.launch());
+    let test = async {
+        let driver = h.factory.driver(0).await;
+        opened(&h.shell).await;
+        let refusal = Failure::new(FailureClass::Request, "No paused goal to resume.");
+        driver.fail_next(FakeCall::Goal, DriverError::failed(refusal));
+        let (reply, landed) = oneshot::channel();
+        h.tx.send(ConnectionCommand::GoalControl {
+            action: GoalControlAction::Resume,
+            reply: Some(reply),
+        })
+        .await
+        .unwrap();
+        assert!(!landed.await.unwrap());
+        h.tx.send(ConnectionCommand::Disconnect).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(host, test);
+    result.expect("a clean end");
+    let mut errors = Vec::new();
+    while let Ok(envelope) = told.try_recv() {
+        if let AcpEvent::Error { message, code, .. } = &envelope.payload {
+            errors.push((message.clone(), code.clone()));
+        }
+    }
+    let why = "Failed to control goal: No paused goal to resume.".to_string();
+    assert_eq!(errors, [(why, Some(GOAL_CONTROL_FAILED_ERROR_CODE.to_string()))]);
 }
 
 // ── Generations (module docs, 3) ────────────────────────────────────────

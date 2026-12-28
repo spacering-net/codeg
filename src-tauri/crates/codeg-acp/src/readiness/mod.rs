@@ -7,8 +7,8 @@
 //!   (the agent list's `ensure_defaults` set: the built-ins, then the custom
 //!   agents). And the added sources that aren't deleted; one still being
 //!   signed in to is checked when asked for, and in no list.
-//! - **What is looked at.** For Claude Code, Codex and Pi, B6's runtime
-//!   store and detection; for every other agent, the existing ACP status,
+//! - **What is looked at.** For Claude Code, Codex, OpenCode and Pi, B6's
+//!   runtime store and detection; for every other agent, the existing ACP status,
 //!   preflight and install pipeline. The floor and tested versions come from
 //!   the catalog and the compatibility manifest.
 //! - **Launch state, in order:** disabled (only what is installed, or not

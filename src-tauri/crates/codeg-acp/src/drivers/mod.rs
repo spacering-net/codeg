@@ -1,7 +1,7 @@
-//! Native drivers for Claude, Codex and Pi (milestones M4–M6), and what the
-//! app wires around them at startup:
+//! Native drivers for Claude, Codex, Pi and OpenCode, and what the app wires
+//! around them at startup:
 //!
-//! - [`register_builtin`]: the three driver factories.
+//! - [`register_builtin`]: the driver factories.
 //! - [`runtime`]: which copy of each CLI a launch runs.
 //! - [`startup`]: everything both entry points install, in one order.
 //! - [`error_output`]: what each connection's CLI writes to stderr.
@@ -15,9 +15,6 @@ use crate::models::agent::AgentType;
 pub mod claude;
 pub mod codex;
 pub(crate) mod error_output;
-// Nothing makes this driver until it is registered below, and parts of it wait
-// for that.
-#[allow(dead_code)]
 pub mod opencode;
 pub mod pi;
 pub mod runtime;
@@ -69,8 +66,8 @@ pub(crate) fn refuses_history(text: &str) -> bool {
         || (has("signature") && (has("thinking") || has("reasoning")))
 }
 
-/// Register the three native drivers: from here on ConnectionShell hosts
-/// their kinds. Answers the pool the Codex driver takes its app-servers from,
+/// Register the native drivers: from here on ConnectionShell hosts their
+/// kinds. Answers the pool the Codex driver takes its app-servers from,
 /// for the trust store, the sign-in and the sign-in probe to share.
 pub fn register_builtin() -> CodexPool {
     let pool = CodexPool::new(PoolConfig::default());
@@ -80,5 +77,6 @@ pub fn register_builtin() -> CodexPool {
         Arc::new(codex::CodexFactory::new(pool.clone())),
     );
     register(AgentType::Pi, pi::factory());
+    register(AgentType::OpenCode, opencode::factory());
     pool
 }

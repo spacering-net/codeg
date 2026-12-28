@@ -73,6 +73,8 @@ export interface UseConnectionReturn {
   supportsFork: boolean
   /** See `ConnectionState.supportsRewind`. */
   supportsRewind: boolean
+  /** See `ConnectionState.rewindsFiles`. */
+  rewindsFiles: boolean
   selectorsReady: boolean
   /** The composer's pending mode pick recorded on this connection (see
    *  `ConnectionState.composerModeId`), or `null`. */
@@ -325,6 +327,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
     connection?.promptCapabilities ?? DEFAULT_PROMPT_CAPABILITIES
   const supportsFork = connection?.supportsFork ?? false
   const supportsRewind = connection?.supportsRewind ?? false
+  const rewindsFiles = connection?.rewindsFiles ?? false
   const selectorsReady = connection?.selectorsReady ?? false
   const composerModeId = connection?.composerModeId ?? null
   const selectorsLocked = connection?.selectorsLocked ?? false
@@ -461,6 +464,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       promptCapabilities,
       supportsFork,
       supportsRewind,
+      rewindsFiles,
       selectorsReady,
       composerModeId,
       selectorsLocked,
@@ -511,6 +515,7 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       promptCapabilities,
       supportsFork,
       supportsRewind,
+      rewindsFiles,
       selectorsReady,
       composerModeId,
       selectorsLocked,

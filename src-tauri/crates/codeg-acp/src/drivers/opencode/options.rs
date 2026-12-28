@@ -12,6 +12,8 @@
 //! - A launch for one source runs on that source's provider alone
 //!   (`acp::opencode_source`): a session that opens on another model gets one of
 //!   its own set, and is refused when there is none.
+//! - A session whose model the folder doesn't offer, such as one that ran on a
+//!   source's provider before, opens on what a new session would.
 //! - A session is always given the model and the mode it opens on, defaults too:
 //!   without them it would run on whatever is the folder's default when a turn
 //!   starts, which may no longer be what the options show.
@@ -26,10 +28,6 @@ use codeg_protocol::agent::{
 use super::client::{ApiResult, OpenCodeApi};
 use super::types::{AgentInfo, AgentMode, LocationRef, ModelInfo, ModelRef, ProviderInfo};
 use crate::acp::opencode_source::{Limit, NO_MODELS};
-use crate::acp::types::{
-    SessionConfigKindInfo, SessionConfigOptionInfo, SessionConfigSelectInfo,
-    SessionConfigSelectOptionInfo,
-};
 
 /// The model option's id.
 pub const MODEL_OPTION: &str = "model";
@@ -103,6 +101,11 @@ impl Catalog {
         })
     }
 
+    /// The models offered, as the option names them.
+    fn values(&self) -> Vec<String> {
+        self.models.iter().map(|model| model.reference().value()).collect()
+    }
+
     fn has_effort(&self, model: &ModelRef, effort: &str) -> bool {
         self.model(model)
             .is_some_and(|model| model.variants.iter().any(|variant| variant.id == effort))
@@ -113,7 +116,8 @@ impl Catalog {
     }
 }
 
-/// What a session runs on: `None` is the folder's default.
+/// What a session runs on: `None` is the folder's default. One that is open has
+/// no model only where the folder offered none.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
     /// The variant is the effort.
@@ -170,7 +174,11 @@ pub fn change(
         _ => return None,
     };
     let refusal = |change: &Change| match (limit, change) {
-        (Some(limit), Change::Model(model)) => limit.refusal(Ok(&selector(catalog, Some(model)))),
+        (Some(limit), Change::Model(model)) => {
+            let offered = catalog.values();
+            let offered: Vec<&str> = offered.iter().map(String::as_str).collect();
+            (!limit.allows(&model.value(), &offered)).then(|| limit.no_model())
+        }
         _ => None,
     };
     Some(change.and_then(|change| match refusal(&change) {
@@ -179,10 +187,10 @@ pub fn change(
     }))
 }
 
-/// What a session opens on: what the user chose (`initial`), as far as the
-/// folder has it, else what the session `has`, else the folder's defaults. A
-/// launch limited to one provider runs on that one's models only. An error says
-/// why there is no model to run on.
+/// What a session opens on: what the user chose (`initial`), else what the
+/// session `has`, either as far as the folder has it, else the folder's
+/// defaults. A launch limited to one provider runs on that one's models only. An
+/// error says why there is no model to run on.
 pub fn opens_on(
     catalog: &Catalog,
     has: &Selection,
@@ -197,17 +205,22 @@ pub fn opens_on(
         .or_else(|| catalog.modes.first().map(|mode| mode.id.clone()));
     // A mode may have a model of its own, for a session that has none.
     let modes_own = || catalog.mode(agent.as_deref()?)?.model.clone();
+    let is_offered = |model: &ModelRef| catalog.model(model).is_some();
     let own = has
         .model
         .clone()
-        .or_else(|| modes_own().filter(|model| catalog.model(model).is_some()))
+        .filter(is_offered)
+        .or_else(|| modes_own().filter(is_offered))
         .or_else(|| catalog.default_model.clone());
     let saved = chosen(initial, MODEL_OPTION);
     let wanted = match limit {
         Some(limit) => {
-            let offered = selector(catalog, own.as_ref());
-            let refused = || limit.refusal(Ok(&offered)).unwrap_or_else(|| NO_MODELS.to_owned());
-            let model = limit.opens_on(saved, &offered).ok_or_else(refused)?;
+            let reported = has.model.as_ref().or(own.as_ref()).map(ModelRef::value);
+            let offered = catalog.values();
+            let offered: Vec<&str> = offered.iter().map(String::as_str).collect();
+            let model = limit
+                .model_of(saved, reported.as_deref(), &offered)
+                .ok_or_else(|| limit.no_model())?;
             catalog.named(&model)
         }
         None => saved.and_then(|model| catalog.named(model)),
@@ -230,6 +243,14 @@ pub fn opens_on(
         model: Some(model),
         agent,
     })
+}
+
+/// Whether the folder doesn't offer the model the session `has`, and nobody
+/// chose one it does.
+pub fn lacks_its_model(catalog: &Catalog, has: &Selection, initial: &[InitialOption]) -> bool {
+    let picked = chosen(initial, MODEL_OPTION).and_then(|model| catalog.named(model));
+    let own = has.model.as_ref().filter(|_| picked.is_none());
+    own.is_some_and(|model| catalog.model(model).is_none())
 }
 
 /// What became of the options a session opened with, given what it runs on.
@@ -418,28 +439,6 @@ fn select(
     }
 }
 
-/// The models offered in the shape [`Limit`] reads: as ACP's option lists them.
-fn selector(catalog: &Catalog, current: Option<&ModelRef>) -> Vec<SessionConfigOptionInfo> {
-    let offered = catalog.models.iter().map(|model| SessionConfigSelectOptionInfo {
-        value: model.reference().value(),
-        name: model.name.clone(),
-        description: None,
-        reasoning_efforts: None,
-    });
-    vec![SessionConfigOptionInfo {
-        id: MODEL_OPTION.to_owned(),
-        name: "Model".to_owned(),
-        description: None,
-        category: None,
-        kind: SessionConfigKindInfo::Select(SessionConfigSelectInfo {
-            current_value: current.map(ModelRef::value).unwrap_or_default(),
-            options: offered.collect(),
-            groups: Vec::new(),
-        }),
-        recommended_value: None,
-    }]
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{json, Value};
@@ -622,6 +621,40 @@ mod tests {
         assert!(results.iter().all(|r| r.outcome == InitialOptionOutcome::NotExecuted));
     }
 
+    #[test]
+    fn a_session_whose_model_isnt_offered_opens_on_what_a_new_one_would() {
+        let catalog = catalog();
+        let saved = [("model", "codeg-1/org/m1")];
+        for (has, new) in [
+            (on("codeg-1/org/m1", Some("low"), "build"), on("openai/gpt", None, "build")),
+            // The mode has a model of its own.
+            (on("codeg-1/org/m1", None, "plan"), on("gw/org/m1", None, "plan")),
+        ] {
+            assert!(lacks_its_model(&catalog, &has, &[]));
+            for saved in [&[][..], &saved[..]] {
+                let saved = initial(saved);
+                let opened = opens_on(&catalog, &has, &saved, None).unwrap();
+                assert_eq!(opened, new);
+                for result in outcomes(&saved, &opened, false) {
+                    assert_eq!(result.outcome, InitialOptionOutcome::NotExecuted);
+                }
+            }
+        }
+
+        // The user chose another, or it is there.
+        let has = on("codeg-1/org/m1", None, "build");
+        let chosen = initial(&[("model", "gw/org/m1")]);
+        assert!(!lacks_its_model(&catalog, &has, &chosen));
+        let opened = opens_on(&catalog, &has, &chosen, None).unwrap();
+        assert_eq!(opened, on("gw/org/m1", None, "build"));
+        assert!(!lacks_its_model(&catalog, &on("gw/org/m1", None, "build"), &[]));
+        assert!(!lacks_its_model(&catalog, &Selection::default(), &[]));
+
+        // Nothing is offered: the one it had is none to run on either.
+        let refused = opens_on(&Catalog::default(), &has, &[], None);
+        assert_eq!(refused, Err(NO_MODELS.to_owned()));
+    }
+
     /// A launch that runs on `provider` alone.
     fn limit(provider: &str) -> Limit {
         let limit = json!({
@@ -653,6 +686,18 @@ mod tests {
             InitialOptionOutcome::Confirmed,
             "the same model, at this provider"
         );
+
+        // The model it was on, though the other provider isn't there.
+        let mut offered = catalog();
+        let mini = ModelInfo {
+            id: "mini".to_owned(),
+            ..offered.models[1].clone()
+        };
+        offered.models.insert(0, mini);
+        offered.default_model = None;
+        let has = on("codeg-1/gpt", None, "build");
+        let opened = opens_on(&offered, &has, &[], Some(&limit("openai"))).unwrap();
+        assert_eq!(opened, on("openai/gpt", None, "build"));
 
         let refused = opens_on(&catalog(), &has, &saved, Some(&limit("codeg-1"))).unwrap_err();
         assert!(refused.contains("My gateway"), "{refused}");

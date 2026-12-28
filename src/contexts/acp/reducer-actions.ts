@@ -159,6 +159,7 @@ export type Action =
       type: "REWIND_SUPPORTED"
       contextKey: string
       supported: boolean
+      files: boolean
     }
   | { type: "MODE_CHANGED"; contextKey: string; modeId: string }
   | {

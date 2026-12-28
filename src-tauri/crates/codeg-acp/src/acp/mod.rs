@@ -65,7 +65,6 @@ pub mod one_shot;
 pub mod opencode_catalog;
 pub mod opencode_config;
 pub mod opencode_credentials;
-pub mod opencode_launch;
 pub mod opencode_plugins;
 pub mod opencode_skills;
 pub mod opencode_source;

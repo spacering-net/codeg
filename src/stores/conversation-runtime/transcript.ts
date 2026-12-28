@@ -1212,6 +1212,25 @@ export function agentOf(
   return source ? kindOf(source) : null
 }
 
+/** The latest step of a goal in the session the agent on `connectionId` is in
+ *  now: the one whose card controls it. The goals of earlier sessions are none
+ *  it knows, nor are those of a transcript kept from another connection. */
+export function currentGoalStep(
+  transcript: ClientTranscript | null | undefined,
+  connectionId: string
+): ItemId | null {
+  if (!transcript || transcript.connectionId !== connectionId) return null
+  const { items } = transcript
+  const start = sessionStartsOf(items).slice(-1)[0]?.at ?? -1
+  for (let at = items.length - 1; at > start; at--) {
+    const item = items[at]
+    if (item.type !== "tool_call" || item.canonical !== "goal") continue
+    // The agent only looking at its goal is no step of it.
+    if (!item.parent_id && !item.name.endsWith("get_goal")) return item.id
+  }
+  return null
+}
+
 /** Whether one agent took over from another at a place that is loaded. */
 export function hadSeveralAgents(items: readonly Item[]): boolean {
   return sessionStartsOf(items).some(

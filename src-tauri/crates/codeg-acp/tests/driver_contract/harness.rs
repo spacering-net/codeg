@@ -392,6 +392,7 @@ async fn destroy(dut: &dyn DriverUnderTest, mode: ProcessMode) -> Vec<String> {
     let turn = turn_ref("t1", 1);
     deliver(&host, session, &dispatch("op-1", &turn), &mut found).await;
     session.beat(Beat::Work(turn)).await;
+    host.until(|log| checks::open_requests(log).len() >= 2).await;
     let pending = checks::open_requests(&host.log());
     if pending.len() < 2 {
         found.push(format!(

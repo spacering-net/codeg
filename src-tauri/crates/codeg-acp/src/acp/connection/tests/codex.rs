@@ -78,22 +78,15 @@ fn goal_control_action_roundtrips_codex_wire_values() {
     // codex-acp #293: `_codex/session/goal_control` expects lowercase
     // "pause" / "clear" on the wire, and the same strings arrive from the
     // tauri command / HTTP endpoint — both directions must match exactly.
-    assert_eq!(
-        serde_json::to_value(GoalControlAction::Pause).unwrap(),
-        serde_json::json!("pause")
-    );
-    assert_eq!(
-        serde_json::to_value(GoalControlAction::Clear).unwrap(),
-        serde_json::json!("clear")
-    );
-    assert_eq!(
-        serde_json::from_value::<GoalControlAction>(serde_json::json!("pause")).unwrap(),
-        GoalControlAction::Pause
-    );
-    assert_eq!(
-        serde_json::from_value::<GoalControlAction>(serde_json::json!("clear")).unwrap(),
-        GoalControlAction::Clear
-    );
+    for (action, wire) in [
+        (GoalControlAction::Pause, "pause"),
+        (GoalControlAction::Resume, "resume"),
+        (GoalControlAction::Clear, "clear"),
+    ] {
+        let wire = serde_json::json!(wire);
+        assert_eq!(serde_json::to_value(action).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<GoalControlAction>(wire).unwrap(), action);
+    }
 }
 
 /// codex-acp 2.3.0's `initialize` answer to codeg's exact

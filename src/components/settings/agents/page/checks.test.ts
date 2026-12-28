@@ -17,7 +17,6 @@ import { agentInfo } from "./test-fixtures"
 import {
   canCheckLatestRelease,
   compareReleaseVersion,
-  isOpenCodeV1Release,
   latestReleaseOffer,
 } from "./versions"
 
@@ -284,11 +283,11 @@ describe("buildVersionCheck", () => {
   })
 
   // Antigravity's CLI ships as one self-contained executable per release
-  // target, so codeg installs it the way it installs OpenCode: the same
-  // version check, with Install / Upgrade / Uninstall, Custom install and
-  // the unreviewed-latest offer. No Antigravity-specific copy is involved, and
-  // none should become necessary — this test is the guard that the managed
-  // install reaches the settings page at all.
+  // target, which codeg downloads: the usual version check, with Install /
+  // Upgrade / Uninstall, Custom install and the unreviewed-latest offer. No
+  // Antigravity-specific copy is involved, and none should become necessary —
+  // this test is the guard that the managed install reaches the settings page
+  // at all.
   const antigravity = (installed: string | null) =>
     makeAgent({
       agent_type: "antigravity" as AgentType,
@@ -321,64 +320,6 @@ describe("buildVersionCheck", () => {
     expect(behind?.fixes.some((fix) => fix.kind === "upgrade_binary")).toBe(
       true
     )
-  })
-
-  // codeg refuses OpenCode 1.x at launch, so an installed 1.x is a failure
-  // that names the upgrade, not an optional "upgrade available".
-  it("fails an installed OpenCode 1.x and offers the upgrade", () => {
-    const check = buildVersionCheck(
-      makeAgent({
-        agent_type: "open_code" as AgentType,
-        registry_id: "opencode",
-        distribution_type: "binary",
-        registry_version: "2.2.0",
-        installed_version: "1.19.3",
-      })
-    )
-    expect(check?.status).toBe("fail")
-    expect(check?.message).toContain("OpenCode 1.x is unsupported")
-    expect(check?.fixes.map((fix) => fix.kind)).toEqual([
-      "upgrade_binary",
-      "uninstall_binary",
-    ])
-  })
-
-  it("keeps the usual comparison for OpenCode 2 and preview builds", () => {
-    const behind = buildVersionCheck(
-      makeAgent({
-        agent_type: "open_code" as AgentType,
-        registry_id: "opencode",
-        distribution_type: "binary",
-        registry_version: "2.2.0",
-        installed_version: "2.1.4",
-      })
-    )
-    expect(behind?.status).toBe("warn")
-    expect(behind?.message).toContain("Upgrade available")
-
-    const current = buildVersionCheck(
-      makeAgent({
-        agent_type: "open_code" as AgentType,
-        registry_id: "opencode",
-        distribution_type: "binary",
-        registry_version: "2.2.0",
-        installed_version: "2.2.0",
-      })
-    )
-    expect(current?.status).toBe("pass")
-  })
-
-  it("judges only OpenCode releases as 1.x", () => {
-    expect(isOpenCodeV1Release("1.19.3")).toBe(true)
-    expect(isOpenCodeV1Release(" 1.18.33 ")).toBe(true)
-    expect(isOpenCodeV1Release("0.15.31")).toBe(true)
-    expect(isOpenCodeV1Release("1.19.5-beta.1")).toBe(true)
-    expect(isOpenCodeV1Release("2.0.0")).toBe(false)
-    expect(isOpenCodeV1Release("2.2.0")).toBe(false)
-    // Preview channels publish as 0.0.0-<tag> whatever the build's age.
-    expect(isOpenCodeV1Release("0.0.0-dev-202609282300")).toBe(false)
-    expect(isOpenCodeV1Release("1.19")).toBe(false)
-    expect(isOpenCodeV1Release("local")).toBe(false)
   })
 
   // uv runtime not ready: a uvx agent (Hermes) must surface a blocked
@@ -599,7 +540,7 @@ describe("the unreviewed latest release", () => {
     expect(
       canCheckLatestRelease(
         gemini({
-          agent_type: "open_code" as AgentType,
+          agent_type: "antigravity" as AgentType,
           distribution_type: "binary",
         })
       )
@@ -765,7 +706,7 @@ describe("the unreviewed latest release", () => {
     // Platform unsupported keeps its action-free dead end.
     const unsupported = buildVersionCheck(
       gemini({
-        agent_type: "open_code" as AgentType,
+        agent_type: "antigravity" as AgentType,
         distribution_type: "binary",
         available: false,
       }),

@@ -14,7 +14,6 @@ import { acpText } from "./common"
 import {
   isBehindRecommended,
   hasComparableVersion,
-  isOpenCodeV1Release,
   latestReleaseOffer,
 } from "./versions"
 
@@ -373,36 +372,6 @@ export function buildVersionCheck(
       message: acpText(
         "version.localUnrecognized",
         "Local version not comparable; upgrade to reinstall."
-      ),
-      fixes: [
-        {
-          label: acpText("actions.upgrade", "Upgrade"),
-          kind: upgradeAction,
-          payload: agent.agent_type,
-        },
-        {
-          label: acpText("actions.uninstall", "Uninstall"),
-          kind: uninstallAction,
-          payload: agent.agent_type,
-        },
-      ],
-      footerFixes,
-    }
-  }
-
-  // codeg runs OpenCode 2 and refuses a 1.x build at launch (the backend's
-  // `opencode_launch`), so a 1.x install is not merely behind: no session opens
-  // until it is upgraded. Say so instead of offering the upgrade as optional.
-  if (
-    agent.agent_type === "open_code" &&
-    hasComparableVersion(agent.installed_version) &&
-    isOpenCodeV1Release(agent.installed_version)
-  ) {
-    return {
-      status: "fail",
-      message: acpText(
-        "version.openCodeV1Unsupported",
-        "OpenCode 1.x is unsupported; upgrade to OpenCode 2 to open sessions."
       ),
       fixes: [
         {

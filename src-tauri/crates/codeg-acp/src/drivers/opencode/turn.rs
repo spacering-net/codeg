@@ -4,13 +4,18 @@
 //!   a lost answer is safe, and what became of it is always known. OpenCode's
 //!   answer means it is in the session's inbox (`Admitted`); the event
 //!   `session.inbox.delivered` means the agent has it (`Accepted`); a refusal
-//!   means it never will (`Rejected`). A compaction is asked for once: it may
+//!   means it never will (`Rejected`). The event may come before the call that
+//!   sent the message returns, and is what that answers then; only one that
+//!   answered `Admitted` is told later. A compaction is asked for once: it may
 //!   join one that waits, whose id it goes by then ([`compact`]).
 //! - **Turns.** One execution is one turn, from `session.execution.started` to
 //!   its end. A steer joins the one that runs. An execution none of Codeg's
 //!   prompts started (a background job's end, another client) is a turn the
 //!   agent started ([`Turns::needs_turn`]). One that takes up several prompts is
 //!   the turn of each, and ends them all.
+//! - **A goal that is resumed** goes on with a message OpenCode sends itself.
+//!   That has an op like any other ([`OpKind::Resume`]), so that a stop takes it
+//!   back; the execution it starts is a turn the agent started.
 //! - **A steer that comes too late** starts an execution of its own: nothing is
 //!   lost, and that execution is a turn the agent started. The turn the steer
 //!   was meant for is over, and isn't told to end again.
@@ -33,6 +38,8 @@
 //!
 //! [`compact`]: super::client::OpenCodeApi::compact
 
+use std::collections::HashSet;
+
 use codeg_protocol::agent::{DispatchOutcome, Failure, StopReason};
 
 use crate::driver::{DispatchUpdate, TurnEnd, TurnRef};
@@ -44,6 +51,8 @@ pub enum OpKind {
     Prompt,
     /// It joins the turn that runs.
     Steer,
+    /// The user has the goal go on.
+    Resume,
 }
 
 /// How far a dispatch has come.
@@ -67,7 +76,8 @@ pub enum Stage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Op {
     pub op_id: String,
-    pub turn: TurnRef,
+    /// A prompt's own turn, which ends with it. The others have none.
+    pub turn: Option<TurnRef>,
     pub kind: OpKind,
     /// Its message: Codeg's id, or for a command what OpenCode called the one
     /// it sent, once that is known. Two compactions may share one, and are
@@ -79,19 +89,35 @@ pub struct Op {
     /// The call that sends it has returned: nobody asks for it any more once it
     /// is settled.
     returned: bool,
+    /// It returned `Admitted`: the delivery goes as `dispatch_update`.
+    admitted: bool,
 }
 
 impl Op {
-    /// One that is about to be sent.
+    /// One that is about to be sent: a prompt as `turn`, a steer into it.
     pub fn new(op_id: &str, turn: &TurnRef, kind: OpKind, message_id: Option<String>) -> Self {
         Self {
-            op_id: op_id.to_owned(),
-            turn: turn.clone(),
-            kind,
+            turn: (kind == OpKind::Prompt).then(|| turn.clone()),
             message_id,
+            ..Self::of(op_id, kind)
+        }
+    }
+
+    /// The goal is about to be resumed. Its message is OpenCode's to name.
+    pub fn resume(op_id: &str) -> Self {
+        Self::of(op_id, OpKind::Resume)
+    }
+
+    fn of(op_id: &str, kind: OpKind) -> Self {
+        Self {
+            op_id: op_id.to_owned(),
+            turn: None,
+            kind,
+            message_id: None,
             stage: Stage::Preparing,
             stopped: false,
             returned: false,
+            admitted: false,
         }
     }
 
@@ -136,6 +162,8 @@ struct Execution {
 pub struct Turns {
     ops: Vec<Op>,
     execution: Option<Execution>,
+    /// The messages that an execution took up after others.
+    joined: HashSet<String>,
 }
 
 impl Turns {
@@ -175,6 +203,11 @@ impl Turns {
     pub fn began_stopped(&self, message_id: &str) -> bool {
         let first = self.execution.as_ref().and_then(|execution| execution.taken.first());
         self.is_stopped() && first.is_some_and(|id| id == message_id)
+    }
+
+    /// Whether an execution that was at work took up the message `message_id`.
+    pub fn has_joined(&self, message_id: &str) -> bool {
+        self.joined.contains(message_id)
     }
 
     /// Whether the execution that runs has taken up the message `message_id`.
@@ -263,15 +296,16 @@ impl Turns {
     /// The call that sent `op_id` returns: what it answers. An op that is still
     /// open is kept, for its delivery and its turn's end.
     pub fn returned(&mut self, op_id: &str) -> DispatchOutcome {
-        let Some(at) = self.ops.iter().position(|op| op.op_id == op_id) else {
+        let Some(op) = self.op_mut(op_id) else {
             return DispatchOutcome::Unknown;
         };
-        self.ops[at].returned = true;
-        let outcome = match self.ops[at].stage {
+        let outcome = match op.stage {
             Stage::Delivered | Stage::Over => DispatchOutcome::Accepted,
             Stage::Waiting | Stage::Withdrawn => DispatchOutcome::Admitted,
             Stage::Preparing | Stage::Sent => DispatchOutcome::Unknown,
         };
+        op.returned = true;
+        op.admitted = outcome == DispatchOutcome::Admitted;
         self.sweep();
         outcome
     }
@@ -312,6 +346,9 @@ impl Turns {
     pub fn delivered(&mut self, message_id: &str) -> Vec<Effect> {
         let execution = self.execution.get_or_insert_default();
         if !execution.taken.iter().any(|id| id == message_id) {
+            if !execution.taken.is_empty() {
+                self.joined.insert(message_id.to_owned());
+            }
             execution.taken.push(message_id.to_owned());
         }
         // One the agent started has its turn by now.
@@ -329,16 +366,20 @@ impl Turns {
             op.stage = Stage::Delivered;
             if op.kind == OpKind::Steer {
                 effects.push(Effect::SteerConsumed(op.op_id.clone()));
+            }
+            let Some(turn) = &op.turn else {
                 continue;
+            };
+            if !execution.turns.contains(turn) {
+                execution.turns.push(turn.clone());
             }
-            if !execution.turns.contains(&op.turn) {
-                execution.turns.push(op.turn.clone());
+            if op.admitted {
+                effects.push(Effect::DispatchUpdate(DispatchUpdate {
+                    op_id: op.op_id.clone(),
+                    turn: turn.clone(),
+                    outcome: DispatchOutcome::Accepted,
+                }));
             }
-            effects.push(Effect::DispatchUpdate(DispatchUpdate {
-                op_id: op.op_id.clone(),
-                turn: op.turn.clone(),
-                outcome: DispatchOutcome::Accepted,
-            }));
         }
         effects
     }
@@ -374,8 +415,8 @@ impl Turns {
             op.stopped = true;
             if op.stage == Stage::Preparing {
                 op.stage = Stage::Withdrawn;
-                if op.kind == OpKind::Prompt {
-                    effects.push(end(op.turn.clone(), StopReason::Cancelled, None));
+                if let Some(turn) = &op.turn {
+                    effects.push(end(turn.clone(), StopReason::Cancelled, None));
                 }
             }
         }
@@ -443,14 +484,14 @@ impl Turns {
         let mut effects = Vec::new();
         for op in self.ops.iter_mut().filter(|op| op.is_open() && which(op)) {
             op.stage = Stage::Withdrawn;
-            if op.kind == OpKind::Steer {
+            let Some(turn) = &op.turn else {
                 continue;
-            }
+            };
             let (stop_reason, failure) = match op.stopped {
                 true => (StopReason::Cancelled, None),
                 false => (stop_reason, failure.clone()),
             };
-            effects.push(end(op.turn.clone(), stop_reason, failure));
+            effects.push(end(turn.clone(), stop_reason, failure));
         }
         self.sweep();
         effects
@@ -584,7 +625,7 @@ mod tests {
         assert!(turns.send("b"));
         assert!(turns.waits("b", "msg_a").is_empty());
         turns.started();
-        assert_eq!(turns.delivered("msg_a"), [accepted("a", "t1"), accepted("b", "t2")]);
+        assert_eq!(turns.delivered("msg_a"), [accepted("a", "t1")]);
         assert_eq!(turns.returned("b"), DispatchOutcome::Accepted);
         assert_eq!(
             done(&mut turns),
@@ -602,7 +643,7 @@ mod tests {
         turns.started();
         turns.delivered("msg_a");
         // The answer comes after the event.
-        assert_eq!(turns.waits("b", "msg_a"), [accepted("b", "t2")]);
+        assert!(turns.waits("b", "msg_a").is_empty());
         assert_eq!(done(&mut turns).len(), 2);
         assert_eq!(turns.returned("b"), DispatchOutcome::Accepted);
         assert!(turns.op("b").is_none());
@@ -753,7 +794,59 @@ mod tests {
         assert_eq!(turns.enqueued("msg_1", true).unwrap().op_id, "c");
         assert_eq!(turns.enqueued("msg_2", true), None, "it sent one");
         turns.started();
-        assert_eq!(turns.delivered("msg_1"), [accepted("c", "t1")]);
+        assert!(turns.delivered("msg_1").is_empty());
+        assert_eq!(turns.current(), Some(&turn("t1")));
+        assert_eq!(turns.returned("c"), DispatchOutcome::Accepted);
+    }
+
+    #[test]
+    fn a_delivery_is_told_once_by_the_call_or_after_it() {
+        let send = |turns: &mut Turns| {
+            turns.add(Op::new("a", &turn("t1"), OpKind::Prompt, Some("msg_a".to_owned())));
+            assert!(turns.send("a"));
+        };
+        let mut before = Turns::default();
+        send(&mut before);
+        assert!(before.waits("a", "msg_a").is_empty());
+        assert!(before.delivered("msg_a").is_empty(), "the call answers it");
+        assert_eq!(before.returned("a"), DispatchOutcome::Accepted);
+
+        let mut after = Turns::default();
+        waiting(&mut after, "a", "t1", OpKind::Prompt);
+        assert_eq!(after.delivered("msg_a"), [accepted("a", "t1")]);
+
+        // Nobody knew whether OpenCode had this one.
+        let mut lost = Turns::default();
+        send(&mut lost);
+        assert_eq!(lost.returned("a"), DispatchOutcome::Unknown);
+        assert!(lost.delivered("msg_a").is_empty());
+        assert_eq!(done(&mut lost), [over("t1", StopReason::EndTurn)]);
+    }
+
+    #[test]
+    fn a_resumed_goal_is_the_agents_turn_and_is_taken_back_by_a_stop() {
+        let mut turns = Turns::default();
+        turns.add(Op::resume("r"));
+        assert!(!turns.is_busy(), "it holds no prompt up");
+        assert!(turns.send("r"));
+        assert_eq!(turns.enqueued("msg_round", true).unwrap().op_id, "r");
+        assert_eq!(turns.returned("r"), DispatchOutcome::Admitted);
+        turns.started();
+        assert!(turns.needs_turn());
+        turns.adopt(turn("agent"));
+        assert!(turns.delivered("msg_round").is_empty(), "nobody dispatched it");
+        assert_eq!(done(&mut turns), [over("agent", StopReason::EndTurn)]);
+        assert!(turns.op("r").is_none());
+
+        // One the agent hasn't got when the user stops.
+        turns.add(Op::resume("s"));
+        assert!(turns.send("s"));
+        turns.enqueued("msg_next", true);
+        turns.returned("s");
+        assert!(turns.stop().is_empty());
+        assert_eq!(turns.stopped(), ["msg_next"]);
+        assert!(turns.withdrawn("msg_next", StopReason::Cancelled, None).is_empty());
+        assert!(!turns.is_stopping());
     }
 
     #[test]

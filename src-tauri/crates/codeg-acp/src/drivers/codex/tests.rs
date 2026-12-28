@@ -2663,6 +2663,58 @@ async fn goal_control_ends_the_command_of_the_turn_it_stops() {
     assert!(index_of(&rig.fake, "turn/interrupt") < index_of(&rig.fake, "thread/goal/clear"));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_goal_is_resumed_beside_the_turn_that_runs() {
+    let rig = session(|fake: &FakeCodex, frame: &Value| {
+        let status = match frame["method"].as_str() {
+            Some("thread/goal/get") => "paused",
+            Some("thread/goal/set") => "active",
+            _ => return false,
+        };
+        let goal = json!({ "threadId": THREAD, "objective": "Ship it", "status": status });
+        fake.respond(frame, json!({ "goal": goal }));
+        true
+    })
+    .await;
+    running(&rig).await;
+    rig.driver
+        .goals()
+        .expect("goals")
+        .goal(FENCE, GoalAction::Resume)
+        .await
+        .expect("the goal goes on");
+    let goal = params_of(&rig.fake, "thread/goal/set").await;
+    assert_eq!(goal["status"], "active");
+    assert_eq!(goal["objective"], Value::Null, "it keeps its own");
+    let settings = index_of(&rig.fake, "thread/settings/update");
+    assert!(settings < index_of(&rig.fake, "thread/goal/set"));
+    assert!(rig.fake.requests("turn/interrupt").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_paused_goal_is_resumed() {
+    let has: Arc<Mutex<Value>> = Arc::default();
+    let answered = Arc::clone(&has);
+    let rig = session(move |fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "thread/goal/get" {
+            return false;
+        }
+        fake.respond(frame, json!({ "goal": answered.lock().unwrap().clone() }));
+        true
+    })
+    .await;
+    let goal = |status: &str| {
+        json!({ "threadId": THREAD, "objective": "Ship it", "status": status })
+    };
+    for goal in [Value::Null, goal("active"), goal("complete")] {
+        *has.lock().unwrap() = goal;
+        let resumed = rig.driver.goals().expect("goals").goal(FENCE, GoalAction::Resume);
+        let error = resumed.await.expect_err("there is none to go on with");
+        assert!(error.to_string().contains("no paused goal"), "{error}");
+    }
+    assert!(rig.fake.requests("thread/goal/set").is_empty());
+}
+
 /// The goal's cards, in order: the tool name and the turn of each.
 fn goal_cards(log: &FakeHostLog) -> Vec<(ItemId, String, Option<TurnId>)> {
     let mut cards: Vec<(ItemId, String, Option<TurnId>)> = Vec::new();

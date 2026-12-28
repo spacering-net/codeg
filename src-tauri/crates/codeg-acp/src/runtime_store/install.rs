@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::cli::{is_prerelease, Cli, CompatPolicy, ReleaseSources};
-use super::detect::{detect, CliOrigin, DetectRequest, Detection};
+use super::detect::{detect, rejection, CliCandidate, CliOrigin, DetectRequest, Detection};
 use super::error::{io, StoreError};
 use super::fetch::{Fetch, FetchError, HttpFetch, Transfer, DOCUMENT_LIMIT};
 use super::platform::{has_avx2, Os, Platform};
@@ -1893,7 +1893,8 @@ pub fn downloaded_opencode() -> Option<AdapterBinary> {
 /// [`detect`], for what a launch runs and what readiness shows of it. When
 /// there is no OpenCode to run, the one Codeg downloaded to run it over ACP
 /// is taken over first ([`RuntimeStore::adopt_opencode`]), so an update of
-/// Codeg neither takes the agent away nor downloads it again.
+/// Codeg neither takes the agent away nor downloads it again. One Codeg can't
+/// drive is listed as its copy, with the reason.
 pub async fn detect_or_adopt(request: &DetectRequest<'_>) -> Detection {
     detect_or_adopt_from(request, downloaded_opencode).await
 }
@@ -1902,7 +1903,7 @@ pub(super) async fn detect_or_adopt_from(
     request: &DetectRequest<'_>,
     downloaded: impl FnOnce() -> Option<AdapterBinary> + Send + 'static,
 ) -> Detection {
-    let detection = detect(request).await;
+    let mut detection = detect(request).await;
     // A program the user named is used as it is, or not at all.
     let named = detection
         .candidates
@@ -1921,6 +1922,16 @@ pub(super) async fn detect_or_adopt_from(
     let Ok(Some(binary)) = tokio::task::spawn_blocking(downloaded).await else {
         return detection;
     };
+    if let Some((verdict, why)) = rejection(request.cli, &binary.version, request.compat) {
+        detection.candidates.push(CliCandidate {
+            path: binary.path.to_string_lossy().into_owned(),
+            version: Some(binary.version),
+            origin: CliOrigin::Managed,
+            verdict,
+            detail: Some(why),
+        });
+        return detection;
+    }
     if request.store.is_passed_over(&binary.path) {
         return detection;
     }

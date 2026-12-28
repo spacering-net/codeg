@@ -15,7 +15,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { ShimmerText } from "@/components/ui/shimmer-text"
 import { cn } from "@/lib/utils"
 import { unwrapWholeFence } from "@/lib/fenced-text"
-import { PauseIcon, XIcon } from "lucide-react"
+import { Loader2, PauseIcon, PlayIcon, XIcon } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { useFoldBack } from "./activity/fold-back"
 import { useGoalControl } from "./goal-control-context"
@@ -283,23 +283,38 @@ function GoalCard({
 
   const errorText = endPart?.errorText ?? startPart.errorText
 
-  // Pause/Clear are only offered for a live, controllable goal (the provider
-  // supplies a callback only when the session is live and the user owns it; it
-  // is `null` on history reload / for viewers / in the read-only sub-agent
-  // dialog), AND only when the adapter's advertised action vocabulary carries
+  // Pause/Resume/Clear are only offered for a live, controllable goal (the
+  // provider supplies a callback only when the session is live and the user
+  // owns it; it is `null` on history reload / for viewers / in the read-only
+  // sub-agent dialog), AND only when the session's action vocabulary carries
   // the action — claude's neutral goal extension offers no "pause", so its
-  // cards show Clear alone. Pause applies to an active goal; Clear to active
-  // OR paused. No "resume" control — resuming is re-issuing the `/goal`
-  // prompt.
-  const { onGoalControl, actions: goalActions } = useGoalControl()
+  // cards show Clear alone. Pause applies to an active goal, Resume to a paused
+  // one, Clear to both. An earlier card has none: whatever it says, the agent
+  // would act on the goal it has now.
+  const { onGoalControl, currentStep, actions: goalActions } = useGoalControl()
+  const controllable =
+    onGoalControl !== null && (endPart ?? startPart).toolCallId === currentStep
   const showPause =
-    Boolean(onGoalControl) &&
+    controllable &&
     goalActions.includes("pause") &&
     normalizedStatus === "active"
+  const showResume =
+    controllable &&
+    goalActions.includes("resume") &&
+    normalizedStatus === "paused"
   const showClear =
-    Boolean(onGoalControl) &&
+    controllable &&
     goalActions.includes("clear") &&
     (normalizedStatus === "active" || normalizedStatus === "paused")
+  const [resuming, setResuming] = useState(false)
+  const resume = async () => {
+    setResuming(true)
+    try {
+      await onGoalControl?.("resume")
+    } finally {
+      setResuming(false)
+    }
+  }
 
   return (
     <Collapsible
@@ -397,22 +412,43 @@ function GoalCard({
               )}
             </div>
 
-            {(showPause || showClear) && (
+            {(showPause || showResume || showClear) && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {showPause && (
                   <button
                     type="button"
-                    onClick={() => onGoalControl?.("pause")}
+                    onClick={() => void onGoalControl?.("pause")}
                     className="inline-flex items-center gap-1.5 rounded-md border border-border/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
                     <PauseIcon aria-hidden="true" className="size-3" />
                     {t("pause")}
                   </button>
                 )}
+                {showResume && (
+                  <button
+                    type="button"
+                    onClick={() => void resume()}
+                    disabled={resuming}
+                    aria-busy={resuming}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    {resuming ? (
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex animate-spin"
+                      >
+                        <Loader2 className="size-3" />
+                      </span>
+                    ) : (
+                      <PlayIcon aria-hidden="true" className="size-3" />
+                    )}
+                    {t("resume")}
+                  </button>
+                )}
                 {showClear && (
                   <button
                     type="button"
-                    onClick={() => onGoalControl?.("clear")}
+                    onClick={() => void onGoalControl?.("clear")}
                     className="inline-flex items-center gap-1.5 rounded-md border border-border/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
                     <XIcon aria-hidden="true" className="size-3" />

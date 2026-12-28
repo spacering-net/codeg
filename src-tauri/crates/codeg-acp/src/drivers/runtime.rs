@@ -1,5 +1,5 @@
-//! Which copy of Claude Code, Codex or Pi a launch runs (task W1), for the
-//! kinds a native driver hosts.
+//! Which copy of its CLI a launch runs (task W1), for the kinds a native
+//! driver hosts.
 //!
 //! One [`NativeClis`] per process, installed at startup ([`install`]) over the
 //! runtime store readiness works with ([`open_store`]), so a launch runs what
@@ -25,8 +25,8 @@ use crate::driver::registry;
 use crate::models::agent::AgentType;
 use crate::readiness::{load_binary_settings, ManifestCompat};
 use crate::runtime_store::{
-    self, login_shell_path, Cli, CliVerdict, DetectRequest, Detection, HostEnv, Resolved,
-    RuntimeStore,
+    self, login_shell_path, Cli, CliOrigin, CliVerdict, DetectRequest, Detection, HostEnv,
+    Resolved, RuntimeStore,
 };
 
 /// A copy of a CLI [`NativeClis::locate`] chose.
@@ -116,7 +116,7 @@ impl NativeClis {
                 name_of(kind)
             )));
         };
-        let detection = runtime_store::detect(&DetectRequest {
+        let detection = runtime_store::detect_or_adopt(&DetectRequest {
             cli,
             source: settings.source,
             explicit_path: settings.explicit_path.as_deref(),
@@ -250,6 +250,13 @@ fn nothing_usable(kind: AgentType, detection: &Detection) -> AcpError {
     for candidate in &detection.candidates {
         let version = candidate.version.as_deref().unwrap_or("this version");
         match candidate.verdict {
+            CliVerdict::TooOld if candidate.origin == CliOrigin::Managed => {
+                let floor = detection.cli.floor_version().unwrap_or_default();
+                return AcpError::AgentRuntimeOutdated(format!(
+                    "Codeg's copy of {name}, {version}, is too old for this version of Codeg, \
+                     which needs {floor} or newer. Install it again in Agent Settings."
+                ));
+            }
             CliVerdict::TooOld => {
                 let floor = detection.cli.floor_version().unwrap_or_default();
                 let update = detection
