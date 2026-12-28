@@ -332,20 +332,27 @@ async fn answer(engine: &Arc<PersonalAgentEngine>, tool: &str, args: Value) -> T
                 }
                 // Only the assistant's idea: a card, added if the owner
                 // accepts.
-                if let Some(reason) = suggestion(&args) {
-                    return match reason {
+                let mut outcome = if let Some(reason) = suggestion(&args) {
+                    match reason {
                         Ok(reason) => match engine.suggestions_closed().await {
                             Some(no) => no,
                             None => engine.suggest_addition(id, sources, reason).await,
                         },
                         Err(no) => no,
-                    };
-                }
-                return match engine.add_or_confirm(id, sources).await {
-                    Ok(Ok(text)) => ToolOutcome::ok(text, json!({ "dispatch_id": id })),
-                    Ok(Err(card)) => card.outcome("follow-up"),
-                    Err(e) => ToolOutcome::refused(e),
+                    }
+                } else {
+                    match engine.add_or_confirm(id, sources).await {
+                        Ok(Ok(text)) => ToolOutcome::ok(text, json!({ "dispatch_id": id })),
+                        Ok(Err(card)) => card.outcome("follow-up"),
+                        Err(e) => ToolOutcome::refused(e),
+                    }
                 };
+                if outcome.ok && given(&args, "intent").is_some() {
+                    outcome.text.push_str(
+                        " Sources take precedence over intent. If the task is in review when the material arrives, it starts a revise round.",
+                    );
+                }
+                return outcome;
             }
             if let Some(reason) = suggestion(&args) {
                 return match reason {

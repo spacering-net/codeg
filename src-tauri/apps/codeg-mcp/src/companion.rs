@@ -4137,6 +4137,11 @@ fn computer_text(arguments: &Value, tool: &str, key: &str) -> Result<String, Str
         .and_then(Value::as_str)
         .ok_or_else(|| format!("{tool} requires `{key}`, a string"))?;
     if text.chars().count() > MAX_ACTION_TEXT_CHARS {
+        if tool == "computer_set_value" {
+            return Err(format!(
+                "{tool}: the full replacement value must fit within {MAX_ACTION_TEXT_CHARS} characters"
+            ));
+        }
         return Err(format!(
             "{tool}: `{key}` may be at most {MAX_ACTION_TEXT_CHARS} characters; send it in pieces"
         ));
@@ -5901,6 +5906,24 @@ mod tests {
                 ]
             }]
         })
+    }
+
+    #[test]
+    fn question_fields_are_bounded_and_labels_unique_after_trimming() {
+        for path in [
+            "/questions/0/question",
+            "/questions/0/options/0/label",
+            "/questions/0/options/0/description",
+        ] {
+            let mut args = ask_args();
+            *args.pointer_mut(path).unwrap() = json!(format!(" {} ", "界".repeat(4096)));
+            parse_questions(&args).unwrap();
+            *args.pointer_mut(path).unwrap() = json!("界".repeat(4097));
+            assert!(parse_questions(&args).is_err(), "{path}");
+        }
+        let mut args = ask_args();
+        args["questions"][0]["options"][1]["label"] = json!(" Incremental ");
+        assert!(parse_questions(&args).is_err());
     }
 
     #[tokio::test]
@@ -8123,6 +8146,11 @@ mod tests {
             computer_clipboard_op("computer_clipboard_write", &json!({ "text": "hi" })),
             Ok(ClipboardOp::Write { text: "hi".into() })
         );
+        computer_clipboard_op(
+            "computer_clipboard_write",
+            &json!({ "text": "界".repeat(100_000) }),
+        )
+        .unwrap();
         for (tool, bad, says) in [
             (
                 "computer_clipboard_read",
@@ -8263,18 +8291,33 @@ mod tests {
     /// Every tool here together has to stay well inside it, with room for what
     /// `tools/list` adds at runtime (the assistant roster, `submit_result`).
     /// Over the cap: say less in the descriptions, don't raise it.
-    #[test]
-    fn the_tool_list_fits_antigravitys_eager_budget() {
+    #[tokio::test]
+    async fn the_tool_list_fits_antigravitys_eager_budget() {
         const CAP_BYTES: usize = 56_000;
-        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
-        let total: usize = tools
-            .iter()
-            .map(|t| serde_json::to_string(t).unwrap().len())
-            .sum();
-        assert!(
-            total <= CAP_BYTES,
-            "the codeg-mcp tool list is {total} bytes, over {CAP_BYTES}"
-        );
+        let features = CompanionFeatures::parse(Some(concat!(
+            "delegation,feedback,ask,sessions,automations,taskboard,tasks,personal_agent,",
+            "browser,browser_eval,computer,computer_launch,computer_clipboard"
+        )));
+        // The disconnected test companion offers bot arguments without a live roster.
+        let line = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let result = unwrap_respond(dispatch_with_features(features, line).await)
+            .result
+            .unwrap();
+        let listed = result["tools"].as_array().unwrap();
+        let embedded: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        assert_eq!(listed.len(), embedded.len());
+        for (name, key) in [("delegate_to_agent", "bot"), ("ask_user_question", "for")] {
+            let tool = listed.iter().find(|t| t["name"] == name).unwrap();
+            assert!(tool["inputSchema"]["properties"][key].is_object());
+        }
+        for (source, tools) in [("embedded", &embedded), ("tools/list", listed)] {
+            let total: usize = tools
+                .iter()
+                .map(|t| serde_json::to_vec(t).unwrap().len())
+                .sum();
+            eprintln!("{source}: {} tools, {total} bytes", tools.len());
+            assert!(total <= CAP_BYTES, "{source}: {total} bytes, over {CAP_BYTES}");
+        }
     }
 
     /// Every `enum` in the embedded tool schema must hold non-empty strings so
@@ -8480,6 +8523,52 @@ mod tests {
         ] {
             let e = computer_act_request("computer_invoke_menu", &bad).unwrap_err();
             assert!(e.contains(says), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn computer_text_limits_preserve_typing_and_replacement_semantics() {
+        use codeg_protocol::computer::types::MAX_ACTION_TEXT_CHARS;
+        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
+        let set = tools.iter().find(|t| t["name"] == "computer_set_value").unwrap();
+        assert_eq!(
+            set["inputSchema"]["properties"]["value"]["maxLength"],
+            MAX_ACTION_TEXT_CHARS
+        );
+        assert_eq!(MAX_ACTION_TEXT_CHARS, 10_000);
+        for (tool, key) in [("computer_set_value", "value"), ("computer_type", "text")] {
+            let mut args = json!({ "targetId": "w1", "ref": 3, "generation": "1.1" });
+            args[key] = json!("");
+            assert_eq!(
+                computer_act_request(tool, &args).is_ok(),
+                tool == "computer_set_value"
+            );
+            args[key] = json!("界".repeat(10_000));
+            computer_act_request(tool, &args).unwrap();
+            args[key] = json!("界".repeat(10_001));
+            let error = computer_act_request(tool, &args).unwrap_err();
+            assert!(error.contains(key) && error.contains("10000"), "{error}");
+            assert_eq!(error.contains("pieces"), tool == "computer_type");
+            assert_eq!(
+                error.contains("full replacement"),
+                tool == "computer_set_value"
+            );
+        }
+    }
+
+    #[test]
+    fn scroll_generation_is_required_only_for_a_target() {
+        for (key, target) in [("ref", json!(2)), ("coordinate", json!([10, 20]))] {
+            let mut args = json!({ "targetId": "w1", "direction": "down" });
+            computer_act_request("computer_scroll", &args).unwrap();
+            args[key] = target;
+            let error = computer_act_request("computer_scroll", &args).unwrap_err();
+            assert!(error.contains("generation"));
+            args["generation"] = json!("1.1");
+            computer_act_request("computer_scroll", &args).unwrap();
+            args["ref"] = json!(2);
+            args["coordinate"] = json!([10, 20]);
+            assert!(computer_act_request("computer_scroll", &args).is_err());
         }
     }
 

@@ -1,7 +1,7 @@
 [
   {
     "name": "delegate_to_agent",
-    "description": "Hand a self-contained sub-task to another local agent, run in its own session. Asynchronous: returns a task_id at once — collect results with get_delegation_status, stop with cancel_delegation; fan out several when the work splits. Children keep running after your turn ends or is interrupted: poll the task_ids you have, and continue interrupted ones with resume_delegation instead of re-delegating. Where steer_delegation is offered, correct a still-running task with it rather than canceling. The sub-agent cannot see this conversation, so `task` must carry everything. A mention `@AgentName` / `[@AgentName](codeg://agent/<agent_type>)` is an explicit request to delegate to that agent — one call per agent named.",
+    "description": "Assign a self-contained task to a local agent in its own session. It cannot see this chat. @AgentName or [@AgentName](codeg://agent/<agent_type>) requests delegation once per named agent. Independent tasks can run in parallel. Returns task_id immediately. Children keep running after your turn ends or is interrupted. Check existing IDs with get_delegation_status. Resume interrupted tasks with resume_delegation instead of delegating again. Stop with cancel_delegation. When available, steer_delegation corrects running tasks without cancellation.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -48,7 +48,7 @@
   },
   {
     "name": "get_delegation_status",
-    "description": "Get delegated tasks' state and results. Returns {\"tasks\":[...]}, one entry per id with task_id and status: running, completed (with the result text), failed, canceled, or unknown. A wait returns when any task finishes or becomes blocked_on the user (a permission, question or plan waiting in Codeg) — tell the user, then wait again. A canceled or interrupted task can be continued with resume_delegation. Prefer waiting to repeated polling, and between calls say nothing — no 'still running' messages.",
+    "description": "Returns tasks[] with task_id and status per ID: running, completed (with text), failed, canceled or unknown. Prefer waiting to repeated polls. Stay silent between calls unless input is needed. A wait returns when any task finishes or reports blocked_on. Tell the user about pending permissions, questions or plans, then wait again. Resume interrupted or canceled tasks with resume_delegation.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -66,7 +66,7 @@
         "wait_ms": {
           "type": "integer",
           "minimum": 0,
-          "description": "Omit for a snapshot; >0 waits up to that many ms (max 60000); 0 waits until a task finishes."
+          "description": "Omit for a snapshot. Positive values cap the wait in ms (max 60000). 0 waits without a timeout."
         }
       }
     }
@@ -88,7 +88,7 @@
   },
   {
     "name": "resume_delegation",
-    "description": "Continue an interrupted delegated task — canceled, or cut off by a crash or app restart — in its original session, with its earlier context and work intact, under the same task_id (collect it with get_delegation_status). Use this rather than re-delegating interrupted work. It carries no new instructions: follow-up on a completed or failed task is a new delegate_to_agent call.",
+    "description": "Resume canceled work or work interrupted by a crash or restart. Keeps the session, work, context and task_id. Takes no new instructions. Collect with get_delegation_status. Use delegate_to_agent for new work after completion or failure.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -108,7 +108,7 @@
   },
   {
     "name": "steer_delegation",
-    "description": "Send a message into a delegated task that is still running — a correction or new information, e.g. from the user — so it adjusts without starting over. One-way: it cannot answer. The reply says whether it reached the running turn or was queued for its next check; a task no longer running is refused.",
+    "description": "Send a one-way correction or update without restarting the child. Only running tasks accept it. The receipt says whether it reached the turn or was queued for the next check.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -128,7 +128,7 @@
   },
   {
     "name": "check_user_feedback",
-    "description": "Read messages sent while you work — by the user, or by the agent that delegated your task — corrections or new requirements you otherwise never see. Instant and non-blocking. Call at checkpoints: before implementing, before a significant decision, after finishing a sub-task. Treat returned messages as high-priority steering. If the result is empty (no feedback), carry on, and do not call again until the next checkpoint.",
+    "description": "Check for user or parent messages before implementing, before major decisions and after subtasks. This returns immediately. Prioritize corrections and new requirements. If empty, continue working and do not call again until the next checkpoint.",
     "inputSchema": {
       "type": "object",
       "properties": {}
@@ -136,7 +136,7 @@
   },
   {
     "name": "ask_user_question",
-    "description": "Ask the user 1-4 multiple-choice questions and block until they answer. Only for a decision that is genuinely theirs and can't be settled from the request, the code or sensible defaults — not for open-ended questions or 'should I proceed?'. The user can always type their own answer, so don't add an 'Other' option; put a recommended option first, labelled ' (Recommended)'. Once answered, act on it: do not call again to confirm you may proceed.",
+    "description": "Ask 1-4 multiple-choice questions and wait for answers. Only for decisions the request, code and sensible defaults cannot settle. Skip open-ended questions and routine requests to proceed. After trimming, question text, option labels and descriptions allow 4096 characters each. Labels must be unique per question. Put the recommended option first with ' (Recommended)'. Free text is built in, so omit Other. Proceed once answered. Do not call again to confirm.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -198,7 +198,7 @@
   },
   {
     "name": "get_session_info",
-    "description": "Look up a codeg session the user referenced, e.g. `[Fix auth](codeg://session/214)`: title, agent, status, folder, branch, model, message count, token usage, and optionally its recent messages. Such a mention points you at that session — call this whenever what happened there matters (one call per session). Read-only; a session that is gone returns found: false.",
+    "description": "Read-only. Look up each user-referenced session once when its history matters, e.g. [Fix auth](codeg://session/214). Returns title, agent, status, folder, branch, model, message count, token usage and optional recent messages. Missing sessions return found: false.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1025,7 +1025,7 @@
   },
   {
     "name": "computer_scroll",
-    "description": "Scroll at a `ref` or `coordinate` like a mouse wheel, or with neither the focused element by keys. `amount` is notches or key presses. Needs control sharing; refusals as computer_click.",
+    "description": "Wheel: give one target (ref or coordinate) and its generation. Omit both targets to scroll the focused element by key. amount counts notches or key presses. Needs control sharing. Refusals as computer_click.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1124,7 +1124,7 @@
   },
   {
     "name": "computer_press_key",
-    "description": "Press a key on `ref` (with its `generation`) or the focused element. Allowed: editing/navigation keys and in-field shortcuts (copy, undo, find…); app shortcuts only if the app is shared as a whole, desktop ones only via `d1`. Paste only your own clipboard. Character keys need `ref`. Look before pressing return again. Needs control sharing; refusals as computer_click.",
+    "description": "Press a key on `ref` with its generation or on the focused element. Allowed: editing/navigation keys and in-field shortcuts (copy, undo, find…); app shortcuts only if the app is shared as a whole, desktop shortcuts need the whole screen shared. Still target a window, not d1. Paste only your own clipboard. Character keys need `ref`. Look before pressing return again. Needs control sharing; refusals as computer_click.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1230,7 +1230,7 @@
   },
   {
     "name": "computer_set_value",
-    "description": "Set element `ref`'s value outright: field text, slider, stepper, pop-up choice (by option title). Works on minimized windows; secret fields refused. Needs control sharing; refusals as computer_click.",
+    "description": "Replace the entire value of `ref` in one call (max 10000 characters): field text, slider, stepper, pop-up choice (by option title). Works on minimized windows; secret fields refused. Needs control sharing; refusals as computer_click.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1251,7 +1251,8 @@
           "type": "string"
         },
         "value": {
-          "type": "string"
+          "type": "string",
+          "maxLength": 10000
         }
       }
     }
@@ -1359,7 +1360,7 @@
   },
   {
     "name": "dispatch",
-    "description": "Start a work session; returns its id at once, results come as events. task: board task in the project's worktree (code changes); chat: no project; session: the project's checkout (reading, or in-place changes the owner asked for). What to do is the owner's own words, handed over through `sources` as they wrote them; you decide only how it runs. If it needs the owner's confirmation the answer says so; do not re-dispatch. Work for another assistant goes to bot_message; more for a dispatch of yours goes to dispatch_followup.",
+    "description": "Start work from the owner's words via sources. Choose only how it runs. task: board task for code changes in a project worktree. chat: no project. session: read the project checkout or make requested in-place edits. Check data.state. data.dispatch_id means recorded, possibly queued. Results arrive as events. Confirmation and suggestion cards return data.notice_id. Wait for the owner without resending. Use bot_message for other assistants and dispatch_followup for existing work.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1393,7 +1394,7 @@
         },
         "project_id": {
           "type": "integer",
-          "description": "From project_list; task/session only."
+          "description": "From project_list. Required for task/session, omitted for chat."
         },
         "deliverable": {
           "type": "string",
@@ -1422,14 +1423,14 @@
         },
         "reason": {
           "type": "string",
-          "description": "With suggest: why it fits the owner."
+          "description": "Required if suggest=true. Explain why it fits the owner (first 1000 chars kept)."
         }
       }
     }
   },
   {
     "name": "dispatch_followup",
-    "description": "Continue your dispatch, whatever state it is in. While its work runs, this reaches it now: steered into the running turn, or the turn is stopped and this goes out as its next turn in the same session. A task not started yet keeps your message as a note for its run. A task in review gets a new round (`intent`), a failed one a retry, a stopped conversation resumes. With `sources`: the owner's new words (and `message` as your notes) go to the work the same way. The answer says what happened, or why not.",
+    "description": "Continue your dispatch. Guidance reaches the running turn or automatically stops it and starts the next turn in the same session. Queued tasks keep your message as a note for their run. Failed tasks retry and stopped conversations resume. For a new review round use message and intent without sources. Nonempty sources override intent. They add the owner's words with message as notes. Delivery during review starts a revise round. Check the outcome or refusal.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1459,7 +1460,7 @@
             "question",
             "verify"
           ],
-          "description": "Task in review only; default revise. Not for guiding running work."
+          "description": "Only for tasks in review. Defaults to revise. Ignored with nonempty sources."
         },
         "for": {
           "type": "string",
@@ -1471,7 +1472,7 @@
         },
         "reason": {
           "type": "string",
-          "description": "With suggest: why it fits the owner."
+          "description": "Required if suggest=true. Explain why it fits the owner (first 1000 chars kept)."
         }
       }
     }
@@ -1835,7 +1836,7 @@
   },
   {
     "name": "bot_message",
-    "description": "Message another assistant from bot_list. To hand on the owner's request, name its inputs in `sources`: they go along as the owner wrote them, and `text` is only your notes, going along with them marked as yours: what the receiver cannot know (which part is its, what you understood or found), not how to do the work. Returns at once; replies arrive as <codeg-message>.",
+    "description": "Message another assistant from bot_list. To relay a request, list input IDs in sources. The owner's words go verbatim. Use text for notes marked as yours: the recipient's part, context and findings. Let them decide how to work. Returns immediately. Replies arrive as <codeg-message>.",
     "inputSchema": {
       "type": "object",
       "required": [
@@ -1874,7 +1875,7 @@
         },
         "reason": {
           "type": "string",
-          "description": "With suggest: why it fits the owner."
+          "description": "Required if suggest=true. Explain why it fits the owner (first 1000 chars kept)."
         }
       }
     }
