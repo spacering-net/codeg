@@ -53,7 +53,7 @@ use crate::acp::connection::hosted;
 use crate::acp::connection::session_host::{
     self, default_model, known_models, model_option, Opening, SessionHost,
 };
-use crate::acp::connection::{service_of, ConnectionCommand, SpawnSeed};
+use crate::acp::connection::{agent_takes_codeg_mcp, service_of, ConnectionCommand, SpawnSeed};
 use crate::acp::emit::emit_with_state;
 use crate::acp::ext_launch::LaunchPurpose;
 use crate::acp::manager::{ConnectionManager, LiveConnection};
@@ -1456,6 +1456,10 @@ impl MoveRuntime for AccountMoves {
             .and_then(choice)
             .or_else(|| default_model(target, &binding).and_then(choice))?
             .context_window
+    }
+
+    async fn looks_up(&self, target: &AgentInstanceId) -> bool {
+        agent_takes_codeg_mcp(target.kind()) && self.manager.offers_session_info().await
     }
 }
 

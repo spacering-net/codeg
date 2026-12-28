@@ -205,6 +205,7 @@ impl Run<'_> {
         let told = Told {
             by: &by,
             since: left.is_some(),
+            look_up: self.look_up().await,
         };
         // Not the message itself, when it is one nobody answered yet.
         let items = history::carried(&items, Some(&opening.tells));

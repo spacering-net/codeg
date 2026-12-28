@@ -1208,6 +1208,15 @@ impl ConnectionManager {
         self.delegation_injection.get().cloned()
     }
 
+    /// Whether a session opened now gets `get_session_info`, if its agent takes
+    /// codeg-mcp at all (`agent_takes_codeg_mcp`).
+    pub(crate) async fn offers_session_info(&self) -> bool {
+        match self.delegation_injection.get() {
+            Some(injection) => injection.sessions.is_enabled().await,
+            None => false,
+        }
+    }
+
     /// [`Self::cancel`] for an explicit stop of the work a connection does:
     /// stops its turn AND every delegated child it runs, the connection itself
     /// staying up. A plain turn cancel leaves the children running (they are

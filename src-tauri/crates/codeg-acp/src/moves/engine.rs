@@ -915,7 +915,8 @@ impl<'a> Run<'a> {
             // Not the message itself, when it is one nobody answered yet.
             let items = history::carried(&items, Some(first.text));
             let room = self.room().await;
-            build_handoff(&items, room.recent, estimate_tokens(first.text))
+            let reserve = estimate_tokens(first.text);
+            build_handoff(&items, self.look_up().await, room.recent, reserve)
         };
         let dispatch = self
             .runtime
@@ -961,6 +962,12 @@ impl<'a> Run<'a> {
         Room::under(self.runtime, self.conversation_id, &self.target, &self.model).await
     }
 
+    /// The conversation's id, if the target can look up in it what it isn't told.
+    async fn look_up(&self) -> Option<i32> {
+        let can = self.runtime.looks_up(&self.target).await;
+        can.then_some(self.conversation_id)
+    }
+
     /// The conversation as a new session of `method` is given it, and the
     /// method that says what of it that is: one that had to be cut to fit the
     /// model is only the latest. Without the message it is told first; nothing
@@ -971,11 +978,12 @@ impl<'a> Run<'a> {
         }
         let items = self.runtime.transcript_items(self.conversation_id).await;
         let room = self.room().await;
+        let look_up = self.look_up().await;
         let first = self.said_first.clone();
         let (items, cut) = blocking(move || {
             let first = first.as_deref();
             let whole = room.whole.saturating_sub(estimate_tokens(first.unwrap_or_default()));
-            history::fitted(history::carried(&items, first), whole)
+            history::fitted(history::carried(&items, first), whole, look_up)
         })
         .await?;
         if !cut {

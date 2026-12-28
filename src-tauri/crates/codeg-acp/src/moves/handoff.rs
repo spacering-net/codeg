@@ -30,12 +30,23 @@ const START: &str = "This conversation continues from an earlier session (";
 /// The first line between two accounts of one agent.
 const HEADER: &str = "This conversation continues from an earlier session (another \
 account). The conversation so far, for context:";
-pub(super) const OMITTED: &str = "[earlier messages omitted]";
 /// Ends a handoff: what the message says itself comes after it.
 pub(crate) const FOOTER: &str = "[end of the earlier conversation]";
 
 /// Where the middle of a long text was.
 const CUT: &str = "\n… [truncated] …\n";
+
+/// Stands where earlier messages were left out. An agent that can look them up
+/// is told how; `look_up` is the conversation's id.
+pub(super) fn omitted(look_up: Option<i32>) -> String {
+    let how = look_up.map_or_else(String::new, |id| {
+        format!(
+            "; if you need them, get_session_info (codeg-mcp) with session_id {id} reads this \
+             conversation, and its \"before\" goes further back"
+        )
+    });
+    format!("[earlier messages omitted{how}]")
+}
 
 /// Who had the conversation before the session that is told of it, and how much
 /// of it that is.
@@ -45,6 +56,8 @@ pub(super) struct Told<'a> {
     pub by: &'a [AgentType],
     /// Only what happened since the session was left.
     pub since: bool,
+    /// The conversation's id, for an agent that can look up the rest of it.
+    pub look_up: Option<i32>,
 }
 
 impl Told<'_> {
@@ -74,7 +87,7 @@ impl Told<'_> {
 /// `text` without the handoff it starts with (`withoutHandoff` in
 /// `relay-messages.ts`). An earlier handoff can be part of a later one, so
 /// the last end counts.
-pub(crate) fn without_handoff(text: &str) -> &str {
+pub fn without_handoff(text: &str) -> &str {
     match text.rfind(FOOTER) {
         Some(end) if text.trim_start().starts_with(START) => {
             text[end + FOOTER.len()..].trim_start()
@@ -337,9 +350,19 @@ fn cost(text: &str) -> usize {
 }
 
 /// The handoff for `items` (the transcript, oldest first) between two accounts
-/// of one agent ([`handoff`]).
-pub fn build_handoff(items: &[Item], budget: usize, reserve: usize) -> String {
-    handoff(items, Told::default(), budget, reserve)
+/// of one agent ([`handoff`]). `look_up`: the conversation's id, if the agent can
+/// look up what is left out.
+pub fn build_handoff(
+    items: &[Item],
+    look_up: Option<i32>,
+    budget: usize,
+    reserve: usize,
+) -> String {
+    let told = Told {
+        look_up,
+        ..Told::default()
+    };
+    handoff(items, told, budget, reserve)
 }
 
 /// The handoff for `items` (oldest first): at most `budget` estimated tokens
@@ -347,12 +370,13 @@ pub fn build_handoff(items: &[Item], budget: usize, reserve: usize) -> String {
 ///
 /// The files that were changed and the open plan come first, then the newest
 /// entries; one that doesn't fit ends the selection, and a note says earlier
-/// ones were left out. When not all of it fits, one long message keeps its head
-/// and its tail and leaves room for the others, and what the user asked for
-/// first is there all the same.
+/// ones were left out ([`omitted`]). When not all of it fits, one long message
+/// keeps its head and its tail and leaves room for the others, and what the user
+/// asked for first is there all the same.
 pub(super) fn handoff(items: &[Item], told: Told<'_>, budget: usize, reserve: usize) -> String {
     let header = told.header();
-    let frame = estimate_tokens(&header) + estimate_tokens(FOOTER) + estimate_tokens(OMITTED) + 3;
+    let note = omitted(told.look_up);
+    let frame = estimate_tokens(&header) + estimate_tokens(FOOTER) + estimate_tokens(&note) + 3;
     let mut left = budget.saturating_sub(reserve).saturating_sub(frame);
     let mut entries: Vec<Entry> = items.iter().filter_map(Entry::of).collect();
 
@@ -397,7 +421,7 @@ pub(super) fn handoff(items: &[Item], told: Told<'_>, budget: usize, reserve: us
     parts.extend(first.filter(|(at, _)| *at < from).map(|(_, request)| request));
     parts.append(&mut summary);
     if from > 0 {
-        parts.push(OMITTED.to_owned());
+        parts.push(note);
     }
     parts.extend(entries.drain(from..).map(|entry| entry.text));
     parts.push(FOOTER.to_owned());
@@ -475,7 +499,7 @@ mod tests {
             tool("t2", ItemStatus::InProgress, "still going"),
             assistant("a1", "Fixed it."),
         ];
-        let handoff = build_handoff(&items, BUDGET, 0);
+        let handoff = build_handoff(&items, None, BUDGET, 0);
         assert!(handoff.starts_with(HEADER));
         assert!(handoff.contains("User: Fix the build"));
         assert!(handoff.contains("Tool Bash (completed):\nerror: missing semicolon"));
@@ -483,7 +507,7 @@ mod tests {
         assert!(!handoff.contains("secret thoughts"));
         assert!(!handoff.contains("inside a subagent"));
         assert!(!handoff.contains("still going"));
-        assert!(!handoff.contains(OMITTED));
+        assert!(!handoff.contains("omitted"));
         assert!(handoff.ends_with(FOOTER));
     }
 
@@ -492,23 +516,43 @@ mod tests {
         let items: Vec<Item> = (0..200)
             .map(|n| user(&format!("u{n}"), &format!("message {n} {}", "x".repeat(400))))
             .collect();
-        let handoff = build_handoff(&items, 2_000, 500);
+        let handoff = build_handoff(&items, None, 2_000, 500);
         assert!(estimate_tokens(&handoff) <= 1_500);
         assert!(handoff.contains("message 199 "));
         assert!(!handoff.contains("message 1 "));
-        assert!(handoff.contains(OMITTED));
         // What it all began with is there, ahead of what was left out.
         let first = handoff.find("First request:\nUser: message 0 ").unwrap();
-        assert!(first < handoff.find(OMITTED).unwrap());
+        assert!(first < handoff.find("[earlier messages omitted]").unwrap());
 
         // An agent that had it itself isn't told again.
         let since = Told {
             by: &[AgentType::Codex],
             since: true,
+            look_up: Some(12),
         };
         let handoff = super::handoff(&items, since, 2_000, 500);
         assert!(estimate_tokens(&handoff) <= 1_500);
         assert!(!handoff.contains("message 0 "));
+        assert!(handoff.contains(&omitted(Some(12))));
+    }
+
+    #[test]
+    fn an_agent_that_can_look_up_what_was_left_out_is_told_how() {
+        let items: Vec<Item> = (0..20)
+            .map(|n| user(&format!("u{n}"), &format!("message {n} {}", "x".repeat(400))))
+            .collect();
+        let handoff = build_handoff(&items, Some(12), 1_000, 0);
+        assert!(estimate_tokens(&handoff) <= 1_000);
+        assert!(handoff.contains(
+            "[earlier messages omitted; if you need them, get_session_info (codeg-mcp) with \
+             session_id 12 reads this conversation, and its \"before\" goes further back]"
+        ));
+        assert_eq!(without_handoff(&format!("{handoff}\n\nGo on")), "Go on");
+
+        // Nothing is left out: nothing to look up.
+        let whole = build_handoff(&items[..2], Some(12), 1_000, 0);
+        assert!(whole.contains("message 0 "));
+        assert!(!whole.contains("get_session_info"));
     }
 
     #[test]
@@ -520,7 +564,7 @@ mod tests {
             user("u2", &log),
             assistant("a2", "I see it."),
         ];
-        let handoff = build_handoff(&items, BUDGET, 0);
+        let handoff = build_handoff(&items, None, BUDGET, 0);
         assert!(estimate_tokens(&handoff) <= BUDGET);
         for kept in [
             "User: Fix the build",
@@ -531,7 +575,7 @@ mod tests {
         ] {
             assert!(handoff.contains(kept), "{kept}");
         }
-        assert!(!handoff.contains(OMITTED), "everyone had a part");
+        assert!(!handoff.contains(&omitted(None)), "everyone had a part");
         assert!(!handoff.contains("First request:"), "it is there anyway");
     }
 
@@ -541,6 +585,7 @@ mod tests {
         let one = Told {
             by: &[AgentType::ClaudeCode],
             since: false,
+            look_up: None,
         };
         let text = handoff(&items, one, BUDGET, 0);
         assert!(text.starts_with(START));
@@ -553,6 +598,7 @@ mod tests {
         let since = Told {
             by: &[AgentType::ClaudeCode, AgentType::Pi],
             since: true,
+            look_up: None,
         };
         let text = handoff(&items, since, BUDGET, 0);
         assert!(text.contains("other agents: Claude Code, Pi"), "{text}");
@@ -602,7 +648,7 @@ mod tests {
                 }),
             ),
         ];
-        let handoff = build_handoff(&items, BUDGET, 0);
+        let handoff = build_handoff(&items, None, BUDGET, 0);
         assert!(
             handoff.contains("Tool Bash: cargo test --lib (completed):\nok"),
             "{handoff}"
@@ -657,7 +703,7 @@ mod tests {
             item("todo", ItemStatus::Completed, serde_json::from_value(body).unwrap())
         };
         items.push(steps("in_progress"));
-        let handoff = build_handoff(&items, BUDGET, 0);
+        let handoff = build_handoff(&items, None, BUDGET, 0);
         let files = handoff
             .split("Files changed, the latest first:\n")
             .nth(1)
@@ -674,7 +720,7 @@ mod tests {
         assert!(handoff.contains("Open plan:\n- [done] read\n- [in progress] write\n"));
 
         items.push(steps("completed"));
-        assert!(!build_handoff(&items, BUDGET, 0).contains("Open plan:"));
+        assert!(!build_handoff(&items, None, BUDGET, 0).contains("Open plan:"));
     }
 
     #[test]
@@ -697,7 +743,7 @@ mod tests {
             user("u1", "@notes.md\n/compact"),
             tool("t1", ItemStatus::Completed, "$deploy"),
         ];
-        let handoff = build_handoff(&items, BUDGET, 0);
+        let handoff = build_handoff(&items, None, BUDGET, 0);
         assert!(handoff.contains("User: @ notes.md\n/ compact"), "{handoff}");
         assert!(handoff.contains("${deploy}"));
     }
@@ -719,7 +765,7 @@ mod tests {
             (ItemStatus::Failed, "Tool Bash (failed):"),
         ] {
             let items = vec![tool("t", status, &"y".repeat(10_000))];
-            let handoff = build_handoff(&items, BUDGET, 0);
+            let handoff = build_handoff(&items, None, BUDGET, 0);
             assert!(handoff.contains(outcome));
             assert!(handoff.contains("… [truncated]"));
             assert!(handoff.len() < 3_000);
@@ -741,7 +787,7 @@ mod tests {
         };
         let items = [user("u", "Fix the build"), assistant("a", "On it.")];
         let known = UserBlock::Text {
-            text: build_handoff(&items, BUDGET, 0),
+            text: build_handoff(&items, None, BUDGET, 0),
         };
         assert_eq!(content.first(), Some(&known));
 
@@ -756,9 +802,9 @@ mod tests {
 
     #[test]
     fn nothing_to_hand_off_is_empty() {
-        assert_eq!(build_handoff(&[], BUDGET, 0), "");
+        assert_eq!(build_handoff(&[], None, BUDGET, 0), "");
         assert_eq!(
-            build_handoff(&[user("u", "hi")], BUDGET, BUDGET),
+            build_handoff(&[user("u", "hi")], None, BUDGET, BUDGET),
             ""
         );
     }
@@ -773,12 +819,12 @@ mod tests {
 
     #[test]
     fn an_earlier_handoff_isnt_handed_on_again() {
-        let earlier = build_handoff(&[user("u1", "Fix the build")], BUDGET, 0);
+        let earlier = build_handoff(&[user("u1", "Fix the build")], None, BUDGET, 0);
         let mut sent = user("u2", "Go on");
         if let ItemBody::UserMessage { content, .. } = &mut sent.body {
             content.insert(0, UserBlock::Text { text: earlier });
         }
-        let handoff = build_handoff(&[user("u1", "Fix the build"), sent], BUDGET, 0);
+        let handoff = build_handoff(&[user("u1", "Fix the build"), sent], None, BUDGET, 0);
         assert_eq!(handoff.matches("User: Fix the build").count(), 1);
         assert!(handoff.contains("User: Go on"));
         assert_eq!(handoff.matches(FOOTER).count(), 1);

@@ -11,7 +11,7 @@ use codeg_protocol::agent::{
     AgentInstanceId, Image, Item, ItemBody, ItemId, ItemStatus, UserBlock, UserMessageSource,
 };
 
-use super::handoff::{estimate_tokens, truncated, without_handoff, OMITTED, TOOL_OUTPUT_CHARS};
+use super::handoff::{estimate_tokens, omitted, truncated, without_handoff, TOOL_OUTPUT_CHARS};
 use super::runtime::{MoveRuntime, OnModel};
 
 /// The context window of a model that doesn't say its own, in tokens.
@@ -263,8 +263,9 @@ pub(super) fn tokens_of(items: &[Item]) -> usize {
 }
 
 /// `items` made to fit `room` tokens, and whether anything had to go: first
-/// the oldest tool results are shortened, then the oldest items left out.
-pub(super) fn fitted(mut items: Vec<Item>, room: usize) -> (Vec<Item>, bool) {
+/// the oldest tool results are shortened, then the oldest items left out, with a
+/// note in their place ([`omitted`], which `look_up` is for).
+pub(super) fn fitted(mut items: Vec<Item>, room: usize, look_up: Option<i32>) -> (Vec<Item>, bool) {
     let mut total = tokens_of(&items);
     if total <= room {
         return (items, false);
@@ -292,7 +293,7 @@ pub(super) fn fitted(mut items: Vec<Item>, room: usize) -> (Vec<Item>, bool) {
         body: ItemBody::UserMessage {
             source: UserMessageSource::Unknown,
             content: vec![UserBlock::Text {
-                text: OMITTED.to_owned(),
+                text: omitted(look_up),
             }],
             op_id: None,
         },
@@ -357,7 +358,7 @@ pub(super) mod tests {
     fn a_message_said_again_in_a_new_session_shows_where_it_was_answered() {
         let behind = |text: &str| {
             let given = [user("u0", "earlier"), assistant("a0", "answered")];
-            let handoff = crate::moves::build_handoff(&given, 16_000, 0);
+            let handoff = crate::moves::build_handoff(&given, None, 16_000, 0);
             user("s1:u1", &format!("{handoff}\n\n{text}"))
         };
         let notice = item(
@@ -456,7 +457,7 @@ pub(super) mod tests {
 
     #[test]
     fn an_earlier_handoff_isnt_carried_twice() {
-        let handoff = super::super::build_handoff(&[user("u0", "Fix the build")], 1_000, 0);
+        let handoff = super::super::build_handoff(&[user("u0", "Fix the build")], None, 1_000, 0);
         let sent = item(
             "u1",
             ItemBody::UserMessage {
@@ -555,7 +556,7 @@ pub(super) mod tests {
     fn what_fits_stays_whole() {
         let items = vec![user("u1", "hi"), tool("t1", &"x".repeat(9_000))];
         let total = tokens_of(&items);
-        assert_eq!(fitted(items.clone(), total), (items, false));
+        assert_eq!(fitted(items.clone(), total, None), (items, false));
     }
 
     #[test]
@@ -568,7 +569,7 @@ pub(super) mod tests {
             assistant("a1", "ok"),
         ];
         let room = tokens_of(&items) - 1_000;
-        let (fitted, cut) = fitted(items, room);
+        let (fitted, cut) = fitted(items, room, None);
         assert!(cut);
         assert_eq!(ids(&fitted), ["u1", "t1", "t2", "a1"]);
         assert!(output(&fitted[1]).ends_with("[truncated]"));
@@ -586,11 +587,11 @@ pub(super) mod tests {
                 ]
             })
             .collect();
-        let (fitted, cut) = fitted(items, 20_000);
+        let (fitted, cut) = fitted(items, 20_000, Some(12));
         assert!(cut);
         assert!(tokens_of(&fitted) <= 20_000);
         assert!(tokens_of(&fitted) > 18_000, "no more goes than has to");
-        assert_eq!(message_text(&fitted[0]), OMITTED);
+        assert_eq!(message_text(&fitted[0]), omitted(Some(12)));
         assert_eq!(fitted.last().unwrap().id.as_str(), "t99");
         // Every call that is left has its result.
         for item in &fitted[1..] {

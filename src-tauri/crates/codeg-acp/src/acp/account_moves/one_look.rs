@@ -102,4 +102,8 @@ impl MoveRuntime for OneLook<'_> {
             .context_window(conversation_id, target, model)
             .await
     }
+
+    async fn looks_up(&self, target: &AgentInstanceId) -> bool {
+        self.moves.looks_up(target).await
+    }
 }

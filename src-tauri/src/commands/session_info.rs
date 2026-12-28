@@ -30,6 +30,7 @@ use crate::db::service::{app_metadata_service, conversation_service, folder_serv
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::models::message::{ContentBlock, MessageTurn, TurnRole};
+use crate::moves::without_handoff;
 use crate::web::event_bridge::{emit_event, EventEmitter, SESSION_INFO_SETTINGS_CHANGED_EVENT};
 
 /// Upper bound on a single compacted turn's text. Keeps one chatty turn from
@@ -294,7 +295,8 @@ fn compact_turns(
 }
 
 /// One turn → role + truncated text (Text blocks, and a failed turn's account
-/// of the failure) + tool names.
+/// of the failure) + tool names. A user's message is what the user wrote, without
+/// the conversation Codeg put ahead of it for an agent that came later.
 fn compact_turn(turn: &MessageTurn) -> SessionMessageItem {
     let role = match turn.role {
         TurnRole::User => "user",
@@ -331,7 +333,12 @@ fn compact_turn(turn: &MessageTurn) -> SessionMessageItem {
             _ => {}
         }
     }
-    let text = truncate_chars(&parts.join("\n"), PER_TURN_CHARS);
+    let text = parts.join("\n");
+    let said = match turn.role {
+        TurnRole::User => without_handoff(&text),
+        _ => text.as_str(),
+    };
+    let text = truncate_chars(said, PER_TURN_CHARS);
     SessionMessageItem {
         role,
         agent: None,
@@ -519,6 +526,28 @@ mod tests {
         ));
         assert_eq!(item.role, "system");
         assert_eq!(item.text, "API Error: 503");
+    }
+
+    /// The first message to an agent the conversation went to says what the
+    /// user wrote, however long the record ahead of it is.
+    #[test]
+    fn compact_turn_leaves_out_what_codeg_put_ahead_of_a_message() {
+        let started = "This conversation continues from an earlier session (with another agent: \
+                       Codex). The conversation so far, for context:";
+        let record = format!(
+            "{started}\n\nUser: {}\n\n[end of the earlier conversation]",
+            "x".repeat(5_000)
+        );
+        let text = |text: &str| ContentBlock::Text { text: text.into() };
+        for blocks in [
+            vec![text(&format!("{record}\n\nand the tests"))],
+            vec![text(&record), text("and the tests")],
+        ] {
+            assert_eq!(compact_turn(&turn(TurnRole::User, blocks)).text, "and the tests");
+        }
+        // An agent that quotes one said so itself.
+        let quoted = compact_turn(&turn(TurnRole::Assistant, vec![text(&record)]));
+        assert!(quoted.text.starts_with(started));
     }
 
     /// `msg0` … `msg4`, each of `role`.

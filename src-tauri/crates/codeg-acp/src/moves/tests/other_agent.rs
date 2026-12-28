@@ -273,6 +273,28 @@ async fn another_agent_starts_with_what_it_takes_of_the_conversation() {
     assert!(h.runtime.calls().is_empty());
 }
 
+/// An agent that can look up what it isn't told is told how; for any other the
+/// note says only that something is missing.
+#[tokio::test]
+async fn an_agent_is_told_how_to_look_up_what_was_left_out() {
+    for looks_up in [true, false] {
+        let h = Harness::new().await;
+        let conv = claude_and_gemini(&h).await;
+        h.runtime.set(|state| {
+            state.context_window = Some(4_000);
+            state.looks_up = looks_up;
+            let long = "word ".repeat(200);
+            state.items.extend((0..10).map(|n| assistant(&format!("b{n}"), &long)));
+        });
+        let done = h.move_to(conv, &own(AgentType::Gemini), with_message("go on")).await;
+        assert_eq!(done.unwrap(), outcome(MoveMethod::FreshWithHandoff, false));
+        let (handoff, _) = h.sent();
+        assert!(handoff.contains("[earlier messages omitted"), "{handoff}");
+        let rest = format!("get_session_info (codeg-mcp) with session_id {conv} ");
+        assert_eq!(handoff.contains(&rest), looks_up, "{handoff}");
+    }
+}
+
 #[tokio::test]
 async fn a_conversation_goes_back_only_to_a_session_that_can_be_trusted() {
     let why = HandoffReason::OtherAgent;
@@ -579,6 +601,7 @@ async fn an_agent_that_had_it_is_told_exactly_what_happened_since() {
     let first = Told {
         by: &by,
         since: false,
+        look_up: None,
     };
     assert_eq!(told, handoff(&went(), first, 16_000, 0));
     for (on, another) in [(own(CLAUDE), false), (work(CLAUDE), true)] {
@@ -615,6 +638,7 @@ async fn an_agent_that_had_it_is_told_exactly_what_happened_since() {
     let then = Told {
         by: &by,
         since: true,
+        look_up: None,
     };
     assert_eq!(told, handoff(&since, then, 16_000, 0));
     assert_eq!(message, "and the docs");
@@ -657,6 +681,7 @@ async fn what_two_agents_did_since_is_told_in_one() {
     let since = Told {
         by: &by,
         since: true,
+        look_up: None,
     };
     assert_eq!(h.sent().0, handoff(&[one, two], since, 16_000, 0));
     assert_eq!(h.with(conv).await, claude(CLAUDE_ID));

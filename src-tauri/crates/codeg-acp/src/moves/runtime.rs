@@ -286,6 +286,10 @@ pub trait MoveRuntime: Send + Sync {
     ) -> Option<u64> {
         None
     }
+
+    /// Whether a session under `target` can look up what a conversation held
+    /// (codeg-mcp's `get_session_info`).
+    async fn looks_up(&self, target: &AgentInstanceId) -> bool;
 }
 
 // ---------------------------------------------------------------------------
@@ -330,6 +334,7 @@ pub struct FakeState {
     pub items: Vec<Item>,
     pub saved_end: Option<ItemId>,
     pub context_window: Option<u64>,
+    pub looks_up: bool,
     pub calls: Vec<FakeMoveCall>,
 }
 
@@ -348,6 +353,7 @@ impl Default for FakeState {
             items: Vec::new(),
             saved_end: None,
             context_window: None,
+            looks_up: false,
             calls: Vec::new(),
         }
     }
@@ -513,5 +519,9 @@ impl MoveRuntime for FakeMoveRuntime {
         _model: &OnModel,
     ) -> Option<u64> {
         self.lock().context_window
+    }
+
+    async fn looks_up(&self, _target: &AgentInstanceId) -> bool {
+        self.lock().looks_up
     }
 }

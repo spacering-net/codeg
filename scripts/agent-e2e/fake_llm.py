@@ -9,6 +9,8 @@ The last user text decides the reply:
   BG <cmd>      the same, left running in the background (not Pi)
   AGENT <order> a sub-agent told <order>, not waited for (not Pi)
   HELP <order>  <order> given to another agent with Codeg's own tool (not Pi)
+  LOOK <text>   the conversation looked up with Codeg's own tool, by the number the
+                request names (OpenCode)
   SLOW [n]      60 (or n) words, two a second
   FAIL <code>   that HTTP status
   LIMIT <key>   a used-up plan (429) for the account with that key, "relayed" for others;
@@ -31,6 +33,7 @@ from urllib.parse import urlparse
 port, log_path = int(sys.argv[1]), sys.argv[2]
 N = [0]
 DELEGATE = "delegate_to_agent"
+LOOK_UP = "get_session_info"
 # How the agent, or Codeg for it, asks for the user's next message.
 PREDICTS = r"\[SUGGESTION MODE|most likely to send you next"
 BY_KEY = ("LIMIT", "KEY", "RESETS", "HOLD")  # orders whose answer depends on the account
@@ -48,7 +51,7 @@ def text_of(c):
 
 
 def orders(text):
-    known = "SAY|RUN|DO|WRITE|BG|AGENT|HELP|SLOW|FAIL|LIMIT|KEY|RESETS|HOLD"
+    known = "SAY|RUN|DO|WRITE|BG|AGENT|HELP|LOOK|SLOW|FAIL|LIMIT|KEY|RESETS|HOLD"
     return re.findall(rf"^({known})\b[ ]?(.*)$", text or "", re.M)
 
 
@@ -397,7 +400,7 @@ class H(BaseHTTPRequestHandler):
             self.ev(o, name=False) if "type" in o else self.wfile.write(b"data: " + json.dumps(o).encode() + b"\n\n")
             self.wfile.flush()
 
-        if kind in ("RUN", "DO", "BG", "AGENT", "HELP"):
+        if kind in ("RUN", "DO", "BG", "AGENT", "HELP", "LOOK"):
             tool, args = "shell" if "shell" in names else "bash", {"command": arg}
             if kind == "BG":
                 args["background"] = True
@@ -406,6 +409,10 @@ class H(BaseHTTPRequestHandler):
             if kind == "HELP":
                 tool = next((n for n in names if DELEGATE in (n or "")), DELEGATE)
                 args = {"agent_type": "open_code", "task": arg}
+            if kind == "LOOK":
+                tool = next((n for n in names if LOOK_UP in (n or "")), LOOK_UP)
+                told = re.findall(rf"{LOOK_UP}\b.* session_id (\d+)", "\n".join(turn[1] for turn in turns))
+                args = {"session_id": int(told[-1]) if told else 0}
             chunk({"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_{N[0]}", "type": "function",
                    "function": {"name": tool, "arguments": json.dumps(args)}}]})
             chunk({}, "tool_calls", {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15})

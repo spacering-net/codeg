@@ -145,8 +145,8 @@ pub use self::engine::{
 };
 pub(crate) use self::engine::{drop_waiting_handoff, waiting_handoff, waits_on};
 pub use self::files::{PlannedFile, Published};
-pub(crate) use self::handoff::{is_command, without_handoff, FOOTER as HANDOFF_FOOTER};
-pub use self::handoff::{build_handoff, estimate_tokens};
+pub(crate) use self::handoff::{is_command, FOOTER as HANDOFF_FOOTER};
+pub use self::handoff::{build_handoff, estimate_tokens, without_handoff};
 pub use self::plan::{history_is_codeg_transcript, plan_move, transplant_supported};
 pub(crate) use self::history::said_again;
 pub(crate) use self::record::{

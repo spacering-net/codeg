@@ -49,6 +49,7 @@ def switch(r):
         "claude_code": [
             there_and_back,
             to_opencode,
+            looked_up,
             during_a_turn,
             taken_back,
             work_left,
@@ -312,7 +313,8 @@ class Talk:
         self.asked_once(text, agent)
 
     def asked_once(self, text, agent):
-        got = [(x["key"], x["times"]) for x in self.r.llm_log(text.split(" ", 1)[1])]
+        order = text.partition("\n")[0]
+        got = [(x["key"], x["times"]) for x in self.r.llm_log(order.split(" ", 1)[1])]
         key = self.r.keys[self.on[agent].source]
         self.r.check(got == [(key, 1)], f"  {PROGRAM[agent]} was asked, once, and nobody else", got)
 
@@ -492,6 +494,28 @@ def to_one_without_modes(r, agent):
     r.check(t.dividers() == wants, "behind a divider", t.dividers())
     t.say(f"SAY on with {name}", agent, "and goes on there")
     t.same_in_history()
+
+
+def looked_up(r):
+    """To an agent that can't be told all of it: it is told how to look up the
+    rest, and can."""
+    t = Talk(r)
+    t.say("SAY first of all", r.agent, "a conversation begins")
+    t.say("SAY long ago", r.agent, "goes on")
+    # Five that no model has the room for (codeg-acp's moves/history.rs, `Room`).
+    for n in range(5):
+        t.say(f"SAY long {n}\n" + " ".join(["word"] * 12_000), r.agent, f"and gets long ({n + 1} of 5)")
+    t.pick("open_code", start=ANY_MODE)
+    t.say("LOOK back", "open_code", "the next message takes it to another agent")
+    turns, asked = turns_of(r), r.llm_log("back")[0]["n"]
+    told = "\n".join(text for _, text in turns[asked])
+    note = told[max(told.find("[earlier messages omitted"), 0):][:300]
+    left_out = "SAY long ago" not in told and f"session_id {t.conv} " in note
+    r.check(left_out, "which is told how to look up what was left out", note)
+    after = [x["n"] for x in r.llm_log("ran it") if x["n"] > asked]
+    found = turns[after[0]][-1][1] if after else ""
+    r.check("SAY first of all" in found and "SAY long ago" in found, "looks it up, and has it", found[:2000])
+    r.check(RECORD not in found, "as the user wrote it", found[-2000:])
 
 
 # --- the pick ----------------------------------------------------------------

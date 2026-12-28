@@ -735,10 +735,19 @@ async fn an_agent_whose_history_is_codegs_goes_on_from_the_transcript() {
     );
     h.instance(&target, "OWN_HOME", &folder);
     let conv = h.conversation(AgentType::Trae, Some("s-1")).await;
+    // More than it can be told.
+    h.runtime.set(|state| {
+        state.context_window = Some(4_000);
+        state.looks_up = true;
+        let long = "word ".repeat(200);
+        state.items.extend((0..10).map(|n| assistant(&format!("b{n}"), &long)));
+    });
     let done = h.move_to(conv, &target, by_the_rules(Some("continue"))).await.unwrap();
     assert_eq!(done, outcome(MoveMethod::FreshWithHandoff, false));
     let (handoff, message) = h.sent();
     assert!(handoff.contains("User: hello there"));
+    let rest = format!("get_session_info (codeg-mcp) with session_id {conv} ");
+    assert!(handoff.contains(&rest), "{handoff}");
     assert_eq!(message, "continue");
 }
 
@@ -1025,6 +1034,7 @@ async fn a_conversation_too_long_for_the_model_goes_with_the_latest_of_it() {
     let target = work(AgentType::Codex);
     h.runtime.set(|state| {
         state.context_window = Some(4_000);
+        state.looks_up = true;
         let long = "word ".repeat(1_000);
         state.items = (0..10)
             .map(|n| assistant(&format!("a{n}"), &long))
@@ -1041,6 +1051,8 @@ async fn a_conversation_too_long_for_the_model_goes_with_the_latest_of_it() {
     assert_eq!(done, outcome(MoveMethod::FreshWithHandoff, true));
     let given = h.given();
     assert_eq!(ids(&given)[0], "omitted");
+    let note = serde_json::to_string(&given[0]).unwrap();
+    assert!(note.contains(&format!("get_session_info (codeg-mcp) with session_id {conv} ")));
     assert_eq!(ids(&given)[given.len() - 1], "last");
     assert!(given.len() < 5);
     // Still as items: the message needs no handoff.

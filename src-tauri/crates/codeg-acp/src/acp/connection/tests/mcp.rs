@@ -136,6 +136,25 @@ async fn inject_codeg_delegate_skipped_when_broker_disabled() {
     );
 }
 
+/// Who says that an agent can look a conversation up goes by the switch that
+/// gives a session the tool for it.
+#[tokio::test]
+async fn session_info_is_offered_as_its_switch_says() {
+    let manager = crate::acp::manager::ConnectionManager::new();
+    assert!(!manager.offers_session_info().await, "nothing to inject");
+    let injection = test_delegation_injection(
+        Arc::new(TestAllAgentsAvailable) as Arc<dyn AgentAvailabilityLookup>
+    );
+    let switch = injection.sessions.clone();
+    manager.install_delegation(injection);
+    for enabled in [true, false] {
+        switch
+            .set(crate::acp::session_info::SessionInfoConfig { enabled })
+            .await;
+        assert_eq!(manager.offers_session_info().await, enabled);
+    }
+}
+
 /// The root of a `codeg-cli` run given `--output-schema` gets a companion
 /// carrying `submit_result` with every setting off, as a task launch gets
 /// its reporting tools.
