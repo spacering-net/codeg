@@ -160,15 +160,15 @@ export type SourceStatus =
 export type ShutOut = "signed_out" | "key_refused" | "no_key"
 export type OutCause = OutReason | ShutOut
 
-type AccessKey = Access & Pick<SourceSummary, "key_hint">
+type AccessKey = Access & Pick<SourceSummary, "key_hint" | "provider">
 
 /** Only an account is signed in to: anything else has a key, which is refused
  *  or missing. */
 export function shutOutBy(source: AccessKey): ShutOut {
   if (hasSignIn(source)) return "signed_out"
-  return source.source_type === "provider" && !source.key_hint
-    ? "no_key"
-    : "key_refused"
+  // A key may be too short for a hint.
+  const hasKey = source.provider?.has_key || source.key_hint
+  return source.source_type === "provider" && !hasKey ? "no_key" : "key_refused"
 }
 
 /** Why a source is out, by what it gets in with: agents report a refused key
@@ -248,6 +248,7 @@ export function sourceStatus(
     | "enabled"
     | "by_key"
     | "key_hint"
+    | "provider"
     | "no_address"
     | "out"
   >,

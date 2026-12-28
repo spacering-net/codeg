@@ -369,7 +369,12 @@ describe("how a source gets in", () => {
     expect(shutOutBy(VENDOR_KEY)).toBe("key_refused")
     expect(shutOutBy(OWN_KEY)).toBe("key_refused")
     expect(shutOutBy(PROVIDER)).toBe("key_refused")
-    expect(shutOutBy({ ...PROVIDER, key_hint: undefined })).toBe("no_key")
+    const provider = { id: 7, name: "Zhipu GLM" }
+    const unhinted = source({ source_type: "provider", provider })
+    expect(shutOutBy(unhinted)).toBe("no_key")
+    // Too short to show the end of, it is there all the same.
+    const short = { ...unhinted, provider: { ...provider, has_key: true } }
+    expect(shutOutBy(short)).toBe("key_refused")
   })
 
   it("puts an agent's reason right, and leaves the others", () => {

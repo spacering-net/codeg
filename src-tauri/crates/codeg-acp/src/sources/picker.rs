@@ -13,7 +13,9 @@
 //! watches waits instead.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -25,11 +27,10 @@ use codeg_protocol::agent::{
 use futures::future::join_all;
 
 use super::out::{self, Out};
+use super::own::{self, OwnRead};
 use super::{open, route};
 use crate::acp::account_moves::evidence_provider;
-use crate::agents::resolver::LaunchCommand;
 use crate::app_error::AppCommandError;
-use crate::commands::acp::resolve_launch_for_instance;
 use crate::db::entities::agent_instance;
 use crate::db::service::{agent_instance_service, folder_service};
 use crate::db::AppDatabase;
@@ -156,22 +157,24 @@ pub async fn preview(
     pick(db, data_dir, request).await
 }
 
-/// `kind`'s sources that are turned on, the one with the most left first:
-/// the order [`WhenOut::SwitchMostLeft`] goes by, whatever the policy is and
-/// whether or not they can be used now.
-#[codeg_macros::boxed_async]
-pub async fn by_left(
-    db: &AppDatabase,
-    data_dir: &Path,
+/// What a kind's list says of the order of its sources, `rows`: the answer of
+/// [`preview`] in no folder, and the ones that are turned on, the one with the
+/// most left first. That is the order [`WhenOut::SwitchMostLeft`] goes by,
+/// whatever the policy is and whether or not they can be used now.
+pub(super) fn next_and_by_left(
+    looked: &Looked,
     kind: AgentType,
-) -> Result<Vec<AgentInstanceId>, AppCommandError> {
-    let rows = agent_instance_service::list_rows(&db.conn, Some(kind), false).await?;
-    let Ok(found) = sources_of(db, data_dir, kind, None, rows).await? else {
-        return Ok(Vec::new());
+    rows: Vec<agent_instance::Model>,
+    rule: NewSessionRule,
+) -> (PickOutcome, Vec<AgentInstanceId>) {
+    let found = match sources_in(looked, kind, rows, None) {
+        Ok(found) => found,
+        Err(why) => return (no_source(why), Vec::new()),
     };
     let all: Vec<Candidate> = found.iter().map(|source| source.candidate(None)).collect();
-    let ranked = ranked(all.iter().collect(), NewSessionRule::MostLeft, &all);
-    Ok(ranked.into_iter().map(|c| c.instance.clone()).collect())
+    let by_left = ranked(all.iter().collect(), NewSessionRule::MostLeft, &all);
+    let by_left = by_left.into_iter().map(|c| c.instance.clone()).collect();
+    (new_session(&all, rule, None), by_left)
 }
 
 /// What the sources of a kind offer, as the side that can open sessions
@@ -229,13 +232,16 @@ pub async fn go_on_from(
         Ok(found) => found,
         Err(why) => return Ok(GoOn::nothing(why)),
     };
-    let from = Bound::of(db, data_dir, request.from).await;
+    let from = match others.iter().find(|source| source.id == *request.from) {
+        Some(source) => source.bound.clone(),
+        None => Bound::of(db, data_dir, request.from).await.map(Arc::new),
+    };
     others.retain(|source| {
         source.id != *request.from
             && !request.tried.contains(&source.id)
             && !from
                 .as_ref()
-                .is_some_and(|from| from.same_account(&source.bound))
+                .is_some_and(|from| from.same_account(source.bound.as_deref()))
     });
     let candidates = join_all(others.iter().map(|source| async move {
         let there = if source.in_folder && source.standing == Standing::Ready {
@@ -400,23 +406,25 @@ struct Bound {
 }
 
 impl Bound {
+    /// `None` when it can't be started.
     async fn of(db: &AppDatabase, data_dir: &Path, id: &AgentInstanceId) -> Option<Self> {
-        let command = LaunchCommand::default();
-        match resolve_launch_for_instance(db, id, command, None, data_dir, true).await {
-            Ok(launch) => Some(Self {
+        if id.is_default() {
+            let (read, launched) = own::known_launched(db, data_dir, id.kind()).await;
+            let (launch, _) = launched?;
+            return Some(Self {
                 launch,
-                route: route::route_of(db, data_dir, id).await,
-            }),
-            Err(error) => {
-                tracing::info!(target: "codeg_lib::sources::picker", %id, %error,
-                    "a source can't be started");
-                None
-            }
+                route: read.route,
+            });
         }
+        let (launch, route) = route::launched(db, data_dir, id).await?;
+        Some(Self {
+            launch,
+            route: Some(route),
+        })
     }
 
     /// The same account or key, so what stopped one stops the other.
-    fn same_account(&self, other: &Option<Bound>) -> bool {
+    fn same_account(&self, other: Option<&Bound>) -> bool {
         let Some(other) = other else {
             return false;
         };
@@ -431,6 +439,54 @@ impl Bound {
     }
 }
 
+/// What the sources of a kind run with, each looked at once: finding it out
+/// reads files. One that can't be started isn't in it.
+pub(super) struct Looked(HashMap<AgentInstanceId, Arc<Bound>>);
+
+impl Looked {
+    pub(super) async fn at(db: &AppDatabase, data_dir: &Path, ids: Vec<AgentInstanceId>) -> Self {
+        let bounds = join_all(ids.iter().map(|id| Bound::of(db, data_dir, id))).await;
+        let looked = ids
+            .into_iter()
+            .zip(bounds)
+            .filter_map(|(id, bound)| Some((id, Arc::new(bound?))));
+        Self(looked.collect())
+    }
+
+    /// The kind's own settings, which were read already.
+    pub(super) fn add_own(&mut self, launch: ResolvedLaunch, read: &OwnRead) {
+        let id = launch.instance.clone();
+        let route = read.route.clone();
+        self.0.insert(id, Arc::new(Bound { launch, route }));
+    }
+
+    /// Where `id` leads, when that can be told.
+    pub(super) fn route(&self, id: &AgentInstanceId) -> Option<&LastRoute> {
+        self.0.get(id)?.route.as_ref()
+    }
+
+    /// [`usage_limits::has_balance_since`] for the account of `id`.
+    pub(super) fn has_balance_since(&self, id: &AgentInstanceId, since: DateTime<Utc>) -> bool {
+        self.0.get(id).is_some_and(|bound| {
+            usage_limits::has_balance_since(&bound.launch.credential_binding, since)
+        })
+    }
+
+    /// The first of `rows` that is the same as `kind`'s own settings, turned
+    /// on or not; as [`route::own_as`], whether or not those are in the list.
+    pub(super) fn twin(
+        &self,
+        kind: AgentType,
+        rows: &[agent_instance::Model],
+    ) -> Option<AgentInstanceId> {
+        let own = self.route(&AgentInstanceId::default_for(kind))?;
+        rows.iter().filter(|row| row.slug.is_some()).find_map(|row| {
+            let id = agent_instance_service::id_of(row).ok()?;
+            route::is_own(own, row, self.route(&id)).then_some(id)
+        })
+    }
+}
+
 /// A source with everything the rules ask about it.
 struct Source {
     id: AgentInstanceId,
@@ -438,10 +494,28 @@ struct Source {
     in_folder: bool,
     standing: Standing,
     /// `None`: what it runs with can't be read.
-    bound: Option<Bound>,
+    bound: Option<Arc<Bound>>,
 }
 
 impl Source {
+    fn of(
+        id: AgentInstanceId,
+        row: agent_instance::Model,
+        bound: Option<Arc<Bound>>,
+        allowed: Option<&[AgentInstanceId]>,
+    ) -> Self {
+        Self {
+            in_folder: allowed.is_none_or(|allowed| allowed.contains(&id)),
+            standing: match &bound {
+                Some(_) => standing_of(&id),
+                None => Standing::Blocked,
+            },
+            row,
+            bound,
+            id,
+        }
+    }
+
     async fn model_there(&self, models: &dyn ModelsThere) -> Option<ModelThere> {
         if let Some(value) = models.same_model(&self.id).await {
             return Some(ModelThere { value, same: true });
@@ -470,7 +544,7 @@ impl Source {
             last_started_at: self.row.last_started_at,
             last_chosen_at: self.row.last_chosen_at,
         };
-        let Some(Bound { launch, route }) = &self.bound else {
+        let Some(Bound { launch, route }) = self.bound.as_deref() else {
             return candidate;
         };
         let model = candidate
@@ -540,22 +614,12 @@ async fn look_at(
     allowed: Option<&[AgentInstanceId]>,
 ) -> Option<Source> {
     let id = agent_instance_service::id_of(row).ok()?;
-    let bound = Bound::of(db, data_dir, &id).await;
-    Some(Source {
-        in_folder: allowed.is_none_or(|allowed| allowed.contains(&id)),
-        standing: match &bound {
-            Some(_) => standing_of(&id),
-            None => Standing::Blocked,
-        },
-        row: row.clone(),
-        bound,
-        id,
-    })
+    let bound = Bound::of(db, data_dir, &id).await.map(Arc::new);
+    Some(Source::of(id, row.clone(), bound, allowed))
 }
 
 /// `kind`'s sources that are turned on, in the user's order, or why there are
-/// none. The kind's own settings are left out while another source is the
-/// same account or key: the list shows them as one.
+/// none.
 async fn sources_of(
     db: &AppDatabase,
     data_dir: &Path,
@@ -563,14 +627,32 @@ async fn sources_of(
     folder_id: Option<i32>,
     rows: Vec<agent_instance::Model>,
 ) -> Result<Result<Vec<Source>, NoSource>, AppCommandError> {
+    // One that is turned off may be the same as the kind's own settings.
+    let compared = rows.len() > 1 && rows.iter().any(|row| row.slug.is_none());
+    let ids = rows
+        .iter()
+        .filter(|row| row.enabled || compared)
+        .filter_map(|row| agent_instance_service::id_of(row).ok())
+        .collect();
+    let looked = Looked::at(db, data_dir, ids).await;
+    let allowed = allowed_in(db, folder_id, kind).await?;
+    Ok(sources_in(&looked, kind, rows, allowed))
+}
+
+/// [`sources_of`] from what was looked at already. The kind's own settings are
+/// left out while another source is the same account or key: the list shows
+/// them as one.
+fn sources_in(
+    looked: &Looked,
+    kind: AgentType,
+    rows: Vec<agent_instance::Model>,
+    allowed: Option<Vec<AgentInstanceId>>,
+) -> Result<Vec<Source>, NoSource> {
     if rows.is_empty() {
-        return Ok(Err(NoSource::NotSetUp));
+        return Err(NoSource::NotSetUp);
     }
-    let own_as = if rows.len() > 1 && rows.iter().any(|row| row.slug.is_none()) {
-        route::own_as(db, data_dir, kind).await
-    } else {
-        None
-    };
+    let own_listed = rows.iter().any(|row| row.slug.is_none());
+    let own_as = own_listed.then(|| looked.twin(kind, &rows)).flatten();
     // The user has one last choice; none before it takes its place where it is
     // turned off now.
     let last_choice = rows.iter().filter_map(|row| row.last_chosen_at).max();
@@ -583,17 +665,15 @@ async fn sources_of(
         })
         .collect();
     if on.is_empty() {
-        return Ok(Err(NoSource::AllOff));
+        return Err(NoSource::AllOff);
     }
-    let allowed = allowed_in(db, folder_id, kind)
-        .await?
-        .map(|allowed| with_own(allowed, kind, own_as));
-    let found = join_all(
-        on.iter()
-            .map(|row| look_at(db, data_dir, row, allowed.as_deref())),
-    )
-    .await;
-    Ok(Ok(found.into_iter().flatten().collect()))
+    let allowed = allowed.map(|allowed| with_own(allowed, kind, own_as));
+    let found = on.into_iter().filter_map(|row| {
+        let id = agent_instance_service::id_of(&row).ok()?;
+        let bound = looked.0.get(&id).cloned();
+        Some(Source::of(id, row, bound, allowed.as_deref()))
+    });
+    Ok(found.collect())
 }
 
 /// What readiness knows; nothing known, or a check still under way, stops
@@ -1439,6 +1519,17 @@ mod tests {
         agent_instance_service::create(&db.conn, new).await.unwrap();
     }
 
+    async fn by_left(db: &AppDatabase, data_dir: &Path, kind: AgentType) -> Vec<AgentInstanceId> {
+        let rows = agent_instance_service::list_rows(&db.conn, Some(kind), false);
+        let rows = rows.await.unwrap();
+        let ids = rows
+            .iter()
+            .map(|row| agent_instance_service::id_of(row).unwrap())
+            .collect();
+        let looked = Looked::at(db, data_dir, ids).await;
+        next_and_by_left(&looked, kind, rows, NewSessionRule::InOrder).1
+    }
+
     /// The ids are this test's alone: what is known of usage is the process's.
     #[tokio::test]
     async fn by_what_is_left_every_source_that_is_on_has_its_place() {
@@ -1454,7 +1545,7 @@ mod tests {
             .await
             .unwrap();
         let ranking = || by_left(&db, dir.path(), kind);
-        assert!(ranking().await.unwrap().is_empty());
+        assert!(ranking().await.is_empty());
 
         for slug in ["left-unknown", "left-off", "left-none"] {
             login(&db, slug).await;
@@ -1470,7 +1561,7 @@ mod tests {
                 .unwrap();
         }
         let (unknown, none) = (id("left-unknown"), id("left-none"));
-        assert_eq!(ranking().await.unwrap(), [unknown.clone(), none.clone()]);
+        assert_eq!(ranking().await, [unknown.clone(), none.clone()]);
 
         // What is known, if only that nothing is left, goes before what isn't.
         let bound = Bound::of(&db, dir.path(), &none).await.expect("what it runs with");
@@ -1480,7 +1571,7 @@ mod tests {
         };
         let provider = evidence_provider(&bound.launch, None, None);
         usage_limits::record_allowance(&bound.launch.credential_binding, &provider, spent);
-        assert_eq!(ranking().await.unwrap(), [none, unknown]);
+        assert_eq!(ranking().await, [none, unknown]);
     }
 
     #[tokio::test]

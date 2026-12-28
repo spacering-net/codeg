@@ -128,7 +128,7 @@ pub async fn use_in_terminal(
     let row = agent_instance_service::get_row(&db.conn, id)
         .await?
         .ok_or_else(gone)?;
-    let own = own::known(db, data_dir, kind).await;
+    let (own, launched) = own::known_launched(db, data_dir, kind).await;
     let mut change = TerminalChange {
         from: used_now(&own),
         to: name_of(&summary),
@@ -142,7 +142,8 @@ pub async fn use_in_terminal(
     if let Some(refused) = refusal(&row, kind, route.as_ref(), &own) {
         return Err(refused);
     }
-    change.files = written(db, data_dir, id, &row, confirm).await?;
+    let own_env = launched.as_ref().map(|(_, env)| env);
+    change.files = written(db, data_dir, id, &row, own_env, confirm).await?;
     if confirm && !change.files.is_empty() {
         own_settings_changed(kind, db, data_dir, emitter).await;
     }
@@ -150,13 +151,15 @@ pub async fn use_in_terminal(
 }
 
 /// Whether `source_use_in_terminal` has something to do for the source of
-/// `row`, which leads to `route`; `own` is what a terminal uses now.
+/// `row`, which leads to `route`; `own` is what a terminal uses now, `own_env`
+/// the environment it was told from.
 pub(super) async fn offered(
     db: &AppDatabase,
     data_dir: &Path,
     row: &agent_instance::Model,
     route: Option<&LastRoute>,
     own: &OwnRead,
+    own_env: Option<&EffectiveEnv>,
 ) -> bool {
     let Ok(id) = agent_instance_service::id_of(row) else {
         return false;
@@ -172,7 +175,7 @@ pub(super) async fn offered(
         // Their own settings are several providers and never the same as one
         // source: whether it is there, only the files tell.
         AgentType::OpenCode | AgentType::Pi => {
-            let changed = written(db, data_dir, &id, row, false).await;
+            let changed = written(db, data_dir, &id, row, own_env, false).await;
             changed.map_or(true, |files| !files.is_empty())
         }
         _ => true,
@@ -257,12 +260,14 @@ fn name_of(summary: &SourceSummary) -> String {
 }
 
 /// Write the source `id` into its kind's own settings, or with no `write` only
-/// look: the files that change.
+/// look: the files that change. `own_env`: the environment the kind's CLI gets
+/// on its own settings, `None` when that can't be told.
 async fn written(
     db: &AppDatabase,
     data_dir: &Path,
     id: &AgentInstanceId,
     row: &agent_instance::Model,
+    own_env: Option<&EffectiveEnv>,
     write: bool,
 ) -> Result<Vec<String>, AppCommandError> {
     let kind = id.kind();
@@ -270,10 +275,10 @@ async fn written(
         SourceType::Login => Goal::Login,
         _ => Goal::Provider(Arc::new(Provider::of(db, data_dir, id, row).await?)),
     };
-    let env = own_env(db, data_dir, kind).await.ok_or_else(|| {
+    let env = own_env.ok_or_else(|| {
         AppCommandError::configuration_invalid(format!("the settings of {kind} can't be found"))
     })?;
-    apply(data_dir, kind, env, goal, write).await
+    apply(data_dir, kind, env.clone(), goal, write).await
 }
 
 /// The environment `kind`'s CLI gets on its own settings: it says where its

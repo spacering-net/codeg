@@ -26,6 +26,7 @@ use crate::db::begin_write;
 use crate::db::entities::{agent_instance, agent_setting, model_provider};
 use crate::db::error::DbError;
 use crate::db::service::agent_setting_service::{self, ProviderBindingColumns};
+use crate::db::service::model_provider_service;
 use crate::models::agent::AgentType;
 use crate::models::model_provider::{endpoint_url, host_of, key_hint, ProviderProtocol};
 use crate::models::AgentPick;
@@ -234,6 +235,7 @@ pub fn summary_of(
             billing: provider.billing.as_deref().and_then(Billing::parse),
             protocol: row.model_provider_protocol.clone(),
             model: row.model_provider_model.clone(),
+            has_key: model_provider_service::key_of(provider).is_some(),
         }),
         native_provider: row.native_provider.clone(),
         default_model: row.default_model.clone(),
@@ -1174,7 +1176,6 @@ mod tests {
 
     use super::*;
     use crate::db::service::agent_setting_service::AgentDefaultInput;
-    use crate::db::service::model_provider_service;
     use crate::db::test_helpers::fresh_in_memory_db;
     use crate::db::AppDatabase;
 
@@ -1315,6 +1316,30 @@ mod tests {
         assert!(same.auto_use);
         // Never found, asked for all the same.
         assert!(put_own(&db.conn, AgentType::Pi, true).await.unwrap().auto_use);
+    }
+
+    /// One too short for a hint is a key all the same.
+    #[tokio::test]
+    async fn a_provider_says_whether_it_has_a_key() {
+        let db = db_with(&[AgentType::ClaudeCode]).await;
+        for (slug, key, hint, has_key) in [
+            ("long", "sk-test-key-a1b2", Some("a1b2"), true),
+            ("short", "sk-1", None, true),
+            ("none", "", None, false),
+        ] {
+            let provider = model_provider_service::create_single(
+                &db.conn,
+                slug,
+                ProviderProtocol::AnthropicMessages,
+                "https://gw.example/anthropic",
+                key,
+            )
+            .await;
+            let new = NewInstance::provider(AgentType::ClaudeCode, slug, binding(provider.id, ""));
+            let made = create(&db.conn, new).await.expect("a provider's");
+            let shown = made.provider.expect("its provider");
+            assert_eq!((made.key_hint.as_deref(), shown.has_key), (hint, has_key), "{slug}");
+        }
     }
 
     #[tokio::test]

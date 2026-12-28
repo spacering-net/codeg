@@ -72,6 +72,9 @@ export interface SourceProvider {
   protocol?: string
   /** The models it is used with, as the kind's settings edit them. */
   model?: string
+  /** It is used with a key, one too short for a `key_hint` too; an older
+   *  server leaves it out. */
+  has_key?: boolean
 }
 
 /** `metered`: charged by use; `plan`: a subscription. */

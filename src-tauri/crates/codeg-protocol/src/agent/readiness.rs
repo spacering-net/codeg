@@ -40,6 +40,10 @@ pub struct ReadinessSnapshot {
     /// The copyable "update mine" command (`pi update`, `npm i -g …`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_command: Option<String>,
+    /// The name of the runtime it needs and that isn't there ("uv"). A Codeg
+    /// that only said that one was missing leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_runtime: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,7 +64,8 @@ pub enum BlockReason {
     Disabled,
     /// Not there, whether on or off: installing it turns it on.
     NotInstalled,
-    /// A prerequisite runtime is missing ("Needs Node.js").
+    /// A prerequisite runtime is missing ("Needs Node.js"):
+    /// [`ReadinessSnapshot::missing_runtime`].
     NeedsRuntime,
     TooOld,
     NeedsSignIn,

@@ -164,6 +164,8 @@ pub use self::env::{
     launch_env_map, launch_fingerprint, resolve_for_spawn, resolve_launch_for_instance,
     route_of_launch,
 };
+#[cfg(test)]
+pub(crate) use self::env::count_resolutions;
 pub(crate) use self::env::{
     agent_env_keys, claude_key_vars, rebind_credentials, resolve_history_store, usage_account_of,
 };

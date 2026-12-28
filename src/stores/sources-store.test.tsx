@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { DEFAULT_SOURCE_POLICY, type KindSources } from "@/lib/agent-contract"
 import { listSources, SOURCES_CHANGED_EVENT } from "@/lib/api/sources"
-import { subscribe } from "@/lib/platform"
+import { onTransportReconnect, subscribe } from "@/lib/platform"
 
 import {
   refreshSources,
@@ -18,7 +18,7 @@ vi.mock("@/lib/api/sources", async (orig) => ({
 }))
 vi.mock("@/lib/platform", () => ({
   subscribe: vi.fn(),
-  onTransportReconnect: () => null,
+  onTransportReconnect: vi.fn(),
 }))
 
 const listed = vi.mocked(listSources)
@@ -75,7 +75,7 @@ describe("useSources", () => {
     expect(listed).toHaveBeenCalledWith(undefined)
   })
 
-  it("reads a changed kind by itself, and everything on focus", async () => {
+  it("reads a changed kind by itself", async () => {
     renderHook(() => useSources())
     await waitFor(() => expect(held()).toHaveLength(2))
     listed.mockResolvedValueOnce([kind("codex", ["codex", "codex@work"])])
@@ -84,13 +84,6 @@ describe("useSources", () => {
       expect(held()).toEqual(["claude_code: ", "codex: codex codex@work"])
     )
     expect(listed).toHaveBeenLastCalledWith("codex")
-    act(() => {
-      window.dispatchEvent(new Event("focus"))
-    })
-    await waitFor(() =>
-      expect(held()).toEqual(["claude_code: ", "codex: codex"])
-    )
-    expect(listed).toHaveBeenLastCalledWith(undefined)
   })
 
   it("stops listening with the last reader", async () => {
@@ -114,6 +107,97 @@ describe("useSources", () => {
     expect(result.current.error).toContain("offline")
     await act(() => result.current.refresh())
     expect(result.current.error).toBeNull()
+  })
+})
+
+describe("a window that gets the focus", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function pass(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  async function focus() {
+    window.dispatchEvent(new Event("focus"))
+    await pass(0)
+  }
+
+  it("reads everything, but not again and again", async () => {
+    renderHook(() => useSources())
+    await pass(0)
+    expect(listed).toHaveBeenCalledTimes(1)
+    await pass(60_000)
+    listed.mockResolvedValue([kind("codex", ["codex@work"])])
+    await focus()
+    expect(held()).toEqual(["codex: codex@work"])
+    expect(listed).toHaveBeenLastCalledWith(undefined)
+
+    // Soon after, once for them all, and as late as that.
+    listed.mockResolvedValue([kind("codex", ["codex@new"])])
+    await pass(1_000)
+    await focus()
+    await pass(3_000)
+    await focus()
+    await pass(5_999)
+    expect(listed).toHaveBeenCalledTimes(2)
+    await pass(1)
+    expect(listed).toHaveBeenCalledTimes(3)
+    expect(held()).toEqual(["codex: codex@new"])
+    await pass(60_000)
+    expect(listed).toHaveBeenCalledTimes(3)
+  })
+
+  it("reads after every one, however they come", async () => {
+    const start = Date.now()
+    const reads: number[] = []
+    listed.mockImplementation(async () => {
+      reads.push((Date.now() - start) / 1000)
+      return []
+    })
+    renderHook(() => useSources())
+    await pass(0)
+    for (const at of [4, 12, 24]) {
+      await pass(start + at * 1000 - Date.now())
+      await focus()
+    }
+    await pass(60_000)
+    expect(reads).toEqual([0, 10, 20, 30])
+  })
+
+  it("still hears at once of everything else", async () => {
+    let reconnected = () => {}
+    vi.mocked(onTransportReconnect).mockImplementation((handler) => {
+      reconnected = handler
+      return () => {}
+    })
+    renderHook(() => useSources())
+    await pass(0)
+    await focus()
+    changed("codex")
+    expect(listed).toHaveBeenLastCalledWith("codex")
+    act(() => reconnected())
+    expect(listed).toHaveBeenCalledTimes(3)
+    expect(listed).toHaveBeenLastCalledWith(undefined)
+    // That was a read of everything after the focus too.
+    await pass(60_000)
+    expect(listed).toHaveBeenCalledTimes(3)
+  })
+
+  it("reads nothing once nobody shows it any more", async () => {
+    const { unmount } = renderHook(() => useSources())
+    await pass(0)
+    await focus()
+    unmount()
+    await pass(60_000)
+    expect(listed).toHaveBeenCalledTimes(1)
   })
 })
 

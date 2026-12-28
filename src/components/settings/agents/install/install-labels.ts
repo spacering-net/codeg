@@ -71,7 +71,8 @@ export function directFixLabel(t: ReadinessT, fix: DirectFix): string {
     case "enable":
       return t("fix.enable")
     case "install_runtime":
-      return t("fix.installRuntime")
+      // The only one a plan asks for.
+      return t("fix.installRuntime", { runtime: "Node.js" })
     case "use_managed":
       return t("fix.useManaged")
     case "update_mine":

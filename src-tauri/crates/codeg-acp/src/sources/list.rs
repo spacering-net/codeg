@@ -12,14 +12,13 @@ use codeg_protocol::agent::{
 use futures_util::future::try_join_all;
 
 use super::own::{self, OwnRead};
-use super::{out, picker, route, terminal};
+use super::picker::{self, Looked};
+use super::{out, route, terminal};
 use crate::acp::provider_binding::{binding_protocols, ResolvedBinding};
 use crate::acp::registry;
 use crate::agents::catalog;
-use crate::agents::resolver::LaunchCommand;
 use crate::app_error::AppCommandError;
-use crate::commands::acp::resolve_launch_for_instance;
-use crate::commands::sources::account_modes_offered;
+use crate::commands::sources::account_modes_beside;
 use crate::db::entities::agent_instance;
 use crate::db::service::{agent_instance_service, agent_setting_service, model_provider_service};
 use crate::db::AppDatabase;
@@ -83,19 +82,29 @@ async fn of_kind(
     kind: AgentType,
     summaries: Vec<SourceSummary>,
 ) -> Result<KindSources, AppCommandError> {
-    let read = own::known(db, data_dir, kind).await;
+    let (read, own) = own::known_launched(db, data_dir, kind).await;
+    let (own_launch, own_env) = own.unzip();
+    let rows = agent_instance_service::list_rows(&db.conn, Some(kind), false).await?;
+    let ids = rows
+        .iter()
+        .filter_map(|row| agent_instance_service::id_of(row).ok())
+        .filter(|id| !id.is_default())
+        .collect();
+    let account_modes = account_modes_beside(own_launch.as_ref(), data_dir, kind);
+    let mut looked = Looked::at(db, data_dir, ids).await;
+    if let Some(launch) = own_launch {
+        looked.add_own(launch, &read);
+    }
     let mut added: HashMap<AgentInstanceId, Added> = HashMap::new();
-    for row in agent_instance_service::list_rows(&db.conn, Some(kind), false).await? {
-        let Ok(id) = agent_instance_service::id_of(&row) else {
+    for row in &rows {
+        let Ok(id) = agent_instance_service::id_of(row) else {
             continue;
         };
         if !id.is_default() {
-            let route = route::route_of(db, data_dir, &id).await;
-            let no_address = lacks_address(db, kind, &row).await?;
             let one = Added {
-                row,
-                route,
-                no_address,
+                row: row.clone(),
+                route: looked.route(&id).cloned(),
+                no_address: lacks_address(db, kind, row).await?,
             };
             added.insert(id, one);
         }
@@ -105,17 +114,7 @@ async fn of_kind(
         .into_iter()
         .partition(|summary| summary.removed_at.is_some());
     // The one a terminal's settings are, whether or not those are listed.
-    let twin = read.route.as_ref().and_then(|own| {
-        let is_own = |id: &AgentInstanceId| {
-            added
-                .get(id)
-                .is_some_and(|added| route::is_own(own, &added.row, added.route.as_ref()))
-        };
-        live.iter()
-            .map(|summary| &summary.id)
-            .find(|id| is_own(id))
-            .cloned()
-    });
+    let twin = looked.twin(kind, &rows);
     let own_listed = live.iter().any(|summary| summary.id.is_default());
     let found = found(
         &read,
@@ -131,32 +130,35 @@ async fn of_kind(
         if summary.id.is_default() {
             if twin.is_none() {
                 fill_own(&mut summary, &read);
-                summary.out = out_of(db, data_dir, &summary.id, read.route.as_ref()).await;
+                summary.out = out_of(&looked, &summary.id);
                 sources.push(summary);
             }
             continue;
         }
         if let Some(added) = added.get(&summary.id) {
             fill_added(&mut summary, added);
-            summary.out = out_of(db, data_dir, &summary.id, added.route.as_ref()).await;
+            summary.out = out_of(&looked, &summary.id);
+            let route = added.route.as_ref();
             summary.can_use_in_terminal =
-                terminal::offered(db, data_dir, &added.row, added.route.as_ref(), &read).await;
+                terminal::offered(db, data_dir, &added.row, route, &read, own_env.as_ref()).await;
         }
         summary.in_terminal = twin.as_ref() == Some(&summary.id);
         sources.push(summary);
     }
 
+    let policy = agent_instance_service::policy_of(&db.conn, kind).await?;
+    let (next, by_left) = picker::next_and_by_left(&looked, kind, rows, policy.new_session);
     Ok(KindSources {
         kind,
-        policy: agent_instance_service::policy_of(&db.conn, kind).await?,
+        policy,
         sources,
         removed,
         own_as: twin.filter(|_| own_listed),
-        next: picker::preview(db, data_dir, kind, None).await?,
-        by_left: picker::by_left(db, data_dir, kind).await?,
+        next,
+        by_left,
         found,
         add: AddWays {
-            account_modes: account_modes_offered(db, data_dir, kind).await,
+            account_modes,
             login: catalog::record(kind).is_some_and(|record| !record.sign_in.is_empty()),
             protocols: binding_protocols(kind)
                 .iter()
@@ -186,24 +188,11 @@ fn fill_own(summary: &mut SourceSummary, read: &OwnRead) {
     }
 }
 
-/// What `id`, which leads to `route`, is passed over for beside its usage and
-/// its sign-in, as the rules that pick have it.
-async fn out_of(
-    db: &AppDatabase,
-    data_dir: &Path,
-    id: &AgentInstanceId,
-    route: Option<&LastRoute>,
-) -> Option<SourceOut> {
-    // Mostly it isn't, and then its launch isn't looked at.
-    out::find(id, route, |_| false)?;
-    let command = LaunchCommand::default();
-    let launch = resolve_launch_for_instance(db, id, command, None, data_dir, true).await;
-    let topped_up = |since| {
-        launch.as_ref().is_ok_and(|launch| {
-            usage_limits::has_balance_since(&launch.credential_binding, since)
-        })
-    };
-    match out::find(id, route, topped_up)?.reason {
+/// What `id` is passed over for beside its usage and its sign-in, as the rules
+/// that pick have it.
+fn out_of(looked: &Looked, id: &AgentInstanceId) -> Option<SourceOut> {
+    let topped_up = |since| looked.has_balance_since(id, since);
+    match out::find(id, looked.route(id), topped_up)?.reason {
         OutReason::NoBalance => Some(SourceOut::NoBalance),
         OutReason::ServiceDown => Some(SourceOut::ServiceDown),
         _ => None,
@@ -327,11 +316,14 @@ fn found(
 
 #[cfg(test)]
 mod tests {
-    use codeg_protocol::agent::FoundIn;
+    use codeg_protocol::agent::{FoundIn, NoSource, PickOutcome};
     use sea_orm::{ActiveModelTrait, Set};
 
     use super::own::tests::{add_provider, claude_on, db_with, Home};
     use super::*;
+    use crate::agents::resolver::LaunchCommand;
+    use crate::commands::acp::{count_resolutions, resolve_launch_for_instance};
+    use crate::commands::sources::account_modes_offered;
     use crate::db::entities::model_provider;
     use crate::db::service::agent_instance_service::NewInstance;
     use crate::models::model_provider::{ProviderEndpoint, ProviderProtocol};
@@ -509,6 +501,65 @@ mod tests {
             let launch = resolve_launch_for_instance(&db, &id, command, None, &data, true).await;
             assert_eq!(launch.is_err(), no_address, "{protocol:?}");
         }
+    }
+
+    /// Finding out what a source runs with reads files, and a list says a lot
+    /// of each. Its order is the one the picker has.
+    #[tokio::test]
+    async fn each_source_is_looked_at_once() {
+        let home = Home::with(&[("settings.json", claude_on("sk-looked-at-once").as_str())]);
+        let db = db_with(CLAUDE, &[("CLAUDE_CONFIG_DIR", home.text().as_str())]).await;
+        let data = home.path("data");
+        testing::own(&db, CLAUDE).await;
+        let off = testing::add(&db, CLAUDE, "off").await;
+        testing::turn_off(&db, &off).await;
+        let one = testing::add(&db, CLAUDE, "one").await;
+        let same_key = add_provider(&db, "same-key", "sk-looked-at-once").await;
+        let new = NewInstance::login(CLAUDE, "work");
+        let work = agent_instance_service::create(&db.conn, new).await.unwrap().id;
+
+        for (turned_off, by_left) in [
+            (None, vec![&one, &same_key, &work]),
+            // The own settings are that source, and off with it.
+            (Some(&same_key), vec![&one, &work]),
+            (Some(&one), vec![&work]),
+            (Some(&work), vec![]),
+        ] {
+            if let Some(id) = turned_off {
+                testing::turn_off(&db, id).await;
+            }
+            let (list, looks) = count_resolutions(sources_of(&db, &home, CLAUDE)).await;
+            assert_eq!(looks, 5, "{turned_off:?}");
+            assert_eq!(list.own_as.as_ref(), Some(&same_key));
+            assert_eq!(list.by_left.iter().collect::<Vec<_>>(), by_left);
+            match &list.next {
+                PickOutcome::Picked(picked) => assert_eq!(by_left.first(), Some(&&picked.instance)),
+                PickOutcome::NoSource { why } => {
+                    assert_eq!((why, by_left.len()), (&NoSource::AllOff, 0));
+                }
+                other => panic!("nothing is left to the user: {other:?}"),
+            }
+            let next = picker::preview(&db, &data, CLAUDE, None);
+            let (next, looks) = count_resolutions(next).await;
+            assert_eq!((next.unwrap(), looks), (list.next, 5));
+        }
+    }
+
+    /// Where another login of Codex could go depends on its own home, too.
+    #[tokio::test]
+    async fn codex_is_looked_at_once_with_the_ways_to_add_a_login() {
+        let kind = AgentType::Codex;
+        let home = Home::with(&[("codex/auth.json", "{}"), ("data/there", "")]);
+        let own = home.path("codex").display().to_string();
+        let db = db_with(kind, &[("CODEX_HOME", own.as_str())]).await;
+        testing::own(&db, kind).await;
+        testing::add(&db, kind, "one").await;
+        testing::add(&db, kind, "two").await;
+        let (list, looks) = count_resolutions(sources_of(&db, &home, kind)).await;
+        assert_eq!((list.sources.len(), looks), (3, 3));
+        let data = home.path("data");
+        let offered = account_modes_offered(&db, &data, kind).await;
+        assert_eq!(list.add.account_modes, offered);
     }
 
     #[tokio::test]

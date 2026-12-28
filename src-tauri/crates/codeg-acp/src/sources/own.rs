@@ -11,9 +11,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::Utc;
 use codeg_protocol::agent::{
@@ -21,6 +22,7 @@ use codeg_protocol::agent::{
 };
 use futures_util::future::join_all;
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::acp::connection::resolve_antigravity_launch_gemini_home;
 use crate::acp::dialect::antigravity::launch::{
@@ -115,15 +117,26 @@ async fn read_asking(
 /// What is known of `kind`'s own settings without starting anything: its
 /// files, and what the CLI answered last.
 pub(super) async fn known(db: &AppDatabase, data_dir: &Path, kind: AgentType) -> OwnRead {
-    let Some((_, env)) = own_launch(db, data_dir, kind).await else {
-        return Look::unknown().into();
+    known_launched(db, data_dir, kind).await.0
+}
+
+/// [`known`], with the [`own_launch`] it is told from.
+pub(super) async fn known_launched(
+    db: &AppDatabase,
+    data_dir: &Path,
+    kind: AgentType,
+) -> (OwnRead, Option<(ResolvedLaunch, EffectiveEnv)>) {
+    let launched = own_launch(db, data_dir, kind).await;
+    let Some((_, env)) = &launched else {
+        return (Look::unknown().into(), None);
     };
-    let look = look(kind, &env).await;
+    let look = look(kind, env).await;
     let answer = match &look.uses {
         Uses::Ask { place, .. } => answers().get(&(kind, place.clone())).copied(),
         _ => None,
     };
-    look.answered(answer.unwrap_or(AuthState::Unknown)).into()
+    let read = look.answered(answer.unwrap_or(AuthState::Unknown)).into();
+    (read, launched)
 }
 
 /// The address and key `kind`'s own settings hold in clear, in a format a
@@ -210,20 +223,47 @@ pub(crate) async fn settle_asking(
 }
 
 /// [`settle`] for every kind that is turned on and whose CLI is there: when
-/// the window gets the focus, the user may come back from a terminal. At
-/// startup readiness' first pass does it, kind by kind.
+/// the window gets the focus, the user may come back from a terminal. Asked
+/// for too soon after the last time, it waits. At startup readiness' first
+/// pass does it, kind by kind.
 #[codeg_macros::boxed_async]
 pub async fn settle_all(db: &AppDatabase, data_dir: &Path, emitter: &EventEmitter) {
-    static LAST: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::const_new(None);
-    // One that runs already is as good.
-    let Ok(mut last) = LAST.try_lock() else {
-        return;
-    };
-    if last.is_some_and(|last| last.elapsed() < LOOK_AGAIN_AFTER) {
-        return;
+    static LOOKS: Looks = Looks::every(LOOK_AGAIN_AFTER);
+    LOOKS.look(settle_each(db, data_dir, emitter)).await;
+}
+
+/// Looks with a pause between them. None that is asked for is dropped: one
+/// begins after that, for all who asked meanwhile.
+struct Looks {
+    pause: Duration,
+    /// Held by the one that is to begin next.
+    next: tokio::sync::Mutex<()>,
+    /// When the last one was done; held by the one under way.
+    last: tokio::sync::Mutex<Option<Instant>>,
+}
+
+impl Looks {
+    const fn every(pause: Duration) -> Self {
+        Self {
+            pause,
+            next: tokio::sync::Mutex::const_new(()),
+            last: tokio::sync::Mutex::const_new(None),
+        }
     }
-    settle_each(db, data_dir, emitter).await;
-    *last = Some(Instant::now());
+
+    async fn look(&self, look: impl Future<Output = ()>) {
+        // One that hasn't begun yet sees what there is to see now.
+        let Ok(next) = self.next.try_lock() else {
+            return;
+        };
+        let mut last = self.last.lock().await;
+        if let Some(done) = *last {
+            tokio::time::sleep_until(done + self.pause).await;
+        }
+        drop(next);
+        look.await;
+        *last = Some(Instant::now());
+    }
 }
 
 /// [`settle_all`] in the background: the app is back in front.
@@ -2435,6 +2475,33 @@ pub(super) mod tests {
     ) -> Option<crate::db::entities::agent_instance::Model> {
         let own = AgentInstanceId::default_for(kind);
         agent_instance_service::get_row(&db.conn, &own).await.unwrap()
+    }
+
+    /// A look takes two seconds here, and the focus comes and goes.
+    #[tokio::test(start_paused = true)]
+    async fn a_look_that_is_asked_for_begins_after_that() {
+        for asked in [
+            // A page reads for the focus every ten seconds at most.
+            [0, 10, 20, 30],
+            // The app's own window doesn't wait, and the last one comes while
+            // it is being looked at.
+            [0, 4, 13, 25],
+        ] {
+            let looks = Looks::every(LOOK_AGAIN_AFTER);
+            let (looks, start) = (&looks, Instant::now());
+            let began = Mutex::new(Vec::new());
+            let began = &began;
+            join_all(asked.map(|at| async move {
+                tokio::time::sleep_until(start + Duration::from_secs(at)).await;
+                let look = async {
+                    began.lock().unwrap().push(start.elapsed().as_secs());
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                };
+                looks.look(look).await;
+            }))
+            .await;
+            assert_eq!(*began.lock().unwrap(), [0, 12, 24, 36], "{asked:?}");
+        }
     }
 
     #[tokio::test]

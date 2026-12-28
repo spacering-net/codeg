@@ -11,7 +11,8 @@
     "preset_id": "zhipu",
     "billing": "metered",
     "protocol": "anthropic_messages",
-    "model": "glm-5.2"
+    "model": "glm-5.2",
+    "has_key": true
   },
   "default_model": "glm-5.2",
   "fallback_model": "glm-5.2"

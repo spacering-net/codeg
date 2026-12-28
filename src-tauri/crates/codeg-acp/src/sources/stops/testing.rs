@@ -972,9 +972,16 @@ impl Stage {
     /// How often open lists of sources were told to read again since the last
     /// look.
     pub(super) fn lists_told(&mut self) -> usize {
-        let mut told = 0;
+        self.kinds_told().len()
+    }
+
+    /// Whose lists of sources were told to since then.
+    pub(super) fn kinds_told(&mut self) -> Vec<String> {
+        let mut told = Vec::new();
         while let Ok(event) = self.changes.try_recv() {
-            told += usize::from(event.channel == SOURCES_CHANGED_EVENT);
+            if event.channel == SOURCES_CHANGED_EVENT {
+                told.extend(event.payload["kind"].as_str().map(str::to_owned));
+            }
         }
         told
     }

@@ -145,6 +145,9 @@ pub struct SourceProvider {
     /// The models it is used with, in the form the kind's settings edit them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// It is used with a key, one too short for a hint too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_key: bool,
 }
 
 /// How a provider charges. Only shown ("pay as you go").

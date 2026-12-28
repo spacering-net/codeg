@@ -89,9 +89,12 @@ describe("agentState", () => {
       stateOf({ readiness: blocked("too_old"), sources: signedOut })
     ).toEqual({ ...program({ type: "too_old" }), problem: signIn })
     expect(
-      stateOf({ readiness: blocked("needs_runtime"), sources: signedOut })
+      stateOf({
+        readiness: { ...blocked("needs_runtime"), missing_runtime: "uv" },
+        sources: signedOut,
+      })
     ).toEqual({
-      ...program({ type: "broken", why: "needs_runtime" }),
+      ...program({ type: "broken", why: "needs_runtime", runtime: "uv" }),
       problem: signIn,
     })
     for (const reason of ["broken", "unknown"] as const) {
@@ -255,7 +258,7 @@ describe("the one thing to do", () => {
     [{ type: "too_old" }, "update"],
     [{ type: "broken", why: "install_failed" }, "retry"],
     [{ type: "broken", why: "broken" }, "retry"],
-    [{ type: "broken", why: "needs_runtime" }, "install"],
+    [{ type: "broken", why: "needs_runtime", runtime: "uv" }, "install"],
     [{ type: "checking" }, null],
     [null, null],
   ]

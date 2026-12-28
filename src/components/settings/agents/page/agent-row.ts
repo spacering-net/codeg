@@ -4,6 +4,7 @@
 
 import {
   isInstallFailed,
+  missingRuntime,
   type Installing,
 } from "@/components/agents/readiness-row"
 import type {
@@ -35,7 +36,9 @@ export type ProgramState =
   | { type: "not_installed" }
   | { type: "too_old" }
   /** It is there and can't be started. */
-  | { type: "broken"; why: "install_failed" | "needs_runtime" | "broken" }
+  | { type: "broken"; why: "install_failed" | "broken" }
+  /** `runtime`: the name of the one that is missing. */
+  | { type: "broken"; why: "needs_runtime"; runtime: string }
   | { type: "checking" }
 
 /** Why a new conversation has nothing to run on without the user. */
@@ -115,7 +118,9 @@ function settledState(
   if (reason === "not_installed" || reason === "too_old") {
     return { type: reason }
   }
-  if (reason === "needs_runtime") return { type: "broken", why: reason }
+  if (reason === "needs_runtime") {
+    return { type: "broken", why: reason, runtime: missingRuntime(readiness) }
+  }
   if (reason === "broken" || reason === "unknown") {
     return { type: "broken", why: "broken" }
   }

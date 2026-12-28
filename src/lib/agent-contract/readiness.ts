@@ -23,6 +23,9 @@ export interface ReadinessSnapshot {
   tested_version?: string
   /** The copyable "update mine" command. */
   update_command?: string
+  /** The name of the runtime it needs and that isn't there; an older server
+   *  leaves it out. */
+  missing_runtime?: string
 }
 
 export type LaunchState =

@@ -507,6 +507,7 @@ mod tests {
             min_version: None,
             tested_version: None,
             update_command: None,
+            missing_runtime: None,
         }
     }
 

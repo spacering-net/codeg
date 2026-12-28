@@ -86,6 +86,9 @@ pub(crate) fn classify(
         min_version: catalog::record(kind).and_then(|record| record.floor_version.clone()),
         tested_version: compat.tested_version(kind),
         update_command: detected.and_then(|detected| detected.update_command.clone()),
+        missing_runtime: detected
+            .and_then(|detected| detected.missing_runtime)
+            .map(|runtime| runtime.name().to_owned()),
     }
 }
 

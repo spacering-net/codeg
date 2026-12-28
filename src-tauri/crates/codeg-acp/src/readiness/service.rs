@@ -785,7 +785,7 @@ impl ReadinessService {
             }
             // Codeg doesn't install Node.js (Pi's npm route asks for it too).
             Some(MissingRuntime::Node) | None => Err(ReadinessError::RuntimeInstallUnsupported {
-                runtime: "Node.js".to_owned(),
+                runtime: MissingRuntime::Node.name().to_owned(),
                 url: NODE_DOWNLOAD_URL.to_owned(),
             }),
         }

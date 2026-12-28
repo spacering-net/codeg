@@ -7,6 +7,7 @@ use super::*;
 use crate::acp::codex_catalog_commit::tests::Env as CodexEnv;
 use crate::acp::codex_source_catalog::tests::provider_source;
 use crate::app_error::AppErrorCode;
+use crate::commands::acp::count_resolutions;
 use crate::commands::model_provider::{
     update_model_provider_core, ModelProviderUpdateInput, UpdateModelProviderResult,
 };
@@ -1059,7 +1060,10 @@ async fn the_button_goes_once_opencode_starts_on_the_source() {
     assert!(!can(desk.rows().await, &gw));
     // OpenCode's own settings stay a row of their own.
     let own = AgentInstanceId::default_for(kind);
-    assert!(desk.listed().await.sources.iter().any(|one| one.id == own));
+    let (listed, looks) = count_resolutions(desk.listed()).await;
+    assert!(listed.sources.iter().any(|one| one.id == own));
+    // What to write is compared with the files for each, which are found once.
+    assert_eq!(looks, 3);
 
     let error = desk.press(&empty, true).await.unwrap_err();
     assert!(is(&error, AppErrorCode::ConfigurationMissing), "{error}");

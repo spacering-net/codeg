@@ -422,7 +422,7 @@ function Program({
       REPLACING_FIXES.includes(fix) &&
       (missing || broken || program?.type === "too_old")
     ) {
-      const label = readinessFixLabel(tReadiness, fix)
+      const label = readinessFixLabel(tReadiness, fix, readiness)
       return label
         ? {
             label,
@@ -440,12 +440,14 @@ function Program({
       if (missing && check?.fixes.length === 0) return null
       const runtime =
         program?.type === "broken" && program.why === "needs_runtime"
+          ? program.runtime
+          : null
       return {
         label:
           action === "update" && newer
             ? t("list.upgradeTo", { version: newer })
             : runtime
-              ? tReadiness("fix.installRuntime")
+              ? tReadiness("fix.installRuntime", { runtime })
               : t(`list.action.${action}`),
         icon: ACTION_ICON[action],
         onClick: () => onAct(action),
@@ -559,7 +561,7 @@ function Program({
               loading={turns === fix}
               onClick={() => onFix(fix)}
             >
-              {readinessFixLabel(tReadiness, fix)}
+              {readinessFixLabel(tReadiness, fix, readiness)}
             </Action>
           ))}
           {fixes.map((fix, index) =>

@@ -4,13 +4,18 @@
 //! account without balance once more after a while ([`is_due`]). A usage limit
 //! is `usage_limits`', a login or a key that was refused is `readiness`'.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
 use codeg_protocol::agent::{AgentInstanceId, LastRoute, OutReason};
 
+use super::route;
+use crate::db::service::agent_instance_service;
+use crate::db::AppDatabase;
 use crate::models::model_provider::host_of;
+use crate::web::event_bridge::EventEmitter;
 
 /// How long a service that failed is passed over.
 const SERVICE_PAUSE_MINUTES: i64 = 10;
@@ -29,6 +34,8 @@ pub struct Out {
 struct Marks {
     /// Services by [`service_of`], and until when each is passed over.
     services: HashMap<String, DateTime<Utc>>,
+    /// Services whose pause somebody waits out ([`wait_out`]).
+    waited_out: HashSet<String>,
     /// Accounts by [`account_of`], and when each failed last because nothing is
     /// left of it.
     unpaid: HashMap<String, DateTime<Utc>>,
@@ -64,16 +71,37 @@ impl Marks {
     ) {
         match reason {
             OutReason::ServiceDown => {
-                self.services.retain(|_, until| *until > now);
-                self.services.insert(
-                    service_of(id, route),
-                    now + Duration::minutes(SERVICE_PAUSE_MINUTES),
-                );
+                let until = now + Duration::minutes(SERVICE_PAUSE_MINUTES);
+                self.services.insert(service_of(id, route), until);
             }
             OutReason::NoBalance => {
                 self.unpaid.insert(account_of(id, route), now);
             }
             _ => {}
+        }
+    }
+
+    fn wait_out(&mut self, id: &AgentInstanceId, route: Option<&LastRoute>) -> bool {
+        self.waited_out.insert(service_of(id, route))
+    }
+
+    fn pause(
+        &mut self,
+        id: &AgentInstanceId,
+        route: Option<&LastRoute>,
+        now: DateTime<Utc>,
+    ) -> Pause {
+        let service = service_of(id, route);
+        let until = self.services.get(&service).copied();
+        if let Some(left) = until.and_then(|until| (until - now).to_std().ok()) {
+            if !left.is_zero() {
+                return Pause::Lasts(left);
+            }
+        }
+        self.waited_out.remove(&service);
+        match self.services.remove(&service) {
+            Some(_) => Pause::Over,
+            None => Pause::Cleared,
         }
     }
 
@@ -118,6 +146,75 @@ impl Marks {
 /// account without balance are kept here.
 pub fn mark(id: &AgentInstanceId, route: Option<&LastRoute>, reason: OutReason) {
     lock().mark(id, route, reason, Utc::now());
+}
+
+/// How it stands with the pause of a service, for who waits it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pause {
+    /// It is passed over that much longer, unless something changes.
+    Lasts(std::time::Duration),
+    /// The time is up.
+    Over,
+    /// It is known to work again.
+    Cleared,
+}
+
+/// Whether the caller is to wait out the pause of `id`'s service: nobody does
+/// yet. They ask with [`pause`] until it no longer lasts.
+pub(super) fn wait_out(id: &AgentInstanceId, route: Option<&LastRoute>) -> bool {
+    lock().wait_out(id, route)
+}
+
+/// See [`wait_out`].
+pub(super) fn pause(id: &AgentInstanceId, route: Option<&LastRoute>) -> Pause {
+    lock().pause(id, route, Utc::now())
+}
+
+/// Tell the lists that show what is kept against `id`, which leads to `route`,
+/// or that it is over: its own agent's, and those with a source on the same
+/// service or account.
+pub(super) async fn announce(
+    db: &AppDatabase,
+    data_dir: &Path,
+    emitter: &EventEmitter,
+    id: &AgentInstanceId,
+    route: Option<&LastRoute>,
+) {
+    super::announce(emitter, id.kind());
+    // Without either it is known by the agent's name.
+    if route.is_none_or(|route| route.base_url.is_none() && route.credential.is_none()) {
+        return;
+    }
+    let rows = match agent_instance_service::list_rows(&db.conn, None, false).await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(target: "codeg_lib::sources::out", %id, %error,
+                "the other agents on its service were not looked for");
+            return;
+        }
+    };
+    let (service, account) = (service_of(id, route), account_of(id, route));
+    let mut told = vec![id.kind()];
+    for row in rows.iter().filter(|row| row.enabled) {
+        let Ok(other) = agent_instance_service::id_of(row) else {
+            continue;
+        };
+        if told.contains(&other.kind()) {
+            continue;
+        }
+        let route = route::route_of(db, data_dir, &other).await;
+        let route = route.as_ref();
+        if service_of(&other, route) == service || account_of(&other, route) == account {
+            super::announce(emitter, other.kind());
+            told.push(other.kind());
+        }
+    }
+}
+
+/// Have the time be up that the service of `id` is passed over.
+#[cfg(test)]
+pub(super) fn end_pause(id: &AgentInstanceId, route: Option<&LastRoute>) {
+    lock().services.insert(service_of(id, route), Utc::now());
 }
 
 /// A turn on `id` went through, or the user says it can be used again. Whether
@@ -203,6 +300,34 @@ mod tests {
             find(&mut marks, &id("claude_code@work"), Some(&official), later),
             None
         );
+    }
+
+    #[test]
+    fn one_waits_out_a_pause_however_often_the_service_fails_again() {
+        let mut marks = Marks::default();
+        let (one, other) = (id("codex@one"), id("codex@other"));
+        let (now, pause) = (Utc::now(), Duration::minutes(SERVICE_PAUSE_MINUTES));
+        marks.mark(&one, None, OutReason::ServiceDown, now);
+        assert!(marks.wait_out(&one, None));
+        // It fails again meanwhile, and once more after it was tried by hand.
+        let later = now + pause / 2;
+        for cleared in [false, true] {
+            if cleared {
+                assert!(marks.clear(&one, None));
+            }
+            marks.mark(&one, None, OutReason::ServiceDown, later);
+            assert!(!marks.wait_out(&other, None), "{cleared}");
+        }
+        let left = (pause / 2).to_std().unwrap();
+        assert_eq!(marks.pause(&one, None, now + pause), Pause::Lasts(left));
+        assert_eq!(marks.pause(&one, None, later + pause), Pause::Over);
+        // The next failure is waited out by whoever hears of it, up to where
+        // the service works again.
+        marks.mark(&one, None, OutReason::ServiceDown, later + pause);
+        assert!(marks.wait_out(&other, None));
+        assert!(marks.clear(&one, None));
+        assert_eq!(marks.pause(&other, None, later + pause), Pause::Cleared);
+        assert!(marks.wait_out(&one, None));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use codeg_protocol::agent::{AccountMode, AgentInstanceId, LastRoute, SourceType};
+use codeg_protocol::agent::{AccountMode, AgentInstanceId, LastRoute, ResolvedLaunch, SourceType};
 
 use super::own;
 use crate::agents::resolver::LaunchCommand;
@@ -26,12 +26,22 @@ pub async fn route_of(
     if id.is_default() {
         return own::known(db, data_dir, id.kind()).await.route;
     }
+    let (_, route) = launched(db, data_dir, id).await?;
+    Some(route)
+}
+
+/// The launch of `id`, one that was added, and where it leads.
+pub(super) async fn launched(
+    db: &AppDatabase,
+    data_dir: &Path,
+    id: &AgentInstanceId,
+) -> Option<(ResolvedLaunch, LastRoute)> {
     let command = LaunchCommand::default();
     let launch = match resolve_launch_for_instance(db, id, command, None, data_dir, true).await {
         Ok(launch) => launch,
         Err(error) => {
             tracing::info!(target: "codeg_lib::sources::route", %id, %error,
-                "where a source leads can't be told");
+                "a source can't be started, nor can be told where it leads");
             return None;
         }
     };
@@ -40,7 +50,7 @@ pub async fn route_of(
         let env = EffectiveEnv::new(launch_env_map(&launch));
         route.account = own::account_in_files(id.kind(), &env).await;
     }
-    Some(route)
+    Some((launch, route))
 }
 
 /// Whether two sources are the same one: the same key at the same address, or

@@ -18,6 +18,7 @@ export {
   isInstallFailed,
   isReady,
   isSettling,
+  missingRuntime,
   readinessRowId,
   readinessStatus,
   upsertSnapshot,

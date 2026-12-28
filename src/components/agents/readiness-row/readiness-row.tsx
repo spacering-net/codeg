@@ -18,6 +18,7 @@ import { cn, copyTextToClipboard } from "@/lib/utils"
 import { installProgressText } from "./install-progress"
 import {
   instanceKind,
+  missingRuntime,
   readinessRowId,
   readinessStatus,
   type ReadinessStatus,
@@ -65,7 +66,8 @@ export interface ReadinessRowProps {
 /** What the button for `fix` says; `null`: there is none for it. */
 export function readinessFixLabel(
   t: ReadinessT,
-  fix: ReadinessFix | undefined
+  fix: ReadinessFix | undefined,
+  snapshot: ReadinessSnapshot | null
 ): string | null {
   switch (fix) {
     case "enable":
@@ -73,7 +75,7 @@ export function readinessFixLabel(
     case "install":
       return t("fix.install")
     case "install_runtime":
-      return t("fix.installRuntime")
+      return t("fix.installRuntime", { runtime: missingRuntime(snapshot) })
     case "use_managed":
       return t("fix.useManaged")
     case "update_mine":
@@ -138,7 +140,7 @@ export function readinessStatusText(
         ? t("status.tooOld", { version: snapshot.version })
         : t("status.tooOldNoVersion")
     case "needs_runtime":
-      return t("status.needsRuntime")
+      return t("status.needsRuntime", { runtime: missingRuntime(snapshot) })
     case "not_installed":
       return t("status.notInstalled")
     case "disabled":
@@ -249,7 +251,7 @@ export function ReadinessRow({
   } else if (action) {
     main = action
   } else if (onFix && status !== "checking") {
-    const label = readinessFixLabel(t, fix)
+    const label = readinessFixLabel(t, fix, snapshot)
     if (fix && label) {
       main = {
         label: status === "install_failed" ? t("retry") : label,

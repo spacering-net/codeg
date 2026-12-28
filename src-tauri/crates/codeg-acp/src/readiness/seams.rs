@@ -107,6 +107,16 @@ pub enum MissingRuntime {
     Uv,
 }
 
+impl MissingRuntime {
+    /// What people know it by.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Node => "Node.js",
+            Self::Uv => "uv",
+        }
+    }
+}
+
 /// Why Codeg's copy of a native CLI could not be installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallFailure {

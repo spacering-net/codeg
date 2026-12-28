@@ -522,6 +522,8 @@ pub async fn resolve_launch_for_instance(
     data_dir: &Path,
     allow_disabled: bool,
 ) -> Result<ResolvedLaunch, AcpError> {
+    #[cfg(test)]
+    let _ = RESOLUTIONS.try_with(|count| count.set(count.get() + 1));
     resolve_launch_with(
         db,
         instance,
@@ -532,6 +534,19 @@ pub async fn resolve_launch_for_instance(
         &ProcessEnvironment,
     )
     .await
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static RESOLUTIONS: std::cell::Cell<usize>;
+}
+
+/// What `work` comes to, and how often it resolved a launch
+/// ([`resolve_launch_for_instance`]).
+#[cfg(test)]
+pub(crate) async fn count_resolutions<T>(work: impl std::future::Future<Output = T>) -> (T, usize) {
+    let counted = async { (work.await, RESOLUTIONS.with(std::cell::Cell::get)) };
+    RESOLUTIONS.scope(std::cell::Cell::new(0), counted).await
 }
 
 /// [`resolve_launch_for_instance`] with what the resolver reads from outside

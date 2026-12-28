@@ -171,6 +171,24 @@ describe("ReadinessRow states (contract fixtures)", () => {
       expect(onFix).toHaveBeenCalledWith(fix)
     }
   )
+
+  it("names the runtime that is missing", () => {
+    renderRow(
+      {
+        instance: "gemini",
+        launch: { type: "blocked", reason: "needs_runtime" },
+        auth: "unknown",
+        install: { type: "idle" },
+        fix: "install_runtime",
+        missing_runtime: "uv",
+      },
+      { onFix: vi.fn() }
+    )
+    expect(screen.getByText("Needs uv")).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Install uv" })
+    ).toBeInTheDocument()
+  })
 })
 
 describe("ReadinessRow install progress", () => {

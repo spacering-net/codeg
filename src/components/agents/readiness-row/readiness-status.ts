@@ -78,6 +78,12 @@ export function readinessStatus(snapshot: ReadinessSnapshot): ReadinessStatus {
   }
 }
 
+/** The name of the runtime an agent needs and that isn't there. A server that
+ *  doesn't say which one spoke of Node.js. */
+export function missingRuntime(snapshot: ReadinessSnapshot | null): string {
+  return snapshot?.missing_runtime ?? "Node.js"
+}
+
 export function isReady(snapshot: ReadinessSnapshot): boolean {
   return snapshot.launch.type === "ready"
 }

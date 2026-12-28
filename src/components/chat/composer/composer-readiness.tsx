@@ -16,6 +16,7 @@ import { useAgentSetup } from "@/components/agents/agent-guide"
 import {
   installProgressText,
   isReady,
+  missingRuntime,
   readinessStatus,
   type ReadinessStatus,
   type RowAction,
@@ -84,7 +85,7 @@ function statusLabel(
         ? t("status.tooOld", { version: snapshot.version })
         : t("status.tooOldNoVersion")
     case "needs_runtime":
-      return t("status.needsRuntime")
+      return t("status.needsRuntime", { runtime: missingRuntime(snapshot) })
     case "not_installed":
       return t("status.notInstalled")
     case "disabled":
@@ -96,14 +97,18 @@ function statusLabel(
   }
 }
 
-function fixLabel(t: ReadinessT, fix: ReadinessFix | undefined): string | null {
+function fixLabel(
+  t: ReadinessT,
+  fix: ReadinessFix | undefined,
+  snapshot: ReadinessSnapshot
+): string | null {
   switch (fix) {
     case "enable":
       return t("fix.enable")
     case "install":
       return t("fix.install")
     case "install_runtime":
-      return t("fix.installRuntime")
+      return t("fix.installRuntime", { runtime: missingRuntime(snapshot) })
     case "use_managed":
       return t("fix.useManaged")
     case "update_mine":
@@ -155,7 +160,7 @@ export function ComposerReadinessLine({
   const status = readinessStatus(snapshot)
   const moving = status === "installing" || status === "checking"
   const fix = moving ? undefined : snapshot.fix
-  const label = fixLabel(t, fix)
+  const label = fixLabel(t, fix, snapshot)
   const fixIt: RowAction | null =
     fix && label
       ? {

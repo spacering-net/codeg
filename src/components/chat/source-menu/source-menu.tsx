@@ -230,8 +230,12 @@ type Options =
   | { state: "failed"; message: string }
 
 /** How the conversation would go on with each of the others, asked as the
- *  menu opens. A draft has nothing to carry over. */
-function useSwitchOptions(conversationId: number | null): Options | null {
+ *  menu opens and whenever `current` is read again: one that was out may be
+ *  back. A draft has nothing to carry over. */
+function useSwitchOptions(
+  conversationId: number | null,
+  current: KindSources | null
+): Options | null {
   const [read, setRead] = useState<Options>({ state: "reading" })
   useEffect(() => {
     if (conversationId === null) return
@@ -241,13 +245,17 @@ function useSwitchOptions(conversationId: number | null): Options | null {
         if (live) setRead({ state: "read", options })
       },
       (error: unknown) => {
-        if (live) setRead({ state: "failed", message: toErrorMessage(error) })
+        if (!live) return
+        const message = toErrorMessage(error)
+        setRead((held) =>
+          held.state === "read" ? held : { state: "failed", message }
+        )
       }
     )
     return () => {
       live = false
     }
-  }, [conversationId])
+  }, [conversationId, current])
   return conversationId === null ? null : read
 }
 
@@ -265,7 +273,7 @@ function SourceMenuBody({
   const t = useTranslations("SourceMenu")
   const phone = useMobileUi()
   const { current, items, now } = useSourceItems(kind)
-  const asked = useSwitchOptions(menu.conversationId)
+  const asked = useSwitchOptions(menu.conversationId, current)
   const options = asked?.state === "read" ? asked.options : null
   const listed = (id: AgentInstanceId) => (current ? listedAs(current, id) : id)
   const inUse = menu.value === null ? null : listed(menu.value)

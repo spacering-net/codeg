@@ -102,14 +102,29 @@ pub async fn account_modes_offered(
     data_dir: &Path,
     kind: AgentType,
 ) -> Vec<AccountMode> {
+    // Only there does it matter where its own home is.
+    let own = match shadow_layout_of(kind) {
+        Some(_) => resolve_for_files(db, &AgentInstanceId::default_for(kind), data_dir)
+            .await
+            .ok(),
+        None => None,
+    };
+    account_modes_beside(own.as_ref(), data_dir, kind)
+}
+
+/// [`account_modes_offered`] with the launch of `kind`'s own settings, `None`
+/// where that can't be told.
+pub(crate) fn account_modes_beside(
+    own: Option<&ResolvedLaunch>,
+    data_dir: &Path,
+    kind: AgentType,
+) -> Vec<AccountMode> {
     let modes = agent_instance_service::account_modes(kind);
     if shadow_layout_of(kind).is_none() || !modes.contains(&AccountMode::ShareHistory) {
         return modes;
     }
-    let base = resolve_for_files(db, &AgentInstanceId::default_for(kind), data_dir)
-        .await
-        .ok()
-        .and_then(|launch| own_home(&launch))
+    let base = own
+        .and_then(own_home)
         .unwrap_or_else(crate::commands::acp::codex_home_dir);
     offered(modes, shadow_home::supports_shadow_homes(&base, data_dir))
 }

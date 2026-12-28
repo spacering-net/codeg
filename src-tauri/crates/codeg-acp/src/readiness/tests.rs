@@ -2213,6 +2213,7 @@ async fn install_runtime_installs_uv_and_refuses_node() {
     );
     let snapshot = h.snapshot(&gemini()).await;
     assert_eq!(blocked_on(&snapshot), Some(BlockReason::NeedsRuntime));
+    assert_eq!(snapshot.missing_runtime.as_deref(), Some("uv"));
     h.service
         .apply_fix(&gemini(), ReadinessFix::InstallRuntime)
         .await
@@ -2227,7 +2228,8 @@ async fn install_runtime_installs_uv_and_refuses_node() {
             ..gemini_installed()
         },
     );
-    h.snapshot(&gemini()).await;
+    let snapshot = h.snapshot(&gemini()).await;
+    assert_eq!(snapshot.missing_runtime.as_deref(), Some("Node.js"));
     let error = h
         .service
         .apply_fix(&gemini(), ReadinessFix::InstallRuntime)

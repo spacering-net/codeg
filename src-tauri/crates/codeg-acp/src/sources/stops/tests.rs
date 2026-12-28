@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use chrono::Duration;
 use codeg_protocol::agent::{
-    Carried, ConversationStop, Failure, FailureClass, LimitKind, OutReason, PickReason, StopAction,
-    StopOwner, StopPhase, StopReason, StopRef, SwitchStart, WhenOut,
+    AgentInstanceId, Carried, ConversationStop, Failure, FailureClass, LimitKind, OutReason,
+    PickReason, SourceOut, StopAction, StopOwner, StopPhase, StopReason, StopRef, SwitchStart,
+    WhenOut,
 };
 use futures::future::FutureExt;
 use sea_orm::Set;
@@ -21,11 +22,12 @@ use super::testing::{
 };
 use super::{MenuPick, CONTINUATION_MESSAGE, RESET_MESSAGE};
 use crate::db::service::agent_instance_service::{self, InstancePatch, NewInstance};
-use crate::db::service::agent_setting_service::ProviderBindingColumns;
+use crate::db::service::agent_setting_service::{self, ProviderBindingColumns};
 use crate::db::service::model_provider_service;
+use crate::models::agent::AgentType;
 use crate::models::model_provider::ProviderProtocol;
 use crate::sources::switch::SwitchError;
-use crate::sources::{out, route, testing as sources};
+use crate::sources::{list, out, route, testing as sources};
 use crate::usage_limits::Exhaustion;
 
 fn refused(sent: bool) -> SwitchError {
@@ -468,6 +470,77 @@ async fn open_lists_hear_when_a_source_goes_out_and_comes_back() {
     live.end().await;
     calm().await;
     assert_eq!(stage.lists_told(), 0);
+}
+
+/// How the list of its agent has `id`.
+async fn listed_out(stage: &Stage, id: &AgentInstanceId) -> Option<SourceOut> {
+    let lists = list::kind_sources(&stage.db, stage.dir.path(), Some(id.kind())).await;
+    let list = lists.unwrap().remove(0);
+    let source = list.sources.into_iter().find(|source| source.id == *id);
+    source.expect("it is listed").out
+}
+
+/// Nothing else happens when the time is up. A service is down for every agent
+/// that goes there, and back for them, too.
+#[tokio::test]
+async fn every_list_with_a_service_that_was_down_has_it_back() {
+    for shared in [true, false] {
+        let mut stage = Stage::new(&[ONE]).await;
+        let (one, codex) = (id(ONE), AgentType::Codex);
+        let elsewhere = sources::add(&stage.db, codex, "elsewhere").await;
+        let conn = &stage.db.conn;
+        for (kind, home) in [(KIND, "CLAUDE_CONFIG_DIR"), (codex, "CODEX_HOME")] {
+            let env = serde_json::json!({ home: stage.dir.path().join(home) }).to_string();
+            agent_setting_service::update_preferences(conn, kind, true, Some(env))
+                .await
+                .unwrap();
+        }
+        let route = route::route_of(&stage.db, stage.dir.path(), &one).await;
+        let host = route.as_ref().and_then(|route| route.base_url.clone());
+        let mut lists = vec!["claude_code"];
+        let mut on_it = vec![one.clone()];
+        if shared {
+            let url = format!("{}/v1", host.expect("its address"));
+            let (slug, protocol) = ("same", ProviderProtocol::OpenaiResponses);
+            let provider =
+                model_provider_service::create_single(conn, slug, protocol, &url, "sk-same").await;
+            let binding = ProviderBindingColumns {
+                provider_id: Some(provider.id),
+                protocol: Some(protocol.as_str().to_owned()),
+                model: None,
+            };
+            let source = NewInstance::provider(codex, slug, binding);
+            on_it.push(agent_instance_service::create(conn, source).await.unwrap().id);
+            lists.push("codex");
+        }
+
+        let live = stage.open(ONE).await;
+        stage.kinds_told();
+        live.plays([Play::Fails(down())]);
+        live.say("fix it");
+        stage.asks(&live).await;
+        assert_eq!(stage.kinds_told(), lists);
+        for id in &on_it {
+            assert_eq!(listed_out(&stage, id).await, Some(SourceOut::ServiceDown), "{id}");
+        }
+        calm().await;
+        assert_eq!(stage.lists_told(), 0);
+
+        out::end_pause(&one, route.as_ref());
+        let mut told = Vec::new();
+        until("they hear of the end", || {
+            told.extend(stage.kinds_told());
+            told.len() >= lists.len()
+        })
+        .await;
+        assert_eq!(told, lists);
+        on_it.push(elsewhere);
+        for id in &on_it {
+            assert_eq!(listed_out(&stage, id).await, None, "{id}");
+        }
+        calm().await;
+        assert_eq!(stage.lists_told(), 0, "once is enough");
+    }
 }
 
 /// The conversation says where it is only once the first message there got

@@ -68,7 +68,7 @@ mod homes;
 mod tests;
 
 pub use homes::account_modes_offered;
-pub(crate) use homes::{shadow_layout_of, shadow_pair};
+pub(crate) use homes::{account_modes_beside, shadow_layout_of, shadow_pair};
 
 /// The service's refusals as the codes the frontend tells apart.
 fn command_error(err: DbError) -> AppCommandError {

@@ -30,7 +30,9 @@ export function useProgramText(): (
         return newer ? t("upgrading_to", { version: newer }) : t("upgrading")
       }
       case "broken":
-        return t(program.why)
+        return program.why === "needs_runtime"
+          ? t(program.why, { runtime: program.runtime })
+          : t(program.why)
       default:
         return t(program.type)
     }

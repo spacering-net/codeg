@@ -31,7 +31,7 @@ import {
   setConversationStays,
   switchSource,
 } from "@/lib/api/conversation-source"
-import { listSources } from "@/lib/api/sources"
+import { listSources, SOURCES_CHANGED_EVENT } from "@/lib/api/sources"
 import { THEME_COLOR_PREVIEW } from "@/lib/theme-presets"
 import type { AgentOptionsSnapshot } from "@/lib/types"
 import {
@@ -65,9 +65,13 @@ vi.mock("@/lib/api/sources", async (orig) => ({
   ...(await orig<typeof import("@/lib/api/sources")>()),
   listSources: vi.fn(),
 }))
+const handlers = vi.hoisted(() => new Map<string, (payload: unknown) => void>())
 vi.mock("@/lib/platform", async (orig) => ({
   ...(await orig<typeof import("@/lib/platform")>()),
-  subscribe: vi.fn(async () => () => {}),
+  subscribe: async (event: string, handler: (payload: unknown) => void) => {
+    handlers.set(event, handler)
+    return () => {}
+  },
   onTransportReconnect: () => null,
 }))
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }))
@@ -416,6 +420,31 @@ describe("the menu of a conversation", () => {
     expect(row("home")).toHaveTextContent("No balance left")
     expect(row("zhipu")).toBeEnabled()
     expect(row("zhipu")).toHaveTextContent("Used up")
+  })
+
+  it("has one back while it is open, once its service is", async () => {
+    await serve([WORK, { ...HOME, out: "service_down" }, ZHIPU])
+    const out = enMessages.Sources.status.service_down
+    const zhipu: SwitchOption = { instance: ZHIPU.id, carried: "full" }
+    await open(OPEN, [
+      { instance: HOME.id, carried: "native", blocked: "service_down" },
+      zhipu,
+    ])
+    expect(row("home")).toHaveTextContent(out)
+
+    vi.mocked(listSources).mockResolvedValue([testSources("claude_code", ALL)])
+    const home: SwitchOption = { instance: HOME.id, carried: "native" }
+    vi.mocked(getSwitchOptions).mockResolvedValue([home, zhipu])
+    act(() => handlers.get(SOURCES_CHANGED_EVENT)?.({ kind: "claude_code" }))
+    await waitFor(() => expect(row("home")).toHaveTextContent("Ready"))
+    expect(row("home")).not.toHaveTextContent(out)
+    expect(row("home")).toBeEnabled()
+
+    // What was read stays where it can't be read again.
+    vi.mocked(getSwitchOptions).mockRejectedValue(new Error("offline"))
+    await serve()
+    expect(row("home")).toBeEnabled()
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 
   it("says of a key that it is the key", async () => {

@@ -8,8 +8,9 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use codeg_protocol::agent::{
-    AgentInstanceId, CredentialBinding, Failure, FailureClass, LimitHit, LimitKind, LimitScope,
-    OutReason, StopAction, StopAnswered, StopOwner, StopReason, StopRef, SwitchStart, WhenOut,
+    AgentInstanceId, CredentialBinding, Failure, FailureClass, LastRoute, LimitHit, LimitKind,
+    LimitScope, OutReason, StopAction, StopAnswered, StopOwner, StopReason, StopRef, SwitchStart,
+    WhenOut,
 };
 use futures::future::{BoxFuture, FutureExt};
 use sea_orm::{DatabaseConnection, EntityTrait};
@@ -48,6 +49,8 @@ const RESET_GRACE: chrono::Duration = chrono::Duration::seconds(30);
 /// How often the waits are looked at, at least: a timer stands still while the
 /// computer sleeps.
 const LOOK_EVERY: Duration = Duration::from_secs(30);
+/// The same for the end of a service's pause.
+const PAUSE_LOOK: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 30_000 });
 /// How soon the next run of an automation comes once it is due, and ends the one
 /// that still waits. One that waits longer has no next run.
 const NEXT_RUN_COMES: chrono::Duration = chrono::Duration::minutes(2);
@@ -380,12 +383,39 @@ impl Stops {
             OutReason::ServiceDown | OutReason::NoBalance => {
                 let route = route::route_of(&self.db, &self.data_dir, instance).await;
                 out::mark(instance, route.as_ref(), reason);
-                sources::announce(&self.emitter, instance.kind());
+                self.announce_out(instance, route.as_ref()).await;
+                if reason == OutReason::ServiceDown && out::wait_out(instance, route.as_ref()) {
+                    self.announce_end(instance.clone(), route);
+                }
                 tracing::info!(target: "codeg_lib::sources::stops::engine",
                     conversation_id = id, %instance, ?reason, "a source is passed over");
             }
             _ => {}
         }
+    }
+
+    async fn announce_out(&self, instance: &AgentInstanceId, route: Option<&LastRoute>) {
+        out::announce(&self.db, &self.data_dir, &self.emitter, instance, route).await;
+    }
+
+    /// Tell the lists once the service of `instance` isn't passed over any
+    /// more, because the time is up. That it works before is told by itself.
+    fn announce_end(&self, instance: AgentInstanceId, route: Option<LastRoute>) {
+        let db = AppDatabase {
+            conn: self.db.conn.clone(),
+        };
+        let (data_dir, emitter) = (self.data_dir.clone(), self.emitter.clone());
+        tokio::spawn(async move {
+            let route = route.as_ref();
+            loop {
+                match out::pause(&instance, route) {
+                    out::Pause::Lasts(left) => tokio::time::sleep(left.min(PAUSE_LOOK)).await,
+                    out::Pause::Over => break,
+                    out::Pause::Cleared => return,
+                }
+            }
+            out::announce(&db, &data_dir, &emitter, &instance, route).await;
+        });
     }
 
     /// `to` answered the first message there with `failure`.
@@ -405,7 +435,7 @@ impl Stops {
         if out::any() {
             let route = route::route_of(&self.db, &self.data_dir, instance).await;
             if out::clear(instance, route.as_ref()) {
-                sources::announce(&self.emitter, instance.kind());
+                self.announce_out(instance, route.as_ref()).await;
             }
         }
     }

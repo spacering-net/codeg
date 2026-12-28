@@ -6,8 +6,10 @@
  * forms read it. The list stays once the last reader unmounts, and the next
  * one to mount reads it again, showing the held one meanwhile.
  *
- * A changed kind is read again by itself; everything when the window gets the
- * focus, after the transport reconnects and when the agents change.
+ * A changed kind is read again by itself; everything after the transport
+ * reconnects, when the agents change and when the window gets the focus. The
+ * focus comes again and again: for it alone, not sooner after the last time
+ * than `FOCUS_READ_EVERY_MS`.
  */
 
 import { useEffect, useMemo } from "react"
@@ -27,6 +29,8 @@ import type { AgentType } from "@/lib/types"
 import { registerBackendScopedStoreReset } from "./backend-scoped-store-reset"
 
 const AGENTS_UPDATED_EVENT = "app://acp-agents-updated"
+
+const FOCUS_READ_EVERY_MS = 10_000
 
 interface SourcesStore {
   /** Every kind's, in the agents' order; `null` until first read. */
@@ -91,6 +95,16 @@ function applyKind(
   })
 }
 
+/** When every agent's were asked for last. */
+let wholeAskedAt = -Infinity
+/** Reads them for a focus that came too soon after that. */
+let focusRead: ReturnType<typeof setTimeout> | null = null
+
+function dropFocusRead(): void {
+  if (focusRead !== null) clearTimeout(focusRead)
+  focusRead = null
+}
+
 /**
  * Reads the sources again: `kind`'s, or every agent's. Resolves when done; a
  * failure keeps the list there is.
@@ -98,6 +112,10 @@ function applyKind(
 export async function refreshSources(kind?: AgentType): Promise<void> {
   issued += 1
   const request = issued
+  if (kind === undefined) {
+    dropFocusRead()
+    wholeAskedAt = Date.now()
+  }
   try {
     const list = await listSources(kind)
     if (kind === undefined) applyWhole(request, list)
@@ -142,8 +160,17 @@ function startSharedSubscription(): void {
   // Never a store write inside the effect that mounts the first reader.
   queueMicrotask(reload)
 
-  window.addEventListener("focus", reload)
-  disposers.push(() => window.removeEventListener("focus", reload))
+  const onFocus = () => {
+    const since = Date.now() - wholeAskedAt
+    if (since >= 0 && since < FOCUS_READ_EVERY_MS) {
+      focusRead ??= setTimeout(reload, FOCUS_READ_EVERY_MS - since)
+    } else reload()
+  }
+  window.addEventListener("focus", onFocus)
+  disposers.push(() => {
+    window.removeEventListener("focus", onFocus)
+    dropFocusRead()
+  })
 
   listen<unknown>(AGENTS_UPDATED_EVENT, reload)
   listen<SourcesChangedPayload>(SOURCES_CHANGED_EVENT, ({ kind }) => {
@@ -211,6 +238,7 @@ function reset(): void {
   // What is still on its way was asked of another backend.
   issued += 1
   wholeApplied = issued
+  wholeAskedAt = -Infinity
   single.clear()
   useSourcesStore.setState({ kinds: null, error: null })
 }
