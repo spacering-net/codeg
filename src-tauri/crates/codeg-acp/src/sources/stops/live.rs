@@ -148,11 +148,7 @@ impl StopRuntime for LiveStops {
             if read > 0 {
                 tokio::time::sleep(HISTORY_READ_INTERVAL).await;
             }
-            let (hosted, message) = (Arc::clone(&hosted), message.clone());
-            recorded = tokio::task::spawn_blocking(move || is_recorded(&hosted, message.as_ref()))
-                .await
-                .ok()
-                .flatten();
+            recorded = is_recorded(&hosted, message.as_ref()).await;
             if recorded != Some(false) {
                 break;
             }
@@ -358,10 +354,10 @@ fn own_words(mut input: Vec<PromptInputBlock>) -> Vec<PromptInputBlock> {
 
 /// Whether the native session's files hold `message`, the live item of a
 /// prompt; `None` when they can't be read, or the agent never showed it.
-fn is_recorded(hosted: &Hosted, message: Option<&Item>) -> Option<bool> {
+async fn is_recorded(hosted: &Hosted, message: Option<&Item>) -> Option<bool> {
     let events = hosted
-        .native_events()?
-        .ok()
+        .native_events()
+        .await
         .filter(|events| !events.is_empty())?;
     let message = message?;
     let saved = |item: &Item| {

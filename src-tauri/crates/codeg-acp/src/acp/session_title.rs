@@ -36,9 +36,9 @@ use crate::web::event_bridge::EventEmitter;
 ///
 /// The emitted `NativeSessionTitle` reaches `acp::lifecycle`, whose
 /// `refresh_auto_title` write is itself a no-op on a user-renamed
-/// (`title_locked`) row and on an unchanged value — so repeats that do get
-/// past the skip-cache still cost nothing and can never overwrite a name the
-/// user chose.
+/// (`title_locked`) row, on an unchanged value, and once the conversation has
+/// gone on in another session — so repeats that do get past the skip-cache
+/// still cost nothing and can never overwrite a name the user chose.
 pub async fn publish_native_title(
     state: &Arc<RwLock<SessionState>>,
     emitter: &EventEmitter,

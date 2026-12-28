@@ -24,7 +24,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use codeg_extension::hooks::Origin;
-use codeg_history::segments::{segments_of, SegmentStore};
+use codeg_history::segments::{segments_of, SegmentAt, SegmentReader, SegmentStore, Stretch};
 use codeg_protocol::agent::{
     AgentEvent, ApprovalOption, ApprovalSubject, BackgroundTaskKind, ConfigOption, Failure,
     FailureClass, InitialOption, IntentAction, IntentScope, Item, ItemBody, ItemId, ItemStatus,
@@ -45,6 +45,7 @@ use crate::acp::session_state::{RequestResolution, Transcript};
 use crate::acp::turn_end_hold::{TurnEndProbe, MAX_DESCRIPTION_CHARS, MAX_RUNNING_LISTED};
 use crate::acp::types::{AgentOptionsSnapshot, AnswerOrigin, AnswerOutcome, AnswerResolution};
 use crate::agents::history_group::{store_location, StoreLocation};
+use crate::app_error::AppCommandError;
 use crate::driver::shell::{
     call_json, contract_origin, question_origin, question_specs, request_answer, selection_of,
     HistorySource, HostError, HostLaunch, OpenSessionError, Reconnect, ReconnectError,
@@ -54,7 +55,6 @@ use crate::driver::{DriverError, DriverFactory};
 use crate::drivers::runtime::{self, RunningCli};
 use crate::models::pet::PetPermissionSummary;
 use crate::models::ConversationSelection;
-use crate::parsers::{build_agent_parser, ParseError};
 
 // ---------------------------------------------------------------------------
 // The live hosted connections
@@ -67,6 +67,8 @@ pub(crate) struct Hosted {
     declared: SessionCapabilities,
     /// The saved native session the connection was started on.
     started_on: Option<String>,
+    /// What is saved of the conversation, as its transcript started with it.
+    history: Option<Arc<dyn HistorySource>>,
     /// The native session whose file the shell watches, once one is known.
     watched: Mutex<Option<String>>,
     /// What a write from outside Codeg still asks for, once its file is noted.
@@ -482,12 +484,7 @@ impl Hosted {
         if !self.watch_native_file().await {
             return false;
         }
-        let hosted = Arc::clone(self);
-        let foreign = tokio::task::spawn_blocking(move || hosted.has_foreign_message())
-            .await
-            .ok()
-            .flatten();
-        match foreign {
+        match self.has_foreign_message().await {
             None => return false,
             Some(false) => {
                 let show = owed.filter(|owed| *owed == Owed::Show);
@@ -527,40 +524,72 @@ impl Hosted {
     /// Whether the session's file holds a user message the connection's
     /// transcript doesn't (history gives an item the id its live frame gets);
     /// `None` when it could not be read.
-    fn has_foreign_message(&self) -> Option<bool> {
-        let events = match self.native_events()? {
-            Ok(events) => events,
-            Err(error) => {
-                tracing::warn!(target: "codeg_lib::acp::connection::hosted",
-                    connection_id = %self.shell.connection_id(), %error,
-                    "the session's file could not be read");
-                return None;
-            }
-        };
-        let ids = user_messages(&events);
+    async fn has_foreign_message(&self) -> Option<bool> {
+        let ids = user_messages(&self.native_events().await?);
         let foreign = self
             .shell
             .read_transcript(|transcript| ids.iter().any(|id| transcript.item(id).is_none()));
         Some(foreign)
     }
 
-    /// The native session as its files hold it now, read as the conversation's
-    /// history is; nothing for a kind whose store can't be located. `None`
-    /// before a session is open.
-    pub(crate) fn native_events(&self) -> Option<Result<Vec<AgentEvent>, ParseError>> {
-        let session_id = self.session_id()?;
-        let (launch, segment) = {
+    /// What the native session's files hold now of the segment the connection
+    /// is in, read as the conversation's history is: of a session it came back
+    /// to not what an earlier segment shows. Nothing for a kind whose store
+    /// can't be located. `None` before a session is open, and when it can't be
+    /// read.
+    pub(crate) async fn native_events(&self) -> Option<Vec<AgentEvent>> {
+        let external_id = self.session_id()?;
+        let (launch, label) = {
             let session = lock(&self.session);
             (session.launch.clone(), session.segment.clone())
         };
         let kind = launch.instance.kind();
         let store =
             SegmentStore::from_home(kind, &launch.home, &launch.env_set, &launch.env_remove);
-        Some(match store {
-            Some(store) => build_agent_parser(kind, &store.to_agent_env())
-                .read_events(&session_id, &segment),
-            None => Ok(Vec::new()),
-        })
+        let Some(store) = store else {
+            return Some(Vec::new());
+        };
+        let read = async {
+            let stretch = self
+                .current_stretch(&label)
+                .await
+                .map_err(|error| error.to_string())?;
+            let events = tokio::task::spawn_blocking(move || {
+                let env = store.to_agent_env();
+                let at = SegmentAt {
+                    label: &label,
+                    kind,
+                    env: &env,
+                    external_id: &external_id,
+                    stretch: &stretch,
+                    is_current: true,
+                };
+                let events = SegmentReader::default().events(at);
+                events.map_err(|error| error.to_string())
+            });
+            events.await.map_err(|error| error.to_string())?
+        };
+        match read.await {
+            Ok(events) => Some(events),
+            Err(error) => {
+                tracing::warn!(target: "codeg_lib::acp::connection::hosted",
+                    connection_id = %self.shell.connection_id(), %error,
+                    "the session's file could not be read");
+                None
+            }
+        }
+    }
+
+    /// What of its session is the segment's the connection is in, `label`: all
+    /// of it, unless a move opened the segment.
+    async fn current_stretch(&self, label: &str) -> Result<Stretch, AppCommandError> {
+        match &self.history {
+            Some(history) if label != ORIGINAL_SEGMENT => {
+                let conversation_id = self.state.read().await.known_conversation_id();
+                history.current_stretch(conversation_id, label).await
+            }
+            _ => Ok(Stretch::default()),
+        }
     }
 }
 
@@ -939,6 +968,7 @@ pub(crate) async fn spawn_hosted_connection(
         }),
         declared: factory.declared(),
         started_on: session_id.clone(),
+        history: history.clone(),
         watched: Mutex::new(None),
         owed: Mutex::new(None),
     });

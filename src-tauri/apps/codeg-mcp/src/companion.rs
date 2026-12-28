@@ -1394,6 +1394,7 @@ async fn build_tools_call_spawn(
                 token: ctx.token.clone(),
                 session_id,
                 max_messages: Some(max_messages),
+                before: parse_before(&arguments),
             };
             // No external_handle: a read-only lookup has nothing to cancel
             // broker-side — canceling only suppresses the response.
@@ -2585,10 +2586,22 @@ fn parse_session_id(arguments: &Value) -> Option<i32> {
 /// `0` (or `"0"`) is preserved to mean metadata-only.
 fn parse_max_messages(arguments: &Value) -> u32 {
     const DEFAULT_MAX_MESSAGES: u32 = 20;
-    let Some(v) = arguments.get("max_messages") else {
-        return DEFAULT_MAX_MESSAGES;
-    };
-    let raw: Option<u64> = if let Some(n) = v.as_u64() {
+    match arguments.get("max_messages").and_then(whole_number) {
+        Some(n) => n.min(u64::from(MAX_SESSION_MESSAGES)) as u32,
+        None => DEFAULT_MAX_MESSAGES,
+    }
+}
+
+/// The optional `before` of `get_session_info`, as leniently: a value that is
+/// no turn number is no wish to page back.
+fn parse_before(arguments: &Value) -> Option<u32> {
+    let before = whole_number(arguments.get("before")?)?;
+    Some(u32::try_from(before).unwrap_or(u32::MAX))
+}
+
+/// A whole non-negative JSON number, or a string of one.
+fn whole_number(v: &Value) -> Option<u64> {
+    if let Some(n) = v.as_u64() {
         Some(n)
     } else if let Some(f) = v.as_f64() {
         // Reject negatives / fractions; `f as u64` saturates a huge float.
@@ -2597,10 +2610,6 @@ fn parse_max_messages(arguments: &Value) -> u32 {
         s.trim().parse::<u64>().ok()
     } else {
         None
-    };
-    match raw {
-        Some(n) => n.min(u64::from(MAX_SESSION_MESSAGES)) as u32,
-        None => DEFAULT_MAX_MESSAGES,
     }
 }
 
@@ -4779,7 +4788,7 @@ pub fn render_personal_agent_result(outcome: &Value) -> Value {
 }
 
 /// Build the human-readable summary block for a found session: a metadata header
-/// plus, when present, a "Recent messages" section.
+/// plus, when present, a section of its messages.
 fn render_session_summary_text(o: &Value) -> String {
     let s = |k: &str| o.get(k).and_then(|v| v.as_str());
     let id = o.get("session_id").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -4836,24 +4845,34 @@ fn render_session_summary_text(o: &Value) -> String {
             .get("truncated")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let suffix = if truncated {
-            ", older turns omitted"
-        } else {
-            ""
+        let first = messages.get("first").and_then(|v| v.as_u64());
+        let older = match first {
+            Some(first) if truncated => format!(", older turns with before: {first}"),
+            None if truncated => ", older turns omitted".to_string(),
+            _ => String::new(),
         };
-        out.push_str(&format!(
-            "\nRecent messages ({included}/{total}{suffix}):\n"
-        ));
+        let heading = match first {
+            // Paged back: they end before the newest turn.
+            Some(first) if first + included <= total => {
+                let last = first + included - 1;
+                format!("Messages {first}-{last} of {total}{older}")
+            }
+            None if included == 0 && total > 0 => format!("No older messages ({total} in all)"),
+            _ => format!("Recent messages ({included}/{total}{older})"),
+        };
+        out.push_str(&format!("\n{heading}:\n"));
         if let Some(items) = messages.get("items").and_then(|v| v.as_array()) {
             for item in items {
                 let role = item.get("role").and_then(|v| v.as_str()).unwrap_or("?");
+                let agent = item.get("agent").and_then(|v| v.as_str());
+                let agent = agent.map(|a| format!(", {a}")).unwrap_or_default();
                 let body = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
                 let tools: Vec<&str> = item
                     .get("tools")
                     .and_then(|v| v.as_array())
                     .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
                     .unwrap_or_default();
-                out.push_str(&format!("- [{role}] {body}"));
+                out.push_str(&format!("- [{role}{agent}] {body}"));
                 if !tools.is_empty() {
                     out.push_str(&format!(" (tools: {})", tools.join(", ")));
                 }
@@ -6840,6 +6859,16 @@ mod tests {
     }
 
     #[test]
+    fn parse_before_reads_a_turn_number_or_nothing() {
+        assert_eq!(parse_before(&json!({})), None);
+        assert_eq!(parse_before(&json!({ "before": 41 })), Some(41));
+        assert_eq!(parse_before(&json!({ "before": "41" })), Some(41));
+        assert_eq!(parse_before(&json!({ "before": 1e30 })), Some(u32::MAX));
+        assert_eq!(parse_before(&json!({ "before": null })), None);
+        assert_eq!(parse_before(&json!({ "before": -5 })), None);
+    }
+
+    #[test]
     fn render_session_result_not_found_is_soft_with_note_text() {
         let outcome = json!({
             "found": false, "session_id": 9,
@@ -6886,6 +6915,35 @@ mod tests {
         assert!(text.contains("- [assistant] done (tools: Read, Edit)"));
         // Full structured envelope preserved for hosts that keep it.
         assert_eq!(rendered["structuredContent"]["session_id"], 214);
+    }
+
+    #[test]
+    fn render_session_result_says_where_to_read_on_and_who_spoke() {
+        let page = |messages: Value| -> String {
+            let outcome = json!({ "found": true, "session_id": 214, "messages": messages });
+            let rendered = render_session_result(&outcome);
+            rendered["content"][0]["text"].as_str().unwrap().to_string()
+        };
+        let items = json!([
+            { "role": "user", "text": "go on", "tools": [] },
+            { "role": "assistant", "agent": "codex", "text": "done", "tools": [] }
+        ]);
+        let newest = page(json!({
+            "total": 12, "included": 2, "first": 11, "truncated": true, "items": items.clone()
+        }));
+        assert!(newest.contains("Recent messages (2/12, older turns with before: 11):\n"));
+        assert!(newest.contains("- [user] go on\n- [assistant, codex] done\n"));
+
+        let paged = page(json!({
+            "total": 12, "included": 2, "first": 9, "truncated": true, "items": items.clone()
+        }));
+        assert!(paged.contains("Messages 9-10 of 12, older turns with before: 9:\n"));
+        let oldest = page(json!({
+            "total": 12, "included": 2, "first": 1, "truncated": false, "items": items
+        }));
+        assert!(oldest.contains("Messages 1-2 of 12:\n"));
+        let none = page(json!({ "total": 12, "included": 0, "truncated": false, "items": [] }));
+        assert!(none.contains("No older messages (12 in all)"));
     }
 
     #[test]

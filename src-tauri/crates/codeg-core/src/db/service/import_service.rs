@@ -1059,6 +1059,7 @@ mod tests {
             &[UsageFact {
                 turn_key: "t1".into(),
                 occurred_at: Utc::now(),
+                agent_type: None,
                 model: None,
                 input_tokens: 100,
                 output_tokens: 10,

@@ -9233,8 +9233,10 @@ mod tests {
     mod read_events {
         use super::{DbFixture, LEGACY_TABLES, SESSION_PART_TABLE, V2_TABLES};
         use crate::item_ids::opencode::{history_id, row_refs, HistoryRef, StoredRow};
+        use crate::models::MessageTurn;
         use crate::parsers::opencode::OpenCodeParser;
         use crate::parsers::{AgentParser, ParseError};
+        use crate::segments::Stretch;
         use codeg_protocol::agent::{
             AgentEvent, Failure, FailureClass, Item, ItemBody, ItemId, StopReason, UserBlock,
         };
@@ -9484,6 +9486,98 @@ mod tests {
                         "{case}: {session}"
                     );
                 }
+            }
+        }
+
+        /// A recorded session a conversation left after any of its items, and
+        /// came back to, shows each of them once.
+        #[test]
+        fn a_session_is_cut_at_the_same_place_by_both_readers() {
+            let mut compared = 0;
+            for case in [
+                "resume",
+                "fork",
+                "repeated-prompt",
+                "interrupted-stream",
+                "failure",
+            ] {
+                let dump = recording(case);
+                let (_dir, parser) = recorded_parser(&dump);
+                for session in table(&dump, "session_v2") {
+                    let session = session["id"].as_str().expect("session id");
+                    compared += crate::segments::testing::assert_cuts(case, &parser, session);
+                }
+            }
+            assert!(compared > 0);
+        }
+
+        /// What the recordings don't hold: a compaction that failed, but was
+        /// billed, then `!ls` and a `/compact` in the terminal. None of them has
+        /// words to be found by.
+        #[test]
+        fn a_compaction_and_a_command_of_the_users_are_cut_where_their_items_are() {
+            let t0: i64 = 1_797_920_000_000;
+            let mut fx = DbFixture::new(&V2_TABLES);
+            fx.v2_session("ses_left", None, Some("Left"), t0, t0 + 100);
+            fx.v2_rows(
+                "ses_left",
+                &[
+                    (1, "user", "msg_u1", json!({
+                        "time": { "created": t0 + 1 },
+                        "text": "go on"
+                    })),
+                    (2, "compaction", "msg_c1", json!({
+                        "time": { "created": t0 + 2 },
+                        "status": "failed",
+                        "reason": "auto",
+                        "error": { "type": "compaction.failed", "message": "no summary" },
+                        "tokens": {
+                            "input": 200,
+                            "output": 46,
+                            "reasoning": 14,
+                            "cache": { "read": 40, "write": 0 }
+                        }
+                    })),
+                    (3, "shell", "msg_sh1", json!({
+                        "time": { "created": t0 + 3 },
+                        "shellID": "sh_1",
+                        "command": "ls",
+                        "status": "exited",
+                        "exit": 0,
+                        "output": { "output": "a.txt\n" }
+                    })),
+                    (4, "compaction", "msg_c2", json!({
+                        "time": { "created": t0 + 4 },
+                        "status": "completed",
+                        "reason": "manual",
+                        "summary": "What came before."
+                    })),
+                ],
+            );
+            let (_dir, parser) = fx.build();
+            let events = parser.read_events("ses_left", SEG).expect("read_events");
+            let detail = parser.get_segment("ses_left", SEG).expect("the detail");
+            let turns = detail.turns;
+            assert!(turns[1].usage.is_some(), "the failed compaction was billed");
+
+            let ids_of = |turns: &[MessageTurn]| -> Vec<String> {
+                turns.iter().map(|turn| turn.id.clone()).collect()
+            };
+            let ids = ids_of(&turns);
+            let left_after = upserted_ids(&events);
+            assert_eq!((left_after.len(), ids.len()), (4, 4));
+            for (place, item) in left_after.into_iter().enumerate() {
+                let left = Stretch {
+                    until: Some(item.clone()),
+                    ..Stretch::default()
+                };
+                let back = Stretch {
+                    after: Some(item),
+                    ..Stretch::default()
+                };
+                let (before, after) = ids.split_at(place + 1);
+                assert_eq!(ids_of(&left.of_turns(&events, turns.clone())), before);
+                assert_eq!(ids_of(&back.of_turns(&events, turns.clone())), after);
             }
         }
 

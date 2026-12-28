@@ -1,5 +1,6 @@
 //! Hosted connections through the manager, on FakeDriver (task W1).
 
+use codeg_history::segments::last_item;
 use codeg_protocol::agent::{
     AgentInstanceId, ConfigChoice, CredentialBinding, DispatchOutcome, Failure, FailureClass,
     GoalAction, OptionApply, RequestAnswer, RequestId, StopReason, TurnId, UserBlock, ValueSource,
@@ -27,6 +28,7 @@ use crate::driver::shell::testing::{
 };
 use crate::driver::{Dispatch, TrustAnswer, TrustStore, TurnEnd, TurnHold, TurnRef};
 use crate::drivers::codex::pool::{CodexPool, PoolConfig};
+use crate::parsers::{build_agent_parser, AgentEnv};
 
 const SESSION: &str = "3f1c9a52-7f0e-4c0e-9a55-0d2f6f2b8a10";
 
@@ -979,6 +981,13 @@ struct OnFile {
 
 impl OnFile {
     async fn open() -> Self {
+        Self::open_moved(false).await
+    }
+
+    /// `back`: the conversation came back to the session from another agent,
+    /// and "hello" is from before that. The transcript doesn't hold it: the
+    /// session is a fork, with ids of its own, of the one that is shown there.
+    async fn open_moved(back: bool) -> Self {
         let rig = Rig::new();
         let db = fresh_in_memory_db().await;
         let folder = seed_folder(&db, &rig.folder()).await;
@@ -990,6 +999,18 @@ impl OnFile {
         let file = project.join(format!("{SESSION}.jsonl"));
         std::fs::write(&file, "").unwrap();
         append(&file, &message("hello"));
+        if back {
+            let env = AgentEnv::with_overrides(&[("CLAUDE_CONFIG_DIR", rig.folder().as_str())]);
+            let events = build_agent_parser(AgentType::ClaudeCode, &env)
+                .read_events(SESSION, "s0")
+                .unwrap();
+            let left = last_item(&events).unwrap().as_str();
+            let (claude, codex) = ("claude_code", "codex");
+            committed_move(&db, conversation_id, 1, (claude, codex), None).await;
+            committed_move(&db, conversation_id, 2, (codex, claude), Some(left)).await;
+            // Where the connection's segment is looked up.
+            rig.manager.install_selection_db(db.conn.clone());
+        }
         let (live, _) = rig
             .spawn_for(AgentType::ClaudeCode, Some(SESSION), Some(conversation_id))
             .await;
@@ -1032,6 +1053,38 @@ impl OnFile {
         .await
         .unwrap();
     }
+}
+
+/// The conversation went `from` one agent `to` the other: into a new session,
+/// or back into one after its item `to_start`.
+async fn committed_move(
+    db: &crate::db::AppDatabase,
+    conversation_id: i32,
+    seq: i32,
+    (from, to): (&str, &str),
+    to_start: Option<&str>,
+) {
+    let method = match to_start {
+        Some(_) => "resume_with_handoff",
+        None => "fresh_with_handoff",
+    };
+    conversation_instance_move::ActiveModel {
+        conversation_id: Set(conversation_id),
+        seq: Set(seq),
+        from_instance: Set(from.into()),
+        to_instance: Set(to.into()),
+        method: Set(method.into()),
+        reason: Set("switched".into()),
+        actor: Set("interactive".into()),
+        status: Set(MoveStatus::Committed),
+        planned_files: Set("[]".into()),
+        to_start: Set(to_start.map(str::to_owned)),
+        created_at: Set(Utc::now()),
+        ..Default::default()
+    }
+    .insert(&db.conn)
+    .await
+    .unwrap();
 }
 
 /// The record of a user message.
@@ -1077,6 +1130,28 @@ async fn a_message_written_by_another_program_restarts_the_session() {
     assert_eq!(on.shown(), ["hello", "from the terminal"]);
     on.live.hosted.reload_if_changed().await;
     assert_eq!(on.rig.factory.created(), 2, "and only once");
+}
+
+/// What the session holds from before the conversation came back to it is no
+/// news, though the transcript doesn't know it.
+#[tokio::test]
+async fn a_session_come_back_to_is_looked_at_from_where_it_was_left() {
+    let on = OnFile::open_moved(true).await;
+    assert_eq!(on.live.hosted.segment(), "s2");
+    let title = serde_json::json!({
+        "type": "ai-title",
+        "sessionId": SESSION,
+        "aiTitle": "a greeting",
+    });
+    append(&on.file, &title);
+    on.live.hosted.reload_if_changed().await;
+    assert_eq!(on.rig.factory.created(), 1, "no message is new");
+    assert_eq!(on.live.hosted.native_events().await, Some(Vec::new()));
+
+    append(&on.file, &message("from the terminal"));
+    on.live.hosted.reload_if_changed().await;
+    assert_eq!(on.rig.factory.created(), 2, "the session was opened again");
+    assert_eq!(on.shown(), ["from the terminal"]);
 }
 
 #[tokio::test]

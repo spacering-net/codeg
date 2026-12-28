@@ -1287,6 +1287,9 @@ fn merge_claude_context_window_stats(
 
 pub struct ClaudeParser {
     base_dir: PathBuf,
+    /// A session is read from its own transcript, not from the one a `/clear`
+    /// went on in.
+    own_transcripts: bool,
 }
 
 impl Default for ClaudeParser {
@@ -1304,6 +1307,16 @@ impl ClaudeParser {
     pub fn for_env(env: &AgentEnv) -> Self {
         Self {
             base_dir: resolve_claude_projects_dir_for_env(env),
+            own_transcripts: false,
+        }
+    }
+
+    /// The same, each session read from its own transcript: a `/clear` in it is
+    /// where it ends.
+    pub fn of_own_transcripts(self) -> Self {
+        Self {
+            own_transcripts: true,
+            ..self
         }
     }
 
@@ -1311,7 +1324,10 @@ impl ClaudeParser {
     /// directory instead of `~/.claude/projects`.
     #[cfg(any(test, feature = "test-utils"))]
     pub fn with_base_dir(base_dir: PathBuf) -> Self {
-        Self { base_dir }
+        Self {
+            base_dir,
+            own_transcripts: false,
+        }
     }
 
     fn decode_folder_path(encoded: &str) -> String {
@@ -1431,6 +1447,16 @@ pub fn follow_clear_rollover_chain(
         }
     }
     (id, path)
+}
+
+/// The session a `/clear` rolled `session_id` over to, when it did, in the
+/// history of the Claude launched with `env`: the end of the chain
+/// [`ClaudeParser`] follows.
+pub fn clear_rollover(env: &AgentEnv, session_id: &str) -> Option<String> {
+    let projects = resolve_claude_projects_dir_for_env(env);
+    let file = find_session_file_in(&projects, session_id)?;
+    let (latest, _) = follow_clear_rollover_chain(&file, session_id);
+    (latest != session_id).then_some(latest)
 }
 
 /// How many leading JSONL lines to inspect for a `/clear` command tag.
@@ -1854,8 +1880,9 @@ impl ClaudeParser {
     }
 
     /// The transcript of `conversation_id`: its `<id>.jsonl` in any project
-    /// directory, followed through `/clear` rollovers. Returns the session id
-    /// and path of the file at the end of that chain.
+    /// directory, followed through `/clear` rollovers unless
+    /// [`Self::of_own_transcripts`]. Returns the session id and path of the
+    /// file at the end of that chain.
     fn session_file(&self, conversation_id: &str) -> Result<(String, PathBuf), ParseError> {
         // Find the conversation file by searching all directories
         if !self.base_dir.exists() {
@@ -1876,6 +1903,9 @@ impl ClaudeParser {
 
             let file_path = project_dir.join(format!("{}.jsonl", conversation_id));
             if file_path.exists() {
+                if self.own_transcripts {
+                    return Ok((conversation_id.to_string(), file_path));
+                }
                 // `/clear` leaves the old file in place and writes a sibling
                 // uuid. Follow that chain so reopen shows post-clear turns.
                 return Ok(follow_clear_rollover_chain(&file_path, conversation_id));
@@ -6982,12 +7012,10 @@ mod tests {
                 uuid::Uuid::new_v4()
             ));
             fs::write(&path, lines.join("\n") + "\n").expect("write transcript");
-            let summary = ClaudeParser {
-                base_dir: PathBuf::new(),
-            }
-            .parse_jsonl_summary(&path)
-            .expect("parse summary")
-            .expect("summary present");
+            let summary = ClaudeParser::with_base_dir(PathBuf::new())
+                .parse_jsonl_summary(&path)
+                .expect("parse summary")
+                .expect("summary present");
             fs::remove_file(&path).expect("cleanup temp jsonl");
             summary
         };
@@ -7752,9 +7780,7 @@ mod tests {
         )
         .expect("write assistant line");
 
-        let parser = ClaudeParser {
-            base_dir: PathBuf::new(),
-        };
+        let parser = ClaudeParser::with_base_dir(PathBuf::new());
         let detail = parser
             .parse_conversation_detail(&path, "session-test")
             .expect("parse conversation detail");
@@ -7811,9 +7837,7 @@ mod tests {
         )
         .expect("write ai-title");
 
-        let parser = ClaudeParser {
-            base_dir: PathBuf::new(),
-        };
+        let parser = ClaudeParser::with_base_dir(PathBuf::new());
         let detail = parser
             .parse_conversation_detail(&path, "ai-title-test")
             .expect("parse conversation detail");
@@ -7859,9 +7883,7 @@ mod tests {
         )
         .expect("write empty ai-title");
 
-        let parser = ClaudeParser {
-            base_dir: PathBuf::new(),
-        };
+        let parser = ClaudeParser::with_base_dir(PathBuf::new());
         let detail = parser
             .parse_conversation_detail(&path, "ai-title-empty")
             .expect("parse conversation detail");
@@ -7890,9 +7912,7 @@ mod tests {
         }
         drop(file);
 
-        let parser = ClaudeParser {
-            base_dir: PathBuf::new(),
-        };
+        let parser = ClaudeParser::with_base_dir(PathBuf::new());
         let detail = parser
             .parse_conversation_detail(&path, tag)
             .expect("parse conversation detail");
@@ -8046,9 +8066,7 @@ mod tests {
         .expect("write custom-title");
         drop(file);
 
-        let parser = ClaudeParser {
-            base_dir: PathBuf::new(),
-        };
+        let parser = ClaudeParser::with_base_dir(PathBuf::new());
         let detail = parser
             .parse_conversation_detail(&path, "custom-title-turn")
             .expect("parse conversation detail");
@@ -8117,9 +8135,7 @@ mod tests {
         )
         .expect("write turn_duration line");
 
-        let parser = ClaudeParser {
-            base_dir: PathBuf::new(),
-        };
+        let parser = ClaudeParser::with_base_dir(PathBuf::new());
         let detail = parser
             .parse_conversation_detail(&path, "session-completed")
             .expect("parse conversation detail");
@@ -8269,9 +8285,7 @@ mod tests {
         )
         .unwrap();
 
-        let parser = ClaudeParser {
-            base_dir: PathBuf::new(),
-        };
+        let parser = ClaudeParser::with_base_dir(PathBuf::new());
         let detail = parser
             .parse_conversation_detail(&path, "synth-test")
             .expect("parse detail");
@@ -8332,9 +8346,7 @@ mod tests {
             writeln!(file, "{line}").unwrap();
         }
         drop(file);
-        let parser = ClaudeParser {
-            base_dir: PathBuf::new(),
-        };
+        let parser = ClaudeParser::with_base_dir(PathBuf::new());
         let detail = parser
             .parse_conversation_detail(&path, "dedup-test")
             .expect("parse detail");
@@ -8866,11 +8878,9 @@ mod tests {
             }
         }
 
-        let detail = ClaudeParser {
-            base_dir: PathBuf::new(),
-        }
-        .parse_conversation_detail(&path, "dedup-test")
-        .expect("parse detail");
+        let detail = ClaudeParser::with_base_dir(PathBuf::new())
+            .parse_conversation_detail(&path, "dedup-test")
+            .expect("parse detail");
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir_all(&stem);
         detail
@@ -9305,9 +9315,7 @@ mod tests {
         )
         .unwrap();
 
-        let parser = ClaudeParser {
-            base_dir: PathBuf::new(),
-        };
+        let parser = ClaudeParser::with_base_dir(PathBuf::new());
         let detail = parser
             .parse_conversation_detail(&path, "slash-test")
             .expect("parse detail");
@@ -11554,12 +11562,10 @@ mod tests {
                 uuid::Uuid::new_v4()
             ));
             fs::write(&path, record_lines(records).join("\n") + "\n").expect("write transcript");
-            let summary = ClaudeParser {
-                base_dir: PathBuf::new(),
-            }
-            .parse_jsonl_summary(&path)
-            .expect("parse summary")
-            .expect("summary present");
+            let summary = ClaudeParser::with_base_dir(PathBuf::new())
+                .parse_jsonl_summary(&path)
+                .expect("parse summary")
+                .expect("summary present");
             fs::remove_file(&path).expect("cleanup temp jsonl");
             serde_json::to_value(summary).unwrap()
         };

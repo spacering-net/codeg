@@ -322,6 +322,7 @@ mod tests {
             &self,
             session_id: i32,
             _max_messages: u32,
+            _before: Option<u32>,
         ) -> crate::acp::session_info::SessionInfo {
             crate::acp::session_info::SessionInfo::not_found(session_id)
         }

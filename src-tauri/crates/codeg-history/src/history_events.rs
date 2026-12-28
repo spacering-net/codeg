@@ -276,7 +276,7 @@ const ATTEMPT: u32 = 1;
 
 /// The `ToolUse` meta key of a context compaction (claude, codex-acp,
 /// Antigravity), which no item models.
-const COMPACTION_META_KEY: &str = "contextCompaction";
+pub(crate) const COMPACTION_META_KEY: &str = "contextCompaction";
 
 /// The `ToolUse` meta key Codeg's delegation lifecycle writes.
 const DELEGATION_META_KEY: &str = "codeg.delegation";

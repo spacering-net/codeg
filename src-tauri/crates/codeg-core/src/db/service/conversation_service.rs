@@ -961,10 +961,37 @@ pub async fn update_title(
 /// sets `title_locked = true`) that lands between a would-be read and the write
 /// can never be clobbered, because the lock predicate is re-evaluated at write
 /// time by the database. A non-existent row simply matches nothing (`false`).
+///
+/// So does one that went on in another session ([`opening_moves`]), or is about
+/// to: an agent names that session after what it was handed over, and from
+/// there on the title is the user's alone to change.
 pub async fn refresh_auto_title(
     conn: &DatabaseConnection,
     conversation_id: i32,
     title: String,
+) -> Result<bool, DbError> {
+    let row = Condition::all()
+        .add(conversation::Column::Id.eq(conversation_id))
+        .add(conversation::Column::DeletedAt.is_null());
+    write_auto_title(conn, conversation_id, row, &title).await
+}
+
+/// [`refresh_auto_title`] with the title a reader found in the session it read.
+pub async fn refresh_read_title(
+    conn: &DatabaseConnection,
+    read: &ReadFrom,
+    title: &str,
+) -> Result<bool, DbError> {
+    write_auto_title(conn, read.conversation_id, read.still_on_it(), title).await
+}
+
+/// The UPDATE of [`refresh_auto_title`], on `row`, a condition that names
+/// `conversation_id`.
+async fn write_auto_title(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    row: Condition,
+    title: &str,
 ) -> Result<bool, DbError> {
     use sea_orm::sea_query::Expr;
     let title = title.trim();
@@ -973,9 +1000,9 @@ pub async fn refresh_auto_title(
     }
     let res = conversation::Entity::update_many()
         .col_expr(conversation::Column::Title, Expr::value(title))
-        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(row)
         .filter(conversation::Column::TitleLocked.eq(false))
-        .filter(conversation::Column::DeletedAt.is_null())
+        .filter(never_left_its_first_session(conversation_id))
         .filter(
             sea_orm::Condition::any()
                 .add(conversation::Column::Title.is_null())
@@ -1030,12 +1057,13 @@ pub async fn seed_auto_title_if_empty(
 /// buy a row write per switch for a chip nobody reads mid-turn.
 ///
 /// Returns `true` when a row was written so the caller can broadcast a sidebar
-/// upsert. Does not bump `updated_at` — the sidebar sorts on it, and merely
-/// opening a conversation must not float it to the top of Recent (same
+/// upsert: never once the conversation is on another session than the one the
+/// model was read in. Does not bump `updated_at` — the sidebar sorts on it, and
+/// merely opening a conversation must not float it to the top of Recent (same
 /// reasoning as [`update_pin`]).
 pub async fn seed_model_if_empty(
     conn: &DatabaseConnection,
-    conversation_id: i32,
+    read: &ReadFrom,
     model: &str,
 ) -> Result<bool, DbError> {
     use sea_orm::sea_query::Expr;
@@ -1045,8 +1073,7 @@ pub async fn seed_model_if_empty(
     }
     let res = conversation::Entity::update_many()
         .col_expr(conversation::Column::Model, Expr::value(model))
-        .filter(conversation::Column::Id.eq(conversation_id))
-        .filter(conversation::Column::DeletedAt.is_null())
+        .filter(read.still_on_it())
         .filter(
             sea_orm::Condition::any()
                 .add(conversation::Column::Model.is_null())
@@ -1143,7 +1170,9 @@ pub async fn retitle_if_unchanged(
 /// Every field used to select the candidate is re-checked in the UPDATE, plus
 /// the title observed by the candidate read. This prevents a delayed refresh
 /// from writing an index title after the row was re-pointed, deleted, manually
-/// renamed, moved into a deleted folder, or refreshed by another task.
+/// renamed, moved into a deleted folder, or refreshed by another task. As
+/// [`refresh_auto_title`], it leaves a row alone that went on in another
+/// session.
 ///
 /// `kind` is deliberately absent: it is written once at insert and never
 /// updated, so the candidate query's filter cannot go stale between the two.
@@ -1182,6 +1211,7 @@ async fn refresh_codex_auto_title_candidate(
                     .to_owned(),
             ),
         )
+        .filter(never_left_its_first_session(candidate.id))
         .filter(old_title)
         .exec(conn)
         .await?;
@@ -1699,6 +1729,76 @@ pub fn holds_session_on(
         .add(account)
 }
 
+/// The moves that took a conversation into another session, or back into an
+/// earlier one (`MoveMethod::opens_segment`), as ids of `conversation_id`.
+fn opening_moves(conversation_id: i32) -> sea_orm::sea_query::SelectStatement {
+    use conversation_instance_move::Column;
+    sea_orm::sea_query::Query::select()
+        .column(Column::ConversationId)
+        .from(conversation_instance_move::Entity)
+        .and_where(Column::ConversationId.eq(conversation_id))
+        .and_where(Column::Method.is_in([
+            "fresh_with_history",
+            "fresh_with_handoff",
+            "resume_with_handoff",
+        ]))
+        .to_owned()
+}
+
+/// No move took the conversation out of the session it began in, and none is
+/// about to.
+fn never_left_its_first_session(conversation_id: i32) -> Condition {
+    let left = opening_moves(conversation_id)
+        .and_where(conversation_instance_move::Column::Status.ne(MoveStatus::RolledBack))
+        .to_owned();
+    Condition::all().add(conversation::Column::Id.not_in_subquery(left))
+}
+
+/// What a reader read a conversation from: the session it was on, and which of
+/// its segments that was. Parsing a long session takes a while, and by the end
+/// another agent may have the conversation: what the reader learned is written
+/// only while the row is still on what it read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadFrom {
+    conversation_id: i32,
+    agent_type: String,
+    agent_instance: Option<String>,
+    external_id: String,
+    /// The `seq` of the move that opened the segment; 0 for the original one.
+    segment: i32,
+}
+
+impl ReadFrom {
+    /// The session `summary`'s conversation is on, in the segment the move
+    /// `segment` opened (0: the original one); `None` when it is on none.
+    pub fn new(summary: &DbConversationSummary, segment: i32) -> Option<Self> {
+        Some(Self {
+            conversation_id: summary.id,
+            agent_type: summary.agent_type.as_wire().into_owned(),
+            agent_instance: summary.agent_instance.as_ref().map(|id| id.to_string()),
+            external_id: summary.external_id.clone()?,
+            segment,
+        })
+    }
+
+    /// The conversation's row, as long as it is on this session as the same
+    /// agent and source, in the same segment.
+    fn still_on_it(&self) -> Condition {
+        let later = opening_moves(self.conversation_id)
+            .and_where(conversation_instance_move::Column::Status.eq(MoveStatus::Committed))
+            .and_where(conversation_instance_move::Column::Seq.gt(self.segment))
+            .to_owned();
+        holds_session_on(
+            &self.external_id,
+            &self.agent_type,
+            self.agent_instance.as_deref(),
+        )
+        .add(conversation::Column::Id.eq(self.conversation_id))
+        .add(conversation::Column::DeletedAt.is_null())
+        .add(conversation::Column::Id.not_in_subquery(later))
+    }
+}
+
 /// What [`bind_external_id`]'s transaction concluded.
 ///
 /// A refusal has to leave the closure as a distinct VALUE rather than an early
@@ -1855,37 +1955,38 @@ impl CarriedOverRow {
     }
 }
 
-/// Re-point a conversation at a DIFFERENT SPELLING of the session it is already
-/// bound to — an alias normalization, not a session change.
+/// Re-point a conversation at the id its own session goes by now: the reader
+/// that looked for the session it holds found it under another one. That is a
+/// different spelling (an ACP-minted UUID resolved to the branch id the parser
+/// indexes by, Gemini / Cline) or the transcript a Claude `/clear` went on in.
+/// Either way it is the same conversation: there is no history to preserve, and
+/// [`bind_external_id`]'s split would manufacture a phantom one for the old id.
 ///
-/// The one caller is the detail load, which resolves an ACP-minted UUID to the
-/// branch id the parser actually indexes by (Gemini / Cline) and writes it back
-/// so later lookups go direct. Because both ids denote the same session, there
-/// is no history to preserve and [`bind_external_id`]'s split would be wrong
-/// here — it would manufacture a phantom conversation for the old spelling.
-///
-/// `expected_old` makes that narrow intent explicit and doubles as a CAS: the
-/// caller passes the exact id it resolved FROM, so a concurrent rebind (a
-/// `SessionStarted` landing mid-parse) leaves the write matching nothing
-/// instead of clobbering the newer binding. A no-match is a silent no-op.
-pub async fn renormalize_external_id_alias(
+/// Returns whether the row holds `external_id` now. `false`: the conversation
+/// isn't on the session that was read any more (a `SessionStarted`, or a move
+/// to another agent, landed mid-parse), and keeps the one it is on. Another row
+/// holding the id fails the unique index.
+pub async fn follow_session_id(
     conn: &DatabaseConnection,
-    conversation_id: i32,
-    expected_old: Option<&str>,
-    external_id: String,
-) -> Result<(), DbError> {
+    read: &ReadFrom,
+    external_id: &str,
+) -> Result<bool, DbError> {
     use sea_orm::sea_query::Expr;
-    let mut query = conversation::Entity::update_many()
+    // Another reader of the same session may have been first.
+    let followed = ReadFrom {
+        external_id: external_id.to_owned(),
+        ..read.clone()
+    };
+    let row = Condition::any()
+        .add(read.still_on_it())
+        .add(followed.still_on_it());
+    let res = conversation::Entity::update_many()
         .col_expr(conversation::Column::ExternalId, Expr::value(external_id))
         .col_expr(conversation::Column::UpdatedAt, Expr::value(Utc::now()))
-        .filter(conversation::Column::Id.eq(conversation_id))
-        .filter(conversation::Column::DeletedAt.is_null());
-    query = match expected_old {
-        Some(old) => query.filter(conversation::Column::ExternalId.eq(old)),
-        None => query.filter(conversation::Column::ExternalId.is_null()),
-    };
-    query.exec(conn).await?;
-    Ok(())
+        .filter(row)
+        .exec(conn)
+        .await?;
+    Ok(res.rows_affected > 0)
 }
 
 /// Re-parent every live conversation of `from_folder_id` (a task worktree
@@ -2490,10 +2591,10 @@ pub async fn get_by_id(
     Ok(summary)
 }
 
-/// [`get_by_id`] with the conversation's committed account moves, in order,
-/// for a reader of its history. One read transaction: a move that commits
-/// between two reads would pair the row of before with the moves of after, and
-/// the session it left would be read twice.
+/// [`get_by_id`] with the conversation's account moves, in order, for a reader
+/// of its history: the committed ones, and one still pending. One read
+/// transaction: a move that commits between two reads would pair the row of
+/// before with the moves of after, and the session it left would be read twice.
 #[codeg_macros::boxed_async]
 pub async fn get_with_moves(
     conn: &DatabaseConnection,
@@ -2509,7 +2610,7 @@ pub async fn get_with_moves(
         .ok_or_else(|| DbError::Migration(format!("Conversation not found: {conversation_id}")))?;
     let moves = conversation_instance_move::Entity::find()
         .filter(conversation_instance_move::Column::ConversationId.eq(conversation_id))
-        .filter(conversation_instance_move::Column::Status.eq(MoveStatus::Committed))
+        .filter(conversation_instance_move::Column::Status.ne(MoveStatus::RolledBack))
         .order_by_asc(conversation_instance_move::Column::Seq)
         .all(&txn)
         .await?;
@@ -3733,15 +3834,20 @@ mod tests {
         .await
         .expect("create");
 
+        bind_external_id(&db.conn, conv.id, "S1", &[])
+            .await
+            .expect("bind");
+
         // The gap this closes: a row created in-app carries no model at all,
         // which is why the sidebar could only ever show one for imported
         // sessions.
         let before = get_by_id(&db.conn, conv.id).await.expect("get before");
         assert!(before.model.is_none(), "a new row names no model");
         let updated_at_before = before.updated_at;
+        let read = ReadFrom::new(&before, 0).expect("on a session");
 
         assert!(
-            seed_model_if_empty(&db.conn, conv.id, "  gpt-5-codex  ")
+            seed_model_if_empty(&db.conn, &read, "  gpt-5-codex  ")
                 .await
                 .expect("seed"),
             "an empty column must be filled, and report that it was so the \
@@ -3759,7 +3865,7 @@ mod tests {
         // exact; the column is a projection for the list, not a second source
         // of truth that fights the parse.
         assert!(
-            !seed_model_if_empty(&db.conn, conv.id, "gpt-5.2")
+            !seed_model_if_empty(&db.conn, &read, "gpt-5.2")
                 .await
                 .expect("second seed"),
             "a populated column must be left alone, and say nothing was written"
@@ -3775,7 +3881,7 @@ mod tests {
 
         // A transcript that names no model asks for no write at all.
         assert!(
-            !seed_model_if_empty(&db.conn, conv.id, "   ")
+            !seed_model_if_empty(&db.conn, &read, "   ")
                 .await
                 .expect("blank seed")
         );
@@ -3794,10 +3900,15 @@ mod tests {
         )
         .await
         .expect("create");
+        bind_external_id(&db.conn, conv.id, "S1", &[])
+            .await
+            .expect("bind");
+        let row = get_by_id(&db.conn, conv.id).await.expect("get");
+        let read = ReadFrom::new(&row, 0).expect("on a session");
         soft_delete(&db.conn, conv.id).await.expect("delete");
 
         assert!(
-            !seed_model_if_empty(&db.conn, conv.id, "gpt-5-codex")
+            !seed_model_if_empty(&db.conn, &read, "gpt-5-codex")
                 .await
                 .expect("seed"),
             "a deleted conversation is not something an open can resurrect a \
@@ -3944,7 +4055,9 @@ mod tests {
         bind_external_id(&db.conn, row.id, "S1", &[])
             .await
             .expect("first bind");
-        seed_model_if_empty(&db.conn, row.id, "gpt-5-codex")
+        let bound = get_by_id(&db.conn, row.id).await.expect("get");
+        let read = ReadFrom::new(&bound, 0).expect("on S1");
+        seed_model_if_empty(&db.conn, &read, "gpt-5-codex")
             .await
             .expect("seed S1's model");
         let before = raw_row(&db.conn, row.id).await;
@@ -4435,9 +4548,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn renormalize_external_id_alias_is_a_compare_and_swap() {
-        // The alias path rewrites one spelling of a session into another and
-        // must NOT split history. Its expected-old guard exists so a
+    async fn follow_session_id_is_a_compare_and_swap() {
+        // Following one spelling of a session into another must NOT split
+        // history. It holds what was read against the row, so a
         // `SessionStarted` that rebound the row while the parse was running
         // cannot be clobbered by the stale write that follows.
         let db = fresh_in_memory_db().await;
@@ -4448,10 +4561,12 @@ mod tests {
         bind_external_id(&db.conn, row.id, "acp-uuid", &[])
             .await
             .expect("bind");
+        let bound = get_by_id(&db.conn, row.id).await.expect("get");
+        let read = ReadFrom::new(&bound, 0).expect("on a session");
 
-        renormalize_external_id_alias(&db.conn, row.id, Some("acp-uuid"), "branch-id".into())
+        assert!(follow_session_id(&db.conn, &read, "branch-id")
             .await
-            .expect("normalize");
+            .expect("follow"));
         assert_eq!(
             raw_row(&db.conn, row.id).await.external_id.as_deref(),
             Some("branch-id"),
@@ -4462,16 +4577,139 @@ mod tests {
             0,
             "an alias rewrite must not leave a phantom conversation behind"
         );
+        assert!(
+            follow_session_id(&db.conn, &read, "branch-id")
+                .await
+                .expect("follow again"),
+            "two readers of the session may both have found it"
+        );
 
         // Stale write: the row has since moved on. It must match nothing.
-        renormalize_external_id_alias(&db.conn, row.id, Some("acp-uuid"), "stale".into())
+        assert!(!follow_session_id(&db.conn, &read, "stale")
             .await
-            .expect("a no-match is a silent no-op, not an error");
+            .expect("a no-match is no error"));
         assert_eq!(
             raw_row(&db.conn, row.id).await.external_id.as_deref(),
             Some("branch-id"),
             "a stale alias write must not clobber a newer binding"
         );
+    }
+
+    /// Record a move of `conversation_id` that began and ended on `S1`.
+    async fn record_move(
+        db: &crate::db::AppDatabase,
+        conversation_id: i32,
+        seq: i32,
+        method: &str,
+        status: MoveStatus,
+    ) {
+        conversation_instance_move::ActiveModel {
+            conversation_id: Set(conversation_id),
+            seq: Set(seq),
+            from_instance: Set("codex".to_owned()),
+            to_instance: Set("codex".to_owned()),
+            from_external_id: Set(Some("S1".to_owned())),
+            to_external_id: Set(Some("S1".to_owned())),
+            method: Set(method.to_owned()),
+            reason: Set("manual".to_owned()),
+            actor: Set("interactive".to_owned()),
+            status: Set(status),
+            planned_files: Set("[]".to_owned()),
+            created_at: Set(Utc::now()),
+            ..Default::default()
+        }
+        .insert(&db.conn)
+        .await
+        .expect("record the move");
+    }
+
+    /// A Codex conversation on the session `S1`, and what a reader of it read.
+    async fn read_of_s1(db: &crate::db::AppDatabase) -> (i32, ReadFrom) {
+        let folder = seed_folder(db, "/tmp/codeg-read-from").await;
+        let row = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create");
+        bind_external_id(&db.conn, row.id, "S1", &[])
+            .await
+            .expect("bind");
+        let summary = get_by_id(&db.conn, row.id).await.expect("get");
+        (row.id, ReadFrom::new(&summary, 0).expect("on S1"))
+    }
+
+    /// Whether any of the writes a reader ends with reached the row.
+    async fn a_reader_writes(db: &crate::db::AppDatabase, id: i32, read: &ReadFrom) -> bool {
+        let title = refresh_read_title(&db.conn, read, "read title")
+            .await
+            .expect("title");
+        let model = seed_model_if_empty(&db.conn, read, "read-model")
+            .await
+            .expect("model");
+        let session = follow_session_id(&db.conn, read, "S1-renamed")
+            .await
+            .expect("session");
+        assert_eq!((title, model), (session, session), "all of them or none");
+        let row = raw_row(&db.conn, id).await;
+        assert_eq!(row.title.as_deref() == Some("read title"), title);
+        assert_eq!(row.model.as_deref() == Some("read-model"), model);
+        assert_eq!(row.external_id.as_deref() == Some("S1-renamed"), session);
+        session
+    }
+
+    #[tokio::test]
+    async fn a_reader_writes_while_the_conversation_is_where_it_was_read() {
+        let db = fresh_in_memory_db().await;
+        let (id, read) = read_of_s1(&db).await;
+        // Neither of these leaves the segment.
+        record_move(&db, id, 1, "transplant", MoveStatus::Committed).await;
+        record_move(&db, id, 2, "fresh_with_handoff", MoveStatus::RolledBack).await;
+        assert!(a_reader_writes(&db, id, &read).await);
+    }
+
+    #[tokio::test]
+    async fn a_reader_that_ends_after_a_switch_writes_nothing() {
+        // The conversation is on another agent.
+        let db = fresh_in_memory_db().await;
+        let (id, read) = read_of_s1(&db).await;
+        let mut row: conversation::ActiveModel = raw_row(&db.conn, id).await.into();
+        row.agent_type = Set("claude_code".to_owned());
+        row.update(&db.conn).await.expect("switch the agent");
+        assert!(!a_reader_writes(&db, id, &read).await);
+
+        // On another source of the same one.
+        let db = fresh_in_memory_db().await;
+        let (id, read) = read_of_s1(&db).await;
+        let mut row: conversation::ActiveModel = raw_row(&db.conn, id).await.into();
+        row.agent_instance = Set(Some("codex@work".to_owned()));
+        row.update(&db.conn).await.expect("switch the source");
+        assert!(!a_reader_writes(&db, id, &read).await);
+
+        // Back on the very session, and past what was read of it.
+        let db = fresh_in_memory_db().await;
+        let (id, read) = read_of_s1(&db).await;
+        record_move(&db, id, 1, "fresh_with_handoff", MoveStatus::Committed).await;
+        record_move(&db, id, 2, "resume_with_handoff", MoveStatus::Committed).await;
+        assert!(!a_reader_writes(&db, id, &read).await);
+    }
+
+    #[tokio::test]
+    async fn only_the_first_session_names_a_conversation() {
+        let db = fresh_in_memory_db().await;
+        let (id, _) = read_of_s1(&db).await;
+        let titled = |title: &str| refresh_auto_title(&db.conn, id, title.to_owned());
+        assert!(titled("of the first session").await.expect("title"));
+
+        record_move(&db, id, 1, "resume_in_group", MoveStatus::Committed).await;
+        assert!(titled("the same on another account").await.expect("title"));
+
+        // From when the other session is being opened.
+        record_move(&db, id, 2, "fresh_with_handoff", MoveStatus::Pending).await;
+        assert!(!titled("of the second session").await.expect("title"));
+        let titles = HashMap::from([("S1".to_owned(), "from the index".to_owned())]);
+        assert!(refresh_codex_auto_titles(&db.conn, &titles)
+            .await
+            .is_empty());
+        let row = raw_row(&db.conn, id).await;
+        assert_eq!(row.title.as_deref(), Some("the same on another account"));
     }
 
     #[tokio::test]
@@ -5034,14 +5272,11 @@ mod tests {
         // rewrite rather than `bind_external_id` (which would additionally
         // split `session-before` onto a preserving row and put a second
         // candidate-shaped row in front of the assertions below).
-        renormalize_external_id_alias(
-            &db.conn,
-            row.id,
-            Some("session-before"),
-            "session-after".into(),
-        )
-        .await
-        .expect("re-point conversation");
+        let before = get_by_id(&db.conn, row.id).await.expect("read row");
+        let read = ReadFrom::new(&before, 0).expect("on a session");
+        follow_session_id(&db.conn, &read, "session-after")
+            .await
+            .expect("re-point conversation");
         let wrote = refresh_codex_auto_title_candidate(
             &db.conn,
             &stale_candidate,

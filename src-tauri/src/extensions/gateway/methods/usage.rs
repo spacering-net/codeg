@@ -69,11 +69,12 @@ pub async fn summary(
         .await
         .map_err(|error| ExtError::internal(format!("token usage: {error}")))?;
 
-    // Every conversation has one agent, so the per-agent distinct counts
-    // add up to the distinct conversations of the summed turns.
+    // Every conversation is in one folder (it may have had several agents), so
+    // the per-folder distinct counts add up to the distinct conversations of
+    // the summed turns.
     let mut summed = totals(&report.totals);
     summed.conversation_count = report
-        .by_agent
+        .by_folder
         .iter()
         .map(|item| item.conversation_count)
         .sum();
@@ -174,6 +175,7 @@ mod tests {
         UsageFact {
             turn_key: key.to_owned(),
             occurred_at: at(when),
+            agent_type: None,
             model: Some(model.to_owned()),
             input_tokens: input,
             output_tokens: output,
@@ -185,20 +187,23 @@ mod tests {
 
     #[tokio::test]
     async fn methods_usage_summary_over_range() {
-        // Seeded token usage: summary over a range sums only rows in it.
+        // Seeded token usage: summary over a range sums only rows in it. The
+        // Claude conversation had a turn on Codex.
         let fx = fixture().await;
         let db = &fx.state.db;
         let folder = seed_folder(db, "/tmp/m3-usage").await;
         let other_folder = seed_folder(db, "/tmp/m3-usage-other").await;
         let claude = seed_conversation(db, folder, AgentType::ClaudeCode).await;
         let codex = seed_conversation(db, other_folder, AgentType::Codex).await;
+        let mut on_codex = fact("t2", "2026-08-02T10:00:00Z", "sonnet", 50, 5);
+        on_codex.agent_type = Some("codex".to_owned());
         replace_conversation_facts(
             &db.conn,
             claude,
             Utc::now(),
             &[
                 fact("t1", "2026-08-01T10:00:00Z", "opus", 100, 10),
-                fact("t2", "2026-08-02T10:00:00Z", "sonnet", 50, 5),
+                on_codex,
                 fact("t3", "2026-09-01T10:00:00Z", "opus", 1000, 1000),
             ],
         )
@@ -253,6 +258,12 @@ mod tests {
             Some("claude_code"),
             "largest first"
         );
+        let of_agents: Vec<u64> = august
+            .by_agent
+            .iter()
+            .map(|item| item.totals.total_tokens)
+            .collect();
+        assert_eq!(of_agents, [110, 65]);
         assert_eq!(
             august.by_model.first().map(|item| item.key.as_str()),
             Some("opus")
@@ -286,7 +297,7 @@ mod tests {
         )
         .await
         .expect("summary");
-        assert_eq!(open.totals.total_tokens, 2165);
+        assert_eq!(open.totals.total_tokens, 2110);
         assert_eq!(
             open.range.start,
             Some(at("2026-08-01T10:00:00Z").timestamp_millis())

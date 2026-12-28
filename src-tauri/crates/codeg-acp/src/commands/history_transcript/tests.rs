@@ -6,15 +6,12 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Duration, SecondsFormat, TimeZone};
 use codeg_history::history_events::NATIVE_CALL_ID_KEY;
-use codeg_history::models::{ConversationDetail, ConversationSummary};
-use codeg_history::segments::Boundary;
+use codeg_history::segments::{last_item, Boundary, Stretch};
 use codeg_protocol::agent::{
     MoveMethod, MoveReason, StopReason, ToolCall, ToolCanonical, TurnOrigin, UserBlock,
     UserMessageSource, TRANSCRIPT_TAIL_TURNS,
 };
-use sea_orm::{
-    ActiveModelTrait, ActiveValue::NotSet, EntityTrait, IntoActiveModel, Set, TransactionTrait,
-};
+use sea_orm::{ActiveModelTrait, ActiveValue::NotSet, IntoActiveModel, Set, TransactionTrait};
 use serde_json::{json, Value};
 
 use super::*;
@@ -23,8 +20,8 @@ use crate::acp::delegation::link::DelegationLink;
 use crate::acp::rewind::{reply_before, resolve_rewind_cursor, MessagePlace};
 use crate::app_error::AppErrorCode;
 use crate::commands::conversation_ops::conversation_detail;
+use crate::commands::token_usage::facts_from_detail;
 use crate::db::entities::conversation::{self, ConversationKind};
-use crate::db::entities::conversation_instance_move::MoveStatus;
 use crate::db::service::agent_instance_service::{self, NewInstance};
 use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
 use crate::driver::shell::testing::{
@@ -104,6 +101,8 @@ fn segment(label: &str, before: Option<Boundary>, inner: Vec<Boundary>) -> Segme
         kind: AgentType::Codex,
         external_id: Some("thread".to_owned()),
         store: None,
+        stretch: Stretch::default(),
+        opened_at: None,
         boundary_before: before,
         inner_boundaries: inner,
     }
@@ -577,38 +576,18 @@ fn segment_stores_read_every_root_the_launch_resolves() {
     }
 }
 
-/// A store whose every read fails with `error`.
-struct Failing(fn() -> ParseError);
-
-impl AgentParser for Failing {
-    fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError> {
-        Ok(Vec::new())
-    }
-
-    fn get_conversation(&self, _: &str) -> Result<ConversationDetail, ParseError> {
-        Err((self.0)())
-    }
-
-    fn read_events(&self, _: &str, _: &str) -> Result<Vec<AgentEvent>, ParseError> {
-        Err((self.0)())
-    }
-}
-
 #[test]
 fn a_fallback_session_that_fails_to_parse_fails_the_read() {
+    let found = Some("1789527685000");
     // A legacy Cline task with a corrupt `api_conversation_history.json`.
-    let corrupt = Failing(|| ParseError::InvalidData("api_conversation_history.json".into()));
-    let error = read_fallback(&corrupt, "s0", Some("1789527685000".into()))
-        .expect_err("not an empty history");
+    let corrupt = |_: &str| Err(ParseError::InvalidData("api_conversation_history.json".into()));
+    let error = read_fallback(found, corrupt).expect_err("not an empty history");
     assert!(matches!(error, ParseError::InvalidData(_)), "{error:?}");
 
     // Missing too, or no fallback at all: the segment is skipped.
-    let missing = Failing(|| ParseError::ConversationNotFound("1789527685000".into()));
-    assert!(matches!(
-        read_fallback(&missing, "s0", Some("1789527685000".into())),
-        Ok(None)
-    ));
-    assert!(matches!(read_fallback(&corrupt, "s0", None), Ok(None)));
+    let missing = |id: &str| Err(ParseError::ConversationNotFound(id.to_owned()));
+    assert!(matches!(read_fallback(found, missing), Ok(None)));
+    assert!(matches!(read_fallback(None, corrupt), Ok(None)));
 }
 
 // ── Fixture stores ──────────────────────────────────────────────────────
@@ -1135,7 +1114,7 @@ async fn detail_at(db: &AppDatabase, data_dir: &Path, id: i32) -> DbConversation
     conversation_detail(&db.conn, segments)
         .await
         .expect("the detail")
-        .0
+        .detail
 }
 
 /// The output tokens of the turns, and of the whole.
@@ -1293,7 +1272,7 @@ async fn a_moved_conversation_counts_every_segment() {
     )
     .await
     .expect("y alone")
-    .0;
+    .detail;
     let window = |detail: &DbConversationDetail| {
         detail
             .session_stats
@@ -1423,7 +1402,7 @@ async fn fork_and_rewind_see_only_the_current_segment() {
     let turns = conversation_detail(&db.conn, current)
         .await
         .expect("the current session")
-        .0
+        .detail
         .turns;
 
     let place = |text: &str| MessagePlace {
@@ -1440,6 +1419,400 @@ async fn fork_and_rewind_see_only_the_current_segment() {
     // Before its first message there is no reply to fork at.
     assert_eq!(reply_before(&turns, Some(&place("prompt yu1"))), None);
     assert_eq!(reply_before(&turns, None), Some("turn-1"));
+}
+
+/// A session one of a conversation's agents is on.
+#[derive(Clone)]
+struct OneAgent {
+    instance: &'static str,
+    session: &'static str,
+    store: SegmentStore,
+}
+
+impl OneAgent {
+    fn new(instance: &'static str, session: &'static str, home: &[(&str, &Path)]) -> Self {
+        let home: BTreeMap<String, PathBuf> = home
+            .iter()
+            .map(|(name, dir)| ((*name).to_owned(), dir.to_path_buf()))
+            .collect();
+        let kind = self::instance(instance).kind();
+        Self {
+            instance,
+            session,
+            store: SegmentStore::from_home(kind, &home, &BTreeMap::new(), &[]).expect("a store"),
+        }
+    }
+
+    fn parser(&self) -> Box<dyn crate::parsers::AgentParser> {
+        build_agent_parser(instance(self.instance).kind(), &self.store.to_agent_env())
+    }
+
+    /// The items of all of its session, as the segment `label`.
+    fn items(&self, label: &str) -> Vec<String> {
+        let events = self.parser().read_events(self.session, label);
+        items_of(&events.expect("the session"))
+            .map(|item| item.id.as_str().to_owned())
+            .collect()
+    }
+
+    /// The output tokens of all of its session's turns.
+    fn output(&self) -> Vec<u64> {
+        let detail = self.parser().get_conversation(self.session);
+        let turns = detail.expect("the session").turns;
+        turns
+            .iter()
+            .filter_map(|turn| Some(turn.usage.as_ref()?.output_tokens))
+            .collect()
+    }
+}
+
+/// The move `seq` between two agents: where it left the one's session, and,
+/// with `to_start`, after what it came back to the other's.
+async fn switch(
+    db: &AppDatabase,
+    conversation_id: i32,
+    seq: i32,
+    (from, to): (&OneAgent, &OneAgent),
+    (from_end, to_start): (&str, Option<&str>),
+) {
+    let method = match to_start {
+        Some(_) => "resume_with_handoff",
+        None => "fresh_with_handoff",
+    };
+    let at = Utc.with_ymd_and_hms(2026, 12, 22, 9, 0, seq as u32).unwrap();
+    conversation_instance_move::ActiveModel {
+        conversation_id: Set(conversation_id),
+        seq: Set(seq),
+        from_instance: Set(from.instance.to_owned()),
+        to_instance: Set(to.instance.to_owned()),
+        from_external_id: Set(Some(from.session.to_owned())),
+        to_external_id: Set(Some(to.session.to_owned())),
+        from_store: Set(Some(from.store.to_json())),
+        to_store: Set(Some(to.store.to_json())),
+        method: Set(method.to_owned()),
+        reason: Set("manual".to_owned()),
+        actor: Set("interactive".to_owned()),
+        status: Set(MoveStatus::Committed),
+        planned_files: Set("[]".to_owned()),
+        from_end: Set(Some(from_end.to_owned())),
+        to_start: Set(to_start.map(str::to_owned)),
+        created_at: Set(at),
+        committed_at: Set(Some(at)),
+        ..Default::default()
+    }
+    .insert(&db.conn)
+    .await
+    .expect("record the move");
+}
+
+fn claude_on_x(config_dir: &Path) -> OneAgent {
+    OneAgent::new("claude_code", "x", &[("CLAUDE_CONFIG_DIR", config_dir)])
+}
+
+/// A recorded session of two turns, of `codex` and of `pi`.
+fn recorded_agents() -> (OneAgent, OneAgent) {
+    let recordings = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings");
+    let codex = recordings.join("codex/0.179.0/resume/transcript");
+    let pi = recordings.join("pi/1.10.0/resume/transcript");
+    (
+        OneAgent::new(
+            "codex",
+            "01a2986b-90ec-7442-8804-b57fa3eb8846",
+            &[("CODEX_HOME", &codex)],
+        ),
+        OneAgent::new(
+            "pi",
+            "b99595c4-def2-447b-916a-9b5c81ffba13",
+            &[
+                ("PI_CODING_AGENT_DIR", &pi),
+                ("PI_CODING_AGENT_SESSION_DIR", &pi),
+            ],
+        ),
+    )
+}
+
+/// `Claude:x → Codex → Claude:x → Pi → Claude:x`, one turn of x each time.
+async fn back_twice(db: &AppDatabase, homes: &Path) -> (i32, OneAgent, OneAgent) {
+    let store = homes.join("claude");
+    write_session(&store, "x", &counted_turns("x", 3, 100));
+    let claude = claude_on_x(&store);
+    let (codex, pi) = recorded_agents();
+    let end = |agent: &OneAgent, label: &str| agent.items(label).pop().expect("an item");
+    let (codex_end, pi_end) = (end(&codex, "s1"), end(&pi, "s3"));
+    let (x1, x2) = ("s0:claude:x:a:xa1:0", "s2:claude:x:a:xa2:0");
+
+    let (id, _) = moved_conversation(db, "x", "claude_code").await;
+    switch(db, id, 1, (&claude, &codex), (x1, None)).await;
+    switch(db, id, 2, (&codex, &claude), (&codex_end, Some(x1))).await;
+    switch(db, id, 3, (&claude, &pi), (x2, None)).await;
+    switch(db, id, 4, (&pi, &claude), (&pi_end, Some(x2))).await;
+    (id, codex, pi)
+}
+
+fn ids_of(items: &[Item]) -> Vec<&str> {
+    items.iter().map(|item| item.id.as_str()).collect()
+}
+
+#[tokio::test]
+async fn a_conversation_of_several_agents_gives_every_turn_once() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let data_dir = homes.path().join("data");
+    let db = fresh_in_memory_db().await;
+    let (id, codex, pi) = back_twice(&db, homes.path()).await;
+
+    let snapshot = conversation_history_transcript_core(&db, &data_dir, id)
+        .await
+        .expect("the history");
+    let (codex_items, pi_items) = (codex.items("s1"), pi.items("s3"));
+    let mut expected = vec!["s0:claude:x:u:xu1", "s0:claude:x:a:xa1:0", "s1:move:1"];
+    expected.extend(codex_items.iter().map(String::as_str));
+    expected.extend(["s2:move:2", "s2:claude:x:u:xu2", "s2:claude:x:a:xa2:0", "s3:move:3"]);
+    expected.extend(pi_items.iter().map(String::as_str));
+    expected.extend(["s4:move:4", "s4:claude:x:u:xu3", "s4:claude:x:a:xa3:0"]);
+    assert_eq!(ids_of(&snapshot.items), expected);
+    assert_eq!(snapshot.turns.len(), 7);
+    assert_eq!(snapshot.session.session_id.as_deref(), Some("x"));
+
+    let segments = segments_at(&db, &data_dir, id).await;
+    let read = conversation_detail(&db.conn, segments)
+        .await
+        .expect("the detail");
+    let output = [
+        vec![100],
+        codex.output(),
+        vec![100],
+        pi.output(),
+        vec![100],
+    ]
+    .concat();
+    let total = output.iter().sum();
+    assert_eq!(output.len(), 7);
+    assert_eq!(output_of(&read.detail), (output, Some(total)));
+    let ids: HashSet<&str> = read
+        .detail
+        .turns
+        .iter()
+        .map(|turn| turn.id.as_str())
+        .collect();
+    assert_eq!(ids.len(), read.detail.turns.len(), "a turn's id twice");
+    let mut agents = read.agents.clone();
+    assert_eq!(agents.len(), read.detail.turns.len());
+    agents.dedup();
+    let claude = AgentType::ClaudeCode;
+    assert_eq!(
+        agents,
+        [claude, AgentType::Codex, claude, AgentType::Pi, claude]
+    );
+    assert_eq!(read.title, None, "the conversation has left its first segment");
+
+    let facts = facts_from_detail(&read.detail, &read.agents, Utc::now());
+    let spent = |agent: &str| -> i64 {
+        facts
+            .iter()
+            .filter(|fact| fact.agent_type.as_deref() == Some(agent))
+            .map(|fact| fact.output_tokens)
+            .sum()
+    };
+    assert_eq!(facts.len(), 7);
+    assert_eq!(spent("claude_code"), 300);
+    assert_eq!(spent("codex"), codex.output().iter().sum::<u64>() as i64);
+    assert_eq!(spent("pi"), pi.output().iter().sum::<u64>() as i64);
+
+    let manager = ConnectionManager::new();
+    let replies = conversation_reply_stats_core(&manager, &db, &data_dir, id, None)
+        .await
+        .expect("the numbers");
+    let counted = replies.iter().filter_map(|reply| reply.usage.as_ref());
+    let counted: u64 = counted.map(|usage| usage.output_tokens).sum();
+    assert_eq!(counted, total);
+}
+
+/// The connection the last move opened reads the history before the move
+/// commits, and shows what the conversation will.
+#[tokio::test]
+async fn a_session_come_back_to_shows_the_same_before_its_move_commits() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let data_dir = homes.path().join("data");
+    let db = fresh_in_memory_db().await;
+    let (id, _, pi) = back_twice(&db, homes.path()).await;
+    let committed = conversation_history_transcript_core(&db, &data_dir, id)
+        .await
+        .expect("the history");
+
+    conversation_instance_move::Entity::update_many()
+        .col_expr(
+            conversation_instance_move::Column::Status,
+            sea_orm::sea_query::Expr::value(MoveStatus::Pending),
+        )
+        .filter(conversation_instance_move::Column::Seq.eq(4))
+        .exec(&db.conn)
+        .await
+        .expect("take the commit back");
+    conversation::ActiveModel {
+        id: Set(id),
+        agent_type: Set("pi".into()),
+        agent_instance: Set(Some("pi".into())),
+        external_id: Set(Some(pi.session.into())),
+        ..Default::default()
+    }
+    .update(&db.conn)
+    .await
+    .expect("put the row back");
+
+    let source = ConversationHistory::new(db.conn.clone(), &data_dir, Some(id));
+    let launch = claude_launch("claude_code", &homes.path().join("claude"));
+    let live = source
+        .read(live_at(Some(id), "x", launch))
+        .await
+        .expect("the live history")
+        .snapshot();
+    assert_eq!(ids_of(&live.items), ids_of(&committed.items));
+    assert_eq!(live.turns, committed.turns);
+    // Everyone else sees it on Pi until then.
+    let saved = conversation_history_transcript_core(&db, &data_dir, id)
+        .await
+        .expect("the saved history");
+    let last = saved.items.last().expect("an item");
+    assert!(last.id.as_str().starts_with("s3:pi:"), "{}", last.id);
+}
+
+/// The user goes on in the terminal with a session the conversation left: that
+/// is nothing of the conversation's, until it comes back to the session.
+#[tokio::test]
+async fn a_session_that_grows_after_it_was_left_changes_nothing() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let data_dir = homes.path().join("data");
+    let store = homes.path().join("claude");
+    write_session(&store, "x", &counted_turns("x", 2, 100));
+    let claude = claude_on_x(&store);
+    let (codex, _) = recorded_agents();
+    let events = claude.parser().read_events("x", "s0").expect("x");
+    let left = last_item(&events).expect("an item").as_str().to_owned();
+    assert_eq!(left, "s0:claude:x:a:xa2:0");
+
+    let db = fresh_in_memory_db().await;
+    let (id, _) = moved_conversation(&db, codex.session, "codex").await;
+    let mut row = conversation::Entity::find_by_id(id)
+        .one(&db.conn)
+        .await
+        .expect("read the row")
+        .expect("the row")
+        .into_active_model();
+    row.agent_type = Set("codex".to_owned());
+    row.update(&db.conn).await.expect("on Codex");
+    switch(&db, id, 1, (&claude, &codex), (&left, None)).await;
+    let read = || async {
+        let snapshot = conversation_history_transcript_core(&db, &data_dir, id)
+            .await
+            .expect("the history");
+        (snapshot, output_of(&detail_at(&db, &data_dir, id).await))
+    };
+    let (before, output) = read().await;
+
+    write_session(&store, "x", &counted_turns("x", 3, 100));
+    let (after, output_after) = read().await;
+    assert_eq!(after.items, before.items);
+    assert_eq!(after.turns, before.turns);
+    assert_eq!(output_after, output);
+
+    // Back in it, what was added shows, in the segment it was found by.
+    let codex_end = codex.items("s1").pop().expect("an item");
+    switch(&db, id, 2, (&codex, &claude), (&codex_end, Some(&left))).await;
+    conversation::ActiveModel {
+        id: Set(id),
+        agent_type: Set("claude_code".into()),
+        agent_instance: Set(Some("claude_code".into())),
+        external_id: Set(Some("x".into())),
+        ..Default::default()
+    }
+    .update(&db.conn)
+    .await
+    .expect("back on Claude");
+    let (back, output_back) = read().await;
+    let shown = ids_of(&back.items);
+    assert_eq!(
+        shown[before.items.len()..],
+        ["s2:move:2", "s2:claude:x:u:xu3", "s2:claude:x:a:xa3:0"]
+    );
+    assert_eq!(output_back.0.len(), output.0.len() + 1);
+}
+
+/// `Claude:x → Codex → Claude:x`, then a `/clear`: Claude goes on in another
+/// file, and the segment the conversation is in with it. The one from before
+/// is still what x holds. Left for Pi, the other file is read up to there,
+/// though where x was left isn't in it.
+#[tokio::test]
+async fn a_clear_in_a_session_come_back_to_is_the_current_segments_alone() {
+    let homes = tempfile::tempdir().expect("tempdir");
+    let data_dir = homes.path().join("data");
+    let store = homes.path().join("claude");
+    write_session(&store, "x", &counted_turns("x", 2, 100));
+    let mut clear = prompt("y", "yclear", 22);
+    clear["message"]["content"] = json!(
+        "<command-name>/clear</command-name>\n<command-message>clear</command-message>\n\
+         <command-args></command-args>"
+    );
+    let mut answer = reply("y", "ya1", 31, json!([{"type": "text", "text": "answer"}]));
+    answer["message"]["usage"] = json!({"input_tokens": 3, "output_tokens": 7});
+    let mut on_y = vec![clear, prompt("y", "yu1", 30), answer];
+    write_session(&store, "y", &on_y);
+    let claude_on_y = OneAgent::new("claude_code", "y", &[("CLAUDE_CONFIG_DIR", &store)]);
+    let cleared = claude_on_y.items("s2");
+    let cleared_end = cleared.last().expect("an item");
+    assert_eq!(cleared_end, "s2:claude:y:a:ya1:0");
+
+    let (claude, (codex, pi)) = (claude_on_x(&store), recorded_agents());
+    let (codex_items, pi_items) = (codex.items("s1"), pi.items("s3"));
+    let codex_end = codex_items.last().expect("an item");
+    let left = "s0:claude:x:a:xa1:0";
+    let db = fresh_in_memory_db().await;
+    let (id, _) = moved_conversation(&db, "x", "claude_code").await;
+    switch(&db, id, 1, (&claude, &codex), (left, None)).await;
+    switch(&db, id, 2, (&codex, &claude), (codex_end, Some(left))).await;
+
+    let mut expected = vec!["s0:claude:x:u:xu1", left, "s1:move:1"];
+    expected.extend(codex_items.iter().map(String::as_str));
+    expected.push("s2:move:2");
+    expected.extend(cleared.iter().map(String::as_str));
+    let output = [vec![100], codex.output(), vec![7]].concat();
+    let total = output.iter().sum();
+    // The row names x the first time, and y once that was read.
+    for _ in 0..2 {
+        let snapshot = conversation_history_transcript_core(&db, &data_dir, id)
+            .await
+            .expect("the history");
+        assert_eq!(ids_of(&snapshot.items), expected);
+        assert_eq!(snapshot.session.session_id.as_deref(), Some("y"));
+        let detail = detail_at(&db, &data_dir, id).await;
+        assert_eq!(output_of(&detail), (output.clone(), Some(total)));
+    }
+
+    switch(&db, id, 3, (&claude_on_y, &pi), (cleared_end, None)).await;
+    conversation::ActiveModel {
+        id: Set(id),
+        agent_type: Set("pi".into()),
+        agent_instance: Set(Some("pi".into())),
+        external_id: Set(Some(pi.session.into())),
+        ..Default::default()
+    }
+    .update(&db.conn)
+    .await
+    .expect("on Pi");
+    let mut later = reply("y", "ya2", 41, json!([{"type": "text", "text": "later"}]));
+    later["message"]["usage"] = json!({"input_tokens": 3, "output_tokens": 50});
+    on_y.extend([prompt("y", "yu2", 40), later]);
+    write_session(&store, "y", &on_y);
+
+    expected.push("s3:move:3");
+    expected.extend(pi_items.iter().map(String::as_str));
+    let output = [output, pi.output()].concat();
+    let total = output.iter().sum();
+    let snapshot = conversation_history_transcript_core(&db, &data_dir, id)
+        .await
+        .expect("the history");
+    assert_eq!(ids_of(&snapshot.items), expected);
+    let detail = detail_at(&db, &data_dir, id).await;
+    assert_eq!(output_of(&detail), (output, Some(total)));
 }
 
 /// A launch of `instance_id` whose Claude home is `config_dir`; nothing runs it.

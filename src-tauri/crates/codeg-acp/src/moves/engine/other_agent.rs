@@ -311,7 +311,7 @@ impl Run<'_> {
                 }
             }
             sent_prompt_service::note_sent(&txn, &message.id, self.conversation_id).await?;
-            let first = Some(&message).filter(|_| opening.settles().is_some());
+            let first = opening.settles().is_some().then_some(&message);
             record::set_first_message(&txn, self.row_id, first).await?;
             txn.commit().await?;
             Ok::<_, DbError>(Some(message.id))

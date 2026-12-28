@@ -370,6 +370,7 @@ async fn a_switch_writes_everything_down_at_once() {
     let spent = UsageFact {
         turn_key: "t1".to_owned(),
         occurred_at: Utc::now(),
+        agent_type: None,
         model: Some("opus".to_owned()),
         input_tokens: 100,
         output_tokens: 20,

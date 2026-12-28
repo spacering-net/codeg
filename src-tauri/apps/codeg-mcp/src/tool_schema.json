@@ -213,6 +213,11 @@
           "type": "integer",
           "minimum": 0,
           "description": "Recent turns to include. Default 20; 0 for metadata only; max 200."
+        },
+        "before": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "To page back: only turns before this one. Each result gives the number for the next page."
         }
       }
     }

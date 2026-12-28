@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
+use sea_orm::sea_query::{Expr, Func};
 use sea_orm::ExprTrait;
 use sea_orm::{
     ColumnTrait, DatabaseConnection, EntityTrait, FromQueryResult, JoinType, PaginatorTrait,
@@ -34,6 +35,8 @@ const INSERT_CHUNK: usize = 200;
 pub struct UsageFact {
     pub turn_key: String,
     pub occurred_at: DateTime<Utc>,
+    /// The agent the turn ran on; `None`: the conversation's.
+    pub agent_type: Option<String>,
     pub model: Option<String>,
     pub input_tokens: i64,
     pub output_tokens: i64,
@@ -56,6 +59,7 @@ impl UsageFact {
 pub struct UsageFactRow {
     pub conversation_id: i32,
     pub folder_id: i32,
+    /// The agent the turn ran on.
     pub agent_type: String,
     pub model: Option<String>,
     pub occurred_at: DateTime<Utc>,
@@ -146,6 +150,18 @@ fn base_select() -> sea_orm::Select<token_usage_turn::Entity> {
         .filter(conversation::Column::DeletedAt.is_null())
 }
 
+/// The agent a turn ran on: the one its row names, else its conversation's.
+fn turn_agent() -> Expr {
+    Func::coalesce([
+        Expr::col((
+            token_usage_turn::Entity,
+            token_usage_turn::Column::AgentType,
+        )),
+        Expr::col((conversation::Entity, conversation::Column::AgentType)),
+    ])
+    .into()
+}
+
 fn apply_query(
     select: sea_orm::Select<token_usage_turn::Entity>,
     q: &FactQuery,
@@ -161,7 +177,7 @@ fn apply_query(
         select = select.filter(conversation::Column::FolderId.is_in(ids.clone()));
     }
     if let Some(ref agents) = q.agent_types {
-        select = select.filter(conversation::Column::AgentType.is_in(agents.clone()));
+        select = select.filter(turn_agent().is_in(agents.clone()));
     }
     if let Some(ref models) = q.models {
         select = select.filter(token_usage_turn::Column::Model.is_in(models.clone()));
@@ -187,7 +203,7 @@ pub async fn fetch_facts(
         .select_only()
         .column(token_usage_turn::Column::ConversationId)
         .column_as(conversation::Column::FolderId, "folder_id")
-        .column_as(conversation::Column::AgentType, "agent_type")
+        .column_as(turn_agent(), "agent_type")
         .column(token_usage_turn::Column::Model)
         .column(token_usage_turn::Column::OccurredAt)
         .column(token_usage_turn::Column::InputTokens)
@@ -230,7 +246,7 @@ pub async fn workspace_conversation_count(
     conn: &DatabaseConnection,
     q: &FactQuery,
 ) -> Result<u64, DbError> {
-    use sea_orm::sea_query::{Expr, Query};
+    use sea_orm::sea_query::Query;
 
     if q.is_empty_selection() {
         return Ok(0);
@@ -273,7 +289,7 @@ pub async fn workspace_conversation_count(
         with_usage = with_usage.filter(token_usage_turn::Column::OccurredAt.lt(end));
     }
     if let Some(ref agents) = q.agent_types {
-        with_usage = with_usage.filter(conversation::Column::AgentType.is_in(agents.clone()));
+        with_usage = with_usage.filter(turn_agent().is_in(agents.clone()));
     }
     if let Some(ref models) = q.models {
         with_usage = with_usage.filter(token_usage_turn::Column::Model.is_in(models.clone()));
@@ -328,6 +344,10 @@ pub async fn workspace_conversation_count(
 /// patch. Both steps plus the sync stamp run in one transaction, so a crash
 /// mid-write can never leave a conversation counted twice or counted as synced
 /// while its rows are missing.
+///
+/// A row names its agent only when that isn't the conversation's, which is
+/// read under the same lock: a move to another agent that lands between the
+/// parse and this write doesn't get the turns from before it.
 pub async fn replace_conversation_facts(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -343,6 +363,12 @@ pub async fn replace_conversation_facts(
     token_usage_turn::Entity::delete_many()
         .filter(token_usage_turn::Column::ConversationId.eq(conversation_id))
         .exec(&txn)
+        .await?;
+    let current_agent: Option<String> = conversation::Entity::find_by_id(conversation_id)
+        .select_only()
+        .column(conversation::Column::AgentType)
+        .into_tuple()
+        .one(&txn)
         .await?;
 
     for chunk in facts.chunks(INSERT_CHUNK) {
@@ -360,7 +386,10 @@ pub async fn replace_conversation_facts(
                 cache_read_tokens: Set(f.cache_read_tokens),
                 total_tokens: Set(f.total_tokens()),
                 duration_ms: Set(f.duration_ms),
-                agent_type: Set(None),
+                agent_type: Set(f
+                    .agent_type
+                    .clone()
+                    .filter(|agent| current_agent.as_ref() != Some(agent))),
             })
             .collect();
         token_usage_turn::Entity::insert_many(models)
@@ -493,7 +522,6 @@ pub async fn mark_stale_for_reparse(
     conn: &DatabaseConnection,
     conversation_id: i32,
 ) -> Result<(), DbError> {
-    use sea_orm::sea_query::Expr;
     token_usage_sync::Entity::update_many()
         .col_expr(
             token_usage_sync::Column::SourceUpdatedAt,
@@ -516,7 +544,6 @@ pub async fn begin_fact_rebuild(
     schema_key: &str,
     schema_version: &str,
 ) -> Result<u64, DbError> {
-    use sea_orm::sea_query::Expr;
     let txn = conn.begin().await?;
     let marked = token_usage_sync::Entity::update_many()
         .col_expr(
@@ -553,7 +580,6 @@ pub async fn settle_lost_source(
     conversation_id: i32,
     source_updated_at: DateTime<Utc>,
 ) -> Result<(), DbError> {
-    use sea_orm::sea_query::Expr;
     token_usage_sync::Entity::update_many()
         .col_expr(
             token_usage_sync::Column::SourceUpdatedAt,
@@ -661,9 +687,9 @@ pub async fn facet_folders(
 pub async fn facet_agents(conn: &DatabaseConnection) -> Result<Vec<String>, DbError> {
     let rows = base_select()
         .select_only()
-        .column_as(conversation::Column::AgentType, "agent_type")
+        .column_as(turn_agent(), "agent_type")
         .column_as(token_usage_turn::Column::TotalTokens.sum(), "tokens")
-        .group_by(conversation::Column::AgentType)
+        .group_by(turn_agent())
         .into_model::<FacetAgentRow>()
         .all(conn)
         .await?;
@@ -826,6 +852,7 @@ mod tests {
         UsageFact {
             turn_key: key.to_string(),
             occurred_at: at(occurred),
+            agent_type: None,
             model: Some("claude-opus-5".into()),
             input_tokens: input,
             output_tokens: output,
@@ -1228,6 +1255,87 @@ mod tests {
         // Newest first: a truncated scan keeps the recent history, not the tail.
         assert_eq!(capped[0].occurred_at, at("2026-08-03T10:00:00Z"));
         assert_eq!(capped[1].occurred_at, at("2026-08-02T10:00:00Z"));
+    }
+
+    #[tokio::test]
+    async fn a_turn_counts_for_the_agent_it_ran_on() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/tu-agents").await;
+        let conv = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let on = |agent: Option<&str>, key: &str, input: i64| {
+            let mut fact = fact(key, "2026-08-01T10:00:00Z", input, 0);
+            fact.agent_type = agent.map(str::to_owned);
+            fact
+        };
+        replace_conversation_facts(
+            &db.conn,
+            conv,
+            at("2026-08-05T00:00:00Z"),
+            &[
+                on(None, "t1", 100),
+                on(Some("codex"), "t2", 20),
+                on(Some("claude_code"), "t3", 3),
+            ],
+        )
+        .await
+        .expect("write");
+
+        // Only a turn of another agent names its own.
+        let stored: Vec<Option<String>> = token_usage_turn::Entity::find()
+            .order_by_asc(token_usage_turn::Column::TurnKey)
+            .all(&db.conn)
+            .await
+            .expect("rows")
+            .into_iter()
+            .map(|row| row.agent_type)
+            .collect();
+        assert_eq!(stored, [None, Some("codex".to_owned()), None]);
+
+        for (agent, tokens) in [("claude_code", 103), ("codex", 20), ("pi", 0)] {
+            let of_agent = FactQuery {
+                agent_types: Some(vec![agent.to_owned()]),
+                ..Default::default()
+            };
+            let rows = fetch_facts(&db.conn, &of_agent, 1000).await.expect("rows");
+            assert!(rows.iter().all(|row| row.agent_type == agent));
+            assert_eq!(rows.iter().map(|row| row.total_tokens).sum::<i64>(), tokens);
+            assert_eq!(
+                workspace_conversation_count(&db.conn, &of_agent)
+                    .await
+                    .expect("count"),
+                u64::from(tokens > 0)
+            );
+        }
+        assert_eq!(
+            facet_agents(&db.conn).await.expect("agents"),
+            ["claude_code", "codex"]
+        );
+    }
+
+    #[tokio::test]
+    async fn turns_read_before_a_switch_stay_with_the_agent_they_ran_on() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/tu-switch").await;
+        let conv = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+        let mut read = fact("t1", "2026-08-01T10:00:00Z", 100, 0);
+        read.agent_type = Some("claude_code".into());
+
+        // The conversation moves on while its transcript is parsed.
+        conversation::Entity::update_many()
+            .col_expr(conversation::Column::AgentType, Expr::value("codex"))
+            .filter(conversation::Column::Id.eq(conv))
+            .exec(&db.conn)
+            .await
+            .expect("switch");
+        replace_conversation_facts(&db.conn, conv, at("2026-08-05T00:00:00Z"), &[read])
+            .await
+            .expect("write");
+
+        let rows = fetch_facts(&db.conn, &FactQuery::default(), 1000)
+            .await
+            .expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].agent_type, "claude_code");
     }
 
     #[tokio::test]

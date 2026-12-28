@@ -527,6 +527,29 @@ pub fn build_agent_parser(agent_type: AgentType, env: &AgentEnv) -> Box<dyn Agen
     Box::new(RouteSanitized(inner))
 }
 
+/// [`build_agent_parser`] for the sessions a conversation has left: each is
+/// read from its own record, also when its agent went on from there in another
+/// one ([`carried_on_in`]).
+pub fn build_left_session_parser(agent_type: AgentType, env: &AgentEnv) -> Box<dyn AgentParser> {
+    match agent_type {
+        AgentType::ClaudeCode => {
+            let parser = claude::ClaudeParser::for_env(env).of_own_transcripts();
+            Box::new(RouteSanitized(Box::new(parser)))
+        }
+        _ => build_agent_parser(agent_type, env),
+    }
+}
+
+/// The session [`build_agent_parser`]'s parser reads for `session_id` when its
+/// agent carried that on in another one (a Claude `/clear`); `None` when it
+/// reads `session_id` itself.
+pub fn carried_on_in(agent_type: AgentType, env: &AgentEnv, session_id: &str) -> Option<String> {
+    match agent_type {
+        AgentType::ClaudeCode => claude::clear_rollover(env, session_id),
+        _ => None,
+    }
+}
+
 /// A parser wrapped the way [`build_agent_parser`] wraps every one, for tests
 /// that build their parser over a fixture directory.
 #[cfg(test)]

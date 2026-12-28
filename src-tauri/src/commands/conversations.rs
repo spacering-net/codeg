@@ -1542,29 +1542,32 @@ pub async fn get_folder_conversation_with_live_core(
     window: Option<crate::commands::turn_window::TurnWindowReq>,
     without_replies: bool,
 ) -> Result<DbConversationDetail, AppCommandError> {
-    let (mut detail, parsed_title) = get_folder_conversation_core(conn, conversation_id).await?;
+    let ReadConversation {
+        mut detail,
+        title: parsed_title,
+        current,
+        ..
+    } = read_conversation(conn, conversation_id).await?;
 
-    // Per-turn auto-title backfill. The parse `get_folder_conversation_core`
-    // just did already produced the session-file title; adopt it (and broadcast
-    // a sidebar upsert) whenever the user hasn't renamed this conversation by
-    // hand. `refresh_auto_title` re-checks the lock and equality, so once the
+    // Per-turn auto-title backfill. The parse `read_conversation` just did
+    // already produced the session-file title; adopt it (and broadcast a
+    // sidebar upsert) whenever the user hasn't renamed this conversation by
+    // hand. `refresh_read_title` re-checks the lock and equality, so once the
     // title converges this becomes a cheap no-op on every later turn. The
     // pre-check here just avoids the extra DB round-trip in the common case.
+    //
+    // It writes only while the conversation is on the session that was read, as
+    // the model's below does: a long one takes a while to parse, and another
+    // agent may have the conversation by now.
     //
     // One upsert for the whole fetch: the title and the model can both land on
     // the same open, and the sidebar has no use for two broadcasts of the same
     // row a microsecond apart.
     let mut upserted = false;
     if !detail.summary.title_locked {
-        if let Some(parsed) = parsed_title.as_deref().map(str::trim) {
+        if let (Some(read), Some(parsed)) = (&current, parsed_title.as_deref().map(str::trim)) {
             if !parsed.is_empty() && detail.summary.title.as_deref() != Some(parsed) {
-                match conversation_service::refresh_auto_title(
-                    conn,
-                    conversation_id,
-                    parsed.to_string(),
-                )
-                .await
-                {
+                match conversation_service::refresh_read_title(conn, read, parsed).await {
                     Ok(true) => {
                         detail.summary.title = Some(parsed.to_string());
                         upserted = true;
@@ -1586,8 +1589,8 @@ pub async fn get_folder_conversation_with_live_core(
     // sidebar reads the row rather than the transcript this parse just walked.
     // `seed_model_if_empty` re-checks emptiness in SQL, so once a session has a
     // model this is a no-op that writes nothing.
-    if let Some(model) = detail.summary.model.clone() {
-        match conversation_service::seed_model_if_empty(conn, conversation_id, &model).await {
+    if let (Some(read), Some(model)) = (&current, &detail.summary.model) {
+        match conversation_service::seed_model_if_empty(conn, read, model).await {
             Ok(true) => upserted = true,
             Ok(false) => {}
             Err(e) => tracing::error!(

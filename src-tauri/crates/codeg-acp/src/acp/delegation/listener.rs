@@ -1139,7 +1139,7 @@ impl DelegationListener {
             return SessionInfo::not_found(req.session_id);
         }
         self.session_info
-            .resolve(req.session_id, req.max_messages.unwrap_or(0))
+            .resolve(req.session_id, req.max_messages.unwrap_or(0), req.before)
             .await
     }
 
@@ -2166,18 +2166,27 @@ mod tests {
         }
     }
 
-    /// In-memory session-info stub. Records every `(session_id, max_messages)` it
-    /// was asked to resolve and returns a seeded outcome — `found` sessions echo
-    /// their id, unknown ids return `not_found`. Default knows about no sessions.
+    /// In-memory session-info stub. Records every `(session_id, max_messages,
+    /// before)` it was asked to resolve and returns a seeded outcome — `found`
+    /// sessions echo their id, unknown ids return `not_found`. Default knows
+    /// about no sessions.
     #[derive(Default)]
     struct StubSessionInfo {
         known: std::collections::HashSet<i32>,
-        calls: tokio::sync::Mutex<Vec<(i32, u32)>>,
+        calls: tokio::sync::Mutex<Vec<(i32, u32, Option<u32>)>>,
     }
     #[async_trait]
     impl SessionInfoAccess for StubSessionInfo {
-        async fn resolve(&self, session_id: i32, max_messages: u32) -> SessionInfo {
-            self.calls.lock().await.push((session_id, max_messages));
+        async fn resolve(
+            &self,
+            session_id: i32,
+            max_messages: u32,
+            before: Option<u32>,
+        ) -> SessionInfo {
+            self.calls
+                .lock()
+                .await
+                .push((session_id, max_messages, before));
             if self.known.contains(&session_id) {
                 SessionInfo {
                     found: true,
@@ -3573,7 +3582,7 @@ mod tests {
     }
 
     /// A valid `get_session_info` resolves the session by id and returns its
-    /// metadata; the resolver is called with the requested id + max_messages.
+    /// metadata; the resolver is called with the requested id and messages.
     #[tokio::test]
     async fn session_info_valid_token_resolves_by_id() {
         let session_info = Arc::new(StubSessionInfo {
@@ -3601,6 +3610,7 @@ mod tests {
             token: "tok".into(),
             session_id: 42,
             max_messages: Some(15),
+            before: Some(31),
         });
         write_frame(&mut client, &msg).await.unwrap();
         let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
@@ -3609,8 +3619,11 @@ mod tests {
         assert_eq!(resp.outcome["found"], true);
         assert_eq!(resp.outcome["session_id"], 42);
         assert_eq!(resp.outcome["title"], "session 42");
-        // The resolver saw the id + the requested message budget.
-        assert_eq!(session_info.calls.lock().await.as_slice(), &[(42, 15)]);
+        // The resolver saw the id + the requested messages.
+        assert_eq!(
+            session_info.calls.lock().await.as_slice(),
+            &[(42, 15, Some(31))]
+        );
     }
 
     /// Accepted-policy coverage (deliberate single-tenant scope): a single valid
@@ -3645,6 +3658,7 @@ mod tests {
                 token: "tok".into(),
                 session_id: id,
                 max_messages: Some(0),
+                before: None,
             });
             write_frame(&mut client, &msg).await.unwrap();
             let resp: BrokerResponse = read_frame(&mut client).await.unwrap();
@@ -3674,6 +3688,7 @@ mod tests {
             token: "bogus".into(),
             session_id: 42,
             max_messages: None,
+            before: None,
         });
         write_frame(&mut client, &msg).await.unwrap();
         let resp: BrokerResponse = read_frame(&mut client).await.unwrap();

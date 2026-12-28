@@ -13,10 +13,28 @@
 //!   `s<seq>`, its first item that move's `segment_boundary`. What the session
 //!   was given of the earlier ones is theirs to show
 //!   (`AgentParser::get_segment`).
+//! - `ResumeWithHandoff` goes back to a session the conversation was in before.
+//!   It opens a new segment all the same, on what the session holds after the
+//!   place it was left at.
 //!
-//! Every segment, the original included, is read exactly once, from its final
-//! store: `A:x → Fresh B:y → Transplant C:y → Fresh D:z` reads A:x, C:y and
-//! D:z. Pending and rolled-back moves never happened as far as history goes.
+//! Every segment, the original included, is read from its final store: `A:x →
+//! Fresh B:y → Transplant C:y → Fresh D:z` reads A:x, C:y and D:z. Pending and
+//! rolled-back moves never happened as far as history goes.
+//!
+//! # What a segment holds
+//!
+//! [`Stretch`] says which part of its session is a segment's, and is the only
+//! one to say it: from after the opening move's `to_start` to the leaving
+//! move's `from_end`, and with it. What is written into a session after the
+//! conversation left it (in a terminal) is no part of the conversation until it
+//! comes back; then it is the new segment's. `A:x → B:y → A:x` shows every turn
+//! of x once. A row that names no end (from before ends were kept) leaves the
+//! segment all of its session. [`SegmentReader`] reads segments by it, a session
+//! that has several of them once.
+//!
+//! A session an agent carried on in another one (a Claude `/clear`) is read
+//! there only for the segment the conversation is in now. One it has left is
+//! what its own file holds, whatever became of the session since.
 //!
 //! # Labels
 //!
@@ -25,7 +43,10 @@
 //! the original segment, `s<seq>` for one the committed move with that `seq`
 //! opened. A `segment_boundary` item is
 //! `<label>:move:<seq>` ([`Boundary::item_id`]), `<label>` being the segment it
-//! stands in.
+//! stands in. In an item's id the label is all that is the segment's: what
+//! follows it ([`within_session`]) names the item in its session, whichever
+//! segment shows it. The live items of a session that was come back to are
+//! numbered under the new segment's label, and so are they here.
 //!
 //! # Stores
 //!
@@ -41,19 +62,24 @@
 //! No database or file access; building a launch's store reads Codeg's own
 //! environment, which the launched agent inherits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use codeg_db_schema::db::entities::conversation_instance_move::{self, MoveStatus};
 use codeg_protocol::agent::{
-    AgentInstanceId, Item, ItemBody, ItemId, ItemStatus, MoveMethod, MoveReason, OutReason,
+    AgentEvent, AgentInstanceId, Item, ItemBody, ItemId, ItemStatus, MoveMethod, MoveReason,
+    OutReason, TurnId, UserBlock,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::models::AgentType;
-use crate::parsers::AgentEnv;
+use crate::history_events::{native_call_id, COMPACTION_META_KEY};
+use crate::models::{AgentType, ContentBlock, ConversationDetail, MessageTurn, TurnRole};
+use crate::parsers::{
+    build_agent_parser, build_left_session_parser, carried_on_in, AgentEnv, AgentParser, ParseError,
+};
 
 /// The segment label of the conversation's original segment (`None`) or of
 /// the one the committed move `seq` opened.
@@ -62,6 +88,25 @@ pub fn segment_label(opened_by_move: Option<i32>) -> String {
         None => "s0".to_owned(),
         Some(seq) => format!("s{seq}"),
     }
+}
+
+/// The seq of the move that opened the segment labelled `label`: 0 for the
+/// original one.
+pub fn opening_seq(label: &str) -> i32 {
+    label
+        .strip_prefix('s')
+        .and_then(|seq| seq.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The label of the segment that shows the item `id`.
+pub fn label_of(id: &ItemId) -> &str {
+    id.as_str().split_once(':').map_or("", |(label, _)| label)
+}
+
+/// `id` without the segment's label: what names the item in its session.
+pub fn within_session(id: &ItemId) -> &str {
+    id.as_str().split_once(':').map_or(id.as_str(), |(_, rest)| rest)
 }
 
 /// Where a segment's native session store is: the variables its kind's history
@@ -353,6 +398,464 @@ impl Boundary {
     }
 }
 
+/// The part of a native session that is a segment's (module docs, "What a
+/// segment holds"). The default is all of it.
+///
+/// The bounds are ids of items as the segment that was left had them, so they
+/// are looked for by [`within_session`]. One may not be there: the session was
+/// rewritten, or its agent went on in another one (a Claude `/clear`). Without
+/// `after` the segment begins where the session does; without `until` it is all
+/// of its session. Too much is shown rather than nothing, and the log says so.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stretch {
+    /// The label of the conversation's first segment on this session, when
+    /// that is another one. The session is read as that segment: by the label
+    /// a parser knows a session that was given the conversation so far
+    /// (`AgentParser::get_segment`), and coming back gives it nothing.
+    pub first_label: Option<String>,
+    /// The item it begins after; `None`: at the session's start.
+    pub after: Option<ItemId>,
+    /// The item it ends with; `None`: where the session does.
+    pub until: Option<ItemId>,
+}
+
+impl Stretch {
+    /// What a session holds after the item `to_start` (a move row's column).
+    pub fn since(to_start: Option<&str>) -> Self {
+        Self {
+            after: to_start.map(ItemId::from),
+            ..Self::default()
+        }
+    }
+
+    /// All of a session no other segment is on.
+    pub fn is_whole(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Its part of the session's `events`: whole turns, but for one that a
+    /// bound goes through. That one starts, and ends, in both segments.
+    pub fn of_events(&self, events: &[AgentEvent]) -> Vec<AgentEvent> {
+        let Range { start, end } = self.range(events);
+        if start == 0 && end == events.len() {
+            return events.to_vec();
+        }
+        let mut kept = Vec::new();
+        let mut items: HashSet<&ItemId> = HashSet::new();
+        // The turn `start` is in, until it has an item here.
+        let mut begun: Option<&AgentEvent> = None;
+        let mut open: Option<&TurnId> = None;
+        for (index, event) in events.iter().enumerate() {
+            let inside = (start..end).contains(&index);
+            match event {
+                AgentEvent::TurnStarted { .. } if index >= end => break,
+                AgentEvent::TurnStarted { .. } if !inside => begun = Some(event),
+                AgentEvent::TurnStarted { turn_id, .. } => {
+                    begun = None;
+                    open = Some(turn_id);
+                    kept.push(event.clone());
+                }
+                AgentEvent::TurnCompleted { turn_id, .. } => {
+                    if open == Some(turn_id) {
+                        open = None;
+                        kept.push(event.clone());
+                    }
+                    begun = None;
+                }
+                AgentEvent::ItemUpsert { item } if inside => {
+                    // What a call from before did since stays out with it.
+                    let parent = item.parent_id.as_ref();
+                    if start > 0 && parent.is_some_and(|parent| !items.contains(parent)) {
+                        continue;
+                    }
+                    if let Some(turn) = begun.take() {
+                        if let AgentEvent::TurnStarted { turn_id, .. } = turn {
+                            open = Some(turn_id);
+                        }
+                        kept.push(turn.clone());
+                    }
+                    items.insert(&item.id);
+                    kept.push(event.clone());
+                }
+                _ if inside => kept.push(event.clone()),
+                _ => {}
+            }
+        }
+        kept
+    }
+
+    /// Its part of the session's parsed `turns`, `events` being the same
+    /// session's.
+    pub fn of_turns(&self, events: &[AgentEvent], mut turns: Vec<MessageTurn>) -> Vec<MessageTurn> {
+        let Range { start, end } = self.turn_range(events, &turns);
+        turns.truncate(end);
+        turns.drain(..start);
+        turns
+    }
+
+    /// Where its turns are in the session's.
+    fn turn_range(&self, events: &[AgentEvent], turns: &[MessageTurn]) -> Range<usize> {
+        let Range { start, end } = self.range(events);
+        if start == 0 && end == events.len() {
+            return 0..turns.len();
+        }
+        let shown = shown_in(events, turns);
+        let place = |cut| turn_after(events, cut, &shown, turns.len());
+        let end = place(end).unwrap_or(turns.len());
+        let start = place(start).unwrap_or(0);
+        start.min(end)..end
+    }
+
+    /// Where its events are in the session's: from the first one when `after`
+    /// isn't there, and all of them when `until` isn't, or comes before it.
+    fn range(&self, events: &[AgentEvent]) -> Range<usize> {
+        let place = |bound: Option<&ItemId>, open: usize| {
+            bound.map_or(Some(open), |id| place_after(events, id))
+        };
+        let start = place(self.after.as_ref(), 0);
+        let end = place(self.until.as_ref(), events.len());
+        let read = match (start, end) {
+            (Some(start), Some(end)) if start <= end => return start..end,
+            (None, Some(end)) => 0..end,
+            _ => 0..events.len(),
+        };
+        tracing::warn!(
+            target: "codeg_lib::segments",
+            after = ?self.after,
+            until = ?self.until,
+            "a segment's bounds aren't both in its session; more of it is read"
+        );
+        read
+    }
+}
+
+fn item_of(event: &AgentEvent) -> Option<&Item> {
+    match event {
+        AgentEvent::ItemUpsert { item } => Some(item),
+        _ => None,
+    }
+}
+
+/// The index after the item `id` in `events`, whichever segment they are
+/// numbered for.
+fn place_after(events: &[AgentEvent], id: &ItemId) -> Option<usize> {
+    events
+        .iter()
+        .rposition(|event| {
+            item_of(event).is_some_and(|item| within_session(&item.id) == within_session(id))
+        })
+        .map(|place| place + 1)
+}
+
+/// What an item and a block of a parsed turn both show. Text is without its
+/// spaces, which the two may trim differently.
+#[derive(PartialEq, Eq, Hash)]
+enum Part {
+    /// A message of the user's.
+    Asked(String),
+    /// Text of the agent's, or a notice.
+    Said(String),
+    Thought(String),
+    /// A tool call, by its native id: the agent's, or a command the user ran.
+    Called(String),
+    /// The divider of a context compaction.
+    Compacted,
+}
+
+impl Part {
+    /// `None` for an item a turn's blocks don't tell, and for what a sub-agent
+    /// did: that is in its call's result.
+    fn of_item(item: &Item) -> Option<Self> {
+        if item.parent_id.is_some() {
+            return None;
+        }
+        match &item.body {
+            ItemBody::UserMessage { content, .. } => {
+                let texts = content.iter().filter_map(|block| match block {
+                    UserBlock::Text { text } => Some(text.as_str()),
+                    UserBlock::Image { .. } => None,
+                });
+                Some(Self::Asked(without_spaces(texts)))
+            }
+            ItemBody::AssistantText { text } | ItemBody::Notice { text, .. } => {
+                Some(Self::Said(without_spaces([text.as_str()])))
+            }
+            ItemBody::Reasoning { text } => Some(Self::Thought(without_spaces([text.as_str()]))),
+            ItemBody::ToolCall(call) => native_call_id(call).map(|id| Self::Called(id.to_owned())),
+            // History makes one of a compaction only.
+            ItemBody::Unmodelled { .. } => Some(Self::Compacted),
+            _ => None,
+        }
+    }
+
+    /// Those of `turn`. The text and images of a message of the user's are one.
+    fn of_turn(turn: &MessageTurn) -> Vec<Self> {
+        let is_user = matches!(turn.role, TurnRole::User);
+        let mut parts = Vec::new();
+        if is_user {
+            let texts = turn.blocks.iter().filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            });
+            let asked = without_spaces(texts);
+            let is_image = |block: &ContentBlock| matches!(block, ContentBlock::Image { .. });
+            if !asked.is_empty() || turn.blocks.iter().any(is_image) {
+                parts.push(Self::Asked(asked));
+            }
+        }
+        parts.extend(turn.blocks.iter().filter_map(|block| match block {
+            ContentBlock::Text { text } if !is_user => {
+                Some(Self::Said(without_spaces([text.as_str()])))
+            }
+            ContentBlock::Thinking { text } => Some(Self::Thought(without_spaces([text.as_str()]))),
+            ContentBlock::ToolUse { meta: Some(meta), .. }
+                if meta.get(COMPACTION_META_KEY).is_some() =>
+            {
+                Some(Self::Compacted)
+            }
+            ContentBlock::ToolUse { tool_use_id, .. } => tool_use_id.clone().map(Self::Called),
+            _ => None,
+        }));
+        parts
+    }
+}
+
+fn without_spaces<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
+    texts.into_iter().flat_map(str::split_whitespace).collect()
+}
+
+/// Which of a session's `turns` shows the item of each of its `events`. Neither
+/// has the other's id, but both readers go through the same messages: what an
+/// item shows for the third time is what the turns show for the third time.
+/// `None` for no item, and for a part the two don't have equally often.
+fn shown_in(events: &[AgentEvent], turns: &[MessageTurn]) -> Vec<Option<usize>> {
+    let mut parts: HashMap<Part, (Vec<usize>, Vec<usize>)> = HashMap::new();
+    for (place, event) in events.iter().enumerate() {
+        if let Some(part) = item_of(event).and_then(Part::of_item) {
+            parts.entry(part).or_default().0.push(place);
+        }
+    }
+    for (place, turn) in turns.iter().enumerate() {
+        for part in Part::of_turn(turn) {
+            parts.entry(part).or_default().1.push(place);
+        }
+    }
+    let mut shown = vec![None; events.len()];
+    for (items, blocks) in parts.into_values() {
+        if items.len() == blocks.len() {
+            for (item, turn) in items.into_iter().zip(blocks) {
+                shown[item] = Some(turn);
+            }
+        }
+    }
+    shown
+}
+
+/// The first of a session's `turns` from after `events[..cut]`, by the turns
+/// its items are `shown` in: the next item's, or the one after the last item's
+/// before the cut, whose turn a cut inside of it leaves on that side. `None`
+/// when no item's turn is known.
+fn turn_after(
+    events: &[AgentEvent],
+    cut: usize,
+    shown: &[Option<usize>],
+    turns: usize,
+) -> Option<usize> {
+    if cut == 0 {
+        return Some(0);
+    }
+    let own = |event: &AgentEvent| item_of(event).is_some_and(|item| item.parent_id.is_none());
+    let Some(next) = events[cut..].iter().position(own) else {
+        return Some(turns);
+    };
+    let next = cut + next;
+    let left = shown[..cut]
+        .iter()
+        .rev()
+        .find_map(|turn| turn.map(|turn| turn + 1));
+    left.max(shown[next])
+        .or_else(|| shown[next..].iter().find_map(|turn| *turn))
+}
+
+/// The last item of a session's `events`: where a segment that is left ends
+/// (`from_end`).
+pub fn last_item(events: &[AgentEvent]) -> Option<&ItemId> {
+    events.iter().rev().find_map(item_of).map(|item| &item.id)
+}
+
+/// Number `events` for the segment `label`.
+fn relabel(events: &mut [AgentEvent], label: &str) {
+    let renamed = |id: &ItemId| ItemId::new(format!("{label}:{}", within_session(id)));
+    for event in events {
+        let AgentEvent::ItemUpsert { item } = event else {
+            continue;
+        };
+        item.id = renamed(&item.id);
+        item.parent_id = item.parent_id.as_ref().map(renamed);
+        match &mut item.body {
+            ItemBody::ToolCall(call) => {
+                call.subagent_ref = call.subagent_ref.as_ref().map(renamed);
+            }
+            ItemBody::BackgroundTask { tool_call, .. } => {
+                *tool_call = tool_call.as_ref().map(renamed);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A segment to read, and where.
+#[derive(Debug, Clone, Copy)]
+pub struct SegmentAt<'a> {
+    /// [`segment_label`].
+    pub label: &'a str,
+    /// The kind whose session it is, and whose parser reads it.
+    pub kind: AgentType,
+    /// The environment the session's store is found with.
+    pub env: &'a AgentEnv,
+    pub external_id: &'a str,
+    pub stretch: &'a Stretch,
+    /// The conversation is in it now: a session its agent carried on in another
+    /// one is read there (module docs, "What a segment holds").
+    pub is_current: bool,
+}
+
+impl SegmentAt<'_> {
+    pub fn parser(&self) -> Box<dyn AgentParser> {
+        if self.is_current {
+            build_agent_parser(self.kind, self.env)
+        } else {
+            build_left_session_parser(self.kind, self.env)
+        }
+    }
+
+    /// What is read for it, the same for every segment on the session.
+    fn session(&self) -> SessionRead {
+        let carried_on = self
+            .is_current
+            .then(|| carried_on_in(self.kind, self.env, self.external_id))
+            .flatten();
+        SessionRead {
+            kind: self.kind,
+            env: self.env.clone(),
+            external_id: carried_on.unwrap_or_else(|| self.external_id.to_owned()),
+            label: self
+                .stretch
+                .first_label
+                .as_deref()
+                .unwrap_or(self.label)
+                .to_owned(),
+        }
+    }
+}
+
+/// A native session's own record, read as the segment `label`.
+#[derive(Debug, Clone, PartialEq)]
+struct SessionRead {
+    kind: AgentType,
+    env: AgentEnv,
+    external_id: String,
+    label: String,
+}
+
+impl SessionRead {
+    fn parser(&self) -> Box<dyn AgentParser> {
+        build_left_session_parser(self.kind, &self.env)
+    }
+}
+
+/// Reads the segments of one conversation (module docs, "What a segment
+/// holds"). A session that several of them are on is parsed once. Blocking.
+#[derive(Default)]
+pub struct SegmentReader {
+    events: Vec<(SessionRead, Vec<AgentEvent>)>,
+    details: Vec<(SessionRead, ConversationDetail)>,
+}
+
+impl SegmentReader {
+    /// The segment's items, in its turns.
+    pub fn events(&mut self, at: SegmentAt<'_>) -> Result<Vec<AgentEvent>, ParseError> {
+        if at.stretch.is_whole() {
+            return at.parser().read_events(at.external_id, at.label);
+        }
+        let mut events = at.stretch.of_events(self.session_events(at)?);
+        relabel(&mut events, at.label);
+        Ok(events)
+    }
+
+    /// The segment's session as its parser's detail has it, with the turns of
+    /// all of it: a caller that places what the session knows as a whole does
+    /// so before [`Self::cut`].
+    pub fn session(&mut self, at: SegmentAt<'_>) -> Result<ConversationDetail, ParseError> {
+        if at.stretch.is_whole() {
+            return at.parser().get_segment(at.external_id, at.label);
+        }
+        let session = at.session();
+        if let Some((_, detail)) = self.details.iter().find(|(read, _)| *read == session) {
+            return Ok(detail.clone());
+        }
+        let detail = session
+            .parser()
+            .get_segment(&session.external_id, &session.label)?;
+        self.details.push((session, detail.clone()));
+        Ok(detail)
+    }
+
+    /// Of the `turns` of its session, the segment's.
+    pub fn cut(
+        &mut self,
+        at: SegmentAt<'_>,
+        turns: Vec<MessageTurn>,
+    ) -> Result<Vec<MessageTurn>, ParseError> {
+        if at.stretch.is_whole() {
+            return Ok(turns);
+        }
+        Ok(at.stretch.of_turns(self.session_events(at)?, turns))
+    }
+
+    /// How many of the `turns` of `at`'s session one of `stretches`, segments
+    /// on that session, still shows: up to the last one's end that shows any.
+    pub fn shown(
+        &mut self,
+        at: SegmentAt<'_>,
+        stretches: &[&Stretch],
+        turns: &[MessageTurn],
+    ) -> Result<usize, ParseError> {
+        if stretches.iter().any(|stretch| stretch.is_whole()) {
+            return Ok(turns.len());
+        }
+        let events = self.session_events(at)?;
+        let shown = stretches
+            .iter()
+            .map(|stretch| stretch.turn_range(events, turns))
+            .filter(|range| !range.is_empty())
+            .map(|range| range.end);
+        Ok(shown.max().unwrap_or(0))
+    }
+
+    /// The segment's parsed turns.
+    pub fn turns(&mut self, at: SegmentAt<'_>) -> Result<Vec<MessageTurn>, ParseError> {
+        let turns = self.session(at)?.turns;
+        self.cut(at, turns)
+    }
+
+    fn session_events(&mut self, at: SegmentAt<'_>) -> Result<&[AgentEvent], ParseError> {
+        let session = at.session();
+        let known = self.events.iter().position(|(read, _)| *read == session);
+        let place = match known {
+            Some(place) => place,
+            None => {
+                let events = session
+                    .parser()
+                    .read_events(&session.external_id, &session.label)?;
+                self.events.push((session, events));
+                self.events.len() - 1
+            }
+        };
+        Ok(&self.events[place].1)
+    }
+}
+
 /// One stretch of a conversation read from one native session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Segment {
@@ -365,6 +868,11 @@ pub struct Segment {
     pub external_id: Option<String>,
     /// Its final store; `None` when no move names it (see the module docs).
     pub store: Option<SegmentStore>,
+    /// What of the session is its.
+    pub stretch: Stretch,
+    /// When the move that opened it began, just before its session was opened;
+    /// `None` for the original.
+    pub opened_at: Option<DateTime<Utc>>,
     /// The move into a new session that opened it; `None` for the original.
     pub boundary_before: Option<Boundary>,
     /// The `ResumeInGroup` / `Transplant` moves inside it, by `seq`; not the
@@ -380,9 +888,41 @@ impl Segment {
             instance,
             external_id,
             store: None,
+            stretch: Stretch::default(),
+            opened_at: None,
             boundary_before: None,
             inner_boundaries: Vec::new(),
         }
+    }
+
+    /// It and where it is read, its store being found with `env`; `None` when
+    /// no session was started in it. `is_current`: the conversation is in it.
+    pub fn at<'a>(&'a self, env: &'a AgentEnv, is_current: bool) -> Option<SegmentAt<'a>> {
+        Some(SegmentAt {
+            label: &self.label,
+            kind: self.kind,
+            env,
+            external_id: self.external_id.as_deref()?,
+            stretch: &self.stretch,
+            is_current,
+        })
+    }
+}
+
+/// Tell the segments on a session an earlier one is on which one that is
+/// ([`Stretch::first_label`]).
+fn note_first_labels(segments: &mut [Segment]) {
+    for index in 1..segments.len() {
+        let (earlier, rest) = segments.split_at_mut(index);
+        let segment = &mut rest[0];
+        segment.stretch.first_label = earlier
+            .iter()
+            .find(|first| {
+                first.kind == segment.kind
+                    && first.external_id.is_some()
+                    && first.external_id == segment.external_id
+            })
+            .map(|first| first.label.clone());
     }
 }
 
@@ -419,12 +959,19 @@ pub fn fold_segments(
         let to_store =
             SegmentStore::from_json(boundary.to_instance.kind(), row.to_store.as_deref());
         if boundary.method.opens_segment() {
+            // What the session was called last (a Claude `/clear` renames it).
+            if row.from_external_id.is_some() {
+                current.external_id.clone_from(&row.from_external_id);
+            }
+            current.stretch.until = row.from_end.as_deref().map(ItemId::from);
             let next = Segment {
                 label: segment_label(Some(row.seq)),
                 kind: boundary.to_instance.kind(),
                 instance: boundary.to_instance.clone(),
                 external_id: row.to_external_id.clone(),
                 store: to_store,
+                stretch: Stretch::since(row.to_start.as_deref()),
+                opened_at: Some(row.created_at),
                 boundary_before: Some(boundary),
                 inner_boundaries: Vec::new(),
             };
@@ -442,6 +989,7 @@ pub fn fold_segments(
         }
     }
     segments.push(current);
+    note_first_labels(&mut segments);
     segments
 }
 
@@ -478,6 +1026,7 @@ pub fn segments_of(
             last.external_id = current_external_id;
         }
     }
+    note_first_labels(&mut segments);
     segments
 }
 
@@ -534,8 +1083,137 @@ fn wire<T: serde::de::DeserializeOwned>(raw: &str) -> Option<T> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use super::*;
+
+    /// The items' names in their session, in order.
+    pub(crate) fn names(events: &[AgentEvent]) -> Vec<String> {
+        events
+            .iter()
+            .filter_map(item_of)
+            .map(|item| within_session(&item.id).to_owned())
+            .collect()
+    }
+
+    fn assert_whole_turns(case: &str, events: &[AgentEvent]) {
+        let mut open: Option<&TurnId> = None;
+        for event in events {
+            match event {
+                AgentEvent::TurnStarted { turn_id, .. } => {
+                    assert_eq!(open.replace(turn_id), None, "{case}: a turn inside another");
+                }
+                AgentEvent::TurnCompleted { turn_id, .. } => {
+                    assert_eq!(open.take(), Some(turn_id), "{case}: a turn ends twice");
+                }
+                _ => assert!(open.is_some(), "{case}: an item outside a turn"),
+            }
+        }
+        assert_eq!(open, None, "{case}: a turn never ends");
+    }
+
+    /// How often each message of the user's stands in `events`.
+    fn asked(events: &[AgentEvent]) -> BTreeMap<String, usize> {
+        let mut asked = BTreeMap::new();
+        for item in events.iter().filter_map(item_of) {
+            let ItemBody::UserMessage { content, .. } = &item.body else {
+                continue;
+            };
+            let said = content.iter().filter_map(|block| match block {
+                UserBlock::Text { text } => Some(text.split_whitespace().collect::<String>()),
+                UserBlock::Image { .. } => None,
+            });
+            *asked.entry(said.collect()).or_default() += 1;
+        }
+        asked
+    }
+
+    /// The same of parsed turns.
+    fn asked_in(turns: &[MessageTurn]) -> BTreeMap<String, usize> {
+        let mut asked = BTreeMap::new();
+        for turn in turns {
+            let said = turn.blocks.iter().filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.split_whitespace().collect::<String>()),
+                _ => None,
+            });
+            let said: String = said.collect();
+            if matches!(turn.role, TurnRole::User) && !said.is_empty() {
+                *asked.entry(said).or_default() += 1;
+            }
+        }
+        asked
+    }
+
+    /// Leave `session` after each of its items and come back to it: the
+    /// segment before and the one after show every item once, in its order, and
+    /// its parsed turns too. Between two turns both readers cut at the same
+    /// place. Returns how many of those places had a message to compare.
+    pub(crate) fn assert_cuts(case: &str, parser: &dyn AgentParser, session: &str) -> usize {
+        let events = parser.read_events(session, "s0").expect("the items");
+        let turns = parser.get_segment(session, "s0").expect("the turns").turns;
+        let (whole, whole_in_turns) = (asked(&events), asked_in(&turns));
+        let mut compared = 0;
+        for (place, event) in events.iter().enumerate() {
+            let Some(last) = item_of(event).filter(|item| item.parent_id.is_none()) else {
+                continue;
+            };
+            // As the segment that was left numbered it.
+            let bound = ItemId::new(format!("s4:{}", within_session(&last.id)));
+            let left = Stretch {
+                until: Some(bound.clone()),
+                ..Stretch::default()
+            };
+            let back = Stretch {
+                first_label: Some("s0".into()),
+                after: Some(bound),
+                until: None,
+            };
+
+            let (before, after) = (left.of_events(&events), back.of_events(&events));
+            assert_whole_turns(case, &before);
+            assert_whole_turns(case, &after);
+            assert_eq!(names(&before).last(), names(std::slice::from_ref(event)).last());
+            let mut shown = names(&before);
+            shown.extend(names(&after));
+            let mut shown = shown.into_iter().peekable();
+            for item in events.iter().filter_map(item_of) {
+                if shown.peek().is_some_and(|name| name == within_session(&item.id)) {
+                    shown.next();
+                } else {
+                    assert!(item.parent_id.is_some(), "{case}: {} is lost", item.id);
+                }
+            }
+            assert_eq!(shown.next(), None, "{case}: an item twice");
+
+            let turns_before = left.of_turns(&events, turns.clone());
+            let turns_after = back.of_turns(&events, turns.clone());
+            let ids = |turns: &[MessageTurn]| -> Vec<String> {
+                turns.iter().map(|turn| turn.id.clone()).collect()
+            };
+            let mut parted = ids(&turns_before);
+            parted.extend(ids(&turns_after));
+            assert_eq!(parted, ids(&turns), "{case}: after {}", last.id);
+
+            if matches!(events.get(place + 1), Some(AgentEvent::TurnCompleted { .. })) {
+                let (items, parsed) = (asked(&before), asked_in(&turns_before));
+                for (said, times) in &whole {
+                    if whole_in_turns.get(said) == Some(times) {
+                        assert_eq!(items.get(said), parsed.get(said), "{case}: {said}");
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        compared
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{assert_cuts, names};
+    use super::*;
+    use crate::parsers::claude::ClaudeParser;
+    use crate::parsers::codex::CodexParser;
+    use crate::parsers::pi::PiParser;
 
     fn id(raw: &str) -> AgentInstanceId {
         raw.parse().expect("a valid instance id")
@@ -728,6 +1406,8 @@ mod tests {
                 kind: AgentType::Codex,
                 external_id: Some("thread-1".into()),
                 store: None,
+                stretch: Stretch::default(),
+                opened_at: None,
                 boundary_before: None,
                 inner_boundaries: Vec::new(),
             }]
@@ -1155,6 +1835,388 @@ mod tests {
         assert_eq!(listed(AgentType::OpenCode, &store), vec!["oc-alt"]);
         let stored = SegmentStore::from_json(AgentType::OpenCode, Some(&store.to_json()));
         assert_eq!(stored.as_ref(), Some(&store));
+    }
+
+    /// `A:x → B:y → A:x → C:z → A:x`, each segment left at the item named.
+    fn returned_to_twice() -> Vec<conversation_instance_move::Model> {
+        let moved = |seq, method, (from, to), ids, from_end: &str, to_start: Option<&str>| {
+            conversation_instance_move::Model {
+                from_end: Some(from_end.into()),
+                to_start: to_start.map(str::to_owned),
+                ..row(seq, method, from, to, ids, ("/h/a", "/h/b"), MoveStatus::Committed)
+            }
+        };
+        let (fresh, back) = ("fresh_with_handoff", "resume_with_handoff");
+        let (x2, x4) = ("s0:claude:x:2", "s2:claude:x:4");
+        vec![
+            moved(1, fresh, ("claude_code", "codex"), ("x", "y"), x2, None),
+            moved(2, back, ("codex", "claude_code"), ("y", "x"), "s1:codex:y:1", Some(x2)),
+            moved(3, fresh, ("claude_code", "pi"), ("x", "z"), x4, None),
+            moved(4, back, ("pi", "claude_code"), ("z", "x"), "s3:pi:z:1", Some(x4)),
+        ]
+    }
+
+    fn stretch(first: Option<&str>, after: Option<&str>, until: Option<&str>) -> Stretch {
+        Stretch {
+            first_label: first.map(str::to_owned),
+            after: after.map(ItemId::from),
+            until: until.map(ItemId::from),
+        }
+    }
+
+    #[test]
+    fn a_session_come_back_to_is_told_apart_by_where_it_was_left() {
+        let segments = segments_of(id("claude_code"), Some("x".into()), &returned_to_twice());
+        let (x2, x4) = ("s0:claude:x:2", "s2:claude:x:4");
+        let read: Vec<(&str, Option<&str>, &Stretch)> = segments
+            .iter()
+            .map(|segment| {
+                let session = segment.external_id.as_deref();
+                (segment.label.as_str(), session, &segment.stretch)
+            })
+            .collect();
+        assert_eq!(
+            read,
+            vec![
+                ("s0", Some("x"), &stretch(None, None, Some(x2))),
+                ("s1", Some("y"), &stretch(None, None, Some("s1:codex:y:1"))),
+                ("s2", Some("x"), &stretch(Some("s0"), Some(x2), Some(x4))),
+                ("s3", Some("z"), &stretch(None, None, Some("s3:pi:z:1"))),
+                ("s4", Some("x"), &stretch(Some("s0"), Some(x4), None)),
+            ]
+        );
+        let opened: Vec<Option<DateTime<Utc>>> =
+            segments.iter().map(|segment| segment.opened_at).collect();
+        assert_eq!(opened, [None, Some(at(1)), Some(at(2)), Some(at(3)), Some(at(4))]);
+    }
+
+    /// Rows from before ends were kept: each segment is all of its session.
+    #[test]
+    fn a_move_that_names_no_end_leaves_the_whole_session() {
+        let segments = fold_segments(id("claude_code"), Some("x".into()), &example());
+        assert!(segments.iter().all(|segment| segment.stretch.is_whole()));
+    }
+
+    /// The session a segment ended on is the one it was left with, whatever id
+    /// it was opened under.
+    #[test]
+    fn a_segment_left_after_a_clear_is_on_the_session_the_clear_started() {
+        let mut moves = returned_to_twice();
+        moves.truncate(2);
+        moves[1].from_external_id = Some("y2".into());
+        let segments = fold_segments(id("claude_code"), Some("x".into()), &moves);
+        assert_eq!(segments[1].external_id.as_deref(), Some("y2"));
+    }
+
+    #[test]
+    fn an_items_name_in_its_session_is_what_follows_the_label() {
+        let item = ItemId::from("s12:codex:thread:turn:tool:x");
+        assert_eq!(label_of(&item), "s12");
+        assert_eq!(within_session(&item), "codex:thread:turn:tool:x");
+        assert_eq!((opening_seq("s0"), opening_seq(label_of(&item))), (0, 12));
+    }
+
+    /// Item `name` of session x at `second`, in turn `turn`.
+    fn shown(name: &str, turn: &str, second: i64, parent: Option<&str>) -> AgentEvent {
+        AgentEvent::ItemUpsert {
+            item: Item {
+                id: ItemId::new(format!("s0:claude:x:{name}")),
+                turn_id: Some(TurnId::from(turn)),
+                parent_id: parent.map(|parent| ItemId::new(format!("s0:claude:x:{parent}"))),
+                status: ItemStatus::Completed,
+                at: Some(at(second)),
+                body: ItemBody::AssistantText { text: name.into() },
+            },
+        }
+    }
+
+    fn turn(id: &str, items: Vec<AgentEvent>) -> Vec<AgentEvent> {
+        use codeg_protocol::agent::{StopReason, TurnOrigin};
+        let mut events = vec![AgentEvent::TurnStarted {
+            turn_id: TurnId::from(id),
+            attempt: 1,
+            origin: TurnOrigin::Prompt,
+        }];
+        events.extend(items);
+        events.push(AgentEvent::TurnCompleted {
+            turn_id: TurnId::from(id),
+            attempt: 1,
+            origin: TurnOrigin::Prompt,
+            stop_reason: StopReason::EndTurn,
+            failure: None,
+        });
+        events
+    }
+
+    /// Two turns: 1 with a call 2 and what hangs under it, then 4 and 5.
+    fn session_x() -> Vec<AgentEvent> {
+        let mut events = turn(
+            "a",
+            vec![
+                shown("1", "a", 10, None),
+                shown("2", "a", 20, None),
+                shown("3", "a", 25, Some("2")),
+            ],
+        );
+        events.extend(turn("b", vec![shown("4", "b", 100, None), shown("5", "b", 110, None)]));
+        events
+    }
+
+    /// `<turn` and `turn>` around its items' last parts.
+    fn outline(events: &[AgentEvent]) -> String {
+        let words: Vec<String> = events
+            .iter()
+            .map(|event| match event {
+                AgentEvent::TurnStarted { turn_id, .. } => format!("<{turn_id}"),
+                AgentEvent::TurnCompleted { turn_id, .. } => format!("{turn_id}>"),
+                AgentEvent::ItemUpsert { item } => {
+                    let (_, name) = item.id.as_str().rsplit_once(':').expect("a labelled id");
+                    name.to_owned()
+                }
+                other => format!("{other:?}"),
+            })
+            .collect();
+        words.join(" ")
+    }
+
+    #[test]
+    fn a_stretch_is_whole_turns_and_the_parts_of_one_a_bound_goes_through() {
+        let events = session_x();
+        let of = |after: Option<&str>, until: Option<&str>| {
+            outline(&stretch(None, after, until).of_events(&events))
+        };
+        let (all, x3, x5) = ("<a 1 2 3 a> <b 4 5 b>", "s7:claude:x:3", "s7:claude:x:5");
+        assert_eq!(of(None, None), all);
+        // Between turns, whichever segment the bound was numbered in.
+        assert_eq!(of(None, Some(x3)), "<a 1 2 3 a>");
+        assert_eq!(of(Some(x3), None), "<b 4 5 b>");
+        // Within one: both sides have a turn that starts and ends.
+        assert_eq!(of(None, Some("s0:claude:x:4")), "<a 1 2 3 a> <b 4 b>");
+        assert_eq!(of(Some("s0:claude:x:4"), None), "<b 5 b>");
+        // What a call from before did later is that call's.
+        assert_eq!(of(Some("s0:claude:x:2"), None), "<b 4 5 b>");
+        // Nothing was added since, or before it was left again.
+        assert_eq!(of(Some(x5), None), "");
+        assert_eq!(of(Some(x3), Some(x3)), "");
+        assert_eq!(of(None, Some(x5)), all);
+    }
+
+    /// Without its beginning (it went on in this session after a `/clear`) a
+    /// segment still ends where it was left; without its end it is all there.
+    #[test]
+    fn a_session_that_does_not_hold_a_bound_shows_more_of_it() {
+        let events = session_x();
+        let of = |after: Option<&str>, until: Option<&str>| {
+            outline(&stretch(None, after, until).of_events(&events))
+        };
+        let (all, gone) = ("<a 1 2 3 a> <b 4 5 b>", "s0:claude:x:gone");
+        assert_eq!(of(None, Some(gone)), all);
+        assert_eq!(of(Some(gone), None), all);
+        assert_eq!(of(Some(gone), Some("s0:claude:x:3")), "<a 1 2 3 a>");
+        assert_eq!(of(Some(gone), Some("s0:claude:x:4")), "<a 1 2 3 a> <b 4 b>");
+        assert_eq!(of(Some(gone), Some("s0:claude:x:lost")), all);
+        // It was cut back to where the conversation came back to it.
+        assert_eq!(of(Some("s0:claude:x:5"), Some(gone)), all);
+        // It ends before it begins.
+        assert_eq!(of(Some("s0:claude:x:3"), Some("s0:claude:x:1")), all);
+    }
+
+    #[test]
+    fn the_last_item_is_where_a_segment_ends() {
+        let events = session_x();
+        let last = last_item(&events).expect("an item");
+        assert_eq!(last.as_str(), "s0:claude:x:5");
+        assert_eq!(last_item(&events[..1]), None);
+    }
+
+    fn recordings(kind: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../codeg-acp/tests/recordings")
+            .join(kind)
+    }
+
+    /// Every session of `parser`'s store, cut anywhere.
+    fn assert_store_cuts(case: &str, parser: &dyn AgentParser) -> usize {
+        let sessions = parser.list_conversations().expect("list the store");
+        assert!(!sessions.is_empty(), "{case}: no session");
+        sessions
+            .iter()
+            .map(|session| assert_cuts(case, parser, &session.id))
+            .sum()
+    }
+
+    #[test]
+    fn a_claude_session_is_cut_at_the_same_place_by_both_readers() {
+        let mut compared = 0;
+        for case in [
+            "resume",
+            "repeated-prompt",
+            "permission",
+            "interrupted-stream",
+            "narration",
+            "subagent",
+        ] {
+            let store = recordings("claude/2.1.352").join(case).join("transcript/projects");
+            compared += assert_store_cuts(case, &ClaudeParser::with_base_dir(store));
+        }
+        assert!(compared > 0);
+    }
+
+    #[test]
+    fn a_codex_session_is_cut_at_the_same_place_by_both_readers() {
+        let mut compared = 0;
+        for case in ["resume", "repeated-prompt", "permission", "interrupted-stream"] {
+            let store = recordings("codex/0.179.0").join(case).join("transcript/sessions");
+            compared += assert_store_cuts(case, &CodexParser::with_base_dir(store));
+        }
+        assert!(compared > 0);
+    }
+
+    #[test]
+    fn a_pi_session_is_cut_at_the_same_place_by_both_readers() {
+        let mut compared = 0;
+        for case in ["resume", "repeated-prompt", "permission", "interrupted-stream"] {
+            let store = recordings("pi/1.10.0").join(case).join("transcript");
+            compared += assert_store_cuts(case, &PiParser::with_base_dir(store));
+        }
+        assert!(compared > 0);
+    }
+
+    /// Pi gives a record without a time that of the one before it: a prompt can
+    /// be told from the answer before it only by what it says, and one that says
+    /// the same as an earlier one only by its place.
+    #[test]
+    fn turns_of_one_time_are_cut_where_the_items_are() {
+        const SESSION: &str = "0b7a4a53-6a0e-4a52-8c5e-6f4fd1a1f7c1";
+        let store = tempfile::tempdir().expect("a temp dir");
+        let mut lines = vec![serde_json::json!({
+            "type": "session",
+            "version": 3,
+            "id": SESSION,
+            "timestamp": "2026-12-21T11:34:40.841Z",
+            "cwd": "/w",
+        })];
+        let said = [
+            ("user", "go on"),
+            ("assistant", "one"),
+            ("user", "go on"),
+            ("assistant", "two"),
+        ];
+        for (place, (role, text)) in said.into_iter().enumerate() {
+            lines.push(serde_json::json!({
+                "type": "message",
+                "id": format!("m{place}"),
+                "parentId": place.checked_sub(1).map(|before| format!("m{before}")),
+                "message": { "role": role, "content": [{ "type": "text", "text": text }] },
+            }));
+        }
+        let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        let file = store.path().join(format!("2026_{SESSION}.jsonl"));
+        std::fs::write(file, lines.join("\n")).expect("write the session");
+
+        let parser = PiParser::with_base_dir(store.path().to_path_buf());
+        assert!(assert_cuts("pi", &parser, SESSION) > 0);
+        let events = parser.read_events(SESSION, "s0").expect("the items");
+        let turns = parser.get_segment(SESSION, "s0").expect("the turns").turns;
+        assert_eq!((names(&events).len(), turns.len()), (4, 4));
+        assert!(turns.iter().all(|turn| turn.timestamp == turns[0].timestamp));
+        let answered = events.iter().filter_map(item_of).nth(1).expect("an answer");
+        let left = Stretch {
+            until: Some(answered.id.clone()),
+            ..Stretch::default()
+        };
+        assert_eq!(left.of_turns(&events, turns).len(), 2);
+    }
+
+    /// `A:x → B → A:x`: x's file is parsed for the first of the two segments
+    /// on it, and serves the second one, whose items are numbered for it.
+    #[test]
+    fn a_session_with_two_segments_is_parsed_once() {
+        const SESSION: &str = "2b23fda0-279c-4a1a-beb3-1dce35f8dca4";
+        let recorded = recordings("claude/2.1.352")
+            .join("resume/transcript/projects/-NDLIVE-w-resume")
+            .join(format!("{SESSION}.jsonl"));
+        let home = tempfile::tempdir().expect("a temp dir");
+        let project = home.path().join("projects").join("-w");
+        std::fs::create_dir_all(&project).expect("create the project dir");
+        let file = project.join(format!("{SESSION}.jsonl"));
+        std::fs::copy(&recorded, &file).expect("copy the session");
+
+        let env = store("claude_code", home.path().to_str().expect("UTF-8")).to_agent_env();
+        let parser = build_agent_parser(AgentType::ClaudeCode, &env);
+        let events = parser.read_events(SESSION, "s0").expect("the items");
+        let turns = parser.get_segment(SESSION, "s0").expect("the turns").turns;
+        assert_eq!(names(&events).len(), 4, "two messages and their answers");
+        let answered = item_of(&events[2]).expect("the first answer").id.clone();
+
+        let left = Stretch {
+            until: Some(answered.clone()),
+            ..Stretch::default()
+        };
+        let back = Stretch {
+            first_label: Some("s0".into()),
+            after: Some(answered),
+            until: None,
+        };
+        let at = |label, stretch, is_current| SegmentAt {
+            label,
+            kind: AgentType::ClaudeCode,
+            env: &env,
+            external_id: SESSION,
+            stretch,
+            is_current,
+        };
+        let mut reader = SegmentReader::default();
+        let was = at("s0", &left, false);
+        let first = reader.events(was).expect("the first segment");
+        let first_turns = reader.turns(was).expect("its turns");
+        std::fs::remove_file(&file).expect("drop the file");
+        let is = at("s2", &back, true);
+        let second = reader.events(is).expect("the second segment");
+        let second_turns = reader.turns(is).expect("its turns");
+
+        assert_eq!(names(&first), names(&events)[..2]);
+        assert_eq!(names(&second), names(&events)[2..]);
+        let labels = |events: &[AgentEvent]| -> HashSet<String> {
+            events
+                .iter()
+                .filter_map(item_of)
+                .map(|item| label_of(&item.id).to_owned())
+                .collect()
+        };
+        assert_eq!(labels(&first), HashSet::from(["s0".to_owned()]));
+        assert_eq!(labels(&second), HashSet::from(["s2".to_owned()]));
+        let asked = |turns: &[MessageTurn]| {
+            turns
+                .iter()
+                .filter(|turn| matches!(turn.role, TurnRole::User))
+                .count()
+        };
+        assert_eq!((asked(&first_turns), asked(&second_turns)), (1, 1));
+        assert_eq!(first_turns.len() + second_turns.len(), turns.len());
+    }
+
+    /// The live items of a session that was come back to carry the new
+    /// segment's label. History reads the session under its first one and
+    /// numbers the items over: the same ids as reading it under the new label.
+    #[test]
+    fn a_relabelled_item_has_the_id_its_live_frame_has() {
+        let claude = recordings("claude/2.1.352").join("subagent/transcript/projects");
+        let codex = recordings("codex/0.179.0").join("permission/transcript/sessions");
+        let pi = recordings("pi/1.10.0").join("permission/transcript");
+        let parsers: [Box<dyn AgentParser>; 3] = [
+            Box::new(ClaudeParser::with_base_dir(claude)),
+            Box::new(CodexParser::with_base_dir(codex)),
+            Box::new(PiParser::with_base_dir(pi)),
+        ];
+        for parser in parsers {
+            for session in parser.list_conversations().expect("list the store") {
+                let mut events = parser.read_events(&session.id, "s0").expect("the items");
+                relabel(&mut events, "s2");
+                let live = parser.read_events(&session.id, "s2").expect("the items");
+                assert_eq!(events, live, "{}", session.id);
+            }
+        }
     }
 
     #[test]

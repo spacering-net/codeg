@@ -8,8 +8,10 @@
 //! # A conversation's transcript
 //!
 //! A conversation that moved between instances is read as its segments
-//! (`codeg_history::segments`), each exactly once, through its kind's parser
-//! (`AgentParser::read_events`), into one fresh [`Transcript`]:
+//! (`codeg_history::segments`), each through its own kind's parser
+//! (`AgentParser::read_events`), into one fresh [`Transcript`]. Of a session it
+//! left and came back to every item is shown once, in the segment it belongs
+//! to, and the session is parsed once ([`SegmentReader`]):
 //!
 //! 1. Segment by segment, in order: the `segment_boundary` of the move that
 //!    opened it (`MoveMethod::opens_segment`), then its events. A message the one
@@ -55,9 +57,10 @@
 //!
 //! For the current segment this keeps what the conversation detail does
 //! around the parse: the OpenClaw/Cline/Gemini fallback to the session that
-//! ran in the folder at the row's start (`SessionFallback`), and persisting
+//! ran in the folder when the segment began (`SessionFallback`), and persisting
 //! an id the store holds the session under (a Claude `/clear` rollover, an
-//! alias; `adopt_resolved_external_id`).
+//! alias; `adopt_resolved_external_id`), unless the conversation went on
+//! elsewhere by then.
 //!
 //! # Errors
 //!
@@ -77,8 +80,10 @@
 //! A hosted connection's transcript starts with the same history:
 //! [`ConversationHistory`] reads it for the host (`driver::shell`), the
 //! current segment being the session the connection is on, in the store of
-//! the launch it runs under. It writes nothing: which session the row names
-//! is the connection's own events' and this view's to say.
+//! the launch it runs under. A move opens its session before it commits, with
+//! the conversation's next message: for the connection it opened it counts
+//! already. It writes nothing: which session the row names is the connection's
+//! own events' and this view's to say.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -87,13 +92,16 @@ use async_trait::async_trait;
 use chrono::Utc;
 use codeg_history::history_events::native_call_id;
 use codeg_history::reply_stats::{counted_replies, reply_stats, shown_replies, ReplyStats};
-use codeg_history::segments::{segment_label, segments_of, Segment, SegmentStore};
+use codeg_history::segments::{
+    opening_seq, segment_label, segments_of, Segment, SegmentAt, SegmentReader, SegmentStore,
+    Stretch,
+};
 use codeg_protocol::agent::{
     AgentEvent, AgentInstanceId, AnswerOrigin, IntentAction, IntentScope, Item, ItemBody, ItemId,
     ItemStatus, OlderCursor, OptionIntent, RequestId, ResolvedLaunch, SessionPatch, ToolApproval,
     TranscriptPage, TranscriptSnapshot, TurnId, TRANSCRIPT_PAGE_TURNS,
 };
-use sea_orm::DatabaseConnection;
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 
 use crate::acp::delegation_shape::is_delegation_invocation;
 use crate::acp::manager::ConnectionManager;
@@ -105,15 +113,15 @@ use crate::commands::conversation_ops::{
     adopt_resolved_external_id, parse_delegate_task_id, parse_error_to_app_error,
     parse_resume_task_id, ConversationSegments, HistorySegment, HistorySegments, SessionFallback,
 };
-use crate::db::entities::conversation_instance_move;
+use crate::db::entities::conversation_instance_move::{self, MoveStatus};
+use crate::db::error::DbError;
 use crate::db::service::{agent_setting_service, conversation_service, tool_approval_service};
 use crate::db::AppDatabase;
 use crate::driver::shell::{HistoryAt, HistorySource, LiveSession};
 use crate::models::agent::AgentType;
 use crate::models::{DbConversationSummary, MessageTurn};
 use crate::moves;
-use crate::parsers::claude::{follow_clear_rollover_chain, resolve_claude_projects_dir_for_env};
-use crate::parsers::{build_agent_parser, AgentEnv, AgentParser, ParseError};
+use crate::parsers::{build_agent_parser, carried_on_in, AgentEnv, ParseError};
 
 /// The most turns one older page carries, whatever a client asks for.
 pub const MAX_PAGE_TURNS: u32 = 500;
@@ -265,7 +273,7 @@ async fn conversation_transcript(
     let instance = current.instance.clone();
     let read = conversation_events(db, data_dir, &summary, &moves, current).await?;
     if let Some(resolved) = read.resolved_external_id {
-        adopt_resolved_external_id(conn, &mut summary, resolved).await;
+        adopt_resolved_external_id(conn, &mut summary, read.current, resolved).await;
     }
     let mut events = read.events;
     events.push(session_patch(summary.external_id.clone(), instance));
@@ -303,15 +311,40 @@ impl HistorySource for ConversationHistory {
         let Some(conversation_id) = at.conversation_id.or(self.conversation_id) else {
             return Ok(Transcript::new());
         };
-        let (summary, moves) = conversation_service::get_with_moves(&self.db.conn, conversation_id)
+        let conn = &self.db.conn;
+        let (summary, mut moves) = conversation_service::get_with_moves(conn, conversation_id)
             .await
             .map_err(AppCommandError::from)?;
-        let current = match at.session {
-            Some(session) => CurrentSegment::live(session),
+        let current = match at.session.map(CurrentSegment::live) {
+            Some(live) => {
+                count_opening_move(&mut moves, &live);
+                live
+            }
             None => CurrentSegment::of_row(&summary),
         };
         let read = conversation_events(&self.db, &self.data_dir, &summary, &moves, current).await?;
         blocking(move || replay(&read.events)).await
+    }
+
+    async fn current_stretch(
+        &self,
+        conversation_id: Option<i32>,
+        segment: &str,
+    ) -> Result<Stretch, AppCommandError> {
+        use conversation_instance_move::{Column, Entity};
+
+        let Some(conversation_id) = conversation_id.or(self.conversation_id) else {
+            return Ok(Stretch::default());
+        };
+        let opening = Entity::find()
+            .filter(Column::ConversationId.eq(conversation_id))
+            .filter(Column::Seq.eq(opening_seq(segment)))
+            .one(&self.db.conn)
+            .await
+            .map_err(|error| AppCommandError::from(DbError::from(error)))?;
+        Ok(Stretch::since(
+            opening.as_ref().and_then(|row| row.to_start.as_deref()),
+        ))
     }
 }
 
@@ -373,10 +406,28 @@ impl CurrentSegment {
     }
 }
 
+/// The last of `moves`, when it waits for the conversation's next message to
+/// commit and opened the session `live` is on, counts as one that did.
+fn count_opening_move(moves: &mut [conversation_instance_move::Model], live: &CurrentSegment) {
+    let Some(row) = moves.last_mut().filter(|row| row.status == MoveStatus::Pending) else {
+        return;
+    };
+    let opened = row.to_instance == live.instance.to_string()
+        && match &row.to_external_id {
+            Some(_) => row.to_external_id == live.external_id,
+            None => row.to_instance != row.from_instance,
+        };
+    if opened {
+        row.status = MoveStatus::Committed;
+    }
+}
+
 /// A conversation's history, read.
 struct ConversationEvents {
     /// Every segment's, stitched, with the post-passes (module docs, 1 to 3).
     events: Vec<AgentEvent>,
+    /// The move that opened the current segment; 0: the original one.
+    current: i32,
     /// As [`SegmentsRead::resolved_external_id`].
     resolved_external_id: Option<String>,
 }
@@ -395,6 +446,10 @@ async fn conversation_events(
     let reads = segment_reads(db, data_dir, moves, current).await;
     let fallback = SessionFallback::for_summary(conn, summary).await;
     let read = blocking(move || read_segments(reads, &fallback)).await??;
+    let current = read
+        .segments
+        .last()
+        .map_or(0, |(segment, _)| opening_seq(&segment.label));
 
     let mut events = stitch(read.segments);
     let children = conversation_service::list_children(conn, conversation_id)
@@ -407,6 +462,7 @@ async fn conversation_events(
     attach_approvals(&mut events, &approvals);
     Ok(ConversationEvents {
         events,
+        current,
         resolved_external_id: read.resolved_external_id,
     })
 }
@@ -424,30 +480,38 @@ async fn conversation_turns(
     let reads = segment_reads(db, data_dir, &moves, CurrentSegment::of_row(&summary)).await;
     let fallback = SessionFallback::for_summary(&db.conn, &summary).await;
     blocking(move || {
+        let mut reader = SegmentReader::default();
         reads
             .iter()
-            .flat_map(|read| segment_turns(read, &fallback))
+            .flat_map(|read| segment_turns(&mut reader, read, &fallback))
             .collect()
     })
     .await
 }
 
 /// One segment's parsed turns; none when it can't be read. Blocking.
-fn segment_turns(read: &SegmentRead, fallback: &SessionFallback) -> Vec<MessageTurn> {
-    let (Some(external_id), Some(env)) = (&read.segment.external_id, &read.env) else {
+fn segment_turns(
+    reader: &mut SegmentReader,
+    read: &SegmentRead,
+    fallback: &SessionFallback,
+) -> Vec<MessageTurn> {
+    let Some(at) = read.at() else {
         return Vec::new();
     };
-    let parser = build_agent_parser(read.segment.kind, env);
-    let label = &read.segment.label;
-    let parsed = match parser.get_segment(external_id, label) {
-        Err(error) if read.current && is_missing(&error) => match fallback.find(&*parser) {
-            Some(id) => parser.get_segment(&id, label),
-            None => Err(error),
-        },
+    let parsed = match reader.turns(at) {
+        Err(error) if read.current && is_missing(&error) => {
+            match fallback.find(&*at.parser(), at.kind, read.segment.opened_at) {
+                Some(found) => reader.turns(SegmentAt {
+                    external_id: &found,
+                    ..at
+                }),
+                None => Err(error),
+            }
+        }
         parsed => parsed,
     };
     match parsed {
-        Ok(detail) => detail.turns,
+        Ok(turns) => turns,
         Err(error) => {
             skipped(&read.segment, &error);
             Vec::new()
@@ -512,7 +576,8 @@ impl HistorySegments for StoredSegments {
             .await
             .map_err(AppCommandError::from)?;
         let mut current = CurrentSegment::of_row(&summary);
-        if moves.is_empty() && current.instance.is_default() {
+        let moved = moves.iter().any(|row| row.status == MoveStatus::Committed);
+        if !moved && current.instance.is_default() {
             // Never on another account: read with the agent's saved env alone,
             // as the detail always was. A usage report reads thousands of
             // these, and resolving a launch reads its credential files.
@@ -528,6 +593,8 @@ impl HistorySegments for StoredSegments {
                 kind: read.segment.kind,
                 external_id: read.segment.external_id,
                 env: read.env,
+                stretch: read.segment.stretch,
+                opened_at: read.segment.opened_at,
                 is_current: read.current,
             })
             .collect();
@@ -582,6 +649,13 @@ struct SegmentRead {
     current: bool,
 }
 
+impl SegmentRead {
+    /// Where it is read; `None` when it can't be, or holds no session.
+    fn at(&self) -> Option<SegmentAt<'_>> {
+        self.segment.at(self.env.as_ref()?, self.current)
+    }
+}
+
 /// What reading the segments gave.
 struct SegmentsRead {
     segments: Vec<(Segment, Vec<AgentEvent>)>,
@@ -595,68 +669,69 @@ fn read_segments(
     reads: Vec<SegmentRead>,
     fallback: &SessionFallback,
 ) -> Result<SegmentsRead, AppCommandError> {
+    let mut reader = SegmentReader::default();
     let mut out = SegmentsRead {
         segments: Vec::with_capacity(reads.len()),
         resolved_external_id: None,
     };
-    for SegmentRead {
-        segment,
-        env,
-        current,
-    } in reads
-    {
-        let (Some(external_id), Some(env)) = (segment.external_id.clone(), env) else {
-            out.segments.push((segment, Vec::new()));
-            continue;
-        };
-        let parser = build_agent_parser(segment.kind, &env);
-        let events = match parser.read_events(&external_id, &segment.label) {
-            Ok(events) => {
-                if current && segment.kind == AgentType::ClaudeCode {
-                    out.resolved_external_id = claude_rollover(&env, &external_id);
-                }
+    for read in reads {
+        let events = match read.at() {
+            Some(at) => {
+                let (events, resolved) = segment_events(&mut reader, &read, at, fallback)?;
+                out.resolved_external_id = resolved;
                 events
             }
-            Err(error) if is_missing(&error) => {
-                let fallback_id = if current { fallback.find(&*parser) } else { None };
-                match read_fallback(&*parser, &segment.label, fallback_id) {
-                    Ok(Some((id, events))) => {
-                        out.resolved_external_id = Some(id);
-                        events
-                    }
-                    Ok(None) => {
-                        skipped(&segment, &error);
-                        Vec::new()
-                    }
-                    Err(error) => return Err(parse_error_to_app_error(error)),
-                }
-            }
-            Err(error) if current => return Err(parse_error_to_app_error(error)),
-            Err(error) => {
-                skipped(&segment, &error);
-                Vec::new()
-            }
+            None => Vec::new(),
         };
-        out.segments.push((segment, events));
+        out.segments.push((read.segment, events));
     }
     Ok(out)
 }
 
-/// The current segment's session read under the id the fallback found
+/// The events of `read`'s segment, which is read `at`, and the id the current
+/// one's session was found under when that isn't its own.
+fn segment_events(
+    reader: &mut SegmentReader,
+    read: &SegmentRead,
+    at: SegmentAt<'_>,
+    fallback: &SessionFallback,
+) -> Result<(Vec<AgentEvent>, Option<String>), AppCommandError> {
+    let error = match reader.events(at) {
+        Ok(events) => {
+            let carried_on = read
+                .current
+                .then(|| carried_on_in(at.kind, at.env, at.external_id))
+                .flatten();
+            return Ok((events, carried_on));
+        }
+        Err(error) => error,
+    };
+    if read.current {
+        if !is_missing(&error) {
+            return Err(parse_error_to_app_error(error));
+        }
+        let found = fallback.find(&*at.parser(), at.kind, read.segment.opened_at);
+        let events = read_fallback(found.as_deref(), |external_id| {
+            reader.events(SegmentAt { external_id, ..at })
+        });
+        if let Some(events) = events.map_err(parse_error_to_app_error)? {
+            return Ok((events, found));
+        }
+    }
+    skipped(&read.segment, &error);
+    Ok((Vec::new(), None))
+}
+
+/// The current segment's session, `read` under the id the fallback found
 /// (`SessionFallback`): `None` when there is none, or it is missing too; any
 /// other error is the call's.
 fn read_fallback(
-    parser: &dyn AgentParser,
-    label: &str,
-    fallback_id: Option<String>,
-) -> Result<Option<(String, Vec<AgentEvent>)>, ParseError> {
-    let Some(id) = fallback_id else {
-        return Ok(None);
-    };
-    match parser.read_events(&id, label) {
-        Ok(events) => Ok(Some((id, events))),
+    found: Option<&str>,
+    read: impl FnOnce(&str) -> Result<Vec<AgentEvent>, ParseError>,
+) -> Result<Option<Vec<AgentEvent>>, ParseError> {
+    match found.map(read).transpose() {
         Err(error) if is_missing(&error) => Ok(None),
-        Err(error) => Err(error),
+        events => events,
     }
 }
 
@@ -681,19 +756,6 @@ fn skipped(segment: &Segment, error: &ParseError) {
         %error,
         "a history segment can't be read; the others still load"
     );
-}
-
-/// The session a Claude `/clear` rolled `session` over to, when it did: the
-/// chain `ClaudeParser::read_events` follows to the latest transcript.
-fn claude_rollover(env: &AgentEnv, session: &str) -> Option<String> {
-    let projects = resolve_claude_projects_dir_for_env(env);
-    let file = std::fs::read_dir(projects)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path().join(format!("{session}.jsonl")))
-        .find(|file| file.is_file())?;
-    let (resolved, _) = follow_clear_rollover_chain(&file, session);
-    (resolved != session).then_some(resolved)
 }
 
 /// One native session's events as segment `s0`, closed by the session patch.

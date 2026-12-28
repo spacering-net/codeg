@@ -21,6 +21,7 @@
 //! again.
 
 use async_trait::async_trait;
+use codeg_history::segments::Stretch;
 use codeg_protocol::agent::ResolvedLaunch;
 
 use crate::acp::session_state::Transcript;
@@ -35,6 +36,16 @@ pub trait HistorySource: Send + Sync {
     /// The history as it is saved now; empty when nothing is. Files are read
     /// on a blocking thread.
     async fn read(&self, at: HistoryAt) -> Result<Transcript, AppCommandError>;
+
+    /// What of its session is the segment's labelled `segment`, the one
+    /// `conversation_id` is in now. All of it for a source that knows no moves.
+    async fn current_stretch(
+        &self,
+        _conversation_id: Option<i32>,
+        _segment: &str,
+    ) -> Result<Stretch, AppCommandError> {
+        Ok(Stretch::default())
+    }
 }
 
 /// What a [`HistorySource`] is asked for.
