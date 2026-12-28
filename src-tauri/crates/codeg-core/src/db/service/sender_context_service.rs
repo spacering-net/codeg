@@ -1,4 +1,5 @@
 use chrono::Utc;
+use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, DatabaseConnection, EntityTrait,
     IntoActiveModel, QueryFilter, Set,
@@ -102,6 +103,30 @@ pub async fn clear_session(
     update_session(conn, channel_id, sender_id, None, None).await
 }
 
+/// The conversation the sender is in is open on `to` from now on instead of
+/// `from`; with `None` it is on no connection, and still the one they are in.
+/// Nothing changes for a sender who has gone to another connection since.
+#[codeg_macros::boxed_async]
+pub async fn move_connection(
+    conn: &DatabaseConnection,
+    channel_id: i32,
+    sender_id: &str,
+    from: &str,
+    to: Option<&str>,
+) -> Result<(), DbError> {
+    use chat_channel_sender_context::Column;
+
+    chat_channel_sender_context::Entity::update_many()
+        .col_expr(Column::CurrentConnectionId, Expr::value(to.map(str::to_owned)))
+        .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(Column::ChannelId.eq(channel_id))
+        .filter(Column::SenderId.eq(sender_id))
+        .filter(Column::CurrentConnectionId.eq(from))
+        .exec(conn)
+        .await?;
+    Ok(())
+}
+
 pub async fn update_auto_approve(
     conn: &DatabaseConnection,
     channel_id: i32,
@@ -164,6 +189,31 @@ mod tests {
         assert_eq!(cleared.current_agent_type, None);
         assert_eq!(cleared.current_agent_instance, None);
         assert_eq!(current_agent(&cleared), None);
+    }
+
+    /// A sender stays in the conversation whichever connection it is on, and
+    /// where they are by now when an older connection has its last word.
+    #[tokio::test]
+    async fn the_senders_conversation_outlives_its_connection() {
+        let db = fresh_in_memory_db().await;
+        let channel = channel(&db.conn).await;
+        let at = || async {
+            let row = get_or_create(&db.conn, channel, "u1").await.unwrap();
+            (row.current_conversation_id, row.current_connection_id)
+        };
+        update_session(&db.conn, channel, "u1", Some(7), Some("a".into()))
+            .await
+            .unwrap();
+        for (from, to, ends_on) in [
+            ("a", Some("b"), Some("b")),
+            ("a", None, Some("b")),
+            ("b", None, None),
+        ] {
+            move_connection(&db.conn, channel, "u1", from, to)
+                .await
+                .unwrap();
+            assert_eq!(at().await, (Some(7), ends_on.map(str::to_owned)));
+        }
     }
 
     /// A column naming another agent's source is not run on.

@@ -799,3 +799,109 @@ fn pi_quota_patterns_compile_and_classify() {
         assert!(record.limit_patterns.is_empty(), "{:?}", record.kind);
     }
 }
+
+/// A conversation keeps its level when another agent goes on with it, so a
+/// level must be right both ways: no less runs unasked in the mode than the
+/// level says (it is left) and no more (it is entered). What only half fits
+/// stays out and leaves the choice to the user:
+///
+/// - Kimi Code's `default` writes unasked in a git work tree and asks
+///   elsewhere; its `yolo` and ZCode's `guarded` run nearly every command
+///   unjudged and ask for the dangerous ones;
+/// - in Claude Code's `plan` a classifier lets commands through, CodeBuddy's
+///   keeps what the mode before it allowed;
+/// - Kimi Code's and TRAE's `plan` do ask, but no working mode of theirs asks
+///   for everything, and a conversation must not end up planning for want of
+///   one;
+/// - OpenCode's, Cline's, DeepSeek's, Grok's, Cursor's and Kiro's modes say
+///   what the agent works on, and its settings or launch flags what it asks
+///   for; Hermes' are about edits alone, whichever commands run;
+/// - Antigravity's Turbo setting launches it with a flag that has every mode
+///   ask for nothing.
+#[test]
+fn permission_modes_by_what_runs_unasked() {
+    let table: String = all()
+        .iter()
+        .flat_map(|record| {
+            let kind = record.kind.as_wire();
+            let listed = record.permission_modes.iter();
+            listed.map(move |(mode, level)| format!("{kind} {mode}: {level:?}\n"))
+        })
+        .collect();
+    let expected = "\
+claude_code default: Ask
+claude_code dontAsk: Ask
+claude_code acceptEdits: Edits
+claude_code auto: Auto
+claude_code bypassPermissions: Full
+codex read-only: Ask
+codex auto: Auto
+codex auto-review: Auto
+codex full-access: Full
+gemini default: Ask
+gemini plan: Ask
+gemini autoEdit: Edits
+gemini yolo: Full
+code_buddy default: Ask
+code_buddy dontAsk: Ask
+code_buddy acceptEdits: Edits
+code_buddy auto: Auto
+code_buddy bypassPermissions: Full
+code_buddy fullAccess: Full
+kimi_code auto: Full
+qoder default: Ask
+qoder dontAsk: Ask
+qoder acceptEdits: Edits
+qoder auto: Auto
+qoder yolo: Full
+zcode build: Ask
+zcode yolo: Full
+trae default: Auto
+trae auto: Auto
+trae bypass_permissions: Full
+command_code default: Ask
+command_code plan: Ask
+command_code dont-ask: Ask
+command_code auto-accept: Edits
+command_code bypass: Full
+";
+    assert_eq!(table, expected);
+}
+
+/// Every mode of every agent, and one nobody can place, against every agent
+/// that may go on: it gets the most it has within the level, never more.
+#[test]
+fn no_agent_gets_more_than_the_mode_before_it_had() {
+    for left in all() {
+        let listed = left.permission_modes.iter().map(|(mode, _)| mode.as_str());
+        for mode in listed.chain(["profile:unplaced"]) {
+            let level = left.permission_level(mode);
+            let level = level.unwrap_or(PermissionLevel::Ask);
+            for next in all() {
+                let within = next.permission_modes.iter().map(|(_, is)| *is);
+                let most = within.filter(|is| *is <= level).max();
+                let given = next.mode_within(level);
+                assert_eq!(
+                    given.and_then(|mode| next.permission_level(mode)),
+                    most,
+                    "{:?} in {mode}, then {:?} in {given:?}",
+                    left.kind,
+                    next.kind
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mode_is_listed_once_and_nothing_leads_into_planning() {
+    use PermissionLevel::{Ask, Auto, Edits, Full};
+    for record in all() {
+        let modes = &record.permission_modes;
+        let ids: HashSet<&str> = modes.iter().map(|(mode, _)| mode.as_str()).collect();
+        assert_eq!(ids.len(), modes.len(), "{:?}", record.kind);
+        for level in [Ask, Edits, Auto, Full] {
+            assert_ne!(record.mode_within(level), Some("plan"), "{:?}", record.kind);
+        }
+    }
+}

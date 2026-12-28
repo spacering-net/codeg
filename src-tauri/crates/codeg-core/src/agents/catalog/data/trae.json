@@ -40,5 +40,10 @@
     "instructions",
     "mcp",
     "advanced"
+  ],
+  "permission_modes": [
+    ["default", "auto"],
+    ["auto", "auto"],
+    ["bypass_permissions", "full"]
   ]
 }

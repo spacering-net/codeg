@@ -4073,7 +4073,9 @@ mod tests {
     async fn save_opened_tabs_core_persists_only_conversation_tabs_and_bumps_version() {
         let db = fresh_in_memory_db().await;
         let folder_id = seed_folder(&db, "/tmp/codeg-tabs-test").await;
-        let c1 = create_conversation_core(&db.conn, folder_id, AgentType::ClaudeCode, None)
+        let picked = Some("claude_code@work".parse().unwrap());
+        let (claude, on) = (AgentType::ClaudeCode, picked.as_ref());
+        let c1 = create_conversation_core_on(&db.conn, folder_id, claude, on, None, None)
             .await
             .expect("c1");
         let c2 = create_conversation_core(&db.conn, folder_id, AgentType::Codex, None)
@@ -4082,12 +4084,8 @@ mod tests {
         let (broadcaster, emitter) = sync_test_emitter();
         let mut rx = broadcaster.subscribe();
 
-        let picked = Some("claude_code@work".parse().unwrap());
         let items = vec![
-            OpenedTab {
-                agent_instance: picked.clone(),
-                ..conv_tab(folder_id, c1, AgentType::ClaudeCode)
-            },
+            conv_tab(folder_id, c1, claude),
             conv_tab(folder_id, c2, AgentType::Codex),
             // A draft (conversation_id == None) — must NOT persist.
             OpenedTab {
@@ -7076,9 +7074,10 @@ mod tests {
             conversation_id,
             None,
             AgentType::ClaudeCode,
+            false,
         )
         .await
         .expect("find")
-        .map(|info| info.connection_id)
+        .and_then(|info| info.connection_id)
     }
 }

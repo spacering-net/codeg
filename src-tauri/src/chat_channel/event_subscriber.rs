@@ -245,7 +245,7 @@ impl EventConfigCache {
 /// The session relay may remove that session (on a terminal error) well
 /// before this subscriber, which awaits IM sends inline, reaches the same
 /// events, so the bridge keeps a removed session's conversation until this
-/// subscriber handles the connection's `Disconnected` and forgets it. The
+/// subscriber handles the connection's last event and forgets it. The
 /// manager's live state is the last fallback (it also covers a link this
 /// receiver missed in a `Lagged` gap).
 #[derive(Default)]
@@ -262,8 +262,8 @@ impl ConnectionDirectory {
         }
     }
 
-    /// Track links and forget disconnected connections. Runs for EVERY
-    /// envelope, before any filtering.
+    /// Track links and forget connections that ended, or that their
+    /// conversation has left. Runs for EVERY envelope, before any filtering.
     async fn observe(&mut self, envelope: &EventEnvelope, bridge: &Arc<Mutex<SessionBridge>>) {
         match &envelope.payload {
             AcpEvent::ConversationLinked {
@@ -274,7 +274,8 @@ impl ConnectionDirectory {
             }
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
-            } => {
+            }
+            | AcpEvent::ConnectionReplaced { .. } => {
                 self.linked.remove(&envelope.connection_id);
                 // Nothing after this needs the connection's conversation.
                 bridge.lock().await.forget_ended(&envelope.connection_id);
@@ -634,7 +635,7 @@ fn parse_acp_event(payload: &AcpEvent, lang: Lang) -> Option<(String, RichMessag
             if let Some(failure) = failure {
                 return Some((
                     "error".to_string(),
-                    message_formatter::format_agent_error(agent_type, failure, lang),
+                    message_formatter::format_agent_error(agent_type, None, failure, lang),
                 ));
             }
             // Only push for end_turn, not for intermediate completions; one
@@ -654,10 +655,11 @@ fn parse_acp_event(payload: &AcpEvent, lang: Lang) -> Option<(String, RichMessag
         AcpEvent::Error {
             message,
             agent_type,
+            code,
             ..
         } => Some((
             "error".to_string(),
-            message_formatter::format_agent_error(agent_type, message, lang),
+            message_formatter::format_agent_error(agent_type, code.as_deref(), message, lang),
         )),
         AcpEvent::PermissionRequest { tool_call, .. } => Some((
             "permission_request".to_string(),
@@ -2751,27 +2753,35 @@ mod permission_push_tests {
     /// A disconnect forgets a bridge-learned link too, even while the bridge
     /// entry is still there, so the directory does not grow per connection.
     #[tokio::test]
-    async fn bridge_learned_link_is_forgotten_on_disconnect() {
-        let bridge = Arc::new(Mutex::new(SessionBridge::new()));
-        let mut session = bridged_session("chat-1", 9);
-        session.conversation_id = 5;
-        bridge.lock().await.register("chat-1".into(), session);
-        let mut directory = ConnectionDirectory::default();
-
-        directory
-            .observe(&prompting_envelope("chat-1"), &bridge)
-            .await;
-        assert_eq!(directory.linked_conversation_id("chat-1"), Some(5));
-
-        let disconnected = EventEnvelope {
-            seq: 2,
-            connection_id: "chat-1".into(),
-            payload: AcpEvent::StatusChanged {
+    async fn bridge_learned_link_is_forgotten_when_the_connection_is_left() {
+        for left in [
+            AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
             },
-        };
-        directory.observe(&disconnected, &bridge).await;
-        assert_eq!(directory.linked_conversation_id("chat-1"), None);
+            AcpEvent::ConnectionReplaced {
+                by_connection_id: "chat-2".into(),
+                instance: codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+            },
+        ] {
+            let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+            let mut session = bridged_session("chat-1", 9);
+            session.conversation_id = 5;
+            bridge.lock().await.register("chat-1".into(), session);
+            let mut directory = ConnectionDirectory::default();
+
+            directory
+                .observe(&prompting_envelope("chat-1"), &bridge)
+                .await;
+            assert_eq!(directory.linked_conversation_id("chat-1"), Some(5));
+
+            let left = EventEnvelope {
+                seq: 2,
+                connection_id: "chat-1".into(),
+                payload: left,
+            };
+            directory.observe(&left, &bridge).await;
+            assert_eq!(directory.linked_conversation_id("chat-1"), None);
+        }
     }
 
     #[tokio::test]

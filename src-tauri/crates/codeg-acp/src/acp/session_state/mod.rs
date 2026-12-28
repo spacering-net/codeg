@@ -563,6 +563,12 @@ pub struct SessionState {
     ///
     /// Backend-internal — not serialized, not carried on `to_snapshot()`.
     pub rewind_hold: Option<crate::acp::rewind::RewindHold>,
+    /// A fork is on its way whose session may not be kept: until it is on the
+    /// conversation, which session that is in is for the fork to write
+    /// (`ConnectionManager::fork_session`), not for whoever sees one start.
+    ///
+    /// Backend-internal — not serialized, not carried on `to_snapshot()`.
+    pub fork_writes_session: bool,
     pub available_commands: Vec<AvailableCommandInfo>,
     pub usage: Option<UsageInfo>,
     /// The follow-up prompt the agent last predicted (`AcpEvent::PromptSuggestion`),
@@ -1254,6 +1260,7 @@ impl SessionState {
             fork_supported: false,
             rewind_supported: false,
             rewind_hold: None,
+            fork_writes_session: false,
             available_commands: Vec::new(),
             usage: None,
             prompt_suggestion: None,

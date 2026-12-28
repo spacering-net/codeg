@@ -34,5 +34,6 @@
     "instructions",
     "mcp",
     "advanced"
-  ]
+  ],
+  "permission_modes": [["auto", "full"]]
 }

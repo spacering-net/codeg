@@ -4,7 +4,7 @@ use std::sync::Arc;
 use axum::{extract::Extension, Json};
 use serde::{Deserialize, Serialize};
 
-use crate::acp::connect_requests::{connect_error, ConnectAnswer, Connected};
+use crate::acp::connect_requests::{connect_error, ConnectAnswer, ConnectReply, Connected};
 use crate::acp::error::AcpError;
 use crate::acp::opencode_plugins::PluginList;
 use crate::acp::preflight::PreflightResult;
@@ -90,6 +90,11 @@ pub struct AcpConnectParams {
     /// runs on its own, and another is refused. Omitted: by the rules.
     #[serde(default)]
     pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
+    /// Lead to what the conversation runs on, whatever `agent_type` says, and
+    /// tell which that is. Older clients omit it: they are refused when the
+    /// conversation runs on another agent.
+    #[serde(default)]
+    pub follow: Option<bool>,
 }
 
 /// Opens the connection for a connect.
@@ -100,10 +105,26 @@ async fn open_connection(
     let db = &state.db;
     let manager = &state.connection_manager;
 
+    let asked = acp_commands::ConnectWish {
+        agent_type: params.agent_type,
+        session_id: params.session_id,
+        agent_instance: params.agent_instance,
+        mode_id: params.preferred_mode_id,
+        config_values: params.preferred_config_values.unwrap_or_default(),
+    };
+    let follow = params.follow.unwrap_or(false);
+    let by = acp_commands::connect_by(manager, &db.conn, params.conversation_id, follow, asked)
+        .await
+        .map_err(connect_error)?;
+    let wish = match by {
+        acp_commands::ConnectBy::Open(connected) => return Ok(connected),
+        acp_commands::ConnectBy::Wish(wish) => wish,
+    };
+
     // Guard: the session page must never trigger a download or install.
     // If the agent isn't ready, return SdkNotInstalled here so the frontend
     // can prompt the user to install it from Agent Settings.
-    acp_commands::verify_agent_installed(params.agent_type)
+    acp_commands::verify_agent_installed(wish.agent_type)
         .await
         .map_err(connect_error)?;
 
@@ -113,28 +134,23 @@ async fn open_connection(
         db,
         &state.data_dir,
         &emitter,
-        params.agent_type,
+        wish.agent_type,
         params.conversation_id,
-        params.session_id.as_deref(),
-        params.agent_instance,
+        wish.session_id.as_deref(),
+        wish.agent_instance,
         params.working_dir.as_deref(),
         "web",
     )
     .await
     .map_err(connect_error)?;
     let (instance, reason) = match on {
-        acp_commands::ConnectOn::Open(connection_id) => {
-            return Ok(Connected {
-                connection_id,
-                started: false,
-            })
-        }
+        acp_commands::ConnectOn::Open(connected) => return Ok(connected),
         acp_commands::ConnectOn::New { instance, reason } => (instance, reason),
     };
     let launch = acp_commands::resolve_for_spawn(
         db,
         &instance,
-        params.session_id.as_deref(),
+        wish.session_id.as_deref(),
         &state.data_dir,
     )
     .await
@@ -143,15 +159,15 @@ async fn open_connection(
     let spawned = acp_commands::spawn_and_bind_conversation_selection(
         manager,
         &db.conn,
-        instance,
+        instance.clone(),
         params.working_dir,
-        params.session_id,
+        wish.session_id,
         launch,
         "web".to_string(),
         emitter,
         params.conversation_id,
-        params.preferred_mode_id,
-        params.preferred_config_values.unwrap_or_default(),
+        wish.mode_id,
+        wish.config_values,
     )
     .await
     .map_err(connect_error)?;
@@ -160,18 +176,16 @@ async fn open_connection(
         manager.note_picked(&spawned.connection_id, reason);
     }
 
-    Ok(Connected {
-        connection_id: spawned.connection_id,
-        started: !spawned.reused,
-    })
+    Ok(Connected::new(spawned.connection_id, !spawned.reused, instance))
 }
 
 pub async fn acp_connect(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpConnectParams>,
-) -> Result<Json<String>, AppCommandError> {
+) -> Result<Json<ConnectReply>, AppCommandError> {
+    let follow = params.follow.unwrap_or(false);
     let connected = open_connection(state, params).await?;
-    Ok(Json(connected.connection_id))
+    Ok(Json(ConnectReply::new(connected, follow)))
 }
 
 #[derive(Deserialize)]
@@ -187,12 +201,7 @@ pub struct AcpOpenConnectionParams {
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum AcpOpenConnectionAnswer {
-    #[serde(rename_all = "camelCase")]
-    Open {
-        connection_id: String,
-        /// This connect started it: it was not open already.
-        started: bool,
-    },
+    Open(Connected),
     /// The agent is still starting, and the client asks again.
     Starting { starting: bool },
 }
@@ -213,13 +222,7 @@ pub async fn acp_open_connection(
         .connect_once(&request_id, move || open_connection(opener, connect))
         .await;
     Ok(Json(match answer {
-        ConnectAnswer::Done(outcome) => {
-            let connected = outcome?;
-            AcpOpenConnectionAnswer::Open {
-                connection_id: connected.connection_id,
-                started: connected.started,
-            }
-        }
+        ConnectAnswer::Done(outcome) => AcpOpenConnectionAnswer::Open(outcome?),
         ConnectAnswer::Starting => AcpOpenConnectionAnswer::Starting { starting: true },
     }))
 }
@@ -944,6 +947,9 @@ pub struct AcpFindConnectionForConversationParams {
     #[serde(default)]
     pub session_id: Option<String>,
     pub agent_type: AgentType,
+    /// Tell what the conversation runs on, whatever the two above say.
+    #[serde(default)]
+    pub follow: Option<bool>,
 }
 
 pub async fn acp_find_connection_for_conversation(
@@ -956,6 +962,7 @@ pub async fn acp_find_connection_for_conversation(
         params.conversation_id,
         params.session_id.as_deref(),
         params.agent_type,
+        params.follow.unwrap_or(false),
     )
     .await
     .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
@@ -1914,14 +1921,23 @@ mod tests {
         assert_eq!(asked.request_id, "r-1");
         assert_eq!(asked.connect.conversation_id, Some(7));
 
-        let open = AcpOpenConnectionAnswer::Open {
-            connection_id: "c-1".to_string(),
-            started: false,
+        let on: codeg_protocol::agent::AgentInstanceId = "codex@work".parse().unwrap();
+        let connected = Connected::new("c-1".to_string(), false, on);
+        let told = serde_json::json!({
+            "connectionId": "c-1",
+            "started": false,
+            "agentType": "codex",
+            "agentInstance": "codex@work"
+        });
+        let open = AcpOpenConnectionAnswer::Open(connected.clone());
+        assert_eq!(serde_json::to_value(open).unwrap(), told);
+        // The command without a request id told only the connection's id.
+        let reply = |follow| {
+            let reply = ConnectReply::new(connected.clone(), follow);
+            serde_json::to_value(reply).unwrap()
         };
-        assert_eq!(
-            serde_json::to_value(open).unwrap(),
-            serde_json::json!({ "connectionId": "c-1", "started": false })
-        );
+        assert_eq!(reply(false), serde_json::json!("c-1"));
+        assert_eq!(reply(true), told);
         let starting = AcpOpenConnectionAnswer::Starting { starting: true };
         assert_eq!(
             serde_json::to_value(starting).unwrap(),

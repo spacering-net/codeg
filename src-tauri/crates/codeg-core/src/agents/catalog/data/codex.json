@@ -61,6 +61,12 @@
     "model_catalog_json",
     "marketplaces.*"
   ],
+  "permission_modes": [
+    ["read-only", "ask"],
+    ["auto", "auto"],
+    ["auto-review", "auto"],
+    ["full-access", "full"]
+  ],
   "shadow_layout": {
     "shared_dirs": [
       "sessions",

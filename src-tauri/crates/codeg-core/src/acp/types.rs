@@ -1621,10 +1621,17 @@ pub struct ConnectionInfo {
 /// instead of attaching). `event_seq` is the connection's progress at discovery
 /// time — informational only; the viewer always does a COLD snapshot attach
 /// (no cursor), since it has applied no prior events.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// A client that follows the conversation (`follow`) is told of one with no
+/// live connection too: `connection_id` is `None` then, and the agent and
+/// source are the ones it goes on with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConversationConnectionInfo {
-    pub connection_id: String,
+    pub connection_id: Option<String>,
     pub event_seq: u64,
+    /// What the conversation runs on, whichever agent the client asked for.
+    pub agent_type: crate::models::agent::AgentType,
+    pub agent_instance: codeg_protocol::agent::AgentInstanceId,
 }
 
 /// An agent as the settings page and the menus see it. Every key in it, of

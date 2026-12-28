@@ -1,6 +1,7 @@
 //! The agent catalog (`codeg_core::agents::catalog`) against the tables in
 //! this crate it repeats: the directories `agent_root_slots` relocates, MCP
-//! delivery, resuming after background work, and model provider binding.
+//! delivery, resuming after background work, model provider binding, and the
+//! ids of Codex's modes.
 //! codeg-core can't depend on this crate, so the comparisons live here.
 //!
 //! `agent_root_slots` (`acp::file_system_runtime`) is private, so the test
@@ -13,6 +14,7 @@ use codeg_acp::acp::connection::{agent_reads_own_mcp_config, agent_takes_codeg_m
 use codeg_acp::acp::provider_binding::accepts_provider;
 use codeg_acp::acp::turn_end_hold::agent_resumes_after_background_work;
 use codeg_acp::agents::catalog::{self, AgentRecord, Protocol};
+use codeg_acp::drivers::codex::options::{AUTO, AUTO_REVIEW, FULL_ACCESS, READ_ONLY};
 use codeg_acp::models::agent::{AgentType, BUILTIN_AGENT_TYPES};
 use codeg_protocol::agent::McpDelivery;
 
@@ -200,4 +202,12 @@ fn a_kind_that_takes_model_providers_has_no_key_of_its_own() {
             record.kind
         );
     }
+}
+
+/// The levels of Codex's modes go by the ids its driver gives the presets.
+#[test]
+fn the_levels_of_codex_name_the_presets_of_the_driver() {
+    let listed = &kind_record(AgentType::Codex).permission_modes;
+    let listed: Vec<&str> = listed.iter().map(|(mode, _)| mode.as_str()).collect();
+    assert_eq!(listed, [READ_ONLY, AUTO, AUTO_REVIEW, FULL_ACCESS]);
 }

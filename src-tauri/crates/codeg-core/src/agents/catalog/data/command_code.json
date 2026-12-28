@@ -34,5 +34,12 @@
     "instructions",
     "mcp",
     "advanced"
+  ],
+  "permission_modes": [
+    ["default", "ask"],
+    ["plan", "ask"],
+    ["dont-ask", "ask"],
+    ["auto-accept", "edits"],
+    ["bypass", "full"]
   ]
 }

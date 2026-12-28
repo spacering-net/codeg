@@ -19,15 +19,17 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use sea_orm::DatabaseConnection;
+use sea_orm::{DatabaseConnection, EntityTrait};
 use tokio::sync::{Mutex, MutexGuard, RwLock};
 
 use crate::acp::connection::hosted;
 use crate::acp::error::AcpError;
 use crate::acp::session_state::SessionState;
 use crate::acp::types::AcpEvent;
+use crate::db::entities::conversation;
+use crate::db::error::DbError;
 use crate::db::service::conversation_service;
-use crate::models::ConversationSelection;
+use crate::models::{AgentType, ConversationSelection};
 use crate::acp::emit::emit_with_state_gated;
 use crate::web::event_bridge::EventEmitter;
 
@@ -90,6 +92,22 @@ fn composer_pick_reached(s: &SessionState) -> bool {
     settled(s)
         && s.composer_mode_id.is_some()
         && s.composer_mode_id == applied_mode(s)
+}
+
+/// Save what a connection of `kind` runs with, if `row` names that agent. A
+/// conversation on its way to another one keeps the selection it left with
+/// until the move commits: it may have to go back to it.
+async fn save(
+    db: &DatabaseConnection,
+    row: i32,
+    kind: AgentType,
+    selection: &ConversationSelection,
+) -> Result<(), DbError> {
+    let named = conversation::Entity::find_by_id(row).one(db).await?;
+    if named.is_some_and(|named| named.agent_type == kind.as_wire()) {
+        conversation_service::set_selector_state(db, row, selection).await?;
+    }
+    Ok(())
 }
 
 impl SelectionPersister {
@@ -252,7 +270,7 @@ impl SelectionPersister {
             }
         }
         // Fresh read AFTER the reconciliation.
-        let snapshot = {
+        let (kind, snapshot) = {
             let s = state.read().await;
             if !settled(&s) {
                 return;
@@ -260,9 +278,9 @@ impl SelectionPersister {
             if s.conversation_id.or(s.selection_conversation_id) != Some(row) {
                 return;
             }
-            selection_snapshot(&s)
+            (s.agent_type, selection_snapshot(&s))
         };
-        if let Err(e) = conversation_service::set_selector_state(db, row, &snapshot).await {
+        if let Err(e) = save(db, row, kind, &snapshot).await {
             tracing::warn!(target: "codeg_lib::acp::selection", "[selection] persist conversation {row} failed: {e}");
         }
         drop(owners);
@@ -275,10 +293,11 @@ impl SelectionPersister {
     pub async fn finalize(&self, conn_id: &str, state: &Arc<RwLock<SessionState>>) {
         state.write().await.selection_finalized = true;
         let mut owners = self.owners.lock().await;
-        let (row, snapshot) = {
+        let (row, kind, snapshot) = {
             let s = state.read().await;
             let row = s.conversation_id.or(s.selection_conversation_id);
-            (row, settled(&s).then(|| selection_snapshot(&s)))
+            let snapshot = settled(&s).then(|| selection_snapshot(&s));
+            (row, s.agent_type, snapshot)
         };
         let Some(row) = row else {
             return;
@@ -287,7 +306,7 @@ impl SelectionPersister {
             return;
         }
         if let (Some(db), Some(snapshot)) = (self.db.get(), snapshot) {
-            if let Err(e) = conversation_service::set_selector_state(db, row, &snapshot).await {
+            if let Err(e) = save(db, row, kind, &snapshot).await {
                 tracing::warn!(target: "codeg_lib::acp::selection", "[selection] final flush of conversation {row} failed: {e}");
             }
         }
@@ -337,7 +356,6 @@ mod tests {
     use super::*;
     use crate::acp::types::{SessionModeInfo, SessionModeStateInfo};
     use crate::db::test_helpers::{fresh_in_memory_db, seed_folder};
-    use crate::models::AgentType;
 
     fn ready_state(conn: &str, mode: &str) -> Arc<RwLock<SessionState>> {
         let mut s = SessionState::new(conn.into(), AgentType::Codex, None, "w".into(), None);
@@ -406,6 +424,32 @@ mod tests {
             .unwrap();
         assert_eq!(stored.mode_id.as_deref(), Some("b"));
         assert!(p.owns(id, "B").await);
+    }
+
+    /// The conversation is on its way to the agent of "B", or has left that.
+    #[tokio::test]
+    async fn only_the_agent_the_row_names_writes_its_selection() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-selection-other-agent").await;
+        let id = conversation_service::create(&db.conn, folder, AgentType::ClaudeCode, None, None)
+            .await
+            .expect("row")
+            .id;
+        let left_with = ConversationSelection {
+            mode_id: Some("plan".into()),
+            ..ConversationSelection::default()
+        };
+        conversation_service::set_selector_state(&db.conn, id, &left_with)
+            .await
+            .unwrap();
+        let p = SelectionPersister::default();
+        p.install_db(db.conn.clone());
+        let b = ready_state("B", "b");
+        p.bind("B", &b, &emitter(), id, None).await.unwrap();
+        p.finalize("B", &b).await;
+        let stored = conversation_service::get_selector_state(&db.conn, id).await;
+        assert_eq!(stored.unwrap(), Some(left_with));
+        assert!(!p.owns(id, "B").await);
     }
 
     #[tokio::test]

@@ -14,10 +14,16 @@ pub fn format_turn_complete(agent_type: &str, stop_reason: &str, lang: Lang) -> 
         .with_field(i18n::stop_reason_label(lang), reason)
 }
 
-pub fn format_agent_error(agent_type: &str, message: &str, lang: Lang) -> RichMessage {
+/// `code` is the error's stable one, `message` what the agent or Codeg said.
+pub fn format_agent_error(
+    agent_type: &str,
+    code: Option<&str>,
+    message: &str,
+    lang: Lang,
+) -> RichMessage {
     RichMessage {
         title: Some(i18n::agent_error_title(lang).to_string()),
-        body: i18n::agent_error_body(lang, agent_type),
+        body: i18n::agent_error_body(lang, agent_type, code),
         fields: vec![(
             i18n::error_message_label(lang).to_string(),
             message.to_string(),
@@ -151,6 +157,56 @@ pub fn format_daily_report(report: &DailyReportData, lang: Lang) -> RichMessage 
     }
 
     RichMessage::info(body).with_title(i18n::daily_report_title(lang))
+}
+
+#[cfg(test)]
+mod agent_error_tests {
+    use super::*;
+
+    const LANGS: [Lang; 10] = [
+        Lang::En,
+        Lang::ZhCn,
+        Lang::ZhTw,
+        Lang::Ja,
+        Lang::Ko,
+        Lang::Es,
+        Lang::De,
+        Lang::Fr,
+        Lang::Pt,
+        Lang::Ar,
+    ];
+
+    fn body(code: Option<&str>, lang: Lang) -> String {
+        let message = format_agent_error("Codex", code, "exit status 1", lang);
+        assert_eq!(message.fields[0].1, "exit status 1");
+        message.body
+    }
+
+    #[test]
+    fn an_error_with_a_code_says_what_to_do() {
+        for (code, says) in [
+            ("process_exited", "Send a message in its conversation"),
+            ("agent_auth_required", "Settings → Agents → Codex"),
+            ("agent_runtime_outdated", "too old for this version"),
+            ("source_not_in_effect", "choose another connection"),
+            ("workspace_trust_declined", "trust the folder when"),
+        ] {
+            let told = body(Some(code), Lang::En);
+            assert!(told.starts_with("Codex ") && told.contains(says), "{told}");
+            for lang in LANGS {
+                let told = body(Some(code), lang);
+                assert!(told.contains("Codex"), "{lang:?}: {told}");
+                assert_ne!(told, body(None, lang), "{lang:?} has its own words");
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_without_words_of_its_own_is_told_in_general() {
+        for code in [None, Some("spawn_failed")] {
+            assert_eq!(body(code, Lang::En), "Codex encountered an error");
+        }
+    }
 }
 
 #[cfg(test)]

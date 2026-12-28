@@ -33,5 +33,9 @@
     "instructions",
     "mcp",
     "advanced"
+  ],
+  "permission_modes": [
+    ["build", "ask"],
+    ["yolo", "full"]
   ]
 }

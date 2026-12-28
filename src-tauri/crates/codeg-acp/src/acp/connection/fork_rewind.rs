@@ -205,10 +205,12 @@ pub(super) async fn handle_fork_or_exit(
     }
 
     // What the fork kept, as its own history has it, takes the transcript's
-    // place before the forked session is told.
+    // place before the forked session is told; once the fork is on the
+    // conversation, when it writes that itself.
     let (mirror, conversation_id) = {
         let s = state.read().await;
-        (s.mirror.clone(), s.known_conversation_id())
+        let mirror = s.mirror.clone().filter(|_| !s.fork_writes_session);
+        (mirror, s.known_conversation_id())
     };
     if let Some(mirror) = mirror {
         mirror.reseed(conversation_id, new_sid.clone()).await;

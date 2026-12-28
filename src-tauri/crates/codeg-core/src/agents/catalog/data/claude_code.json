@@ -78,5 +78,12 @@
     ],
     "prefixes": ["sdk", "remote", "claude-", "claude_", "local", "ssh-"]
   },
+  "permission_modes": [
+    ["default", "ask"],
+    ["dontAsk", "ask"],
+    ["acceptEdits", "edits"],
+    ["auto", "auto"],
+    ["bypassPermissions", "full"]
+  ],
   "login_files": [".credentials.json"]
 }

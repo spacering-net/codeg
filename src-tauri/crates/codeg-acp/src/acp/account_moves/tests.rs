@@ -957,6 +957,13 @@ async fn a_fresh_session_takes_the_conversation_over_with_the_next_message() {
     assert_eq!(row.agent_instance, None);
     assert_eq!(row.external_id.as_deref(), Some(SESSION));
     assert!(hosted::moves_write(&live.connection_id, FRESH));
+    // Who connects is told where the next message goes.
+    let on = rig.manager.source_of(&live.connection_id).await;
+    assert_eq!(on, Some(rig.there()));
+    let runs = rig.manager.runs_on(&rig.db.conn, id).await;
+    let runs = runs.expect("read").expect("its row");
+    assert_eq!(runs.connection_id.as_ref(), Some(&live.connection_id));
+    assert_eq!(runs.instance, rig.there());
     let holding = rig.holding(&rig.here(), SESSION).await;
     assert_eq!(holding.as_ref(), Some(&live.connection_id));
 

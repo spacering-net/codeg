@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { acpConnect } from "./api"
+import {
+  acpConnect,
+  acpFindConnectionForConversation,
+  acpFollowConversation,
+} from "./api"
 
 const { call, isDesktop } = vi.hoisted(() => ({
   call: vi.fn(),
@@ -119,5 +123,75 @@ describe("asking for a connection", () => {
     await expect(connect(new AbortController().signal)).rejects.toBe(refused)
 
     expect(call).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("following a conversation", () => {
+  const signal = new AbortController().signal
+  const ON_CODEX = {
+    ...OPENED,
+    agentType: "codex",
+    agentInstance: "codex@work",
+  }
+
+  beforeEach(() => {
+    call.mockReset().mockResolvedValue(ON_CODEX)
+    isDesktop.mockReturnValue(false)
+  })
+
+  it.each([
+    ["over a network", false, "acp_open_connection"],
+    ["on the desktop", true, "acp_connect"],
+  ])("is told what the connection runs on %s", async (_, desktop, command) => {
+    isDesktop.mockReturnValue(desktop)
+    const ask = { requestId: "r-1", signal, follow: true }
+
+    await expect(
+      acpConnect("claude_code", "/repo", "s-1", null, null, 7, null, ask)
+    ).resolves.toEqual(ON_CODEX)
+
+    expect(call.mock.lastCall?.[0]).toBe(command)
+    expect(call.mock.lastCall?.[1]).toMatchObject({
+      agentType: "claude_code",
+      conversationId: 7,
+      follow: true,
+    })
+  })
+
+  it("asks as before when it doesn't", async () => {
+    await connect(signal)
+    expect(call.mock.lastCall?.[1]).not.toHaveProperty("follow")
+
+    call.mockResolvedValue(null)
+    await acpFindConnectionForConversation(7, "s-1", "codex")
+    expect(call).toHaveBeenLastCalledWith(
+      "acp_find_connection_for_conversation",
+      { conversationId: 7, sessionId: "s-1", agentType: "codex" },
+      undefined
+    )
+  })
+
+  it("looks up what it runs on, live or not", async () => {
+    const standing = {
+      connection_id: null,
+      event_seq: 0,
+      agent_type: "codex",
+      agent_instance: "codex",
+    }
+    call.mockResolvedValue(standing)
+
+    const found = await acpFollowConversation(7, "s-1", "claude_code")
+
+    expect(found).toEqual(standing)
+    expect(call).toHaveBeenLastCalledWith(
+      "acp_find_connection_for_conversation",
+      {
+        conversationId: 7,
+        sessionId: "s-1",
+        agentType: "claude_code",
+        follow: true,
+      },
+      undefined
+    )
   })
 })

@@ -6920,6 +6920,18 @@ export interface ConnectionInfo {
 export interface ConversationConnectionInfo {
   connection_id: string
   event_seq: number
+  // What it runs on; an older server doesn't tell.
+  agent_type?: AgentType
+  agent_instance?: AgentInstanceId
+}
+
+// The same for a client that follows the conversation: `connection_id` is null
+// when nothing is live, and the agent and source are the ones it goes on with.
+export interface FollowedConversation {
+  connection_id: string | null
+  event_seq: number
+  agent_type?: AgentType
+  agent_instance?: AgentInstanceId
 }
 
 // ACP agent info returned by acp_list_agents

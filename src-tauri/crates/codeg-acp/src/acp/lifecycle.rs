@@ -18,7 +18,7 @@ use std::time::Duration;
 use sea_orm::DatabaseConnection;
 use tokio::sync::{broadcast, mpsc};
 
-use crate::acp::connection::hosted;
+use crate::acp::current_connection::Standing;
 use crate::acp::delegation::broker::{DelegationBroker, DelegationMatchKey};
 use crate::acp::delegation_shape::{
     code_mode_call_site, find_delegation_args, is_js_word_at, matching_close, skip_js_string,
@@ -42,6 +42,8 @@ use crate::web::event_bridge::EventEmitter;
 use tokio::sync::RwLock;
 
 mod background_work;
+#[cfg(test)]
+mod left_connection_tests;
 use background_work::BehindTheTurn;
 
 /// Per-connection worker queue depth. Sized for the **filtered** event set
@@ -92,6 +94,7 @@ fn is_lifecycle_relevant(event: &AcpEvent) -> bool {
             | AcpEvent::NativeSessionTitle { .. }
             | AcpEvent::TranscriptRolledOver { .. }
             | AcpEvent::ToolApproval { .. }
+            | AcpEvent::ConnectionReplaced { .. }
             | AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected
             }
@@ -118,7 +121,7 @@ fn is_blocking_prompt_event(event: &AcpEvent) -> bool {
 }
 
 /// Whether the dispatcher should tear down (drop the sender for) the per-
-/// connection worker after forwarding this event. Two cases:
+/// connection worker after forwarding this event. Three cases:
 ///
 ///   - `Disconnected` — the normal teardown signal, always emitted by
 ///     `connection.rs` after `run_connection` returns.
@@ -128,6 +131,8 @@ fn is_blocking_prompt_event(event: &AcpEvent) -> bool {
 ///     dispatches terminal work on whichever lands first (P1); without
 ///     also dropping the sender here, a missed `Disconnected` would leak
 ///     the worker task + its `CachedConn` for the lifetime of the process.
+///   - `ConnectionReplaced` — the last thing a connection says whose
+///     conversation goes on at another one; no `Disconnected` follows.
 ///
 /// Non-terminal `Error` is NOT terminal at the dispatcher level — it also
 /// fires mid-turn from `turn_failure_error_event` while the child connection
@@ -139,6 +144,7 @@ fn is_dispatcher_terminal(event: &AcpEvent) -> bool {
         AcpEvent::StatusChanged {
             status: ConnectionStatus::Disconnected
         } | AcpEvent::Error { terminal: true, .. }
+            | AcpEvent::ConnectionReplaced { .. }
     )
 }
 
@@ -396,14 +402,11 @@ pub async fn handle_event(
             else {
                 return Ok(());
             };
-            let (conversation_id, agent_type) = {
+            let (conversation_id, kind) = {
                 let snap = state_arc.read().await;
                 (snap.conversation_id, snap.agent_type)
             };
-            // A session an account move opened afresh is the move's to write,
-            // once it commits.
-            let moving = hosted::moves_write(&envelope.connection_id, session_id);
-            if let Some(cid) = conversation_id.filter(|_| !moving) {
+            if let Some(cid) = conversation_id {
                 // Guarded bind: the row may already be bound to a DIFFERENT
                 // session. That is legitimate for a fork (which has already
                 // inserted the sibling holding the outgoing id, so this is a
@@ -412,10 +415,12 @@ pub async fn handle_event(
                 // destructive otherwise — a session re-minted under a live
                 // binding would otherwise overwrite the id the row's whole
                 // history hangs off. See codeg#500.
-                let continues = crate::acp::continued_session_ids(agent_type, session_id);
-                let preserved =
-                    conversation_service::bind_external_id(db_conn, cid, session_id, &continues)
-                        .await?;
+                let (bound, preserved) = manager
+                    .bind_session(db_conn, cid, &envelope.connection_id, kind, session_id)
+                    .await?;
+                if !bound {
+                    return Ok(());
+                }
                 // The external_id just landed on the row. The create-time
                 // sidebar upsert carried `external_id: null` (no session yet),
                 // so re-broadcast the full summary on `conversation://changed`
@@ -507,6 +512,15 @@ pub async fn handle_event(
             let Some(cid) = conversation_id else {
                 return Ok(());
             };
+            // Nor when the conversation goes on at another connection: the turn
+            // the row tells of is that one's. Asked again with every try.
+            let kind = state_arc.read().await.agent_type;
+            let (speaks, held) = manager
+                .hold_say(db_conn, cid, &envelope.connection_id, kind)
+                .await?;
+            if !speaks {
+                return Ok(());
+            }
             if !live {
                 if claimed {
                     write_dropped_turn_status(
@@ -532,6 +546,7 @@ pub async fn handle_event(
                 )
                 .await?;
             }
+            drop(held);
             drop(writing);
             if *origin == TurnCompletionOrigin::Prompt {
                 manager.put_back_refused_cut_off(&envelope.connection_id).await;
@@ -564,13 +579,16 @@ pub async fn handle_event(
             else {
                 return Ok(());
             };
-            let conversation_id = { state_arc.read().await.conversation_id };
             // Title published before the first prompt binds the row: drop it.
             // `emit_conversation_update` never caches an unbound title, so a
             // later resend is still accepted. Failing that, the next detail
             // load recovers it only where the agent's own transcript carries
-            // the name — see the note at that emit site.
-            let Some(cid) = conversation_id else {
+            // the name — see the note at that emit site. The conversation may
+            // also be another connection's by now, and its title with it.
+            let Some((cid, _held)) = manager
+                .speaks_for(db_conn, &envelope.connection_id, &state_arc)
+                .await
+            else {
                 return Ok(());
             };
             // Unlocked on purpose: a later ACP title or a session-file parse
@@ -597,8 +615,18 @@ pub async fn handle_event(
             else {
                 return Ok(());
             };
-            let conversation_id = { state_arc.read().await.conversation_id };
+            let (conversation_id, kind) = {
+                let snap = state_arc.read().await;
+                (snap.conversation_id, snap.agent_type)
+            };
             if let Some(cid) = conversation_id {
+                // The row holds the session of the agent it names.
+                let (standing, held) = manager
+                    .hold_standing(db_conn, cid, &envelope.connection_id, kind)
+                    .await?;
+                if standing != Standing::Current {
+                    return Ok(());
+                }
                 // Continues is the row's current pointer (the file we are
                 // leaving), not SessionState.external_id — after the first
                 // `/clear` those diverge, and using the ACP id would split
@@ -614,6 +642,7 @@ pub async fn handle_event(
                     &continues,
                 )
                 .await?;
+                drop(held);
                 crate::commands::conversation_ops::emit_conversation_upsert(&emitter, db_conn, cid)
                     .await;
                 crate::commands::conversation_ops::emit_preserved_conversation(
@@ -817,6 +846,32 @@ async fn handle_terminal_event(
         tell_turn_status(db_conn, &entry.state, &entry.emitter, cid, status).await;
     }
     Ok(())
+}
+
+/// [`handle_terminal_event`], unless the conversation goes on at another
+/// connection: the turn its row tells of is that one's.
+async fn settle_ended_turn(
+    db: &DatabaseConnection,
+    manager: &ConnectionManager,
+    cache: &mut HashMap<String, CachedConn>,
+    connection_id: &str,
+    failed: bool,
+) {
+    let Some(entry) = cache.get(connection_id) else {
+        return;
+    };
+    let kind = entry.state.read().await.agent_type;
+    let held = manager
+        .hold_say(db, entry.conversation_id, connection_id, kind)
+        .await;
+    if held.as_ref().is_ok_and(|(speaks, _)| !speaks) {
+        return;
+    }
+    if let Err(e) = handle_terminal_event(db, cache, connection_id, failed).await {
+        tracing::error!(target: "codeg_lib::acp::lifecycle",
+            "[lifecycle][ERROR] terminal event for {connection_id}: {e}"
+        );
+    }
 }
 
 /// On a non-TurnComplete terminal event (Disconnected / Error) for a
@@ -2791,7 +2846,17 @@ pub(crate) async fn connection_worker_loop(
             received = rx.recv() => received,
             () = behind.finished() => {
                 if let Some(handle) = selection_handle.as_ref() {
-                    behind.tell(&db, handle).await;
+                    let state = &handle.0;
+                    let bound = state.read().await.conversation_id.is_some();
+                    let speaks = manager
+                        .speaks_for(&db, &connection_id, state)
+                        .await
+                        .is_some();
+                    if bound && !speaks {
+                        behind.drop_end();
+                    } else {
+                        behind.tell(&db, &manager, handle).await;
+                    }
                 }
                 continue;
             }
@@ -2831,7 +2896,7 @@ pub(crate) async fn connection_worker_loop(
         // Before the turn's status, so the row never reads as finished in
         // between.
         if let Some(handle) = selection_handle.as_ref() {
-            behind.note(&envelope.payload, &db, handle).await;
+            behind.note(&envelope.payload, &db, &manager, handle).await;
         }
         match &envelope.payload {
             AcpEvent::ConversationLinked {
@@ -2848,16 +2913,15 @@ pub(crate) async fn connection_worker_loop(
             | AcpEvent::BackgroundActivity { .. }
             | AcpEvent::DelegationStarted { .. }
             | AcpEvent::DelegationChildRunning { .. } => {}
+            // Its last turn was over before: the row is the other's to write.
+            AcpEvent::ConnectionReplaced { .. } => terminal_dispatched = true,
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
             } => {
                 if terminal_dispatched {
                     continue;
                 }
-                if let Err(e) = handle_terminal_event(&db, &mut cache, &connection_id, false).await
-                {
-                    tracing::error!(target: "codeg_lib::acp::lifecycle", "[lifecycle][ERROR] terminal event for {connection_id}: {e}");
-                }
+                settle_ended_turn(&db, &manager, &mut cache, &connection_id, false).await;
                 if let Some(b) = broker.as_ref() {
                     forward_disconnect_to_broker(b.as_ref(), &connection_id, None).await;
                 }
@@ -2897,9 +2961,7 @@ pub(crate) async fn connection_worker_loop(
                 // (`cancel_by_child_connection` no-ops on empty pending),
                 // so the subsequent Disconnected will short-circuit on
                 // `terminal_dispatched`.
-                if let Err(e) = handle_terminal_event(&db, &mut cache, &connection_id, true).await {
-                    tracing::error!(target: "codeg_lib::acp::lifecycle", "[lifecycle][ERROR] terminal event for {connection_id}: {e}");
-                }
+                settle_ended_turn(&db, &manager, &mut cache, &connection_id, true).await;
                 if let Some(b) = broker.as_ref() {
                     let detail = format_terminal_error(message, code.as_deref());
                     forward_disconnect_to_broker(b.as_ref(), &connection_id, Some(&detail)).await;
@@ -3759,7 +3821,7 @@ mod tests {
             let folder_id =
                 test_helpers::seed_folder(&db, &format!("/tmp/turn-fail-{stop_reason}")).await;
             let conv =
-                conversation_service::create(&db.conn, folder_id, AgentType::OpenCode, None, None)
+                conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
                     .await
                     .unwrap();
 
@@ -4490,6 +4552,7 @@ mod tests {
             details: None,
             terminal: true,
         }));
+        assert!(is_lifecycle_relevant(&replaced()));
         // The conversation's stored selection follows these.
         assert!(is_lifecycle_relevant(&AcpEvent::ModeChanged {
             mode_id: "plan".into(),
@@ -4560,8 +4623,16 @@ mod tests {
         }));
     }
 
+    fn replaced() -> AcpEvent {
+        AcpEvent::ConnectionReplaced {
+            by_connection_id: "c2".into(),
+            instance: codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+        }
+    }
+
     /// Dispatcher must drop the per-connection worker sender on either
-    /// `Disconnected` or a `terminal: true` Error. Non-terminal Errors and
+    /// `Disconnected` or a `terminal: true` Error, and on what a replaced
+    /// connection says last. Non-terminal Errors and
     /// other ConnectionStatus values must NOT trigger teardown — the
     /// worker is still expected to receive a trailing TurnComplete /
     /// Disconnected. (P2 regression in v0.14.3 post-mortem review:
@@ -4580,6 +4651,7 @@ mod tests {
             details: None,
             terminal: true,
         }));
+        assert!(is_dispatcher_terminal(&replaced()));
 
         // Non-terminal Error: worker must survive.
         assert!(!is_dispatcher_terminal(&AcpEvent::Error {
@@ -4896,7 +4968,7 @@ mod tests {
         let child = conversation_service::create_with_delegation(
             &db.conn,
             folder_id,
-            AgentType::Codex,
+            AgentType::ClaudeCode,
             None,
             None,
             Some(crate::acp::delegation::spawner::DelegationLink {

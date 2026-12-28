@@ -35,5 +35,11 @@
     "mcp",
     "advanced"
   ],
-  "featured": 5
+  "featured": 5,
+  "permission_modes": [
+    ["default", "ask"],
+    ["plan", "ask"],
+    ["autoEdit", "edits"],
+    ["yolo", "full"]
+  ]
 }

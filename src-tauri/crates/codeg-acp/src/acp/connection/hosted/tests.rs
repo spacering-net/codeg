@@ -10,6 +10,7 @@ use sea_orm::ActiveValue::Set;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::acp::current_connection::testing::add_move;
 use crate::acp::ext_launch::LaunchPurpose;
 use crate::acp::ext_permission::PermissionSettlement;
 use crate::acp::manager::{ConnectionManager, SpawnOutcome};
@@ -886,6 +887,57 @@ async fn an_edited_message_and_a_fork_go_by_the_transcripts_ids() {
         .commands()
         .iter()
         .any(|command| matches!(command, FakeCommand::Fork { at: Some(_) })));
+}
+
+/// What another agent or account did since would be gone.
+#[tokio::test]
+async fn what_came_before_the_last_change_is_neither_edited_nor_forked() {
+    let rig = Rig::new();
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, &rig.folder()).await;
+    let (live, driver) = rig.codex().await;
+    let id = live.connection_id.as_str();
+    rig.manager
+        .send_prompt_linked(&db, id, blocks("first"), Some(folder), None, None)
+        .await
+        .expect("sent, and its conversation created");
+    let turn = turn_of(&driver, 1).await;
+    let message = "s0:codex:thread:u1";
+    driver
+        .play(vec![FakeStep::Emit(user_item(
+            message,
+            &turn.turn_id,
+            "first",
+        ))])
+        .await;
+    end(&driver, turn.clone()).await;
+    settled(&live, 1).await;
+    let row = live.state.read().await.conversation_id.expect("linked");
+    let accounts = ["codex", "codex@work"];
+    add_move(&db.conn, row, 1, accounts, MoveStatus::Committed).await;
+
+    let edit = RewindTarget {
+        item_id: message.to_string(),
+        text: "first".to_string(),
+    };
+    let edited = rig
+        .manager
+        .send_prompt_linked_rewinding(&db, id, blocks("again"), None, None, None, edit)
+        .await
+        .map(|_| ());
+    let forked = rig
+        .manager
+        .fork_session(&db, id, None, None, Some(turn.turn_id.to_string()))
+        .await
+        .map(|_| ());
+    for refused in [edited, forked] {
+        let refused = refused.expect_err("not in its session").to_string();
+        assert!(refused.contains("last changed its agent"), "{refused}");
+    }
+    assert!(!driver.commands().iter().any(|command| matches!(
+        command,
+        FakeCommand::Rewind { .. } | FakeCommand::Fork { .. }
+    )));
 }
 
 #[tokio::test]

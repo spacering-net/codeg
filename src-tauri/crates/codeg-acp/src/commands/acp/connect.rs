@@ -4,6 +4,10 @@ use super::*;
 
 use codeg_protocol::agent::{AgentInstanceId, NoSource, PickOutcome, PickReason, ResolvedLaunch};
 
+use crate::acp::connect_requests::Connected;
+#[cfg(feature = "tauri-runtime")]
+use crate::acp::connect_requests::ConnectReply;
+use crate::acp::current_connection::RunsOn;
 use crate::acp::delegation::instances::conversation_of_session;
 use crate::acp::stderr_tail::sanitize_diagnostic;
 use crate::db::service::{agent_instance_service, conversation_source_service};
@@ -223,11 +227,118 @@ pub(super) async fn resolve_connect_selection_tx(
     Ok(selection)
 }
 
+/// What a client that connects asks for: the agent it takes the conversation
+/// to run on, and what concerns only that one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConnectWish {
+    pub agent_type: AgentType,
+    pub session_id: Option<String>,
+    /// The source the user picked for a new conversation; one that has begun
+    /// runs on its own, and another is refused ([`resolve_connect`]).
+    pub agent_instance: Option<AgentInstanceId>,
+    pub mode_id: Option<String>,
+    pub config_values: BTreeMap<String, String>,
+}
+
+/// Where a client's connect to a conversation leads.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConnectBy {
+    /// The conversation is open on this connection.
+    Open(Connected),
+    /// To an agent, asked as this says.
+    Wish(ConnectWish),
+}
+
+/// What a connect to `conversation_id` opens, settled before anything of the
+/// agent `asked` for is looked at: the conversation says what it runs on, not
+/// the client, which may have been away while its agent changed.
+///
+/// A client that follows the conversation (`follow`) gets its live
+/// connection, else its row's agent. Any other is refused when it asks for
+/// another agent than that: it would show the one and steer the other. When
+/// it asks for the right one, that is looked for by the row, unless the row
+/// still names the agent the conversation is leaving.
+#[codeg_macros::boxed_async]
+pub async fn connect_by(
+    manager: &ConnectionManager,
+    db: &sea_orm::DatabaseConnection,
+    conversation_id: Option<i32>,
+    follow: bool,
+    asked: ConnectWish,
+) -> Result<ConnectBy, AcpError> {
+    let Some(conversation_id) = conversation_id.filter(|id| *id > 0) else {
+        return Ok(ConnectBy::Wish(asked));
+    };
+    let Some(runs) = runs_on(manager, db, conversation_id).await? else {
+        return Ok(ConnectBy::Wish(asked));
+    };
+    let kind = runs.instance.kind();
+    let same = kind == asked.agent_type;
+    if !follow {
+        if !same {
+            return Err(AcpError::protocol(format!(
+                "conversation {conversation_id} runs on {kind} now, not on {}: open it again to \
+                 continue there",
+                asked.agent_type
+            )));
+        }
+        if runs.row.agent_type == kind.as_wire() {
+            return Ok(ConnectBy::Wish(asked));
+        }
+        let on = &runs.instance;
+        if let Some(requested) = asked.agent_instance.as_ref().filter(|it| *it != on) {
+            return Err(crate::acp::manager::wrong_account(conversation_id, on, requested));
+        }
+    }
+    if let Some(connection_id) = runs.connection_id {
+        let open = Connected::new(connection_id, false, runs.instance);
+        return Ok(ConnectBy::Open(open));
+    }
+    // A source is the client's to name only where nothing says one yet.
+    let undecided = before::undecided(db, &runs.row)
+        .await
+        .map_err(|e| unread(conversation_id, e))?;
+    let session_id = runs.row.external_id.filter(|id| !id.is_empty());
+    Ok(ConnectBy::Wish(if same {
+        ConnectWish {
+            session_id: session_id.or(asked.session_id),
+            agent_instance: asked.agent_instance.filter(|_| undecided),
+            ..asked
+        }
+    } else {
+        ConnectWish {
+            agent_type: kind,
+            session_id,
+            agent_instance: None,
+            mode_id: None,
+            config_values: BTreeMap::new(),
+        }
+    }))
+}
+
+/// [`ConnectionManager::runs_on`] for a client that asks.
+async fn runs_on(
+    manager: &ConnectionManager,
+    db: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+) -> Result<Option<RunsOn>, AcpError> {
+    manager
+        .runs_on(db, conversation_id)
+        .await
+        .map_err(|e| unread(conversation_id, e))
+}
+
+fn unread(conversation_id: i32, error: impl std::fmt::Display) -> AcpError {
+    AcpError::protocol(format!(
+        "conversation {conversation_id}: what it runs on could not be read: {error}"
+    ))
+}
+
 /// Where a person's connect opens a conversation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectOn {
     /// It is open on this connection.
-    Open(String),
+    Open(Connected),
     New {
         instance: AgentInstanceId,
         /// Why it begins there, of one that hasn't begun
@@ -267,7 +378,9 @@ pub async fn resolve_connect(
     .map_err(|e| unread(e.to_string()))?;
     if let Some(row) = row.as_ref().filter(|row| before::has_session(row)) {
         if let Some(open) = before::before_open(manager, row.id, owner).await? {
-            return Ok(ConnectOn::Open(open));
+            let on = manager.source_of(&open).await;
+            let on = on.unwrap_or_else(|| AgentInstanceId::default_for(agent_type));
+            return Ok(ConnectOn::Open(Connected::new(open, false, on)));
         }
         let instance =
             resolve_connect_instance(conn, agent_type, Some(row.id), session_id, requested)
@@ -433,23 +546,17 @@ pub async fn instance_of_conversation(
     Ok(conversation_instance(agent_type, column.as_deref()))
 }
 
-/// The account a viewer of conversation `conversation_id` (or of the row
-/// holding session `session_id`) attaches on: the one its row runs on
-/// ([`conversation_row_for_connect`]); `None` with no row of `agent_type`.
-async fn expected_conversation_instance(
+/// The account a viewer of session `session_id`, which it knows no row of,
+/// attaches on: the one the row holding it runs on; `None` with no row of
+/// `agent_type`.
+async fn expected_session_instance(
     db: &sea_orm::DatabaseConnection,
     agent_type: AgentType,
-    conversation_id: i32,
     session_id: Option<&str>,
 ) -> Result<Option<AgentInstanceId>, AcpError> {
-    let row =
-        conversation_row_for_connect(db, agent_type, Some(conversation_id), session_id, None)
-            .await
-            .map_err(|e| {
-                AcpError::protocol(format!(
-                    "conversation {conversation_id}: its account could not be read: {e}"
-                ))
-            })?;
+    let row = conversation_row_for_connect(db, agent_type, None, session_id, None)
+        .await
+        .map_err(|e| AcpError::protocol(format!("the session's account could not be read: {e}")))?;
     Ok(row.map(|row| {
         crate::acp::delegation::instances::conversation_instance(
             agent_type,
@@ -661,11 +768,14 @@ pub async fn acp_connect(
     // The source the user picked for a new conversation; one that has begun
     // runs on its own, and another is refused (`resolve_connect`).
     agent_instance: Option<AgentInstanceId>,
+    // Lead to what the conversation runs on, whatever `agent_type` says, and
+    // tell which that is (`connect_by`).
+    follow: Option<bool>,
     manager: State<'_, ConnectionManager>,
     db: State<'_, AppDatabase>,
     app_handle: tauri::AppHandle,
     window: tauri::WebviewWindow,
-) -> Result<String, AcpError> {
+) -> Result<ConnectReply, AcpError> {
     // Resolve through the effective data dir so a custom `CODEG_DATA_DIR`
     // reaches the credential helper script the agent's git subprocess
     // will execute. `acp_connect` may be called before the app data dir
@@ -676,6 +786,29 @@ pub async fn acp_connect(
         .app_data_dir()
         .map(|p| crate::paths::resolve_effective_data_dir(&p))
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let follow = follow.unwrap_or(false);
+    let asked = ConnectWish {
+        agent_type,
+        session_id,
+        agent_instance,
+        mode_id: preferred_mode_id,
+        config_values: preferred_config_values.unwrap_or_default(),
+    };
+    // The window follows the connection from here on. A client over a network
+    // says so as it attaches.
+    let reply = |connected: Connected| {
+        manager.connect_arrived(&connected.connection_id);
+        Ok(ConnectReply::new(connected, follow))
+    };
+    let wish = match connect_by(&manager, &db.conn, conversation_id, follow, asked).await? {
+        ConnectBy::Open(connected) => return reply(connected),
+        ConnectBy::Wish(wish) => wish,
+    };
+    let ConnectWish {
+        agent_type,
+        session_id,
+        ..
+    } = wish;
     // Guard: the session page must never trigger a download or install.
     // If the agent isn't ready, return SdkNotInstalled here so the frontend
     // can prompt the user to install it from Agent Settings.
@@ -690,28 +823,28 @@ pub async fn acp_connect(
         agent_type,
         conversation_id,
         session_id.as_deref(),
-        agent_instance,
+        wish.agent_instance,
         working_dir.as_deref(),
         window.label(),
     )
     .await?;
     let (instance, reason) = match on {
-        ConnectOn::Open(connection_id) => return Ok(connection_id),
+        ConnectOn::Open(connected) => return reply(connected),
         ConnectOn::New { instance, reason } => (instance, reason),
     };
     let launch = resolve_for_spawn(&db, &instance, session_id.as_deref(), &app_data_dir).await?;
     let spawned = spawn_and_bind_conversation_selection(
         &manager,
         &db.conn,
-        instance,
+        instance.clone(),
         working_dir,
         session_id,
         launch,
         window.label().to_string(),
         emitter,
         conversation_id,
-        preferred_mode_id,
-        preferred_config_values.unwrap_or_default(),
+        wish.mode_id,
+        wish.config_values,
     )
     .await?;
     if let Err(e) = spawned.bound {
@@ -725,7 +858,8 @@ pub async fn acp_connect(
     if let Some(reason) = reason {
         manager.note_picked(&spawned.connection_id, reason);
     }
-    Ok(spawned.connection_id)
+    let connected = Connected::new(spawned.connection_id, !spawned.reused, instance);
+    reply(connected)
 }
 
 /// Record the composer's pending mode pick on a connection (never sent to the
@@ -1218,6 +1352,12 @@ pub async fn acp_get_session_snapshot_by_conversation(
 /// launched in the folder it is in NOW: one still running in the folder it left
 /// (a client that missed the move, or a turn that was in flight) is not
 /// something to attach to — the next prompt there is refused anyway.
+///
+/// With `follow` the conversation alone says what is looked for: `agent_type`
+/// and `session_id` are what the client remembers, and it is told what the
+/// conversation runs on instead, live or not. Without, a client that remembers
+/// another agent than that finds nothing: it would show the one it asked for
+/// and steer the other.
 #[codeg_macros::boxed_async]
 pub async fn acp_find_connection_for_conversation_core(
     manager: &ConnectionManager,
@@ -1225,18 +1365,60 @@ pub async fn acp_find_connection_for_conversation_core(
     conversation_id: i32,
     session_id: Option<&str>,
     agent_type: AgentType,
+    follow: bool,
+) -> Result<Option<crate::acp::ConversationConnectionInfo>, AcpError> {
+    let runs = runs_on(manager, db, conversation_id).await?;
+    let live = match &runs {
+        Some(runs) if follow => {
+            let session_id = runs.row.external_id.as_deref();
+            let kind = runs.instance.kind();
+            find_live(manager, db, conversation_id, session_id, kind, Some(runs)).await?
+        }
+        Some(runs) if runs.instance.kind() != agent_type => None,
+        runs => {
+            let runs = runs.as_ref();
+            find_live(manager, db, conversation_id, session_id, agent_type, runs).await?
+        }
+    };
+    let row = runs.filter(|_| follow);
+    Ok(live.or_else(|| {
+        row.map(|runs| crate::acp::ConversationConnectionInfo {
+            connection_id: None,
+            event_seq: 0,
+            agent_type: runs.instance.kind(),
+            agent_instance: runs.instance,
+        })
+    }))
+}
+
+/// The live connection of `conversation_id`, which `runs` tells of when it has
+/// a row, or of session `session_id` of `agent_type`.
+async fn find_live(
+    manager: &ConnectionManager,
+    db: &sea_orm::DatabaseConnection,
+    conversation_id: i32,
+    session_id: Option<&str>,
+    agent_type: AgentType,
+    runs: Option<&RunsOn>,
 ) -> Result<Option<crate::acp::ConversationConnectionInfo>, AcpError> {
     let fence = manager.relocation_fence(db, conversation_id).await;
     let dir = fence.as_ref().map(|(_, path)| path.as_str());
     // Only a connection on the conversation's own account is its: one
     // session id can be live on two accounts of one agent. A conversation
     // with no row yet (a draft) has no account to hold it to.
-    let expected = expected_conversation_instance(db, agent_type, conversation_id, session_id)
-        .await?;
-    let connection_id = match manager
-        .find_connection_by_conversation_id_in(conversation_id, expected.as_ref(), dir)
-        .await
-    {
+    let expected = match runs {
+        Some(runs) => Some(runs.instance.clone()),
+        None => expected_session_instance(db, agent_type, session_id).await?,
+    };
+    let bound = match runs {
+        Some(runs) => runs.connection_id.clone(),
+        None => {
+            manager
+                .find_connection_by_conversation_id_in(conversation_id, expected.as_ref(), dir)
+                .await
+        }
+    };
+    let connection_id = match bound {
         Some(id) => id,
         // The `session_id` (external_id) fallback is matched WITH `agent_type`:
         // `external_id` is unique only per agent and account, so matching it
@@ -1260,6 +1442,9 @@ pub async fn acp_find_connection_for_conversation_core(
     let Some(state) = manager.get_state(&connection_id).await else {
         return Ok(None);
     };
+    let Some(instance) = manager.source_of(&connection_id).await else {
+        return Ok(None);
+    };
     let s = state.read().await;
     // Discovery means "a LIVE connection a viewer can attach to". Teardown
     // writes a terminal status onto the state BEFORE the cleanup hook removes
@@ -1276,8 +1461,10 @@ pub async fn acp_find_connection_for_conversation_core(
         return Ok(None);
     }
     Ok(Some(crate::acp::ConversationConnectionInfo {
-        connection_id,
+        connection_id: Some(connection_id),
         event_seq: s.client_seq(),
+        agent_type: instance.kind(),
+        agent_instance: instance,
     }))
 }
 
@@ -1287,17 +1474,24 @@ pub async fn acp_find_connection_for_conversation(
     conversation_id: i32,
     session_id: Option<String>,
     agent_type: AgentType,
+    follow: Option<bool>,
     manager: State<'_, ConnectionManager>,
     db: State<'_, AppDatabase>,
 ) -> Result<Option<crate::acp::ConversationConnectionInfo>, AcpError> {
-    acp_find_connection_for_conversation_core(
+    let found = acp_find_connection_for_conversation_core(
         &manager,
         &db.conn,
         conversation_id,
         session_id.as_deref(),
         agent_type,
+        follow.unwrap_or(false),
     )
-    .await
+    .await?;
+    let open = found.as_ref().and_then(|info| info.connection_id.as_ref());
+    if let Some(connection_id) = open {
+        manager.connect_arrived(connection_id);
+    }
+    Ok(found)
 }
 
 /// An agent whose saved sessions can't be opened, for the tests of the

@@ -9,7 +9,9 @@ use tokio::time::Instant;
 
 use super::ConnHandle;
 use crate::acp::emit::emit_with_state_built;
+use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{AcpEvent, ConnectionStatus};
+use crate::db::error::DbError;
 use crate::db::service::conversation_service;
 use crate::models::BackgroundWork;
 
@@ -41,6 +43,7 @@ fn ends_it(event: &AcpEvent) -> bool {
         AcpEvent::StatusChanged {
             status: ConnectionStatus::Disconnected
         } | AcpEvent::Error { terminal: true, .. }
+            | AcpEvent::ConnectionReplaced { .. }
     )
 }
 
@@ -49,6 +52,8 @@ fn ends_it(event: &AcpEvent) -> bool {
 pub(super) struct BehindTheTurn {
     /// What this connection last wrote on the row.
     written: Option<Vec<BackgroundWork>>,
+    /// The next write goes out even with nothing new.
+    again: bool,
     /// The last turn's end was held back.
     held: bool,
     /// When that is told, unless the agent goes on before.
@@ -61,22 +66,22 @@ impl BehindTheTurn {
         &mut self,
         event: &AcpEvent,
         db: &DatabaseConnection,
+        manager: &ConnectionManager,
         handle: &ConnHandle,
     ) {
         if !changes_it(event) {
             return;
         }
         if ends_it(event) {
-            self.held = false;
-            self.tell_at = None;
-            self.write(Vec::new(), db, handle).await;
+            self.drop_end();
+            self.write(Vec::new(), db, manager, handle).await;
             return;
         }
         if let AcpEvent::TurnComplete { agents_at_work, .. } = event {
             self.held = *agents_at_work;
             // The row of a cut-off conversation refuses a write until a
             // message goes on with it: it may say something else.
-            self.written = None;
+            self.again = true;
         }
         let work = handle.0.read().await.background_work();
         if self.held && !work.iter().any(BackgroundWork::is_awaited) {
@@ -87,7 +92,13 @@ impl BehindTheTurn {
             return;
         }
         self.tell_at = None;
-        self.write(work, db, handle).await;
+        self.write(work, db, manager, handle).await;
+    }
+
+    /// No end that was held back is told any more.
+    pub(super) fn drop_end(&mut self) {
+        self.held = false;
+        self.tell_at = None;
     }
 
     /// Resolves when a held end is to be told; never while none is.
@@ -100,7 +111,12 @@ impl BehindTheTurn {
 
     /// Tell the end that was held back, unless a turn runs again: that one
     /// tells its own. Or another sub-agent has started: its end is waited for.
-    pub(super) async fn tell(&mut self, db: &DatabaseConnection, handle: &ConnHandle) {
+    pub(super) async fn tell(
+        &mut self,
+        db: &DatabaseConnection,
+        manager: &ConnectionManager,
+        handle: &ConnHandle,
+    ) {
         self.tell_at = None;
         let (state, emitter) = handle;
         let (mut work, mut waits) = (Vec::new(), false);
@@ -116,33 +132,32 @@ impl BehindTheTurn {
         })
         .await;
         self.held = waits;
-        self.write(work, db, handle).await;
+        self.write(work, db, manager, handle).await;
     }
 
     async fn write(
         &mut self,
         work: Vec<BackgroundWork>,
         db: &DatabaseConnection,
-        (state, emitter): &ConnHandle,
+        manager: &ConnectionManager,
+        handle: &ConnHandle,
     ) {
-        if self.written.as_ref() == Some(&work) {
+        if !self.again && self.written.as_ref() == Some(&work) {
             return;
         }
-        let Some(conversation) = state.read().await.conversation_id else {
+        let Some(conversation) = handle.0.read().await.conversation_id else {
             return;
         };
-        match conversation_service::set_background_work(db, conversation, &work).await {
-            Ok(changed) => {
-                self.written = Some(work);
-                if changed {
-                    crate::commands::conversation_ops::emit_conversation_upsert(
-                        emitter,
-                        db,
-                        conversation,
-                    )
-                    .await;
-                }
+        match self.save(work, conversation, db, manager, handle).await {
+            Ok(true) => {
+                crate::commands::conversation_ops::emit_conversation_upsert(
+                    &handle.1,
+                    db,
+                    conversation,
+                )
+                .await;
             }
+            Ok(false) => {}
             Err(e) => tracing::warn!(target: "codeg_lib::acp::lifecycle",
                 conversation_id = conversation,
                 error = %e,
@@ -150,17 +165,51 @@ impl BehindTheTurn {
             ),
         }
     }
+
+    /// Put `work` on the row; whether that changed it. When the conversation
+    /// goes on at another connection, what ran behind this one went with it: it
+    /// takes back what it wrote, and leaves what the other has written.
+    async fn save(
+        &mut self,
+        work: Vec<BackgroundWork>,
+        conversation: i32,
+        db: &DatabaseConnection,
+        manager: &ConnectionManager,
+        (state, _): &ConnHandle,
+    ) -> Result<bool, DbError> {
+        let (conn_id, kind) = {
+            let state = state.read().await;
+            (state.connection_id.clone(), state.agent_type)
+        };
+        let (speaks, _held) = manager.hold_say(db, conversation, &conn_id, kind).await?;
+        if speaks {
+            let changed = conversation_service::set_background_work(db, conversation, &work).await?;
+            self.written = Some(work);
+            self.again = false;
+            return Ok(changed);
+        }
+        let written = std::mem::take(self).written.unwrap_or_default();
+        if written.is_empty() {
+            return Ok(false);
+        }
+        let row = conversation_service::get_by_id(db, conversation).await?;
+        if row.background_work != written {
+            return Ok(false);
+        }
+        conversation_service::set_background_work(db, conversation, &[]).await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
-    use codeg_protocol::agent::BackgroundTaskKind;
+    use codeg_protocol::agent::{AgentInstanceId, BackgroundTaskKind};
     use serde_json::json;
     use tokio::sync::RwLock;
 
     use super::*;
+    use crate::acp::current_connection::testing::set_agent;
     use crate::acp::emit::emit_with_state;
     use crate::acp::session_state::SessionState;
     use crate::db::test_helpers;
@@ -171,6 +220,7 @@ mod tests {
     /// A conversation on a connection, and the worker's part under test.
     struct Stage {
         db: AppDatabase,
+        manager: ConnectionManager,
         conversation: i32,
         handle: ConnHandle,
         behind: BehindTheTurn,
@@ -192,6 +242,7 @@ mod tests {
             state.conversation_id = Some(conversation);
             Self {
                 db,
+                manager: ConnectionManager::new(),
                 conversation,
                 handle: (Arc::new(RwLock::new(state)), EventEmitter::Noop),
                 behind: BehindTheTurn::default(),
@@ -208,7 +259,8 @@ mod tests {
         async fn hear(&mut self, event: AcpEvent) {
             emit_with_state(&self.handle.0, &self.handle.1, event).await;
             let told = self.told().await.pop().expect("emitted");
-            self.behind.note(&told, &self.db.conn, &self.handle).await;
+            let (db, manager) = (&self.db.conn, &self.manager);
+            self.behind.note(&told, db, manager, &self.handle).await;
         }
 
         async fn task(&mut self, kind: &str, state: &str) {
@@ -234,7 +286,8 @@ mod tests {
         /// The time to go on is over.
         async fn runs_out(&mut self) {
             assert!(self.behind.tell_at.is_some(), "an end is held back");
-            self.behind.tell(&self.db.conn, &self.handle).await;
+            let (db, manager) = (&self.db.conn, &self.manager);
+            self.behind.tell(db, manager, &self.handle).await;
         }
 
         async fn row(&self) -> DbConversationSummary {
@@ -347,6 +400,38 @@ mod tests {
         assert!(marked.expect("mark"));
         stage.hear(gone()).await;
         assert_eq!(stage.behind_it().await, ["the agent"]);
+    }
+
+    /// What ran behind a connection goes with it, but not what the one that
+    /// has the conversation since runs there.
+    #[tokio::test]
+    async fn a_connection_that_was_left_takes_back_only_what_it_wrote() {
+        for noted_since in [false, true] {
+            let mut stage = Stage::new().await;
+            stage.task("shell", "running").await;
+            assert_eq!(stage.behind_it().await, ["the shell"]);
+            let (db, id) = (stage.db.conn.clone(), stage.conversation);
+            set_agent(&db, id, AgentType::Codex, None).await;
+            let since = [BackgroundWork::new(BackgroundTaskKind::Shell, "the server")];
+            if noted_since {
+                conversation_service::set_background_work(&db, id, &since)
+                    .await
+                    .expect("noted");
+            }
+            stage
+                .hear(AcpEvent::ConnectionReplaced {
+                    by_connection_id: "c2".into(),
+                    instance: AgentInstanceId::default_for(AgentType::Codex),
+                })
+                .await;
+            let left = usize::from(noted_since);
+            assert_eq!(stage.row().await.background_work, since[..left]);
+
+            // What it says after that isn't the conversation's either.
+            stage.task("shell", "completed").await;
+            stage.turn_ends("end_turn").await;
+            assert_eq!(stage.row().await.background_work, since[..left]);
+        }
     }
 
     /// Going on with a cut-off conversation ends what was lost with it.

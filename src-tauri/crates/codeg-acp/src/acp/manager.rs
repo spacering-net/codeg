@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
+use codeg_history::segments::{label_of, opening_seq, segment_label};
 use codeg_protocol::agent::{
     AgentInstanceId, CredentialBinding, DispatchOutcome, ForkSupport, ItemId, PickReason,
     PromptCapabilities, ResolvedLaunch, RewindSupport, SessionCapabilities, SteeringMode, TurnId,
@@ -49,10 +50,13 @@ use crate::drivers::codex::pool::{CodexPool, DrainReason, ServerPlan};
 use crate::drivers::codex::session::split_launch;
 use crate::models::agent::AgentType;
 use crate::models::CutOff;
+use crate::moves::{copy_moves_for_fork, ForkedSession};
 use crate::sources::before::{self, Finds};
 use crate::acp::emit::{emit_with_state, emit_with_state_gated};
 use crate::acp::feedback::FeedbackSubmitOutcome;
+use crate::acp::fork_moves::CameBack;
 use crate::acp::lifecycle::tell_turn_status;
+use crate::acp::mirror::Mirror;
 use crate::acp::prompt_admission::{
     self, AdmissionDecision, PromptAdmission, PromptAdmissionRequest, PromptExtras, PromptKind,
     PromptSource,
@@ -725,6 +729,9 @@ pub struct ConnectionManager {
     moves: Arc<std::sync::OnceLock<Arc<AccountMoves>>>,
     /// The connects clients ask for over a network, by the id they gave them.
     pub(crate) connect_requests: Arc<ConnectRequests>,
+    /// The forks given up last, the oldest first: the connection each was made
+    /// on, and its session ([`Self::give_up_fork`]).
+    pub(crate) forks_given_up: Arc<std::sync::Mutex<VecDeque<(String, String)>>>,
 }
 
 /// A live connection, as an account move works on it.
@@ -953,6 +960,57 @@ fn not_while_moving(conn_id: &str) -> Result<(), AcpError> {
     Ok(())
 }
 
+/// Refuse to cut or fork at an item of a session `conversation_id` has left.
+/// Its agent may know the item still, when the conversation came back to it:
+/// what the others did in between would be gone.
+async fn in_current_segment(
+    db: &DatabaseConnection,
+    conversation_id: i32,
+    instance: &AgentInstanceId,
+    item_id: &ItemId,
+) -> Result<(), AcpError> {
+    let Some(segment) = segment_of(item_id) else {
+        return Ok(());
+    };
+    if segment == hosted::current_segment(Some(db), Some(conversation_id), instance).await {
+        return Ok(());
+    }
+    Err(AcpError::protocol(
+        "Only what came after the conversation last changed its agent or account can be edited \
+         or forked",
+    ))
+}
+
+/// The label of the transcript segment `item_id` is in; an item that is no
+/// session's own (`codeg:stop:…`) has none.
+fn segment_of(item_id: &ItemId) -> Option<&str> {
+    let label = label_of(item_id);
+    (label == segment_label(Some(opening_seq(label)))).then_some(label)
+}
+
+/// Read the transcript of `conn_id` again, whose conversation is in the
+/// session `session_id` now. `mirror`: that of a connection no driver hosts.
+async fn read_again(
+    conn_id: &str,
+    mirror: Option<&Mirror>,
+    conversation_id: i32,
+    session_id: String,
+) {
+    if let Some(mirror) = mirror {
+        mirror.reseed(Some(conversation_id), session_id).await;
+        return;
+    }
+    let Some(shell) = crate::driver::shell::shell_of(conn_id) else {
+        return;
+    };
+    if let Err(error) = shell.reload_history().await {
+        tracing::warn!(target: "codeg_lib::acp::manager",
+            connection_id = %conn_id,
+            "[ACP] the fork's transcript could not be read again: {error}"
+        );
+    }
+}
+
 /// Refuse an edited message the session can't rewind for (`rewind`).
 fn check_rewind_capability(capabilities: &SessionCapabilities) -> Result<(), AcpError> {
     if capabilities.rewind == RewindSupport::None {
@@ -1061,6 +1119,7 @@ impl ConnectionManager {
             history: Arc::default(),
             moves: Arc::default(),
             connect_requests: Arc::default(),
+            forks_given_up: Arc::default(),
         }
     }
 
@@ -1084,6 +1143,7 @@ impl ConnectionManager {
             history: self.history.clone(),
             moves: self.moves.clone(),
             connect_requests: self.connect_requests.clone(),
+            forks_given_up: self.forks_given_up.clone(),
         }
     }
 
@@ -1173,6 +1233,7 @@ impl ConnectionManager {
             history: Arc::default(),
             moves: Arc::default(),
             connect_requests: Arc::default(),
+            forks_given_up: Arc::default(),
         }
     }
 
@@ -3687,24 +3748,18 @@ impl ConnectionManager {
                 let send_err = AcpError::from(gate_err);
                 // It gets no turn of its own.
                 state_arc.write().await.row_prompt = None;
-                if let Some(cid) = conversation_id_for_status {
-                    match conversation_service::update_status(
-                        &db.conn,
-                        cid,
-                        ConversationStatus::Cancelled,
-                    )
-                    .await
-                    {
-                        Ok(_) => {
-                            emit_with_state(
-                                &state_arc,
-                                &emitter,
-                                AcpEvent::ConversationStatusChanged {
-                                    conversation_id: cid,
-                                    status: ConversationStatus::Cancelled,
-                                },
-                            )
-                            .await;
+                if let Some((cid, _held)) = self.speaks_for(&db.conn, conn_id, &state_arc).await {
+                    let status = ConversationStatus::Cancelled;
+                    // One that was stopped, or found a turn running, has not
+                    // failed.
+                    let written = if stopped || busy {
+                        conversation_service::update_status(&db.conn, cid, status.clone()).await
+                    } else {
+                        conversation_service::fail_turn(&db.conn, cid).await
+                    };
+                    match written {
+                        Ok(()) => {
+                            tell_turn_status(&db.conn, &state_arc, &emitter, cid, status).await;
                         }
                         Err(rollback_err) => {
                             // Best-effort: original send error is the load-bearing
@@ -4110,13 +4165,12 @@ impl ConnectionManager {
         // edit before the rewind (`Ok(None)`).
         admission: Option<&PromptAdmission>,
     ) -> Result<Option<crate::acp::rewind::RewindOutcome>, AcpError> {
-        let cmd_tx = {
+        let (cmd_tx, instance) = {
             let connections = self.connections.lock().await;
-            connections
+            let conn = connections
                 .get(conn_id)
-                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?
-                .cmd_tx
-                .clone()
+                .ok_or_else(|| AcpError::ConnectionNotFound(conn_id.into()))?;
+            (conn.cmd_tx.clone(), conn.instance().clone())
         };
         // A reopened conversation is bound to its row (`selection`) before
         // its first prompt links it; either names the transcript to read.
@@ -4133,6 +4187,9 @@ impl ConnectionManager {
         let hosted = hosted::of(conn_id);
         not_while_moving(conn_id)?;
         let item_id = ItemId::new(target.item_id.as_str());
+        if let Some(conversation_id) = conversation_id {
+            in_current_segment(&db.conn, conversation_id, &instance, &item_id).await?;
+        }
         let shell = crate::driver::shell::shell_of(conn_id).ok_or(AcpError::ProcessExited)?;
         let item_cursor = shell.rewind_cursor(&item_id, &target.text)?;
         let cursor_id = if hosted.is_some() {
@@ -4305,10 +4362,9 @@ impl ConnectionManager {
         // — without this write the row would strand on `InProgress`.
         // CAS-guarded so we don't overwrite a `PendingReview`/`Completed`
         // status if the turn happened to end just before the user clicked.
-        let conversation_id = state_arc.read().await.conversation_id;
-        if let Some(cid) = conversation_id {
-            let row = Arc::clone(&state_arc.read().await.row_status_write);
-            let _writing = row.lock().await;
+        let row = Arc::clone(&state_arc.read().await.row_status_write);
+        let _writing = row.lock().await;
+        if let Some((cid, _held)) = self.speaks_for(db, conn_id, &state_arc).await {
             let mut written = conversation_service::update_status_if(
                 db,
                 cid,
@@ -4511,7 +4567,7 @@ impl ConnectionManager {
         // Resolved to an agent-specific `ForkPoint` below.
         fork_from_turn_id: Option<String>,
     ) -> Result<ForkResultInfo, AcpError> {
-        let (state_arc, cmd_tx, emitter) = {
+        let (state_arc, cmd_tx, emitter, instance) = {
             let connections = self.connections.lock().await;
             let conn = connections
                 .get(conn_id)
@@ -4520,6 +4576,7 @@ impl ConnectionManager {
                 conn.state.clone(),
                 conn.cmd_tx.clone(),
                 conn.emitter.clone(),
+                conn.instance().clone(),
             )
         };
 
@@ -4589,6 +4646,13 @@ impl ConnectionManager {
         let hosted = hosted::of(conn_id);
         if let Some(hosted) = &hosted {
             hosted.reload_if_changed().await;
+        }
+        if let Some(turn_id) = &fork_from_turn_id {
+            let first = crate::driver::shell::shell_of(conn_id)
+                .and_then(|shell| shell.first_item_of(&TurnId::new(turn_id.as_str())));
+            if let Some(first) = first {
+                in_current_segment(&db.conn, conversation_id, &instance, &first).await?;
+            }
         }
         // The message the fork of an ACP conversation leaves out first.
         let mut left_out = None;
@@ -4709,6 +4773,9 @@ impl ConnectionManager {
         if crate::acp::rewind::hold_blocks(state_arc.read().await.rewind_hold.as_ref(), None) {
             return Err(AcpError::TurnInProgress);
         }
+        // Where a conversation that came back to its agent did has to be found
+        // in the fork too. What isn't known here isn't found there.
+        let came_back = CameBack::of(&db.conn, conversation_id).await?;
         // Extension seam (§7.2, D17): under the prompt lock, the fork's result
         // is checked against the revocation gate before the fork is queued.
         let fork_launch = crate::acp::ext_launch::commit_fork(fork_launch)?;
@@ -4733,10 +4800,14 @@ impl ConnectionManager {
         let selection = self.selection.clone();
         let mirror = state_arc.read().await.mirror.clone();
         let left_out = left_out.filter(|_| fork_point.is_some());
+        let manager = self.clone_ref();
         let handle = tokio::spawn(async move {
             // Holding the owned guard for the whole task is what shields the
             // persistence from caller cancellation.
             let _prompt_guard = prompt_guard;
+            // Before the fork's session can start: it may yet be given up.
+            state_arc.write().await.fork_writes_session = came_back.is_some();
+            let mut forked = None;
             let outcome: Result<ForkResultInfo, AcpError> = async {
                 // Protocol-only round trip — no DB writes inside the loop.
                 let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
@@ -4751,12 +4822,19 @@ impl ConnectionManager {
                 let protocol_result = reply_rx
                     .await
                     .map_err(|_| AcpError::protocol("Fork reply channel closed".to_string()))??;
-
                 let forked_session_id = protocol_result.forked_session_id;
+                forked = Some(forked_session_id.clone());
                 let original_session_id = protocol_result.original_session_id;
+                let begins = match &came_back {
+                    Some(came_back) => {
+                        let copy = came_back.start_in(&forked_session_id).await?;
+                        Some((came_back.start.to_string(), copy))
+                    }
+                    None => None,
+                };
                 // Forked at an earlier reply. The fork's own history, where it
                 // can be read, says the same.
-                if let (Some(mirror), Some(item_id)) = (mirror, left_out) {
+                if let (Some(mirror), Some(item_id)) = (&mirror, left_out) {
                     mirror.truncate(item_id);
                 }
 
@@ -4773,12 +4851,25 @@ impl ConnectionManager {
                     conversation_id,
                     forked_session_id.clone(),
                     original_session_id.clone(),
+                    begins,
                     Some(protocol_result.inherited_selection.to_json()),
                     write_current,
                 )
                 .await;
                 drop(owners);
                 let sibling_id = sibling_id?;
+                if came_back.is_some() {
+                    // The transcript was read before the conversation said
+                    // where the fork's part of it begins.
+                    state_arc.write().await.fork_writes_session = false;
+                    read_again(
+                        &conn_id_for_task,
+                        mirror.as_deref(),
+                        conversation_id,
+                        forked_session_id.clone(),
+                    )
+                    .await;
+                }
 
                 // Fork mutates the sidebar in two ways the rest of the system
                 // never sees otherwise: the current row's title (`[Fork] …`) and
@@ -4822,6 +4913,14 @@ impl ConnectionManager {
             // Result would otherwise be dropped silently).
             if let Err(ref e) = outcome {
                 tracing::error!(target: "codeg_lib::acp::manager", "[ACP][ERROR] fork persistence failed (conn={conn_id_for_task}): {e}");
+                if let Some(session_id) = forked.filter(|_| came_back.is_some()) {
+                    // Given up: the conversation is in the session it was in,
+                    // which its next connection opens. This one has left it.
+                    manager.give_up_fork(&conn_id_for_task, &session_id);
+                    let _ = manager.disconnect(&conn_id_for_task).await;
+                } else {
+                    state_arc.write().await.fork_writes_session = false;
+                }
             }
             outcome
         });
@@ -4849,6 +4948,9 @@ impl ConnectionManager {
     /// the user's own name nor codeg's `[Fork] ` marker exists in the session
     /// file the backfill re-parses, so an unlocked row would silently revert to
     /// the parsed title on its next detail load.
+    ///
+    /// Both rows have the moves the conversation made (`fork_moves`): without
+    /// them the sibling would show the last of its sessions only.
     ///
     /// Factored out of [`fork_session`] so the cancellation-shielded task body
     /// stays readable. Everything runs in one transaction so a mid-sequence
@@ -4887,6 +4989,9 @@ impl ConnectionManager {
         conversation_id: i32,
         forked_session_id: String,
         original_session_id: String,
+        // For a conversation that came back to its agent (`CameBack`): the
+        // item it did at, and that item's copy in the forked session.
+        begins: Option<(String, String)>,
         // The selection the fork actually inherited (JSON
         // `ConversationSelection`), read in the connection loop. The sibling
         // always gets it — whichever path created it — and the re-pointed row
@@ -5012,7 +5117,7 @@ impl ConnectionManager {
                         // still give it its first name.
                         active.title_locked = Set(true);
                     }
-                    active.external_id = Set(Some(forked_session_id));
+                    active.external_id = Set(Some(forked_session_id.clone()));
                     active.updated_at = Set(now);
                     active.cut_off_at = Set(None);
                     active.background_work = Set(None);
@@ -5020,6 +5125,17 @@ impl ConnectionManager {
                         active.selector_state = Set(inherited_selection.clone());
                     }
                     active.update(txn).await?;
+
+                    let copy_of = |start: &str| {
+                        let begins = begins.as_ref().filter(|(of, _)| of == start);
+                        begins.map(|(_, copy)| copy.clone())
+                    };
+                    let forked = ForkedSession {
+                        conversation_id,
+                        session_id: &forked_session_id,
+                        item: &copy_of,
+                    };
+                    let not_copied = |e: DbError| sea_orm::DbErr::Custom(e.to_string());
 
                     // The lifecycle subscriber may have got here first. Its
                     // `SessionStarted{S2}` handler now runs the guarded
@@ -5059,6 +5175,9 @@ impl ConnectionManager {
                                 .exec(txn)
                                 .await?;
                         }
+                        copy_moves_for_fork(txn, conversation_id, existing.id, &forked)
+                            .await
+                            .map_err(not_copied)?;
                         return Ok(existing.id);
                     }
 
@@ -5074,7 +5193,7 @@ impl ConnectionManager {
                         kind: Set(sibling_kind),
                         model: Set(None),
                         git_branch: Set(git_branch),
-                        external_id: Set(Some(original_session_id)),
+                        external_id: Set(Some(original_session_id.clone())),
                         parent_id: Set(sibling_parent_id),
                         parent_tool_use_id: Set(None),
                         delegation_call_id: Set(None),
@@ -5098,6 +5217,9 @@ impl ConnectionManager {
                         turn_failed: Set(turn_failed),
                     };
                     let inserted = sibling.insert(txn).await?;
+                    copy_moves_for_fork(txn, conversation_id, inserted.id, &forked)
+                        .await
+                        .map_err(not_copied)?;
                     // The sibling keeps the pre-fork history under the
                     // original's name, so it keeps the original's tags too —
                     // without them the user's tagging would appear to have
@@ -5835,17 +5957,18 @@ impl ConnectionManager {
         let Some(db) = self.selection.db().cloned() else {
             return;
         };
-        let connections = self.connections.clone();
+        let manager = self.clone_ref();
         let marking = tokio::spawn(async move {
-            let live: Vec<_> = connections
+            let live: Vec<_> = manager
+                .connections
                 .lock()
                 .await
                 .values()
-                .map(|conn| (conn.state.clone(), conn.emitter.clone()))
+                .map(|conn| (conn.id.clone(), conn.state.clone(), conn.emitter.clone()))
                 .collect();
             let now = chrono::Utc::now();
             let mut marked = Vec::new();
-            for (state, emitter) in live {
+            for (conn_id, state, emitter) in live {
                 let cut_off = {
                     let state = state.read().await;
                     let work = state.background_work();
@@ -5854,12 +5977,12 @@ impl ConnectionManager {
                         .and_then(|hosted| hosted.shell().turn_status().open)
                         .is_some_and(|turn| turn.cancel_requested);
                     let cut_off = if open { !stopping } else { !work.is_empty() };
-                    state
-                        .conversation_id
-                        .filter(|_| cut_off)
-                        .map(|cid| (cid, work))
+                    cut_off.then_some(work)
                 };
-                let Some((cid, work)) = cut_off else {
+                let Some(work) = cut_off else {
+                    continue;
+                };
+                let Some((cid, _held)) = manager.speaks_for(&db, &conn_id, &state).await else {
                     continue;
                 };
                 let mark = async {
@@ -13262,6 +13385,7 @@ mod tests {
             .unwrap()
             .expect("conversation row exists");
         assert_eq!(row.status, ConversationStatus::Cancelled);
+        assert!(row.turn_failed, "nobody stopped it");
     }
 
     // ---------- fork_session ----------

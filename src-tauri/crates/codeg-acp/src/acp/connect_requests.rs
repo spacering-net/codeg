@@ -9,11 +9,13 @@
 //! An option it picks it asks for the same way, under an id of its own: asked
 //! again, the pick isn't set over a newer one another client made meanwhile.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use codeg_protocol::agent::AgentInstanceId;
+use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::acp::error::AcpError;
@@ -21,6 +23,7 @@ use crate::acp::manager::ConnectionManager;
 use crate::acp::session_state::StartFailure;
 use crate::acp::stderr_tail::sanitize_diagnostic;
 use crate::app_error::AppCommandError;
+use crate::models::agent::AgentType;
 
 /// How long one ask waits for the agent before it is told that the agent is
 /// still starting. An agent can take a minute, which a client on a bad network
@@ -34,11 +37,46 @@ const KEPT: Duration = Duration::from_secs(10 * 60);
 const PICKS_KEPT: usize = 256;
 
 /// What a connect came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Connected {
     pub connection_id: String,
     /// This connect started it: it was not open already.
     pub started: bool,
+    /// What it runs on. A client that follows the conversation may have asked
+    /// for another agent.
+    pub agent_type: AgentType,
+    pub agent_instance: AgentInstanceId,
+}
+
+impl Connected {
+    pub fn new(connection_id: String, started: bool, instance: AgentInstanceId) -> Self {
+        Self {
+            connection_id,
+            started,
+            agent_type: instance.kind(),
+            agent_instance: instance,
+        }
+    }
+}
+
+/// What `acp_connect` answers: the connection's id, and all of [`Connected`]
+/// to a client that follows the conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ConnectReply {
+    Id(String),
+    Followed(Connected),
+}
+
+impl ConnectReply {
+    pub fn new(connected: Connected, follow: bool) -> Self {
+        if follow {
+            Self::Followed(connected)
+        } else {
+            Self::Id(connected.connection_id)
+        }
+    }
 }
 
 type Outcome = Result<Connected, AppCommandError>;
@@ -109,6 +147,10 @@ impl Asked {
 #[derive(Default)]
 pub struct ConnectRequests {
     asked: Mutex<HashMap<String, Asked>>,
+    /// The connections a client came to follow while a connect runs. It may be
+    /// the one that started them, which names them only once it has ended.
+    /// Locked under `asked`.
+    arrived: Mutex<HashSet<String>>,
     /// Where the connections whose start nobody waited for say why they ended
     /// before their session opened, by connection id.
     starts: Mutex<HashMap<String, (Instant, StartFailure)>>,
@@ -121,6 +163,10 @@ impl ConnectRequests {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         asked.retain(|_, one| one.at.elapsed() < KEPT || (one.runs() && !one.abandoned));
         asked
+    }
+
+    fn arrived(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.arrived.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn outcome_of(&self, request_id: &str) -> Option<Outcome> {
@@ -264,12 +310,19 @@ impl ConnectionManager {
             // its mark for this.
             let mut asked = self.connect_requests.asked();
             tell.send_replace(Some(outcome.clone()));
+            let mut arrived = self.connect_requests.arrived();
+            let connected = outcome.as_ref();
+            let followed = connected.is_ok_and(|to| arrived.contains(&to.connection_id));
+            if !asked.values().any(Asked::runs) {
+                arrived.clear();
+            }
             match asked.get_mut(&request_id) {
                 Some(one) => {
                     one.at = Instant::now();
-                    one.abandoned
+                    one.followed |= followed;
+                    one.abandoned && !one.followed
                 }
-                None => true,
+                None => !followed,
             }
         };
         if unwanted {
@@ -288,11 +341,17 @@ impl ConnectionManager {
     }
 
     /// A client follows this connection, so it is no longer only the outcome
-    /// of the request that started it: abandoning that one late must not end
-    /// it. The request stays known, for an ask that comes in later still.
+    /// of the request that started it, which may still run: abandoning that one
+    /// must not end it. The request stays known, for an ask that comes in later
+    /// still.
     pub fn connect_arrived(&self, connection_id: &str) {
-        for one in self.connect_requests.asked().values_mut() {
+        let mut asked = self.connect_requests.asked();
+        for one in asked.values_mut() {
             one.followed |= one.led_to(connection_id);
+        }
+        if asked.values().any(Asked::runs) {
+            let mut arrived = self.connect_requests.arrived();
+            arrived.insert(connection_id.to_string());
         }
     }
 
@@ -327,14 +386,15 @@ mod tests {
     use super::*;
     use crate::acp::connection::ConnectionCommand;
     use crate::acp::session_state::SessionLastError;
-    use crate::models::agent::AgentType;
     use crate::web::event_bridge::EventEmitter;
 
+    fn connected(id: &str, started: bool) -> Outcome {
+        let instance = AgentInstanceId::default_for(AgentType::ClaudeCode);
+        Ok(Connected::new(id.to_string(), started, instance))
+    }
+
     fn started(id: &str) -> Outcome {
-        Ok(Connected {
-            connection_id: id.to_string(),
-            started: true,
-        })
+        connected(id, true)
     }
 
     /// The connect of an ask that must do without one.
@@ -450,13 +510,9 @@ mod tests {
     #[tokio::test]
     async fn abandoning_leaves_alone_what_was_open_already_or_is_followed() {
         let manager = running("open").await;
-        let reused = || async {
-            Ok(Connected {
-                connection_id: "open".to_string(),
-                started: false,
-            })
-        };
-        manager.connect_once("r-1", reused).await;
+        manager
+            .connect_once("r-1", || async { connected("open", false) })
+            .await;
         manager.abandon_connect("r-1").await;
         assert!(runs(&manager, "open").await);
 
@@ -464,6 +520,33 @@ mod tests {
         manager.connect_arrived("open");
         manager.abandon_connect("r-2").await;
         assert!(runs(&manager, "open").await);
+    }
+
+    /// The connection is found before the connect that starts it is through,
+    /// and another client is on it by then.
+    #[tokio::test]
+    async fn abandoning_a_connect_under_way_leaves_it_to_who_is_on_it() {
+        let manager = running("c-1").await;
+        for abandoned_first in [true, false] {
+            let request = format!("r-{abandoned_first}");
+            let (go, wait) = oneshot::channel::<()>();
+            {
+                let ask = manager.connect_once(&request, || async move {
+                    let _ = wait.await;
+                    started("c-1")
+                });
+                let _ = tokio::time::timeout(Duration::from_millis(20), ask).await;
+            }
+            if abandoned_first {
+                manager.abandon_connect(&request).await;
+            }
+            manager.connect_arrived("c-1");
+            go.send(()).expect("the connect still runs");
+            settle().await;
+            manager.abandon_connect(&request).await;
+            assert!(runs(&manager, "c-1").await);
+        }
+        assert!(manager.connect_requests.arrived().is_empty());
     }
 
     /// An ask that was under way for long comes in after its repetition was

@@ -142,11 +142,12 @@ async fn find_connection_for_conversation_core_returns_info_when_bound() {
         42,
         None,
         AgentType::ClaudeCode,
+        false,
     )
     .await
     .expect("ok")
     .expect("a live connection is bound to conversation 42");
-    assert_eq!(info.connection_id, "c1");
+    assert_eq!(info.connection_id.as_deref(), Some("c1"));
     assert_eq!(info.event_seq, 7);
 }
 
@@ -167,7 +168,8 @@ async fn find_connection_for_conversation_core_none_when_unbound() {
         &db.conn,
         999,
         None,
-        AgentType::ClaudeCode
+        AgentType::ClaudeCode,
+        false
     )
     .await
     .expect("ok")
@@ -204,7 +206,8 @@ async fn find_connection_for_conversation_core_falls_back_to_session_id() {
             &db.conn,
             42,
             None,
-            AgentType::ClaudeCode
+            AgentType::ClaudeCode,
+            false
         )
         .await
         .expect("ok")
@@ -219,11 +222,12 @@ async fn find_connection_for_conversation_core_falls_back_to_session_id() {
         42,
         Some("sess-abc"),
         AgentType::ClaudeCode,
+        false,
     )
     .await
     .expect("ok")
     .expect("session_id fallback finds the unbound live connection");
-    assert_eq!(info.connection_id, "c1");
+    assert_eq!(info.connection_id.as_deref(), Some("c1"));
     assert_eq!(info.event_seq, 3);
 
     // a non-matching session id still misses.
@@ -232,7 +236,8 @@ async fn find_connection_for_conversation_core_falls_back_to_session_id() {
         &db.conn,
         42,
         Some("other"),
-        AgentType::ClaudeCode
+        AgentType::ClaudeCode,
+        false
     )
     .await
     .expect("ok")
@@ -247,7 +252,8 @@ async fn find_connection_for_conversation_core_falls_back_to_session_id() {
             &db.conn,
             42,
             Some("sess-abc"),
-            AgentType::Codex
+            AgentType::Codex,
+            false
         )
         .await
         .expect("ok")
@@ -283,7 +289,8 @@ async fn find_connection_for_conversation_core_none_when_terminal_status() {
                 &db.conn,
                 42,
                 None,
-                AgentType::ClaudeCode
+                AgentType::ClaudeCode,
+                false
             )
             .await
             .expect("ok")
@@ -342,11 +349,12 @@ async fn find_connection_for_conversation_core_holds_to_the_conversations_accoun
             conversation_id,
             Some("shared-session"),
             AgentType::Codex,
+            false,
         )
         .await
         .expect("ok")
         .expect("the conversation's own connection");
-        assert_eq!(by_session.connection_id, "on-work");
+        assert_eq!(by_session.connection_id.as_deref(), Some("on-work"));
     }
 
     // Bound to the conversation: still only its own account's connection.
@@ -360,11 +368,12 @@ async fn find_connection_for_conversation_core_holds_to_the_conversations_accoun
         conversation_id,
         None,
         AgentType::Codex,
+        false,
     )
     .await
     .expect("ok")
     .expect("the conversation's own connection");
-    assert_eq!(by_conversation.connection_id, "on-work");
+    assert_eq!(by_conversation.connection_id.as_deref(), Some("on-work"));
 
     // Only the default account's connection is live: none is the viewer's.
     mgr.connections.lock().await.remove("on-work");
@@ -374,10 +383,87 @@ async fn find_connection_for_conversation_core_holds_to_the_conversations_accoun
         conversation_id,
         Some("shared-session"),
         AgentType::Codex,
+        false,
     )
     .await
     .expect("ok")
     .is_none());
+}
+
+/// A conversation that went from Claude Code to Codex while a client was away:
+/// the client looks it up as it remembers it.
+#[tokio::test]
+async fn a_conversation_is_found_by_what_it_runs_on_not_by_what_a_client_remembers() {
+    use crate::acp::current_connection::testing::{add_move, set_agent};
+    use crate::acp::ConversationConnectionInfo;
+    use crate::db::entities::conversation_instance_move::MoveStatus;
+    use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+    use codeg_protocol::agent::AgentInstanceId;
+
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, "/tmp/codeg-find-followed").await;
+    let id = seed_conversation(&db, folder, AgentType::ClaudeCode).await;
+    set_agent(&db.conn, id, AgentType::ClaudeCode, Some("s-claude")).await;
+    let mgr = ConnectionManager::new();
+    let find = |follow| {
+        acp_find_connection_for_conversation_core(
+            &mgr,
+            &db.conn,
+            id,
+            Some("s-claude"),
+            AgentType::ClaudeCode,
+            follow,
+        )
+    };
+    let on = |connection_id: Option<&str>, agent_type| {
+        Some(ConversationConnectionInfo {
+            connection_id: connection_id.map(str::to_owned),
+            event_seq: 0,
+            agent_type,
+            agent_instance: AgentInstanceId::default_for(agent_type),
+        })
+    };
+    // Nothing is live: one that follows is told what it goes on with.
+    assert_eq!(find(false).await.unwrap(), None);
+    assert_eq!(find(true).await.unwrap(), on(None, AgentType::ClaudeCode));
+
+    // Codex is open and has yet to take the message; then it has.
+    let sides = ["claude_code", "codex"];
+    add_move(&db.conn, id, 1, sides, MoveStatus::Pending).await;
+    mgr.insert_test_connection("c-codex", AgentType::Codex, None, EventEmitter::Noop)
+        .await;
+    mgr.bind_selection_conversation("c-codex", id, None)
+        .await
+        .unwrap();
+    assert_eq!(find(false).await.unwrap(), None);
+    let live = on(Some("c-codex"), AgentType::Codex);
+    assert_eq!(find(true).await.unwrap(), live);
+    set_agent(&db.conn, id, AgentType::Codex, Some("s-codex")).await;
+    assert_eq!(find(false).await.unwrap(), None);
+    assert_eq!(find(true).await.unwrap(), live);
+
+    // Not bound to the conversation: found by the session its row holds.
+    mgr.connections.lock().await.clear();
+    mgr.insert_test_connection("c-held", AgentType::Codex, None, EventEmitter::Noop)
+        .await;
+    let state = mgr.get_state("c-held").await.unwrap();
+    state.write().await.external_id = Some("s-codex".to_owned());
+    let held = on(Some("c-held"), AgentType::Codex);
+    assert_eq!(find(true).await.unwrap(), held);
+    assert_eq!(find(false).await.unwrap(), None);
+
+    // One that remembers it rightly needs no `follow`.
+    let rightly = acp_find_connection_for_conversation_core(
+        &mgr,
+        &db.conn,
+        id,
+        Some("s-codex"),
+        AgentType::Codex,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rightly, held);
 }
 
 /// An options probe runs on the source the caller names, never on another

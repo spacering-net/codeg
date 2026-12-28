@@ -126,10 +126,11 @@ pub use self::config_paths_pi::{
 pub use self::connect::{
     acp_describe_agent_options_core, acp_find_connection_for_conversation_core,
     acp_get_prompt_original_core, acp_get_session_snapshot_by_conversation_core,
-    acp_get_session_snapshot_core, grok_launch_permission_mode,
+    acp_get_session_snapshot_core, connect_by, grok_launch_permission_mode,
     grok_launch_permission_mode_for_env, instance_of_conversation, resolve_connect,
     resolve_connect_instance, resolve_connect_selection, spawn_and_bind_conversation_selection,
-    spawn_with_conversation_selection, ConnectOn, ConnectSelection, SpawnedConversationConnection,
+    spawn_with_conversation_selection, ConnectBy, ConnectOn, ConnectSelection, ConnectWish,
+    SpawnedConversationConnection,
 };
 #[cfg(all(unix, any(test, feature = "test-utils")))]
 pub use self::connect::testing as connect_testing;

@@ -5,6 +5,9 @@ use super::*;
 use codeg_protocol::agent::{AgentInstanceId, PickReason};
 use serde_json::{json, Value};
 
+use crate::acp::connect_requests::Connected;
+use crate::acp::current_connection::testing::add_move;
+use crate::db::entities::conversation_instance_move::MoveStatus;
 use crate::db::service::agent_instance_service::{self, InstancePatch};
 use crate::db::service::conversation_service;
 use crate::db::service::conversation_source_service::{self, NextSource};
@@ -544,4 +547,115 @@ async fn a_conversation_that_has_begun_opens_on_its_own_source() {
     assert_eq!(opens(&db, Some(id), None).await.unwrap(), on);
     assert_eq!(opens(&db, Some(id), Some(&spare)).await.unwrap(), on);
     assert!(opens(&db, Some(id), Some(&work)).await.is_err());
+}
+
+// ── What a connect goes by ──────────────────────────────────────────────
+
+/// What a client asks for that takes the conversation to be Claude Code's.
+fn as_claude(session_id: &str) -> ConnectWish {
+    let (mode_id, config_values) = client();
+    ConnectWish {
+        agent_type: CLAUDE,
+        session_id: Some(session_id.to_owned()),
+        agent_instance: Some("claude_code@work".parse().unwrap()),
+        mode_id,
+        config_values,
+    }
+}
+
+#[tokio::test]
+async fn a_connect_with_the_wrong_agent_is_led_to_the_right_one_or_refused() {
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, "/tmp/codeg-connect-followed").await;
+    let id = seed_conversation(&db, folder, AgentType::Codex).await;
+    mark_conversation(&db, id, Some("codex@work"), Some("s-codex")).await;
+    let manager = ConnectionManager::new();
+    let by = |id, follow| connect_by(&manager, &db.conn, id, follow, as_claude("s-claude"));
+
+    let refused = by(Some(id), false).await.unwrap_err().to_string();
+    let kinds = format!("runs on {} now, not on {CLAUDE}", AgentType::Codex);
+    assert!(refused.contains(&kinds), "{refused}");
+    // Nothing the client says of Claude Code reaches Codex.
+    let codex = ConnectWish {
+        agent_type: AgentType::Codex,
+        session_id: Some("s-codex".to_owned()),
+        agent_instance: None,
+        mode_id: None,
+        config_values: BTreeMap::new(),
+    };
+    assert_eq!(by(Some(id), true).await.unwrap(), ConnectBy::Wish(codex));
+
+    let work: AgentInstanceId = "codex@work".parse().unwrap();
+    let _commands = manager
+        .insert_test_connection_on("c-codex", work.clone(), None, EventEmitter::Noop)
+        .await;
+    manager
+        .bind_selection_conversation("c-codex", id, None)
+        .await
+        .unwrap();
+    let open = Connected::new("c-codex".to_owned(), false, work);
+    assert_eq!(by(Some(id), true).await.unwrap(), ConnectBy::Open(open));
+    assert!(by(Some(id), false).await.is_err());
+
+    // A draft is what the client says.
+    let draft = ConnectBy::Wish(as_claude("s-claude"));
+    for unknown in [None, Some(-3), Some(9_999)] {
+        for follow in [false, true] {
+            assert_eq!(by(unknown, follow).await.unwrap(), draft);
+        }
+    }
+}
+
+/// The conversation is on its way to Codex, which has yet to take a message. A
+/// client that doesn't follow it but knows that is led to the open connection.
+#[tokio::test]
+async fn a_connect_with_the_agent_a_conversation_goes_to_gets_its_connection() {
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, "/tmp/codeg-connect-on-its-way").await;
+    let id = seed_conversation(&db, folder, CLAUDE).await;
+    let manager = ConnectionManager::new();
+    let sides = ["claude_code", "codex@work"];
+    add_move(&db.conn, id, 1, sides, MoveStatus::Pending).await;
+    let work: AgentInstanceId = "codex@work".parse().unwrap();
+    let _commands = manager
+        .insert_test_connection_on("c-codex", work.clone(), None, EventEmitter::Noop)
+        .await;
+    manager
+        .bind_selection_conversation("c-codex", id, None)
+        .await
+        .unwrap();
+    let as_codex = |instance: Option<&str>| {
+        let asked = ConnectWish {
+            agent_type: AgentType::Codex,
+            agent_instance: instance.map(|id| id.parse().unwrap()),
+            ..as_claude("s-claude")
+        };
+        connect_by(&manager, &db.conn, Some(id), false, asked)
+    };
+
+    let open = ConnectBy::Open(Connected::new("c-codex".to_owned(), false, work));
+    assert_eq!(as_codex(None).await.unwrap(), open);
+    assert_eq!(as_codex(Some("codex@work")).await.unwrap(), open);
+    assert!(as_codex(Some("codex@spare")).await.is_err());
+}
+
+#[tokio::test]
+async fn a_connect_that_follows_opens_the_session_and_the_source_of_the_row() {
+    let db = fresh_in_memory_db().await;
+    let folder = seed_folder(&db, "/tmp/codeg-connect-followed-same").await;
+    let id = seed_conversation(&db, folder, CLAUDE).await;
+    let manager = ConnectionManager::new();
+    let by = |follow| connect_by(&manager, &db.conn, Some(id), follow, as_claude("s-old"));
+
+    // It hasn't begun: the client's pick holds.
+    let asked = ConnectBy::Wish(as_claude("s-old"));
+    assert_eq!(by(true).await.unwrap(), asked);
+
+    mark_conversation(&db, id, Some("claude_code@spare"), Some("s-now")).await;
+    assert_eq!(by(false).await.unwrap(), asked);
+    let followed = ConnectWish {
+        agent_instance: None,
+        ..as_claude("s-now")
+    };
+    assert_eq!(by(true).await.unwrap(), ConnectBy::Wish(followed));
 }

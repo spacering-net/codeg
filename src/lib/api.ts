@@ -145,6 +145,7 @@ import type {
   ConversationDetail,
   DbConversationDetail,
   FolderInfo,
+  FollowedConversation,
   AgentStats,
   SidebarData,
   ConnectionInfo,
@@ -350,12 +351,21 @@ export interface ConnectAsk {
   /** Ends it: the caller no longer wants the connection. Tauri can't end a
    *  connect, and still answers with the connection. */
   signal: AbortSignal
+  /** Open what the conversation runs on, whatever agent, session and source
+   *  the caller remembers; the answer names it. Without, a connect with
+   *  another agent than the conversation's is refused. */
+  follow?: boolean
 }
 
 export interface OpenedConnection {
   connectionId: string
   /** This connect started it; `false` for one that was open already. */
   started: boolean
+  /** What it runs on. An older server doesn't tell, nor does the desktop app
+   *  unless asked to follow the conversation: then it is the agent asked
+   *  for. */
+  agentType?: AgentType
+  agentInstance?: AgentInstanceId
 }
 
 /**
@@ -388,11 +398,17 @@ export async function acpConnect(
     preferredConfigValues: preferredConfigValues ?? null,
     conversationId: conversationId ?? null,
     agentInstance: agentInstance ?? null,
+    ...(ask?.follow ? { follow: true } : {}),
   }
-  const once = async (): Promise<OpenedConnection> => ({
-    connectionId: await transport.call<string>("acp_connect", args),
-    started: true,
-  })
+  const once = async (): Promise<OpenedConnection> => {
+    const answer = await transport.call<string | OpenedConnection>(
+      "acp_connect",
+      args
+    )
+    return typeof answer === "string"
+      ? { connectionId: answer, started: true }
+      : answer
+  }
   // Its own backend always answers.
   if (isDesktop() && getActiveRemoteConnectionId() === null) return once()
   const requestId = ask?.requestId ?? randomUUID()
@@ -777,6 +793,25 @@ export async function acpFindConnectionForConversation(
   return getTransport().call(
     "acp_find_connection_for_conversation",
     { conversationId, sessionId, agentType },
+    options
+  )
+}
+
+/**
+ * What a conversation runs on: its live connection, else the agent and source
+ * it goes on with. `agentType` and `sessionId`, what the caller remembers, are
+ * for an older server, which goes by them and finds only a live connection.
+ * `null`: that found none, or the conversation is gone.
+ */
+export async function acpFollowConversation(
+  conversationId: number,
+  sessionId: string | undefined,
+  agentType: AgentType,
+  options?: CallOptions
+): Promise<FollowedConversation | null> {
+  return getTransport().call(
+    "acp_find_connection_for_conversation",
+    { conversationId, sessionId, agentType, follow: true },
     options
   )
 }

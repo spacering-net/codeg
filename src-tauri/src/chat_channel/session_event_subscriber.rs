@@ -7,9 +7,11 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
 use super::i18n::Lang;
-use super::session_bridge::{PendingPermission, SessionBridge};
+use super::message_formatter::format_agent_error;
+use super::session_bridge::{ActiveSession, PendingPermission, SessionBridge};
 use super::tool_detail::{format_tool_call_detail, truncate_str};
 use super::types::{ChannelMessageTarget, MessageLevel, RichMessage};
+use crate::acp::current_connection::Settled;
 use crate::acp::internal_bus::InternalEventBus;
 use crate::acp::lifecycle::turn_complete_status;
 use crate::acp::manager::ConnectionManager;
@@ -140,17 +142,12 @@ async fn handle_acp_envelope(
                 // session was re-minted (codeg#500). Whichever of this
                 // subscriber and the lifecycle one wins the race, the loser
                 // gets `None` and the row is preserved exactly once.
-                let continues =
-                    crate::acp::continued_session_ids(session.agent_type, session_id);
-                match conversation_service::bind_external_id(
-                    db,
-                    session.conversation_id,
-                    session_id,
-                    &continues,
-                )
-                .await
-                {
-                    Ok(preserved) => {
+                let (conversation_id, kind) = (session.conversation_id, session.agent_type);
+                let bound = conn_mgr
+                    .bind_session(db, conversation_id, connection_id, kind, session_id)
+                    .await;
+                match bound {
+                    Ok((_, preserved)) => {
                         crate::commands::conversations::emit_preserved_conversation(
                             emitter, db, preserved,
                         )
@@ -234,19 +231,14 @@ async fn handle_acp_envelope(
                         drop(guard);
 
                         // Persisted route cleared BEFORE the notification await.
-                        // `clear_session_route` deletes by (channel, sender,
+                        // `leave_conversation` deletes by (channel, sender,
                         // target) with no compare-and-swap, so any await ahead
                         // of it widens a window in which a REPLACEMENT route for
                         // the same chat thread gets created and then wiped by
                         // this handler. Nothing here needs the send to have
                         // happened first.
-                        let _ = conversation_service::update_status(
-                            db,
-                            conv_id,
-                            crate::db::entities::conversation::ConversationStatus::Cancelled,
-                        )
-                        .await;
-                        clear_session_route(db, channel_id, &sender_id, &target).await;
+                        let _ = conversation_service::fail_turn(db, conv_id).await;
+                        leave_conversation(db, channel_id, &sender_id, &target).await;
 
                         let lang = get_lang(db).await;
                         let _ = manager
@@ -638,7 +630,7 @@ async fn handle_acp_envelope(
             let mut guard = bridge.lock().await;
             if let Some(session) = guard.get_mut(connection_id) {
                 let target = session.target.clone();
-                let conv_id = session.conversation_id;
+                let (conv_id, kind) = (session.conversation_id, session.agent_type);
                 let content = std::mem::take(&mut session.content_buffer);
                 let tool_count = session.tool_calls.len();
                 session.tool_calls.clear();
@@ -679,16 +671,14 @@ async fn handle_acp_envelope(
                         },
                     );
 
-                let _ = manager.send_to_target(&target, &msg).await;
-
+                // Before the message, whose delivery may take long: the next turn
+                // may have begun, or failed, by then.
                 if stop_reason == "end_turn" && failure.is_none() {
-                    let _ = conversation_service::update_status(
-                        db,
-                        conv_id,
-                        ConversationStatus::Completed,
-                    )
-                    .await;
+                    let _ = conn_mgr
+                        .settle_status(db, conv_id, connection_id, kind, Settled::Completed)
+                        .await;
                 }
+                let _ = manager.send_to_target(&target, &msg).await;
 
                 // Retry the deferred kickoff now the turn that blocked it ended.
                 // If yet ANOTHER turn slipped in (another client raced this
@@ -729,6 +719,7 @@ async fn handle_acp_envelope(
         AcpEvent::Error {
             message,
             agent_type,
+            code,
             terminal,
             ..
         } => {
@@ -743,15 +734,7 @@ async fn handle_acp_envelope(
             // The lifecycle worker mirrors this gating; see F2 in the
             // v0.14.3 sub-agent delegation post-mortem.
             let lang = get_lang(db).await;
-            let msg = RichMessage {
-                title: Some(match lang {
-                    Lang::ZhCn | Lang::ZhTw => "Agent 错误".to_string(),
-                    _ => "Agent Error".to_string(),
-                }),
-                body: format!("[{agent_type}] {message}"),
-                fields: Vec::new(),
-                level: MessageLevel::Error,
-            };
+            let msg = format_agent_error(agent_type, code.as_deref(), message, lang);
 
             if !*terminal {
                 let target = {
@@ -764,23 +747,27 @@ async fn handle_acp_envelope(
                 return;
             }
 
+            let ended = bridge.lock().await.remove(connection_id);
+            if let Some(session) = ended {
+                let _ = manager.send_to_target(&session.target, &msg).await;
+
+                let (conv_id, kind) = (session.conversation_id, session.agent_type);
+                let _ = conn_mgr
+                    .settle_status(db, conv_id, connection_id, kind, Settled::Failed)
+                    .await;
+                move_route(db, &session, connection_id, None).await;
+            }
+        }
+
+        // The conversation goes on at another connection, maybe with another
+        // agent, and the chat with it.
+        AcpEvent::ConnectionReplaced {
+            by_connection_id,
+            instance,
+        } => {
             let mut guard = bridge.lock().await;
-            if let Some(session) = guard.remove(connection_id) {
-                let channel_id = session.channel_id;
-                let sender_id = session.sender_id.clone();
-                let target = session.target.clone();
-                let conv_id = session.conversation_id;
-                drop(guard);
-
-                let _ = manager.send_to_target(&target, &msg).await;
-
-                let _ = conversation_service::update_status(
-                    db,
-                    conv_id,
-                    crate::db::entities::conversation::ConversationStatus::Cancelled,
-                )
-                .await;
-                clear_session_route(db, channel_id, &sender_id, &target).await;
+            if let Some(session) = guard.follow(connection_id, by_connection_id, instance.kind()) {
+                move_route(db, session, connection_id, Some(by_connection_id)).await;
             }
         }
 
@@ -789,14 +776,9 @@ async fn handle_acp_envelope(
                 status,
                 ConnectionStatus::Disconnected | ConnectionStatus::Error
             ) {
-                let mut guard = bridge.lock().await;
-                if let Some(session) = guard.remove(connection_id) {
-                    let channel_id = session.channel_id;
-                    let sender_id = session.sender_id.clone();
-                    let target = session.target.clone();
-                    drop(guard);
-
-                    clear_session_route(db, channel_id, &sender_id, &target).await;
+                let ended = bridge.lock().await.remove(connection_id);
+                if let Some(session) = ended {
+                    move_route(db, &session, connection_id, None).await;
                 }
             }
         }
@@ -837,7 +819,27 @@ async fn flush_progress(
     }
 }
 
-async fn clear_session_route(
+/// The conversation of `session`'s chat is open on `to` from now on instead of
+/// `from`; `None` leaves it to the chat's next message to open it again. A
+/// chat that has gone to another connection since stays there.
+pub(super) async fn move_route(
+    db: &DatabaseConnection,
+    session: &ActiveSession,
+    from: &str,
+    to: Option<&str>,
+) {
+    let target = &session.target;
+    if !target.is_telegram_forum_topic() {
+        let (channel_id, sender_id) = (session.channel_id, &session.sender_id);
+        let _ = sender_context_service::move_connection(db, channel_id, sender_id, from, to).await;
+        return;
+    }
+    let _ = thread_binding_service::move_connection(db, target, from, to).await;
+}
+
+/// Let go of the connection of a chat whose session turned out to be another
+/// conversation's.
+async fn leave_conversation(
     db: &DatabaseConnection,
     channel_id: i32,
     sender_id: &str,
@@ -2240,10 +2242,9 @@ mod error_terminal_gate_tests {
             bridge.lock().await.get("c-term").is_none(),
             "terminal Error must remove the bridge session so the next message starts fresh"
         );
-        assert_eq!(
-            read_row_status(&db, conv_id).await,
-            ConversationStatus::Cancelled
-        );
+        let row = conversation_service::get_by_id(&db.conn, conv_id).await;
+        let row = row.expect("its row");
+        assert_eq!((row.status.as_str(), row.turn_failed), ("cancelled", true));
     }
 }
 
@@ -2435,5 +2436,242 @@ mod auto_approve_tests {
 
         assert_eq!(answered_option(&mut rx), None);
         assert_eq!(pending_request_id(&bridge).await.as_deref(), Some("req-1"));
+    }
+}
+
+#[cfg(test)]
+mod gone_elsewhere_tests {
+    //! A conversation the user took to another agent: its chat goes along, and
+    //! the connection it left has nothing to say about it any more.
+    use super::*;
+    use crate::db::entities::conversation;
+    use crate::db::service::chat_channel_service;
+    use crate::db::test_helpers;
+    use crate::db::AppDatabase;
+    use crate::models::agent::AgentType;
+    use codeg_protocol::agent::AgentInstanceId;
+    use sea_orm::sea_query::Expr;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    struct Chat {
+        db: AppDatabase,
+        bridge: Arc<Mutex<SessionBridge>>,
+        channel_id: i32,
+        conversation_id: i32,
+    }
+
+    impl Chat {
+        /// A sender in a Claude Code conversation that is open on "a".
+        async fn new() -> Self {
+            let db = test_helpers::fresh_in_memory_db().await;
+            let channel_id = chat_channel_service::create(
+                &db.conn,
+                "Telegram test".to_string(),
+                "telegram".to_string(),
+                serde_json::json!({ "chat_id": "-100123" }).to_string(),
+                true,
+                false,
+                None,
+            )
+            .await
+            .expect("seed chat channel")
+            .id;
+            let folder_id = test_helpers::seed_folder(&db, "/tmp/chat-gone-elsewhere").await;
+            let conversation_id =
+                test_helpers::seed_conversation(&db, folder_id, AgentType::ClaudeCode).await;
+            sender_context_service::update_session(
+                &db.conn,
+                channel_id,
+                "u1",
+                Some(conversation_id),
+                Some("a".to_string()),
+            )
+            .await
+            .expect("sender session");
+            let bridge = Arc::new(Mutex::new(SessionBridge::new()));
+            let session = ActiveSession::new(
+                channel_id,
+                "u1".to_string(),
+                ChannelMessageTarget::channel(channel_id),
+                conversation_id,
+                "a".to_string(),
+                AgentType::ClaudeCode,
+            );
+            bridge.lock().await.register("a".to_string(), session);
+            Self {
+                db,
+                bridge,
+                channel_id,
+                conversation_id,
+            }
+        }
+
+        /// The conversation runs on Codex now, in the session "s-b".
+        async fn goes_to_codex(&self) {
+            let codex = AgentType::Codex.as_wire().into_owned();
+            conversation::Entity::update_many()
+                .col_expr(conversation::Column::AgentType, Expr::value(codex))
+                .col_expr(conversation::Column::ExternalId, Expr::value("s-b"))
+                .filter(conversation::Column::Id.eq(self.conversation_id))
+                .exec(&self.db.conn)
+                .await
+                .expect("written");
+        }
+
+        async fn says(&self, connection_id: &str, payload: AcpEvent) {
+            let envelope = EventEnvelope {
+                seq: 1,
+                connection_id: connection_id.to_string(),
+                payload,
+            };
+            handle_acp_envelope(
+                &envelope,
+                &self.bridge,
+                &ChatChannelManager::new(),
+                &ConnectionManager::new(),
+                &self.db.conn,
+                &EventEmitter::Noop,
+            )
+            .await;
+        }
+
+        async fn row(&self) -> conversation::Model {
+            conversation::Entity::find_by_id(self.conversation_id)
+                .one(&self.db.conn)
+                .await
+                .expect("read")
+                .expect("its row")
+        }
+
+        /// The sender's conversation, and the connection it is on.
+        async fn sender_is_on(&self) -> (Option<i32>, Option<String>) {
+            let ctx = sender_context_service::get_or_create(&self.db.conn, self.channel_id, "u1")
+                .await
+                .expect("the sender");
+            (ctx.current_conversation_id, ctx.current_connection_id)
+        }
+    }
+
+    fn turn_complete() -> AcpEvent {
+        AcpEvent::TurnComplete {
+            origin: Default::default(),
+            agents_at_work: false,
+            failure: None,
+            session_id: "s-a".to_string(),
+            stop_reason: "end_turn".to_string(),
+            agent_type: "Claude Code".to_string(),
+        }
+    }
+
+    fn died() -> AcpEvent {
+        AcpEvent::Error {
+            message: "exit status 1".to_string(),
+            agent_type: "Claude Code".to_string(),
+            code: Some("process_exited".to_string()),
+            details: None,
+            terminal: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_chat_goes_along_to_the_connection_that_replaces_its_own() {
+        let chat = Chat::new().await;
+        let replaced = AcpEvent::ConnectionReplaced {
+            by_connection_id: "b".to_string(),
+            instance: AgentInstanceId::default_for(AgentType::Codex),
+        };
+        chat.says("a", replaced).await;
+        {
+            let bridge = chat.bridge.lock().await;
+            assert!(bridge.get("a").is_none());
+            let session = bridge.get("b").expect("the chat hears the new one");
+            assert_eq!(session.conversation_id, chat.conversation_id);
+            assert_eq!(session.agent_type, AgentType::Codex);
+        }
+        let there = (Some(chat.conversation_id), Some("b".to_string()));
+        assert_eq!(chat.sender_is_on().await, there);
+
+        // What the old one says after that changes nothing.
+        chat.says("a", died()).await;
+        assert_eq!(chat.sender_is_on().await, there);
+        assert_eq!(chat.row().await.status, ConversationStatus::InProgress);
+        assert!(chat.bridge.lock().await.get("b").is_some());
+    }
+
+    /// A topic keeps its conversation the same way, and a connection it isn't
+    /// on any more doesn't take the one it is on from it.
+    #[tokio::test]
+    async fn a_topics_binding_follows_the_connection() {
+        let chat = Chat::new().await;
+        let conn = &chat.db.conn;
+        let topic = ChannelMessageTarget::telegram_forum_topic(chat.channel_id, "-100123", "2");
+        thread_binding_service::upsert_for_target(
+            conn,
+            &topic,
+            "telegram",
+            chat.conversation_id,
+            Some("a".to_string()),
+            "u1",
+            Some("Topic".to_string()),
+        )
+        .await
+        .expect("bound");
+        let session = ActiveSession::new(
+            chat.channel_id,
+            "u2".to_string(),
+            topic.clone(),
+            chat.conversation_id,
+            "a".to_string(),
+            AgentType::ClaudeCode,
+        );
+        for (from, to, ends_on) in [
+            ("a", Some("b"), Some("b")),
+            ("a", None, Some("b")),
+            ("b", None, None),
+        ] {
+            move_route(conn, &session, from, to).await;
+            let binding = thread_binding_service::get_by_target(conn, &topic).await;
+            let binding = binding.expect("read").expect("still bound");
+            assert_eq!(binding.connection_id.as_deref(), ends_on);
+            assert_eq!(binding.conversation_id, chat.conversation_id);
+            assert_eq!(binding.created_by_sender_id, "u1");
+        }
+    }
+
+    /// This subscriber can hear the old connection's last events after the
+    /// conversation went over.
+    #[tokio::test]
+    async fn a_left_connection_writes_nothing_to_the_conversation() {
+        let chat = Chat::new().await;
+        chat.goes_to_codex().await;
+        let started = AcpEvent::SessionStarted {
+            session_id: "s-a2".to_string(),
+        };
+        for event in [started, turn_complete(), died()] {
+            chat.says("a", event).await;
+            let row = chat.row().await;
+            assert_eq!(row.external_id.as_deref(), Some("s-b"));
+            assert_eq!(row.status, ConversationStatus::InProgress);
+        }
+        let rows = conversation::Entity::find().all(&chat.db.conn).await;
+        assert_eq!(rows.expect("read").len(), 1, "no session was split off");
+    }
+
+    /// The agent is gone, the conversation isn't: the sender's next message
+    /// goes on in it.
+    #[tokio::test]
+    async fn the_sender_stays_in_the_conversation_when_its_connection_ends() {
+        for event in [
+            died(),
+            AcpEvent::StatusChanged {
+                status: ConnectionStatus::Disconnected,
+            },
+        ] {
+            let chat = Chat::new().await;
+            chat.says("a", event).await;
+            assert!(chat.bridge.lock().await.get("a").is_none());
+            let still_there = (Some(chat.conversation_id), None);
+            assert_eq!(chat.sender_is_on().await, still_there);
+        }
     }
 }
