@@ -3,6 +3,7 @@
 //! filesystem.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
 use sea_orm_migration::MigratorTrait;
@@ -89,6 +90,23 @@ pub async fn seed_folder(db: &AppDatabase, path: &str) -> i32 {
         .await
         .expect("seed folder")
         .id
+}
+
+/// Conversations made in `db` from here on get ids no other test's database
+/// has. What the process keeps by a conversation's id, locks above all, is then
+/// this test's alone.
+pub async fn own_conversation_ids(db: &AppDatabase) {
+    static NEXT: AtomicI32 = AtomicI32::new(1_000_000);
+    let before = NEXT.fetch_add(1_000, Ordering::Relaxed);
+    for sql in [
+        "DELETE FROM sqlite_sequence WHERE name = 'conversation'".to_owned(),
+        format!("INSERT INTO sqlite_sequence (name, seq) VALUES ('conversation', {before})"),
+    ] {
+        db.conn
+            .execute_raw(Statement::from_string(DbBackend::Sqlite, sql))
+            .await
+            .expect("set where the ids go on");
+    }
 }
 
 pub async fn seed_conversation(db: &AppDatabase, folder_id: i32, agent_type: AgentType) -> i32 {

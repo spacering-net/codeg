@@ -150,7 +150,14 @@ impl Process {
     ) -> Result<(), Error> {
         lock(&self.client).get_or_insert(client);
         let params = &request.params;
-        lock(&self.asked).push((request.method.clone(), params.clone()));
+        // The test may answer a prompt as soon as it is known to be here.
+        let mut asked = lock(&self.asked);
+        asked.push((request.method.clone(), params.clone()));
+        if request.method == "session/prompt" {
+            lock(&self.prompts).push_back(responder);
+            return Ok(());
+        }
+        drop(asked);
         let answer = match request.method.as_str() {
             "initialize" => Ok(json!({
                 "protocolVersion": 1,
@@ -176,10 +183,6 @@ impl Process {
                 let value = params["value"].as_str().expect("a value");
                 *lock(&self.model) = value.to_owned();
                 Ok(json!({"configOptions": self.options()}))
-            }
-            "session/prompt" => {
-                lock(&self.prompts).push_back(responder);
-                return Ok(());
             }
             _ => Ok(json!({})),
         };

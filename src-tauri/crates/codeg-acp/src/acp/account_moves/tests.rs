@@ -21,7 +21,9 @@ use crate::db::entities::conversation_instance_move;
 use crate::db::service::agent_instance_service::{InstancePatch, NewInstance};
 use crate::db::service::agent_setting_service::{self, AgentDefaultInput};
 use crate::db::service::conversation_source_service::NextSource;
-use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+use crate::db::test_helpers::{
+    fresh_in_memory_db, own_conversation_ids, seed_conversation, seed_folder,
+};
 use crate::driver::fake::{FakeCall, FakeCommand, FakeDriver, FakeStep};
 use crate::driver::shell::testing::{eventually, every_capability, launch, FakeFactory};
 use crate::driver::{DriverError, TurnEnd};
@@ -312,6 +314,7 @@ impl Rig {
     async fn of(kind: AgentType) -> Self {
         let home = tempfile::tempdir().unwrap();
         let db = fresh_in_memory_db().await;
+        own_conversation_ids(&db).await;
         let folder = seed_folder(&db, &home.path().to_string_lossy()).await;
         let listed = AgentDefaultInput {
             agent_type: kind,

@@ -29,7 +29,9 @@ use super::*;
 use crate::db::entities::conversation;
 use crate::db::entities::conversation_instance_move::{self, MoveStatus};
 use crate::db::service::conversation_source_service::{self, NextSource};
-use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+use crate::db::test_helpers::{
+    fresh_in_memory_db, own_conversation_ids, seed_conversation, seed_folder,
+};
 use crate::db::AppDatabase;
 use crate::driver::shell::NativeFileCheck;
 use crate::driver::TurnRef;
@@ -214,6 +216,7 @@ impl Harness {
     async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
         let db = fresh_in_memory_db().await;
+        own_conversation_ids(&db).await;
         let folder = seed_folder(&db, &root.path().to_string_lossy()).await;
         let runtime = FakeMoveRuntime::new();
         runtime.set(|state| {
