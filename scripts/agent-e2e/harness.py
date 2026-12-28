@@ -98,6 +98,7 @@ class Run:
         self.source = agent  # what conversations run on; the agent's own settings
         self.keys = {}  # source -> the key its requests carry
         self.seen = {}  # every process that ever ran under the server
+        self.others = {}  # agent -> program, of those the suite needs beside this one
 
     # --- telling ------------------------------------------------------------
 
@@ -259,6 +260,12 @@ class Run:
         self.must("set_chat_event_webhooks", {"webhooks": [hook]})
         return heard
 
+    def all_heard(self, heard, since):
+        """How much was announced, once the end of the turn that began at `since`
+        is among it: that comes on its own, after the turn."""
+        until(lambda: "turn_complete" in heard[since:], 10)
+        return len(heard)
+
     def announced(self, heard, since, kind, what):
         """After the first `since` of `heard`, a turn's end was announced as
         `kind`, once."""
@@ -278,8 +285,8 @@ class Run:
 
     def asked_since(self, mark):
         """The model's requests after the first `mark` of the log; lists of
-        models aren't any, nor are Codex's predictions of the next message,
-        which come when a turn is over."""
+        models aren't any, nor are predictions of the next message, which come
+        when a turn is over."""
         return [x for x in self.llm_log()[mark:] if x.get("api") and x.get("kind") != "NEXT"]
 
     # --- setting up ---------------------------------------------------------

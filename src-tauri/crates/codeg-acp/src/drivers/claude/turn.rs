@@ -434,6 +434,8 @@ struct Inner {
     interrupt: Option<(TurnRef, bool)>,
     /// The run the last `task_notification` named.
     last_run_id: Option<String>,
+    /// The CLI said that it starts a turn of its own, and nothing of that yet.
+    own_turn_waits: bool,
     closed: bool,
     /// Passes under the lock, counted for [`Batch::seq`].
     passes: u64,
@@ -523,20 +525,37 @@ impl Inner {
     // Messages.
     // -----------------------------------------------------------------------
 
-    /// Handle one message; whether it opened a turn of the CLI's own (the
-    /// caller asks the controller for it once the lock is released).
-    fn on_message(&mut self, message: &StreamMessage, out: &mut Vec<Call>) -> bool {
+    /// Whether the turn the CLI said it starts by itself begins with `kind`: it
+    /// asks the model, says something, or fails. One that ends without any of
+    /// that is none: with a session it opens again the CLI takes down what ended
+    /// with the process before, and the model hears of it with the next message.
+    fn begins_own_turn(&mut self, kind: &MessageKind) -> bool {
+        let begins = match kind {
+            MessageKind::System(system) => match system.as_ref() {
+                SystemMessage::Status(status) => status.status.is_some(),
+                _ => speaks(kind),
+            },
+            MessageKind::Result(result) => result.is_error,
+            _ => speaks(kind),
+        };
+        begins
+            && std::mem::take(&mut self.own_turn_waits)
+            && self.running().is_none()
+            && self.unasked.is_none()
+    }
+
+    /// Handle one message.
+    fn on_message(&mut self, message: &StreamMessage, out: &mut Vec<Call>) {
         if self.unasked.is_some() && speaks(&message.kind) {
-            return false;
+            return;
         }
         let raw = &message.raw;
         let mut events = Vec::new();
         match &message.kind {
             MessageKind::System(system) => match system.as_ref() {
                 SystemMessage::Init(init) => {
-                    let agent_turn = self.on_init(init, out);
+                    self.on_init(init, out);
                     self.startup_notices(raw, out);
-                    return agent_turn;
                 }
                 SystemMessage::Status(status) => {
                     self.compacting = status.status.as_deref() == Some("compacting");
@@ -563,6 +582,7 @@ impl Inner {
                 }
                 SystemMessage::SessionStateChanged(state) => {
                     if state.state == "idle" {
+                        self.own_turn_waits = false;
                         self.unasked_over(out);
                         self.on_idle(out);
                     }
@@ -678,7 +698,6 @@ impl Inner {
         }
         self.note_answer(&events);
         emit(out, events);
-        false
     }
 
     /// Whether the current turn has something to show for an answer now: root
@@ -826,7 +845,7 @@ impl Inner {
         }
     }
 
-    fn on_init(&mut self, init: &SystemInit, out: &mut Vec<Call>) -> bool {
+    fn on_init(&mut self, init: &SystemInit, out: &mut Vec<Call>) {
         if let Some(session_id) = init
             .session_id
             .as_deref()
@@ -853,13 +872,13 @@ impl Inner {
         if let Some(model) = init.model.as_deref().filter(|model| !model.is_empty()) {
             self.model = Some(model.to_string());
         }
-        match init.user_message_uuids.as_deref() {
+        self.own_turn_waits = match init.user_message_uuids.as_deref() {
             Some(uuids) if !uuids.is_empty() => {
                 self.mark_started(uuids, out);
                 false
             }
             _ => self.wants_agent_turn(out),
-        }
+        };
     }
 
     /// An `init` listing no uuid: a turn the CLI started, unless a turn runs
@@ -1048,6 +1067,7 @@ impl Inner {
         if result.parent_tool_use_id.is_some() || result.startup_failure_reason.is_some() {
             return;
         }
+        self.own_turn_waits = false;
         self.spent = Spent::read(&raw).or(self.spent);
         if self.unasked.is_some() {
             // No turn is open beside it.
@@ -1280,6 +1300,7 @@ impl TurnState {
                 attended: 0,
                 interrupt: None,
                 last_run_id: None,
+                own_turn_waits: false,
                 closed: false,
                 passes: 0,
             }),
@@ -1337,7 +1358,7 @@ impl TurnState {
     /// What runs now that a fork or a rewind would cut off.
     pub fn running_work(&self) -> Option<RunningWork> {
         let inner = lock(&self.inner);
-        if !inner.turns.is_empty() || inner.unasked.is_some() {
+        if !inner.turns.is_empty() || inner.own_turn_waits || inner.unasked.is_some() {
             Some(RunningWork::Turn)
         } else if inner.items.background_running() {
             Some(RunningWork::Background)
@@ -1394,19 +1415,21 @@ impl TurnState {
                 auth::note_expiry(&self.limits.binding, result.credential_expires_at.as_ref());
             }
         }
-        let (batch, agent_turn) = {
+        // Asked of the controller while no lock is held.
+        let begins = lock(&self.inner).begins_own_turn(&message.kind);
+        if begins {
+            self.start_agent_turn();
+        }
+        let batch = {
             let mut inner = lock(&self.inner);
             if inner.closed {
                 return;
             }
             let mut out = Vec::new();
-            let agent_turn = inner.on_message(&message, &mut out);
-            (inner.batch(out), agent_turn)
+            inner.on_message(&message, &mut out);
+            inner.batch(out)
         };
         self.deliver(batch);
-        if agent_turn {
-            self.start_agent_turn();
-        }
     }
 
     /// Tell the user `notice`.
@@ -1485,6 +1508,7 @@ impl TurnState {
                 busy: around.busy
                     || inner.attended > 0
                     || !inner.turns.is_empty()
+                    || inner.own_turn_waits
                     || inner.unasked.is_some()
                     || inner.items.background_running(),
                 served: around.served && plan_serves && !usage.is_exhausted(),
@@ -2855,6 +2879,10 @@ mod tests {
         state.on_message(frame(json!({
             "type": "system", "subtype": "init", "session_id": "sess", "uuid": "i1",
         })));
+        state.on_message(frame(json!({
+            "type": "system", "subtype": "status", "status": "requesting", "session_id": "sess",
+            "uuid": "s1",
+        })));
         let started = host.log().turns.iter().find_map(|call| match call {
             FakeTurnCall::AgentTurnStarted(turn) => Some(turn.clone()),
             _ => None,
@@ -2870,6 +2898,53 @@ mod tests {
         let ends = ends(&host.log());
         assert_eq!(ends.len(), 1);
         assert_eq!(ends[0].turn, started);
+    }
+
+    /// A session opened again, in which a command or an agent was still running
+    /// when the process before ended (Claude Code 2.1.358).
+    #[test]
+    fn what_the_cli_only_takes_down_after_a_resume_is_no_turn() {
+        let init = json!({"type": "system", "subtype": "init", "session_id": "sess"});
+        let result = |is_error: bool| {
+            json!({
+                "type": "result", "is_error": is_error, "session_id": "sess", "uuid": "res",
+                "subtype": if is_error { "error_during_execution" } else { "success" },
+                "user_message_uuid": null, "user_message_uuids": null,
+                "origin": {"kind": "task-notification"},
+            })
+        };
+        let notice = json!({
+            "type": "system", "subtype": "task_notification", "session_id": "sess",
+            "task_id": "b1", "status": "stopped", "reason": "unfinished_at_resume",
+        });
+        let idle = json!({
+            "type": "system", "subtype": "session_state_changed", "state": "idle",
+            "session_id": "sess",
+        });
+        let asks = json!({
+            "type": "system", "subtype": "status", "status": "requesting", "session_id": "sess",
+        });
+        let turns = |lines: &[&Value]| {
+            let (host, state) = state("sess", None);
+            for line in lines {
+                let StdoutFrame::Message(message) = classify((*line).clone()) else {
+                    panic!("{line}");
+                };
+                state.on_message(message);
+            }
+            let waits = lines.last().is_some_and(|line| **line == init);
+            assert_eq!(state.running_work(), waits.then_some(RunningWork::Turn));
+            host.log().turns.len()
+        };
+        assert_eq!(turns(&[&notice, &init, &result(false), &idle]), 0);
+        // Nor does what follows make one of it.
+        assert_eq!(turns(&[&init, &result(false), &asks]), 0);
+        assert_eq!(turns(&[&init, &idle, &asks]), 0);
+        // Until it is known what comes of it, nothing is cut off or compacted.
+        assert_eq!(turns(&[&notice, &init]), 0);
+        // It begins, and ends.
+        assert_eq!(turns(&[&notice, &init, &asks, &result(false)]), 2);
+        assert_eq!(turns(&[&init, &result(true)]), 2);
     }
 
     #[test]

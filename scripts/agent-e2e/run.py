@@ -30,13 +30,18 @@ sys.dont_write_bytecode = True
 
 import host_os  # noqa: E402
 from harness import PROGRAM, Run  # noqa: E402
+import suites_commands  # noqa: E402
 import suites_delivery  # noqa: E402
 import suites_provider  # noqa: E402
 import suites_restart  # noqa: E402
+import suites_restart_goes_on  # noqa: E402
 import suites_switch  # noqa: E402
 from suites import SUITES  # noqa: E402
 
-for more in (suites_switch, suites_delivery, suites_restart, suites_provider):
+# These run in lanes of their own, the longest first, once the agents' other
+# suites leave room for them.
+BESIDE = (suites_switch, suites_commands, suites_restart_goes_on, suites_delivery, suites_restart)
+for more in (*BESIDE, suites_provider):
     SUITES.update(more.SUITES)
 
 CORE = HERE.parents[1] / "src-tauri/crates/codeg-core/src"
@@ -57,7 +62,7 @@ if host_os.WINDOWS:
     # What is known to hold there. One agent after the other: a part of Codeg
     # and of the CLIs finds the account's own home, whatever the environment
     # says.
-    AGENTS = [agent for agent in PACKAGE if agent not in suites_provider.OWN]
+    AGENTS = [agent for agent in PROGRAM if agent not in suites_provider.OWN]
     ALL_SUITES, AT_ONCE = ["basics", "trouble"], 1
 
 
@@ -90,9 +95,9 @@ def install(agent, version, work):
 def opencode_release(version, folder):
     """OpenCode's build for this computer, checked against the sums released
     with it."""
-    system = "darwin" if sys.platform == "darwin" else "linux"
-    machine = "arm64" if platform.machine() in ("arm64", "aarch64") else "x64"
-    name = f"opencode-{system}-{machine}" + (".zip" if system == "darwin" else ".tar.gz")
+    system = {"darwin": "darwin", "win32": "windows"}.get(sys.platform, "linux")
+    machine = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x64"
+    name = f"opencode-{system}-{machine}" + (".tar.gz" if system == "linux" else ".zip")
     release = "latest/download" if version == "latest" else f"download/v{version}"
     for file in (name, "SHA256SUMS"):
         curl = ["curl", "-fsSL", "--retry", "3", "-o", str(folder / file), f"{OPENCODE}/{release}/{file}"]
@@ -102,13 +107,13 @@ def opencode_release(version, folder):
     if hashlib.sha256(archive.read_bytes()).hexdigest() != sums[name]:
         raise SystemExit(f"{name} isn't what OpenCode released")
     # Only the program itself, wherever in the archive it is.
-    if system == "darwin":
-        with zipfile.ZipFile(archive) as z:
-            data = z.read(next(n for n in z.namelist() if Path(n).name == "opencode"))
-    else:
+    binary = folder / f"opencode{host_os.EXE}"
+    if system == "linux":
         with tarfile.open(archive) as t:
-            data = t.extractfile(next(m for m in t if m.isfile() and Path(m.name).name == "opencode")).read()
-    binary = folder / "opencode"
+            data = t.extractfile(next(m for m in t if m.isfile() and Path(m.name).name == binary.name)).read()
+    else:
+        with zipfile.ZipFile(archive) as z:
+            data = z.read(next(n for n in z.namelist() if Path(n).name == binary.name))
     binary.write_bytes(data)
     binary.chmod(0o755)
 
@@ -126,9 +131,12 @@ def npm_package(agent, version, folder, work):
 def program(agent, folder):
     """The program installed in `folder`, and its version."""
     if agent == "open_code":
-        path = folder / "opencode"
+        path = folder / f"opencode{host_os.EXE}"
         # The home of its own that a run gives it isn't there yet.
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(folder)}
+        home, tmp = folder / "home", folder / "tmp"
+        for one in (home, tmp):
+            one.mkdir(exist_ok=True)
+        env = {**host_os.system_env(), **host_os.home_env(home, tmp)}
         said = subprocess.run([str(path), "--version"], env=env, capture_output=True, text=True, check=True).stdout
         return path, re.search(r"\d+\.\d+\.\d+", said).group()
     modules = folder / "node_modules"
@@ -150,9 +158,16 @@ def program(agent, folder):
 
 def suites_for(agent, suite):
     """What `suite` means for the agent: one with settings in
-    suites_provider.py has the scenes there, any other has all the rest."""
+    suites_provider.py has the scenes there, any other has all the rest, but
+    those of a file in BESIDE only when it is named there."""
     every = ALL_SUITES if suite == "all" else [suite]
-    return [name for name in every if (name in suites_provider.SUITES) == (agent in suites_provider.OWN)]
+    every = [name for name in every if (name in suites_provider.SUITES) == (agent in suites_provider.OWN)]
+    return [name for name in every if all(agent in more.AGENTS for more in BESIDE if name in more.SUITES)]
+
+
+def others_for(agent, suite):
+    """The agents that `suite` needs beside the one it is for."""
+    return suites_switch.AGENTS[agent] if suite in suites_switch.SUITES else ()
 
 
 def main():
@@ -160,7 +175,8 @@ def main():
     parser.add_argument("--server", required=True, type=Path, help="the folder with codeg-server and codeg-mcp")
     parser.add_argument("--agent", default="all", choices=["all", *AGENTS])
     parser.add_argument("--suite", default="all", choices=["all", *ALL_SUITES])
-    parser.add_argument("--cli", default="tested", help="tested, latest, a version, or a folder it was installed in")
+    parser.add_argument("--cli", default="tested", help="tested, latest, a version, or a folder it was installed in; "
+                        "other agents a suite needs are the tested ones, or the latest")
     parser.add_argument("--work", type=Path, default=Path("agent-e2e-work"))
     args = parser.parse_args()
     # What the agents say isn't all in the code page of Windows.
@@ -169,16 +185,19 @@ def main():
     if not re.fullmatch(r"tested|latest|\d+\.\d+\.\d+", args.cli) and not Path(args.cli).is_dir():
         parser.error(f"--cli {args.cli}: not a version or a folder")
 
-    def one_agent(agent):
-        # Its CLI is downloaded before anything runs: a run has no network.
-        if Path(args.cli).is_dir():
-            folder = Path(args.cli).resolve()
-        else:
-            folder = install(agent, tested(agent) if args.cli == "tested" else args.cli, work)
-        path, version = program(agent, folder)
+    def find(agent):
+        cli = args.cli if agent in agents or args.cli == "latest" else "tested"
+        if Path(cli).is_dir():
+            return program(agent, Path(cli).resolve())
+        return program(agent, install(agent, tested(agent) if cli == "tested" else cli, work))
+
+    def one_lane(lane):
+        agent, names = lane
+        path, version = programs[agent]
         failed = []
-        for name in suites_for(agent, args.suite):
+        for name in names:
             run = Run(agent, name, path, args.server.resolve(), work / "run")
+            run.others = {other: programs[other][0] for other in others_for(agent, name)}
             run.say("version", version)
             try:
                 SUITES[name](run)
@@ -187,12 +206,19 @@ def main():
             failed += [f"{agent} {version}, {name}: {what}" for what in run.finish()]
         return failed
 
-    # Side by side, each in its own home on its own ports.
     agents = [a for a in AGENTS if args.agent in ("all", a) and suites_for(a, args.suite)]
     if not agents:
         parser.error(f"--suite {args.suite}: not for {args.agent}")
+    beside = [name for more in BESIDE for name in more.SUITES]
+    lanes = [(a, [name for name in suites_for(a, args.suite) if name not in beside]) for a in agents]
+    lanes += [(a, [name]) for name in beside for a in agents if name in suites_for(a, args.suite)]
+    lanes = [(a, names) for a, names in lanes if names]
+    needed = {a for agent, names in lanes for name in names for a in (agent, *others_for(agent, name))}
     with ThreadPoolExecutor(AT_ONCE) as pool:
-        failed = [line for lines in pool.map(one_agent, agents) for line in lines]
+        # The CLIs are downloaded before anything runs: a run has no network.
+        programs = dict(zip(needed, pool.map(find, needed)))
+        # Side by side, each run in its own home on its own ports.
+        failed = [line for lines in pool.map(one_lane, lanes) for line in lines]
 
     print(f"\n{len(failed)} failed" if failed else "\nall passed")
     for line in failed:

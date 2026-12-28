@@ -2,6 +2,7 @@
 
 import json
 import platform
+import shlex
 import shutil
 import signal
 import subprocess
@@ -45,7 +46,7 @@ def basics(r):
         r.check(len(asked) == 1, "with one request", asked)
 
     out = r.root / "outside.txt"
-    r.prompt(c, conv, f"RUN touch {out.as_posix()}")
+    r.prompt(c, conv, f"RUN touch {shlex.quote(out.as_posix())}")
 
     def asked():
         now = r.snap(c)
@@ -70,12 +71,13 @@ def basics(r):
     end = r.settled(c, n, 15)
     r.check(end and end["stop_reason"] == "cancelled", f"stop ends the turn ({time.time() - t:.1f}s)", end)
     r.check(not r.notices(c, "agent_restarted"), "without restarting the agent")
+    since = len(heard)
     r.turn(c, conv, "SAY after stop", "the next message works after a stop")
     now, told = r.snap(c), r.caught_up(c, held)
     same = told and (told["items"], told["turns"]) == (now["items"], now["turns"])
     r.check(same, "a page that missed all this gets there with what changed alone", told and brief(told["items"][-1]))
 
-    n, since = len(r.snap(c)["turns"]) + 1, len(heard)
+    n, since = len(r.snap(c)["turns"]) + 1, r.all_heard(heard, since)
     r.prompt(c, conv, "FAIL 400")
     end = r.settled(c, n, 60)
     r.check(end and (end.get("failure") or end["stop_reason"] != "end_turn"), "a refused request is reported", end)
@@ -94,13 +96,16 @@ def basics(r):
     c = r.reopen(conv, c)
     n = len(r.snap(c)["turns"])
     r.check(n >= 6, f"reopening shows the old turns ({n})")
+    since = len(heard)
     r.turn(c, conv, "SAY resumed", "a reopened conversation goes on")
     got = r.llm_log("resumed")
     r.check(got and got[-1]["messages"] > 6, "the CLI still has the old context", got[-1:])
 
-    since = len(heard)
+    since = r.all_heard(heard, since)
+    # Before the reply: on Windows the look can take as long as that.
+    cli = r.cli()
     r.streaming(c, conv, 1)
-    r.signal(r.cli(), KILL)
+    r.signal(cli, KILL)
     t = time.time()
 
     def told():
@@ -375,7 +380,7 @@ def trouble(r):
     if WINDOWS:
         # Nothing can be frozen there, and whether Claude ends a command it
         # left running in Git's Bash isn't known.
-        scenes = {"codex": [background_command]}
+        scenes = {"codex": [background_command], "open_code": [background_command]}
         scenes = {r.agent: [*scenes.get(r.agent, []), quit_app, killed_app]}
     play(r, scenes[r.agent])
 
@@ -469,7 +474,8 @@ def background_command(r):
     """A command left running shows, survives Stop, and can be stopped."""
     conv = r.new()
     c, _ = r.connect(conv)
-    command = "sleep 3127"
+    # No other run looks for this one.
+    command = f"sleep {r.port}"
     running = lambda: [p for p, (_, line) in processes().items() if runs(line, command)]
     r.turn(c, conv, "BG " + command, "a turn leaves a command running", answering=True)
     task = running_task(r, c)

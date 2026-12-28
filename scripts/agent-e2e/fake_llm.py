@@ -4,16 +4,23 @@ Completions, all streamed. usage: fake_llm.py <port> <log>
 The last user text decides the reply:
   SAY <text>    the text
   RUN <cmd>     a shell tool call, then "ran it" once its result is back
+  DO <cmd>      the same, without asking to leave the sandbox (Codex)
   BG <cmd>      the same, left running in the background (not Pi)
   AGENT <order> a sub-agent told <order>, not waited for (not Pi)
   HELP <order>  <order> given to another agent with Codeg's own tool (not Pi)
   SLOW [n]      60 (or n) words, two a second
   FAIL <code>   that HTTP status
-  LIMIT <key>   a used-up plan (429) for the account with that key, "relayed" for others
+  LIMIT <key>   a used-up plan (429) for the account with that key, "relayed" for others;
+                with a number behind the key, after that many seconds
   KEY <key>     "right key" for a request with that key, 401 for any other
+  HOLD <key>    no answer at all for the account with that key, "let through" for others
   RESETS <n>    a used-up plan that resets n seconds after it was first asked, then "carried on"
 Anything else: "ok". A reviewer of OpenCode's, asked about a goal, says that
-it is reached.
+it is reached. A request to predict the user's next message is no turn and
+is answered with "SAY hello again" (logged as NEXT).
+
+The log has a line for each request, <log>.turns the messages of each, by the
+same number `n`.
 """
 import json, re, socketserver, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +29,9 @@ from urllib.parse import urlparse
 port, log_path = int(sys.argv[1]), sys.argv[2]
 N = [0]
 DELEGATE = "delegate_to_agent"
+# How the agent, or Codeg for it, asks for the user's next message.
+PREDICTS = r"\[SUGGESTION MODE|most likely to send you next"
+BY_KEY = ("LIMIT", "KEY", "RESETS", "HOLD")  # orders whose answer depends on the account
 resets = {}  # order -> when that plan resets
 
 
@@ -36,7 +46,7 @@ def text_of(c):
 
 
 def orders(text):
-    return re.findall(r"^(SAY|RUN|BG|AGENT|HELP|SLOW|FAIL|LIMIT|KEY|RESETS)\b[ ]?(.*)$", text or "", re.M)
+    return re.findall(r"^(SAY|RUN|DO|BG|AGENT|HELP|SLOW|FAIL|LIMIT|KEY|RESETS|HOLD)\b[ ]?(.*)$", text or "", re.M)
 
 
 def order(text):
@@ -68,27 +78,45 @@ def plan(turns):
     return ("SAY", "ok")
 
 
+def predicts(turns):
+    return bool(turns) and re.search(PREDICTS, turns[-1][1])
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    n = None  # the request's number; asking for the models has none
 
     def log_message(self, *a):
         pass
 
-    def note(self, **k):
+    def note(self, turns=None, **k):
+        if turns is not None:
+            k["messages"] = len(turns)
+            with open(log_path + ".turns", "a") as f:
+                f.write(json.dumps({"n": self.n, "turns": [turn[:2] for turn in turns]}) + "\n")
         with open(log_path, "a") as f:
-            f.write(json.dumps({"t": time.time(), "path": self.path, "key": self.key(), **k}) + "\n")
+            f.write(json.dumps({"t": time.time(), "n": self.n, "path": self.path, "key": self.key(), **k}) + "\n")
 
     def key(self):
         return (self.headers.get("x-api-key") or self.headers.get("Authorization") or "").split(" ")[-1]
 
     def limit(self, kind, arg, api):
         """Answers a used-up account or a refused key, in the words of that
-        API; for any other, what to say."""
+        API, or holds the request; for any other, what to say."""
         if kind == "KEY":
             return "right key" if self.key() == arg.strip() else self.fail("401")
+        if kind == "HOLD":
+            if self.key() != arg.strip():
+                return "let through"
+            self.close_connection = True
+            self.rfile.read(1)  # returns when the client goes away
+            return None
         at = int(time.time()) + 3600
-        if kind == "LIMIT" and self.key() != arg.strip():
-            return "relayed"
+        if kind == "LIMIT":
+            key, _, wait = arg.strip().partition(" ")
+            if self.key() != key:
+                return "relayed"
+            time.sleep(int(wait or 0))
         if kind == "RESETS":
             at = resets.setdefault(arg, int(time.time()) + int(arg))
             if time.time() >= at:
@@ -156,6 +184,7 @@ class H(BaseHTTPRequestHandler):
         except ValueError:
             self.note(bad=len(raw)); return self.js(400, {"error": {"message": "json"}})
         N[0] += 1
+        self.n = N[0]
         p = urlparse(self.path).path
         try:
             if p.endswith("/count_tokens"):
@@ -183,11 +212,13 @@ class H(BaseHTTPRequestHandler):
             turns.append((m["role"], text_of(c), tool))
         names = [t.get("name") for t in b.get("tools") or []]
         kind, arg = plan([t for t in turns if t[0] == "user"]) if names else ("SAY", '{"title":"e2e"}')
+        if predicts(turns):
+            kind, arg = "NEXT", "SAY hello again"
         self.note(api="anthropic", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),
-                  tools=len(names), mcp=[x for x in names if "codeg" in (x or "")][:3], messages=len(turns))
+                  tools=len(names), mcp=[x for x in names if "codeg" in (x or "")][:3], turns=turns)
         if kind == "FAIL":
             return self.fail(arg.strip())
-        if kind in ("LIMIT", "KEY", "RESETS"):
+        if kind in BY_KEY:
             kind, arg = "SAY", self.limit(kind, arg, "anthropic")
             if arg is None:
                 return
@@ -201,7 +232,7 @@ class H(BaseHTTPRequestHandler):
                  "model": b.get("model"), "content": [], "stop_reason": None, "stop_sequence": None,
                  "usage": {"input_tokens": 10, "output_tokens": 1}}})
         stop = "end_turn"
-        if kind in ("RUN", "BG", "AGENT", "HELP"):
+        if kind in ("RUN", "DO", "BG", "AGENT", "HELP"):
             stop = "tool_use"
             tool, args = "Bash", {"command": arg, "description": "e2e"}
             if kind == "BG":
@@ -242,16 +273,15 @@ class H(BaseHTTPRequestHandler):
                     c.get("text") or c.get("encrypted_content") or "" for c in m.get("content") or []), False))
         names = [t.get("name") or t.get("type") for t in b.get("tools") or []]
         kind, arg = plan([t for t in turns if t[0] == "user"])
-        # Codeg has Codex predict the next message, on a copy of the thread.
-        if turns and "most likely to send you next" in turns[-1][1]:
+        if predicts(turns):
             kind, arg = "NEXT", "SAY hello again"
         with open(log_path + ".body", "w") as f:
             json.dump(b, f)
         self.note(api="responses", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),
-                  tools=names[:40], messages=len(turns))
+                  tools=names[:40], turns=turns)
         if kind == "FAIL":
             return self.fail(arg.strip())
-        if kind in ("LIMIT", "KEY", "RESETS"):
+        if kind in BY_KEY:
             kind, arg = "SAY", self.limit(kind, arg, "responses")
             if arg is None:
                 return
@@ -261,12 +291,14 @@ class H(BaseHTTPRequestHandler):
         base = {"id": rid, "object": "response", "created_at": int(time.time()), "model": b.get("model"),
                 "status": "in_progress", "output": []}
         self.ev({"type": "response.created", "response": base})
-        shell = {"cmd": arg, "sandbox_permissions": "require_escalated", "justification": "e2e"}
+        shell = {"cmd": arg}
+        if kind != "DO":
+            shell.update(sandbox_permissions="require_escalated", justification="e2e")
         if kind == "BG":
             # Returns after this long, with the command still running.
             shell["yield_time_ms"] = 500
         helper = {"agent_type": "codex", "task": arg}
-        if kind in ("RUN", "BG", "HELP") and "additional_tools" in json.dumps(inp)[:4000]:
+        if kind in ("RUN", "DO", "BG", "HELP") and "additional_tools" in json.dumps(inp)[:4000]:
             js = f"const r = await tools.exec_command({json.dumps(shell)}); text(r.output)"
             if kind == "HELP":
                 js = f"const r = await tools.mcp__codeg_mcp__{DELEGATE}({json.dumps(helper)}); text(JSON.stringify(r))"
@@ -283,7 +315,7 @@ class H(BaseHTTPRequestHandler):
             item = {"type": "function_call", "id": f"fc_{N[0]}", "call_id": f"call_{N[0]}", "name": DELEGATE,
                     "namespace": server, "status": "completed", "arguments": json.dumps(helper)}
             self.ev({"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": ""}})
-        elif kind in ("RUN", "BG"):
+        elif kind in ("RUN", "DO", "BG"):
             if "exec_command" in names:
                 name, args = "exec_command", shell
             elif "shell_command" in names:
@@ -320,10 +352,10 @@ class H(BaseHTTPRequestHandler):
         if turns and "the reviewer for the session's goal" in turns[-1][1]:
             kind, arg = "SAY", '{"verdict": "done", "reason": "all said"}'
         self.note(api="chat", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),
-                  tools=names[:60], messages=len(turns))
+                  tools=names[:60], turns=turns)
         if kind == "FAIL":
             return self.fail(arg.strip())
-        if kind in ("LIMIT", "KEY", "RESETS"):
+        if kind in BY_KEY:
             kind, arg = "SAY", self.limit(kind, arg, "chat")
             if arg is None:
                 return
@@ -337,7 +369,7 @@ class H(BaseHTTPRequestHandler):
             self.ev(o, name=False) if "type" in o else self.wfile.write(b"data: " + json.dumps(o).encode() + b"\n\n")
             self.wfile.flush()
 
-        if kind in ("RUN", "BG", "AGENT", "HELP"):
+        if kind in ("RUN", "DO", "BG", "AGENT", "HELP"):
             tool, args = "shell" if "shell" in names else "bash", {"command": arg}
             if kind == "BG":
                 args["background"] = True

@@ -142,10 +142,10 @@ def behind_a_turn(r):
     mark = comes_back(r, crash=False)
 
     def dealt_with():
-        """Claude hears by itself what it lost, and answers that; any other is
-        told by Codeg."""
+        """Codeg tells it, unless it has heard by itself what it lost and
+        answered that: it answers Codeg's message with the same word."""
         by_itself = "noted" in json.dumps(r.items(d, "assistant_text"))
-        return told(r, d, WORK) + ([True] if by_itself else [])
+        return told(r, d, WORK) or ([True] if by_itself else [])
 
     taken = until(lambda: not r.row(agent).get("cut_off_at"), 30)
     r.check(taken, "the lost agent's conversation goes on by itself", r.row(agent))
@@ -171,12 +171,23 @@ def one_by_one(r):
         c, _ = r.connect(conv)
         r.streaming(c, conv, total=total)
     mark = comes_back(r, crash=False)
-    asked = lambda: {x["arg"]: x["t"] for x in r.asked_since(mark) if x["arg"] in ("63", "64")}
+    # A conversation is taken up as its mark goes. When the model is asked says
+    # less: the first may have to wait for its program to start.
+    taken = {}
+
+    def both_taken():
+        for conv in totals:
+            if conv not in taken and not r.row(conv).get("cut_off_at"):
+                taken[conv] = time.time()
+        return len(taken) == 2
+
+    until(both_taken, 60)
+    asked = lambda: {x["arg"] for x in r.asked_since(mark) if x["arg"] in ("63", "64")}
     both = until(lambda: len(asked()) == 2, 120)
-    if r.check(both, "both go on", asked()):
-        apart = abs(asked()["63"] - asked()["64"])
-        # They begin 5 s apart, and one opens faster than the other.
-        r.check(apart >= 3, f"one after the other ({apart:.1f}s)")
+    if r.check(both and len(taken) == 2, "both go on", [asked(), taken]):
+        first, second = sorted(taken.values())
+        # They are taken up 5 s apart, the first maybe before anybody looks.
+        r.check(second - first >= 2, f"one after the other ({second - first:.1f}s)")
     for conv in totals:
         r.must("acp_disconnect", {"connectionId": open_on(r, conv)})
 

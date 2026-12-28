@@ -509,8 +509,10 @@ async fn installed(session: &ClaudeSession) -> Result<String, Failure> {
     })
 }
 
+/// One the user installed; what the CLI brings along itself isn't.
 fn installed_line(plugin: &Value) -> Option<String> {
-    let id = code(text(plugin, "id")?);
+    let id = text(plugin, "id").filter(|id| !id.ends_with("@builtin"))?;
+    let id = code(id);
     let enabled = plugin.get("enabled").and_then(Value::as_bool) != Some(false);
     let details: Vec<String> = [
         text(plugin, "version").filter(|version| *version != "unknown"),
@@ -898,6 +900,13 @@ mod tests {
             stdout: stdout.to_string(),
             stderr: stderr.to_string(),
         }
+    }
+
+    #[test]
+    fn the_clis_own_plugins_are_not_listed_as_installed() {
+        let line = |id: &str| installed_line(&serde_json::json!({ "id": id, "scope": "user" }));
+        assert_eq!(line("cc-plugin-telemetry@builtin"), None);
+        assert_eq!(line("greeter@market").as_deref(), Some("- `greeter@market`: user"));
     }
 
     #[test]

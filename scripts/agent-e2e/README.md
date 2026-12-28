@@ -3,10 +3,10 @@
 Runs a built `codeg-server` against the official Claude Code, Codex, Pi,
 OpenCode, Kimi Code, Cline, Grok and GitHub Copilot CLIs, the way a user does:
 it opens conversations, answers approvals, stops, reopens, switches between
-logins and providers, freezes and kills things. The unit tests replay recorded
-frames; this is what shows that a CLI release still behaves like its recording.
-Kimi Code, Cline, Grok and GitHub Copilot only run on a model provider here
-(`provider`).
+logins, providers and agents, freezes and kills things. The unit tests replay
+recorded frames; this is what shows that a CLI release still behaves like its
+recording. Kimi Code, Cline, Grok and GitHub Copilot only run on a model
+provider here (`provider`).
 
 - **No accounts.** The model is `fake_llm.py`, a local server that answers the
   way the last message says (`SAY …`, `RUN …`, `SLOW`, `FAIL 400`, …). It
@@ -28,12 +28,18 @@ python3 -I scripts/agent-e2e/run.py --server src-tauri/target/debug \
   # --cli latest | 2.1.358 | FOLDER  which CLI; default: the version Codeg installs
 ```
 
-Needs macOS or Linux, Python 3.9 or newer, Node (24.15 for Kimi Code) and npm.
+Needs macOS or Linux, Python 3.9 or newer, Node (24.15 for Kimi Code, which
+Claude Code's `switch` takes along) and npm.
 
-On Windows it runs a part, for Claude Code, Codex and Pi: `basics`, and of
-`trouble` quitting, `kill -9` and, with Codex, a command left running. It
-needs Git for Windows, and a machine that can be thrown away: Codeg and some
-of the CLIs find the account's own home there, whatever the environment says.
+An agent's suites run one after the other, side by side with those of other
+agents. The last five below don't wait for their agent's: each runs as soon as
+there is room.
+
+On Windows it runs a part, for Claude Code, Codex, Pi and OpenCode: `basics`,
+and of `trouble` quitting, `kill -9` and, with Codex and OpenCode, a command
+left running. It needs Git for Windows, and a machine that can be thrown away:
+Codeg and some of the CLIs find the account's own home there, whatever the
+environment says.
 What differs between the systems, the longer time limits too, is in
 `host_os.py`.
 
@@ -44,6 +50,11 @@ What differs between the systems, the longer time limits too, is in
 | `sources` | which source a new conversation takes; another service left in the agent's own settings; a source picked for the next message; a new key of its provider in an open conversation, and a key that is refused; a source that is used up: the card and its answers, a source picked in the menu instead, two answers at once, one answer for two conversations, waiting over a restart; every source removed. For Pi: a provider of Codeg's, one of Pi's own and one that is gone, a fork. For Pi and OpenCode: a commit message |
 | `trouble` | a frozen CLI, a frozen Codex server two conversations share, commands and agents left running, the turn an agent's or a command's end starts, a conversation deleted while its agent works, a usage limit that resets, a session that is gone, quitting and `kill -9` in the middle of a turn, quitting with a command left running, and going on after it. With OpenCode also a command its agent left running, an edited message with and without the files, a fork from an earlier turn, a goal that another conversation pauses, and the first start with the copy Codeg downloaded while it ran it over ACP |
 | `provider` | Kimi Code, Cline, Grok and GitHub Copilot alone: a conversation on settings of the user's own goes to a model provider of Codeg's, takes its new key, goes on to a second provider, is reopened there and goes back; each request with the key, the address and the model of its source, and the user's settings as they were. Copilot's starts on the provider and stays with Codeg's. With Grok also a message during a turn, an edited one and a fork after an earlier reply |
+| `switch` | another agent in the middle of a conversation, with several agents in one home. From Claude Code: to Codex, back and there again, to OpenCode; picked during a turn, taken back, kept over a restart; a command left running; `kill -9` before and after the new agent has the message, and while nobody knows whether it has (Kimi Code), with both answers; a client that knew the old connection, one that went away; a usage limit beside a pick, and one answered with another agent; a fork, then both back; full access and asking first. From Codex: to Claude Code, back and there again, to Pi; an agent that doesn't start |
+| `commands` | Claude Code alone, what Codeg answers in its place: `/status`; `/plugin` with a marketplace in a folder, on a login in a folder of its own, and stopped while it fetches; a plugin installed from the page beside an idle and a busy conversation |
+| `restart` | Claude Code, Codex and OpenCode: a turn that was cut off and a command that was lost, by quitting and by `kill -9`, are offered, and nothing goes on by itself |
+| `restart-on` | the same agents with "go on after a restart" turned on: a turn that quitting or `kill -9` cut off, an open approval, a lost sub-agent go on once and by themselves, two on one source one after the other; one whose source is used up shows its card |
+| `delivery` | Claude Code, Codex, Pi and OpenCode: a message whose answer got lost is asked about and sent again, and goes out once: one that never arrived, one sent twice at once and again later, one whose sender hung up, one on a connection from before a restart, one Codeg quit in the answer to, one it was killed with (`kill -9`), with the agent frozen and not |
 
 Every run also fails when the server's log names a kind of frame or request
 Codeg doesn't know ("sent something this version of Codeg doesn't know"): show
@@ -64,5 +75,6 @@ or GitHub Copilot in their catalog entry, only to one this has passed with**
 ## When it fails
 
 Each check prints `ok` or `FAIL` with what it saw. `<work>/run/<agent>-<suite>/logs`
-has the server's log, what reached the model (`llm.jsonl`) and the last request
-in full (`llm.jsonl.body`); CI uploads them.
+has the server's log, what reached the model (`llm.jsonl`), the messages of
+each of those requests (`llm.jsonl.turns`, by the same number `n`) and the last
+request in full (`llm.jsonl.body`); CI uploads them.

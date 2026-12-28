@@ -18,6 +18,9 @@ on:
       agent:
         description: "all, claude_code, codex, pi, open_code, kimi_code, cline, grok or copilot"
         default: "all"
+      suite:
+        description: "all or one of them (scripts/agent-e2e/README.md)"
+        default: "all"
   push:
     branches:
       - main
@@ -25,6 +28,8 @@ on:
       - ".github/workflows/agent-e2e.yml"
       - "scripts/agent-e2e/**"
       - "src-tauri/crates/codeg-acp/resources/pi-extension/**"
+      - "src-tauri/crates/codeg-acp/src/acp/account_moves.rs"
+      - "src-tauri/crates/codeg-acp/src/acp/account_moves/**"
       - "src-tauri/crates/codeg-acp/src/acp/cline_source.rs"
       - "src-tauri/crates/codeg-acp/src/acp/connection/**"
       - "src-tauri/crates/codeg-acp/src/acp/dialect/cline*"
@@ -34,6 +39,7 @@ on:
       - "src-tauri/crates/codeg-acp/src/acp/dialect/opencode*"
       - "src-tauri/crates/codeg-acp/src/acp/dialect/opencode/**"
       - "src-tauri/crates/codeg-acp/src/acp/opencode_*"
+      - "src-tauri/crates/codeg-acp/src/commands/conversation_source.rs"
       - "src-tauri/crates/codeg-acp/src/driver/**"
       - "src-tauri/crates/codeg-acp/src/drivers/**"
       - "src-tauri/crates/codeg-acp/src/moves/**"
@@ -42,6 +48,7 @@ on:
       - "src-tauri/crates/codeg-acp/src/sources/**"
       - "src-tauri/crates/codeg-core/src/acp/registry.rs"
       - "src-tauri/crates/codeg-core/src/agents/**"
+      - "src-tauri/crates/codeg-harness/src/harness/plugins/**"
   pull_request:
     paths: *paths
 
@@ -66,10 +73,11 @@ jobs:
       fail-fast: false
       matrix:
         # Windows takes the longest, so no push or pull request waits for it.
-        # Only the natively driven ones run there.
+        # Only the natively driven ones run there, with two suites (run.py).
         os: >-
           ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
-          && !contains(fromJSON('["open_code", "kimi_code", "cline", "grok", "copilot"]'), inputs.agent)
+          && !contains(fromJSON('["kimi_code", "cline", "grok", "copilot"]'), inputs.agent)
+          && contains(fromJSON('["all", "basics", "trouble"]'), inputs.suite || 'all')
           && '["ubuntu-22.04", "macos-latest", "windows-latest"]'
           || '["ubuntu-22.04", "macos-latest"]') }}
     steps:
@@ -120,10 +128,11 @@ jobs:
         env:
           CLI: ${{ inputs.cli || (github.event_name == 'schedule' && 'latest' || 'tested') }}
           AGENT: ${{ inputs.agent || 'all' }}
+          SUITE: ${{ inputs.suite || 'all' }}
         run: >
           python3 -I scripts/agent-e2e/run.py
           --server src-tauri/target/debug --work "$RUNNER_TEMP/agent-e2e"
-          --cli "$CLI" --agent "$AGENT"
+          --cli "$CLI" --agent "$AGENT" --suite "$SUITE"
 
       - name: Run Claude Code as root, as in the Docker image
         # Claude refuses some permission modes to root.
@@ -147,8 +156,11 @@ jobs:
           mkdir -p logs
           for work in agent-e2e agent-e2e-root; do
             [ -d "$work/run" ] || continue
+            # Without the agents' programs: they are half a gigabyte.
             $sudo tar -C "$work/run" -czf - \
-              --exclude=node_modules --exclude=bin --exclude=ws . > "logs/$work.tar.gz"
+              --exclude=node_modules --exclude=bin --exclude=ws \
+              --exclude=acp-binaries --exclude=agent-runtimes --exclude=.cache \
+              --exclude='.bun-*' . > "logs/$work.tar.gz"
           done
 
       - uses: actions/upload-artifact@v4
