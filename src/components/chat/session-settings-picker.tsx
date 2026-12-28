@@ -28,7 +28,6 @@ import {
 } from "@/components/ui/popover"
 import { useOverlaySafeArea } from "@/components/ui/overlay-safe-area"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { COMPOSER_HOVER_PILL } from "@/components/chat/composer/composer-frame"
 import { ModelOptionList } from "@/components/chat/model-option-list"
@@ -63,9 +62,9 @@ interface SessionSettingsPickerProps {
   agentType: AgentType | null
   /** Ordered by `buildSessionSettings`. Empty → the placeholder, or nothing. */
   settings: SessionSetting[]
-  /** While they, or what they are set to, are on their way: the label of the
-   *  placeholder held in the place of what isn't known. `null` when nothing
-   *  is loading. */
+  /** While they, or what they are set to, are on their way: what says so in
+   *  the panel. The chip reads the agent's name until then. `null` when
+   *  nothing is loading. */
   loadingLabel: string | null
   onChange: OnChange
   /** The popover was opened, by the user: the host's moment to bring back a
@@ -573,12 +572,16 @@ function SettingsChip({
         data-slot="settings-summary"
         className="flex min-w-0 items-center overflow-hidden"
       >
-        {/* No value to read: the agent's name, or the values' own
-            placeholder while they load. */}
-        {parts.length > 0 ? null : awaited ? (
-          <SummarySkeleton />
-        ) : agentType ? (
-          <span className="min-w-0 truncate">{getAgentLabel(agentType)}</span>
+        {/* No value to read: the agent's name, fainter while they load. */}
+        {parts.length > 0 ? null : agentType ? (
+          <span
+            className={cn(
+              "min-w-0 truncate",
+              awaited && "text-muted-foreground"
+            )}
+          >
+            {getAgentLabel(agentType)}
+          </span>
         ) : noAgent ? (
           <span className="min-w-0 truncate text-muted-foreground">
             {tSelector("noAgent")}
@@ -960,46 +963,27 @@ function SettingsPlaceholder({
       className="flex h-8 max-w-full shrink-0 items-center gap-1.5 overflow-hidden px-2.5 text-muted-foreground"
     >
       <TriggerIcon agentType={agentType} />
-      {/* Neutral ink, not the Skeleton's own `bg-muted` (it all but vanishes
-          on the box's surface in light mode) and not the theme color: the
-          bars pulse, and an animated layer can mis-draw an out-of-gamut
-          primary (orange's came out cyan in Chrome's software compositor). */}
-      {iconOnly ? null : <SummarySkeleton />}
+      {iconOnly ? null : (
+        <span className="min-w-0 truncate text-xs font-medium">
+          {agentType ? getAgentLabel(agentType) : label}
+        </span>
+      )}
     </div>
   )
 }
 
-/** A placeholder's bars take their room at once, and are drawn only when the
- *  wait lasts long enough to be one: a moment's would just flash. */
-const LATE_BARS =
-  "animate-in fade-in-0 delay-150 fill-mode-backwards motion-reduce:animate-none"
-
-function SummarySkeleton() {
-  return (
-    <span className={cn("flex shrink-0 items-center gap-1.5", LATE_BARS)}>
-      <Skeleton className="h-3 w-16 rounded-sm bg-foreground/10" />
-      <Skeleton className="h-3 w-10 rounded-sm bg-foreground/10" />
-    </span>
-  )
-}
-
-/** The picked agent's settings on their way: rows in their place. */
+/** The picked agent's settings on their way. It takes its room at once, and
+ *  is drawn only when the wait lasts long enough to be one: a moment's would
+ *  just flash. */
 function SettingsLoading({ label }: { label: string }) {
   return (
-    <div
+    <p
       role="status"
-      aria-live="polite"
       aria-label={label}
-      title={label}
-      className={cn("flex flex-col gap-3 px-2 py-1.5", LATE_BARS)}
+      className="animate-in px-2 py-1 text-xs text-muted-foreground delay-150 fade-in-0 fill-mode-backwards motion-reduce:animate-none"
     >
-      {["w-1/2", "w-3/4", "w-2/3", "w-1/2"].map((width, index) => (
-        <Skeleton
-          key={index}
-          className={cn("h-3.5 rounded-sm bg-foreground/10", width)}
-        />
-      ))}
-    </div>
+      {label}
+    </p>
   )
 }
 

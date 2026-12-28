@@ -16132,7 +16132,6 @@
     "keepAgent": "Wird gerade verwendet. Klicken, um dabei zu bleiben.",
     "asksMode": {
       "unknown": "{agent} handelt möglicherweise ohne Nachfrage",
-      "pick": "Wähle einen Berechtigungsmodus für {agent}",
       "startedIn": "{agent} ist in „{mode}“ gestartet. Wähle einen Berechtigungsmodus",
       "unread": "Konnte nicht prüfen, in welchem Berechtigungsmodus {agent} startet"
     }

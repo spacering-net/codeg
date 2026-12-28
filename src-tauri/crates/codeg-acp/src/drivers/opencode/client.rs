@@ -1073,7 +1073,9 @@ pub(super) mod stub {
         HangUp,
         /// The connection closes in the middle of one.
         BreakOff,
-        /// This is said, and the connection stays open.
+        /// This is said, and the connection stays open. Only a test that starts
+        /// a program needs it, and those run on Unix.
+        #[cfg(unix)]
         Stream(String),
     }
 
@@ -1124,6 +1126,7 @@ pub(super) mod stub {
                     let _ = socket.write_all(begun.as_bytes()).await;
                     return;
                 }
+                #[cfg(unix)]
                 Some(Act::Stream(said)) => {
                     let answer = format!("HTTP/1.1 200 OK\r\n\r\n{said}");
                     let _ = socket.write_all(answer.as_bytes()).await;

@@ -36,14 +36,18 @@ use crate::driver::shell::SessionTarget;
 use crate::driver::{DriverError, McpServer, OpenSession, SessionOpened};
 use crate::drivers::{error_output, CODEG_MCP_AUTO_ALLOWED, CODEG_MCP_SERVER};
 
-/// How long a folder's plugins may take to load.
-const PLUGINS_WAIT: Duration = Duration::from_secs(20);
+/// How long a folder's plugins may take to load. They are there all at once, and
+/// take a computer with much to do well over the usual second or two.
+const PLUGINS_WAIT: Duration = Duration::from_secs(60);
 /// How long a model may take to turn up after them.
 const MODELS_WAIT: Duration = Duration::from_secs(5);
 /// How long Codeg's MCP servers may take to start.
 const MCP_WAIT: Duration = Duration::from_secs(10);
 /// How often OpenCode is asked while something is waited for.
 pub(super) const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
+/// Why nothing can run while the plugins aren't there.
+const STILL_LOADING: &str = "OpenCode hasn't finished loading its plugins. Try again in a moment.";
 
 /// What Codeg's instructions go by among a session's.
 const INSTRUCTIONS_KEY: &str = "codeg";
@@ -91,9 +95,15 @@ async fn choose(
     may_lack: bool,
 ) -> Result<(Catalog, Selection), DriverError> {
     let deadline = Instant::now() + PLUGINS_WAIT;
-    while api.plugins(at).await.map_err(failed)?.is_empty() && Instant::now() < deadline {
+    let is_loaded = loop {
+        if !api.plugins(at).await.map_err(failed)?.is_empty() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
         tokio::time::sleep(LOOK_AGAIN).await;
-    }
+    };
     let deadline = Instant::now() + MODELS_WAIT;
     loop {
         let catalog = Catalog::read(api, at).await.map_err(failed)?;
@@ -106,6 +116,8 @@ async fn choose(
                 let agent = has.agent.clone();
                 return Ok((catalog, Selection { model: None, agent }));
             }
+            // Without its plugins the lack of a model says nothing.
+            Err(_) if is_last && !is_loaded => return Err(request_failure(STILL_LOADING)),
             Err(why) if is_last => {
                 let mut failure = Failure::new(FailureClass::Request, why);
                 if limit.is_some() {

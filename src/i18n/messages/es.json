@@ -16132,7 +16132,6 @@
     "keepAgent": "En uso. Haz clic para seguir con él.",
     "asksMode": {
       "unknown": "{agent} puede actuar sin pedir permiso",
-      "pick": "Elige un modo de permisos para {agent}",
       "startedIn": "{agent} se inició en «{mode}». Elige un modo de permisos",
       "unread": "No se pudo comprobar en qué modo de permisos se inicia {agent}"
     }

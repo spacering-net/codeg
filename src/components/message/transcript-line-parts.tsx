@@ -252,7 +252,10 @@ export function Divider({
     >
       <span className="h-px flex-1 bg-border" />
       {Icon ? <Icon className="size-3.5 shrink-0" /> : null}
-      <span className="min-w-0 text-center wrap-break-word">{children}</span>
+      {/* Chinese breaks where a phrase ends, not within a word. */}
+      <span className="min-w-0 text-center break-keep wrap-break-word text-balance">
+        {children}
+      </span>
       <span className="h-px flex-1 bg-border" />
     </div>
   )

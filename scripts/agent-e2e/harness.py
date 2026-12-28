@@ -509,7 +509,7 @@ class Run:
             ended = str(s.get("status")).lower() in ("error", "disconnected")
             return s if s.get("selectors_ready") or s.get("last_error") or ended else None
 
-        s = until(up, 60) or {}
+        s = until(up, 90) or {}
         ok = s.get("selectors_ready") and not s.get("last_error")
         self.check(ok, f"connect ({time.time() - t:.1f}s)", {k: s.get(k) for k in ("status", "last_error")})
         return c, s
@@ -536,7 +536,7 @@ class Run:
                 return "the connection ended without a word"
             return json.dumps(s["last_error"]) if s.get("last_error") else s.get("selectors_ready")
 
-        said = until(told, 60)
+        said = until(told, 90)
         self.api("acp_disconnect", {"connectionId": answer})
         return None if said is True else str(said)
 

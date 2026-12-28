@@ -71,7 +71,9 @@ function AgentRow({ option }: { option: ReadyAgent }) {
   const modelLabel = useModelLabels(agent)
   const nameOf = useAgentSourceName()
   const item = items.find(({ source }) => source.id === instance)
-  const standing = item ? words.standing(item, now) : ""
+  // Of most agents nothing says whether they are signed in: no news.
+  const known = item !== undefined && item.status.type !== "unknown"
+  const standing = known ? words.standing(item, now) : ""
   // Its models are its own: the one it goes on with is only named.
   const along = [
     words.goesOn({ instance, carried, same_model: true }),

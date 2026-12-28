@@ -81,6 +81,12 @@ interface UseConnectionLifecycleOptions {
    */
   preparing?: boolean
   /**
+   * The agent asks whether it may open the folder, before it opens its
+   * session: that waits for the user, so the status bar has no session coming
+   * up to tell of.
+   */
+  asksTrust?: boolean
+  /**
    * Read at unmount-cleanup time: true when the component is unmounting
    * because the view is being REPARENTED (its tab moved between split groups /
    * an unsplit merged it), not closed. A transient unmount must not
@@ -267,6 +273,7 @@ export function useConnectionLifecycle({
   sessionId,
   conversationId,
   preparing = false,
+  asksTrust = false,
   isTransientUnmount,
 }: UseConnectionLifecycleOptions): UseConnectionLifecycleReturn {
   const t = useTranslations("Folder.chat.connectionLifecycle")
@@ -518,7 +525,7 @@ export function useConnectionLifecycle({
       return
     }
 
-    if (selectorsReady) {
+    if (selectorsReady || asksTrust) {
       clearSelectorTask()
       return
     }
@@ -537,6 +544,7 @@ export function useConnectionLifecycle({
   }, [
     status,
     selectorsReady,
+    asksTrust,
     agentType,
     connAgentType,
     addTask,

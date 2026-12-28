@@ -584,6 +584,29 @@ async fn an_opening_that_fails_leaves_no_server_and_can_be_tried_again() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_opening_waits_for_the_plugins_as_long_as_a_busy_computer_takes() {
+    let play = Play::new().await;
+    // One look every 100 ms: 40 s of them.
+    for _ in 0..400 {
+        play.api().answer("plugins", json!([]));
+    }
+    play.open(opening()).await;
+    let names = play.api().names();
+    let looks = names.iter().take_while(|name| **name != "models");
+    assert_eq!(looks.filter(|name| **name == "plugins").count(), 401);
+
+    // Never loaded, they are what is the matter, not the provider's models.
+    let play = Play::new().await;
+    for _ in 0..1000 {
+        play.api().answer("plugins", json!([]));
+    }
+    let error = play.driver.new_session(FENCE, opening()).await.unwrap_err();
+    let failure = failure(error);
+    assert!(failure.message.contains("loading its plugins"), "{}", failure.message);
+    assert_eq!(failure.native_code, None);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_session_goes_on_where_it_was_whoever_made_it() {
     let play = Play::new().await;
     let gone = refused(404, "SessionNotFoundError", "Session not found");

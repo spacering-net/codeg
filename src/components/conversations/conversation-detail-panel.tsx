@@ -958,6 +958,11 @@ export const ConversationTabView = memo(function ConversationTabView({
   const { agentInstance, held: sourceHeld, sessionHeld } = composerSource
   const tellSourceRefusal = useSourceRefusal()
 
+  // The conversation's open requests, and the one among them that comes before
+  // the agent's session: whether it may open the folder.
+  const openRequests = useOpenRequests(effectiveConversationId)
+  const openTrust = openTrustRequest(openRequests)
+
   const {
     conn,
     selectorsPending,
@@ -987,6 +992,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     // of an empty, connection-less composer. Scoped to the active tab — the
     // status bar is global.
     preparing: isActive && awaitingHistoricalSessionId,
+    asksTrust: openTrust !== null,
     // A cross-group move / unsplit reparents this view (React remounts it)
     // while the tab stays open — that unmount must not tear the connection
     // down. See `isReparentUnmount` for why "still open" alone is too broad.
@@ -2565,13 +2571,11 @@ export const ConversationTabView = memo(function ConversationTabView({
     [setDraftAgentFromFallback, tabId]
   )
 
-  // The conversation's open requests — the cards above the composer — and
-  // their answers: one `respondToRequest` on this conversation's connection
-  // for every card (approval, question, plan, form, link). The card goes when
-  // the request is resolved or withdrawn, on every client; how an answer
-  // reaches the agent (live, or as a follow-up message) is the backend's
-  // `response_route`.
-  const openRequests = useOpenRequests(effectiveConversationId)
+  // The open requests are the cards above the composer. Their answers: one
+  // `respondToRequest` on this conversation's connection for every card
+  // (approval, question, plan, form, link). The card goes when the request is
+  // resolved or withdrawn, on every client; how an answer reaches the agent
+  // (live, or as a follow-up message) is the backend's `response_route`.
   const requestConnectionId = conn.connectionId
   const handleRespondRequest = useCallback(
     (request: AgentRequest, answer: RequestAnswer) =>
@@ -2628,8 +2632,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       : composerBlockedMessage
   // Asked by the agent before another one was picked, it is no matter of the
   // settings of that one.
-  const trustRequest =
-    nextAgent === null ? openTrustRequest(openRequests) : null
+  const trustRequest = nextAgent === null ? openTrust : null
   const switchPicker = agentSwitch.picker
   const agentPicker = useMemo<ComposerAgentPicker>(
     () => ({

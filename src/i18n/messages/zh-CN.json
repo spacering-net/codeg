@@ -16132,7 +16132,6 @@
     "keepAgent": "正在使用，点一下就不换了",
     "asksMode": {
       "unknown": "{agent} 可能不询问权限就直接操作",
-      "pick": "请为 {agent} 选一个权限模式",
       "startedIn": "{agent} 以「{mode}」启动了，请选一个权限模式",
       "unread": "没能查到 {agent} 会以哪种权限模式启动"
     }

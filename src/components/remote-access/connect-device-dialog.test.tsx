@@ -786,9 +786,6 @@ describe("ConnectDeviceDialog", () => {
       const view = mount()
       await waitFor(() => expect(qrValue()).toContain("codeg.app/add"))
       const holder = relayApi.startDirectPairing.mock.calls[0][0]
-      // The code shown is noted in a passive effect: flush it, or the renewal
-      // can still go out without one.
-      await act(async () => {})
       await act(async () => {
         vi.advanceTimersByTime(120_000)
       })
@@ -829,8 +826,6 @@ describe("ConnectDeviceDialog", () => {
         null,
         { authToken: "shared-secret" }
       )
-      // As above: the code shown is noted in a passive effect.
-      await act(async () => {})
       await act(async () => {
         vi.advanceTimersByTime(120_000)
       })

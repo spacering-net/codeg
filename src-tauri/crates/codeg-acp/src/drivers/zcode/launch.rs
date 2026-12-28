@@ -534,8 +534,9 @@ pub(super) mod tests {
         let program = app(dir.path());
         let launch = launch_in(&home);
         let env = env_of(&started(&launch, &program, dir.path()));
+        // As paths: Windows takes either slash.
         let own = home.join(".zcode/v2/provider_config.json");
-        assert_eq!(env[PERSONAL_FILE_VAR], own.display().to_string());
+        assert_eq!(Path::new(&env[PERSONAL_FILE_VAR]), own);
 
         // Kept elsewhere.
         let mut launch = launch;
@@ -545,7 +546,7 @@ pub(super) mod tests {
         let base = dir.path().join("kept");
         assert_eq!(env[HOME_BASE_VAR], base.display().to_string());
         let own = kept.join("v2/provider_config.json");
-        assert_eq!(env[PERSONAL_FILE_VAR], own.display().to_string());
+        assert_eq!(Path::new(&env[PERSONAL_FILE_VAR]), own);
     }
 
     #[test]

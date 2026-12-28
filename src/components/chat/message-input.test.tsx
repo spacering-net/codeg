@@ -1750,7 +1750,6 @@ describe("MessageInput selector loading placeholder", () => {
     )
     const chip = screen.getByRole("button", { name: SETTINGS })
     expect(chip).toHaveTextContent("Claude Code")
-    expect(chip.querySelector('[data-slot="skeleton"]')).toBeNull()
   })
 
   it("renders no selector affordance at all when nothing is loading or known", async () => {

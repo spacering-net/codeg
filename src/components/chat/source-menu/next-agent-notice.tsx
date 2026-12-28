@@ -51,8 +51,9 @@ export function NextAgentNotice({
         role="status"
         data-slot="settings-next-agent"
         // Room for both its lines from the start: what goes along is known a
-        // moment after the pick, and nothing below moves for it.
-        className="min-h-8 px-2 text-xs/4 text-muted-foreground"
+        // moment after the pick, and nothing below moves for it. Chinese breaks
+        // where a phrase ends, not within a word.
+        className="min-h-8 px-2 text-xs/4 break-keep wrap-break-word text-pretty text-muted-foreground"
       >
         {carried && !turnRuns ? `${when} · ${t(`carried.${carried}`)}` : when}
       </p>
@@ -72,7 +73,9 @@ function ToSettle({ text, children }: { text: string; children: ReactNode }) {
       data-slot="settings-asks-mode"
       className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-xs"
     >
-      <p className="min-w-0 flex-1 basis-32">{text}</p>
+      <p className="min-w-0 flex-1 basis-32 break-keep wrap-break-word">
+        {text}
+      </p>
       {children}
     </div>
   )
@@ -118,9 +121,10 @@ function ModeQuestion({
     (setting && setting.kind !== "switch" ? setting.groups : [])
       .flatMap((group) => group.options)
       .find((option) => option.value === value)?.name ?? value
+  // Of the modes it may have, nothing says that they are about permissions.
   const why = startedIn
     ? t("asksMode.startedIn", { agent, mode: nameOf(startedIn) })
-    : t(setting ? "asksMode.pick" : "asksMode.unknown", { agent })
+    : t("asksMode.unknown", { agent })
   return (
     <ToSettle text={why}>
       {agreed ? (

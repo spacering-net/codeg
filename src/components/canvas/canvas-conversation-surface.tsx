@@ -512,6 +512,11 @@ export function CanvasConversationSurface({
     blockedMessage: agentBlockedMessage,
   } = useAgentAvailability(composerAgent)
 
+  // The conversation's open requests, and the one among them that comes before
+  // the agent's session: whether it may open the folder.
+  const openRequests = useOpenRequests(effectiveConversationId)
+  const openTrust = openTrustRequest(openRequests)
+
   const {
     conn,
     selectorsPending,
@@ -540,6 +545,7 @@ export function CanvasConversationSurface({
     // card's composer shows selector placeholders instead of a bare row (the
     // cwd wait has nothing to report: a dormant draft card isn't opening).
     preparing: isActive && awaitingHistoricalSessionId,
+    asksTrust: openTrust !== null,
     workingDir,
     sessionId:
       dbConversationId != null && agentType !== "cline"
@@ -1138,7 +1144,6 @@ export function CanvasConversationSurface({
 
   // The card's open requests, each answered with `respondToRequest` on its
   // connection; a card goes when its request is resolved or withdrawn.
-  const openRequests = useOpenRequests(effectiveConversationId)
   const requestConnectionId = conn.connectionId
   const handleRespondRequest = useCallback(
     (request: AgentRequest, answer: RequestAnswer) =>
@@ -1304,8 +1309,7 @@ export function CanvasConversationSurface({
     : (agentBlockedMessage ?? (nextAgent === null ? autoConnectError : null))
   // Asked by the agent before another one was picked, it is no matter of the
   // settings of that one.
-  const trustRequest =
-    nextAgent === null ? openTrustRequest(openRequests) : null
+  const trustRequest = nextAgent === null ? openTrust : null
   const openAgentsSettings = useCallback(() => {
     openSettingsWindow("agents", { agentType: composerAgent }).catch((err) => {
       console.error("[CanvasCard] failed to open settings window:", err)

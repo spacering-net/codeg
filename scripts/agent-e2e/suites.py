@@ -577,7 +577,8 @@ def agent_comes_back(r):
     r.check(said[-1:] == ["noted"], "which has its result", said)
     asked = [x for x in r.llm_log("10") if x["kind"] == "SLOW"]
     r.check(len(asked) == 1, "the work was done once", asked)
-    r.check(until(lambda: not behind(), 3), "and nothing is waited for", r.row(conv))
+    # An end that is told after the turn it started was over: ten seconds more.
+    r.check(until(lambda: not behind(), 13), "and nothing is waited for", r.row(conv))
     same_in_history(r, c, conv)
     r.must("acp_disconnect", {"connectionId": c})
 

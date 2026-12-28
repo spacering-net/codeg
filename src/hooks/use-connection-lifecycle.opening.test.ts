@@ -161,6 +161,30 @@ describe("useConnectionLifecycle opening legs", () => {
     expect(tasks.live()).toEqual([])
   })
 
+  it("has no session coming up to tell of while the agent asks for trust", () => {
+    conn.status = "connected"
+    conn.agentType = "codex"
+    const { rerender } = renderHook(
+      (props: { asksTrust: boolean }) =>
+        useConnectionLifecycle({
+          contextKey: "ctx-1",
+          agentType: "codex",
+          isActive: true,
+          asksTrust: props.asksTrust,
+        }),
+      { initialProps: { asksTrust: true } }
+    )
+    expect(tasks.live()).toEqual([])
+
+    // Answered, it is: until the settings are there.
+    act(() => rerender({ asksTrust: false }))
+    expect(tasks.live().map((t) => t.label)).toEqual([
+      'tasks.initSessionTitle:{"agent":"Codex"}',
+    ])
+    act(() => rerender({ asksTrust: true }))
+    expect(tasks.live()).toEqual([])
+  })
+
   it("renames the connect row when a draft switches agents before it connects", () => {
     // A draft's agent picker stays usable while it connects, and the status
     // reads `connecting` straight through the switch: the old agent's entry,

@@ -1216,8 +1216,6 @@ describe("SessionSettingsPicker — the agents", () => {
       currentModeId: null,
       modeTitle: MSGS.modeLabel,
     })
-    const bars = () => trigger().querySelectorAll('[data-slot="skeleton"]')
-
     it("claims no value, and can be changed already", async () => {
       const user = userEvent.setup()
       const onChange = vi.fn()
@@ -1226,7 +1224,7 @@ describe("SessionSettingsPicker — the agents", () => {
         onChange,
         loadingLabel: MSGS.loadingSettings,
       })
-      expect(bars()).not.toHaveLength(0)
+      expect(summary()).toBe("Claude Code")
       expect(trigger()).toHaveAccessibleName(
         `${MSGS.agentSettings}: Claude Code`
       )
@@ -1243,7 +1241,6 @@ describe("SessionSettingsPicker — the agents", () => {
 
       // The values come in under the open panel, which stays as it is.
       update({ onChange })
-      expect(bars()).toHaveLength(0)
       expect(summary()).toBe("Opus 5.5/High")
       expect(popover).toBeInTheDocument()
       expect(row(popover, "Effort")).toBe(effort)
@@ -1251,7 +1248,6 @@ describe("SessionSettingsPicker — the agents", () => {
 
     it("reads the agent's name with nothing on its way", () => {
       renderWithAgents({ settings })
-      expect(bars()).toHaveLength(0)
       expect(summary()).toBe("Claude Code")
     })
   })
@@ -1654,7 +1650,8 @@ describe.each([
     const mode = { startedIn: null, agreed: false, onAgree }
     const { user, update } = renderOpen({ pending: { ...PENDING, mode } })
     const panel = await openPopover(user)
-    expect(panel).toHaveTextContent("Pick a permission mode for Codex")
+    const asked = "Codex may act without asking for permission"
+    expect(panel).toHaveTextContent(asked)
     expect(row(panel, "Mode")).toBeEnabled()
     const agree = () =>
       within(panel).queryByRole("button", { name: "Use Codex anyway" })
@@ -1663,7 +1660,7 @@ describe.each([
     // Agreed to, it stays said.
     update({ pending: { ...PENDING, mode: { ...mode, agreed: true } } })
     expect(agree()).toBeNull()
-    expect(panel).toHaveTextContent("Pick a permission mode for Codex")
+    expect(panel).toHaveTextContent(asked)
     // It began in one all the same.
     update({ pending: { ...PENDING, mode: { ...mode, startedIn: "plan" } } })
     expect(panel).toHaveTextContent("Codex started in “Plan”")

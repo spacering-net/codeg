@@ -16132,7 +16132,6 @@
     "keepAgent": "In use now. Click to stay on it.",
     "asksMode": {
       "unknown": "{agent} may act without asking for permission",
-      "pick": "Pick a permission mode for {agent}",
       "startedIn": "{agent} started in “{mode}”. Pick a permission mode",
       "unread": "Couldn't check which permission mode {agent} starts in"
     }

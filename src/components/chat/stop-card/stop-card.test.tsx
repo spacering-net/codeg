@@ -11,6 +11,7 @@ import enMessages from "@/i18n/messages/en.json"
 import type {
   ConversationStop,
   OutReason,
+  ReadinessSnapshot,
   SourceSummary,
   StopOffer,
 } from "@/lib/agent-contract"
@@ -38,6 +39,7 @@ vi.mock("@/lib/platform", async (importOriginal) => ({
   subscribe: () => Promise.resolve(() => {}),
   onTransportReconnect: () => null,
 }))
+const readiness = vi.hoisted(() => ({ snapshots: [] as ReadinessSnapshot[] }))
 // How each one stands comes from the usage reports, which nothing here reads.
 vi.mock("@/components/chat/source-menu/use-source-items", async () => {
   const { itemsOf } =
@@ -48,7 +50,7 @@ vi.mock("@/components/chat/source-menu/use-source-items", async () => {
       const kinds = useSourcesStore((state) => state.kinds)
       const current = kinds?.find((one) => one.kind === kind)
       const input = {
-        snapshots: [],
+        snapshots: readiness.snapshots,
         usage: null,
         now: 0,
         label: (source: SourceSummary) => source.name ?? source.id,
@@ -542,6 +544,7 @@ describe("going on with another agent", () => {
     document.querySelector<HTMLButtonElement>("[data-agent='claude_code']")
 
   beforeEach(() => {
+    readiness.snapshots = []
     onOpen.mockReset()
     onPick.mockReset()
     useSourcesStore.setState({ kinds: testKinds(WORK, HOME, GLM, CLAUDE) })
@@ -589,6 +592,26 @@ describe("going on with another agent", () => {
     expect(rows()).toEqual(["agent-option"])
     fireEvent.click(row() as HTMLElement)
     expect(onPick).toHaveBeenCalledExactlyOnceWith(TO_CLAUDE)
+  })
+
+  it("says how it stands only where that is known", () => {
+    const standsAs = (auth: ReadinessSnapshot["auth"]) => {
+      readiness.snapshots = [
+        {
+          instance: "claude_code",
+          launch: { type: "ready" },
+          auth,
+          install: { type: "idle" },
+        },
+      ]
+      show(stopOf({ offers: [] }), { agents: agentsOf() })
+      press("Continue with another agent")
+      const text = row()?.textContent
+      cleanup()
+      return text
+    }
+    expect(standsAs("signed_in")).toContain("Ready")
+    expect(standsAs("unknown")).toMatch(/Claude CodeTakes the whole/)
   })
 
   it("is not mentioned where no other agent is ready", () => {
