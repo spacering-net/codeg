@@ -75,7 +75,7 @@ interface RequestCardProps {
   /** The conversation it is open in, for the tool call an approval is about. */
   conversationId: number | null
   onRespond: RequestAnswerer
-  /** Which agent asked; lets the permission card localise option labels. */
+  /** Which agent asked, for saying its options in the user's language. */
   agentType?: AgentType | null
   /** Approvals waiting behind this one. */
   queued?: number
@@ -100,6 +100,7 @@ export function RequestCard({
           key={request.request_id}
           request={request}
           onRespond={respond}
+          agentType={agentType}
         />
       ) : null
     case "question":
@@ -147,7 +148,7 @@ interface Props {
    *  to. */
   connectionId: string
   prompts: BlockingPrompts
-  /** Which agent asked; lets the permission card localise option labels. */
+  /** Which agent asked, for saying its options in the user's language. */
   agentType?: AgentType | null
   /** Wraps each card. */
   itemClassName?: string

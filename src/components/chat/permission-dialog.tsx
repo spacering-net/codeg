@@ -41,10 +41,13 @@ import {
   optionAnswer,
   toolPreview,
   vocabularyOptions,
+  type ApprovalRequest,
+  type ApprovalView,
   type ToolPreview,
 } from "@/lib/permission-request"
 import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
 import type { AgentType } from "@/lib/types"
+import { cn } from "@/lib/utils"
 import { selectTranscriptItem } from "@/stores/conversation-runtime/selectors"
 import { useConversationRuntimeStore } from "@/stores/conversation-runtime/store"
 
@@ -104,6 +107,38 @@ export function useRequestAnswer(
   return { state: response.state, sending, send }
 }
 
+/**
+ * What is under an approval card's header. Some hosts clip what doesn't fit,
+ * so it never takes more than this much of the page, and the options scroll
+ * within their part of it: however long a label is, each of them can be
+ * reached. What they are about gives way first.
+ */
+export const APPROVAL_BODY = "flex max-h-[60dvh] flex-col"
+/** The padding, taken back by the margin, is room for a button's focus ring. */
+export const APPROVAL_OPTIONS =
+  "-m-1 flex max-h-[min(40dvh,20rem)] shrink-0 flex-wrap gap-2 overflow-y-auto p-1"
+
+/** What a card shows of an approval: the agent's own words, in the user's
+ *  language where the vocabulary knows them. */
+export function useApprovalView(
+  request: ApprovalRequest,
+  agentType: AgentType | null | undefined
+): ApprovalView {
+  const vocabulary = useAgentVocabulary(agentType)
+  return useMemo(() => {
+    const view = approvalView(request)
+    const labels = vocabulary.permissionOptions(vocabularyOptions(view.options))
+    return {
+      ...view,
+      title: vocabulary.permissionTitle(view.title),
+      options: view.options.map((option, index) => ({
+        ...option,
+        label: labels[index].name,
+      })),
+    }
+  }, [request, vocabulary])
+}
+
 /** The transcript item a request is about, read live from the store. */
 export function useRequestItem(
   conversationId: number | null | undefined,
@@ -129,12 +164,8 @@ interface PermissionDialogProps {
   onRespond: RequestResponder
   /** Approvals waiting behind this one (only one shows at a time). */
   queued?: number
-  /**
-   * Which agent asked. Only used to localise option labels an agent hardcodes
-   * in one language (`deepseek-acp` ships Simplified Chinese with no locale
-   * switch); optional so a caller with no agent in scope keeps the agent's
-   * own labels.
-   */
+  /** Which agent asked, for saying its options in the user's language; without
+   *  it they keep the words they came with. */
   agentType?: AgentType | null
 }
 
@@ -242,7 +273,7 @@ function ApprovalCard({
   queued,
   agentType,
 }: {
-  request: Extract<AgentRequest, { type: "approval" }>
+  request: ApprovalRequest
   item: Item | null
   answer: RequestAnswerState
   collapse: ReturnType<typeof useBlockingCardCollapse>
@@ -251,22 +282,11 @@ function ApprovalCard({
 }) {
   const t = useTranslations("Folder.chat.permissionDialog")
   const tRequests = useTranslations("AgentRequests")
-  const vocabulary = useAgentVocabulary(agentType)
-  const view = useMemo(() => approvalView(request), [request])
+  const view = useApprovalView(request, agentType)
   const preview = useMemo(
     () => (view.subject === "tool" ? toolPreview(item) : null),
     [item, view.subject]
   )
-  // The agent's own labels, localized where the vocabulary knows them.
-  const labels = useMemo(() => {
-    const out = new Map<string, string>()
-    for (const option of vocabulary.permissionOptions(
-      vocabularyOptions(view.options)
-    )) {
-      out.set(option.option_id, option.name)
-    }
-    return out
-  }, [view.options, vocabulary])
   const offerDecline = !hasRejectOption(view)
   const isTool = view.subject === "tool"
 
@@ -310,7 +330,11 @@ function ApprovalCard({
           scroll position and an opened <details> are still there on opening.
           No option is offered on the folded line — a one-line strip is too
           easy to hit by accident. */}
-      <div id={collapse.bodyId} hidden={collapse.collapsed}>
+      <div
+        id={collapse.bodyId}
+        hidden={collapse.collapsed}
+        className={APPROVAL_BODY}
+      >
         <div className="mt-3 max-h-[min(36vh,18rem)] space-y-2 overflow-y-auto pr-1">
           {view.detail && (
             <div className="rounded-md border border-border/60 bg-muted/20 p-2 text-xs text-foreground/90">
@@ -352,17 +376,17 @@ function ApprovalCard({
           {preview && <ToolPreviewBody preview={preview} />}
         </div>
 
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div className={cn(APPROVAL_OPTIONS, "mt-2")}>
           {view.options.map((option) => (
             <Button
               key={option.optionId}
               variant={option.emphasized ? "default" : "outline"}
-              className="h-auto min-h-9 whitespace-normal break-words text-left"
+              className="h-auto min-h-9 max-w-full text-start wrap-anywhere whitespace-pre-wrap"
               title={option.description ?? undefined}
               disabled={answer.sending}
               onClick={() => answer.send(optionAnswer(option.optionId))}
             >
-              {labels.get(option.optionId) ?? option.label}
+              {option.label}
             </Button>
           ))}
           {/* Every card can be declined: when the agent offers no rejection

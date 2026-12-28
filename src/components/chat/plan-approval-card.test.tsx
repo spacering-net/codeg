@@ -17,7 +17,9 @@ vi.mock("@/stores/conversation-runtime/selectors", () => ({
 }))
 
 import { PlanApprovalCard, PlanRequestCard } from "./plan-approval-card"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
+import zhMessages from "@/i18n/messages/zh-CN.json"
 import type { RequestAnswer } from "@/lib/agent-contract"
 import type { ApprovalRequest } from "@/lib/permission-request"
 import type { PendingPlanApprovalState, PlanApprovalAnswer } from "@/lib/types"
@@ -181,6 +183,99 @@ describe("PlanRequestCard", () => {
       option_id: "acceptEdits",
     })
   })
+
+  it("says a driver's options in the user's language", () => {
+    const onRespond = vi.fn()
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <PlanRequestCard
+          request={planRequest({
+            options: [
+              {
+                option_id: "plan-acceptEdits",
+                label: "Yes, auto-accept edits",
+                intent: { action: "allow", scope: "session" },
+                target_mode: "acceptEdits",
+              },
+              {
+                option_id: "plan-dontAsk",
+                label: "Yes, and continue in dontAsk",
+                intent: { action: "allow", scope: "session" },
+                target_mode: "dontAsk",
+                subject: "dontAsk",
+              },
+              {
+                option_id: "keep-planning",
+                label: "No, keep planning",
+                intent: { action: "reject", scope: "once" },
+              },
+            ],
+          })}
+          onRespond={onRespond}
+          agentType="claude_code"
+        />
+      </NextIntlClientProvider>
+    )
+    expect(
+      screen.getByRole("group", {
+        name: zhMessages.Folder.chat.planApproval.title,
+      })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: /^是，.*dontAsk/ })
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "否，继续规划" })
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "是，自动接受编辑" }))
+    expect(onRespond).toHaveBeenCalledWith({
+      type: "option",
+      option_id: "plan-acceptEdits",
+    })
+  })
+
+  it.each([
+    ["on the desktop", false],
+    ["on the phone", true],
+  ])(
+    "keeps every button within a bounded part that scrolls, however long one is, %s",
+    (_name, phone) => {
+      const label = Array.from({ length: 60 }, (_, i) => `line ${i}`).join("\n")
+      const card = (
+        <PlanRequestCard
+          request={planRequest({
+            options: [
+              {
+                option_id: "long",
+                label,
+                intent: { action: "allow", scope: "once" },
+              },
+              {
+                option_id: "keep-planning",
+                label: "No, keep planning",
+                intent: { action: "reject", scope: "once" },
+              },
+            ],
+          })}
+          onRespond={() => {}}
+        />
+      )
+      render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          {phone ? <MobileUiProvider>{card}</MobileUiProvider> : card}
+        </NextIntlClientProvider>
+      )
+      const allow = screen.getByRole("button", { name: /^line 0\s/ })
+      expect(allow.textContent).toBe(label)
+      const options = allow.closest(".overflow-y-auto")
+      expect(options?.className).toMatch(/(^| )max-h-\[/)
+      for (const name of ["No, keep planning", "Request changes"]) {
+        expect(options).toContainElement(screen.getByRole("button", { name }))
+      }
+      // The plan above them can't push them out of the card either.
+      expect(options?.parentElement?.className).toMatch(/(^| )max-h-\[/)
+    }
+  )
 
   it("words an approval the agent gave no label", () => {
     const onRespond = renderRequest(

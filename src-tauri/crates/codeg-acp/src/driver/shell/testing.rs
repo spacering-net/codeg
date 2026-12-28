@@ -400,6 +400,7 @@ fn option(id: &str, action: IntentAction, scope: IntentScope) -> ApprovalOption 
         description: None,
         intent: Some(OptionIntent { action, scope }),
         target_mode: None,
+        subject: None,
     }
 }
 

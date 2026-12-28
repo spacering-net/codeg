@@ -672,7 +672,7 @@ fn tool_call_json(title: &str, item: Option<&Item>) -> serde_json::Value {
 }
 
 /// `option` as an ACP permission request offers it; the mode a plan goes on
-/// in with it is its `targetMode`.
+/// in with it is its `targetMode`, the value its label names its `subject`.
 pub(crate) fn permission_option(option: &ApprovalOption) -> PermissionOptionInfo {
     let kind = match option.intent {
         Some(OptionIntent {
@@ -693,14 +693,18 @@ pub(crate) fn permission_option(option: &ApprovalOption) -> PermissionOptionInfo
         }) => "reject_always",
         None => "",
     };
+    let meta: std::collections::BTreeMap<String, String> = [
+        ("targetMode", &option.target_mode),
+        ("subject", &option.subject),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some((key.to_owned(), value.clone()?)))
+    .collect();
     PermissionOptionInfo {
         option_id: option.option_id.clone(),
         name: option.label.clone(),
         kind: kind.to_owned(),
-        meta: option
-            .target_mode
-            .as_ref()
-            .map(|mode| serde_json::json!({ "targetMode": mode })),
+        meta: (!meta.is_empty()).then(|| serde_json::json!(meta)),
     }
 }
 

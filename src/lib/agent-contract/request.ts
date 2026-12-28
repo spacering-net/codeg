@@ -74,6 +74,9 @@ export interface ApprovalOption {
   intent?: OptionIntent
   /** The mode a plan approval's option continues in. */
   target_mode?: string
+  /** The value its label names (a command prefix, a host, a mode), for saying
+   *  the label in another language. */
+  subject?: string
 }
 
 export interface OptionIntent {

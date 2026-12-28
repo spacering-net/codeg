@@ -51,8 +51,10 @@ use super::ClaudeSession;
 use crate::driver::{DriverContext, DriverError, Fence};
 use crate::drivers::unknown::Unknowns;
 
-/// Option ids of a tool approval.
+/// Option ids of a tool approval. Allowing it with the CLI's suggestions has
+/// two: all of them for this session only, or some kept beyond it.
 pub const ALLOW: &str = "allow";
+pub const ALLOW_FOR_SESSION: &str = "allow-for-session";
 pub const ALLOW_ALWAYS: &str = "allow-always";
 pub const DENY: &str = "deny";
 pub const DENY_AND_STOP: &str = "deny-and-stop";
@@ -587,6 +589,7 @@ fn option(option_id: &str, label: &str, intent: Option<OptionIntent>) -> Approva
         description: None,
         intent,
         target_mode: None,
+        subject: None,
     }
 }
 
@@ -628,12 +631,20 @@ fn tool_approval(fields: &Value, tool_name: &str) -> (RequestPayload, PendingKin
                 Some("session" | "cliArg")
             )
         });
-        let (label, scope) = if session_only {
-            ("Yes, and don't ask again this session", IntentScope::Session)
+        let (option_id, label, scope) = if session_only {
+            (
+                ALLOW_FOR_SESSION,
+                "Yes, and don't ask again this session",
+                IntentScope::Session,
+            )
         } else {
-            ("Yes, and don't ask again", IntentScope::Always)
+            (
+                ALLOW_ALWAYS,
+                "Yes, and don't ask again",
+                IntentScope::Always,
+            )
         };
-        let mut always_option = option(ALLOW_ALWAYS, label, intent(IntentAction::Allow, scope));
+        let mut always_option = option(option_id, label, intent(IntentAction::Allow, scope));
         let described: Vec<String> = updates.iter().filter_map(describe_update).collect();
         if !described.is_empty() {
             always_option.description = Some(described.join("; "));
@@ -777,14 +788,22 @@ impl Default for PlanModes {
     }
 }
 
-fn plan_option_label(mode: &str) -> String {
-    match mode {
-        "auto" => "Yes, and use auto mode".to_string(),
-        "bypassPermissions" => "Yes, and bypass permissions".to_string(),
-        "acceptEdits" => "Yes, auto-accept edits".to_string(),
-        "default" => "Yes, manually approve edits".to_string(),
-        other => format!("Yes, and continue in {other}"),
-    }
+/// The label of the option that goes on in `mode`, and the mode where the
+/// label names it.
+fn plan_option_label(mode: &str) -> (String, Option<String>) {
+    let label = match mode {
+        "auto" => "Yes, and use auto mode",
+        "bypassPermissions" => "Yes, and bypass permissions",
+        "acceptEdits" => "Yes, auto-accept edits",
+        "default" => "Yes, manually approve edits",
+        other => {
+            return (
+                format!("Yes, and continue in {other}"),
+                Some(other.to_string()),
+            )
+        }
+    };
+    (label.to_string(), None)
 }
 
 fn plan_approval(
@@ -816,12 +835,14 @@ fn plan_approval(
             } else {
                 IntentScope::Session
             };
+            let (label, subject) = plan_option_label(mode);
             let mut choice = option(
                 &format!("{PLAN_OPTION_PREFIX}{mode}"),
-                &plan_option_label(mode),
+                &label,
                 intent(IntentAction::Allow, scope),
             );
             choice.target_mode = Some(mode.clone());
+            choice.subject = subject;
             let updates = json!([{ "type": "setMode", "mode": mode, "destination": "session" }]);
             (
                 choice,
@@ -1351,10 +1372,13 @@ mod tests {
                 opened.item_id,
                 Some(ItemId::new(format!("s0:claude:{SESSION}:t:{tool_use_id}")))
             );
-            assert_eq!(
-                option_ids(&opened),
-                [ALLOW, ALLOW_ALWAYS, DENY, DENY_AND_STOP]
-            );
+            // Only the Bash prompt suggests something kept beyond the session.
+            let kept = if fields["tool_name"] == "Bash" {
+                ALLOW_ALWAYS
+            } else {
+                ALLOW_FOR_SESSION
+            };
+            assert_eq!(option_ids(&opened), [ALLOW, kept, DENY, DENY_AND_STOP]);
             let RequestPayload::Approval {
                 subject,
                 path,
@@ -1416,7 +1440,10 @@ mod tests {
         let RequestPayload::Approval { options, .. } = &opened.payload else {
             unreachable!()
         };
-        let always = options.iter().find(|o| o.option_id == ALLOW_ALWAYS).unwrap();
+        let always = options
+            .iter()
+            .find(|o| o.option_id == ALLOW_FOR_SESSION)
+            .unwrap();
         assert_eq!(
             always.intent,
             intent(IntentAction::Allow, IntentScope::Session)
@@ -1426,6 +1453,48 @@ mod tests {
             Some("Switch to acceptEdits for this session")
         );
         rig.transport.close().await;
+    }
+
+    /// The page says these in the user's language (`agent-label-vocabulary`,
+    /// whose test reads the same file).
+    #[test]
+    fn every_option_is_one_the_page_has_words_for() {
+        let suggesting = |destination: &str| {
+            json!({ "permission_suggestions": [
+                { "type": "addRules", "rules": [{ "toolName": "Bash" }],
+                  "behavior": "allow", "destination": destination }
+            ] })
+        };
+        let modes = ["bypassPermissions", "auto", "acceptEdits", "default"];
+        let asked = [
+            tool_approval(&suggesting("session"), "Bash").0,
+            tool_approval(&suggesting("localSettings"), "Bash").0,
+            plan_approval(
+                &json!({ "permission_suggestions": [{ "type": "setMode", "mode": "dontAsk" }] }),
+                &json!({ "plan": "1. Fix it" }),
+                &PlanModes {
+                    modes: modes.map(str::to_string).to_vec(),
+                },
+            )
+            .0,
+        ];
+        let mut offered: Vec<ApprovalOption> = Vec::new();
+        for payload in &asked {
+            let RequestPayload::Approval { options, .. } = payload else {
+                panic!("not an approval: {payload:?}")
+            };
+            for option in options {
+                if !offered.contains(option) {
+                    offered.push(option.clone());
+                }
+            }
+        }
+        let worded: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../codeg-protocol/tests/fixtures/approval-options.json"
+        )))
+        .unwrap();
+        assert_eq!(json!(offered), worded["claude_code"]["options"]);
     }
 
     #[tokio::test]

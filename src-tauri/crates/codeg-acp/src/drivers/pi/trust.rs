@@ -374,6 +374,7 @@ fn option(
         description: None,
         intent: Some(OptionIntent { action, scope }),
         target_mode: None,
+        subject: None,
     }
 }
 

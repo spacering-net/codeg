@@ -1414,6 +1414,30 @@ async fn a_session_that_is_gone_shows_the_reload_banner() {
 }
 
 #[test]
+fn a_summary_s_option_keeps_the_mode_and_the_value_its_label_names() {
+    let meta = |target_mode: Option<&str>, subject: Option<&str>| {
+        let option = ApprovalOption {
+            option_id: "go".to_owned(),
+            label: "Yes".to_owned(),
+            description: None,
+            intent: None,
+            target_mode: target_mode.map(str::to_owned),
+            subject: subject.map(str::to_owned),
+        };
+        permission_option(&option).meta
+    };
+    assert_eq!(meta(None, None), None);
+    assert_eq!(
+        meta(None, Some("git push")),
+        Some(serde_json::json!({ "subject": "git push" }))
+    );
+    assert_eq!(
+        meta(Some("dontAsk"), Some("dontAsk")),
+        Some(serde_json::json!({ "targetMode": "dontAsk", "subject": "dontAsk" }))
+    );
+}
+
+#[test]
 fn a_probe_lists_the_mode_twice_and_the_levels_with_the_models() {
     let mut effort = select("effort", OptionCategory::ThoughtLevel, "high", &["low", "high"]);
     effort.model_levels =

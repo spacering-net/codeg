@@ -17,7 +17,8 @@
       "option_id": "allow_always",
       "label": "Always allow rm in this project",
       "description": "Saved to .claude/settings.local.json",
-      "intent": { "action": "allow", "scope": "always" }
+      "intent": { "action": "allow", "scope": "always" },
+      "subject": "rm"
     },
     {
       "option_id": "deny",

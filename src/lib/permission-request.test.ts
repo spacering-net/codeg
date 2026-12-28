@@ -176,6 +176,34 @@ describe("approvalView", () => {
     expect(view.entries).toEqual([])
   })
 
+  it("writes out the direction controls in what it shows, not in what it answers", () => {
+    const view = approvalView(
+      approval({
+        title: "Run rm \u202etxt.exe",
+        path: "/repo/\u202etxt.exe",
+        entries: ["hook \u2069"],
+        options: [
+          {
+            option_id: "id\u202e",
+            label: "Allow `rm \u202etxt.exe`",
+            description: "Allow \u200f",
+            intent: { action: "allow", scope: "once" },
+          },
+        ],
+      })
+    )
+    expect(view).toMatchObject({
+      title: "Run rm \\u202etxt.exe",
+      path: "/repo/\\u202etxt.exe",
+      entries: ["hook \\u2069"],
+    })
+    expect(view.options[0]).toMatchObject({
+      optionId: "id\u202e",
+      label: "Allow `rm \\u202etxt.exe`",
+      description: "Allow \\u200f",
+    })
+  })
+
   it("names a plan option's target mode", () => {
     const view = approvalView(
       approval({
@@ -219,6 +247,26 @@ describe("vocabularyOptions", () => {
       { option_id: "x", name: "X", kind: "" },
     ])
   })
+
+  it("hands on the value an option's label names", () => {
+    const view = approvalView(
+      approval({
+        options: [
+          { option_id: "host", label: "Allow a.test", subject: "a.test" },
+          { option_id: "blank", label: "Allow", subject: " " },
+        ],
+      })
+    )
+    expect(vocabularyOptions(view.options)).toEqual([
+      {
+        option_id: "host",
+        name: "Allow a.test",
+        kind: "",
+        meta: { subject: "a.test" },
+      },
+      { option_id: "blank", name: "Allow", kind: "" },
+    ])
+  })
 })
 
 describe("toolPreview", () => {
@@ -241,6 +289,31 @@ describe("toolPreview", () => {
     expect(preview).toMatchObject({ command: "pnpm test", cwd: "/repo" })
     expect(preview?.inputFields).toEqual([])
     expect(preview?.json).toBeNull()
+  })
+
+  it("writes out the direction controls of the call", () => {
+    const name = "\u202etxt.exe"
+    const shown = "\\u202etxt.exe"
+    expect(
+      toolPreview(
+        toolCall({ input: { command: `rm ${name}`, cwd: name } } as never)
+      )
+    ).toMatchObject({ command: `rm ${shown}`, cwd: shown })
+    const changed = toolPreview(
+      toolCall({
+        changes: [
+          { op: "update", path: name, old: "a", new: "b" },
+          { op: "delete", path: name },
+        ],
+      } as never)
+    )
+    expect(changed?.diff).toContain(`+++ ${shown}`)
+    expect(changed?.fileOps[0].path).toBe(shown)
+    const other = toolPreview(
+      toolCall({ canonical: "other", input: { file: name } } as never)
+    )
+    expect(other?.inputFields[0].value).toBe(shown)
+    expect(other?.json).toContain(shown)
   })
 
   it("joins an argv", () => {
@@ -637,6 +710,31 @@ describe("a tool call handed over whole", () => {
         intent: { action: "reject", scope: "once" },
       },
       { option_id: "odd", label: "Odd" },
+    ])
+  })
+
+  it("keeps the value a copied option's label names", () => {
+    const request = approvalRequestOf({
+      requestId: "req-5",
+      toolCall: { title: "Fetch" },
+      options: [
+        {
+          option_id: "host",
+          name: "Allow a.test",
+          kind: "allow_always",
+          meta: { subject: "a.test", targetMode: null },
+        },
+        {
+          option_id: "odd",
+          name: "Odd",
+          kind: "allow_always",
+          meta: { subject: 7 },
+        },
+      ],
+    })
+    expect(request.options.map((option) => option.subject)).toEqual([
+      "a.test",
+      undefined,
     ])
   })
 })

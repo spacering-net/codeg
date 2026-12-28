@@ -988,6 +988,7 @@ async fn a_plan_is_known_by_its_mark_and_names_its_modes() {
                 scope: IntentScope::Once,
             }),
             target_mode: Some("acceptEdits".to_owned()),
+            subject: None,
         }],
     };
     fed.hears(vec![opens(card)]).await;

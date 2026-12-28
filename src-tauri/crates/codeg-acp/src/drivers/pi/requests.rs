@@ -163,6 +163,7 @@ fn confirm_options() -> Vec<ApprovalOption> {
             description: None,
             intent: intent(IntentAction::Allow, IntentScope::Once),
             target_mode: None,
+            subject: None,
         },
         ApprovalOption {
             option_id: CONFIRM_NO.to_owned(),
@@ -170,6 +171,7 @@ fn confirm_options() -> Vec<ApprovalOption> {
             description: None,
             intent: intent(IntentAction::Reject, IntentScope::Once),
             target_mode: None,
+            subject: None,
         },
     ]
 }
@@ -800,6 +802,18 @@ mod tests {
         assert_eq!(approval.option_id.as_deref(), Some(CONFIRM_YES));
         assert_eq!(approval.label.as_deref(), Some("Yes"));
         assert!(approval.at.is_some());
+    }
+
+    /// The page says these in the user's language (`agent-label-vocabulary`,
+    /// whose test reads the same file).
+    #[test]
+    fn a_confirm_s_options_are_ones_the_page_has_words_for() {
+        let worded: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../codeg-protocol/tests/fixtures/approval-options.json"
+        )))
+        .unwrap();
+        assert_eq!(json!(confirm_options()), worded["pi"]["options"]);
     }
 
     #[test]

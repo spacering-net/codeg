@@ -682,6 +682,7 @@ fn option(
         description: description.map(str::to_owned),
         intent: Some(OptionIntent { action, scope }),
         target_mode: None,
+        subject: None,
     }
 }
 

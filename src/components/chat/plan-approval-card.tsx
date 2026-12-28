@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { ListTodoIcon, Loader2 } from "lucide-react"
 
@@ -12,19 +12,22 @@ import {
   useBlockingCardCollapse,
 } from "@/components/chat/blocking-card-collapse"
 import {
+  APPROVAL_BODY,
+  APPROVAL_OPTIONS,
+  useApprovalView,
   useRequestAnswer,
   type RequestResponder,
 } from "@/components/chat/permission-dialog"
 import { cn } from "@/lib/utils"
 import { MessageResponse } from "@/components/ai-elements/message"
 import {
-  approvalView,
   declineAnswer,
   hasRejectOption,
   optionAnswer,
   type ApprovalRequest,
 } from "@/lib/permission-request"
 import type {
+  AgentType,
   PendingPlanApprovalState,
   PlanApprovalAnswer,
   PlanApprovalDecision,
@@ -213,12 +216,15 @@ export function PlanApprovalCard({
 export function PlanRequestCard({
   request,
   onRespond,
+  agentType,
 }: {
   request: ApprovalRequest
   onRespond: RequestResponder
+  /** Which agent asked, for saying its options in the user's language. */
+  agentType?: AgentType | null
 }) {
   const t = useTranslations("Folder.chat.planApproval")
-  const view = useMemo(() => approvalView(request), [request])
+  const view = useApprovalView(request, agentType)
   const answer = useRequestAnswer(request.request_id, onRespond)
   const [changesOpen, setChangesOpen] = useState(false)
   const [feedback, setFeedback] = useState("")
@@ -233,7 +239,7 @@ export function PlanRequestCard({
   return (
     <div
       role="group"
-      aria-label={view.title || t("title")}
+      aria-label={t("title")}
       className={cn(
         "w-full rounded-lg border border-border/60 bg-card/60",
         collapse.collapsed ? "px-4 py-2.5" : "space-y-3 p-4"
@@ -254,7 +260,7 @@ export function PlanRequestCard({
       <div
         id={collapse.bodyId}
         hidden={collapse.collapsed}
-        className="space-y-3"
+        className={cn(APPROVAL_BODY, "gap-3")}
       >
         {plan ? (
           <div className="prose prose-sm max-h-80 max-w-none overflow-auto rounded-md border border-border/60 bg-muted/30 px-3.5 py-3 text-sm dark:prose-invert [&_ol]:list-inside [&_ul]:list-inside">
@@ -296,13 +302,13 @@ export function PlanRequestCard({
             </div>
           </div>
         ) : (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className={cn(APPROVAL_OPTIONS, "items-center")}>
             {view.options.map((option) => (
               <Button
                 key={option.optionId}
                 size="sm"
                 variant={option.emphasized ? "default" : "outline"}
-                className="h-auto min-h-8 whitespace-normal break-words text-left"
+                className="h-auto min-h-8 max-w-full text-start wrap-anywhere whitespace-pre-wrap"
                 title={option.description ?? undefined}
                 disabled={locked}
                 onClick={() => answer.send(optionAnswer(option.optionId))}

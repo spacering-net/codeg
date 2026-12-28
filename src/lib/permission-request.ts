@@ -27,6 +27,7 @@ import type {
   RequestAnswer,
   ToolCanonical,
 } from "@/lib/agent-contract"
+import { showDirectionControls } from "@/lib/direction-controls"
 import {
   countUnifiedDiffLineChanges,
   splitNormalizedLines,
@@ -97,6 +98,8 @@ export interface ApprovalOptionView {
   scope: OptionIntent["scope"] | null
   /** The mode a plan approval's option continues in. */
   targetMode: string | null
+  /** The value the label names. */
+  subject: string | null
   /**
    * The accented button: every option that isn't a rejection. An option
    * with no intent is not read as a rejection.
@@ -121,21 +124,30 @@ function nonEmpty(value: string | null | undefined): string | null {
   return value.trim().length > 0 ? value : null
 }
 
+/** A text the card shows as it came, but for what would reorder it. */
+function shownText(value: string | null | undefined): string | null {
+  const text = nonEmpty(value)
+  return text && showDirectionControls(text)
+}
+
 export function approvalView(request: ApprovalRequest): ApprovalView {
   return {
     requestId: request.request_id,
     subject: request.subject,
-    title: request.title,
+    title: showDirectionControls(request.title),
     detail: nonEmpty(request.detail),
-    path: nonEmpty(request.path),
-    entries: (request.entries ?? []).filter((e) => e.trim().length > 0),
+    path: shownText(request.path),
+    entries: (request.entries ?? [])
+      .filter((e) => e.trim().length > 0)
+      .map(showDirectionControls),
     options: (request.options ?? []).map((option) => ({
       optionId: option.option_id,
-      label: option.label,
-      description: nonEmpty(option.description),
+      label: showDirectionControls(option.label),
+      description: shownText(option.description),
       action: option.intent?.action ?? null,
       scope: option.intent?.scope ?? null,
       targetMode: nonEmpty(option.target_mode),
+      subject: nonEmpty(option.subject),
       emphasized: option.intent?.action !== "reject",
     })),
   }
@@ -148,9 +160,9 @@ export function hasRejectOption(view: ApprovalView): boolean {
 }
 
 /**
- * The options as the agent-label vocabulary takes them, so a label an agent
- * hardcodes in one language (`deepseek-acp`) is localized as before. `kind`
- * is the ACP spelling of the intent (`allow_once`, `reject_always`, …).
+ * The options as the agent-label vocabulary takes them. `kind` is the ACP
+ * spelling of the intent (`allow_once`, `reject_always`, …), `meta.subject`
+ * the value the label names.
  */
 export function vocabularyOptions(
   options: readonly ApprovalOptionView[]
@@ -162,6 +174,7 @@ export function vocabularyOptions(
       option.action === null
         ? ""
         : `${option.action}_${option.scope === "once" ? "once" : "always"}`,
+    ...(option.subject ? { meta: { subject: option.subject } } : {}),
   }))
 }
 
@@ -195,10 +208,12 @@ export function approvalRequestOf(summary: {
     title: toolCallSummary(summary.toolCall).title ?? "",
     options: summary.options.map((option) => {
       const intent = intentOfKind(option.kind)
+      const subject = option.meta?.subject
       return {
         option_id: option.option_id,
         label: option.name,
         ...(intent ? { intent } : {}),
+        ...(typeof subject === "string" ? { subject } : {}),
       }
     }),
   }
@@ -258,7 +273,7 @@ function pickString(record: ObjectLike | null, keys: string[]): string | null {
   for (const key of keys) {
     const value = record[key]
     if (typeof value === "string" && value.trim().length > 0) {
-      return value.trim()
+      return showDirectionControls(value.trim())
     }
   }
   return null
@@ -266,7 +281,7 @@ function pickString(record: ObjectLike | null, keys: string[]): string | null {
 
 function stringifyJson(value: unknown): string {
   try {
-    return JSON.stringify(value, null, 2)
+    return showDirectionControls(JSON.stringify(value, null, 2))
   } catch {
     return String(value ?? "")
   }
@@ -298,7 +313,10 @@ function collectInputFields(input: ObjectLike | null): PermissionInputField[] {
         visit(nested, path, depth + 1)
         continue
       }
-      const text = typeof value === "string" ? value : stringifyJson(value)
+      const text =
+        typeof value === "string"
+          ? showDirectionControls(value)
+          : stringifyJson(value)
       out.push({
         path,
         value: text,
@@ -441,7 +459,7 @@ function diffOfChanges(changes: readonly FileChange[]): string | null {
 /**
  * What an approval's card shows of the tool call it is about, from that
  * call's transcript item; `null` when there is no such item (yet) or it
- * isn't a tool call.
+ * isn't a tool call. Its direction controls are written out.
  */
 export function toolPreview(item: Item | null | undefined): ToolPreview | null {
   if (!item || item.type !== "tool_call") return null
@@ -464,8 +482,8 @@ export function toolPreview(item: Item | null | undefined): ToolPreview | null {
     .filter((change) => change.path.length > 0 && changeDiff(change) === null)
     .map((change) => ({
       op: change.op,
-      path: change.path,
-      fromPath: nonEmpty(change.from_path),
+      path: showDirectionControls(change.path),
+      fromPath: shownText(change.from_path),
     }))
   const changed = new Set(changes.map((change) => change.path))
   const paths = diff
@@ -476,6 +494,7 @@ export function toolPreview(item: Item | null | undefined): ToolPreview | null {
           (path, index, all) =>
             path.length > 0 && !changed.has(path) && all.indexOf(path) === index
         )
+        .map(showDirectionControls)
 
   const url = canonical === "web_fetch" ? pickString(input, ["url"]) : null
   const query =
@@ -493,10 +512,10 @@ export function toolPreview(item: Item | null | undefined): ToolPreview | null {
   return {
     name: item.name,
     canonical,
-    title: nonEmpty(item.title),
-    command,
+    title: shownText(item.title),
+    command: shownText(command),
     cwd,
-    diff,
+    diff: shownText(diff),
     additions: stats.additions,
     deletions: stats.deletions,
     fileOps,

@@ -2,8 +2,10 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import { PermissionDialog } from "./permission-dialog"
 import enMessages from "@/i18n/messages/en.json"
+import zhMessages from "@/i18n/messages/zh-CN.json"
 import type { AgentRequest, Item, RequestAnswer } from "@/lib/agent-contract"
 import type { ApprovalRequest } from "@/lib/permission-request"
 import { decorPartOf } from "@/lib/theme-decor/test-parts"
@@ -186,6 +188,122 @@ describe("PermissionDialog", () => {
       option_id: "allow-once",
     })
   })
+
+  it("says a driver's approval in the user's language, a value as it came", () => {
+    const onRespond = vi.fn()
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <PermissionDialog
+          request={approval({
+            title: "Run command",
+            options: [
+              {
+                option_id: "acceptWithExecpolicyAmendment:2",
+                label:
+                  "Yes, and don't ask again for commands that start with `git`",
+                intent: { action: "allow", scope: "always" },
+                subject: "git",
+              },
+              {
+                option_id: "cancel",
+                label: "No, and tell Codex what to do differently",
+                intent: { action: "reject", scope: "turn" },
+              },
+            ],
+          })}
+          onRespond={onRespond}
+          agentType="codex"
+        />
+      </NextIntlClientProvider>
+    )
+    expect(screen.getByText("运行命令")).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "不，我来告诉 Codex 该怎么做" })
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /^允许，.*git/ }))
+    expect(onRespond).toHaveBeenCalledWith({
+      type: "option",
+      option_id: "acceptWithExecpolicyAmendment:2",
+    })
+  })
+
+  it("keeps the words a request came with where the page has none of its own", () => {
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <PermissionDialog
+          request={approval({
+            title: "Allow network access to a.test?",
+            options: [
+              {
+                // From a server that doesn't send the value on its own.
+                option_id: "applyNetworkPolicyAmendment:0",
+                label: "Yes, and allow this host in the future",
+                intent: { action: "allow", scope: "always" },
+              },
+              {
+                option_id: "acceptTomorrow",
+                label: "Yes, tomorrow",
+                intent: { action: "allow", scope: "once" },
+              },
+            ],
+          })}
+          onRespond={() => {}}
+          agentType="codex"
+        />
+      </NextIntlClientProvider>
+    )
+    expect(
+      screen.getByText("Allow network access to a.test?")
+    ).toBeInTheDocument()
+    for (const name of [
+      "Yes, and allow this host in the future",
+      "Yes, tomorrow",
+    ]) {
+      expect(screen.getByRole("button", { name })).toBeInTheDocument()
+    }
+  })
+
+  it.each([
+    ["on the desktop", false],
+    ["on the phone", true],
+  ])(
+    "keeps every option within a bounded part that scrolls, however long one is, %s",
+    (_name, phone) => {
+      const script = Array.from({ length: 60 }, (_, i) => `line ${i}`)
+      const value = script.join("\n")
+      const card = (
+        <PermissionDialog
+          request={approval({
+            options: [
+              {
+                option_id: "acceptWithExecpolicyAmendment:0",
+                label: "Yes, always",
+                intent: { action: "allow", scope: "always" },
+                subject: value,
+              },
+              {
+                option_id: "cancel",
+                label: "No",
+                intent: { action: "reject", scope: "turn" },
+              },
+            ],
+          })}
+          onRespond={() => {}}
+          agentType="codex"
+        />
+      )
+      renderWithIntl(phone ? <MobileUiProvider>{card}</MobileUiProvider> : card)
+      const allow = screen.getByRole("button", { name: /that start with/ })
+      const refuse = screen.getByRole("button", { name: /^No, and tell Codex/ })
+      // The whole value is there to scroll through.
+      expect(allow.textContent).toContain(value)
+      const options = allow.closest(".overflow-y-auto")
+      expect(options?.className).toMatch(/(^| )max-h-\[/)
+      expect(options).toContainElement(refuse)
+      // What is above them can't push them out of the card either.
+      expect(options?.parentElement?.className).toMatch(/(^| )max-h-\[/)
+    }
+  )
 
   it("shows how many approvals wait behind this one", () => {
     const { rerender } = renderWithIntl(

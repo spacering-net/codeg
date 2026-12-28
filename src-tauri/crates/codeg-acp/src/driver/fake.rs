@@ -968,6 +968,7 @@ mod tests {
                     description: None,
                     intent: None,
                     target_mode: None,
+                    subject: None,
                 }],
             },
         }

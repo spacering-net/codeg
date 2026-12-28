@@ -777,6 +777,7 @@ fn plan_payload(plan_markdown: &str) -> RequestPayload {
                 scope: IntentScope::Once,
             }),
             target_mode: None,
+            subject: None,
         }],
     }
 }
@@ -844,6 +845,7 @@ fn approval_option(option: &PermissionOptionInfo) -> ApprovalOption {
         target_mode: meta
             .and_then(|meta| text_at(meta, &["targetMode"]))
             .map(str::to_owned),
+        subject: None,
     }
 }
 

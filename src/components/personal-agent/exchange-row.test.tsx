@@ -359,7 +359,8 @@ describe("MirrorCard", () => {
       },
     ])
     expect(screen.getByText("Run the tests")).toBeTruthy()
-    fireEvent.click(screen.getByRole("button", { name: "Allow" }))
+    // An option Codeg has its own words for, and one it hasn't.
+    fireEvent.click(screen.getByRole("button", { name: "Yes, just this once" }))
     await waitFor(() =>
       expect(api.personalAgentRespondPermission).toHaveBeenCalledWith(
         "req-5",

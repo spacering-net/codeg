@@ -357,6 +357,7 @@ pub fn open_plan_review(
             scope: IntentScope::Once,
         }),
         target_mode: None,
+        subject: None,
     };
     let id = RequestId::new(format!("codex:plan:{}:{native_id}", cx.thread_id));
     Opened {
@@ -799,12 +800,22 @@ fn command_option(
         ),
         D::Unknown(_) => return None,
     };
+    let subject = match decision {
+        D::AcceptWithExecpolicyAmendment {
+            execpolicy_amendment,
+        } => Some(words(execpolicy_amendment)),
+        D::ApplyNetworkPolicyAmendment {
+            network_policy_amendment,
+        } => text(network_policy_amendment, "host"),
+        _ => None,
+    };
     let option = ApprovalOption {
         option_id: option_id.clone(),
         label,
         description: None,
         intent: Some(OptionIntent { action, scope }),
         target_mode: None,
+        subject,
     };
     Some((option_id, option))
 }
@@ -859,6 +870,7 @@ fn file_change(
         description: None,
         intent: Some(OptionIntent { action, scope }),
         target_mode: None,
+        subject: None,
     };
     let options = vec![
         option(
@@ -919,6 +931,7 @@ fn permissions(
         description: None,
         intent: Some(OptionIntent { action, scope }),
         target_mode: None,
+        subject: None,
     };
     let options = vec![
         option(
@@ -1258,6 +1271,7 @@ fn tool_call_approval(
                 scope: *scope,
             }),
             target_mode: None,
+            subject: None,
         })
         .collect();
     let table = choices
@@ -1843,6 +1857,88 @@ mod tests {
                 scope: IntentScope::Always
             })
         );
+        assert_eq!(
+            options[1].subject.as_deref(),
+            Some("touch .git/codeg-probe.txt --")
+        );
+    }
+
+    /// The page says these in the user's language (`agent-label-vocabulary`,
+    /// whose test reads the same file): every option offered here, and every
+    /// title that is the same for each request of its kind.
+    #[test]
+    fn every_option_and_fixed_title_is_one_the_page_has_words_for() {
+        let id = RpcId::Integer(1);
+        let ask = |method: &str, params: Value| {
+            let mut whole = json!({
+                "threadId": "t", "turnId": "u", "itemId": "call_1", "startedAtMs": 1,
+                "environmentId": null
+            });
+            for (key, value) in params.as_object().unwrap() {
+                whole[key] = value.clone();
+            }
+            open(&cx(&id), method, &whole).unwrap().request
+        };
+        let host = |action: &str| {
+            json!({"applyNetworkPolicyAmendment": {
+                "network_policy_amendment": {"host": "example.com", "action": action}
+            }})
+        };
+        let fixed_titles = [
+            ask(
+                COMMAND_APPROVAL,
+                json!({"proposedExecpolicyAmendment": ["cargo", "test"]}),
+            ),
+            ask(FILE_CHANGE_APPROVAL, json!({})),
+            ask(PERMISSIONS_APPROVAL, json!({"permissions": {}})),
+        ];
+        let others = [
+            ask(
+                COMMAND_APPROVAL,
+                json!({
+                    "networkApprovalContext": {"host": "example.com", "protocol": "https"},
+                    "availableDecisions": [
+                        "accept", "acceptForSession", host("allow"), host("deny"),
+                        "decline", "cancel"
+                    ]
+                }),
+            ),
+            ask(
+                MCP_ELICITATION,
+                json!({
+                    "serverName": "docs", "mode": "form", "message": "Run search?",
+                    "requestedSchema": {"type": "object", "properties": {}},
+                    "_meta": {
+                        "codex_approval_kind": "mcp_tool_call", "tool_name": "search",
+                        "persist": ["session", "always"]
+                    }
+                }),
+            ),
+            open_plan_review(&cx(&id), ItemId::new("plan"), "plan", "1. Fix it").request,
+        ];
+
+        let mut titles = Vec::new();
+        let mut offered: Vec<ApprovalOption> = Vec::new();
+        for (index, request) in fixed_titles.iter().chain(&others).enumerate() {
+            let RequestPayload::Approval { title, options, .. } = &request.payload else {
+                panic!("not an approval: {request:?}")
+            };
+            if index < fixed_titles.len() {
+                titles.push(title.clone());
+            }
+            for option in options {
+                if !offered.contains(option) {
+                    offered.push(option.clone());
+                }
+            }
+        }
+        let worded: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../codeg-protocol/tests/fixtures/approval-options.json"
+        )))
+        .unwrap();
+        assert_eq!(json!(titles), worded["codex"]["titles"]);
+        assert_eq!(json!(offered), worded["codex"]["options"]);
     }
 
     #[test]
@@ -1903,6 +1999,11 @@ mod tests {
                 "No, and block this host in the future",
                 "No, and tell Codex what to do differently",
             ]
+        );
+        let subjects: Vec<Option<&str>> = options.iter().map(|o| o.subject.as_deref()).collect();
+        assert_eq!(
+            subjects,
+            [None, None, Some("example.com"), Some("example.com"), None]
         );
         assert_eq!(
             answer(&opened.pending, &option("applyNetworkPolicyAmendment:3")).unwrap(),

@@ -1547,6 +1547,7 @@ fn option(id: &str, label: &str, action: IntentAction, scope: IntentScope) -> Ap
         description: None,
         intent: Some(OptionIntent { action, scope }),
         target_mode: None,
+        subject: None,
     }
 }
 

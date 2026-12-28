@@ -132,6 +132,10 @@ pub struct ApprovalOption {
     /// The mode a plan approval's option continues in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_mode: Option<String>,
+    /// The value its label names (a command prefix, a host, a mode), for a
+    /// client that says the label in another language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
 }
 
 /// allow/reject × once/turn/session/always.

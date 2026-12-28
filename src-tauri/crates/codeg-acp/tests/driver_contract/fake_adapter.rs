@@ -654,6 +654,7 @@ fn approval(turn_id: &TurnId, name: &str, outlives_turn: bool) -> Request {
                 description: None,
                 intent: None,
                 target_mode: None,
+                subject: None,
             }],
         },
     }
