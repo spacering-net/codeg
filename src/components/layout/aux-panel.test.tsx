@@ -198,6 +198,7 @@ vi.mock("@/hooks/use-appearance", () => ({
   useZoomLevel: () => ({ zoomLevel: 100 }),
 }))
 
+import { AskPanelContext } from "@/components/conversations/ask-panel-slot"
 import enMessages from "@/i18n/messages/en.json"
 import { resetAuxTabOrderCacheForTests } from "@/lib/aux-panel-tab-order"
 import type {
@@ -378,6 +379,42 @@ describe("AuxPanel", () => {
     expect(rail()).toHaveAttribute("aria-orientation", "vertical")
     expect(rail()).toBeVisible()
   })
+
+  it.each(["ask", "check"] as const)(
+    "seats the active %s beside the existing tabs and inside the island",
+    async (kind) => {
+      scene.initialTab = "ask"
+      const container = document.createElement("div")
+      const label =
+        kind === "ask"
+          ? enMessages.Folder.askConversations.title
+          : enMessages.Folder.checkConversations.title
+      render(
+        <NextIntlClientProvider locale="en" messages={enMessages}>
+          <AskPanelContext.Provider
+            value={{
+              container,
+              kind,
+              parentId: 1,
+              visible: true,
+              toggle: vi.fn(),
+            }}
+          >
+            <AuxPanel />
+          </AskPanelContext.Provider>
+        </NextIntlClientProvider>
+      )
+      expect(railTabs()).toEqual([BUILT_IN[0], label, ...BUILT_IN.slice(1)])
+      expect(shownTitle()).toHaveTextContent(label)
+      expect(container.closest("[data-island]")).toBeInTheDocument()
+      const user = userEvent.setup()
+      await user.click(within(rail()).getByRole("tab", { name: "Files" }))
+      expect(shownTitle()).toHaveTextContent("Files")
+      expect(container).not.toBeInTheDocument()
+      await user.click(within(rail()).getByRole("tab", { name: label }))
+      expect(container.closest("[data-island]")).toBeInTheDocument()
+    }
+  )
 
   it("names the selected tab in a tab seated on its island, the rail inside it", () => {
     scene.initialTab = "git_log"
@@ -574,7 +611,8 @@ describe("AuxPanel", () => {
     expect(document.body).toHaveClass("select-none")
 
     act(() => motion.dragEnd.get("changes")?.())
-    expect(storedOrder()).toEqual(dragged)
+    // The hidden ask tab keeps its slot until a question is opened.
+    expect(storedOrder()).toEqual([dragged[0], "ask", ...dragged.slice(1)])
     expect(railTabs()).toEqual(draggedNames)
     expect(document.body).not.toHaveClass("select-none")
   })
@@ -616,6 +654,7 @@ describe("AuxPanel", () => {
     ])
     expect(storedOrder()).toEqual([
       "session_details",
+      "ask",
       "changes",
       "file_tree",
       "git_log",
@@ -765,6 +804,7 @@ describe("AuxPanel", () => {
     expect(railTabs()).toEqual(["Files", "Session Details"])
     expect(storedOrder()).toEqual([
       "file_tree",
+      "ask",
       "changes",
       "session_details",
       "git_log",

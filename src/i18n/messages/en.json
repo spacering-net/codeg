@@ -2567,16 +2567,16 @@
       "cancel": "Cancel",
       "converted": "Converted to a normal conversation",
       "convertFailed": "Couldn't convert the conversation",
-      "drawerTitle": "Ask conversation",
-      "drawerDescription": "A side conversation asking about this conversation",
+      "openInTab": "Open in workspace tab",
+      "collapse": "Collapse panel",
+      "resize": "Drag to resize the conversation panel",
       "pendingFirstMessage": "Your question is waiting for the agent to be ready. Do that again to discard it.",
       "askThis": "Ask about this session…",
       "askThisPlaceholder": "Ask about this session…"
     },
     "checkConversations": {
       "title": "Check conversations",
-      "untitled": "Check",
-      "drawerDescription": "The personal agent's checks of messages in this conversation"
+      "untitled": "Check"
     },
     "conversationCard": {
       "untitledConversation": "Untitled conversation",

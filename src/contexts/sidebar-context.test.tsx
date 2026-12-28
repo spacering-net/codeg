@@ -11,10 +11,12 @@ import {
 
 const env = vi.hoisted(() => ({
   desktop: true,
+  narrow: false,
   platform: "macos" as "macos" | "windows" | "linux" | "unknown",
 }))
 
 vi.mock("@/lib/platform", () => ({ isDesktop: () => env.desktop }))
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => env.narrow }))
 vi.mock("@/hooks/use-platform", () => ({
   detectPlatform: () => env.platform,
 }))
@@ -54,7 +56,39 @@ describe("sidebar minimum width", () => {
   beforeEach(() => {
     localStorage.clear()
     env.desktop = true
+    env.narrow = false
     env.platform = "macos"
+  })
+
+  it("never turns the open column into a drawer over a narrow split view", () => {
+    function Toggle() {
+      const { isOpen, toggle } = useSidebarContext()
+      return (
+        <button aria-pressed={isOpen} onClick={toggle}>
+          sidebar
+        </button>
+      )
+    }
+    const tree = () => (
+      <SidebarProvider>
+        <Toggle />
+      </SidebarProvider>
+    )
+    const view = render(tree())
+    const button = screen.getByRole("button")
+    expect(button).toHaveAttribute("aria-pressed", "true")
+    env.narrow = true
+    view.rerender(tree())
+    expect(button).toHaveAttribute("aria-pressed", "false")
+    fireEvent.click(button)
+    expect(button).toHaveAttribute("aria-pressed", "true")
+    fireEvent.click(button)
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toMatchObject({
+      isOpen: true,
+    })
+    env.narrow = false
+    view.rerender(tree())
+    expect(button).toHaveAttribute("aria-pressed", "true")
   })
 
   // The traffic lights sit at the header's far left on the macOS desktop app

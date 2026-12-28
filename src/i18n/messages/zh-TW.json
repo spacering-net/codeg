@@ -2567,16 +2567,16 @@
       "cancel": "取消",
       "converted": "已轉為一般會話",
       "convertFailed": "轉為一般會話失敗",
-      "drawerTitle": "提問會話",
-      "drawerDescription": "就此會話發起的提問會話",
+      "openInTab": "在主標籤頁開啟",
+      "collapse": "收合面板",
+      "resize": "拖曳以調整對話面板大小",
       "pendingFirstMessage": "問題正等待智慧體就緒後傳送，再操作一次將放棄它。",
       "askThis": "向此會話提問…",
       "askThisPlaceholder": "向此會話提問…"
     },
     "checkConversations": {
       "title": "核查會話",
-      "untitled": "核查",
-      "drawerDescription": "個人助手核查此會話中訊息的過程"
+      "untitled": "核查"
     },
     "conversationCard": {
       "untitledConversation": "未命名會話",

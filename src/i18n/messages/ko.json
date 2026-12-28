@@ -2567,16 +2567,16 @@
       "cancel": "취소",
       "converted": "일반 대화로 전환했습니다",
       "convertFailed": "일반 대화로 전환하지 못했습니다",
-      "drawerTitle": "질문 대화",
-      "drawerDescription": "이 대화에 대해 질문하는 대화",
+      "openInTab": "작업 공간 탭에서 열기",
+      "collapse": "패널 접기",
+      "resize": "드래그하여 대화 패널 크기 조절",
       "pendingFirstMessage": "질문이 에이전트가 준비되면 전송됩니다. 한 번 더 하면 질문이 삭제됩니다.",
       "askThis": "이 세션에 대해 질문…",
       "askThisPlaceholder": "이 세션에 대해 질문…"
     },
     "checkConversations": {
       "title": "확인 대화",
-      "untitled": "확인",
-      "drawerDescription": "이 대화의 메시지를 개인 에이전트가 확인한 과정"
+      "untitled": "확인"
     },
     "conversationCard": {
       "untitledConversation": "제목 없는 대화",

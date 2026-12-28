@@ -2,6 +2,7 @@
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useState,
@@ -14,6 +15,7 @@ import {
   GitCommit,
   GitPullRequestArrow,
   ListTodo,
+  MessageCircleQuestionMark,
   Puzzle,
   ReceiptText,
   Zap,
@@ -34,7 +36,6 @@ import { usePlatform } from "@/hooks/use-platform"
 import { useTabReselect } from "@/hooks/use-tab-reselect"
 import { useZoomLevel } from "@/hooks/use-appearance"
 import {
-  AUX_PANEL_TABS,
   isAuxPanelTab,
   isExtensionAuxTab,
   useAuxTabOrder,
@@ -57,6 +58,10 @@ import {
   ExtensionPanelShownProvider,
   useExtensionWindowPlace,
 } from "@/components/extensions/panel-context"
+import {
+  AskPanelContext,
+  AskPanelSlot,
+} from "@/components/conversations/ask-panel-slot"
 import { AuxPanelTabRail } from "./aux-panel-tab-rail"
 import { ChromeReserve } from "./chrome-reserve"
 import { Island } from "./island"
@@ -93,6 +98,7 @@ function isLazyTab(tab: AuxTabKey): boolean {
 // issue and an open pull request.
 const TAB_ICONS: Record<AuxPanelTab, LucideIcon> = {
   session_details: ReceiptText,
+  ask: MessageCircleQuestionMark,
   file_tree: Folder,
   changes: FolderPen,
   git_log: GitCommit,
@@ -114,16 +120,18 @@ const FOLDER_TAB_LABEL_KEY: Record<
   git_log: "commits",
 }
 
-/** How many built-in tabs there are: a longer list holds extension tabs. */
-const AUX_PANEL_TAB_COUNT = AUX_PANEL_TABS.length
+/** Above eight icons keep finger-sized targets by scrolling the row. */
+const MOBILE_TAB_CAPACITY = 8
 
 /** What the tab switchers list while the folder tabs are hidden. */
 const SESSION_DETAILS_ONLY: AuxTabOrder = ["session_details"]
+const SESSION_TABS: AuxTabOrder = ["session_details", "ask"]
 
 /** The tabs a chat conversation offers: its details, and the files of its
  *  own (hidden) folder. */
 const CHAT_TABS: ReadonlySet<AuxTabKey> = new Set<AuxTabKey>([
   "session_details",
+  "ask",
   "file_tree",
 ])
 
@@ -149,7 +157,8 @@ export function resolveAuxTabView(
   activeTab: AuxTabKey,
   activeFolderId: number | null,
   isChatMode: boolean,
-  extensionTabs: ReadonlySet<string> = NO_EXTENSION_TABS
+  extensionTabs: ReadonlySet<string> = NO_EXTENSION_TABS,
+  hasAsk = false
 ): {
   showFolderTabs: boolean
   showChatTabs: boolean
@@ -159,11 +168,14 @@ export function resolveAuxTabView(
   const showFolderTabs = activeFolderId != null && !isChatMode
   const showChatTabs = isChatMode
   const filesDisabled = isChatMode && activeFolderId == null
-  const available = showFolderTabs
-    ? isAuxPanelTab(activeTab) || extensionTabs.has(activeTab)
-    : showChatTabs &&
-      CHAT_TABS.has(activeTab) &&
-      !(filesDisabled && activeTab === "file_tree")
+  const available =
+    activeTab === "ask"
+      ? hasAsk
+      : showFolderTabs
+        ? isAuxPanelTab(activeTab) || extensionTabs.has(activeTab)
+        : showChatTabs &&
+          CHAT_TABS.has(activeTab) &&
+          !(filesDisabled && activeTab === "file_tree")
   return {
     showFolderTabs,
     showChatTabs,
@@ -206,6 +218,10 @@ export function AuxPanel({
 }: AuxPanelProps = {}) {
   const t = useTranslations("Folder.auxPanel.tabs")
   const tDetails = useTranslations("Folder.sessionDetails")
+  const ask = useContext(AskPanelContext)
+  const hasAsk = ask != null && !phoneLayout
+  const tAsk = useTranslations("Folder.askConversations")
+  const tCheck = useTranslations("Folder.checkConversations")
   const tAux = useTranslations("Folder.auxPanel")
   const tAutomations = useTranslations("Automations")
   const tTasks = useTranslations("Tasks")
@@ -246,7 +262,13 @@ export function AuxPanel({
   )
 
   const { showFolderTabs, showChatTabs, filesDisabled, effectiveTab } =
-    resolveAuxTabView(activeTab, viewFolderId, isChatMode, extensionTabSet)
+    resolveAuxTabView(
+      activeTab,
+      viewFolderId,
+      isChatMode,
+      extensionTabSet,
+      hasAsk
+    )
   // GitLab calls them merge requests, GitHub and Gitea pull requests: the tab
   // is named for the forge the project's remote is on, as the repository
   // panel's own switcher is. Looked up only while the tab is on the rail.
@@ -309,6 +331,8 @@ export function AuxPanel({
     (tab: AuxTabKey) => {
       if (!isAuxPanelTab(tab)) return extensionTabByKey.get(tab)?.label ?? ""
       switch (tab) {
+        case "ask":
+          return ask?.kind === "check" ? tCheck("title") : tAsk("title")
         case "session_details":
           return tDetails("menuLabel")
         case "automations":
@@ -330,6 +354,9 @@ export function AuxPanel({
     [
       t,
       tDetails,
+      tAsk,
+      tCheck,
+      ask?.kind,
       tAutomations,
       tTasks,
       tForge,
@@ -363,16 +390,15 @@ export function AuxPanel({
   // Extension tabs show only while their extension contributes them; one
   // that is away keeps its slot in the stored order (see
   // `aux-panel-tab-order.ts`).
-  // A chat conversation's two tabs keep the stored order between them.
-  const shownTabs = useMemo(
-    () =>
-      showFolderTabs
-        ? visibleAuxTabOrder(tabOrder, extensionTabKeys)
-        : showChatTabs
-          ? tabOrder.filter((tab) => CHAT_TABS.has(tab))
-          : SESSION_DETAILS_ONLY,
-    [showFolderTabs, showChatTabs, tabOrder, extensionTabKeys]
-  )
+  // Only offer the live question in its own source conversation.
+  const shownTabs = useMemo(() => {
+    if (!showFolderTabs && !showChatTabs)
+      return hasAsk ? SESSION_TABS : SESSION_DETAILS_ONLY
+    const tabs = showFolderTabs
+      ? visibleAuxTabOrder(tabOrder, extensionTabKeys)
+      : tabOrder.filter((tab) => CHAT_TABS.has(tab))
+    return hasAsk ? tabs : tabs.filter((tab) => tab !== "ask")
+  }, [showFolderTabs, showChatTabs, tabOrder, extensionTabKeys, hasAsk])
 
   // Tabs listed but not usable yet, each with the reason its hover shows.
   const disabledTabs = useMemo<ReadonlyMap<AuxTabKey, string>>(
@@ -386,7 +412,7 @@ export function AuxPanel({
   // The mobile tab row scrolls once extensions (or a host's own tab) add
   // tabs to it.
   const rowScrolls =
-    shownTabs.length + (extraTab && isMobile ? 1 : 0) > AUX_PANEL_TAB_COUNT
+    shownTabs.length + (extraTab && isMobile ? 1 : 0) > MOBILE_TAB_CAPACITY
 
   if (!isOpen) return null
 
@@ -399,6 +425,14 @@ export function AuxPanel({
       >
         <SessionDetailsTab />
       </TabsContent>
+      {hasAsk && !isMobile && (
+        <TabsContent
+          value="ask"
+          className="mt-0 min-h-0 min-w-0 overflow-hidden"
+        >
+          <AskPanelSlot />
+        </TabsContent>
+      )}
       <TabsContent
         value="file_tree"
         forceMount
@@ -581,7 +615,7 @@ export function AuxPanel({
               <div className="flex min-w-0 flex-1 flex-col">{panels}</div>
               <AuxPanelTabRail
                 tabs={shownTabs}
-                visible={showFolderTabs || showChatTabs}
+                visible={showFolderTabs || showChatTabs || hasAsk}
                 iconOf={tabIcon}
                 labelOf={tabLabel}
                 activeTab={effectiveTab}

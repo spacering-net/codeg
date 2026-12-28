@@ -1,7 +1,7 @@
 "use client"
 
 /**
- * The right sidebar's (aux panel's) tabs — Session Details, Files, Changes,
+ * The right sidebar's (aux panel's) tabs — Session Details, Ask, Files, Changes,
  * Commits, Automations, Tasks, Issues, Pull requests — and the order the user
  * dragged them into on the panel's vertical tab rail.
  *
@@ -40,6 +40,7 @@ const ORDER_KEY = "workspace:right-sidebar-tab-order"
  */
 export const AUX_PANEL_TABS = [
   "session_details",
+  "ask",
   "file_tree",
   "changes",
   "git_log",
@@ -157,7 +158,7 @@ export function visibleAuxTabOrder(
 /**
  * Write `shown` (a reordered {@link visibleAuxTabOrder} view) back into the
  * full `stored` order: the slots of the shown tabs take them in their new
- * order, the tabs not shown (absent extensions) stay in their slots, and a
+ * order, hidden tabs (Ask or absent extensions) stay in their slots, and a
  * shown tab the stored order has no slot for yet goes last.
  */
 export function mergeAuxTabOrder(

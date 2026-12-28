@@ -185,6 +185,7 @@ import { useComposerShortcuts } from "@/components/chat/composer/use-composer-sh
 import { addToDraft } from "@/components/chat/composer/add-to-draft"
 import { VoiceBar, VoiceButton } from "@/components/chat/composer/voice"
 import { useOverlayHostHidden } from "@/components/ui/overlay-host-hidden"
+import { isAskPanelElement } from "@/lib/ask-panel-focus"
 import { isUnderWay } from "@/lib/voice/session"
 import { useVoiceShortcut } from "@/lib/voice/shortcut"
 import { useComposerVoice } from "@/lib/voice/use-composer-voice"
@@ -948,6 +949,13 @@ export function MessageInput({
     writeDraftNow()
   }, [writeDraftNow])
 
+  // Switching questions can replace an editor before the debounce expires.
+  // Flush while the old editor is still attached, also when a new question
+  // gets its permanent storage key.
+  useLayoutEffect(() => {
+    if (isAskPanelElement(containerRef.current)) return flushDraftSave
+  }, [flushDraftSave])
+
   useEffect(() => {
     return () => {
       if (draftSaveTimerRef.current != null && typeof window !== "undefined") {
@@ -1041,6 +1049,14 @@ export function MessageInput({
     if (!isActive || !composerReady || isPrompting) return
     if (isPrimaryPointerCoarse()) return
     const raf = requestAnimationFrame(() => {
+      // The source and its docked question can both be active. A reply
+      // finishing on one side must not divert keystrokes from the other.
+      const focused = document.activeElement
+      if (
+        focused?.matches('input, textarea, [contenteditable="true"]') &&
+        isAskPanelElement(focused) !== isAskPanelElement(containerRef.current)
+      )
+        return
       editorRef.current?.focus()
     })
     // Dropped if the tab goes inactive or a turn starts before the frame runs.

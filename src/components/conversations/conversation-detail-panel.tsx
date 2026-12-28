@@ -36,7 +36,10 @@ import {
   type SelectionAskLiveSelectors,
 } from "@/components/message/selection-ask-composer"
 import { formatConversationTitle } from "@/lib/conversation-title"
-import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
+import {
+  mountedAskRuntimeId,
+  useAskConversationStore,
+} from "@/stores/ask-conversation-store"
 import {
   useAgentAvailability,
   useAgentFallback,
@@ -221,7 +224,6 @@ import {
   projectRuntimeSessionDetails,
   resolveActiveSessionDetailsFromSnapshot,
 } from "./active-session-details"
-import { AskConversationDrawer } from "./ask-conversation-drawer"
 import { ConversationDetailHeader } from "./conversation-detail-header"
 import { SessionDetailsDialog } from "./session-details-dialog"
 
@@ -527,6 +529,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   const [effectiveConversationId] = useState(
     () =>
       remountedViewRuntimeConversationId(tabId) ??
+      mountedAskRuntimeId(conversationId) ??
       conversationId ??
       buildVirtualConversationId(`draft-${tabId}`)
   )
@@ -1465,6 +1468,10 @@ export const ConversationTabView = memo(function ConversationTabView({
         // drag came within its retry window of a reply finishing.
         return
       }
+      // The question can stay mounted in its source conversation's panel
+      // while its workspace tab closes. The panel still needs these turns.
+      if (mountedAskRuntimeId(dbConvIdRef.current) === effectiveConversationId)
+        return
       syncCancelRef.current?.()
       if (connStatusRef.current === "prompting" && !isViewerRef.current) {
         // Owner, agent still responding — keep the session for deferred cleanup
@@ -2646,7 +2653,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   /**
    * "Ask about this selection": the selection bubble opens this conversation's
    * own composer kind, holding the selection as a quote and a mention of this
-   * conversation, and sending it opens an ASK CONVERSATION in the side drawer —
+   * conversation, and sending it opens an ASK CONVERSATION in the side panel —
    * a separate conversation rather than another turn here, so a side question
    * neither derails nor pollutes the thread the user is reading. It is linked
    * to this one, listed under its Session Details rather than in the sidebar.
@@ -2669,7 +2676,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     }),
     [conn.promptCapabilities, connectionCommands]
   )
-  const openAskDrawer = useAskConversationDrawerStore((s) => s.openNew)
+  const openAskPanel = useAskConversationStore((s) => s.openNew)
   const canAskSelection =
     askFolderId != null &&
     workingDirForConnection != null &&
@@ -2691,7 +2698,7 @@ export const ConversationTabView = memo(function ConversationTabView({
           defaultPath={workingDirForConnection}
           onClose={close}
           onSubmit={(draft, pick) => {
-            const opened = openAskDrawer({
+            const opened = openAskPanel({
               parentConversationId: dbConversationId,
               agentType: pick.agentType,
               folderId: askFolderId,
@@ -2699,7 +2706,7 @@ export const ConversationTabView = memo(function ConversationTabView({
               initialSend: { draft, modeId: pick.modeId },
               configValues: pick.configValues,
             })
-            // The drawer still holds another ask's unsent first message:
+            // The panel still holds another ask's unsent first message:
             // keep this one in the bubble rather than dropping either.
             if (opened) close()
             else toast.warning(tAskConversations("pendingFirstMessage"))
@@ -2713,7 +2720,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       askLive,
       askMainTitle,
       dbConversationId,
-      openAskDrawer,
+      openAskPanel,
       selectedAgent,
       tAskConversations,
       workingDirForConnection,
@@ -3132,9 +3139,8 @@ export const ConversationTabView = memo(function ConversationTabView({
           // rather than a usable composer here — a transcript whose composer is
           // blocked (session/load failure) can still spawn the question elsewhere.
           renderAskComposer={canAskSelection ? renderAskComposer : undefined}
-          // The ask drawer is mounted beside this transcript (below): a
-          // check's conversation opens in it.
-          checksOpenInDrawer
+          // A check opens beside the conversation, like an ask.
+          checksOpenInPanel
           // Fork carries no draft, so — unlike a send — a non-empty queue is
           // not at risk of being jumped and needs no guard here. A turn in
           // flight is still rejected, by the backend, which is the only place
@@ -4184,7 +4190,6 @@ export function ConversationDetailPanel() {
         </ContextMenu>
       </div>
       <TabDragGhost />
-      <AskConversationDrawer />
       {activeSessionSummary && (
         <SessionDetailsDialog
           open={detailsOpen}

@@ -89,7 +89,10 @@ vi.mock("@/components/message/selection-ask-composer", () => ({
   },
 }))
 
-import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
+import {
+  selectedAsk,
+  useAskConversationStore,
+} from "@/stores/ask-conversation-store"
 import { SessionDetailsInsights } from "./session-details-insights"
 
 const CONVERSATION = 7
@@ -334,13 +337,7 @@ describe("SessionDetailsInsights", () => {
       })
 
       afterEach(() => {
-        act(() =>
-          useAskConversationDrawerStore.setState({
-            target: null,
-            discardArmed: false,
-            creatingKey: null,
-          })
-        )
+        act(() => useAskConversationStore.getState().reset())
       })
 
       it("is there with no asks yet, the way to ask in it", () => {
@@ -391,13 +388,15 @@ describe("SessionDetailsInsights", () => {
         })
       })
 
-      it("sends the question to a new ask in the drawer, linked here", () => {
+      it("sends the question to a new ask in the panel, linked here", () => {
         renderAskable()
         fireEvent.click(
           screen.getByRole("button", { name: "Ask about this session…" })
         )
         fireEvent.click(screen.getByRole("button", { name: "send-ask" }))
-        expect(useAskConversationDrawerStore.getState().target).toMatchObject({
+        expect(
+          selectedAsk(useAskConversationStore.getState(), PARENT)
+        ).toMatchObject({
           kind: "ask",
           parentConversationId: PARENT,
           conversationId: null,
@@ -407,26 +406,30 @@ describe("SessionDetailsInsights", () => {
           initialSend: { draft: ASK_DRAFT, modeId: "plan" },
         })
         // Sent, the composer folds back to its row, and the conversation
-        // column the drawer lives in comes out from under a maximized file.
+        // column comes out from under a maximized file.
         expect(screen.queryByTestId("ask-composer")).not.toBeInTheDocument()
         expect(activateConversationPane).toHaveBeenCalledTimes(1)
       })
 
-      it("keeps the question while the drawer holds another unsent one", () => {
+      it("keeps the question while the panel holds another unsent one", () => {
         renderAskable()
         act(() =>
-          useAskConversationDrawerStore.setState({
-            target: {
-              contextKey: "ask-drawer-new-x",
-              kind: "ask",
-              parentConversationId: PARENT,
-              conversationId: null,
-              agentType: "codex",
-              folderId: 3,
-              workingDir: "/repo",
-              initialSend: {
-                draft: { blocks: [], displayText: "" },
-                modeId: null,
+          useAskConversationStore.setState({
+            selected: { [PARENT]: "ask-drawer-new-x" },
+            targets: {
+              "ask-drawer-new-x": {
+                creating: false,
+                contextKey: "ask-drawer-new-x",
+                kind: "ask",
+                parentConversationId: PARENT,
+                conversationId: null,
+                agentType: "codex",
+                folderId: 3,
+                workingDir: "/repo",
+                initialSend: {
+                  draft: { blocks: [], displayText: "" },
+                  modeId: null,
+                },
               },
             },
           })
@@ -436,7 +439,7 @@ describe("SessionDetailsInsights", () => {
         )
         fireEvent.click(screen.getByRole("button", { name: "send-ask" }))
         expect(
-          useAskConversationDrawerStore.getState().target?.contextKey
+          selectedAsk(useAskConversationStore.getState(), PARENT)?.contextKey
         ).toBe("ask-drawer-new-x")
         expect(screen.getByTestId("ask-composer")).toBeInTheDocument()
         expect(activateConversationPane).not.toHaveBeenCalled()
@@ -579,7 +582,7 @@ describe("SessionDetailsInsights", () => {
     }
 
     afterEach(() => {
-      act(() => useAskConversationDrawerStore.setState({ target: null }))
+      act(() => useAskConversationStore.getState().reset())
     })
 
     it("lists the checks in a card of their own", () => {
@@ -597,10 +600,12 @@ describe("SessionDetailsInsights", () => {
       ).toHaveTextContent("0 conversations")
     })
 
-    it("opens a check in the drawer, as a check", () => {
+    it("opens a check in the panel, as a check", () => {
       renderChecks()
       fireEvent.click(screen.getByText("Check: the cache is cleared on save"))
-      expect(useAskConversationDrawerStore.getState().target).toMatchObject({
+      expect(
+        selectedAsk(useAskConversationStore.getState(), PARENT)
+      ).toMatchObject({
         kind: "check",
         parentConversationId: PARENT,
         conversationId: 91,

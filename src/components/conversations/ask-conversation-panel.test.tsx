@@ -1,0 +1,381 @@
+import { act, fireEvent, render, screen } from "@testing-library/react"
+import { NextIntlClientProvider } from "next-intl"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import {
+  AuxPanelProvider,
+  useAuxPanelContext,
+} from "@/contexts/aux-panel-context"
+import { useTabStore } from "@/contexts/tab-context"
+import enMessages from "@/i18n/messages/en.json"
+import {
+  clearMessageInputDraftV2,
+  loadMessageInputDraftV2,
+  saveMessageInputDraftV2,
+} from "@/lib/message-input-draft"
+import {
+  selectedAsk,
+  useAskConversationStore,
+} from "@/stores/ask-conversation-store"
+import { AskConversationDock, PhoneAskDock } from "./ask-conversation-panel"
+import {
+  AskPanelSlot,
+  AskPanelToggle,
+  StackedAskPanel,
+  resolveAskColumns,
+} from "./ask-panel-slot"
+
+const given = vi.hoisted(() => ({
+  narrow: false,
+  openTab: vi.fn(),
+  connections: {
+    getActiveKey: vi.fn(),
+    getConnection: () => ({ status: "connected" }),
+    subscribeKey: () => () => {},
+  },
+  actions: { registerLiveSurfaceKeys: vi.fn(), setActiveKey: vi.fn() },
+}))
+vi.mock("@/contexts/tab-context", async () => {
+  const { create } = await import("zustand")
+  const useTabStore = create<{ activeTabId: string }>((set) => ({
+    tabs: [
+      { id: "one", conversationId: 1 },
+      { id: "two", conversationId: 2 },
+    ],
+    activeTabId: "one",
+    switchTab: (id: string) => set({ activeTabId: id }),
+  }))
+  return { useTabStore, useTabActions: () => ({ openTab: given.openTab }) }
+})
+vi.mock("@/contexts/workbench-route-context", () => ({
+  useWorkbenchRoute: () => ({ isConversations: true }),
+}))
+vi.mock("@/contexts/active-folder-context", () => ({
+  useActiveFolder: () => ({ activeFolderId: 10 }),
+}))
+vi.mock("@/contexts/acp-connections-context", () => ({
+  useAcpActions: () => given.actions,
+  useConnectionStore: () => given.connections,
+}))
+vi.mock("@/hooks/use-platform", () => ({ detectPlatform: () => "macos" }))
+vi.mock("@/lib/platform", () => ({
+  isDesktop: () => false,
+  subscribe: async () => () => {},
+}))
+vi.mock("@/lib/api", () => ({ createAskConversation: vi.fn() }))
+vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => given.narrow }))
+vi.mock("@/hooks/use-ask-conversations", () => ({
+  useLinkedConversations: () => [],
+}))
+vi.mock("@/stores/app-workspace-store", () => ({
+  useAppWorkspaceStore: () => undefined,
+}))
+vi.mock("@/components/agent-icon", () => ({ AgentIcon: () => null }))
+vi.mock("@/components/canvas/canvas-conversation-surface", () => ({
+  draftRuntimeConversationId: () => -111,
+  CanvasConversationSurface: ({
+    contextKey,
+    draftStorageKey,
+    isActive,
+    connectInBackground,
+  }: {
+    contextKey: string
+    draftStorageKey: string
+    isActive: boolean
+    connectInBackground: boolean
+  }) => (
+    <input
+      aria-label="question"
+      data-session={contextKey}
+      data-storage={draftStorageKey}
+      data-active={isActive}
+      data-background={connectInBackground}
+    />
+  ),
+}))
+
+const t = enMessages.Folder
+const ask = useAskConversationStore.getState
+const source = {
+  parentConversationId: 1,
+  folderId: 10,
+  workingDir: "/work",
+  agentType: "codex" as const,
+}
+function existing(parentConversationId = 1) {
+  act(() => {
+    ask().openExisting({
+      ...source,
+      parentConversationId,
+      conversationId: parentConversationId + 10,
+      kind: "ask",
+    })
+  })
+}
+
+function Workspace() {
+  const { isOpen, activeTab } = useAuxPanelContext()
+  const open = isOpen && activeTab === "ask"
+  const main = (
+    <main>
+      <input aria-label="original" />
+      <AskPanelToggle conversationId={1} className="" />
+    </main>
+  )
+  return given.narrow ? (
+    <StackedAskPanel open={open}>{main}</StackedAskPanel>
+  ) : (
+    <>
+      {main}
+      {open && (
+        <aside>
+          <AskPanelSlot />
+        </aside>
+      )}
+    </>
+  )
+}
+function workspace() {
+  return (
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <AuxPanelProvider>
+        <AskConversationDock>
+          <Workspace />
+        </AskConversationDock>
+      </AuxPanelProvider>
+    </NextIntlClientProvider>
+  )
+}
+function click(name: string) {
+  fireEvent.click(screen.getByRole("button", { name }))
+}
+beforeEach(() => {
+  localStorage.clear()
+  vi.clearAllMocks()
+  given.narrow = false
+  given.connections.getActiveKey.mockReturnValue(null)
+  ask().reset()
+  useTabStore.setState({ activeTabId: "one" })
+})
+
+describe("space for two conversations", () => {
+  const desktop = {
+    width: 976,
+    sidebarMin: 224,
+    gap: 6,
+    zoom: 100,
+    auxMin: 200,
+    auxMax: 900,
+    centerMin: 420,
+  }
+
+  it("reserves the sidebar and each gap before choosing a second row", () => {
+    expect(resolveAskColumns(desktop)).toEqual({ main: 420, ask: 320 })
+    expect(resolveAskColumns({ ...desktop, width: 975 })).toBeNull()
+    // A closed sidebar also gives back its gap.
+    expect(
+      resolveAskColumns({ ...desktop, width: 746, sidebarMin: 0 })
+    ).toEqual({ main: 420, ask: 320 })
+    // Native macOS traffic lights need more room.
+    expect(resolveAskColumns({ ...desktop, sidebarMin: 300 })).toBeNull()
+  })
+
+  it("protects both editors at larger zoom and honours the native rail limits", () => {
+    const wide = { ...desktop, width: 1600 }
+    expect(resolveAskColumns({ ...wide, auxMin: 340 })?.ask).toBe(340)
+    expect(resolveAskColumns({ ...wide, zoom: 125 })).toEqual({
+      main: 420,
+      ask: 400,
+    })
+    expect(resolveAskColumns({ ...wide, zoom: 150 })).toEqual({
+      main: 480,
+      ask: 480,
+    })
+    expect(resolveAskColumns({ ...wide, zoom: 300, width: 3000 })).toBeNull()
+  })
+})
+
+describe("linked conversation layout", () => {
+  it("keeps the same editor through back, repeat click, collapse and a change of layout", () => {
+    const view = render(workspace())
+    const original = screen.getByLabelText("original")
+    expect(screen.queryByTitle(t.askConversations.title)).toBeNull()
+    existing()
+    const editor = screen.getByLabelText("question")
+    expect(editor.closest("aside")).toBeInTheDocument()
+    const container = editor.closest("section")!.parentElement!
+    expect(screen.queryByRole("dialog")).toBeNull()
+    fireEvent.change(editor, { target: { value: "unsent text" } })
+    click(t.sessionDetails.menuLabel)
+    expect(editor).not.toBeInTheDocument()
+    expect(container.parentElement).toBeNull()
+    existing()
+    expect(screen.getByLabelText("question")).toBe(editor)
+    click(t.askConversations.collapse)
+    expect(screen.getByLabelText("original")).toBe(original)
+    expect(editor).not.toBeInTheDocument()
+    click(t.askConversations.title)
+    given.narrow = true
+    view.rerender(workspace())
+    expect(
+      screen.getByRole("separator", { name: t.askConversations.resize })
+    ).toBeInTheDocument()
+    expect(editor.closest('[data-panel-id="ask-linked"]')).toBeInTheDocument()
+    expect(screen.getByLabelText("question")).toBe(editor)
+    expect(editor).toHaveValue("unsent text")
+    const main = screen.getByLabelText("original")
+    click(t.askConversations.collapse)
+    expect(screen.queryByRole("separator")).toBeNull()
+    expect(screen.getByLabelText("original")).toBe(main)
+  })
+
+  it("follows the source tab, isolates other tabs and removes a deleted row", () => {
+    render(workspace())
+    existing()
+    const editor = screen.getByLabelText("question")
+    existing(2)
+    expect(useTabStore.getState().activeTabId).toBe("two")
+    expect(editor.closest("section")).toHaveAttribute("inert")
+    const other = screen.getByLabelText("question", {
+      selector: '[data-active="true"]',
+    })
+    expect(other).not.toBe(editor)
+    expect(other).toHaveAttribute(
+      "data-session",
+      selectedAsk(ask(), 2)!.contextKey
+    )
+    act(() => useTabStore.setState({ activeTabId: "one" }))
+    expect(other.closest("section")).toHaveAttribute("inert")
+    expect(editor).toHaveAttribute("data-active", "true")
+    act(() => ask().removeConversation(11))
+    expect(screen.queryByLabelText("question")).toBeNull()
+    expect(screen.queryByTitle(t.askConversations.title)).toBeNull()
+  })
+
+  it("releases the kept editor when its source tab closes", () => {
+    render(workspace())
+    existing()
+    const editor = screen.getByLabelText("question")
+    existing(2)
+    act(() =>
+      useTabStore.setState({ rawTabs: useTabStore.getState().tabs.slice(1) })
+    )
+    expect(editor).not.toBeInTheDocument()
+    expect(selectedAsk(ask(), 1)).toBeNull()
+    expect(Object.values(ask().targets).map((t) => t.conversationId)).toEqual([
+      12,
+    ])
+  })
+
+  it("keeps a queued send live but leaves focus with the main tab when collapsed", () => {
+    render(workspace())
+    act(() => {
+      ask().openNew({
+        ...source,
+        initialSend: {
+          draft: {
+            blocks: [{ type: "text", text: "why" }],
+            displayText: "why",
+          },
+          modeId: null,
+        },
+      })
+    })
+    const key = selectedAsk(ask(), 1)!.contextKey
+    const editor = screen.getByLabelText("question")
+    given.connections.getActiveKey.mockReturnValue(key)
+    click(t.askConversations.collapse)
+    expect(editor).toHaveAttribute("data-active", "false")
+    expect(editor).toHaveAttribute("data-background", "true")
+    expect(given.actions.setActiveKey).toHaveBeenCalledWith("one")
+    expect(given.actions.registerLiveSurfaceKeys).toHaveBeenLastCalledWith(
+      `ask-panel:${key}`,
+      new Set([key])
+    )
+    act(() => {
+      ask().setCreating(key, true)
+      ask().consumeInitialSend(key)
+      ask().setCreated(key, 123, 1, -111)
+      ask().setCreating(key, false)
+    })
+    expect(screen.queryByLabelText("question")).toBeNull()
+    click(t.askConversations.title)
+    expect(screen.getByLabelText("question")).toBe(editor)
+    click(t.askConversations.openInTab)
+    expect(given.openTab).toHaveBeenCalledWith(
+      10,
+      123,
+      "codex",
+      true,
+      undefined
+    )
+    expect(editor).not.toBeInTheDocument()
+  })
+
+  it("saves the follow-up under the row's permanent key without restarting the first turn", () => {
+    render(workspace())
+    act(() => {
+      ask().openNew({
+        ...source,
+        initialSend: {
+          draft: {
+            blocks: [{ type: "text", text: "why?" }],
+            displayText: "why?",
+          },
+          modeId: null,
+        },
+      })
+    })
+    const session = selectedAsk(ask(), 1)!.contextKey
+    const editor = screen.getByLabelText("question")
+    const draftKey = editor.getAttribute("data-storage")!
+    const doc = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "next question" }],
+        },
+      ],
+    }
+    saveMessageInputDraftV2(draftKey, doc)
+    act(() => {
+      ask().consumeInitialSend(session)
+      ask().setCreated(session, 11, 1, -111)
+    })
+    expect(editor).toHaveAttribute("data-session", session)
+    expect(loadMessageInputDraftV2(draftKey)).toBeNull()
+    act(() => {
+      ask().openExisting({ ...source, conversationId: 12, kind: "ask" })
+    })
+    existing()
+    const savedKey = screen
+      .getByLabelText("question")
+      .getAttribute("data-storage")!
+    expect(savedKey).toBe("canvas-draft:ask-drawer-11")
+    expect(loadMessageInputDraftV2(savedKey)).toEqual({ kind: "doc", doc })
+    clearMessageInputDraftV2(savedKey)
+  })
+
+  it("closes the phone's files sheet and opens an inline row only for its current conversation", () => {
+    const hideSheet = vi.fn()
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <PhoneAskDock parentId={1} onReveal={hideSheet}>
+          <input aria-label="original" />
+          <AskPanelToggle conversationId={1} className="" />
+        </PhoneAskDock>
+      </NextIntlClientProvider>
+    )
+    const main = screen.getByLabelText("original")
+    existing(2)
+    expect(hideSheet).not.toHaveBeenCalled()
+    existing()
+    expect(hideSheet).toHaveBeenCalledOnce()
+    expect(screen.getByRole("separator")).toBeInTheDocument()
+    expect(screen.getByLabelText("original")).toBe(main)
+    click(t.askConversations.collapse)
+    expect(screen.queryByLabelText("question")).toBeNull()
+    expect(main).toBeInTheDocument()
+  })
+})

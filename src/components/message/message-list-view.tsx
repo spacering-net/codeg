@@ -212,7 +212,7 @@ interface MessageListViewProps {
    * conversation page sets it: they move to the Session Details side panel
    * (published to `transcript-insights-store` for the panel to read) and the
    * transcript draws none of them over its messages. Every other surface — a
-   * canvas card, the read-only sub-agent and task drawers — leaves it unset and
+   * canvas card, the read-only sub-agent and task panels — leaves it unset and
    * keeps the plan and sub-agent chips in the transcript's top inline-start
    * corner, with no navigator.
    */
@@ -246,11 +246,11 @@ interface MessageListViewProps {
    */
   renderAskComposer?: (selection: string, close: () => void) => ReactNode
   /**
-   * This surface sits beside the ask conversation drawer (the conversation
+   * This surface sits beside the ask conversation panel (the conversation
    * page mounts it): a check's "how it was checked" opens the check's
    * conversation there. Elsewhere it opens in a tab of its own.
    */
-  checksOpenInDrawer?: boolean
+  checksOpenInPanel?: boolean
   /**
    * Keep a text selection from this transcript as a note next to it. Only the
    * canvas has a board to put one on, so every other surface omits it and the
@@ -282,7 +282,7 @@ interface MessageListViewProps {
    * The connection's work that can outlive a turn, for the "N running" chip
    * on the live activity row above the composer (see `LiveRunsChip`). Every
    * surface with a connection passes it — the conversation page, a canvas
-   * card, the read-only sub-agent and task drawers (those without the stop).
+   * card, the read-only sub-agent and task panels (those without the stop).
    * Omitted, the row shows the running turn's figures only. MUST be
    * referentially stable while its contents are unchanged.
    */
@@ -1770,7 +1770,7 @@ export function MessageListView({
   userTurnFooter = null,
   onQuoteSelection,
   renderAskComposer,
-  checksOpenInDrawer = false,
+  checksOpenInPanel = false,
   onSaveNoteSelection,
   onForkFromTurn,
   onEditUserTurn,
@@ -2881,7 +2881,7 @@ export function MessageListView({
         <DelegationStatusIndexProvider value={delegationStatusIndex}>
           <MessageChecksProvider
             conversationId={conversationId}
-            openInDrawer={checksOpenInDrawer}
+            openInPanel={checksOpenInPanel}
           >
             <RunningBackgroundAgentsProvider value={runningBackgroundAgents}>
               <TurnAgentProvider value={turnAgent}>

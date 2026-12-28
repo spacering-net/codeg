@@ -415,13 +415,14 @@ describe("MessageInput (RichComposer integration)", () => {
       clearMessageInputDraftV2(draftKey)
     })
 
-    const composer = (isActive: boolean) => (
+    const composer = (isActive: boolean, isPrompting = false) => (
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <MessageInput
           onSend={vi.fn()}
           promptCapabilities={CAPS}
           draftStorageKey={draftKey}
           isActive={isActive}
+          isPrompting={isPrompting}
         />
       </NextIntlClientProvider>
     )
@@ -470,6 +471,27 @@ describe("MessageInput (RichComposer integration)", () => {
           const editor = container.querySelector('[role="textbox"]')
           expect(document.activeElement).toBe(focused ? editor : document.body)
         })
+      }
+    )
+
+    it.each(["ask", "source"])(
+      "keeps the caret in the other editor when the %s finishes replying",
+      async (side) => {
+        const { container, rerender } = await mountReady(false, false)
+        const other = document.createElement("textarea")
+        document.body.appendChild(other)
+        try {
+          const panel = side === "ask" ? container : other
+          panel.setAttribute("data-ask-panel", "")
+          rerender(composer(true, true))
+          other.focus()
+          rerender(composer(true, false))
+          await nextFrame()
+          await nextFrame()
+          expect(document.activeElement).toBe(other)
+        } finally {
+          other.remove()
+        }
       }
     )
 

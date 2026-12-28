@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react"
 import { detectPlatform } from "@/hooks/use-platform"
+import { useIsMobile } from "@/hooks/use-mobile"
 import {
   loadPersistedPanelState,
   savePersistedPanelState,
@@ -95,14 +96,23 @@ interface SidebarProviderProps {
 
 export function SidebarProvider({ children }: SidebarProviderProps) {
   const storageKey = STORAGE_KEY
-  const [isOpen, setIsOpen] = useState(DEFAULT_IS_OPEN)
+  // The desktop column and the mobile drawer are different controls. A
+  // visible column must not turn into a layer over a conversation when
+  // the window narrows, or overwrite the desktop preference when dismissed.
+  const narrow = useIsMobile()
+  const [columnOpen, setColumnOpen] = useState(DEFAULT_IS_OPEN)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const isOpen = narrow ? drawerOpen : columnOpen
   const [width, setWidthState] = useState(DEFAULT_WIDTH)
   const [restored, setRestored] = useState(false)
   // Platform-derived minimum (see resolveSidebarMinWidth); stable for the
   // session.
   const minWidth = useMemo(() => resolveSidebarMinWidth(), [])
 
-  const toggle = useCallback(() => setIsOpen((prev) => !prev), [])
+  const toggle = useCallback(() => {
+    if (narrow) setDrawerOpen((prev) => !prev)
+    else setColumnOpen((prev) => !prev)
+  }, [narrow])
 
   const setWidth = useCallback(
     (w: number) => {
@@ -113,20 +123,17 @@ export function SidebarProvider({ children }: SidebarProviderProps) {
 
   useEffect(() => {
     const stored = loadPersistedPanelState(storageKey)
-    // On mobile (< 768px), always start closed regardless of persisted state.
-    const isMobileViewport = window.innerWidth < 768
-    const defaultOpen = isMobileViewport ? false : DEFAULT_IS_OPEN
     // Hydrate from localStorage after mount to keep SSR/CSR markup consistent.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setIsOpen(isMobileViewport ? false : (stored?.isOpen ?? defaultOpen))
+    setColumnOpen(stored?.isOpen ?? DEFAULT_IS_OPEN)
     setWidthState(clampWidth(stored?.width ?? DEFAULT_WIDTH, minWidth))
     setRestored(true)
   }, [storageKey, minWidth])
 
   useEffect(() => {
     if (!restored) return
-    savePersistedPanelState(storageKey, { isOpen, width })
-  }, [isOpen, restored, storageKey, width])
+    savePersistedPanelState(storageKey, { isOpen: columnOpen, width })
+  }, [columnOpen, restored, storageKey, width])
 
   const value = useMemo(
     () => ({
