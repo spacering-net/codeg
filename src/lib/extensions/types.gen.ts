@@ -8783,6 +8783,11 @@ export interface TurnCompletedEvent {
    */
   stopReason: string
   /**
+   * What the turn failed on, when the agent said so: a turn that failed
+   * may end `end_turn` all the same.
+   */
+  failure?: string | null
+  /**
    * The turn's token usage, when Codeg could get it.
    */
   usage?: TokenUsage | null

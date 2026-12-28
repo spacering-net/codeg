@@ -18,6 +18,10 @@ import { useLocale, useTranslations } from "next-intl"
 import { AgentIcon } from "@/components/agent-icon"
 import { waitsForBackgroundWork } from "@/lib/background-work"
 import { useLongPressToOpenMenu } from "@/hooks/use-long-press-to-open-menu"
+import {
+  conversationOutcome,
+  type ConversationOutcome,
+} from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { isUnread } from "@/lib/conversation-read"
 import {
@@ -47,6 +51,11 @@ export type RowBlockKind =
   | "source"
   | "other"
 
+type UnfinishedKind = Extract<
+  ConversationOutcome,
+  "failed" | "interrupted" | "stopped"
+>
+
 /** Where a row's conversation is, as its avatar's badge and its time say. */
 export type RowState =
   | { kind: "needs"; block: RowBlockKind; since: number | null }
@@ -55,7 +64,8 @@ export type RowState =
   | { kind: "background" }
   /** Stopped, and goes on by itself then. */
   | { kind: "waiting"; until: number }
-  | { kind: "cancelled" }
+  /** Its turn ended without finishing (see `conversationOutcome`). */
+  | { kind: UnfinishedKind }
   | { kind: "idle" }
 
 /** One row of a phone conversation list: the conversation as the list knows
@@ -96,6 +106,22 @@ function blockKindOf(kind: string): RowBlockKind {
   }
 }
 
+/** How the turn of a row the inbox lists as cancelled ended. The conversation
+ *  may not be loaded, or be behind the inbox: then an error says it failed. */
+function unfinishedKindOf(
+  conv: DbConversationSummary | undefined,
+  item: InboxItem
+): UnfinishedKind {
+  const outcome = conv && conversationOutcome(conv)
+  if (
+    outcome === "failed" ||
+    outcome === "interrupted" ||
+    outcome === "stopped"
+  )
+    return outcome
+  return item.last_error != null ? "failed" : "stopped"
+}
+
 /**
  * A row's data from what is known of the conversation: the inbox's entry
  * (live — waits, running turns, unseen ends) wins over the list's summary,
@@ -122,7 +148,7 @@ export function conversationRowOf(
   } else if (item?.bucket === "running") {
     state = { kind: "running", since: parseTime(item.running_since) }
   } else if (item?.bucket === "cancelled") {
-    state = { kind: "cancelled" }
+    state = { kind: unfinishedKindOf(conv, item) }
   }
   const at =
     state.kind === "needs" && state.since != null
@@ -178,7 +204,7 @@ function StateBadge({ state }: { state: RowState }) {
     tone = "bg-muted-foreground"
   } else {
     Icon = X
-    tone = "bg-destructive"
+    tone = state.kind === "stopped" ? "bg-muted-foreground" : "bg-destructive"
   }
   return (
     <span
@@ -271,6 +297,7 @@ function RowTime({
 
 function StatePill({ state }: { state: RowState }) {
   const t = useTranslations("Mobile.row")
+  const tStatus = useTranslations("Folder.statusLabels")
   if (state.kind === "needs") {
     return (
       <span className="shrink-0 rounded-4xl bg-amber-500/15 px-1.5 text-[0.71875rem] leading-4 font-semibold text-amber-700 dark:text-amber-400">
@@ -285,14 +312,19 @@ function StatePill({ state }: { state: RowState }) {
       </span>
     )
   }
-  if (state.kind === "cancelled") {
-    return (
-      <span className="shrink-0 rounded-4xl bg-destructive/12 px-1.5 text-[0.71875rem] leading-4 font-semibold text-destructive">
-        {t("cancelled")}
-      </span>
-    )
-  }
-  return null
+  if (state.kind === "running" || state.kind === "idle") return null
+  return (
+    <span
+      className={cn(
+        "shrink-0 rounded-4xl px-1.5 text-[0.71875rem] leading-4 font-semibold",
+        state.kind === "stopped"
+          ? "bg-muted text-muted-foreground"
+          : "bg-destructive/12 text-destructive"
+      )}
+    >
+      {tStatus(state.kind === "stopped" ? "cancelled" : state.kind)}
+    </span>
+  )
 }
 
 interface MobileConversationRowProps {

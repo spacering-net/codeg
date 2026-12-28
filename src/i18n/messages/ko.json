@@ -2063,7 +2063,9 @@
       "in_progress": "진행 중",
       "pending_review": "검토",
       "completed": "완료",
-      "cancelled": "취소됨"
+      "cancelled": "취소됨",
+      "failed": "실패",
+      "interrupted": "중단됨"
     },
     "sidebar": {
       "title": "대화",
@@ -2127,7 +2129,6 @@
       "sectionOrderItemLabel": "{name} — {total}개 중 {position}번째",
       "statusRunningBadge": "실행 중",
       "runningCountBadge": "{count}개 세션 실행 중",
-      "statusCancelledBadge": "취소됨",
       "unread": "읽지 않음",
       "awaitingCountBadge": "{count, plural, other {#개 세션이 답변을 기다리는 중}}",
       "statusAwaiting": {
@@ -15042,7 +15043,6 @@
         "other": "대기 중",
         "source": "선택 대기"
       },
-      "cancelled": "취소됨",
       "waiting": "자동으로 계속",
       "background": "백그라운드 대기"
     },

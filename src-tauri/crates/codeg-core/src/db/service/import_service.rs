@@ -5,8 +5,8 @@ use codeg_protocol::agent::AgentInstanceId;
 
 use crate::agents::history_group;
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, DatabaseConnection, EntityTrait,
-    QueryFilter, Set,
+    ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, Condition, DatabaseConnection,
+    EntityTrait, QueryFilter, Set,
 };
 
 use crate::db::entities::{agent_instance, conversation, conversation_instance_move};
@@ -319,7 +319,7 @@ enum ImportOutcome {
     /// Already imported and nothing changed — or the row is one the sidebar
     /// never shows (a delegation child, or a soft-deleted row under
     /// [`DeletedPolicy::Skip`]), or another agent's conversation already counts
-    /// the session's usage (see [`claude_sessions_counted_in`]).
+    /// the session's usage (see [`claude_sessions_counted_elsewhere`]).
     Skipped,
 }
 
@@ -331,73 +331,93 @@ fn agent_type_db_str(agent_type: &AgentType) -> String {
         .unwrap_or_default()
 }
 
-/// The custom agent behind `agent_type` (the column's string form) when it is
-/// the official Claude adapter, whose per-prompt counters codeg records (see
-/// [`crate::acp::reported_usage`]) — told from the agent's current
-/// registration, the definition its next launch records under.
-fn claude_adapter_agent(agent_type: &str) -> Option<AgentType> {
-    let agent = AgentType::from_wire(agent_type)?;
-    let meta = crate::acp::custom_registry::get(agent.custom_id()?)?;
-    crate::acp::reported_usage::is_official_claude_adapter(agent, &meta.distribution)
-        .then_some(agent)
+/// Whether `agent` is a custom agent on the official Claude adapter, whose
+/// per-prompt counters codeg records (see [`crate::acp::reported_usage`]) —
+/// told from the agent's current registration, the definition its next launch
+/// records under.
+fn on_claude_adapter(agent: AgentType) -> bool {
+    agent
+        .custom_id()
+        .and_then(crate::acp::custom_registry::get)
+        .is_some_and(|meta| {
+            crate::acp::reported_usage::is_official_claude_adapter(agent, &meta.distribution)
+        })
 }
 
-/// The Claude Code sessions whose token usage a live conversation in `rows`
-/// counts, by id.
+/// The Claude Code sessions whose token usage a live conversation of another
+/// agent counts, by id.
 ///
 /// A custom agent on the official Claude adapter runs Claude Code itself. When
 /// it shares Claude Code's config directory, each session it runs is also a
 /// Claude Code session under the same id, and importing that session as a
 /// Claude Code conversation too would count the same work twice. Its
-/// conversation counts the session it holds and every session its transcript
-/// continues (see [`crate::acp_transcript::TranscriptHeader::continues_from`]):
-/// when a session cannot be loaded again — its config directory changed, say
-/// — codeg carries the conversation on in a new one, and the earlier session
-/// stays on disk under its own id.
+/// conversation counts the session it holds, those it had on that agent before
+/// it was moved, and every session their transcripts continue (see
+/// [`crate::acp_transcript::TranscriptHeader::continues_from`]): when a
+/// session cannot be loaded again — its config directory changed, say — codeg
+/// carries the conversation on in a new one, and the earlier session stays on
+/// disk under its own id.
 ///
 /// Only the agent's current registration is consulted, so conversations
 /// recorded under a definition the agent no longer has (removed, or moved to
 /// another adapter) are not recognized. Nor is the work after a plan approval
 /// that clears the context: the adapter carries on in a new Claude Code
 /// session, under an id no conversation or transcript holds.
-pub fn claude_sessions_counted_in(
-    rows: &[conversation::Model],
+pub async fn claude_sessions_counted_elsewhere(
+    conn: &DatabaseConnection,
     transcripts_root: &Path,
-) -> HashSet<String> {
+) -> Result<HashSet<String>, DbError> {
+    let custom = crate::models::agent::CUSTOM_AGENT_WIRE_PREFIX;
+    let left = conversation_instance_move::Entity::find()
+        .filter(conversation_instance_move::Column::FromInstance.starts_with(custom))
+        .filter(conversation_instance_move::Column::FromExternalId.is_not_null())
+        .all(conn)
+        .await?;
+    let live = conversation::Entity::find()
+        .filter(
+            Condition::any()
+                .add(conversation::Column::AgentType.starts_with(custom))
+                .add(conversation::Column::Id.is_in(left.iter().map(|row| row.conversation_id))),
+        )
+        .filter(conversation::Column::DeletedAt.is_null())
+        .all(conn)
+        .await?;
+
+    let live_ids: HashSet<i32> = live.iter().map(|row| row.id).collect();
+    let held = live
+        .iter()
+        .map(|row| (AgentType::from_wire(&row.agent_type), &row.external_id));
+    let held_before = left
+        .iter()
+        .filter(|row| live_ids.contains(&row.conversation_id))
+        .map(|row| {
+            let instance = row.from_instance.parse::<AgentInstanceId>().ok();
+            (instance.map(|id| id.kind()), &row.from_external_id)
+        });
     let mut sessions = HashSet::new();
-    for row in rows.iter().filter(|row| row.deleted_at.is_none()) {
-        let Some(external_id) = row.external_id.as_deref() else {
-            continue;
-        };
-        let Some(agent) = claude_adapter_agent(&row.agent_type) else {
+    for (agent, session) in held.chain(held_before) {
+        let (Some(agent), Some(session)) = (agent.filter(|a| on_claude_adapter(*a)), session)
+        else {
             continue;
         };
         sessions.extend(crate::acp_transcript::continuation_ancestors_in(
             transcripts_root,
             crate::acp::registry::registry_id_for(agent),
-            external_id,
+            session,
         ));
-        sessions.insert(external_id.to_string());
+        sessions.insert(session.clone());
     }
-    sessions
+    Ok(sessions)
 }
 
-/// [`claude_sessions_counted_in`] over every live conversation of a custom
-/// agent.
-pub async fn claude_sessions_counted_elsewhere(
+/// The sessions `(agent_type, session id)` the moves of conversations name: a
+/// part of a conversation codeg has, which an import never adds as one of its
+/// own ([`ImportRules`], I3).
+#[codeg_macros::boxed_async]
+pub async fn sessions_of_moves(
     conn: &DatabaseConnection,
-    transcripts_root: &Path,
-) -> Result<HashSet<String>, DbError> {
-    let rows = conversation::Entity::find()
-        .filter(
-            conversation::Column::AgentType
-                .starts_with(crate::models::agent::CUSTOM_AGENT_WIRE_PREFIX),
-        )
-        .filter(conversation::Column::ExternalId.is_not_null())
-        .filter(conversation::Column::DeletedAt.is_null())
-        .all(conn)
-        .await?;
-    Ok(claude_sessions_counted_in(&rows, transcripts_root))
+) -> Result<HashSet<(String, String)>, DbError> {
+    Ok(ImportRules::load(conn).await?.moved)
 }
 
 /// Reconcile ONE already-imported conversation against a fresh parse of its
@@ -632,6 +652,7 @@ async fn import_one_with(
             if won_restore {
                 existing.folder_id = folder_id;
                 existing.status = conversation::ConversationStatus::PendingReview;
+                existing.turn_failed = false;
             }
         }
         // The user just pointed at this session's file on disk, which is the
@@ -1851,6 +1872,48 @@ mod tests {
             ImportOutcome::Skipped
         );
 
+        // A conversation moved to another agent still counts the session it
+        // had on the adapter, and the one that session continued.
+        let moved = bound_row(&db.conn, folder, AgentType::Codex, "moved-on").await;
+        let header = crate::acp_transcript::TranscriptHeader::new(
+            &official.as_wire(),
+            "moved-from",
+            "/tmp/codeg-import",
+            0,
+        )
+        .continuing("moved-from-before");
+        crate::acp_transcript::record_header_in(
+            transcripts.path(),
+            crate::acp::registry::registry_id_for(official),
+            &header,
+        )
+        .await
+        .expect("record header");
+        conversation_instance_move::ActiveModel {
+            conversation_id: Set(moved),
+            seq: Set(1),
+            from_instance: Set(official.as_wire().into_owned()),
+            to_instance: Set("codex".to_owned()),
+            from_external_id: Set(Some("moved-from".to_owned())),
+            method: Set("fresh_with_handoff".to_owned()),
+            reason: Set("manual".to_owned()),
+            actor: Set("interactive".to_owned()),
+            status: Set(conversation_instance_move::MoveStatus::Committed),
+            planned_files: Set("[]".to_owned()),
+            created_at: Set(Utc::now()),
+            ..Default::default()
+        }
+        .insert(&db.conn)
+        .await
+        .expect("move");
+        for session in ["moved-from", "moved-from-before"] {
+            assert_eq!(
+                import(session, DeletedPolicy::Restore).await,
+                ImportOutcome::Skipped,
+                "{session}"
+            );
+        }
+
         // codeg records no usage for this adapter: the native session is the
         // only place its usage is counted, so it imports as before.
         bound_row(&db.conn, folder, other, "uncounted").await;
@@ -2177,7 +2240,9 @@ mod move_rule_tests {
         .await
         .unwrap();
 
+        let named = sessions_of_moves(conn).await.unwrap();
         for id in ["before-the-move", "after-the-move"] {
+            assert!(named.contains(&("claude_code".to_owned(), id.to_owned())));
             assert_eq!(
                 import(conn, folder, &summary(id, "x")).await,
                 ImportOutcome::Skipped
@@ -2188,6 +2253,39 @@ mod move_rule_tests {
             import(conn, folder, &summary("unrelated", "x")).await,
             ImportOutcome::Imported
         );
+    }
+
+    /// A conversation that changed its agent: the session it left is the other
+    /// agent's, and is not imported as a conversation of that agent.
+    #[tokio::test]
+    async fn a_session_left_on_another_agent_is_not_imported() {
+        let db = fresh_in_memory_db().await;
+        let conn = &db.conn;
+        let folder = seed_folder(&db, FOLDER).await;
+        let conv = seed_conversation(&db, folder, AgentType::Codex).await;
+        conversation_instance_move::ActiveModel {
+            conversation_id: Set(conv),
+            seq: Set(1),
+            from_instance: Set("claude_code@work".to_owned()),
+            to_instance: Set("codex".to_owned()),
+            from_external_id: Set(Some("left".to_owned())),
+            method: Set("fresh_with_handoff".to_owned()),
+            reason: Set("manual".to_owned()),
+            actor: Set("interactive".to_owned()),
+            status: Set(MoveStatus::Committed),
+            planned_files: Set("[]".to_owned()),
+            created_at: Set(Utc::now()),
+            ..Default::default()
+        }
+        .insert(conn)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            import(conn, folder, &summary("left", "x")).await,
+            ImportOutcome::Skipped
+        );
+        assert!(row_of(conn, "left").await.is_none());
     }
 
     #[test]

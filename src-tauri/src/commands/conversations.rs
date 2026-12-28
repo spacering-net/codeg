@@ -830,10 +830,20 @@ async fn scan_importable_sessions_from_summaries(
     }
     // The Claude Code sessions other conversations already count are in codeg
     // already, and the import skips them (see
-    // `import_service::claude_sessions_counted_in`).
+    // `import_service::claude_sessions_counted_elsewhere`). So are the ones a
+    // conversation had before it was moved.
     let claude = agent_type_db_str(&AgentType::ClaudeCode);
-    for session in import_service::claude_sessions_counted_in(&conv_rows, transcripts_root) {
+    for session in import_service::claude_sessions_counted_elsewhere(conn, transcripts_root)
+        .await
+        .map_err(AppCommandError::from)?
+    {
         imported_index.insert((claude.clone(), session), true);
+    }
+    for session in import_service::sessions_of_moves(conn)
+        .await
+        .map_err(AppCommandError::from)?
+    {
+        imported_index.entry(session).or_insert(true);
     }
 
     // Refresh the already-imported rows in place before answering, then
@@ -3795,6 +3805,79 @@ mod tests {
         assert_eq!(result.importable_count, 2);
     }
 
+    /// The session a conversation had before it was moved to another agent is
+    /// in codeg already; a deleted conversation is still one to bring back.
+    #[tokio::test]
+    async fn scan_reports_the_sessions_of_moves_as_imported() {
+        use crate::db::entities::conversation_instance_move::{self, MoveStatus};
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let db = fresh_in_memory_db().await;
+        let cwd = "/tmp/codeg-scan-moves";
+        let folder_id = seed_folder(&db, cwd).await;
+        for (left, now, deleted) in [("left", "now", false), ("gone-left", "gone-now", true)] {
+            let row = conversation_service::create(
+                &db.conn,
+                folder_id,
+                AgentType::Codex,
+                None,
+                None,
+            )
+            .await
+            .expect("create");
+            conversation_service::bind_external_id(&db.conn, row.id, now, &[])
+                .await
+                .expect("bind");
+            conversation_instance_move::ActiveModel {
+                conversation_id: Set(row.id),
+                seq: Set(1),
+                from_instance: Set("claude_code".into()),
+                to_instance: Set("codex".into()),
+                from_external_id: Set(Some(left.into())),
+                to_external_id: Set(Some(now.into())),
+                method: Set("fresh_with_handoff".into()),
+                reason: Set("manual".into()),
+                actor: Set("interactive".into()),
+                status: Set(MoveStatus::Committed),
+                planned_files: Set("[]".into()),
+                created_at: Set(at(0)),
+                ..Default::default()
+            }
+            .insert(&db.conn)
+            .await
+            .expect("move");
+            if deleted {
+                conversation_service::soft_delete(&db.conn, row.id)
+                    .await
+                    .expect("soft delete");
+            }
+        }
+        let transcripts = tempfile::tempdir().expect("transcripts root");
+        let (_broadcaster, emitter) = sync_test_emitter();
+
+        let result = scan_importable_sessions_from_summaries(
+            &db.conn,
+            &emitter,
+            &crate::chat_channel::manager::ChatChannelManager::new(),
+            vec![
+                scan_summary("left", AgentType::ClaudeCode, Some(cwd), at(0)),
+                scan_summary("gone-now", AgentType::Codex, Some(cwd), at(1)),
+                scan_summary("unrelated", AgentType::ClaudeCode, Some(cwd), at(2)),
+            ],
+            transcripts.path(),
+        )
+        .await
+        .expect("scan summaries");
+        let by_id: HashMap<&str, ScanSessionStatus> = result.folders[0]
+            .sessions
+            .iter()
+            .map(|s| (s.external_id.as_str(), s.status))
+            .collect();
+        assert_eq!(by_id["left"], ScanSessionStatus::Imported);
+        assert_eq!(by_id["gone-now"], ScanSessionStatus::Deleted);
+        assert_eq!(by_id["unrelated"], ScanSessionStatus::New);
+    }
+
     /// The channel half of a title notification must not be on the caller's
     /// critical path: `edit_thread_title` reaches Telegram with a 60s per-call
     /// timeout, and `list_all_conversations` is the sidebar's primary read.
@@ -6280,6 +6363,7 @@ mod tests {
                 turn_ended_at: None,
                 read_through_at: None,
                 cut_off_at: None,
+                turn_failed: false,
                 background_work: Vec::new(),
                 parent_id: None,
                 parent_tool_use_id: None,

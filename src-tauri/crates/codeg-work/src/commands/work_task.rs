@@ -135,8 +135,10 @@ async fn conversation_selection_of(
         work_task_service::resolve_agent_config(&db.conn, info.folder_id, &cfg).await?;
     // By agent alone: a rerun stays on the conversation's source.
     let task_agent = task_agent.as_deref().map(work_task_service::agent_pick_kind);
-    let replaces_conversation =
-        task_agent.is_some() && task_agent != Some(row.agent_type.as_str());
+    let replaces_conversation = match task_agent {
+        Some(agent) => !work_task_service::run_goes_on_in(&db.conn, agent, &row).await?,
+        None => false,
+    };
     let stored = crate::models::ConversationSelection::parse(row.selector_state.as_deref());
     let legacy = stored.is_none();
     let config_values = match stored {

@@ -11,6 +11,7 @@ import {
   DrawerTitle,
   SIDE_PANEL_CONTENT_CLASS,
 } from "@/components/ui/drawer"
+import { conversationOutcome } from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import type { ConversationStatus, DbConversationSummary } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -73,6 +74,7 @@ export function CanvasConversationDrawer({
               {status && (
                 <ConversationStatusDot
                   status={status}
+                  stopped={conversationOutcome(conversation) === "stopped"}
                   size="sm"
                   className={cn(
                     status === "in_progress" && "motion-safe:animate-pulse"

@@ -2063,7 +2063,9 @@
       "in_progress": "進行中",
       "pending_review": "待複查",
       "completed": "已完成",
-      "cancelled": "已取消"
+      "cancelled": "已取消",
+      "failed": "失敗",
+      "interrupted": "已中斷"
     },
     "sidebar": {
       "title": "會話",
@@ -2127,7 +2129,6 @@
       "sectionOrderItemLabel": "{name} — 第 {position} 位，共 {total} 位",
       "statusRunningBadge": "執行中",
       "runningCountBadge": "{count} 個會話進行中",
-      "statusCancelledBadge": "已取消",
       "unread": "未讀",
       "awaitingCountBadge": "{count, plural, other {# 個會話在等你}}",
       "statusAwaiting": {
@@ -15042,7 +15043,6 @@
         "other": "待處理",
         "source": "待選擇"
       },
-      "cancelled": "已取消",
       "waiting": "自動繼續",
       "background": "等待背景任務"
     },

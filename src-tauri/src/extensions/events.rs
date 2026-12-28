@@ -249,6 +249,7 @@ impl EventProjection {
             AcpEvent::TurnComplete {
                 origin,
                 stop_reason,
+                failure,
                 agent_type,
                 ..
             } => Some(ExtensionEvent::TurnCompleted(TurnCompletedEvent {
@@ -257,6 +258,7 @@ impl EventProjection {
                 folder_id: None,
                 origin: turn_origin(*origin),
                 stop_reason: stop_reason.clone(),
+                failure: failure.clone(),
                 // The bus carries no per-turn token usage (CCR EV-1).
                 usage: None,
             })),
@@ -2309,6 +2311,7 @@ mod tests {
             folder_id: None,
             origin: TurnOrigin::Prompt,
             stop_reason: "end_turn".to_owned(),
+            failure: None,
             usage: None,
         });
         h.projection.publish(event.clone());
@@ -2398,8 +2401,36 @@ mod tests {
         };
         assert_eq!(turn.agent, "codex");
         assert_eq!(turn.origin, TurnOrigin::Prompt);
+        assert_eq!(turn.failure, None);
         assert_eq!(turn.usage, None);
         stop(token, handles).await;
+    }
+
+    #[test]
+    fn events_turn_completed_says_what_the_turn_failed_on() {
+        let projected = EventProjection::project_envelope(&envelope(
+            "conn-1",
+            AcpEvent::TurnComplete {
+                origin: TurnCompletionOrigin::Prompt,
+                agents_at_work: false,
+                failure: Some("The API is overloaded.".to_owned()),
+                session_id: "s-1".to_owned(),
+                stop_reason: "end_turn".to_owned(),
+                agent_type: AgentType::Codex.to_string(),
+            },
+        ));
+        assert_eq!(
+            serde_json::to_value(projected.expect("an event")).expect("serialize"),
+            json!({
+                "event": "turn.completed",
+                "payload": {
+                    "agent": "codex",
+                    "origin": "prompt",
+                    "stopReason": "end_turn",
+                    "failure": "The API is overloaded."
+                }
+            })
+        );
     }
 
     #[tokio::test]

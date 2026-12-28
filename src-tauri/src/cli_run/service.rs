@@ -369,16 +369,6 @@ struct RunInner {
     /// resolution says which answer took effect — and since when it waits.
     failing: Option<(String, Instant)>,
     last_error: Option<String>,
-    /// The account of the run's turn FAILING that codeg took out of its reply
-    /// (`SessionFailureRecord::echoed_in_reply` — Antigravity tells a dead
-    /// executor as reply text): such a turn still ends `end_turn`, and is no
-    /// success with an empty result. Other terminal records stay as they
-    /// were: an AIR adapter can publish a session-scoped error after a reply
-    /// that did succeed.
-    turn_failure: Option<String>,
-    /// The root connection's `event_seq` when the prompt went out: only a
-    /// record after it is about the run's turn.
-    prompt_seq: Option<u64>,
     /// Events, oldest first; `seq` runs from 1.
     log: VecDeque<RunEvent>,
     next_seq: u64,
@@ -1080,11 +1070,7 @@ impl CliRunService {
             }
             inner.phase = Phase::Running;
             inner.reporting = true;
-            {
-                let root = state.read().await;
-                inner.turns_before_prompt = Some(root.turns_completed);
-                inner.prompt_seq = Some(root.event_seq);
-            }
+            inner.turns_before_prompt = Some(state.read().await.turns_completed);
             run.push(
                 &mut inner,
                 EventBody::Init {
@@ -1225,26 +1211,29 @@ impl CliRunService {
         }
     }
 
-    /// The launch failed: let the connection go, converge the conversation
-    /// row, and settle the run with the launch's error (unless a stop already
+    /// The launch failed: converge the conversation row, let the connection
+    /// go, and settle the run with the launch's error (unless a stop already
     /// settled it).
     async fn fail_launch(&self, run: &Arc<Run>, err: &CliError) {
-        let (conn, conversation_id, worktree, worktree_folders) = {
+        let (conn, conversation_id, stopped, worktree, worktree_folders) = {
             let inner = run.inner.lock().await;
             (
                 inner.connection_id.clone(),
                 inner.conversation_id,
+                inner.stop.is_some(),
                 // Kept, as once a conversation exists (see `keeps_worktree`).
                 inner.worktree.clone().filter(|_| !inner.keeps_worktree),
                 inner.worktree_folders,
             )
         };
+        // Before the connection goes: a closed one reads as a stop.
+        if let Some(cid) = conversation_id {
+            self.converge(cid, !stopped).await;
+        }
         if let Some(conn) = conn {
             let _ = self.manager.disconnect(&conn).await;
         }
-        if let Some(cid) = conversation_id {
-            self.converge_cancelled(cid).await;
-        } else if let Some(worktree) = worktree {
+        if let (None, Some(worktree)) = (conversation_id, worktree) {
             // Nothing ran in it, and no conversation points at it.
             if super::worktree::remove(&worktree).await {
                 super::worktree::emit_archived(&worktree, worktree_folders);
@@ -1777,7 +1766,7 @@ impl CliRunService {
             }
             if lost {
                 if let Some(turn) = self.turn_ended_unseen(&run, &state).await {
-                    self.settle_turn(&run, &turn.stop_reason).await;
+                    self.settle_turn(&run, &turn).await;
                     self.finish(&run, &conn, &state, &mut rx, turn).await;
                     return;
                 }
@@ -1796,13 +1785,16 @@ impl CliRunService {
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::Prompt,
                 stop_reason,
+                failure,
                 ..
             } => {
-                self.settle_turn(run, stop_reason).await;
-                return Some(TurnEnd {
+                let turn = TurnEnd {
                     seq: env.seq,
                     stop_reason: stop_reason.clone(),
-                });
+                    failure: failure.clone(),
+                };
+                self.settle_turn(run, &turn).await;
+                return Some(turn);
             }
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
@@ -1815,6 +1807,7 @@ impl CliRunService {
                 return Some(TurnEnd {
                     seq: env.seq,
                     stop_reason: "disconnected".into(),
+                    failure: None,
                 });
             }
             AcpEvent::SessionStarted { session_id } => {
@@ -1823,17 +1816,7 @@ impl CliRunService {
             _ => {}
         }
         if let Some(text) = events::error_text(&env.payload) {
-            let mut inner = run.inner.lock().await;
-            // Only once the prompt is out: `session/load` replays a resumed
-            // conversation's still-active records of earlier turns.
-            if matches!(
-                &env.payload,
-                AcpEvent::SessionFailure { record } if record.echoed_in_reply
-            ) && inner.prompt_seq.is_some_and(|seq| env.seq > seq)
-            {
-                inner.turn_failure = Some(text.clone());
-            }
-            inner.last_error = Some(text);
+            run.inner.lock().await.last_error = Some(text);
         }
         if !self.on_ask_event(run, conn, &env.payload).await {
             if let Some(body) = events::translate(&env.payload) {
@@ -1878,7 +1861,7 @@ impl CliRunService {
 
     /// After events were lost: the run's turn, when the root connection's
     /// state shows it ended. Its stop reason is gone with its envelope; the
-    /// state keeps whether it ended normally.
+    /// state keeps whether it ended normally, and what it failed on.
     async fn turn_ended_unseen(
         &self,
         run: &Run,
@@ -1893,6 +1876,7 @@ impl CliRunService {
             } else {
                 "end_turn".into()
             },
+            failure: s.last_turn_error.clone(),
         })
     }
 
@@ -1909,8 +1893,7 @@ impl CliRunService {
         turn: TurnEnd,
     ) {
         let conversation_id = run.inner.lock().await.conversation_id;
-        let writes_status =
-            crate::acp::lifecycle::turn_complete_status(&turn.stop_reason).is_some();
+        let writes_status = turn.leaves().is_some();
         if let (Some(cid), true) = (conversation_id, writes_status) {
             // Two rounds. In each, the worker's write shows up as its event, or
             // the fallback writes the row itself: for a turn the worker never
@@ -1943,17 +1926,21 @@ impl CliRunService {
         conversation_id: i32,
         turn: &TurnEnd,
     ) -> bool {
-        let Some(status) = crate::acp::lifecycle::turn_complete_status(&turn.stop_reason) else {
+        let Some(status) = turn.leaves() else {
             return true;
         };
-        match conversation_service::update_status_if(
-            &self.db.conn,
-            conversation_id,
-            ConversationStatus::InProgress,
-            status.clone(),
-        )
-        .await
-        {
+        let written = if status == ConversationStatus::Cancelled {
+            conversation_service::fail_running_turn(&self.db.conn, conversation_id).await
+        } else {
+            conversation_service::update_status_if(
+                &self.db.conn,
+                conversation_id,
+                ConversationStatus::InProgress,
+                status.clone(),
+            )
+            .await
+        };
+        match written {
             Ok(moved) => {
                 if moved {
                     if turn.seq != LOST_TURN_SEQ {
@@ -1963,13 +1950,12 @@ impl CliRunService {
                             .claim_turn_status(turn.seq, TurnStatusWriter::CliFallback);
                     }
                     // The connection was spawned with this emitter.
-                    crate::acp::emit::emit_with_state(
+                    crate::acp::lifecycle::tell_turn_status(
+                        &self.db.conn,
                         state,
                         &self.emitter,
-                        AcpEvent::ConversationStatusChanged {
-                            conversation_id,
-                            status,
-                        },
+                        conversation_id,
+                        status,
                     )
                     .await;
                 }
@@ -2454,7 +2440,8 @@ impl CliRunService {
     // ── settling and stopping ────────────────────────────────────────────────
 
     /// The root connection's turn ended.
-    async fn settle_turn(&self, run: &Arc<Run>, stop_reason: &str) {
+    async fn settle_turn(&self, run: &Arc<Run>, turn: &TurnEnd) {
+        let stop_reason = turn.stop_reason.as_str();
         let mut inner = run.inner.lock().await;
         if inner.phase == Phase::Settled {
             return;
@@ -2482,7 +2469,8 @@ impl CliRunService {
         let (subtype, error) = if let Some(tool) = failure {
             stop_outcome(&StopCause::PermissionRequired { tool })
         } else if stop_reason == "end_turn" {
-            match inner.turn_failure.clone() {
+            // A turn may fail and end `end_turn` all the same.
+            match turn.failure.clone() {
                 Some(message) => (
                     Subtype::ErrorDuringExecution,
                     Some(ErrorInfo {
@@ -2664,7 +2652,7 @@ impl CliRunService {
             let _ = self.manager.cancel(&self.db.conn, conn).await;
         }
         if let Some(cid) = conversation_id {
-            self.converge_cancelled(cid).await;
+            self.converge(cid, false).await;
         }
         if let Some(conn) = &conn {
             let _ = self.manager.disconnect(conn).await;
@@ -2707,21 +2695,21 @@ impl CliRunService {
         cards
     }
 
-    /// Leave a conversation row the run created in a final state.
-    async fn converge_cancelled(&self, conversation_id: i32) {
-        use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
-        let Ok(Some(row)) = conversation::Entity::find_by_id(conversation_id)
-            .one(&self.db.conn)
+    /// Leave a conversation row the run created in a final state: failed, or
+    /// cancelled when the run was stopped.
+    async fn converge(&self, conversation_id: i32, failed: bool) {
+        let written = if failed {
+            conversation_service::fail_running_turn(&self.db.conn, conversation_id).await
+        } else {
+            conversation_service::update_status_if(
+                &self.db.conn,
+                conversation_id,
+                ConversationStatus::InProgress,
+                ConversationStatus::Cancelled,
+            )
             .await
-        else {
-            return;
         };
-        if row.status != ConversationStatus::InProgress {
-            return;
-        }
-        let mut active = row.into_active_model();
-        active.status = Set(ConversationStatus::Cancelled);
-        if active.update(&self.db.conn).await.is_ok() {
+        if matches!(written, Ok(true)) {
             crate::commands::conversations::emit_conversation_upsert(
                 &self.emitter,
                 &self.db.conn,
@@ -2983,8 +2971,6 @@ impl RunInner {
             permission_failure: None,
             failing: None,
             last_error: None,
-            turn_failure: None,
-            prompt_seq: None,
             log: VecDeque::new(),
             next_seq: 0,
             reporting: false,
@@ -2998,6 +2984,15 @@ impl RunInner {
 struct TurnEnd {
     seq: u64,
     stop_reason: String,
+    /// What it failed on (`TurnComplete::failure`).
+    failure: Option<String>,
+}
+
+impl TurnEnd {
+    /// The status it leaves its conversation in; `Cancelled` is a failed turn.
+    fn leaves(&self) -> Option<ConversationStatus> {
+        crate::acp::lifecycle::turn_end_status(&self.stop_reason, self.failure.as_deref())
+    }
 }
 
 /// `worktree.created` (plan §6.4, §7.6) for a run's worktree, once it is
@@ -3690,14 +3685,17 @@ mod tests {
             }
         }
 
-        async fn row_status(&self, conversation_id: i32) -> ConversationStatus {
+        async fn row(&self, conversation_id: i32) -> conversation::Model {
             use sea_orm::EntityTrait;
             conversation::Entity::find_by_id(conversation_id)
                 .one(&self.db.conn)
                 .await
                 .unwrap()
                 .expect("row")
-                .status
+        }
+
+        async fn row_status(&self, conversation_id: i32) -> ConversationStatus {
+            self.row(conversation_id).await.status
         }
     }
 
@@ -4267,6 +4265,7 @@ mod tests {
         let turn = TurnEnd {
             seq: 41,
             stop_reason: "end_turn".into(),
+            failure: None,
         };
         assert!(state
             .write()
@@ -4424,6 +4423,15 @@ mod tests {
         state.write().await.last_turn_ended_abnormally = true;
         let turn = h.svc.turn_ended_unseen(&run, &state).await.expect("ended");
         assert_eq!(turn.stop_reason, "unknown");
+        assert_eq!(turn.failure, None);
+
+        {
+            let mut s = state.write().await;
+            s.last_turn_ended_abnormally = false;
+            s.last_turn_error = Some("overloaded".into());
+        }
+        let turn = h.svc.turn_ended_unseen(&run, &state).await.expect("ended");
+        assert_eq!(turn.failure.as_deref(), Some("overloaded"));
     }
 
     /// Under `fail` a card a person answered before the policy's refusal
@@ -4507,6 +4515,7 @@ mod tests {
             let turn = TurnEnd {
                 seq,
                 stop_reason: "end_turn".into(),
+                failure: None,
             };
             assert!(
                 h.svc
@@ -4517,6 +4526,52 @@ mod tests {
                 h.row_status(started.conversation_id).await,
                 ConversationStatus::Completed
             );
+        }
+    }
+
+    /// A turn that failed leaves a failed conversation, whatever its stop
+    /// reason; one that ended well does not.
+    #[tokio::test]
+    async fn the_fallback_records_a_failed_turn_as_failed() {
+        let h = Harness::new().await;
+        let started = h.start(PermissionPolicy::Deny).await;
+        let state = h.state(&started.connection_id).await;
+        let run = h.svc.run(&started.run_id).expect("the run");
+        let cid = started.conversation_id;
+        for (seq, stop_reason, failure, failed) in [
+            (41, "end_turn", Some("overloaded"), true),
+            (42, "max_tokens", None, true),
+            (43, "end_turn", None, false),
+        ] {
+            conversation_service::update_status(&h.db.conn, cid, ConversationStatus::InProgress)
+                .await
+                .unwrap();
+            let turn = TurnEnd {
+                seq,
+                stop_reason: stop_reason.into(),
+                failure: failure.map(str::to_owned),
+            };
+            assert!(h.svc.fallback_status_write(&run, &state, cid, &turn).await);
+            let row = h.row(cid).await;
+            assert_eq!(row.turn_failed, failed, "{stop_reason}");
+            assert_eq!(row.status == ConversationStatus::Cancelled, failed);
+        }
+    }
+
+    /// A launch that failed leaves a failed conversation, a run somebody
+    /// stopped a cancelled one.
+    #[tokio::test]
+    async fn a_failed_launch_and_a_stopped_run_leave_different_rows() {
+        let h = Harness::new().await;
+        let cid = h.start(PermissionPolicy::Deny).await.conversation_id;
+        for failed in [true, false] {
+            conversation_service::update_status(&h.db.conn, cid, ConversationStatus::InProgress)
+                .await
+                .unwrap();
+            h.svc.converge(cid, failed).await;
+            let row = h.row(cid).await;
+            assert_eq!(row.status, ConversationStatus::Cancelled);
+            assert_eq!(row.turn_failed, failed);
         }
     }
 
@@ -5150,69 +5205,45 @@ mod tests {
         assert_eq!(result.error.unwrap().message, "agent crashed");
     }
 
-    /// A turn Antigravity told failed as reply text (the record codeg reads
-    /// off its trajectory, `echoed_in_reply`) still ends `end_turn`; the run
-    /// reports the failure, not a success with no result. An AIR adapter's own
-    /// terminal record leaves a reply that ended well a success.
+    /// A turn may fail and end `end_turn` all the same: the run reports the
+    /// failure, with the reply it got that far, not a success.
     #[tokio::test]
-    async fn a_turn_antigravity_told_failed_fails_the_run() {
-        let h = Harness::new().await;
-        let started = h.start(PermissionPolicy::Deny).await;
-        h.until_command(&started.connection_id, "prompt:review it")
-            .await;
-        h.emit(
-            &started.connection_id,
-            AcpEvent::SessionFailure {
-                record: crate::acp::types::SessionFailureRecord {
-                    id: "antigravity:s1:1".into(),
-                    revision: 1,
-                    category: "access".into(),
-                    severity: "error".into(),
-                    title: "Not eligible in your location.".into(),
-                    details: None,
-                    actions: Vec::new(),
-                    resolved: false,
-                    echoed_in_reply: true,
-                    echoed_text: None,
+    async fn a_turn_told_failed_fails_the_run() {
+        for replied in [false, true] {
+            let h = Harness::new().await;
+            let started = h.start(PermissionPolicy::Deny).await;
+            h.until_command(&started.connection_id, "prompt:review it")
+                .await;
+            if replied {
+                h.emit(&started.connection_id, reply("half of it")).await;
+            }
+            h.emit(
+                &started.connection_id,
+                AcpEvent::SessionFailure {
+                    record: crate::acp::types::SessionFailureRecord {
+                        id: "turn:1".into(),
+                        revision: 1,
+                        category: "access".into(),
+                        severity: "error".into(),
+                        title: "Not eligible in your location.".into(),
+                        details: None,
+                        actions: Vec::new(),
+                        resolved: false,
+                        echoed_in_reply: false,
+                        echoed_text: None,
+                    },
                 },
-            },
-        )
-        .await;
-        h.emit(&started.connection_id, turn_complete("end_turn"))
+            )
             .await;
-        let result = result_of(&h.drain(&started.run_id).await);
-        assert_eq!(result.subtype, Subtype::ErrorDuringExecution);
-        let error = result.error.unwrap();
-        assert_eq!(error.code, "turn_failed");
-        assert_eq!(error.message, "Not eligible in your location.");
-
-        let h = Harness::new().await;
-        let started = h.start(PermissionPolicy::Deny).await;
-        h.until_command(&started.connection_id, "prompt:review it")
-            .await;
-        h.emit(&started.connection_id, reply("done")).await;
-        h.emit(
-            &started.connection_id,
-            AcpEvent::SessionFailure {
-                record: crate::acp::types::SessionFailureRecord {
-                    id: "worker:error".into(),
-                    revision: 1,
-                    category: "connection".into(),
-                    severity: "error".into(),
-                    title: "The background worker stopped.".into(),
-                    details: None,
-                    actions: Vec::new(),
-                    resolved: false,
-                    echoed_in_reply: false,
-                    echoed_text: None,
-                },
-            },
-        )
-        .await;
-        h.emit(&started.connection_id, turn_complete("end_turn"))
-            .await;
-        let result = result_of(&h.drain(&started.run_id).await);
-        assert_eq!(result.subtype, Subtype::Success);
+            h.emit(&started.connection_id, turn_complete("end_turn"))
+                .await;
+            let result = result_of(&h.drain(&started.run_id).await);
+            assert_eq!(result.subtype, Subtype::ErrorDuringExecution);
+            assert_eq!(result.result.as_deref(), replied.then_some("half of it"));
+            let error = result.error.unwrap();
+            assert_eq!(error.code, "turn_failed");
+            assert_eq!(error.message, "Not eligible in your location.");
+        }
     }
 
     #[tokio::test]

@@ -12,6 +12,11 @@ import type {
 import { STATUS_ORDER } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { cn, copyTextToClipboard } from "@/lib/utils"
+import {
+  conversationOutcome,
+  conversationStatusLabel,
+  type OutcomeFields,
+} from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { formatTokenCount } from "@/lib/token-format"
 import {
@@ -69,19 +74,19 @@ function isKnownStatus(value: string): value is ConversationStatus {
  *
  * The two surfaces ask for different chips because they sit beside different
  * things. This dialog spells the model out in its own labelled field and its
- * status is worth naming next to the title, so it passes `status` and no
+ * status is worth naming next to the title, so it passes `statusOf` and no
  * `model`. The bubble hangs off a row that already badges a running or
  * cancelled session, and has no field to spare for the model, so it does the
  * reverse.
  */
 export function SessionIdentityChips({
   agentType,
-  status,
+  statusOf,
   model,
 }: {
   agentType: AgentType
-  /** Omit to drop the status chip. */
-  status?: string | null
+  /** The conversation whose status to name. Omit to drop the status chip. */
+  statusOf?: OutcomeFields
   /** Omit (or pass empty) to drop the model chip. The RAW id as recorded — the
    *  chip renders whatever the agent calls it when that is known. */
   model?: string | null
@@ -115,17 +120,18 @@ export function SessionIdentityChips({
           </span>
         </span>
       )}
-      {status != null && (
+      {statusOf && (
         // `ms-2` puts back what the row gap gave up. That gap is tight so the
         // model's separator can hug the two names it divides; this chip is a
         // second label rather than a division, and reads as crowded against the
         // agent without the 0.75rem it had.
         <span className="ms-2 inline-flex items-center gap-1.5">
           <ConversationStatusDot
-            status={isKnownStatus(status) ? status : null}
+            status={isKnownStatus(statusOf.status) ? statusOf.status : null}
+            stopped={conversationOutcome(statusOf) === "stopped"}
             size="sm"
           />
-          {isKnownStatus(status) ? tStatus(status) : status}
+          {conversationStatusLabel(statusOf, tStatus)}
         </span>
       )}
     </div>
@@ -474,7 +480,7 @@ export function SessionDetailsCard({
   const displayModel = modelLabel(model ?? summary.model ?? null)
   const title = formatConversationTitle(summary.title) || t("untitled")
   const knownStatus = isKnownStatus(summary.status) ? summary.status : null
-  const statusLabel = knownStatus ? tStatus(knownStatus) : summary.status
+  const statusLabel = conversationStatusLabel(summary, tStatus)
   const agentLabel = getAgentLabel(summary.agent_type)
   const ranAs = summary.assistant_id != null || summary.bot_uid != null
 
@@ -500,6 +506,7 @@ export function SessionDetailsCard({
           )}
           <ConversationStatusDot
             status={knownStatus}
+            stopped={conversationOutcome(summary) === "stopped"}
             className={cn(
               "absolute -end-0.5 -bottom-0.5 size-2.5 ring-2 ring-background"
             )}
@@ -817,7 +824,7 @@ export function SessionDetailsContent({
         </p>
         <SessionIdentityChips
           agentType={summary.agent_type}
-          status={summary.status}
+          statusOf={summary}
         />
       </div>
 

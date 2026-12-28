@@ -32,6 +32,7 @@ import {
   CommandItem,
 } from "@/components/ui/command"
 import { cn } from "@/lib/utils"
+import { conversationOutcome } from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 
 type SearchTab = "conversations" | "files"
@@ -319,6 +320,7 @@ export function SearchCommandDialog({
                   >
                     <ConversationStatusDot
                       status={conv.status as ConversationStatus}
+                      stopped={conversationOutcome(conv) === "stopped"}
                     />
                     <span className="flex-1 truncate">
                       {formatConversationTitle(conv.title) ||

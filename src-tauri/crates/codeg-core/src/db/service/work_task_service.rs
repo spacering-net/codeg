@@ -20,7 +20,7 @@
 
 use chrono::Utc;
 use sea_orm::ExprTrait;
-use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::{Expr, Query};
 use sea_orm::{
     ActiveModelTrait, ActiveValue::NotSet, ColumnTrait, Condition, ConnectionTrait,
     DatabaseConnection, EntityTrait, IntoActiveModel, PaginatorTrait, QueryFilter, QueryOrder,
@@ -29,11 +29,11 @@ use sea_orm::{
 
 use crate::db::entities::work_task::WorkTaskStatus;
 use crate::db::entities::{
-    folder, work_task, work_task_event, work_task_settings, work_task_source_key,
-    work_task_template,
+    conversation_instance_move, conversation_stop, folder, work_task, work_task_event,
+    work_task_settings, work_task_source_key, work_task_template,
 };
 use crate::db::error::DbError;
-use crate::db::service::conversation_stop_service;
+use crate::db::service::conversation_stop_service::{self, StopState};
 use crate::models::{
     AgentPick, WorkTaskConfig, WorkTaskDraft, WorkTaskEventInfo, WorkTaskExtOrigin,
     WorkTaskFolderSettings, WorkTaskInfo, WorkTaskLimitWait, WorkTaskMergeState,
@@ -645,14 +645,42 @@ pub async fn active_launched_count(
     conn: &DatabaseConnection,
     folder_id: i32,
 ) -> Result<u64, DbError> {
-    let count = work_task::Entity::find()
-        .filter(work_task::Column::DeletedAt.is_null())
-        .filter(work_task::Column::FolderId.eq(folder_id))
-        .filter(work_task::Column::Status.is_in([
+    slots_taken(
+        conn,
+        folder_id,
+        [
             WorkTaskStatus::Running,
             WorkTaskStatus::AwaitingInput,
             WorkTaskStatus::Merging,
-        ]))
+        ],
+    )
+    .await
+}
+
+/// How many of a folder's tasks in `statuses` take one of its slots. One whose
+/// conversation waits until its connection can be used again takes none
+/// meanwhile, as others may run on another connection; it has its slot back
+/// when it goes on, whether one is free or not.
+async fn slots_taken<C: ConnectionTrait>(
+    conn: &C,
+    folder_id: i32,
+    statuses: impl IntoIterator<Item = WorkTaskStatus>,
+) -> Result<u64, DbError> {
+    let waiting = Query::select()
+        .column(conversation_stop::Column::ConversationId)
+        .from(conversation_stop::Entity)
+        .and_where(conversation_stop::Column::State.eq(StopState::Waiting))
+        .and_where(conversation_stop::Column::Until.gt(Utc::now()))
+        .to_owned();
+    let count = work_task::Entity::find()
+        .filter(work_task::Column::DeletedAt.is_null())
+        .filter(work_task::Column::FolderId.eq(folder_id))
+        .filter(work_task::Column::Status.is_in(statuses))
+        .filter(
+            Condition::any()
+                .add(work_task::Column::ConversationId.is_null())
+                .add(work_task::Column::ConversationId.not_in_subquery(waiting)),
+        )
         .count(conn)
         .await?;
     Ok(count)
@@ -742,6 +770,31 @@ pub async fn resolve_agent_config<C: ConnectionTrait>(
 /// The agent a pick names, without its source.
 pub fn agent_pick_kind(pick: &str) -> &str {
     pick.split_once('@').map_or(pick, |(kind, _)| kind)
+}
+
+/// Whether a rerun of a task on `task_agent` goes on in its `conversation`: it
+/// runs on that agent, or was moved from it to the one it runs on now. When it
+/// never ran on that agent, the agent was changed in the task, and the next
+/// run begins a new conversation.
+pub async fn run_goes_on_in<C: ConnectionTrait>(
+    conn: &C,
+    task_agent: &str,
+    conversation: &crate::db::entities::conversation::Model,
+) -> Result<bool, DbError> {
+    if conversation.agent_type == task_agent {
+        return Ok(true);
+    }
+    let moves = conversation_instance_move::Entity::find()
+        .filter(conversation_instance_move::Column::ConversationId.eq(conversation.id))
+        .filter(
+            conversation_instance_move::Column::Status
+                .eq(conversation_instance_move::MoveStatus::Committed),
+        )
+        .all(conn)
+        .await?;
+    Ok(moves
+        .iter()
+        .any(|row| agent_pick_kind(&row.from_instance) == task_agent))
 }
 
 /// Refuse a pick whose source part is no source id. One that is removed is let
@@ -845,7 +898,18 @@ pub async fn backfill_frozen_config(
     if frozen.agent_type.is_none() {
         return Ok(Some(cfg));
     }
-    let text = serde_json::to_string(&frozen_json)
+    let stored = replace_config(conn, task, &frozen_json).await?;
+    Ok(stored.then_some(frozen))
+}
+
+/// Store `config` as the one of `task`, unless the row no longer holds the
+/// config text, status and generation `task` was read with (`false`).
+async fn replace_config(
+    conn: &DatabaseConnection,
+    task: &work_task::Model,
+    config: &serde_json::Value,
+) -> Result<bool, DbError> {
+    let text = serde_json::to_string(config)
         .map_err(|e| DbError::Validation(format!("config not serializable: {e}")))?;
     let res = work_task::Entity::update_many()
         .col_expr(work_task::Column::Config, Expr::value(text))
@@ -856,10 +920,32 @@ pub async fn backfill_frozen_config(
         .filter(work_task::Column::DeletedAt.is_null())
         .exec(conn)
         .await?;
-    if res.rows_affected != 1 {
-        return Ok(None);
+    Ok(res.rows_affected == 1)
+}
+
+/// Run `run_seq` of a task goes on in a new conversation, on the agent its
+/// last one was moved to. No move ties the new one to the agent the task names
+/// ([`run_goes_on_in`]), so the task names `agent` from here on, without the
+/// mode and options picked for the other. `false`: edited, or a later run's.
+pub async fn keep_run_agent(
+    conn: &DatabaseConnection,
+    task_id: i32,
+    run_seq: i32,
+    agent: &str,
+) -> Result<bool, DbError> {
+    let task = get_model(conn, task_id).await?;
+    if task.run_seq != run_seq {
+        return Ok(false);
     }
-    Ok(Some(frozen))
+    let mut config: serde_json::Value = serde_json::from_str(&task.config)
+        .map_err(|e| DbError::Validation(format!("config not readable: {e}")))?;
+    let on_agent = WorkTaskConfig {
+        agent_type: Some(agent.to_string()),
+        agent_config_frozen: true,
+        ..Default::default()
+    };
+    write_selector_tuple(&mut config, &on_agent);
+    replace_config(conn, &task, &config).await
 }
 
 /// The selector part of a task config, for "did the client change it?"
@@ -1609,13 +1695,13 @@ fn work_order_part(config: &serde_json::Value) -> serde_json::Value {
 ///
 /// - a task that already has a conversation keeps its AGENT — any edit that
 ///   would change it is rejected — and its tuple is kept verbatim: its
-///   source, model and options are changed in that conversation, and a rerun
-///   continues it on the conversation's source with its own selection. The
-///   exception is a legacy task
-///   whose agent was changed while bound (its conversation runs another
-///   agent): its next run starts a new conversation with the task's tuple, so
-///   deliberate tuple edits ARE kept (agent still locked), also as a
-///   selector-only edit while the task is in review;
+///   agent, source, model and options are changed in that conversation, and
+///   a rerun continues it on what it runs on now with its own selection. The
+///   exception is a legacy task whose agent was changed while bound (its
+///   conversation never ran on that agent): its next run starts a new
+///   conversation with the task's tuple, so deliberate tuple edits ARE kept
+///   (agent still locked), also as a selector-only edit while the task is in
+///   review;
 /// - otherwise an untouched selection, the same tuple, or an ambiguous
 ///   `agent_type: null` without a reset keeps the CURRENT tuple and marker;
 ///   a reset resolves the folder's task settings now; any other tuple is an
@@ -1650,24 +1736,27 @@ pub async fn update_with(
 
     let current: WorkTaskConfig = serde_json::from_str(&row.config).unwrap_or_default();
     let incoming = parse_config(&draft.config);
-    let conv_agent = match row.conversation_id {
-        Some(cid) => crate::db::entities::conversation::Entity::find_by_id(cid)
-            .one(&txn)
-            .await?
-            .map(|c| c.agent_type),
+    let conversation = match row.conversation_id {
+        Some(cid) => {
+            crate::db::entities::conversation::Entity::find_by_id(cid).one(&txn).await?
+        }
         None => None,
     };
-    let bound = conv_agent.is_some();
+    let bound = conversation.is_some();
     let (current_agent, _, _) = resolve_agent_config(&txn, row.folder_id, &current).await?;
     let current_agent = current_agent.map(|pick| agent_pick_kind(&pick).to_owned());
-    // A legacy task whose agent was changed while bound: its conversation
-    // runs another agent, so its next run replaces the conversation.
-    let mismatched = bound && current_agent.is_some() && current_agent != conv_agent;
-    let locked_agent = if mismatched {
-        current_agent.clone()
-    } else {
-        conv_agent.clone()
+    // A legacy task whose agent was changed while bound: its next run replaces
+    // the conversation.
+    let mismatched = match (&current_agent, &conversation) {
+        (Some(agent), Some(conversation)) => !run_goes_on_in(&txn, agent, conversation).await?,
+        _ => false,
     };
+    // The agents a bound task may name: its own, and the one its conversation
+    // was moved to.
+    let locked_agents = [
+        current_agent,
+        conversation.filter(|_| !mismatched).map(|c| c.agent_type),
+    ];
 
     let editable = matches!(
         row.status,
@@ -1731,7 +1820,8 @@ pub async fn update_with(
         if let Some(req) = requested.as_ref() {
             // Including a reset that resolves to NO agent: a bound task keeps
             // the agent it has.
-            if req.agent_type.as_deref().map(agent_pick_kind) != locked_agent.as_deref() {
+            let agent = req.agent_type.as_deref().map(agent_pick_kind);
+            if agent.is_none() || !locked_agents.iter().any(|a| a.as_deref() == agent) {
                 return Err(DbError::Validation(
                     "this task already has a conversation — its agent can't be changed".into(),
                 ));
@@ -2196,18 +2286,18 @@ pub async fn auto_claim_next(
             continue;
         }
         if max_concurrent > 0 {
-            let active = work_task::Entity::find()
-                .filter(work_task::Column::DeletedAt.is_null())
-                .filter(work_task::Column::FolderId.eq(folder_id))
-                .filter(work_task::Column::Status.is_in([
+            let active = slots_taken(
+                &txn,
+                folder_id,
+                [
                     WorkTaskStatus::Queued,
                     WorkTaskStatus::Preparing,
                     WorkTaskStatus::Running,
                     WorkTaskStatus::AwaitingInput,
                     WorkTaskStatus::Merging,
-                ]))
-                .count(&txn)
-                .await?;
+                ],
+            )
+            .await?;
             if active > max_concurrent as u64 {
                 txn.rollback().await?;
                 return Ok(None);
@@ -2832,6 +2922,10 @@ pub async fn mark_running(
             crate::db::entities::conversation::Column::Status,
             Expr::value(crate::db::entities::conversation::ConversationStatus::InProgress),
         )
+        .col_expr(
+            crate::db::entities::conversation::Column::TurnFailed,
+            Expr::value(false),
+        )
         // Running since now: a runtime starting beside this one settles the
         // rows older than itself (`conversation_service::cancel_left_running`).
         .col_expr(
@@ -2920,6 +3014,33 @@ pub async fn fail(
     reason: &str,
     error: Option<String>,
 ) -> Result<bool, DbError> {
+    fail_inner(conn, id, from, run_seq, None, reason, error).await
+}
+
+/// [`fail`] the running generation on what `connection_id` told, only while
+/// the task is that connection's: a run that stopped may go on on another
+/// ([`go_on_live`]) before the one it had is heard to end.
+pub async fn fail_told_by(
+    conn: &DatabaseConnection,
+    id: i32,
+    run_seq: i32,
+    connection_id: Option<&str>,
+    reason: &str,
+    error: Option<String>,
+) -> Result<bool, DbError> {
+    let from = [WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput];
+    fail_inner(conn, id, &from, Some(run_seq), connection_id, reason, error).await
+}
+
+async fn fail_inner(
+    conn: &DatabaseConnection,
+    id: i32,
+    from: &[WorkTaskStatus],
+    run_seq: Option<i32>,
+    connection_id: Option<&str>,
+    reason: &str,
+    error: Option<String>,
+) -> Result<bool, DbError> {
     let now = Utc::now();
     let txn = conn.begin().await?;
     let mut update = work_task::Entity::update_many()
@@ -2950,6 +3071,9 @@ pub async fn fail(
         .filter(work_task::Column::DeletedAt.is_null());
     if let Some(seq) = run_seq {
         update = update.filter(work_task::Column::RunSeq.eq(seq));
+    }
+    if let Some(connection_id) = connection_id {
+        update = update.filter(work_task::Column::ConnectionId.eq(connection_id));
     }
     let res = update.exec(&txn).await?;
     if res.rows_affected != 1 {
@@ -5199,6 +5323,42 @@ mod tests {
         assert_eq!(auto_claim_next(&db.conn, folder_id, 2).await.unwrap(), None);
     }
 
+    /// A task that waits for a usage limit to pass leaves its slot to others
+    /// until then; one that asks what to do keeps it.
+    #[tokio::test]
+    async fn a_task_that_waits_for_its_connection_takes_no_slot() {
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-waiting-slot").await;
+        let kind = crate::models::AgentType::ClaudeCode;
+        let conversation = seed_conversation(&db, folder_id, kind).await;
+        let waits = create(&db.conn, draft(folder_id, "waits")).await.unwrap();
+        let seq = claim_for_run(&db.conn, waits.id, WorkTaskStatus::Todo, "user")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start_running(&db.conn, waits.id, seq, conversation, "c").await.unwrap());
+        let next = create(&db.conn, draft(folder_id, "next")).await.unwrap();
+
+        let hour = chrono::Duration::hours(1);
+        for (state, until) in [
+            (StopState::Asking, Some(Utc::now() + hour)),
+            (StopState::Taken, Some(Utc::now() + hour)),
+            (StopState::Waiting, Some(Utc::now() - hour)),
+            (StopState::Waiting, None),
+        ] {
+            put_stop(&db, conversation, state, until).await;
+            assert_eq!(active_launched_count(&db.conn, folder_id).await.unwrap(), 1);
+            assert_eq!(auto_claim_next(&db.conn, folder_id, 1).await.unwrap(), None);
+        }
+
+        put_stop(&db, conversation, StopState::Waiting, Some(Utc::now() + hour)).await;
+        assert_eq!(active_launched_count(&db.conn, folder_id).await.unwrap(), 0);
+        assert_eq!(
+            auto_claim_next(&db.conn, folder_id, 1).await.unwrap(),
+            Some(next.id)
+        );
+    }
+
     #[tokio::test]
     async fn auto_claim_drains_in_board_order_and_zero_is_unlimited() {
         let db = fresh_in_memory_db().await;
@@ -5312,26 +5472,15 @@ mod tests {
             .unwrap()
             .unwrap();
         start_running(&db.conn, t.id, seq, conversation, "gone").await.unwrap();
-        let stop = conversation_stop_service::NewStop {
-            conversation_id: conversation,
-            attempt_id: "turn/1".into(),
-            instance: "claude_code@work".parse().unwrap(),
-            reason: codeg_protocol::agent::OutReason::UsageLimit,
-            until: None,
-            state: conversation_stop_service::StopState::Waiting,
-            failure: None,
-            input: None,
-            evidence: None,
-            owner: None,
-            unattended: true,
-        };
-        conversation_stop_service::put(&db.conn, stop).await.unwrap();
+        put_stop(&db, conversation, StopState::Waiting, None).await;
 
         assert_eq!(boot_reconcile_interrupted(&db.conn).await.unwrap(), 0);
         assert!(!go_on_live(&db.conn, t.id, seq + 1, conversation, "new").await.unwrap());
         assert!(go_on_live(&db.conn, t.id, seq, conversation, "new").await.unwrap());
         let row = get_model(&db.conn, t.id).await.unwrap();
         assert_eq!(row.connection_id.as_deref(), Some("new"));
+        let gone = Some("gone");
+        assert!(!fail_told_by(&db.conn, t.id, seq, gone, "agent_error", None).await.unwrap());
 
         conversation_stop_service::clear(&db.conn, conversation, None).await.unwrap();
         assert_eq!(boot_reconcile_interrupted(&db.conn).await.unwrap(), 1);
@@ -6760,6 +6909,28 @@ mod tests {
         assert!(!soft_delete(&db.conn, t.id, WorkTaskStatus::Todo).await.unwrap());
     }
 
+    async fn put_stop(
+        db: &crate::db::AppDatabase,
+        conversation_id: i32,
+        state: StopState,
+        until: Option<chrono::DateTime<Utc>>,
+    ) {
+        let stop = conversation_stop_service::NewStop {
+            conversation_id,
+            attempt_id: "turn/1".into(),
+            instance: "claude_code@work".parse().unwrap(),
+            reason: codeg_protocol::agent::OutReason::UsageLimit,
+            until,
+            state,
+            failure: None,
+            input: None,
+            evidence: None,
+            owner: None,
+            unattended: true,
+        };
+        conversation_stop_service::put(&db.conn, stop).await.unwrap();
+    }
+
     /// Drive a claimed (queued) task all the way to running, the way a launch
     /// does: out of the queue into setup, then bound to its connection.
     async fn start_running(
@@ -8148,6 +8319,33 @@ mod tests {
         );
     }
 
+    /// A run that resumes a conversation whose last turn failed begins with
+    /// neither its status nor its failure.
+    #[tokio::test]
+    async fn a_run_resuming_a_failed_conversation_starts_it_afresh() {
+        use crate::db::entities::conversation::{self, ConversationStatus};
+        use crate::db::service::conversation_service;
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-resume-failed").await;
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        let conv_id =
+            bind_conversation(&db, t.id, folder_id, crate::models::AgentType::Codex).await;
+        conversation_service::fail_turn(&db.conn, conv_id).await.unwrap();
+
+        let seq = claim_for_run(&db.conn, t.id, WorkTaskStatus::Todo, "user")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start_running(&db.conn, t.id, seq, conv_id, "c1").await.unwrap());
+        let conv = conversation::Entity::find_by_id(conv_id)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(conv.status, ConversationStatus::InProgress);
+        assert!(!conv.turn_failed);
+    }
+
     /// The run a task resumes counts as started now, not when its conversation
     /// was last written: a runtime starting beside this one leaves it alone.
     #[tokio::test]
@@ -8545,6 +8743,94 @@ mod tests {
         assert!(update_with(&db.conn, t.id, draft(folder_id, "t"), reset)
             .await
             .is_err());
+    }
+
+    /// A run whose moved conversation could not be resumed takes a new one on
+    /// the agent it was moved to. The rerun after it goes on there, too.
+    #[tokio::test]
+    async fn a_new_conversation_on_the_agent_moved_to_stays_its_tasks() {
+        use crate::db::entities::conversation;
+        use crate::models::AgentType;
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-moved-agent-anew").await;
+        settings_with(&db, folder_id, "codex", "gpt-a").await;
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        let new = bind_conversation(&db, t.id, folder_id, AgentType::ClaudeCode).await;
+        let new = conversation::Entity::find_by_id(new)
+            .one(&db.conn)
+            .await
+            .unwrap()
+            .unwrap();
+        let named = |task: &WorkTaskInfo| cfg_of(task).agent_type.unwrap_or_default();
+        assert!(!run_goes_on_in(&db.conn, &named(&t), &new).await.unwrap());
+
+        let run_seq = get_model(&db.conn, t.id).await.unwrap().run_seq;
+        let kept = |run_seq| keep_run_agent(&db.conn, t.id, run_seq, "claude_code");
+        assert!(!kept(run_seq + 1).await.unwrap(), "another run's");
+        assert!(kept(run_seq).await.unwrap());
+        let task = get(&db.conn, t.id).await.unwrap();
+        assert!(run_goes_on_in(&db.conn, &named(&task), &new).await.unwrap());
+        let cfg = cfg_of(&task);
+        assert!(cfg.agent_config_frozen);
+        assert!(cfg.config_values.is_empty(), "the other agent's model");
+        assert_eq!(cfg.display_text, cfg_of(&t).display_text);
+    }
+
+    /// A conversation moved to another agent stays its task's: a rerun goes on
+    /// in it, and an edit still changes no agent. One that never ran on the
+    /// task's agent is replaced.
+    #[tokio::test]
+    async fn a_conversation_moved_to_another_agent_stays_its_tasks() {
+        use crate::db::entities::conversation;
+        use crate::db::entities::conversation_instance_move::MoveStatus;
+        let db = fresh_in_memory_db().await;
+        let folder_id = seed_folder(&db, "/tmp/wt-moved-agent").await;
+        settings_with(&db, folder_id, "codex", "gpt-a").await;
+        let t = create(&db.conn, draft(folder_id, "t")).await.unwrap();
+        let conv = bind_conversation(&db, t.id, folder_id, crate::models::AgentType::Codex).await;
+        let row = conversation::ActiveModel {
+            id: Set(conv),
+            agent_type: Set("claude_code".into()),
+            ..Default::default()
+        }
+        .update(&db.conn)
+        .await
+        .unwrap();
+        assert!(run_goes_on_in(&db.conn, "claude_code", &row).await.unwrap());
+
+        for (seq, status, goes_on) in [
+            (1, MoveStatus::RolledBack, false),
+            (2, MoveStatus::Committed, true),
+        ] {
+            conversation_instance_move::ActiveModel {
+                conversation_id: Set(conv),
+                seq: Set(seq),
+                from_instance: Set("codex@work".into()),
+                to_instance: Set("claude_code".into()),
+                method: Set("fresh_with_handoff".into()),
+                reason: Set("manual".into()),
+                actor: Set("interactive".into()),
+                status: Set(status),
+                planned_files: Set("[]".into()),
+                created_at: Set(Utc::now()),
+                ..Default::default()
+            }
+            .insert(&db.conn)
+            .await
+            .unwrap();
+            assert_eq!(run_goes_on_in(&db.conn, "codex", &row).await.unwrap(), goes_on);
+        }
+        assert!(!run_goes_on_in(&db.conn, "gemini", &row).await.unwrap());
+
+        for (agent, taken) in [("codex", true), ("claude_code", true), ("gemini", false)] {
+            let mut edit = draft(folder_id, "t2");
+            edit.config["agent_type"] = serde_json::json!(agent);
+            let updated = update(&db.conn, t.id, edit).await;
+            assert_eq!(updated.is_ok(), taken, "{agent}");
+        }
+        let kept = get(&db.conn, t.id).await.unwrap();
+        assert_eq!(kept.title, "t2");
+        assert_eq!(kept.config["agent_type"], "codex");
     }
 
     #[tokio::test]

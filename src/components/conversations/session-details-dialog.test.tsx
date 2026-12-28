@@ -221,6 +221,22 @@ describe("SessionDetailsDialog", () => {
     expect(getByText("In Progress")).toBeTruthy()
   })
 
+  it.each<[string, Partial<DbConversationSummary>]>([
+    ["Failed", { turn_failed: true }],
+    ["Interrupted", { cut_off_at: "2026-06-12T12:00:00.000Z" }],
+    ["Cancelled", {}],
+  ])("names how a turn that didn't finish ended: %s", (label, how) => {
+    const { getByText } = renderWithIntl(
+      <SessionDetailsDialog
+        open
+        onOpenChange={() => {}}
+        summary={summary({ status: "cancelled", ...how })}
+        stats={fullStats}
+      />
+    )
+    expect(getByText(label)).toBeTruthy()
+  })
+
   it("shows an em dash for an unknown used token count, never 0 / max", () => {
     const maxOnly: SessionStats = {
       total_usage: null,

@@ -2063,7 +2063,9 @@
       "in_progress": "Em andamento",
       "pending_review": "Revisão",
       "completed": "Concluído",
-      "cancelled": "Cancelado"
+      "cancelled": "Cancelado",
+      "failed": "Falhou",
+      "interrupted": "Interrompido"
     },
     "sidebar": {
       "title": "Conversas",
@@ -2127,7 +2129,6 @@
       "sectionOrderItemLabel": "{name} — posição {position} de {total}",
       "statusRunningBadge": "Executando",
       "runningCountBadge": "{count, plural, one {# sessão em execução} other {# sessões em execução}}",
-      "statusCancelledBadge": "Cancelado",
       "unread": "Não lido",
       "awaitingCountBadge": "{count, plural, one {# sessão espera por você} other {# sessões esperam por você}}",
       "statusAwaiting": {
@@ -15042,7 +15043,6 @@
         "other": "Pendente",
         "source": "Escolher"
       },
-      "cancelled": "Cancelada",
       "waiting": "Continua sozinha",
       "background": "Em segundo plano"
     },

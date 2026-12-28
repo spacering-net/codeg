@@ -29,6 +29,7 @@ import {
   type ResolveDefaultAgentResult,
 } from "@/lib/resolve-default-agent"
 import { backendStorageKey } from "@/lib/backend-storage-key"
+import { conversationOutcome, withStatus } from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { isMobileUiPath } from "@/lib/mobile-ui-path"
 import { isMobileViewport } from "@/hooks/use-mobile"
@@ -111,6 +112,8 @@ export interface TabItemInternal {
   isPinned: boolean
   workingDir?: string
   status?: ConversationStatus
+  /** With `status`: the user stopped the last turn (`conversationOutcome`). */
+  stopped?: boolean
   /**
    * Marks `agentType` as a system best-guess that should be replaced once
    * the agent list becomes fresh. True for draft tabs whose default came
@@ -653,6 +656,7 @@ function sameDerivedTab(a: TabItemInternal, b: TabItemInternal): boolean {
     a.isPinned === b.isPinned &&
     a.workingDir === b.workingDir &&
     a.status === b.status &&
+    a.stopped === b.stopped &&
     a.agentTypeProvisional === b.agentTypeProvisional &&
     a.agentPicked === b.agentPicked &&
     a.isChat === b.isChat
@@ -1662,8 +1666,18 @@ function recomputeTabs() {
             formatConversationTitle(conv.title) ||
             runtime.labels.untitledConversation
           const newStatus = conv.status as ConversationStatus | undefined
-          if (tab.title !== newTitle || tab.status !== newStatus) {
-            const derived = { ...tab, title: newTitle, status: newStatus }
+          const stopped = conversationOutcome(conv) === "stopped"
+          if (
+            tab.title !== newTitle ||
+            tab.status !== newStatus ||
+            tab.stopped !== stopped
+          ) {
+            const derived = {
+              ...tab,
+              title: newTitle,
+              status: newStatus,
+              stopped,
+            }
             const prevItem = prevById?.get(tab.id)
             return prevItem && sameDerivedTab(prevItem, derived)
               ? prevItem
@@ -3135,7 +3149,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
           if (!get().rawTabs.some((tb) => tb.conversationId === id)) return
           let summary = buffered?.summary ?? detail.summary
           if (buffered?.status != null) {
-            summary = { ...summary, status: buffered.status }
+            summary = withStatus(summary, buffered.status)
           }
           const nextChild = new Map(get().childSummaries)
           nextChild.set(id, summary)
@@ -3171,7 +3185,7 @@ export const useTabStore = create<TabStoreState>()((set, get) => ({
         const cur = prev.get(change.id)
         if (!cur || cur.status === change.status) return
         const next = new Map(prev)
-        next.set(change.id, { ...cur, status: change.status })
+        next.set(change.id, withStatus(cur, change.status))
         set({ childSummaries: next })
         recomputeTabs()
       } else {
@@ -3778,6 +3792,7 @@ function applyRemoteSnapshot(change: TabsChanged) {
       isPinned: it.is_pinned,
       runtimeConversationId: existing?.runtimeConversationId,
       status: existing?.status,
+      stopped: existing?.stopped,
       // Device-local per-tab fields the payload doesn't carry. Rebuilding the
       // tab from the snapshot must not blank them (a bound chat tab would lose
       // the scratch working dir it is connected in) — unless the folder

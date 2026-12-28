@@ -633,6 +633,10 @@ fn a_turns_terminal_failure_is_kept_at_turn_complete() {
         s.last_turn_error.as_deref(),
         Some("Failed to authenticate. API Error: 403")
     );
+    // Told during the turn, but its end doesn't say that the turn failed.
+    let noted = s.last_prompt_end.clone().expect("it ended");
+    assert_eq!(noted.failure, None);
+    assert_eq!(noted.error, s.last_turn_error);
 
     // A retry warning is no failure of the turn.
     s.turn_in_flight = true;
@@ -645,6 +649,46 @@ fn a_turns_terminal_failure_is_kept_at_turn_complete() {
     s.apply_event(&turn_complete());
     assert_eq!(s.last_turn_error, None);
     assert_eq!(s.last_assistant_text.as_deref(), Some("fine"));
+    let fine = s.last_prompt_end.clone().expect("it ended");
+    assert_eq!((fine.error, fine.reply.as_deref()), (None, Some("fine")));
+
+    // A failure that named nothing: the end has words for it.
+    let mut ended = turn_complete();
+    if let AcpEvent::TurnComplete { failure, .. } = &mut ended {
+        *failure = Some("claude_code failed this turn.".into());
+    }
+    s.turn_in_flight = true;
+    s.apply_event(&ended);
+    assert_eq!(
+        s.last_turn_error.as_deref(),
+        Some("claude_code failed this turn.")
+    );
+
+    // The end of the prompt's turn stays, whatever the agent goes on with by
+    // itself, and is not told anew by an event that ends nothing.
+    let failed = s.last_prompt_end.clone().expect("it ended");
+    assert_eq!(failed.stop_reason, "end_turn");
+    assert_eq!(failed.seq, s.event_seq + 1);
+    assert_eq!(
+        failed.failure.as_deref(),
+        Some("claude_code failed this turn.")
+    );
+    assert_eq!((&failed.error, &failed.reply), (&failed.failure, &None));
+    s.apply_event(&turn_complete());
+    assert_eq!(s.last_prompt_end.as_ref(), Some(&failed));
+    assert!(s.begin_agent_initiated_turn());
+    s.apply_event(&AcpEvent::ContentDelta {
+        text: "by itself".into(),
+        parent_tool_use_id: None,
+        message_id: None,
+    });
+    let mut own = turn_complete();
+    if let AcpEvent::TurnComplete { origin, .. } = &mut own {
+        *origin = crate::acp::types::TurnCompletionOrigin::AgentInitiated;
+    }
+    s.apply_event(&own);
+    assert_eq!(s.last_assistant_text.as_deref(), Some("by itself"));
+    assert_eq!(s.last_prompt_end, Some(failed));
 }
 
 /// A transient failure Antigravity is about to be asked to continue past

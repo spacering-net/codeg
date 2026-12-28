@@ -479,9 +479,15 @@ export const useAppWorkspaceStore = create<AppWorkspaceStoreState>()(
       // edit (the backend never touches the row for it). Status/title patches
       // still bump.
       const bumpUpdatedAt = !("pinned_at" in patch) && !("tag_ids" in patch)
+      // How the last turn ended goes with the status it was told with. The row
+      // that says a turn failed comes ahead of its status, which then changes
+      // nothing here.
+      const statusChanges =
+        patch.status !== undefined && patch.status !== next[idx].status
       next[idx] = {
         ...next[idx],
         ...patch,
+        ...(statusChanges ? { turn_failed: false } : {}),
         ...(bumpUpdatedAt ? { updated_at: new Date().toISOString() } : {}),
       }
       // `stats` (computeStats) depends ONLY on the conversation count and each

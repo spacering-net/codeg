@@ -53,6 +53,8 @@ use crate::commands::folders::{
 use crate::db::entities::conversation::{self, ConversationStatus};
 use crate::db::entities::work_task::WorkTaskStatus;
 use crate::db::entities::{folder, folder_command};
+use crate::db::service::conversation_stop_service::StopState;
+use crate::db::service::personal_agent_service::stored_instance;
 use crate::db::service::work_task_service::DeliveryRecord;
 use crate::db::service::{
     conversation_service, conversation_source_service, conversation_stop_service,
@@ -114,6 +116,10 @@ const PREFLIGHT_TAIL_CHARS: usize = 4000;
 /// carry a whole command log, and the row is rebroadcast on every upsert; the
 /// tail is where such a log usually says what went wrong.
 const TURN_ERROR_TAIL_CHARS: usize = PREFLIGHT_TAIL_CHARS;
+
+/// What a task failed on when only its conversation still tells that the turn
+/// failed.
+const TURN_FAILED: &str = "the agent's turn failed";
 
 /// How often a waiting pre-prompt compaction re-checks that its connection is
 /// still alive. NOT a deadline on the turn — see `await_compaction_turn`, which
@@ -299,6 +305,8 @@ struct TurnEndHold {
     task_id: i32,
     run_seq: i32,
     stop_reason: String,
+    /// What the newest turn on the connection failed on, when it says so.
+    failure: Option<String>,
     /// The turn's own last answer, captured when it ended.
     summary: Option<String>,
     signal: Option<TurnSignal>,
@@ -372,11 +380,15 @@ pub struct TaskEngine {
     /// indexed one would settle the task into review before its work ever
     /// started.
     compacting: Arc<Mutex<HashMap<i32, CompactRun>>>,
-    /// `connection_id -> event seq` of a compaction `TurnComplete` the launch
-    /// has already consumed as its own signal.
+    /// `connection_id -> event seq` up to which a run's connection has no
+    /// `TurnComplete` left to handle: those from before the run's own prompt,
+    /// and those handled since. One above it that the session knows of is one
+    /// the bus dropped (see `hear_dropped_ends`).
     ///
-    /// The bus is a BROADCAST: this engine's own receiver and the launch's
-    /// waiter each get their own copy of that envelope. The waiter is awaiting
+    /// Among those from before is a compaction's, which the launch has already
+    /// consumed as its own signal. The bus is a BROADCAST: this engine's own
+    /// receiver and the launch's waiter each get their own copy of that
+    /// envelope. The waiter is awaiting
     /// exactly it, so it always reacts first; the engine's loop awaits DB work
     /// per event and can be arbitrarily far behind. "The connection was not in
     /// `index` when this was emitted" is therefore something `on_event` cannot
@@ -386,7 +398,7 @@ pub struct TaskEngine {
     /// The seq is the discriminator: per-connection and monotonic (assigned
     /// under the state write lock in `emit_with_state_gated`), so it names one
     /// exact envelope rather than "a turn on this connection".
-    compaction_turns: Arc<Mutex<HashMap<String, u64>>>,
+    ends_behind: Arc<Mutex<HashMap<String, u64>>>,
     /// Agent error and prompt-time diff for the connection's current turn.
     /// See [`TurnSignal`].
     turn_signals: Arc<Mutex<HashMap<String, TurnSignal>>>,
@@ -476,7 +488,7 @@ pub fn build_task_engine(
         launch_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         setup_children: Arc::new(Mutex::new(HashMap::new())),
         compacting: Arc::new(Mutex::new(HashMap::new())),
-        compaction_turns: Arc::new(Mutex::new(HashMap::new())),
+        ends_behind: Arc::new(Mutex::new(HashMap::new())),
         turn_signals: Arc::new(Mutex::new(HashMap::new())),
         holds: Arc::new(Mutex::new(HashMap::new())),
         guides: Arc::new(Mutex::new(HashMap::new())),
@@ -542,7 +554,7 @@ fn test_engine_full(
         launch_token: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         setup_children: Arc::new(Mutex::new(HashMap::new())),
         compacting: Arc::new(Mutex::new(HashMap::new())),
-        compaction_turns: Arc::new(Mutex::new(HashMap::new())),
+        ends_behind: Arc::new(Mutex::new(HashMap::new())),
         turn_signals: Arc::new(Mutex::new(HashMap::new())),
         holds: Arc::new(Mutex::new(HashMap::new())),
         guides: Arc::new(Mutex::new(HashMap::new())),
@@ -609,12 +621,11 @@ pub async fn run_task_engine(engine: Arc<TaskEngine>) {
     // is not instant (a git probe per merging row, a re-measure per review
     // row). A task the user starts inside that window would emit its events
     // into a bus nobody is listening to, and a missed `TurnComplete` leaves it
-    // running forever — the reconcile sweep deliberately leaves rows whose
-    // connection is still live to `on_event`. Anything that piles up while boot
-    // finishes is processed right after, which is safe by construction: every
-    // settle is a CAS on `(connection_id, run_seq)`, so an event for a
-    // generation boot already failed is a no-op. A backlog past the channel's
-    // capacity surfaces as `Lagged`, which the loop already handles.
+    // running until a reconcile tick makes up for it. Anything that piles up
+    // while boot finishes is processed right after, which is safe by
+    // construction: every settle is a CAS on `(connection_id, run_seq)`, so an
+    // event for a generation boot already failed is a no-op. A backlog past the
+    // channel's capacity surfaces as `Lagged`, which the loop already handles.
     let mut rx = engine.bus.subscribe();
 
     // Boot recovery: no connections (and no setup child processes) survive a
@@ -678,7 +689,13 @@ pub async fn run_task_engine(engine: Arc<TaskEngine>) {
                 Err(RecvError::Closed) => break,
             },
             _ = schedule.tick() => engine.claim_due_scheduled().await,
-            _ = reconcile.tick() => engine.reconcile_once().await,
+            _ = reconcile.tick() => {
+                // Not with events in line: an end among them is heard in turn.
+                if rx.is_empty() {
+                    engine.hear_dropped_ends().await;
+                }
+                engine.reconcile_once().await;
+            }
         }
     }
 }
@@ -1643,7 +1660,6 @@ impl TaskEngine {
             "no agent configured: set a task agent or a folder default".to_string()
         })?;
         let pick = parse_task_agent(&agent_str)?;
-        let agent_type = pick.agent;
 
         // Cheap validation before any side effects; the full prompt is composed
         // after the spawn, once we know whether the session actually resumed.
@@ -1651,9 +1667,9 @@ impl TaskEngine {
             return Err("prompt is empty".to_string());
         }
 
-        // Resume the previous session for retry/return/merge when we have one
-        // — only when it runs the task's agent: a legacy task whose agent was
-        // changed while bound keeps its launch mode but starts a new
+        // Resume the previous session for retry/return/merge when we have one,
+        // on the agent its conversation runs on now. A legacy task whose agent
+        // was changed while bound keeps its launch mode but starts a new
         // conversation (the `resumed = false` fallback composes the full
         // prompt), leaving the old one intact.
         let mut previous_conversation = match mode {
@@ -1676,8 +1692,9 @@ impl TaskEngine {
         };
         // Before any setup: a task that has to wait goes back to the board
         // with nothing made for it.
-        let continued = continued_instance(agent_type, previous_conversation.as_ref());
-        let agent_matches_previous = continued.is_some();
+        let continued =
+            continued_instance(&self.db.conn, pick.agent, previous_conversation.as_ref()).await?;
+        let goes_on = continued.is_some();
         let (mut instance, picked_by) = match continued {
             Some(instance) => (instance, None),
             None => match self.source_for(&task, &pick, &mode).await? {
@@ -1753,7 +1770,7 @@ impl TaskEngine {
         // A rerun goes on where the user wants the conversation's next message
         // to go. That can move the conversation, so it is read again.
         let mut there = None;
-        if let Some(prev) = previous_conversation.as_mut().filter(|_| agent_matches_previous) {
+        if let Some(prev) = previous_conversation.as_mut().filter(|_| goes_on) {
             there = self.open_for_next(prev.id, &wt.path).await?;
             let now = conversation::Entity::find_by_id(prev.id)
                 .one(&self.db.conn)
@@ -1762,8 +1779,16 @@ impl TaskEngine {
             if let Some(now) = now {
                 *prev = now;
             }
-            instance = continued_instance(agent_type, Some(prev)).unwrap_or(instance);
+            instance = stored_instance(&prev.agent_type, prev.agent_instance.as_deref())
+                .unwrap_or(instance);
         }
+        let agent_type = instance.kind();
+        // The task's mode and options are those of its own agent.
+        let (mode_id, config_values) = if agent_type == pick.agent {
+            (mode_id, config_values)
+        } else {
+            Default::default()
+        };
 
         let _ = work_task_service::record_event(
             &self.db.conn,
@@ -1778,7 +1803,7 @@ impl TaskEngine {
             })),
         )
         .await;
-        if let Some(prev) = previous_conversation.as_ref().filter(|_| !agent_matches_previous) {
+        if let Some(prev) = previous_conversation.as_ref().filter(|_| !goes_on) {
             // Replacing it: never under a turn the user can see running in a
             // tab. Retryable — the user stops it, then retries.
             if let Some(live) = self.manager.find_connection_by_conversation_id(prev.id).await {
@@ -1793,13 +1818,13 @@ impl TaskEngine {
         }
         let resume_session_id = previous_conversation
             .as_ref()
-            .filter(|_| agent_matches_previous)
+            .filter(|_| goes_on)
             .and_then(|c| c.external_id.clone());
         // A rerun continues the SAME conversation with the conversation's own
         // selection — the task's starting tuple plus every pick made in it
         // since (a legacy row with none falls back to the task's tuple). A
         // reused live connection already runs it and is left as is.
-        let resume_selection = match previous_conversation.as_ref().filter(|_| agent_matches_previous) {
+        let resume_selection = match previous_conversation.as_ref().filter(|_| goes_on) {
             Some(prev) => Some(
                 crate::commands::acp::resolve_connect_selection(
                     &self.db.conn,
@@ -1981,6 +2006,17 @@ impl TaskEngine {
                 );
             }
             let conn = &self.db.conn;
+            // The last conversation had been moved to it from the task's own.
+            if agent_type != pick.agent {
+                let agent = agent_type.as_wire();
+                if let Err(e) =
+                    work_task_service::keep_run_agent(conn, task_id, run_seq, &agent).await
+                {
+                    tracing::warn!(target: "codeg_lib::work_task::engine",
+                        "[work_task] task {task_id}: could not keep it on {agent}: {e}"
+                    );
+                }
+            }
             let reason = match (picked_by, &previous_conversation) {
                 (None, Some(prev)) => conversation_source_service::get(conn, prev.id)
                     .await
@@ -2095,7 +2131,7 @@ impl TaskEngine {
             // (it always has). A compaction just fenced this connection's
             // completion, and nothing downstream would ever lift that fence.
             Err(e) => {
-                self.compaction_turns.lock().await.remove(&conn_id);
+                self.ends_behind.lock().await.remove(&conn_id);
                 return Err(e);
             }
         };
@@ -2138,7 +2174,10 @@ impl TaskEngine {
         );
 
         // Register for completion correlation BEFORE prompting so a fast
-        // TurnComplete can't race ahead of the index entry.
+        // TurnComplete can't race ahead of the index entry. A continued
+        // session's connection still says how its last turn ended: that one is
+        // behind.
+        self.fence_completed_turns(&conn_id).await;
         self.index
             .lock()
             .await
@@ -2176,10 +2215,11 @@ impl TaskEngine {
             Ok(marked) => marked,
             Err(e) => {
                 self.forget_connection(&conn_id).await;
-                let _ = self.manager.disconnect(&conn_id).await;
+                // Before the connection goes: a closed one reads as a stop.
                 if !resumed {
-                    self.cancel_conversation(conversation_id).await;
+                    self.fail_conversation(conversation_id).await;
                 }
+                let _ = self.manager.disconnect(&conn_id).await;
                 return Err(e.to_string());
             }
         };
@@ -2315,10 +2355,10 @@ impl TaskEngine {
             }
             Err(e) => {
                 self.forget_connection(&conn_id).await;
-                let _ = self.manager.disconnect(&conn_id).await;
                 if !resumed {
-                    self.cancel_conversation(conversation_id).await;
+                    self.fail_conversation(conversation_id).await;
                 }
+                let _ = self.manager.disconnect(&conn_id).await;
                 Err(e.to_string())
             }
         }
@@ -3185,7 +3225,7 @@ impl TaskEngine {
     /// holding the task lock and taking any later cancel down with it. The tick
     /// never shortens a live turn; it only notices a dead one.
     ///
-    /// Records the completing envelope's seq in `compaction_turns` BEFORE
+    /// Records the completing envelope's seq in `ends_behind` BEFORE
     /// returning, so the engine's own (possibly lagging) receiver can still
     /// recognise it later and refuse to settle the round with it.
     async fn await_compaction_turn(
@@ -3210,7 +3250,7 @@ impl TaskEngine {
                         stop_reason,
                         ..
                     } => {
-                        self.mark_compaction_turn(conn_id, env.seq).await;
+                        self.mark_ends_behind(conn_id, env.seq).await;
                         return match stop_reason.as_str() {
                             "cancelled" | "canceled" => CompactOutcome::new("canceled", None),
                             "end_turn" | "" => CompactOutcome::new("ok", None),
@@ -3306,12 +3346,13 @@ impl TaskEngine {
             }
             s.event_seq
         };
-        self.mark_compaction_turn(conn_id, seq).await;
+        self.mark_ends_behind(conn_id, seq).await;
         Some(CompactOutcome::new("ok", Some("turn end not observed".into())))
     }
 
     /// Fence every `TurnComplete` this connection has emitted so far, for a
-    /// wait that is ending without having read one.
+    /// wait that is ending without having read one, and for a run about to send
+    /// its prompt.
     ///
     /// The watermark is the connection's current `event_seq`: everything
     /// already emitted is at or below it, and the round's own completion —
@@ -3323,47 +3364,48 @@ impl TaskEngine {
             Some(state) => state.read().await.event_seq,
             None => u64::MAX,
         };
-        self.mark_compaction_turn(conn_id, seq).await;
+        self.mark_ends_behind(conn_id, seq).await;
     }
 
     /// Fence off every `TurnComplete` up to `seq` on this connection: they
-    /// belong to the launch's pre-prompt compaction, not to the round.
-    async fn mark_compaction_turn(&self, conn_id: &str, seq: u64) {
-        self.compaction_turns
+    /// belong to the launch's pre-prompt compaction or to an earlier turn, not
+    /// to the round.
+    async fn mark_ends_behind(&self, conn_id: &str, seq: u64) {
+        self.ends_behind
             .lock()
             .await
             .insert(conn_id.to_string(), seq);
     }
 
-    /// Whether this `TurnComplete` is fenced off as a launch's own compaction
-    /// signal — in which case `on_event` must not treat it as the round's turn.
+    /// Whether this `TurnComplete` is fenced off — a launch's own compaction
+    /// signal, or one handled already — in which case it must not be treated as
+    /// the round's turn. If not, it is being handled now, and is behind from
+    /// here on.
     ///
     /// A watermark rather than an exact seq: the wait can end without ever
     /// seeing the completion (see `compaction_still_running`), and it must
-    /// still be able to fence one it never read. Self-cleaning — a seq ABOVE
-    /// the watermark can only be the round's own turn, which both lets it
-    /// through and retires the mark. A connection that never completes another
-    /// turn is cleared by `retire_connection` / `forget_connection`.
-    async fn claim_compaction_turn(&self, conn_id: &str, seq: u64) -> bool {
-        let claimed = {
-            let mut marks = self.compaction_turns.lock().await;
-            match marks.get(conn_id).copied() {
-                Some(marked) if marked >= seq => true,
-                Some(_) => {
-                    marks.remove(conn_id);
-                    false
-                }
-                None => false,
+    /// still be able to fence one it never read. Kept for a run's connection
+    /// only, which `retire_connection` / `forget_connection` clear.
+    async fn turn_end_is_behind(&self, conn_id: &str, seq: u64) -> bool {
+        let is_run = self.index.lock().await.contains_key(conn_id);
+        let behind = {
+            let mut marks = self.ends_behind.lock().await;
+            let behind = marks.get(conn_id).is_some_and(|marked| *marked >= seq);
+            if !behind && is_run {
+                marks.insert(conn_id.to_string(), seq);
+            } else if !behind {
+                marks.remove(conn_id);
             }
+            behind
         };
-        if claimed {
+        if behind {
             // A compaction error can be noted only after launch has indexed
             // this connection. It is not the work turn's error (#538).
             if let Some(signal) = self.turn_signals.lock().await.get_mut(conn_id) {
                 signal.error = None;
             }
         }
-        claimed
+        behind
     }
 
     /// Drop the in-memory traces of a connection this engine is done with: its
@@ -3372,7 +3414,7 @@ impl TaskEngine {
     /// unwind a generation that never became live.
     async fn forget_connection(&self, conn_id: &str) {
         self.index.lock().await.remove(conn_id);
-        self.compaction_turns.lock().await.remove(conn_id);
+        self.ends_behind.lock().await.remove(conn_id);
         self.turn_signals.lock().await.remove(conn_id);
         // After `index`: guidance registered while the entry was there is
         // dropped with the slot, and none can be registered after it.
@@ -3548,7 +3590,7 @@ impl TaskEngine {
             return;
         }
         if self
-            .compaction_turns
+            .ends_behind
             .lock()
             .await
             .get(conn_id)
@@ -3600,6 +3642,7 @@ impl TaskEngine {
                     origin @ (TurnCompletionOrigin::AgentInitiated
                     | TurnCompletionOrigin::AgentInitiatedSuperseded),
                 stop_reason,
+                failure,
                 ..
             } => {
                 // A turn the agent ran on its own answers no round's prompt.
@@ -3620,21 +3663,19 @@ impl TaskEngine {
                 } else if *origin == TurnCompletionOrigin::AgentInitiated
                     && self.holds.lock().await.contains_key(conn_id)
                 {
-                    self.on_held_turn_complete(conn_id, stop_reason).await;
+                    self.on_held_turn_complete(conn_id, stop_reason, failure.as_deref())
+                        .await;
                 }
             }
             AcpEvent::TurnComplete {
                 origin: TurnCompletionOrigin::Prompt,
                 stop_reason,
+                failure,
                 ..
             } => {
-                // A pre-prompt compaction's completion is the LAUNCH's signal,
-                // never the round's — see `compaction_turns` for why the index
-                // alone cannot tell them apart from in here.
-                if self.claim_compaction_turn(&env.connection_id, env.seq).await {
-                    return;
-                }
-                self.on_turn_complete(&env.connection_id, stop_reason).await;
+                let failure = failure.as_deref();
+                self.on_prompt_end(&env.connection_id, env.seq, stop_reason, failure)
+                    .await;
             }
             AcpEvent::QuestionRequest { question_id, .. } => {
                 self.track_request(&env.connection_id, format!("q:{question_id}"), true)
@@ -3814,10 +3855,9 @@ impl TaskEngine {
     /// only ever looks at `running` / `awaiting_input` rows).
     async fn retire_connection(&self, conn_id: &str, task_id: i32) {
         // A connection that is being retired will never complete another turn,
-        // so an unspent compaction marker on it would linger for the life of
-        // the process. (`claim_compaction_turn` clears every marker whose
-        // connection does complete one.)
-        self.compaction_turns.lock().await.remove(conn_id);
+        // so the mark of the ends handled on it would linger for the life of
+        // the process.
+        self.ends_behind.lock().await.remove(conn_id);
         self.turn_signals.lock().await.remove(conn_id);
 
         // Unmap this run's delegation children FIRST: the purge below needs
@@ -3947,7 +3987,32 @@ impl TaskEngine {
         }
     }
 
-    async fn on_turn_complete(self: &Arc<Self>, conn_id: &str, stop_reason: &str) {
+    /// A prompt's turn ended on `conn_id`, told by the event `seq`: on the bus,
+    /// or by the session when the bus dropped it.
+    async fn on_prompt_end(
+        self: &Arc<Self>,
+        conn_id: &str,
+        seq: u64,
+        stop_reason: &str,
+        failure: Option<&str>,
+    ) {
+        // A pre-prompt compaction's completion is the LAUNCH's signal, never
+        // the round's — see `ends_behind` for why the index alone cannot tell
+        // them apart from in here.
+        if !self.turn_end_is_behind(conn_id, seq).await {
+            self.on_turn_complete(conn_id, stop_reason, failure).await;
+        }
+    }
+
+    /// `failure`: what the turn failed on, when its end says that it did
+    /// (`TurnComplete::failure`) — unlike an error noted on the way
+    /// ([`TurnSignal`]), which the turn may have got over.
+    async fn on_turn_complete(
+        self: &Arc<Self>,
+        conn_id: &str,
+        stop_reason: &str,
+        failure: Option<&str>,
+    ) {
         let entry = { self.index.lock().await.get(conn_id).copied() };
         let Some((task_id, run_seq)) = entry else {
             // Not a task run — but it may have changed a reviewed task's
@@ -3963,7 +4028,8 @@ impl TaskEngine {
         // work — one Grok started on its own, or a prompt someone sent the
         // task's session meanwhile. The hold's waiter settles the generation.
         if self.holds.lock().await.contains_key(conn_id) {
-            self.on_held_turn_complete(conn_id, stop_reason).await;
+            self.on_held_turn_complete(conn_id, stop_reason, failure)
+                .await;
             return;
         }
         // Guidance waiting for this turn's end — or the reason it was stopped
@@ -4006,6 +4072,7 @@ impl TaskEngine {
                 task_id,
                 run_seq,
                 stop_reason: stop_reason.to_string(),
+                failure: failure.map(str::to_string),
                 summary,
                 signal,
                 since: probe.turn_ended_at(),
@@ -4018,18 +4085,31 @@ impl TaskEngine {
             self.begin_hold(conn_id, hold, timing, probe).await;
             return;
         }
-        self.finish_generation(conn_id, task_id, run_seq, stop_reason, summary, signal)
-            .await;
+        self.finish_generation(
+            conn_id,
+            task_id,
+            run_seq,
+            stop_reason,
+            failure,
+            summary,
+            signal,
+        )
+        .await;
     }
 
     /// A later turn ended on a connection held for its agent's background
-    /// work. Its answer (as the session stamped it) and the error it reported
-    /// are now the latest on the generation, for the waiter's settle; and a
-    /// turn that did not end normally — stopped, refused, failed — ends the
-    /// wait, the generation settling as that turn ended, as it would have for
-    /// the held turn itself. Nothing changes once the waiter is settling: that
-    /// settle is under way with what it had.
-    async fn on_held_turn_complete(&self, conn_id: &str, stop_reason: &str) {
+    /// work. Its answer (as the session stamped it), the error it reported and
+    /// what it failed on are now the latest on the generation, for the waiter's
+    /// settle; and a turn that did not end normally — stopped, refused — ends
+    /// the wait, the generation settling as that turn ended, as it would have
+    /// for the held turn itself. Nothing changes once the waiter is settling:
+    /// that settle is under way with what it had.
+    async fn on_held_turn_complete(
+        &self,
+        conn_id: &str,
+        stop_reason: &str,
+        failure: Option<&str>,
+    ) {
         let reply = turn_end_hold::last_turn_reply(&self.manager, conn_id).await;
         let mut holds = self.holds.lock().await;
         let Some(hold) = holds.get_mut(conn_id).filter(|hold| !hold.settling) else {
@@ -4051,6 +4131,7 @@ impl TaskEngine {
                 None => hold.signal = Some(later),
             }
         }
+        hold.failure = failure.map(str::to_string);
         if hold.later.record(stop_reason, reply) {
             tracing::info!(target: "codeg_lib::work_task::engine", 
                 "[work_task] task {} held connection={conn_id}: a later turn ended \
@@ -4165,13 +4246,23 @@ impl TaskEngine {
                 hold.task_id,
                 hold.run_seq,
                 hold.stop_reason.clone(),
+                hold.failure.take(),
                 hold.summary.take(),
                 hold.signal.take(),
                 hold.since,
                 std::mem::take(&mut hold.later),
             ));
         };
-        let Some((task_id, run_seq, held_stop_reason, held_summary, signal, since, later)) = claimed
+        let Some((
+            task_id,
+            run_seq,
+            held_stop_reason,
+            failure,
+            held_summary,
+            signal,
+            since,
+            later,
+        )) = claimed
         else {
             return; // canceled: the cancel owns the teardown
         };
@@ -4206,8 +4297,16 @@ impl TaskEngine {
             Some(reply) => Some(reply),
             None => self.capture_summary(&conn_id).await.or(held_summary),
         };
-        self.finish_generation(&conn_id, task_id, run_seq, &stop_reason, summary, signal)
-            .await;
+        self.finish_generation(
+            &conn_id,
+            task_id,
+            run_seq,
+            &stop_reason,
+            failure.as_deref(),
+            summary,
+            signal,
+        )
+        .await;
         let mut holds = self.holds.lock().await;
         if holds.get(&conn_id).is_some_and(|hold| hold.id == hold_id) {
             holds.remove(&conn_id);
@@ -4237,12 +4336,13 @@ impl TaskEngine {
     /// Settle a run whose holder went away with the process: a generation that
     /// was held for its background work when codeg quit or crashed. Its turn
     /// had ended normally, so it settles as that turn's end would have
-    /// (review, or failed on a `blocked` verdict) rather than failing as
-    /// interrupted — the work it was waiting on died with the old process
-    /// either way. Runs before the boot reconcile, which would otherwise fail
-    /// it, and does not pump the queue: that reconcile has yet to clear the
-    /// rows the pump would trip over. A held merge generation only has its wait
-    /// closed here: the reconcile's merge recovery settles it from git.
+    /// (review, or failed on a `blocked` verdict or on what its conversation
+    /// says the turn failed on) rather than failing as interrupted — the work
+    /// it was waiting on died with the old process either way. Runs before the
+    /// boot reconcile, which would otherwise fail it, and does not pump the
+    /// queue: that reconcile has yet to clear the rows the pump would trip
+    /// over. A held merge generation only has its wait closed here: the
+    /// reconcile's merge recovery settles it from git.
     async fn settle_interrupted_holds(self: &Arc<Self>) {
         let rows = work_task_service::list_by_status(
             &self.db.conn,
@@ -4275,36 +4375,67 @@ impl TaskEngine {
                 .get("summary")
                 .and_then(|s| s.as_str())
                 .map(str::to_string);
-            self.settle_generation(task.id, task.run_seq, "end_turn", summary, None, false)
-                .await;
+            let conversation = match task.conversation_id {
+                Some(id) => self.conversation_row(id).await,
+                None => None,
+            };
+            let failure = conversation
+                .is_some_and(|row| row.status == ConversationStatus::Cancelled && row.turn_failed)
+                .then_some(TURN_FAILED);
+            self.settle_generation(
+                None,
+                task.id,
+                task.run_seq,
+                "end_turn",
+                failure,
+                summary,
+                None,
+                false,
+            )
+            .await;
         }
     }
 
     /// End a generation at its turn's end: let the connection go, then settle
     /// the row from the stop reason (see [`Self::settle_generation`]).
+    #[allow(clippy::too_many_arguments)]
     async fn finish_generation(
         self: &Arc<Self>,
         conn_id: &str,
         task_id: i32,
         run_seq: i32,
         stop_reason: &str,
+        failure: Option<&str>,
         summary: Option<String>,
         signal: Option<TurnSignal>,
     ) {
         self.retire_connection(conn_id, task_id).await;
         let _ = self.manager.disconnect(conn_id).await;
-        self.settle_generation(task_id, run_seq, stop_reason, summary, signal, true)
-            .await;
+        self.settle_generation(
+            Some(conn_id),
+            task_id,
+            run_seq,
+            stop_reason,
+            failure,
+            summary,
+            signal,
+            true,
+        )
+        .await;
     }
 
     /// Settle generation `run_seq` from how its turn ended. `pump` refills the
     /// folder's freed slot (and merge slot) afterwards — every caller but the
-    /// boot pass wants that.
+    /// boot pass wants that. A failure counts only while the task is
+    /// `conn_id`'s, the connection that told it.
+    #[allow(clippy::too_many_arguments)]
     async fn settle_generation(
         self: &Arc<Self>,
+        conn_id: Option<&str>,
         task_id: i32,
         run_seq: i32,
         stop_reason: &str,
+        failure: Option<&str>,
         summary: Option<String>,
         signal: Option<TurnSignal>,
         pump: bool,
@@ -4328,30 +4459,53 @@ impl TaskEngine {
             return;
         }
 
+        // A `task_complete` report from this generation decides the settle of a
+        // turn that ended by itself: blocked → failed(verdict_blocked);
+        // success / needs_review → review. The verdict column is cleared on
+        // every claim, so a present verdict is always this generation's — and
+        // its summary (written with it) outranks the captured last-assistant
+        // text.
+        let verdict = task
+            .as_ref()
+            .filter(|t| t.run_seq == run_seq)
+            .and_then(|t| t.verdict.clone());
+        // Without one, a turn that failed fails the task, whatever it left
+        // behind: half the work is nothing to review, or to merge by itself.
+        let failure = failure.filter(|_| verdict.is_none());
+        let failed = match stop_reason {
+            "end_turn" => failure.is_some(),
+            "cancelled" => false,
+            _ => true,
+        };
+        if failed && self.stop_rests(task.as_ref()).await {
+            return;
+        }
+
         let changed = match stop_reason {
             "end_turn" => {
-                // A `task_complete` report from this generation decides the
-                // settle: blocked → failed(verdict_blocked); success /
-                // needs_review → review. The verdict column is cleared on every
-                // claim, so a present verdict is always this generation's — and
-                // its summary (written with it) outranks the captured
-                // last-assistant text.
-                let verdict = task
-                    .as_ref()
-                    .filter(|t| t.run_seq == run_seq)
-                    .and_then(|t| t.verdict.clone());
                 if verdict.as_deref() == Some("blocked") {
                     let error = task
                         .as_ref()
                         .and_then(|t| t.result_summary.clone())
                         .unwrap_or_else(|| "agent reported the task as blocked".to_string());
-                    work_task_service::fail(
+                    work_task_service::fail_told_by(
                         &self.db.conn,
                         task_id,
-                        &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
-                        Some(run_seq),
+                        run_seq,
+                        conn_id,
                         "verdict_blocked",
                         Some(error),
+                    )
+                    .await
+                    .unwrap_or(false)
+                } else if let Some(failure) = failure {
+                    work_task_service::fail_told_by(
+                        &self.db.conn,
+                        task_id,
+                        run_seq,
+                        conn_id,
+                        "agent_error",
+                        Some(tail_chars(failure, TURN_ERROR_TAIL_CHARS)),
                     )
                     .await
                     .unwrap_or(false)
@@ -4374,11 +4528,11 @@ impl TaskEngine {
                         && signal.as_ref().is_some_and(|s| s.error.is_some());
                     if empty_error {
                         let error = signal.and_then(|s| s.error);
-                        work_task_service::fail(
+                        work_task_service::fail_told_by(
                             &self.db.conn,
                             task_id,
-                            &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
-                            Some(run_seq),
+                            run_seq,
+                            conn_id,
                             "agent_error",
                             error,
                         )
@@ -4412,11 +4566,11 @@ impl TaskEngine {
             // What the agent reported for this turn (a rejected prompt's own
             // message, codeg's reading of an empty turn) says more than the
             // bare stop reason, which is all a turn that reported nothing has.
-            other => work_task_service::fail(
+            other => work_task_service::fail_told_by(
                 &self.db.conn,
                 task_id,
-                &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
-                Some(run_seq),
+                run_seq,
+                conn_id,
                 "agent_error",
                 Some(
                     signal
@@ -4436,6 +4590,18 @@ impl TaskEngine {
                 self.pump_folder(task.folder_id).await;
             }
         }
+    }
+
+    /// Whether `task`'s conversation waits, or asks, for its connection to be
+    /// usable again. A turn that ended with its failure meanwhile only went
+    /// with its connection, and the run goes on later (`StopOwners`). Not while
+    /// the stop is acted on: the turn that went on may be the one that ended.
+    async fn stop_rests(&self, task: Option<&crate::db::entities::work_task::Model>) -> bool {
+        let Some(id) = task.and_then(|task| task.conversation_id) else {
+            return false;
+        };
+        let stop = conversation_stop_service::get(&self.db.conn, id).await;
+        matches!(stop, Ok(Some(stop)) if stop.state != StopState::Taken)
     }
 
     /// Track an outstanding blocking request and flip running ⇄ awaiting_input
@@ -4910,10 +5076,18 @@ impl TaskEngine {
     }
 
     /// Best-effort: the turn's final assistant text (cleared at next turn
-    /// start) becomes the task's result summary.
+    /// start) becomes the task's result summary. The newest one, so also what
+    /// the agent said when it went on by itself — but not for a prompt that
+    /// failed, which that doesn't answer.
     async fn capture_summary(&self, conn_id: &str) -> Option<String> {
         let (state, _) = self.manager.get_state_and_emitter(conn_id).await?;
-        let text = state.read().await.last_assistant_text.clone();
+        let text = {
+            let s = state.read().await;
+            match &s.last_prompt_end {
+                Some(end) if end.error.is_some() => end.reply.clone(),
+                _ => s.last_assistant_text.clone(),
+            }
+        };
         text.filter(|t| !t.trim().is_empty())
     }
 
@@ -7905,6 +8079,52 @@ impl TaskEngine {
 
     // ── reconcile ───────────────────────────────────────────────────────────
 
+    /// Hear the turn ends the bus dropped (`RecvError::Lagged`): a run's
+    /// connection is only let go at its turn's end, so nothing else would tell.
+    /// The session keeps how its last prompt ended (`last_prompt_end`), and
+    /// what was heard is marked (see `ends_behind`): each end is handled once,
+    /// as it was told — for a hold, for guidance, for a run that failed before
+    /// its agent went on by itself.
+    async fn hear_dropped_ends(self: &Arc<Self>) {
+        let runs: Vec<String> = self.index.lock().await.keys().cloned().collect();
+        for conn_id in runs {
+            let Some(state) = self.manager.get_state(&conn_id).await else {
+                continue;
+            };
+            let end = {
+                let s = state.read().await;
+                // Settling lets the connection go: not under a turn that runs
+                // since, whose end is near.
+                if s.turn_in_flight || s.agent_initiated_turn {
+                    continue;
+                }
+                s.last_prompt_end.clone()
+            };
+            let Some(end) = end else {
+                continue;
+            };
+            let behind = self.ends_behind.lock().await.get(&conn_id).copied();
+            if behind.is_some_and(|seq| seq >= end.seq) {
+                continue;
+            }
+            tracing::info!(target: "codeg_lib::work_task::engine",
+                "[work_task] connection={conn_id}: handling a turn end the bus dropped ({})",
+                end.stop_reason
+            );
+            if let Some(error) = &end.error {
+                self.turn_signals
+                    .lock()
+                    .await
+                    .entry(conn_id.clone())
+                    .or_default()
+                    .error = Some(tail_chars(error, TURN_ERROR_TAIL_CHARS));
+            }
+            let failure = end.failure.as_deref();
+            self.on_prompt_end(&conn_id, end.seq, &end.stop_reason, failure)
+                .await;
+        }
+    }
+
     async fn reconcile_once(self: &Arc<Self>) {
         // running / awaiting_input whose worker died without a TurnComplete.
         let active = work_task_service::list_by_status(
@@ -7918,7 +8138,7 @@ impl TaskEngine {
                 continue;
             };
             if self.manager.get_state_and_emitter(&conn_id).await.is_some() {
-                continue; // live — on_event settles it authoritatively
+                continue; // live — on_event settles it, or hear_dropped_ends
             }
             if self.holds.lock().await.contains_key(&conn_id) {
                 // Held for its background work: its waiter sees the connection
@@ -7927,6 +8147,12 @@ impl TaskEngine {
             }
             // Connection gone. If the produced conversation reached a terminal
             // status the TurnComplete was merely dropped — settle from it.
+            let told = self
+                .turn_signals
+                .lock()
+                .await
+                .get(&conn_id)
+                .and_then(|signal| signal.error.clone());
             self.retire_connection(&conn_id, task.id).await;
             if work_task_service::goes_on_later(&self.db.conn, &task)
                 .await
@@ -7934,11 +8160,12 @@ impl TaskEngine {
             {
                 continue; // once its connection is back (`StopOwners::go_on`)
             }
-            let conv_status = match task.conversation_id {
-                Some(cid) => self.conversation_status(cid).await,
+            let conversation = match task.conversation_id {
+                Some(cid) => self.conversation_row(cid).await,
                 None => None,
             };
-            let changed = match conv_status {
+            let turn_failed = conversation.as_ref().is_some_and(|row| row.turn_failed);
+            let changed = match conversation.map(|row| row.status) {
                 Some(ConversationStatus::PendingReview) | Some(ConversationStatus::Completed) => {
                     let stats = self.snapshot_diff_stats(task.id).await;
                     let settled = work_task_service::settle_review(
@@ -7958,6 +8185,16 @@ impl TaskEngine {
                     }
                     settled
                 }
+                Some(ConversationStatus::Cancelled) if turn_failed => work_task_service::fail(
+                    &self.db.conn,
+                    task.id,
+                    &[WorkTaskStatus::Running, WorkTaskStatus::AwaitingInput],
+                    Some(task.run_seq),
+                    "agent_error",
+                    Some(told.unwrap_or_else(|| TURN_FAILED.to_string())),
+                )
+                .await
+                .unwrap_or(false),
                 Some(ConversationStatus::Cancelled) => {
                     work_task_service::cancel_running_generation(
                         &self.db.conn,
@@ -7988,14 +8225,9 @@ impl TaskEngine {
                             .find_connection_by_conversation_id(cid)
                             .await
                             .is_none()
-                            && conversation_service::update_status_if(
-                                &self.db.conn,
-                                cid,
-                                ConversationStatus::InProgress,
-                                ConversationStatus::Cancelled,
-                            )
-                            .await
-                            .unwrap_or(false)
+                            && conversation_service::fail_running_turn(&self.db.conn, cid)
+                                .await
+                                .unwrap_or(false)
                         {
                             emit_conversation_upsert(&self.emitter, &self.db.conn, cid).await;
                         }
@@ -8159,13 +8391,26 @@ impl TaskEngine {
         );
     }
 
-    async fn conversation_status(&self, conv_id: i32) -> Option<ConversationStatus> {
+    async fn conversation_row(&self, conv_id: i32) -> Option<conversation::Model> {
         conversation::Entity::find_by_id(conv_id)
             .one(&self.db.conn)
             .await
             .ok()
             .flatten()
-            .map(|m| m.status)
+    }
+
+    async fn conversation_status(&self, conv_id: i32) -> Option<ConversationStatus> {
+        self.conversation_row(conv_id).await.map(|row| row.status)
+    }
+
+    /// The run ended without the agent finishing, and nobody stopped it.
+    async fn fail_conversation(&self, conversation_id: i32) {
+        if conversation_service::fail_turn(&self.db.conn, conversation_id)
+            .await
+            .is_ok()
+        {
+            emit_conversation_upsert(&self.emitter, &self.db.conn, conversation_id).await;
+        }
     }
 
     async fn cancel_conversation(&self, conversation_id: i32) {
@@ -10107,19 +10352,23 @@ fn parse_task_agent(s: &str) -> Result<AgentPick, String> {
         .map_err(|_| format!("unknown agent type: {s}"))
 }
 
-/// The source `previous` runs on, when a launch of `kind` continues it: a rerun
-/// of the task's agent stays there — the session lives there, wherever the
-/// conversation was moved since — whatever the task's pick says. `None`: the
-/// launch is a new conversation, on what the pick gives.
-fn continued_instance(
+/// The source `previous` runs on, when a run of a task on `kind` continues it:
+/// a rerun stays there — the session lives there, wherever the conversation was
+/// moved since, to another agent too — whatever the task's pick says. `None`:
+/// the launch is a new conversation, on what the pick gives.
+async fn continued_instance(
+    conn: &sea_orm::DatabaseConnection,
     kind: AgentType,
     previous: Option<&conversation::Model>,
-) -> Option<AgentInstanceId> {
-    let previous = previous.filter(|c| c.agent_type == kind.as_wire())?;
-    Some(crate::acp::delegation::instances::conversation_instance(
-        kind,
-        previous.agent_instance.as_deref(),
-    ))
+) -> Result<Option<AgentInstanceId>, String> {
+    let Some(previous) = previous else {
+        return Ok(None);
+    };
+    let goes_on = work_task_service::run_goes_on_in(conn, &kind.as_wire(), previous)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(stored_instance(&previous.agent_type, previous.agent_instance.as_deref())
+        .filter(|_| goes_on))
 }
 
 fn first_chars(s: &str, n: usize) -> String {
@@ -10271,6 +10520,7 @@ impl StopOwners for TaskEngine {
         // Before the message, as in `launch`: its turn can end at once. What
         // the run started from is not known any more, so its diff is judged by
         // the worktree as it is (`TurnSignal`).
+        self.fence_completed_turns(&conn_id).await;
         self.index
             .lock()
             .await
@@ -10335,7 +10585,7 @@ impl StopOwners for TaskEngine {
         .await
         .unwrap_or(false);
         if failed {
-            self.cancel_conversation(conversation_id).await;
+            self.fail_conversation(conversation_id).await;
             self.emit_upsert(task.id);
         }
     }
@@ -10400,10 +10650,22 @@ mod tests {
         assert!(parse_task_agent("no_such_agent").is_err());
     }
 
-    /// A rerun follows its conversation's source, moved or not; another agent's
-    /// conversation is replaced, not continued.
+    /// A rerun follows its conversation's source, moved or not, to another
+    /// agent too; a conversation that never ran on the task's agent is
+    /// replaced, not continued.
     #[tokio::test]
     async fn a_rerun_stays_on_its_conversations_source() {
+        use crate::db::entities::conversation_instance_move::{self, MoveStatus};
+
+        async fn continued(
+            db: &AppDatabase,
+            kind: AgentType,
+            previous: Option<&conversation::Model>,
+        ) -> Option<String> {
+            let on = continued_instance(&db.conn, kind, previous).await;
+            on.unwrap().map(|id| id.to_string())
+        }
+
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let folder = crate::db::test_helpers::seed_folder(&db, "/tmp/wt-rerun-account").await;
         let id = crate::db::test_helpers::seed_conversation(&db, folder, AgentType::Codex).await;
@@ -10412,17 +10674,32 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let continued = |kind, previous: Option<&conversation::Model>| {
-            continued_instance(kind, previous).map(|id| id.to_string())
-        };
 
-        assert_eq!(continued(AgentType::Codex, None), None);
+        assert_eq!(continued(&db, AgentType::Codex, None).await, None);
         let codex = Some("codex".to_string());
-        assert_eq!(continued(AgentType::Codex, Some(&previous)), codex);
+        assert_eq!(continued(&db, AgentType::Codex, Some(&previous)).await, codex);
         previous.agent_instance = Some("codex@home".to_owned());
         let home = Some("codex@home".to_string());
-        assert_eq!(continued(AgentType::Codex, Some(&previous)), home);
-        assert_eq!(continued(AgentType::ClaudeCode, Some(&previous)), None);
+        assert_eq!(continued(&db, AgentType::Codex, Some(&previous)).await, home);
+        assert_eq!(continued(&db, AgentType::ClaudeCode, Some(&previous)).await, None);
+
+        conversation_instance_move::ActiveModel {
+            conversation_id: Set(id),
+            seq: Set(1),
+            from_instance: Set("claude_code".to_owned()),
+            to_instance: Set("codex@home".to_owned()),
+            method: Set("fresh_with_handoff".to_owned()),
+            reason: Set("manual".to_owned()),
+            actor: Set("interactive".to_owned()),
+            status: Set(MoveStatus::Committed),
+            planned_files: Set("[]".to_owned()),
+            created_at: Set(chrono::Utc::now()),
+            ..Default::default()
+        }
+        .insert(&db.conn)
+        .await
+        .unwrap();
+        assert_eq!(continued(&db, AgentType::ClaudeCode, Some(&previous)).await, home);
     }
 
     /// The stderr shapes below are what git and the forges actually print. A
@@ -12870,7 +13147,7 @@ mod tests {
                 _ => unreachable!(),
             };
             engine.on_event(&event).await;
-            engine.on_turn_complete(PARENT_CONN, "end_turn").await;
+            engine.on_turn_complete(PARENT_CONN, "end_turn", None).await;
 
             let task = work_task_service::get_model(&engine.db.conn, task_id)
                 .await
@@ -13034,7 +13311,7 @@ mod tests {
             instance: "claude_code@work".parse().unwrap(),
             reason: codeg_protocol::agent::OutReason::UsageLimit,
             until: Some(until),
-            state: conversation_stop_service::StopState::Waiting,
+            state: StopState::Waiting,
             failure: None,
             input: None,
             evidence: None,
@@ -13123,8 +13400,101 @@ mod tests {
         let row = row().await.unwrap();
         assert_eq!(row.status, WorkTaskStatus::Failed);
         assert_eq!(row.last_error.as_deref(), Some("no balance left"));
+        let left = engine.conversation_row(conversation).await.expect("row");
+        assert!(left.turn_failed);
         let over = engine.go_on(&mine, conversation, &on, "Go on").await;
         assert_eq!(over, Ok(false));
+    }
+
+    /// A run that waits for its limit, or asks, isn't failed by the turn that
+    /// ends with its connection. The turn that went on fails it by its own end.
+    #[tokio::test]
+    async fn a_turn_that_ends_while_its_run_waits_does_not_fail_it() {
+        for (state, want) in [
+            (StopState::Waiting, WorkTaskStatus::Running),
+            (StopState::Asking, WorkTaskStatus::Running),
+            (StopState::Taken, WorkTaskStatus::Failed),
+        ] {
+            let (engine, task_id, _commands) = running_task_mid_turn().await;
+            let conversation = waits(&engine, task_id, chrono::Utc::now()).await;
+            let from = StopState::Waiting;
+            let conn = &engine.db.conn;
+            let changed =
+                conversation_stop_service::change(conn, conversation, "turn/1", from, state, None)
+                    .await;
+            assert!(changed.expect("change"));
+            let failed = failed_turn_envelope(PARENT_CONN, 1, Some("usage limit reached"));
+            engine.on_event(&failed).await;
+            engine.reconcile_once().await;
+            assert_eq!(status_of(&engine, task_id).await, want, "{state:?}");
+        }
+    }
+
+    /// The run goes on on another connection before the one it stopped on is
+    /// heard to end — late, dropped, or held for its background work: that
+    /// failure isn't the run's any more. The new connection's is.
+    #[tokio::test]
+    async fn a_late_failure_of_the_connection_before_does_not_fail_the_run() {
+        const NEXT: &str = "conn-next";
+        const LIMIT: &str = "usage limit reached";
+        for how in ["late", "dropped", "held"] {
+            let (engine, task_id, _commands) = running_task_mid_turn().await;
+            let conn = &engine.db.conn;
+            let conversation = waits(&engine, task_id, chrono::Utc::now()).await;
+            let (from, to) = (StopState::Waiting, StopState::Taken);
+            let taken =
+                conversation_stop_service::change(conn, conversation, "turn/1", from, to, None)
+                    .await;
+            assert!(taken.expect("change"));
+            let failed = failed_turn_envelope(PARENT_CONN, 1, Some(LIMIT));
+            if how == "held" {
+                let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+                state.write().await.turn_in_flight = false;
+                apply_live(&engine, async_task("b1", "shell", "running", true)).await;
+                engine.on_event(&failed).await;
+                assert!(engine.holds.lock().await.contains_key(PARENT_CONN));
+            }
+
+            let _next = engine
+                .manager
+                .insert_test_connection_live(
+                    NEXT,
+                    AgentType::ClaudeCode,
+                    None,
+                    EventEmitter::Noop,
+                )
+                .await;
+            engine.index.lock().await.insert(NEXT.into(), (task_id, 1));
+            let live = work_task_service::go_on_live(conn, task_id, 1, conversation, NEXT).await;
+            assert!(live.expect("go_on_live"), "{how}");
+
+            match how {
+                "late" => engine.on_event(&failed).await,
+                "dropped" => {
+                    let prompt = TurnCompletionOrigin::Prompt;
+                    end_unheard(&engine, prompt, "end_turn", Some(LIMIT), "").await;
+                    engine.hear_dropped_ends().await;
+                }
+                _ => {
+                    engine.stop_background_wait(task_id).await.expect("held");
+                    hold_dropped(&engine).await;
+                }
+            }
+            assert!(engine.manager.get_state(PARENT_CONN).await.is_none(), "{how}");
+            let task = work_task_service::get_model(conn, task_id)
+                .await
+                .expect("task row");
+            assert_eq!(task.status, WorkTaskStatus::Running, "{how}");
+            assert_eq!(task.connection_id.as_deref(), Some(NEXT));
+
+            let failed = failed_turn_envelope(NEXT, 1, Some("overloaded"));
+            engine.on_event(&failed).await;
+            let task = work_task_service::get_model(conn, task_id)
+                .await
+                .expect("task row");
+            assert_eq!(task.status, WorkTaskStatus::Failed, "{how}");
+            assert_eq!(task.last_error.as_deref(), Some("overloaded"));
+        }
     }
 
     /// A queued task and what it is started with.
@@ -13537,6 +13907,37 @@ mod tests {
         }
     }
 
+    /// A turn that failed is held for its background work too. It fails the run
+    /// once the wait is over, unless the agent went on by itself and that turn
+    /// ended well.
+    #[tokio::test]
+    async fn a_held_turn_that_failed_counts_once_its_work_is_over() {
+        for goes_on in [false, true] {
+            let (engine, task_id, _commands) = running_task_mid_turn().await;
+            let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+            state.write().await.turn_in_flight = false;
+            apply_live(&engine, async_task("b1", "shell", "running", true)).await;
+            let failed = failed_turn_envelope(PARENT_CONN, 1, Some("overloaded"));
+            engine.on_event(&failed).await;
+            assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+            assert!(engine.holds.lock().await.contains_key(PARENT_CONN));
+
+            if goes_on {
+                let mut own = turn_complete_envelope(PARENT_CONN, 2, "end_turn");
+                if let AcpEvent::TurnComplete { origin, .. } = &mut own.payload {
+                    *origin = TurnCompletionOrigin::AgentInitiated;
+                }
+                engine.on_event(&own).await;
+            }
+            engine.stop_background_wait(task_id).await.expect("held");
+            let want = match goes_on {
+                true => WorkTaskStatus::Review,
+                false => WorkTaskStatus::Failed,
+            };
+            settles_to(&engine, task_id, want).await;
+        }
+    }
+
     /// Gemini CLI does not carry on by itself once a background terminal ends,
     /// so holding would only delay the settle with nobody left to read the
     /// result.
@@ -13573,9 +13974,31 @@ mod tests {
     #[tokio::test]
     async fn canceling_a_held_run_ends_it_canceled() {
         let (engine, task_id, _rx) = turn_ends_with_a_running_shell(AgentType::ClaudeCode).await;
+        // The agent went on by itself, behind a turn that failed.
+        let conn = &engine.db.conn;
+        let task = work_task_service::get_model(conn, task_id)
+            .await
+            .expect("task row");
+        let conversation = task.conversation_id.expect("its conversation");
+        conversation_service::fail_turn(conn, conversation)
+            .await
+            .expect("fail_turn");
+        let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+        {
+            let mut s = state.write().await;
+            s.conversation_id = Some(conversation);
+            assert!(s.begin_agent_initiated_turn());
+        }
         engine.cancel(task_id, None).await.expect("cancel");
         assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Canceled);
         assert!(engine.holds.lock().await.is_empty());
+        // The connection went before anybody could hear that turn end.
+        let row = engine
+            .conversation_row(conversation)
+            .await
+            .expect("conversation row");
+        assert_eq!(row.status, ConversationStatus::Cancelled);
+        assert!(!row.turn_failed, "the user stopped it");
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Canceled);
         let ends = event_payloads(&engine, task_id, "background_wait_end").await;
@@ -13622,6 +14045,7 @@ mod tests {
                 task_id,
                 run_seq: 1,
                 stop_reason: "end_turn".into(),
+                failure: None,
                 summary: None,
                 signal: None,
                 since: chrono::Utc::now(),
@@ -13770,6 +14194,207 @@ mod tests {
         );
     }
 
+    /// A turn whose end the engine never heard of: one that failed fails its
+    /// task, with what the agent told of it when that was heard; one somebody
+    /// stopped cancels it; and a run that just went away leaves a failed
+    /// conversation, as nobody stopped it.
+    #[tokio::test]
+    async fn a_dropped_turn_end_settles_the_task_as_the_conversation_reads() {
+        async fn conversation_of(engine: &TaskEngine, task_id: i32) -> conversation::Model {
+            let task = work_task_service::get_model(&engine.db.conn, task_id)
+                .await
+                .expect("task row");
+            engine
+                .conversation_row(task.conversation_id.expect("its conversation"))
+                .await
+                .expect("conversation row")
+        }
+
+        for (told, shown) in [
+            (None, "the agent's turn failed"),
+            (Some("The API is overloaded."), "The API is overloaded."),
+        ] {
+            let (engine, task_id) = running_task().await;
+            let row = conversation_of(&engine, task_id).await;
+            conversation_service::fail_turn(&engine.db.conn, row.id)
+                .await
+                .expect("fail_turn");
+            if let Some(told) = told {
+                let signal = TurnSignal {
+                    error: Some(told.into()),
+                    ..Default::default()
+                };
+                let mut signals = engine.turn_signals.lock().await;
+                signals.insert(PARENT_CONN.into(), signal);
+            }
+            engine.reconcile_once().await;
+            let task = work_task_service::get_model(&engine.db.conn, task_id)
+                .await
+                .expect("task row");
+            assert_eq!(task.status, WorkTaskStatus::Failed);
+            assert_eq!(task.failure_reason.as_deref(), Some("agent_error"));
+            assert_eq!(task.last_error.as_deref(), Some(shown));
+        }
+
+        let (engine, task_id) = running_task().await;
+        let row = conversation_of(&engine, task_id).await;
+        conversation_service::update_status(
+            &engine.db.conn,
+            row.id,
+            ConversationStatus::Cancelled,
+        )
+        .await
+        .expect("update_status");
+        engine.reconcile_once().await;
+        assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Canceled);
+
+        let (engine, task_id) = running_task().await;
+        engine.reconcile_once().await;
+        let task = work_task_service::get_model(&engine.db.conn, task_id)
+            .await
+            .expect("task row");
+        assert_eq!(task.failure_reason.as_deref(), Some("interrupted"));
+        let row = conversation_of(&engine, task_id).await;
+        assert_eq!(row.status, ConversationStatus::Cancelled);
+        assert!(row.turn_failed);
+    }
+
+    /// The turn on the live test connection ends as its session records it, and
+    /// the bus drops the event. One of the agent's own gives `reply`.
+    async fn end_unheard(
+        engine: &TaskEngine,
+        origin: TurnCompletionOrigin,
+        stop_reason: &str,
+        failure: Option<&str>,
+        reply: &str,
+    ) {
+        use crate::acp::emit::emit_with_state;
+        let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+        {
+            let mut s = state.write().await;
+            if origin != TurnCompletionOrigin::Prompt {
+                assert!(s.begin_agent_initiated_turn());
+            }
+            s.turn_failure = failure.map(str::to_string);
+        }
+        if !reply.is_empty() {
+            let said = AcpEvent::ContentDelta {
+                text: reply.into(),
+                parent_tool_use_id: None,
+                message_id: None,
+            };
+            emit_with_state(&state, &EventEmitter::Noop, said).await;
+        }
+        let mut end = turn_complete_envelope(PARENT_CONN, 0, stop_reason).payload;
+        if let AcpEvent::TurnComplete { origin: of, .. } = &mut end {
+            *of = origin;
+        }
+        emit_with_state(&state, &EventEmitter::Noop, end).await;
+    }
+
+    /// The bus dropped the end of a run's turn, and its connection is still
+    /// there. The run settles as that end was told, once, whatever the agent
+    /// went on with by itself since.
+    #[tokio::test]
+    async fn a_turn_end_the_bus_dropped_settles_its_run_once() {
+        const OVERLOADED: &str = "The API is overloaded.";
+        for (stop_reason, failure, want) in [
+            ("end_turn", None, WorkTaskStatus::Review),
+            ("end_turn", Some(OVERLOADED), WorkTaskStatus::Failed),
+            ("refusal", None, WorkTaskStatus::Failed),
+            ("cancelled", None, WorkTaskStatus::Canceled),
+        ] {
+            for goes_on in [false, true] {
+                let (engine, task_id, _commands) = running_task_mid_turn().await;
+                let prompt = TurnCompletionOrigin::Prompt;
+                end_unheard(&engine, prompt, stop_reason, failure, "").await;
+                if goes_on {
+                    let own = TurnCompletionOrigin::AgentInitiated;
+                    end_unheard(&engine, own, "end_turn", None, "The build is green.").await;
+                }
+                engine.hear_dropped_ends().await;
+                let task = work_task_service::get_model(&engine.db.conn, task_id)
+                    .await
+                    .expect("task row");
+                assert_eq!(task.status, want, "{stop_reason} {goes_on}");
+                if failure.is_some() {
+                    assert_eq!(task.failure_reason.as_deref(), Some("agent_error"));
+                    assert_eq!(task.last_error.as_deref(), Some(OVERLOADED));
+                }
+                assert!(engine.manager.get_state(PARENT_CONN).await.is_none());
+
+                // Neither a later pass nor the event itself settles it again.
+                engine.hear_dropped_ends().await;
+                engine
+                    .on_event(&turn_complete_envelope(PARENT_CONN, 1, "refusal"))
+                    .await;
+                assert_eq!(status_of(&engine, task_id).await, want);
+            }
+        }
+    }
+
+    /// What is no dropped end: one that was handled, one from before the run
+    /// took the connection over. And a turn that runs since is not cut short.
+    #[tokio::test]
+    async fn an_end_in_hand_is_not_handled_again() {
+        for case in [
+            "handled",
+            "before the run",
+            "a prompt since",
+            "the agent's own",
+        ] {
+            let (engine, task_id, _commands) = running_task_mid_turn().await;
+            let prompt = TurnCompletionOrigin::Prompt;
+            end_unheard(&engine, prompt, "refusal", None, "").await;
+            let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+            match case {
+                "handled" => {
+                    let seq = state.read().await.event_seq;
+                    assert!(!engine.turn_end_is_behind(PARENT_CONN, seq).await);
+                }
+                "before the run" => engine.fence_completed_turns(PARENT_CONN).await,
+                "a prompt since" => state.write().await.turn_in_flight = true,
+                _ => state.write().await.agent_initiated_turn = true,
+            }
+            engine.hear_dropped_ends().await;
+            let status = status_of(&engine, task_id).await;
+            assert_eq!(status, WorkTaskStatus::Running, "{case}");
+        }
+    }
+
+    /// The bus dropped the end of the turn guidance had stopped. While the
+    /// guidance still waits it goes out on that end; once it was handed back,
+    /// the run ends as one whose turn is over, not as one the user canceled.
+    #[tokio::test]
+    async fn a_dropped_end_of_a_turn_stopped_for_guidance_frees_its_run() {
+        for waits in [true, false] {
+            let (engine, task_id, mut rx) = running_task_mid_turn().await;
+            let guide = spawn_guide(&engine, task_id, "use the v2 API");
+            assert!(saw_cancel(&mut rx).await);
+            let prompt = TurnCompletionOrigin::Prompt;
+            end_unheard(&engine, prompt, "cancelled", None, "").await;
+            if waits {
+                engine.hear_dropped_ends().await;
+                let delivery = guide.await.expect("join").expect("guide");
+                assert_eq!(delivery, GuideDelivery::NewTurn);
+                assert!(sent_prompt(&mut rx).is_some());
+                assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
+                continue;
+            }
+            guide.await.expect("join").expect_err("handed back");
+            engine.hear_dropped_ends().await;
+            let task = work_task_service::get_model(&engine.db.conn, task_id)
+                .await
+                .expect("task row");
+            assert_eq!(task.status, WorkTaskStatus::Review);
+            let row = engine
+                .conversation_row(task.conversation_id.expect("its conversation"))
+                .await
+                .expect("conversation row");
+            assert_eq!(row.status, ConversationStatus::PendingReview);
+        }
+    }
+
     /// The reconcile tick leaves a held run to its waiter, which settles it
     /// with what the agent last said once it sees the connection gone — also
     /// while the waiter is settling it, the connection already let go.
@@ -13784,6 +14409,7 @@ mod tests {
                     task_id,
                     run_seq: 1,
                     stop_reason: "end_turn".into(),
+                    failure: None,
                     summary: None,
                     signal: None,
                     since: chrono::Utc::now(),
@@ -13847,6 +14473,33 @@ mod tests {
         );
     }
 
+    /// A held turn that had failed fails its task after a restart too: its
+    /// conversation still says so.
+    #[tokio::test]
+    async fn a_hold_of_a_failed_turn_lost_to_a_restart_fails() {
+        let (engine, task_id) = running_task().await;
+        let conn = &engine.db.conn;
+        let task = work_task_service::get_model(conn, task_id)
+            .await
+            .expect("task row");
+        let conversation = task.conversation_id.expect("its conversation");
+        conversation_service::fail_turn(conn, conversation)
+            .await
+            .expect("fail_turn");
+        let wait = serde_json::json!({ "run_seq": task.run_seq, "summary": STILL_RUNNING });
+        work_task_service::record_event(conn, task_id, "background_wait", "engine", Some(wait))
+            .await
+            .expect("event");
+
+        engine.settle_interrupted_holds().await;
+
+        let task = work_task_service::get_model(conn, task_id)
+            .await
+            .expect("task row");
+        assert_eq!(task.status, WorkTaskStatus::Failed);
+        assert_eq!(task.last_error.as_deref(), Some(TURN_FAILED));
+    }
+
     /// #538: pre-prompt compaction runs on the same connection the work turn
     /// then uses. Its `TurnComplete` is fenced, but a lagging `Error` (or a
     /// failed compaction tool call) is dequeued only after launch has indexed
@@ -13865,7 +14518,7 @@ mod tests {
                 baseline: Some((0, 0, 0)),
             },
         );
-        engine.mark_compaction_turn(PARENT_CONN, 4).await;
+        engine.mark_ends_behind(PARENT_CONN, 4).await;
 
         engine
             .on_event(&EventEnvelope {
@@ -13919,7 +14572,7 @@ mod tests {
                 baseline: Some((0, 0, 0)),
             },
         );
-        engine.mark_compaction_turn(PARENT_CONN, 4).await;
+        engine.mark_ends_behind(PARENT_CONN, 4).await;
         engine
             .on_event(&EventEnvelope {
                 seq: 3,
@@ -14206,6 +14859,61 @@ mod tests {
         assert_eq!(task.result_summary.as_deref(), Some("landed the fix"));
         assert!(task.failure_reason.is_none());
         assert!(task.last_error.is_none(), "{:?}", task.last_error);
+    }
+
+    /// A turn whose end says that it failed fails its task, heard or dropped,
+    /// whatever it said and left in the worktree, which stays. The agent's own
+    /// verdict still decides, and an error only noted on the way fails no work.
+    #[tokio::test]
+    async fn a_turn_that_failed_fails_its_task_whatever_it_left() {
+        const OVERLOADED: &str = "The API is overloaded.";
+        const SAID: &str = "Half of it is done.";
+        for (failure, verdict, want) in [
+            (Some(OVERLOADED), None, WorkTaskStatus::Failed),
+            (Some(OVERLOADED), Some("success"), WorkTaskStatus::Review),
+            (None, None, WorkTaskStatus::Review),
+        ] {
+            for heard in [true, false] {
+                let (engine, task_id, _commands) = running_task_mid_turn().await;
+                let repo = tiny_repo().await;
+                attach_worktree(&engine, task_id, &repo).await;
+                let left = repo.path.join("b.txt");
+                std::fs::write(&left, "half\n").expect("dirty");
+                let conn = &engine.db.conn;
+                if let Some(verdict) = verdict {
+                    let run_seq = work_task_service::get_model(conn, task_id)
+                        .await
+                        .expect("task row")
+                        .run_seq;
+                    let set =
+                        work_task_service::set_verdict(conn, task_id, run_seq, verdict, None).await;
+                    assert!(set.expect("set verdict"));
+                }
+                if heard {
+                    let state = engine.manager.get_state(PARENT_CONN).await.expect("state");
+                    state.write().await.last_assistant_text = Some(SAID.into());
+                    let noted = session_failure("error", OVERLOADED, false);
+                    engine.on_event(&env(PARENT_CONN, noted)).await;
+                    let end = failed_turn_envelope(PARENT_CONN, 2, failure);
+                    engine.on_event(&end).await;
+                } else {
+                    apply_live(&engine, session_failure("error", OVERLOADED, true)).await;
+                    let prompt = TurnCompletionOrigin::Prompt;
+                    end_unheard(&engine, prompt, "end_turn", failure, SAID).await;
+                    engine.hear_dropped_ends().await;
+                }
+
+                let task = work_task_service::get_model(conn, task_id)
+                    .await
+                    .expect("task row");
+                assert_eq!(task.status, want, "{failure:?} {verdict:?} heard={heard}");
+                if want == WorkTaskStatus::Failed {
+                    assert_eq!(task.failure_reason.as_deref(), Some("agent_error"));
+                    assert_eq!(task.last_error.as_deref(), Some(OVERLOADED));
+                }
+                assert!(left.exists());
+            }
+        }
     }
 
     /// A blocked verdict is decided before the empty-error branch.
@@ -14610,7 +15318,9 @@ mod tests {
         .await
         .expect("settle review"));
 
-        engine.on_turn_complete(PARENT_CONN, "cancelled").await;
+        engine
+            .on_turn_complete(PARENT_CONN, "cancelled", None)
+            .await;
 
         assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Review);
     }
@@ -14619,7 +15329,9 @@ mod tests {
     async fn a_current_cancelled_event_cancels_the_running_task() {
         let (engine, task_id) = running_task().await;
 
-        engine.on_turn_complete(PARENT_CONN, "cancelled").await;
+        engine
+            .on_turn_complete(PARENT_CONN, "cancelled", None)
+            .await;
 
         assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Canceled);
     }
@@ -14668,7 +15380,9 @@ mod tests {
         .expect("mark_running"));
 
         // The old connection's cancel finally arrives.
-        engine.on_turn_complete(PARENT_CONN, "cancelled").await;
+        engine
+            .on_turn_complete(PARENT_CONN, "cancelled", None)
+            .await;
 
         assert_eq!(status_of(&engine, task_id).await, WorkTaskStatus::Running);
     }
@@ -14736,7 +15450,9 @@ mod tests {
             WorkTaskStatus::AwaitingInput
         );
 
-        engine.on_turn_complete(PARENT_CONN, "cancelled").await;
+        engine
+            .on_turn_complete(PARENT_CONN, "cancelled", None)
+            .await;
         engine
             .track_request("conn-next", "permission-a".into(), false)
             .await;
@@ -14777,7 +15493,9 @@ mod tests {
         );
 
         relaunch_on(&engine, task_id, "conn-next").await;
-        engine.on_turn_complete(PARENT_CONN, "cancelled").await;
+        engine
+            .on_turn_complete(PARENT_CONN, "cancelled", None)
+            .await;
 
         assert!(
             engine.awaiting.lock().await.get(&task_id).is_none(),
@@ -16519,7 +17237,9 @@ mod tests {
         stale_empty_review_row(&f, Some(41)).await;
         foreign_connection(&f, "from-the-list", Some(41), None).await;
 
-        f.engine.on_turn_complete("from-the-list", "end_turn").await;
+        f.engine
+            .on_turn_complete("from-the-list", "end_turn", None)
+            .await;
 
         let engine = f.engine.clone();
         let task_id = f.task_id;
@@ -16637,9 +17357,9 @@ mod tests {
             .await;
         f.engine.refresh_after_foreign_turn(None, None).await;
         foreign_connection(&f, "no-ids", None, None).await;
-        f.engine.on_turn_complete("no-ids", "end_turn").await;
+        f.engine.on_turn_complete("no-ids", "end_turn", None).await;
         f.engine
-            .on_turn_complete("not-a-connection", "end_turn")
+            .on_turn_complete("not-a-connection", "end_turn", None)
             .await;
         assert_eq!(
             counters(&row(&f.engine, f.task_id).await),
@@ -17272,6 +17992,7 @@ mod tests {
                 task_id: f.task_id,
                 run_seq,
                 stop_reason: "end_turn".into(),
+                failure: None,
                 summary: None,
                 signal: None,
                 since: chrono::Utc::now(),
@@ -20398,7 +21119,16 @@ mod tests {
         }
     }
 
-    /// The race the `compaction_turns` marker exists for. The bus is a
+    /// The same for a turn whose end says what it failed on.
+    fn failed_turn_envelope(conn_id: &str, seq: u64, failed: Option<&str>) -> EventEnvelope {
+        let mut envelope = turn_complete_envelope(conn_id, seq, "end_turn");
+        if let AcpEvent::TurnComplete { failure, .. } = &mut envelope.payload {
+            *failure = failed.map(str::to_string);
+        }
+        envelope
+    }
+
+    /// The race the `ends_behind` marker exists for. The bus is a
     /// broadcast: the launch's waiter reacts to the compaction's `TurnComplete`
     /// at once, but the engine's own receiver awaits DB work per event and can
     /// dequeue that same envelope only after the launch has indexed the
@@ -20484,26 +21214,32 @@ mod tests {
     /// The fence covers everything up to its watermark — the wait can end
     /// without ever reading the completion, and must still be able to fence one
     /// it never saw — but nothing above it. A higher seq can only be the round's
-    /// own turn, so it passes AND retires the fence.
+    /// own turn, so it passes — once: from there on the fence covers it too.
     #[tokio::test]
     async fn the_compaction_fence_stops_at_the_rounds_own_turn() {
         let f = compact_fixture(Some((90_000, 100_000))).await;
-        f.engine.mark_compaction_turn(COMPACT_CONN, 4).await;
+        f.engine.mark_ends_behind(COMPACT_CONN, 4).await;
 
-        assert!(f.engine.claim_compaction_turn(COMPACT_CONN, 4).await);
+        assert!(f.engine.turn_end_is_behind(COMPACT_CONN, 4).await);
         assert!(
-            f.engine.claim_compaction_turn(COMPACT_CONN, 2).await,
+            f.engine.turn_end_is_behind(COMPACT_CONN, 2).await,
             "a completion emitted before the watermark is the launch's too"
         );
 
-        assert!(!f.engine.claim_compaction_turn(COMPACT_CONN, 9).await);
+        f.engine
+            .index
+            .lock()
+            .await
+            .insert(COMPACT_CONN.into(), (f.task_id, f.run_seq));
+        assert!(!f.engine.turn_end_is_behind(COMPACT_CONN, 9).await);
         assert!(
-            f.engine.compaction_turns.lock().await.is_empty(),
-            "the round's own turn retires the fence"
+            f.engine.turn_end_is_behind(COMPACT_CONN, 9).await,
+            "the round's own turn is handled once"
         );
-        // Another connection's turns are never fenced by this one's mark.
-        f.engine.mark_compaction_turn(COMPACT_CONN, 4).await;
-        assert!(!f.engine.claim_compaction_turn("conn-other", 1).await);
+        // Another connection's turns are never fenced by this one's mark, nor
+        // is one kept for a connection no run is on.
+        assert!(!f.engine.turn_end_is_behind("conn-other", 1).await);
+        assert!(!f.engine.ends_behind.lock().await.contains_key("conn-other"));
     }
 
     /// Ending the wait on liveness rather than on the event itself is exactly
@@ -20533,7 +21269,7 @@ mod tests {
             .expect("the wait ends");
         assert_eq!(outcome.status, "ok");
         assert!(
-            f.engine.claim_compaction_turn(COMPACT_CONN, 7).await,
+            f.engine.turn_end_is_behind(COMPACT_CONN, 7).await,
             "a completion the wait never read must still be fenced"
         );
 
@@ -20545,7 +21281,7 @@ mod tests {
             .await
             .expect("the wait ends");
         assert_eq!(outcome.status, "failed");
-        assert!(f.engine.claim_compaction_turn("conn-vanished", 99).await);
+        assert!(f.engine.turn_end_is_behind("conn-vanished", 99).await);
     }
 
     /// The fence must not outlive the launch that set it. A generation torn
@@ -20554,7 +21290,7 @@ mod tests {
     #[tokio::test]
     async fn a_torn_down_launch_takes_its_fence_with_it() {
         let f = compact_fixture(Some((90_000, 100_000))).await;
-        f.engine.mark_compaction_turn(COMPACT_CONN, 4).await;
+        f.engine.mark_ends_behind(COMPACT_CONN, 4).await;
         f.engine
             .index
             .lock()
@@ -20563,7 +21299,7 @@ mod tests {
 
         f.engine.forget_connection(COMPACT_CONN).await;
 
-        assert!(f.engine.compaction_turns.lock().await.is_empty());
+        assert!(f.engine.ends_behind.lock().await.is_empty());
         assert!(f.engine.index.lock().await.is_empty());
     }
 

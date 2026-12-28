@@ -1468,6 +1468,7 @@ mod tests {
                 turn_ended_at: None,
                 read_through_at: None,
                 cut_off_at: None,
+                turn_failed: false,
                 background_work: Vec::new(),
                 parent_id: None,
                 parent_tool_use_id: None,

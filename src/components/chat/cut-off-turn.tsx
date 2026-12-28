@@ -17,6 +17,7 @@ import { useTranslations } from "next-intl"
 import { CirclePause } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { conversationOutcome } from "@/lib/conversation-outcome"
 import { subscribe } from "@/lib/platform"
 import {
   CONVERSATION_CHANGED_EVENT,
@@ -33,7 +34,7 @@ const NOTHING_LOST: BackgroundWork[] = []
 
 type CutOffRow = Pick<
   DbConversationSummary,
-  "cut_off_at" | "status" | "background_work"
+  "cut_off_at" | "status" | "turn_failed" | "background_work"
 >
 
 /** The conversation's row as it is now, if it is cut off. A row the workspace
@@ -117,9 +118,11 @@ export function useContinueCutOff({
   const t = useTranslations("Folder.chat.cutOffTurn")
   const row = useCutOffRow(conversationId, loadedRow)
   const lost = row?.background_work ?? NOTHING_LOST
-  // The turn itself was cut off, unless it had ended and only what it left
-  // running was.
-  const turnCutOff = row?.status === "cancelled" || lost.length === 0
+  // The turn itself was cut off, unless it had ended, well or not, and only
+  // what it left running was.
+  const turnCutOff =
+    lost.length === 0 ||
+    (row !== null && conversationOutcome(row) === "interrupted")
   const draft = useMemo<PromptDraft>(() => {
     const tasks = lost.map(({ name }) => `- ${name}`).join("\n")
     const text = !turnCutOff

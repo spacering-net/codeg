@@ -36,6 +36,10 @@ import type { DbConversationSummary, ConversationStatus } from "@/lib/types"
 import { STATUS_ORDER } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { waitsForBackgroundWork } from "@/lib/background-work"
+import {
+  conversationOutcome,
+  conversationStatusLabel,
+} from "@/lib/conversation-outcome"
 import { isUnread } from "@/lib/conversation-read"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import {
@@ -410,13 +414,16 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   const isAwaiting = awaiting != null
   const isRunning = status === "in_progress" && !isAwaiting && !waitsUntil
   const isCancelled = status === "cancelled" && !isAwaiting
+  // The user ended it: grey, where a failed or interrupted one is red.
+  const isStopped = conversationOutcome(conversation) === "stopped"
+  const statusLabel = conversationStatusLabel(conversation, tStatus)
   const isPinned = conversation.pinned_at != null
   const isCompleted = status === "completed"
   const waitsForWork =
     !isAwaiting && !waitsUntil && waitsForBackgroundWork(conversation)
   // Sub-sessions take no part in unread; a session that is running or waiting
   // already says more than the unread icon would. A cancelled one keeps its
-  // red mark: unread then waits behind it for the same slot.
+  // cross: unread then waits behind it for the same slot.
   const showUnread =
     !isSubsession && !isAwaiting && !isRunning && isUnread(conversation)
 
@@ -531,6 +538,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                       <ConversationStatusDot
                         status={status}
                         attention={awaiting}
+                        stopped={isStopped}
                         size="sm"
                         className="absolute -right-0.5 -bottom-0.5 ring-2 ring-sidebar"
                         title={
@@ -732,15 +740,18 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
                       ) : isCancelled ? (
                         <span
                           className="relative inline-flex shrink-0 items-center justify-center"
-                          title={tSidebar("statusCancelledBadge")}
+                          title={statusLabel}
                         >
                           <XCircle
-                            className="h-3.5 w-3.5 text-destructive"
+                            className={cn(
+                              "h-3.5 w-3.5",
+                              isStopped
+                                ? "text-muted-foreground"
+                                : "text-destructive"
+                            )}
                             aria-hidden
                           />
-                          <span className="sr-only">
-                            {tSidebar("statusCancelledBadge")}
-                          </span>
+                          <span className="sr-only">{statusLabel}</span>
                         </span>
                       ) : waitsForWork ? (
                         // Its turn has ended and sub-agents still work: quiet,

@@ -873,13 +873,19 @@ pub struct SessionState {
 
     /// The just-completed turn's failure, in the agent's words: the
     /// `LiveMessage::turn_error` a terminal `SessionFailure` set while it ran,
-    /// captured at TurnComplete beside `last_assistant_text`. An adapter that
+    /// captured at TurnComplete beside `last_assistant_text`, or what the end
+    /// itself says for one that named nothing. An adapter that
     /// reports a failed turn this way still ends it `end_turn` (claude-agent-acp
     /// for a used-up window, an overloaded API, and from 0.117.1 a 403), so the
     /// lifecycle subscriber reads this to resolve a delegation child as failed
     /// rather than as an empty success. Backend-internal, like
     /// `last_assistant_text`.
     pub last_turn_error: Option<String>,
+
+    /// How the last prompt's turn ended, whatever the agent went on with by
+    /// itself since. For whoever settles something on that end and may miss its
+    /// event: a subscriber that lags drops events. Backend-internal.
+    pub last_prompt_end: Option<PromptEnd>,
 
     /// What a terminal `SessionFailure` told during the turn under way says,
     /// blank when it names nothing. The turn's `TurnComplete` takes it along
@@ -1027,6 +1033,21 @@ pub struct SessionState {
     /// keyed by that event's envelope `seq`. See [`Self::claim_turn_status`].
     pub turn_status_claim: Option<(u64, TurnStatusWriter)>,
 
+    /// Held over a write of the conversation row's status at either end of a
+    /// turn or its stop, together with the word of it to the clients. So the end
+    /// of one turn, whose write may be tried again, never lands on the next
+    /// one's `in_progress`. Not to be waited for with this state locked.
+    pub row_status_write: Arc<tokio::sync::Mutex<()>>,
+
+    /// `turns_completed` when the prompt that has the row's status took it
+    /// ([`Self::take_row_status`]); `None` once that prompt's turn has ended.
+    pub row_prompt: Option<u64>,
+
+    /// The event up to which the turns that ended are older than what the row
+    /// says: the prompt that has its status or had it last, or a stop
+    /// ([`Self::stop_row_status`]).
+    row_taken_at: Option<u64>,
+
     /// Extension instructions (extensions plan §7.2, deltas D69) for an agent
     /// that does not take `systemPrompt`: one extension-context frame per
     /// extension, waiting for the first prompt that actually goes out, which
@@ -1110,6 +1131,20 @@ struct InProcessEvents {
     hidden: u64,
 }
 
+/// The end of a prompt's turn, as its `TurnComplete` told it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptEnd {
+    /// That event's envelope `seq`.
+    pub seq: u64,
+    pub stop_reason: String,
+    /// What the turn failed on, when it said so (`TurnComplete::failure`).
+    pub failure: Option<String>,
+    /// [`SessionState::last_turn_error`] then.
+    pub error: Option<String>,
+    /// [`SessionState::last_assistant_text`] then.
+    pub reply: Option<String>,
+}
+
 /// An event as each audience gets it.
 pub(super) struct Numbered {
     pub in_process: Arc<EventEnvelope>,
@@ -1126,7 +1161,13 @@ impl SessionState {
     /// writer claimed it first, which then skips the write entirely. So a
     /// fallback write can never be overwritten by a lifecycle write that
     /// arrives late, and neither writer is ever stopped from retrying its own.
+    /// Nobody owns it once a later prompt took the row
+    /// ([`Self::take_row_status`]) or a later stop is what it says
+    /// ([`Self::stop_row_status`]).
     pub fn claim_turn_status(&mut self, seq: u64, writer: TurnStatusWriter) -> bool {
+        if self.row_taken_at.is_some_and(|taken| seq <= taken) {
+            return false;
+        }
         match self.turn_status_claim {
             Some((claimed, owner)) if claimed == seq => owner == writer,
             _ => {
@@ -1142,6 +1183,21 @@ impl SessionState {
         if self.turn_status_claim == Some((seq, writer)) {
             self.turn_status_claim = None;
         }
+    }
+
+    /// The row says `in_progress` for a prompt about to be sent, when
+    /// `turns_completed` turns were over: from here on its status is that
+    /// prompt's. Under [`Self::row_status_write`].
+    pub fn take_row_status(&mut self, turns_completed: u64) {
+        self.row_prompt = Some(turns_completed);
+        self.row_taken_at = Some(self.event_seq);
+    }
+
+    /// The row says `cancelled` for a turn the agent had begun by itself: the
+    /// turns that ended before are history, though the write of one may still
+    /// be behind. Under [`Self::row_status_write`].
+    pub fn stop_row_status(&mut self) {
+        self.row_taken_at = Some(self.event_seq);
     }
 
     pub fn new(
@@ -1249,6 +1305,7 @@ impl SessionState {
             last_turn_completed_at: None,
             last_turn_progress: None,
             last_turn_error: None,
+            last_prompt_end: None,
             turn_failure: None,
             pending_user_message: None,
             pending_user_message_started_at: None,
@@ -1256,6 +1313,9 @@ impl SessionState {
             cut_off_taken: None,
             agent_initiated_turn: false,
             turns_completed: 0,
+            row_status_write: Arc::new(tokio::sync::Mutex::new(())),
+            row_prompt: None,
+            row_taken_at: None,
             cancel_applied_for_turn: None,
             turn_file_jobs: Vec::new(),
             last_turn_ended_abnormally: false,

@@ -319,7 +319,9 @@ handlers may call any granted method.
 | `events:conversation` | `conversation.changed` |
 | `events:workspace` | `workspace.opened`, `workspace.closed`, `workspace.archived`, `worktree.created`, `worktree.archived`, `conversation.created` |
 
-Payloads: `EventMap` in the SDK.
+Payloads: `EventMap` in the SDK. A turn that failed may end `end_turn` all
+the same: `turn.completed`'s `failure` then says what it failed on (Codeg
+0.60.0 and older don't send it).
 
 ## 7. Commands, status bar, navigation badge
 

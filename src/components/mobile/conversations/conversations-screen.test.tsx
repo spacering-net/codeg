@@ -74,6 +74,7 @@ import { ConversationsScreen } from "./conversations-screen"
 
 const M = enMessages.Mobile
 const I = M.conversations
+const STATUS = enMessages.Folder.statusLabels
 
 function item(id: number, patch: Partial<InboxItem> = {}): InboxItem {
   return {
@@ -214,12 +215,43 @@ describe("ConversationsScreen", () => {
     expect(within(needs).getByText(M.row.needs.permission)).toBeTruthy()
     expect(within(needs).queryByText("rm -rf build")).toBeNull()
     expect(
-      within(region(I.groups.unread)).getByText(M.row.cancelled)
+      within(region(I.groups.unread)).getByText(STATUS.cancelled)
     ).toBeTruthy()
     // Its folder, and its branch when it is not the project's own.
     const recent = region(I.groups.recent)
     expect(within(recent).getByText("repo")).toBeTruthy()
     expect(within(recent).getByText(/feat\/x/)).toBeTruthy()
+  })
+
+  it("tells a turn that failed from one that was interrupted or stopped", () => {
+    const status = "cancelled"
+    act(() =>
+      useAppWorkspaceStore.setState({
+        conversations: [
+          conv(1, { status, turn_failed: true }),
+          conv(2, { status, cut_off_at: "2026-12-16T00:00:00Z" }),
+          conv(3, { status }),
+        ],
+      })
+    )
+    renderConversations()
+    publish([
+      item(1, { bucket: "cancelled" }),
+      item(2, { bucket: "cancelled" }),
+      item(3, { bucket: "cancelled" }),
+      // Not in the list here: an error is all there is to go by.
+      item(4, { bucket: "cancelled", last_error: "quota" }),
+      item(5, { bucket: "cancelled" }),
+    ])
+    const pill = (id: number, text: string) =>
+      within(
+        screen.getByRole("button", { name: new RegExp(`Conversation ${id}`) })
+      ).getByText(text)
+    expect(pill(1, STATUS.failed)).toHaveClass("text-destructive")
+    expect(pill(2, STATUS.interrupted)).toHaveClass("text-destructive")
+    expect(pill(3, STATUS.cancelled)).toHaveClass("text-muted-foreground")
+    expect(pill(4, STATUS.failed)).toHaveClass("text-destructive")
+    expect(pill(5, STATUS.cancelled)).toHaveClass("text-muted-foreground")
   })
 
   it("shows another page of the past while there is one, and goes back to the first", () => {

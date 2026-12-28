@@ -173,6 +173,23 @@ describe("going on with a turn that Codeg's closing cut off", () => {
     expect(sentText()).toMatch(/- pnpm test$/)
   })
 
+  it("doesn't call a turn that failed cut off for what it left running", async () => {
+    const row: DbConversationSummary = {
+      ...ROW,
+      status: "cancelled",
+      turn_failed: true,
+      background_work: [TESTS],
+    }
+    useAppWorkspaceStore.setState({ conversations: [row] })
+    render(offer({ loadedRow: row }))
+    expect(line()).toHaveTextContent(
+      "A background task was still running when Codeg closed."
+    )
+    await press()
+    expect(sentText()).toContain("- pnpm test")
+    expect(sentText()).not.toContain("the last turn was cut off")
+  })
+
   it("connects first when it has to, and sends once it can", async () => {
     const view = render(offer(DOWN))
     await press()

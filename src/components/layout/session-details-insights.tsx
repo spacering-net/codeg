@@ -39,6 +39,7 @@ import {
   type LinkedConversationKind,
 } from "@/hooks/use-ask-conversations"
 import type { AgentInstanceId } from "@/lib/agent-contract"
+import { conversationOutcome } from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { useSessionDetailsSectionOpen } from "@/lib/session-details-prefs"
 import type {
@@ -478,6 +479,7 @@ function LinkedConversationsSection({
                       <LinkedRowIcon conversation={ask} />
                       <ConversationStatusDot
                         status={status}
+                        stopped={conversationOutcome(ask) === "stopped"}
                         size="sm"
                         className={cn(
                           "absolute -end-0.5 -bottom-0.5 ring-2 ring-background",

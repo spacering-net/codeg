@@ -462,6 +462,10 @@ pub async fn update_status(
     let before = conv.turn_ended_at;
     let may_end_turn = is_turn_end_status(&status);
     let mut active: conversation::ActiveModel = conv.into();
+    // `cancelled` once more says nothing new of a turn that failed.
+    if status != conversation::ConversationStatus::Cancelled {
+        active.turn_failed = Set(false);
+    }
     active.status = Set(status);
     active.updated_at = Set(Utc::now());
     active.update(conn).await?;
@@ -487,7 +491,11 @@ pub async fn update_status_if(
     use sea_orm::sea_query::Expr;
     let ends_turn = expected == conversation::ConversationStatus::InProgress
         && is_turn_end_status(&new_status);
-    let result = conversation::Entity::update_many()
+    let mut update = conversation::Entity::update_many();
+    if new_status != conversation::ConversationStatus::Cancelled {
+        update = update.col_expr(conversation::Column::TurnFailed, Expr::value(false));
+    }
+    let result = update
         .col_expr(conversation::Column::Status, Expr::value(new_status))
         .col_expr(conversation::Column::UpdatedAt, Expr::value(Utc::now()))
         .filter(conversation::Column::Id.eq(conversation_id))
@@ -503,13 +511,105 @@ pub async fn update_status_if(
     Ok(written)
 }
 
+/// [`update_status`] for a turn that failed: `cancelled`, and `turn_failed`
+/// tells it from one the user stopped. A row that already says how its turn was
+/// ended early keeps that: the user stopped it (`cancelled` is written with the
+/// click, before the agent answers), or codeg is going away (`cut_off_at`).
+/// What the agent makes of either is no failure.
+#[codeg_macros::boxed_async]
+pub async fn fail_turn(conn: &DatabaseConnection, conversation_id: i32) -> Result<(), DbError> {
+    let before = turn_ended_at(conn, conversation_id).await?;
+    let row = conversation::Column::Id.eq(conversation_id);
+    if !write_turn_failed(conn, Condition::all().add(row)).await? {
+        return Err(DbError::Migration(format!("Conversation not found: {conversation_id}")));
+    }
+    if turn_ended_at(conn, conversation_id).await? != before {
+        notify_turn_ended(conversation_id);
+    }
+    Ok(())
+}
+
+/// [`fail_turn`] only over a row still `in_progress`. `true`: it was.
+#[codeg_macros::boxed_async]
+pub async fn fail_running_turn(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<bool, DbError> {
+    let row = Condition::all()
+        .add(conversation::Column::Id.eq(conversation_id))
+        .add(conversation::Column::Status.eq(conversation::ConversationStatus::InProgress));
+    let written = write_turn_failed(conn, row).await?;
+    if written {
+        notify_turn_ended(conversation_id);
+    }
+    Ok(written)
+}
+
+/// A turn the agent had begun by itself, stopped by the user: `cancelled`, and
+/// no longer failed if the turn before was. No prompt set the row `in_progress`
+/// for it, so any status may be there. One a quit cut off keeps its mark, and
+/// what it says. `true`: written.
+#[codeg_macros::boxed_async]
+pub async fn stop_own_turn(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<bool, DbError> {
+    use sea_orm::sea_query::Expr;
+    let result = conversation::Entity::update_many()
+        .col_expr(
+            conversation::Column::Status,
+            Expr::value(conversation::ConversationStatus::Cancelled),
+        )
+        .col_expr(conversation::Column::TurnFailed, Expr::value(false))
+        .col_expr(conversation::Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(conversation::Column::Id.eq(conversation_id))
+        .filter(conversation::Column::CutOffAt.is_null())
+        .exec(conn)
+        .await?;
+    Ok(result.rows_affected > 0)
+}
+
+async fn write_turn_failed(conn: &DatabaseConnection, rows: Condition) -> Result<bool, DbError> {
+    use sea_orm::sea_query::Expr;
+    let running = Condition::all()
+        .add(conversation::Column::Status.eq(conversation::ConversationStatus::InProgress))
+        .add(conversation::Column::CutOffAt.is_null());
+    // Read off the row as it was before this write.
+    let failed = Condition::any()
+        .add(running)
+        .add(conversation::Column::Status.is_in([
+            conversation::ConversationStatus::PendingReview,
+            conversation::ConversationStatus::Completed,
+        ]))
+        .add(conversation::Column::TurnFailed.eq(true));
+    let result = conversation::Entity::update_many()
+        .col_expr(conversation::Column::TurnFailed, Expr::from(failed))
+        .col_expr(
+            conversation::Column::Status,
+            Expr::value(conversation::ConversationStatus::Cancelled),
+        )
+        .col_expr(conversation::Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(rows)
+        .exec(conn)
+        .await?;
+    Ok(result.rows_affected > 0)
+}
+
+/// The rows whose turn the user did not stop: a stopped one is `cancelled`
+/// without [`fail_turn`]'s flag.
+fn not_stopped() -> Condition {
+    Condition::any()
+        .add(conversation::Column::Status.ne(conversation::ConversationStatus::Cancelled))
+        .add(conversation::Column::TurnFailed.eq(true))
+}
+
 /// Settle what a runtime that is gone left behind (a crash, a `kill -9`), in
 /// rows last written before `started`: an `in_progress` one becomes
 /// `cancelled`, and what ran behind one ([`set_background_work`]) is lost.
 /// Returns the rows it changed. Only sound when no other runtime was alive at
 /// `started` (`runtime_lock::alone_since`). The user's own conversations active
 /// in the last [`CUT_OFF_OFFER`] are marked cut off with it
-/// ([`may_be_continued`]).
+/// ([`may_be_continued`]); a turn of another one failed, as nobody stopped it.
 ///
 /// No turn ended just now, so nothing says one did: the [`TurnEndSink`] isn't
 /// told, `updated_at` stays, and the `turn_ended_at` the trigger stamps is put
@@ -561,7 +661,7 @@ pub async fn cancel_left_running(
         .col_expr(conversation::Column::CutOffAt, Expr::value(started))
         .filter(left_behind)
         // A turn the user stopped isn't taken up again for what ran behind it.
-        .filter(conversation::Column::Status.ne(conversation::ConversationStatus::Cancelled))
+        .filter(not_stopped())
         .filter(conversation::Column::UpdatedAt.gte(started - CUT_OFF_OFFER))
         .filter(may_be_continued())
         .exec(&txn)
@@ -579,6 +679,10 @@ pub async fn cancel_left_running(
         .col_expr(
             conversation::Column::Status,
             Expr::value(conversation::ConversationStatus::Cancelled),
+        )
+        .col_expr(
+            conversation::Column::TurnFailed,
+            conversation::Column::CutOffAt.is_null(),
         )
         .filter(left_running)
         .exec(&txn)
@@ -674,7 +778,7 @@ pub async fn mark_cut_off(
     let written = conversation::Entity::update_many()
         .col_expr(conversation::Column::CutOffAt, Expr::value(at))
         .filter(conversation::Column::Id.eq(conversation_id))
-        .filter(conversation::Column::Status.ne(conversation::ConversationStatus::Cancelled))
+        .filter(not_stopped())
         .filter(may_be_continued())
         .exec(conn)
         .await?;
@@ -737,12 +841,13 @@ pub async fn put_back_cut_off(
 
 /// Observer of a turn's end: told the id of a conversation whose
 /// `turn_ended_at` the `conversation_turn_ended` trigger just stamped through
-/// [`update_status`] / [`update_status_if`]. Installed once by the root
-/// package at startup (desktop and server), which broadcasts the row so every
-/// client sees it turn unread — some callers of those two write the status
-/// and send nothing. Not installed (tests, a lower layer alone): nothing is
-/// told. A write that bypasses these two (an entity saved directly) is not
-/// seen here; those callers already broadcast the row themselves.
+/// [`update_status`], [`update_status_if`], [`fail_turn`] or
+/// [`fail_running_turn`]. Installed once by the root package at startup
+/// (desktop and server), which broadcasts the row so every client sees it turn
+/// unread — some callers of those write the status and send nothing. Not
+/// installed (tests, a lower layer alone): nothing is told. A write that
+/// bypasses them (an entity saved directly) is not seen here; those callers
+/// already broadcast the row themselves.
 pub type TurnEndSink = std::sync::Arc<dyn Fn(i32) + Send + Sync>;
 
 static TURN_END_SINK: std::sync::OnceLock<TurnEndSink> = std::sync::OnceLock::new();
@@ -1698,6 +1803,7 @@ impl CarriedOverRow {
             // What was lost with it. What still runs is no part of the
             // history.
             background_work: row.cut_off_at.and(row.background_work.clone()),
+            // Carried with `status`, which says no more than `cancelled`.
             turn_failed: row.turn_failed,
             // Carried: the preserved history belongs to the same ask, so it
             // stays under its main conversation instead of surfacing in the
@@ -2175,6 +2281,7 @@ pub async fn restore_soft_deleted(
             conversation::Column::Status,
             Expr::value(conversation::ConversationStatus::PendingReview),
         )
+        .col_expr(conversation::Column::TurnFailed, Expr::value(false))
         .filter(conversation::Column::Id.eq(conversation_id))
         .filter(conversation::Column::DeletedAt.is_not_null())
         .filter(conversation::Column::ParentId.is_null())
@@ -2230,6 +2337,7 @@ fn conv_to_summary(r: conversation::Model) -> DbConversationSummary {
         turn_ended_at: r.turn_ended_at,
         read_through_at: r.read_through_at,
         cut_off_at: r.cut_off_at,
+        turn_failed: r.turn_failed,
         background_work: BackgroundWork::parse(r.background_work.as_deref()),
         parent_id: r.parent_id,
         parent_tool_use_id: r.parent_tool_use_id,
@@ -5944,6 +6052,112 @@ mod tests {
         assert_eq!(told_of(id), 2);
     }
 
+    /// What each state of the row makes of a turn that failed.
+    #[tokio::test]
+    async fn a_failed_turn_is_told_apart_from_a_stopped_and_a_cut_off_one() {
+        use conversation::ConversationStatus::*;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-turn-failed").await;
+        for (before, cut_off, fails) in [
+            (InProgress, false, true),
+            (PendingReview, false, true),
+            // Its turn had ended; only what ran behind it was cut off.
+            (PendingReview, true, true),
+            (Completed, false, true),
+            // The user's stop, and a quit's cut.
+            (Cancelled, false, false),
+            (InProgress, true, false),
+        ] {
+            let row = create(&db.conn, folder, AgentType::Codex, None, None)
+                .await
+                .expect("create");
+            conversation::ActiveModel {
+                id: Set(row.id),
+                status: Set(before.clone()),
+                cut_off_at: Set(cut_off.then(Utc::now)),
+                ..Default::default()
+            }
+            .update(&db.conn)
+            .await
+            .expect("before");
+
+            // Once more changes nothing: a write is repeated after an error.
+            for _ in 0..2 {
+                fail_turn(&db.conn, row.id).await.expect("fail");
+                let after = raw_row(&db.conn, row.id).await;
+                assert_eq!(after.status, Cancelled);
+                assert_eq!(after.turn_failed, fails, "{before:?}, cut off: {cut_off}");
+                assert_eq!(after.cut_off_at.is_some(), cut_off);
+            }
+        }
+        assert!(fail_turn(&db.conn, 9_999).await.is_err(), "no such row");
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_ends_the_turn_and_the_next_status_clears_it() {
+        use conversation::ConversationStatus::*;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-turn-failed-next").await;
+        let conn = &db.conn;
+        let id = create(conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+        install_recording_sink();
+        fail_turn(conn, id).await.expect("fail");
+        assert_eq!(told_of(id), 1);
+        let row = get_by_id(conn, id).await.expect("row");
+        assert!(row.unread() && row.turn_failed);
+        assert!(!fail_running_turn(conn, id).await.expect("not running"));
+        assert_eq!(told_of(id), 1);
+
+        // Whoever else saw it fail writes `cancelled` as well.
+        update_status(conn, id, Cancelled).await.expect("again");
+        assert!(raw_row(conn, id).await.turn_failed);
+
+        update_status(conn, id, InProgress).await.expect("a new turn");
+        assert!(!raw_row(conn, id).await.turn_failed);
+        // This one the user stops.
+        update_status_if(conn, id, InProgress, Cancelled)
+            .await
+            .expect("stop");
+        assert!(!raw_row(conn, id).await.turn_failed);
+
+        update_status(conn, id, InProgress).await.expect("a new turn");
+        assert!(fail_running_turn(conn, id).await.expect("fail"));
+        assert_eq!(told_of(id), 3);
+        assert!(raw_row(conn, id).await.turn_failed);
+        // Done with it, by hand.
+        update_status_if(conn, id, Cancelled, Completed)
+            .await
+            .expect("done");
+        assert!(!raw_row(conn, id).await.turn_failed);
+    }
+
+    /// Codeg crashed in a turn; the one the user goes on with fails.
+    #[tokio::test]
+    async fn a_crash_reads_as_cut_off_and_a_failure_after_it_as_failed() {
+        use conversation::ConversationStatus::*;
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-crash-then-failure").await;
+        let id = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+        left_running(&db.conn, id, 1).await;
+        cancel_left_running(&db.conn, Utc::now()).await.expect("repair");
+        let crashed = raw_row(&db.conn, id).await;
+        assert_eq!(crashed.status, Cancelled);
+        assert!(crashed.cut_off_at.is_some() && !crashed.turn_failed);
+
+        take_cut_off(&db.conn, id).await.expect("go on");
+        update_status(&db.conn, id, InProgress).await.expect("a new turn");
+        fail_turn(&db.conn, id).await.expect("fail");
+        let failed = raw_row(&db.conn, id).await;
+        assert_eq!(failed.status, Cancelled);
+        assert!(failed.cut_off_at.is_none() && failed.turn_failed);
+    }
+
     /// Put `id` where a runtime killed mid-turn an hour ago left it: running,
     /// after `turns` turns that ended.
     async fn left_running(conn: &DatabaseConnection, id: i32, turns: usize) {
@@ -6203,11 +6417,13 @@ mod tests {
         let started = Utc::now();
         let repaired = cancel_left_running(&db.conn, started).await.expect("repair");
         assert_eq!(repaired.len(), 1 + others.len());
-        assert_eq!(raw_row(&db.conn, own).await.cut_off_at, Some(started));
+        let own = raw_row(&db.conn, own).await;
+        assert_eq!((own.cut_off_at, own.turn_failed), (Some(started), false));
         for (what, id) in others {
             let row = raw_row(&db.conn, id).await;
             assert_eq!(row.status, conversation::ConversationStatus::Cancelled);
             assert_eq!(row.cut_off_at, None, "{what}");
+            assert!(row.turn_failed, "nobody stopped the {what}");
         }
     }
 
@@ -6261,12 +6477,14 @@ mod tests {
         let started = Utc::now();
         let work = [BackgroundWork::new(BackgroundTaskKind::Shell, "pnpm dev")];
         let mut ids = Vec::new();
-        // Recent; its turn stopped by the user; long ago; nothing left behind.
-        for (status, days, work) in [
-            (PendingReview, 1, &work[..]),
-            (Cancelled, 1, &work[..]),
-            (PendingReview, 8, &work[..]),
-            (PendingReview, 1, &work[..0]),
+        // Recent; its turn stopped by the user; long ago; nothing left behind;
+        // recent, and its turn failed.
+        for (status, days, work, failed) in [
+            (PendingReview, 1, &work[..], false),
+            (Cancelled, 1, &work[..], false),
+            (PendingReview, 8, &work[..], false),
+            (PendingReview, 1, &work[..0], false),
+            (Cancelled, 1, &work[..], true),
         ] {
             let conv = create(&db.conn, folder, AgentType::Codex, None, None).await;
             let id = conv.expect("create").id;
@@ -6276,6 +6494,7 @@ mod tests {
             conversation::ActiveModel {
                 id: Set(id),
                 status: Set(status),
+                turn_failed: Set(failed),
                 updated_at: Set(started - chrono::Duration::days(days)),
                 ..Default::default()
             }
@@ -6287,11 +6506,15 @@ mod tests {
 
         let mut settled = cancel_left_running(&db.conn, started).await.expect("repair");
         settled.sort_unstable();
-        assert_eq!(settled, ids[..3]);
+        assert_eq!(settled, [ids[0], ids[1], ids[2], ids[4]]);
         let mut rows = Vec::new();
         for id in ids {
             rows.push(get_by_id(&db.conn, id).await.expect("row"));
         }
+        let failed = rows.pop().expect("the failed one");
+        assert_eq!(failed.cut_off_at, Some(started));
+        assert_eq!(failed.background_work, work);
+        assert!(failed.turn_failed, "the turn itself wasn't cut off");
         assert_eq!(rows[0].cut_off_at, Some(started));
         assert_eq!(rows[0].status, "pending_review");
         assert_eq!(rows[0].background_work, work);
@@ -6336,6 +6559,27 @@ mod tests {
             .expect("the first one gets its own row");
         assert_eq!(raw_row(&db.conn, id).await.cut_off_at, None);
         assert_eq!(raw_row(&db.conn, preserved).await.cut_off_at, Some(at));
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_stays_with_the_session_it_failed_in() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-turn-failed-split").await;
+        let id = create(&db.conn, folder, AgentType::Codex, None, None)
+            .await
+            .expect("create")
+            .id;
+        bind_external_id(&db.conn, id, "session-1", &[])
+            .await
+            .expect("first session");
+        fail_turn(&db.conn, id).await.expect("fail");
+        let preserved = bind_external_id(&db.conn, id, "session-2", &[])
+            .await
+            .expect("another session")
+            .expect("the first one gets its own row");
+        let row = raw_row(&db.conn, preserved).await;
+        assert_eq!(row.status, conversation::ConversationStatus::Cancelled);
+        assert!(row.turn_failed);
     }
 
     #[tokio::test]

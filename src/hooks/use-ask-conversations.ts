@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react"
 import { listAskConversations, listCheckConversations } from "@/lib/api"
+import { withStatus } from "@/lib/conversation-outcome"
 import { onTransportReconnect, subscribe } from "@/lib/platform"
 import {
   CONVERSATION_CHANGED_EVENT,
@@ -72,7 +73,7 @@ export function applyAskConversationChange(
   }
   if (rows[index].status === change.status) return rows
   const next = rows.slice()
-  next[index] = { ...rows[index], status: change.status }
+  next[index] = withStatus(rows[index], change.status)
   return next
 }
 

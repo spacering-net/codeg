@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { TabItem as TabItemData } from "@/contexts/tab-context"
 import { PARTS } from "@/lib/theme-decor/compile"
 import type { AttentionKind } from "@/lib/conversation-attention"
+import { STATUS_COLORS } from "@/lib/types"
 import enMessages from "@/i18n/messages/en.json"
 
 // 这条标签页的等待状态来自连接 store；本次只验证「标记怎么说清原因」，
@@ -67,11 +68,15 @@ function conversationTab(): TabItemData {
   }
 }
 
-function renderTab(isActive = false, embedded = false) {
+function renderTab(
+  isActive = false,
+  embedded = false,
+  fields: Partial<TabItemData> = {}
+) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <TabItem
-        tab={conversationTab()}
+        tab={{ ...conversationTab(), ...fields }}
         isActive={isActive}
         embedded={embedded}
         isTileMode={false}
@@ -116,6 +121,18 @@ it("takes a theme's look of a tab while it is the open one", () => {
   }
   expect(found(true)).toBe(true)
   expect(found(false)).toBe(false)
+})
+
+it("shows what the user stopped in grey, a failure in red", () => {
+  const dotOf = (stopped: boolean) => {
+    const fields = { status: "cancelled", stopped } as const
+    const { container, unmount } = renderTab(false, false, fields)
+    const dot = container.querySelector(".rounded-full.h-2")!.className
+    unmount()
+    return dot
+  }
+  expect(dotOf(false)).toContain(STATUS_COLORS.cancelled)
+  expect(dotOf(true)).toContain("bg-gray-400")
 })
 
 describe("TabItem awaiting-answer mark", () => {

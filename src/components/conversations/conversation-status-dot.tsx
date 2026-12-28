@@ -24,6 +24,8 @@ interface ConversationStatusDotProps {
    * 会话同时等待时的视觉干扰，并保留调用方指定的尺寸和定位。
    */
   attention?: AttentionKind | null
+  /** 用户自己停止的那一轮（见 `conversation-outcome`）：灰色，不用失败的红色。 */
+  stopped?: boolean
 }
 
 const SIZE_CLASS: Record<ConversationStatusDotSize, string> = {
@@ -44,10 +46,11 @@ export function ConversationStatusDot({
   title,
   children,
   attention,
+  stopped = false,
 }: ConversationStatusDotProps) {
   const colorClass = attention
     ? ATTENTION_COLOR
-    : (status && STATUS_COLORS[status]) || FALLBACK_COLOR
+    : (!stopped && status && STATUS_COLORS[status]) || FALLBACK_COLOR
   return (
     <span
       // 种类落在 DOM 上，测试（以及将来可能的 CSS）无需读颜色就能区分几种等待。

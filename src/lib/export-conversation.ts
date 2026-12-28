@@ -5,6 +5,7 @@ import type {
   SessionStats,
   TurnUsage,
 } from "@/lib/types"
+import { conversationStatusLabel } from "@/lib/conversation-outcome"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { downloadImage } from "@/lib/image-download"
 import { saveTextFile, type SaveFileResult } from "@/lib/save-file"
@@ -112,8 +113,14 @@ function sanitizeMimeType(mime: string): string {
   return ALLOWED_IMAGE_MIMES.has(lower) ? lower : "image/png"
 }
 
-function localizeStatus(status: string, labels: ExportLabels): string {
-  return labels.statusLabels[status] ?? status
+function localizeStatus(
+  summary: DbConversationSummary,
+  labels: ExportLabels
+): string {
+  return conversationStatusLabel(
+    summary,
+    (key) => labels.statusLabels[key] ?? key
+  )
 }
 
 function localizeRole(role: string, labels: ExportLabels): string {
@@ -295,9 +302,7 @@ function metadataMarkdown(
     `| **${labels.agent}** | ${getAgentLabel(summary.agent_type) ?? summary.agent_type} |`
   )
   if (summary.model) lines.push(`| **${labels.model}** | ${summary.model} |`)
-  lines.push(
-    `| **${labels.status}** | ${localizeStatus(summary.status, labels)} |`
-  )
+  lines.push(`| **${labels.status}** | ${localizeStatus(summary, labels)} |`)
   lines.push(
     `| **${labels.started}** | ${formatTimestamp(summary.created_at)} |`
   )
@@ -330,7 +335,7 @@ function metadataHtml(
       `<tr><td>${escapeHtml(labels.model)}</td><td>${escapeHtml(summary.model)}</td></tr>`
     )
   rows.push(
-    `<tr><td>${escapeHtml(labels.status)}</td><td>${escapeHtml(localizeStatus(summary.status, labels))}</td></tr>`
+    `<tr><td>${escapeHtml(labels.status)}</td><td>${escapeHtml(localizeStatus(summary, labels))}</td></tr>`
   )
   rows.push(
     `<tr><td>${escapeHtml(labels.started)}</td><td>${escapeHtml(formatTimestamp(summary.created_at))}</td></tr>`

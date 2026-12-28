@@ -201,6 +201,24 @@ describe("updateConversationLocal — stats reference stability", () => {
     expect(after.conversations.find((c) => c.id === 2)?.title).toBe("Renamed")
   })
 
+  it("forgets that the last turn failed once the status moves on", () => {
+    const store = useAppWorkspaceStore.getState()
+    const failed = () =>
+      useAppWorkspaceStore.getState().conversations[0].turn_failed
+    store.applyConversationUpsert(
+      makeSummary({ id: 1, status: "cancelled", turn_failed: true })
+    )
+    // The event behind the row that told it, and an edit of something else.
+    store.updateConversationLocal(1, { status: "cancelled" })
+    store.updateConversationLocal(1, { title: "Renamed" })
+    expect(failed()).toBe(true)
+
+    store.updateConversationLocal(1, { status: "in_progress" })
+    expect(failed()).toBe(false)
+    store.updateConversationLocal(1, { status: "cancelled" })
+    expect(failed()).toBe(false)
+  })
+
   it("leaves state untouched (stable refs) for an unknown id", () => {
     seedTwo()
     const before = useAppWorkspaceStore.getState()

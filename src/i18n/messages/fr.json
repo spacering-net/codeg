@@ -2063,7 +2063,9 @@
       "in_progress": "En cours",
       "pending_review": "Revue",
       "completed": "Terminé",
-      "cancelled": "Annulé"
+      "cancelled": "Annulé",
+      "failed": "Échec",
+      "interrupted": "Interrompu"
     },
     "sidebar": {
       "title": "Discussions",
@@ -2127,7 +2129,6 @@
       "sectionOrderItemLabel": "{name} — position {position} sur {total}",
       "statusRunningBadge": "En cours",
       "runningCountBadge": "{count, plural, one {# session en cours} other {# sessions en cours}}",
-      "statusCancelledBadge": "Annulé",
       "unread": "Non lu",
       "awaitingCountBadge": "{count, plural, one {# session t'attend} other {# sessions t'attendent}}",
       "statusAwaiting": {
@@ -15042,7 +15043,6 @@
         "other": "En attente",
         "source": "À choisir"
       },
-      "cancelled": "Annulée",
       "waiting": "Reprise automatique",
       "background": "En arrière-plan"
     },

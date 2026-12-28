@@ -231,12 +231,13 @@ describe("a failed turn", () => {
   }
 
   async function exported(
-    run: (data: ExportConversationData) => Promise<unknown>
+    run: (data: ExportConversationData) => Promise<unknown>,
+    data = dataWithFailure()
   ): Promise<string> {
     mockIsDesktop.mockReturnValue(true)
     mockSave.mockResolvedValue("/Users/me/out")
     mockInvoke.mockResolvedValue(undefined)
-    await run(dataWithFailure())
+    await run(data)
     return (mockInvoke.mock.calls[0][1] as { contents: string }).contents
   }
 
@@ -245,6 +246,17 @@ describe("a failed turn", () => {
     expect(contents).toContain(
       "> **Turn failed**\n>\n> API Error: 503\n> <overloaded>"
     )
+  })
+
+  it.each([
+    ["Markdown", exportAsMarkdown, "| **Status** | Failed |"],
+    ["HTML", exportAsHtml, "<td>Status</td><td>Failed</td>"],
+  ])("is the status %s names if it was the last", async (_to, run, line) => {
+    const data = dataWithFailure()
+    data.summary.status = "cancelled"
+    data.summary.turn_failed = true
+    data.labels.statusLabels = { cancelled: "Cancelled", failed: "Failed" }
+    expect(await exported(run, data)).toContain(line)
   })
 
   it("exports to HTML as a labeled, escaped line", async () => {

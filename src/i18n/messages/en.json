@@ -2063,7 +2063,9 @@
       "in_progress": "In Progress",
       "pending_review": "Review",
       "completed": "Completed",
-      "cancelled": "Cancelled"
+      "cancelled": "Cancelled",
+      "failed": "Failed",
+      "interrupted": "Interrupted"
     },
     "sidebar": {
       "title": "Conversations",
@@ -2127,7 +2129,6 @@
       "sectionOrderItemLabel": "{name} — position {position} of {total}",
       "statusRunningBadge": "Running",
       "runningCountBadge": "{count, plural, one {# session running} other {# sessions running}}",
-      "statusCancelledBadge": "Cancelled",
       "unread": "Unread",
       "awaitingCountBadge": "{count, plural, one {# session waiting on you} other {# sessions waiting on you}}",
       "statusAwaiting": {
@@ -15042,7 +15043,6 @@
         "other": "Waiting",
         "source": "Choose"
       },
-      "cancelled": "Cancelled",
       "waiting": "Goes on by itself",
       "background": "Background tasks"
     },

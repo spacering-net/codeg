@@ -646,6 +646,10 @@ export interface DbConversationSummary {
   /** Codeg closed in the middle of the conversation's last turn (ISO string):
    *  offer to continue it. The next message clears it. */
   cut_off_at?: string | null
+  /** With `cancelled`: the last turn failed, the user didn't stop it. The next
+   *  message clears it. Always on the wire; optional only for rows built
+   *  locally. See `conversationOutcome` (`@/lib/conversation-outcome`). */
+  turn_failed?: boolean
   /** What still runs behind the conversation, or what was lost with it when
    *  `cut_off_at` is set; absent when nothing. See `waitsForBackgroundWork`
    *  (`@/lib/background-work`). */

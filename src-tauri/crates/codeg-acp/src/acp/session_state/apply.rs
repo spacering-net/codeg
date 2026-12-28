@@ -7,12 +7,12 @@ use crate::acp::feedback::FeedbackStatus;
 use crate::acp::pending_permission::PendingPermissionState;
 use crate::acp::plan_approval::PendingPlanApprovalState;
 use crate::acp::question::PendingQuestionState;
-use crate::acp::types::{AcpEvent, ConnectionStatus, ToolCallImageInfo};
+use crate::acp::types::{AcpEvent, ConnectionStatus, ToolCallImageInfo, TurnCompletionOrigin};
 use crate::models::message::MessageRole;
 
 use super::{
     extract_tool_call_id, mode_option_value, point_mode_options_at, ActiveDelegationState,
-    LiveContentBlock, LiveMessage, PendingUserMessage, SessionLastError, SessionState,
+    LiveContentBlock, LiveMessage, PendingUserMessage, PromptEnd, SessionLastError, SessionState,
     ToolCallOutput, ToolCallState, ToolCallStatus, ToolKind, UsageInfo, MAX_TOOL_APPROVALS,
 };
 
@@ -533,7 +533,12 @@ impl SessionState {
                     self.pending_plan_approval = None;
                 }
             }
-            AcpEvent::TurnComplete { stop_reason, .. } => {
+            AcpEvent::TurnComplete {
+                origin,
+                stop_reason,
+                failure,
+                ..
+            } => {
                 // Diagnostic only (no behavior change): pairs with the
                 // StatusChanged log above. This is the ACTUAL point the turn
                 // settles (`self.status` flips to `Connected` right below,
@@ -601,11 +606,15 @@ impl SessionState {
                 // does not wait for the agent, so its response can bring a
                 // second one). A repeat must not wipe the text the first one
                 // captured.
-                if self.turn_in_flight || self.live_message.is_some() {
+                let open = self.turn_in_flight || self.live_message.is_some();
+                if open {
                     self.last_assistant_text = None;
                     self.last_turn_progress = self.turn_progress();
-                    self.last_turn_error =
-                        self.live_message.as_ref().and_then(|live| live.turn_error.clone());
+                    self.last_turn_error = self
+                        .live_message
+                        .as_ref()
+                        .and_then(|live| live.turn_error.clone())
+                        .or_else(|| failure.clone());
                     self.last_turn_completed_at = Some(Utc::now());
                 }
                 if let Some(live) = self.live_message.as_ref() {
@@ -635,6 +644,16 @@ impl SessionState {
                         self.last_assistant_text = Some(assembled);
                     }
                 }
+                if open && *origin == TurnCompletionOrigin::Prompt {
+                    self.last_prompt_end = Some(PromptEnd {
+                        // Numbered right after it is applied.
+                        seq: self.event_seq + 1,
+                        stop_reason: stop_reason.clone(),
+                        failure: failure.clone(),
+                        error: self.last_turn_error.clone(),
+                        reply: self.last_assistant_text.clone(),
+                    });
+                }
                 self.live_message = None;
                 self.active_tool_calls.clear();
                 self.qoder_ask_replies.clear();
@@ -660,6 +679,16 @@ impl SessionState {
                 // admitted against" can now see that it is gone, even if a new
                 // turn sets `turn_in_flight` again before they look.
                 self.turns_completed = self.turns_completed.saturating_add(1);
+                // The prompt that has the row may still be waiting for its
+                // turn: a turn of the agent's own ended, or the one before is
+                // told only now.
+                if let Some(before) = self.row_prompt {
+                    if *origin == TurnCompletionOrigin::Prompt && self.turns_completed > before {
+                        self.row_prompt = None;
+                    } else {
+                        self.row_taken_at = Some(self.event_seq + 1);
+                    }
+                }
                 // NOTE: `active_delegations` is intentionally NOT cleared here.
                 // A running delegation's child runs in the background long after
                 // the parent's `delegate_to_agent` tool call returns and this

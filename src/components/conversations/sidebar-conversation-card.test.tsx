@@ -18,7 +18,7 @@ import {
   ATTACH_SESSION_TO_SESSION_EVENT,
   type AttachSessionToSessionDetail,
 } from "@/lib/session-attachment-events"
-import type { DbConversationSummary } from "@/lib/types"
+import { STATUS_COLORS, type DbConversationSummary } from "@/lib/types"
 import type { AttentionKind } from "@/lib/conversation-attention"
 import enMessages from "@/i18n/messages/en.json"
 import { decorPartOf } from "@/lib/theme-decor/test-parts"
@@ -394,6 +394,28 @@ describe("SidebarConversationCard running badge", () => {
     expect(turning?.tagName).toBe("SPAN")
     expect(turning?.querySelector("svg")).not.toBeNull()
     expect(badge.querySelector("svg.animate-spin")).toBeNull()
+  })
+})
+
+describe("SidebarConversationCard with a turn that didn't finish", () => {
+  it.each<[string, Partial<DbConversationSummary>, boolean]>([
+    ["Failed", { turn_failed: true }, true],
+    ["Interrupted", { cut_off_at: "2026-12-28T00:00:00Z" }, true],
+    ["Cancelled", {}, false],
+  ])("says %s, red unless the user ended it", (label, how, red) => {
+    const { container, getByTitle } = renderWithIntl(
+      <CardList
+        conversations={[{ ...conv(1), status: "cancelled", ...how }]}
+        now={Date.now()}
+      />
+    )
+    const mark = getByTitle(label)
+    expect(mark.querySelector(".sr-only")?.textContent).toBe(label)
+    expect(mark.querySelector("svg")).toHaveClass(
+      red ? "text-destructive" : "text-muted-foreground"
+    )
+    const redDot = container.querySelector(`.${STATUS_COLORS.cancelled}`)
+    expect(redDot !== null).toBe(red)
   })
 })
 

@@ -2063,7 +2063,9 @@
       "in_progress": "進行中",
       "pending_review": "レビュー",
       "completed": "完了",
-      "cancelled": "キャンセル済み"
+      "cancelled": "キャンセル済み",
+      "failed": "失敗",
+      "interrupted": "中断"
     },
     "sidebar": {
       "title": "会話",
@@ -2127,7 +2129,6 @@
       "sectionOrderItemLabel": "{name} — {total} 件中 {position} 番目",
       "statusRunningBadge": "実行中",
       "runningCountBadge": "{count} 件の会話が実行中",
-      "statusCancelledBadge": "キャンセル済み",
       "unread": "未読",
       "awaitingCountBadge": "{count, plural, other {# 件があなたの対応待ち}}",
       "statusAwaiting": {
@@ -15042,7 +15043,6 @@
         "other": "対応待ち",
         "source": "選択待ち"
       },
-      "cancelled": "キャンセル",
       "waiting": "自動で再開",
       "background": "バックグラウンド待ち"
     },

@@ -92,7 +92,7 @@ pub const API_MAJOR: u32 = 1;
 /// `ui/statusBar`'s `compactText`. 6: the manifest's `keepPagesAlive`. 7: a
 /// theme's `decor` (`contributes.themes[].decor`), and its looks for
 /// components in what an iframe panel is told of the theme
-/// ([`crate::frame::FrameTheme::decor`]).
+/// ([`crate::frame::FrameTheme::decor`]); `turn.completed`'s `failure`.
 pub const API_MINOR: u32 = 7;
 
 /// Default page size of paged lists.

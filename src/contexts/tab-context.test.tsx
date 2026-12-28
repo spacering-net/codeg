@@ -1640,6 +1640,35 @@ describe("TabProvider sub-session tabs", () => {
     expect(subTab()?.status).toBe("completed")
   })
 
+  it("tells a sub-session the user stopped from one that failed", async () => {
+    const failed = subSummary({ status: "cancelled", turn_failed: true })
+    getFolderConversationMock.mockResolvedValue({
+      summary: failed,
+      turns: [],
+      session_stats: null,
+    })
+    renderTabs()
+    await act(async () => {})
+    act(() => {
+      latestContext?.openTab(1, 99, "codex", true)
+    })
+    await act(async () => {})
+    const subTab = () =>
+      latestContext?.tabs.find((tab) => tab.conversationId === 99)
+    expect(subTab()).toMatchObject({ status: "cancelled", stopped: false })
+    // It runs again, and this time the user stops it.
+    act(() => {
+      for (const status of ["in_progress", "cancelled"])
+        conversationChangedHandler?.({ kind: "status", id: 99, status })
+    })
+    expect(subTab()).toMatchObject({ status: "cancelled", stopped: true })
+    // The same status, told by a row that says it failed.
+    act(() => {
+      conversationChangedHandler?.({ kind: "upsert", summary: failed })
+    })
+    expect(subTab()).toMatchObject({ status: "cancelled", stopped: false })
+  })
+
   it("does not fetch a summary for a root conversation tab (resolved from the list)", async () => {
     // Id 1 IS a root in the conversations list, so the tab resolves from there
     // and the sub-session seed fetch must never fire for it.

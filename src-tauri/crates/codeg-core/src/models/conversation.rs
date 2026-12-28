@@ -156,6 +156,9 @@ pub struct DbConversationSummary {
     /// the latest turn, so the conversation offers to continue. Always
     /// serialized.
     pub cut_off_at: Option<DateTime<Utc>>,
+    /// Mirror of `conversation.turn_failed`: a `cancelled` row's turn failed;
+    /// the user didn't stop it. Always serialized.
+    pub turn_failed: bool,
     /// Mirror of `conversation.background_work`: what still runs behind the
     /// conversation, or what was lost if `cut_off_at` is set.
     #[serde(skip_serializing_if = "Vec::is_empty")]

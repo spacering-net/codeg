@@ -52,6 +52,7 @@ use crate::models::CutOff;
 use crate::sources::before::{self, Finds};
 use crate::acp::emit::{emit_with_state, emit_with_state_gated};
 use crate::acp::feedback::FeedbackSubmitOutcome;
+use crate::acp::lifecycle::tell_turn_status;
 use crate::acp::prompt_admission::{
     self, AdmissionDecision, PromptAdmission, PromptAdmissionRequest, PromptExtras, PromptKind,
     PromptSource,
@@ -3466,9 +3467,16 @@ impl ConnectionManager {
         // on the row (touches `updated_at` only).
         let conversation_id_for_status = state_arc.read().await.conversation_id;
         if let Some(cid) = conversation_id_for_status {
+            let row = Arc::clone(&state_arc.read().await.row_status_write);
+            let _writing = row.lock().await;
             conversation_service::update_status(&db.conn, cid, ConversationStatus::InProgress)
                 .await
                 .map_err(|e| AcpError::protocol(e.to_string()))?;
+            {
+                let mut s = state_arc.write().await;
+                let turns_completed = hosted::turns_completed(&s);
+                s.take_row_status(turns_completed);
+            }
             emit_with_state(
                 &state_arc,
                 &emitter,
@@ -3677,6 +3685,8 @@ impl ConnectionManager {
                 let busy = matches!(gate_err, SendGateError::Busy);
                 let stopped = matches!(gate_err, SendGateError::Stopped);
                 let send_err = AcpError::from(gate_err);
+                // It gets no turn of its own.
+                state_arc.write().await.row_prompt = None;
                 if let Some(cid) = conversation_id_for_status {
                     match conversation_service::update_status(
                         &db.conn,
@@ -4275,11 +4285,14 @@ impl ConnectionManager {
         };
         // A prompt the extensions are still admitting is void from here
         // (plan §7.1, §7.3): stopping covers what has not gone out yet.
-        {
+        let own_turn = {
             let mut s = state_arc.write().await;
             s.admission_cancels = s.admission_cancels.wrapping_add(1);
             s.admission_stopped.notify_waiters();
-        }
+            // The turn this stops, by the count of those before it, when it is
+            // one the agent began by itself and no prompt waits behind it.
+            (s.agent_initiated_turn && !s.turn_in_flight).then_some(s.turns_completed)
+        };
         cmd_tx
             .send(command)
             .await
@@ -4294,14 +4307,36 @@ impl ConnectionManager {
         // status if the turn happened to end just before the user clicked.
         let conversation_id = state_arc.read().await.conversation_id;
         if let Some(cid) = conversation_id {
-            match conversation_service::update_status_if(
+            let row = Arc::clone(&state_arc.read().await.row_status_write);
+            let _writing = row.lock().await;
+            let mut written = conversation_service::update_status_if(
                 db,
                 cid,
                 ConversationStatus::InProgress,
                 ConversationStatus::Cancelled,
             )
-            .await
-            {
+            .await;
+            // One that ended well before the stop reached it stays as it ended.
+            let own_turn = {
+                let s = state_arc.read().await;
+                own_turn.is_some_and(|turn| {
+                    s.turns_completed == turn || s.last_turn_ended_abnormally
+                })
+            };
+            // No prompt set the row `InProgress` for a turn of the agent's own:
+            // it is so only while the end before is still to be written.
+            if own_turn && matches!(written, Ok(false)) {
+                written = conversation_service::stop_own_turn(db, cid).await;
+            }
+            if own_turn && matches!(written, Ok(true)) {
+                state_arc.write().await.stop_row_status();
+            }
+            match written {
+                // The row may have told a failure before: it is told again.
+                Ok(true) if own_turn => {
+                    let status = ConversationStatus::Cancelled;
+                    tell_turn_status(db, &state_arc, &emitter, cid, status).await;
+                }
                 Ok(true) => {
                     emit_with_state(
                         &state_arc,

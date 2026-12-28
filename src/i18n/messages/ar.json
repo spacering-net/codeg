@@ -2063,7 +2063,9 @@
       "in_progress": "قيد التنفيذ",
       "pending_review": "مراجعة",
       "completed": "مكتمل",
-      "cancelled": "ملغى"
+      "cancelled": "ملغى",
+      "failed": "فشل",
+      "interrupted": "انقطع"
     },
     "sidebar": {
       "title": "المحادثات",
@@ -2127,7 +2129,6 @@
       "sectionOrderItemLabel": "{name} — الموضع {position} من {total}",
       "statusRunningBadge": "قيد التشغيل",
       "runningCountBadge": "{count} جلسة قيد التشغيل",
-      "statusCancelledBadge": "ملغى",
       "unread": "غير مقروء",
       "awaitingCountBadge": "{count, plural, other {# جلسات تنتظرك}}",
       "statusAwaiting": {
@@ -15042,7 +15043,6 @@
         "other": "بانتظارك",
         "source": "بانتظار اختيارك"
       },
-      "cancelled": "أُلغيت",
       "waiting": "تُتابَع تلقائيًا",
       "background": "في الخلفية"
     },
