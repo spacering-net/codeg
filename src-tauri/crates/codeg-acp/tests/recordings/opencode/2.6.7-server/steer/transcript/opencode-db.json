@@ -1,0 +1,695 @@
+{
+ "session_v2": [
+  {
+   "id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "parent_id": null,
+   "fork_session_id": null,
+   "fork_boundary": null,
+   "directory": "/NDLIVE/ws/steer",
+   "title": null,
+   "version": "2.6.7",
+   "agent": null,
+   "model": null,
+   "time_created": 1798432561572,
+   "time_updated": 1798432573975
+  }
+ ],
+ "session_message": [
+  {
+   "id": "msg_2baef19d7001yHkKHMq8dTBToa",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "user",
+   "seq": 4,
+   "time_created": 1798432561926,
+   "time_updated": 1798432561926,
+   "data": {
+    "time": {
+     "created": 1798432561926
+    },
+    "text": "RUN sleep 3; echo done"
+   }
+  },
+  {
+   "id": "msg_2baef1b18001vlf8cgBKUDHINZ",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "assistant",
+   "seq": 6,
+   "time_created": 1798432561945,
+   "time_updated": 1798432565212,
+   "data": {
+    "time": {
+     "created": 1798432561945,
+     "firstToken": 1798432561994,
+     "streamed": 1798432561999,
+     "completed": 1798432565211
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "tool-calls",
+    "native": {
+     "responseId": "resp_2"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef1b5200101XF1xcucT3lLf",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "user",
+   "seq": 15,
+   "time_created": 1798432565217,
+   "time_updated": 1798432565217,
+   "data": {
+    "time": {
+     "created": 1798432565217
+    },
+    "text": "SAY steered"
+   }
+  },
+  {
+   "id": "msg_2baef27e5001c956aMIPqBrnXz",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "assistant",
+   "seq": 17,
+   "time_created": 1798432565223,
+   "time_updated": 1798432565250,
+   "data": {
+    "time": {
+     "created": 1798432565223,
+     "firstToken": 1798432565238,
+     "streamed": 1798432565240,
+     "completed": 1798432565250
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_4"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef2805001brS7BRdJkws3fo",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "idle",
+   "seq": 23,
+   "time_created": 1798432565253,
+   "time_updated": 1798432565253,
+   "data": {
+    "time": {
+     "created": 1798432565253
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baef2809001vnaqvy1jcF660X",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "user",
+   "seq": 26,
+   "time_created": 1798432565262,
+   "time_updated": 1798432565263,
+   "data": {
+    "time": {
+     "created": 1798432565262
+    },
+    "text": "SAY late"
+   }
+  },
+  {
+   "id": "msg_2baef2813001n1ERUI86aFJ2Pu",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "assistant",
+   "seq": 28,
+   "time_created": 1798432565268,
+   "time_updated": 1798432565291,
+   "data": {
+    "time": {
+     "created": 1798432565268,
+     "firstToken": 1798432565279,
+     "streamed": 1798432565281,
+     "completed": 1798432565290
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_6"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef282d001EEXjq80nOoZvZv",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "idle",
+   "seq": 34,
+   "time_created": 1798432565293,
+   "time_updated": 1798432565293,
+   "data": {
+    "time": {
+     "created": 1798432565293
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baef282f001rk6HsrwF8l256q",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "user",
+   "seq": 37,
+   "time_created": 1798432565298,
+   "time_updated": 1798432565299,
+   "data": {
+    "time": {
+     "created": 1798432565298
+    },
+    "text": "RUN sleep 8; echo slow"
+   }
+  },
+  {
+   "id": "msg_2baef28360017Tt2pF3Eqdy1jp",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "assistant",
+   "seq": 39,
+   "time_created": 1798432565304,
+   "time_updated": 1798432565866,
+   "data": {
+    "time": {
+     "created": 1798432565304,
+     "firstToken": 1798432565318,
+     "streamed": 1798432565320,
+     "completed": 1798432565865
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "tool-calls",
+    "native": {
+     "responseId": "resp_8"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef2a4d0010K1B7ozwHAkJaf",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "user",
+   "seq": 49,
+   "time_created": 1798432565870,
+   "time_updated": 1798432565870,
+   "data": {
+    "time": {
+     "created": 1798432565870
+    },
+    "text": "SAY sooner"
+   }
+  },
+  {
+   "id": "msg_2baef2a56001IrpbZsollUgzkR",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "synthetic",
+   "seq": 50,
+   "time_created": 1798432565870,
+   "time_updated": 1798432565871,
+   "data": {
+    "time": {
+     "created": 1798432565870
+    },
+    "text": "User requested that active blocking work be moved to the background.\n\nBackgrounded work:\n- shell: sleep 8; echo slow\n\nThe backgrounded work is still unfinished. Move on to other work if you can. If there is nothing else useful to do, finish your response. Do not wait, sleep, poll, or report the backgrounded work as complete until a later completion notification is added to the conversation."
+   }
+  },
+  {
+   "id": "msg_2baef2a74001UeoCw3PbuLreT1",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "assistant",
+   "seq": 52,
+   "time_created": 1798432565878,
+   "time_updated": 1798432565905,
+   "data": {
+    "time": {
+     "created": 1798432565878,
+     "firstToken": 1798432565893,
+     "streamed": 1798432565895,
+     "completed": 1798432565905
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_10"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef2a94001vrRNmMvWzFCAV4",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "idle",
+   "seq": 58,
+   "time_created": 1798432565908,
+   "time_updated": 1798432565908,
+   "data": {
+    "time": {
+     "created": 1798432565908
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baef2a54001KckWQA2sWgo3pn",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "synthetic",
+   "seq": 61,
+   "time_created": 1798432573344,
+   "time_updated": 1798432573344,
+   "data": {
+    "metadata": {
+     "source": "shell",
+     "shellID": "sh_2baef2849001QrkoRaiweDZXqq",
+     "jobID": "sh_2baef2849001QrkoRaiweDZXqq",
+     "state": "completed",
+     "truncated": false,
+     "exit": 0,
+     "outputLength": 5
+    },
+    "time": {
+     "created": 1798432573344
+    },
+    "text": "<background-result kind=\"shell\" id=\"sh_2baef2849001QrkoRaiweDZXqq\" state=\"completed\" command=\"sleep 8; echo slow\">\nslow\n\n</background-result>",
+    "description": "sleep 8; echo slow"
+   }
+  },
+  {
+   "id": "msg_2baef47a7001yF28f2aXAC4zh7",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "assistant",
+   "seq": 63,
+   "time_created": 1798432573353,
+   "time_updated": 1798432573385,
+   "data": {
+    "time": {
+     "created": 1798432573353,
+     "firstToken": 1798432573371,
+     "streamed": 1798432573373,
+     "completed": 1798432573384
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_12"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baef47cb001TsZa1YMpb4tWCD",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "idle",
+   "seq": 69,
+   "time_created": 1798432573387,
+   "time_updated": 1798432573387,
+   "data": {
+    "time": {
+     "created": 1798432573387
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baef49e2001vdm0VFHF1tZpHD",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "user",
+   "seq": 72,
+   "time_created": 1798432573930,
+   "time_updated": 1798432573930,
+   "data": {
+    "time": {
+     "created": 1798432573930
+    },
+    "text": "RUN sleep 5; echo q"
+   }
+  },
+  {
+   "id": "msg_2baef49f0001lHsJWvNeuAkC3p",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "assistant",
+   "seq": 74,
+   "time_created": 1798432573937,
+   "time_updated": 1798432573976,
+   "data": {
+    "time": {
+     "created": 1798432573937,
+     "firstToken": 1798432573953,
+     "streamed": 1798432573956,
+     "completed": 1798432573975
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "error",
+    "native": {
+     "responseId": "resp_14"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    }
+   }
+  },
+  {
+   "id": "msg_2baef4a18002WwpAcAg48M2fKY",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "type": "idle",
+   "seq": 83,
+   "time_created": 1798432573976,
+   "time_updated": 1798432573977,
+   "data": {
+    "time": {
+     "created": 1798432573976
+    },
+    "outcome": "interrupted"
+   }
+  }
+ ],
+ "session_part": [
+  {
+   "message_id": "msg_2baef1b18001vlf8cgBKUDHINZ",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "ordinal": 0,
+   "type": "tool",
+   "call_id": "call_2",
+   "time_created": 1798432561995,
+   "time_updated": 1798432565201,
+   "data": {
+    "type": "tool",
+    "id": "call_2",
+    "name": "shell",
+    "executed": false,
+    "native": {
+     "itemId": "fc_2"
+    },
+    "state": {
+     "status": "completed",
+     "input": {
+      "command": "sleep 3; echo done",
+      "description": "e2e"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "done\n"
+      }
+     ],
+     "metadata": {
+      "status": "completed",
+      "truncated": false,
+      "exit": 0
+     }
+    },
+    "time": {
+     "created": 1798432561995,
+     "ran": 1798432561998,
+     "completed": 1798432565201
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baef27e5001c956aMIPqBrnXz",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432565238,
+   "time_updated": 1798432565239,
+   "data": {
+    "type": "text",
+    "text": "steered",
+    "native": {
+     "itemId": "item_4"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baef2813001n1ERUI86aFJ2Pu",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432565280,
+   "time_updated": 1798432565280,
+   "data": {
+    "type": "text",
+    "text": "late",
+    "native": {
+     "itemId": "item_6"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baef28360017Tt2pF3Eqdy1jp",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "ordinal": 0,
+   "type": "tool",
+   "call_id": "call_8",
+   "time_created": 1798432565319,
+   "time_updated": 1798432565849,
+   "data": {
+    "type": "tool",
+    "id": "call_8",
+    "name": "shell",
+    "executed": false,
+    "native": {
+     "itemId": "fc_8"
+    },
+    "state": {
+     "status": "completed",
+     "input": {
+      "command": "sleep 8; echo slow",
+      "description": "e2e"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Command moved to the background (shell ID: sh_2baef2849001QrkoRaiweDZXqq).\nPID: 53747\nOutput is streaming to: /NDLIVE/home-steer/.local/share/opencode/shell/3d0f7e8a9984dc03d5a5382a2ebede042a5da915/sh_2baef2849001QrkoRaiweDZXqq.out"
+      },
+      {
+       "type": "text",
+       "text": "You will be notified automatically when the command finishes. The notification will include the command's output. Unless the user explicitly asks otherwise, DO NOT poll for completion, even if you need the final result to continue. Repeatedly sleeping and reading or searching the output file is polling, not useful work. You may read the current output if it lets you do useful work now, but do not repeatedly check it while waiting for the command to finish. Keep working on anything that does not depend on the result. If you have nothing else to do, end your response; you will be resumed automatically when the command finishes."
+      }
+     ],
+     "metadata": {
+      "status": "running",
+      "truncated": false,
+      "shellID": "sh_2baef2849001QrkoRaiweDZXqq",
+      "pid": 53747
+     }
+    },
+    "time": {
+     "created": 1798432565319,
+     "ran": 1798432565320,
+     "completed": 1798432565849
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baef2a74001UeoCw3PbuLreT1",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432565894,
+   "time_updated": 1798432565895,
+   "data": {
+    "type": "text",
+    "text": "sooner",
+    "native": {
+     "itemId": "item_10"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baef47a7001yF28f2aXAC4zh7",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432573372,
+   "time_updated": 1798432573373,
+   "data": {
+    "type": "text",
+    "text": "sooner",
+    "native": {
+     "itemId": "item_12"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baef49f0001lHsJWvNeuAkC3p",
+   "session_id": "ses_d4510e673ffeQBB7YsSU04w5sn",
+   "ordinal": 0,
+   "type": "tool",
+   "call_id": "call_14",
+   "time_created": 1798432573954,
+   "time_updated": 1798432573965,
+   "data": {
+    "type": "tool",
+    "id": "call_14",
+    "name": "shell",
+    "executed": false,
+    "native": {
+     "itemId": "fc_14"
+    },
+    "state": {
+     "status": "error",
+     "input": {
+      "command": "sleep 5; echo q",
+      "description": "e2e"
+     },
+     "error": {
+      "type": "tool.execution",
+      "message": "[no output; output file: /NDLIVE/home-steer/.local/share/opencode/shell/3d0f7e8a9984dc03d5a5382a2ebede042a5da915/sh_2baef4a05001nqkQqZoWAIpjBR.out]\n\nCommand interrupted by the user (shell ID: sh_2baef4a05001nqkQqZoWAIpjBR)."
+     },
+     "metadata": {
+      "shellID": "sh_2baef4a05001nqkQqZoWAIpjBR",
+      "interrupted": true,
+      "truncated": false,
+      "notice": "[no output; output file: /NDLIVE/home-steer/.local/share/opencode/shell/3d0f7e8a9984dc03d5a5382a2ebede042a5da915/sh_2baef4a05001nqkQqZoWAIpjBR.out]\n\nCommand interrupted by the user (shell ID: sh_2baef4a05001nqkQqZoWAIpjBR)."
+     }
+    },
+    "time": {
+     "created": 1798432573954,
+     "ran": 1798432573955,
+     "completed": 1798432573965
+    }
+   }
+  }
+ ]
+}

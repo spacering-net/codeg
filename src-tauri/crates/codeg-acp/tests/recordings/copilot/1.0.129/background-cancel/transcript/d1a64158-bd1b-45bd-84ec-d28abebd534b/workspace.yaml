@@ -1,0 +1,12 @@
+id: d1a64158-bd1b-45bd-84ec-d28abebd534b
+cwd: /NDLIVE/ws/background-cancel
+git_root: /NDLIVE/ws/background-cancel
+branch: master
+client_name: probe
+last_client_name: probe
+name: 'TOOL bash {"command": "sleep 9; echo woke > woke.txt", "description": "wait", "mode": "async"}'
+user_named: false
+summary_count: 0
+fork_count: 0
+created_at: 2026-12-28T05:07:16.131Z
+updated_at: 2026-12-28T05:07:16.164Z

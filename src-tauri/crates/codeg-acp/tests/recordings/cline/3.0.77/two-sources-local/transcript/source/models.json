@@ -1,0 +1,30 @@
+{
+ "version": 1,
+ "providers": {
+  "openai-compatible": {
+   "provider": {
+    "name": "My Provider",
+    "baseUrl": "https://gateway.invalid/v1",
+    "defaultModelId": "own-1",
+    "protocol": "openai-chat",
+    "client": "openai-compatible",
+    "capabilities": [
+     "tools",
+     "reasoning"
+    ]
+   },
+   "models": {
+    "own-1": {
+     "id": "own-1",
+     "name": "Own-1",
+     "contextWindow": 123000,
+     "capabilities": [
+      "streaming",
+      "tools",
+      "images"
+     ]
+    }
+   }
+  }
+ }
+}

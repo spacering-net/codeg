@@ -1,0 +1,12 @@
+id: b47a2252-0965-47f0-a444-729717a4ea97
+cwd: /NDLIVE/ws/background-shell
+git_root: /NDLIVE/ws/background-shell
+branch: master
+client_name: probe
+last_client_name: probe
+name: 'TOOL bash {"command": "sleep 7; echo woke", "description": "wait", "mode": "async"}'
+user_named: false
+summary_count: 0
+fork_count: 0
+created_at: 2026-12-28T05:05:39.478Z
+updated_at: 2026-12-28T05:05:39.505Z

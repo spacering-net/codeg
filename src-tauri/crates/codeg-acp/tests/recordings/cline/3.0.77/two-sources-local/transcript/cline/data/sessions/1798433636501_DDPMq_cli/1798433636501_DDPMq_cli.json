@@ -1,0 +1,50 @@
+{
+ "version": 1,
+ "session_id": "1798433636501_DDPMq_cli",
+ "source": "cli",
+ "pid": 91497,
+ "started_at": "2026-12-28T04:53:56.648Z",
+ "ended_at": "2026-12-28T04:53:58.387Z",
+ "exit_code": 1,
+ "status": "failed",
+ "interactive": true,
+ "provider": "codeg-8",
+ "model": "fake-8",
+ "cwd": "/NDLIVE/ws/two-sources-local",
+ "workspace_root": "/NDLIVE/ws/two-sources-local",
+ "enable_tools": true,
+ "enable_spawn": true,
+ "enable_teams": false,
+ "prompt": "<user_input mode=\"act\">SAY two</user_input>",
+ "metadata": {
+  "sessionHistoryOrigin": {
+   "mode": "user",
+   "version": "3.0.77"
+  },
+  "git": {
+   "branch": "master"
+  },
+  "title": "SAY two",
+  "totalCost": 0,
+  "aggregatedAgentsCost": 0,
+  "usage": {
+   "inputTokens": 10,
+   "outputTokens": 5,
+   "cacheReadTokens": 0,
+   "cacheWriteTokens": 0,
+   "totalCost": 0
+  },
+  "aggregateUsage": {
+   "inputTokens": 10,
+   "outputTokens": 5,
+   "cacheReadTokens": 0,
+   "cacheWriteTokens": 0,
+   "totalCost": 0
+  },
+  "terminal_marker": "failed_external_process_exit",
+  "terminal_marker_at": "2026-12-28T04:53:58.387Z",
+  "terminal_marker_pid": 91497,
+  "terminal_marker_source": "stale_session_reconciler"
+ },
+ "messages_path": "/NDLIVE/home-two-sources-local/cline/data/sessions/1798433636501_DDPMq_cli/1798433636501_DDPMq_cli.messages.json"
+}

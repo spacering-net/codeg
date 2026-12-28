@@ -1,0 +1,47 @@
+{
+ "version": 1,
+ "updated_at": "2026-12-28T04:53:56.861Z",
+ "agent": "lead",
+ "sessionId": "1798433636501_DDPMq_cli",
+ "origin": {
+  "source": "cli",
+  "mode": "user",
+  "sessionId": "1798433636501_DDPMq_cli",
+  "version": "3.0.77"
+ },
+ "messages": [
+  {
+   "id": "8306f861-bbf0-4075-9dc8-87c4838d3e86",
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<user_input mode=\"act\">SAY two</user_input>"
+    }
+   ],
+   "ts": 1798433636834
+  },
+  {
+   "id": "msg_dC1k_13U",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "two"
+    }
+   ],
+   "ts": 1798433636859,
+   "modelInfo": {
+    "id": "fake-8",
+    "provider": "codeg-8"
+   },
+   "metrics": {
+    "inputTokens": 10,
+    "outputTokens": 5,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0
+   }
+  }
+ ],
+ "system_prompt": "You are Cline, an AI coding agent. Your primary goal is to assist users with var [... 4225 characters left out]"
+}

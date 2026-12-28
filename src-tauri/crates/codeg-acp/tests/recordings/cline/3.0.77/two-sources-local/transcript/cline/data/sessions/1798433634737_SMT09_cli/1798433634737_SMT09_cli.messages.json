@@ -1,0 +1,111 @@
+{
+ "version": 1,
+ "updated_at": "2026-12-28T04:53:58.642Z",
+ "agent": "lead",
+ "sessionId": "1798433634737_SMT09_cli",
+ "origin": {
+  "source": "cli",
+  "mode": "user",
+  "sessionId": "1798433634737_SMT09_cli",
+  "version": "3.0.77"
+ },
+ "messages": [
+  {
+   "id": "885aabfa-2adf-4b9b-a468-cf5809297255",
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<user_input mode=\"act\">SAY own</user_input>"
+    }
+   ],
+   "ts": 1798433635140
+  },
+  {
+   "id": "msg_rB3H2i5_",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "own"
+    }
+   ],
+   "ts": 1798433635162,
+   "modelInfo": {
+    "id": "own-1",
+    "provider": "openai-compatible"
+   },
+   "metrics": {
+    "inputTokens": 10,
+    "outputTokens": 5,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0
+   }
+  },
+  {
+   "id": "5e6e0cf8-1314-4018-a0f0-1c376e2252f9",
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<user_input mode=\"act\">SAY moved</user_input>"
+    }
+   ],
+   "ts": 1798433637730
+  },
+  {
+   "id": "msg_VvNKGzeo",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "moved"
+    }
+   ],
+   "ts": 1798433637734,
+   "modelInfo": {
+    "id": "fake-8",
+    "provider": "codeg-8"
+   },
+   "metrics": {
+    "inputTokens": 10,
+    "outputTokens": 5,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0
+   }
+  },
+  {
+   "id": "540a47fb-e73c-43d9-9061-01ef3f37b380",
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "<user_input mode=\"act\">SAY back</user_input>"
+    }
+   ],
+   "ts": 1798433638619
+  },
+  {
+   "id": "msg_9YN5SeQm",
+   "role": "assistant",
+   "content": [
+    {
+     "type": "text",
+     "text": "back"
+    }
+   ],
+   "ts": 1798433638639,
+   "modelInfo": {
+    "id": "own-1",
+    "provider": "openai-compatible"
+   },
+   "metrics": {
+    "inputTokens": 10,
+    "outputTokens": 5,
+    "cacheReadTokens": 0,
+    "cacheWriteTokens": 0
+   }
+  }
+ ],
+ "system_prompt": "You are Cline, an AI coding agent. Your primary goal is to assist users with var [... 4225 characters left out]"
+}

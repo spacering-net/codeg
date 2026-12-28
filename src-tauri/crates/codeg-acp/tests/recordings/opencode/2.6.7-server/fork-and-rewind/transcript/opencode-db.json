@@ -1,0 +1,1135 @@
+{
+ "session_v2": [
+  {
+   "id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "parent_id": null,
+   "fork_session_id": null,
+   "fork_boundary": null,
+   "directory": "/NDLIVE/ws/fork-and-rewind",
+   "title": null,
+   "version": "2.6.7",
+   "agent": null,
+   "model": null,
+   "time_created": 1798432752118,
+   "time_updated": 1798432754047
+  },
+  {
+   "id": "ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "parent_id": null,
+   "fork_session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "fork_boundary": {
+    "type": "before",
+    "messageID": "msg_2baf203ff001YZj8INS6aLDgDq"
+   },
+   "directory": "/NDLIVE/ws/fork-and-rewind",
+   "title": null,
+   "version": "2.6.7",
+   "agent": null,
+   "model": null,
+   "time_created": 1798432752844,
+   "time_updated": 1798432752881
+  },
+  {
+   "id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "parent_id": null,
+   "fork_session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "fork_boundary": {
+    "type": "through",
+    "messageID": "msg_2baf204c8001bEWSp9OzIxYDR3"
+   },
+   "directory": "/NDLIVE/ws/fork-and-rewind",
+   "title": null,
+   "version": "2.6.7",
+   "agent": null,
+   "model": null,
+   "time_created": 1798432752885,
+   "time_updated": 1798432752887
+  }
+ ],
+ "session_message": [
+  {
+   "id": "msg_2baf204f5002zFvyGqAptISpAR_4",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "type": "user",
+   "seq": 4,
+   "time_created": 1798432752486,
+   "time_updated": 1798432752486,
+   "data": {
+    "time": {
+     "created": 1798432752486
+    },
+    "text": "TOOL write {\"path\":\"/NDLIVE/ws/fork-and-rewind/f.txt\",\"content\":\"one\"}"
+   }
+  },
+  {
+   "id": "msg_2baf204f5002zFvyGqAptISpAR_6",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "type": "assistant",
+   "seq": 6,
+   "time_created": 1798432752496,
+   "time_updated": 1798432752602,
+   "data": {
+    "time": {
+     "created": 1798432752496,
+     "firstToken": 1798432752538,
+     "streamed": 1798432752542,
+     "completed": 1798432752601
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "files": [
+      "f.txt"
+     ]
+    },
+    "finish": "tool-calls",
+    "native": {
+     "responseId": "resp_2"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf204f5002zFvyGqAptISpAR_14",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "type": "assistant",
+   "seq": 14,
+   "time_created": 1798432752609,
+   "time_updated": 1798432752634,
+   "data": {
+    "time": {
+     "created": 1798432752609,
+     "firstToken": 1798432752621,
+     "streamed": 1798432752624,
+     "completed": 1798432752633
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "end": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_3"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf204f5002zFvyGqAptISpAR_20",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "type": "idle",
+   "seq": 20,
+   "time_created": 1798432752636,
+   "time_updated": 1798432752636,
+   "data": {
+    "time": {
+     "created": 1798432752636
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baf204f5002zFvyGqAptISpAR_23",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "type": "user",
+   "seq": 23,
+   "time_created": 1798432752643,
+   "time_updated": 1798432752643,
+   "data": {
+    "time": {
+     "created": 1798432752643
+    },
+    "text": "TOOL write {\"path\":\"/NDLIVE/ws/fork-and-rewind/n.txt\",\"content\":\"new\"}"
+   }
+  },
+  {
+   "id": "msg_2baf204f5002zFvyGqAptISpAR_25",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "type": "assistant",
+   "seq": 25,
+   "time_created": 1798432752649,
+   "time_updated": 1798432752716,
+   "data": {
+    "time": {
+     "created": 1798432752649,
+     "firstToken": 1798432752661,
+     "streamed": 1798432752663,
+     "completed": 1798432752715
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "end": "e875b51587c0873e506a2a61c7ee77f3ea41f8b3",
+     "files": [
+      "n.txt"
+     ]
+    },
+    "finish": "tool-calls",
+    "native": {
+     "responseId": "resp_5"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf204f5002zFvyGqAptISpAR_33",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "type": "assistant",
+   "seq": 33,
+   "time_created": 1798432752722,
+   "time_updated": 1798432752744,
+   "data": {
+    "time": {
+     "created": 1798432752722,
+     "firstToken": 1798432752733,
+     "streamed": 1798432752735,
+     "completed": 1798432752744
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "e875b51587c0873e506a2a61c7ee77f3ea41f8b3",
+     "end": "e875b51587c0873e506a2a61c7ee77f3ea41f8b3",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_6"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf204f5002zFvyGqAptISpAR_39",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "type": "idle",
+   "seq": 39,
+   "time_created": 1798432752746,
+   "time_updated": 1798432752746,
+   "data": {
+    "time": {
+     "created": 1798432752746
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baf204f5002zFvyGqAptISpAR_42",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "type": "user",
+   "seq": 42,
+   "time_created": 1798432752752,
+   "time_updated": 1798432752752,
+   "data": {
+    "time": {
+     "created": 1798432752752
+    },
+    "text": "TOOL write {\"path\":\"/NDLIVE/ws/fork-and-rewind/f.txt\",\"content\":\"two\"}"
+   }
+  },
+  {
+   "id": "msg_2baf204f5002zFvyGqAptISpAR_44",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "type": "assistant",
+   "seq": 44,
+   "time_created": 1798432752756,
+   "time_updated": 1798432752812,
+   "data": {
+    "time": {
+     "created": 1798432752756,
+     "firstToken": 1798432752768,
+     "streamed": 1798432752770,
+     "completed": 1798432752811
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "e875b51587c0873e506a2a61c7ee77f3ea41f8b3",
+     "end": "89a85e8f16702059158f815a0910003eb9765dad",
+     "files": [
+      "f.txt"
+     ]
+    },
+    "finish": "tool-calls",
+    "native": {
+     "responseId": "resp_8"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf204f5002zFvyGqAptISpAR_52",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "type": "assistant",
+   "seq": 52,
+   "time_created": 1798432752817,
+   "time_updated": 1798432752838,
+   "data": {
+    "time": {
+     "created": 1798432752817,
+     "firstToken": 1798432752827,
+     "streamed": 1798432752829,
+     "completed": 1798432752837
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "89a85e8f16702059158f815a0910003eb9765dad",
+     "end": "89a85e8f16702059158f815a0910003eb9765dad",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_9"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf204f5002zFvyGqAptISpAR_58",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "type": "idle",
+   "seq": 58,
+   "time_created": 1798432752840,
+   "time_updated": 1798432752840,
+   "data": {
+    "time": {
+     "created": 1798432752840
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baf204cc0027MMwiexly3bu5v_4",
+   "session_id": "ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "type": "user",
+   "seq": 4,
+   "time_created": 1798432752486,
+   "time_updated": 1798432752486,
+   "data": {
+    "time": {
+     "created": 1798432752486
+    },
+    "text": "TOOL write {\"path\":\"/NDLIVE/ws/fork-and-rewind/f.txt\",\"content\":\"one\"}"
+   }
+  },
+  {
+   "id": "msg_2baf204cc0027MMwiexly3bu5v_6",
+   "session_id": "ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "type": "assistant",
+   "seq": 6,
+   "time_created": 1798432752496,
+   "time_updated": 1798432752602,
+   "data": {
+    "time": {
+     "created": 1798432752496,
+     "firstToken": 1798432752538,
+     "streamed": 1798432752542,
+     "completed": 1798432752601
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "files": [
+      "f.txt"
+     ]
+    },
+    "finish": "tool-calls",
+    "native": {
+     "responseId": "resp_2"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf204cc0027MMwiexly3bu5v_14",
+   "session_id": "ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "type": "assistant",
+   "seq": 14,
+   "time_created": 1798432752609,
+   "time_updated": 1798432752634,
+   "data": {
+    "time": {
+     "created": 1798432752609,
+     "firstToken": 1798432752621,
+     "streamed": 1798432752624,
+     "completed": 1798432752633
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "end": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_3"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf204cc0027MMwiexly3bu5v_20",
+   "session_id": "ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "type": "idle",
+   "seq": 20,
+   "time_created": 1798432752636,
+   "time_updated": 1798432752636,
+   "data": {
+    "time": {
+     "created": 1798432752636
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_fork_notice_ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "session_id": "ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "type": "synthetic",
+   "seq": 24,
+   "time_created": 1798432752852,
+   "time_updated": 1798432752853,
+   "data": {
+    "time": {
+     "created": 1798432752852
+    },
+    "text": "<fork-notice>\nThis conversation is a fork of another conversation, copied up to the previous message. The original conversation keeps going on its own and may be active right now, as may other forks of it.\n- Work started before the fork belongs to the original: background subagents, background shells, schedules, and follow-ups promised there. Their results and notifications go to the original, never here, and you can't continue those subagents. Don't wait for them, redo them, or report their results as yours; if it matters, check what already happened (files, git, PRs, CI).\n- Files, repositories, branches and external services are shared with the original. Before changing something the original was working on (its uncommitted changes, branches, worktrees, PRs, deploys, messages), check its current state, and put work that diverges from it on a new branch or worktree.\n- Otherwise work normally: new tasks need no extra checks, branches or questions.\n- If it's unclear whether this fork or the original should do something, ask.\n</fork-notice>",
+    "description": "Fork notice"
+   }
+  },
+  {
+   "id": "msg_2baf204d1001AKJGwgSHeyBRC7",
+   "session_id": "ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "type": "user",
+   "seq": 25,
+   "time_created": 1798432752853,
+   "time_updated": 1798432752853,
+   "data": {
+    "time": {
+     "created": 1798432752853
+    },
+    "text": "SAY in the fork"
+   }
+  },
+  {
+   "id": "msg_2baf204d8001WJ3YOBz9zTxCcj",
+   "session_id": "ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "type": "assistant",
+   "seq": 27,
+   "time_created": 1798432752857,
+   "time_updated": 1798432752881,
+   "data": {
+    "time": {
+     "created": 1798432752857,
+     "firstToken": 1798432752871,
+     "streamed": 1798432752872,
+     "completed": 1798432752881
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "89a85e8f16702059158f815a0910003eb9765dad",
+     "end": "89a85e8f16702059158f815a0910003eb9765dad",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_11"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf204f3001Nn5BtNRRaqrRLu",
+   "session_id": "ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "type": "idle",
+   "seq": 33,
+   "time_created": 1798432752883,
+   "time_updated": 1798432752883,
+   "data": {
+    "time": {
+     "created": 1798432752883
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baf2022a001HS2iF5QXOeE4ZX",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "type": "user",
+   "seq": 4,
+   "time_created": 1798432752486,
+   "time_updated": 1798432752486,
+   "data": {
+    "time": {
+     "created": 1798432752486
+    },
+    "text": "TOOL write {\"path\":\"/NDLIVE/ws/fork-and-rewind/f.txt\",\"content\":\"one\"}"
+   }
+  },
+  {
+   "id": "msg_2baf2036f001zTBA7Qyvu33oqE",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "type": "assistant",
+   "seq": 6,
+   "time_created": 1798432752496,
+   "time_updated": 1798432752602,
+   "data": {
+    "time": {
+     "created": 1798432752496,
+     "firstToken": 1798432752538,
+     "streamed": 1798432752542,
+     "completed": 1798432752601
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "files": [
+      "f.txt"
+     ]
+    },
+    "finish": "tool-calls",
+    "native": {
+     "responseId": "resp_2"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf203e0001Xv5k4M4xUAvDDZ",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "type": "assistant",
+   "seq": 14,
+   "time_created": 1798432752609,
+   "time_updated": 1798432752634,
+   "data": {
+    "time": {
+     "created": 1798432752609,
+     "firstToken": 1798432752621,
+     "streamed": 1798432752624,
+     "completed": 1798432752633
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "end": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_3"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf203fc001NWV9r0RQNi9Z0l",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "type": "idle",
+   "seq": 20,
+   "time_created": 1798432752636,
+   "time_updated": 1798432752636,
+   "data": {
+    "time": {
+     "created": 1798432752636
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baf2054b0013NCG26qmyajvjJ",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "type": "user",
+   "seq": 63,
+   "time_created": 1798432752975,
+   "time_updated": 1798432752975,
+   "data": {
+    "time": {
+     "created": 1798432752975
+    },
+    "text": "SAY after"
+   }
+  },
+  {
+   "id": "msg_2baf20553001PfIqvAf01hmrXZ",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "type": "assistant",
+   "seq": 65,
+   "time_created": 1798432752980,
+   "time_updated": 1798432753002,
+   "data": {
+    "time": {
+     "created": 1798432752980,
+     "firstToken": 1798432752992,
+     "streamed": 1798432752993,
+     "completed": 1798432753002
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "end": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_13"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf2056c001Ajt6rFVGaQcpOE",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "type": "idle",
+   "seq": 71,
+   "time_created": 1798432753004,
+   "time_updated": 1798432753004,
+   "data": {
+    "time": {
+     "created": 1798432753004
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baf2056f001spfeDsT3Xy25Br",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "type": "user",
+   "seq": 74,
+   "time_created": 1798432753012,
+   "time_updated": 1798432753012,
+   "data": {
+    "time": {
+     "created": 1798432753012
+    },
+    "text": "SLOW 40"
+   }
+  },
+  {
+   "id": "msg_2baf20577001HCLcD0aWVyD94O",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "type": "assistant",
+   "seq": 76,
+   "time_created": 1798432753016,
+   "time_updated": 1798432754047,
+   "data": {
+    "time": {
+     "created": 1798432753016,
+     "firstToken": 1798432753028,
+     "streamed": 1798432754036,
+     "completed": 1798432754047
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "end": "7d6c50628c2ca0bce4702499ee2d7a2b0b8cdc20",
+     "files": []
+    },
+    "finish": "error",
+    "error": {
+     "type": "aborted",
+     "message": "Step interrupted"
+    }
+   }
+  }
+ ],
+ "session_part": [
+  {
+   "message_id": "msg_2baf204f5002zFvyGqAptISpAR_14",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432752622,
+   "time_updated": 1798432752623,
+   "data": {
+    "type": "text",
+    "text": "ran it",
+    "native": {
+     "itemId": "item_3"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf204f5002zFvyGqAptISpAR_25",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "ordinal": 0,
+   "type": "tool",
+   "call_id": "call_5",
+   "time_created": 1798432752662,
+   "time_updated": 1798432752665,
+   "data": {
+    "type": "tool",
+    "id": "call_5",
+    "name": "write",
+    "executed": false,
+    "native": {
+     "itemId": "fc_5"
+    },
+    "state": {
+     "status": "completed",
+     "input": {
+      "path": "/NDLIVE/ws/fork-and-rewind/n.txt",
+      "content": "new"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Created file successfully: n.txt"
+      }
+     ],
+     "metadata": {
+      "truncated": false
+     }
+    },
+    "time": {
+     "created": 1798432752662,
+     "ran": 1798432752663,
+     "completed": 1798432752665
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf204f5002zFvyGqAptISpAR_33",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432752734,
+   "time_updated": 1798432752734,
+   "data": {
+    "type": "text",
+    "text": "ran it",
+    "native": {
+     "itemId": "item_6"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf204f5002zFvyGqAptISpAR_44",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "ordinal": 0,
+   "type": "tool",
+   "call_id": "call_8",
+   "time_created": 1798432752769,
+   "time_updated": 1798432752772,
+   "data": {
+    "type": "tool",
+    "id": "call_8",
+    "name": "write",
+    "executed": false,
+    "native": {
+     "itemId": "fc_8"
+    },
+    "state": {
+     "status": "completed",
+     "input": {
+      "path": "/NDLIVE/ws/fork-and-rewind/f.txt",
+      "content": "two"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Wrote file successfully: f.txt"
+      }
+     ],
+     "metadata": {
+      "truncated": false
+     }
+    },
+    "time": {
+     "created": 1798432752769,
+     "ran": 1798432752769,
+     "completed": 1798432752772
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf204f5002zFvyGqAptISpAR_52",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432752828,
+   "time_updated": 1798432752828,
+   "data": {
+    "type": "text",
+    "text": "ran it",
+    "native": {
+     "itemId": "item_9"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf204f5002zFvyGqAptISpAR_6",
+   "session_id": "ses_d450dfb0affet4qcsTiC0SIhOP",
+   "ordinal": 0,
+   "type": "tool",
+   "call_id": "call_2",
+   "time_created": 1798432752539,
+   "time_updated": 1798432752545,
+   "data": {
+    "type": "tool",
+    "id": "call_2",
+    "name": "write",
+    "executed": false,
+    "native": {
+     "itemId": "fc_2"
+    },
+    "state": {
+     "status": "completed",
+     "input": {
+      "path": "/NDLIVE/ws/fork-and-rewind/f.txt",
+      "content": "one"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Created file successfully: f.txt"
+      }
+     ],
+     "metadata": {
+      "truncated": false
+     }
+    },
+    "time": {
+     "created": 1798432752539,
+     "ran": 1798432752541,
+     "completed": 1798432752545
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf204cc0027MMwiexly3bu5v_14",
+   "session_id": "ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432752622,
+   "time_updated": 1798432752623,
+   "data": {
+    "type": "text",
+    "text": "ran it",
+    "native": {
+     "itemId": "item_3"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf204cc0027MMwiexly3bu5v_6",
+   "session_id": "ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "ordinal": 0,
+   "type": "tool",
+   "call_id": "call_2",
+   "time_created": 1798432752539,
+   "time_updated": 1798432752545,
+   "data": {
+    "type": "tool",
+    "id": "call_2",
+    "name": "write",
+    "executed": false,
+    "native": {
+     "itemId": "fc_2"
+    },
+    "state": {
+     "status": "completed",
+     "input": {
+      "path": "/NDLIVE/ws/fork-and-rewind/f.txt",
+      "content": "one"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Created file successfully: f.txt"
+      }
+     ],
+     "metadata": {
+      "truncated": false
+     }
+    },
+    "time": {
+     "created": 1798432752539,
+     "ran": 1798432752541,
+     "completed": 1798432752545
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf204d8001WJ3YOBz9zTxCcj",
+   "session_id": "ses_d450dfb33ffe6XxQezpwUO8RHd",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432752871,
+   "time_updated": 1798432752872,
+   "data": {
+    "type": "text",
+    "text": "in the fork",
+    "native": {
+     "itemId": "item_11"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf2036f001zTBA7Qyvu33oqE",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "ordinal": 0,
+   "type": "tool",
+   "call_id": "call_2",
+   "time_created": 1798432752539,
+   "time_updated": 1798432752545,
+   "data": {
+    "type": "tool",
+    "id": "call_2",
+    "name": "write",
+    "executed": false,
+    "native": {
+     "itemId": "fc_2"
+    },
+    "state": {
+     "status": "completed",
+     "input": {
+      "path": "/NDLIVE/ws/fork-and-rewind/f.txt",
+      "content": "one"
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "Created file successfully: f.txt"
+      }
+     ],
+     "metadata": {
+      "truncated": false
+     }
+    },
+    "time": {
+     "created": 1798432752539,
+     "ran": 1798432752541,
+     "completed": 1798432752545
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf203e0001Xv5k4M4xUAvDDZ",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432752622,
+   "time_updated": 1798432752623,
+   "data": {
+    "type": "text",
+    "text": "ran it",
+    "native": {
+     "itemId": "item_3"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf20553001PfIqvAf01hmrXZ",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432752992,
+   "time_updated": 1798432752993,
+   "data": {
+    "type": "text",
+    "text": "after",
+    "native": {
+     "itemId": "item_13"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf20577001HCLcD0aWVyD94O",
+   "session_id": "ses_d450dfe20ffeWQ1sB5C3beAwgq",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432753028,
+   "time_updated": 1798432754036,
+   "data": {
+    "type": "text",
+    "text": "w0 w1 w2 ",
+    "native": {
+     "itemId": "item_15"
+    }
+   }
+  }
+ ]
+}

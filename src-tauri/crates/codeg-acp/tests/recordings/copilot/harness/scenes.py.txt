@@ -1,0 +1,105 @@
+import sys; sys.path.insert(0, "/NDLIVE/tools")
+from acp import *
+V = os.environ.get("COPILOT_TEST_VERSION", "1.0.129")
+ARGV = [f"{LIVE}/copilot/bin/{V}/package/copilot", "--acp"]
+ALL = {}
+def scene(f): ALL[f.__name__.replace("_", "-")] = f; return f
+
+
+def start(c, extra=None, wire="wire.ndjson", kind="openai", api="completions", **k):
+    e = {"COPILOT_HOME": c.home + "/copilot", "COPILOT_CACHE_HOME": c.home + "/cache", "COPILOT_OFFLINE": "true", "COPILOT_AUTO_UPDATE": "false", "COPILOT_TELEMETRY_DISABLED": "true", "COPILOT_DISABLE_LOGIN_SHELL_ENV": "true",
+         "COPILOT_PROVIDER_BASE_URL": c.model.url + ("/v1" if kind == "openai" else ""), "COPILOT_PROVIDER_TYPE": kind, "COPILOT_PROVIDER_API_KEY": "sk-fake-copilot", "COPILOT_PROVIDER_WIRE_API": api, "COPILOT_MODEL": "fake-1", "COPILOT_PROVIDER_MAX_PROMPT_TOKENS": "123000", "COPILOT_PROVIDER_MAX_OUTPUT_TOKENS": "8000", **(extra or {})}
+    return Acp(c.rec, wire, ARGV, base_env(c.home, {k: v for k, v in e.items() if v is not None}), c.ws, **k)
+
+
+def reads(c, since=0):
+    out = []
+    for b in c.model.bodies()[since:]:
+        out.append([(m.get("role"), (m["content"] if isinstance(m.get("content"), str) else json.dumps(m.get("content")))[-90:]) for m in b["body"].get("messages") or b["body"].get("input") or []][-4:])
+    return out
+
+
+def fmt(name, kind, api):
+    c = Case("copilot", "provider-" + name); a = start(c, kind=kind, api=api); print("init", short(a.init, 1500)); sid = a.new(); print("new", short(a.opened, 1800)); n = a.c.mark(); print("turn", a.prompt(sid, "SAY hello"), repr(a.text(n)), a.kinds(n)); n = a.c.mark(); print("tool", a.prompt(sid, "RUN echo hi"), a.kinds(n), "asked", [m for m, _ in a.asked]); print("usage", [u for u in a.updates() if u["sessionUpdate"] == "usage_update"][-2:]); print("fail", a.prompt(sid, "FAIL 401", 60)); print("sent", c.sent()); print("others", a.others()[:6]); a.close()
+    b = start(c, wire="wire.load.ndjson", kind=kind, api=api); n = b.c.mark(); print("load", short(b.call("session/load", {"sessionId": sid, "cwd": c.ws, "mcpServers": []}), 120), b.kinds(n)); k = len(c.model.bodies()); print("two", b.prompt(sid, "SAY two"), c.sent(k)); b.close(); c.done()
+
+
+@scene
+def provider_chat(): fmt("chat", "openai", "completions")
+@scene
+def provider_responses(): fmt("responses", "openai", "responses")
+@scene
+def provider_anthropic(): fmt("anthropic", "anthropic", "completions")
+
+
+CAPS = {"_meta": {"github.com/copilot": {"interactive": True, "events": ["assistant.turn_start", "assistant.idle", "session.idle"]}}}
+steer = lambda a, sid, text: a.call("_session/steering", {"sessionId": sid, "prompt": [{"type": "text", "text": text}], "_meta": {"steering": {"idleBehavior": "promptRequired"}}})
+T = lambda _tool, **k: "TOOL " + _tool + " " + json.dumps(k)
+
+
+def line(a, since=0, t0=None):
+    """what came, with its time, equal kinds in a row once"""
+    out = []
+    for ms, m in a.c.frames[since:]:
+        p = m.get("params") or {}; u = p.get("update") or {}
+        k = u.get("sessionUpdate") or (p.get("type") and "EVENT " + p["type"] + (" sub" if p.get("agentId") else "")) or m.get("method") or ("answer %s %s" % (m.get("id"), short((m.get("result") or m.get("error") or {}), 60)))
+        if k.startswith("tool"): k += f":{u.get('status')}:{u.get('title') or ''}"[:60]
+        if k == "agent_message_chunk": k += " " + repr(u["content"].get("text", ""))[:40]
+        if not out or out[-1][1] != k: out.append((ms, k))
+    t0 = t0 if t0 is not None else (out[0][0] if out else 0); return [f"+{ms - t0} {k}" for ms, k in out if not any(x in k for x in ("available_commands", "config_option", "usage_update"))]
+
+
+@scene
+def steering():
+    c = Case("copilot", "steering"); a = start(c); sid = a.new(); k = len(c.model.bodies()); i = a.start(sid, "RUN sleep 3 && echo one"); time.sleep(1.5); n = a.c.mark(); print("during a command", steer(a, sid, "SAY steered")); print(short(a.end(i), 200)); print(line(a, n)); print("reads", *reads(c, k), sep="\n   ")
+    k = len(c.model.bodies()); i = a.start(sid, "SLOW 8"); time.sleep(1.5); n = a.c.mark(); print("during a text", steer(a, sid, "SAY one more")); print(steer(a, sid, "SAY and two more")); print(short(a.end(i), 200)); print(line(a, n)); print("reads", *reads(c, k), sep="\n   ")
+    n = a.c.mark(); print("nothing running", steer(a, sid, "SAY nobody")); time.sleep(1); print(line(a, n)); print("unknown session", steer(a, "00000000-0000-0000-0000-000000000000", "SAY x")); print("no idleBehavior", a.call("_session/steering", {"sessionId": sid, "prompt": [{"type": "text", "text": "SAY z"}]}))
+    i = a.start(sid, "SAY quick"); print("right after its prompt", steer(a, sid, "SAY right behind")); print(short(a.end(i), 60), repr(a.text(n))); a.close()
+    b = start(c, wire="wire.load.ndjson"); n = b.c.mark(); b.call("session/load", {"sessionId": sid, "cwd": c.ws, "mcpServers": []}); print("load", [(u["sessionUpdate"][:5], u["content"].get("text", "")[:50]) for u in b.updates(n) if "message_chunk" in u["sessionUpdate"]]); b.close(); c.done()
+
+
+@scene
+def second_prompt():
+    c = Case("copilot", "second-prompt"); a = start(c); sid = a.new(); i = a.start(sid, "RUN sleep 3 && echo one"); time.sleep(1.5); n = a.c.mark(); j = a.start(sid, "SAY second"); print("first", short(a.end(i), 160)); print("second", short(a.end(j), 160)); print(line(a, n)); print("reads", *reads(c)[-2:], sep="\n   "); a.close(); c.done()
+
+
+def bg(name, order, then=None, wait=14, caps=CAPS, hold=1.5):
+    c = Case("copilot", name); a = start(c, caps=caps); sid = a.new(); n = a.c.mark(); i = a.start(sid, order)
+    try: print("answer within 4 s", short(a.end(i, 4), 200)); done = True
+    except TimeoutError: print("no answer after 4 s"); done = False
+    if then: print(then.__name__, then(a, sid))
+    if not done:
+        try: print("answer", short(a.end(i, wait), 260))
+        except TimeoutError as e: print(e)
+    time.sleep(hold); print(*line(a, n), sep="\n   "); print("reads", *reads(c)[1:], sep="\n   "); print("usage", [u for u in a.updates(n) if u["sessionUpdate"] == "usage_update"][-1:]); a.close(); c.done()
+
+
+@scene
+def background_shell(): bg("background-shell", T("bash", command="sleep 7; echo woke", description="wait", mode="async"))
+@scene
+def background_detached(): bg("background-detached", T("bash", command="sleep 7; echo woke", description="wait", mode="async", detach=True), hold=8)
+@scene
+def background_agent(): bg("background-agent", T("task", description="look", prompt="RUN sleep 6 && echo sub", agent_type="general-purpose", name="helper", mode="background"))
+
+
+@scene
+def background_steer():
+    def steered(a, sid): return steer(a, sid, "SAY while it waits")
+    bg("background-steer", T("bash", command="sleep 9; echo woke", description="wait", mode="async"), steered)
+
+
+@scene
+def background_prompt():
+    """a second session/prompt while only background work is left"""
+    def prompt(a, sid): return short(a.prompt(sid, "SAY next prompt", 8), 160)
+    bg("background-prompt", T("bash", command="sleep 9; echo woke", description="wait", mode="async"), prompt)
+
+
+@scene
+def background_cancel():
+    def cancel(a, sid): a.c.notify("session/cancel", {"sessionId": sid}); time.sleep(1); return "sent"
+    bg("background-cancel", T("bash", command="sleep 9; echo woke > woke.txt", description="wait", mode="async"), cancel, wait=5, hold=8)
+
+
+if __name__ == "__main__":
+    for n in sys.argv[1:] or ALL: print("=====", n, flush=True); ALL[n]()

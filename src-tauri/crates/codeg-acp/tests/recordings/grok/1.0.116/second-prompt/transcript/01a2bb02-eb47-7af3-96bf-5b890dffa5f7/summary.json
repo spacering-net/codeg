@@ -1,0 +1,27 @@
+{
+ "info": {
+  "id": "01a2bb02-eb47-7af3-96bf-5b890dffa5f7",
+  "cwd": "/NDLIVE/ws/second-prompt"
+ },
+ "agent_id": "ag1.a16abbd4522d4eea8dd0225e3bd75a3c",
+ "attempt_id": "at1.96ce29b9d1643d3b224f16103085b24",
+ "session_summary": "second",
+ "created_at": "2026-12-28T04:57:40.442927Z",
+ "updated_at": "2026-12-28T04:57:44.498468Z",
+ "num_messages": 9,
+ "num_chat_messages": 9,
+ "current_model_id": "fake-1",
+ "next_trace_turn": 2,
+ "chat_format_version": 1,
+ "git_root_dir": "/NDLIVE/ws/second-prompt/",
+ "head_commit": "2542847a793ed67753c9eefee6cfbee46baa30a6",
+ "head_branch": "master",
+ "request_id": "36b840f1-2af1-4041-913f-dede5dad07a4",
+ "grok_home": "/NDLIVE/home-second-prompt/grok",
+ "last_active_at": "2026-12-28T04:57:44.426580Z",
+ "generated_title": "second",
+ "agent_name": "grok-build-plan",
+ "sandbox_profile": "off",
+ "last_turn_summary": "second",
+ "last_turn_summary_prompt_id": "36b840f1-2af1-4041-913f-dede5dad07a4"
+}
