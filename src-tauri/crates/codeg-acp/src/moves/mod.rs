@@ -34,14 +34,15 @@
 //! What the other source can't read (it says so to the first message) or turns
 //! out to have another version of goes one level down ([`one_level_down`]).
 //!
-//! Another agent can't read the session. It starts a new one, at the second
-//! level or the third; or it goes on in the last one it had of the conversation
+//! Another agent can't read the session. It starts a new one, at the third level
+//! whichever agent it is; or it goes on in the last one it had of the conversation
 //! (`ResumeWithHandoff`), told what happened since: when it is known where that
 //! ended (`from_end` of the move that left it, the next one's `to_start`), and no
-//! other conversation has it. One that doesn't open is one level down too: a new
-//! session, told all of it. The handoff says which agents had the conversation,
-//! which files changed and what of the plan is open, and nothing quoted in it
-//! can run as a command.
+//! other conversation has it. One that doesn't open gives way to a new session.
+//! Either is told 20,000 tokens at most: which agents had the conversation, what
+//! the user asked for first, which files changed, what of the plan is open, and the
+//! latest, what was said ahead of what tools returned. Nothing quoted in it can run
+//! as a command.
 //!
 //! # Execution (§5B steps 1–6)
 //!

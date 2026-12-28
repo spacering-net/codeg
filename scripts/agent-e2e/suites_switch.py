@@ -31,10 +31,12 @@ AGENTS = {
     "codex": ("claude_code", "pi"),
     "zcode": ("claude_code",),
 }
-# What Codeg puts ahead of the first message for an agent that takes no history
-# (codeg-acp's moves/handoff.rs, `START` and `FOOTER`).
+# What Codeg puts ahead of the first message for another agent (codeg-acp's
+# moves/handoff.rs, `START` and `FOOTER`), and the most of it, in bytes: 20,000
+# tokens (moves/history.rs, `OTHER_AGENT_MAX_TOKENS`).
 RECORD = "This conversation continues from an earlier session ("
 RECORD_ENDS = "[end of the earlier conversation]"
+RECORD_MOST = 80_000
 # The mode in which each does everything without asking, and the one in which it
 # asks before a command.
 FULL = {"claude_code": "bypassPermissions", "codex": "full-access", "zcode": "yolo"}
@@ -397,11 +399,6 @@ def holds(r, word, own, missed=()):
     r.check(seen == wants and record.count(RECORD) == bool(missed), f"  with {has}, each message once", seen)
 
 
-def way_in(agent):
-    """How a conversation comes to an agent that didn't have it before."""
-    return "fresh_with_history" if agent == "codex" else "fresh_with_handoff"
-
-
 def crash(r):
     """`kill -9` on Codeg and all it started, and a new start."""
     left = r.cli()
@@ -427,13 +424,10 @@ def there_and_back(r):
     t = Talk(r)
     t.say("SAY alpha", first, "a conversation begins")
     home = t.session()
-    # Codex is given the conversation as if it had been its own, any other the
-    # latest of it in a record.
-    codex = second == "codex"
     row = t.pick(second)
-    r.check(row.get("carried") == ("full" if codex else "recent"), "with what there was so far", row)
+    r.check(row.get("carried") == "recent", "with the latest of what there was so far", row)
     t.say("SAY beta", second, "the next message takes it there")
-    holds(r, "beta", *((["alpha"], []) if codex else ([], ["alpha"])))
+    holds(r, "beta", [], ["alpha"])
     t.is_with(second, "the conversation is with that agent now")
     away = t.session()
     r.check(away and away != home, "in a session of its own", [home, away])
@@ -446,12 +440,12 @@ def there_and_back(r):
 
     t.pick(second)
     t.say("SAY delta", second, "and there again")
-    holds(r, "delta", ["alpha", "beta"] if codex else ["beta"], ["gamma"])
+    holds(r, "delta", ["beta"], ["gamma"])
     r.check(t.session() == away, "in the session it had there, too", [away, t.session()])
 
     one, two = t.on[first].source, t.on[second].source
     back = "resume_with_handoff"
-    wants = [(one, two, way_in(second)), (two, one, back), (one, two, back)]
+    wants = [(one, two, "fresh_with_handoff"), (two, one, back), (one, two, back)]
     r.check(t.dividers() == wants, "behind a divider each time", t.dividers())
     moved = [(how, "committed") for _, _, how in wants]
     r.check(t.moves() == moved, "and nothing is left open", t.moves())
@@ -502,7 +496,7 @@ def looked_up(r):
     t = Talk(r)
     t.say("SAY first of all", r.agent, "a conversation begins")
     t.say("SAY long ago", r.agent, "goes on")
-    # Five that no model has the room for (codeg-acp's moves/history.rs, `Room`).
+    # Five that take more than another agent is told (`RECORD_MOST`).
     for n in range(5):
         t.say(f"SAY long {n}\n" + " ".join(["word"] * 12_000), r.agent, f"and gets long ({n + 1} of 5)")
     t.pick("open_code", start=ANY_MODE)
@@ -512,6 +506,9 @@ def looked_up(r):
     note = told[max(told.find("[earlier messages omitted"), 0):][:300]
     left_out = "SAY long ago" not in told and f"session_id {t.conv} " in note
     r.check(left_out, "which is told how to look up what was left out", note)
+    record = next((text.partition(RECORD_ENDS)[0] for _, text in turns[asked] if RECORD in text), "")
+    size = len(record.encode())
+    r.check(RECORD_MOST / 2 < size <= RECORD_MOST, "and isn't told more than it may be", size)
     after = [x["n"] for x in r.llm_log("ran it") if x["n"] > asked]
     found = turns[after[0]][-1][1] if after else ""
     r.check("SAY first of all" in found and "SAY long ago" in found, "looks it up, and has it", found[:2000])
@@ -652,7 +649,7 @@ def killed_after(r):
         asked = until(lambda: [x for x in r.llm_log("61") if x["key"] == key], 90)
     r.check(asked, "the other one has the message", r.asked_since(mark))
     crash(r)
-    r.check(t.moves()[-1:] == [(way_in(second), "committed")], "after a crash the switch holds", t.moves())
+    r.check(t.moves()[-1:] == [("fresh_with_handoff", "committed")], "after a crash the switch holds", t.moves())
     t.open()
     t.is_with(second, "the conversation is with that agent")
     offered = r.row(t.conv).get("cut_off_at")
@@ -770,7 +767,7 @@ def slept_through(r):
     end = t.ended("SAY good morning")
     r.check(end and end["stop_reason"] == "end_turn", "where the same message is answered", end)
     t.asked_once("SAY good morning", second)
-    holds(r, "good morning", ["good night", "in the night"])
+    holds(r, "good morning", ["in the night"])
 
 
 def gone_meanwhile(r):

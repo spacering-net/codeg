@@ -1001,6 +1001,13 @@ fn told_so_far(sent: &Dispatch) -> &str {
     text
 }
 
+/// `message` went out behind what was said so far, "fix the build".
+fn is_behind_handoff(sent: &Dispatch, message: &str) {
+    let told = told_so_far(sent);
+    assert!(told.contains("User: fix the build"), "{told}");
+    assert_eq!(sent.input[1..], text(message));
+}
+
 #[tokio::test]
 async fn a_fresh_session_takes_the_conversation_over_with_the_next_message() {
     let rig = Rig::new().await;

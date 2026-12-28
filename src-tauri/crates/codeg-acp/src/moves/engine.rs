@@ -21,7 +21,7 @@ use super::collect::{self, Collected};
 use super::eligibility::{move_eligibility, ConvState, RowFacts};
 use super::files::{self, Copied, MaterializeError, PlannedCopy, PlannedFile};
 use super::handoff::{build_handoff, estimate_tokens, FOOTER};
-use super::history::{self, Room};
+use super::history::{self, Room, RECENT_MAX_TOKENS};
 use super::plan::{
     below, history_is_codeg_transcript, plan_move, takes_history, transplant_supported,
 };
@@ -474,17 +474,10 @@ async fn gather(
         // It only goes along as what can be read of it.
         if begun {
             let items = runtime.transcript_items(conversation_id).await;
-            let (nothing, length) = blocking(move || {
-                let items = history::carried(&items, None);
-                (items.is_empty(), history::tokens_of(&items))
-            })
-            .await?;
+            let nothing =
+                blocking(move || history::carried(&items, None).is_empty()).await?;
             begun = !nothing || subject.messages > 0;
             facts.nothing_saved = nothing && begun;
-            if takes_history(kind) {
-                let room = Room::under(runtime, conversation_id, target, model).await;
-                facts.too_long = length > room.whole;
-            }
         }
     } else {
         if facts.files_missing {
@@ -891,9 +884,16 @@ impl<'a> Run<'a> {
         false
     }
 
-    /// [`is_given`], of the session this opens.
+    /// Whether the new session `method` opens is given the conversation before its
+    /// first message, instead of a handoff ahead of it: one that goes on for
+    /// another account, by an agent that takes a history. One that starts over on
+    /// its own account (it doesn't move away) with only the latest gets that as
+    /// text: whatever the account refused, it was in what it was given.
     fn is_given(&self, method: MoveMethod) -> bool {
-        is_given(self.target.kind(), method, self.moves_away)
+        let kind = self.target.kind();
+        self.from == kind
+            && takes_history(kind)
+            && (method == MoveMethod::FreshWithHistory || self.moves_away)
     }
 
     /// Send a new session's first message, and commit once B has it: a
@@ -914,9 +914,8 @@ impl<'a> Run<'a> {
             let items = self.runtime.transcript_items(self.conversation_id).await;
             // Not the message itself, when it is one nobody answered yet.
             let items = history::carried(&items, Some(first.text));
-            let room = self.room().await;
-            let reserve = estimate_tokens(first.text);
-            build_handoff(&items, self.look_up().await, room.recent, reserve)
+            let room = self.room().await.ahead_of(first.text, RECENT_MAX_TOKENS);
+            build_handoff(&items, self.look_up().await, room)
         };
         let dispatch = self
             .runtime
@@ -1092,20 +1091,6 @@ impl<'a> Run<'a> {
             );
         }
     }
-}
-
-/// Whether a session `method` opens with an agent of `kind` is given the
-/// conversation before its first message, instead of a handoff ahead of it. One
-/// that starts over on its own account (it doesn't move `away`) with only the
-/// latest gets that as text: whatever the account refused, it was in what it was
-/// given. An earlier session has what it had.
-fn is_given(kind: AgentType, method: MoveMethod, away: bool) -> bool {
-    takes_history(kind)
-        && match method {
-            MoveMethod::FreshWithHistory => true,
-            MoveMethod::ResumeWithHandoff => false,
-            _ => away,
-        }
 }
 
 /// The source a row takes its conversation to.

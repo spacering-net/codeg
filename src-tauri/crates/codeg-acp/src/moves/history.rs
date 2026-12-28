@@ -23,7 +23,11 @@ const WHOLE_PERCENT: u64 = 70;
 
 /// The most the latest of a conversation takes, in tokens, however large the
 /// window is.
-const RECENT_MAX_TOKENS: usize = 60_000;
+pub(super) const RECENT_MAX_TOKENS: usize = 60_000;
+
+/// The same for another agent, which reads all of it anew: most can look up the
+/// rest ([`omitted`]).
+pub(super) const OTHER_AGENT_MAX_TOKENS: usize = 20_000;
 
 /// What an image costs, in tokens: about what the providers charge for one of
 /// the size they scale to.
@@ -35,7 +39,7 @@ pub(super) struct Room {
     /// For the conversation as items.
     pub whole: usize,
     /// For its latest as text.
-    pub recent: usize,
+    recent: usize,
 }
 
 impl Room {
@@ -45,8 +49,15 @@ impl Room {
         let tokens = |tokens: u64| usize::try_from(tokens).unwrap_or(usize::MAX);
         Self {
             whole: tokens(window.saturating_mul(WHOLE_PERCENT) / 100),
-            recent: tokens(window / 4).min(RECENT_MAX_TOKENS),
+            recent: tokens(window / 4),
         }
+    }
+
+    /// For its latest as text ahead of the message `first`: `most` tokens at the
+    /// highest. A long message takes nothing from it while both fit.
+    pub fn ahead_of(self, first: &str, most: usize) -> usize {
+        let beside = self.whole.saturating_sub(estimate_tokens(first));
+        self.recent.min(most).min(beside)
     }
 
     pub async fn under(
@@ -358,7 +369,7 @@ pub(super) mod tests {
     fn a_message_said_again_in_a_new_session_shows_where_it_was_answered() {
         let behind = |text: &str| {
             let given = [user("u0", "earlier"), assistant("a0", "answered")];
-            let handoff = crate::moves::build_handoff(&given, None, 16_000, 0);
+            let handoff = crate::moves::build_handoff(&given, None, 16_000);
             user("s1:u1", &format!("{handoff}\n\n{text}"))
         };
         let notice = item(
@@ -457,7 +468,7 @@ pub(super) mod tests {
 
     #[test]
     fn an_earlier_handoff_isnt_carried_twice() {
-        let handoff = super::super::build_handoff(&[user("u0", "Fix the build")], None, 1_000, 0);
+        let handoff = super::super::build_handoff(&[user("u0", "Fix the build")], None, 1_000);
         let sent = item(
             "u1",
             ItemBody::UserMessage {
@@ -547,9 +558,23 @@ pub(super) mod tests {
                 recent: 50_000
             }
         );
-        assert_eq!(Room::of(Some(1_000_000)).recent, 60_000);
         assert_eq!(Room::of(None), Room::of(Some(128_000)));
         assert_eq!(Room::of(Some(0)), Room::of(None));
+    }
+
+    #[test]
+    fn the_latest_takes_no_more_than_it_may_however_large_the_window_is() {
+        let large = Room::of(Some(1_000_000));
+        assert_eq!(large.ahead_of("go on", RECENT_MAX_TOKENS), 60_000);
+        assert_eq!(large.ahead_of("go on", OTHER_AGENT_MAX_TOKENS), 20_000);
+        let small = Room::of(Some(64_000));
+        assert_eq!(small.ahead_of("go on", OTHER_AGENT_MAX_TOKENS), 16_000);
+        // Of 25,000 and of 40,000 tokens; 44,800 are for both.
+        let log = "x".repeat(100_000);
+        assert_eq!(small.ahead_of(&log, OTHER_AGENT_MAX_TOKENS), 16_000);
+        let longer = "x".repeat(160_000);
+        assert_eq!(small.ahead_of(&longer, OTHER_AGENT_MAX_TOKENS), 4_800);
+        assert_eq!(small.ahead_of(&longer.repeat(2), OTHER_AGENT_MAX_TOKENS), 0);
     }
 
     #[test]

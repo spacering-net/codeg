@@ -14,16 +14,16 @@ use codeg_protocol::agent::{
 use sea_orm::DatabaseConnection;
 
 use super::{
-    blocking, db_failed, failed, first_text, interrupted, is_given, not_taken, refused,
-    roll_back_interrupted, target_of, Gathered, Materialize, Parked, Run,
+    blocking, db_failed, failed, first_text, interrupted, not_taken, refused, roll_back_interrupted,
+    target_of, Gathered, Materialize, Parked, Run,
 };
 use crate::db::begin_write;
 use crate::db::error::DbError;
 use crate::db::service::sent_prompt_service;
 use crate::models::agent::AgentType;
 use crate::moves::files::{self, PlannedFile};
-use crate::moves::handoff::{estimate_tokens, handoff, is_command, Told};
-use crate::moves::plan::below;
+use crate::moves::handoff::{handoff, is_command, Told};
+use crate::moves::history::OTHER_AGENT_MAX_TOKENS;
 use crate::moves::record::{self, Commit, FirstMessage, MoveRow, Pick};
 use crate::moves::runtime::{MoveRuntime, ResumePlan};
 use crate::moves::store::{row_lock_key, NativeStore};
@@ -132,8 +132,8 @@ impl Arrival {
 impl Run<'_> {
     /// Step 4 of a move back to a session the conversation had with the
     /// target's agent before (`store`: its file in the target's store). It waits
-    /// for its first message. When it doesn't open, a new one that is told all
-    /// of the conversation takes its place.
+    /// for its first message. When it doesn't open, a new one that is told the
+    /// conversation takes its place.
     async fn return_to(
         &self,
         session_id: String,
@@ -141,7 +141,6 @@ impl Run<'_> {
         planned: &[PlannedFile],
         base: MoveOutcome,
     ) -> Result<MoveOutcome, MoveError> {
-        let method = base.method;
         let plan = ResumePlan::Returned {
             session_id,
             store,
@@ -162,13 +161,11 @@ impl Run<'_> {
             }
             Err(error) => error,
         };
-        let Some(next) = below(self.target.kind(), method)
-            .filter(|_| matches!(error, MoveError::Failed { .. }))
-        else {
+        if !matches!(error, MoveError::Failed { .. }) {
             // It says no to how it was to be opened, not to the session.
             self.abandon(planned, "resume_failed").await;
             return Err(error);
-        };
+        }
         tracing::info!(target: "codeg_lib::moves::engine::other_agent",
             conversation_id = self.conversation_id,
             move_id = self.row_id,
@@ -180,15 +177,13 @@ impl Run<'_> {
             let _guard = lock.lock().await;
             self.undo_files(planned).await;
         }
-        self.open_fresh(next, method, None, base).await
+        let next = MoveMethod::FreshWithHandoff;
+        self.open_fresh(next, base.method, None, base).await
     }
 
     /// What another agent is told ahead of its first message: the conversation,
     /// or, back in a session it had, what happened since (`row.to_start`).
     async fn handoff(&self, row: &MoveRow, method: MoveMethod, opening: &Opening) -> String {
-        if self.is_given(method) {
-            return String::new();
-        }
         let mut items = self.runtime.transcript_items(self.conversation_id).await;
         // What went on in the session that waits, it knows.
         let own = format!("{}:", segment_label(Some(self.seq)));
@@ -209,8 +204,12 @@ impl Run<'_> {
         };
         // Not the message itself, when it is one nobody answered yet.
         let items = history::carried(&items, Some(&opening.tells));
-        let reserve = estimate_tokens(&opening.message.text);
-        handoff(&items, told, self.room().await.recent, reserve)
+        let room = self.room().await;
+        handoff(
+            &items,
+            told,
+            room.ahead_of(&opening.message.text, OTHER_AGENT_MAX_TOKENS),
+        )
     }
 
     /// The agents that had what the target is told; `since`: since it had the
@@ -446,7 +445,7 @@ pub(super) async fn open_other_agent(
                 .await
         }
         Err(Materialize::Differs) => {
-            let next = below(run.target.kind(), method).unwrap_or(MoveMethod::FreshWithHandoff);
+            let next = MoveMethod::FreshWithHandoff;
             run.open_fresh(next, method, None, base).await
         }
         Err(Materialize::Failed(error)) => Err(error),
@@ -637,9 +636,8 @@ pub async fn recover_agent_switches(
 /// Whether the agent `row` goes to saved the message that went out at `sent_at`
 /// in its own session.
 async fn saved_there(row: &MoveRow, sent_at: DateTime<Utc>) -> bool {
-    let (Ok(to), Some(method), Some(session_id), Some(message)) = (
+    let (Ok(to), Some(session_id), Some(message)) = (
         target_of(row),
-        record::fresh_method_of(row),
         row.to_external_id.clone(),
         row.first_message.clone(),
     ) else {
@@ -653,7 +651,6 @@ async fn saved_there(row: &MoveRow, sent_at: DateTime<Utc>) -> bool {
         text: message,
         after: row.to_start.clone(),
         sent_at,
-        behind_handoff: !is_given(kind, method, true),
     };
     let segment = segment_label(Some(row.seq));
     blocking(move || sent.is_in(kind, &store.segment, &session_id, &segment))

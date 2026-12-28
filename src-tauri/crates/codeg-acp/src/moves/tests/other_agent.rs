@@ -10,7 +10,7 @@ use crate::db::error::DbError;
 use crate::db::service::{conversation_service, sent_prompt_service};
 use crate::db::service::token_usage_service::{self, UsageFact};
 use crate::models::ConversationSelection;
-use crate::moves::handoff::{handoff, Told};
+use crate::moves::handoff::{estimate_tokens, handoff, Told};
 use crate::moves::store::row_lock_key;
 
 const CLAUDE: AgentType = AgentType::ClaudeCode;
@@ -233,31 +233,23 @@ fn gemini(session: &str) -> (String, Option<String>) {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn another_agent_starts_with_what_it_takes_of_the_conversation() {
+async fn another_agent_starts_with_the_latest_of_the_conversation() {
     let h = Harness::new().await;
     let session = agent(&h, CLAUDE);
     let conv = h.conversation(CLAUDE, Some(session)).await;
-    let why = HandoffReason::OtherAgent;
-    for (kind, plan) in [
-        (AgentType::Codex, MovePlan::FreshWithHistory { why }),
-        (AgentType::Pi, MovePlan::FreshWithHandoff { why }),
-        (AgentType::OpenCode, MovePlan::FreshWithHandoff { why }),
-        (AgentType::Gemini, MovePlan::FreshWithHandoff { why }),
-        (AgentType::ZCode, MovePlan::FreshWithHandoff { why }),
+    let latest = MovePlan::FreshWithHandoff {
+        why: HandoffReason::OtherAgent,
+    };
+    for kind in [
+        AgentType::Codex,
+        AgentType::Pi,
+        AgentType::OpenCode,
+        AgentType::Gemini,
+        AgentType::ZCode,
     ] {
         agent(&h, kind);
-        assert_eq!(h.plan(conv, &own(kind)).await, plan, "{kind}");
+        assert_eq!(h.plan(conv, &own(kind)).await, latest, "{kind}");
     }
-
-    // Too long for the model of an agent that takes all of it.
-    h.runtime.set(|state| {
-        state.context_window = Some(1_000);
-        state.items.push(assistant("a2", &"x".repeat(8_000)));
-    });
-    let latest = MovePlan::FreshWithHandoff {
-        why: HandoffReason::TooLong,
-    };
-    assert_eq!(h.plan(conv, &own(AgentType::Codex)).await, latest);
 
     // Something was said, and nothing of it is left.
     h.runtime.set(|state| state.items.clear());
@@ -295,21 +287,61 @@ async fn an_agent_is_told_how_to_look_up_what_was_left_out() {
     }
 }
 
+/// Whatever the agent and however large its model's window: a new session is told
+/// 20,000 tokens at most, and so is one that is gone back to. A long first message
+/// takes nothing from that.
+#[tokio::test]
+async fn an_agent_is_told_no_more_than_it_may_be() {
+    for (kind, first) in [
+        (AgentType::Codex, "go on".to_owned()),
+        (AgentType::Gemini, "x".repeat(1_200_000)),
+    ] {
+        let h = Harness::new().await;
+        let session = agent(&h, CLAUDE);
+        agent(&h, kind);
+        h.runtime.set(|state| {
+            state.context_window = Some(1_000_000);
+            state.items = went();
+            state.saved_end = Some(ItemId::new(LEFT));
+            let long = "word ".repeat(1_000);
+            state.items.extend((0..60).map(|n| assistant(&format!("b{n}"), &long)));
+        });
+        let conv = h.conversation(CLAUDE, Some(session)).await;
+        let done = h.move_to(conv, &own(kind), with_message(&first)).await;
+        assert_eq!(done.unwrap(), outcome(MoveMethod::FreshWithHandoff, false));
+        assert!(h.given().is_empty(), "{kind}");
+        let told = estimate_tokens(&h.sent().0);
+        assert!((18_000..=20_000).contains(&told), "{kind}: {told}");
+
+        // Back, after as much again.
+        h.runtime.set(|state| {
+            let long = "word ".repeat(1_000);
+            let more = (0..60).map(|n| assistant(&format!("s1:x:y:b{n}"), &long));
+            state.items.extend(more);
+        });
+        let back = MoveOpts {
+            first_message_id: None,
+            ..with_message("and?")
+        };
+        let done = h.move_to(conv, &own(CLAUDE), back).await.unwrap();
+        assert_eq!(done, outcome(MoveMethod::ResumeWithHandoff, false));
+        let told = estimate_tokens(&h.sent().0);
+        assert!((18_000..=20_000).contains(&told), "back from {kind}: {told}");
+    }
+}
+
 #[tokio::test]
 async fn a_conversation_goes_back_only_to_a_session_that_can_be_trusted() {
     let why = HandoffReason::OtherAgent;
     let returns = MovePlan::ResumeWithHandoff { why };
-    let starts = |kind| match kind {
-        AgentType::Codex => MovePlan::FreshWithHistory { why },
-        _ => MovePlan::FreshWithHandoff { why },
-    };
+    let starts = MovePlan::FreshWithHandoff { why };
     for (kind, plan) in [
         (CLAUDE, &returns),
         (AgentType::Codex, &returns),
         (AgentType::Pi, &returns),
         (AgentType::OpenCode, &returns),
         (AgentType::ZCode, &returns),
-        (AgentType::Gemini, &starts(AgentType::Gemini)),
+        (AgentType::Gemini, &starts),
     ] {
         let h = Harness::new().await;
         let conv = left(&h, kind).await;
@@ -323,14 +355,14 @@ async fn a_conversation_goes_back_only_to_a_session_that_can_be_trusted() {
         let mut row = h.rows(conv).await.remove(0).into_active_model();
         row.from_end = Set(None);
         row.update(&h.db.conn).await.unwrap();
-        assert_eq!(h.plan(conv, &own(kind)).await, starts(kind), "{kind}");
+        assert_eq!(h.plan(conv, &own(kind)).await, starts, "{kind}");
 
         // Another conversation is in it.
         let h = Harness::new().await;
         let conv = left(&h, kind).await;
         let session = agent(&h, kind);
         h.conversation(kind, Some(session)).await;
-        assert_eq!(h.plan(conv, &own(kind)).await, starts(kind), "{kind}");
+        assert_eq!(h.plan(conv, &own(kind)).await, starts, "{kind}");
 
         // Another one was: a fork of this one shows it as its own.
         let h = Harness::new().await;
@@ -344,15 +376,15 @@ async fn a_conversation_goes_back_only_to_a_session_that_can_be_trusted() {
         copy_moves_for_fork(&h.db.conn, conv, fork, &forked)
             .await
             .unwrap();
-        assert_eq!(h.plan(conv, &own(kind)).await, starts(kind), "{kind}");
-        assert_eq!(h.plan(fork, &own(kind)).await, starts(kind), "{kind}");
+        assert_eq!(h.plan(conv, &own(kind)).await, starts, "{kind}");
+        assert_eq!(h.plan(fork, &own(kind)).await, starts, "{kind}");
     }
 
     // Its file is gone.
     let h = Harness::new().await;
     let conv = left(&h, CLAUDE).await;
     fs::remove_file(claude_file(&h.dir("claude_code"), CLAUDE_ID)).unwrap();
-    assert_eq!(h.plan(conv, &own(CLAUDE)).await, starts(CLAUDE));
+    assert_eq!(h.plan(conv, &own(CLAUDE)).await, starts);
 }
 
 #[tokio::test]
@@ -603,7 +635,7 @@ async fn an_agent_that_had_it_is_told_exactly_what_happened_since() {
         since: false,
         look_up: None,
     };
-    assert_eq!(told, handoff(&went(), first, 16_000, 0));
+    assert_eq!(told, handoff(&went(), first, 16_000));
     for (on, another) in [(own(CLAUDE), false), (work(CLAUDE), true)] {
         let was = was_on_another(&h.db.conn, conv, &on).await.unwrap();
         assert_eq!(was, another, "{on}");
@@ -640,7 +672,7 @@ async fn an_agent_that_had_it_is_told_exactly_what_happened_since() {
         since: true,
         look_up: None,
     };
-    assert_eq!(told, handoff(&since, then, 16_000, 0));
+    assert_eq!(told, handoff(&since, then, 16_000));
     assert_eq!(message, "and the docs");
     let row = h.rows(conv).await.remove(1);
     assert_eq!(row.method, "resume_with_handoff");
@@ -683,7 +715,7 @@ async fn what_two_agents_did_since_is_told_in_one() {
         since: true,
         look_up: None,
     };
-    assert_eq!(h.sent().0, handoff(&[one, two], since, 16_000, 0));
+    assert_eq!(h.sent().0, handoff(&[one, two], since, 16_000));
     assert_eq!(h.with(conv).await, claude(CLAUDE_ID));
 }
 
@@ -717,28 +749,17 @@ async fn an_earlier_session_goes_along_to_another_account_of_its_agent() {
 
 #[tokio::test]
 async fn an_earlier_session_that_doesnt_open_gives_way_to_a_new_one_told_everything() {
-    for (kind, method, name) in [
-        (CLAUDE, MoveMethod::FreshWithHandoff, "fresh_with_handoff"),
-        (
-            AgentType::Codex,
-            MoveMethod::FreshWithHistory,
-            "fresh_with_history",
-        ),
-    ] {
+    let method = MoveMethod::FreshWithHandoff;
+    for kind in [CLAUDE, AgentType::Codex] {
         let h = Harness::new().await;
         let conv = left(&h, kind).await;
         h.runtime.set(|state| state.return_error = Some(failed()));
         let done = h.move_to(conv, &own(kind), with_message("and?")).await;
         assert_eq!(done.unwrap(), outcome(method, false), "{kind}");
-        let whole = if method == MoveMethod::FreshWithHistory {
-            assert_eq!(h.sent().0, "");
-            ids(&h.given()) == ["s0:claude:one:u1", LEFT]
-        } else {
-            h.sent().0.contains("Assistant: General Kenobi")
-        };
-        assert!(whole, "{kind}");
+        assert!(h.given().is_empty(), "{kind}");
+        assert!(h.sent().0.contains("Assistant: General Kenobi"), "{kind}");
         let row = h.rows(conv).await.remove(1);
-        assert_eq!((row.method.as_str(), row.to_start), (name, None));
+        assert_eq!((row.method.as_str(), row.to_start), ("fresh_with_handoff", None));
         assert_eq!(row.status, MoveStatus::Committed);
         assert_eq!(h.with(conv).await.1.as_deref(), Some("fresh-session"));
     }
@@ -1583,9 +1604,9 @@ async fn the_agents_own_session_tells_whether_it_has_the_message() {
     assert_eq!(h.with(conv).await, claude("fresh-session"));
 }
 
-/// An agent that was given the conversation has the message alone.
+/// One that would be given the conversation by another account of it too.
 #[tokio::test]
-async fn a_message_that_needed_no_handoff_is_found_without_one() {
+async fn codex_has_the_message_behind_the_handoff_too() {
     let h = Harness::new().await;
     let session = agent(&h, CLAUDE);
     agent(&h, AgentType::Codex);
@@ -1597,9 +1618,13 @@ async fn a_message_that_needed_no_handoff_is_found_without_one() {
     h.move_to(conv, &own(AgentType::Codex), with_message("ship it"))
         .await
         .unwrap_err();
-    assert_eq!(h.sent().0, "");
+    let (told, _) = h.sent();
     let file = rollout(&h.dir("codex"), "10-00-00", THREAD);
-    for (text, has) in [("ship it tomorrow", false), ("ship it", true)] {
+    for (text, has) in [
+        ("ship it".to_owned(), false),
+        (format!("{told}\n\nship it tomorrow"), false),
+        (format!("{told}\n\nship it"), true),
+    ] {
         let at = stamp(Utc::now());
         let event = |payload: serde_json::Value| {
             let record = serde_json::json!({
@@ -1626,7 +1651,7 @@ async fn in_an_earlier_session_only_what_came_after_it_was_left_counts() {
     agent(&h, AgentType::Gemini);
     let file = claude_file(&h.dir("claude_code"), CLAUDE_ID);
     // The same words behind an earlier handoff are the session's own.
-    let earlier = handoff(&went(), Told::default(), 16_000, 0);
+    let earlier = handoff(&went(), Told::default(), 16_000);
     let line = |uuid: &str, after: Option<&str>, role: &str, text: &str| {
         said(CLAUDE_ID, uuid, after, role, text, Some(Utc::now()))
     };

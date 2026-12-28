@@ -790,7 +790,8 @@ pub(crate) fn store_holds_message(
         .is_some_and(|text| text.contains(wanted))
 }
 
-/// A message another agent was sent, as its own saved session would have it.
+/// A message another agent was sent behind a handoff, as its own saved session
+/// would have it.
 pub(super) struct SentMessage {
     /// All it says.
     pub text: String,
@@ -799,16 +800,14 @@ pub(super) struct SentMessage {
     pub after: Option<String>,
     /// When it went out. The agent's records go by the same clock.
     pub sent_at: DateTime<Utc>,
-    /// It went behind a handoff.
-    pub behind_handoff: bool,
 }
 
 impl SentMessage {
     /// Whether the session `session_id` in `store`, the part of it read as
     /// `segment`, proves that the message arrived: it has a message with exactly
-    /// this text, written down after it went out, and behind a handoff if it went
-    /// behind one: the same words may have been said there in a terminal, before
-    /// or since. Whatever leaves a doubt proves nothing.
+    /// this text, written down after it went out, behind a handoff: the same words
+    /// may have been said there in a terminal, before or since. Whatever leaves a
+    /// doubt proves nothing.
     ///
     /// Only for the kinds whose sessions say when each message was written.
     pub fn is_in(
@@ -862,7 +861,7 @@ impl SentMessage {
         let own = without_handoff(&all);
         // What stands around a text is the agent's: how it puts the handoff and
         // the message together, and what it trims.
-        (own.len() < all.len()) == self.behind_handoff && own.trim() == self.text.trim()
+        own.len() < all.len() && own.trim() == self.text.trim()
     }
 }
 

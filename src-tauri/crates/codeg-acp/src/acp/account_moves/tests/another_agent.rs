@@ -247,11 +247,9 @@ async fn a_message_goes_to_the_agent_picked_for_it() {
     let there = now_at(&rig, id).await;
     let next = rig.factory.driver(2).await;
     let got = prompted(&next).await;
-    // Codex has the conversation from the start of its session.
-    assert_eq!(got.input, text(MESSAGE));
-    let (segment, history) = opened_afresh(&next).expect("a new session");
-    assert_eq!(segment, "s1");
-    assert_eq!(messages_in(history), ["fix the build"]);
+    // Codex too is told the conversation, though it could be given one as its own.
+    is_behind_handoff(&got, MESSAGE);
+    assert_eq!(opened_afresh(&next), Some(("s1".to_owned(), Vec::new())));
     rig.agrees(&there, id, &codex, THEIRS).await;
     assert_eq!(there.dividers(), [(rig.here(), codex.clone(), MoveReason::Manual)]);
     assert_eq!(rig.moved(id).await, [MoveStatus::Committed]);
@@ -314,7 +312,7 @@ async fn an_agent_that_does_not_start_brings_the_conversation_and_the_message_ba
     send(&rig, &back.connection_id, MESSAGE).await.unwrap();
     let there = now_at(&rig, id).await;
     rig.agrees(&there, id, &codex, THEIRS).await;
-    assert_eq!(prompted(&*rig.factory.driver(4).await).await.input, text(MESSAGE));
+    is_behind_handoff(&prompted(&*rig.factory.driver(4).await).await, MESSAGE);
 }
 
 #[tokio::test]
@@ -387,8 +385,7 @@ async fn another_conversation_of_the_same_agent_goes_on() {
     send(&rig, &live.connection_id, MESSAGE).await.unwrap();
     let got = prompted(&*rig.factory.driver(3).await).await;
     // It is told the conversation so far ahead of the message.
-    assert!(told_so_far(&got).contains("User: fix the build"));
-    assert_eq!(got.input[1..], text(MESSAGE));
+    is_behind_handoff(&got, MESSAGE);
     rig.agrees(&now_at(&rig, id).await, id, &claude, THEIRS).await;
 
     assert!(!is_closed(&beside));
@@ -437,9 +434,7 @@ async fn a_conversation_whose_agent_is_gone_goes_on_with_another() {
     assert_eq!(send().await.unwrap(), PromptSendOutcome::admitted(Some(id)));
     rig.agrees(&now_at(&rig, id).await, id, &codex, THEIRS).await;
     let next = rig.factory.driver(1).await;
-    assert_eq!(prompted(&next).await.input, text(MESSAGE));
-    let (_, history) = opened_afresh(&next).expect("a new session");
-    assert_eq!(messages_in(history), ["fix the build"]);
+    is_behind_handoff(&prompted(&next).await, MESSAGE);
 }
 
 // ── While it is on its way ──────────────────────────────────────────────
@@ -519,7 +514,7 @@ async fn a_client_that_goes_away_in_the_middle_leaves_nothing_half_done() {
 
     is_trusted(&*rig.factory.driver(1).await).await;
     let got = prompted(&*rig.factory.driver(2).await).await;
-    assert_eq!(got.input, text(MESSAGE));
+    is_behind_handoff(&got, MESSAGE);
     eventually("it has arrived", || !there.host.arrives()).await;
     rig.agrees(&there, id, &codex, THEIRS).await;
     assert_eq!(rig.moved(id).await, [MoveStatus::Committed]);
@@ -807,7 +802,7 @@ async fn a_message_nobody_wrote_goes_on_where_the_conversation_waits() {
             .await;
         assert_eq!(sent.unwrap(), PromptSendOutcome::admitted(Some(id)));
         let next = rig.factory.driver(2).await;
-        assert_eq!(prompts(&next)[1].input, text("the build is through"));
+        is_behind_handoff(&prompts(&next)[1], "the build is through");
         rig.agrees(&there, id, &codex, THEIRS).await;
         assert_eq!(rig.moved(id).await, [MoveStatus::Committed]);
         assert_eq!(picked(&rig, id).await, Some(newer));
@@ -1202,7 +1197,6 @@ async fn full_access_that_nobody_picked_in_codeg_counts_as_asking() {
     }
 }
 
-/// Codex can be given a conversation as its own history.
 #[tokio::test]
 async fn the_rail_says_how_much_of_the_conversation_goes_along() {
     let rig = Rig::new().await;
@@ -1210,5 +1204,5 @@ async fn the_rail_says_how_much_of_the_conversation_goes_along() {
     let (_live, id) = talking(&rig).await;
     let options = agent_switch_options_core(&rig.manager, id).await.unwrap();
     let carried: Vec<_> = options.agents.iter().map(|option| option.carried).collect();
-    assert_eq!(carried, [Some(Carried::Full)]);
+    assert_eq!(carried, [Some(Carried::Recent)]);
 }

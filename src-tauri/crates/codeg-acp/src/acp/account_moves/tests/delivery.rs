@@ -82,7 +82,7 @@ async fn a_message_that_takes_the_conversation_elsewhere_arrives_once() {
     assert_eq!(again.unwrap(), admitted);
     let next = rig.factory.driver(2).await;
     let got = prompted(&next).await;
-    assert_eq!(got.input, text(MESSAGE));
+    is_behind_handoff(&got, MESSAGE);
     assert_eq!(rig.moved(id).await, [MoveStatus::Committed]);
     assert_eq!(known(&rig, "m-1").await, PromptDelivery::Sent);
     assert_eq!(send(&rig, first()).await.unwrap(), admitted);
