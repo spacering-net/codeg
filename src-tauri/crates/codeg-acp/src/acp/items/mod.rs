@@ -149,7 +149,7 @@ pub struct ItemMapper {
     /// The message id of the prompt an extension rewrote last: the rewrite
     /// and the echo come in either order.
     rewritten: Option<String>,
-    /// The turn's steers, by note id.
+    /// The steers since the user's last prompt, by note id.
     steers: HashMap<String, Item>,
     /// Tool calls by the agent's id: the latest turn's, and earlier ones whose
     /// background work still runs.
@@ -534,7 +534,6 @@ impl ItemMapper {
         }
         self.end_turn(false, out);
         if let Some(id) = turn {
-            self.steers.clear();
             self.retire_calls();
             self.turns += 1;
             self.turn = Some(Turn::new(id.clone()));
@@ -887,6 +886,9 @@ impl ItemMapper {
         self.break_run(&None, out);
         let turn_id = self.turn_id();
         let repeated = self.prompt.as_ref().filter(|item| op_id(item) == message_id);
+        if repeated.is_none() {
+            self.steers.clear();
+        }
         let id = match (repeated, &turn_id) {
             (Some(item), _) => item.id.clone(),
             // A turn has one prompt; a second one under it has no row to be
@@ -922,16 +924,26 @@ impl ItemMapper {
     }
 
     /// A note the agent was handed mid-turn is a message in the turn; one
-    /// waiting for the agent to ask for it is not.
+    /// waiting for the agent to ask for it is not. One told again in a later
+    /// turn came too late for its own: it is what that turn answers, and moves
+    /// there.
     fn steer(&mut self, note: &FeedbackItem, now: DateTime<Utc>, out: &mut Vec<AgentEvent>) {
         let status = match note.status {
             FeedbackStatus::Sent => ItemStatus::InProgress,
             FeedbackStatus::Delivered => ItemStatus::Completed,
             FeedbackStatus::Pending | FeedbackStatus::Failed => return,
         };
-        if self.turn.is_none() || self.steers.contains_key(&note.id) {
+        if self.turn.is_none() {
             return;
         }
+        let source = match self.steers.get(&note.id) {
+            None => UserMessageSource::Steer,
+            Some(sent) if sent.turn_id == self.turn_id() => return,
+            Some(sent) => {
+                close(&sent.id, ItemStatus::Retracted, out);
+                UserMessageSource::Prompt
+            }
+        };
         self.break_run(&None, out);
         let content = match note.blocks.as_deref() {
             Some(blocks) if !blocks.is_empty() => user_blocks(blocks),
@@ -946,7 +958,7 @@ impl ItemMapper {
             status,
             at: Some(now),
             body: ItemBody::UserMessage {
-                source: UserMessageSource::Steer,
+                source,
                 content,
                 op_id: Some(note.id.clone()),
             },

@@ -1698,6 +1698,10 @@ impl ConnectionManager {
             }
             (known, ..) => known,
         };
+        if let Some((id, moves)) = conversation_id.zip(self.moves.get()) {
+            let now = seed.route.as_ref();
+            seed.from_elsewhere = moves.comes_from_elsewhere(id, &instance, now).await;
+        }
         let segment = hosted::current_segment(db, conversation_id, &instance).await;
         let history = self.history_of(conversation_id);
         let session_started_rx = if let Some(factory) = driver {

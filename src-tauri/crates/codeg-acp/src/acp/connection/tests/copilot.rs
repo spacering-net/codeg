@@ -7,6 +7,7 @@ use super::*;
 use crate::acp::custom_registry::{
     hydrate, hydrate_test_guard, CustomAgentDef, CustomAgentSpec, CustomDistributionKind, NpxSpec,
 };
+use crate::acp::provider_binding::LaunchProvider;
 use crate::acp::types::{BackgroundOutstandingTask, BackgroundSettledInfo, BackgroundTaskKind};
 
 fn recording(case: &str) -> std::path::PathBuf {
@@ -803,4 +804,119 @@ async fn a_failed_model_call_fails_the_turn() {
         other => panic!("{other:?}"),
     }
     copilot.shutdown().await;
+}
+
+/// A Copilot launched with the model `fake-2`, that has the session recorded
+/// in `provider-chat`. It opens it with the recorded frames, all of which have
+/// the model of the launch, and its prompts go to `fake-1`, the one in the
+/// session's log, until another is set. Says what it was asked for from then
+/// on, and which model it was on.
+fn launched_with_another_model(
+    agent_end: agent_client_protocol::Channel,
+) -> (mpsc::UnboundedReceiver<String>, tokio::task::JoinHandle<()>) {
+    let wire = std::fs::read_to_string(recording("provider-chat").join("wire.load.ndjson"))
+        .expect("the recording")
+        .replace("fake-1", "fake-2");
+    let frames: Vec<serde_json::Value> = wire
+        .lines()
+        .map(|record| serde_json::from_str::<serde_json::Value>(record).expect("a record"))
+        .map(|mut record| record["line"].take())
+        .collect();
+    let asked = |method: &str| {
+        let request = frames.iter().position(|frame| frame["method"] == method);
+        request.expect("a request")
+    };
+    let answered = |method: &str| {
+        let id = &frames[asked(method)]["id"];
+        let answer = frames
+            .iter()
+            .position(|frame| frame["id"] == *id && frame.get("result").is_some());
+        answer.expect("an answer")
+    };
+    let updates = |from: usize, to: usize| -> Vec<GrokFrame> {
+        frames[from + 1..to]
+            .iter()
+            .map(|frame| ("session/update", frame["params"].clone()))
+            .collect()
+    };
+    let (load, loaded) = (asked("session/load"), answered("session/load"));
+    let (prompt, replied) = (asked("session/prompt"), answered("session/prompt"));
+    let (replay, behind) = (updates(load, loaded), updates(loaded, prompt));
+    let reply = updates(prompt, replied);
+    let [initialized, opened, ended] =
+        [answered("initialize"), loaded, replied].map(|answer| frames[answer]["result"].clone());
+
+    let (asked_for, seen) = mpsc::unbounded_channel();
+    let agent = tokio::spawn(async move {
+        let model = std::sync::Mutex::new("fake-1".to_string());
+        let _ = Agent
+            .builder()
+            .on_receive_request(
+                async move |request: UntypedMessage,
+                            responder: Responder<serde_json::Value>,
+                            cx: ConnectionTo<Client>| {
+                    match request.method.as_str() {
+                        "initialize" => responder.respond(initialized.clone()),
+                        "session/load" => {
+                            send_grok_frames(&cx, &replay)?;
+                            responder.respond(opened.clone())?;
+                            send_grok_frames(&cx, &behind)
+                        }
+                        "session/set_config_option" => {
+                            let params = &request.params;
+                            let (id, value) = (&params["configId"], &params["value"]);
+                            let _ = asked_for.send(format!("set {id} to {value}"));
+                            *model.lock().unwrap() = value.as_str().expect("a model").to_string();
+                            let options = &opened["configOptions"];
+                            responder.respond(serde_json::json!({ "configOptions": options }))
+                        }
+                        "session/prompt" => {
+                            let _ = asked_for.send(format!("prompt {}", model.lock().unwrap()));
+                            send_grok_frames(&cx, &reply)?;
+                            responder.respond(ended.clone())
+                        }
+                        _ => responder.respond(serde_json::json!({})),
+                    }
+                },
+                on_receive_request!(),
+            )
+            .connect_with(agent_end, async move |_cx: ConnectionTo<Client>| {
+                std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+            })
+            .await;
+    });
+    (seen, agent)
+}
+
+/// A conversation that comes to another provider goes on with the model of
+/// that one, though Copilot reports it from the start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_opened_on_another_provider_is_set_to_its_model() {
+    let mut env = BTreeMap::new();
+    let provider = LaunchProvider {
+        name: "Second".to_string(),
+        model: "fake-2".to_string(),
+    };
+    provider.tell(&mut env);
+    let (client_end, agent_end) = agent_client_protocol::Channel::duplex();
+    let (mut asked_for, agent) = launched_with_another_model(agent_end);
+    let mut run = HandshakeRun::start_launched(
+        client_end,
+        (AgentType::Copilot, &env),
+        "test-window",
+        Some("8fdd5c36-c057-41fe-b32d-3aea021aa83b"),
+        BTreeMap::new(),
+    )
+    .await;
+    run.prompt("go").await;
+    run.turn_completed().await;
+    let asked_for: Vec<String> = std::iter::from_fn(|| asked_for.try_recv().ok()).collect();
+    assert_eq!(asked_for, [r#"set "model" to "fake-2""#, "prompt fake-2"]);
+    run.cmd_tx
+        .send(ConnectionCommand::Disconnect)
+        .await
+        .expect("the connection is running");
+    let (ended, _) = run.ended().await;
+    assert!(ended.is_ok(), "{ended:?}");
+    agent.abort();
 }

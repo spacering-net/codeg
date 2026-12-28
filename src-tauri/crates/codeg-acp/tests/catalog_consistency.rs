@@ -192,16 +192,17 @@ fn resuming_after_background_work_matches_turn_end_hold() {
     }
 }
 
-/// A key goes in one way: as the vendor's own, or as a model provider's.
+/// A key goes in one way: as the vendor's own, or as a model provider's. Grok
+/// has both: a key of xAI's brings the models and searches of its own service,
+/// which come with no provider.
 #[test]
-fn a_kind_that_takes_model_providers_has_no_key_of_its_own() {
-    for record in catalog::all() {
-        assert!(
-            record.own_key.is_none() || !accepts_provider(record.kind),
-            "{:?}",
-            record.kind
-        );
-    }
+fn a_key_goes_in_one_way_but_grok_s() {
+    let both: Vec<AgentType> = catalog::all()
+        .iter()
+        .filter(|record| record.own_key.is_some() && accepts_provider(record.kind))
+        .map(|record| record.kind)
+        .collect();
+    assert_eq!(both, [AgentType::Grok]);
 }
 
 /// The levels of Codex's modes go by the ids its driver gives the presets.

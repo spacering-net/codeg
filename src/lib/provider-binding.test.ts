@@ -52,11 +52,13 @@ describe("provider binding table", () => {
         "pi",
         "kimi_code",
         "cline",
+        "grok",
+        "copilot",
       ].every(acceptsProvider)
     ).toBe(true)
-    expect(
-      ["minimax_code", "copilot", "cursor", "custom:x"].some(acceptsProvider)
-    ).toBe(false)
+    expect(["minimax_code", "cursor", "custom:x"].some(acceptsProvider)).toBe(
+      false
+    )
     expect(agentsTalking("anthropic_messages")).toEqual([
       "claude_code",
       "deepseek",
@@ -64,6 +66,8 @@ describe("provider binding table", () => {
       "pi",
       "kimi_code",
       "cline",
+      "grok",
+      "copilot",
     ])
     expect(agentsTalking("gemini")).toEqual([
       "gemini",
@@ -78,6 +82,8 @@ describe("provider binding table", () => {
       "pi",
       "kimi_code",
       "cline",
+      "grok",
+      "copilot",
     ])
   })
 

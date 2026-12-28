@@ -20,6 +20,8 @@
 //! `available_commands_update` an agent sends right after `session/new`, reaches
 //! the session even though it raced the response.
 
+use std::sync::{Mutex, PoisonError};
+
 use agent_client_protocol::schema::v1::{NewSessionResponse, SessionId, SessionModeState};
 use agent_client_protocol::util::MatchDispatchFrom;
 use agent_client_protocol::{
@@ -37,6 +39,9 @@ pub struct AgentSession {
     modes: Option<SessionModeState>,
     connection: ConnectionTo<Agent>,
     update_rx: mpsc::UnboundedReceiver<Dispatch>,
+    /// See [`Self::put_back`]. Behind a mutex nobody waits for: a `Dispatch` can't
+    /// be shared between threads by itself, and the session is.
+    put_back: Mutex<Option<Dispatch>>,
     _routing: DynamicHandlerGuard<Agent>,
 }
 
@@ -59,6 +64,7 @@ impl AgentSession {
             modes,
             connection: connection.clone(),
             update_rx,
+            put_back: Mutex::default(),
             _routing: routing,
         })
     }
@@ -85,9 +91,22 @@ impl AgentSession {
     /// mean one unreadable message — it means the router itself is gone, i.e.
     /// the connection is, and a caller must stop reading rather than retry.
     pub async fn read_update(&mut self) -> Result<Dispatch, agent_client_protocol::Error> {
+        if let Some(dispatch) = self.back().take() {
+            return Ok(dispatch);
+        }
         self.update_rx.next().await.ok_or_else(|| {
             agent_client_protocol::util::internal_error("session channel closed unexpectedly")
         })
+    }
+
+    /// Have the next [`Self::read_update`] give `dispatch`, the last one read,
+    /// again.
+    pub fn put_back(&mut self, dispatch: Dispatch) {
+        *self.back() = Some(dispatch);
+    }
+
+    fn back(&mut self) -> &mut Option<Dispatch> {
+        self.put_back.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

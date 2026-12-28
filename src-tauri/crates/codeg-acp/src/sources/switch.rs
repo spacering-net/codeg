@@ -407,14 +407,7 @@ impl AccountMoves {
         on: &AgentInstanceId,
         now: &LastRoute,
     ) -> bool {
-        let remembered = conversation_source_service::get(&self.db.conn, conversation_id)
-            .await
-            .ok()
-            .flatten();
-        let last = remembered
-            .as_ref()
-            .and_then(conversation_source_service::last_route_of);
-        if let Some(last) = last {
+        if let Some(last) = self.last_route(conversation_id).await {
             return route::leads_elsewhere(on, &last, now);
         }
         if on.is_default() && on.kind() == AgentType::Codex {
@@ -427,6 +420,29 @@ impl AccountMoves {
                 .is_some_and(|last| route::leads_elsewhere(on, &last, now)),
             _ => false,
         }
+    }
+
+    /// Whether the conversation, which nobody has open, had its last turn
+    /// somewhere else than `now`, where `on` leads.
+    pub(crate) async fn comes_from_elsewhere(
+        &self,
+        conversation_id: i32,
+        on: &AgentInstanceId,
+        now: Option<&LastRoute>,
+    ) -> bool {
+        match self.last_route(conversation_id).await {
+            Some(last) => now.is_some_and(|now| route::leads_elsewhere(on, &last, now)),
+            // A move forgets it, until the next message.
+            None => moves::moved_away_last(&self.db.conn, conversation_id)
+                .await
+                .unwrap_or(false),
+        }
+    }
+
+    /// Where the conversation's last turn went, when that was written down.
+    async fn last_route(&self, conversation_id: i32) -> Option<LastRoute> {
+        let row = conversation_source_service::get(&self.db.conn, conversation_id).await;
+        conversation_source_service::last_route_of(&row.ok()??)
     }
 
     /// Whether `on` leads somewhere else now, or has another key, than when

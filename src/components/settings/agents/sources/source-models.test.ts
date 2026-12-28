@@ -73,7 +73,7 @@ describe("needsModel", () => {
   })
 
   it("is always so for an agent that asks for none itself", () => {
-    for (const kind of ["kimi_code", "cline"]) {
+    for (const kind of ["kimi_code", "cline", "grok", "copilot"]) {
       expect(needsModel(kind, ["kimi-k3"])).toBe(true)
       expect(needsModel(kind, [])).toBe(true)
     }

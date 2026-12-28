@@ -17,28 +17,38 @@
 //!   reply chunk without a message id ([`own_words`]).
 //! * **Results.** A result is an object, whose text the card shows, and the
 //!   last line of a command's has its exit code.
+//! * **Model providers.** One is all in the environment, and its model stands
+//!   beside those of a GitHub account ([`run_on_provider`]).
 //! * **MCP.** Copilot reads the servers in its own `~/.copilot/mcp-config.json`,
 //!   which codeg's MCP settings UI manages, so codeg forwards none of the
 //!   file's.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
+use agent_client_protocol::schema::v1::{ErrorCode, SessionConfigOption};
 use serde_json::{json, Map, Value};
 
+use super::selectors::{model_selector, MODEL_OPTION_ID};
 use super::{
     AcpDialect, BoxFuture, ChunkEdit, ChunkFrame, ChunkStream, ClientCapabilityExtras,
-    DialectState, HandshakeFlag, InitInfo, RawFrame, SharedState, ToolEdit, ToolFrame, TurnFlag,
-    TurnFrame,
+    DialectState, HandshakeFlag, InitInfo, RawFrame, SelectorFlag, SharedState, Spawn, ToolEdit,
+    ToolFrame, TurnFlag, TurnFrame,
 };
+use crate::acp::connection::agent_error_text;
+use crate::acp::model_capacity;
+use crate::acp::provider_binding::{models_and_first, LaunchProvider, ResolvedBinding};
+use crate::acp::session_state::SessionState;
 use crate::acp::types::{
     AcpEvent, BackgroundOutstandingTask, BackgroundSettledInfo, BackgroundTaskKind,
-    SessionFailureRecord, SessionNotice, BACKGROUND_TASK_DESCRIPTION_MAX_CHARS,
+    SessionConfigKindInfo, SessionConfigOptionInfo, SessionFailureRecord, SessionNotice,
+    BACKGROUND_TASK_DESCRIPTION_MAX_CHARS,
 };
 use crate::models::agent::AgentType;
+use crate::models::model_provider::ProviderProtocol;
 use crate::parsers::claude::background_task_marker;
 use crate::parsers::copilot::{
-    background_agent, background_result, background_shell, shell_exit, shell_read_input,
-    subagent_input, SHELL_READ_TOOL,
+    background_agent, background_result, background_shell, is_refused_key, shell_exit,
+    shell_read_input, subagent_input, SHELL_READ_TOOL,
 };
 use crate::parsers::truncate_str;
 
@@ -66,10 +76,62 @@ const AGENT_IS_IDLE: &str = "Agent is idle ";
 const RETRYING: &str = "Info: Request failed due to a transient API error. Retrying...";
 /// What Copilot says in a turn a Stop, or another prompt, ended.
 const STOPPED: &str = "Info: Operation cancelled by user";
+/// How it starts to say that it counts the tokens of a model it doesn't know
+/// roughly: before the first reply of a session on another vendor's model.
+const COUNTS_ROUGHLY: &str = "Warning: No token count multiplier is known for ";
 
 pub struct Copilot;
 
+/// Have a launch run on a model provider of codeg's: the one of Copilot's
+/// `COPILOT_PROVIDER_*` variables, with one model. It writes none of them down,
+/// and needs no GitHub account beside them.
+pub(crate) fn run_on_provider(
+    env: &mut BTreeMap<String, String>,
+    binding: &ResolvedBinding,
+    default_model: Option<&str>,
+) {
+    let (client, wire_api) = match binding.protocol {
+        ProviderProtocol::AnthropicMessages => ("anthropic", ""),
+        ProviderProtocol::OpenaiResponses => ("openai", "responses"),
+        ProviderProtocol::OpenaiChat | ProviderProtocol::Gemini => ("openai", "completions"),
+    };
+    for (name, value) in [
+        ("COPILOT_PROVIDER_TYPE", client),
+        ("COPILOT_PROVIDER_WIRE_API", wire_api),
+        ("COPILOT_PROVIDER_BASE_URL", binding.base_url.trim_end_matches('/')),
+        ("COPILOT_PROVIDER_API_KEY", binding.api_key.as_str()),
+    ] {
+        env.insert(name.to_string(), value.to_string());
+    }
+    let Some((_, model)) = models_and_first(binding, default_model) else {
+        return;
+    };
+    let window = model
+        .context_window
+        .or_else(|| model_capacity::context_window(&model.id));
+    if let Some(window) = window {
+        // What the source's own environment says of its model stands.
+        env.entry("COPILOT_PROVIDER_MAX_PROMPT_TOKENS".to_string())
+            .or_insert_with(|| window.to_string());
+    }
+    env.insert("COPILOT_MODEL".to_string(), model.id.clone());
+    LaunchProvider {
+        name: binding.name.clone(),
+        model: model.id,
+    }
+    .tell(env);
+}
+
 impl AcpDialect for Copilot {
+    /// The built-in's only: a custom agent has no model provider of codeg's.
+    fn seed_session_state(&self, spawn: &Spawn<'_>, state: &mut SessionState) -> bool {
+        if spawn.agent.is_custom() {
+            return false;
+        }
+        state.launch_provider = LaunchProvider::of(spawn.runtime_env);
+        state.launch_provider.is_some()
+    }
+
     fn client_capabilities(&self, extras: &mut ClientCapabilityExtras) {
         // From 1.0.127 on there is `approveReadOnlyShellCommands` as well, to
         // run read-only commands unasked. The mode that asks is to ask.
@@ -91,6 +153,66 @@ impl AcpDialect for Copilot {
         // A custom agent of the family has no file codeg manages for it, so it
         // is sent none either way.
         flag == HandshakeFlag::ReadsOwnMcpConfig
+    }
+
+    /// A session that is opened again reports the model of the launch
+    /// (`COPILOT_MODEL`), and goes on with the last one in its own log until one
+    /// is set (1.0.129).
+    fn selector_flag(&self, flag: SelectorFlag) -> bool {
+        flag == SelectorFlag::AlwaysSetsModel
+    }
+
+    fn preferences(
+        &self,
+        state: &SessionState,
+        saved: &BTreeMap<String, String>,
+        _options: &[SessionConfigOptionInfo],
+    ) -> Option<BTreeMap<String, String>> {
+        let provider = state.launch_provider.as_ref()?;
+        let mut preferences = saved.clone();
+        preferences.insert(MODEL_OPTION_ID.to_string(), provider.model.clone());
+        Some(preferences)
+    }
+
+    /// Any other model is one of a GitHub account's. The report alone doesn't
+    /// say what the next turn runs on (see `selector_flag`).
+    fn source_refusal(
+        &self,
+        state: &SessionState,
+        opened: Result<&[SessionConfigOptionInfo], &agent_client_protocol::Error>,
+    ) -> Option<String> {
+        let provider = state.launch_provider.as_ref()?;
+        let why = match opened {
+            Ok(options) => match model_selector(options) {
+                Some(selector) if selector.current_value != provider.model => {
+                    format!("the conversation is on {}", selector.current_value)
+                }
+                Some(_) if state.asserted_config_values.contains_key(MODEL_OPTION_ID) => {
+                    return None;
+                }
+                Some(_) => format!("{} could not be set for the conversation", provider.model),
+                None => "it names no model".to_string(),
+            },
+            Err(error) if matches!(error.code, ErrorCode::AuthRequired) => agent_error_text(error),
+            Err(_) => return None,
+        };
+        Some(provider.not_in_effect(state.agent_type, &why))
+    }
+
+    fn shape_config_options(
+        &self,
+        state: &mut SessionState,
+        _visible: &[SessionConfigOption],
+        mut options: Vec<SessionConfigOptionInfo>,
+        _update: bool,
+    ) -> Option<Vec<SessionConfigOptionInfo>> {
+        let model = &state.launch_provider.as_ref()?.model;
+        let option = options.iter_mut().find(|option| option.id == MODEL_OPTION_ID);
+        if let Some(SessionConfigKindInfo::Select(select)) = option.map(|option| &mut option.kind) {
+            select.options.retain(|option| option.value == *model);
+            select.groups.clear();
+        }
+        Some(options)
     }
 
     fn chunk_frame<'a>(
@@ -259,7 +381,7 @@ fn result_text(raw_output: Option<&Value>) -> Option<&str> {
 /// is none of them, and shows as it is.
 fn own_words(text: &str) -> Option<Vec<AcpEvent>> {
     let text = text.trim();
-    if text == STOPPED {
+    if text == STOPPED || text.starts_with(COUNTS_ROUGHLY) {
         return Some(Vec::new());
     }
     if text == RETRYING {
@@ -285,11 +407,12 @@ fn own_words(text: &str) -> Option<Vec<AcpEvent>> {
     let error = text.strip_prefix("Error: ")?;
     let (title, details) = error.split_once('\n').unwrap_or((error, ""));
     let details = details.trim();
+    let category = if is_refused_key(error) { "access" } else { "unknown" };
     Some(vec![AcpEvent::SessionFailure {
         record: SessionFailureRecord {
             id: format!("copilot:{}", uuid::Uuid::new_v4()),
             revision: 1,
-            category: "unknown".to_string(),
+            category: category.to_string(),
             severity: "error".to_string(),
             title: title.trim().to_string(),
             details: (!details.is_empty()).then(|| details.to_string()),
@@ -555,9 +678,183 @@ mod tests {
         }
     }
 
+    // -- a model provider of codeg's ----------------------------------------
+
+    use crate::acp::opencode_source::tests::options;
+    use crate::models::model_provider::ProviderModelEntry;
+
+    fn binding(protocol: ProviderProtocol, base_url: &str) -> ResolvedBinding {
+        ResolvedBinding {
+            id: "codeg-0123456789".to_string(),
+            name: "My gateway".to_string(),
+            protocol,
+            base_url: base_url.to_string(),
+            api_key: "sk-secret".to_string(),
+            model: Some("m1".to_string()),
+            models: vec![ProviderModelEntry {
+                id: "m1".to_string(),
+                name: Some("Model One".to_string()),
+                context_window: Some(400_000),
+            }],
+        }
+    }
+
+    /// The environment of a launch on `binding`, over what the source has
+    /// itself.
+    fn launch_env(
+        binding: &ResolvedBinding,
+        model: Option<&str>,
+        own: &[(&str, &str)],
+    ) -> BTreeMap<String, String> {
+        let mut env: BTreeMap<String, String> = own
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        run_on_provider(&mut env, binding, model);
+        env
+    }
+
+    /// A session of a launch on My gateway's m1, or of one on something else.
+    fn session(agent: AgentType, on_provider: bool) -> SessionState {
+        let gateway = binding(ProviderProtocol::OpenaiChat, "https://gw.example/v1");
+        let env = if on_provider {
+            launch_env(&gateway, None, &[])
+        } else {
+            BTreeMap::new()
+        };
+        let mut state =
+            SessionState::new("conn-copilot".to_string(), agent, None, "main".to_string(), None);
+        Copilot.seed_session_state(
+            &Spawn {
+                agent,
+                family: AgentType::Copilot,
+                knob_env: &env,
+                runtime_env: &env,
+                cwd: std::path::Path::new("/w"),
+                session_id: None,
+            },
+            &mut state,
+        );
+        state
+    }
+
+    fn saved(model: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("model".to_string(), model.to_string()),
+            ("allow_all".to_string(), "off".to_string()),
+        ])
+    }
+
+    #[test]
+    fn a_provider_is_all_in_the_environment() {
+        use ProviderProtocol::{AnthropicMessages, OpenaiChat, OpenaiResponses};
+        for (protocol, url, client, wire_api) in [
+            (OpenaiChat, "https://gw.example/v1", "openai", "completions"),
+            (OpenaiResponses, "https://gw.example/v1", "openai", "responses"),
+            // Without the version; the variable that says no more is removed.
+            (AnthropicMessages, "https://gw.example", "anthropic", ""),
+        ] {
+            let env = launch_env(&binding(protocol, &format!("{url}/")), None, &[]);
+            let expected = [
+                ("CODEG_LAUNCH_PROVIDER", r#"{"name":"My gateway","model":"m1"}"#),
+                ("COPILOT_MODEL", "m1"),
+                ("COPILOT_PROVIDER_API_KEY", "sk-secret"),
+                ("COPILOT_PROVIDER_BASE_URL", url),
+                ("COPILOT_PROVIDER_MAX_PROMPT_TOKENS", "400000"),
+                ("COPILOT_PROVIDER_TYPE", client),
+                ("COPILOT_PROVIDER_WIRE_API", wire_api),
+            ];
+            let env: Vec<(&str, &str)> = env
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            assert_eq!(env, expected);
+        }
+    }
+
+    #[test]
+    fn the_source_says_which_model_and_how_large() {
+        let mut gateway = binding(ProviderProtocol::OpenaiChat, "https://gw.example/v1");
+        let size = "COPILOT_PROVIDER_MAX_PROMPT_TOKENS";
+        let env = launch_env(&gateway, Some("m9"), &[]);
+        assert_eq!(env["COPILOT_MODEL"], "m9");
+        assert!(!env.contains_key(size));
+        assert_eq!(LaunchProvider::of(&env).expect("a provider").model, "m9");
+        assert_eq!(launch_env(&gateway, None, &[(size, "64000")])[size], "64000");
+
+        // None at all: the launch is refused before this, and only looked at.
+        gateway.model = None;
+        gateway.models.clear();
+        let env = launch_env(&gateway, None, &[]);
+        assert_eq!(env["COPILOT_PROVIDER_API_KEY"], "sk-secret");
+        assert!(LaunchProvider::of(&env).is_none());
+    }
+
+    /// `auto`, and with an account the models of GitHub's, stand beside the
+    /// provider's own (recorded, 1.0.129).
+    #[test]
+    fn a_provider_s_session_runs_on_its_model_alone() {
+        let mut state = session(AgentType::Copilot, true);
+        let both = ["auto", "m1"];
+        for opened in [options("auto", &both), options("m1", &both)] {
+            let preferences = Copilot.preferences(&state, &saved("auto"), &opened);
+            assert_eq!(preferences, Some(saved("m1")));
+        }
+        assert!(Copilot.source_refusal(&state, Ok(&options("m1", &both))).is_some());
+        state.asserted_config_values = saved("m1");
+        let refusal =
+            |opened: &[SessionConfigOptionInfo]| Copilot.source_refusal(&state, Ok(opened));
+        assert_eq!(refusal(&options("m1", &both)), None);
+        let refused = refusal(&options("auto", &["auto"])).expect("a refusal");
+        assert!(refused.contains("My gateway") && refused.contains("auto"), "{refused}");
+        assert!(refusal(&[]).is_some());
+        let error = agent_client_protocol::Error::auth_required();
+        assert!(Copilot.source_refusal(&state, Err(&error)).is_some());
+        let error = agent_client_protocol::Error::internal_error();
+        assert_eq!(Copilot.source_refusal(&state, Err(&error)), None);
+
+        let shown = Copilot.shape_config_options(&mut state, &[], options("m1", &both), true);
+        let selector = shown.as_deref().and_then(model_selector).expect("a menu");
+        let offered: Vec<&str> = selector.options.iter().map(|row| row.value.as_str()).collect();
+        assert_eq!(offered, ["m1"]);
+    }
+
+    #[test]
+    fn a_session_on_anything_else_is_left_alone() {
+        let own = options("auto", &["auto", "gpt-5.5"]);
+        for mut state in [
+            session(AgentType::Copilot, false),
+            session(AgentType::Custom("my-copilot"), true),
+        ] {
+            assert_eq!(Copilot.preferences(&state, &saved("auto"), &own), None);
+            assert_eq!(Copilot.source_refusal(&state, Ok(&own)), None);
+            let shown = Copilot.shape_config_options(&mut state, &[], own.clone(), false);
+            assert_eq!(shown, None);
+        }
+    }
+
+    // -- what it says itself -------------------------------------------------
+
+    /// As recorded with 1.0.129.
+    #[test]
+    fn a_refused_key_is_an_access_failure() {
+        let category = |text: &str| match own_words(text).as_deref() {
+            Some([AcpEvent::SessionFailure { record }]) => record.category.clone(),
+            other => panic!("a failure expected, got {other:?}"),
+        };
+        let refused = "Error: Authentication failed with provider at https://gateway.invalid/v1 \
+                       (HTTP 401).\n  Check your COPILOT_PROVIDER_API_KEY.";
+        assert_eq!(category(refused), "access");
+        assert_eq!(category("Error: No model (HTTP 404)."), "unknown");
+    }
+
     #[test]
     fn what_copilot_itself_says_is_told_by_its_fixed_form() {
         assert!(own_words(STOPPED).is_some_and(|events| events.is_empty()));
+        let roughly = "Warning: No token count multiplier is known for Anthropic model \"m1\". \
+                       Token estimates will use the 1.0 fallback; configure a recognized \
+                       canonical model ID to enable model-specific token counting.";
+        assert!(own_words(roughly).is_some_and(|events| events.is_empty()));
         match own_words(RETRYING).as_deref() {
             Some([AcpEvent::TurnRetrying { message, .. }]) => assert_eq!(
                 message,

@@ -984,7 +984,9 @@ pub(super) fn grok_turn_completed(dispatch: &Dispatch, agent_type: AgentType) ->
 /// same process — a prompt it queues itself, never a client `session/prompt`,
 /// so no response will ever end it. Only a main-thread chunk opens one
 /// (message or thought — that is the first thing a follow-up streams), and
-/// only one stamped with a prompt id codeg has not already seen END:
+/// only one stamped with a prompt id codeg has not already seen END. A turn
+/// Grok announces ([`TurnFrame::Announced`](crate::acp::dialect::TurnFrame))
+/// opens there. As for the others:
 ///
 /// * a turn codeg started leaves stragglers on the idle loop whenever the loop
 ///   picks its response before its last queued frames — those carry the id
@@ -1000,13 +1002,18 @@ pub(super) fn grok_agent_turn_opener(
     let dialect = crate::acp::dialect::dialect_for(agent_type);
     let frame = raw_frame(dispatch)?;
     let turns = dialect.agent_turns(&mut cb_state.dialect_state)?;
-    match dialect.turn_frame(&frame) {
-        Some(crate::acp::dialect::TurnFrame::PromptId {
+    let prompt_id = match dialect.turn_frame(&frame)? {
+        crate::acp::dialect::TurnFrame::PromptId {
             prompt_id,
             opens: true,
-        }) => turns.may_start(&prompt_id).then_some(prompt_id),
-        _ => None,
-    }
+        } => prompt_id,
+        crate::acp::dialect::TurnFrame::Announced { prompt_id, message, .. } => {
+            turns.announce(&prompt_id, message);
+            prompt_id
+        }
+        _ => return None,
+    };
+    turns.may_start(&prompt_id).then_some(prompt_id)
 }
 
 /// Whether a Grok `turn_completed` ends the agent-initiated turn the idle loop
@@ -1024,6 +1031,11 @@ pub(super) fn grok_turn_completed_ends(open: Option<&str>, completed: &GrokTurnC
 /// Open a turn for one Grok started on its own, BEFORE its first chunk is
 /// emitted: out of `Prompting` the frontend drops streamed content, and the
 /// transcript promotion that keeps a turn only runs on the way out of it.
+///
+/// The user's message a turn was announced for
+/// ([`TurnFrame::Announced`](crate::acp::dialect::TurnFrame)) moves to it from
+/// the turn it was sent into, which is where the agent has it: a fork or an
+/// edit goes by that.
 ///
 /// Skipped when a prompt codeg admitted is about to start — Grok queues that
 /// prompt behind its own turn, so what it streams now lands in the admitted
@@ -1053,6 +1065,12 @@ pub(super) async fn open_grok_agent_turn(
         },
     )
     .await;
+    if let Some(turns) = dialect.agent_turns(&mut cb_state.dialect_state) {
+        let late = turns.late_note(&state.read().await.feedback).cloned();
+        if let Some(item) = late {
+            emit_with_state(state, emitter, AcpEvent::FeedbackSubmitted { item }).await;
+        }
+    }
 }
 
 /// End the agent-initiated turn the idle loop has open, if any, the way a

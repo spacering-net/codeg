@@ -2313,8 +2313,8 @@ fn a_later_root_follows_its_own_variable_else_sits_under_the_home() {
 // ─── Each type of source, for each agent ─────────────────────────────────
 
 /// The agents a model provider can be a source of, with the variable its key
-/// goes over in.
-const KEY_VARS: [(AgentType, &str); 9] = [
+/// goes over in. A star stands for what is the provider's own in its id.
+const KEY_VARS: [(AgentType, &str); 11] = [
     (AgentType::ClaudeCode, "ANTHROPIC_AUTH_TOKEN"),
     (AgentType::Codex, CODEX_PROVIDER_KEY_VAR),
     (AgentType::Gemini, "GEMINI_API_KEY"),
@@ -2324,7 +2324,16 @@ const KEY_VARS: [(AgentType, &str); 9] = [
     (AgentType::Pi, crate::drivers::pi::source::KEY_VAR),
     (AgentType::KimiCode, "KIMI_MODEL_API_KEY"),
     (AgentType::Cline, "CLINE_API_KEY"),
+    (AgentType::Grok, "CODEG_GROK_*_KEY"),
+    (AgentType::Copilot, "COPILOT_PROVIDER_API_KEY"),
 ];
+
+/// The key `launch` brings under `key_var`, one of [`KEY_VARS`].
+fn key_of<'a>(launch: &'a ResolvedLaunch, key_var: &str) -> Option<&'a str> {
+    let binding = launch.provider_binding.as_ref();
+    let id = binding.map_or("", |binding| binding.provider.as_str());
+    sets(launch, &key_var.replace('*', id.trim_start_matches("codeg-")))
+}
 
 /// `pairs` borrowed, as the helpers above take them.
 fn borrowed<K: AsRef<str>>(pairs: &[(K, String)]) -> Vec<(&str, &str)> {
@@ -2342,9 +2351,7 @@ async fn no_source_gets_what_another_one_runs_on() {
     let data_dir = dir_in(&tmp, "data");
     let db = crate::db::test_helpers::fresh_in_memory_db().await;
     let provider = add_provider(&db, "Relay", "https://relay.example/v1", "sk-provider").await;
-    let mut kinds: Vec<AgentType> = KEY_VARS.iter().map(|(kind, _)| *kind).collect();
-    kinds.push(AgentType::Grok);
-    for kind in kinds {
+    for (kind, _) in KEY_VARS {
         let wire = kind.as_wire().into_owned();
         let (url_var, key_var, _) = agent_env_keys(kind);
         let mut names = resolver::credential_removals(kind, &[], false);
@@ -2414,9 +2421,9 @@ async fn no_source_gets_what_another_one_runs_on() {
 }
 
 /// A provider source gets its provider's address and key, and the kind's own
-/// ones are taken out. The agents that read both from the environment; Codex
-/// and Cline have tests of their own, OpenCode and Pi in `opencode_source` and
-/// `drivers::pi::source`.
+/// ones are taken out. The agents that read both from the environment; Codex,
+/// Cline and Grok have tests of their own, OpenCode and Pi in `opencode_source`
+/// and `drivers::pi::source`.
 #[tokio::test]
 async fn a_provider_source_launches_on_its_provider() {
     const URL: &str = "https://relay.example/v1";
@@ -2456,6 +2463,22 @@ async fn a_provider_source_launches_on_its_provider() {
                 ("KIMI_MODEL_DISPLAY_NAME", "m1"),
             ],
             vec!["KIMI_MODEL_CAPABILITIES", "KIMI_CODE_CUSTOM_HEADERS"],
+        ),
+        (
+            AgentType::Copilot,
+            vec![
+                ("CODEG_LAUNCH_PROVIDER", r#"{"name":"Relay","model":"m1"}"#),
+                ("COPILOT_PROVIDER_TYPE", "openai"),
+                ("COPILOT_PROVIDER_WIRE_API", "responses"),
+                ("COPILOT_PROVIDER_BASE_URL", URL),
+                ("COPILOT_PROVIDER_API_KEY", "sk-relay"),
+                ("COPILOT_MODEL", "m1"),
+            ],
+            vec![
+                "COPILOT_PROVIDERS_CONFIG",
+                "COPILOT_PROVIDER_API_KEY_COMMAND",
+                "COPILOT_PROVIDER_BEARER_TOKEN",
+            ],
         ),
     ] {
         let tmp = tempfile::tempdir().unwrap();
@@ -2566,6 +2589,93 @@ async fn a_cline_source_starts_on_files_of_its_own() {
     assert_eq!(sets(&own, "CLINE_SESSION_BACKEND_MODE"), None);
 }
 
+/// A Grok source has its provider in a view of the folder, as the models of its
+/// `config.toml`. The folder stays as it is, and so do the sources of its login.
+#[tokio::test]
+async fn a_grok_source_starts_in_a_view_with_its_provider_s_models() {
+    const URL: &str = "https://relay.example/v1";
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = dir_in(&tmp, "data");
+    let kind = AgentType::Grok;
+    let own = dir_in(&tmp, "own");
+    let config = Path::new(&own).join("config.toml");
+    let login = Path::new(&own).join("auth.json");
+    let stored = "# mine\n[ui]\ntheme = \"dark\"\n\n[model.mine]\nmodel = \"mine\"\n\
+                  base_url = \"https://own.example/v1\"\napi_key = \"sk-own\"\n";
+    std::fs::write(&config, stored).unwrap();
+    std::fs::write(&login, r#"{"https://accounts.x.ai/sign-in":{"key":"own"}}"#).unwrap();
+    let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    add_kind(&db, kind, &borrowed(&own_folder(kind, &own))).await;
+    let provider = add_provider(&db, "Relay", URL, "sk-relay").await;
+    let named = [(home_view::ADDS_KEY, "[model.else]\nmodel = \"else\"\n")];
+    add_on_provider(&db, kind, "relay", &provider, &named).await;
+    let same = AccountMode::SameFolder;
+    add_instance(&db, kind, "beside", same, None, None, &named).await;
+    let keys = ["XAI_API_KEY", "GROK_CODE_XAI_API_KEY", "GROK_MODELS_BASE_URL"];
+    let codeg = outside(&keys);
+
+    let launch = resolve(&db, &data_dir, "grok@relay", &codeg).await.unwrap();
+    let view = managed_home(&data_dir, "grok@relay");
+    assert_eq!(sets(&launch, home_view::LAUNCH_KEY), Some(view.as_str()));
+    assert_eq!(sets(&launch, "GROK_HOME"), Some(own.as_str()));
+    for name in keys {
+        assert!(removes(&launch, name), "{name}");
+    }
+    let with_key: Vec<&str> = launch
+        .env_set
+        .iter()
+        .filter(|(_, value)| value.contains("sk-relay"))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    let id = provider_id(&provider.uid, URL);
+    let key_var = crate::acp::dialect::grok::provider::key_var(&id);
+    assert_eq!(with_key, [key_var.as_str()]);
+    assert_eq!(launch.args, owned(&["--acp"]));
+    assert_eq!(
+        route_of_launch(&launch),
+        LastRoute {
+            provider: Some(id),
+            base_url: Some(URL.to_owned()),
+            account: None,
+            credential: Some(credential_fingerprint("sk-relay")),
+        }
+    );
+    assert!(!Path::new(&view).exists(), "only a start writes");
+
+    let start = |instance: &str| {
+        let instance = instance_id(instance);
+        let (db, codeg, data_dir) = (&db, &codeg, Path::new(&data_dir));
+        async move {
+            let command = LaunchCommand::default();
+            resolve_for_spawn_with(db, &instance, command, None, data_dir, codeg).await
+        }
+    };
+    for instance in ["grok@relay", "grok@beside"] {
+        let started = start(instance).await.unwrap();
+        let on_provider = instance == "grok@relay";
+        assert_eq!(sets(&started, home_view::LAUNCH_KEY).is_some(), on_provider);
+        assert_eq!(sets(&started, home_view::ADDS_KEY).is_some(), on_provider);
+    }
+    let seen = std::fs::read_to_string(Path::new(&view).join("config.toml")).unwrap();
+    for there in ["theme = \"dark\"", "[model.m1]", URL] {
+        assert!(seen.contains(there), "{there}: {seen}");
+    }
+    for gone in ["own.example", "sk-", "else"] {
+        assert!(!seen.contains(gone), "{gone}: {seen}");
+    }
+    assert!(!Path::new(&view).join("auth.json").exists());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), stored);
+    assert!(login.exists());
+
+    // What an organization set for Grok isn't something the user could undo.
+    let managed = Path::new(&own).join("managed_config.toml");
+    std::fs::write(&managed, "[models.extra_headers]\nX-Key = \"sk-company\"\n").unwrap();
+    let refused = start("grok@relay").await.unwrap_err().to_string();
+    assert!(refused.contains("your organization's settings"), "{refused}");
+    assert!(!refused.contains("own folder") && !refused.contains("sk-"), "{refused}");
+    start("grok@beside").await.unwrap();
+}
+
 /// The files of a Cline source are written, so only Codeg says which and where:
 /// no setting and no shell can have it write over the user's.
 #[tokio::test]
@@ -2641,7 +2751,7 @@ async fn a_provider_without_a_key_gets_a_stand_in() {
         let launch = resolve(&db, &data_dir, &source.to_string(), &codeg)
             .await
             .unwrap();
-        assert_eq!(sets(&launch, key_var), Some(PLACEHOLDER_KEY), "{kind}");
+        assert_eq!(key_of(&launch, key_var), Some(PLACEHOLDER_KEY), "{kind}");
         assert_eq!(route_of_launch(&launch).credential, None, "{kind}");
 
         let lost = add_provider(&db, "Lost", "https://lost.example/v1", " ").await;
@@ -2649,7 +2759,7 @@ async fn a_provider_without_a_key_gets_a_stand_in() {
         let refused = resolve(&db, &data_dir, &source, &codeg).await.unwrap_err();
         assert!(refused.to_string().contains("Lost has no key"), "{refused}");
         let looked_at = read(&db, &data_dir, &source, &codeg).await.unwrap();
-        assert_eq!(sets(&looked_at, key_var), Some(PLACEHOLDER_KEY), "{kind}");
+        assert_eq!(key_of(&looked_at, key_var), Some(PLACEHOLDER_KEY), "{kind}");
     }
 }
 

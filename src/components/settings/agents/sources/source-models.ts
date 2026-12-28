@@ -97,7 +97,12 @@ function isOwnModel(kind: AgentType, id: string): boolean {
 
 /** The agents that ask a provider for no model by themselves, whatever it has.
  *  Mirrors `needs_model` of the Rust module `acp::provider_binding`. */
-const ALWAYS_TOLD: ReadonlySet<AgentType> = new Set(["kimi_code", "cline"])
+const ALWAYS_TOLD: ReadonlySet<AgentType> = new Set([
+  "kimi_code",
+  "cline",
+  "grok",
+  "copilot",
+])
 
 /**
  * Whether `kind` can't start on a service that lists `ids` unless it is told

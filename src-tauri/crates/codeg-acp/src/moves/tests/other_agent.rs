@@ -580,6 +580,10 @@ async fn an_agent_that_had_it_is_told_exactly_what_happened_since() {
         since: false,
     };
     assert_eq!(told, handoff(&went(), first, 16_000, 0));
+    for (on, another) in [(own(CLAUDE), false), (work(CLAUDE), true)] {
+        let was = was_on_another(&h.db.conn, conv, &on).await.unwrap();
+        assert_eq!(was, another, "{on}");
+    }
 
     let since = vec![
         user("s1:gemini:two:u1", "go on"),

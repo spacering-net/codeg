@@ -49,6 +49,7 @@ tauri = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
+toml_edit = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 urlencoding = { workspace = true }
@@ -63,6 +64,7 @@ tauri-plugin-notification = { workspace = true, optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-notification-sys = { workspace = true }
 objc2 = { workspace = true }
+plist = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 junction = { workspace = true }

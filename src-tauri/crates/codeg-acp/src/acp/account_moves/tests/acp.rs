@@ -455,6 +455,48 @@ async fn a_switch_puts_another_process_in_the_place_of_the_first() {
     assert_eq!(rig.agents.started(), 2);
 }
 
+/// The models of the other source aren't those it has here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_is_told_that_its_last_turn_went_somewhere_else() {
+    async fn told(rig: &Rig, live: &Live) -> bool {
+        let state = rig.manager.get_state(&live.connection_id).await.unwrap();
+        let state = state.read().await;
+        state.from_elsewhere
+    }
+    async fn again(rig: &Rig, live: Live, id: i32) -> Live {
+        rig.manager.disconnect(&live.connection_id).await.unwrap();
+        live.host.ended().await;
+        rig.connect(&rig.there(), Some(SESSION), Some(id)).await
+    }
+    let rig = over_acp().await;
+    let (live, id, _) = opened(&rig).await;
+    assert!(!told(&rig, &live).await);
+    for on in [rig.there(), rig.here(), rig.there()] {
+        rig.switch(id, &on).await;
+        assert!(told(&rig, &live).await, "{on}");
+    }
+
+    // Opened again before anything was said there, and after that.
+    let live = again(&rig, live, id).await;
+    assert!(told(&rig, &live).await);
+    let leads_to = |address: &str| LastRoute {
+        base_url: Some(address.to_owned()),
+        ..LastRoute::default()
+    };
+    let relay = leads_to("https://relay.example.com");
+    rig.accounts.leads_to(&rig.there(), relay.clone());
+    conversation_source_service::set_last_route(&rig.db.conn, id, Some(&relay))
+        .await
+        .unwrap();
+    let live = again(&rig, live, id).await;
+    assert!(!told(&rig, &live).await);
+
+    rig.accounts
+        .leads_to(&rig.there(), leads_to("https://another.example.com"));
+    let live = again(&rig, live, id).await;
+    assert!(told(&rig, &live).await);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_sent_meanwhile_goes_to_the_next_process() {
     let rig = over_acp().await;
@@ -498,6 +540,8 @@ async fn a_process_that_does_not_start_leaves_everything_as_it_was() {
     assert!(live.dividers().is_empty());
     assert_eq!(rig.moved(id).await, [MoveStatus::RolledBack]);
     assert!(ends.told().is_empty(), "no turn ran");
+    let state = rig.manager.get_state(&live.connection_id).await.unwrap();
+    assert!(!state.read().await.from_elsewhere, "it never left");
 }
 
 /// The conversation goes on in the one it had, with a message sent meanwhile.

@@ -12,7 +12,7 @@ use codeg_protocol::agent::{
 
 use crate::acp::cline_source;
 use crate::acp::dialect::antigravity::launch::ANTIGRAVITY_AUTH_METHOD_ENV;
-use crate::acp::dialect::kimi_code;
+use crate::acp::dialect::{copilot, grok, kimi_code};
 use crate::acp::provider_binding::{
     models_and_first, needs_model, OnlyProvider, ResolvedBinding, LAUNCH_PROVIDER_VAR,
     PLACEHOLDER_KEY,
@@ -156,6 +156,14 @@ pub(crate) fn agent_env_keys(agent_type: AgentType) -> (&'static str, &'static s
             crate::acp::command_code::COMMAND_CODE_API_KEY_ENV,
             "COMMAND_CODE_MODEL",
         ),
+        // Copilot signs in to GitHub, or runs on the one provider its
+        // `COPILOT_PROVIDER_*` variables describe
+        // (`acp::dialect::copilot::run_on_provider`).
+        AgentType::Copilot => (
+            "COPILOT_PROVIDER_BASE_URL",
+            "COPILOT_PROVIDER_API_KEY",
+            "COPILOT_MODEL",
+        ),
         _ => ("OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_MODEL"),
     }
 }
@@ -275,7 +283,8 @@ pub fn build_runtime_env_from_setting(
     // MiniMax Code uses its existing native login/provider configuration.
     // Explicit env overrides remain available, but generic provider fields
     // must not synthesize OPENAI_* or invented MiniMax variables. GitHub
-    // Copilot signs in on its own, too, and reads none of them.
+    // Copilot signs in on its own, too: it runs on a provider for a source of
+    // that provider alone.
     if matches!(agent_type, AgentType::MiniMaxCode | AgentType::Copilot) {
         return merged;
     }
@@ -306,7 +315,8 @@ pub fn build_runtime_env_from_setting(
 /// and the models set for it, over the source's own env (`own_env`).
 ///
 /// Codex takes its provider on argv (`resolver::route_codex_launch`), OpenCode,
-/// Pi, Kimi Code and Cline in a way of their own (`limit_to_one_provider`).
+/// Pi, Kimi Code, Cline, Grok and GitHub Copilot in a way of their own
+/// (`limit_to_one_provider`).
 fn apply_model_provider_env(
     agent_type: AgentType,
     binding: &ResolvedBinding,
@@ -321,6 +331,8 @@ fn apply_model_provider_env(
             | AgentType::Pi
             | AgentType::KimiCode
             | AgentType::Cline
+            | AgentType::Grok
+            | AgentType::Copilot
     ) {
         return;
     }
@@ -384,8 +396,9 @@ pub(crate) fn claude_key_vars(
 
 /// The variable `agent_type` reads the model of a new session from; `None` for
 /// one that has none (its model is chosen in the session), and for one that
-/// takes it in another way (Codex on argv, OpenCode, Pi and Kimi Code with the
-/// provider; Kimi Code's is part of a set that replaces its login).
+/// takes it in another way (Codex on argv, OpenCode, Pi, Kimi Code and GitHub
+/// Copilot with the provider; Kimi Code's is part of a set that replaces its
+/// login).
 fn default_model_var(agent_type: AgentType) -> Option<&'static str> {
     matches!(
         agent_type,
@@ -401,7 +414,7 @@ fn default_model_var(agent_type: AgentType) -> Option<&'static str> {
 }
 
 /// Limit an OpenCode or Pi launch to the one provider its source is, and have a
-/// Kimi Code or Cline launch run on it.
+/// Kimi Code, Cline, Grok or GitHub Copilot launch run on it.
 fn limit_to_one_provider(
     plan: &InstancePlan,
     bound: Option<&ResolvedBinding>,
@@ -428,6 +441,16 @@ fn limit_to_one_provider(
             if let OnlyProvider::Model(binding) = only {
                 let folder = resolver::managed_home_dir(data_dir, &plan.instance);
                 cline_source::run_on_provider(runtime_env, binding, default_model, &folder);
+            }
+        }
+        AgentType::Grok => {
+            if let OnlyProvider::Model(binding) = only {
+                grok::provider::run_on_provider(runtime_env, binding, default_model);
+            }
+        }
+        AgentType::Copilot => {
+            if let OnlyProvider::Model(binding) = only {
+                copilot::run_on_provider(runtime_env, binding, default_model);
             }
         }
         _ => {}
@@ -721,10 +744,13 @@ async fn make_home_view(launch: &ResolvedLaunch) -> Result<(), AcpError> {
         .await
         .map_err(|e| AcpError::protocol(e.to_string()))?
         .map_err(|e| {
-            AcpError::protocol(format!(
-                "{} can't start beside what is set up in {kind}'s own folder: {e}",
-                launch.instance
-            ))
+            AcpError::protocol(match e {
+                home_view::ViewError::Organization { .. } => e.to_string(),
+                e => format!(
+                    "{} can't start beside what is set up in {kind}'s own folder: {e}",
+                    launch.instance
+                ),
+            })
         })
 }
 
@@ -1183,7 +1209,7 @@ async fn runtime_env_of(
     }
     // Codeg's own word on the provider: no setting, config file or shell has a
     // say in it.
-    for name in [LAUNCH_PROVIDER_VAR, cline_source::FILES_VAR] {
+    for name in [LAUNCH_PROVIDER_VAR, cline_source::FILES_VAR, home_view::ADDS_KEY] {
         runtime_env.remove(name);
     }
     limit_to_one_provider(plan, bound, data_dir, &mut runtime_env);
@@ -1593,6 +1619,8 @@ pub fn route_of_launch(launch: &ResolvedLaunch) -> LastRoute {
     };
     let (url_key, key_key, _) = agent_env_keys(kind);
     let own_key = crate::agents::catalog::own_key(kind).map(|form| form.env.as_str());
+    let binding = launch.provider_binding.as_ref();
+    let grok_key = binding.map(|binding| grok::provider::key_var(&binding.provider));
     let keys = match kind {
         AgentType::ClaudeCode => resolver::CLAUDE_KEY_VARS.to_vec(),
         AgentType::Codex => vec![
@@ -1602,6 +1630,7 @@ pub fn route_of_launch(launch: &ResolvedLaunch) -> LastRoute {
         ],
         AgentType::OpenCode => vec![crate::acp::opencode_source::KEY_VAR],
         AgentType::Pi => vec![crate::drivers::pi::source::KEY_VAR],
+        AgentType::Grok => vec![grok_key.as_deref().unwrap_or(key_key)],
         AgentType::Antigravity => vec![key_key, "GEMINI_API_KEY", "GOOGLE_API_KEY"],
         _ => vec![own_key.unwrap_or(key_key)],
     };
@@ -1610,7 +1639,6 @@ pub fn route_of_launch(launch: &ResolvedLaunch) -> LastRoute {
         AgentType::CodeBuddy => set("CODEBUDDY_BASE_URL"),
         _ => set(url_key),
     };
-    let binding = launch.provider_binding.as_ref();
     LastRoute {
         provider: binding.map(|binding| binding.provider.clone()),
         base_url: binding

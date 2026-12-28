@@ -1569,6 +1569,94 @@ fn grok_login(env: &EffectiveEnv) -> Option<grok::GrokLogin> {
     }
 }
 
+/// Grok's `config.toml`, empty without one, and where it is.
+fn grok_config(env: &EffectiveEnv) -> Option<(PathBuf, toml::Table)> {
+    let place = grok::GrokLocation::from_env(env)?;
+    let file = place.auth_path.with_file_name("config.toml");
+    let raw = optional_text(&file).ok()?.unwrap_or_default();
+    Some((file, raw.parse().ok()?))
+}
+
+/// What the table about signing in says under `name`, by either of its names.
+fn grok_auth<'a>(
+    config: &'a toml::Table,
+    name: &'static str,
+) -> impl Iterator<Item = &'a toml::Value> + 'a {
+    let tables = ["auth", "grok_com_config"].into_iter();
+    tables.filter_map(move |table| config.get(table)?.get(name))
+}
+
+/// Whether a key is enough for Grok, which can be set to accept a login only.
+/// `None` when that can't be told, as when an organization has a say in it.
+fn grok_takes_keys(env: &EffectiveEnv) -> Option<bool> {
+    let (file, config) = grok_config(env)?;
+    let managed = ["managed_config.toml", "requirements.toml"].into_iter().any(|name| {
+        file.with_file_name(name).exists() || Path::new("/etc/grok").join(name).exists()
+    });
+    if managed || env.non_blank("GROK_DISABLE_API_KEY_AUTH") {
+        return None;
+    }
+    let mut method = grok_auth(&config, "preferred_method");
+    let mut refused = grok_auth(&config, "disable_api_key_auth");
+    let login_only = method.any(|method| method.as_str() == Some("oidc"))
+        || refused.any(|refused| refused.as_bool() == Some(true));
+    Some(!login_only)
+}
+
+/// What Grok's `config.toml` has where there is no login: the key of the model
+/// it starts on. Whether it gets to run on another model's, or on a provider
+/// set up there, can't be told, nor whether a command there signs it in.
+fn grok_models(env: &EffectiveEnv) -> Look {
+    let Some((config_file, config)) = grok_config(env) else {
+        return Look::unknown();
+    };
+    let takes_keys = grok_takes_keys(env);
+    let key_of = |model: &toml::Value| {
+        if let Some(key) = toml_text(model.get("api_key")) {
+            return Some((key, in_file(&config_file)));
+        }
+        // One name, or several of which the first that is set counts.
+        let names: Vec<&str> = match model.get("env_key")? {
+            toml::Value::Array(names) => names.iter().filter_map(toml::Value::as_str).collect(),
+            name => vec![name.as_str()?],
+        };
+        names
+            .into_iter()
+            .find_map(|name| Some((var(env, name)?, in_variable(name))))
+    };
+    let starts_on = || {
+        let model = config.get("models")?.get("default")?.as_str()?;
+        let model = config.get("model")?.get(model)?;
+        Some((model, key_of(model)?))
+    };
+    if let Some((model, (key, found_in))) = starts_on().filter(|_| takes_keys == Some(true)) {
+        let base_url = toml_text(model.get("base_url"));
+        return Uses::Endpoint(Endpoint {
+            provider: None,
+            protocol: None,
+            host: base_url.as_deref().and_then(host_of),
+            base_url,
+            key: Some(key),
+            login: None,
+            found_in,
+        })
+        .into();
+    }
+    let models = config.get("model").and_then(toml::Value::as_table);
+    let keyed = models.is_some_and(|models| {
+        let mut models = models.values();
+        models.any(|model| model.get("api_key").or(model.get("env_key")).is_some())
+    });
+    let keyed = keyed
+        || config.contains_key("model_providers")
+        || config.contains_key("auth_provider");
+    let by_command = grok_auth(&config, "auth_provider_command").next().is_some();
+    if by_command || (keyed && takes_keys != Some(false)) {
+        return Look::unknown();
+    }
+    Look::nothing()
+}
+
 /// A key of the environment before the login. Codeg's own panel recorded in
 /// `GROK_AUTH_MODE` that a login is meant to win over an inherited key.
 fn grok_build(env: &EffectiveEnv) -> Look {
@@ -1585,7 +1673,11 @@ fn grok_build(env: &EffectiveEnv) -> Look {
         .into_iter()
         .filter(|name| mode != Some("subscription") || env.overrides().contains_key(*name))
         .find_map(|name| Some((var(env, name)?, in_variable(name))));
-    if let Some((key, found_in)) = key {
+    let takes_keys = grok_takes_keys(env);
+    if key.is_some() && takes_keys.is_none() {
+        return Look::unknown();
+    }
+    if let Some((key, found_in)) = key.filter(|_| takes_keys == Some(true)) {
         let base_url = var(env, "GROK_XAI_API_BASE_URL");
         return Look {
             uses: Uses::Endpoint(Endpoint {
@@ -1617,7 +1709,7 @@ fn grok_build(env: &EffectiveEnv) -> Look {
             account: None,
         }
         .into(),
-        Some(grok::GrokLogin::NoLogin) => Look::nothing(),
+        Some(grok::GrokLogin::NoLogin) => grok_models(env),
         None => Look::unknown(),
     }
 }
@@ -2337,6 +2429,79 @@ pub(super) mod tests {
         // The login was chosen over an inherited key.
         assert_eq!(look(&[("GROK_AUTH_MODE", "subscription")], &shell).uses, signed_in);
         assert_eq!(look(&[], &[("GROK_AUTH", "{}")]).uses, Uses::Unknown);
+    }
+
+    #[test]
+    fn grok_without_a_login_runs_on_the_key_of_its_model() {
+        let mine = "[models]\ndefault = \"mine\"\n[model.mine]\n\
+                    base_url = \"https://gw.example/v1\"\n";
+        let config = format!("{mine}api_key = \"sk-mine\"\n");
+        let home = Home::with(&[("config.toml", config.as_str())]);
+        let look = |shell: &[(&str, &str)]| {
+            look_at(AgentType::Grok, &home.env("GROK_HOME", shell), false)
+        };
+        let keyed = look(&[]);
+        let endpoint = endpoint_of(&keyed);
+        assert_eq!(endpoint.key.as_deref(), Some("sk-mine"));
+        assert_eq!(endpoint.base_url.as_deref(), Some("https://gw.example/v1"));
+        assert!(matches!(endpoint.found_in, FoundIn::File { .. }));
+
+        // By the first variable that is set.
+        home.put("config.toml", &format!("{mine}env_key = [\"GW_KEY\", \"MY_KEY\"]\n"));
+        let keyed = look(&[("MY_KEY", "sk-env")]);
+        assert_eq!(endpoint_of(&keyed).key.as_deref(), Some("sk-env"));
+        assert_eq!(look(&[]).uses, Uses::Unknown);
+
+        for (config, uses) in [
+            ("[model.other]\napi_key = \"sk-other\"\n", Uses::Unknown),
+            ("[model_providers.gw]\nbase_url = \"https://gw.example\"\n", Uses::Unknown),
+            ("not toml", Uses::Unknown),
+            ("[model.other]\ncontext_window = 1000\n", Uses::Nothing),
+            ("[ui]\ntheme = \"dark\"\n", Uses::Nothing),
+        ] {
+            home.put("config.toml", config);
+            assert_eq!(look(&[]).uses, uses, "{config}");
+        }
+    }
+
+    #[test]
+    fn a_grok_that_wants_a_login_is_not_signed_in_by_a_key() {
+        let model = "[models]\ndefault = \"mine\"\n[model.mine]\napi_key = \"sk-mine\"\n";
+        let home = Home::with(&[]);
+        let look = |auth: &str, shell: &[(&str, &str)]| {
+            home.put("config.toml", &format!("{model}{auth}\n"));
+            look_at(AgentType::Grok, &home.env("GROK_HOME", shell), false).uses
+        };
+        let key_of = |uses: Uses| match uses {
+            Uses::Endpoint(endpoint) => endpoint.key,
+            uses => panic!("{uses:?}"),
+        };
+        let shell = [("XAI_API_KEY", "sk-xai")];
+        for table in ["auth", "grok_com_config"] {
+            for says in ["preferred_method = \"oidc\"", "disable_api_key_auth = true"] {
+                let auth = format!("[{table}]\n{says}");
+                assert_eq!(look(&auth, &[]), Uses::Nothing, "{auth}");
+                assert_eq!(look(&auth, &shell), Uses::Nothing, "{auth}");
+                let command = format!("{auth}\nauth_provider_command = \"mint\"");
+                assert_eq!(look(&command, &[]), Uses::Unknown, "{command}");
+            }
+            for says in ["preferred_method = \"api_key\"", "disable_api_key_auth = false"] {
+                let auth = format!("[{table}]\n{says}");
+                assert_eq!(key_of(look(&auth, &[])).as_deref(), Some("sk-mine"), "{auth}");
+                assert_eq!(key_of(look(&auth, &shell)).as_deref(), Some("sk-xai"), "{auth}");
+            }
+        }
+        let refused = [("GROK_DISABLE_API_KEY_AUTH", "1")];
+        assert_eq!(look("", &refused), Uses::Unknown);
+        home.put("requirements.toml", "");
+        assert_eq!(look("", &[]), Uses::Unknown);
+        assert_eq!(look("", &shell), Uses::Unknown);
+
+        home.put(
+            "auth.json",
+            r#"{"https://auth.x.ai::1": {"key": "tok", "email": "me@example.com"}}"#,
+        );
+        assert_eq!(look("", &[]), login(None, Some("me@example.com")));
     }
 
     #[test]

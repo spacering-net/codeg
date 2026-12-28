@@ -8,9 +8,11 @@ use serde_json::{Map, Value};
 
 use crate::acp::connection::{current_config_option_values, SetterOutcome};
 use crate::acp::dialect::selectors::{
-    edit_options, select_offers_other, set_select_current, EFFORT_OPTION_ID, MODEL_OPTION_ID,
+    edit_options, model_selector, select_offers_other, set_select_current, EFFORT_OPTION_ID,
+    MODEL_OPTION_ID,
 };
 use crate::acp::dialect::{AgentRequests, DialectHost, SelectorSource, SessionEvents};
+use crate::acp::provider_binding::LaunchProvider;
 use crate::acp::session_state::SessionState;
 use crate::acp::types::{
     AcpEvent, GrokModelCatalog, GrokModelSpec, SessionConfigKindInfo, SessionConfigOptionInfo,
@@ -610,15 +612,57 @@ pub(crate) async fn establish_grok_selectors(
     // values are what the agent picked on its own, read before the replay below
     // rewrites them (see `SessionState::agent_chosen_config_values`).
     host.state().write().await.agent_chosen_config_values = current_config_option_values(&options);
-    apply_grok_preferred_options(
-        host,
-        source.session_id,
-        &mut options,
-        source.preferred_config_values,
-        &specs,
-    )
-    .await;
+    let (provider, from_elsewhere) = {
+        let state = host.state().read().await;
+        (state.launch_provider.clone(), state.from_elsewhere)
+    };
+    let saved = source.preferred_config_values;
+    let left = (provider.is_some() || from_elsewhere)
+        .then(|| leave_model(provider.as_ref(), saved, &options, &specs))
+        .flatten();
+    let choices = left.as_ref().map_or(saved, |(_, choices)| choices);
+    apply_grok_preferred_options(host, source.session_id, &mut options, choices, &specs).await;
+    if let Some((model, _)) = left {
+        let on = current_grok_model_id_from_opts(&options);
+        // On a provider the session is refused when it is still on it.
+        if provider.is_some() || on.as_ref() != Some(&model) {
+            take_off_menu(&mut options, &model);
+        }
+    }
     emit_grok_established_picker(host, options).await;
+}
+
+/// For a session that goes on with a model that isn't among those here (it ran
+/// on another source): that model, and the choices to replay instead, with the
+/// `saved` model where that is here, else the one the `provider`'s launch
+/// names, else the first on the menu. `None` when its model is here, or nothing
+/// is known to take its place.
+fn leave_model(
+    provider: Option<&LaunchProvider>,
+    saved: &BTreeMap<String, String>,
+    options: &[SessionConfigOptionInfo],
+    specs: &HashMap<String, GrokModelSpec>,
+) -> Option<(String, BTreeMap<String, String>)> {
+    let menu = model_selector(options)?;
+    if specs.is_empty() || specs.contains_key(&menu.current_value) {
+        return None;
+    }
+    let is_here = |model: &&String| specs.contains_key(*model);
+    let model = saved
+        .get(GROK_MODEL_OPTION_ID)
+        .filter(is_here)
+        .or(provider.map(|provider| &provider.model))
+        .or_else(|| menu.options.iter().map(|row| &row.value).find(is_here))?;
+    let mut choices = saved.clone();
+    choices.insert(GROK_MODEL_OPTION_ID.to_string(), model.clone());
+    Some((menu.current_value.clone(), choices))
+}
+
+fn take_off_menu(options: &mut [SessionConfigOptionInfo], model: &str) {
+    let picker = options.iter_mut().find(|option| option.id == GROK_MODEL_OPTION_ID);
+    if let Some(SessionConfigKindInfo::Select(select)) = picker.map(|picker| &mut picker.kind) {
+        select.options.retain(|row| row.value != model);
+    }
 }
 
 /// Switch Grok's active model — and, optionally, its reasoning effort — via the

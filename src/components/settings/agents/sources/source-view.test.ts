@@ -325,6 +325,11 @@ describe("ownBefore", () => {
   it("promises nothing where that can't be done, or isn't known", () => {
     const key = own({ by_key: true, account: "me@example.com" })
     expect(before([key], { add: { login: true } })?.keep).toBeNull()
+    const both = {
+      protocols: ["openai_chat" as const],
+      key: { env: "XAI_API_KEY" },
+    }
+    expect(before([key], { add: both })?.keep).toBeNull()
     expect(before([own({})])?.keep).toBeNull()
     // Its login isn't found again beside a key.
     const login = own({ account: "me@example.com" })

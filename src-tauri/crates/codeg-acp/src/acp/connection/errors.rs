@@ -1,5 +1,7 @@
 //! Failure classification: sentinels, load / prompt failures, stable error codes.
 
+use codeg_protocol::agent::{Failure, FailureClass};
+
 use super::*;
 use crate::acp::provider_binding::LaunchProvider;
 
@@ -139,17 +141,18 @@ pub(super) fn asks_to_sign_in(
     is_auth_required(err) && provider.is_none()
 }
 
-/// A rejected prompt as the user reads it: in the agent's words
-/// ([`agent_error_text`]), with whose key it was where that was refused.
+/// A rejected prompt, which `failure` stands for, as the user reads it: in the
+/// agent's words ([`agent_error_text`]), with whose key it was where that was
+/// refused.
 pub(super) fn rejection_text(
     err: &agent_client_protocol::Error,
+    failure: &Failure,
     agent_type: AgentType,
     provider: Option<&LaunchProvider>,
 ) -> String {
-    let said = agent_error_text(err);
-    match provider.filter(|_| is_auth_required(err)) {
-        Some(provider) => provider.key_refused(agent_type, &said),
-        None => said,
+    match provider.filter(|_| failure.class == FailureClass::Auth) {
+        Some(provider) => provider.key_refused(agent_type, &failure.message),
+        None => agent_error_text(err),
     }
 }
 

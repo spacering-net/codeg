@@ -42,6 +42,10 @@ const BINDING_PROTOCOLS: Partial<
   kimi_code: ["openai_chat", "anthropic_messages"],
   // It has a client for each.
   cline: ["openai_responses", "openai_chat", "anthropic_messages", "gemini"],
+  // A model of its settings names one of them.
+  grok: ["openai_responses", "anthropic_messages", "openai_chat"],
+  // Its Gemini client is for a service of Google's alone, and an experiment.
+  copilot: ["openai_responses", "anthropic_messages", "openai_chat"],
 }
 
 /** The formats `agent` can talk to a provider in, most preferred first. */

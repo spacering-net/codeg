@@ -39,6 +39,7 @@ use crate::driver::turn::SessionEnd;
 use crate::drivers::runtime::RunningCli;
 use crate::sources::model_match::ModelInUse;
 use crate::sources::open::OpenSession;
+use crate::sources::route::leads_elsewhere;
 use crate::sources::stops::last_text;
 
 /// How long the end of a turn that was held back may take to be told, and how
@@ -226,6 +227,8 @@ struct Previous {
     /// `None` when no native session was open.
     swap: Option<SessionSwap>,
     session: Session,
+    /// See `SessionState::from_elsewhere`.
+    from_elsewhere: bool,
 }
 
 /// A fresh session that waits for the conversation's next message.
@@ -250,6 +253,8 @@ pub(crate) struct Opening {
     pub boundary: Option<Boundary>,
     /// Where the source leads ([`Session::route`]).
     pub route: Option<LastRoute>,
+    /// See `SessionState::from_elsewhere`.
+    pub from_elsewhere: bool,
 }
 
 fn failed(error: impl ToString) -> MoveError {
@@ -289,6 +294,15 @@ impl SessionHost {
     /// Where the session's source led when it was opened.
     pub(crate) fn route(&self) -> Option<LastRoute> {
         lock(&self.session).route.clone()
+    }
+
+    /// Whether the session, opened again on `on`, which leads to `now`, goes on
+    /// somewhere else than it is.
+    pub(crate) fn leaves_for(&self, on: &AgentInstanceId, now: Option<&LastRoute>) -> bool {
+        let session = lock(&self.session);
+        let then = session.route.as_ref();
+        session.launch.instance != *on
+            || then.zip(now).is_some_and(|(then, now)| leads_elsewhere(on, then, now))
     }
 
     /// The session, as one of those open on its source.
@@ -483,6 +497,7 @@ impl SessionHost {
             .await
             .map_err(failed)?;
         let session = self.session();
+        let from_elsewhere = self.state.read().await.from_elsewhere;
         let mut moving = lock(&self.moving);
         if guard.is_some() {
             moving.guard = guard;
@@ -490,6 +505,7 @@ impl SessionHost {
         moving.previous.get_or_insert(Previous {
             swap: released.previous,
             session,
+            from_elsewhere,
         });
         Ok(released.withdrawn_requests)
     }
@@ -525,7 +541,9 @@ impl SessionHost {
             options,
             boundary,
             route,
+            from_elsewhere,
         } = opening;
+        self.state.write().await.from_elsewhere = from_elsewhere;
         let swap = SessionSwap {
             launch: launch.clone(),
             session,
@@ -563,10 +581,15 @@ impl SessionHost {
         let Some(Previous {
             swap: Some(swap),
             session,
+            from_elsewhere,
         }) = previous
         else {
             return Ok(false);
         };
+        // It comes from the target where that had opened it already.
+        let from_elsewhere = from_elsewhere
+            || self.leaves_for(&session.launch.instance, session.route.as_ref());
+        self.state.write().await.from_elsewhere = from_elsewhere;
         self.shell.open_session(swap).await.map_err(failed)?;
         self.run_on(session).await;
         Ok(true)

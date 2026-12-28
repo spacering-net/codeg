@@ -193,6 +193,12 @@ pub fn background_result(said: &str) -> String {
     truncate_str(said, BACKGROUND_RESULT_MAX_CHARS)
 }
 
+/// Whether Copilot's word on a failed model call is that a model provider of the
+/// user's own didn't take its key.
+pub fn is_refused_key(error: &str) -> bool {
+    error.starts_with("Authentication failed with provider at ")
+}
+
 // ---------------------------------------------------------------------------
 // The session
 // ---------------------------------------------------------------------------
@@ -1031,10 +1037,14 @@ impl ConvertHooks for CopilotHooks<'_> {
             return Some((StopReason::Cancelled, None));
         }
         match messages.last()?.content.last()? {
-            ContentBlock::TurnError { message } => Some((
-                StopReason::Error,
-                Some(Failure::new(FailureClass::Other, message.clone())),
-            )),
+            ContentBlock::TurnError { message } => {
+                let class = if is_refused_key(message) {
+                    FailureClass::Auth
+                } else {
+                    FailureClass::Other
+                };
+                Some((StopReason::Error, Some(Failure::new(class, message.clone()))))
+            }
             _ => None,
         }
     }
@@ -1197,6 +1207,7 @@ mod tests {
         assert_eq!(failures.len(), 1);
         let said = &failures[0].message;
         assert!(said.starts_with("Authentication failed with"), "{said}");
+        assert_eq!(failures[0].class, FailureClass::Auth);
     }
 
     #[test]

@@ -11,6 +11,12 @@
 //! ([`selectors`]). Each hook below reads one of those, in the submodule named
 //! after the area.
 //!
+//! A launch on a model provider of codeg's runs in a view of Grok's folder
+//! that has the provider's models ([`provider`]).
+//!
+//! A message for the running turn, going back to an earlier message and a fork
+//! are requests of its own too ([`session`]).
+//!
 //! What stays in `connection` (see the dialect inventory): the
 //! `_x.ai/ask_user_question` / `_x.ai/exit_plan_mode` request handlers, which
 //! park a card on the user, and the loop that opens and ends the turns grok
@@ -19,19 +25,29 @@
 use serde_json::{Map, Value};
 
 use super::{
-    AcpDialect, AgentTurns, AsyncTaskDelta, BoxFuture, ConnectionFrame, DialectHost, DialectState,
-    FrameFlag, HandshakeFlag, InitInfo, Launch, LaunchChannel, PromptCapabilitiesInfo,
-    PromptInputBlock, RawFrame, SelectorFlag, SelectorSource, SessionEvents, SetterOutcome,
-    SharedState, ToolEdit, ToolFrame, TurnFrame,
+    run_in_view, AcpDialect, AgentTurns, AsyncTaskDelta, BoxFuture, ConnectionFrame, DialectHost,
+    DialectState, FrameFlag, HandshakeFlag, InitInfo, Launch, LaunchChannel,
+    PromptCapabilitiesInfo, PromptInputBlock, RawFrame, SelectorFlag, SelectorSource,
+    SessionCapability, SessionEvents, SessionFork, SetterOutcome, SharedState, Spawn, ToolEdit,
+    ToolFrame, TurnFrame,
 };
-use crate::acp::types::AcpEvent;
+use crate::acp::connection::SteerOutcome;
+use crate::acp::error::AcpError;
+use crate::acp::fork::ForkPoint;
+use crate::acp::provider_binding::LaunchProvider;
+use crate::acp::rewind::RewindOutcome;
+use crate::acp::session_state::SessionState;
+use crate::acp::types::{AcpEvent, SessionConfigOptionInfo};
 use crate::models::agent::AgentType;
+use crate::models::message::MessageTurn;
 
 pub(crate) mod ext;
 pub(crate) mod launch;
 pub(crate) mod memory;
 pub(crate) mod prompt;
+pub(crate) mod provider;
 pub(crate) mod selectors;
+pub(crate) mod session;
 pub(crate) mod tools;
 pub(crate) mod turns;
 pub(crate) mod usage;
@@ -77,8 +93,12 @@ impl AcpDialect for Grok {
     /// The `grok login` subscription keeps an inherited `XAI_API_KEY` off the
     /// launch ([`launch::apply_grok_env_policy`]). A binary launch always
     /// applies it; an npx or uvx launch only for a custom agent, the one that
-    /// can carry the panel's knob there.
+    /// can carry the panel's knob there. A launch on a model provider has the
+    /// home of its view, and neither a login nor a key of xAI's.
     fn launch_env(&self, launch: &Launch<'_>, env: &mut Vec<(String, String)>) -> bool {
+        if run_in_view(launch, "GROK_HOME", env) {
+            return true;
+        }
         let applies = match launch.channel {
             LaunchChannel::Binary => true,
             LaunchChannel::Npx | LaunchChannel::Uvx => launch.agent.is_custom(),
@@ -88,6 +108,15 @@ impl AcpDialect for Grok {
             launch::apply_grok_env_policy(env, launch.knob_env);
         }
         applies
+    }
+
+    /// The built-in's only: a custom agent has no model provider of codeg's.
+    fn seed_session_state(&self, spawn: &Spawn<'_>, state: &mut SessionState) -> bool {
+        if spawn.agent.is_custom() {
+            return false;
+        }
+        state.launch_provider = LaunchProvider::of(spawn.runtime_env);
+        state.launch_provider.is_some()
     }
 
     // -- handshake ---------------------------------------------------------
@@ -118,6 +147,16 @@ impl AcpDialect for Grok {
             image: true,
             ..capabilities
         }
+    }
+
+    /// Grok advertises none of the three. Going back and forking go by the
+    /// numbers in Grok's own history, and a custom agent's history is codeg's.
+    fn session_capability(
+        &self,
+        capability: SessionCapability,
+        init: &InitInfo<'_>,
+    ) -> Option<bool> {
+        Some(capability == SessionCapability::Steer || !init.agent.is_custom())
     }
 
     /// Grok reads its MCP servers from `~/.grok/config.toml`
@@ -151,6 +190,14 @@ impl AcpDialect for Grok {
         Some(Box::pin(selectors::establish_grok_selectors(
             host, source, picker,
         )))
+    }
+
+    fn source_refusal(
+        &self,
+        state: &SessionState,
+        opened: Result<&[SessionConfigOptionInfo], &agent_client_protocol::Error>,
+    ) -> Option<String> {
+        provider::refusal(state.launch_provider.as_ref()?, state.agent_type, opened)
     }
 
     /// Both pickers go out as `session/set_model` (see
@@ -309,6 +356,13 @@ impl AcpDialect for Grok {
         turns::grok_response_prompt_id(meta)
     }
 
+    fn classify_failure(
+        &self,
+        error: &agent_client_protocol::Error,
+    ) -> Option<codeg_protocol::agent::Failure> {
+        provider::key_refused(error)
+    }
+
     // -- usage -------------------------------------------------------------
 
     /// Grok's cumulative token count off the outer `_meta` (see
@@ -332,5 +386,45 @@ impl AcpDialect for Grok {
                 .usage
                 .turn_started(window)
         }))
+    }
+
+    // -- steering, rewinding and forking -----------------------------------
+
+    /// See [`session::interject`].
+    fn steer<'a>(
+        &'a self,
+        host: &'a dyn DialectHost,
+        session_id: &'a str,
+        blocks: &'a [PromptInputBlock],
+    ) -> Option<BoxFuture<'a, Result<SteerOutcome, agent_client_protocol::Error>>> {
+        Some(Box::pin(session::interject(host, session_id, blocks)))
+    }
+
+    /// See [`session::rewind`].
+    fn rewind<'a>(
+        &'a self,
+        host: &'a dyn DialectHost,
+        session_id: &'a str,
+        message_id: &'a str,
+    ) -> Option<BoxFuture<'a, Result<RewindOutcome, agent_client_protocol::Error>>> {
+        Some(Box::pin(session::rewind(host, session_id, message_id)))
+    }
+
+    /// See [`session::fork`].
+    fn fork<'a>(
+        &'a self,
+        host: &'a dyn DialectHost,
+        fork: SessionFork<'a>,
+    ) -> Option<BoxFuture<'a, Result<String, agent_client_protocol::Error>>> {
+        Some(Box::pin(session::fork(host, fork)))
+    }
+
+    /// See [`session::fork_point`].
+    fn fork_point(
+        &self,
+        turns: &[MessageTurn],
+        turn_id: &str,
+    ) -> Option<Result<ForkPoint, AcpError>> {
+        session::fork_point(turns, turn_id)
     }
 }

@@ -1343,6 +1343,54 @@ fn a_steer_splits_the_reply() {
     assert_eq!(users, 1);
 }
 
+/// A steer told again in the turn the agent gave it is the same item, now that
+/// turn's prompt; the others stay where they were sent.
+#[test]
+fn a_steer_that_came_too_late_moves_to_the_turn_that_answers_it() {
+    let mut live = Live::in_turn(AgentType::Grok);
+    let note = |id: &str| AcpEvent::FeedbackSubmitted {
+        item: FeedbackItem::new_native(id.into(), id.into(), live_now(), None, true),
+    };
+    live.send(text("Reading a.rs."));
+    live.send(note("b.rs too"));
+    live.send(note("c.rs as well"));
+    live.send(text("Done."));
+    live.end("end_turn");
+    let sent = live.transcript.items().nth(2).expect("the steer").id.clone();
+    for turn in ["t2", "t3"] {
+        live.begin(turn);
+        if turn == "t2" {
+            live.send(note("c.rs as well"));
+            live.send(note("c.rs as well"));
+        }
+        live.send(text("Read it."));
+        live.end("end_turn");
+    }
+    let rows: Vec<(&str, &str)> = live
+        .transcript
+        .items()
+        .map(|item| {
+            let turn = item.turn_id.as_ref().map_or("", |turn| turn.as_str());
+            let body = match &item.body {
+                ItemBody::UserMessage { source: UserMessageSource::Steer, .. } => "steer",
+                ItemBody::UserMessage { source: UserMessageSource::Prompt, .. } => "prompt",
+                _ => "reply",
+            };
+            (turn, body)
+        })
+        .collect();
+    let expected = [
+        ("t1", "reply"),
+        ("t1", "steer"),
+        ("t1", "reply"),
+        ("t2", "prompt"),
+        ("t2", "reply"),
+        ("t3", "reply"),
+    ];
+    assert_eq!(rows, expected);
+    assert_eq!(live.transcript.items().nth(3).expect("the prompt").id, sent);
+}
+
 fn live_now() -> DateTime<Utc> {
     DateTime::from_timestamp(1_766_500_000, 0).unwrap()
 }

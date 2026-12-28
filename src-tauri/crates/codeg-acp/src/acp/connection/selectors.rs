@@ -537,7 +537,14 @@ pub(super) async fn apply_and_emit_session_config_options(
     };
     if let Some(establish) = dialect.establish_selectors(&host, source) {
         establish.await;
-        return Ok(());
+        let refusal = {
+            let s = state.read().await;
+            dialect.source_refusal(&s, Ok(s.config_options.as_deref().unwrap_or_default()))
+        };
+        return match refusal {
+            Some(message) => Err(source_not_in_effect(agent_type, &message)),
+            None => Ok(()),
+        };
     }
     let mut initial_config_options = initial_config_options;
     let mut opened = map_session_config_options(&initial_config_options);

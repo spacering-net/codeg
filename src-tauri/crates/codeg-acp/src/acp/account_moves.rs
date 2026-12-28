@@ -537,6 +537,8 @@ impl AccountMoves {
             },
             None => SessionTarget::New,
         };
+        let route = self.route(on).await;
+        let from_elsewhere = host.leaves_for(on, route.as_ref());
         let opened = host
             .open_under(
                 launch,
@@ -546,7 +548,8 @@ impl AccountMoves {
                     history: Vec::new(),
                     options,
                     boundary: None,
-                    route: self.route(on).await,
+                    route,
+                    from_elsewhere,
                 },
             )
             .await?;
@@ -797,6 +800,7 @@ impl AccountMoves {
             options: host.options_for(model.as_deref()),
             boundary: None,
             route,
+            from_elsewhere: false,
         };
         let opened = open_on_model(host, launch, opening, picked).await;
         if opened.is_err() {
@@ -1269,6 +1273,16 @@ impl MoveRuntime for AccountMoves {
                 .unwrap_or_default(),
             model => host.options_for(model.value()),
         };
+        let route = self.route(target).await;
+        let from_elsewhere = match &plan {
+            // Another agent had the conversation since.
+            ResumePlan::Returned { .. } => {
+                moves::was_on_another(&self.db.conn, conversation_id, target)
+                    .await
+                    .map_err(failed)?
+            }
+            _ => host.leaves_for(target, route.as_ref()),
+        };
         let (session, segment, history, boundary) = match plan {
             ResumePlan::Existing { session_id, store } => {
                 let segment = match host.previous_session() {
@@ -1317,7 +1331,8 @@ impl MoveRuntime for AccountMoves {
             history,
             options,
             boundary,
-            route: self.route(target).await,
+            route,
+            from_elsewhere,
         };
         let only = match model {
             OnModel::Only(value) => Some(value.as_str()),

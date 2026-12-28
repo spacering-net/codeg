@@ -1,5 +1,7 @@
 //! Tests of the `errors` area.
 
+use codeg_protocol::agent::{Failure, FailureClass};
+
 use super::*;
 
 #[test]
@@ -686,8 +688,9 @@ fn a_provider_s_refused_key_asks_for_no_sign_in() {
     let mut refusal = agent_client_protocol::Error::auth_required();
     refusal.message = "Authentication required: fake 401".to_string();
     assert!(asks_to_sign_in(&refusal, None));
+    let refused = Failure::new(FailureClass::Auth, refusal.message.clone());
     assert_eq!(
-        rejection_text(&refusal, AgentType::KimiCode, None),
+        rejection_text(&refusal, &refused, AgentType::KimiCode, None),
         "Authentication required: fake 401"
     );
 
@@ -696,14 +699,15 @@ fn a_provider_s_refused_key_asks_for_no_sign_in() {
         model: "m1".to_string(),
     };
     assert!(!asks_to_sign_in(&refusal, Some(&provider)));
-    let told = rejection_text(&refusal, AgentType::KimiCode, Some(&provider));
+    let told = rejection_text(&refusal, &refused, AgentType::KimiCode, Some(&provider));
     assert!(told.starts_with("My gateway, the model provider"), "{told}");
     assert!(told.ends_with("fake 401"), "{told}");
     // Any other error stays in the agent's words.
     let other = agent_client_protocol::Error::new(-32603, "Internal error");
+    let failed = Failure::new(FailureClass::Other, "Internal error");
     assert_eq!(
-        rejection_text(&other, AgentType::KimiCode, Some(&provider)),
-        rejection_text(&other, AgentType::KimiCode, None)
+        rejection_text(&other, &failed, AgentType::KimiCode, Some(&provider)),
+        rejection_text(&other, &failed, AgentType::KimiCode, None)
     );
 
     // A session that isn't opened: the dialect says why, no sign-in is asked.

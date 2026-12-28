@@ -1,12 +1,12 @@
 name: Agent end-to-end
 
 # Runs the server built from this commit against the official Claude Code,
-# Codex, Pi, OpenCode, Kimi Code and Cline CLIs: throwaway homes, a scripted
-# model, no network and no secrets (scripts/agent-e2e/README.md). A change to
-# the drivers or the sources is checked against the versions Codeg installs;
-# every day the newest releases are, so a CLI that breaks Codeg is known before
-# users get it. The daily run and one started by hand also check a part of it on
-# Windows.
+# Codex, Pi, OpenCode, Kimi Code, Cline, Grok and GitHub Copilot CLIs: throwaway
+# homes, a scripted model, no network and no secrets
+# (scripts/agent-e2e/README.md). A change to the drivers or the sources is
+# checked against the versions Codeg installs; every day the newest releases
+# are, so a CLI that breaks Codeg is known before users get it. The daily run
+# and one started by hand also check a part of it on Windows.
 on:
   schedule:
     - cron: "41 4 * * *"
@@ -16,7 +16,7 @@ on:
         description: "tested, latest or a version"
         default: "tested"
       agent:
-        description: "all, claude_code, codex, pi, open_code, kimi_code or cline"
+        description: "all, claude_code, codex, pi, open_code, kimi_code, cline, grok or copilot"
         default: "all"
   push:
     branches:
@@ -28,6 +28,8 @@ on:
       - "src-tauri/crates/codeg-acp/src/acp/cline_source.rs"
       - "src-tauri/crates/codeg-acp/src/acp/connection/**"
       - "src-tauri/crates/codeg-acp/src/acp/dialect/cline*"
+      - "src-tauri/crates/codeg-acp/src/acp/dialect/copilot*"
+      - "src-tauri/crates/codeg-acp/src/acp/dialect/grok/**"
       - "src-tauri/crates/codeg-acp/src/acp/dialect/kimi_code*"
       - "src-tauri/crates/codeg-acp/src/acp/dialect/opencode*"
       - "src-tauri/crates/codeg-acp/src/acp/dialect/opencode/**"
@@ -67,7 +69,7 @@ jobs:
         # Only the natively driven ones run there.
         os: >-
           ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
-          && !contains(fromJSON('["open_code", "kimi_code", "cline"]'), inputs.agent)
+          && !contains(fromJSON('["open_code", "kimi_code", "cline", "grok", "copilot"]'), inputs.agent)
           && '["ubuntu-22.04", "macos-latest", "windows-latest"]'
           || '["ubuntu-22.04", "macos-latest"]') }}
     steps:

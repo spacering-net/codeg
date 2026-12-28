@@ -187,7 +187,11 @@ impl HostSession {
         let mut summary = self.summary(id);
         let legacy = legacy.filter(|(detail, _)| !detail.turns.is_empty());
         let (mut turns, mut prompts) = match legacy {
-            Some((earlier, prompts)) => {
+            Some((mut earlier, prompts)) => {
+                // Their numbers are 1.x's: 2.x has only a copy of these turns.
+                for turn in &mut earlier.turns {
+                    turn.agent_message_id = None;
+                }
                 let store = &self.store;
                 self.state
                     .turn_blob_ids

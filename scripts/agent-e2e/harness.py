@@ -29,6 +29,8 @@ PROGRAM = {
     "open_code": "opencode",
     "kimi_code": "kimi",
     "cline": "cline",
+    "grok": "grok",
+    "copilot": "copilot",
 }
 # What each talks to a model provider of Codeg's.
 PROTOCOL = {
@@ -38,6 +40,8 @@ PROTOCOL = {
     "open_code": "openai_chat",
     "kimi_code": "openai_chat",
     "cline": "openai_responses",
+    "grok": "anthropic_messages",
+    "copilot": "openai_chat",
 }
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -331,9 +335,12 @@ class Run:
         """The model, with `key`, as one more source of the agent: its id. By
         another name of this computer, or under a `path`, it is another address."""
         claude = self.agent == "claude_code"
+        protocol = PROTOCOL[self.agent]
+        # Without the version in this format alone.
+        version = "" if protocol == "anthropic_messages" else "/v1"
         endpoint = {
-            "protocol": PROTOCOL[self.agent],
-            "baseUrl": f"http://{host}:{self.llm}{path}" + ("" if claude else "/v1"),
+            "protocol": protocol,
+            "baseUrl": f"http://{host}:{self.llm}{path}{version}",
         }
         provider = {
             "name": name,
@@ -344,7 +351,7 @@ class Run:
         made = self.must("create_model_provider", {"input": provider})
         target = {
             "kind": self.agent,
-            "protocol": endpoint["protocol"],
+            "protocol": protocol,
             "model": json.dumps({"main": model}) if claude else model,
         }
         id = self.must("source_add_provider", {"input": {"providerId": made["id"], "targets": [target]}})[0]["id"]

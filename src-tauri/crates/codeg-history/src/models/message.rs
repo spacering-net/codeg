@@ -303,7 +303,7 @@ pub struct MessageTurn {
     /// `before:<id>`. Absent on a user message that opens no turn of its own.
     /// Kimi's is the prompt id its `/undo` is counted from
     /// (`parsers::kimi_code::messages_to_take_back`), and a message sent into a
-    /// running turn has one too.
+    /// running turn has one too. Grok's is the number of the prompt, from 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_message_id: Option<String>,
     /// The host-generated send id of a USER turn an extension rewrote

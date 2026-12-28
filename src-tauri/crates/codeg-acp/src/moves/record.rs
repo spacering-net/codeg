@@ -17,6 +17,7 @@ use sea_orm::{
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+use super::engine::moves_away;
 use super::files::PlannedFile;
 use super::MoveOpts;
 use crate::acp::account_moves::{drop_mode, MODEL_OPTION};
@@ -670,6 +671,16 @@ pub(super) async fn last_committed(
         .await?)
 }
 
+/// Whether the conversation's last move took it away from what it ran on.
+pub(crate) async fn moved_away_last(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<bool, DbError> {
+    let last = last_committed(conn, conversation_id).await?;
+    Ok(last
+        .is_some_and(|row| moves_away(&row.from_instance, &row.to_instance, reason_of(&row))))
+}
+
 /// The conversation's committed moves, oldest first.
 async fn committed(
     conn: &impl ConnectionTrait,
@@ -694,6 +705,17 @@ pub(super) async fn last_with(
     Ok(rows.into_iter().rev().find(|row| {
         fresh_method_of(row).is_some() && kind_of(&row.from_instance) == Some(kind)
     }))
+}
+
+/// Whether the session the conversation last had with the agent of `to` ran on
+/// another source of it.
+pub(crate) async fn was_on_another(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    to: &AgentInstanceId,
+) -> Result<bool, DbError> {
+    let last = last_with(conn, conversation_id, to.kind()).await?;
+    Ok(last.is_some_and(|row| row.from_instance != to.to_string()))
 }
 
 /// The other agents than `than` that had the conversation, which is with `now`:

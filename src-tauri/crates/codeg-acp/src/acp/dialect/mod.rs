@@ -68,7 +68,7 @@ use tokio::sync::RwLock;
 
 use crate::acp::connection::{SetterOutcome, SteerOutcome};
 use crate::acp::error::AcpError;
-use crate::acp::feedback::MidTurnAdapter;
+use crate::acp::feedback::{FeedbackItem, MidTurnAdapter};
 use crate::acp::fork::ForkPoint;
 use crate::acp::question::ElicitationPeer;
 use crate::acp::rewind::RewindOutcome;
@@ -227,6 +227,11 @@ pub struct AgentTurns {
     /// frames are still queued, and nothing marks when those have drained. One
     /// short id per turn is nothing to keep for a session's life.
     ended: HashSet<String>,
+    /// The turn announced last and the message it answers
+    /// ([`TurnFrame::Announced`]), until it is on screen.
+    announced: Option<(String, String)>,
+    /// The notes ([`FeedbackItem::id`]) that got a turn of their own.
+    late: HashSet<String>,
 }
 
 impl AgentTurns {
@@ -244,6 +249,36 @@ impl AgentTurns {
     /// The agent-initiated turn `prompt_id` is on screen now.
     pub fn start(&mut self, prompt_id: String) {
         self.open = Some(prompt_id);
+    }
+
+    /// The agent will run a turn `prompt_id` for `message`.
+    pub fn announce(&mut self, prompt_id: &str, message: String) {
+        self.announced = Some((prompt_id.to_string(), message));
+    }
+
+    /// Which of `notes`, in the order they were sent, the turn on screen was
+    /// announced for: it came too late for the turn it was sent into. Every
+    /// note is named once.
+    pub fn late_note<'a>(&mut self, notes: &'a [FeedbackItem]) -> Option<&'a FeedbackItem> {
+        let open = self.open.as_deref()?;
+        let announced = &mut self.announced;
+        let (_, message) = announced.take_if(|(prompt_id, _)| prompt_id.as_str() == open)?;
+        let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let message = flat(&message);
+        let left: Vec<&FeedbackItem> = notes
+            .iter()
+            .filter(|note| !self.late.contains(&note.id))
+            .collect();
+        // More can have gone out after the note's own words, and a note of
+        // nothing but images has none.
+        let says_it = left
+            .iter()
+            .copied()
+            .filter(|note| message.starts_with(&flat(&note.text)))
+            .max_by_key(|note| note.text.len());
+        let note = says_it.or(left.last().copied())?;
+        self.late.insert(note.id.clone());
+        Some(note)
     }
 
     /// Close the agent-initiated turn on screen and remember it as over, so a
@@ -674,6 +709,15 @@ pub enum TurnFrame {
     /// The prompt id a frame names. `opens`: the frame may open a turn the
     /// agent runs on its own (a main-thread chunk).
     PromptId { prompt_id: String, opens: bool },
+    /// The agent starts a turn of its own under this prompt id, for `message`:
+    /// one the user sent into a turn that was over before it got to it. Read
+    /// during another turn it says nothing about that one. `alone`: no prompt
+    /// of codeg's waits behind it.
+    Announced {
+        prompt_id: String,
+        message: String,
+        alone: bool,
+    },
 }
 
 /// Turn facts that are one agent's.
@@ -1317,7 +1361,8 @@ fn run_in_view(launch: &Launch<'_>, home_var: &str, env: &mut Vec<(String, Strin
     let Some(view) = home_view::of_launch(launch.runtime_env) else {
         return false;
     };
-    env.retain(|(name, _)| name != home_var && name != home_view::LAUNCH_KEY);
+    let ours = [home_var, home_view::LAUNCH_KEY, home_view::ADDS_KEY];
+    env.retain(|(name, _)| !ours.contains(&name.as_str()));
     env.push((home_var.to_string(), view.to_string()));
     true
 }
@@ -1931,5 +1976,46 @@ mod tests {
         assert_eq!(turns.open(), None);
         assert!(!turns.may_start("p2"));
         assert!(turns.may_start("p3"));
+    }
+
+    /// The turn of a message that came too late names the note it was sent as:
+    /// by its words, the later of two that say the same first, and each once.
+    #[test]
+    fn a_turn_of_its_own_names_the_note_it_answers() {
+        let now = chrono::Utc::now();
+        let note = |id: &str, text: &str| {
+            FeedbackItem::new_native(id.to_string(), text.to_string(), now, None, true)
+        };
+        let notes = [
+            note("1", "go"),
+            note("2", "go  on"),
+            note("3", "go"),
+            note("4", "Attached 1 attachment"),
+        ];
+        let mut turns = AgentTurns::default();
+        let mut run = |prompt_id: &str, message: Option<&str>| {
+            if let Some(message) = message {
+                turns.announce(prompt_id, message.to_string());
+            }
+            turns.start(prompt_id.to_string());
+            let note = turns.late_note(&notes).map(|note| note.id.clone());
+            assert!(turns.late_note(&notes).is_none(), "{prompt_id} has one message");
+            turns.finish();
+            note
+        };
+        assert_eq!(run("p1", None), None, "a turn nobody announced");
+        assert_eq!(run("p2", Some("go on\n\n[context]")).as_deref(), Some("2"));
+        assert_eq!(run("p3", Some("go")).as_deref(), Some("3"));
+        assert_eq!(run("p4", Some("go")).as_deref(), Some("1"));
+        assert_eq!(run("p5", Some("")).as_deref(), Some("4"));
+        assert_eq!(run("p6", Some("go")), None);
+
+        // An announcement waits for its own turn.
+        turns.announce("p8", "go".to_string());
+        turns.start("p7".to_string());
+        assert!(turns.late_note(&[note("5", "go")]).is_none());
+        turns.finish();
+        turns.start("p8".to_string());
+        assert!(turns.late_note(&[note("5", "go")]).is_some());
     }
 }

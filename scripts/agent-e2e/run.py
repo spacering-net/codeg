@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs a built codeg-server against the official Claude Code, Codex, Pi,
-OpenCode, Kimi Code and Cline CLIs, in throwaway homes, with a scripted model
-and no network. See README.md.
+OpenCode, Kimi Code, Cline, Grok and GitHub Copilot CLIs, in throwaway homes,
+with a scripted model and no network. See README.md.
 
     python3 -I scripts/agent-e2e/run.py --server DIR [--agent all]
         [--suite all] [--cli tested|latest|<version>|<folder>] [--work DIR]
@@ -48,6 +48,8 @@ PACKAGE = {
     "pi": "@earendil-works/pi-coding-agent",
     "kimi_code": "@moonshot-ai/kimi-code",
     "cline": "cline",
+    "grok": "@xai-official/grok",
+    "copilot": "@github/copilot",
 }
 OPENCODE = "https://github.com/anomalyco/opencode/releases"
 AGENTS, ALL_SUITES, AT_ONCE = list(PROGRAM), list(SUITES), len(PROGRAM)
@@ -131,6 +133,11 @@ def program(agent, folder):
         return path, re.search(r"\d+\.\d+\.\d+", said).group()
     modules = folder / "node_modules"
     said = json.loads((modules / PACKAGE[agent] / "package.json").read_text("utf-8"))["version"]
+    if agent == "grok":
+        # Its launcher unpacks the program, into the home, at the first start.
+        launcher, env = str(modules / ".bin/grok"), {**download_env(), "HOME": str(folder)}
+        subprocess.run([launcher, "--version"], env=env, capture_output=True, check=True)
+        return (folder / ".grok/bin/grok").resolve(strict=True), said
     if agent != "claude_code":
         return modules / ".bin" / f"{PROGRAM[agent]}{host_os.CMD}", said
     # The package's own launcher needs its install script; this is what that

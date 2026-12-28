@@ -103,6 +103,29 @@ fn grok_root_args_add_what_the_recipe_lacks() {
     );
 }
 
+/// On a model provider the process runs in the view, and what the view is made
+/// of stays with codeg.
+#[test]
+fn a_launch_on_a_provider_runs_in_its_view() {
+    let vars = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        let owned = |(name, value): &(&str, &str)| (name.to_string(), value.to_string());
+        pairs.iter().map(owned).collect()
+    };
+    let there = [
+        ("CODEG_GROK_0123456789_KEY", "sk"),
+        ("CODEG_LAUNCH_HOME_VIEW", "/data/view"),
+        ("CODEG_LAUNCH_HOME_VIEW_ADDS", "[model.m1]"),
+        ("GROK_HOME", "/home/me/.grok"),
+    ];
+    let runtime: BTreeMap<String, String> = vars(&there).into_iter().collect();
+    let mut env = vars(&there);
+    assert!(Grok.launch_env(
+        &launch(AgentType::Grok, LaunchChannel::Binary, &runtime),
+        &mut env
+    ));
+    assert_eq!(env, vars(&[("CODEG_GROK_0123456789_KEY", "sk"), ("GROK_HOME", "/data/view")]));
+}
+
 #[test]
 fn grok_env_policy_runs_on_the_channels_that_ran_it() {
     let sub = BTreeMap::from([("GROK_AUTH_MODE".to_string(), "subscription".to_string())]);
@@ -556,6 +579,46 @@ fn grok_turn_frame_reads_its_turn_end_and_prompt_ids() {
     assert_eq!(Grok.turn_frame(&frame("session/update", &unstamped)), None);
     let blank = stamped("agent_message_chunk", Some(""));
     assert_eq!(Grok.turn_frame(&frame("session/update", &blank)), None);
+}
+
+/// A message sent into a turn that came too late for it runs in a turn of its
+/// own: the queue says so, and any of that turn's frames may open it.
+#[test]
+fn a_late_message_announces_the_turn_it_runs_in() {
+    let queue = |running: Value, entries: Value| {
+        let params = json!({
+            "sessionId": "s1",
+            "entries": entries,
+            "runningPromptId": running,
+            "runningText": "look at b.rs too",
+        });
+        Grok.turn_frame(&frame("_x.ai/queue/changed", &params))
+    };
+    for (entries, alone) in [(json!([]), true), (json!([{"id": "p2"}]), false)] {
+        assert_eq!(
+            queue(json!("interject-fallback-1"), entries),
+            Some(TurnFrame::Announced {
+                prompt_id: "interject-fallback-1".to_string(),
+                message: "look at b.rs too".to_string(),
+                alone,
+            })
+        );
+    }
+    assert_eq!(queue(json!("p1"), json!([])), None, "a prompt of codeg's");
+    assert_eq!(queue(Value::Null, json!([])), None);
+
+    let call = json!({
+        "sessionId": "s1",
+        "update": { "sessionUpdate": "tool_call" },
+        "_meta": { "promptId": "interject-fallback-1" },
+    });
+    assert_eq!(
+        Grok.turn_frame(&frame("session/update", &call)),
+        Some(TurnFrame::PromptId {
+            prompt_id: "interject-fallback-1".to_string(),
+            opens: true,
+        })
+    );
 }
 
 #[test]

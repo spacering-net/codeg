@@ -265,6 +265,15 @@ pub const GROK_CREDENTIAL_VARS: &[&str] = &[
     "GROK_AUTH_MODE",
 ];
 
+/// What else decides which service Grok's models are at: where it asks for its
+/// models, and how it signs in to a company's.
+const GROK_ROUTED_VARS: &[&str] = &[
+    "GROK_MODELS_BASE_URL",
+    "GROK_MODELS_LIST_URL",
+    "GROK_AUTH_PROVIDER_COMMAND",
+    "GROK_DEPLOYMENT_KEY",
+];
+
 /// Cursor's: its token and keys (`GROK_BUILD_API_KEY` is the one cursor-agent
 /// reads first, `acp::connection::CURSOR_GROK_API_KEY_ENV`), its endpoints and
 /// the auth mode Codeg's panel records (`usage_limits::sources::cursor`).
@@ -279,6 +288,26 @@ pub const CURSOR_CREDENTIAL_VARS: &[&str] = &[
 
 /// CodeBuddy's: its key, and the token an enterprise's own sign-in hands over.
 pub const CODE_BUDDY_CREDENTIAL_VARS: &[&str] = &["CODEBUDDY_API_KEY", "CODEBUDDY_AUTH_TOKEN"];
+
+/// GitHub Copilot's: a model provider of the user's own, and the file that
+/// goes before it (`copilot help providers-env`, 1.0.129). They go before its
+/// sign-in.
+const COPILOT_CREDENTIAL_VARS: &[&str] = &[
+    "COPILOT_PROVIDERS_CONFIG",
+    "COPILOT_PROVIDER_BASE_URL",
+    "COPILOT_PROVIDER_TYPE",
+    "COPILOT_PROVIDER_WIRE_API",
+    "COPILOT_PROVIDER_TRANSPORT",
+    "COPILOT_PROVIDER_API_KEY",
+    "COPILOT_PROVIDER_API_KEY_COMMAND",
+    "COPILOT_PROVIDER_BEARER_TOKEN",
+    "COPILOT_PROVIDER_HEADERS",
+    "COPILOT_PROVIDER_MODEL_ID",
+    "COPILOT_PROVIDER_WIRE_MODEL",
+    "COPILOT_PROVIDER_MAX_PROMPT_TOKENS",
+    "COPILOT_PROVIDER_MAX_OUTPUT_TOKENS",
+    "COPILOT_PROVIDER_VISION",
+];
 
 /// The provider credentials Pi reads from the environment when its
 /// `auth.json` has no login for the provider (Pi 1.10 `docs/providers.md`).
@@ -808,7 +837,7 @@ pub fn keeps_routing(source_type: SourceType) -> bool {
 /// Whether `name` decides what a launch of `kind` runs on: a credential or
 /// route ([`is_credential_var`]), what goes with the vendor's key (a region, a
 /// company address) or Antigravity's gateway, one of Claude's model choices
-/// ([`CLAUDE_ROUTED_VARS`]).
+/// ([`CLAUDE_ROUTED_VARS`]), the service of Grok's models.
 /// Unless its type keeps them ([`keeps_routing`]), a source takes none from the
 /// kind's env, a config file or Codeg's environment.
 pub fn is_routing_var(kind: AgentType, name: &str, case_insensitive: bool) -> bool {
@@ -821,6 +850,7 @@ fn routing_names(kind: AgentType) -> impl Iterator<Item = &'static str> {
     let named: &'static [&'static str] = match kind {
         AgentType::ClaudeCode => CLAUDE_ROUTED_VARS,
         AgentType::Antigravity => ANTIGRAVITY_GATEWAY_VARS,
+        AgentType::Grok => GROK_ROUTED_VARS,
         _ => &[],
     };
     let key = catalog::own_key(kind)
@@ -882,6 +912,7 @@ fn named_credential_vars(kind: AgentType) -> &'static [&'static [&'static str]] 
         AgentType::Grok => &[GROK_CREDENTIAL_VARS],
         AgentType::Cursor => &[CURSOR_CREDENTIAL_VARS],
         AgentType::CodeBuddy => &[CODE_BUDDY_CREDENTIAL_VARS],
+        AgentType::Copilot => &[COPILOT_CREDENTIAL_VARS],
         AgentType::Pi => &[PI_PROVIDER_KEY_VARS],
         AgentType::OpenCode => &[OPENCODE_CREDENTIAL_VARS],
         AgentType::Hermes => &[HERMES_CREDENTIAL_VARS],
@@ -2148,7 +2179,7 @@ mod tests {
     #[test]
     fn every_kind_with_credential_variables_names_them() {
         let inherited = strings(&["PATH", "HOME", "RUST_LOG"]);
-        let cases: [(AgentType, &[&str]); 8] = [
+        let cases: [(AgentType, &[&str]); 9] = [
             (
                 AgentType::Gemini,
                 &[
@@ -2202,6 +2233,10 @@ mod tests {
             (
                 AgentType::Hermes,
                 &["OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "ANTHROPIC_API_KEY"],
+            ),
+            (
+                AgentType::Copilot,
+                &["COPILOT_PROVIDER_API_KEY", "COPILOT_PROVIDERS_CONFIG"],
             ),
         ];
         for (kind, names) in cases {

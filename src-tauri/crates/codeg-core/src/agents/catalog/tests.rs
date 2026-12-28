@@ -535,16 +535,17 @@ fn acp_records_differ_from_the_generic_caps_only_in_kind_facts() {
     ] {
         assert_eq!(takes_none, [AgentType::Cline]);
     }
-    // Fork points are honoured per kind (`acp::fork::resolve_fork_point`),
-    // and so is a rewind (the handshake gate in `acp::connection`, or the
-    // dialect's own way: Kimi Code's `/undo`).
+    // Fork points are honoured per kind (`acp::fork::resolve_fork_point`, or
+    // the dialect's own), and so is a rewind (the handshake gate in
+    // `acp::connection`, or the dialect's own way: Kimi Code's `/undo`,
+    // Grok's `_x.ai/rewind/execute`).
     assert_eq!(
         acp_kinds_where(|caps| caps.fork == ForkSupport::Checkpoint),
-        [AgentType::DeepSeek, AgentType::Antigravity]
+        [AgentType::Grok, AgentType::DeepSeek, AgentType::Antigravity]
     );
     assert_eq!(
         acp_kinds_where(|caps| caps.rewind != RewindSupport::None),
-        [AgentType::KimiCode, AgentType::DeepSeek]
+        [AgentType::KimiCode, AgentType::Grok, AgentType::DeepSeek]
     );
     assert_eq!(
         acp_kinds_where(|caps| caps.out_of_turn_activity),

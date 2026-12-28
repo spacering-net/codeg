@@ -4,7 +4,7 @@ in suites.py; the agents in OWN have these scenes and no others."""
 import json
 
 from harness import PROTOCOL
-from suites import move, only, reaches
+from suites import move, only, reaches, until
 
 OWN_KEY, OWN_MODEL = "sk-own", "own-1"
 # Where the requests of each format go.
@@ -16,7 +16,7 @@ PATH = {
 
 
 # The settings a user of each agent has: a provider of his own, over Chat
-# Completions, with OWN_KEY and OWN_MODEL. {file: text}
+# Completions (Grok's over Messages), with OWN_KEY and OWN_MODEL. {file: text}
 
 
 def kimi_code(r):
@@ -49,7 +49,32 @@ def cline(r):
     return {folder / "providers.json": json.dumps(providers), folder / "models.json": json.dumps(models)}
 
 
-OWN = {"kimi_code": kimi_code, "cline": cline}
+def grok(r):
+    # The models xAI has for everyone are left out: without them Grok gives a
+    # conversation the one model there is when it knows its last one no more.
+    config = f"""[models]
+default = "{OWN_MODEL}"
+session_summary = "{OWN_MODEL}"
+web_search = "{OWN_MODEL}"
+allowed_models = ["{OWN_MODEL}"]
+
+[model.{OWN_MODEL}]
+model = "{OWN_MODEL}"
+base_url = "http://127.0.0.1:{r.llm}/v1"
+api_key = "{OWN_KEY}"
+api_backend = "messages"
+context_window = 128000
+"""
+    return {r.home / ".grok/config.toml": config}
+
+
+def copilot(r):
+    mine = {"name": "mine", "type": "openai", "baseUrl": f"http://127.0.0.1:{r.llm}/v1", "apiKey": OWN_KEY}
+    config = {"providers": [mine], "models": [{"id": OWN_MODEL, "provider": "mine"}]}
+    return {r.home / ".copilot/providers.json": json.dumps(config)}
+
+
+OWN = {"kimi_code": kimi_code, "cline": cline, "grok": grok, "copilot": copilot}
 
 
 def answers(r, c, conv, word, source, what, before=0):
@@ -76,7 +101,8 @@ def files_with(r, keys):
 
 def provider(r):
     """A conversation goes from the user's own settings to a provider of
-    Codeg's, on to another one, and back."""
+    Codeg's, on to another one, and back. Copilot's starts on Codeg's: what it
+    does on his own without an account isn't known."""
     settings = OWN[r.agent](r)
     for path, text in settings.items():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -87,28 +113,31 @@ def provider(r):
     second = r.add_provider("second", "sk-two", path="/second", model="fake-2")
     path = PATH[PROTOCOL[r.agent]]
     r.goes = {
-        mine: (PATH["openai_chat"], OWN_MODEL),
+        mine: (PATH["anthropic_messages" if r.agent == "grok" else "openai_chat"], OWN_MODEL),
         first: (path, "fake-1"),
         second: ("/second" + path, "fake-2"),
     }
 
-    conv = r.new(agentInstance=mine)
+    at_home = r.agent != "copilot"
+    conv = r.new(agentInstance=mine if at_home else first)
     c, _ = r.connect(conv)
-    answers(r, c, conv, "at home", mine, "a conversation runs on the user's own settings")
+    if at_home:
+        answers(r, c, conv, "at home", mine, "a conversation runs on the user's own settings")
     # The agent may have put them in order itself.
     before = {path: path.read_bytes() for path in settings}
 
-    left = len(r.llm_log())
-    move(r, conv, first, c)
-    answers(r, c, conv, "through codeg", first, "it goes on with a provider of Codeg's", 3)
+    left, old = len(r.llm_log()), 2 if at_home else 0
+    if at_home:
+        move(r, conv, first, c)
+    answers(r, c, conv, "through codeg", first, "it goes on with a provider of Codeg's", old + 1)
     r.change_key("fake", "sk-new", first)
     mark = len(r.llm_log())
-    answers(r, c, conv, "the new key", first, "the next message has the provider's new key", 5)
+    answers(r, c, conv, "the new key", first, "the next message has the provider's new key", old + 3)
     only(r, mark, first, "and nothing the old one")
     move(r, conv, second, c)
-    answers(r, c, conv, "elsewhere", second, "it goes on with another provider", 7)
+    answers(r, c, conv, "elsewhere", second, "it goes on with another provider", old + 5)
     c = r.reopen(conv, c)
-    answers(r, c, conv, "opened again", second, "and is there when it is reopened", 9)
+    answers(r, c, conv, "opened again", second, "and is there when it is reopened", old + 7)
 
     other = r.new(agentInstance=first)
     d, _ = r.connect(other)
@@ -121,9 +150,59 @@ def provider(r):
     held = files_with(r, keys)
     r.check(not held, "and no file has a provider's key", held)
 
-    move(r, conv, mine, c)
-    answers(r, c, conv, "home again", mine, "it goes back to the user's own settings, and their model", 11)
+    if at_home:
+        move(r, conv, mine, c)
+        answers(r, c, conv, "home again", mine, "it goes back to the user's own settings, and their model", 11)
     r.must("acp_disconnect", {"connectionId": c})
+    if r.agent == "grok":
+        second_thoughts(r, first)
+
+
+def second_thoughts(r, source):
+    """A message during a turn, an earlier one edited, and a fork after an
+    earlier reply."""
+    conv = r.new(agentInstance=source)
+    c, _ = r.connect(conv)
+    n = r.streaming(c, conv, total=8)
+    status, said = r.api("submit_session_feedback", {"connectionId": c, "text": "SAY by the way"})
+    r.check(status == 200 and said.get("kind") == "submitted", "a message goes into the running turn", said)
+    end = r.settled(c, n)
+    r.check(end and end["stop_reason"] == "end_turn", "which goes on to its end", end)
+    r.check(until(lambda: "by the way" in shown(r, c, "assistant_text"), 20), "  and answers it", r.snap(c)["items"])
+    asked = r.llm_log("by the way")
+    r.check(len(asked) == 1, "  once", asked)
+
+    r.turn(c, conv, "SAY second", "a turn completes")
+    r.turn(c, conv, "SAY third", "and another one")
+    edited = next(i for i in r.items(c, "user_message") if "SAY second" in json.dumps(i))
+    n = len(r.snap(c)["turns"]) - 1
+    r.prompt(c, conv, "SAY instead", rewind={"itemId": edited["id"], "text": "SAY second"})
+    end = until(lambda: "instead" in shown(r, c, "assistant_text") and r.settled(c, n), 60)
+    r.check(end, "a message sent earlier is edited", r.snap(c)["turns"])
+    r.check("third" not in shown(r, c, "user_message"), "  what came after it is gone")
+    r.check(context(r, "instead") < context(r, "third"), "  for the model too", context(r, "instead"))
+
+    first = r.snap(c)["turns"][0]["turn_id"]
+    body = {"connectionId": c, "conversationId": conv, "folderId": r.folder, "forkFromTurnId": first}
+    forked = r.must("acp_fork", body, 120)
+    r.check(forked["forkedSessionId"] != forked["originalSessionId"], "a fork is a session of its own", forked)
+    r.turn(c, conv, "SAY branch", "it goes on")
+    r.check("instead" not in shown(r, c, "user_message"), "  after the reply it was made at")
+    kept = forked["siblingConversationId"]
+    d = r.reopen(kept)
+    r.turn(d, kept, "SAY trunk", "and so does the one it comes from")
+    r.check(context(r, "branch") < context(r, "trunk"), "  with all it had", context(r, "trunk"))
+    for x in (c, d):
+        r.must("acp_disconnect", {"connectionId": x})
+
+
+def shown(r, c, kind):
+    return json.dumps(r.items(c, kind))
+
+
+def context(r, word):
+    """How many messages the model had with this one."""
+    return r.llm_log(word)[-1]["messages"]
 
 
 SUITES = {"provider": provider}

@@ -605,19 +605,43 @@ impl HandshakeRun {
         session_id: Option<&str>,
         preferred_config_values: BTreeMap<String, String>,
     ) -> Self {
-        let session_id = session_id.map(str::to_string);
+        let env = BTreeMap::new();
+        let launch = (AgentType::OpenClaw, &env);
+        Self::start_launched(client_end, launch, owner, session_id, preferred_config_values).await
+    }
+
+    /// [`Self::start_as`] of an agent launched with an environment. It has to
+    /// be one codeg forwards no MCP servers to, so the handshake reads no MCP
+    /// config from the machine running the test.
+    async fn start_launched(
+        client_end: agent_client_protocol::Channel,
+        (agent_type, env): (AgentType, &BTreeMap<String, String>),
+        owner: &str,
+        session_id: Option<&str>,
+        preferred_config_values: BTreeMap<String, String>,
+    ) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let cwd = dir.path().to_path_buf();
-        // An agent codeg forwards no MCP servers to, so the handshake reads
-        // no MCP config from the machine running the test.
-        let agent_type = AgentType::OpenClaw;
-        let state = Arc::new(RwLock::new(SessionState::new(
+        let mut state = SessionState::new(
             "conn-handshake".to_string(),
             agent_type,
             Some(cwd.clone()),
             owner.to_string(),
             None,
-        )));
+        );
+        crate::acp::dialect::dialect_for(agent_type).seed_session_state(
+            &crate::acp::dialect::Spawn {
+                agent: agent_type,
+                family: agent_type,
+                knob_env: env,
+                runtime_env: env,
+                cwd: &cwd,
+                session_id,
+            },
+            &mut state,
+        );
+        let state = Arc::new(RwLock::new(state));
+        let session_id = session_id.map(str::to_string);
         let events = state.read().await.in_process_stream().subscribe();
         let (cmd_tx, cmd_rx) = mpsc::channel(32);
         let handshake = CancellationToken::new();
@@ -1234,10 +1258,10 @@ struct GrokScript {
     later: Vec<GrokFrame>,
     /// When the client sends `session/cancel`.
     on_cancel: Vec<GrokFrame>,
-    /// When the client sends `session/fork`: sent while the request is
+    /// When the client asks for a fork: sent while the request is
     /// outstanding, before it is answered with an error.
     on_fork: Vec<GrokFrame>,
-    /// Whether the session supports `session/fork`.
+    /// Whether the session can be forked.
     forks: bool,
     /// Refuse this many prompts first, as Kimi Code refuses one while a
     /// turn of its own runs (`turn.agent_busy`).
@@ -1366,6 +1390,18 @@ impl crate::acp::plan_approval::SessionPlanApprovalAccess for RecordingAsks {
 #[serde(transparent)]
 struct TestSetModelRequest(serde_json::Value);
 
+/// `_x.ai/session/fork` as the agent receives it, the raw params object.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonRpcRequest)]
+#[request(method = "_x.ai/session/fork", response = serde_json::Value)]
+#[serde(transparent)]
+struct TestGrokForkRequest(serde_json::Value);
+
+/// `_x.ai/interject` as the agent receives it, the raw params object.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonRpcRequest)]
+#[request(method = "_x.ai/interject", response = serde_json::Value)]
+#[serde(transparent)]
+struct TestInterjectRequest(serde_json::Value);
+
 /// `run_conversation_loop` for a Grok session, attached to a scripted agent.
 struct GrokLoop {
     state: Arc<RwLock<SessionState>>,
@@ -1376,6 +1412,8 @@ struct GrokLoop {
     seen: Vec<AcpEvent>,
     /// Every `session/set_model` the agent received, in order.
     set_models: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    /// Every `_x.ai/interject` the agent received, in order.
+    interjections: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
     /// How many `session/prompt` requests the agent received.
     prompts: Arc<std::sync::atomic::AtomicUsize>,
     go: Arc<tokio::sync::Notify>,
@@ -1391,9 +1429,7 @@ impl GrokLoop {
     }
 
     async fn start_for(script: GrokScript, agent_type: AgentType) -> Self {
-        use agent_client_protocol::schema::v1::{
-            ForkSessionRequest, ForkSessionResponse, PromptResponse,
-        };
+        use agent_client_protocol::schema::v1::PromptResponse;
 
         let supports_fork = script.forks;
         let script = Arc::new(script);
@@ -1410,6 +1446,8 @@ impl GrokLoop {
         let agent_after = Arc::clone(&after);
         let set_models = Arc::new(std::sync::Mutex::new(Vec::new()));
         let agent_set_models = Arc::clone(&set_models);
+        let interjections = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let agent_interjections = Arc::clone(&interjections);
         let prompts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let agent_prompts = Arc::clone(&prompts);
         let agent = tokio::spawn(async move {
@@ -1429,6 +1467,15 @@ impl GrokLoop {
                                 _cx: ConnectionTo<Client>| {
                         agent_set_models.lock().unwrap().push(req.0);
                         responder.respond(serde_json::json!({}))
+                    },
+                    on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: TestInterjectRequest,
+                                responder: Responder<serde_json::Value>,
+                                _cx: ConnectionTo<Client>| {
+                        agent_interjections.lock().unwrap().push(req.0);
+                        responder.respond(serde_json::json!({"result": {"status": "queued"}}))
                     },
                     on_receive_request!(),
                 )
@@ -1477,8 +1524,8 @@ impl GrokLoop {
                     on_receive_notification!(),
                 )
                 .on_receive_request(
-                    async move |_req: ForkSessionRequest,
-                                responder: Responder<ForkSessionResponse>,
+                    async move |_req: TestGrokForkRequest,
+                                responder: Responder<serde_json::Value>,
                                 cx: ConnectionTo<Client>| {
                         send_grok_frames(&cx, &fork_script.on_fork)?;
                         responder.respond_with_error(
@@ -1568,6 +1615,7 @@ impl GrokLoop {
             events,
             seen: Vec::new(),
             set_models,
+            interjections,
             prompts,
             go,
             respond,
@@ -1596,6 +1644,23 @@ impl GrokLoop {
 
     async fn send(&self, cmd: ConnectionCommand) {
         self.cmd_tx.send(cmd).await.expect("the loop is running");
+    }
+
+    /// Steer the running turn the way `submit_feedback_native` does.
+    async fn steer(&self, text: &str) -> Result<SteerOutcome, AcpError> {
+        let (reply, outcome) = oneshot::channel();
+        let admitted_turns_completed = self.state.read().await.turns_completed;
+        self.send(ConnectionCommand::Steer {
+            note_id: "note".to_string(),
+            admitted_turns_completed,
+            recorded: oneshot::channel().1,
+            blocks: vec![PromptInputBlock::Text { text: text.into() }],
+            expect_turns_completed: None,
+            extension_frames: Vec::new(),
+            reply,
+        })
+        .await;
+        outcome.await.expect("the loop answers")
     }
 
     /// Let the scripted agent send its between-turns frames.

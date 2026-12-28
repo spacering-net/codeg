@@ -91,12 +91,13 @@ export function keepsProviders(kind: KindSources["kind"]): boolean {
 const FINDS_LOGIN: ReadonlySet<string> = new Set(["claude_code", "codex"])
 
 /** The key in the kind's own settings can be kept as a model provider the
- *  agent can use. */
+ *  agent can use. One of its vendor's can't, where the kind takes those as
+ *  they are. */
 export function canBeProvider(
   { add }: KindSources,
   source: SourceSummary
 ): boolean {
-  return isOwnKey(source) && Boolean(add.protocols?.length)
+  return isOwnKey(source) && Boolean(add.protocols?.length) && !add.key
 }
 
 /** How it charges, where that can be told: a key by use, unless its provider

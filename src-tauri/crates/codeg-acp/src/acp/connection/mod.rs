@@ -500,6 +500,8 @@ pub struct SpawnSeed {
     pub moved_here: bool,
     /// Where the source leads now (`Session::route`). The manager's to set.
     pub route: Option<codeg_protocol::agent::LastRoute>,
+    /// See `SessionState::from_elsewhere`. The manager's to set.
+    pub from_elsewhere: bool,
     /// The driver that hosts the connection, whatever its kind; `None` asks
     /// the driver registry. Tests hand one in.
     pub driver: Option<Arc<dyn crate::driver::DriverFactory>>,
@@ -3495,6 +3497,11 @@ async fn run_conversation_loop(
                 let mut disconnect_requested = false;
                 // Its end is held back: the turn is still open.
                 let mut turn_held = false;
+                // The agent said that it is over, and then that it runs one of
+                // its own. What comes from there on is that one's, and is read
+                // once the answer to this prompt has closed this turn.
+                let mut said_over = false;
+                let mut next_waits = false;
                 // What this turn was observed to produce. When an agent reports
                 // `EndTurn` having produced no real output, we synthesize an
                 // `"empty"` stop reason so the user gets an error toast instead
@@ -3576,7 +3583,7 @@ async fn run_conversation_loop(
                                 watch.refresh(state, emitter, true).await;
                             }
                         }
-                        update = session.read_update(), if in_flight.is_none() => {
+                        update = session.read_update(), if in_flight.is_none() && !next_waits => {
                             // An `Err` is the session's router going away, not one bad
                             // message (see `AgentSession::read_update`): the connection
                             // is gone, and so is any answer to this prompt.
@@ -3656,15 +3663,26 @@ async fn run_conversation_loop(
                             // Which prompt this turn is, so the frames it
                             // leaves for the idle loop can't open a turn
                             // there (see `grok_agent_turn_opener`).
-                            if let Some(crate::acp::dialect::TurnFrame::PromptId {
-                                prompt_id,
-                                ..
-                            }) = raw_frame(&dispatch).and_then(|frame| dialect.turn_frame(&frame))
-                            {
-                                if let Some(turns) =
-                                    dialect.agent_turns(&mut cb_state.dialect_state)
-                                {
-                                    turns.note_ended(&prompt_id);
+                            // The next one can be announced meanwhile.
+                            if let Some(turns) = dialect.agent_turns(&mut cb_state.dialect_state) {
+                                use crate::acp::dialect::TurnFrame;
+                                let frame = raw_frame(&dispatch);
+                                match frame.and_then(|frame| dialect.turn_frame(&frame)) {
+                                    Some(TurnFrame::PromptId { prompt_id, .. }) => {
+                                        turns.note_ended(&prompt_id);
+                                    }
+                                    Some(TurnFrame::Completed { .. }) => said_over = true,
+                                    Some(TurnFrame::Announced { alone: true, .. }) if said_over => {
+                                        session.put_back(dispatch);
+                                        next_waits = true;
+                                        continue;
+                                    }
+                                    Some(TurnFrame::Announced {
+                                        prompt_id, message, ..
+                                    }) => {
+                                        turns.announce(&prompt_id, message);
+                                    }
+                                    _ => {}
                                 }
                             }
                             // Consumed before the typed pipeline (see
@@ -4028,6 +4046,7 @@ async fn run_conversation_loop(
                                             // pushed over the WebSocket.
                                             message: AcpError::protocol(rejection_text(
                                                 &e,
+                                                &failure,
                                                 agent_type,
                                                 provider.as_ref(),
                                             ))

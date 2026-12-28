@@ -1754,6 +1754,7 @@ pub fn seed_state(
     state.personal_agent = seed.personal_agent;
     state.opened_conversation_id = seed.conversation_id;
     state.opened_folder_id = seed.folder_id;
+    state.from_elsewhere = seed.from_elsewhere;
     (state, session_started)
 }
 

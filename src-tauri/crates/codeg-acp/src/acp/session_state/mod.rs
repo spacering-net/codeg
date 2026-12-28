@@ -536,6 +536,12 @@ pub struct SessionState {
     ///
     /// Backend-internal — not serialized, not carried on `to_snapshot()`.
     pub launch_provider: Option<crate::acp::provider_binding::LaunchProvider>,
+    /// The session goes on here after a last turn that went somewhere else: to
+    /// another source, or where this one led then. A model it is still on may
+    /// be one that only is there.
+    ///
+    /// Backend-internal — not serialized, not carried on `to_snapshot()`.
+    pub from_elsewhere: bool,
     /// TRAE CLI only: whether this launch carries a personal access token
     /// (`acp::trae::pat_sign_in_requested`), so the handshake signs in with
     /// TRAE's PAT auth method before it opens a session. TRAE CLI does not
@@ -1269,6 +1275,7 @@ impl SessionState {
             env_pinned_config_option_ids: Vec::new(),
             opencode_limit: None,
             launch_provider: None,
+            from_elsewhere: false,
             trae_pat_sign_in: false,
             antigravity_auth_method: None,
             usage_limits_binding: None,

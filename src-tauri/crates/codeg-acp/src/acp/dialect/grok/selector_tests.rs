@@ -1,11 +1,12 @@
 //! Tests of Grok's selectors ([`super::selectors`]), and the catalog and picker
 //! fixtures the connection's own Grok tests share.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::selectors::*;
 use crate::acp::dialect::selectors::testing::FakeHost;
-use crate::acp::dialect::SessionEvents;
+use crate::acp::dialect::{SelectorSource, SessionEvents};
+use crate::acp::provider_binding::LaunchProvider;
 use crate::acp::types::{
     AcpEvent, GrokModelCatalog, GrokModelSpec, SessionConfigKindInfo, SessionConfigOptionInfo,
     SessionConfigSelectInfo, SessionConfigSelectOptionInfo,
@@ -812,6 +813,115 @@ fn a_picker_without_a_model_selector_is_left_alone_by_a_grok_catalog() {
     fold_grok_catalog_specs(&mut specs, &catalog.specs);
     fold_grok_catalog_into_picker(&mut opts, &catalog, &specs);
     assert_eq!(opts, before);
+}
+
+/// Establish a session on `current` where there are `m1` and `m2`, on a provider
+/// whose launch names `m1` or on Grok's own settings, with the model `saved`:
+/// the models it is set to, and the menu with the one it is shown on.
+async fn established(
+    host: &FakeHost,
+    on_provider: bool,
+    current: &str,
+    saved: Option<&str>,
+) -> (Vec<String>, Vec<String>, String) {
+    host.state().write().await.launch_provider = on_provider.then(|| LaunchProvider {
+        name: "My gateway".to_string(),
+        model: "m1".to_string(),
+    });
+    let listed = ["m1", "m2"].map(|id| {
+        let on = id == current;
+        serde_json::json!({"id": id, "category": "model", "label": id, "selected": on})
+    });
+    let meta: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(serde_json::json!({"x.ai/sessionConfig": {"options": listed}}))
+            .unwrap();
+    let models = serde_json::json!({
+        "currentModelId": current,
+        "availableModels": [
+            {"modelId": "m1", "name": "m1", "_meta": {"totalContextTokens": 123000}},
+            {"modelId": "m2", "name": "m2", "_meta": {"totalContextTokens": 123000}},
+        ],
+    });
+    let saved: BTreeMap<String, String> = saved
+        .map(|model| (GROK_MODEL_OPTION_ID.to_string(), model.to_string()))
+        .into_iter()
+        .collect();
+    let source = SelectorSource {
+        session_id: "s1",
+        meta: Some(&meta),
+        models: Some(&models),
+        modes: None,
+        preferred_mode_id: None,
+        preferred_config_values: &saved,
+        initial_config_options: &[],
+    };
+    let picker = GrokPicker::from_answer(&source).expect("a picker");
+    establish_grok_selectors(host, source, picker).await;
+
+    let asked = host
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, params)| params["modelId"].as_str().unwrap_or_default().to_string())
+        .collect();
+    let state = host.state().read().await;
+    let shown = &state.config_options.as_ref().expect("selectors")[0];
+    let on = expect_select(&shown.kind).current_value.clone();
+    (asked, select_values(shown), on)
+}
+
+/// A session of a provider's that goes on with a model of somewhere else is set
+/// to the one saved, where the provider has that, else to the provider's; one
+/// on a model of the provider's is left on it. The other isn't offered.
+#[tokio::test]
+async fn a_session_that_comes_to_a_provider_runs_on_its_model() {
+    for (current, saved, set) in [
+        ("grok-4.6", Some("grok-4.6"), Some("m1")),
+        ("grok-4.6", Some("m2"), Some("m2")),
+        ("grok-4.6", None, Some("m1")),
+        ("m2", None, None),
+    ] {
+        let host = FakeHost::new(AgentType::Grok);
+        let (asked, offered, on) = established(&host, true, current, saved).await;
+        assert_eq!(asked, Vec::from_iter(set), "{current} {saved:?}");
+        assert_eq!(offered, ["m1", "m2"], "{current} {saved:?}");
+        assert_eq!(on, set.unwrap_or(current), "{saved:?}");
+    }
+}
+
+/// Back on Grok's own settings, a model only the provider has makes room for the
+/// one saved, where that is there, else for the first. One that was there before
+/// without being listed stays.
+#[tokio::test]
+async fn a_session_that_comes_back_from_a_provider_runs_on_a_model_that_is_there() {
+    for (from_elsewhere, current, saved, set) in [
+        (true, "theirs", Some("m2"), Some("m2")),
+        (true, "theirs", Some("theirs"), Some("m1")),
+        (true, "theirs", None, Some("m1")),
+        (true, "m2", None, None),
+        (false, "retired", None, None),
+        (false, "retired", Some("retired"), None),
+    ] {
+        let host = FakeHost::new(AgentType::Grok);
+        host.state().write().await.from_elsewhere = from_elsewhere;
+        let (asked, offered, on) = established(&host, false, current, saved).await;
+        assert_eq!(asked, Vec::from_iter(set), "{current} {saved:?}");
+        let mut menu = vec!["m1", "m2"];
+        menu.extend((!from_elsewhere).then_some(current));
+        assert_eq!(offered, menu, "{current} {saved:?}");
+        assert_eq!(on, set.unwrap_or(current), "{saved:?}");
+    }
+
+    // The menu has the model it is still on.
+    let host = FakeHost::answering(AgentType::Grok, |_, _| {
+        Err(agent_client_protocol::Error::internal_error())
+    });
+    host.state().write().await.from_elsewhere = true;
+    let (asked, offered, on) = established(&host, false, "theirs", None).await;
+    assert_eq!(asked, ["m1"]);
+    assert_eq!(offered, ["m1", "m2", "theirs"]);
+    assert_eq!(on, "theirs");
 }
 
 /// A broadcast that lands while a session is being established — before

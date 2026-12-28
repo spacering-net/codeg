@@ -12,8 +12,8 @@
   "login": { "args": ["login"] },
   "own_key": { "env": "XAI_API_KEY", "extra": ["GROK_XAI_API_BASE_URL"] },
   "static_caps": {
-    "fork": "tip",
-    "rewind": "none",
+    "fork": "checkpoint",
+    "rewind": "conversation",
     "compact": true,
     "steering": "inject",
     "steering_accepts_attachments": true,

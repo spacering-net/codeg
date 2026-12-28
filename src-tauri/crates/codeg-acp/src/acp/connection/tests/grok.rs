@@ -13,6 +13,7 @@ use crate::acp::dialect::grok::tools::{
     grok_live_tool_output, grok_mcp_output_text, unwrap_grok_use_tool,
 };
 use crate::acp::dialect::{dialect_for, DialectState};
+use crate::acp::session_state::Transcript;
 
 #[test]
 fn grok_ask_ext_request_routes_and_parses_captured_wire_shape() {
@@ -1363,6 +1364,7 @@ async fn grok_use_tool_envelope_on_update_is_unwrapped() {
 
 const GROK_RUN_ID: &str = "wf_01a0e8a2c2ef74e3bf300ffd5204f1dd";
 const GROK_FOLLOW_UP_ID: &str = "workflow-completed-wf_01a0e8a2c2ef74e3bf300ffd5204f1dd-9";
+const GROK_LATE_MESSAGE_ID: &str = "interject-fallback-01a2bb02-b26c-7623-ba62-352faf182e4a";
 
 /// A `workflow_updated` snapshot as grok 1.0.41 sends it (trimmed to the
 /// fields codeg reads plus a few it ignores).
@@ -1409,6 +1411,21 @@ fn grok_turn_completed_frame(prompt_id: &str, stop_reason: &str) -> GrokFrame {
             "elapsed_ms": 5798,
         }),
         serde_json::json!({"eventId": "s1-done"}),
+    )
+}
+
+/// Grok's queue once it runs a message that came too late for the turn it was
+/// sent into.
+fn grok_late_message_runs() -> GrokFrame {
+    (
+        "_x.ai/queue/changed",
+        serde_json::json!({
+            "sessionId": "s1",
+            "entries": [],
+            "runningPromptId": GROK_LATE_MESSAGE_ID,
+            "runningText": "look at b.rs too",
+            "runningKind": "prompt",
+        }),
     )
 }
 
@@ -1756,6 +1773,349 @@ async fn a_prompt_admitted_during_a_grok_follow_up_turn_ends_it_first() {
     grok.shutdown().await;
 }
 
+/// A message sent into a turn that is all but over runs in a turn of Grok's
+/// own: on screen from its announcement, or, when that was read while the turn
+/// before was still open, from its first frame, whatever that is. The message
+/// goes out once and no prompt follows it; it is told again in that turn.
+#[tokio::test]
+async fn a_message_too_late_for_its_turn_gets_a_turn_of_its_own() {
+    let call = grok_frame(
+        "session/update",
+        serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_1",
+            "title": "read_file",
+            "rawInput": {"target_file": "b.rs"},
+        }),
+        serde_json::json!({"promptId": GROK_LATE_MESSAGE_ID}),
+    );
+    for announced_during_the_turn in [false, true] {
+        let mut in_turn = vec![grok_chunk("agent_message_chunk", "Reading a.rs.", Some("p1"))];
+        let mut later = Vec::new();
+        if announced_during_the_turn {
+            in_turn.push(grok_late_message_runs());
+            in_turn.push(grok_barrier());
+        } else {
+            later.push(grok_late_message_runs());
+            later.push(grok_barrier());
+        }
+        later.extend([
+            call.clone(),
+            grok_chunk("agent_message_chunk", "Read it.", Some(GROK_LATE_MESSAGE_ID)),
+            grok_turn_completed_frame(GROK_LATE_MESSAGE_ID, "end_turn"),
+            grok_barrier(),
+        ]);
+        let mut grok = GrokLoop::start(GrokScript {
+            in_turn,
+            hold_response: true,
+            prompt_id: "p1",
+            later,
+            ..GrokScript::default()
+        })
+        .await;
+        grok.prompt("look at a.rs").await;
+        grok.until("the reply", |e| {
+            matches!(e, AcpEvent::ContentDelta { text, .. } if text == "Reading a.rs.")
+        })
+        .await;
+        if announced_during_the_turn {
+            grok.until_barrier().await;
+        }
+        let steered = grok.steer("look at b.rs too").await.expect("the steer is answered");
+        assert_eq!(steered, SteerOutcome::Injected);
+        note_steer(&grok.state, "look at b.rs too").await;
+        grok.release_response();
+        let prompt_end = grok.after_turn_end().await;
+        grok.release_later();
+        if !announced_during_the_turn {
+            let announced = grok.until_barrier().await;
+            let opened = *prompting_edges(&grok.seen).last().expect("a turn opens");
+            assert!(
+                prompt_end < opened && opened < announced,
+                "the announcement opens the turn"
+            );
+        }
+        grok.until_barrier().await;
+
+        let seen = &grok.seen;
+        let completes = turn_completes(seen);
+        assert_eq!(completes.len(), 2, "{announced_during_the_turn}: {completes:?}");
+        let opened = *prompting_edges(seen).last().expect("a turn opens");
+        let called = seen
+            .iter()
+            .position(|e| matches!(e, AcpEvent::ToolCall { .. }))
+            .expect("the call is on screen");
+        assert!(prompt_end < opened && opened < called && called < completes[1].0);
+        let told: Vec<usize> = (0..seen.len())
+            .filter(|&at| matches!(seen[at], AcpEvent::FeedbackSubmitted { .. }))
+            .collect();
+        assert_eq!(told.len(), 2, "{announced_during_the_turn}: {told:?}");
+        assert!(told[0] < prompt_end && opened < told[1] && told[1] < called);
+        let sent = grok.interjections.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["text"], "look at b.rs too");
+        assert_eq!(grok.prompts.load(std::sync::atomic::Ordering::SeqCst), 1);
+        grok.shutdown().await;
+    }
+}
+
+/// The note `ConnectionManager` keeps of a steer the agent took.
+async fn note_steer(state: &Arc<RwLock<SessionState>>, text: &str) {
+    let id = uuid::Uuid::new_v4().to_string();
+    let now = chrono::Utc::now();
+    let item = crate::acp::feedback::FeedbackItem::new_native(id, text.into(), now, None, true);
+    emit_with_state(state, &EventEmitter::Noop, AcpEvent::FeedbackSubmitted { item }).await;
+}
+
+/// A prompt of a recorded session: its words and those of the messages sent
+/// after it, what Grok sent before it answered, what it answered, and what
+/// came before the next prompt.
+#[derive(Default)]
+struct RecordedTurn {
+    prompt: String,
+    steers: Vec<String>,
+    during: Vec<GrokFrame>,
+    answer: serde_json::Value,
+    after: Vec<GrokFrame>,
+}
+
+/// The session Grok 1.0.116 ran for the recording `case`
+/// (`tests/recordings/grok`), but for its catalogs and titles.
+fn recorded_turns(case: &std::path::Path) -> Vec<RecordedTurn> {
+    let wire = std::fs::read_to_string(case.join("wire.ndjson")).expect("the recording");
+    let mut turns: Vec<RecordedTurn> = Vec::new();
+    let mut asked = serde_json::Value::Null;
+    let mut session = serde_json::Value::Null;
+    let text = |value: &serde_json::Value| value.as_str().expect("a text").to_string();
+    for record in wire.lines() {
+        let record: serde_json::Value = serde_json::from_str(record).expect("a record");
+        let line = &record["line"];
+        if line["method"] == "session/prompt" {
+            asked = line["id"].clone();
+            session = line["params"]["sessionId"].clone();
+            turns.push(RecordedTurn {
+                prompt: text(&line["params"]["prompt"][0]["text"]),
+                ..RecordedTurn::default()
+            });
+            continue;
+        }
+        let Some(turn) = turns.last_mut() else {
+            continue;
+        };
+        // One of them went to a session that isn't there.
+        if line["method"] == "_x.ai/interject" && line["params"]["sessionId"] == session {
+            turn.steers.push(text(&line["params"]["text"]));
+        }
+        if record["dir"] != "a2c" {
+            continue;
+        }
+        if line["id"] == asked && line["method"].is_null() {
+            turn.answer = line["result"].clone();
+            asked = serde_json::Value::Null;
+            continue;
+        }
+        let method = match line["method"].as_str() {
+            Some("session/update") => "session/update",
+            Some("_x.ai/session/update") => "_x.ai/session/update",
+            Some("_x.ai/session_notification") => "_x.ai/session_notification",
+            Some("_x.ai/queue/changed") => "_x.ai/queue/changed",
+            _ => continue,
+        };
+        let mut params = line["params"].clone();
+        if matches!(
+            params["update"]["sessionUpdate"].as_str(),
+            Some("available_commands_update" | "session_info_update")
+        ) {
+            continue;
+        }
+        params["sessionId"] = "s1".into();
+        let frames = if asked.is_null() {
+            &mut turn.after
+        } else {
+            &mut turn.during
+        };
+        frames.push((method, params));
+    }
+    turns
+}
+
+/// The session of [`recorded_turns`] once it went through the loop, as the
+/// transcript has it. `in_a_rush`: a turn Grok runs of its own reaches the loop
+/// before the answer to the prompt before it.
+async fn replayed(case: &std::path::Path, in_a_rush: bool) -> ConnectionShell {
+    use crate::acp::types::UserMessageBlock;
+    let mut turns = recorded_turns(case);
+    turns.retain(|turn| !turn.answer.is_null());
+    for turn in &mut turns {
+        turn.during.push(grok_barrier());
+        turn.after.push(grok_barrier());
+        let runs = |(method, params): &GrokFrame| {
+            *method == "_x.ai/queue/changed" && params["runningPromptId"].is_string()
+        };
+        if in_a_rush && turn.after.iter().any(runs) {
+            turn.during.append(&mut turn.after);
+        }
+    }
+    let during = turns.iter().map(|turn| turn.during.clone()).collect();
+    let answers = turns
+        .iter()
+        .map(|turn| serde_json::from_value(turn.answer.clone()).expect("a prompt's answer"))
+        .collect();
+    let mut grok = CustomLoop::start_with_responses(AgentType::Grok, during, answers).await;
+    let (_commands, rx) = mpsc::channel::<ConnectionCommand>(1);
+    let shell = ConnectionShell::new("conn", rx);
+    let mut launch = crate::driver::shell::testing::launch();
+    launch.instance = codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Grok);
+    let publisher = shell.publisher(&EventEmitter::Noop);
+    {
+        let mut state = grok.state.write().await;
+        state.external_id = Some("s1".to_string());
+        state.mirror = Some(crate::acp::mirror::Mirror::new(publisher, launch, "s0", None));
+    }
+    let started = AcpEvent::SessionStarted {
+        session_id: "s1".to_string(),
+    };
+    emit_with_state(&grok.state, &EventEmitter::Noop, started).await;
+    for turn in turns {
+        grok.state.write().await.turn_in_flight = true;
+        let mut asked = prompt_command(&turn.prompt);
+        if let ConnectionCommand::Prompt { user_message, .. } = &mut asked {
+            let text = turn.prompt.clone();
+            *user_message = Some((text.clone(), vec![UserMessageBlock::Text { text }]));
+        }
+        grok.cmd_tx.send(asked).await.expect("the loop is running");
+        grok.until_barrier().await;
+        for steer in &turn.steers {
+            note_steer(&grok.state, steer).await;
+        }
+        grok.close_turn().await;
+        grok.agent_sends(turn.after);
+        grok.until_barrier().await;
+    }
+    grok.shutdown().await;
+    shell
+}
+
+/// The folder of the recording `case`, and the id of its session: a base
+/// directory for `GrokParser`.
+fn recorded_session(case: &str) -> (std::path::PathBuf, String) {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/recordings/grok/1.0.116")
+        .join(case);
+    let mut logs = std::fs::read_dir(folder.join("transcript")).expect("the logs");
+    let session = logs.next().expect("a log").expect("its folder").file_name();
+    (folder, session.to_string_lossy().into_owned())
+}
+
+/// What a turn has in it: the user's messages, the calls, and all the agent
+/// said.
+#[derive(Debug, Default, PartialEq)]
+struct Said {
+    user: Vec<(codeg_protocol::agent::UserMessageSource, String)>,
+    calls: Vec<String>,
+    words: String,
+}
+
+/// The turns the agent did something in.
+fn said(transcript: &Transcript) -> Vec<Said> {
+    use codeg_protocol::agent::{ItemBody, TurnId, UserBlock};
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut turns: Vec<(Option<TurnId>, Said)> = Vec::new();
+    for item in transcript.items() {
+        if turns.last().is_none_or(|(turn, _)| *turn != item.turn_id) {
+            turns.push((item.turn_id.clone(), Said::default()));
+        }
+        let Some((_, said)) = turns.last_mut() else {
+            continue;
+        };
+        match &item.body {
+            ItemBody::UserMessage {
+                source, content, ..
+            } => {
+                for block in content {
+                    if let UserBlock::Text { text } = block {
+                        said.user.push((*source, flat(text)));
+                    }
+                }
+            }
+            ItemBody::ToolCall(_) => {
+                let id = item.id.as_str();
+                let call = id.rsplit_once(":tool:");
+                let (_, call) = call.unwrap_or_else(|| panic!("{id} names no call"));
+                said.calls.push(call.to_string());
+            }
+            ItemBody::AssistantText { text } => {
+                said.words = flat(&format!("{} {text}", said.words));
+            }
+            _ => {}
+        }
+    }
+    let turns = turns.into_iter().map(|(_, said)| said);
+    turns
+        .filter(|said| !said.calls.is_empty() || !said.words.is_empty())
+        .collect()
+}
+
+/// The recorded sessions, through the loop and from the log Grok left of them:
+/// the same turns, with the same messages, calls and words in them. The prompts
+/// that fail say nothing in either.
+#[tokio::test]
+async fn a_grok_session_says_the_same_live_and_in_the_history() {
+    use crate::parsers::grok::GrokParser;
+    use crate::parsers::AgentParser as _;
+    for case in [
+        "interject-command",
+        "interject-image",
+        "provider-chat",
+        "provider-messages",
+        "provider-responses",
+    ] {
+        let (folder, session) = recorded_session(case);
+        let shell = replayed(&folder, false).await;
+        let live = shell.read_transcript(said);
+
+        let events = GrokParser::with_base_dir(folder).read_events(&session, "s0");
+        let mut logged = Transcript::new();
+        for (seq, event) in (1..).zip(events.expect("the history")) {
+            logged.apply_event(seq, &event, chrono::Utc::now());
+        }
+        let logged = said(&logged);
+        assert!(!logged.is_empty(), "{case}");
+        assert_eq!(live, logged, "{case}");
+    }
+}
+
+/// A message that came too late for its turn is no part of it, live either: a
+/// fork at that turn's reply leaves the message and its answer out. So too when
+/// its answer was there before that turn had ended.
+#[tokio::test]
+async fn a_fork_before_a_message_that_came_too_late_leaves_it_out() {
+    use crate::acp::rewind::reply_before;
+    use crate::parsers::grok::GrokParser;
+    use crate::parsers::AgentParser as _;
+    let (folder, session) = recorded_session("interject-command");
+    let detail = GrokParser::with_base_dir(folder.clone()).get_conversation(&session);
+    let turns = detail.expect("the history").turns;
+    for in_a_rush in [false, true] {
+        let shell = replayed(&folder, in_a_rush).await;
+        let ids: Vec<_> = shell.read_transcript(|transcript| {
+            let turns = transcript.turns();
+            turns.map(|turn| turn.turn_id.clone()).collect()
+        });
+        assert_eq!(ids.len(), 3, "{in_a_rush}");
+
+        let next = shell.message_after(&ids[1]).expect("the turn is on screen");
+        let next = next.expect("the late message");
+        let place = shell.message_place(&next).expect("its place");
+        assert_eq!(place.text, "SAY nobody there");
+        let reply = reply_before(&turns, Some(&place)).expect("a reply before it");
+        let point = dialect_for(AgentType::Grok).fork_point(&turns, reply);
+        let point = point.expect("something follows it").expect("a fork point");
+        assert_eq!(point.message_id, "1");
+        assert_eq!(shell.message_after(&ids[2]), Some(None));
+    }
+}
+
 /// A fork between turns is refused while Grok runs one of its own: the
 /// manager's between-turns check cannot see such a turn, and forking would
 /// leave it open on the session being left.
@@ -1841,7 +2201,7 @@ async fn a_grok_catalog_broadcast_refreshes_the_model_picker() {
 /// A fork is a new establishment: a broadcast from before it is already on
 /// the session's picker, and must not be folded into the forked session's
 /// handshake, which grok answers from the catalog that broadcast brought.
-/// One landing while `session/fork` is outstanding may be newer than that
+/// One landing while the fork is outstanding may be newer than that
 /// handshake, so it must survive for the fork's picker.
 #[tokio::test]
 async fn a_fork_keeps_only_the_grok_catalog_broadcast_sent_during_it() {
@@ -2066,6 +2426,13 @@ fn only_a_stamped_new_chunk_opens_a_grok_turn() {
     assert!(opener(grok_chunk("agent_message_chunk", "x", None), &mut cb).is_none());
     // Not a chunk.
     assert!(opener(grok_barrier(), &mut cb).is_none());
+    // One Grok announces, until it is over.
+    assert_eq!(
+        opener(grok_late_message_runs(), &mut cb).as_deref(),
+        Some(GROK_LATE_MESSAGE_ID)
+    );
+    grok_turns(&mut cb).note_ended(GROK_LATE_MESSAGE_ID);
+    assert!(opener(grok_late_message_runs(), &mut cb).is_none());
     // Already open.
     grok_turns(&mut cb).start(GROK_FOLLOW_UP_ID.to_string());
     assert!(opener(grok_chunk("agent_message_chunk", "x", Some("p2")), &mut cb).is_none());

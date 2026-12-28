@@ -591,7 +591,7 @@ struct Run<'a> {
 
 /// Whether a move from `from` to `to` for `reason` leaves what the
 /// conversation ran on.
-fn moves_away(from: &str, to: &str, reason: Option<MoveReason>) -> bool {
+pub(super) fn moves_away(from: &str, to: &str, reason: Option<MoveReason>) -> bool {
     from != to || reason == Some(MoveReason::SourceChanged)
 }
 

@@ -12,6 +12,12 @@
 //! decide where a launch goes. Those are left out, or copied without that
 //! part.
 //!
+//! Grok takes the model providers it knows from a file of its folder alone. A
+//! launch on one of Codeg's always runs in a view, whose copy of that file has
+//! the launch's own ([`ADDS_KEY`]) in place of the user's. What an
+//! organization set for it goes over that file, and isn't Codeg's to leave out:
+//! where that decides on the service, the launch is refused ([`organization`]).
+//!
 //! Only the agent's process sees the view: [`LAUNCH_KEY`] in the launch's
 //! environment says where it is, and the last step before the process starts
 //! points the agent's home variable there. Everything else (history, trust,
@@ -28,13 +34,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use codeg_history::acp::opencode_config;
+use toml_edit::{ArrayOfTables, Item, Table};
 
 use super::shadow_home::{aside_path, make_private, remove_link, CONFLICT_MARK};
 use crate::models::agent::AgentType;
 
+mod organization;
+
 /// The view a launch runs in, in its environment: for Codeg to read, never the
 /// agent's.
 pub const LAUNCH_KEY: &str = "CODEG_LAUNCH_HOME_VIEW";
+
+/// What the view of a launch adds to its agent's settings, in the launch's
+/// environment: a piece of that file, for Codeg to read, never the agent's. A
+/// key isn't in it, only the name of the variable the key goes by.
+pub const ADDS_KEY: &str = "CODEG_LAUNCH_HOME_VIEW_ADDS";
 
 /// The view a launch with `env` runs in, if it runs in one.
 pub fn of_launch(env: &BTreeMap<String, String>) -> Option<&str> {
@@ -53,6 +67,12 @@ pub enum ViewError {
     Unreadable { path: PathBuf, why: String },
     #[error("{view} can't be a view of {folder}: one lies in the other")]
     Overlap { view: PathBuf, folder: PathBuf },
+    /// A whole sentence: nothing the user set up is in the way.
+    #[error(
+        "your organization's settings for Grok decide which service it uses, or can't be read, so \
+         it can't run on a model provider: {path}"
+    )]
+    Organization { path: PathBuf },
 }
 
 fn io_at(path: &Path) -> impl FnOnce(io::Error) -> ViewError + '_ {
@@ -83,6 +103,7 @@ impl RunsOn {
                 ("AGY_LLM_GATEWAY_URL", !method.is_empty() && !method.starts_with("oauth-"))
             }
             AgentType::DeepSeek => ("DEEPSEEK_BASE_URL", set("DEEPSEEK_API_KEY")),
+            AgentType::Grok => (ADDS_KEY, false),
             _ => return Self::Login,
         };
         if set(address) {
@@ -109,6 +130,9 @@ struct Shape {
     left_out: &'static [&'static str],
     /// Copied without what [`changed`] takes out.
     copied: &'static [&'static str],
+    /// Copied with [`ADDS_KEY`]'s piece in the place of what it replaces
+    /// ([`added_to`]), and written also when the folder has none.
+    added_to: Option<&'static str>,
     /// Where the agent keeps conversations. Made in the folder when it isn't
     /// there yet: one the agent made in the view would be the view's alone.
     history: &'static [&'static str],
@@ -117,7 +141,8 @@ struct Shape {
 impl Shape {
     /// The files that are the view's own, never links.
     fn own_files(&self) -> impl Iterator<Item = &'static str> {
-        self.left_out.iter().chain(self.copied).copied()
+        let as_they_are = self.left_out.iter().chain(self.copied).copied();
+        as_they_are.chain(self.added_to)
     }
 
     /// Whether `rel` is one of them. In any case: where the file system takes
@@ -142,25 +167,37 @@ const ANTIGRAVITY_SETTINGS: &str = "antigravity-cli/settings.json";
 const ANTIGRAVITY_METHOD: &str = "antigravity-cli/cache/acp-auth-state.json";
 const DEEPSEEK_CREDENTIALS: &str = ".credentials.yaml";
 const DEEPSEEK_SETTINGS: &[&str] = &["settings.yaml", "deepseek-acp/settings.yaml"];
+const GROK_CONFIG: &str = "config.toml";
 
 const GEMINI: Shape = Shape {
     under: Some(".gemini"),
     left_out: &["oauth_creds.json", "google_accounts.json", ".env"],
     copied: &[GEMINI_SETTINGS],
+    added_to: None,
     history: &["tmp", "history"],
 };
 const ANTIGRAVITY: Shape = Shape {
     under: None,
     left_out: &[ANTIGRAVITY_METHOD],
     copied: &[ANTIGRAVITY_CONFIG, ANTIGRAVITY_SETTINGS],
+    added_to: None,
     history: &["antigravity-cli/conversations", "antigravity-cli/brain"],
 };
 const DEEPSEEK: Shape = Shape {
     under: None,
     left_out: &[DEEPSEEK_CREDENTIALS],
     copied: DEEPSEEK_SETTINGS,
+    added_to: None,
     // Its sessions are found by a variable of their own.
     history: &["attachments"],
+};
+const GROK: Shape = Shape {
+    under: None,
+    // The sign-in, and the models it brought.
+    left_out: &["auth.json", "auth.json.lock", "models_cache.json"],
+    copied: &[],
+    added_to: Some(GROK_CONFIG),
+    history: &["sessions"],
 };
 
 fn shape(kind: AgentType) -> Option<&'static Shape> {
@@ -168,24 +205,27 @@ fn shape(kind: AgentType) -> Option<&'static Shape> {
         AgentType::Gemini => Some(&GEMINI),
         AgentType::Antigravity => Some(&ANTIGRAVITY),
         AgentType::DeepSeek => Some(&DEEPSEEK),
+        AgentType::Grok => Some(&GROK),
         _ => None,
     }
 }
 
-/// Whether `kind` is one a file of its folder can lead astray.
+/// Whether `kind` is one a file of its folder can lead astray, or one that
+/// takes a model provider from there alone.
 pub fn has_view(kind: AgentType) -> bool {
     shape(kind).is_some()
 }
 
 /// Whether a file of `folder`, `kind`'s own one, would lead a launch with
-/// `env` somewhere else than `env` says. A file that can't be read counts:
-/// [`make`] then says which.
+/// `env` somewhere else than `env` says, or has to say something it doesn't. A
+/// file that can't be read counts: [`make`] then says which.
 pub fn needed(kind: AgentType, folder: &Path, env: &BTreeMap<String, String>) -> bool {
     let runs_on = RunsOn::of(kind, env);
     match kind {
         AgentType::Gemini => gemini_strays(folder, runs_on),
         AgentType::Antigravity => antigravity_strays(folder, runs_on, env),
         AgentType::DeepSeek => runs_on != RunsOn::Login && deepseek_strays(folder),
+        AgentType::Grok => runs_on == RunsOn::Address,
         _ => false,
     }
 }
@@ -259,8 +299,9 @@ const DEEPSEEK_ROUTE_KEYS: &[&str] = &["baseURL", "apiKeyEnv"];
 
 /// Lay out `view` over `folder` for a launch with `env`. Nothing is started
 /// when this fails: without the view the launch's key could go elsewhere.
-/// Refused before anything is touched when one lies in the other: clearing the
-/// view would clear the folder.
+/// Refused before anything is touched when one lies in the other, as clearing
+/// the view would clear the folder, and when an organization has decided where
+/// the launch goes.
 pub fn make(
     kind: AgentType,
     folder: &Path,
@@ -279,6 +320,9 @@ pub fn make(
             view: view.to_path_buf(),
             folder: folder.to_path_buf(),
         });
+    }
+    if kind == AgentType::Grok {
+        organization::refuse_if_decided(folder)?;
     }
     let runs_on = RunsOn::of(kind, env);
     for dir in shape.history {
@@ -301,6 +345,13 @@ pub fn make(
             }
             None => clear_own(&inside, file)?,
         }
+    }
+    if let Some(file) = shape.added_to {
+        let text = text_of(&folder.join(file))?.unwrap_or_default();
+        let adds = env.get(ADDS_KEY).map_or("", String::as_str);
+        let written = added_to(&text, adds)
+            .map_err(|why| ViewError::Unreadable { path: folder.join(file), why })?;
+        write_private(&inside.join(file), &written)?;
     }
     link_entries(shape, folder, &inside, "")
 }
@@ -505,6 +556,62 @@ fn changed(kind: AgentType, file: &str, text: &str, runs_on: RunsOn) -> Result<S
     serde_json::to_string_pretty(&value).map_err(|error| error.to_string())
 }
 
+/// What Grok's `config.toml` says of models, of the services they are at and of
+/// signing in to one. The headers of `[models]` would go with every request,
+/// whatever the model.
+const GROK_ROUTE_TABLES: &[&str] = &[
+    "auth",
+    "auth_provider",
+    "endpoints",
+    "grok_com_config",
+    "model",
+    "model_providers",
+    "models",
+];
+
+/// Lists of further settings in a file of Grok's, for some of its versions or
+/// for a time, which it lays over the file's own.
+const GROK_PATCHES: &[&str] = &["version_overrides", "campaigns"];
+
+/// Take out of `settings` what they say of models.
+fn without_routes(settings: &mut Table) {
+    for table in GROK_ROUTE_TABLES {
+        settings.remove(table);
+    }
+    // Models of the user's own, by name.
+    let subagents = settings.get_mut("subagents").and_then(|table| table.as_table_like_mut());
+    if let Some(subagents) = subagents {
+        subagents.remove("models");
+    }
+    for name in GROK_PATCHES {
+        let Some(Ok(patches)) = settings.remove(name).map(Item::into_array_of_tables) else {
+            continue;
+        };
+        let patches: ArrayOfTables = patches
+            .into_iter()
+            .map(|mut patch| {
+                without_routes(&mut patch);
+                patch
+            })
+            .collect();
+        settings.insert(name, Item::ArrayOfTables(patches));
+    }
+}
+
+/// The user's `config.toml` with the models of a launch, `adds`, in the place
+/// of what it says of models itself.
+fn added_to(text: &str, adds: &str) -> Result<String, String> {
+    let mut config = parse_toml(text)?;
+    without_routes(&mut config);
+    // A leader is one process for all sessions of a folder: the user's own
+    // would answer, with what it was started on.
+    let cli = config.entry("cli").or_insert(toml_edit::table());
+    if let Some(cli) = cli.as_table_like_mut() {
+        cli.insert("use_leader", toml_edit::value(false));
+    }
+    Ok(format!("{config}\n{adds}"))
+}
+
 type Object = serde_json::Map<String, serde_json::Value>;
 
 /// The object under `key`, made when there is none.
@@ -551,6 +658,17 @@ fn parse_yaml(text: &str) -> Result<serde_yaml::Value, String> {
     serde_yaml::from_str(text).map_err(|error| match error.location() {
         Some(at) => format!("not YAML at line {}", at.line()),
         None => "not YAML".to_owned(),
+    })
+}
+
+fn parse_toml(text: &str) -> Result<toml_edit::Document, String> {
+    text.parse().map_err(|error: toml_edit::TomlError| {
+        // As for YAML: its own message quotes the line.
+        let before = error.span().and_then(|span| text.get(..span.start));
+        match before {
+            Some(before) => format!("not TOML at line {}", before.matches('\n').count() + 1),
+            None => "not TOML".to_owned(),
+        }
     })
 }
 
@@ -803,6 +921,164 @@ mod tests {
         assert_eq!(fs::read_to_string(view.join("AGENTS.md")).unwrap(), "rules");
         assert!(folder.join("attachments").is_dir());
         assert!(!needed(AgentType::DeepSeek, &view, &env(DSH_ENV)));
+    }
+
+    const GROK_ADDS: &str = "[model.\"m1\"]\nbase_url = \"https://gw/v1\"\nenv_key = \"KEY\"\n";
+
+    #[test]
+    fn grok_needs_a_view_for_a_model_provider_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path().join("config.toml"), "[model.mine]\nbase_url = \"https://mine\"\n");
+        let needs = |env: &BTreeMap<String, String>| needed(AgentType::Grok, dir.path(), env);
+        assert!(needs(&env(&[(ADDS_KEY, GROK_ADDS)])));
+        assert!(!needs(&env(&[])));
+        assert!(!needs(&env(&[("XAI_API_KEY", "xai-mine")])));
+    }
+
+    #[test]
+    fn a_grok_view_has_the_models_of_the_launch_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, view) = (dir.path().join("grok"), dir.path().join("view"));
+        let config = r#"# mine
+model_providers.gw = { base_url = "https://mine", api_key = "sk-mine" }
+
+[ui]
+permission_mode = "plan" # asks
+
+[models]
+default = "mine"
+extra_headers = { "X-Key" = "sk-mine" }
+
+[model.mine]
+base_url = "https://mine/v1"
+api_key = "sk-mine"
+
+[model."m1"]
+api_key = "sk-mine"
+
+[endpoints]
+xai_api_base_url = "https://mine"
+
+[auth]
+auth_provider_command = "mint sk-mine"
+
+[grok_com_config.oidc]
+issuer = "https://mine"
+
+[auth_provider.mint]
+command = "mint sk-mine"
+
+[cli]
+use_leader = true
+auto_update = false
+
+[subagents]
+max_depth = 2
+
+[subagents.models]
+explore = "mine"
+
+[mcp_servers.files]
+command = "files"
+
+[[version_overrides]]
+minimum_version = "1.0.0"
+model.mine.api_key = "sk-mine"
+
+[version_overrides.models.extra_headers]
+X-Key = "sk-mine"
+
+[version_overrides.features]
+web_fetch = false
+
+[[campaigns]]
+id = "spring"
+endpoints = { models_base_url = "https://mine" }
+"#;
+        write(folder.join("config.toml"), config);
+        for file in ["auth.json", "auth.json.lock", "models_cache.json"] {
+            write(folder.join(file), "sk-mine");
+        }
+        write(folder.join("skills/one/SKILL.md"), "skill");
+        let launch = env(&[(ADDS_KEY, GROK_ADDS)]);
+        make(AgentType::Grok, &folder, &view, &launch).unwrap();
+
+        let written = fs::read_to_string(view.join("config.toml")).unwrap();
+        assert!(!written.contains("mine\"") && !written.contains("sk-mine"), "{written}");
+        let read = parse_toml(&written).unwrap();
+        assert_eq!(read["model"]["m1"]["base_url"].as_str(), Some("https://gw/v1"));
+        assert_eq!(read["model"].as_table_like().unwrap().len(), 1);
+        assert_eq!(read["ui"]["permission_mode"].as_str(), Some("plan"));
+        assert_eq!(read["cli"]["use_leader"].as_bool(), Some(false));
+        assert_eq!(read["cli"]["auto_update"].as_bool(), Some(false));
+        assert_eq!(read["subagents"]["max_depth"].as_integer(), Some(2));
+        assert!(read["subagents"].get("models").is_none());
+        assert_eq!(read["mcp_servers"]["files"]["command"].as_str(), Some("files"));
+        let patch = read["version_overrides"].as_array_of_tables().unwrap().get(0).unwrap();
+        assert_eq!(patch["minimum_version"].as_str(), Some("1.0.0"));
+        assert_eq!(patch["features"]["web_fetch"].as_bool(), Some(false));
+        assert!(patch.get("model").is_none() && patch.get("models").is_none(), "{written}");
+        for file in ["auth.json", "auth.json.lock", "models_cache.json"] {
+            assert!(!exists(&view.join(file)), "{file}");
+            assert_eq!(fs::read_to_string(folder.join(file)).unwrap(), "sk-mine");
+        }
+        assert!(view.join("skills/one/SKILL.md").is_file());
+        // A conversation of the view is the folder's.
+        write(view.join("sessions/p/s/updates.jsonl"), "chat");
+        assert!(folder.join("sessions/p/s/updates.jsonl").is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(view.join("config.toml")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // Sign-in files the agent made in the view don't last, and the user's
+        // settings are as they were.
+        write(view.join("auth.json"), "new");
+        make(AgentType::Grok, &folder, &view, &launch).unwrap();
+        assert!(!exists(&view.join("auth.json")));
+        assert_eq!(fs::read_to_string(folder.join("config.toml")).unwrap(), config);
+    }
+
+    #[test]
+    fn a_grok_view_has_its_models_where_the_user_set_nothing_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, view) = (dir.path().join("grok"), dir.path().join("view"));
+        let launch = env(&[(ADDS_KEY, GROK_ADDS)]);
+        make(AgentType::Grok, &folder, &view, &launch).unwrap();
+        let written = fs::read_to_string(view.join("config.toml")).unwrap();
+        let read = parse_toml(&written).unwrap();
+        assert_eq!(read["model"]["m1"]["env_key"].as_str(), Some("KEY"));
+        assert!(!folder.join("config.toml").exists());
+
+        // One that can't be read stops the launch, and isn't quoted.
+        write(folder.join("config.toml"), "[ui]\nkey = sk-mine\n");
+        let error = make(AgentType::Grok, &folder, &view, &launch).unwrap_err().to_string();
+        assert!(error.contains("config.toml") && error.contains("line 2"), "{error}");
+        assert!(!error.contains("sk-mine"), "{error}");
+    }
+
+    #[test]
+    fn grok_does_not_start_on_a_provider_where_an_organization_picks_the_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, view) = (dir.path().join("grok"), dir.path().join("view"));
+        let launch = env(&[(ADDS_KEY, GROK_ADDS)]);
+        let managed = folder.join("managed_config.toml");
+        let gateway = "[models]\nextra_headers = { X-Gateway-Key = \"sk-company\" }\n";
+        write(managed.clone(), gateway);
+        let error = make(AgentType::Grok, &folder, &view, &launch).unwrap_err();
+        assert!(matches!(error, ViewError::Organization { .. }), "{error}");
+        let error = error.to_string();
+        assert!(error.contains(&managed.display().to_string()), "{error}");
+        assert!(!error.contains("sk-company") && !error.contains("X-Gateway-Key"), "{error}");
+        assert!(!exists(&view), "nothing was laid out");
+
+        // What else it says goes for this launch too.
+        write(managed.clone(), "[features]\nweb_fetch = false\n");
+        make(AgentType::Grok, &folder, &view, &launch).unwrap();
+        let seen = fs::read_to_string(view.join("managed_config.toml")).unwrap();
+        assert_eq!(seen, fs::read_to_string(&managed).unwrap());
     }
 
     /// Where the file system takes two spellings for one name, the agent would

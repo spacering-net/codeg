@@ -149,7 +149,9 @@ pub(crate) use self::handoff::{is_command, without_handoff, FOOTER as HANDOFF_FO
 pub use self::handoff::{build_handoff, estimate_tokens};
 pub use self::plan::{history_is_codeg_transcript, plan_move, transplant_supported};
 pub(crate) use self::history::said_again;
-pub(crate) use self::record::{carried_by, last_boundary, last_left};
+pub(crate) use self::record::{
+    carried_by, last_boundary, last_left, moved_away_last, was_on_another,
+};
 pub use self::record::{copy_moves_for_fork, ForkedSession};
 #[cfg(any(test, feature = "test-utils"))]
 pub use self::runtime::{FakeMoveCall, FakeMoveRuntime, FakeState};

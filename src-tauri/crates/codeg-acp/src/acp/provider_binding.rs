@@ -55,6 +55,11 @@ pub fn binding_protocols(agent: AgentType) -> &'static [ProviderProtocol] {
         AgentType::KimiCode => &[OpenaiChat, AnthropicMessages],
         // A client for each (`acp::cline_source`).
         AgentType::Cline => &[OpenaiResponses, OpenaiChat, AnthropicMessages, Gemini],
+        // A model's `api_backend` (`acp::dialect::grok::provider`).
+        AgentType::Grok => &[OpenaiResponses, AnthropicMessages, OpenaiChat],
+        // `COPILOT_PROVIDER_TYPE` and `COPILOT_PROVIDER_WIRE_API`. Its Gemini
+        // client is for a service of Google's alone, and an experiment.
+        AgentType::Copilot => &[OpenaiResponses, AnthropicMessages, OpenaiChat],
         _ => &[],
     }
 }
@@ -67,7 +72,10 @@ pub fn accepts_provider(agent: AgentType) -> bool {
 /// asks for none by itself. Mirrored in the frontend's `source-models.ts`
 /// (`needsModel`).
 pub fn needs_model(agent: AgentType) -> bool {
-    matches!(agent, AgentType::KimiCode | AgentType::Cline)
+    matches!(
+        agent,
+        AgentType::KimiCode | AgentType::Cline | AgentType::Grok | AgentType::Copilot
+    )
 }
 
 /// The protocol `agent` would talk to `provider` in when none is named: the
@@ -286,6 +294,8 @@ mod tests {
                     | AgentType::Pi
                     | AgentType::KimiCode
                     | AgentType::Cline
+                    | AgentType::Grok
+                    | AgentType::Copilot
             );
             assert_eq!(accepts_provider(*agent), expected, "{agent:?}");
             assert!(expected || !needs_model(*agent), "{agent:?}");

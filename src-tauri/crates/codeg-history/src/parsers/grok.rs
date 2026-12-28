@@ -1,11 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, TimeZone, Utc};
-use codeg_protocol::agent::{Failure, FailureClass, StopReason};
+use codeg_protocol::agent::{Failure, FailureClass, Item, ItemBody, StopReason, UserMessageSource};
 use serde_json::Value;
 
 use crate::models::{
@@ -213,7 +214,8 @@ fn grok_context_window_from_config_toml(raw: &str, model: &str) -> Option<u64> {
 /// <unix secs>}`. The `update.sessionUpdate` discriminator is one of:
 ///
 /// - `user_message_chunk` — a user prompt (`content.text`; `_meta.promptIndex`,
-///   `_meta.modelId`). Starts a new user turn.
+///   `_meta.modelId`). Starts a new user turn. With `_meta.interjection` it is a
+///   message sent into the running turn ([`steer_chunk_to_input`]).
 /// - `agent_message_chunk` — a complete assistant text segment (`content.text`).
 ///   NOT a streaming delta; a turn can contain several, interleaved with tools.
 /// - `agent_thought_chunk` — a reasoning segment (`content.text`).
@@ -228,6 +230,9 @@ fn grok_context_window_from_config_toml(raw: &str, model: &str) -> Option<u64> {
 ///   pairing `tool_call_id` with `task_id`, since `task_completed.task_snapshot`
 ///   is keyed by `task_id` alone.
 /// - `turn_completed` — closes the current assistant turn (`stop_reason`).
+/// - `rewind_marker` — the user went back to before a prompt
+///   (`target_prompt_index`): it and what follows it are left out
+///   ([`rewound_lines`]).
 ///
 /// Turn model: one user turn per `user_message_chunk`, then a single assistant
 /// turn accumulating every reasoning/text/tool block until `turn_completed`
@@ -637,7 +642,7 @@ impl AgentParser for GrokParser {
             native: NativeIds {
                 kind: AgentType::Grok,
             },
-            ends: &prompts.ends,
+            prompts: &prompts,
         };
         Ok(events_from_messages(
             AgentType::Grok,
@@ -665,6 +670,8 @@ struct GrokPrompts {
     ends: HashMap<String, GrokPromptEnd>,
     /// The turns Grok started on its own, in order.
     agent_turns: Vec<GrokAgentTurn>,
+    /// The user turns that are a message sent into the turn before them, by id.
+    steers: HashSet<String>,
 }
 
 /// How one prompt ended: what its `turn_completed` said.
@@ -711,15 +718,16 @@ enum GrokOpener {
 /// gives a text or thought chunk no id of its own, so the position is the
 /// stable reference it has. A turn goes by its `prompt_id` when Grok wrote
 /// one, and ends the way its `stop_reason` says ([`grok_turn_end`]); one Grok
-/// started itself opens with an empty message ([`GROK_AGENT_TURN_PREFIX`]).
+/// started itself opens with an empty message ([`GROK_AGENT_TURN_PREFIX`]), and
+/// a message sent into a running one opens none.
 struct GrokHistory<'a> {
     native: NativeIds,
-    ends: &'a HashMap<String, GrokPromptEnd>,
+    prompts: &'a GrokPrompts,
 }
 
 impl GrokHistory<'_> {
     fn end_of(&self, cx: &TurnCtx<'_>) -> Option<&GrokPromptEnd> {
-        self.ends.get(&cx.opener?.id)
+        self.prompts.ends.get(&cx.opener?.id)
     }
 }
 
@@ -737,6 +745,15 @@ impl ItemIdScheme for GrokHistory<'_> {
 }
 
 impl ConvertHooks for GrokHistory<'_> {
+    fn refine(&self, cx: &BlockCtx<'_>, mut item: Item) -> Option<Item> {
+        if let ItemBody::UserMessage { source, .. } = &mut item.body {
+            if self.joins_turn(cx.message) {
+                *source = UserMessageSource::Steer;
+            }
+        }
+        Some(item)
+    }
+
     fn turn_end(
         &self,
         cx: &TurnCtx<'_>,
@@ -752,6 +769,10 @@ impl ConvertHooks for GrokHistory<'_> {
 
     fn agent_turn(&self, message: &UnifiedMessage) -> bool {
         message.content.is_empty() && message.id.starts_with(GROK_AGENT_TURN_PREFIX)
+    }
+
+    fn joins_turn(&self, message: &UnifiedMessage) -> bool {
+        self.prompts.steers.contains(&message.id)
     }
 }
 
@@ -966,7 +987,94 @@ struct GrokSubagentLifecycle {
     tokens_used: Option<u64>,
 }
 
+/// The lines of an `updates.jsonl`, from 0, that a rewind took back. Grok
+/// leaves them in place and adds a `rewind_marker` with the index of the first
+/// prompt that went, which the next prompt takes again. A prompt taken back
+/// while it ran writes on until its `turn_completed`. Most logs have no marker
+/// and are only searched for one. The ranges come in order and apart.
+fn rewound_lines(path: &Path) -> Vec<Range<usize>> {
+    const MARKER: &str = "\"rewind_marker\"";
+    let lines = || Some(BufReader::new(fs::File::open(path).ok()?).lines());
+    let mut rewound = Vec::new();
+    if !lines()
+        .into_iter()
+        .flatten()
+        .any(|line| line.is_ok_and(|line| line.contains(MARKER)))
+    {
+        return rewound;
+    }
+
+    // The prompts that are left, by index, with the line each begins on.
+    let mut prompts: Vec<(i64, usize)> = Vec::new();
+    let mut running = false;
+    // Where the rest of a prompt taken back while it ran begins.
+    let mut rest: Option<usize> = None;
+    for (at, line) in lines().into_iter().flatten().enumerate() {
+        let Ok(line) = line else { continue };
+        if ![MARKER, "\"user_message_chunk\"", "\"turn_completed\""]
+            .iter()
+            .any(|kind| line.contains(kind))
+        {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(update) = v.pointer("/params/update") else {
+            continue;
+        };
+        match update.get("sessionUpdate").and_then(Value::as_str) {
+            Some("user_message_chunk") => {
+                let Some(index) = prompt_index(update) else {
+                    continue;
+                };
+                rewound.extend(rest.take().map(|from| from..at));
+                if prompts.last().is_none_or(|(last, _)| *last != index) {
+                    prompts.push((index, at));
+                }
+                running = true;
+            }
+            Some("turn_completed") => {
+                rewound.extend(rest.take().map(|from| from..at + 1));
+                running = false;
+            }
+            Some("rewind_marker") => {
+                let Some(target) = update.get("target_prompt_index").and_then(Value::as_i64)
+                else {
+                    continue;
+                };
+                let first = prompts.partition_point(|(index, _)| *index < target);
+                let Some((_, from)) = prompts.get(first) else {
+                    continue;
+                };
+                rewound.push(*from..at + 1);
+                prompts.truncate(first);
+                rest = running.then_some(at + 1);
+                running = false;
+            }
+            _ => {}
+        }
+    }
+    rewound.extend(rest.map(|from| from..usize::MAX));
+    // A later rewind can take back what is before an earlier one.
+    rewound.sort_unstable_by_key(|lines| lines.start);
+    rewound.dedup_by(|next, lines| {
+        let joined = next.start <= lines.end;
+        if joined {
+            lines.end = lines.end.max(next.end);
+        }
+        joined
+    });
+    rewound
+}
+
+/// The number Grok gives the prompt a `user_message_chunk` belongs to.
+fn prompt_index(update: &Value) -> Option<i64> {
+    update.pointer("/_meta/promptIndex").and_then(Value::as_i64)
+}
+
 fn parse_updates(path: &Path) -> ParsedUpdates {
+    let mut rewound = rewound_lines(path).into_iter().peekable();
     let Ok(file) = fs::File::open(path) else {
         return ParsedUpdates::default();
     };
@@ -985,6 +1093,9 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
     // this lets consecutive same-prompt chunks merge into a single user turn
     // instead of each opening a new (often empty) one.
     let mut open_user_prompt_index: Option<i64> = None;
+    // The user turns that are a message sent into the running turn, by index in
+    // `out.turns`.
+    let mut steers: Vec<usize> = Vec::new();
     // For `read_events`: what opened the prompt in progress, whether its
     // `turn_completed` came, what each prompt's said, and where each turn
     // Grok started itself goes (`(before, at)`, see `GrokAgentTurn`).
@@ -995,9 +1106,10 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
     // The two above as they were before the newest reminder opened a turn.
     let mut before_reminder: (Option<GrokOpener>, bool) = (None, false);
 
-    for line in BufReader::new(file).lines() {
+    for (at, line) in BufReader::new(file).lines().enumerate() {
         let Ok(line) = line else { continue };
-        if line.trim().is_empty() {
+        while rewound.next_if(|lines| lines.end <= at).is_some() {}
+        if line.trim().is_empty() || rewound.peek().is_some_and(|lines| lines.contains(&at)) {
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
@@ -1048,9 +1160,16 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
             continue;
         }
 
+        // A message sent into the running turn: it opens none.
+        let steer = kind == "user_message_chunk"
+            && update
+                .pointer("/_meta/interjection")
+                .and_then(Value::as_bool)
+                == Some(true);
+
         // A reminder Grok sent with the user's prompt, not before a turn of
         // its own: nothing came between them.
-        if kind == "user_message_chunk" {
+        if kind == "user_message_chunk" && !steer {
             if let Some(GrokOpener::Agent(index)) = opener {
                 if !opener_closed
                     && assistant.is_none()
@@ -1076,15 +1195,19 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
         // prompt renders as a single bubble (matching the live path) rather than
         // a trailing empty/image-only turn. A chunk continues the open user turn
         // when no assistant content has intervened and the `promptIndex` matches
-        // (or is absent on either side).
+        // (or is absent on either side). A steer has no `promptIndex`; its text
+        // comes first, then its images.
+        let after_steer = steers.last().is_some_and(|turn| turn + 1 == out.turns.len());
         let user_chunk_continues = kind == "user_message_chunk"
             && assistant.is_none()
             && matches!(out.turns.last(), Some(t) if matches!(t.role, TurnRole::User))
-            && update
-                .pointer("/_meta/promptIndex")
-                .and_then(Value::as_i64)
-                .zip(open_user_prompt_index)
-                .is_none_or(|(a, b)| a == b);
+            && if steer || after_steer {
+                steer && after_steer && update.pointer("/content/text").is_none()
+            } else {
+                prompt_index(update)
+                    .zip(open_user_prompt_index)
+                    .is_none_or(|(a, b)| a == b)
+            };
         if kind == "user_message_chunk" && !user_chunk_continues {
             if let Some(prev) = assistant.as_mut() {
                 turn_meta.apply(prev, &mut out.context_tokens);
@@ -1096,7 +1219,11 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
 
         match kind {
             "user_message_chunk" => {
-                let input = user_chunk_to_input(update);
+                let input = if steer {
+                    steer_chunk_to_input(update)
+                } else {
+                    user_chunk_to_input(update)
+                };
                 let block = input.as_ref().map(crate::parsers::user_turn_block);
                 out.content_events += 1;
                 // Title/first-prompt text comes only from PROSE chunks: an image
@@ -1119,11 +1246,13 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
                         turn.blocks.push(b);
                     }
                 } else {
-                    open_user_prompt_index = update
-                        .pointer("/_meta/promptIndex")
-                        .and_then(Value::as_i64);
-                    opener = Some(GrokOpener::User(out.turns.len()));
-                    opener_closed = false;
+                    open_user_prompt_index = prompt_index(update);
+                    if steer {
+                        steers.push(out.turns.len());
+                    } else {
+                        opener = Some(GrokOpener::User(out.turns.len()));
+                        opener_closed = false;
+                    }
                     out.turns.push(MessageTurn {
                         send_id: None,
                         extension_appended: Vec::new(),
@@ -1135,7 +1264,7 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
                         duration_ms: None,
                         model: None,
                         completed_at: None,
-                    agent_message_id: None,
+                        agent_message_id: open_user_prompt_index.map(|index| index.to_string()),
                     });
                 }
             }
@@ -1450,8 +1579,9 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
     }
     flush_assistant(&mut assistant, &mut out.turns, &mut tool_result_idx);
 
-    // Assign stable, unique, index-based ids (the transcript is append-only, so
-    // positional ids are stable across re-parses).
+    // Assign stable, unique, index-based ids (the transcript is append-only and
+    // a rewind only cuts its end off, so positional ids are stable across
+    // re-parses).
     for (i, turn) in out.turns.iter_mut().enumerate() {
         turn.id = format!("grok-turn-{i}");
     }
@@ -1474,7 +1604,14 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
             Some((id, end))
         })
         .collect();
-    out.prompts = GrokPrompts { ends, agent_turns };
+    out.prompts = GrokPrompts {
+        ends,
+        agent_turns,
+        steers: steers
+            .into_iter()
+            .map(|index| out.turns[index].id.clone())
+            .collect(),
+    };
     out
 }
 
@@ -1509,6 +1646,28 @@ fn update_text(update: &Value) -> String {
 /// resource): the caller still opens the user turn, it just starts empty.
 fn user_chunk_to_input(update: &Value) -> Option<PromptInputBlock> {
     crate::acp::types::prompt_block_from_wire(update.get("content")?)
+}
+
+/// The block a chunk of a steer was sent as. Its text is the one the model
+/// reads: Grok puts a note before the message and one after, and keeps what the
+/// user typed between `<user_query>` tags, cut when it is long, and whole in
+/// `displayText`.
+fn steer_chunk_to_input(update: &Value) -> Option<PromptInputBlock> {
+    let mut input = user_chunk_to_input(update)?;
+    if let PromptInputBlock::Text { text } = &mut input {
+        let typed = update
+            .pointer("/content/_meta/displayText")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                let (_, query) = text.split_once("<user_query>")?;
+                let (query, _) = query.rsplit_once("</user_query>")?;
+                Some(query.trim_matches('\n'))
+            });
+        if let Some(typed) = typed.map(str::to_string) {
+            *text = typed;
+        }
+    }
+    Some(input)
 }
 
 // ---------------------------------------------------------------------------
@@ -4176,6 +4335,169 @@ mod tests {
         let calls = tool_calls(&events);
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert!(calls[0].0.ends_with(":m:grok-turn-1:0"), "{calls:?}");
+    }
+
+    /// The parser over what Grok 1.0.116 wrote for a recording
+    /// (`codeg-acp/tests/recordings/grok/1.0.116/<case>/transcript`).
+    fn recorded(case: &str) -> GrokParser {
+        GrokParser::with_base_dir(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../codeg-acp/tests/recordings/grok/1.0.116")
+                .join(case),
+        )
+    }
+
+    /// `(text, agent_message_id)` of every message the user sent.
+    fn sent(turns: &[MessageTurn]) -> Vec<(String, Option<&str>)> {
+        turns
+            .iter()
+            .filter(|turn| matches!(turn.role, TurnRole::User))
+            .map(|turn| {
+                let texts = turn.blocks.iter().filter_map(|block| match block {
+                    ContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                });
+                let text = texts.collect::<Vec<_>>().join("|");
+                (text, turn.agent_message_id.as_deref())
+            })
+            .collect()
+    }
+
+    /// `(turn id, source)` of every user message.
+    fn user_items(events: &[AgentEvent]) -> Vec<(String, UserMessageSource)> {
+        upserted(events)
+            .into_iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::UserMessage { source, .. } => {
+                    let turn = item.turn_id.as_ref().map(ToString::to_string);
+                    Some((turn.unwrap_or_default(), *source))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Two messages sent into a running turn, and one with nothing running,
+    /// which is a prompt like any other.
+    #[test]
+    fn a_message_sent_into_a_turn_is_a_steer_of_it() {
+        let session = "01a2bb02-8ae0-7f53-a3ad-03c40d927b6a";
+        let parser = recorded("interject-command");
+        let detail = parser.get_conversation(session).unwrap();
+        assert_eq!(
+            sent(&detail.turns),
+            [
+                ("RUN sleep 3 && echo one".to_string(), Some("0")),
+                ("SAY steered".to_string(), None),
+                ("SLOW 6".to_string(), Some("1")),
+                ("SAY after the text".to_string(), None),
+                ("SAY nobody there".to_string(), Some("2")),
+            ]
+        );
+
+        let events = parser.read_events(session, "seg").unwrap();
+        let first = "64912b4a-b23b-445e-b730-bb149beb19d5";
+        let second = "8c092d7b-995c-47c1-842f-ab5fd5b48da4";
+        let third = "interject-fallback-01a2bb02-b26c-7623-ba62-352faf182e4a";
+        assert_eq!(turn_ids(&events), [first, second, third]);
+        assert_eq!(
+            user_items(&events),
+            [
+                (first.to_string(), UserMessageSource::Prompt),
+                (first.to_string(), UserMessageSource::Steer),
+                (second.to_string(), UserMessageSource::Prompt),
+                (second.to_string(), UserMessageSource::Steer),
+                (third.to_string(), UserMessageSource::Prompt),
+            ]
+        );
+    }
+
+    /// Two in a row before the model goes on, the first with an image, and the
+    /// next prompt right behind them: three messages. Without `displayText` the
+    /// words are the ones between the tags.
+    #[test]
+    fn steers_in_a_row_are_messages_of_their_own() {
+        let updates = concat!(
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"build it"},"_meta":{"promptIndex":0}}},"timestamp":1783584019}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"<image_files>\n/a/1.png\n</image_files>\nThe user sent a message while you were working:\n<user_query>\nlike\nthis\n</user_query>\nGo on."},"_meta":{"interjection":true}}},"timestamp":1783584020}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"image","mimeType":"image/png","data":"aGk="},"_meta":{"interjection":true}}},"timestamp":1783584020}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"A note:\n<user_query>\ncut he\n</user_query>\nGo on.","_meta":{"displayText":"cut here"}},"_meta":{"interjection":true}}},"timestamp":1783584020}"#, "\n",
+            r#"{"method":"_x.ai/session/update","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed","prompt_id":"p0","stop_reason":"cancelled"}},"timestamp":1783584021}"#, "\n",
+            r#"{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"again"},"_meta":{"promptIndex":1}}},"timestamp":1783584022}"#, "\n",
+            r#"{"method":"_x.ai/session/update","params":{"sessionId":"s","update":{"sessionUpdate":"turn_completed","prompt_id":"p1","stop_reason":"end_turn"}},"timestamp":1783584023}"#, "\n",
+        );
+        let (_tmp, sessions) = fixture(SUMMARY, updates);
+        let detail = GrokParser::with_base_dir(sessions)
+            .get_conversation(SESSION)
+            .unwrap();
+        assert_eq!(
+            sent(&detail.turns),
+            [
+                ("build it".to_string(), Some("0")),
+                ("like\nthis".to_string(), None),
+                ("cut here".to_string(), None),
+                ("again".to_string(), Some("1")),
+            ]
+        );
+        assert!(matches!(detail.turns[1].blocks[1], ContentBlock::Image { .. }));
+
+        let events = events_of(updates);
+        assert_eq!(turn_ids(&events), ["p0", "p1"]);
+        assert_eq!(turn_ends(&events)[0].0, StopReason::Cancelled);
+        let sources = user_items(&events);
+        assert_eq!(
+            sources.iter().map(|(_, source)| *source).collect::<Vec<_>>(),
+            [
+                UserMessageSource::Prompt,
+                UserMessageSource::Steer,
+                UserMessageSource::Steer,
+                UserMessageSource::Prompt,
+            ]
+        );
+    }
+
+    /// The log keeps what a rewind took back; the conversation doesn't, nor
+    /// what it cost or what a prompt taken back while it ran still wrote.
+    #[test]
+    fn what_a_rewind_took_back_is_gone() {
+        let parser = recorded("rewind-files");
+        let detail = parser
+            .get_conversation("01a2bb06-86f7-7723-b402-c4c87e4e5719")
+            .unwrap();
+        assert_eq!(
+            sent(&detail.turns),
+            [
+                ("SAY zero".to_string(), Some("0")),
+                ("SAY then".to_string(), Some("1")),
+            ]
+        );
+        assert_eq!(detail.turns.len(), 4);
+        assert_eq!(detail.summary.message_count, 4);
+        let spent = detail.session_stats.unwrap().total_usage.unwrap();
+        assert_eq!((spent.input_tokens, spent.output_tokens), (20, 10));
+
+        // The last thing done to this one: back to its first message while the
+        // prompt after it ran.
+        let session = "01a2bb02-fe2d-7441-9e95-76bb0e2ce454";
+        let parser = recorded("rewind");
+        assert!(parser.get_conversation(session).unwrap().turns.is_empty());
+        assert!(parser.read_events(session, "seg").unwrap().is_empty());
+
+        // As it was before that.
+        let log = parser.base_dir.join("transcript").join(session);
+        let log = fs::read_to_string(log.join("updates.jsonl")).unwrap();
+        let (earlier, _) = log.split_once("SLOW 6").unwrap();
+        let (_tmp, sessions) = fixture(SUMMARY, earlier);
+        let detail = GrokParser::with_base_dir(sessions)
+            .get_conversation(SESSION)
+            .unwrap();
+        assert_eq!(
+            sent(&detail.turns),
+            [
+                ("SAY one".to_string(), Some("0")),
+                ("SAY after two".to_string(), Some("1")),
+            ]
+        );
     }
 
     #[test]
