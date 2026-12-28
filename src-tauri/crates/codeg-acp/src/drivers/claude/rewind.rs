@@ -76,6 +76,7 @@ use codeg_protocol::agent::{AgentEvent, CancelCause, Failure, FailureClass, Item
 use serde_json::{json, Map, Value};
 use tokio::sync::oneshot;
 
+use super::idle_compaction;
 use super::launch::{create_private_dir, write_private_file, SessionStart, CONFIG_DIR_VAR};
 use super::turn::RunningWork;
 use super::{lock, stop, ClaudeDriver, ClaudeSession, OpenAttempt};
@@ -144,6 +145,7 @@ fn withdraw_requests(driver: &ClaudeDriver, session: &ClaudeSession) {
 /// `Forking::fork`: at the end of the turn `at` belongs to, or at the tip.
 pub(super) async fn fork(driver: &ClaudeDriver, at: Option<ItemId>) -> Result<Forked, DriverError> {
     let (attempt, parent, mut cancel) = driver.begin_swap()?;
+    let _attended = idle_compaction::make_way(&parent).await;
     match start_fork(driver, &attempt, &parent, at.as_ref(), &mut cancel).await {
         Ok(session) => {
             let forked = Forked {
@@ -299,6 +301,7 @@ pub(super) async fn rewind(
     restore_files: bool,
 ) -> Result<(), DriverError> {
     let (attempt, live, mut cancel) = driver.begin_swap()?;
+    let _attended = idle_compaction::make_way(&live).await;
     let (next, outcome) =
         cut(driver, &attempt, &live, &before, restore_files, &mut cancel).await;
     let stays = next.as_ref().is_some_and(|next| Arc::ptr_eq(next, &live));

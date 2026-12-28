@@ -84,6 +84,21 @@ pub(super) fn native(connection_id: &str) -> Option<Arc<Hosted>> {
     }
 }
 
+/// The connection a native driver hosts whose session is the agent's own
+/// `session_id`.
+pub(crate) fn on_session(session_id: &str) -> Option<Arc<Hosted>> {
+    let native: Vec<Arc<Hosted>> = lock(&LIVE)
+        .values()
+        .filter_map(|live| match live {
+            Live::Native(hosted) => Some(Arc::clone(hosted)),
+            Live::Acp(_) => None,
+        })
+        .collect();
+    native
+        .into_iter()
+        .find(|hosted| hosted.session_id().as_deref() == Some(session_id))
+}
+
 /// Whether the conversation on `connection_id` is on the native session
 /// `session_id`, though another account's waits there for its next message.
 pub(crate) fn holds_session(connection_id: &str, session_id: &str) -> bool {

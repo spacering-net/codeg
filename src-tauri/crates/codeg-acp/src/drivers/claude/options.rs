@@ -54,6 +54,8 @@ use super::control::{
 use super::launch::{ClaudeLaunch, LaunchFiles};
 use super::lock;
 use super::mcp_command::{MCP_COMMAND, MCP_DESCRIPTION, MCP_HINT};
+use super::plugin_command::{PLUGIN_COMMAND, PLUGIN_DESCRIPTION, PLUGIN_HINT};
+use super::status_command::{STATUS_COMMAND, STATUS_DESCRIPTION};
 use super::notices::{fast_mode_turned_off, fast_mode_unavailable, Announcement};
 use super::requests::PlanModes;
 use super::suggestions::Suggestions;
@@ -83,8 +85,8 @@ const ULTRACODE_LEVEL: &str = "xhigh";
 pub const MCP_PROMPT_SUFFIX: &str = " (MCP)";
 pub const MCP_PROMPT_PREFIX: &str = "mcp:";
 
-/// How long an opening session waits to hear whether ultracode can run.
-const SETTINGS_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the CLI may take to say what its settings are.
+pub(super) const SETTINGS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Claude Code's own subagents, which are no persona for a session.
 const BUILT_IN_AGENTS: &[&str] = &[
@@ -118,6 +120,14 @@ const HIDDEN_COMMANDS: &[&str] = &[
     "doctor",
     "focus",
     "reload-plugins",
+];
+
+/// The commands Codeg runs itself unless the CLI offers one of the name: what
+/// the list says of each, and what may follow it.
+const OWN_COMMANDS: &[(&str, &str, Option<&str>)] = &[
+    (MCP_COMMAND, MCP_DESCRIPTION, Some(MCP_HINT)),
+    (PLUGIN_COMMAND, PLUGIN_DESCRIPTION, Some(PLUGIN_HINT)),
+    (STATUS_COMMAND, STATUS_DESCRIPTION, None),
 ];
 
 /// The model, effort and agent choice that leaves it to the CLI.
@@ -441,6 +451,20 @@ impl Options {
         announcement
     }
 
+    /// The CLI loaded its plugins again: `answer` lists the commands and the
+    /// agents there are now.
+    pub(super) fn plugins_reloaded(&self, answer: &Value) {
+        let patch = {
+            let mut state = lock(&self.state);
+            state.commands_changed(answer);
+            if let Some(agents) = answer.get("agents").and_then(Value::as_array) {
+                state.agents = agents.iter().filter_map(Persona::read).collect();
+            }
+            state.changes()
+        };
+        self.publish(patch);
+    }
+
     /// A prompt was sent: the predicted one is gone.
     pub fn prompt_started(&self) {
         if let Some(cleared) = self.suggestions.clear() {
@@ -459,6 +483,19 @@ impl Options {
     /// The slash commands as they are now.
     pub fn commands(&self) -> Vec<SlashCommand> {
         lock(&self.state).slash_commands()
+    }
+
+    /// The model the session runs, by its id, and the name of its mode.
+    pub(super) fn model_and_mode(&self) -> (Option<String>, Option<String>) {
+        let state = lock(&self.state);
+        let model = state
+            .current_model()
+            .map(|model| model.resolved.as_ref().unwrap_or(&model.value).clone());
+        let mode = state.mode.value.as_deref().map(|mode| {
+            let known = MODES.iter().find(|(id, _, _)| *id == mode);
+            known.map_or(mode, |(_, name, _)| *name).to_string()
+        });
+        (model, mode)
     }
 
     /// The modes a plan approval offers to continue in.
@@ -1055,12 +1092,7 @@ impl OptionState {
                     self.model_reported(model);
                 }
             }
-            SystemMessage::CommandsChanged(_) => {
-                if let Some(commands) = raw.get("commands").and_then(Value::as_array) {
-                    self.commands = commands.iter().filter_map(Command::read).collect();
-                    self.turn_commands = None;
-                }
-            }
+            SystemMessage::CommandsChanged(_) => self.commands_changed(raw),
             SystemMessage::BridgeState(_) => {
                 // Remote Control dropped (unverified beyond `failed`).
                 let state = raw.get("state").and_then(Value::as_str);
@@ -1071,6 +1103,14 @@ impl OptionState {
             _ => {}
         }
         None
+    }
+
+    /// The CLI's commands are the ones `raw` lists now.
+    fn commands_changed(&mut self, raw: &Value) {
+        if let Some(commands) = raw.get("commands").and_then(Value::as_array) {
+            self.commands = commands.iter().filter_map(Command::read).collect();
+            self.turn_commands = None;
+        }
     }
 
     /// The CLI says Fast mode is in `state` (`raw` may have the reason). What
@@ -1436,12 +1476,14 @@ impl OptionState {
                 input_hint: command.input_hint,
             });
         }
-        if !commands.iter().any(|command| command.name == MCP_COMMAND) {
-            commands.push(SlashCommand {
-                name: MCP_COMMAND.to_string(),
-                description: Some(MCP_DESCRIPTION.to_string()),
-                input_hint: Some(MCP_HINT.to_string()),
-            });
+        for (name, description, hint) in OWN_COMMANDS {
+            if !commands.iter().any(|command| command.name == *name) {
+                commands.push(SlashCommand {
+                    name: (*name).to_string(),
+                    description: Some((*description).to_string()),
+                    input_hint: hint.map(str::to_string),
+                });
+            }
         }
         if self.remote_control_available
             && !commands
@@ -1547,7 +1589,11 @@ pub async fn set_option(
     id: &str,
     value: OptionValue,
 ) -> Result<SetterOutcome, DriverError> {
-    session.options().set(session.control(), id, value).await
+    let outcome = session.options().set(session.control(), id, value).await;
+    if id == MODEL_OPTION_ID {
+        session.turn().model_changed();
+    }
+    outcome
 }
 
 /// Where the frames of a process without a session go: only the control
@@ -1877,11 +1923,17 @@ mod tests {
         assert_eq!(model.value_source, ValueSource::Reported);
         assert_eq!(value(option(&catalog, MODE_OPTION_ID)), Some("acceptEdits"));
         let names: Vec<String> = options.commands().into_iter().map(|c| c.name).collect();
-        assert_eq!(names, ["compact", "context", MCP_COMMAND]);
+        assert_eq!(
+            names,
+            ["compact", "context", MCP_COMMAND, PLUGIN_COMMAND, STATUS_COMMAND]
+        );
 
         let last = patches(&host).pop().unwrap();
         assert_eq!(last.options, Some(catalog));
-        assert_eq!(last.commands.unwrap().len(), 3);
+        assert_eq!(last.commands.unwrap().len(), 5);
+        let (model, mode) = options.model_and_mode();
+        assert_eq!(model.as_deref(), Some("claude-haiku-5-5"));
+        assert_eq!(mode.as_deref(), Some("Accept edits"));
         // The same again changes nothing.
         let before = patches(&host).len();
         options.observe(&init("claude-haiku-5-5", "acceptEdits"));
@@ -1983,9 +2035,10 @@ mod tests {
             ],
         })));
         let last = patches(&host).pop().unwrap();
+        let commands = last.commands.unwrap();
         assert_eq!(
-            last.commands,
-            Some(vec![
+            commands[..2],
+            [
                 SlashCommand {
                     name: "review".to_string(),
                     description: Some("Review a PR".to_string()),
@@ -1996,8 +2049,10 @@ mod tests {
                     description: Some(MCP_DESCRIPTION.to_string()),
                     input_hint: Some(MCP_HINT.to_string()),
                 },
-            ])
+            ]
         );
+        // The rest are Codeg's own too.
+        assert_eq!(commands.len(), 1 + OWN_COMMANDS.len());
         assert_eq!(last.options, None);
         assert!(options.cli_offers_command("review"));
     }
@@ -2022,9 +2077,31 @@ mod tests {
                 { "name": "mcp", "builtin": true },
             ],
         })));
-        assert_eq!(names(&options), ["clear", "mcp:db:query", MCP_COMMAND]);
+        assert_eq!(
+            names(&options),
+            ["clear", "mcp:db:query", MCP_COMMAND, PLUGIN_COMMAND, STATUS_COMMAND]
+        );
         assert!(options.cli_offers_command("clear"));
         assert!(!options.cli_offers_command(MCP_COMMAND));
+    }
+
+    #[test]
+    fn plugins_loaded_again_bring_their_commands_and_agents() {
+        let (host, options) = options_with(&[]);
+        options.observe(&init("claude-haiku-5-5", "default"));
+        options.plugins_reloaded(&json!({
+            "commands": [{ "name": "formatter:run", "description": "Format the code" }],
+            "agents": [{ "name": "Explore" }, { "name": "formatter:reviewer" }],
+            "plugins": [{ "name": "formatter", "path": "/p/formatter" }],
+            "mcpServers": [],
+            "error_count": 0,
+        }));
+        let last = patches(&host).pop().unwrap();
+        assert_eq!(last.commands.unwrap()[0].name, "formatter:run");
+        assert_eq!(
+            choices(option(&last.options.unwrap(), AGENT_OPTION_ID)),
+            [DEFAULT_CHOICE, "formatter:reviewer"]
+        );
     }
 
     fn fast(state: &str, reason: Option<&str>) -> StreamMessage {

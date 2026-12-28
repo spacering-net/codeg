@@ -53,8 +53,8 @@ fn from_process_dir(cwd: &Path) -> PathBuf {
 
 /// A store over fixture folders under `root` (its home is `root/home`):
 /// nothing outside is read.
-#[cfg(test)]
-pub(super) fn fixture_store(root: &Path) -> ClaudeTrustStore {
+#[cfg(any(test, feature = "test-utils"))]
+pub fn fixture_store(root: &Path) -> ClaudeTrustStore {
     ClaudeTrustStore::new(ClaudeTrustHost {
         home_dir: Some(root.join("home")),
         inherited_env: Default::default(),

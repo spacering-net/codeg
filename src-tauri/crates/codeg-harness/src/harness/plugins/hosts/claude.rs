@@ -28,6 +28,9 @@
 //! refused), else `~/.claude`. They write `<config>/settings.json`, which Codeg's MCP code
 //! writes too, so they run under the MCP lock (taken inside the plugins
 //! lock, never with the skills lock).
+//!
+//! **Open conversations** go on with the plugins they started with. After an
+//! operation the idle ones load them again ([`reload_conversations`]).
 
 use std::fs;
 use std::io;
@@ -35,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use codeg_acp::drivers::claude::plugin_command::reload_open;
 use semver::Version;
 use serde_json::{Map, Value};
 
@@ -44,6 +48,7 @@ use crate::commands::mcp_engine::plugin_gate;
 use crate::harness::mcp::model::Reason;
 use crate::models::agent::AgentType;
 
+use super::super::model::HostOutcome;
 use super::super::switches::AdapterSwitches;
 pub use super::shared::MARKETPLACE;
 use super::shared::{
@@ -441,6 +446,22 @@ fn config_dir_of(env: &HostEnv) -> Result<PathBuf, Reason> {
 
 fn config_dir(cx: &HostCx<'_>) -> Result<PathBuf, Reason> {
     config_dir_of(cx.env)
+}
+
+/// The open conversations of the Claude Code run with `env` load their
+/// plugins again, once an operation was at them: `hosts` has a row for Claude
+/// Code then, whatever became of the rest. One that is at work goes on with
+/// those it has, which that row says.
+pub async fn reload_conversations(env: &HostEnv, hosts: &mut [HostOutcome]) {
+    let row = hosts
+        .iter_mut()
+        .find(|host| host.agent == AgentType::ClaudeCode);
+    let (Some(row), Ok(config_dir)) = (row, config_dir_of(env)) else {
+        return;
+    };
+    if reload_open(&config_dir).await {
+        row.issues.push(Reason::new(codes::CONVERSATIONS_AT_WORK));
+    }
 }
 
 /// What Claude Code's own files say, read without changing them.

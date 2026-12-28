@@ -10282,7 +10282,8 @@
         "copies_not_refreshed": "<code>{name}</code>의 사본을 업데이트할 수 없었습니다.",
         "member_duplicate": "<code>{name}</code>(이)라는 구성원이 둘 있습니다.",
         "member_file_mismatch": "<code>{name}</code>의 <code>{path}</code>이(가) 목록과 다릅니다.",
-        "plugin_owned": "<code>{name}</code>은(는) 플러그인에 속해 플러그인과 함께만 관리할 수 있습니다."
+        "plugin_owned": "<code>{name}</code>은(는) 플러그인에 속해 플러그인과 함께만 관리할 수 있습니다.",
+        "plugin_conversations_at_work": "실행 중인 대화에는 다시 열면 이 변경이 적용됩니다."
       }
     },
     "plugins": {

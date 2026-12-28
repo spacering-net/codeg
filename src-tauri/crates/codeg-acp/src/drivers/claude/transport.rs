@@ -1032,8 +1032,46 @@ pub mod memory {
         })
     }
 
+    /// What a `claude <subcommand>` prints before it exits.
+    #[derive(Debug, Clone, Default)]
+    pub struct Printed {
+        pub stdout: String,
+        pub stderr: String,
+        /// `None`: it hangs.
+        pub code: Option<i32>,
+    }
+
+    /// The answer to a `claude <subcommand>`, by its arguments; `None` for a
+    /// launch that is a session.
+    pub type Subcommands = Arc<dyn Fn(&[String]) -> Option<Printed> + Send + Sync>;
+
+    struct PrintedChild(Option<i32>);
+
+    impl ClaudeChild for PrintedChild {
+        fn exited(&self) -> BoxFuture<'static, Option<i32>> {
+            let code = self.0;
+            Box::pin(async move {
+                match code {
+                    Some(code) => Some(code),
+                    None => std::future::pending().await,
+                }
+            })
+        }
+
+        /// One that hangs is gone once it is told to go.
+        fn shutdown(self: Box<Self>) -> BoxFuture<'static, Option<i32>> {
+            Box::pin(async move {
+                if self.0.is_none() {
+                    tokio::time::sleep(CLAUDE_SHUTDOWN.stdin_grace).await;
+                }
+                self.0
+            })
+        }
+    }
+
     pub struct MemorySpawner {
         responder: Responder,
+        subcommands: Option<Subcommands>,
         exit_on_eof: bool,
         launches: Mutex<Vec<ClaudeLaunch>>,
         peers: Mutex<Vec<Arc<MemoryPeer>>>,
@@ -1045,6 +1083,7 @@ pub mod memory {
         pub fn new(responder: Responder) -> Self {
             Self {
                 responder,
+                subcommands: None,
                 exit_on_eof: true,
                 launches: Mutex::default(),
                 peers: Mutex::default(),
@@ -1055,6 +1094,13 @@ pub mod memory {
         /// policy has to end them).
         pub fn ignoring_stdin_close(mut self) -> Self {
             self.exit_on_eof = false;
+            self
+        }
+
+        /// Launches `subcommands` has an answer for print it instead of
+        /// being peers.
+        pub fn with_subcommands(mut self, subcommands: Subcommands) -> Self {
+            self.subcommands = Some(subcommands);
             self
         }
 
@@ -1112,7 +1158,21 @@ pub mod memory {
     impl ClaudeSpawner for MemorySpawner {
         fn spawn(&self, launch: &ClaudeLaunch) -> std::io::Result<ClaudeIo> {
             lock(&self.launches).push(launch.clone());
-            Ok(self.open())
+            let printed = self
+                .subcommands
+                .as_ref()
+                .and_then(|answer| answer(&launch.spec.args));
+            let Some(printed) = printed else {
+                return Ok(self.open());
+            };
+            let stderr = Arc::new(StderrTail::new());
+            printed.stderr.lines().for_each(|line| stderr.push(line));
+            Ok(ClaudeIo {
+                stdin: Box::new(tokio::io::sink()),
+                stdout: Box::new(std::io::Cursor::new(printed.stdout.into_bytes())),
+                stderr,
+                child: Box::new(PrintedChild(printed.code)),
+            })
         }
     }
 

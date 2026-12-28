@@ -4,11 +4,11 @@
 //!
 //! - Codeg's requests ([`ControlChannel::request`] and the typed helpers:
 //!   `initialize`, `interrupt`, `set_model`, `set_permission_mode`,
-//!   `apply_flag_settings`, `stop_task`, `rewind_files`, `mcp_*`) carry a
-//!   `codeg-<n>` request id; the answer is matched by it. A request that
-//!   isn't answered in time is given up with a `control_cancel_request`, and
-//!   an answer that comes later is dropped (as is the CLI's echo of an
-//!   answer Codeg sent).
+//!   `apply_flag_settings`, `stop_task`, `rewind_files`, `reload_plugins`,
+//!   `mcp_*`) carry a `codeg-<n>` request id; the answer is matched by it. A
+//!   request that isn't answered in time is given up with a
+//!   `control_cancel_request`, and an answer that comes later is dropped (as
+//!   is the CLI's echo of an answer Codeg sent).
 //! - The CLI's requests (`can_use_tool`, `hook_callback`, `mcp_message`,
 //!   `elicitation`, …) go to a [`ControlHandler`], each on a task of its
 //!   own. Its [`ControlAnswer`] is written back; a `Deferred` one is
@@ -55,6 +55,10 @@ pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(60);
 pub const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long it may take to answer `interrupt`.
 pub const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The capability of a CLI that refuses to load its plugins again while the
+/// session is at work.
+pub const REFUSES_IF_BUSY: &str = "reload_plugins_refuse_if_busy_v1";
 
 /// Where an `initialize` answer lists the CLI's requests still open.
 pub const PENDING_REQUEST_LISTS: &[&str] = &[
@@ -329,6 +333,13 @@ impl ControlChannel {
             ("dry_run", Value::from(dry_run)),
         ]);
         self.request("rewind_files", fields, CONTROL_TIMEOUT).await
+    }
+
+    /// `reload_plugins`: load the plugins from disk again, unless the session
+    /// is at work. Only a CLI with [`REFUSES_IF_BUSY`] looks whether it is.
+    pub async fn reload_plugins(&self, limit: Duration) -> Result<ControlReply, ControlError> {
+        let fields = object([("refuse_if_busy", Value::Bool(true))]);
+        self.request("reload_plugins", fields, limit).await
     }
 
     pub async fn mcp_status(&self) -> Result<ControlReply, ControlError> {

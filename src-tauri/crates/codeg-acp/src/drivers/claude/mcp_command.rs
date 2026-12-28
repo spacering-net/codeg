@@ -274,7 +274,7 @@ fn server_line(server: &Server) -> String {
 }
 
 /// `text` as inline code.
-fn code(text: &str) -> String {
+pub(super) fn code(text: &str) -> String {
     if text.contains('`') {
         format!("`` {text} ``")
     } else {
@@ -282,11 +282,16 @@ fn code(text: &str) -> String {
     }
 }
 
-/// An error on one line, cut to [`MAX_ERROR_CHARS`], with no markdown in it.
+/// An error on one line, cut to [`MAX_ERROR_CHARS`].
 fn short_error(error: &str) -> String {
-    let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cut: String = if line.chars().count() > MAX_ERROR_CHARS {
-        let kept: String = line.chars().take(MAX_ERROR_CHARS - 1).collect();
+    one_line(error, MAX_ERROR_CHARS)
+}
+
+/// `text` on one line of at most `max_chars`, with no markdown in it.
+pub(super) fn one_line(text: &str, max_chars: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = if line.chars().count() > max_chars {
+        let kept: String = line.chars().take(max_chars - 1).collect();
         format!("{}\u{2026}", kept.trim_end())
     } else {
         line

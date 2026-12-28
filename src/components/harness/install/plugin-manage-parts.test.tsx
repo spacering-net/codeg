@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest"
 import en from "@/i18n/messages/en.json"
 import zhCN from "@/i18n/messages/zh-CN.json"
 import type { HarnessExpertLink } from "@/lib/harness/plugin-install-types"
+import { HostOutcomes } from "./plugin-install-dialog"
 import { ExpertsNote, SkillsPlanEffects } from "./plugin-manage-parts"
 
 const link = (name: string, agents = ["codex"]): HarnessExpertLink => ({
@@ -132,5 +133,39 @@ describe("SkillsPlanEffects", () => {
     expect(container.querySelector("details p")?.textContent).toBe(
       "brainstorming"
     )
+  })
+})
+
+describe("HostOutcomes", () => {
+  it("shows what a finished step has to add as a remark, not a failure", () => {
+    const { container } = inLocale(
+      <HostOutcomes
+        hosts={[
+          {
+            agent: "claude_code",
+            mode: "native",
+            status: "done",
+            host_name: "superpowers",
+            issues: [
+              {
+                code: "plugin_conversations_at_work",
+                params: {},
+                detail: null,
+              },
+            ],
+            experts_taken: [],
+            experts_back: [],
+            experts_left: [],
+          },
+        ]}
+      />
+    )
+    expect(
+      screen.getByText(
+        en.Harness.pluginInstall.reasons.plugin_conversations_at_work
+      )
+    ).toBeTruthy()
+    expect(container.querySelector(".text-tone-warning")).toBeTruthy()
+    expect(container.querySelector(".text-tone-danger")).toBeNull()
   })
 })

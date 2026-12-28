@@ -336,7 +336,7 @@ impl Hosted {
     /// Whether a turn runs, or a prompt was admitted that is about to start
     /// one; or the session is released, which its swap opens again; or a move
     /// isn't settled.
-    async fn is_busy(&self) -> bool {
+    pub(crate) async fn is_busy(&self) -> bool {
         !self.shell.has_session()
             || self.is_moving()
             || self.turn_in_flight(&*self.state.read().await)
@@ -412,7 +412,7 @@ impl Hosted {
         }
     }
 
-    fn session_id(&self) -> Option<String> {
+    pub(super) fn session_id(&self) -> Option<String> {
         self.shell
             .read_transcript(|transcript| transcript.session().session_id.clone())
     }

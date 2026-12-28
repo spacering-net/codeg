@@ -673,6 +673,30 @@ impl ClaudeLaunch {
         Self::outside_a_session(launch, args, subcommand, neutral_dir, inherited_entrypoint)
     }
 
+    /// `claude <subcommand>` beside the session this launch started: in its
+    /// folder, and on the same source, which takes that source's arguments
+    /// and the session's settings file ([`source_settings`]).
+    pub(super) fn beside(&self, source_args: &[String], subcommand: Vec<String>) -> Self {
+        let mut args = source_args.to_vec();
+        let settings = self
+            .files
+            .iter()
+            .find(|file| file.path.ends_with(SETTINGS_FILE));
+        if let Some(file) = settings {
+            args.extend(["--settings".to_string(), path_arg(&file.path)]);
+        }
+        args.extend(subcommand);
+        Self {
+            spec: LaunchSpec {
+                args,
+                ..self.spec.clone()
+            },
+            session_id: None,
+            files_dir: None,
+            files: Vec::new(),
+        }
+    }
+
     /// `args`, the launch's settings, then `subcommand`.
     fn outside_a_session(
         launch: &ResolvedLaunch,
@@ -1801,6 +1825,16 @@ mod tests {
         assert_eq!(status.spec.args, ["--settings", path.as_str(), "auth", "status"]);
         assert_eq!(settings_of(&status), settings);
         assert_eq!(settings_of(&ClaudeLaunch::probe(&login, dir, None)), settings);
+
+        // So does a command beside the session, by the session's own file.
+        let beside = session.beside(&strings(&["cli.js"]), strings(&["plugin", "list"]));
+        let path = path_arg(&files_dir().join("settings.json"));
+        assert_eq!(
+            beside.spec.args,
+            ["cli.js", "--settings", path.as_str(), "plugin", "list"]
+        );
+        assert_eq!(beside.spec.env, session.spec.env);
+        assert!(beside.files.is_empty() && beside.files_dir.is_none());
 
         // A provider: its address, key and models, and nothing else.
         let provided = [

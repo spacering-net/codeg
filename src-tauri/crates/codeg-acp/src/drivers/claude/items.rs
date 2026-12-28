@@ -1600,7 +1600,7 @@ impl Items {
     }
 
     /// Settle a compaction whose turn ended before its boundary came.
-    fn settle_compaction(&mut self, out: &mut Vec<AgentEvent>) {
+    pub(super) fn settle_compaction(&mut self, out: &mut Vec<AgentEvent>) {
         let Some(open) = self.compaction.take_if(|open| open.is_open()) else {
             self.compaction = None;
             return;

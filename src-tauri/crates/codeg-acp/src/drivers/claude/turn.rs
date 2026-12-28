@@ -51,13 +51,21 @@
 //! own settles every open turn as a transport failure, once; a close leaves
 //! that to the shell.
 //!
+//! # Compaction while idle
+//!
+//! A long conversation left alone is compacted before its prompt cache runs
+//! out ([`super::idle_compaction`]). The CLI runs the `/compact` for it as it
+//! runs any, but no turn is opened: until its result the session has no turn,
+//! and what the CLI says beside the compaction is shown to nobody.
+//!
 //! # Commands and notices
 //!
 //! What a slash command prints comes as `local_command_output`, as a
 //! `<synthetic>` message or only as the turn's `result` text; whichever it
 //! is becomes reply text, once. `/clear` is refused (a new native session
-//! would leave the conversation's history behind) and `/mcp` runs here
-//! ([`super::mcp_command`]). Hook messages, refusals and servers or plugins
+//! would leave the conversation's history behind); `/mcp`, `/plugin` and
+//! `/status` run here ([`super::mcp_command`], [`super::plugin_command`],
+//! [`super::status_command`]). Hook messages, refusals and servers or plugins
 //! that did not load are notices ([`super::notices`]).
 //!
 //! # Context usage
@@ -69,7 +77,7 @@
 //! it is released, in order.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -83,19 +91,24 @@ use codeg_protocol::agent::{
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::futures::Notified;
+use tokio::sync::{oneshot, watch, Notify};
+use tokio::time::Instant;
 
 use super::auth;
-use super::control::{ControlError, CONTROL_TIMEOUT};
+use super::control::{ControlChannel, ControlError, CONTROL_TIMEOUT};
+use super::idle_compaction::{self, Around, Cache, Facts, Switches, Verdict};
 use super::items::{self, Items};
 use super::launch::CONFIG_DIR_VAR;
-use super::limits::{self, LimitContext, RateLimitInfo, Rejection, ResultContext};
-use super::mcp_command::{self, McpCommand, MCP_COMMAND};
+use super::limits::{self, LimitContext, RateLimitInfo, RateLimitStatus, Rejection, ResultContext};
+use super::mcp_command::{self, MCP_COMMAND};
 use super::notices::{self, Announcement};
 use super::options::{Options, MCP_PROMPT_PREFIX, MCP_PROMPT_SUFFIX};
+use super::plugin_command;
 use super::remote_control::{self, RemoteControlCommand};
+use super::status_command::{self, Spent, STATUS_COMMAND};
 use super::transport::{
-    CommandLifecycle, LifecycleState, MessageKind, ProcessExit, ResultMessage, StreamEvent,
+    CommandLifecycle, LifecycleState, MessageKind, Outbox, ProcessExit, ResultMessage, StreamEvent,
     StreamMessage, SystemInit, SystemMessage, TransportError, UserMessage,
 };
 use super::{lock, ClaudeSession};
@@ -334,6 +347,46 @@ fn is_peer(origin: Option<&Value>) -> bool {
         .is_some_and(|kind| kind.contains("peer"))
 }
 
+/// Whether a message is part of an answer, or says how one is coming along.
+fn speaks(kind: &MessageKind) -> bool {
+    match kind {
+        MessageKind::StreamEvent(_) | MessageKind::Assistant(_) => true,
+        MessageKind::System(system) => matches!(
+            system.as_ref(),
+            SystemMessage::ApiRetry(_)
+                | SystemMessage::Informational(_)
+                | SystemMessage::LocalCommandOutput(_)
+        ),
+        _ => false,
+    }
+}
+
+/// A compaction nobody asked for, from its command to its result.
+struct Unasked {
+    uuid: String,
+    given_up: bool,
+    /// Dropped with it, once it is over.
+    over: watch::Sender<()>,
+}
+
+/// A compaction that was given up, for whoever waits for its end.
+pub(super) struct GivenUp {
+    /// Nobody gave it up before: the CLI is yet to be told.
+    pub first: bool,
+    /// Closes once it is over.
+    pub over: watch::Receiver<()>,
+}
+
+/// Someone uses the session: no compaction nobody asked for begins while this
+/// lives.
+pub(super) struct Attended(Arc<TurnState>);
+
+impl Drop for Attended {
+    fn drop(&mut self) {
+        lock(&self.0.inner).attended -= 1;
+    }
+}
+
 struct Inner {
     session_id: String,
     /// An `init` confirmed `session_id`; a later one naming another session
@@ -359,6 +412,8 @@ struct Inner {
     /// The tokens of the root agent's last request ([`items::usage_tokens`]);
     /// `None` until one is seen, and after a compaction.
     last_request: Option<[u64; 4]>,
+    /// What the session used, as its last result adds it up.
+    spent: Option<Spent>,
     /// The MCP servers Codeg gave the session, and those it was told did not
     /// start.
     mcp_servers: HashSet<String>,
@@ -369,6 +424,12 @@ struct Inner {
     /// may send its own.
     calls_told: HashSet<String>,
     rejection: Option<Rejection>,
+    /// How the plan stands, as last reported.
+    plan: Option<RateLimitStatus>,
+    cache: Cache,
+    unasked: Option<Unasked>,
+    /// How many [`Attended`] there are.
+    attended: usize,
     /// The turn last interrupted, and whether the CLI answered.
     interrupt: Option<(TurnRef, bool)>,
     /// The run the last `task_notification` named.
@@ -465,6 +526,9 @@ impl Inner {
     /// Handle one message; whether it opened a turn of the CLI's own (the
     /// caller asks the controller for it once the lock is released).
     fn on_message(&mut self, message: &StreamMessage, out: &mut Vec<Call>) -> bool {
+        if self.unasked.is_some() && speaks(&message.kind) {
+            return false;
+        }
         let raw = &message.raw;
         let mut events = Vec::new();
         match &message.kind {
@@ -480,9 +544,12 @@ impl Inner {
                         self.mark_started(uuids, out);
                     }
                     let turn_id = self.current_turn_id();
-                    let cancelled = self
-                        .current()
-                        .is_some_and(|at| self.turns[at].cancel_requested);
+                    let cancelled = match &self.unasked {
+                        Some(compaction) => compaction.given_up,
+                        None => self
+                            .current()
+                            .is_some_and(|at| self.turns[at].cancel_requested),
+                    };
                     self.items
                         .compaction_status(raw, turn_id.as_ref(), cancelled, &mut events);
                     if let Some(why) = raw.get("compact_error").and_then(Value::as_str) {
@@ -496,6 +563,7 @@ impl Inner {
                 }
                 SystemMessage::SessionStateChanged(state) => {
                     if state.state == "idle" {
+                        self.unasked_over(out);
                         self.on_idle(out);
                     }
                 }
@@ -553,6 +621,11 @@ impl Inner {
             MessageKind::StreamEvent(event) => {
                 if matches!(event.event, StreamEvent::MessageStart {}) {
                     self.resume_activity(out);
+                    if let (None, Some(message)) =
+                        (&event.parent_tool_use_id, raw.pointer("/event/message"))
+                    {
+                        self.cache.answered_with(message);
+                    }
                 }
                 if matches!(event.event, StreamEvent::MessageDelta { .. })
                     && event.parent_tool_use_id.is_none()
@@ -576,6 +649,7 @@ impl Inner {
                         if tokens.iter().any(|count| *count > 0) {
                             self.last_request = Some(tokens);
                         }
+                        self.cache.answered_with(&raw["message"]);
                     }
                     let message = raw.get("message").unwrap_or(&Value::Null);
                     let refused =
@@ -597,6 +671,7 @@ impl Inner {
                 // The next `init` names the new session; no second reset.
                 self.session_confirmed = false;
                 self.last_request = None;
+                self.cache.forget();
                 out.push(Call::Emit(AgentEvent::ThreadReset));
             }
             _ => {}
@@ -678,6 +753,22 @@ impl Inner {
                 self.notice(notice, &mut events);
             }
         }
+        emit(out, events);
+    }
+
+    // -----------------------------------------------------------------------
+    // Compaction while idle.
+    // -----------------------------------------------------------------------
+
+    /// The compaction nobody asked for, if one ran, is over, however it went.
+    fn unasked_over(&mut self, out: &mut Vec<Call>) {
+        if self.unasked.take().is_none() {
+            return;
+        }
+        self.compacting = false;
+        self.rejection = None;
+        let mut events = Vec::new();
+        self.items.settle_compaction(&mut events);
         emit(out, events);
     }
 
@@ -772,10 +863,10 @@ impl Inner {
     }
 
     /// An `init` listing no uuid: a turn the CLI started, unless a turn runs
-    /// already, or (a CLI without lifecycle frames) a queued prompt is the
-    /// one starting.
+    /// already or a compaction nobody asked for, or (a CLI without lifecycle
+    /// frames) a queued prompt is the one starting.
     fn wants_agent_turn(&mut self, out: &mut Vec<Call>) -> bool {
-        if self.running().is_some() {
+        if self.running().is_some() || self.unasked.is_some() {
             return false;
         }
         if !self.lifecycle_seen {
@@ -848,6 +939,10 @@ impl Inner {
 
     /// The CLI dropped the queued message `uuid` (lifecycle `cancelled`).
     fn on_withdrawn(&mut self, uuid: &str, out: &mut Vec<Call>) {
+        if self.unasked.as_ref().is_some_and(|open| open.uuid == uuid) {
+            self.unasked_over(out);
+            return;
+        }
         let Some(at) = self.turn_of(uuid) else {
             return;
         };
@@ -951,6 +1046,12 @@ impl Inner {
     fn on_result(&mut self, result: ResultMessage, raw: Value, out: &mut Vec<Call>) {
         // A subagent's result, or the startup failure the open path reports.
         if result.parent_tool_use_id.is_some() || result.startup_failure_reason.is_some() {
+            return;
+        }
+        self.spent = Spent::read(&raw).or(self.spent);
+        if self.unasked.is_some() {
+            // No turn is open beside it.
+            self.unasked_over(out);
             return;
         }
         let held = Held { result, raw };
@@ -1091,6 +1192,10 @@ impl Inner {
         if stop == StopReason::EndTurn && failure.is_none() {
             out.push(Call::ClearLimits(self.model.clone()));
         }
+        if failure.is_some() {
+            // The conversation waits for the user, or goes on elsewhere.
+            self.cache.forget();
+        }
         self.rejection = None;
         if self.ended.insert((turn.turn.turn_id.clone(), turn.turn.attempt)) {
             out.push(Call::Ended(TurnEnd {
@@ -1117,6 +1222,9 @@ pub struct TurnState {
     /// Why the process is gone, once it exited by itself and its turns and
     /// items are settled; `None` until then, and for good after a close.
     exit_tx: watch::Sender<Option<Failure>>,
+    /// Woken by a Stop, for what is no turn of the CLI's yet: a prompt that
+    /// waits, a command Codeg runs itself.
+    stop: Notify,
 }
 
 impl std::fmt::Debug for TurnState {
@@ -1160,11 +1268,16 @@ impl TurnState {
                 model: None,
                 context_window: None,
                 last_request: None,
+                spent: None,
                 mcp_servers,
                 mcp_told: HashSet::new(),
                 plugins_told: None,
                 calls_told: HashSet::new(),
                 rejection: None,
+                plan: None,
+                cache: Cache::default(),
+                unasked: None,
+                attended: 0,
                 interrupt: None,
                 last_run_id: None,
                 closed: false,
@@ -1173,6 +1286,7 @@ impl TurnState {
             turn_tx: watch::channel(None).0,
             published: Mutex::new(0),
             exit_tx: watch::channel(None).0,
+            stop: Notify::new(),
         }
     }
 
@@ -1194,6 +1308,26 @@ impl TurnState {
         self.exit_tx.subscribe()
     }
 
+    /// The next Stop from now on, whatever it is that runs.
+    pub(super) fn stop_asked(&self) -> Notified<'_> {
+        self.stop.notified()
+    }
+
+    /// The config directory the session runs on.
+    pub(super) fn config_dir(&self) -> Option<&Path> {
+        self.config_dir.as_deref()
+    }
+
+    /// What the session used, as its last result adds it up.
+    pub(super) fn spent(&self) -> Option<Spent> {
+        lock(&self.inner).spent
+    }
+
+    /// What the context holds, if a request said so.
+    pub(super) fn context_now(&self) -> Option<ContextUsage> {
+        lock(&self.inner).context_usage()
+    }
+
     /// The native session live item ids are keyed by (it changes on
     /// `/clear`).
     pub fn session_id(&self) -> String {
@@ -1203,7 +1337,7 @@ impl TurnState {
     /// What runs now that a fork or a rewind would cut off.
     pub fn running_work(&self) -> Option<RunningWork> {
         let inner = lock(&self.inner);
-        if !inner.turns.is_empty() {
+        if !inner.turns.is_empty() || inner.unasked.is_some() {
             Some(RunningWork::Turn)
         } else if inner.items.background_running() {
             Some(RunningWork::Background)
@@ -1316,6 +1450,125 @@ impl TurnState {
         self.deliver(batch);
     }
 
+    /// When the conversation is to be compacted, if it is left alone.
+    pub(super) fn compaction_due(&self) -> Option<Instant> {
+        lock(&self.inner).cache.due()
+    }
+
+    /// The session goes on with another model.
+    pub(super) fn model_changed(&self) {
+        lock(&self.inner).cache.model_changed();
+    }
+
+    /// Compact the conversation if it is time to ([`idle_compaction::verdict`]).
+    /// Its command shows as a prompt's does, in no turn.
+    pub(super) fn compact_unasked(
+        &self,
+        outbox: &Outbox,
+        switches: Option<Switches>,
+        around: Around,
+    ) {
+        let model = lock(&self.inner).model.clone();
+        let LimitContext { binding, provider } = &self.limits;
+        let usage = crate::usage_limits::is_exhausted(binding, provider, model.as_deref());
+        let batch = {
+            let mut inner = lock(&self.inner);
+            let Some((waited, passed)) = inner.cache.age() else {
+                return;
+            };
+            let plan_serves = matches!(inner.plan, None | Some(RateLimitStatus::Allowed));
+            let facts = Facts {
+                waited,
+                passed,
+                lasts_an_hour: inner.cache.lasts_an_hour,
+                tokens: inner.last_request.iter().flatten().sum(),
+                busy: around.busy
+                    || inner.attended > 0
+                    || !inner.turns.is_empty()
+                    || inner.unasked.is_some()
+                    || inner.items.background_running(),
+                served: around.served && plan_serves && !usage.is_exhausted(),
+                switches,
+            };
+            let verdict = idle_compaction::verdict(&facts);
+            if verdict == Verdict::Wait {
+                return;
+            }
+            inner.cache.forget();
+            if verdict == Verdict::Leave {
+                return;
+            }
+            let uuid = uuid::Uuid::new_v4().to_string();
+            let command = idle_compaction::COMMAND.to_string();
+            let content = vec![json!({"type": "text", "text": command.clone()})];
+            if outbox.send(&user_frame(&uuid, content, None)).is_err() {
+                return;
+            }
+            let mut events = Vec::new();
+            inner.items.user_message(
+                &uuid,
+                UserMessageSource::Prompt,
+                vec![UserBlock::Text { text: command }],
+                None,
+                None,
+                &mut events,
+            );
+            // Its echo is shown already, and its result settles no turn.
+            inner.settled.insert(uuid.clone());
+            inner.unasked = Some(Unasked {
+                uuid,
+                given_up: false,
+                over: watch::channel(()).0,
+            });
+            let mut out = Vec::new();
+            emit(&mut out, events);
+            inner.batch(out)
+        };
+        self.deliver(batch);
+    }
+
+    /// Someone uses the session from now on: it is no longer left alone, and
+    /// what the cache is worth depends on what they do. A compaction nobody
+    /// asked for that runs is given up; what they do waits for its end.
+    pub(super) fn attend(state: &Arc<Self>) -> (Attended, Option<GivenUp>) {
+        let mut inner = lock(&state.inner);
+        inner.attended += 1;
+        inner.cache.forget();
+        let given_up = inner.unasked.as_mut().map(|compaction| GivenUp {
+            first: !std::mem::replace(&mut compaction.given_up, true),
+            over: compaction.over.subscribe(),
+        });
+        drop(inner);
+        (Attended(Arc::clone(state)), given_up)
+    }
+
+    /// Someone goes on without waiting any longer for the CLI to say that the
+    /// compaction that was given up is over: it is over here.
+    fn unasked_compaction_over(&self) {
+        let batch = {
+            let mut inner = lock(&self.inner);
+            let mut out = Vec::new();
+            inner.unasked_over(&mut out);
+            inner.batch(out)
+        };
+        self.deliver(batch);
+    }
+
+    /// A Stop came before the prompt of `turn` went out: it ends as any other
+    /// stopped turn.
+    fn stopped_unsent(&self, turn: TurnRef) -> DispatchOutcome {
+        let end = TurnEnd {
+            turn,
+            stop_reason: StopReason::Cancelled,
+            failure: None,
+        };
+        self.ctx.turns.turn_ended(self.fence, end);
+        rejected(
+            FailureClass::Request,
+            "The message was not sent: its turn was stopped first",
+        )
+    }
+
     /// `rate_limit_event`: evidence for `usage_limits`, and a rejection the
     /// turn's end reports.
     fn on_rate_limit(&self, raw: &Value) {
@@ -1323,9 +1576,11 @@ impl TurnState {
             return;
         };
         info.record(&self.limits);
+        let mut inner = lock(&self.inner);
         if let Some(rejection) = info.rejection() {
-            lock(&self.inner).rejection = Some(rejection);
+            inner.rejection = Some(rejection);
         }
+        inner.plan = Some(info.status);
     }
 
     /// Ask the controller for the turn the CLI started, and queue it before
@@ -1362,6 +1617,8 @@ impl TurnState {
                 return;
             }
             inner.closed = true;
+            inner.cache.forget();
+            inner.unasked = None;
             for op in inner.ops.values_mut() {
                 op.waiter = None;
             }
@@ -1821,19 +2078,28 @@ async fn run_remote_control(
     }
 }
 
-/// A `/mcp` prompt, run here instead of being sent: `Handled`.
-async fn run_mcp(
+/// The answer of a prompt that is a command Codeg runs itself; `None` when it
+/// is none, or the CLI offers a command of that name.
+async fn own_command(
     session: &ClaudeSession,
-    command: McpCommand,
-    dispatch: &Dispatch,
-) -> DispatchOutcome {
-    match mcp_command::run(&session.control, &command).await {
-        Ok(answer) => {
-            session.turn.answered_here(dispatch, &answer);
-            DispatchOutcome::Handled
+    input: &[PromptInputBlock],
+) -> Option<Result<String, Failure>> {
+    let text = prompt_text(input)?;
+    let cli_offers = |name: &str| session.options.cli_offers_command(name);
+    if let Some(command) = mcp_command::parse_command(&text) {
+        if !cli_offers(MCP_COMMAND) {
+            return Some(mcp_command::run(&session.control, &command).await);
         }
-        Err(failure) => DispatchOutcome::Rejected { failure },
     }
+    if let Some((name, command)) = plugin_command::parse_command(&text) {
+        if !cli_offers(&name) {
+            return Some(plugin_command::run(session, &command).await);
+        }
+    }
+    if status_command::is_command(&text) && !cli_offers(STATUS_COMMAND) {
+        return Some(Ok(status_command::run(session).await));
+    }
+    None
 }
 
 /// `AgentDriver::prompt`: a `user` frame stamped with the dispatch's uuid.
@@ -1842,6 +2108,14 @@ pub async fn prompt(session: &ClaudeSession, dispatch: Dispatch) -> DispatchOutc
     if outbox.is_closed() {
         return rejected(FailureClass::Transport, "Claude Code's input is closed.");
     }
+    let given_way = tokio::select! {
+        biased;
+        () = session.turn.stop_asked() => None,
+        attended = idle_compaction::make_way(session) => Some(attended),
+    };
+    let Some(_attended) = given_way else {
+        return session.turn.stopped_unsent(dispatch.turn);
+    };
     if let Some(command) = prompt_text(&dispatch.input)
         .and_then(|text| remote_control::command_for(session, &text))
     {
@@ -1853,16 +2127,21 @@ pub async fn prompt(session: &ClaudeSession, dispatch: Dispatch) -> DispatchOutc
             failure: refuse_clearing(typed),
         };
     }
-    if !cli_offers(MCP_COMMAND) {
-        let command = prompt_text(&dispatch.input)
-            .and_then(|text| mcp_command::parse_command(&text));
-        if let Some(command) = command {
-            return run_mcp(session, command, &dispatch).await;
+    match own_command(session, &dispatch.input).await {
+        Some(Ok(answer)) => {
+            session.turn.answered_here(&dispatch, &answer);
+            return DispatchOutcome::Handled;
         }
+        // Nothing was changed.
+        Some(Err(failure)) => return DispatchOutcome::Rejected { failure },
+        None => {}
     }
     let uuid = prompt_uuid(&dispatch.op_id);
     let (content, shown) = user_content(&dispatch.input);
     let content = with_native_command(content, &session.options);
+    // Whether the CLI said so or not: it takes the prompt once it is done. Not
+    // for what is answered here, which it never hears of.
+    session.turn.unasked_compaction_over();
     let Some(accepted) = session.turn.register_prompt(&dispatch, &uuid, shown) else {
         return rejected(FailureClass::Transport, "Claude Code has exited.");
     };
@@ -1917,6 +2196,7 @@ pub async fn steer(
 /// Stop: the control `interrupt`, answered on a task of its own; the turn
 /// settles by its result, or here [`STOP_GRACE`] after the answer.
 pub async fn cancel(session: &ClaudeSession) -> Result<(), DriverError> {
+    session.turn.stop.notify_waiters();
     let Some(turn) = session.turn.begin_cancel() else {
         return Ok(());
     };
@@ -1940,29 +2220,31 @@ pub async fn cancel(session: &ClaudeSession) -> Result<(), DriverError> {
 }
 
 /// Ask for a resumed session's context usage on a task of its own: no result
-/// has reported it yet, and `detail: "summary"` answers from the transcript
-/// and local estimates, with no model request. A CLI that refuses leaves it
-/// to the first result.
+/// has reported it yet. A CLI that refuses leaves it to the first result.
 pub(super) fn follow_resumed_context(session: &Arc<ClaudeSession>) {
     let state = Arc::clone(&session.turn);
     let control = Arc::clone(&session.control);
     session.runtime.spawn(async move {
-        let fields = Map::from_iter([("detail".to_string(), Value::from("summary"))]);
-        match control
-            .request("get_context_usage", fields, CONTROL_TIMEOUT)
-            .await
-        {
-            Ok(reply) => {
-                if let Some(usage) = summary_usage(&reply.payload) {
-                    state.resumed_with(usage);
-                }
-            }
+        match ask_context(&control, CONTROL_TIMEOUT).await {
+            Ok(Some(usage)) => state.resumed_with(usage),
+            Ok(None) => {}
             Err(error) => tracing::debug!(
                 target: "codeg_lib::drivers::claude::turn",
                 "[claude] get_context_usage: {error}"
             ),
         }
     });
+}
+
+/// What the CLI counts in its context: `detail: "summary"` answers from the
+/// transcript and local estimates, with no model request.
+pub(super) async fn ask_context(
+    control: &ControlChannel,
+    limit: Duration,
+) -> Result<Option<ContextUsage>, ControlError> {
+    let fields = Map::from_iter([("detail".to_string(), Value::from("summary"))]);
+    let reply = control.request("get_context_usage", fields, limit).await?;
+    Ok(summary_usage(&reply.payload))
 }
 
 /// The numbers of a `get_context_usage` answer.
@@ -1989,8 +2271,6 @@ pub async fn replay_history(session: &ClaudeSession) -> Result<(), DriverError> 
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use codeg_protocol::agent::{CredentialBinding, Item, ItemId};
 
     use super::*;
@@ -2989,5 +3269,203 @@ mod tests {
                 .collect();
             assert!(missing.is_empty(), "{case}: live ids history lacks: {missing:?}");
         }
+    }
+
+    // ---- Compaction while idle.
+
+    const HOUR: &str = "ephemeral_1h_input_tokens";
+    const FREE: Around = Around {
+        busy: false,
+        served: true,
+    };
+
+    /// An answer of `model`'s to 240 000 tokens, 900 of them written to the
+    /// cache as `lifetime` says.
+    fn answer(model: &str, lifetime: &str) -> Value {
+        let mut answer = json!({"type": "assistant", "session_id": "sess",
+            "uuid": format!("a-{model}"), "parent_tool_use_id": null,
+            "message": {"id": format!("msg-{model}"), "role": "assistant", "model": model,
+                "content": [{"type": "text", "text": "Done"}],
+                "usage": {"input_tokens": 10, "cache_read_input_tokens": 239_000,
+                    "cache_creation_input_tokens": 900, "output_tokens": 90,
+                    "cache_creation": {}}}});
+        answer["message"]["usage"]["cache_creation"][lifetime] = json!(900);
+        answer
+    }
+
+    /// A session whose turn `ended` some time ago: the model was asked once,
+    /// and what it was told is kept as `lifetime` says.
+    async fn left_alone(lifetime: &str, ended: Value) -> (Arc<FakeHost>, Arc<TurnState>) {
+        let (host, state) = state("sess", None);
+        state
+            .register_prompt(&dispatch_for(PROMPT, turn_ref(PROMPT)), PROMPT, Vec::new())
+            .unwrap();
+        send(&state, answer("claude-opus-5-5", lifetime));
+        send(&state, ended);
+        tokio::time::sleep(idle_compaction::DELAY).await;
+        (host, state)
+    }
+
+    /// Compact it if it is time to; the command's uuid when it was sent one.
+    fn compact(state: &TurnState, around: Around) -> Option<String> {
+        let switches = Switches {
+            on: true,
+            min_tokens: 200_000,
+        };
+        let (outbox, _pipe) = Outbox::new();
+        state.compact_unasked(&outbox, Some(switches), around);
+        let inner = lock(&state.inner);
+        inner.unasked.as_ref().map(|open| open.uuid.clone())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_compaction_nobody_asked_for_is_in_the_transcript_and_in_no_turn() {
+        let (host, state) = left_alone(HOUR, result("Done", None)).await;
+        let before = host.log();
+        let uuid = compact(&state, FREE).expect("it is time");
+        assert_eq!(state.running_work(), Some(RunningWork::Turn));
+        for frame in idle_compaction::recorded::compaction(&uuid, "sess") {
+            send(&state, frame);
+        }
+        let log = host.log();
+        assert_eq!(log.turns, before.turns);
+        assert!(open_items(&log).is_empty(), "{:?}", open_items(&log));
+        assert_eq!(state.current_turn(), None);
+        assert_eq!(state.running_work(), None);
+
+        let mut shown: Vec<&Item> = Vec::new();
+        let mut context = None;
+        for event in &log.events[before.events.len()..] {
+            match event {
+                AgentEvent::ItemUpsert { item } => shown.push(item),
+                AgentEvent::SessionPatch { patch } => {
+                    context = patch.context_usage.or(context);
+                }
+                _ => {}
+            }
+        }
+        assert!(shown.iter().all(|item| item.turn_id.is_none()), "{shown:?}");
+        let (command, compaction) = shown.split_first().expect("the command");
+        assert_eq!(
+            command.body,
+            ItemBody::UserMessage {
+                source: UserMessageSource::Prompt,
+                content: vec![UserBlock::Text {
+                    text: "/compact".to_string(),
+                }],
+                op_id: None,
+            }
+        );
+        assert!(
+            compaction
+                .iter()
+                .all(|item| matches!(&item.body, ItemBody::Unmodelled { frame, .. }
+                    if frame == "context_compaction")),
+            "{compaction:?}"
+        );
+        let last = compaction.last().expect("the compaction");
+        assert_eq!(last.status, ItemStatus::Completed);
+        assert_eq!(context.map(|context| context.used), Some(3200));
+
+        // One each time the conversation is left alone.
+        tokio::time::sleep(idle_compaction::DELAY).await;
+        assert_eq!(state.compaction_due(), None);
+        assert_eq!(compact(&state, FREE), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_compacted_unasked_when_something_is_in_the_way() {
+        let done = || result("Done", None);
+        let refused = |state: &TurnState, around: Around, why: &str| {
+            assert_eq!(compact(state, around), None, "{why}");
+            // It had its chance.
+            assert_eq!(state.compaction_due(), None, "{why}");
+        };
+
+        let (_host, state) = left_alone("ephemeral_5m_input_tokens", done()).await;
+        refused(&state, FREE, "the cache is gone after five minutes");
+
+        let (_host, state) = left_alone(HOUR, done()).await;
+        state.model_changed();
+        send(&state, answer("claude-sonnet-5-5", "not_said"));
+        tokio::time::sleep(idle_compaction::DELAY).await;
+        refused(&state, FREE, "this model's cache may be gone sooner");
+
+        let (_host, state) = left_alone(HOUR, done()).await;
+        let busy = Around { busy: true, ..FREE };
+        refused(&state, busy, "a request is open");
+
+        let (_host, state) = left_alone(HOUR, done()).await;
+        let out = Around {
+            served: false,
+            ..FREE
+        };
+        refused(&state, out, "the source is out");
+
+        let (_host, state) = left_alone(HOUR, done()).await;
+        if let Some((_, on_the_wall)) = &mut lock(&state.inner).cache.answered {
+            *on_the_wall -= chrono::Duration::hours(2);
+        }
+        refused(&state, FREE, "the computer slept");
+
+        let (_host, state) = left_alone(HOUR, done()).await;
+        let near = json!({"type": "rate_limit_event", "session_id": "sess", "uuid": "r1",
+            "rate_limit_info": {"status": "allowed_warning", "rateLimitType": "five_hour"}});
+        send(&state, near);
+        refused(&state, FREE, "the plan is nearly used up");
+
+        let (_host, state) = left_alone(HOUR, done()).await;
+        let task = json!({"type": "system", "subtype": "task_started", "session_id": "sess",
+            "uuid": "t1", "task_id": "b1", "task_type": "local_bash", "description": "Build",
+            "is_backgrounded": true});
+        send(&state, task);
+        refused(&state, FREE, "a command runs in the background");
+
+        let mut failed = result("API Error: 529 Overloaded", None);
+        failed["is_error"] = json!(true);
+        let (host, state) = left_alone(HOUR, failed).await;
+        assert!(ends(&host.log())[0].failure.is_some());
+        refused(&state, FREE, "the conversation stopped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whoever_uses_the_session_comes_before_its_compaction() {
+        // Before it: there is none.
+        let (_host, state) = left_alone(HOUR, result("Done", None)).await;
+        let (attended, running) = TurnState::attend(&state);
+        assert!(running.is_none());
+        drop(attended);
+        assert_eq!(state.compaction_due(), None);
+
+        // During it: it is given up, once, and they wait for its end.
+        let (host, state) = left_alone(HOUR, result("Done", None)).await;
+        let uuid = compact(&state, FREE).expect("it is time");
+        let frames = idle_compaction::recorded::compaction(&uuid, "sess");
+        let compacting = frames
+            .iter()
+            .position(|frame| frame["status"] == "compacting")
+            .unwrap();
+        for frame in &frames[..=compacting] {
+            send(&state, frame.clone());
+        }
+        let (_first, running) = TurnState::attend(&state);
+        let mut running = running.expect("a compaction");
+        assert!(running.first);
+        let (_second, too) = TurnState::attend(&state);
+        assert!(too.is_some_and(|running| !running.first));
+        assert_eq!(running.over.has_changed().ok(), Some(false));
+
+        let failed = json!({"type": "system", "subtype": "status", "status": null,
+            "session_id": "sess", "uuid": "s2", "compact_result": "failed",
+            "compact_error": "Compaction canceled."});
+        send(&state, failed);
+        send(&state, frames.last().expect("the CLI is idle").clone());
+        assert!(running.over.changed().await.is_err(), "it is over");
+        let last = host.log().events.into_iter().rev().find_map(|event| match event {
+            AgentEvent::ItemUpsert { item } => Some(item.status),
+            _ => None,
+        });
+        assert_eq!(last, Some(ItemStatus::Cancelled));
+        assert_eq!(ends(&host.log()).len(), 1, "the first turn's");
     }
 }

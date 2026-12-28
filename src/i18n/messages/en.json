@@ -10282,7 +10282,8 @@
         "copies_not_refreshed": "The copies of <code>{name}</code> could not be updated.",
         "member_duplicate": "Two members are named <code>{name}</code>.",
         "member_file_mismatch": "<code>{path}</code> of <code>{name}</code> is not what the listing says.",
-        "plugin_owned": "<code>{name}</code> belongs to a plugin: managed only with it."
+        "plugin_owned": "<code>{name}</code> belongs to a plugin: managed only with it.",
+        "plugin_conversations_at_work": "Conversations that are at work get the change once they are opened again."
       }
     },
     "plugins": {

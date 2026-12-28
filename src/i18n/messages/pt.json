@@ -10282,7 +10282,8 @@
         "copies_not_refreshed": "Não foi possível atualizar as cópias de <code>{name}</code>.",
         "member_duplicate": "Dois membros se chamam <code>{name}</code>.",
         "member_file_mismatch": "<code>{path}</code> de <code>{name}</code> não confere com a lista.",
-        "plugin_owned": "<code>{name}</code> pertence a um plugin: só é gerenciado com ele."
+        "plugin_owned": "<code>{name}</code> pertence a um plugin: só é gerenciado com ele.",
+        "plugin_conversations_at_work": "As conversas em andamento recebem a alteração quando forem abertas novamente."
       }
     },
     "plugins": {

@@ -10282,7 +10282,8 @@
         "copies_not_refreshed": "无法更新 <code>{name}</code> 的副本。",
         "member_duplicate": "有两个成员都叫 <code>{name}</code>。",
         "member_file_mismatch": "<code>{name}</code> 的 <code>{path}</code> 与列表不符。",
-        "plugin_owned": "<code>{name}</code> 属于插件，只能随插件一起管理。"
+        "plugin_owned": "<code>{name}</code> 属于插件，只能随插件一起管理。",
+        "plugin_conversations_at_work": "正在运行的会话要重新打开后才会用上这次更改。"
       }
     },
     "plugins": {

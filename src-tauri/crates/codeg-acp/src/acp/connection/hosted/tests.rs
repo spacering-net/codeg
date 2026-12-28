@@ -1098,6 +1098,23 @@ async fn an_admitted_prompt_is_not_ended_by_a_reload() {
     assert_eq!(on.rig.factory.created(), 2);
 }
 
+/// A driver knows its session, not the connection that has it, and a session
+/// needn't have Codeg's MCP server, which is told the connection.
+#[tokio::test]
+async fn a_session_leads_to_its_connection_and_what_waits_there() {
+    let rig = Rig::new();
+    let [session_id, other] = [0; 2].map(|_| uuid::Uuid::new_v4().to_string());
+    let (live, _) = rig.spawn(AgentType::Codex, Some(&session_id)).await;
+    let found = session_host::on_session(&session_id).expect("its connection");
+    assert!(Arc::ptr_eq(&found, &live.hosted));
+    assert!(session_host::on_session(&other).is_none());
+
+    assert!(!found.is_busy().await);
+    // As the send gate leaves it, before the loop started the turn.
+    live.state.write().await.turn_in_flight = true;
+    assert!(found.is_busy().await);
+}
+
 #[tokio::test]
 async fn what_was_written_outside_is_shown_once_it_can_be_read() {
     let on = OnFile::open().await;

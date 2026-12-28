@@ -10282,7 +10282,8 @@
         "copies_not_refreshed": "تعذّر تحديث نسخ <code>{name}</code>.",
         "member_duplicate": "مكوّنان باسم <code>{name}</code>.",
         "member_file_mismatch": "<code>{path}</code> في <code>{name}</code> لا يطابق القائمة.",
-        "plugin_owned": "<code>{name}</code> جزء من إضافة: لا تُدار إلا معها."
+        "plugin_owned": "<code>{name}</code> جزء من إضافة: لا تُدار إلا معها.",
+        "plugin_conversations_at_work": "ستحصل المحادثات الجارية على هذا التغيير عند فتحها من جديد."
       }
     },
     "plugins": {

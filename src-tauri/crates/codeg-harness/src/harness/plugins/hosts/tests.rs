@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::claude::{ClaudeAdapter, MARKETPLACE};
+use super::claude::{reload_conversations, ClaudeAdapter, MARKETPLACE};
 use super::codex::CodexAdapter;
 use super::{
     codes, trimmed, Detect, Exchange, HostAdapter, HostCx, HostEnv, HostId, HostPlugin, HostRunner,
@@ -527,6 +527,86 @@ async fn uninstalling_one_of_two_keeps_the_marketplace() {
         assert!(s.cache().join("beta/fake").is_dir());
         assert!(adapter.verify(&cx, &plugin(&beta, 3)).await.ok());
     });
+}
+
+/// An open conversation takes in what an operation changed; at work it goes
+/// on with what it has, and the agent's row says so.
+#[tokio::test(start_paused = true)]
+async fn a_conversation_at_work_keeps_its_plugins() {
+    use codeg_acp::driver::fake::FakeHost;
+    use codeg_acp::driver::{create_driver, Dispatch, Fence, OpenSession, TrustDecision, TurnRef};
+    use codeg_acp::drivers::claude::transport::memory::{answering_initialize, MemorySpawner};
+    use codeg_acp::drivers::claude::trust::fixture_store;
+    use codeg_acp::drivers::claude::ClaudeFactory;
+    use codeg_protocol::agent::{AgentInstanceId, CredentialBinding, ResolvedLaunch, TurnId};
+
+    use crate::harness::mcp::model::Reason;
+    use crate::harness::plugins::model::{HostOutcome, HostStepStatus};
+    use crate::harness::plugins::record::HostMode;
+    use crate::models::agent::AgentType;
+
+    let s = sandbox();
+    let spawner = Arc::new(MemorySpawner::new(answering_initialize(json!({
+        "claude_code_version": "2.1.352",
+        "current_permission_mode": "default",
+        "capabilities": [],
+        "pid": 1,
+    }))));
+    let launch_files = s.root.join("launch");
+    let factory = ClaudeFactory::new(spawner, launch_files, None, fixture_store(&s.root));
+    let launch = ResolvedLaunch {
+        instance: AgentInstanceId::default_for(AgentType::ClaudeCode),
+        program: s.root.join("claude-fixture"),
+        args: Vec::new(),
+        env_set: BTreeMap::new(),
+        env_remove: Vec::new(),
+        home: BTreeMap::from([("CLAUDE_CONFIG_DIR".to_string(), s.config.clone())]),
+        credential_binding: CredentialBinding::new("claude_code:fixture"),
+        provider_binding: None,
+    };
+    let fence = Fence(1);
+    let host = FakeHost::new(fence);
+    let driver = create_driver(&factory, fence, launch, host.context())
+        .await
+        .unwrap();
+    let open = OpenSession {
+        cwd: s.root.clone(),
+        segment: "s0".to_string(),
+        history: Vec::new(),
+        mcp_servers: Vec::new(),
+        initial_options: Vec::new(),
+        instructions: None,
+        trust: TrustDecision::NotAsked,
+        one_shot: None,
+        suggest_prompts: false,
+    };
+    driver.new_session(fence, open).await.unwrap();
+
+    let env = s.env(&[]);
+    let mut hosts = [HostOutcome::new(AgentType::ClaudeCode, HostMode::Native)];
+    reload_conversations(&env, &mut hosts).await;
+    assert!(hosts[0].issues.is_empty());
+
+    let turn = TurnRef {
+        turn_id: TurnId::new("t1"),
+        attempt: 1,
+    };
+    let prompt = Dispatch {
+        op_id: "op-1".to_string(),
+        turn,
+        input: Vec::new(),
+    };
+    driver.prompt(fence, prompt).await;
+    reload_conversations(&env, &mut hosts).await;
+    let at_work = [Reason::new(codes::CONVERSATIONS_AT_WORK)];
+    assert_eq!(hosts[0].issues, at_work);
+
+    // Taken out of Claude Code, and what is left to do is another agent's.
+    hosts[0].status = HostStepStatus::NeedsRepair;
+    hosts[0].issues.clear();
+    reload_conversations(&env, &mut hosts).await;
+    assert_eq!(hosts[0].issues, at_work);
+    driver.close(fence).await.unwrap();
 }
 
 #[tokio::test]

@@ -10282,7 +10282,8 @@
         "copies_not_refreshed": "<code>{name}</code> のコピーを更新できませんでした。",
         "member_duplicate": "<code>{name}</code> という名前のメンバーが 2 つあります。",
         "member_file_mismatch": "<code>{name}</code> の <code>{path}</code> が一覧と一致しません。",
-        "plugin_owned": "<code>{name}</code> はプラグインの一部で、プラグインごとにしか管理できません。"
+        "plugin_owned": "<code>{name}</code> はプラグインの一部で、プラグインごとにしか管理できません。",
+        "plugin_conversations_at_work": "実行中の会話には、開き直すとこの変更が反映されます。"
       }
     },
     "plugins": {

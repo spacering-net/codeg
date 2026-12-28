@@ -10282,7 +10282,8 @@
         "copies_not_refreshed": "無法更新 <code>{name}</code> 的副本。",
         "member_duplicate": "有兩個成員都叫 <code>{name}</code>。",
         "member_file_mismatch": "<code>{name}</code> 的 <code>{path}</code> 與清單不符。",
-        "plugin_owned": "<code>{name}</code> 屬於外掛，只能隨外掛一起管理。"
+        "plugin_owned": "<code>{name}</code> 屬於外掛，只能隨外掛一起管理。",
+        "plugin_conversations_at_work": "正在執行的會話要重新開啟後才會套用這次變更。"
       }
     },
     "plugins": {

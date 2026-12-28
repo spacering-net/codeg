@@ -134,6 +134,11 @@ pub mod codes {
     /// The host's answer about its hooks' trust could not be read.
     /// `detail` says why.
     pub const HOOKS_UNREADABLE: &str = "plugin_hooks_unreadable";
+
+    // ── after a change ───────────────────────────────────────────────────
+    /// The change is made; open conversations of this host that are at work
+    /// go on with the plugins they have until they are opened again.
+    pub const CONVERSATIONS_AT_WORK: &str = "plugin_conversations_at_work";
 }
 
 /// The hosts with an adapter, by the website's id (`PluginHost.host`, the

@@ -16,8 +16,10 @@
 //!   they fail; [`requests`] and [`options`] (D8) answer the CLI's requests
 //!   and follow and set options; [`trust`] (D9) keeps servers nobody
 //!   approved from starting, [`rewind`] (D9) forks and rewinds, [`auth`]
-//!   (D9) reads and starts sign-ins; [`mcp_command`] runs `/mcp` and
-//!   [`notices`] words what the user is told beside the reply (G2); the rest
+//!   (D9) reads and starts sign-ins; [`mcp_command`], [`plugin_command`] and
+//!   [`status_command`] run `/mcp`, `/plugin` and `/status`, [`notices`]
+//!   words what the user is told beside the reply (G2), and
+//!   [`idle_compaction`] compacts a long conversation left alone; the rest
 //!   (D8) are the kind's extras.
 //!
 //! [`ClaudeDriver::initialize`] starts nothing: the CLI's argv depends on the
@@ -39,15 +41,18 @@
 pub mod auth;
 mod compaction;
 pub mod control;
+mod idle_compaction;
 pub mod items;
 pub mod launch;
 pub mod limits;
 pub mod mcp_command;
 pub mod notices;
 pub mod options;
+pub mod plugin_command;
 pub mod remote_control;
 pub mod requests;
 pub mod rewind;
+pub mod status_command;
 pub mod suggestions;
 pub mod transport;
 pub mod trust;
@@ -59,9 +64,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use async_trait::async_trait;
 use codeg_protocol::agent::{
-    ConfigOption, DispatchOutcome, Failure, FailureClass, ForkSupport, InitialOption,
-    InitialOptionResult, ItemId, OptionValue, RequestAnswer, RequestId, ResolvedLaunch,
-    RewindSupport, SessionCapabilities, SetterOutcome, SteerOutcome, SteeringMode,
+    AgentInstanceId, ConfigOption, DispatchOutcome, Failure, FailureClass, ForkSupport,
+    InitialOption, InitialOptionResult, ItemId, OptionValue, RequestAnswer, RequestId,
+    ResolvedLaunch, RewindSupport, SessionCapabilities, SetterOutcome, SteerOutcome, SteeringMode,
 };
 use codeg_protocol::models::agent::AgentType;
 use futures::future::{self, BoxFuture, FutureExt, Shared};
@@ -216,9 +221,15 @@ pub struct ClaudeSession {
     segment: String,
     /// What it was opened with, for a process that takes it over.
     open: OpenSession,
+    /// The source it runs on.
+    instance: AgentInstanceId,
     /// The runtime its process was started on; its shutdown runs there.
     runtime: Handle,
     launch: ClaudeLaunch,
+    /// The arguments every CLI of the source is started with.
+    source_args: Vec<String>,
+    /// Starts another CLI on what the session runs on.
+    spawner: Arc<dyn ClaudeSpawner>,
     transport: Transport,
     control: Arc<ControlChannel>,
     turn: Arc<TurnState>,
@@ -862,8 +873,11 @@ impl ClaudeDriver {
             session_id,
             segment: open.segment.clone(),
             open: open.clone(),
+            instance: self.launch.instance.clone(),
             runtime: attempt.runtime.clone(),
             launch,
+            source_args: self.launch.args.clone(),
+            spawner: Arc::clone(&host.spawner),
             transport,
             control,
             turn,
@@ -905,9 +919,12 @@ impl ClaudeDriver {
                         session.shutdown().await;
                         return Err(DriverError::Closed);
                     };
-                    // Nobody goes on with a one-shot session elsewhere.
+                    // Nobody goes on with a one-shot session elsewhere, and
+                    // it is over after its answer.
                     if open.one_shot.is_none() {
                         start_remote_control(&session);
+                        plugin_command::opened(&session);
+                        idle_compaction::watch(&session);
                     }
                     if matches!(args, StartArgs::Resume { .. } | StartArgs::ForkFrom { .. }) {
                         turn::follow_resumed_context(&session);
@@ -1292,7 +1309,7 @@ mod tests {
     use std::path::Path;
 
     use codeg_protocol::agent::{
-        AgentEvent, AgentInstanceId, CredentialBinding, InitialOptionOutcome, ItemBody,
+        AgentEvent, CredentialBinding, InitialOptionOutcome, ItemBody, ItemStatus,
     };
     use serde_json::{json, Value};
 
@@ -1301,8 +1318,8 @@ mod tests {
     use std::time::Duration;
 
     use super::transport::memory::{
-        answering_initialize, control_error, control_success, silent, MemorySpawner, PeerEvent,
-        Responder,
+        answering_initialize, control_error, control_success, silent, MemoryPeer, MemorySpawner,
+        PeerEvent, Printed, Responder, Subcommands,
     };
     use super::transport::ClaudeIo;
     use super::*;
@@ -1398,11 +1415,14 @@ mod tests {
     }
 
     /// A rig with a session open, and the session's process.
-    async fn open_rig() -> (Rig, Arc<transport::memory::MemoryPeer>) {
-        let rig = rig(MemorySpawner::new(answering_initialize(init_answer(
-            "2.1.352",
-        ))))
-        .await;
+    async fn open_rig() -> (Rig, Arc<MemoryPeer>) {
+        let answers = answering_initialize(init_answer("2.1.352"));
+        open_rig_on(MemorySpawner::new(answers)).await
+    }
+
+    /// The same with the CLI `spawner` starts.
+    async fn open_rig_on(spawner: MemorySpawner) -> (Rig, Arc<MemoryPeer>) {
+        let rig = rig(spawner).await;
         rig.driver
             .new_session(FENCE, open_session(Vec::new()))
             .await
@@ -1411,15 +1431,72 @@ mod tests {
         (rig, peer)
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn clear_is_refused_and_mcp_is_answered_here() {
-        let (rig, peer) = open_rig().await;
-        let typed = |text: &str| Dispatch {
+    /// The prompt `text`.
+    fn typed(text: &str) -> Dispatch {
+        Dispatch {
             input: vec![codeg_history::acp::types::PromptInputBlock::Text {
                 text: text.to_string(),
             }],
             ..dispatch()
-        };
+        }
+    }
+
+    /// What the last command answered here said.
+    fn last_reply(host: &FakeHost) -> String {
+        let mut events = host.log().events.into_iter().rev();
+        let reply = events.find_map(|event| match event {
+            AgentEvent::ItemUpsert { item } => match item.body {
+                ItemBody::AssistantText { text } => Some(text),
+                _ => None,
+            },
+            _ => None,
+        });
+        reply.expect("a reply")
+    }
+
+    /// The CLI counts its context for it, and nothing else is sent.
+    #[tokio::test(start_paused = true)]
+    async fn the_status_is_answered_here() {
+        let answers = answering_initialize(init_answer("2.1.352"));
+        let (rig, peer) = open_rig_on(MemorySpawner::new(Arc::new(move |frame: &Value| {
+            if frame["request"]["subtype"] != "get_context_usage" {
+                return answers(frame);
+            }
+            let id = frame["request_id"].as_str().unwrap_or_default();
+            let usage = json!({ "totalTokens": 50_000, "rawMaxTokens": 200_000 });
+            vec![control_success(id, usage)]
+        })))
+        .await;
+        assert_eq!(
+            rig.driver.prompt(FENCE, typed("/status")).await,
+            DispatchOutcome::Handled
+        );
+        assert!(!peer.received().iter().any(|frame| frame["type"] == "user"));
+        let reply = last_reply(&rig.host);
+        for line in [
+            "**Version:** 2.1.352",
+            "**Directory:** /work/repo",
+            "**Approval:** Plan",
+            "**Token usage:** data not available yet",
+            "**Context window:** 25% used (50.0K used / 200.0K)",
+        ] {
+            assert!(reply.contains(line), "{line} in {reply}");
+        }
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    /// How often `peer` was asked for `subtype`.
+    fn asked(peer: &MemoryPeer, subtype: &str) -> usize {
+        let received = peer.received();
+        let asked = received
+            .iter()
+            .filter(|frame| frame["request"]["subtype"] == subtype);
+        asked.count()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clear_is_refused_and_mcp_is_answered_here() {
+        let (rig, peer) = open_rig().await;
         let refused = rig.driver.prompt(FENCE, typed("/clear")).await;
         assert!(
             matches!(&refused, DispatchOutcome::Rejected { failure }
@@ -1460,6 +1537,411 @@ mod tests {
             "/db:query (MCP) all rows"
         );
         rig.driver.close(FENCE).await.unwrap();
+    }
+
+    /// What `peer` was sent to run, in order.
+    fn sent(peer: &MemoryPeer) -> Vec<String> {
+        let received = peer.received();
+        received
+            .iter()
+            .filter(|frame| frame["type"] == "user")
+            .filter_map(|frame| frame["message"]["content"][0]["text"].as_str())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// A CLI with `settings` whose answers each fill the context with 240 000
+    /// tokens. It compacts as recorded, or, unless it `finishes`, until it is
+    /// interrupted.
+    fn long_conversation(settings: Value, finishes: bool) -> Responder {
+        let answers = answering_initialize(init_answer("2.1.358"));
+        Arc::new(move |frame: &Value| {
+            let id = frame["request_id"].as_str().unwrap_or_default();
+            let uuid = frame["uuid"].as_str().unwrap_or_default();
+            // No session is named: what the CLI runs is the driver's.
+            let compaction = || idle_compaction::recorded::compaction(uuid, "");
+            match (&frame["type"], &frame["request"]["subtype"]) {
+                (_, subtype) if subtype == "get_settings" => {
+                    vec![control_success(id, json!({ "effective": settings.clone() }))]
+                }
+                (_, subtype) if subtype == "interrupt" => vec![
+                    control_success(id, json!({})),
+                    json!({"type": "system", "subtype": "status", "status": null, "uuid": "s2",
+                        "compact_result": "failed", "compact_error": "Compaction canceled."}),
+                    json!({"type": "system", "subtype": "session_state_changed",
+                        "state": "idle", "uuid": "s3"}),
+                ],
+                (kind, _) if kind != "user" => answers(frame),
+                _ if frame["message"]["content"][0]["text"] != "/compact" => vec![
+                    json!({"type": "assistant", "uuid": format!("a-{uuid}"),
+                        "parent_tool_use_id": null,
+                        "message": {"id": format!("msg-{uuid}"), "role": "assistant",
+                            "model": "claude-opus-5-5",
+                            "content": [{"type": "text", "text": "Done"}],
+                            "usage": {"input_tokens": 100, "output_tokens": 900,
+                                "cache_read_input_tokens": 239_000,
+                                "cache_creation": {"ephemeral_1h_input_tokens": 900}}}}),
+                    json!({"type": "result", "subtype": "success", "is_error": false,
+                        "uuid": format!("r-{uuid}"), "result": "Done",
+                        "user_message_uuid": uuid, "user_message_uuids": [uuid]}),
+                ],
+                _ if finishes => compaction(),
+                _ => compaction()
+                    .into_iter()
+                    .take_while(|frame| frame["compact_result"] != "success")
+                    .collect(),
+            }
+        })
+    }
+
+    /// `text`, as the prompt number `number`.
+    fn prompt(number: u32, text: &str) -> Dispatch {
+        Dispatch {
+            op_id: format!("op-{number}"),
+            ..typed(text)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_conversation_is_compacted_once_each_time_it_is_left_alone() {
+        let cli = MemorySpawner::new(long_conversation(json!({}), true));
+        let (rig, peer) = open_rig_on(cli).await;
+        rig.driver.prompt(FENCE, prompt(1, "Hello")).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let turns = rig.host.log().turns;
+        assert_eq!(sent(&peer), ["Hello"]);
+        tokio::time::sleep(idle_compaction::DELAY * 3).await;
+        assert_eq!(sent(&peer), ["Hello", "/compact"]);
+        assert_eq!(rig.host.log().turns, turns, "nobody is told");
+
+        rig.driver.prompt(FENCE, prompt(2, "Go on")).await;
+        assert_eq!(asked(&peer, "interrupt"), 0);
+        tokio::time::sleep(idle_compaction::DELAY * 3).await;
+        assert_eq!(sent(&peer), ["Hello", "/compact", "Go on", "/compact"]);
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_compacted_where_the_user_turned_it_off_or_changed_the_model() {
+        for settings in [
+            json!({ "idleCompaction": false }),
+            json!({ "env": { "DISABLE_AUTO_COMPACT": "1" } }),
+            json!({ "env": { "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS": "500000" } }),
+        ] {
+            let cli = MemorySpawner::new(long_conversation(settings.clone(), true));
+            let (rig, peer) = open_rig_on(cli).await;
+            rig.driver.prompt(FENCE, prompt(1, "Hello")).await;
+            tokio::time::sleep(idle_compaction::DELAY * 3).await;
+            assert_eq!(sent(&peer), ["Hello"], "{settings}");
+            rig.driver.close(FENCE).await.unwrap();
+        }
+
+        let cli = MemorySpawner::new(long_conversation(json!({}), true));
+        let (rig, peer) = open_rig_on(cli).await;
+        rig.driver.prompt(FENCE, prompt(1, "Hello")).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let sonnet = OptionValue::String("sonnet".to_string());
+        let _ = rig.driver.set_option(FENCE, "model", sonnet).await;
+        tokio::time::sleep(idle_compaction::DELAY * 3).await;
+        assert_eq!(sent(&peer), ["Hello"], "the cache is the other model's");
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prompt_comes_before_the_compaction_that_runs() {
+        let cli = MemorySpawner::new(long_conversation(json!({}), false));
+        let (rig, peer) = open_rig_on(cli).await;
+        rig.driver.prompt(FENCE, prompt(1, "Hello")).await;
+        tokio::time::sleep(idle_compaction::DELAY + Duration::from_secs(60)).await;
+        assert_eq!(sent(&peer), ["Hello", "/compact"]);
+        assert_eq!(asked(&peer, "interrupt"), 0);
+
+        rig.driver.prompt(FENCE, prompt(2, "Go on")).await;
+        let received = peer.received();
+        let interrupted = received
+            .iter()
+            .position(|frame| frame["request"]["subtype"] == "interrupt");
+        let went_out = received
+            .iter()
+            .position(|frame| frame["message"]["content"][0]["text"] == "Go on");
+        assert!(interrupted.is_some() && interrupted < went_out);
+        let cancelled = rig.host.log().events.into_iter().any(|event| {
+            matches!(event, AgentEvent::ItemUpsert { item }
+                if item.status == ItemStatus::Cancelled
+                    && matches!(item.body, ItemBody::Unmodelled { .. }))
+        });
+        assert!(cancelled, "the compaction");
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    /// A CLI that is at the compaction of a conversation left alone, and goes on
+    /// with it whatever it is told.
+    async fn compacting_rig() -> (Rig, Arc<MemoryPeer>) {
+        let answers = long_conversation(json!({}), false);
+        let cli = MemorySpawner::new(Arc::new(move |frame: &Value| {
+            if frame["request"]["subtype"] == "interrupt" {
+                return Vec::new();
+            }
+            answers(frame)
+        }));
+        let (rig, peer) = open_rig_on(cli).await;
+        rig.driver.prompt(FENCE, prompt(1, "Hello")).await;
+        tokio::time::sleep(idle_compaction::DELAY + Duration::from_secs(60)).await;
+        assert_eq!(sent(&peer), ["Hello", "/compact"]);
+        (rig, peer)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prompt_stopped_while_it_waits_for_the_compaction_never_goes_out() {
+        let (rig, peer) = compacting_rig().await;
+        for text in ["Go on", "/plugin install formatter@tools"] {
+            let next = prompt(2, text);
+            let turn = next.turn.clone();
+            let driver = Arc::clone(&rig.driver);
+            let waiting = tokio::spawn(async move { driver.prompt(FENCE, next).await });
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            rig.driver.cancel(FENCE).await.unwrap();
+            let outcome = waiting.await.unwrap();
+            assert!(
+                matches!(outcome, DispatchOutcome::Rejected { .. }),
+                "{text}: {outcome:?}"
+            );
+            let stopped = crate::driver::TurnEnd {
+                turn,
+                stop_reason: codeg_protocol::agent::StopReason::Cancelled,
+                failure: None,
+            };
+            assert_eq!(
+                rig.host.log().turns.last(),
+                Some(&crate::driver::fake::FakeTurnCall::TurnEnded(stopped)),
+                "{text}"
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(sent(&peer), ["Hello", "/compact"]);
+        assert_eq!(rig.spawner.launches().len(), 1, "no plugin command ran");
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_rewound_or_forked_until_the_compaction_is_known_to_be_over() {
+        let (rig, peer) = compacting_rig().await;
+        let rewound = || async {
+            let rewinding = rig.driver.rewinding().expect("it rewinds");
+            let before = ItemId::new("not one of its messages");
+            let refused = rewinding.rewind(FENCE, before, false).await.unwrap_err();
+            refused.to_string()
+        };
+        let why = rewound().await;
+        assert!(why.contains("while a turn is running"), "{why}");
+        let forking = rig.driver.forking().expect("it forks");
+        let why = forking.fork(FENCE, None).await.unwrap_err().to_string();
+        assert!(why.contains("while a turn is running"), "{why}");
+
+        // Neither does a command the CLI never hears of end it.
+        let status = rig.driver.prompt(FENCE, typed("/status")).await;
+        assert_eq!(status, DispatchOutcome::Handled);
+        let why = rewound().await;
+        assert!(why.contains("while a turn is running"), "{why}");
+        let why = forking.fork(FENCE, None).await.unwrap_err().to_string();
+        assert!(why.contains("while a turn is running"), "{why}");
+
+        peer.send(json!({"type": "system", "subtype": "session_state_changed",
+            "state": "idle", "uuid": "s3"}));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let why = rewound().await;
+        assert!(!why.contains("while a turn is running"), "{why}");
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    /// A CLI that loads its plugins again when asked, in the shape the Agent
+    /// SDK types the answer: they bring one command.
+    fn reloading() -> Responder {
+        let answers = answering_initialize(init_answer("2.1.352"));
+        Arc::new(move |frame: &Value| {
+            if frame["request"]["subtype"] != "reload_plugins" {
+                return answers(frame);
+            }
+            let id = frame["request_id"].as_str().unwrap_or_default();
+            let loaded = json!({
+                "commands": [{ "name": "formatter:run", "description": "Format the code" }],
+                "agents": [],
+                "plugins": [{ "name": "formatter", "path": "/p/formatter" }],
+                "mcpServers": [],
+                "error_count": 0,
+            });
+            vec![control_success(id, loaded)]
+        })
+    }
+
+    /// A `claude plugin` that answers with `answer`.
+    fn plugin_cli(answer: fn(&[String]) -> Printed) -> Subcommands {
+        Arc::new(move |args: &[String]| {
+            let plugin = args.first().is_some_and(|arg| arg == "plugin");
+            plugin.then(|| answer(args))
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_plugin_is_installed_by_the_sessions_own_cli_and_loaded() {
+        let cli = plugin_cli(|_| Printed {
+            stdout: json!({
+                "command": "install", "outcome": "ok", "pluginId": "formatter@tools",
+                "message": "Successfully installed plugin: formatter@tools (scope: user)",
+            })
+            .to_string(),
+            code: Some(0),
+            ..Printed::default()
+        });
+        let spawner = MemorySpawner::new(reloading()).with_subcommands(cli);
+        let (rig, peer) = open_rig_on(spawner).await;
+        assert_eq!(
+            rig.driver
+                .prompt(FENCE, typed("/plugin install formatter@tools"))
+                .await,
+            DispatchOutcome::Handled
+        );
+
+        let launches = rig.spawner.launches();
+        let [session, install] = &launches[..] else {
+            panic!("{launches:?}");
+        };
+        assert_eq!(
+            install.spec.args,
+            ["plugin", "install", "formatter@tools", "--json"]
+        );
+        assert_eq!(install.spec.program, session.spec.program);
+        assert_eq!(install.spec.env, session.spec.env);
+        assert_eq!(install.spec.current_dir, session.spec.current_dir);
+
+        let received = peer.received();
+        assert!(!received.iter().any(|frame| frame["type"] == "user"));
+        assert_eq!(
+            received.last().unwrap()["request"],
+            json!({ "subtype": "reload_plugins", "refuse_if_busy": true })
+        );
+        let reply = last_reply(&rig.host);
+        assert!(
+            reply.starts_with(
+                "Successfully installed plugin: formatter@tools (scope: user)\n\n\
+                 The change is in effect in this conversation."
+            ),
+            "{reply}"
+        );
+        let events = rig.host.log().events;
+        let listed = events.iter().any(|event| {
+            matches!(event, AgentEvent::SessionPatch { patch }
+                if patch.commands.iter().flatten().any(|c| c.name == "formatter:run"))
+        });
+        assert!(listed);
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    /// What a CLI says that doesn't know `--json`.
+    fn knows_no_json(code: Option<i32>) -> Printed {
+        Printed {
+            stderr: "error: unknown option '--json'".to_string(),
+            code,
+            ..Printed::default()
+        }
+    }
+
+    /// Claude Code before 2.1.287 adds a marketplace, but not with `--json`.
+    #[tokio::test(start_paused = true)]
+    async fn a_cli_that_answers_in_words_only_is_asked_again() {
+        let cli = plugin_cli(|args| {
+            if args.iter().any(|arg| arg == "--json") {
+                return knows_no_json(Some(1));
+            }
+            Printed {
+                stdout: "Successfully added marketplace: tools\n".to_string(),
+                code: Some(0),
+                ..Printed::default()
+            }
+        });
+        let spawner = MemorySpawner::new(reloading()).with_subcommands(cli);
+        let (rig, peer) = open_rig_on(spawner).await;
+        rig.driver
+            .prompt(FENCE, typed("/plugin marketplace add acme/tools"))
+            .await;
+        assert_eq!(last_reply(&rig.host), "Successfully added marketplace: tools");
+        // It brings no plugin by itself.
+        assert_eq!(asked(&peer, "reload_plugins"), 0);
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_ends_a_plugin_command() {
+        let cli = plugin_cli(|_| Printed::default());
+        let spawner = MemorySpawner::new(reloading()).with_subcommands(cli);
+        let (rig, _peer) = open_rig_on(spawner).await;
+        let driver = Arc::clone(&rig.driver);
+        let update = typed("/plugin update formatter");
+        let prompt = tokio::spawn(async move { driver.prompt(FENCE, update).await });
+        while rig.spawner.launches().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+        let stopped = tokio::time::Instant::now();
+        rig.driver.cancel(FENCE).await.unwrap();
+        assert_eq!(prompt.await.unwrap(), DispatchOutcome::Handled);
+        assert!(last_reply(&rig.host).starts_with("Stopped."));
+        let grace = transport::CLAUDE_SHUTDOWN.stdin_grace;
+        assert!(stopped.elapsed() >= grace, "it is gone by then");
+
+        // Nobody stops this one.
+        let update = typed("/plugin update formatter");
+        rig.driver.prompt(FENCE, update).await;
+        let reply = last_reply(&rig.host);
+        assert!(
+            reply.starts_with("Claude Code took longer than 5 minutes"),
+            "{reply}"
+        );
+        rig.driver.close(FENCE).await.unwrap();
+    }
+
+    /// Whether it still runs or has just gone.
+    #[tokio::test(start_paused = true)]
+    async fn a_plugin_command_that_was_stopped_is_not_tried_again() {
+        for cli in [
+            plugin_cli(|_| knows_no_json(None)),
+            plugin_cli(|_| knows_no_json(Some(1))),
+        ] {
+            let spawner = MemorySpawner::new(reloading()).with_subcommands(cli);
+            let (rig, _peer) = open_rig_on(spawner).await;
+            let driver = Arc::clone(&rig.driver);
+            let update = typed("/plugin update formatter");
+            let prompt = tokio::spawn(async move { driver.prompt(FENCE, update).await });
+            while rig.spawner.launches().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+            rig.driver.cancel(FENCE).await.unwrap();
+            assert_eq!(prompt.await.unwrap(), DispatchOutcome::Handled);
+            let reply = last_reply(&rig.host);
+            assert!(reply.starts_with("Stopped."), "{reply}");
+            assert_eq!(rig.spawner.launches().len(), 2, "the session's and one");
+            rig.driver.close(FENCE).await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_session_loads_changed_plugins_and_a_busy_one_keeps_its_own() {
+        let (rig, peer) = open_rig_on(MemorySpawner::new(reloading())).await;
+        let config_dir = rig.dirs.path().join("config");
+        // Another login's plugins.
+        let elsewhere = rig.dirs.path().join("elsewhere");
+        assert!(!plugin_command::reload_open(&elsewhere).await);
+        assert_eq!(asked(&peer, "reload_plugins"), 0);
+
+        assert!(!plugin_command::reload_open(&config_dir).await);
+        assert_eq!(asked(&peer, "reload_plugins"), 1);
+
+        rig.driver.prompt(FENCE, dispatch()).await;
+        assert!(plugin_command::reload_open(&config_dir).await);
+        assert_eq!(asked(&peer, "reload_plugins"), 1);
+
+        // One that is closed is nobody's to tell.
+        rig.driver.close(FENCE).await.unwrap();
+        assert!(!plugin_command::reload_open(&config_dir).await);
     }
 
     /// What a newer Claude Code sends is named once in the log; what Codeg
