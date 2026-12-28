@@ -74,9 +74,10 @@
 //!   (`saveConfigWithLock`, proper-lockfile's `ECOMPROMISED`): a directory at
 //!   `<file>.lock` (the literal path, as orca takes it). Codeg takes the same
 //!   lock, re-reads the file under it, changes one path and replaces the file
-//!   in one step ([`fsio::write_atomic`]); a lock someone else holds is waited
-//!   for briefly and never taken over. Every other key stays where it was
-//!   (serde_json's `preserve_order`), and the trailing newline is kept.
+//!   in one step ([`fsio::write_atomic`]). A lock someone else holds is waited
+//!   for, and one that is [`LOCK_STALE`] taken over, as the CLI does: whoever
+//!   made it was killed. Every other key stays where it was (serde_json's
+//!   `preserve_order`), and the trailing newline is kept.
 //! - **Temporary chat folders** (`<data dir>/chat-sessions/…`) get no card and
 //!   nothing is written for them.
 //!
@@ -92,7 +93,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use codeg_protocol::agent::{
@@ -154,8 +155,12 @@ const MAX_MEMORY_FILES: usize = 256;
 const MAX_MEMORY_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_RULES_DEPTH: usize = 4;
 
-const LOCK_ATTEMPTS: u32 = 20;
 const LOCK_RETRY: Duration = Duration::from_millis(50);
+/// A lock this old is nobody's any more (proper-lockfile's `stale`): the CLI holds
+/// one for as long as it takes to save the file.
+const LOCK_STALE: Duration = Duration::from_secs(10);
+/// How long a lock is waited for: until one that was just left behind is stale.
+const LOCK_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 12 });
 
 /// How many names a card entry lists before "and N more".
 const LISTED_AT_MOST: usize = 6;
@@ -879,19 +884,26 @@ impl ConfigLock {
                 source,
             })?;
         }
-        for attempt in 1..=LOCK_ATTEMPTS {
+        let since = Instant::now();
+        loop {
             match fs::create_dir(&path) {
                 Ok(()) => return Ok(Self { path }),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    if attempt < LOCK_ATTEMPTS {
-                        std::thread::sleep(LOCK_RETRY);
-                    }
-                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(source) => return Err(TrustError::Lock { path, source }),
             }
+            if since.elapsed() >= LOCK_WITHIN {
+                return Err(TrustError::Locked { path });
+            }
+            if !is_stale(&path) || fs::remove_dir(&path).is_err() {
+                std::thread::sleep(LOCK_RETRY);
+            }
         }
-        Err(TrustError::Locked { path })
     }
+}
+
+fn is_stale(lock: &Path) -> bool {
+    let made = fs::metadata(lock).and_then(|lock| lock.modified());
+    made.is_ok_and(|made| made.elapsed().is_ok_and(|age| age > LOCK_STALE))
 }
 
 impl Drop for ConfigLock {
@@ -2714,7 +2726,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lock_the_cli_holds_is_waited_for_and_never_taken() {
+    async fn a_lock_the_cli_holds_is_waited_for_and_not_taken() {
         let fx = Fixture::new();
         let folder = fx.dir("project");
         let lock = fx.home.join(".claude.json.lock");
@@ -2729,6 +2741,16 @@ mod tests {
         assert!(matches!(error, DriverError::Failed(ref failure) if failure.retryable));
         assert!(lock.is_dir());
         assert!(!fx.config_file().exists());
+
+        // One that a CLI left behind when it was killed is nobody's.
+        #[cfg(unix)]
+        {
+            let long_ago = std::time::SystemTime::now() - 2 * LOCK_STALE;
+            fs::File::open(&lock).unwrap().set_modified(long_ago).unwrap();
+            fx.store().record(&fx.launch(), &folder, &yes).await.unwrap();
+            assert!(fx.config_file().exists());
+            assert!(!lock.exists());
+        }
     }
 
     #[tokio::test]
@@ -2960,7 +2982,7 @@ mod tests {
         let use_it = answer(ApprovalSubject::McpServers, OPTION_YES);
 
         // Another runtime holds the index: the answer is saved, the index
-        // is left alone, and the lock is never taken over.
+        // is left alone, and so is the lock.
         let lock = fx.root.join("data").join(format!("{ANSWER_FOLDERS_FILE}.lock"));
         fs::create_dir_all(&lock).unwrap();
         foreign_git_store(&fx).record(&launch, &sub, &use_it).await.unwrap();
