@@ -35,6 +35,7 @@ mod codex;
 mod fake_adapter;
 mod harness;
 mod host;
+mod opencode;
 mod parity;
 mod pi;
 mod scenarios;
@@ -48,6 +49,7 @@ use crate::codex::CodexUnderTest;
 use crate::fake_adapter::{every_capability, launch, FakeFactory, FakeUnderTest};
 use crate::harness::{DriverUnderTest, ProcessMode, FENCE};
 use crate::host::RecordingHost;
+use crate::opencode::OpenCodeUnderTest;
 use crate::scenarios::{Grade, Scenario, TurnEndPath, SCENARIOS};
 
 /// Pooled first: the Codex default.
@@ -111,6 +113,29 @@ async fn the_codex_driver_keeps_the_contract_in_every_scenario_it_plays() {
         }
     }
     assert_eq!(skipped, [Scenario::Dispatch(Grade::Handled)]);
+    assert!(found.is_empty(), "{}", found.join("\n\n"));
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "the driver opens no session yet"]
+async fn the_opencode_driver_keeps_the_contract_in_every_scenario_it_plays() {
+    let mut found = Vec::new();
+    let mut skipped = Vec::new();
+    for &scenario in SCENARIOS {
+        if OpenCodeUnderTest.supports(scenario).is_err() {
+            skipped.push(scenario);
+            continue;
+        }
+        match harness::run(&OpenCodeUnderTest, scenario).await {
+            Ok(violations) => found.extend(violations),
+            Err(why) => found.push(format!("{scenario:?} was skipped: {why}")),
+        }
+    }
+    let unplayable = [
+        Scenario::Dispatch(Grade::Handled),
+        Scenario::UpsertWithoutStart,
+    ];
+    assert_eq!(skipped, unplayable);
     assert!(found.is_empty(), "{}", found.join("\n\n"));
 }
 

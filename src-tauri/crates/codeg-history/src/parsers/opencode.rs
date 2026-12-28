@@ -13,7 +13,9 @@ use sea_orm::{
 };
 
 use crate::history_events::{self, BlockCtx, ConvertHooks, ItemIdScheme, TurnCtx};
-use crate::item_ids::opencode::{assistant_refs, history_id, output_limit_error, HistoryRef};
+use crate::item_ids::opencode::{
+    assistant_refs, history_id, output_limit_error, HistoryRef, StoredRow,
+};
 use crate::models::*;
 use crate::parsers::opencode_context_window::{database_catalog, ModelLimitSources, ModelRef};
 use crate::parsers::{folder_name_from_path, truncate_str, AgentEnv, AgentParser, ParseError};
@@ -958,8 +960,7 @@ impl OpenCodeParser {
         // launched, the results of those it launched in the background, and the
         // media its prompts keep in the `blob` table.
         let mut subagent_session_ids: Vec<String> = Vec::new();
-        let mut background_results: HashMap<String, serde_json::Value> = HashMap::new();
-        let mut job_notices: HashMap<String, serde_json::Value> = HashMap::new();
+        let mut notes = V2RowNotes::default();
         let mut media_hashes: Vec<String> = Vec::new();
         for (_, msg_type, _, value) in &entries {
             match msg_type.as_str() {
@@ -974,21 +975,15 @@ impl OpenCodeParser {
                         }
                     }
                 }
-                // A later notice for the same child — it was continued — is
-                // the one that stands.
                 "synthetic" => {
-                    if let Some(child) = background_subagent_child(value) {
-                        background_results.insert(child.to_string(), value.clone());
-                    } else if let Some(job) = background_job_notice_key(value) {
-                        job_notices.insert(job, value.clone());
-                    }
+                    notes.take_notice(value);
                 }
                 "user" => media_hashes.extend(v2_user_media_refs(value).map(str::to_string)),
                 _ => {}
             }
         }
-        let subagent_tools = batch_load_v2_subagent_tool_calls(conn, &subagent_session_ids).await;
-        let media = load_media_blobs(conn, &media_hashes).await;
+        notes.subagent_tools = batch_load_v2_subagent_tool_calls(conn, &subagent_session_ids).await;
+        notes.media = load_media_blobs(conn, &media_hashes).await;
         let mut goals = V2GoalRuns::new(load_v2_goal_state(conn, conversation_id).await);
 
         let mut messages = Vec::with_capacity(entries.len());
@@ -996,12 +991,7 @@ impl OpenCodeParser {
         let mut assistant_rows = HashMap::new();
         let mut turn_ends = HashMap::new();
         for (msg_id, msg_type, row_time_created, value) in entries {
-            let created_ms = value
-                .get("time")
-                .and_then(|t| t.get("created"))
-                .and_then(|c| c.as_i64())
-                .unwrap_or(row_time_created);
-            let timestamp = millis_to_datetime(created_ms);
+            let timestamp = millis_to_datetime(v2_created_ms(&value).unwrap_or(row_time_created));
             let goal_notice = V2GoalRuns::notice_goal_id(&value);
             if msg_type == "synthetic" {
                 if let Some(goal_id) = goal_notice {
@@ -1014,11 +1004,6 @@ impl OpenCodeParser {
                 if let (Some(end), Some(last)) = (RowEnd::of_idle(&value), messages.last()) {
                     turn_ends.insert(last.id.clone(), end);
                 }
-                messages.extend(
-                    output_limit_error(&value)
-                        .and_then(|error| super::turn_error_message(msg_id, error, timestamp)),
-                );
-                continue;
             }
             if matches!(msg_type.as_str(), "user" | "shell") {
                 // The user's own message or command ends the stretch the
@@ -1027,110 +1012,23 @@ impl OpenCodeParser {
                 // card.
                 goals.end_stretch();
             }
-
-            let (role, content, usage, model) = match msg_type.as_str() {
-                "assistant" => {
-                    let mut blocks = v2_assistant_blocks(
-                        &value,
-                        &subagent_tools,
-                        &background_results,
-                        &job_notices,
-                    );
-                    // Same failure marker as a 1.x message (see `load_sqlite_messages`).
-                    if let Some(error) = assistant_error_text(&value) {
-                        blocks.push(ContentBlock::Text { text: error });
-                    }
-                    assistant_rows.insert(
-                        msg_id.clone(),
-                        AssistantRow::new(&value, v2_kept_reasoning(&value)),
-                    );
-                    let model = value
-                        .get("model")
-                        .and_then(|m| m.get("id"))
-                        .and_then(|m| m.as_str())
-                        .map(str::to_string);
-                    if let Some(model) = ModelRef::new(
-                        value
-                            .get("model")
-                            .and_then(|m| m.get("providerID"))
-                            .and_then(|p| p.as_str()),
-                        model.as_deref(),
-                    ) {
-                        latest_model = Some(model);
-                    }
-                    (
-                        MessageRole::Assistant,
-                        blocks,
-                        extract_opencode_usage(&value),
-                        model,
-                    )
+            if msg_type == "assistant" {
+                assistant_rows.insert(
+                    msg_id.clone(),
+                    AssistantRow::new(&value, v2_kept_reasoning(&value)),
+                );
+                let model = |key: &str| value.get("model")?.get(key)?.as_str();
+                if let Some(model) = ModelRef::new(model("providerID"), model("id")) {
+                    latest_model = Some(model);
                 }
-                "user" => {
-                    // A goal's kickoff sent as the user's message reads as the
-                    // objective the user set, not the plugin's prompt around it.
-                    let goal_kickoff = goal_notice.as_ref().and_then(|_| {
-                        let objective = v2_goal_objective(&value)?;
-                        let mut kickoff = value.clone();
-                        kickoff["text"] = serde_json::Value::String(objective);
-                        Some(kickoff)
-                    });
-                    let blocks = v2_user_blocks(goal_kickoff.as_ref().unwrap_or(&value), &media);
-                    if blocks.is_empty() {
-                        continue;
-                    }
-                    (MessageRole::User, blocks, None, None)
-                }
-                // Filed as the system's act, the way the 1.x divider is (see
-                // `load_sqlite_messages`), and without the row's `tokens`:
-                // they are the summary request's own usage, "not the size of
-                // the resulting context" (`schema/src/session-message.ts`),
-                // and a turn carrying them would size the context gauge by the
-                // whole conversation the compaction just dropped.
-                "compaction" => {
-                    let Some(blocks) = v2_compaction_blocks(&msg_id, &value) else {
-                        continue;
-                    };
-                    (MessageRole::Assistant, blocks, None, None)
-                }
-                "shell" => {
-                    let Some(blocks) = v2_shell_blocks(&msg_id, &value) else {
-                        continue;
-                    };
-                    (MessageRole::User, blocks, None, None)
-                }
-                _ => continue,
+            }
+            let Some(message) = v2_row_message(msg_id, &msg_type, &value, timestamp, &notes) else {
+                continue;
             };
-
-            // As in `load_sqlite_messages`: only a completion strictly after the
-            // creation counts.
-            let completed_ms = if msg_type == "assistant" {
-                value
-                    .get("time")
-                    .and_then(|t| t.get("completed"))
-                    .and_then(|c| c.as_i64())
-            } else {
-                None
-            };
-            let duration_ms = match completed_ms {
-                Some(done) if done > created_ms => Some((done - created_ms) as u64),
-                _ => None,
-            };
-            let completed_at = match completed_ms {
-                Some(done) if done > created_ms => Some(millis_to_datetime(done)),
-                _ => Some(timestamp),
-            };
-
-            messages.push(UnifiedMessage {
-                id: msg_id,
-                role,
-                content,
-                timestamp,
-                usage,
-                duration_ms,
-                model,
-                completed_at,
-                agent_message_id: None,
-            });
+            messages.push(message);
+            if msg_type == "idle" {
+                continue;
+            }
             goals.note_message(messages.len(), timestamp);
             // A goal set with attachments kicks off as the user's message
             // (the plugin sends it as a prompt): its card follows it.
@@ -1147,6 +1045,226 @@ impl OpenCodeParser {
             turn_ends,
         })
     }
+}
+
+/// When a 2.x row was created, as its `data` says.
+fn v2_created_ms(message: &serde_json::Value) -> Option<i64> {
+    message
+        .get("time")
+        .and_then(|t| t.get("created"))
+        .and_then(|c| c.as_i64())
+}
+
+/// What the rest of a 2.x session says about one of its rows: the calls its
+/// sub-agents made, what its background work reported after the call that
+/// started it, and the media its prompt keeps in the `blob` table.
+#[derive(Default)]
+pub struct V2RowNotes {
+    /// By child session.
+    subagent_tools: HashMap<String, Vec<AgentToolCall>>,
+    /// The `synthetic` rows a sub-agent's answer came in, by child session.
+    background_results: HashMap<String, serde_json::Value>,
+    /// Those that report the end of a job, by [`background_job_notice_key`].
+    job_notices: HashMap<String, serde_json::Value>,
+    media: MediaBlobs,
+}
+
+impl V2RowNotes {
+    /// Takes the notice the `synthetic` row `data` is, when it reports the end
+    /// of background work: which, as [`v2_background_work`] names it. A later
+    /// notice for the same sub-agent — it was continued — is the one that
+    /// stands.
+    pub fn take_notice(&mut self, data: &serde_json::Value) -> Option<String> {
+        if let Some(child) = background_subagent_child(data) {
+            self.background_results.insert(child.to_string(), data.clone());
+            return Some(v2_subagent_work(child));
+        }
+        let job = background_job_notice_key(data)?;
+        self.job_notices.insert(job.clone(), data.clone());
+        Some(job)
+    }
+
+    /// Every call that started the job `job`, as [`Self::take_notice`] names
+    /// it, has been read with its notice.
+    pub fn forget_notice(&mut self, job: &str) {
+        self.job_notices.remove(job);
+    }
+
+    /// The sub-agent in the session `child` works again: its last answer isn't
+    /// that of the call that continues it.
+    pub fn forget_answer(&mut self, child: &str) {
+        self.background_results.remove(child);
+    }
+
+    /// The calls the sub-agent in the session `child` has made, each as
+    /// [`v2_child_call`] reads it.
+    pub fn child_calls(&mut self, child: &str) -> &mut Vec<AgentToolCall> {
+        self.subagent_tools.entry(child.to_string()).or_default()
+    }
+}
+
+fn v2_subagent_work(child: &str) -> String {
+    format!("subagent:{child}")
+}
+
+/// The child session the tool part `part` launched, once it has one.
+pub fn v2_launched_session(part: &serde_json::Value) -> Option<&str> {
+    v2_agent_call(part)?.session_id
+}
+
+/// The background work the tool part `part` started, each as
+/// [`V2RowNotes::take_notice`] names the one that ended: the call reports it
+/// then.
+pub fn v2_background_work(part: &serde_json::Value) -> Vec<String> {
+    if let Some(call) = v2_agent_call(part) {
+        return call.session_id.map(v2_subagent_work).into_iter().collect();
+    }
+    let state = part.get("state");
+    match part.get("name").and_then(|n| n.as_str()) {
+        Some("execute") => code_mode_background_jobs(state),
+        Some(tool_name) => background_job_of_call(tool_name, state)
+            .into_iter()
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// The message a 2.x row reads as (see
+/// [`OpenCodeParser::load_v2_messages`]); `None` for a row that shows nothing.
+fn v2_row_message(
+    id: String,
+    kind: &str,
+    value: &serde_json::Value,
+    timestamp: DateTime<Utc>,
+    notes: &V2RowNotes,
+) -> Option<UnifiedMessage> {
+    let (role, content, usage, model) = match kind {
+        "assistant" => {
+            let mut blocks = v2_assistant_blocks(
+                value,
+                &notes.subagent_tools,
+                &notes.background_results,
+                &notes.job_notices,
+            );
+            // Same failure marker as a 1.x message (see `load_sqlite_messages`).
+            if let Some(error) = assistant_error_text(value) {
+                blocks.push(ContentBlock::Text { text: error });
+            }
+            let model = value
+                .get("model")
+                .and_then(|m| m.get("id"))
+                .and_then(|m| m.as_str())
+                .map(str::to_string);
+            (
+                MessageRole::Assistant,
+                blocks,
+                extract_opencode_usage(value),
+                model,
+            )
+        }
+        "user" => {
+            // A goal's kickoff sent as the user's message reads as the
+            // objective the user set, not the plugin's prompt around it.
+            let goal_kickoff = V2GoalRuns::notice_goal_id(value).and_then(|_| {
+                let objective = v2_goal_objective(value)?;
+                let mut kickoff = value.clone();
+                kickoff["text"] = serde_json::Value::String(objective);
+                Some(kickoff)
+            });
+            let blocks = v2_user_blocks(goal_kickoff.as_ref().unwrap_or(value), &notes.media);
+            if blocks.is_empty() {
+                return None;
+            }
+            (MessageRole::User, blocks, None, None)
+        }
+        // Filed as the system's act, the way the 1.x divider is (see
+        // `load_sqlite_messages`), and without the row's `tokens`: they are
+        // the summary request's own usage, "not the size of the resulting
+        // context" (`schema/src/session-message.ts`), and a turn carrying them
+        // would size the context gauge by the whole conversation the
+        // compaction just dropped.
+        "compaction" => (
+            MessageRole::Assistant,
+            v2_compaction_blocks(&id, value)?,
+            None,
+            None,
+        ),
+        "shell" => (MessageRole::User, v2_shell_blocks(&id, value)?, None, None),
+        // The one failure only an `idle` row holds.
+        "idle" => {
+            return output_limit_error(value)
+                .and_then(|error| super::turn_error_message(id, error, timestamp));
+        }
+        _ => return None,
+    };
+
+    // As in `load_sqlite_messages`: only a completion strictly after the
+    // creation counts.
+    let created_ms = timestamp.timestamp_millis();
+    let completed_ms = value
+        .get("time")
+        .and_then(|t| t.get("completed"))
+        .and_then(|c| c.as_i64())
+        .filter(|done| kind == "assistant" && *done > created_ms);
+    Some(UnifiedMessage {
+        id,
+        role,
+        content,
+        timestamp,
+        usage,
+        duration_ms: completed_ms.map(|done| (done - created_ms) as u64),
+        model,
+        completed_at: Some(completed_ms.map_or(timestamp, millis_to_datetime)),
+        agent_message_id: None,
+    })
+}
+
+/// The items the one row `row` of `session` makes, as
+/// [`OpenCodeParser::read_events`] has them, but for their turn, which only the
+/// rows before it tell.
+///
+/// A row that is still being written may be given as it stands: its text and
+/// its calls read as finished.
+pub fn v2_row_items(
+    segment: &str,
+    session: &str,
+    row: &StoredRow<'_>,
+    notes: &V2RowNotes,
+) -> Vec<Item> {
+    let timestamp = millis_to_datetime(v2_created_ms(row.data).unwrap_or_default());
+    let Some(message) = v2_row_message(row.id.to_string(), row.kind, row.data, timestamp, notes)
+    else {
+        return Vec::new();
+    };
+    let mut rows = HashMap::new();
+    if row.kind == "assistant" {
+        rows.insert(
+            row.id.to_string(),
+            AssistantRow::new(row.data, v2_kept_reasoning(row.data)),
+        );
+    }
+    let turn_ends = HashMap::new();
+    let items = OpenCodeItems {
+        rows: &rows,
+        turn_ends: &turn_ends,
+    };
+    history_events::events_from_messages(
+        AgentType::OpenCode,
+        segment,
+        session,
+        &[message],
+        &items,
+        &items,
+    )
+    .into_iter()
+    .filter_map(|event| match event {
+        AgentEvent::ItemUpsert { mut item } => {
+            item.turn_id = None;
+            Some(item)
+        }
+        _ => None,
+    })
+    .collect()
 }
 
 /// A session's messages, read from either store.
@@ -4351,6 +4469,29 @@ pub fn extract_subagent_result(raw: &str) -> String {
     raw.to_string()
 }
 
+/// The part `part` of a sub-agent's message as the call its launch shows, when
+/// it is one. Nested launches are skipped, as for 1.x, to avoid recursion.
+/// `notes` has the notices of the sub-agent's own background work.
+pub fn v2_child_call(part: &serde_json::Value, notes: &V2RowNotes) -> Option<AgentToolCall> {
+    if part.get("type").and_then(|t| t.as_str()) != Some("tool") || v2_agent_call(part).is_some() {
+        return None;
+    }
+    let tool_name = part
+        .get("name")
+        .and_then(|n| n.as_str())
+        .unwrap_or("unknown");
+    let state = part.get("state");
+    let mut normalized = normalize_tool_call(tool_name, state);
+    settle_background_jobs(&mut normalized, tool_name, state, &notes.job_notices);
+    let status = pick_str(state, &["status"]).unwrap_or("");
+    Some(AgentToolCall {
+        tool_name: normalized.tool_name,
+        input_preview: normalized.input_preview.map(|s| truncate_str(&s, 500)),
+        output_preview: normalized.output_preview.map(|s| truncate_str(&s, 500)),
+        is_error: is_error_status(status) || normalized.is_error,
+    })
+}
+
 /// [`batch_load_subagent_tool_calls`] for sub-agents that ran in OpenCode 2's
 /// store, where a child's tool calls are items of its assistant messages.
 async fn batch_load_v2_subagent_tool_calls(
@@ -4388,7 +4529,7 @@ async fn batch_load_v2_subagent_tool_calls(
 
     // The children's own background work reports to them, in notices of their own.
     let mut messages = Vec::with_capacity(rows.len());
-    let mut job_notices: HashMap<String, serde_json::Value> = HashMap::new();
+    let mut notes = V2RowNotes::default();
     for row in rows {
         let (Ok(id), Ok(sid), Ok(kind), Ok(data_raw)) = (
             row.try_get::<String>("", "id"),
@@ -4402,9 +4543,7 @@ async fn batch_load_v2_subagent_tool_calls(
             continue;
         };
         if kind == "synthetic" {
-            if let Some(job) = background_job_notice_key(&value) {
-                job_notices.insert(job, value);
-            }
+            notes.take_notice(&value);
             continue;
         }
         messages.push((id, sid, value));
@@ -4415,28 +4554,8 @@ async fn batch_load_v2_subagent_tool_calls(
     let mut result: HashMap<String, Vec<AgentToolCall>> = HashMap::new();
     for (id, sid, mut value) in messages {
         splice_v2_parts(&mut value, parts.remove(id.as_str()));
-        for part in v2_content(&value) {
-            // Nested launches are skipped, as for 1.x, to avoid recursion.
-            if part.get("type").and_then(|t| t.as_str()) != Some("tool")
-                || v2_agent_call(part).is_some()
-            {
-                continue;
-            }
-            let tool_name = part
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or("unknown");
-            let state = part.get("state");
-            let mut normalized = normalize_tool_call(tool_name, state);
-            settle_background_jobs(&mut normalized, tool_name, state, &job_notices);
-            let status = pick_str(state, &["status"]).unwrap_or("");
-
-            result.entry(sid.clone()).or_default().push(AgentToolCall {
-                tool_name: normalized.tool_name,
-                input_preview: normalized.input_preview.map(|s| truncate_str(&s, 500)),
-                output_preview: normalized.output_preview.map(|s| truncate_str(&s, 500)),
-                is_error: is_error_status(status) || normalized.is_error,
-            });
+        for call in v2_content(&value).filter_map(|part| v2_child_call(part, &notes)) {
+            result.entry(sid.clone()).or_default().push(call);
         }
     }
 
@@ -7177,6 +7296,93 @@ mod tests {
     /// Parts come first and an inline `content` array the message still carries
     /// follows them, as OpenCode 2.2.6's `withParts` reads it; a message with no
     /// `content` (or a non-array one) gets the parts alone; no rows, no change.
+    /// A row, or one tool part of it, reads alone as in its session: what the
+    /// live driver counts on.
+    #[test]
+    fn a_row_makes_its_items_alone_and_a_call_reports_what_its_work_became() {
+        use crate::item_ids::opencode::StoredRow;
+        use codeg_protocol::agent::ItemStatus;
+        use serde_json::json;
+
+        let launch = json!({
+            "type": "tool", "id": "call_1", "name": "subagent",
+            "time": { "created": 20, "ran": 21, "completed": 22 },
+            "state": {
+                "status": "completed",
+                "input": { "agent": "general", "description": "count", "prompt": "Count" },
+                "content": [{ "type": "text", "text": "In the background" }],
+                "metadata": { "sessionID": "ses_child", "status": "running" },
+            },
+        });
+        let data = json!({
+            "time": { "created": 10, "completed": 30 },
+            "content": [
+                { "type": "reasoning", "text": "" },
+                { "type": "reasoning", "text": "hm" },
+                { "type": "text", "text": " one " },
+                { "type": "text", "text": "two" },
+                launch,
+            ],
+            "error": { "type": "provider.auth", "message": "No key" },
+        });
+        let row = StoredRow {
+            id: "msg_1",
+            seq: 0,
+            kind: "assistant",
+            data: &data,
+        };
+        let mut notes = super::V2RowNotes::default();
+        let items = |notes: &super::V2RowNotes| -> Vec<(String, ItemStatus)> {
+            super::v2_row_items("s0", "ses_a", &row, notes)
+                .into_iter()
+                .map(|item| {
+                    assert_eq!(item.turn_id, None);
+                    let id = item.id.to_string();
+                    let id = id.strip_prefix("s0:opencode:ses_a:").unwrap_or(&id);
+                    (id.to_string(), item.status)
+                })
+                .collect()
+        };
+        let own = |status: ItemStatus| {
+            vec![
+                ("msg_1:reasoning:1".to_string(), ItemStatus::Completed),
+                ("msg_1:text".to_string(), ItemStatus::Completed),
+                ("tool:call_1".to_string(), ItemStatus::Completed),
+                ("tool:call_1:subagent".to_string(), status),
+            ]
+        };
+        let failure = ("msg_1:error".to_string(), ItemStatus::Completed);
+        let mut expected = own(ItemStatus::InProgress);
+        expected.push(failure.clone());
+        assert_eq!(items(&notes), expected);
+
+        // Its sub-agent made a call and reported back.
+        let call = json!({
+            "type": "tool", "id": "call_2", "name": "shell",
+            "state": {
+                "status": "completed", "input": { "command": "ls" },
+                "content": [{ "type": "text", "text": "a.txt" }], "metadata": { "exit": 0 },
+            },
+        });
+        let call = super::v2_child_call(&call, &notes).unwrap();
+        notes
+            .child_calls(super::v2_launched_session(&launch).unwrap())
+            .push(call);
+        let ended = notes.take_notice(&json!({
+            "text": "3",
+            "metadata": { "source": "subagent", "childID": "ses_child", "state": "completed" },
+        }));
+        assert_eq!(super::v2_background_work(&launch), Vec::from_iter(ended));
+        let mut expected = own(ItemStatus::Completed);
+        let child = "tool:call_1:child:tool:0".to_string();
+        expected.extend([(child, ItemStatus::Completed), failure]);
+        assert_eq!(items(&notes), expected);
+        assert!(
+            super::v2_child_call(&launch, &notes).is_none(),
+            "a sub-agent's own launches aren't shown"
+        );
+    }
+
     #[test]
     fn session_parts_come_before_the_inline_content() {
         let part = serde_json::json!({ "type": "text", "text": "from the part" });

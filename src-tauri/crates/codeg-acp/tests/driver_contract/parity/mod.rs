@@ -34,10 +34,13 @@
 //!   branch summary, an extension's message.
 //! - ACP agents: OpenCode's tool calls, a stop and a failure (its frames
 //!   become `AcpEvent`s in the connection, which has no replay seam).
+//! - OpenCode over its own server: the output limit, a compaction it starts
+//!   itself, a command of the user's, an image, a sub-agent's sub-agent.
 
 mod acp;
 mod claude;
 mod codex;
+mod opencode;
 mod pi;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

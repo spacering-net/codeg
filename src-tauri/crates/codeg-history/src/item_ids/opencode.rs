@@ -18,6 +18,7 @@
 //! | `<msg>:reasoning:<n>` | its `n`-th reasoning part, counting reasoning parts only | `agent_thought_chunk.messageId`, sent as exactly `<msg>:reasoning:<n>` | the row's id and the part's index among its reasoning parts |
 //! | `tool:<call>` | a tool call | `toolCallId` (a child's prefixed `<child session>:`) | the tool part's `id`, the `session_part.call_id` column |
 //! | `<msg>:error` | an assistant message that failed other than by an interrupt, or a run the output token limit ended | none: provisional, see below | the `assistant` row's `error`, or the `idle` row's |
+//! | `job:<job>@<ms>` | background work, live only | a job's `id` and start, see below | never |
 //! | `pending:<turn>:user` | provisional: the prompt Codeg sent | the turn | never |
 //! | `pending:<turn>:error` | provisional: the turn's failure | the turn | never |
 //!
@@ -47,6 +48,11 @@
 //!   replies kept hitting the output token limit ([`output_limit_error`]).
 //!
 //! # Provisional ids and `item.rebind`
+//!
+//! Only over ACP. The events of the server's own API
+//! (`codeg-acp/src/drivers/opencode`) name the row of all they tell, so an item
+//! has its final id from its first event on. They also tell of background work,
+//! which has no row.
 //!
 //! The live user message has no id: OpenCode's bridge mints it
 //! (`cli/src/acp/prompt.ts`, `SessionMessage.ID.create()`) and no live frame
@@ -400,6 +406,12 @@ pub fn bind_turn(
         }),
         last_seq: turn.last().map_or(prompt.seq, |row| row.seq),
     }
+}
+
+/// The id of the item of a background job, started at `started_ms`: a sub-agent
+/// that is continued is a job under the same id again. History has no such item.
+pub fn job_item_id(segment: &str, session_id: &str, job_id: &str, started_ms: i64) -> ItemId {
+    compose(segment, session_id, &format!("job:{job_id}@{started_ms}"))
 }
 
 fn compose(segment: &str, session_id: &str, reference: &str) -> ItemId {

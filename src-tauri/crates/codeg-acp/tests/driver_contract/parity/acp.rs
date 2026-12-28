@@ -155,16 +155,16 @@ fn stored_rows(dump: &Value) -> Vec<StoredRow<'_>> {
         .collect()
 }
 
-fn rows<'a>(dump: &'a Value, table: &str) -> &'a [Value] {
+pub(super) fn rows<'a>(dump: &'a Value, table: &str) -> &'a [Value] {
     dump[table]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default()
 }
 
-/// The recorded rows as a database: the tables OpenCode 2.6.6 has, with the
-/// columns the parser reads.
-fn write_database(path: &Path, dump: &Value) {
+/// The recorded rows as a database: the tables OpenCode has since 2.6.6, with
+/// the columns the parser reads.
+pub(super) fn write_database(path: &Path, dump: &Value) {
     let db = Connection::open(path).unwrap();
     db.execute_batch(
         "CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL, \
