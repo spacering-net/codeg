@@ -37,7 +37,7 @@ use crate::driver::{DriverError, McpServer, OpenSession, SessionOpened};
 use crate::drivers::{error_output, CODEG_MCP_AUTO_ALLOWED, CODEG_MCP_SERVER};
 
 /// How long a folder's plugins may take to load.
-const PLUGINS_WAIT: Duration = Duration::from_secs(10);
+const PLUGINS_WAIT: Duration = Duration::from_secs(20);
 /// How long a model may take to turn up after them.
 const MODELS_WAIT: Duration = Duration::from_secs(5);
 /// How long Codeg's MCP servers may take to start.

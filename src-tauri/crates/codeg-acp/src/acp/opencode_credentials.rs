@@ -25,8 +25,9 @@
 //! partial and connecting an integration answers 404, so before any
 //! integration call it waits for that generation. It asks for the default
 //! model, which through 2.3.x waits up to 5 s for the plugins, then polls the
-//! plugin list until it is non-empty, every 25 ms for up to 5 s, as OpenCode's
-//! own CLI does (`cli/src/services/plugin-startup.ts`). 2.4.0 stopped every
+//! plugin list until it is non-empty, every 25 ms, as OpenCode's own CLI does
+//! (`cli/src/services/plugin-startup.ts`), but for longer than its 5 s: a busy
+//! computer needs them, and has only some of the list then. 2.4.0 stopped every
 //! endpoint waiting for plugins, so the default model answers at once (with
 //! `null` until they load) and only the poll still waits; measured on 2.4.1,
 //! the plugin list and the integration list fill at the same moment.
@@ -60,10 +61,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bound on [`providers`] as a whole, which the user waits for in a dialog.
 const PROVIDERS_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How often, and for how long, [`ServerClient::ready`] polls the plugin list,
-/// OpenCode's own CLI's numbers (`waitForPlugins`).
+/// How often, and for how long, [`ServerClient::ready`] polls the plugin list.
 const PLUGIN_POLL_INTERVAL: Duration = Duration::from_millis(25);
-const PLUGIN_POLL_LIMIT: Duration = Duration::from_secs(5);
+const PLUGIN_POLL_LIMIT: Duration = Duration::from_secs(20);
 
 /// One authentication method of an integration, as OpenCode lists it: `key`,
 /// `env`, `oauth`, `external` or `command`. Passed through as-is apart from
