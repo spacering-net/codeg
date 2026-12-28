@@ -16061,7 +16061,8 @@
     "carried": {
       "native": "接着原会话",
       "full": "带上完整对话",
-      "recent": "只带最近内容"
+      "recent": "只带最近内容",
+      "since_then": "接着它原来的会话，补上之后的内容"
     },
     "switchModel": "换成 {model}",
     "askModel": "要选一个模型",

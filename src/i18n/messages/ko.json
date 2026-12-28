@@ -16061,7 +16061,8 @@
     "carried": {
       "native": "같은 세션을 이어서 진행",
       "full": "전체 대화를 가져감",
-      "recent": "최근 내용만 가져감"
+      "recent": "최근 내용만 가져감",
+      "since_then": "이전 세션을 이어서, 그 뒤의 내용을 알려 줌"
     },
     "switchModel": "{model}(으)로 변경",
     "askModel": "모델을 선택해야 함",

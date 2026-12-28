@@ -16061,7 +16061,8 @@
     "carried": {
       "native": "Setzt dieselbe Sitzung fort",
       "full": "Nimmt die ganze Unterhaltung mit",
-      "recent": "Nimmt nur das Neueste mit"
+      "recent": "Nimmt nur das Neueste mit",
+      "since_then": "Setzt seine frühere Sitzung fort und erfährt, was seitdem geschah"
     },
     "switchModel": "mit {model}",
     "askModel": "du wählst ein Modell",
