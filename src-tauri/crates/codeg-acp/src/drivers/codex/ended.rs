@@ -110,7 +110,7 @@ impl State {
             return None;
         }
         // The user is being asked: their answer starts the next turn.
-        if turn.is_none() && !self.requests.is_empty() {
+        if turn.is_none() && self.root_asks() {
             return None;
         }
         Some(Hears { thread, turn })

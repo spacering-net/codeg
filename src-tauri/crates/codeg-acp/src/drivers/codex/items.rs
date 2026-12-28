@@ -893,6 +893,18 @@ impl Items {
         stopped
     }
 
+    /// The turn wasn't stopped after all ([`Items::stop_turn`]): Codex refused
+    /// to, or it was done before. Its commands were: by their processes.
+    pub fn not_stopped(&mut self, thread: &str, turn: &str) {
+        self.stopped_turns
+            .retain(|(known, stopped)| known != thread || stopped != turn);
+        for tracked in self.tracked.values_mut() {
+            if tracked.is_of(thread, turn) && tracked.is_open() && !tracked.model_command {
+                tracked.stopped = false;
+            }
+        }
+    }
+
     /// Whether the user stopped the turn: a command it still starts is
     /// stopped too ([`Items::stop_turn`] again).
     pub fn is_stopped(&self, thread: &str, turn: &str) -> bool {
