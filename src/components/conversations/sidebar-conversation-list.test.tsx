@@ -265,8 +265,7 @@ vi.mock("@/contexts/tab-context", () => ({
     selector({
       activeTabId: store.activeTabId,
       // Fresh array + fresh objects every render → worst-case churn, exactly
-      // what the list's reuseSelected/reuseSet must absorb to keep folders
-      // memoized.
+      // what the list's reuseSet must absorb to keep folders memoized.
       tabs: store.tabSpec.map((t) => ({ ...t })),
     }),
 }))
@@ -504,6 +503,28 @@ describe("SidebarConversationList — single status event re-render scope", () =
     // flat model — a status event leaves every header's props (count, expanded,
     // stable callbacks) unchanged, so no header re-renders at all.
     expect(probes.folder).toBe(0)
+  })
+
+  it("keeps the row of a conversation that goes on with another agent, still selected", () => {
+    const { container } = render(tree())
+    const rowOf = (id: number) =>
+      container.querySelector<HTMLElement>(`[data-conv-key="${id}"]`)!
+    const row = rowOf(11)
+    expect(row.querySelector(".sidebar-row-selected")).not.toBeNull()
+    expect(rowOf(12).querySelector(".sidebar-row-selected")).toBeNull()
+
+    const next = useAppWorkspaceStore.getState().conversations.slice()
+    const idx = next.findIndex((c) => c.id === 11)
+    next[idx] = { ...next[idx], agent_type: "codex" }
+    act(() => {
+      useAppWorkspaceStore.setState({ conversations: next })
+    })
+
+    // The very same element, not a new one in its place — here the tab still
+    // says the agent it was opened with.
+    expect(rowOf(11)).toBe(row)
+    expect(row.querySelector(".sidebar-row-selected")).not.toBeNull()
+    expect(within(row).getByText("conv-11")).toHaveClass("text-primary")
   })
 
   it("re-renders nothing when conversations are unchanged despite tab churn", () => {

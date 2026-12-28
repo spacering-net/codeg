@@ -788,7 +788,7 @@ export function ConversationManageDialog({
         selectedConversations.map((conv) => deleteConversation(conv.id))
       )
       for (const conv of selectedConversations) {
-        closeConversationTab(conv.folder_id, conv.id, conv.agent_type)
+        closeConversationTab(conv.id)
       }
       toast.success(t("toastDeleted", { count: selectedConversations.length }))
       afterBulkOp()

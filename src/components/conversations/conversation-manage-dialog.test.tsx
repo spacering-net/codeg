@@ -490,7 +490,7 @@ describe("ConversationManageDialog", () => {
     await user.click(screen.getByRole("button", { name: "Confirm" }))
 
     await waitFor(() => expect(h.deleteConv).toHaveBeenCalledWith(1))
-    expect(h.closeConversationTab).toHaveBeenCalledWith(1, 1, "claude_code")
+    expect(h.closeConversationTab).toHaveBeenCalledWith(1)
   })
 
   it("moves the selection to another folder and drops what moved from it", async () => {

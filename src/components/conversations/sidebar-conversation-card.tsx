@@ -235,7 +235,7 @@ interface SidebarConversationCardProps {
   onSelect: (id: number, agentType: string, folderId: number) => void
   onDoubleClick?: (id: number, agentType: string, folderId: number) => void
   onRename: (id: number, newTitle: string) => Promise<void>
-  onDelete: (id: number, agentType: string, folderId: number) => Promise<void>
+  onDelete: (id: number) => Promise<void>
   onStatusChange: (id: number, status: ConversationStatus) => Promise<void>
   onNewConversation?: (folderId: number) => void
   onTogglePin?: (id: number, nextPinned: boolean) => void
@@ -399,18 +399,9 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
   }, [renameValue, conversation.id, conversation.title, onRename])
 
   const handleDeleteConfirm = useCallback(async () => {
-    await onDelete(
-      conversation.id,
-      conversation.agent_type,
-      conversation.folder_id
-    )
+    await onDelete(conversation.id)
     setDeleteOpen(false)
-  }, [
-    conversation.id,
-    conversation.agent_type,
-    conversation.folder_id,
-    onDelete,
-  ])
+  }, [conversation.id, onDelete])
 
   const status = conversation.status as ConversationStatus
   // A blocked session is ALSO `in_progress`, so the answer wins the right slot:
@@ -448,7 +439,7 @@ export const SidebarConversationCard = memo(function SidebarConversationCard({
             <HoverCardTrigger asChild onFocus={handleHoverTriggerFocus}>
               <div
                 className="relative h-[2rem] bg-sidebar ws-transparent-bg"
-                data-conv-key={`${conversation.agent_type}:${conversation.id}`}
+                data-conv-key={conversation.id}
                 // Per-level indent: shift the shared rail axis right by one step per
                 // depth. Root rows (depth 0) leave the var untouched so they inherit
                 // the list's `--conv-rail-axis: 0.875rem` and render exactly as

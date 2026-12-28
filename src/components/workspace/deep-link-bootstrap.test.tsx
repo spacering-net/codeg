@@ -101,6 +101,30 @@ describe("DeepLinkBootstrap", () => {
     await waitFor(() => expect(window.location.search).toBe(""))
   })
 
+  // A link outlives what it says of the conversation: the number is what
+  // finds it.
+  it.each([
+    "folderId=7&conversationId=42&agent=codex",
+    "folderId=7&conversationId=42",
+    "folderId=3&conversationId=42&agent=grok",
+  ])("opens the conversation as it is now for %s", async (link) => {
+    window.history.replaceState({}, "", `/workspace?${link}`)
+    useAppWorkspaceStore.setState({
+      foldersHydrated: true,
+      conversations: [CONVERSATION],
+      conversationsLoading: false,
+    })
+    render(<DeepLinkBootstrap />)
+
+    await waitFor(() =>
+      expect(tabs.openTab).toHaveBeenCalledWith(7, 42, "grok", true)
+    )
+    expect(
+      useAppWorkspaceStore.getState().addFolderToWorkspaceById
+    ).not.toHaveBeenCalled()
+    expect(h.toastError).not.toHaveBeenCalled()
+  })
+
   it("reports a link whose conversation really is gone", async () => {
     act(() => {
       useAppWorkspaceStore.setState({

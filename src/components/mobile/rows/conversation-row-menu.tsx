@@ -90,7 +90,7 @@ export function ConversationRowMenu({
       return
     }
     forgetInboxItem(target.id)
-    closeConversationTab(target.folderId, target.id, target.agentType)
+    closeConversationTab(target.id)
     void refreshConversations()
   }
 

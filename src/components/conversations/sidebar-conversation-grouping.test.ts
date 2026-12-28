@@ -15,7 +15,6 @@ import {
   nextHeaderAfter,
   pointerYToTargetIndex,
   RECENT_PAGE_SIZE,
-  reuseSelected,
   reuseSet,
   selectChatConversationsWithReuse,
   selectPinnedWithReuse,
@@ -426,27 +425,6 @@ describe("reuseSet", () => {
     expect(reuseSet(new Set(["a:1"]), new Set(["b:2"]))).toEqual(
       new Set(["b:2"])
     )
-  })
-})
-
-describe("reuseSelected", () => {
-  it("returns the previous ref when it denotes the same conversation", () => {
-    const prev = { id: 1, agentType: "claude_code" }
-    expect(reuseSelected(prev, { id: 1, agentType: "claude_code" })).toBe(prev)
-  })
-
-  it("returns the next value when the selection changed or cleared", () => {
-    const prev = { id: 1, agentType: "claude_code" }
-    expect(reuseSelected(prev, { id: 2, agentType: "claude_code" })).toEqual({
-      id: 2,
-      agentType: "claude_code",
-    })
-    expect(reuseSelected(prev, { id: 1, agentType: "codex" })).toEqual({
-      id: 1,
-      agentType: "codex",
-    })
-    expect(reuseSelected(prev, null)).toBeNull()
-    expect(reuseSelected(null, prev)).toBe(prev)
   })
 })
 
@@ -1676,13 +1654,12 @@ describe("flatIndexOfConversation", () => {
   ]
 
   it("returns the flat index of the matching conversation row", () => {
-    expect(flatIndexOfConversation(rows, 1, "claude_code")).toBe(1)
-    expect(flatIndexOfConversation(rows, 2, "codex")).toBe(2)
+    expect(flatIndexOfConversation(rows, 1)).toBe(1)
+    expect(flatIndexOfConversation(rows, 2)).toBe(2)
   })
 
-  it("requires both id and agent_type to match", () => {
-    expect(flatIndexOfConversation(rows, 2, "claude_code")).toBe(-1)
-    expect(flatIndexOfConversation(rows, 99, "claude_code")).toBe(-1)
+  it("is -1 for a conversation no row shows", () => {
+    expect(flatIndexOfConversation(rows, 99)).toBe(-1)
   })
 
   it("prefers the canonical row over a Recent duplicate above it", () => {
@@ -1700,7 +1677,7 @@ describe("flatIndexOfConversation", () => {
       { kind: "folder", folderId: 10 },
       { kind: "conversation", conversation: conv(1, 10), depth: 0 },
     ]
-    expect(flatIndexOfConversation(withRecentFirst, 1, "claude_code")).toBe(4)
+    expect(flatIndexOfConversation(withRecentFirst, 1)).toBe(4)
   })
 
   it("falls back to the Recent row when it is the only occurrence", () => {
@@ -1716,7 +1693,7 @@ describe("flatIndexOfConversation", () => {
         recent: true,
       },
     ]
-    expect(flatIndexOfConversation(recentOnly, 1, "claude_code")).toBe(2)
+    expect(flatIndexOfConversation(recentOnly, 1)).toBe(2)
   })
 })
 

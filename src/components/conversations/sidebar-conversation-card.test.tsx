@@ -1124,7 +1124,7 @@ describe("SidebarConversationCard branch chip", () => {
     // One chip, on the root row: conv(2) has no branch, conv(3) is a
     // sub-session.
     const rowOf = (id: number) =>
-      document.querySelector(`[data-conv-key="claude_code:${id}"]`)!
+      document.querySelector(`[data-conv-key="${id}"]`)!
     expect(screen.getAllByTitle("Branch: main")).toHaveLength(1)
     expect(rowOf(1).contains(screen.getByTitle("Branch: main"))).toBe(true)
     expect(rowOf(3).querySelector("[data-branch-chip]")).toBeNull()

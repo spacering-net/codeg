@@ -6,7 +6,7 @@ import { useTabStore } from "@/contexts/tab-context"
 const dragTo = (overGroupId: string | null, x = 120, y = 64) =>
   act(() => {
     useTabStore.getState().updateTabDrag({
-      tabId: "conv-1-codex-9",
+      tabId: "conv-9",
       title: "Refactor the parser",
       x,
       y,

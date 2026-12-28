@@ -12,7 +12,10 @@ import type { AgentType } from "@/lib/types"
 
 /**
  * Handles `/workspace?folderId=X&conversationId=Y&agent=Z` URLs. Runs once,
- * after the workspace has loaded everything the link is checked against.
+ * after the workspace has loaded everything the link is checked against. Only
+ * the conversation has to be right: it may have been moved to another folder,
+ * or gone on with another agent, since the link was made, and it opens as it
+ * is now.
  *
  * On Windows and Linux this is also where a cold-start `codeg://session/<id>`
  * arrives: the URL comes in on argv, so the backend can resolve it and point
@@ -54,7 +57,6 @@ export function DeepLinkBootstrap() {
     const params = new URLSearchParams(window.location.search)
     const rawFolderId = params.get("folderId")
     const rawConversationId = params.get("conversationId")
-    const rawAgent = params.get("agent") as AgentType | null
 
     if (!rawFolderId && !rawConversationId) return
 
@@ -75,17 +77,21 @@ export function DeepLinkBootstrap() {
 
         if (folderId == null || !Number.isFinite(folderId)) return
         if (conversationId == null || !Number.isFinite(conversationId)) return
-        if (!rawAgent) return
+
+        const findRow = () =>
+          useAppWorkspaceStore
+            .getState()
+            .conversations.find((c) => c.id === conversationId)
 
         // Read at run time: this effect fires once when hydration completes,
         // and getState() sees exactly the lists as of that moment.
         const { folders, addFolderToWorkspaceById } =
           useAppWorkspaceStore.getState()
 
-        let folder = folders.find((f) => f.id === folderId)
-        if (!folder) {
+        const home = findRow()?.folder_id ?? folderId
+        if (!folders.some((f) => f.id === home)) {
           try {
-            folder = await addFolderToWorkspaceById(folderId)
+            await addFolderToWorkspaceById(home)
           } catch (err) {
             console.error("[DeepLinkBootstrap] open folder failed:", err)
             toast.error("Unable to open linked folder")
@@ -95,21 +101,14 @@ export function DeepLinkBootstrap() {
 
         // Re-read after the await: opening a folder refreshes the workspace,
         // and a snapshot taken before it is stale by definition.
-        const hasConv = useAppWorkspaceStore
-          .getState()
-          .conversations.some(
-            (c) =>
-              c.id === conversationId &&
-              c.folder_id === folderId &&
-              c.agent_type === rawAgent
-          )
-        if (!hasConv) {
+        const row = findRow()
+        if (!row) {
           toast.error("Linked conversation not found")
           return
         }
 
         openConversations?.()
-        openTab(folderId, conversationId, rawAgent, true)
+        openTab(row.folder_id, conversationId, row.agent_type, true)
       } finally {
         clearUrl()
       }

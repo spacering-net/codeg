@@ -6,7 +6,9 @@ export const CLOSED_TAB_STACK_LIMIT = 20
 
 export type ClosedConversationTab = {
   kind: "conversation"
-  /** The closed tab's id. Identity for the repeat-push guard in `pushClosedTab`. */
+  /** Identity for the repeat-push guard in `pushClosedTab`: the conversation —
+   *  its tabs have different ids when one began as a draft — or a draft's own
+   *  tab id. */
   key: string
   /**
    * The strip slot the tab was closed from. Reopening splices the tab back in
@@ -16,6 +18,8 @@ export type ClosedConversationTab = {
   index: number
   folderId: number
   conversationId: number | null
+  /** The agent as the tab closed. For a conversation its row says it better,
+   *  as for the folder (`openTab`). */
   agentType: AgentType
   /** The source picked by hand for a draft. */
   source?: AgentInstanceId
@@ -62,10 +66,10 @@ export type ClosedWorkspaceTab =
 let stack: ClosedWorkspaceTab[] = []
 
 /**
- * Record a tab so `reopen_last_closed_tab` can bring it back. One entry per tab
- * id: re-recording a tab moves it to the top instead of appending a duplicate,
- * which is both what "reopen the last closed tab" means and what makes this
- * callable from inside a React state updater.
+ * Record a tab so `reopen_last_closed_tab` can bring it back. One entry per
+ * `key`: re-recording a tab moves it to the top instead of appending a
+ * duplicate, which is both what "reopen the last closed tab" means and what
+ * makes this callable from inside a React state updater.
  *
  * The file-tab closers push from inside a `setFileTabs` updater, which React
  * double-invokes under StrictMode and may replay when it discards a render.
@@ -153,7 +157,7 @@ export function snapshotConversationTab(
 ): ClosedConversationTab {
   return {
     kind: "conversation",
-    key: tab.id,
+    key: tab.conversationId == null ? tab.id : `conv-${tab.conversationId}`,
     index,
     folderId: tab.folderId,
     conversationId: tab.conversationId,

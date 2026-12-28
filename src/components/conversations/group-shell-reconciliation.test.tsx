@@ -234,7 +234,7 @@ describe("a reparented conversation view keeps its runtime session", () => {
  * history never loaded (codeg#1524).
  */
 describe("a remounted view inherits its predecessor's runtime key", () => {
-  const TAB = "conv-1-codex-7"
+  const TAB = "conv-7"
   /** What the tab mounted on while it was still a draft. */
   const DRAFT_KEY = -7
   /** What a fresh mount keys on once the tab is bound to its row. */

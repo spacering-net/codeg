@@ -148,7 +148,6 @@ import {
   nextHeaderAfter,
   pointerYToTargetIndex,
   RECENT_PAGE_SIZE,
-  reuseSelected,
   reuseSet,
   selectChatConversationsWithReuse,
   selectPinnedWithReuse,
@@ -1184,36 +1183,23 @@ export function SidebarConversationList({
     return map
   }, [allFolders])
 
-  // `tabs` gets a fresh array reference on every `conversations` change (the tab
-  // context re-derives titles/status), so these two derivations would otherwise
-  // hand a new object / Set to every FolderGroupItem on each status event and
-  // defeat its memo. Reuse the previous reference when the content is unchanged
-  // (render-phase ref cache; idempotent under StrictMode's double invoke).
-  const selectedConvRef = useRef<{ id: number; agentType: string } | null>(null)
-  /* eslint-disable react-hooks/refs -- render-time identity cache: reuses the previous value when equal so memoised children skip work */
-  const selectedConversation = useMemo(() => {
-    const activeTab = tabs.find((tab) => tab.id === activeTabId)
-    const next =
-      !activeTab || activeTab.conversationId == null
-        ? null
-        : { id: activeTab.conversationId, agentType: activeTab.agentType }
-    const reused = reuseSelected(selectedConvRef.current, next)
-    selectedConvRef.current = reused
-    return reused
-  }, [tabs, activeTabId])
-  /* eslint-enable react-hooks/refs */
+  const selectedId =
+    tabs.find((tab) => tab.id === activeTabId)?.conversationId ?? null
 
-  const openTabKeysRef = useRef<Set<string>>(new Set())
+  // `tabs` gets a fresh array reference on every `conversations` change (the
+  // tab context re-derives titles/status), so this derivation would otherwise
+  // hand a new Set to every FolderGroupItem on each status event and defeat its
+  // memo. Reuse the previous reference when the content is unchanged
+  // (render-phase ref cache; idempotent under StrictMode's double invoke).
+  const openIdsRef = useRef<Set<number>>(new Set())
   /* eslint-disable react-hooks/refs -- render-time identity cache: reuses the previous value when equal so memoised children skip work */
-  const openTabKeys = useMemo(() => {
-    const next = new Set<string>()
+  const openIds = useMemo(() => {
+    const next = new Set<number>()
     for (const tab of tabs) {
-      if (tab.conversationId != null) {
-        next.add(`${tab.agentType}:${tab.conversationId}`)
-      }
+      if (tab.conversationId != null) next.add(tab.conversationId)
     }
-    const reused = reuseSet(openTabKeysRef.current, next)
-    openTabKeysRef.current = reused
+    const reused = reuseSet(openIdsRef.current, next)
+    openIdsRef.current = reused
     return reused
   }, [tabs])
   /* eslint-enable react-hooks/refs */
@@ -2030,12 +2016,7 @@ export function SidebarConversationList({
 
   useEffect(() => {
     scrollToActiveRef.current = () => {
-      if (!selectedConversation) return
-      const targetId = selectedConversation.id
-      const targetAgent = selectedConversation.agentType
-      const conv = conversations.find(
-        (c) => c.id === targetId && c.agent_type === targetAgent
-      )
+      const conv = conversations.find((c) => c.id === selectedId)
       if (!conv) return
       // Each expansion step below defers the actual scroll to the next render
       // (the row only exists in the flat model once visible); this effect re-runs
@@ -2135,11 +2116,7 @@ export function SidebarConversationList({
       }
       // Off-screen virtualized rows are not in the DOM, so resolve the flat row
       // index and let virtua scroll to it.
-      const index = flatIndexOfConversation(
-        rowsRef.current,
-        targetId,
-        targetAgent
-      )
+      const index = flatIndexOfConversation(rowsRef.current, conv.id)
       if (index < 0) return
       virtualizerRef.current?.scrollToIndex(index, {
         align: "center",
@@ -2152,7 +2129,7 @@ export function SidebarConversationList({
       scrollToActiveRef.current()
     }
   }, [
-    selectedConversation,
+    selectedId,
     conversations,
     folderExpanded,
     displayChildToParent,
@@ -2509,14 +2486,10 @@ export function SidebarConversationList({
   )
 
   const handleDelete = useCallback(
-    async (id: number, agentType: string, folderId: number) => {
+    async (id: number) => {
       await deleteConversation(id)
       // No-op if no matching tab is open (the context guards on its tab ref).
-      closeConversationTab(
-        folderId,
-        id,
-        agentType as Parameters<typeof openTab>[2]
-      )
+      closeConversationTab(id)
       refreshConversations()
     },
     [closeConversationTab, refreshConversations]
@@ -3722,11 +3695,8 @@ export function SidebarConversationList({
     return (
       <SidebarConversationCard
         conversation={conv}
-        isSelected={
-          selectedConversation?.agentType === conv.agent_type &&
-          selectedConversation?.id === conv.id
-        }
-        isOpenInTab={openTabKeys.has(`${conv.agent_type}:${conv.id}`)}
+        isSelected={selectedId === conv.id}
+        isOpenInTab={openIds.has(conv.id)}
         // The stamp the row is ordered by, so the label explains its position:
         // Recent's and Chat's own rows read their last activity even while the
         // rest of the sidebar is sorted by creation time, and sub-sessions
@@ -3773,7 +3743,7 @@ export function SidebarConversationList({
     if (row.kind === "subsession-loading") {
       return `${prefix}subloading-${row.parentId}`
     }
-    return `${prefix}conv-${row.conversation.agent_type}-${row.conversation.id}`
+    return `${prefix}conv-${row.conversation.id}`
   }
 
   // The badge batcher wraps the whole list (the sticky header and the drag
